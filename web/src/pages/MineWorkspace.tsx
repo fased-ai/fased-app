@@ -509,6 +509,29 @@ export function MineWorkspace() {
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null);
   const [staking, setStaking] = useState<StakingOverviewResponse | null>(null);
   const [fcodState, setFcodState] = useState<FcodStakingState | null>(null);
+  const [activeStakeAsset, setActiveStakeAsset] = useState<"wensat" | "fcod">(
+    () => {
+      if (typeof window === "undefined") return "wensat";
+      const q = window.location.hash.split("?")[1] ?? "";
+      return new URLSearchParams(q).get("asset")?.toLowerCase() === "fcod"
+        ? "fcod"
+        : "wensat";
+    },
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncStakeAssetFromHash = () => {
+      const q = window.location.hash.split("?")[1] ?? "";
+      setActiveStakeAsset(
+        new URLSearchParams(q).get("asset")?.toLowerCase() === "fcod"
+          ? "fcod"
+          : "wensat",
+      );
+    };
+    window.addEventListener("hashchange", syncStakeAssetFromHash);
+    return () =>
+      window.removeEventListener("hashchange", syncStakeAssetFromHash);
+  }, []);
   const [syncingArchive, setSyncingArchive] = useState(false);
   const [savedStrategies, setSavedStrategies] = useState<SavedStrategy[]>([]);
 
@@ -1123,10 +1146,16 @@ export function MineWorkspace() {
   }, []);
 
   const loadState = useCallback(
-    async (explicitWalletId?: string) => {
-      if (core.mode !== "ready") return;
+    async (
+      explicitWalletId?: string,
+    ): Promise<{
+      portfolio: PortfolioResponse | null;
+      walletId: string;
+    } | null> => {
+      if (core.mode !== "ready") return null;
       setError("");
       const reqWalletId = explicitWalletId ?? selectedWalletIdRef.current;
+      const curInterval = candleIntervalRef.current;
       try {
         let st: MiningStatus;
         let walletsRes: Awaited<ReturnType<typeof listWallets>> | null;
@@ -1140,8 +1169,8 @@ export function MineWorkspace() {
             fetchMiningStatus(core, cluster, reqWalletId),
             listWallets(core).catch(() => null),
             fetchMiningProtocolStats(core, cluster).catch(() => null),
-            fetchMiningCandles(core, candleInterval, 300).catch(() => null),
-            candleInterval === "10m"
+            fetchMiningCandles(core, curInterval, 300).catch(() => null),
+            curInterval === "10m"
               ? Promise.resolve(null)
               : fetchMiningCandles(core, "10m", 144).catch(() => null),
             listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
@@ -1152,8 +1181,8 @@ export function MineWorkspace() {
           [walletsRes, ps, cd, cd10m, mTasks] = await Promise.all([
             listWallets(core).catch(() => null),
             fetchMiningProtocolStats(core, cluster).catch(() => null),
-            fetchMiningCandles(core, candleInterval, 300).catch(() => null),
-            candleInterval === "10m"
+            fetchMiningCandles(core, curInterval, 300).catch(() => null),
+            curInterval === "10m"
               ? Promise.resolve(null)
               : fetchMiningCandles(core, "10m", 144).catch(() => null),
             listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
@@ -1189,7 +1218,7 @@ export function MineWorkspace() {
         if (cd) {
           if (Array.isArray(cd.candles)) {
             setCandles(cd.candles);
-            if (candleInterval === "10m") {
+            if (curInterval === "10m") {
               setTenMinCandles(cd.candles);
             }
           }
@@ -1283,7 +1312,9 @@ export function MineWorkspace() {
             ? fetchMiningLeaderboard(core, cluster, "all").catch(() => null)
             : Promise.resolve(null),
           fetchMiningManifest(core).catch(() => null),
-          fetchSelfKeeperStatus(core).catch(() => null),
+          st.lifecycle?.selfKeeper
+            ? Promise.resolve(st.lifecycle.selfKeeper)
+            : fetchSelfKeeperStatus(core).catch(() => null),
           listServiceQuotas(core).catch(() => null),
           st.lifecycle
             ? Promise.resolve(st.lifecycle)
@@ -1307,15 +1338,20 @@ export function MineWorkspace() {
             ) ?? null;
           setHeliusQuota(hel);
         }
+        return {
+          portfolio: stillSameWallet ? pf : null,
+          walletId: activeWalletId,
+        };
       } catch (err) {
         setError(
           err instanceof Error
             ? err.message
             : t("Failed to load mining status"),
         );
+        return null;
       }
     },
-    [core, cluster, candleInterval, t],
+    [core, cluster, t],
   );
 
   // Lightweight round-only refresh for phase boundaries (avoids hammering Portfolio/Leaderboard/Staking every 2s).
@@ -1349,8 +1385,79 @@ export function MineWorkspace() {
     }
   }, [selectedWalletId, loadState]);
 
+  const prevCandleIntervalRef = useRef<ChartInterval | null>(null);
   useEffect(() => {
-    if (subRoute !== "stake" || core.mode !== "ready") return;
+    if (core.mode !== "ready") return;
+    if (prevCandleIntervalRef.current === null) {
+      prevCandleIntervalRef.current = candleInterval;
+      return;
+    }
+    if (prevCandleIntervalRef.current === candleInterval) return;
+    prevCandleIntervalRef.current = candleInterval;
+    let cancelled = false;
+    void fetchMiningCandles(core, candleInterval, 300)
+      .then((cd) => {
+        if (cancelled || !cd) return;
+        if (Array.isArray(cd.candles)) {
+          setCandles(cd.candles);
+          if (candleInterval === "10m") {
+            setTenMinCandles(cd.candles);
+          }
+        }
+        const obsMs =
+          typeof cd.observedAtMs === "number" && cd.observedAtMs > 0
+            ? cd.observedAtMs
+            : cd.stale
+              ? null
+              : Date.now();
+        if (obsMs !== null) {
+          setCandlesObservedAtMs(obsMs);
+        }
+        setCandleFeedMeta((prev) => ({
+          activeFeed: cd.activeFeed ?? cd.source ?? prev.activeFeed,
+          source: cd.source ?? prev.source,
+          connection:
+            cd.connection ?? (cd.stale ? "disconnected" : "connected"),
+          stale: Boolean(cd.stale),
+          fixture: Boolean(cd.fixture || cd.source === "fixture"),
+          livePrice:
+            typeof cd.livePrice === "number" && cd.livePrice > 0
+              ? cd.livePrice
+              : prev.livePrice,
+          open10m: prev.open10m,
+          moveBps10m: prev.moveBps10m,
+          change24hPct:
+            typeof cd.change24hPct === "number" &&
+            Number.isFinite(cd.change24hPct)
+              ? cd.change24hPct
+              : prev.change24hPct,
+          volume24h:
+            typeof cd.volume24h === "number" && Number.isFinite(cd.volume24h)
+              ? cd.volume24h
+              : prev.volume24h,
+          high24h:
+            typeof cd.high24h === "number" && Number.isFinite(cd.high24h)
+              ? cd.high24h
+              : prev.high24h,
+          low24h:
+            typeof cd.low24h === "number" && Number.isFinite(cd.low24h)
+              ? cd.low24h
+              : prev.low24h,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [core, candleInterval]);
+
+  useEffect(() => {
+    if (
+      subRoute !== "stake" ||
+      activeStakeAsset !== "fcod" ||
+      core.mode !== "ready"
+    )
+      return;
     let cancelled = false;
     let timerId: number | undefined;
     let errStreak = 0;
@@ -1367,7 +1474,7 @@ export function MineWorkspace() {
         (typeof document !== "undefined" && document.hidden) ||
         (typeof navigator !== "undefined" && navigator.onLine === false)
       ) {
-        schedule(15_000);
+        schedule(60_000);
         return;
       }
       try {
@@ -1376,10 +1483,10 @@ export function MineWorkspace() {
           setFcodState(st);
           errStreak = 0;
         }
-        schedule(15_000);
+        schedule(60_000);
       } catch {
-        errStreak = Math.min(errStreak + 1, 4);
-        schedule(Math.min(120_000, 15_000 * Math.pow(2, errStreak - 1)));
+        errStreak = Math.min(errStreak + 1, 3);
+        schedule(Math.min(240_000, 60_000 * Math.pow(2, errStreak - 1)));
       }
     };
     void pullFcod();
@@ -1397,7 +1504,7 @@ export function MineWorkspace() {
         window.removeEventListener("online", onOnline);
       }
     };
-  }, [subRoute, core, cluster, selectedWalletId]);
+  }, [subRoute, activeStakeAsset, core, cluster, selectedWalletId]);
 
   const reloadRef = useRef(loadState);
   reloadRef.current = loadState;
@@ -1426,19 +1533,6 @@ export function MineWorkspace() {
         void reloadRef.current();
       }, 250);
     };
-    const onVisibilityChange = () => {
-      if (
-        typeof document !== "undefined" &&
-        !document.hidden &&
-        dirtyWhileHiddenRef.current
-      ) {
-        dirtyWhileHiddenRef.current = false;
-        scheduleReload();
-      }
-    };
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
     const patchTipBar = (
       prev: CandleBar[],
       stepSec: number,
@@ -1577,9 +1671,6 @@ export function MineWorkspace() {
     const unsubTasks = streamClient.subscribe("tasks", onTasksEvent);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
       unsubMining();
       unsubPrice();
       unsubTasks();
@@ -1715,13 +1806,28 @@ export function MineWorkspace() {
       }
     };
 
-    const onVisibilityOrOnline = () => {
+    const onVisibilityWake = () => {
       if (cancelled) return;
       if (typeof document !== "undefined" && document.hidden) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false)
         return;
       const nowMs = Date.now();
+      const wasDirty = dirtyWhileHiddenRef.current;
+      if (!wasDirty && nowMs - lastFullSyncAt < 15_000) return;
       if (nowMs - lastVisibilityWakeAt < 3_000) return;
+      dirtyWhileHiddenRef.current = false;
+      lastVisibilityWakeAt = nowMs;
+      syncErrStreak = 0;
+      candleErrStreak = 0;
+      lastFullSyncAt = nowMs;
+      void reloadRef.current();
+    };
+    const onOnlineWake = () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const nowMs = Date.now();
+      if (nowMs - lastVisibilityWakeAt < 3_000) return;
+      dirtyWhileHiddenRef.current = false;
       lastVisibilityWakeAt = nowMs;
       syncErrStreak = 0;
       candleErrStreak = 0;
@@ -1732,20 +1838,20 @@ export function MineWorkspace() {
     syncTimer = window.setTimeout(() => void runSyncTick(), 15_000);
     candleTimer = window.setTimeout(() => void runCandleFallback(), 3_000);
     if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityOrOnline);
+      document.addEventListener("visibilitychange", onVisibilityWake);
     }
     if (typeof window !== "undefined") {
-      window.addEventListener("online", onVisibilityOrOnline);
+      window.addEventListener("online", onOnlineWake);
     }
     return () => {
       cancelled = true;
       if (syncTimer !== undefined) window.clearTimeout(syncTimer);
       if (candleTimer !== undefined) window.clearTimeout(candleTimer);
       if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityOrOnline);
+        document.removeEventListener("visibilitychange", onVisibilityWake);
       }
       if (typeof window !== "undefined") {
-        window.removeEventListener("online", onVisibilityOrOnline);
+        window.removeEventListener("online", onOnlineWake);
       }
     };
   }, [core, streamClient]);
@@ -1766,7 +1872,12 @@ export function MineWorkspace() {
       (countdownSec <= 33 && countdownSec >= 25) ||
       countdownSec <= 2);
   useEffect(() => {
-    if (core.mode !== "ready" || !nearPhaseBoundary) return;
+    if (
+      core.mode !== "ready" ||
+      !nearPhaseBoundary ||
+      (subRoute !== "mine" && subRoute !== "portfolio")
+    )
+      return;
     let cancelled = false;
     let errStreak = 0;
     let timerId: number | undefined;
@@ -1806,7 +1917,7 @@ export function MineWorkspace() {
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
     };
-  }, [core.mode, nearPhaseBoundary, currentRoundSlotNum]);
+  }, [core.mode, nearPhaseBoundary, currentRoundSlotNum, subRoute]);
 
   // Detect newly settled rounds (1r and 2r+ sessions) and emit cascading win toast + sound + alert history.
   useEffect(() => {
@@ -2693,14 +2804,13 @@ export function MineWorkspace() {
         category: "claim",
         sound: "win",
       });
-      await loadState();
+      const loaded = await loadState();
       let stakeAtoms = expectedAtoms;
       try {
-        const freshPf = await fetchMiningPortfolio(
-          core,
-          selectedWalletId,
-          cluster,
-        );
+        const freshPf =
+          loaded?.walletId === selectedWalletId && loaded.portfolio
+            ? loaded.portfolio
+            : await fetchMiningPortfolio(core, cluster, selectedWalletId);
         if (freshPf) {
           const walletAtoms = parseAtoms(
             freshPf.satBalanceAtoms,
@@ -6553,6 +6663,8 @@ export function MineWorkspace() {
             <MineStakePage
               staking={staking}
               fcodState={fcodState}
+              activeAsset={activeStakeAsset}
+              onAssetChange={setActiveStakeAsset}
               stats={protoStats}
               rounds={
                 leaderboard?.roundsArchive?.length

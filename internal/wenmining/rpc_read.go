@@ -1295,6 +1295,7 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		var prefetchedSlot uint64
 		prefetchedRKIdx, prefetchedSHIdx, prefetchedLRIdx := -1, -1, -1
 		prefetchedRKAddr := ""
+		var prefetchedExtraShards map[uint8]int
 		if hasCache && cached.data.Runtime != nil && cached.data.Runtime.Epoch > 0 {
 			prefetchedSlot, _ = deriveWENMiningSlot(e.chainNowUnix(), cached.data.Runtime)
 			if rkAddr, rkErr := onchain.WENMiningRoundPDA(prog, ledger, prefetchedSlot); rkErr == nil && rkAddr != "" {
@@ -1309,6 +1310,18 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 					if lrAddr, lrErr := onchain.WENMiningRoundPDA(prog, ledger, prefetchedSlot-1); lrErr == nil && lrAddr != "" {
 						prefetchedLRIdx = len(addrs)
 						addrs = append(addrs, lrAddr)
+					}
+				}
+				if cached.data.Round != nil && cached.data.Round.Slot == prefetchedSlot && cached.data.Round.ShardCount > 1 {
+					prefetchedExtraShards = make(map[uint8]int, int(cached.data.Round.ShardCount)-1)
+					for sid := uint8(1); sid < cached.data.Round.ShardCount && len(addrs) < 100; sid++ {
+						if cached.data.Round.Stage > 0 && cached.data.Round.ActiveShardsMask != 0 && (cached.data.Round.ActiveShardsMask&(1<<sid)) == 0 {
+							continue
+						}
+						if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sid); sErr == nil && shAddr != "" {
+							prefetchedExtraShards[sid] = len(addrs)
+							addrs = append(addrs, shAddr)
+						}
 					}
 				}
 			}
@@ -1424,6 +1437,17 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 					out.Shards[sh.ShardID] = &shCopy
 				}
 			}
+			for _, idx := range prefetchedExtraShards {
+				if idx >= 0 && idx < len(raws) && len(raws[idx]) == onchain.WENMiningSpaceRoundShard {
+					if sh, dErr := onchain.DecodeWENMiningRoundShard(raws[idx]); dErr == nil {
+						if out.Shards == nil {
+							out.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount)
+						}
+						shCopy := sh
+						out.Shards[sh.ShardID] = &shCopy
+					}
+				}
+			}
 		} else if rkAddr, rkErr := onchain.WENMiningRoundPDA(prog, ledger, slot); rkErr == nil {
 			rkAddrForShards = rkAddr
 			sh0Addr, _ := onchain.WENMiningShardPDA(prog, rkAddr, 0)
@@ -1471,6 +1495,9 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			remIDs := make([]uint8, 0, int(out.Round.ShardCount)-1)
 			remAddrs := make([]string, 0, int(out.Round.ShardCount)-1)
 			for sid := uint8(1); sid < out.Round.ShardCount; sid++ {
+				if _, already := out.Shards[sid]; already {
+					continue
+				}
 				if out.Round.Stage > 0 && out.Round.ActiveShardsMask != 0 && (out.Round.ActiveShardsMask&(1<<sid)) == 0 {
 					continue
 				}
@@ -1637,6 +1664,25 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		snap.StakePos = ov.stakePos
 	}
 	return snap
+}
+
+// invalidateGlobalRPCCache clears only global round/depth caches when third-party WS notifications arrive,
+// preserving per-wallet balances, round-items caches, and SelfKeeper sleep state.
+func (e *Engine) invalidateGlobalRPCCache(cluster string) {
+	c := normalizeCluster(cluster)
+	e.cacheMu.Lock()
+	for k, v := range e.globalCache {
+		if v.cluster == c {
+			delete(e.globalCache, k)
+		}
+	}
+	revPrefix := c + ":"
+	for k := range e.revealedDepthCache {
+		if strings.HasPrefix(k, revPrefix) {
+			delete(e.revealedDepthCache, k)
+		}
+	}
+	e.cacheMu.Unlock()
 }
 
 // invalidateRPCCache clears cached RPC snapshots and claimable-item caches for cluster so

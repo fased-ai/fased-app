@@ -234,7 +234,7 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	if vs.StreamDurationSecs >= 86400 {
 		pol.StreamDays = max(1, int(math.Round(float64(vs.StreamDurationSecs)/86400.0)))
 	}
-	buybacks, totalBuybackSol, totalBuybackFcod := e.readFcodBuybacksOnChain(ctx, cluster, walletID, progID, pdas.VaultState)
+	buybacks, totalBuybackSol, totalBuybackFcod := e.readFcodBuybacksOnChain(ctx, cluster, walletID, progID, pdas.VaultState, vs.EpochCount)
 	return FcodStakingState{
 		Cluster:               cluster,
 		Mode:                  "live",
@@ -376,7 +376,17 @@ func (e *Engine) verifyFcodFundRewardsTx(ctx context.Context, cluster, progID, v
 	return verified
 }
 
-func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID, progID, vaultStateAddr string) ([]FcodBuybackEvent, float64, float64) {
+func isFcodBuybackCacheFresh(hit cachedFcodBuybacks, epochCount uint64, nowSec int64) bool {
+	if nowSec < hit.fetchedAt {
+		return false
+	}
+	if hit.hasEpoch {
+		return hit.epochCount == epochCount && nowSec-hit.fetchedAt < fcodBuybackFallbackTTLSec
+	}
+	return nowSec-hit.fetchedAt < fcodBuybackCacheTTLSec
+}
+
+func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID, progID, vaultStateAddr string, epochCount uint64) ([]FcodBuybackEvent, float64, float64) {
 	if strings.TrimSpace(vaultStateAddr) == "" || e.fixture {
 		return []FcodBuybackEvent{}, 0, 0
 	}
@@ -384,7 +394,7 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 	cacheKey := c + ":" + progID + ":" + vaultStateAddr
 	nowSec := e.now().UTC().Unix()
 	e.cacheMu.RLock()
-	if hit, ok := e.fcodBuybackCache[cacheKey]; ok && nowSec >= hit.fetchedAt && nowSec-hit.fetchedAt < fcodBuybackCacheTTLSec {
+	if hit, ok := e.fcodBuybackCache[cacheKey]; ok && isFcodBuybackCacheFresh(hit, epochCount, nowSec) {
 		e.cacheMu.RUnlock()
 		return append([]FcodBuybackEvent(nil), hit.events...), hit.totalBuybackSol, hit.totalBuybackFcod
 	}
@@ -393,7 +403,7 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 	res, _ := e.fcodBuybackFlight.Do(cacheKey, func() (cachedFcodBuybacks, error) {
 		nowInner := e.now().UTC().Unix()
 		e.cacheMu.RLock()
-		if hit, ok := e.fcodBuybackCache[cacheKey]; ok && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < fcodBuybackCacheTTLSec {
+		if hit, ok := e.fcodBuybackCache[cacheKey]; ok && isFcodBuybackCacheFresh(hit, epochCount, nowInner) {
 			e.cacheMu.RUnlock()
 			return hit, nil
 		}
@@ -436,7 +446,7 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 			}
 		}
 		if len(sigs) == 0 {
-			out := cachedFcodBuybacks{fetchedAt: nowInner, events: []FcodBuybackEvent{}}
+			out := cachedFcodBuybacks{fetchedAt: nowInner, epochCount: epochCount, hasEpoch: true, events: []FcodBuybackEvent{}}
 			e.cacheMu.Lock()
 			if e.fcodBuybackCache == nil {
 				e.fcodBuybackCache = make(map[string]cachedFcodBuybacks)
@@ -508,6 +518,8 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 		}
 		out := cachedFcodBuybacks{
 			fetchedAt:        nowInner,
+			epochCount:       epochCount,
+			hasEpoch:         true,
 			events:           events,
 			totalBuybackSol:  totalSol,
 			totalBuybackFcod: totalFcod,

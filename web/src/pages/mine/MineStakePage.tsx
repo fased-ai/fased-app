@@ -331,6 +331,8 @@ export interface MineStakePageProps {
   onNavigateMine?: () => void;
   autoStakeWensat?: boolean;
   onToggleAutoStakeWensat?: (next: boolean) => void;
+  activeAsset?: "wensat" | "fcod";
+  onAssetChange?: (next: "wensat" | "fcod") => void;
 }
 
 export function MineStakePage({
@@ -361,22 +363,30 @@ export function MineStakePage({
   onNavigateMine,
   autoStakeWensat = false,
   onToggleAutoStakeWensat,
+  activeAsset: activeAssetProp,
+  onAssetChange,
 }: MineStakePageProps) {
   const { t } = useUI();
-  const [activeAsset, setActiveAssetState] = useState<"wensat" | "fcod">(
+  const [localAsset, setLocalAsset] = useState<"wensat" | "fcod">(
     readStakeAssetFromHash,
   );
+  const activeAsset = activeAssetProp ?? localAsset;
   const maturedRefreshedRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onHash = () => setActiveAssetState(readStakeAssetFromHash());
+    const onHash = () => {
+      const next = readStakeAssetFromHash();
+      setLocalAsset(next);
+      onAssetChange?.(next);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [onAssetChange]);
 
   const selectAsset = (next: "wensat" | "fcod") => {
-    setActiveAssetState(next);
+    setLocalAsset(next);
+    onAssetChange?.(next);
     if (
       typeof window !== "undefined" &&
       (window.location.hash === "#mine/stake" ||

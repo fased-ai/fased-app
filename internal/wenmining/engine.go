@@ -65,6 +65,8 @@ type Engine struct {
 	progAuthCache           map[string]cachedProgramAuthority
 	roundItemsCache         map[string]cachedRoundItems
 	nilSlotTombstones       map[string]bool
+	emptyDiscoverySlots     map[string]bool
+	reclaimSkippedSlots     map[string]bool
 	streakSyncAt            map[string]int64
 	streakSyncSlot          map[string]uint64
 	indexerCache            map[string]cachedIndexerPayload
@@ -83,7 +85,7 @@ type Engine struct {
 
 	globalFlight        callFlight[rpcSnapshot]
 	walletFlight        callFlight[cachedWalletOverlay]
-	roundItemsFlight    callFlight[[]ClaimableRoundItem]
+	roundItemsFlight    callFlight[cachedRoundItems]
 	indexerFlight       callFlight[cachedIndexerPayload]
 	fcodFlight          callFlight[FcodStakingState]
 	fcodBuybackFlight   callFlight[cachedFcodBuybacks]
@@ -400,6 +402,8 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		progAuthCache:        make(map[string]cachedProgramAuthority),
 		roundItemsCache:      make(map[string]cachedRoundItems),
 		nilSlotTombstones:    make(map[string]bool),
+		emptyDiscoverySlots:  make(map[string]bool),
+		reclaimSkippedSlots:  make(map[string]bool),
 		streakSyncAt:         make(map[string]int64),
 		streakSyncSlot:       make(map[string]uint64),
 		indexerCache:         make(map[string]cachedIndexerPayload),

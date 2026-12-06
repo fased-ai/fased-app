@@ -51,59 +51,81 @@ func weightedShareU64(pool uint64, weight, totalWeight *big.Int) uint64 {
 	return q.Uint64()
 }
 
+func selectRoundItemsCopy(entry cachedRoundItems, includeClaimed bool) []ClaimableRoundItem {
+	src := entry.claimableItems
+	if includeClaimed {
+		src = entry.allItems
+	}
+	cp := make([]ClaimableRoundItem, len(src))
+	copy(cp, src)
+	return cp
+}
+
 func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
 	c := normalizeCluster(cluster)
 	wid := strings.TrimSpace(walletID)
 	nowSec := e.now().UTC().Unix()
-	cacheKey := fmt.Sprintf("%s:%s:%t", c, wid, includeClaimed)
+	cacheKey := c + ":" + wid
 	if !e.fixture {
 		e.cacheMu.RLock()
 		hit, ok := e.roundItemsCache[cacheKey]
 		e.cacheMu.RUnlock()
 		if ok && nowSec >= hit.fetchedAt && nowSec-hit.fetchedAt < roundItemsCacheTTLSec {
-			cp := make([]ClaimableRoundItem, len(hit.items))
-			copy(cp, hit.items)
-			return cp, nil
+			return selectRoundItemsCopy(hit, includeClaimed), nil
 		}
-		return e.roundItemsFlight.Do(cacheKey, func() ([]ClaimableRoundItem, error) {
-			items, err := e.listRoundItemsForClusterUncached(ctx, c, wid, includeClaimed)
-			if err != nil {
-				return nil, err
+		entry, err := e.roundItemsFlight.Do(cacheKey, func() (cachedRoundItems, error) {
+			nowInner := e.now().UTC().Unix()
+			e.cacheMu.RLock()
+			if innerHit, ok := e.roundItemsCache[cacheKey]; ok && nowInner >= innerHit.fetchedAt && nowInner-innerHit.fetchedAt < roundItemsCacheTTLSec {
+				e.cacheMu.RUnlock()
+				return innerHit, nil
 			}
-			cp := make([]ClaimableRoundItem, len(items))
-			copy(cp, items)
+			e.cacheMu.RUnlock()
+			allItems, claimableItems, err := e.listRoundItemsForClusterUncached(ctx, c, wid)
+			if err != nil {
+				return cachedRoundItems{}, err
+			}
+			res := cachedRoundItems{
+				fetchedAt:      e.now().UTC().Unix(),
+				cluster:        c,
+				walletID:       wid,
+				allItems:       allItems,
+				claimableItems: claimableItems,
+			}
 			e.cacheMu.Lock()
 			if len(e.roundItemsCache) > 128 {
 				clear(e.roundItemsCache)
 			}
-			e.roundItemsCache[cacheKey] = cachedRoundItems{
-				fetchedAt: e.now().UTC().Unix(),
-				cluster:   c,
-				walletID:  wid,
-				items:     cp,
-			}
+			e.roundItemsCache[cacheKey] = res
 			e.cacheMu.Unlock()
-			return items, nil
+			return res, nil
 		})
+		if err != nil {
+			return nil, err
+		}
+		return selectRoundItemsCopy(entry, includeClaimed), nil
 	}
-	return e.listRoundItemsForClusterUncached(ctx, c, wid, includeClaimed)
+	allItems, claimableItems, err := e.listRoundItemsForClusterUncached(ctx, c, wid)
+	if err != nil {
+		return nil, err
+	}
+	if includeClaimed {
+		return allItems, nil
+	}
+	return claimableItems, nil
 }
 
-func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
+func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, walletID string) (allOut []ClaimableRoundItem, claimableOut []ClaimableRoundItem, retErr error) {
 	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM mining_entries WHERE kind = 'commit' AND cluster = ? AND COALESCE(status, '') != 'failed'`
 	args := []any{c}
 	if clean := strings.TrimSpace(walletID); clean != "" {
 		query += ` AND wallet_id = ?`
 		args = append(args, clean)
 	}
-	if !includeClaimed {
-		query += ` AND (sol_claimed = 0 OR sat_claimed = 0 OR btc_claimed = 0 OR nonce_closed = 0) ORDER BY round_slot DESC LIMIT 100`
-	} else {
-		query += ` ORDER BY round_slot DESC LIMIT 500`
-	}
+	query += ` ORDER BY round_slot DESC LIMIT 500`
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	type localCommitRow struct {
@@ -128,7 +150,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		var r localCommitRow
 		var rev, solC, satC, btcC, nc int
 		if err := rows.Scan(&r.slot, &r.shardID, &r.page, &r.entryRow, &r.nonce, &r.selection, &r.amountSOL, &rev, &solC, &satC, &btcC, &nc); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		r.revealed = rev == 1
 		r.solClaimed = solC == 1
@@ -140,11 +162,12 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		localKeys[fmt.Sprintf("%d:%d:%d:%d", r.slot, r.shardID, r.page, r.entryRow)] = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if e.fixture {
-		out := make([]ClaimableRoundItem, 0, len(locals))
+		allOut = make([]ClaimableRoundItem, 0, len(locals))
+		claimableOut = make([]ClaimableRoundItem, 0, len(locals))
 		for _, r := range locals {
 			mask := uint8(1 << (r.entryRow % 8))
 			lamports := uint64(r.amountSOL * 0.90 * 1e9)
@@ -166,7 +189,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 				lamports = uint64(r.amountSOL * 0.995 * 1e9)
 			}
 			winCopy := win
-			out = append(out, ClaimableRoundItem{
+			item := ClaimableRoundItem{
 				RoundSlot:       r.slot,
 				ShardID:         r.shardID,
 				Page:            r.page,
@@ -190,14 +213,18 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 				Exact:           exact,
 				WinningRange:    &winCopy,
 				IsBootstrap:     true,
-			})
+			}
+			allOut = append(allOut, item)
+			if !(r.solClaimed && r.satClaimed && r.btcClaimed && r.nonceClose) {
+				claimableOut = append(claimableOut, item)
+			}
 		}
-		return out, nil
+		return allOut, claimableOut, nil
 	}
 
 	pub := e.resolveWalletPublicKey(ctx, walletID)
 	if pub == "" {
-		return []ClaimableRoundItem{}, nil
+		return []ClaimableRoundItem{}, []ClaimableRoundItem{}, nil
 	}
 	bind := e.resolveClusterBinding(ctx, c)
 	nowSec := e.now().UTC().Unix()
@@ -215,21 +242,19 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		return fmt.Sprintf("%d:%d:%d", slot, shard, pg)
 	}
 	tombPrefix := c + ":" + bind.ProgramID + ":" + bind.LedgerID + ":"
+	discPrefix := tombPrefix + pub + ":"
 	e.cacheMu.RLock()
 	hasTombstone := func(slot uint64) bool {
 		return e.nilSlotTombstones[tombPrefix+strconv.FormatUint(slot, 10)]
 	}
+	hasEmptyDiscovery := func(slot uint64) bool {
+		return e.emptyDiscoverySlots[discPrefix+strconv.FormatUint(slot, 10)]
+	}
 	alreadyClaimed := make([]localCommitRow, 0)
 	pendingRPC := make([]localCommitRow, 0, len(locals))
 	for _, r := range locals {
-		if includeClaimed && r.solClaimed && r.satClaimed && r.btcClaimed && r.nonceClose {
+		if (r.solClaimed && r.satClaimed && r.btcClaimed && r.nonceClose) || hasTombstone(r.slot) {
 			alreadyClaimed = append(alreadyClaimed, r)
-			continue
-		}
-		if hasTombstone(r.slot) {
-			if includeClaimed {
-				alreadyClaimed = append(alreadyClaimed, r)
-			}
 			continue
 		}
 		pendingRPC = append(pendingRPC, r)
@@ -244,7 +269,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		candSlots := make([]uint64, 0, 12)
 		candSeen := make(map[uint64]bool)
 		addCand := func(slot uint64) {
-			if slot == 0 || localSlots[slot] || candSeen[slot] || hasTombstone(slot) || len(candSlots) >= 12 {
+			if slot == 0 || localSlots[slot] || candSeen[slot] || hasTombstone(slot) || hasEmptyDiscovery(slot) || len(candSlots) >= 12 {
 				return
 			}
 			candSeen[slot] = true
@@ -356,6 +381,12 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 						}
 						e.cacheMu.Unlock()
 					}
+					var emptyWalletSlots []uint64
+					slotHasPages := make(map[uint64]bool)
+					slotHadWalletEntry := make(map[uint64]bool)
+					for _, pr := range pageRefs {
+						slotHasPages[pr.slot] = true
+					}
 					if len(pageRefs) > 0 {
 						pAddrs := make([]string, len(pageRefs))
 						for i, pr := range pageRefs {
@@ -376,6 +407,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 									if row.Owner != pub || row.Amount == 0 {
 										continue
 									}
+									slotHadWalletEntry[pr.slot] = true
 									k := fmt.Sprintf("%d:%d:%d:%d", pr.slot, pr.shard, pr.page, rowIdx)
 									if localKeys[k] {
 										continue
@@ -402,7 +434,28 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 									})
 								}
 							}
+							for _, s := range candValidSlots {
+								if rk, ok := roundsBySlot[s]; ok && rk.Stage >= 3 && (rk.Count == 0 || (slotHasPages[s] && !slotHadWalletEntry[s])) {
+									emptyWalletSlots = append(emptyWalletSlots, s)
+								}
+							}
 						}
+					} else {
+						for _, s := range candValidSlots {
+							if rk, ok := roundsBySlot[s]; ok && rk.Stage >= 3 && rk.Count == 0 {
+								emptyWalletSlots = append(emptyWalletSlots, s)
+							}
+						}
+					}
+					if len(emptyWalletSlots) > 0 {
+						e.cacheMu.Lock()
+						if len(e.emptyDiscoverySlots) > 4096 {
+							clear(e.emptyDiscoverySlots)
+						}
+						for _, s := range emptyWalletSlots {
+							e.emptyDiscoverySlots[discPrefix+strconv.FormatUint(s, 10)] = true
+						}
+						e.cacheMu.Unlock()
 					}
 				}
 			}
@@ -516,7 +569,8 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		}
 	}
 
-	out := make([]ClaimableRoundItem, 0, len(locals))
+	allOut = make([]ClaimableRoundItem, 0, len(locals))
+	claimableOut = make([]ClaimableRoundItem, 0, len(pendingRPC))
 	if len(alreadyClaimed) > 0 {
 		settledWinBySlot := make(map[uint64]*uint8)
 		settledBySlot := make(map[uint64]LeaderboardRound)
@@ -629,7 +683,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			if r.satClaimed && satAwarded > 0 {
 				satClaimedAtoms = satAwarded
 			}
-			out = append(out, ClaimableRoundItem{
+			allOut = append(allOut, ClaimableRoundItem{
 				RoundSlot:         r.slot,
 				ShardID:           r.shardID,
 				Page:              r.page,
@@ -746,9 +800,7 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 		}
 		isWindDown := snap.Runtime != nil && snap.Runtime.Phase == 3
 		canReclaimLp := isWindDown && !matched.LpReclaimed && (matched.LPSolContribution > 0 || matched.LPSatContribution > 0)
-		if !includeClaimed && solDone && btcDone && vestedAtoms == 0 && nonceDone && !canReclaimLp {
-			continue
-		}
+		isClaimable := !(solDone && btcDone && vestedAtoms == 0 && nonceDone && !canReclaimLp)
 		sel := r.selection
 		if matched.Selection != nil && *matched.Selection <= 4 {
 			sel = *matched.Selection
@@ -776,7 +828,7 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 				returnToBudget = true
 			}
 		}
-		out = append(out, ClaimableRoundItem{
+		item := ClaimableRoundItem{
 			RoundSlot:         r.slot,
 			ShardID:           r.shardID,
 			Page:              r.page,
@@ -807,9 +859,13 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 			ReturnToBudget:    returnToBudget,
 			LpReclaimed:       matched.LpReclaimed,
 			CanReclaimLp:      canReclaimLp,
-		})
+		}
+		allOut = append(allOut, item)
+		if isClaimable {
+			claimableOut = append(claimableOut, item)
+		}
 	}
-	return out, nil
+	return allOut, claimableOut, nil
 }
 
 // SubmitClaim prepares and executes an WEN mining SOL, SAT, or cbBTC claim transaction via Custody V2.
