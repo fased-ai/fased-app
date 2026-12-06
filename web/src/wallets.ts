@@ -108,6 +108,8 @@ export interface WalletPolicy {
   policyHash: string;
   role: WalletRole;
   frozen: boolean;
+  draining?: boolean;
+  archived?: boolean;
   freezeReason?: string;
   approvalMode: ApprovalMode;
   autoApproveMaxUsd?: number;
@@ -563,18 +565,39 @@ export async function listWallets(
   return core.request<WalletsListResponse>("wallets");
 }
 
+export interface WalletRemovalPreflight {
+  walletId: string;
+  draining: boolean;
+  archived: boolean;
+  activeSessions: number;
+  unrevealedCommits: number;
+  inFlightRounds: number;
+  claimableRounds: number;
+  openNonces: number;
+  wensatWarmingAtoms: string;
+  wensatActiveAtoms: string;
+  wensatPendingRewardBtcAtoms: string;
+  fcodDepositedAtoms: string;
+  fcodXfcodAtoms: string;
+  hasStaking: boolean;
+  activeTasks: number;
+  solLamports: string;
+  tokenCount: number;
+  canArchive: boolean;
+  canDelete: boolean;
+  blockingReasons: string[];
+  deleteBlockingReasons: string[];
+}
+
 export async function createNativeWallet(
   core: CoreRequestOnly,
   req: { name: string; role: WalletRole; rpcUrl: string },
   stepUpToken?: string,
-): Promise<{ wallet: SolanaWallet }> {
-  return core.request<{ wallet: SolanaWallet }>(
-    "wallets/create",
-    "POST",
-    req,
-    undefined,
-    stepUpHeaders(stepUpToken),
-  );
+): Promise<{ wallet: SolanaWallet; miningActivationPending?: boolean }> {
+  return core.request<{
+    wallet: SolanaWallet;
+    miningActivationPending?: boolean;
+  }>("wallets/create", "POST", req, undefined, stepUpHeaders(stepUpToken));
 }
 
 export async function attachExternalWallet(
@@ -586,8 +609,11 @@ export async function attachExternalWallet(
     publicKey: string;
     rpcUrl: string;
   },
-): Promise<{ wallet: SolanaWallet }> {
-  return core.request<{ wallet: SolanaWallet }>("wallets/attach", "POST", req);
+): Promise<{ wallet: SolanaWallet; miningActivationPending?: boolean }> {
+  return core.request<{
+    wallet: SolanaWallet;
+    miningActivationPending?: boolean;
+  }>("wallets/attach", "POST", req);
 }
 
 export async function updateWalletPolicy(
@@ -793,13 +819,66 @@ export async function reconcileWalletLedger(
   );
 }
 
+export async function fetchWalletRemovalPreflight(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<{ preflight: WalletRemovalPreflight }> {
+  return core.request<{ preflight: WalletRemovalPreflight }>(
+    `wallets/${encodeURIComponent(walletId)}/removal-preflight`,
+    "GET",
+  );
+}
+
+export async function drainWallet(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<{
+  wallet: SolanaWallet;
+  stoppedSessions: number;
+  pausedTasks: number;
+  preflight: WalletRemovalPreflight;
+}> {
+  return core.request<{
+    wallet: SolanaWallet;
+    stoppedSessions: number;
+    pausedTasks: number;
+    preflight: WalletRemovalPreflight;
+  }>(`wallets/${encodeURIComponent(walletId)}/drain`, "POST", {});
+}
+
+export async function archiveWallet(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<{ wallet: SolanaWallet; preflight: WalletRemovalPreflight }> {
+  return core.request<{
+    wallet: SolanaWallet;
+    preflight: WalletRemovalPreflight;
+  }>(`wallets/${encodeURIComponent(walletId)}/archive`, "POST", {});
+}
+
+export async function unarchiveWallet(
+  core: CoreRequestOnly,
+  walletId: string,
+  stepUpToken?: string,
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
+    `wallets/${encodeURIComponent(walletId)}/unarchive`,
+    "POST",
+    {},
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
 export async function deleteWallet(
   core: CoreRequestOnly,
   walletId: string,
   stepUpToken?: string,
+  ackFundedDelete = false,
 ): Promise<{ deleted: boolean; id: string }> {
+  const qs = ackFundedDelete ? "?ackFundedDelete=true" : "";
   return core.request<{ deleted: boolean; id: string }>(
-    `wallets/${encodeURIComponent(walletId)}`,
+    `wallets/${encodeURIComponent(walletId)}${qs}`,
     "DELETE",
     undefined,
     undefined,

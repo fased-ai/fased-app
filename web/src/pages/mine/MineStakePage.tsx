@@ -319,6 +319,8 @@ export interface MineStakePageProps {
   onRefreshStaking?: () => void;
   onAddWallet?: () => void;
   onNavigateMine?: () => void;
+  autoStakeWensat?: boolean;
+  onToggleAutoStakeWensat?: (next: boolean) => void;
 }
 
 export function MineStakePage({
@@ -345,6 +347,8 @@ export function MineStakePage({
   onRefreshStaking,
   onAddWallet,
   onNavigateMine,
+  autoStakeWensat = false,
+  onToggleAutoStakeWensat,
 }: MineStakePageProps) {
   const { t } = useUI();
   const [activeAsset, setActiveAssetState] = useState<"wensat" | "fcod">(
@@ -2023,6 +2027,23 @@ export function MineStakePage({
                     </div>
                   )}
                 </dl>
+                {hasWallet && mode === "stake" && onToggleAutoStakeWensat && (
+                  <button
+                    type="button"
+                    className="wrx-dp-toggle-row mine-stake-autostake-row"
+                    role="switch"
+                    aria-checked={Boolean(autoStakeWensat)}
+                    disabled={busy}
+                    title="Automatically stake claimed WENSAT >= 1.0; unstake stays manual"
+                    onClick={() => onToggleAutoStakeWensat(!autoStakeWensat)}
+                  >
+                    <span>{t("Auto-stake claimed WENSAT")}</span>
+                    <span
+                      className={`wrx-dp-switch${autoStakeWensat ? " is-on" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                )}
                 {hasWallet &&
                   mode === "stake" &&
                   unclaimedSatAtoms >= minStakeAtoms &&

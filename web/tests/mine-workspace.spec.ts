@@ -1,8 +1,15 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:http";
+import { join } from "node:path";
+import { openOwnerSetup } from "../../scripts/fixture-owner-setup.mjs";
 import { auditPageAccessibility } from "./helpers/a11y-audit.ts";
 import {
+  dir,
+  fixturePassword,
   installCoreFixture,
   ownedFixtureOrigins,
+  revealControl,
   start,
   stop,
   url,
@@ -630,15 +637,48 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   if ((await walletPill.count()) > 0) {
     await walletPill.click();
+    const walletMenu = page.getByRole("menu", {
+      name: "Mining wallets",
+      exact: true,
+    });
+    await expect(walletMenu).toBeVisible();
+    await walletMenu
+      .getByRole("menuitem", { name: "Limits", exact: true })
+      .click();
+    const limitsDialog = page.getByRole("dialog", {
+      name: "Mining Wallet Limits",
+    });
+    await expect(limitsDialog).toBeVisible();
+    await expect(limitsDialog.getByLabel("Max SOL / Round")).toBeVisible();
+    await expect(limitsDialog.getByLabel("Max SOL / Day")).toBeVisible();
     await expect(
-      page.getByRole("heading", {
-        name: "Mining Wallet & Policy",
+      limitsDialog.getByRole("button", {
+        name: "Open in Wallets",
         exact: true,
       }),
     ).toBeVisible();
     await expect(
-      page.getByText(/Auto-stake newly claimed WENSAT/),
+      limitsDialog.getByRole("button", { name: "Save Limits", exact: true }),
     ).toBeVisible();
+    await expect(limitsDialog.getByText(/Active Mining Wallet/)).toHaveCount(0);
+    await expect(
+      limitsDialog.getByText(/Auto-claim settled rewards/),
+    ).toHaveCount(0);
+    await expect(
+      limitsDialog.getByText(/Auto-stake newly claimed WENSAT/),
+    ).toHaveCount(0);
+    await expect(limitsDialog.getByText(/Backup round settlement/)).toHaveCount(
+      0,
+    );
+    await expect(limitsDialog.getByText(/Enable Mainnet mining/)).toHaveCount(
+      0,
+    );
+    await expect(limitsDialog.getByText(/Devnet Program Profile/)).toHaveCount(
+      0,
+    );
+    await expect(
+      limitsDialog.getByRole("button", { name: "Test RPC" }),
+    ).toHaveCount(0);
     await page.getByRole("button", { name: "Close dialog" }).click();
   }
 
@@ -712,4 +752,289 @@ test("Sovereign 3-Stage Mining Lifecycle (#mine): Stop & Reconcile -> Stage 0 Ac
   expect(errors, "zero console/page errors during lifecycle toggle").toEqual(
     [],
   );
+});
+
+async function startDevnetRpcStub(): Promise<{
+  baseUrl: string;
+  close: () => Promise<void>;
+}> {
+  const srv = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      let rpc: { id?: unknown; method?: string } = {};
+      try {
+        rpc = JSON.parse(body || "{}");
+      } catch {
+        rpc = {};
+      }
+      let result: unknown = null;
+      switch (rpc.method) {
+        case "getGenesisHash":
+          result = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+          break;
+        case "getSlot":
+          result = 380000000;
+          break;
+        case "getBalance":
+          result = { context: { slot: 380000000 }, value: 0 };
+          break;
+        case "getTokenAccountsByOwner":
+          result = { context: { slot: 380000000 }, value: [] };
+          break;
+        case "getLatestBlockhash":
+          result = {
+            context: { slot: 380000000 },
+            value: {
+              blockhash: "11111111111111111111111111111111",
+              lastValidBlockHeight: 380000100,
+            },
+          };
+          break;
+        case "getRecentPrioritizationFees":
+        case "getSignaturesForAddress":
+          result = [];
+          break;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? 1, result }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = srv.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  ownedFixtureOrigins.add(baseUrl);
+  return {
+    baseUrl,
+    close: () =>
+      new Promise<void>((resolve) => {
+        srv.close(() => resolve());
+      }),
+  };
+}
+
+async function completeMineStepUpIfOpen(page: Page) {
+  const stepUpInput = page.getByLabel("Owner Password", { exact: true });
+  try {
+    await stepUpInput.waitFor({ state: "visible", timeout: 2500 });
+  } catch {
+    return;
+  }
+  await stepUpInput.fill(fixturePassword);
+  await page.getByRole("button", { name: "Verify & Execute" }).click();
+}
+
+test("Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal enforcing bounded_auto, and Stake auto-stake switch", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Desktop wallet popover & stake flow");
+  test.setTimeout(90000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", true);
+  const rpcStub = await startDevnetRpcStub();
+  try {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => {
+      if (m.type() === "error" && !m.text().includes("403 (Forbidden)")) {
+        errors.push(m.text());
+      }
+    });
+
+    await page.goto(url);
+    const claim = JSON.parse(
+      await readFile(join(dir, "claim-code.json"), "utf8"),
+    );
+    await openOwnerSetup(page, claim.code);
+    await revealControl(page, page.getByLabel("Create owner password"), "");
+    await page.getByLabel("Create owner password").fill(fixturePassword);
+    await page.getByRole("button", { name: "Claim workspace" }).click();
+    await expect(
+      page.getByRole("button", { name: "Sign out", exact: true }),
+    ).toBeVisible();
+
+    await page.goto(`${url}/#mine`);
+    const token = await page.evaluate(() =>
+      sessionStorage.getItem("fased.core.session.v1"),
+    );
+    expect(token).toBeTruthy();
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      Origin: url,
+    };
+    const authState = (await (
+      await page.request.get(`${url}/api/v1/auth/state`, {
+        headers: authHeaders,
+      })
+    ).json()) as { csrfToken: string };
+    const mutHeaders = {
+      ...authHeaders,
+      "X-CSRF-Token": authState.csrfToken,
+    };
+
+    // Seed first mining wallet -> unified popover must work identically with 1 wallet.
+    const createA = await page.request.post(`${url}/api/v1/wallets/create`, {
+      headers: mutHeaders,
+      data: {
+        name: "Alpha Miner",
+        role: "mining",
+        rpcUrl: `${rpcStub.baseUrl}/devnet`,
+      },
+    });
+    expect(
+      createA.ok(),
+      `createA ${createA.status()}: ${await createA.text()}`,
+    ).toBe(true);
+    const bodyA = (await createA.json()) as {
+      wallet: { id: string };
+      miningActivationPending?: boolean;
+    };
+    expect(bodyA.miningActivationPending).toBe(true);
+
+    await page.getByRole("button", { name: "Refresh round telemetry" }).click();
+    const walletPill = page.getByRole("button", {
+      name: "Mining wallet",
+      exact: true,
+    });
+    await expect(walletPill).toBeVisible();
+    await expect(walletPill).toContainText("Alpha Miner");
+
+    // Open unified popover with 1 wallet
+    await walletPill.click();
+    const menu1 = page.getByRole("menu", {
+      name: "Mining wallets",
+      exact: true,
+    });
+    await expect(menu1).toBeVisible();
+    await expect(
+      menu1.getByRole("menuitemradio", { name: /Alpha Miner/ }),
+    ).toBeVisible();
+    await expect(
+      menu1.getByRole("menuitem", { name: "+ Add Mining Wallet", exact: true }),
+    ).toBeVisible();
+    await expect(
+      menu1.getByRole("menuitem", { name: "Open in Wallets", exact: true }),
+    ).toBeVisible();
+    await menu1.getByRole("menuitem", { name: "Limits", exact: true }).click();
+
+    const limitsDialog = page.getByRole("dialog", {
+      name: "Mining Wallet Limits",
+    });
+    await expect(limitsDialog).toBeVisible();
+    await expect(limitsDialog.getByText(/Alpha Miner/)).toBeVisible();
+    await expect(limitsDialog.getByText(/Active Mining Wallet/)).toHaveCount(0);
+    await expect(
+      limitsDialog.getByText(/Auto-claim settled rewards/),
+    ).toHaveCount(0);
+    await expect(
+      limitsDialog.getByText(/Auto-stake newly claimed WENSAT/),
+    ).toHaveCount(0);
+    await expect(limitsDialog.getByText(/Backup round settlement/)).toHaveCount(
+      0,
+    );
+    await expect(limitsDialog.getByText(/Enable Mainnet mining/)).toHaveCount(
+      0,
+    );
+    await expect(limitsDialog.getByText(/Devnet Program Profile/)).toHaveCount(
+      0,
+    );
+    await expect(
+      limitsDialog.getByRole("button", { name: "Test RPC" }),
+    ).toHaveCount(0);
+    await expect(
+      limitsDialog.getByRole("button", { name: "Stop Mining" }),
+    ).toHaveCount(0);
+
+    await limitsDialog.getByLabel("Max SOL / Round").fill("0.25");
+    await limitsDialog.getByLabel("Max SOL / Day").fill("2.5");
+    await limitsDialog
+      .getByRole("button", { name: "Save Limits", exact: true })
+      .click();
+    await completeMineStepUpIfOpen(page);
+    await expect(limitsDialog).not.toBeVisible();
+
+    // Verify Save Limits automatically activated bounded_auto + autoConfirmManual + autoClaim.
+    const walletsAfterA = await (
+      await page.request.get(`${url}/api/v1/wallets`, { headers: authHeaders })
+    ).json();
+    const alphaSaved = walletsAfterA.wallets.find(
+      (w: { id: string }) => w.id === bodyA.wallet.id,
+    );
+    expect(alphaSaved.policy.approvalMode).toBe("bounded_auto");
+    expect(alphaSaved.policy.autoConfirmManual).toBe(true);
+    expect(alphaSaved.policy.mining.autoClaim).toBe(true);
+    expect(alphaSaved.policy.mining.maxSolPerRoundLamports).toBe("250000000");
+
+    // Seed second mining wallet and verify clean switching + Stake auto-stake toggle.
+    const createB = await page.request.post(`${url}/api/v1/wallets/create`, {
+      headers: mutHeaders,
+      data: {
+        name: "Beta Miner",
+        role: "mining",
+        rpcUrl: `${rpcStub.baseUrl}/devnet`,
+      },
+    });
+    expect(
+      createB.ok(),
+      `createB ${createB.status()}: ${await createB.text()}`,
+    ).toBe(true);
+    const bodyB = (await createB.json()) as { wallet: { id: string } };
+
+    await page.getByRole("button", { name: "Refresh round telemetry" }).click();
+    await walletPill.click();
+    const menu2 = page.getByRole("menu", {
+      name: "Mining wallets",
+      exact: true,
+    });
+    await expect(
+      menu2.getByRole("menuitemradio", { name: /Beta Miner/ }),
+    ).toBeVisible();
+    await menu2.getByRole("menuitemradio", { name: /Beta Miner/ }).click();
+    await expect(walletPill).toContainText("Beta Miner");
+
+    // Opening Limits after switching shows Beta Miner's default 0.5 SOL limit (not Alpha's 0.25).
+    await walletPill.click();
+    await page
+      .getByRole("menu", { name: "Mining wallets", exact: true })
+      .getByRole("menuitem", { name: "Limits", exact: true })
+      .click();
+    await expect(limitsDialog.getByLabel("Max SOL / Round")).toHaveValue(
+      "0.50",
+    );
+    await limitsDialog.getByRole("button", { name: "Close dialog" }).click();
+
+    // Verify Auto-stake claimed WENSAT lives in #mine -> Stake and persists on Beta Miner.
+    await page
+      .getByRole("navigation", { name: "Mining workspace tabs", exact: true })
+      .getByRole("button", { name: "Stake", exact: true })
+      .click();
+    const autoStakeSwitch = page.getByRole("switch", {
+      name: /Auto-stake claimed WENSAT/,
+    });
+    await expect(autoStakeSwitch).toBeVisible();
+    await expect(autoStakeSwitch).toHaveAttribute("aria-checked", "false");
+    await autoStakeSwitch.click();
+    await completeMineStepUpIfOpen(page);
+    await expect(autoStakeSwitch).toHaveAttribute("aria-checked", "true");
+
+    const walletsAfterB = await (
+      await page.request.get(`${url}/api/v1/wallets`, { headers: authHeaders })
+    ).json();
+    const betaSaved = walletsAfterB.wallets.find(
+      (w: { id: string }) => w.id === bodyB.wallet.id,
+    );
+    expect(betaSaved.policy.mining.autoStakeWensat).toBe(true);
+    expect(betaSaved.policy.approvalMode).toBe("bounded_auto");
+    expect(errors, "zero console/page errors in Wave B test").toEqual([]);
+  } finally {
+    await rpcStub.close();
+  }
 });
