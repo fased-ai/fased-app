@@ -4,6 +4,7 @@ import { mapWithConcurrency } from "../lib/rpc-pace";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
+import { StatusDotRail } from "../components/StatusDotRail";
 import { Globe2, LockKeyhole, Plus, Wallet } from "../icons";
 import { setTradeSolanaHandoff } from "../trade-engine";
 import {
@@ -740,18 +741,40 @@ export function WalletsWorkspace() {
         <WorkspaceTelemetry
           left={
             <>
-              <span className="wt-tbar-item">
-                <i
-                  className={`wt-tbar-dot ${defaultRpc?.configured ? "" : "is-muted"}`}
-                  aria-hidden="true"
-                />
-                {t("Solana RPC")}{" "}
-                <b>
-                  {defaultRpc?.configured
-                    ? rpcProviderLabel(defaultRpc.host)
-                    : t("Not configured")}
-                </b>
-              </span>
+              <StatusDotRail
+                items={[
+                  {
+                    id: "signer",
+                    label: t("Signer"),
+                    tone: vaultLocked
+                      ? "warn"
+                      : core.capabilities?.walletSigner
+                        ? "ok"
+                        : "muted",
+                    tooltip: `${t("Signer")} · ${
+                      vaultLocked
+                        ? t("Vault locked")
+                        : core.capabilities?.walletSigner
+                          ? t("Signer ready")
+                          : t("Read-only")
+                    }`,
+                    alertText: vaultLocked ? t("Vault locked") : undefined,
+                  },
+                  {
+                    id: "solana-rpc",
+                    label: t("Solana RPC"),
+                    tone: defaultRpc?.configured ? "ok" : "warn",
+                    tooltip: `${t("Solana RPC")} · ${
+                      defaultRpc?.configured
+                        ? rpcProviderLabel(defaultRpc.host)
+                        : t("Not configured")
+                    }`,
+                    alertText: defaultRpc?.configured
+                      ? undefined
+                      : t("RPC unconfigured"),
+                  },
+                ]}
+              />
               <span className="wt-tbar-item f-mono">
                 {t("Wallets")} <b>{wallets.length}</b>
               </span>

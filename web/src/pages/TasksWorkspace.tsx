@@ -28,6 +28,7 @@ import {
 import { EventTriggersPanel } from "../components/automation/EventTriggersPanel";
 import { Dialog } from "../components/shared";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
+import { StatusDotRail } from "../components/StatusDotRail";
 import { mapWithConcurrency } from "../lib/rpc-pace";
 import { StepUpModal } from "../components/wallets/StepUpModal";
 import { Layers, Plus, RefreshCw, Settings, Shield } from "../icons";
@@ -1235,13 +1236,27 @@ export function TasksWorkspace() {
       <WorkspaceTelemetry
         left={
           <>
-            <span className="wt-tbar-item">
-              <i
-                className={`wt-tbar-dot ${autoHalted ? "is-danger" : autoPaused ? "is-warn" : ""}`}
-                aria-hidden="true"
-              />
-              <b>{autoHalted || autoPaused ? t("Paused") : t("Active")}</b>
-            </span>
+            <StatusDotRail
+              items={[
+                {
+                  id: "automation",
+                  label: t("Automation"),
+                  tone: autoHalted ? "danger" : autoPaused ? "warn" : "ok",
+                  tooltip: `${t("Automation")} · ${
+                    autoHalted
+                      ? t("Halted")
+                      : autoPaused
+                        ? t("Paused")
+                        : t("Active")
+                  }`,
+                  alertText: autoHalted
+                    ? t("Halted")
+                    : autoPaused
+                      ? t("Paused")
+                      : undefined,
+                },
+              ]}
+            />
             <span className="wt-tbar-item f-mono">
               <b>
                 {metrics.active}/{metrics.total}

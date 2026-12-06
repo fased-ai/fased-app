@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ShellFooterVersion } from "./components/ShellFooterVersion";
 import { ShellNavigation } from "./components/ShellNavigation";
+import { StatusDotRail, type StatusDotItem } from "./components/StatusDotRail";
 import { UIProvider, useUI } from "./ui-preferences";
 import { Check, X } from "./icons";
 import {
@@ -71,7 +72,7 @@ function WorkspaceToast() {
 
 function WorkspaceShell() {
   const { t, resolvedTheme } = useUI();
-  const { core, section } = useWorkspace();
+  const { core, section, openSettingsModal } = useWorkspace();
   const { setLeftEl, setRightEl } = useWorkspaceTelemetrySlots();
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
@@ -203,24 +204,34 @@ function WorkspaceShell() {
           </main>
           <footer className="shell-footer" aria-label={t("Status")}>
             <div className="shell-footer-left">
-              <span className="shell-footer-meta">
-                <i
-                  className={`shell-status-dot ${!online ? "is-offline" : core.mode === "ready" ? "is-live" : "is-warn"}`}
-                  data-ready={
-                    online && core.mode === "ready" ? "true" : "false"
-                  }
-                  aria-hidden="true"
-                />
-                <span>
-                  {t(
-                    !online
-                      ? "Offline"
-                      : core.mode === "ready"
-                        ? "Live"
-                        : "Preview",
-                  )}
-                </span>
-              </span>
+              <StatusDotRail
+                items={
+                  [
+                    {
+                      id: "core",
+                      label: t("Core"),
+                      tone:
+                        !online || core.mode === "error"
+                          ? "danger"
+                          : core.mode === "ready"
+                            ? "ok"
+                            : "warn",
+                      tooltip: !online
+                        ? `${t("Core")} · ${t("Offline")}`
+                        : core.mode === "ready"
+                          ? `${t("Core")} · ${t(core.connection?.location === "remote" ? "Remote" : "Local")} ${t("Connected")}`
+                          : `${t("Core")} · ${t("Preview")}`,
+                      alertText:
+                        !online || core.mode === "error"
+                          ? t("Offline")
+                          : core.mode !== "ready"
+                            ? t("Preview")
+                            : undefined,
+                      onClick: () => openSettingsModal("instance"),
+                    },
+                  ] satisfies StatusDotItem[]
+                }
+              />
               <div className="shell-footer-slot" ref={setLeftEl} />
             </div>
             <div className="shell-footer-right">

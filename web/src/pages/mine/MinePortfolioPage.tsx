@@ -133,6 +133,7 @@ export interface MinePortfolioPageProps {
   wallet: SolanaWallet | undefined;
   cluster?: string;
   online?: boolean;
+  statusRail?: React.ReactNode;
   busy: boolean;
   claimProgress?: { current: number; total: number } | null;
   onClaimAsset?: (
@@ -921,6 +922,7 @@ export function MinePortfolioPage({
   wallet,
   cluster = "devnet",
   online = true,
+  statusRail,
   busy,
   claimProgress = null,
   onClaimAsset,
@@ -3846,10 +3848,20 @@ export function MinePortfolioPage({
         role="region"
         aria-label="Portfolio status bar"
       >
-        <span className="wrx-tel-item">
-          <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? t("Live") : t("Offline")}
-        </span>
+        {statusRail ?? (
+          <span
+            className="wt-status-dot-item"
+            title={online ? t("Connected") : t("Offline")}
+          >
+            <i
+              className={`wt-status-dot ${online ? "is-ok" : "is-warn"}`}
+              aria-hidden="true"
+            />
+            {!online ? (
+              <span className="wt-status-dot-alert">{t("Offline")}</span>
+            ) : null}
+          </span>
+        )}
         <span className="wrx-tel-item">
           {pastRounds.length} {pastRounds.length === 1 ? "round" : "rounds"}
         </span>

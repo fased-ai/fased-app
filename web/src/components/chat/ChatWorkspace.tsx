@@ -33,6 +33,7 @@ import {
 import { ConnectAgentModal } from "../ConnectAgentModal";
 import { Dialog } from "../shared";
 import { WorkspaceTelemetry } from "../WorkspaceTelemetry";
+import { StatusDotRail } from "../StatusDotRail";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageList, MarkdownMessage } from "./ChatMessageList";
 import "./chat.css";
@@ -1038,11 +1039,20 @@ function ChatWorkspaceInner({
       <WorkspaceTelemetry
         left={
           <>
+            <StatusDotRail
+              items={[
+                {
+                  id: "ai",
+                  label: t("AI Provider"),
+                  tone: v2.streaming ? "warn" : "ok",
+                  tooltip: `${t("AI Provider")} · ${profile.name} (${
+                    v2.streaming ? t("Streaming") : t("Ready")
+                  })`,
+                  onClick: () => openSettingsModal("providers"),
+                },
+              ]}
+            />
             <span className="wt-tbar-item">
-              <i
-                className={`wt-tbar-dot ${v2.streaming ? "is-warn" : ""}`}
-                aria-hidden="true"
-              />
               <b>{profile.name}</b>
             </span>
             <span className="wt-tbar-item">{modelSummaryLabel}</span>

@@ -232,6 +232,7 @@ export interface MineFcodStakingPanelProps {
   cluster: string;
   selectedWalletId: string;
   online: boolean;
+  statusRail?: ReactNode;
   mainnetLocked: boolean;
   busy: boolean;
   error?: string;
@@ -247,6 +248,7 @@ export function MineFcodStakingPanel({
   cluster,
   selectedWalletId,
   online,
+  statusRail,
   mainnetLocked,
   busy,
   error = "",
@@ -1730,12 +1732,28 @@ export function MineFcodStakingPanel({
         role="region"
         aria-label="FCOD staking status bar"
       >
-        <span className="wrx-tel-item">
-          <i
-            className={`wrx-tel-dot ${configured && online ? "is-ok" : "is-warn"}`}
-          />
-          {configured ? (online ? t("Live") : t("Offline")) : t("Preview")}
-        </span>
+        {statusRail ?? (
+          <span
+            className="wt-status-dot-item"
+            title={
+              configured
+                ? online
+                  ? t("Connected")
+                  : t("Offline")
+                : t("Preview")
+            }
+          >
+            <i
+              className={`wt-status-dot ${configured && online ? "is-ok" : "is-warn"}`}
+              aria-hidden="true"
+            />
+            {!configured ? (
+              <span className="wt-status-dot-alert">{t("Preview")}</span>
+            ) : !online ? (
+              <span className="wt-status-dot-alert">{t("Offline")}</span>
+            ) : null}
+          </span>
+        )}
         <span className="wrx-tel-item">
           {t("Pooled")}{" "}
           {configured ? `${formatCompactNum(totalPooledFcod)} FCOD` : "—"}

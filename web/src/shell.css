@@ -287,6 +287,12 @@
   background: var(--wt-raised-2);
   color: var(--wt-text);
 }
+.wt .shell-instance[data-status="offline"] {
+  color: var(--wt-danger);
+}
+.wt .shell-instance[data-status="preview"] {
+  color: var(--wt-warn);
+}
 .wt button.shell-autolock {
   display: inline-flex;
   align-items: center;
@@ -388,6 +394,7 @@
   opacity: 1;
   visibility: visible;
 }
+.wt .shell-header .shell-tools > button.shell-instance::after,
 .wt .shell-header .shell-tools > button:last-child::after,
 .wt .agent-header-actions > button[data-tooltip]:last-child::after {
   left: auto;
@@ -820,6 +827,68 @@
 }
 .wt .wt-tbar-dot.is-muted {
   background: var(--wt-muted);
+}
+.wt .wt-status-rail {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.wt .wt-status-dot-btn,
+.wt .wt-status-dot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 14px;
+  height: 20px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+.wt .wt-status-dot-btn {
+  cursor: pointer;
+}
+.wt .wt-status-dot-btn:hover,
+.wt .wt-status-dot-item:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+.wt .wt-status-dot-btn.is-alert,
+.wt .wt-status-dot-item.is-alert {
+  padding: 0 5px;
+}
+.wt .wt-status-dot-btn.is-alert.is-warn,
+.wt .wt-status-dot-item.is-alert.is-warn {
+  color: var(--wt-warn);
+}
+.wt .wt-status-dot-btn.is-alert.is-danger,
+.wt .wt-status-dot-item.is-alert.is-danger {
+  color: var(--wt-danger);
+}
+.wt .wt-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--wt-ok-fill);
+  flex: none;
+}
+.wt .wt-status-dot.is-warn {
+  background: var(--wt-warn-fill);
+}
+.wt .wt-status-dot.is-danger {
+  background: var(--wt-danger-fill);
+}
+.wt .wt-status-dot.is-muted {
+  background: var(--wt-muted);
+}
+.wt .wt-status-dot-alert {
+  line-height: 1;
 }
 .wt .shell-footer-meta {
   display: inline-flex;
