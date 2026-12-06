@@ -568,15 +568,15 @@ type PortfolioResponse struct {
 	VestedSatAtoms       uint64                       `json:"vestedSatAtoms,string,omitempty"`
 	ClaimableBtcAtoms    uint64                       `json:"claimableBtcAtoms,string,omitempty"`
 	VestingProgressPct   float64                      `json:"vestingProgressPct"`
-	VestingEndsAt      int64                        `json:"vestingEndsAt"`
-	ClaimItems         []ClaimableRoundItem         `json:"claimItems"`
-	SettledItems       []ClaimableRoundItem         `json:"settledItems,omitempty"`
-	ArchivedRounds     []ArchivedWalletRound        `json:"archivedRounds,omitempty"`
-	JournalNotes       map[uint64]JournalNoteRecord `json:"journalNotes,omitempty"`
-	History            []EntryHistoryItem           `json:"history"`
-	Sessions           []SessionRecord              `json:"sessions"`
-	Source             string                       `json:"source"`
-	ObservedAt         int64                        `json:"observedAt"`
+	VestingEndsAt        int64                        `json:"vestingEndsAt"`
+	ClaimItems           []ClaimableRoundItem         `json:"claimItems"`
+	SettledItems         []ClaimableRoundItem         `json:"settledItems,omitempty"`
+	ArchivedRounds       []ArchivedWalletRound        `json:"archivedRounds,omitempty"`
+	JournalNotes         map[uint64]JournalNoteRecord `json:"journalNotes,omitempty"`
+	History              []EntryHistoryItem           `json:"history"`
+	Sessions             []SessionRecord              `json:"sessions"`
+	Source               string                       `json:"source"`
+	ObservedAt           int64                        `json:"observedAt"`
 }
 
 // StakingOverviewResponse aggregates protocol WEN mining staking + user StakePosition.
