@@ -191,12 +191,28 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 		lockedDown = true
 	}
 
+	openURL := "https://" + st.Self.DNSName
+	if !*noServe {
+		if pairURL := issueHardenedFirstRunPairURL(ctx, binPath, absData); pairURL != "" {
+			openURL = pairURL
+		}
+	}
 	if lockedDown {
-		fmt.Fprintf(out, "\nFased is ready and locked down!\n  Open: https://%s\n", st.Self.DNSName)
+		fmt.Fprintf(out, "\nFased is ready and locked down!\n")
+		if strings.Contains(openURL, "#pair=") {
+			fmt.Fprintf(out, "  Open (1-click setup link, valid 30m): %s\n", openURL)
+		} else {
+			fmt.Fprintf(out, "  Open: %s\n", openURL)
+		}
 		fmt.Fprintln(out, "  All unsolicited public inbound ports (including public SSH port 22) are now closed; only your Tailscale devices can connect.")
-		fmt.Fprintln(out, "  Open that URL on any device signed into your Tailscale account to set your owner password and passkey (your VPS provider web console stays available as an emergency fallback).")
+		fmt.Fprintln(out, "  Open that link on any device signed into your Tailscale account to pair and set your owner password and passkey (your VPS provider web console stays available as an emergency fallback).")
 	} else {
-		fmt.Fprintf(out, "\nFased is ready!\n  Open: https://%s\n", st.Self.DNSName)
+		fmt.Fprintf(out, "\nFased is ready!\n")
+		if strings.Contains(openURL, "#pair=") {
+			fmt.Fprintf(out, "  Open (1-click setup link, valid 30m): %s\n", openURL)
+		} else {
+			fmt.Fprintf(out, "  Open: %s\n", openURL)
+		}
 		if *keepPublicSSH {
 			fmt.Fprintln(out, "  Public SSH was kept open (--keep-public-ssh). Lock public ports anytime with: sudo fased server firewall --lock-public")
 		} else {
@@ -204,6 +220,40 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func parseIssuedPairURL(raw []byte) string {
+	var parsed struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return ""
+	}
+	u := strings.TrimSpace(parsed.URL)
+	if !strings.HasPrefix(u, "https://") || !strings.Contains(u, "#pair=") {
+		return ""
+	}
+	return u
+}
+
+func issueHardenedFirstRunPairURL(ctx context.Context, binPath, dataDir string) string {
+	pairArgs := []string{binPath, "pair", "--data-dir", dataDir, "--no-qr", "--ttl", "30m", "--json"}
+	var cmd *exec.Cmd
+	if runuser := resolveSystemTool("runuser"); filepath.IsAbs(runuser) {
+		if _, err := os.Stat(runuser); err == nil {
+			args := append([]string{"-u", "fased-app", "--"}, pairArgs...)
+			cmd = exec.CommandContext(ctx, runuser, args...)
+		}
+	}
+	if cmd == nil {
+		args := append([]string{"-u", "fased-app"}, pairArgs...)
+		cmd = exec.CommandContext(ctx, resolveSystemTool("sudo"), args...)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return parseIssuedPairURL(out)
 }
 
 func readLocalTailscaleStatus(ctx context.Context) (tailscaleCLIStatus, error) {
