@@ -321,15 +321,31 @@ func (h *HTTPHandler) enrollSignerOwnerAuth(ctx context.Context, cs custody.Back
 		return nil
 	}
 	has, err := cs.HasOwnerAuth(ctx)
-	if err != nil || has {
+	if err != nil {
 		return err
+	}
+	if has {
+		h.store.clearCustodyBootstrapToken()
+		return nil
 	}
 	if h.localSignerOwnerEnrollAllowed() {
 		if ownerClient, oErr := h.store.custodyOwnerBackend(); oErr == nil && ownerClient != nil {
-			return ownerClient.ConfigureOwnerAuth(ctx, password)
+			if err := ownerClient.ConfigureOwnerAuth(ctx, password); err != nil {
+				return err
+			}
+			h.store.clearCustodyBootstrapToken()
+			return nil
 		}
 	}
-	return cs.ConfigureOwnerAuth(ctx, password)
+	enrollCtx := ctx
+	if tok := h.store.custodyBootstrapToken(); tok != "" {
+		enrollCtx = custody.WithOwnerBootstrapToken(ctx, tok)
+	}
+	if err := cs.ConfigureOwnerAuth(enrollCtx, password); err != nil {
+		return err
+	}
+	h.store.clearCustodyBootstrapToken()
+	return nil
 }
 
 func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +370,48 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
 		return
 	}
+	hasPW, err := h.store.hasPassword(r.Context())
+	if err != nil {
+		writeError(w, 500, "auth state unavailable")
+		return
+	}
+	if hasPW {
+		writeError(w, 409, "owner password is already configured")
+		return
+	}
+	if h.instanceLocation == "remote" {
+		if !validPassword(req.Password) {
+			writeError(w, 400, "use a password of at least 12 characters and at most 1024 bytes")
+			return
+		}
+	} else if !validLocalPassword(req.Password) {
+		writeError(w, 400, "use a password of at least 6 characters and at most 1024 bytes")
+		return
+	}
+	// Mirror independent Argon2id owner verifier into fased-signer before committing Core password.
+	if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+		if cfgErr := h.enrollSignerOwnerAuth(r.Context(), cs, req.Password); cfgErr != nil {
+			if h.instanceLocation == "remote" {
+				if errors.Is(cfgErr, custody.ErrOwnerAuthRequired) {
+					writeAuthCodeError(w, 409, "Signer owner password is not enrolled yet; check server bootstrap setup.", "signer_owner_auth_unenrolled")
+					return
+				}
+				if strings.Contains(cfgErr.Error(), "at least") {
+					writeError(w, 400, cfgErr.Error())
+					return
+				}
+				writeError(w, 500, "failed to enroll signer owner authorization")
+				return
+			}
+			if !errors.Is(cfgErr, custody.ErrOwnerAuthRequired) && !strings.Contains(cfgErr.Error(), "at least") {
+				writeError(w, 500, "failed to enroll signer owner authorization")
+				return
+			}
+		}
+	} else if cErr != nil && h.instanceLocation == "remote" {
+		writeError(w, 500, "custody signer unavailable for owner password enrollment")
+		return
+	}
 	if err := h.store.setLocalOwnerPasswordKeeping(r.Context(), req.Password, tokenHash(token)); err != nil {
 		if errors.Is(err, ErrClaimed) {
 			writeError(w, 409, "owner password is already configured")
@@ -364,17 +422,6 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	h.clearStepUpForSession(token)
 	h.closeStreamsExceptSessionHash(tokenHash(token))
-	// Mirror independent Argon2id owner verifier into fased-signer whenever custody backend is reachable.
-	if validLocalPassword(req.Password) {
-		if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
-			if cfgErr := h.enrollSignerOwnerAuth(r.Context(), cs, req.Password); cfgErr != nil &&
-				!errors.Is(cfgErr, custody.ErrOwnerAuthRequired) &&
-				!strings.Contains(cfgErr.Error(), "at least") {
-				writeError(w, 500, "failed to enroll signer owner authorization")
-				return
-			}
-		}
-	}
 	writeJSON(w, 200, map[string]any{"ok": true, "hasPassword": true})
 }
 

@@ -201,9 +201,13 @@ func (c *SocketClient) HasOwnerAuth(ctx context.Context) (bool, error) {
 }
 
 func (c *SocketClient) ConfigureOwnerAuth(ctx context.Context, password string) error {
-	return c.do(ctx, http.MethodPost, "/v1/owner/configure", map[string]string{
+	payload := map[string]string{
 		"password": password,
-	}, nil)
+	}
+	if tok := OwnerBootstrapTokenFromContext(ctx); tok != "" {
+		payload["bootstrapToken"] = tok
+	}
+	return c.do(ctx, http.MethodPost, "/v1/owner/configure", payload, nil)
 }
 
 func (c *SocketClient) AuthorizeOwnerAction(ctx context.Context, password, action, walletID string) (string, time.Time, error) {

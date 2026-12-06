@@ -759,6 +759,15 @@ func (s *Server) ConfigureCustodyOwnerSocket(sockPath string) {
 	s.Store.ConfigureCustodyOwnerSocket(sockPath)
 }
 
+// ConfigureCustodyBootstrapTokenFile configures an optional 0600 one-time bootstrap
+// token file for initial hardened remote signer owner-password enrollment.
+func (s *Server) ConfigureCustodyBootstrapTokenFile(path string) {
+	if s == nil || s.Store == nil {
+		return
+	}
+	s.Store.ConfigureCustodyBootstrapTokenFile(path)
+}
+
 // ConfigureProxySharedSecret configures the shared secret checked against X-Fased-Proxy-Secret
 // on trusted loopback reverse-proxy remote ingress requests.
 func (s *Server) ConfigureProxySharedSecret(secret string) {

@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"os/user"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -18,7 +20,86 @@ import (
 	"github.com/fased-ai/fased-app/internal/core"
 )
 
+var pairHardenedReexec = execPairAsHardenedUser
+
+func hasDataDirFlag(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--data-dir" || a == "-data-dir" {
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+			return "", true
+		}
+		if strings.HasPrefix(a, "--data-dir=") {
+			return strings.TrimPrefix(a, "--data-dir="), true
+		}
+		if strings.HasPrefix(a, "-data-dir=") {
+			return strings.TrimPrefix(a, "-data-dir="), true
+		}
+	}
+	return "", false
+}
+
+func resolveHardenedPairDelegation(args []string) (dataDir string, childArgs []string, shouldDelegate bool) {
+	if runtime.GOOS != "linux" {
+		return "", nil, false
+	}
+	var cfg serverConfig
+	found := false
+	if hardenedServerConfigDir != "" {
+		if raw, err := readRootServerConfigBytes(filepath.Join(hardenedServerConfigDir, serverConfigFile)); err == nil {
+			if json.Unmarshal(raw, &cfg) == nil && cfg.Hardened && cfg.DataDir != "" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		if _, statErr := os.Stat(filepath.Join(hardenedDefaultSystemdDir, hardenedAppUnitName)); statErr == nil {
+			cfg = serverConfig{Hardened: true, DataDir: hardenedDefaultAppDataDir}
+			found = true
+		}
+	}
+	if !found {
+		return "", nil, false
+	}
+
+	flagDir, hasFlag := hasDataDirFlag(args)
+	if hasFlag {
+		absFlag, _ := filepath.Abs(flagDir)
+		absCfg, _ := filepath.Abs(cfg.DataDir)
+		if absFlag != absCfg {
+			return "", nil, false
+		}
+	}
+
+	sub := ""
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		rest = args[1:]
+	}
+	outArgs := []string{"pair"}
+	if sub != "" {
+		outArgs = append(outArgs, sub)
+	}
+	if !hasFlag {
+		outArgs = append(outArgs, "--data-dir", cfg.DataDir)
+	}
+	outArgs = append(outArgs, rest...)
+	return cfg.DataDir, outArgs, true
+}
+
 func pairCommand(args []string, out, errOut io.Writer) error {
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		if dataDir, childArgs, ok := resolveHardenedPairDelegation(args); ok {
+			exePath, exeErr := os.Executable()
+			if exeErr != nil {
+				return exeErr
+			}
+			return pairHardenedReexec(exePath, dataDir, childArgs, os.Stdin, out, errOut)
+		}
+	}
 	sub := "issue"
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {

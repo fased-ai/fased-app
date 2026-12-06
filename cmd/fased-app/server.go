@@ -917,17 +917,27 @@ func serverControlCommand(action string, args []string, defaultDataDir string, o
 	}
 	unitPath := ""
 	useHardened := *hardened
-	if raw, rErr := readServerConfigBytes(filepath.Join(absData, serverConfigFile)); rErr == nil {
-		var cfg serverConfig
-		if json.Unmarshal(raw, &cfg) == nil {
-			unitPath = cfg.UnitPath
-			if cfg.Hardened {
-				useHardened = true
-			}
-			if (strings.TrimSpace(*serviceManager) == "" || strings.EqualFold(*serviceManager, "auto")) && cfg.ServiceManager != "" {
-				if norm, nErr := normalizeServerServiceManager(cfg.ServiceManager); nErr == nil {
-					manager = norm
+	cfgCandidates := []string{}
+	if rootCfg := hardenedConfigPath(absData); rootCfg != filepath.Join(absData, serverConfigFile) {
+		cfgCandidates = append(cfgCandidates, rootCfg)
+	}
+	if !(runtime.GOOS == "linux" && os.Geteuid() == 0 && filepath.Clean(absData) == filepath.Clean(hardenedDefaultAppDataDir)) {
+		cfgCandidates = append(cfgCandidates, filepath.Join(absData, serverConfigFile))
+	}
+	for _, cp := range cfgCandidates {
+		if raw, rErr := readServerConfigBytes(cp); rErr == nil {
+			var cfg serverConfig
+			if json.Unmarshal(raw, &cfg) == nil {
+				unitPath = cfg.UnitPath
+				if cfg.Hardened {
+					useHardened = true
 				}
+				if (strings.TrimSpace(*serviceManager) == "" || strings.EqualFold(*serviceManager, "auto")) && cfg.ServiceManager != "" {
+					if norm, nErr := normalizeServerServiceManager(cfg.ServiceManager); nErr == nil {
+						manager = norm
+					}
+				}
+				break
 			}
 		}
 	}
@@ -988,19 +998,29 @@ func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io
 	rawManager := strings.ToLower(strings.TrimSpace(*serviceManager))
 
 	unitPath := ""
+	cfgCandidates := []string{}
+	if rootCfg := hardenedConfigPath(absData); rootCfg != filepath.Join(absData, serverConfigFile) {
+		cfgCandidates = append(cfgCandidates, rootCfg)
+	}
+	if !(runtime.GOOS == "linux" && os.Geteuid() == 0 && filepath.Clean(absData) == filepath.Clean(hardenedDefaultAppDataDir)) {
+		cfgCandidates = append(cfgCandidates, filepath.Join(absData, serverConfigFile))
+	}
 	cfgPath := filepath.Join(absData, serverConfigFile)
 	var cfg serverConfig
 	hasCfg := false
-	if raw, rErr := readServerConfigBytes(cfgPath); rErr == nil {
-		if json.Unmarshal(raw, &cfg) == nil {
-			hasCfg = true
-			if cfg.UnitPath != "" {
-				unitPath = cfg.UnitPath
-			}
-			if (rawManager == "" || rawManager == "auto") && cfg.ServiceManager != "" {
-				if norm, nErr := normalizeServerServiceManager(cfg.ServiceManager); nErr == nil {
-					manager = norm
+	for _, cp := range cfgCandidates {
+		if raw, rErr := readServerConfigBytes(cp); rErr == nil {
+			if json.Unmarshal(raw, &cfg) == nil {
+				hasCfg = true
+				if cfg.UnitPath != "" {
+					unitPath = cfg.UnitPath
 				}
+				if (rawManager == "" || rawManager == "auto") && cfg.ServiceManager != "" {
+					if norm, nErr := normalizeServerServiceManager(cfg.ServiceManager); nErr == nil {
+						manager = norm
+					}
+				}
+				break
 			}
 		}
 	}
@@ -1126,9 +1146,19 @@ func serverStatusCommand(args []string, defaultDataDir string, out, errOut io.Wr
 
 	var cfg serverConfig
 	hasCfg := false
-	if raw, rErr := readServerConfigBytes(filepath.Join(*dir, serverConfigFile)); rErr == nil {
-		if json.Unmarshal(raw, &cfg) == nil {
-			hasCfg = true
+	cfgCandidates := []string{}
+	if rootCfg := hardenedConfigPath(*dir); rootCfg != filepath.Join(*dir, serverConfigFile) {
+		cfgCandidates = append(cfgCandidates, rootCfg)
+	}
+	if !(runtime.GOOS == "linux" && os.Geteuid() == 0 && filepath.Clean(*dir) == filepath.Clean(hardenedDefaultAppDataDir)) {
+		cfgCandidates = append(cfgCandidates, filepath.Join(*dir, serverConfigFile))
+	}
+	for _, cp := range cfgCandidates {
+		if raw, rErr := readServerConfigBytes(cp); rErr == nil {
+			if json.Unmarshal(raw, &cfg) == nil {
+				hasCfg = true
+				break
+			}
 		}
 	}
 

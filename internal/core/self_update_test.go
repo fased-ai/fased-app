@@ -511,7 +511,9 @@ func TestSelfUpdateExternalTriggerAndPolicySync(t *testing.T) {
 		t.Fatalf("expected CanApply=true with writable ExternalTriggerPath, got reason=%q", st.Reason)
 	}
 
-	ctrl.SyncPolicy(t.Context())
+	if err := ctrl.SyncPolicy(t.Context()); err != nil {
+		t.Fatalf("SyncPolicy failed: %v", err)
+	}
 	if raw, err := ReadPrivateFile(policyPath); err != nil || !strings.Contains(string(raw), `"mode"`) {
 		t.Fatalf("expected synced policy file at %s, err=%v raw=%q", policyPath, err, string(raw))
 	}

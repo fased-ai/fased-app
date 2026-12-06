@@ -173,28 +173,123 @@ func validHardenedConfigStats(dirInfo, fileInfo os.FileInfo) bool {
 	return true
 }
 
+func validRootConfigStats(dirInfo, fileInfo os.FileInfo) bool {
+	if dirInfo == nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || dirInfo.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	if fileInfo == nil || !fileInfo.Mode().IsRegular() || fileInfo.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		dUID, dOK := statFileOwnerUID(dirInfo)
+		fUID, fOK := statFileOwnerUID(fileInfo)
+		if !dOK || !fOK || dUID != 0 || fUID != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+const maxHardenedConfigBytes = 64 * 1024
+
+func readRootServerConfigBytes(cfgPath string) ([]byte, error) {
+	dirInfo, dErr := os.Lstat(filepath.Dir(cfgPath))
+	if dErr != nil {
+		return nil, dErr
+	}
+	raw, fileInfo, err := readRegularNoFollowBounded(cfgPath, maxHardenedConfigBytes)
+	if err != nil {
+		return nil, err
+	}
+	if !validRootConfigStats(dirInfo, fileInfo) {
+		return nil, errors.New("hardened root server config permissions or ownership invalid")
+	}
+	return raw, nil
+}
+
 func readServerConfigBytes(cfgPath string) ([]byte, error) {
+	if hardenedServerConfigDir != "" &&
+		filepath.Clean(filepath.Dir(cfgPath)) == filepath.Clean(hardenedServerConfigDir) {
+		return readRootServerConfigBytes(cfgPath)
+	}
 	raw, err := core.ReadPrivateFile(cfgPath)
 	if err == nil || runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return raw, err
 	}
 	dirInfo, dErr := os.Lstat(filepath.Dir(cfgPath))
-	fileInfo, fErr := os.Lstat(cfgPath)
-	if dErr != nil || fErr != nil || !validHardenedConfigStats(dirInfo, fileInfo) {
+	if dErr != nil {
+		return nil, dErr
+	}
+	bRaw, fileInfo, bErr := readRegularNoFollowBounded(cfgPath, maxHardenedConfigBytes)
+	if bErr != nil || !validHardenedConfigStats(dirInfo, fileInfo) {
 		return nil, err
 	}
-	return os.ReadFile(cfgPath)
+	return bRaw, nil
 }
 
 func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, bool) {
+	resolvedTarget := filepath.Clean(absTarget)
+	if rt, err := filepath.EvalSymlinks(resolvedTarget); err == nil {
+		resolvedTarget = filepath.Clean(rt)
+	}
+	matchConfig := func(cfg serverConfig) (serverConfig, bool) {
+		if cfg.BinaryPath == "" {
+			return serverConfig{}, false
+		}
+		if cfg.Hardened && cfg.Listen != "" {
+			if _, _, lErr := validateLoopbackListen(cfg.Listen); lErr != nil {
+				return serverConfig{}, false
+			}
+		}
+		binPath := cfg.BinaryPath
+		if rb, rErr := filepath.EvalSymlinks(binPath); rErr == nil {
+			binPath = rb
+		}
+		if filepath.Clean(filepath.Dir(binPath)) != resolvedTarget {
+			return serverConfig{}, false
+		}
+		return cfg, true
+	}
+
+	if runtime.GOOS == "linux" && hardenedServerConfigDir != "" {
+		rootCfgPath := filepath.Join(hardenedServerConfigDir, serverConfigFile)
+		if raw, err := readRootServerConfigBytes(rootCfgPath); err == nil {
+			var cfg serverConfig
+			if json.Unmarshal(raw, &cfg) == nil {
+				if matched, ok := matchConfig(cfg); ok {
+					return matched, true
+				}
+			}
+		}
+	}
+
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		// Never trust non-root-owned server-config.json in fased-app dataDir when running as root.
+		// Fallback to canonical hardcoded paths only on pre-migration hosts with a root-installed systemd unit.
+		defBinDir := filepath.Dir(hardenedDefaultBinary)
+		if rb, err := filepath.EvalSymlinks(defBinDir); err == nil {
+			defBinDir = filepath.Clean(rb)
+		}
+		if resolvedTarget == defBinDir {
+			if _, statErr := os.Stat(filepath.Join(hardenedDefaultSystemdDir, hardenedAppUnitName)); statErr == nil {
+				return serverConfig{
+					Version:       1,
+					Hardened:      true,
+					Listen:        "127.0.0.1:7331",
+					DataDir:       hardenedDefaultAppDataDir,
+					SignerDataDir: hardenedDefaultSignerDataDir,
+					BinaryPath:    hardenedDefaultBinary,
+					UnitPath:      filepath.Join(hardenedDefaultSystemdDir, hardenedAppUnitName),
+				}, true
+			}
+		}
+		return serverConfig{}, false
+	}
+
 	candidates := []string{filepath.Join(resolvedData, serverConfigFile)}
 	if runtime.GOOS == "linux" && hardenedServerFallbackDir != "" &&
 		filepath.Clean(resolvedData) != filepath.Clean(hardenedServerFallbackDir) {
 		candidates = append(candidates, filepath.Join(hardenedServerFallbackDir, serverConfigFile))
-	}
-	resolvedTarget := filepath.Clean(absTarget)
-	if rt, err := filepath.EvalSymlinks(resolvedTarget); err == nil {
-		resolvedTarget = filepath.Clean(rt)
 	}
 	for _, cfgPath := range candidates {
 		raw, err := readServerConfigBytes(cfgPath)
@@ -202,15 +297,11 @@ func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, boo
 			continue
 		}
 		var cfg serverConfig
-		if json.Unmarshal(raw, &cfg) != nil || cfg.BinaryPath == "" {
+		if json.Unmarshal(raw, &cfg) != nil {
 			continue
 		}
-		binPath := cfg.BinaryPath
-		if rb, rErr := filepath.EvalSymlinks(binPath); rErr == nil {
-			binPath = rb
-		}
-		if filepath.Clean(filepath.Dir(binPath)) == resolvedTarget {
-			return cfg, true
+		if matched, ok := matchConfig(cfg); ok {
+			return matched, true
 		}
 	}
 	return serverConfig{}, false
@@ -286,10 +377,18 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 	if cfg, ok := findHardenedServerConfig(resolvedData, absTarget); ok {
 		if cfg.Hardened {
 			listen := cfg.Listen
+			if normListen, _, lErr := validateLoopbackListen(listen); lErr != nil {
+				listen = "127.0.0.1:7331"
+			} else {
+				listen = normListen
+			}
 			before = func(ctx context.Context) (bool, error) {
 				wasRunning := probeHardenedHealth(ctx, listen) || probeCoreHealthy(ctx, resolvedData)
 				if !wasRunning {
 					return false, nil
+				}
+				if err := waitUntilHardenedMiningIdle(ctx, listen, 30*time.Second); err != nil {
+					return false, err
 				}
 				if stopErr := controlHardenedServerService(ctx, "stop"); stopErr != nil {
 					return true, stopErr
@@ -430,6 +529,7 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	if trigPath := strings.TrimSpace(*triggerFile); trigPath != "" {
 		if info, statErr := os.Lstat(trigPath); statErr == nil {
 			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				_ = os.Remove(trigPath)
 				return fmt.Errorf("refusing non-regular trigger file %s", trigPath)
 			}
 			if rmErr := os.Remove(trigPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -525,9 +625,16 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 
 func externalUpdatePolicyAllows(dataDir string, now time.Time) bool {
 	policyPath := filepath.Join(strings.TrimSpace(dataDir), "update-policy.json")
-	raw, err := readServerConfigBytes(policyPath)
+	raw, _, err := readRegularNoFollowBounded(policyPath, maxHardenedConfigBytes)
 	if err != nil {
 		return false
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		dirInfo, dErr := os.Lstat(filepath.Dir(policyPath))
+		_, fileInfo, _ := readRegularNoFollowBounded(policyPath, maxHardenedConfigBytes)
+		if dErr != nil || !validHardenedConfigStats(dirInfo, fileInfo) {
+			return false
+		}
 	}
 	var snap core.ExternalUpdatePolicySnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
@@ -546,13 +653,67 @@ func externalUpdatePolicyAllows(dataDir string, now time.Time) bool {
 	return true
 }
 
+func waitUntilHardenedMiningIdle(ctx context.Context, listen string, maxWait time.Duration) error {
+	normListen, _, lErr := validateLoopbackListen(listen)
+	if lErr != nil {
+		return nil
+	}
+	checkInFlight := func() bool {
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://"+normListen+"/api/v1/health", nil)
+		if err != nil {
+			return false
+		}
+		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		var health core.Health
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health) != nil {
+			return false
+		}
+		return health.InFlightMining
+	}
+	if !checkInFlight() {
+		return nil
+	}
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return errors.New("mining transaction in flight; deferring update restart")
+		case <-ticker.C:
+			if !checkInFlight() {
+				return nil
+			}
+		}
+	}
+}
+
 func writeExternalUpdateStatus(statusPath string, view core.SelfUpdateStatusView) {
-	if err := writeHardenedPrivateJSON(statusPath, view); err != nil {
+	dir := filepath.Dir(statusPath)
+	if err := ensureHardenedPrivateDir(dir); err != nil {
 		return
 	}
-	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = serverHardenedOwnershipFix(ctx, statusPath, "")
+	raw, err := json.MarshalIndent(view, "", "  ")
+	if err != nil {
+		return
 	}
+	raw = append(raw, '\n')
+	uid, gid := -1, -1
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		if u, g, uErr := lookupLinuxUserGroup("fased-app"); uErr == nil {
+			uid, gid = u, g
+		} else {
+			return
+		}
+	}
+	_ = writeHardenedFileAtomic(statusPath, raw, 0o600, uid, gid)
 }

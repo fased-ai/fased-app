@@ -21,19 +21,22 @@ import (
 )
 
 const (
-	hardenedDefaultBinary        = "/usr/local/bin/fased-app"
-	hardenedDefaultAppDataDir    = "/var/lib/fased-app"
-	hardenedDefaultSignerDataDir = "/var/lib/fased-signer"
-	hardenedDefaultSystemdDir    = "/etc/systemd/system"
-	hardenedDefaultCredDir       = "/etc/credstore.encrypted"
-	hardenedAppSocket            = "/run/fased-signer/app.sock"
-	hardenedOwnerSocket          = "/run/fased-signer/owner.sock"
-	hardenedAppUnitName          = "fased-app.service"
-	hardenedSignerUnitName       = "fased-signer.service"
-	hardenedUpdaterServiceUnit   = "fased-updater.service"
-	hardenedUpdaterPathUnit      = "fased-updater.path"
-	hardenedUpdaterTimerUnit     = "fased-updater.timer"
-	hardenedSignerCredName       = "fased-signer-kek"
+	hardenedDefaultBinary            = "/usr/local/bin/fased-app"
+	hardenedDefaultAppDataDir        = "/var/lib/fased-app"
+	hardenedDefaultSignerDataDir     = "/var/lib/fased-signer"
+	hardenedDefaultSystemdDir        = "/etc/systemd/system"
+	hardenedDefaultCredDir           = "/etc/credstore.encrypted"
+	hardenedDefaultConfigDir         = "/etc/fased"
+	hardenedAppSocket                = "/run/fased-signer/app.sock"
+	hardenedOwnerSocket              = "/run/fased-signer/owner.sock"
+	hardenedAppUnitName              = "fased-app.service"
+	hardenedSignerUnitName           = "fased-signer.service"
+	hardenedUpdaterServiceUnit       = "fased-updater.service"
+	hardenedUpdaterPathUnit          = "fased-updater.path"
+	hardenedUpdaterTimerUnit         = "fased-updater.timer"
+	hardenedSignerCredName           = "fased-signer-kek"
+	hardenedSignerBootstrapTokenFile = "owner-bootstrap.token"
+	hardenedAppBootstrapTokenFile    = "signer-bootstrap.token"
 )
 
 type hardenedUnitSpec struct {
@@ -52,7 +55,61 @@ var (
 	serverHardenedHealthProbe   = waitForHardenedHealth
 	serverHardenedOwnershipFix  = applyHardenedLinuxOwnership
 	serverHardenedHealthTimeout = 15 * time.Second
+	hardenedServerConfigDir     = hardenedDefaultConfigDir
 )
+
+func hardenedConfigPath(absData string) string {
+	if runtime.GOOS == "linux" && hardenedServerConfigDir != "" &&
+		(os.Geteuid() == 0 || filepath.Clean(absData) == filepath.Clean(hardenedDefaultAppDataDir)) {
+		return filepath.Join(hardenedServerConfigDir, serverConfigFile)
+	}
+	return filepath.Join(absData, serverConfigFile)
+}
+
+func writeHardenedFileAtomic(path string, raw []byte, mode os.FileMode, uid, gid int) error {
+	dir := filepath.Dir(path)
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("target file must be a regular non-symlink file: %s", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".fased-atomic-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if uid >= 0 && gid >= 0 {
+		if err := tmp.Chown(uid, gid); err != nil {
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	keep = true
+	return nil
+}
 
 func resolveSystemTool(name string) string {
 	for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
@@ -71,11 +128,17 @@ func applyHardenedLinuxOwnership(ctx context.Context, cfgPath, companionPath str
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return nil
 	}
-	targets := []string{cfgPath}
+	var targets []string
+	if cfgPath != "" && filepath.Clean(filepath.Dir(cfgPath)) != filepath.Clean(hardenedServerConfigDir) {
+		targets = append(targets, cfgPath)
+	}
 	if companionPath != "" {
 		targets = append(targets, filepath.Dir(companionPath), companionPath)
 	}
-	args := append([]string{"fased-app:fased-app"}, targets...)
+	if len(targets) == 0 {
+		return nil
+	}
+	args := append([]string{"-h", "fased-app:fased-app"}, targets...)
 	return runRootCmd(ctx, "chown", args...)
 }
 
@@ -186,7 +249,10 @@ func provisionHardenedLinuxOS(ctx context.Context, spec hardenedUnitSpec) error 
 	if err := runRootCmd(ctx, "install", "-d", "-m", "0700", "-o", "fased-app", "-g", "fased-app", spec.AppDataDir); err != nil {
 		return err
 	}
-	if err := runRootCmd(ctx, "install", "-d", "-m", "0750", "-o", "root", "-g", "root", spec.CredDir, "/etc/fased"); err != nil {
+	if err := runRootCmd(ctx, "install", "-d", "-m", "0750", "-o", "root", "-g", "root", spec.CredDir); err != nil {
+		return err
+	}
+	if err := runRootCmd(ctx, "install", "-d", "-m", "0755", "-o", "root", "-g", "root", hardenedServerConfigDir); err != nil {
 		return err
 	}
 	if err := provisionHardenedSealedCred(ctx, spec.CredDir, hardenedSignerCredName); err != nil {
@@ -195,11 +261,56 @@ func provisionHardenedLinuxOS(ctx context.Context, spec hardenedUnitSpec) error 
 	if err := provisionHardenedSealedCred(ctx, spec.CredDir, providersecrets.CredentialName); err != nil {
 		return err
 	}
+	if err := provisionHardenedOwnerBootstrapToken(ctx, spec); err != nil {
+		return err
+	}
 	linkPath := filepath.Join(filepath.Dir(spec.BinaryPath), "fased")
 	if _, err := os.Lstat(linkPath); errors.Is(err, os.ErrNotExist) {
 		_ = os.Symlink(spec.BinaryPath, linkPath)
 	}
 	ensureHardenedSwap(ctx)
+	return nil
+}
+
+func provisionHardenedOwnerBootstrapToken(ctx context.Context, spec hardenedUnitSpec) error {
+	_ = ctx
+	signerTokPath := filepath.Join(spec.SignerDataDir, hardenedSignerBootstrapTokenFile)
+	appTokPath := filepath.Join(spec.AppDataDir, hardenedAppBootstrapTokenFile)
+
+	// Avoid dialing owner.sock from root because SO_PEERCRED requires UID == fased-signer.
+	// fased-signer removes owner-bootstrap.token at startup and rejects enrollment whenever owner auth is already configured.
+	if sRaw, _, sErr := readRegularNoFollowBounded(signerTokPath, 256); sErr == nil {
+		if aRaw, _, aErr := readRegularNoFollowBounded(appTokPath, 256); aErr == nil {
+			sTok := strings.TrimSpace(string(sRaw))
+			aTok := strings.TrimSpace(string(aRaw))
+			if len(sTok) >= 32 && sTok == aTok {
+				return nil
+			}
+		}
+	}
+
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	defer clear(raw)
+	tok := fmt.Sprintf("%x\n", raw)
+
+	signerUID, signerGID, err := lookupLinuxUserGroup("fased-signer")
+	if err != nil {
+		return err
+	}
+	appUID, appGID, err := lookupLinuxUserGroup("fased-app")
+	if err != nil {
+		return err
+	}
+	if err := writeHardenedFileAtomic(signerTokPath, []byte(tok), 0o600, signerUID, signerGID); err != nil {
+		return err
+	}
+	if err := writeHardenedFileAtomic(appTokPath, []byte(tok), 0o600, appUID, appGID); err != nil {
+		_ = os.Remove(signerTokPath)
+		return err
+	}
 	return nil
 }
 
@@ -259,6 +370,7 @@ func buildHardenedSignerUnit(spec hardenedUnitSpec) string {
 		"--socket-group", "fased-ipc",
 		"--allowed-app-user", "fased-app",
 		"--owner-socket", hardenedOwnerSocket,
+		"--owner-bootstrap-token-file", filepath.Join(spec.SignerDataDir, hardenedSignerBootstrapTokenFile),
 		"--require-os-kek",
 		"--require-owner-auth",
 	}
@@ -334,7 +446,7 @@ func buildHardenedAppUnit(spec hardenedUnitSpec) string {
 	if spec.PublicOrigin != "" {
 		execArgs = append(execArgs, "--public-origin", spec.PublicOrigin)
 	}
-	execArgs = append(execArgs, "--require-password", "--custody-socket", hardenedAppSocket)
+	execArgs = append(execArgs, "--require-password", "--custody-socket", hardenedAppSocket, "--custody-bootstrap-token-file", filepath.Join(spec.AppDataDir, hardenedAppBootstrapTokenFile))
 	credPath := filepath.Join(spec.CredDir, providersecrets.CredentialName)
 	return fmt.Sprintf(`[Unit]
 Description=Fased Unified Trading OS Core Application (No Signer Key Access)
@@ -393,12 +505,13 @@ WantedBy=multi-user.target
 func buildHardenedUpdaterServiceUnit(spec hardenedUnitSpec) string {
 	triggerPath := filepath.Join(spec.AppDataDir, "update-request.json")
 	statusPath := filepath.Join(spec.AppDataDir, "update-status.json")
+	binDir := filepath.Dir(spec.BinaryPath)
 	execArgs := []string{
 		spec.BinaryPath,
 		"update", "self",
 		"--respect-policy",
 		"--data-dir", spec.AppDataDir,
-		"--target-dir", filepath.Dir(spec.BinaryPath),
+		"--target-dir", binDir,
 		"--trigger-file", triggerPath,
 		"--status-file", statusPath,
 		"--json",
@@ -407,11 +520,35 @@ func buildHardenedUpdaterServiceUnit(spec hardenedUnitSpec) string {
 Description=Fased Unified Trading OS Self-Updater
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
+TimeoutStartSec=4min
+UMask=0022
 ExecStart=%s
-`, quoteSystemdArgs(execArgs))
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=%s
+`, quoteSystemdArgs(execArgs), quoteSystemdArgs([]string{binDir, spec.AppDataDir}))
 }
 
 func buildHardenedUpdaterPathUnit(spec hardenedUnitSpec) string {
@@ -421,11 +558,12 @@ Description=Watch Fased UI Update Trigger
 
 [Path]
 PathChanged=%s
-PathExists=%s
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=3
 
 [Install]
 WantedBy=multi-user.target
-`, triggerPath, triggerPath)
+`, triggerPath)
 }
 
 func buildHardenedUpdaterTimerUnit() string {
@@ -495,10 +633,14 @@ func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDa
 }
 
 func waitForHardenedHealth(ctx context.Context, listen string, timeout time.Duration) error {
+	normListen, _, err := validateLoopbackListen(listen)
+	if err != nil {
+		return err
+	}
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
-	healthURL := "http://" + listen + "/api/v1/health"
+	healthURL := "http://" + normListen + "/api/v1/health"
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -522,13 +664,14 @@ func waitForHardenedHealth(ctx context.Context, listen string, timeout time.Dura
 }
 
 func probeHardenedHealth(ctx context.Context, listen string) bool {
-	if strings.TrimSpace(listen) == "" {
+	normListen, _, err := validateLoopbackListen(listen)
+	if err != nil {
 		return false
 	}
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://"+listen+"/api/v1/health", nil)
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://"+normListen+"/api/v1/health", nil)
 	if err != nil {
 		return false
 	}
@@ -627,7 +770,8 @@ func installHardenedServer(
 	updaterSvcPath := filepath.Join(absServiceDir, hardenedUpdaterServiceUnit)
 	updaterPathUnitPath := filepath.Join(absServiceDir, hardenedUpdaterPathUnit)
 	updaterTimerPath := filepath.Join(absServiceDir, hardenedUpdaterTimerUnit)
-	cfgPath := filepath.Join(absData, serverConfigFile)
+	cfgPath := hardenedConfigPath(absData)
+	legacyCfgPath := filepath.Join(absData, serverConfigFile)
 
 	unitSpec := hardenedUnitSpec{
 		Transport:     plan.Transport,
@@ -791,11 +935,29 @@ func installHardenedServer(
 		CredDir:        absCredDir,
 		CompanionPath:  companionPath,
 	}
-	if err = writeHardenedPrivateJSON(cfgPath, cfg); err != nil {
-		return rollbackUpgrade(err)
-	}
-	if err = serverHardenedOwnershipFix(osCtx, cfgPath, companionPath); err != nil {
-		return rollbackUpgrade(err)
+	if cfgPath != legacyCfgPath {
+		if err = os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+			return rollbackUpgrade(err)
+		}
+		rawCfg, jErr := json.MarshalIndent(cfg, "", "  ")
+		if jErr != nil {
+			return rollbackUpgrade(jErr)
+		}
+		rawCfg = append(rawCfg, '\n')
+		if err = writeHardenedFileAtomic(cfgPath, rawCfg, 0o644, 0, 0); err != nil {
+			return rollbackUpgrade(err)
+		}
+		_ = os.Remove(legacyCfgPath)
+		if err = serverHardenedOwnershipFix(osCtx, cfgPath, companionPath); err != nil {
+			return rollbackUpgrade(err)
+		}
+	} else {
+		if err = writeHardenedPrivateJSON(cfgPath, cfg); err != nil {
+			return rollbackUpgrade(err)
+		}
+		if err = serverHardenedOwnershipFix(osCtx, cfgPath, companionPath); err != nil {
+			return rollbackUpgrade(err)
+		}
 	}
 
 	started := false
@@ -826,8 +988,12 @@ func installHardenedServer(
 		if err = serverHardenedHealthProbe(sCtx, plan.Listen, serverHardenedHealthTimeout); err != nil {
 			return rollbackUpgrade(err)
 		}
-		_ = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterPathUnit)
-		_ = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterTimerUnit)
+		if err = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterPathUnit); err != nil {
+			return rollbackUpgrade(err)
+		}
+		if err = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterTimerUnit); err != nil {
+			return rollbackUpgrade(err)
+		}
 		started = true
 	}
 
@@ -905,6 +1071,9 @@ func uninstallHardenedServer(ctx context.Context, cfg *serverConfig, absData, ab
 
 	_ = os.RemoveAll(filepath.Join(absData, "server"))
 	_ = os.Remove(filepath.Join(absData, serverConfigFile))
+	if cfgPath := hardenedConfigPath(absData); cfgPath != filepath.Join(absData, serverConfigFile) {
+		_ = os.Remove(cfgPath)
+	}
 
 	purged := false
 	if purge {
@@ -968,10 +1137,10 @@ func copyHardenedFileSynced(srcPath, dstPath string, mode os.FileMode) error {
 	if err := tmpFile.Sync(); err != nil {
 		return err
 	}
-	if err := tmpFile.Close(); err != nil {
+	if err := tmpFile.Chmod(mode); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
+	if err := tmpFile.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
@@ -1049,10 +1218,10 @@ func writeHardenedPrivateJSONMode(path string, value any, asRoot bool) error {
 	if err := tmp.Sync(); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := tmp.Chmod(0600); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpPath, 0600); err != nil {
+	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {

@@ -35,26 +35,27 @@ const (
 
 // Config configures the isolated custody signer vault.
 type Config struct {
-	DataDir              string
-	DaemonMode           bool // Always true when launched via fased-signer daemon / fased-app signer-daemon
-	FixtureMode          bool
-	FastKDF              bool
-	RequireOSKEK         bool
-	AllowInsecureDevKEK  bool          // Explicitly permits plaintext file-dev-only fallback in headless dev/CI daemon testing
-	IdleLockTimeout      time.Duration // Optional override for automatic in-memory master-key zeroization timeout
-	RequireOwnerAuth     bool
-	AllowMainnetCustody  bool // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
-	MinOwnerPassChars    int  // Optional local-only minimum owner password length (6..12; defaults to 12)
-	AllowLoopbackRPC     bool
-	KEKSource            providersecrets.Source        // Optional override in tests
-	SocketPath           string                        // Optional explicit socket path reported in status
-	RPCTransport         http.RoundTripper             // Tests only
-	ManifestVerifyKeys   map[string]string             // Optional test-only manifest trust key overrides
-	OnRPCUsage           RPCUsageFunc                  // Optional telemetry/quota hook invoked on upstream RPC calls
-	CheckRPCQuota        RPCQuotaCheckFunc             // Optional fail-closed quota guard evaluated before upstream RPC calls
-	SOLPriceUSD          func(context.Context) float64 // Optional live SOL/USD oracle callback (falls back to 5m DAS cache then $250 ceiling)
-	BroadcastRebroadcast *onchain.RebroadcastConfig    // Optional override for bounded broadcast retries (tests/tuning)
-	Now                  func() time.Time
+	DataDir                 string
+	DaemonMode              bool // Always true when launched via fased-signer daemon / fased-app signer-daemon
+	FixtureMode             bool
+	FastKDF                 bool
+	RequireOSKEK            bool
+	AllowInsecureDevKEK     bool          // Explicitly permits plaintext file-dev-only fallback in headless dev/CI daemon testing
+	IdleLockTimeout         time.Duration // Optional override for automatic in-memory master-key zeroization timeout
+	RequireOwnerAuth        bool
+	OwnerBootstrapTokenFile string // Optional 0600 one-time root-minted token file for initial app.sock owner enrollment (deleted on first use or 5 failures)
+	AllowMainnetCustody     bool   // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
+	MinOwnerPassChars       int    // Optional local-only minimum owner password length (6..12; defaults to 12)
+	AllowLoopbackRPC        bool
+	KEKSource               providersecrets.Source        // Optional override in tests
+	SocketPath              string                        // Optional explicit socket path reported in status
+	RPCTransport            http.RoundTripper             // Tests only
+	ManifestVerifyKeys      map[string]string             // Optional test-only manifest trust key overrides
+	OnRPCUsage              RPCUsageFunc                  // Optional telemetry/quota hook invoked on upstream RPC calls
+	CheckRPCQuota           RPCQuotaCheckFunc             // Optional fail-closed quota guard evaluated before upstream RPC calls
+	SOLPriceUSD             func(context.Context) float64 // Optional live SOL/USD oracle callback (falls back to 5m DAS cache then $250 ceiling)
+	BroadcastRebroadcast    *onchain.RebroadcastConfig    // Optional override for bounded broadcast retries (tests/tuning)
+	Now                     func() time.Time
 }
 
 // Service owns private wallet keys, encrypted execution RPCs, fail-closed policies,

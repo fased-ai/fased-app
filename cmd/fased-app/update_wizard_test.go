@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/update"
@@ -261,5 +262,72 @@ func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
 	fInfoWorld, _ := os.Lstat(cfgPath)
 	if validHardenedConfigStats(dInfo, fInfoWorld) {
 		t.Fatal("expected validHardenedConfigStats to reject world-readable config")
+	}
+}
+
+func TestHardenedSecurityBoundedReadsTriggerUnlinkAndMiningWait(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// 1. readRegularNoFollowBounded rejects symlinks and oversized files.
+	target := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(target, []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(dir, "link.json")
+	if err := os.Symlink(target, sym); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readRegularNoFollowBounded(sym, 64*1024); err == nil {
+		t.Fatal("expected readRegularNoFollowBounded to reject symlink")
+	}
+	bigFile := filepath.Join(dir, "big.json")
+	if err := os.WriteFile(bigFile, bytes.Repeat([]byte("a"), 128), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readRegularNoFollowBounded(bigFile, 64); err == nil {
+		t.Fatal("expected readRegularNoFollowBounded to reject oversized file")
+	}
+
+	// 2. selfUpdateCLICommand unlinks symlink trigger file instead of leaving spin-loop trigger behind.
+	if runtime.GOOS != "windows" {
+		trigLink := filepath.Join(dir, "update-request.json")
+		if err := os.Symlink(target, trigLink); err != nil {
+			t.Fatal(err)
+		}
+		prevKey := update.ManifestPubKeyHex
+		update.ManifestPubKeyHex = ""
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		var out, errOut bytes.Buffer
+		err := selfUpdateCLICommand([]string{
+			"--pubkey-hex", hex.EncodeToString(pub),
+			"--target-dir", dir,
+			"--data-dir", dir,
+			"--trigger-file", trigLink,
+		}, &out, &errOut)
+		update.ManifestPubKeyHex = prevKey
+		if err == nil || !strings.Contains(err.Error(), "non-regular trigger file") {
+			t.Fatalf("expected non-regular trigger error, got %v", err)
+		}
+		if _, statErr := os.Lstat(trigLink); !os.IsNotExist(statErr) {
+			t.Fatalf("expected bad symlink trigger file to be unlinked, got %v", statErr)
+		}
+	}
+
+	// 3. waitUntilHardenedMiningIdle defers cleanly when /api/v1/health reports inFlightMining=true.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ok","inFlightMining":true}`))
+	}))
+	defer srv.Close()
+	listenAddr := strings.TrimPrefix(srv.URL, "http://")
+	if err := waitUntilHardenedMiningIdle(t.Context(), listenAddr, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "mining transaction in flight") {
+		t.Fatalf("expected mining deferral error, got %v", err)
+	}
+
+	// 4. writeExternalUpdateStatus writes atomic 0600 JSON.
+	statusOut := filepath.Join(dir, "priv-status", "update-status.json")
+	writeExternalUpdateStatus(statusOut, core.SelfUpdateStatusView{CanApply: true, Phase: "up_to_date", CurrentVersion: "0.7.4"})
+	if info, err := os.Lstat(statusOut); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 update-status.json, err=%v info=%v", err, info)
 	}
 }

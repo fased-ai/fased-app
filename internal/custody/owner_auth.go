@@ -27,6 +27,25 @@ const (
 )
 
 type ownerProofCtxKey struct{}
+type ownerBootstrapTokenCtxKey struct{}
+
+// WithOwnerBootstrapToken attaches a one-time root-minted bootstrap token to ctx for initial remote owner enrollment.
+func WithOwnerBootstrapToken(ctx context.Context, token string) context.Context {
+	clean := strings.TrimSpace(token)
+	if clean == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, ownerBootstrapTokenCtxKey{}, clean)
+}
+
+// OwnerBootstrapTokenFromContext extracts the one-time owner enrollment bootstrap token from ctx, if present.
+func OwnerBootstrapTokenFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(ownerBootstrapTokenCtxKey{}).(string)
+	return strings.TrimSpace(v)
+}
 
 // WithOwnerProof attaches a single-use, action-scoped signer owner proof to ctx.
 func WithOwnerProof(ctx context.Context, proof string) context.Context {

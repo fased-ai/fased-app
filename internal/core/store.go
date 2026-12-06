@@ -102,6 +102,7 @@ type Store struct {
 	custodyClient                 *custody.SocketClient
 	custodyOwnerSocketPath        string
 	custodyOwnerClient            *custody.SocketClient
+	custodyBootstrapTokenFile     string
 	allowLiveCustody              bool
 	dir                           string
 	instanceID                    string
