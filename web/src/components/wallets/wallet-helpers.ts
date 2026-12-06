@@ -6,6 +6,10 @@ import type {
   WalletPolicy,
   WalletRole,
 } from "../../wallets";
+import type {
+  ActionIconKind,
+  ActionStatusTone,
+} from "../../pages/mine/mine-trading-ux";
 
 export const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
 export const COMPUTE_PROGRAM_ID = "ComputeBudget111111111111111111111111111111";
@@ -80,7 +84,7 @@ export interface RpcFieldState {
 
 export function defaultRpcState(
   cluster: RpcClusterChoice = "mainnet-beta",
-  provider: RpcProviderChoice = "helius",
+  provider: RpcProviderChoice = "custom",
 ): RpcFieldState {
   return { cluster, provider, heliusInput: "", customUrl: "" };
 }
@@ -98,16 +102,10 @@ export function normalizeClusterChoice(cluster?: string): RpcClusterChoice {
 export function detectClusterFromUrl(url: string): RpcClusterChoice | null {
   const lower = url.trim().toLowerCase();
   if (!lower) return null;
-  if (
-    lower.includes("devnet.helius-rpc.com") ||
-    lower.includes("api.devnet.solana.com")
-  ) {
+  if (lower.includes("devnet")) {
     return "devnet";
   }
-  if (
-    lower.includes("mainnet.helius-rpc.com") ||
-    lower.includes("api.mainnet-beta.solana.com")
-  ) {
+  if (lower.includes("mainnet")) {
     return "mainnet-beta";
   }
   return null;
@@ -708,5 +706,83 @@ export function encodeQrMatrix(text: string): {
   return {
     size,
     modules: Array.from(grid, (v) => v === 1),
+  };
+}
+
+export interface WalletStatusBadgeInfo {
+  label: string;
+  tone: "ok" | "warn" | "danger" | "muted";
+}
+
+export function walletStatusBadge(
+  w: SolanaWallet,
+  vaultLocked = false,
+): WalletStatusBadgeInfo {
+  if (w.policy.archived) return { label: "Archived", tone: "muted" };
+  if (w.policy.frozen) return { label: "Frozen", tone: "danger" };
+  if (w.policy.draining) return { label: "Draining", tone: "warn" };
+  if (w.custody === "watch_only") return { label: "Read-Only", tone: "muted" };
+  if (w.custody === "hardware_standard") {
+    return { label: "Hardware", tone: "muted" };
+  }
+  if (vaultLocked) return { label: "Vault Locked", tone: "warn" };
+  if (w.role === "mining" && !isMiningWalletReady(w)) {
+    return { label: "Setup needed", tone: "warn" };
+  }
+  if (
+    (w.role === "trading" || w.role === "agent") &&
+    !isTradingWalletReady(w)
+  ) {
+    return { label: "Setup needed", tone: "warn" };
+  }
+  if (w.role === "vault" || w.policy.approvalMode === "manual_review") {
+    return { label: "Manual", tone: "muted" };
+  }
+  return { label: "Active", tone: "ok" };
+}
+
+export function walletActivityVisual(
+  kind: "review" | "ledger" | "onchain" | "audit",
+  opOrDir: string,
+  status: string,
+): { icon: ActionIconKind; tone: ActionStatusTone } {
+  const st = status.toLowerCase();
+  const op = opOrDir.toLowerCase();
+  if (st === "failed" || st === "expired" || st === "false") {
+    return { icon: "fail", tone: "fail" };
+  }
+  if (st === "cancelled" || op.includes("stop") || op.includes("frozen")) {
+    return { icon: "session-stop", tone: "stop" };
+  }
+  if (kind === "audit") {
+    return { icon: op.includes("freeze") ? "alert" : "ok", tone: "info" };
+  }
+  if (kind === "review" && st === "prepared") {
+    return { icon: "scheduled", tone: "warn" };
+  }
+  if (op.includes("claim")) {
+    return { icon: "claim", tone: "claim" };
+  }
+  if (op.includes("unstake")) {
+    return { icon: "unstake", tone: "warn" };
+  }
+  if (op.includes("stake")) {
+    return { icon: "stake", tone: "ok" };
+  }
+  if (op.includes("reveal")) {
+    return { icon: "reveal", tone: "info" };
+  }
+  if (op.includes("commit")) {
+    return { icon: "commit", tone: "info" };
+  }
+  if (op === "in" || op.includes("receive")) {
+    return { icon: "claim", tone: "ok" };
+  }
+  if (op === "swap") {
+    return { icon: "session-deposit", tone: "info" };
+  }
+  return {
+    icon: "ok",
+    tone: st === "confirmed" || st === "executed" ? "ok" : "info",
   };
 }

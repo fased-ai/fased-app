@@ -6,6 +6,7 @@ import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
   clearRpcSecrets,
   defaultRpcState,
+  networkShortLabel,
   resolveRpcUrl,
   rpcProviderLabel,
   type RpcFieldState,
@@ -25,7 +26,7 @@ export function GlobalRpcModal({
   onClose: () => void;
 }) {
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState("mainnet-beta", "helius"),
+    defaultRpcState("mainnet-beta", "custom"),
   );
   const [fallbackRpc, setFallbackRpc] = useState("");
   const [localError, setLocalError] = useState("");
@@ -58,7 +59,12 @@ export function GlobalRpcModal({
           <div className="wt-review-box">
             <div className="wt-review-kv">
               <span>{t("Current")}</span>
-              <strong>{rpcProviderLabel(defaultRpc.host)}</strong>
+              <strong>
+                {rpcProviderLabel(defaultRpc.host)}
+                {defaultRpc.cluster
+                  ? ` · ${networkShortLabel(defaultRpc.cluster)}`
+                  : ""}
+              </strong>
             </div>
             <div className="wt-review-kv">
               <span>{t("RPC endpoint")}</span>

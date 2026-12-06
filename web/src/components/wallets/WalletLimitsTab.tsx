@@ -13,14 +13,17 @@ import type {
   SweepPlan,
   WalletBalanceResult,
   WalletPolicy,
+  WalletRemovalPreflight,
   WalletRPCStatus,
 } from "../../wallets";
+import type { MiningDraft } from "./WalletOverviewTab";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
   approvalModeLabel,
   CORE_SOLANA_PROGRAMS,
   formatSolFromLamports,
   JUPITER_V6_PROGRAM_ID,
+  normalizeClusterChoice,
   solToLamportsString,
   SYSTEM_PROGRAM_ID,
 } from "./wallet-helpers";
@@ -62,6 +65,7 @@ export function WalletLimitsTab({
   busy,
   t,
   onSavePolicy,
+  onSaveMining,
   onSaveRpc,
   onResetToDefaultRpc,
   onOpenGlobalRpc,
@@ -71,6 +75,10 @@ export function WalletLimitsTab({
   onToggleFreeze,
   onOpenBackup,
   onOpenExportKey,
+  onFetchRemovalPreflight,
+  onDrainWallet,
+  onArchiveWallet,
+  onUnarchiveWallet,
   onDeleteWallet,
 }: {
   wallet: SolanaWallet;
@@ -81,6 +89,7 @@ export function WalletLimitsTab({
   busy: boolean;
   t: (key: string) => string;
   onSavePolicy: (nextPolicy: WalletPolicy) => Promise<void>;
+  onSaveMining?: (draft: MiningDraft) => Promise<void>;
   onSaveRpc: (primaryUrl: string, fallbackUrl: string) => Promise<boolean>;
   onResetToDefaultRpc?: () => Promise<boolean>;
   onOpenGlobalRpc?: () => void;
@@ -90,7 +99,15 @@ export function WalletLimitsTab({
   onToggleFreeze: () => Promise<void>;
   onOpenBackup: () => void;
   onOpenExportKey?: () => void;
-  onDeleteWallet: () => Promise<void>;
+  onFetchRemovalPreflight?: (
+    walletId: string,
+  ) => Promise<WalletRemovalPreflight | null>;
+  onDrainWallet?: (
+    target: SolanaWallet,
+  ) => Promise<WalletRemovalPreflight | null>;
+  onArchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
+  onUnarchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
+  onDeleteWallet: (ackFundedDelete?: boolean) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<WalletPolicy>(wallet.policy);
   const [maxPerTxSol, setMaxPerTxSol] = useState("0");
@@ -121,6 +138,11 @@ export function WalletLimitsTab({
   const [destText, setDestText] = useState("");
   const [progText, setProgText] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [preflight, setPreflight] = useState<WalletRemovalPreflight | null>(
+    null,
+  );
+  const [preflightLoading, setPreflightLoading] = useState(false);
+  const [ackFundedDelete, setAckFundedDelete] = useState(false);
 
   useEffect(() => {
     const p = wallet.policy;
@@ -169,6 +191,9 @@ export function WalletLimitsTab({
     setDestText((p.destinations ?? []).join("\n"));
     setProgText((p.programs ?? []).join("\n"));
     setConfirmRemove(false);
+    setPreflight(null);
+    setPreflightLoading(false);
+    setAckFundedDelete(false);
   }, [wallet.id, wallet.policy.policyHash, wallet.updatedAt, wallet.policy]);
 
   const vaultLocked = wallet.role === "vault" || wallet.role === "watch";
@@ -186,14 +211,23 @@ export function WalletLimitsTab({
       1,
       Math.min(5000, Math.round((parsePosNum(slippagePct) || 0.5) * 100)),
     );
+    const roundSolNum = Math.max(0.01, parsePosNum(maxPerTxSol) || 0.5);
+    const effectiveApproval: ApprovalMode = isMining
+      ? "bounded_auto"
+      : draft.approvalMode;
     const next: WalletPolicy = {
       ...draft,
-      autoApproveMaxUsd:
-        draft.approvalMode === "bounded_auto" ? parsePosNum(autoMaxUsd) : 0,
-      autoConfirmManual:
-        wallet.role === "vault"
+      approvalMode: effectiveApproval,
+      autoApproveMaxUsd: isMining
+        ? Math.max(250, parsePosNum(autoMaxUsd), Math.round(roundSolNum * 1000))
+        : effectiveApproval === "bounded_auto"
+          ? parsePosNum(autoMaxUsd)
+          : 0,
+      autoConfirmManual: isMining
+        ? true
+        : wallet.role === "vault"
           ? false
-          : draft.approvalMode === "bounded_auto"
+          : effectiveApproval === "bounded_auto"
             ? autoConfirmManual
             : false,
       solCap: {
@@ -216,6 +250,20 @@ export function WalletLimitsTab({
       blockFreezeAuthority: blockFreezeAuth,
       allowAnySwapToken,
       minOrganicScore: Math.min(100, parsePosNum(minOrganicScore)),
+      mining: isMining
+        ? {
+            cluster:
+              draft.mining?.cluster ??
+              normalizeClusterChoice(wallet.rpc.cluster),
+            maxSolPerRoundLamports: solToLamportsString(maxPerTxSol || "0.5"),
+            maxDailySolLamports: solToLamportsString(maxDailySol || "5"),
+            allowedStrategies: draft.mining?.allowedStrategies ?? [],
+            autoClaim: true,
+            autoStakeWensat: Boolean(draft.mining?.autoStakeWensat),
+            allowFallbackCrank: Boolean(draft.mining?.allowFallbackCrank),
+            allowMainnet: Boolean(draft.mining?.allowMainnet),
+          }
+        : draft.mining,
       sweep: sweepEnabled
         ? {
             enabled: true,
@@ -238,6 +286,31 @@ export function WalletLimitsTab({
     void onSavePolicy(next);
   }
 
+  function handleSaveLimits() {
+    if (isMining && onSaveMining) {
+      void onSaveMining({
+        maxPerRoundSol: maxPerTxSol || "0.5",
+        maxDailySol: maxDailySol || "5",
+        autoClaim: true,
+        autoStakeWensat: Boolean(wallet.policy.mining?.autoStakeWensat),
+        allowFallbackCrank: Boolean(wallet.policy.mining?.allowFallbackCrank),
+      });
+      return;
+    }
+    handleSave();
+  }
+
+  async function refreshPreflight() {
+    if (!onFetchRemovalPreflight) return;
+    setPreflightLoading(true);
+    try {
+      const pf = await onFetchRemovalPreflight(wallet.id);
+      if (pf) setPreflight(pf);
+    } finally {
+      setPreflightLoading(false);
+    }
+  }
+
   return (
     <div className="wt-wtab-stack">
       {/* 1. Approval & Spending Quotas */}
@@ -250,34 +323,47 @@ export function WalletLimitsTab({
         </div>
 
         <div className="wt-form-stack">
-          <div className="wt-field">
-            <span>{t("Approval mode")}</span>
-            <div
-              className="wt-seg"
-              role="group"
-              aria-label={t("Approval mode")}
-            >
-              {(
-                ["manual_review", "semi_auto", "bounded_auto"] as ApprovalMode[]
-              ).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={draft.approvalMode === mode}
-                  disabled={vaultLocked && mode !== "manual_review"}
-                  onClick={() => {
-                    setDraft((prev) => ({ ...prev, approvalMode: mode }));
-                    if (mode === "bounded_auto" && !vaultLocked) {
-                      if (!parsePosNum(autoMaxUsd)) setAutoMaxUsd("250");
-                      setAutoConfirmManual(true);
-                    }
-                  }}
-                >
-                  {t(approvalModeLabel(mode, wallet.role))}
-                </button>
-              ))}
+          {isMining ? (
+            <div className="wt-wstatus-line">
+              <span>{t("Execution")}</span>
+              <span className="wt-wstatus-txt is-ok">
+                {t("Automatic (Policy-Capped)")}
+              </span>
             </div>
-          </div>
+          ) : (
+            <div className="wt-field">
+              <span>{t("Approval mode")}</span>
+              <div
+                className="wt-seg"
+                role="group"
+                aria-label={t("Approval mode")}
+              >
+                {(
+                  [
+                    "manual_review",
+                    "semi_auto",
+                    "bounded_auto",
+                  ] as ApprovalMode[]
+                ).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={draft.approvalMode === mode}
+                    disabled={vaultLocked && mode !== "manual_review"}
+                    onClick={() => {
+                      setDraft((prev) => ({ ...prev, approvalMode: mode }));
+                      if (mode === "bounded_auto" && !vaultLocked) {
+                        if (!parsePosNum(autoMaxUsd)) setAutoMaxUsd("250");
+                        setAutoConfirmManual(true);
+                      }
+                    }}
+                  >
+                    {t(approvalModeLabel(mode, wallet.role))}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="wt-policy-grid">
             <label className="wt-field">
@@ -298,49 +384,55 @@ export function WalletLimitsTab({
                 onChange={(e) => setMaxDailySol(e.target.value)}
               />
             </label>
-            <label className="wt-field">
-              <span>{t("Min SOL reserve floor")}</span>
-              <input
-                value={minReserveSol}
-                disabled={wallet.role === "watch"}
-                onChange={(e) => setMinReserveSol(e.target.value)}
-                placeholder="0.05"
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Min per tx (SOL)")}</span>
-              <input
-                value={minPerTxSol}
-                disabled={wallet.role === "watch"}
-                onChange={(e) => setMinPerTxSol(e.target.value)}
-                placeholder="0"
-              />
-            </label>
+            {!isMining && (
+              <>
+                <label className="wt-field">
+                  <span>{t("Min SOL reserve floor")}</span>
+                  <input
+                    value={minReserveSol}
+                    disabled={wallet.role === "watch"}
+                    onChange={(e) => setMinReserveSol(e.target.value)}
+                    placeholder="0.05"
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Min per tx (SOL)")}</span>
+                  <input
+                    value={minPerTxSol}
+                    disabled={wallet.role === "watch"}
+                    onChange={(e) => setMinPerTxSol(e.target.value)}
+                    placeholder="0"
+                  />
+                </label>
+              </>
+            )}
           </div>
 
-          {draft.approvalMode === "bounded_auto" && !vaultLocked && (
-            <>
-              <label className="wt-field">
-                <span>{t("Auto-approve ceiling (USD)")}</span>
-                <input
-                  type="number"
-                  min={0}
-                  step="1"
-                  value={autoMaxUsd}
-                  onChange={(e) => setAutoMaxUsd(e.target.value)}
-                  placeholder="250"
-                />
-              </label>
-              <label className="wt-toggle-row">
-                <span>{t("Auto-confirm manual actions within limits")}</span>
-                <input
-                  type="checkbox"
-                  checked={autoConfirmManual}
-                  onChange={(e) => setAutoConfirmManual(e.target.checked)}
-                />
-              </label>
-            </>
-          )}
+          {!isMining &&
+            draft.approvalMode === "bounded_auto" &&
+            !vaultLocked && (
+              <>
+                <label className="wt-field">
+                  <span>{t("Auto-approve ceiling (USD)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={autoMaxUsd}
+                    onChange={(e) => setAutoMaxUsd(e.target.value)}
+                    placeholder="250"
+                  />
+                </label>
+                <label className="wt-toggle-row">
+                  <span>{t("Auto-confirm manual actions within limits")}</span>
+                  <input
+                    type="checkbox"
+                    checked={autoConfirmManual}
+                    onChange={(e) => setAutoConfirmManual(e.target.checked)}
+                  />
+                </label>
+              </>
+            )}
 
           <details className="wt-wadv">
             <summary>{t("Risk Quotas & Token Guardrails")}</summary>
@@ -458,6 +550,28 @@ export function WalletLimitsTab({
           <details className="wt-wadv">
             <summary>{t("Advanced controls")}</summary>
             <div className="wt-form-stack wt-wadv-body">
+              {isMining && (
+                <div className="wt-policy-grid">
+                  <label className="wt-field">
+                    <span>{t("Min SOL reserve floor")}</span>
+                    <input
+                      value={minReserveSol}
+                      disabled={wallet.role === "watch"}
+                      onChange={(e) => setMinReserveSol(e.target.value)}
+                      placeholder="0.05"
+                    />
+                  </label>
+                  <label className="wt-field">
+                    <span>{t("Min per tx (SOL)")}</span>
+                    <input
+                      value={minPerTxSol}
+                      disabled={wallet.role === "watch"}
+                      onChange={(e) => setMinPerTxSol(e.target.value)}
+                      placeholder="0"
+                    />
+                  </label>
+                </div>
+              )}
               <div className="wt-field">
                 <span>{t("Allowed actions")}</span>
                 <div className="wt-preset-chips">
@@ -559,7 +673,7 @@ export function WalletLimitsTab({
               type="button"
               className="wt-btn-rose-sm"
               disabled={busy || wallet.role === "watch"}
-              onClick={handleSave}
+              onClick={handleSaveLimits}
             >
               {t("Save limits")}
             </button>
@@ -756,14 +870,35 @@ export function WalletLimitsTab({
         onTestConnection={onTestConnection}
       />
 
-      {/* 4. Security, Backup & Danger Zone */}
+      {/* 4. Security, Backup & Lifecycle */}
       <section className="wt-wcard" aria-label={t("Wallet Safety")}>
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
             <LockKeyhole size={15} aria-hidden="true" />
-            <h3>{t("Security & Backup")}</h3>
+            <h3>{t("Security & Lifecycle")}</h3>
           </div>
         </div>
+
+        {wallet.policy.draining && !wallet.policy.archived && (
+          <div className="wt-preflight-box" role="status">
+            <strong>{t("Draining active")}</strong>
+            <p>
+              {t(
+                "New mining rounds are paused while auto-reveal, reward claims, and rent reclaim complete.",
+              )}
+            </p>
+            {onFetchRemovalPreflight && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy || preflightLoading}
+                onClick={() => void refreshPreflight()}
+              >
+                {preflightLoading ? t("Checking…") : t("Check readiness")}
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="wt-wsafety-actions">
           {wallet.custody === "native_signer" && (
@@ -792,46 +927,137 @@ export function WalletLimitsTab({
               </button>
             )}
 
-          <button
-            type="button"
-            className={`wt-btn-soft${wallet.policy.frozen ? "" : " is-danger"}`}
-            disabled={busy}
-            onClick={() => void onToggleFreeze()}
-          >
-            <LockKeyhole size={13} aria-hidden="true" />
-            <span>
-              {t(wallet.policy.frozen ? "Unfreeze wallet" : "Freeze wallet")}
-            </span>
-          </button>
+          {!wallet.policy.archived && (
+            <button
+              type="button"
+              className={`wt-btn-soft${wallet.policy.frozen ? "" : " is-danger"}`}
+              disabled={busy}
+              onClick={() => void onToggleFreeze()}
+            >
+              <LockKeyhole size={13} aria-hidden="true" />
+              <span>
+                {t(wallet.policy.frozen ? "Unfreeze wallet" : "Freeze wallet")}
+              </span>
+            </button>
+          )}
+
+          {wallet.role === "mining" &&
+            !wallet.policy.draining &&
+            !wallet.policy.archived &&
+            onDrainWallet && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={() =>
+                  void onDrainWallet(wallet).then((pf) => {
+                    if (pf) setPreflight(pf);
+                  })
+                }
+              >
+                <span>{t("Retire / Drain")}</span>
+              </button>
+            )}
+
+          {wallet.policy.archived && onUnarchiveWallet && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              onClick={() => void onUnarchiveWallet(wallet)}
+            >
+              <span>{t("Restore wallet")}</span>
+            </button>
+          )}
 
           {!confirmRemove ? (
             <button
               type="button"
               className="wt-btn-soft is-danger"
               disabled={busy}
-              onClick={() => setConfirmRemove(true)}
+              onClick={() => {
+                setConfirmRemove(true);
+                setAckFundedDelete(false);
+                void refreshPreflight();
+              }}
             >
               <Trash2 size={13} aria-hidden="true" />
               <span>{t("Remove wallet")}</span>
             </button>
           ) : (
-            <div className="wt-wconfirm-inline">
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={busy}
-                onClick={() => void onDeleteWallet()}
-              >
-                {t("Confirm remove")}
-              </button>
-              <button
-                type="button"
-                className="wt-btn-soft"
-                disabled={busy}
-                onClick={() => setConfirmRemove(false)}
-              >
-                {t("Cancel")}
-              </button>
+            <div className="wt-preflight-box wt-wconfirm-stack">
+              {preflightLoading ? (
+                <p className="wt-wmeta-note">{t("Checking wallet status…")}</p>
+              ) : preflight ? (
+                <>
+                  {(preflight.deleteBlockingReasons ?? []).length > 0 ? (
+                    <ul className="wt-preflight-reasons">
+                      {(preflight.deleteBlockingReasons ?? []).map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="wt-wmeta-note">
+                      {t("Clear to archive or remove permanently.")}
+                    </p>
+                  )}
+                  {preflight.canArchive && !preflight.canDelete && (
+                    <label className="wt-toggle-row">
+                      <span>
+                        {t(
+                          "Confirm permanent remove despite remaining SOL/token balance",
+                        )}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={ackFundedDelete}
+                        onChange={(e) => setAckFundedDelete(e.target.checked)}
+                      />
+                    </label>
+                  )}
+                </>
+              ) : null}
+
+              <div className="wt-wconfirm-inline">
+                {!wallet.policy.archived && onArchiveWallet && (
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={
+                      busy || (preflight ? !preflight.canArchive : false)
+                    }
+                    onClick={() => void onArchiveWallet(wallet)}
+                  >
+                    {t("Archive wallet")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  disabled={
+                    busy ||
+                    preflightLoading ||
+                    (preflight
+                      ? !preflight.canDelete &&
+                        !(preflight.canArchive && ackFundedDelete)
+                      : false)
+                  }
+                  onClick={() => void onDeleteWallet(ackFundedDelete)}
+                >
+                  {t("Confirm remove")}
+                </button>
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmRemove(false);
+                    setAckFundedDelete(false);
+                  }}
+                >
+                  {t("Cancel")}
+                </button>
+              </div>
             </div>
           )}
         </div>

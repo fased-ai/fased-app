@@ -163,13 +163,26 @@ func TestWaveAWalletRemovalDrainArchiveGlobalStopAndAutoClaimPolicy(t *testing.T
 	if archOK.Code != http.StatusOK || !strings.Contains(archOK.Body.String(), `"archived":true`) {
 		t.Fatalf("expected archive 200 after drain clears, got %d: %s", archOK.Code, archOK.Body.String())
 	}
-	unarchStep, _, err := h.issueStepUpToken(token, "policy", "miner-b", "")
+	unarchChallenge := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/wallets/miner-b/unarchive", `{}`, token, srv.URL, csrf)
+	if unarchChallenge.Code != http.StatusForbidden {
+		t.Fatalf("expected unarchive 403 step-up challenge without proof, got %d: %s", unarchChallenge.Code, unarchChallenge.Body.String())
+	}
+	var challengePayload struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(unarchChallenge.Body.Bytes(), &challengePayload); err != nil {
+		t.Fatalf("decode unarchive challenge: %v", err)
+	}
+	if strings.TrimSpace(challengePayload.BindingDigest) == "" {
+		t.Fatalf("expected non-empty bindingDigest from /unarchive step-up challenge, got %s", unarchChallenge.Body.String())
+	}
+	unarchStep, _, err := h.issueStepUpTokenBound(token, "policy", "miner-b", challengePayload.BindingDigest, "")
 	if err != nil {
-		t.Fatalf("issueStepUpToken policy: %v", err)
+		t.Fatalf("issueStepUpTokenBound policy: %v", err)
 	}
 	unarchOK := stage4ReqWithStepUp(h, http.MethodPost, srv.URL, "/api/v1/wallets/miner-b/unarchive", `{}`, token, srv.URL, csrf, unarchStep)
-	if unarchOK.Code != http.StatusOK || strings.Contains(unarchOK.Body.String(), `"archived":true`) {
-		t.Fatalf("expected unarchive 200 clearing archived flag, got %d: %s", unarchOK.Code, unarchOK.Body.String())
+	if unarchOK.Code != http.StatusOK || strings.Contains(unarchOK.Body.String(), `"archived":true`) || strings.Contains(unarchOK.Body.String(), `"draining":true`) {
+		t.Fatalf("expected unarchive 200 clearing archived & draining flags, got %d: %s", unarchOK.Code, unarchOK.Body.String())
 	}
 
 	// Empty drained Miner B deletes cleanly once all blockers are cleared.

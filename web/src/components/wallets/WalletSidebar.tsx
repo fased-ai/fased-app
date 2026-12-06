@@ -19,6 +19,7 @@ import {
   formatUsdValue,
   normalizeClusterChoice,
   roleLabel,
+  walletStatusBadge,
 } from "./wallet-helpers";
 
 export const ALL_WALLETS_ID = "__all__";
@@ -30,6 +31,7 @@ export function WalletSidebar({
   venueCount = 0,
   selectedId,
   balances,
+  vaultLocked = false,
   busy,
   securityPosture,
   ownerPasswordSet,
@@ -55,6 +57,7 @@ export function WalletSidebar({
   venueCount?: number;
   selectedId: string;
   balances: Record<string, WalletBalanceResult>;
+  vaultLocked?: boolean;
   busy: boolean;
   securityPosture: WalletSecurityPosture | null;
   ownerPasswordSet: boolean;
@@ -78,20 +81,29 @@ export function WalletSidebar({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const activeWallets = useMemo(
+    () => wallets.filter((w) => !w.policy.archived),
+    [wallets],
+  );
+  const archivedWallets = useMemo(
+    () => wallets.filter((w) => Boolean(w.policy.archived)),
+    [wallets],
+  );
+
   const rollupSummary = useMemo(() => {
-    const clusters = new Set<string>();
+    const clusterSet = new Set<string>();
     let totalUsd = 0;
     let totalSol = 0;
-    for (const w of wallets) {
-      clusters.add(normalizeClusterChoice(w.rpc.cluster));
+    for (const w of activeWallets) {
+      clusterSet.add(normalizeClusterChoice(w.rpc.cluster));
       const b = balances[w.id];
       if (!b) continue;
       totalUsd += b.totalUsd || 0;
       const s = Number(b.sol || "0");
       if (Number.isFinite(s)) totalSol += s;
     }
-    return { mixed: clusters.size > 1, totalUsd, totalSol };
-  }, [wallets, balances]);
+    return { mixed: clusterSet.size > 1, totalUsd, totalSol };
+  }, [activeWallets, balances]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -108,6 +120,53 @@ export function WalletSidebar({
       document.removeEventListener("keydown", onKey);
     };
   }, [menuOpen]);
+
+  function renderWalletRow(w: SolanaWallet) {
+    const bal = balances[w.id];
+    const isSel = w.id === selectedId;
+    const badge = walletStatusBadge(w, vaultLocked);
+    const dotCls =
+      badge.tone === "danger"
+        ? "is-danger"
+        : badge.tone === "warn"
+          ? "is-warn"
+          : badge.tone === "muted"
+            ? "is-off"
+            : "";
+    return (
+      <button
+        key={w.id}
+        type="button"
+        className={`wt-wrow${isSel ? " is-selected" : ""}`}
+        aria-current={isSel ? "true" : undefined}
+        onClick={() => onSelect(w.id)}
+      >
+        <div className="wt-wrow-top">
+          <span className="wt-wrow-name">
+            <span className={`wt-dot ${dotCls}`} aria-hidden="true" />
+            <span>{w.name}</span>
+          </span>
+          <span
+            className={`wt-role-pill${w.policy.frozen ? " is-frozen" : w.policy.draining ? " is-warn" : w.role === "vault" ? " is-vault" : w.role === "agent" ? " is-agent" : w.role === "mining" ? " is-mining" : ""}`}
+          >
+            {t(roleLabel(w.role))}
+          </span>
+        </div>
+        <div className="wt-wrow-meta">
+          <span className="f-mono">
+            {bal
+              ? bal.totalUsd
+                ? `${formatUsdValue(bal.totalUsd)} · ${bal.sol} SOL`
+                : `${bal.sol} SOL`
+              : "—"}
+          </span>
+          <span className={`wt-wstatus-txt is-${badge.tone}`}>
+            {t(badge.label)}
+          </span>
+        </div>
+      </button>
+    );
+  }
 
   return (
     <aside className="wt-wpanel wt-wsiderail" aria-label={t("Wallets")}>
@@ -275,7 +334,7 @@ export function WalletSidebar({
           </div>
         ) : (
           <>
-            {wallets.length > 1 && (
+            {activeWallets.length > 1 && (
               <button
                 type="button"
                 className={`wt-wrow wt-wrow-all${selectedId === ALL_WALLETS_ID ? " is-selected" : ""}`}
@@ -289,7 +348,7 @@ export function WalletSidebar({
                     <Layers size={13} aria-hidden="true" />
                     <span>{t("All Wallets")}</span>
                   </span>
-                  <span className="f-pill">{wallets.length}</span>
+                  <span className="f-pill">{activeWallets.length}</span>
                 </div>
                 <div className="wt-wrow-meta">
                   <span className="f-mono">
@@ -302,48 +361,15 @@ export function WalletSidebar({
                 </div>
               </button>
             )}
-            {wallets.map((w) => {
-              const bal = balances[w.id];
-              const selected = w.id === selectedId;
-              return (
-                <button
-                  key={w.id}
-                  type="button"
-                  className={`wt-wrow${selected ? " is-selected" : ""}`}
-                  aria-current={selected ? "true" : undefined}
-                  onClick={() => onSelect(w.id)}
-                >
-                  <div className="wt-wrow-top">
-                    <span className="wt-wrow-name">
-                      <span
-                        className={`wt-dot${w.policy.frozen ? " is-danger" : ""}`}
-                        aria-hidden="true"
-                      />
-                      <span>{w.name}</span>
-                    </span>
-                    <span
-                      className={`wt-role-pill${w.policy.frozen ? " is-frozen" : w.role === "vault" ? " is-vault" : w.role === "agent" ? " is-agent" : w.role === "mining" ? " is-mining" : ""}`}
-                    >
-                      {w.policy.frozen ? t("Frozen") : t(roleLabel(w.role))}
-                    </span>
-                  </div>
-                  <div className="wt-wrow-meta">
-                    <span className="f-mono">
-                      {bal
-                        ? bal.totalUsd
-                          ? `${formatUsdValue(bal.totalUsd)} · ${bal.sol} SOL`
-                          : `${bal.sol} SOL`
-                        : "—"}
-                    </span>
-                    {w.custody === "hardware_standard" ? (
-                      <span>{t("Hardware")}</span>
-                    ) : w.custody === "watch_only" ? (
-                      <span>{t("Watch")}</span>
-                    ) : null}
-                  </div>
-                </button>
-              );
-            })}
+            {activeWallets.map(renderWalletRow)}
+            {archivedWallets.length > 0 && (
+              <details className="wt-warchived-group">
+                <summary>{`${t("Archived")} (${archivedWallets.length})`}</summary>
+                <div className="wt-warchived-list">
+                  {archivedWallets.map(renderWalletRow)}
+                </div>
+              </details>
+            )}
           </>
         )}
         {clusters.length > 0 && (
@@ -427,9 +453,10 @@ export function WalletSidebar({
             <button
               type="button"
               className="wt-btn-soft"
+              disabled={busy}
               onClick={onOpenPasswordSetup}
             >
-              {t("Set Owner Password")}
+              <span>{t("Set Password")}</span>
             </button>
           )}
         </div>

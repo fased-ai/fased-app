@@ -5,6 +5,7 @@ import {
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
   defaultRpcState,
+  detectClusterFromUrl,
   encodeQrMatrix,
   isMiningWalletReady,
   isTradingWalletReady,
@@ -14,6 +15,8 @@ import {
   roleLabel,
   rpcProviderLabel,
   validateRpcClusterMatch,
+  walletActivityVisual,
+  walletStatusBadge,
 } from "./wallet-helpers";
 import { isVaultLockedError, type SolanaWallet } from "../../wallets";
 
@@ -169,5 +172,98 @@ describe("wallet-helpers", () => {
     expect(isVaultLockedError({ status: 403, code: "step_up_required" })).toBe(
       false,
     );
+  });
+
+  it("auto-detects cluster from RPC URLs cleanly", () => {
+    expect(
+      detectClusterFromUrl("https://devnet.helius-rpc.com/?api-key=abc"),
+    ).toBe("devnet");
+    expect(detectClusterFromUrl("https://api.devnet.solana.com")).toBe(
+      "devnet",
+    );
+    expect(
+      detectClusterFromUrl("https://mainnet.helius-rpc.com/?api-key=abc"),
+    ).toBe("mainnet-beta");
+    expect(detectClusterFromUrl("https://api.mainnet-beta.solana.com")).toBe(
+      "mainnet-beta",
+    );
+    expect(detectClusterFromUrl("http://127.0.0.1:8899")).toBeNull();
+  });
+
+  it("computes clear human wallet status badges and activity visuals", () => {
+    const base = sampleWallet();
+    expect(walletStatusBadge(base, false)).toEqual({
+      label: "Setup needed",
+      tone: "warn",
+    });
+    expect(
+      walletStatusBadge({
+        ...base,
+        policy: { ...base.policy, archived: true },
+      }),
+    ).toEqual({ label: "Archived", tone: "muted" });
+    expect(
+      walletStatusBadge({
+        ...base,
+        policy: { ...base.policy, frozen: true },
+      }),
+    ).toEqual({ label: "Frozen", tone: "danger" });
+    expect(
+      walletStatusBadge({
+        ...base,
+        policy: { ...base.policy, draining: true },
+      }),
+    ).toEqual({ label: "Draining", tone: "warn" });
+    expect(
+      walletStatusBadge({ ...base, custody: "watch_only", role: "watch" }),
+    ).toEqual({ label: "Read-Only", tone: "muted" });
+    expect(
+      walletStatusBadge({ ...base, custody: "hardware_standard" }),
+    ).toEqual({ label: "Hardware", tone: "muted" });
+    expect(walletStatusBadge(base, true)).toEqual({
+      label: "Vault Locked",
+      tone: "warn",
+    });
+
+    const readyMiner = sampleWallet({
+      policy: {
+        ...base.policy,
+        approvalMode: "bounded_auto",
+        operations: ["mining.wen.commit"],
+        mining: {
+          cluster: "devnet",
+          maxSolPerRoundLamports: "500000000",
+          maxDailySolLamports: "5000000000",
+          allowedStrategies: [],
+          autoClaim: true,
+        },
+      },
+    });
+    expect(walletStatusBadge(readyMiner, false)).toEqual({
+      label: "Active",
+      tone: "ok",
+    });
+    expect(walletStatusBadge(sampleWallet({ role: "vault" }), false)).toEqual({
+      label: "Manual",
+      tone: "muted",
+    });
+
+    expect(
+      walletActivityVisual("ledger", "mining.wen.claim", "confirmed"),
+    ).toEqual({ icon: "claim", tone: "claim" });
+    expect(
+      walletActivityVisual("ledger", "mining.wen.commit", "failed"),
+    ).toEqual({ icon: "fail", tone: "fail" });
+    expect(
+      walletActivityVisual("review", "solana.nativeTransfer", "prepared"),
+    ).toEqual({ icon: "scheduled", tone: "warn" });
+    expect(walletActivityVisual("audit", "wallet_frozen", "ok")).toEqual({
+      icon: "session-stop",
+      tone: "stop",
+    });
+    expect(walletActivityVisual("audit", "freeze_policy", "ok")).toEqual({
+      icon: "alert",
+      tone: "info",
+    });
   });
 });

@@ -702,22 +702,27 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		id := strings.TrimSuffix(rel, "/unarchive")
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "policy", id)
-		if !ok {
-			return
-		}
-		cur, err := svc.GetWallet(authCtx, id)
+		cur, err := svc.GetWallet(r.Context(), id)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
 		}
 		upW := cur
+		callCtx := r.Context()
 		if cur.Policy.Archived || cur.Policy.Draining {
 			nextPol := cur.Policy
 			nextPol.Archived = false
 			nextPol.Draining = false
+			boundPol := nextPol
+			boundPol.Role = cur.Role
+			boundPol.Version = cur.Policy.Version + 1
+			var ok bool
+			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "policy", id, custody.ComputePolicyHash(boundPol))
+			if !ok {
+				return
+			}
 			var uErr error
-			upW, uErr = svc.UpdatePolicy(authCtx, cur.ID, nextPol, true, cur.Policy.PolicyHash, "owner")
+			upW, uErr = svc.UpdatePolicy(callCtx, cur.ID, nextPol, true, cur.Policy.PolicyHash, "owner")
 			if uErr != nil {
 				writeCustodyError(w, uErr)
 				return
@@ -725,10 +730,11 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		if upW.Role == custody.RoleMining {
 			if eng, eErr := h.store.wenMiningEngine(); eErr == nil && eng != nil {
-				eng.EnsureSelfKeeperActive(authCtx)
+				eng.EnsureSelfKeeperActive(callCtx)
 			}
 		}
-		writeJSON(w, 200, map[string]any{"wallet": upW})
+		pf := h.buildWalletRemovalPreflight(r.Context(), svc, upW)
+		writeJSON(w, 200, map[string]any{"wallet": upW, "preflight": pf})
 
 	case strings.HasSuffix(rel, "/freeze"):
 		if r.Method != http.MethodPost {
