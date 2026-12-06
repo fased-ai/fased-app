@@ -6272,6 +6272,19 @@ export function MineWorkspace() {
                 {(error || mobileInsufficient) && (
                   <em className="mine-mobile-action-err" role="alert">
                     {error || "Insufficient SOL balance"}
+                    {!error && mobileInsufficient && (
+                      <>
+                        {" "}
+                        <a
+                          className="wrx-inline-swap-link"
+                          href="https://jup.ag/swap/USDC-SOL"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Swap USDC → SOL ↗
+                        </a>
+                      </>
+                    )}
                   </em>
                 )}
               </span>
