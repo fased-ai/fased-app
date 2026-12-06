@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -20,10 +20,17 @@ import {
   formatUsdValue,
   isMiningWalletReady,
   isTradingWalletReady,
-  normalizeClusterChoice,
   shortAddress,
   TRADING_VENUES,
 } from "./wallet-helpers";
+
+const ALLOC_PALETTE = [
+  "var(--wt-range-c)",
+  "var(--wt-coral)",
+  "var(--wt-range-b)",
+  "var(--wt-ok)",
+  "var(--wt-muted)",
+];
 
 export interface MiningDraft {
   maxPerRoundSol: string;
@@ -39,13 +46,13 @@ export function WalletOverviewTab({
   agents,
   busy,
   t,
-  onSaveMining,
+  onSaveMining: _onSaveMining,
   onActivateMining,
   onActivateTrading,
   onSaveConnections,
   onOpenMine,
   onOpenTrade,
-  onOpenSafety,
+  onOpenSafety: _onOpenSafety,
   onQuickSendToken,
   onQuickSwapToken,
   onQuickTradeToken,
@@ -55,7 +62,7 @@ export function WalletOverviewTab({
   agents: { id: string; name: string }[];
   busy: boolean;
   t: (key: string) => string;
-  onSaveMining: (draft: MiningDraft) => Promise<void>;
+  onSaveMining?: (draft: MiningDraft) => Promise<void>;
   onActivateMining: () => Promise<void>;
   onActivateTrading: (perTxSol: string, dailySol: string) => Promise<void>;
   onSaveConnections: (next: WalletConnections) => Promise<void>;
@@ -66,37 +73,17 @@ export function WalletOverviewTab({
   onQuickSwapToken: (mint: string) => void;
   onQuickTradeToken?: (mint: string, symbol: string) => void;
 }) {
-  const [miningDraft, setMiningDraft] = useState<MiningDraft>(() => ({
-    maxPerRoundSol: "0.5",
-    maxDailySol: "5",
-    autoClaim: true,
-    autoStakeWensat: false,
-    allowFallbackCrank: false,
-  }));
   const [connDraft, setConnDraft] = useState<WalletConnections>(
     wallet.connections,
   );
 
   useEffect(() => {
-    const mp = wallet.policy.mining;
-    setMiningDraft({
-      maxPerRoundSol: mp
-        ? formatSolFromLamports(mp.maxSolPerRoundLamports) || "0.5"
-        : "0.5",
-      maxDailySol: mp
-        ? formatSolFromLamports(mp.maxDailySolLamports) || "5"
-        : "5",
-      autoClaim: mp ? mp.autoClaim : true,
-      autoStakeWensat: mp ? Boolean(mp.autoStakeWensat) : false,
-      allowFallbackCrank: mp ? Boolean(mp.allowFallbackCrank) : false,
-    });
     setConnDraft(wallet.connections);
   }, [
     wallet.id,
     wallet.policy.policyHash,
     wallet.updatedAt,
     wallet.connections,
-    wallet.policy.mining,
   ]);
 
   const miningReady = isMiningWalletReady(wallet);
@@ -106,9 +93,53 @@ export function WalletOverviewTab({
   const isMining = wallet.role === "mining";
   const isTradingOrAgent = wallet.role === "trading" || wallet.role === "agent";
   const tokens = balance?.tokens ?? [];
-  const cluster = normalizeClusterChoice(wallet.rpc.cluster);
   const connDirty =
     JSON.stringify(connDraft) !== JSON.stringify(wallet.connections);
+
+  const allocSlices = useMemo(() => {
+    if (!balance?.totalUsd || balance.totalUsd <= 0) return [];
+    const slices: { label: string; usd: number; pct: number; color: string }[] =
+      [];
+    if (balance.solValueUsd && balance.solValueUsd > 0) {
+      slices.push({
+        label: "SOL",
+        usd: balance.solValueUsd,
+        pct: (balance.solValueUsd / balance.totalUsd) * 100,
+        color: ALLOC_PALETTE[0],
+      });
+    }
+    const sorted = [...(balance.tokens ?? [])]
+      .filter((tok) => typeof tok.valueUsd === "number" && tok.valueUsd > 0)
+      .sort((a, b) => (b.valueUsd ?? 0) - (a.valueUsd ?? 0));
+    sorted.slice(0, 3).forEach((tok, idx) => {
+      const sym = tok.symbol || shortAddress(tok.mint, 3, 3);
+      const usd = tok.valueUsd ?? 0;
+      slices.push({
+        label: sym,
+        usd,
+        pct: (usd / balance.totalUsd!) * 100,
+        color: ALLOC_PALETTE[(idx + 1) % ALLOC_PALETTE.length],
+      });
+    });
+    const usedPct = slices.reduce((acc, s) => acc + s.pct, 0);
+    if (usedPct < 98.5 && sorted.length > 3) {
+      slices.push({
+        label: t("Other"),
+        usd: Math.max(0, balance.totalUsd * ((100 - usedPct) / 100)),
+        pct: Math.max(0, 100 - usedPct),
+        color: ALLOC_PALETTE[4],
+      });
+    }
+    return slices;
+  }, [balance, t]);
+
+  const mp = wallet.policy.mining;
+  const roundSolLabel = mp
+    ? formatSolFromLamports(mp.maxSolPerRoundLamports) || "0.5"
+    : "0.5";
+  const dailySolLabel = mp
+    ? formatSolFromLamports(mp.maxDailySolLamports) || "5"
+    : "5";
 
   return (
     <div className="wt-wtab-stack">
@@ -125,6 +156,52 @@ export function WalletOverviewTab({
             </span>
           )}
         </div>
+
+        <div className="wt-woverview-kpis">
+          <div className="wt-wkpi">
+            <span>{t("Total Value")}</span>
+            <strong className="f-mono">
+              {balance?.totalUsd ? formatUsdValue(balance.totalUsd) : "—"}
+            </strong>
+          </div>
+          <div className="wt-wkpi">
+            <span>{t("SOL Balance")}</span>
+            <strong className="f-mono">
+              {balance ? `${balance.sol} SOL` : "—"}
+            </strong>
+          </div>
+          <div className="wt-wkpi">
+            <span>{t("Daily spent")}</span>
+            <strong className="f-mono">
+              {`${formatSolFromLamports(wallet.dailySpentLamports)} SOL`}
+            </strong>
+          </div>
+        </div>
+
+        {allocSlices.length > 0 && (
+          <div className="wt-alloc-wrap" aria-label={t("Asset allocation")}>
+            <div className="wt-alloc-bar">
+              {allocSlices.map((s) => (
+                <i
+                  key={s.label}
+                  style={{
+                    width: `${Math.max(3, s.pct)}%`,
+                    background: s.color,
+                  }}
+                />
+              ))}
+            </div>
+            <div className="wt-alloc-legend">
+              {allocSlices.map((s) => (
+                <span key={s.label} className="wt-alloc-item">
+                  <i style={{ background: s.color }} aria-hidden="true" />
+                  <span>{s.label}</span>
+                  <b className="f-mono">{`${Math.round(s.pct)}%`}</b>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="wt-hairline-table">
           <div className="wt-hairline-row wt-tok-row">
@@ -314,15 +391,21 @@ export function WalletOverviewTab({
         </div>
       </section>
 
-      {/* 2. WEN Mining Attachment */}
+      {/* 2. WEN Mining Status Card (Limits live in Right Rail) */}
       {isMining && (
         <section className="wt-wcard" aria-label={t("WEN Mining")}>
           <div className="wt-wcard-head">
             <div className="wt-wcard-title">
               <Pickaxe size={15} aria-hidden="true" />
               <h3>{t("WEN Mining")}</h3>
-              <span className={`f-pill${miningReady ? " is-ok" : " is-warn"}`}>
-                {miningReady ? t("Ready to mine") : t("Setup needed")}
+              <span
+                className={`f-pill${wallet.policy.draining ? " is-warn" : miningReady ? " is-ok" : " is-warn"}`}
+              >
+                {wallet.policy.draining
+                  ? t("Draining")
+                  : miningReady
+                    ? t("Ready to mine")
+                    : t("Setup needed")}
               </span>
             </div>
             <button type="button" className="wt-btn-soft" onClick={onOpenMine}>
@@ -336,88 +419,26 @@ export function WalletOverviewTab({
               <div className="wt-wactivate-summary">
                 <strong>{t("Activate for WEN Mining")}</strong>
                 <span>
-                  {cluster === "devnet"
-                    ? "0.5 SOL / round · 5 SOL / day · Auto with limits"
-                    : "Manual confirmation · Configure limits in Permissions & Safety"}
+                  {`0.5 SOL / round · 5 SOL / day · ${t("Automatic (Policy-Capped)")}`}
                 </span>
               </div>
               <button
                 type="button"
                 className="wt-btn-rose-sm"
-                disabled={busy || wallet.policy.frozen}
+                disabled={
+                  busy || wallet.policy.frozen || wallet.policy.archived
+                }
                 onClick={() => void onActivateMining()}
               >
                 {t("Activate")}
               </button>
             </div>
           ) : (
-            <div className="wt-form-stack">
-              <div className="wt-toggle-list">
-                <label className="wt-toggle-row">
-                  <span>{t("Auto-claim settled rewards")}</span>
-                  <input
-                    type="checkbox"
-                    checked={miningDraft.autoClaim}
-                    onChange={(e) =>
-                      setMiningDraft((prev) => ({
-                        ...prev,
-                        autoClaim: e.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-                <label className="wt-toggle-row">
-                  <span>{t("Auto-stake claimed WENSAT")}</span>
-                  <input
-                    type="checkbox"
-                    checked={miningDraft.autoStakeWensat}
-                    onChange={(e) =>
-                      setMiningDraft((prev) => ({
-                        ...prev,
-                        autoStakeWensat: e.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-                <label className="wt-toggle-row">
-                  <span>{t("Backup round settlement")}</span>
-                  <input
-                    type="checkbox"
-                    checked={miningDraft.allowFallbackCrank}
-                    onChange={(e) =>
-                      setMiningDraft((prev) => ({
-                        ...prev,
-                        allowFallbackCrank: e.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-
-              <div className="wt-wcard-foot">
-                <span className="wt-wmeta-note f-mono">
-                  {`${miningDraft.maxPerRoundSol} SOL / round · ${miningDraft.maxDailySol} SOL / day`}
-                </span>
-                <div className="wt-wcard-actions">
-                  {onOpenSafety && (
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      onClick={onOpenSafety}
-                    >
-                      {t("Edit limits")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    disabled={busy}
-                    onClick={() => void onSaveMining(miningDraft)}
-                  >
-                    {t("Save mining settings")}
-                  </button>
-                </div>
-              </div>
+            <div className="wt-wmeta-row">
+              <span className="f-mono">
+                {`${roundSolLabel} SOL / round · ${dailySolLabel} SOL / day`}
+              </span>
+              <span>{t("Auto-reveal & auto-claim on")}</span>
             </div>
           )}
         </section>

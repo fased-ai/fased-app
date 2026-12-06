@@ -49,6 +49,7 @@ import {
   WalletSidebar,
 } from "../components/wallets/WalletSidebar";
 import {
+  formatUsdValue,
   rpcProviderLabel,
   type RpcClusterChoice,
 } from "../components/wallets/wallet-helpers";
@@ -194,12 +195,13 @@ export function WalletsWorkspace() {
         setRawKeyExportAllowed(res.rawKeyExportAllowed);
       }
       if (list.length > 0) {
+        const firstActive = list.find((w) => !w.policy.archived) ?? list[0];
         setSelectedId((prev) =>
           prev === ALL_WALLETS_ID ||
           prev === VENUES_VIEW_ID ||
           list.some((w) => w.id === prev)
             ? prev
-            : list[0].id,
+            : firstActive.id,
         );
       } else {
         setSelectedId((prev) => (prev === VENUES_VIEW_ID ? prev : ""));
@@ -426,10 +428,17 @@ export function WalletsWorkspace() {
   });
 
   const selBalance = selected ? balances[selected.id] : undefined;
-  const totalSol = wallets.reduce((sum, w) => {
+  const activeWallets = wallets.filter((w) => !w.policy.archived);
+  const totalSol = activeWallets.reduce((sum, w) => {
     const val = Number(balances[w.id]?.sol || "0");
     return Number.isFinite(val) ? sum + val : sum;
   }, 0);
+  const totalUsd = activeWallets.reduce((sum, w) => {
+    const val = balances[w.id]?.totalUsd ?? 0;
+    return Number.isFinite(val) ? sum + val : sum;
+  }, 0);
+  const hasThreeCols = Boolean(selected && !viewingAll && !viewingVenues);
+  const vaultLocked = Boolean(vaultLockStatus?.locked);
 
   return (
     <div className="wallet-workspace">
@@ -462,7 +471,13 @@ export function WalletsWorkspace() {
             )}
           </div>
           <div className="wt-subbar-actions">
-            {vaultLockStatus?.locked ? (
+            {wallets.length > 0 && (
+              <span className="wt-global-total f-mono">
+                {`${totalSol.toFixed(2)} SOL`}
+                {totalUsd > 0 ? ` · ${formatUsdValue(totalUsd)}` : ""}
+              </span>
+            )}
+            {vaultLocked ? (
               <button
                 type="button"
                 className="wt-btn-rose-sm"
@@ -509,7 +524,7 @@ export function WalletsWorkspace() {
             </div>
           )}
 
-          <div className="wt-wlayout">
+          <div className={`wt-wlayout${hasThreeCols ? " is-3col" : ""}`}>
             <WalletSidebar
               wallets={wallets}
               clusters={clusters}
@@ -525,6 +540,7 @@ export function WalletsWorkspace() {
               busy={busy}
               securityPosture={securityPosture}
               ownerPasswordSet={ownerPasswordSet}
+              vaultLocked={vaultLocked}
               t={t}
               onSelect={(id) => {
                 setSelectedId(id);
@@ -577,8 +593,8 @@ export function WalletsWorkspace() {
               }
             />
 
-            <section className="wt-wmain" aria-label={t("Selected wallet")}>
-              {viewingVenues ? (
+            {viewingVenues ? (
+              <section className="wt-wmain" aria-label={t("Selected wallet")}>
                 <VenueAccountsPanel
                   core={core}
                   accounts={venueAccounts}
@@ -588,7 +604,9 @@ export function WalletsWorkspace() {
                     setBridgeModal({ open: true, account: acct ?? null })
                   }
                 />
-              ) : viewingAll ? (
+              </section>
+            ) : viewingAll ? (
+              <section className="wt-wmain" aria-label={t("Selected wallet")}>
                 <AllWalletsOverview
                   wallets={wallets}
                   balances={balances}
@@ -606,7 +624,9 @@ export function WalletsWorkspace() {
                     })
                   }
                 />
-              ) : !selected ? (
+              </section>
+            ) : !selected ? (
+              <section className="wt-wmain" aria-label={t("Selected wallet")}>
                 <div className="wt-wpanel wt-wempty-hero">
                   <Wallet size={28} aria-hidden="true" />
                   <h2>{t("Create your first wallet")}</h2>
@@ -642,73 +662,78 @@ export function WalletsWorkspace() {
                     </button>
                   </div>
                 </div>
-              ) : (
-                <WalletDetailPanel
-                  selected={selected}
-                  wallets={wallets}
-                  defaultRpc={defaultRpc}
-                  selBalance={selBalance}
-                  activeTab={activeTab}
-                  setActiveTab={setActiveTab}
-                  reviews={reviews}
-                  ledger={ledger}
-                  audit={audit}
-                  history={history}
-                  agents={agents.profiles.map((p) => ({
-                    id: p.id,
-                    name: p.name,
-                  }))}
-                  rawKeyExportAllowed={rawKeyExportAllowed}
-                  busy={busy}
-                  copiedAddress={actions.copiedAddress}
-                  t={t}
-                  onCopyAddress={actions.copyAddress}
-                  onRefreshBalance={(w) => refreshWalletBalance(w)}
-                  onRefreshHistory={(id) => loadHistory(id)}
-                  onToggleFreeze={actions.handleToggleFreeze}
-                  onOpenBackup={() => {
-                    setBackupResult(null);
-                    setBackupOpen(true);
-                  }}
-                  onOpenExportKey={() => setExportKeyOpen(true)}
-                  onOpenReceive={() => setReceiveOpen(true)}
-                  onOpenSendModal={(mode, mint, decimals) =>
-                    setSendModal({ open: true, mode, mint, decimals })
-                  }
-                  onOpenGlobalRpc={() => setGlobalRpcOpen(true)}
-                  onSaveMining={(draft) =>
-                    actions.saveMiningSettings(selected, draft)
-                  }
-                  onActivateMining={() =>
-                    actions.activateMiningDefaults(selected)
-                  }
-                  onActivateTrading={(perTx, daily) =>
-                    actions.activateTradingDefaults(selected, perTx, daily)
-                  }
-                  onSaveConnections={(next) =>
-                    actions.saveConnections(selected, next)
-                  }
-                  onSavePolicy={(pol) => actions.savePolicy(selected, pol)}
-                  onSaveRpc={actions.handleSaveRpc}
-                  onResetToDefaultRpc={actions.handleResetWalletRpc}
-                  onPlanSweep={actions.handlePlanSweep}
-                  onPrepareSweep={actions.handlePrepareSweep}
-                  onDeleteWallet={actions.handleDeleteWallet}
-                  onExecuteReview={actions.handleExecuteReview}
-                  onCheckStatus={actions.handleCheckStatus}
-                  onNavigate={(dest) => navigate(dest)}
-                  onHandoffTradeToken={(mint, symbol) => {
-                    setTradeSolanaHandoff({
-                      walletId: selected.id,
-                      walletHandle: selected.handle,
-                      mint,
-                      symbol,
-                    });
-                    navigate("trade");
-                  }}
-                />
-              )}
-            </section>
+              </section>
+            ) : (
+              <WalletDetailPanel
+                selected={selected}
+                wallets={wallets}
+                defaultRpc={defaultRpc}
+                selBalance={selBalance}
+                activeTab={activeTab}
+                setActiveTab={setActiveTab}
+                reviews={reviews}
+                ledger={ledger}
+                audit={audit}
+                history={history}
+                agents={agents.profiles.map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                }))}
+                rawKeyExportAllowed={rawKeyExportAllowed}
+                vaultLocked={vaultLocked}
+                busy={busy}
+                copiedAddress={actions.copiedAddress}
+                t={t}
+                onCopyAddress={actions.copyAddress}
+                onRefreshBalance={(w) => refreshWalletBalance(w)}
+                onRefreshHistory={(id) => loadHistory(id)}
+                onToggleFreeze={actions.handleToggleFreeze}
+                onOpenBackup={() => {
+                  setBackupResult(null);
+                  setBackupOpen(true);
+                }}
+                onOpenExportKey={() => setExportKeyOpen(true)}
+                onOpenReceive={() => setReceiveOpen(true)}
+                onOpenSendModal={(mode, mint, decimals) =>
+                  setSendModal({ open: true, mode, mint, decimals })
+                }
+                onOpenGlobalRpc={() => setGlobalRpcOpen(true)}
+                onSaveMining={(draft) =>
+                  actions.saveMiningSettings(selected, draft)
+                }
+                onActivateMining={() =>
+                  actions.activateMiningDefaults(selected)
+                }
+                onActivateTrading={(perTx, daily) =>
+                  actions.activateTradingDefaults(selected, perTx, daily)
+                }
+                onSaveConnections={(next) =>
+                  actions.saveConnections(selected, next)
+                }
+                onSavePolicy={(pol) => actions.savePolicy(selected, pol)}
+                onSaveRpc={actions.handleSaveRpc}
+                onResetToDefaultRpc={actions.handleResetWalletRpc}
+                onPlanSweep={actions.handlePlanSweep}
+                onPrepareSweep={actions.handlePrepareSweep}
+                onFetchRemovalPreflight={actions.handleFetchRemovalPreflight}
+                onDrainWallet={actions.handleDrainWallet}
+                onArchiveWallet={actions.handleArchiveWallet}
+                onUnarchiveWallet={actions.handleUnarchiveWallet}
+                onDeleteWallet={actions.handleDeleteWallet}
+                onExecuteReview={actions.handleExecuteReview}
+                onCheckStatus={actions.handleCheckStatus}
+                onNavigate={(dest) => navigate(dest)}
+                onHandoffTradeToken={(mint, symbol) => {
+                  setTradeSolanaHandoff({
+                    walletId: selected.id,
+                    walletHandle: selected.handle,
+                    mint,
+                    symbol,
+                  });
+                  navigate("trade");
+                }}
+              />
+            )}
           </div>
         </div>
 

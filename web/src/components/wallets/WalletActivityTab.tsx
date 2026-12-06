@@ -1,13 +1,6 @@
 import { useMemo, useState } from "react";
-import {
-  ArrowDownLeft,
-  ArrowLeftRight,
-  ArrowUpRight,
-  Check,
-  Copy,
-  ExternalLink,
-  RefreshCw,
-} from "../../icons";
+import { Check, Copy, ExternalLink, RefreshCw } from "../../icons";
+import { ActionGlyph } from "../../pages/mine/mine-trading-ux";
 import type {
   AuditEntry,
   LedgerEntry,
@@ -27,6 +20,7 @@ import {
   reviewStatusLabel,
   shortAddress,
   solscanTxUrl,
+  walletActivityVisual,
 } from "./wallet-helpers";
 
 type ActivityFilter = "all" | "pending" | "transfers" | "security";
@@ -197,238 +191,332 @@ export function WalletActivityTab({
       {items.length === 0 ? (
         <div className="wt-wempty-inline">{t("No activity yet")}</div>
       ) : (
-        <div className="wt-hairline-table">
-          {items.map((item) => {
-            const timeStr = formatDateTime(item.ts);
-            if (item.kind === "review") {
-              const rv = item.data;
-              const statusText = reviewStatusLabel(rv.status, rv.simulationOk);
-              return (
-                <div className="wt-wact-row" key={`rev-${rv.id}`}>
-                  <div className="wt-wact-main">
-                    <strong>
-                      {`${operationLabel(rv.operation)} · ${rv.amountHuman} ${rv.symbol || "SOL"}`}
-                    </strong>
-                    <span className="wt-wmeta-note">
-                      {`${timeStr} · ${resolveRecipientLabel(rv.destination, wallets)} · ~${formatSolFromLamports(rv.estimatedFeeLamports)} SOL fee`}
-                    </span>
-                    {!rv.simulationOk && rv.simulationError && (
-                      <span className="wt-wact-err">{rv.simulationError}</span>
-                    )}
-                  </div>
-                  <div className="wt-wact-right">
-                    <span
-                      className={`f-pill${!rv.simulationOk ? " is-danger" : rv.status === "prepared" ? " is-warn" : " is-ok"}`}
-                    >
-                      {t(statusText)}
-                    </span>
-                    {rv.status === "prepared" && (
-                      <button
-                        type="button"
-                        className="wt-btn-rose-sm"
-                        disabled={busy || !rv.simulationOk}
-                        onClick={() => void onExecuteReview(rv)}
-                      >
-                        {t(
-                          rv.custody === "hardware_standard"
-                            ? "Sign on Hardware"
-                            : "Approve & Send",
-                        )}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            }
-
-            if (item.kind === "ledger") {
-              const le = item.data;
-              const needsCheck =
-                le.state === "broadcast" || le.state === "unknown";
-              const amtLabel = formatLedgerAssetAmount(le.asset, le.amountRaw);
-              const matchedTx = le.txSignature
-                ? historyBySig.get(le.txSignature)
-                : undefined;
-              return (
-                <div className="wt-wact-row" key={`led-${le.id}`}>
-                  <div className="wt-wact-main">
-                    <strong>
-                      {amtLabel
-                        ? `${operationLabel(le.operation)} · ${amtLabel}`
-                        : operationLabel(le.operation)}
-                    </strong>
-                    <span className="wt-wmeta-note">
-                      {`${timeStr} · ${resolveRecipientLabel(le.destination, wallets)}`}
-                    </span>
-                    {matchedTx?.tokenDeltas &&
-                      matchedTx.tokenDeltas.length > 0 && (
-                        <div className="wt-wact-deltas">
-                          {matchedTx.tokenDeltas.map((td) => (
-                            <span
-                              key={`${le.id}-${td.mint}`}
-                              className="wt-wact-delta f-mono"
-                            >
-                              <TokenAvatar
-                                mint={td.mint}
-                                symbol={td.symbol}
-                                logoUri={td.logoUri}
-                                size={20}
-                              />
-                              <span>
-                                {`${td.deltaHuman} ${td.symbol || shortAddress(td.mint, 3, 3)}`}
-                              </span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    {le.error && (
-                      <span className="wt-wact-err">{le.error}</span>
-                    )}
-                  </div>
-                  <div className="wt-wact-right">
-                    <span
-                      className={`f-pill${le.state === "confirmed" ? " is-ok" : le.state === "failed" ? " is-danger" : " is-warn"}`}
-                    >
-                      {t(ledgerStateLabel(le.state))}
-                    </span>
-                    {needsCheck ? (
-                      <button
-                        type="button"
-                        className="wt-btn-soft"
-                        disabled={busy}
-                        onClick={() => void onCheckStatus(le)}
-                      >
-                        {t("Check status")}
-                      </button>
-                    ) : le.txSignature ? (
-                      <>
-                        <button
-                          type="button"
-                          className="wt-btn-soft f-mono"
-                          title={le.txSignature}
-                          onClick={() => void copySignature(le.txSignature!)}
-                        >
-                          <span>{shortAddress(le.txSignature, 4, 4)}</span>
-                          {copiedSig === le.txSignature ? (
-                            <Check size={11} aria-hidden="true" />
-                          ) : (
-                            <Copy size={11} aria-hidden="true" />
-                          )}
-                        </button>
-                        <a
-                          className="f-icon-btn"
-                          href={solscanTxUrl(le.txSignature, cluster)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label={t("View on Solscan")}
-                          title={t("View on Solscan")}
-                        >
-                          <ExternalLink size={12} aria-hidden="true" />
-                        </a>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            }
-
-            if (item.kind === "onchain") {
-              const tx = item.data;
-              const solNum = Number(tx.solDeltaLamports || "0");
-              const deltas = tx.tokenDeltas ?? [];
-              const DirIcon =
-                tx.direction === "in"
-                  ? ArrowDownLeft
-                  : tx.direction === "swap"
-                    ? ArrowLeftRight
-                    : ArrowUpRight;
-              return (
-                <div className="wt-wact-row" key={`tx-${tx.signature}`}>
-                  <div className="wt-wact-main">
-                    <strong className="wt-wact-title">
-                      <DirIcon size={13} aria-hidden="true" />
-                      <span>{t(directionLabel(tx.direction))}</span>
-                      {solNum !== 0 && (
-                        <span
-                          className={`f-mono${solNum > 0 ? " wt-tok-chg is-up" : ""}`}
-                        >
-                          {formatSignedSolFromLamports(tx.solDeltaLamports)}
+        <div className="wt-act-table-scroll">
+          <table className="wt-act-table" aria-label={t("Wallet activity")}>
+            <thead>
+              <tr>
+                <th>{t("Action")}</th>
+                <th>{t("Details")}</th>
+                <th>{t("Amount")}</th>
+                <th>{t("Status")}</th>
+                <th>{t("Tx")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => {
+                const timeStr = formatDateTime(item.ts);
+                if (item.kind === "review") {
+                  const rv = item.data;
+                  const vis = walletActivityVisual(
+                    "review",
+                    rv.operation,
+                    rv.simulationOk ? rv.status : "failed",
+                  );
+                  const statusText = reviewStatusLabel(
+                    rv.status,
+                    rv.simulationOk,
+                  );
+                  return (
+                    <tr key={`rev-${rv.id}`}>
+                      <th scope="row">
+                        <span className="wt-act-action">
+                          <ActionGlyph
+                            kind={vis.icon}
+                            tone={vis.tone}
+                            size={12}
+                          />
+                          <span>{operationLabel(rv.operation)}</span>
                         </span>
-                      )}
-                    </strong>
-                    <span className="wt-wmeta-note">
-                      {tx.counterparty
-                        ? `${timeStr} · ${resolveRecipientLabel(tx.counterparty, wallets)}`
-                        : timeStr}
-                    </span>
-                    {deltas.length > 0 && (
-                      <div className="wt-wact-deltas">
-                        {deltas.map((td) => (
-                          <span
-                            key={`${tx.signature}-${td.mint}`}
-                            className="wt-wact-delta f-mono"
-                          >
-                            <TokenAvatar
-                              mint={td.mint}
-                              symbol={td.symbol}
-                              logoUri={td.logoUri}
-                              size={20}
-                            />
-                            <span>
-                              {`${td.deltaHuman} ${td.symbol || shortAddress(td.mint, 3, 3)}`}
-                            </span>
+                      </th>
+                      <td>
+                        <div className="wt-act-detail">
+                          <span>
+                            {`${timeStr} · ${resolveRecipientLabel(rv.destination, wallets)} · ~${formatSolFromLamports(rv.estimatedFeeLamports)} SOL`}
                           </span>
-                        ))}
-                      </div>
-                    )}
-                    {tx.error && (
-                      <span className="wt-wact-err">{tx.error}</span>
-                    )}
-                  </div>
-                  <div className="wt-wact-right">
-                    <span
-                      className={`f-pill${tx.status === "confirmed" ? " is-ok" : " is-danger"}`}
-                    >
-                      {t(tx.status === "confirmed" ? "Confirmed" : "Failed")}
-                    </span>
-                    <button
-                      type="button"
-                      className="wt-btn-soft f-mono"
-                      title={tx.signature}
-                      onClick={() => void copySignature(tx.signature)}
-                    >
-                      <span>{shortAddress(tx.signature, 4, 4)}</span>
-                      {copiedSig === tx.signature ? (
-                        <Check size={11} aria-hidden="true" />
-                      ) : (
-                        <Copy size={11} aria-hidden="true" />
-                      )}
-                    </button>
-                    <a
-                      className="f-icon-btn"
-                      href={solscanTxUrl(tx.signature, tx.cluster || cluster)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={t("View on Solscan")}
-                      title={t("View on Solscan")}
-                    >
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </a>
-                  </div>
-                </div>
-              );
-            }
+                          {!rv.simulationOk && rv.simulationError && (
+                            <span className="wt-wact-err">
+                              {rv.simulationError}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="f-mono">
+                        {`${rv.amountHuman} ${rv.symbol || "SOL"}`}
+                      </td>
+                      <td>
+                        <span
+                          className={`f-pill${!rv.simulationOk ? " is-danger" : rv.status === "prepared" ? " is-warn" : " is-ok"}`}
+                        >
+                          {t(statusText)}
+                        </span>
+                      </td>
+                      <td className="wt-act-tx-cell">
+                        {rv.status === "prepared" ? (
+                          <button
+                            type="button"
+                            className="wt-btn-rose-sm"
+                            disabled={busy || !rv.simulationOk}
+                            onClick={() => void onExecuteReview(rv)}
+                          >
+                            {t(
+                              rv.custody === "hardware_standard"
+                                ? "Sign on Hardware"
+                                : "Approve & Send",
+                            )}
+                          </button>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  );
+                }
 
-            const au = item.data;
-            return (
-              <div className="wt-wact-row" key={`aud-${au.id}`}>
-                <div className="wt-wact-main">
-                  <strong>{t(auditActionLabel(au.action))}</strong>
-                  <span className="wt-wmeta-note">{`${timeStr} · ${au.summary}`}</span>
-                </div>
-              </div>
-            );
-          })}
+                if (item.kind === "ledger") {
+                  const le = item.data;
+                  const vis = walletActivityVisual(
+                    "ledger",
+                    le.operation,
+                    le.state,
+                  );
+                  const needsCheck =
+                    le.state === "broadcast" || le.state === "unknown";
+                  const amtLabel = formatLedgerAssetAmount(
+                    le.asset,
+                    le.amountRaw,
+                  );
+                  const matchedTx = le.txSignature
+                    ? historyBySig.get(le.txSignature)
+                    : undefined;
+                  return (
+                    <tr key={`led-${le.id}`}>
+                      <th scope="row">
+                        <span className="wt-act-action">
+                          <ActionGlyph
+                            kind={vis.icon}
+                            tone={vis.tone}
+                            size={12}
+                          />
+                          <span>{operationLabel(le.operation)}</span>
+                        </span>
+                      </th>
+                      <td>
+                        <div className="wt-act-detail">
+                          <span>
+                            {`${timeStr} · ${resolveRecipientLabel(le.destination, wallets)}`}
+                          </span>
+                          {matchedTx?.tokenDeltas &&
+                            matchedTx.tokenDeltas.length > 0 && (
+                              <div className="wt-wact-deltas">
+                                {matchedTx.tokenDeltas.map((td) => (
+                                  <span
+                                    key={`${le.id}-${td.mint}`}
+                                    className="wt-wact-delta f-mono"
+                                  >
+                                    <TokenAvatar
+                                      mint={td.mint}
+                                      symbol={td.symbol}
+                                      logoUri={td.logoUri}
+                                      size={20}
+                                    />
+                                    <span>
+                                      {`${td.deltaHuman} ${td.symbol || shortAddress(td.mint, 3, 3)}`}
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          {le.error && (
+                            <span className="wt-wact-err">{le.error}</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="f-mono">{amtLabel || "—"}</td>
+                      <td>
+                        <span
+                          className={`f-pill${le.state === "confirmed" ? " is-ok" : le.state === "failed" ? " is-danger" : " is-warn"}`}
+                        >
+                          {t(ledgerStateLabel(le.state))}
+                        </span>
+                      </td>
+                      <td className="wt-act-tx-cell">
+                        {needsCheck ? (
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            disabled={busy}
+                            onClick={() => void onCheckStatus(le)}
+                          >
+                            {t("Check status")}
+                          </button>
+                        ) : le.txSignature ? (
+                          <span className="wt-act-sig-wrap">
+                            <button
+                              type="button"
+                              className="wt-btn-soft f-mono"
+                              title={le.txSignature}
+                              onClick={() =>
+                                void copySignature(le.txSignature!)
+                              }
+                            >
+                              <span>{shortAddress(le.txSignature, 4, 4)}</span>
+                              {copiedSig === le.txSignature ? (
+                                <Check size={11} aria-hidden="true" />
+                              ) : (
+                                <Copy size={11} aria-hidden="true" />
+                              )}
+                            </button>
+                            <a
+                              className="f-icon-btn"
+                              href={solscanTxUrl(le.txSignature, cluster)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={t("View on Solscan")}
+                              title={t("View on Solscan")}
+                            >
+                              <ExternalLink size={12} aria-hidden="true" />
+                            </a>
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  );
+                }
+
+                if (item.kind === "onchain") {
+                  const tx = item.data;
+                  const vis = walletActivityVisual(
+                    "onchain",
+                    tx.direction,
+                    tx.status,
+                  );
+                  const solNum = Number(tx.solDeltaLamports || "0");
+                  const deltas = tx.tokenDeltas ?? [];
+                  return (
+                    <tr key={`tx-${tx.signature}`}>
+                      <th scope="row">
+                        <span className="wt-act-action">
+                          <ActionGlyph
+                            kind={vis.icon}
+                            tone={vis.tone}
+                            size={12}
+                          />
+                          <span>{t(directionLabel(tx.direction))}</span>
+                        </span>
+                      </th>
+                      <td>
+                        <div className="wt-act-detail">
+                          <span>
+                            {tx.counterparty
+                              ? `${timeStr} · ${resolveRecipientLabel(tx.counterparty, wallets)}`
+                              : timeStr}
+                          </span>
+                          {deltas.length > 0 && (
+                            <div className="wt-wact-deltas">
+                              {deltas.map((td) => (
+                                <span
+                                  key={`${tx.signature}-${td.mint}`}
+                                  className="wt-wact-delta f-mono"
+                                >
+                                  <TokenAvatar
+                                    mint={td.mint}
+                                    symbol={td.symbol}
+                                    logoUri={td.logoUri}
+                                    size={20}
+                                  />
+                                  <span>
+                                    {`${td.deltaHuman} ${td.symbol || shortAddress(td.mint, 3, 3)}`}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {tx.error && (
+                            <span className="wt-wact-err">{tx.error}</span>
+                          )}
+                        </div>
+                      </td>
+                      <td
+                        className={`f-mono${solNum > 0 ? " wt-tok-chg is-up" : ""}`}
+                      >
+                        {solNum !== 0
+                          ? formatSignedSolFromLamports(tx.solDeltaLamports)
+                          : "—"}
+                      </td>
+                      <td>
+                        <span
+                          className={`f-pill${tx.status === "confirmed" ? " is-ok" : " is-danger"}`}
+                        >
+                          {t(
+                            tx.status === "confirmed" ? "Confirmed" : "Failed",
+                          )}
+                        </span>
+                      </td>
+                      <td className="wt-act-tx-cell">
+                        <span className="wt-act-sig-wrap">
+                          <button
+                            type="button"
+                            className="wt-btn-soft f-mono"
+                            title={tx.signature}
+                            onClick={() => void copySignature(tx.signature)}
+                          >
+                            <span>{shortAddress(tx.signature, 4, 4)}</span>
+                            {copiedSig === tx.signature ? (
+                              <Check size={11} aria-hidden="true" />
+                            ) : (
+                              <Copy size={11} aria-hidden="true" />
+                            )}
+                          </button>
+                          <a
+                            className="f-icon-btn"
+                            href={solscanTxUrl(
+                              tx.signature,
+                              tx.cluster || cluster,
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={t("View on Solscan")}
+                            title={t("View on Solscan")}
+                          >
+                            <ExternalLink size={12} aria-hidden="true" />
+                          </a>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                }
+
+                const au = item.data;
+                const vis = walletActivityVisual("audit", au.action, "ok");
+                return (
+                  <tr key={`aud-${au.id}`}>
+                    <th scope="row">
+                      <span className="wt-act-action">
+                        <ActionGlyph
+                          kind={vis.icon}
+                          tone={vis.tone}
+                          size={12}
+                        />
+                        <span>{t(auditActionLabel(au.action))}</span>
+                      </span>
+                    </th>
+                    <td>
+                      <div className="wt-act-detail">
+                        <span>{`${timeStr} · ${au.summary}`}</span>
+                      </div>
+                    </td>
+                    <td className="f-mono">—</td>
+                    <td>
+                      <span className="f-pill is-ok">{t("Audit")}</span>
+                    </td>
+                    <td className="wt-act-tx-cell">—</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

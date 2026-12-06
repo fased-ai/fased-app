@@ -9,6 +9,7 @@ import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
   clearRpcSecrets,
   defaultRpcState,
+  networkShortLabel,
   resolveRpcUrl,
   rpcProviderLabel,
   type RpcFieldState,
@@ -36,13 +37,13 @@ export function WalletRpcTab({
   onTestConnection: () => Promise<void>;
 }) {
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState("mainnet-beta", "helius"),
+    defaultRpcState("mainnet-beta", "custom"),
   );
   const [fallbackRpc, setFallbackRpc] = useState("");
   const [localError, setLocalError] = useState("");
 
   useEffect(() => {
-    setRpcState(defaultRpcState("mainnet-beta", "helius"));
+    setRpcState(defaultRpcState("mainnet-beta", "custom"));
     setFallbackRpc("");
     setLocalError("");
   }, [wallet.id, wallet.rpc.version]);
@@ -117,7 +118,12 @@ export function WalletRpcTab({
         <div className="wt-hairline-table">
           <div className="wt-hairline-row">
             <span className="wt-wmeta-note">{t("Provider")}</span>
-            <strong>{rpcProviderLabel(wallet.rpc.host)}</strong>
+            <strong>
+              {rpcProviderLabel(wallet.rpc.host)}
+              {wallet.rpc.cluster
+                ? ` · ${networkShortLabel(wallet.rpc.cluster)}`
+                : ""}
+            </strong>
           </div>
           <div className="wt-hairline-row">
             <span className="wt-wmeta-note">{t("RPC endpoint")}</span>
@@ -136,51 +142,44 @@ export function WalletRpcTab({
             </div>
           ) : null}
         </div>
-      </section>
 
-      <section className="wt-wcard" aria-label={t("Update RPC")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <h3>{t("Per-Wallet RPC Override")}</h3>
-          </div>
-        </div>
+        <details className="wt-wadv">
+          <summary>{t("Per-wallet RPC override (advanced)")}</summary>
+          <form
+            className="wt-form-stack wt-wadv-body"
+            onSubmit={(e) => void handleSubmit(e)}
+          >
+            {localError && <div className="wt-notice-err">{localError}</div>}
 
-        <form className="wt-form-stack" onSubmit={(e) => void handleSubmit(e)}>
-          {localError && <div className="wt-notice-err">{localError}</div>}
+            <SolanaRpcPicker
+              state={rpcState}
+              onChange={setRpcState}
+              t={t}
+              urlLabel="RPC URL"
+            />
 
-          <SolanaRpcPicker
-            state={rpcState}
-            onChange={setRpcState}
-            t={t}
-            urlLabel="RPC URL"
-          />
+            <label className="wt-field">
+              <span>{t("Backup RPC URL")}</span>
+              <input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={fallbackRpc}
+                onChange={(e) => setFallbackRpc(e.target.value)}
+                placeholder="https://..."
+              />
+            </label>
 
-          <details className="wt-wadv">
-            <summary>{t("Backup RPC (optional)")}</summary>
-            <div className="wt-form-stack wt-wadv-body">
-              <label className="wt-field">
-                <span>{t("Backup RPC URL")}</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={fallbackRpc}
-                  onChange={(e) => setFallbackRpc(e.target.value)}
-                  placeholder="https://..."
-                />
-              </label>
+            <div className="wt-wcard-foot">
+              <span className="wt-wmeta-note">
+                {t("Encrypted inside signer")}
+              </span>
+              <button type="submit" className="wt-btn-rose-sm" disabled={busy}>
+                {t("Save RPC")}
+              </button>
             </div>
-          </details>
-
-          <div className="wt-wcard-foot">
-            <span className="wt-wmeta-note">
-              {t("Encrypted inside signer")}
-            </span>
-            <button type="submit" className="wt-btn-rose-sm" disabled={busy}>
-              {t("Save RPC")}
-            </button>
-          </div>
-        </form>
+          </form>
+        </details>
       </section>
     </div>
   );
