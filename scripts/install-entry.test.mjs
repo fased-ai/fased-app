@@ -152,11 +152,37 @@ test("unified install.sh pins GitHub release archives, passes bash -n, and rejec
     );
 
     assert.match(script, /--hardened/);
+    assert.match(script, /--keep-public-ssh/);
+    assert.match(script, /--no-open/);
     assert.match(script, /server tailscale/);
+    assert.match(script, /development_only == 0 && -z \$\{CI:-\}/);
     assert.match(
       script,
       /if \[\[ \$hardened == 1 && \$explicit_transport == 0/,
     );
+    assert.doesNotMatch(script, /Choose \[local\/server/);
+    assert.doesNotMatch(script, /Enable private HTTPS with Tailscale now/);
+
+    // --keep-public-ssh requires --server and --no-open rejects --server.
+    const badKeepSSH = spawnSync("bash", [
+      "-c",
+      script,
+      name,
+      "--local",
+      "--keep-public-ssh",
+    ]);
+    assert.equal(badKeepSSH.status, 1);
+    assert.match(badKeepSSH.stderr.toString(), /--keep-public-ssh requires/);
+
+    const badNoOpen = spawnSync("bash", [
+      "-c",
+      script,
+      name,
+      "--server",
+      "--no-open",
+    ]);
+    assert.equal(badNoOpen.status, 1);
+    assert.match(badNoOpen.stderr.toString(), /--no-open is only supported/);
   }
 
   const vpsHardened = readFileSync(
@@ -306,8 +332,10 @@ test("install.ps1 enforces fail-closed TLS, SHA-256 pre-extraction verification,
     "[switch]$Connect",
     "[switch]$Uninstall",
     "[switch]$Purge",
+    "[switch]$NoOpen",
     "$env:LOCALAPPDATA",
     "fased.cmd",
+    "& $AppBin 'open'",
   ]) {
     assert.ok(
       windowsTemplate.includes(required),
@@ -316,7 +344,7 @@ test("install.ps1 enforces fail-closed TLS, SHA-256 pre-extraction verification,
   }
   assert.doesNotMatch(
     windowsTemplate,
-    /SkipCertificateCheck|ServerCertificateValidationCallback/,
+    /Choose \[local\/server|SkipCertificateCheck|ServerCertificateValidationCallback/,
   );
 
   let mode = "code";

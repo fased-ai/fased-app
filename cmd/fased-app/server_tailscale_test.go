@@ -30,6 +30,18 @@ func TestParseTailscaleStatusJSONAndNftablesConf(t *testing.T) {
 			t.Fatalf("nftables config missing %q:\n%s", want, conf)
 		}
 	}
+
+	sshConf := buildSSHTailscaleHardeningConf()
+	for _, want := range []string{
+		"PasswordAuthentication no",
+		"KbdInteractiveAuthentication no",
+		"PermitRootLogin prohibit-password",
+		"Match Address 100.64.0.0/10",
+	} {
+		if !strings.Contains(sshConf, want) {
+			t.Fatalf("ssh hardening config missing %q:\n%s", want, sshConf)
+		}
+	}
 }
 
 func TestServerFirewallRequiresActionOrRoot(t *testing.T) {
@@ -38,8 +50,10 @@ func TestServerFirewallRequiresActionOrRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
-	if err := serverTailscaleCommand(nil, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "sudo") {
-		t.Fatalf("expected non-root sudo error from serverTailscaleCommand, got %v", err)
+	for _, args := range [][]string{nil, {"--keep-public-ssh", "--no-os-updates"}} {
+		if err := serverTailscaleCommand(args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "sudo") {
+			t.Fatalf("expected non-root sudo error from serverTailscaleCommand(%v), got %v", args, err)
+		}
 	}
 	if err := serverFirewallCommand([]string{"--lock-public"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "sudo") {
 		t.Fatalf("expected non-root sudo error from serverFirewallCommand, got %v", err)

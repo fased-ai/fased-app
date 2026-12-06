@@ -10,11 +10,11 @@ fixture_ca_base64='@FIXTURE_CA_BASE64@'
 
 die() { printf 'Fased: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf 'Usage: install.sh [--local|--server|--remote|--connect] [--url URL] [--hardened] [--transport tailscale|cloudflare|domain|ssh] [--domain HOST] [--open|--start|--stop|--status|--uninstall] [--purge] [--upgrade] [--no-autostart] [--prepare-host] [--listen 127.0.0.1:PORT]\n'
+  printf 'Usage: install.sh [--local|--server|--remote|--connect] [--url URL] [--hardened] [--transport tailscale|cloudflare|domain|ssh] [--domain HOST] [--keep-public-ssh] [--open|--start|--stop|--status|--uninstall] [--purge] [--upgrade] [--no-autostart] [--no-open] [--prepare-host] [--listen 127.0.0.1:PORT]\n'
 }
 
 profile='' action=install listen='127.0.0.1:7331'
-server_transport='' server_domain='' connect_url='' hardened=0 purge=0 upgrade=0 no_autostart=0 prepare_host=0
+server_transport='' server_domain='' connect_url='' hardened=0 keep_public_ssh=0 purge=0 upgrade=0 no_autostart=0 no_open=0 prepare_host=0
 while (($#)); do
   case "$1" in
     --local) profile=local; shift ;;
@@ -22,6 +22,7 @@ while (($#)); do
     --connect) profile=connect; shift ;;
     --url) (($# >= 2)) || die 'Missing connect URL.'; connect_url=$2; shift 2 ;;
     --hardened) hardened=1; shift ;;
+    --keep-public-ssh) keep_public_ssh=1; shift ;;
     --transport) (($# >= 2)) || die 'Missing server transport.'; server_transport=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]'); shift 2 ;;
     --domain) (($# >= 2)) || die 'Missing server domain.'; server_domain=$2; shift 2 ;;
     --open|--start|--stop|--status)
@@ -33,6 +34,7 @@ while (($#)); do
     --purge) purge=1; shift ;;
     --upgrade) upgrade=1; shift ;;
     --no-autostart) no_autostart=1; shift ;;
+    --no-open) no_open=1; shift ;;
     --prepare-host) prepare_host=1; shift ;;
     --listen) (($# >= 2)) || die 'Missing listener.'; listen=$2; shift 2 ;;
     --help|-h) usage; exit 0 ;;
@@ -69,6 +71,12 @@ if [[ $action == uninstall ]]; then
 fi
 if [[ $no_autostart == 1 ]]; then
   [[ $action == install && $profile != server && $profile != connect ]] || die '--no-autostart is only supported with --local install.'
+fi
+if [[ $no_open == 1 ]]; then
+  [[ $action == install && $profile != server && $profile != connect ]] || die '--no-open is only supported with --local install.'
+fi
+if [[ $keep_public_ssh == 1 ]]; then
+  [[ $profile == server && $action == install ]] || die '--keep-public-ssh requires --server install.'
 fi
 if [[ $prepare_host == 1 ]]; then
   [[ $action == install && $profile != server && $profile != connect ]] || die '--prepare-host is only supported with --local install.'
@@ -190,20 +198,7 @@ if [[ $needs_tty == 1 ]]; then
   [[ $has_tty == 1 ]] || die 'Run this command in an interactive terminal.'
 fi
 if [[ -z $profile ]]; then
-  if [[ $has_tty == 1 ]]; then
-    choice=''
-    printf 'Fased\n  Local  — this computer (CLI + browser UI)\n  Server — self-hosted VPS/server (SSH, Tailscale, Cloudflare, or Domain)\nChoose [local/server, default local]: ' >&3
-    IFS= read -r choice <&3
-    choice=$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')
-    case "$choice" in
-      ""|local) profile=local ;;
-      server|remote) profile=server ;;
-      connect) profile=connect ;;
-      *) die 'Choose Local or Server.' ;;
-    esac
-  else
-    profile=local
-  fi
+  profile=local
 fi
 if [[ $profile == server && $action == install ]]; then
   if [[ $explicit_transport == 0 ]]; then
@@ -290,6 +285,11 @@ case "$profile" in
     if [[ -d $bin_dir && ! -e "$bin_dir/fased" && ! -L "$bin_dir/fased" && -x "$app_root/fased-app" ]]; then
       ln -s "$app_root/fased-app" "$bin_dir/fased" 2>/dev/null || true
     fi
+    if [[ $no_open == 0 && $development_only == 0 && -z ${CI:-} && -z ${GITHUB_ACTIONS:-} && -x "$app_root/fased-app" ]]; then
+      if [[ $os_name == darwin || -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+        "$app_root/fased-app" open >/dev/null 2>&1 || true
+      fi
+    fi
     ;;
   server)
     srv_args=(server install)
@@ -303,24 +303,15 @@ case "$profile" in
     fi
     if [[ $hardened == 1 && $explicit_transport == 0 && $os_name == linux ]]; then
       if [[ $has_tty == 1 ]]; then
-        ts_choice=''
-        printf '\nEnable private HTTPS with Tailscale now? [Y/n]: ' >&3
-        IFS= read -r ts_choice <&3 || ts_choice='n'
-        ts_choice=$(printf '%s' "$ts_choice" | tr '[:upper:]' '[:lower:]')
-        case "$ts_choice" in
-          ""|y|yes)
-            if [[ $(id -u) != 0 ]]; then
-              sudo /usr/local/bin/fased-app server tailscale
-            else
-              /usr/local/bin/fased-app server tailscale
-            fi
-            ;;
-          *)
-            printf "Run 'sudo fased server tailscale' anytime later to enable private HTTPS.\n" >&2
-            ;;
-        esac
+        ts_args=(server tailscale)
+        if [[ $keep_public_ssh == 1 ]]; then ts_args+=(--keep-public-ssh); fi
+        if [[ $(id -u) != 0 ]]; then
+          sudo /usr/local/bin/fased-app "${ts_args[@]}" <&3
+        else
+          /usr/local/bin/fased-app "${ts_args[@]}" <&3
+        fi
       else
-        printf "Installed hardened Fased server over SSH tunnel. Run 'sudo fased server tailscale' anytime to enable private HTTPS.\n" >&2
+        printf "Installed hardened Fased server over SSH tunnel. Run 'sudo fased server tailscale' anytime to enable private HTTPS and lock down public ports.\n" >&2
       fi
     fi
     ;;

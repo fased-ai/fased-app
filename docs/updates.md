@@ -25,10 +25,10 @@ Re-running an already-current installation reports **Already current**. `install
 
 ## Automatic updates
 
-Automatic updates remain **OFF by default** (`Mode: Manual`). When switched to **Automatic** in **Settings → Updates**:
+Automatic signed updates are **ON by default** (`Mode: Automatic`). Switch to **Manual** or configure a **Maintenance window** anytime in **Settings → Updates**:
 
-- **Local installs** check every `6h` and apply verified unpinned updates inside your configured **Maintenance window** when no mining round execution is in flight.
-- **Hardened Remote VPS installs** check every `6h` via `fased-updater.timer` and honor your synced `Mode`, **Maintenance window**, and version pin.
+- **Local installs** check every `6h` and apply verified unpinned updates inside your configured **Maintenance window** (or immediately when unrestricted) once no mining round execution is in flight.
+- **Hardened Remote VPS installs** check every `6h` via `fased-updater.timer` and honor your synced `Mode`, **Maintenance window**, and version pin. OS security packages also auto-update via `unattended-upgrades` / `dnf-automatic`.
 
 ## Diagnostics & earlier installations
 
