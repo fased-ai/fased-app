@@ -397,7 +397,10 @@ func installationCommand(args ...string) string {
 }
 func waitForCore(ctx context.Context, dir string) (string, error) {
 	wait := 8 * time.Second
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "darwin":
+		wait = 15 * time.Second
+	case "windows":
 		wait = 20 * time.Second
 	}
 	deadline, cancel := context.WithTimeout(ctx, wait)
