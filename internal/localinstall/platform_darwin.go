@@ -122,20 +122,32 @@ func enable(ctx context.Context, m Manifest) error {
 }
 func start(ctx context.Context, m Manifest) error {
 	prepareDarwinLogDir()
-	ok, e := loaded(ctx, m)
-	if e != nil || ok {
-		return e
-	}
-	_, e = launch(ctx, "bootstrap", domain(), filepath.Join(m.Root, definitionName))
-	return e
+	return darwinStart(
+		ctx,
+		func(c context.Context) (bool, error) { return loaded(c, m) },
+		func(c context.Context) bool { return coreAlive(c, m.Data) },
+		func(c context.Context) error {
+			_, err := launch(c, "kickstart", "-k", domain()+"/"+label)
+			return err
+		},
+		func(c context.Context) error {
+			_, err := launch(c, "bootstrap", domain(), filepath.Join(m.Root, definitionName))
+			return err
+		},
+		sleepContext,
+	)
 }
 func stop(ctx context.Context, m Manifest) error {
-	ok, e := loaded(ctx, m)
-	if e != nil || !ok {
-		return e
-	}
-	_, e = launch(ctx, "bootout", domain()+"/"+label)
-	return e
+	return darwinStop(
+		ctx,
+		func(c context.Context) (bool, error) { return loaded(c, m) },
+		func(c context.Context) bool { return coreAlive(c, m.Data) },
+		func(c context.Context) error {
+			_, err := launch(c, "bootout", domain()+"/"+label)
+			return err
+		},
+		sleepContext,
+	)
 }
 func status(ctx context.Context, m Manifest) (State, error) {
 	ok, e := loaded(ctx, m)
