@@ -1,0 +1,47 @@
+package main
+
+import (
+	"io"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestParseTailscaleStatusJSONAndNftablesConf(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{"BackendState":"Running","Self":{"DNSName":"box.tail40fcde.ts.net.","TailscaleIPs":["100.1.2.3"]}}`)
+	st, err := parseTailscaleStatusJSON(raw)
+	if err != nil {
+		t.Fatalf("parseTailscaleStatusJSON: %v", err)
+	}
+	if st.BackendState != "Running" || st.Self.DNSName != "box.tail40fcde.ts.net" {
+		t.Fatalf("unexpected parsed status: %+v", st)
+	}
+
+	conf := buildTailscaleOnlyNftablesConf()
+	for _, want := range []string{
+		`iif "lo" accept`,
+		`iifname "tailscale0" accept`,
+		`udp dport 41641 accept`,
+		`policy drop`,
+	} {
+		if !strings.Contains(conf, want) {
+			t.Fatalf("nftables config missing %q:\n%s", want, conf)
+		}
+	}
+}
+
+func TestServerFirewallRequiresActionOrRoot(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	if err := serverTailscaleCommand(nil, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "sudo") {
+		t.Fatalf("expected non-root sudo error from serverTailscaleCommand, got %v", err)
+	}
+	if err := serverFirewallCommand([]string{"--lock-public"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "sudo") {
+		t.Fatalf("expected non-root sudo error from serverFirewallCommand, got %v", err)
+	}
+}

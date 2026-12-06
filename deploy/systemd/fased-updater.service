@@ -1,0 +1,8 @@
+[Unit]
+Description=Fased Unified Trading OS Self-Updater
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/fased-app update self --respect-policy --data-dir /var/lib/fased-app --target-dir /usr/local/bin --trigger-file /var/lib/fased-app/update-request.json --status-file /var/lib/fased-app/update-status.json --json

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -545,11 +546,22 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 		}
 	}
 	pubKey, _ := update.DefaultManifestPubKey()
+	extTrigger, extStatus, policySync := "", "", ""
+	if runtime.GOOS == "linux" && resolvedData != "" && probeDirReadOnly(targetDir) {
+		if _, statErr := os.Stat("/etc/systemd/system/fased-updater.path"); statErr == nil {
+			extTrigger = filepath.Join(resolvedData, "update-request.json")
+			extStatus = filepath.Join(resolvedData, "update-status.json")
+			policySync = filepath.Join(resolvedData, "update-policy.json")
+		}
+	}
 	server.ConfigureSelfUpdate(core.SelfUpdateConfig{
-		ExecutablePath: exePath,
-		TargetDir:      targetDir,
-		DataDir:        resolvedData,
-		ManifestPubKey: pubKey,
+		ExecutablePath:      exePath,
+		TargetDir:           targetDir,
+		DataDir:             resolvedData,
+		ManifestPubKey:      pubKey,
+		ExternalTriggerPath: extTrigger,
+		ExternalStatusPath:  extStatus,
+		PolicySyncPath:      policySync,
 		AfterSwap: func(_ context.Context, newVersion string, digests map[string]string) error {
 			if resolvedData != "" {
 				paths := localinstall.Paths{Root: targetDir, Data: resolvedData}
@@ -563,6 +575,11 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 				}
 			}
 			syncSiblingLibexecBinCopy(exePath, targetDir)
+			if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+				uCtx, uCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = exec.CommandContext(uCtx, "systemctl", "--user", "try-restart", "fased-signer.service").Run()
+				uCancel()
+			}
 			return nil
 		},
 		OnRestart: func(nextExe string) {
@@ -616,6 +633,17 @@ func syncSiblingLibexecBinCopy(exePath, targetDir string) {
 		return
 	}
 	keep = true
+}
+
+func probeDirReadOnly(dir string) bool {
+	f, err := os.CreateTemp(dir, ".fased-ro-*")
+	if err != nil {
+		return true
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return false
 }
 
 func serveAgentFixture(dir, listen string, requirePassword bool, custodySocket string, out io.Writer) error {
