@@ -413,7 +413,7 @@ func TestReadGlobalSnapshotPrefetchesExtraShardsSingleBatch(t *testing.T) {
 		writeKey(&b, slot6RkAddr)
 		writeU64(&b, 6)
 		b.WriteByte(id)
-		writeU32(&b, 1) // count
+		writeU32(&b, 1)           // count
 		writeU64(&b, 500_000_000) // acceptedStake
 		b.WriteByte(0)            // merged
 		writeU32(&b, 1)           // scannedPages
