@@ -395,7 +395,7 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 		if st.WalletID != "" {
 			_ = e.db.QueryRowContext(
 				ctx,
-				`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
+				`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0 AND COALESCE(status, '') != 'failed'`,
 				st.WalletID, int64(rt.RoundSlot),
 			).Scan(&unrevealed)
 		}
@@ -720,7 +720,7 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 
 	_ = e.db.QueryRowContext(
 		ctx,
-		`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
+		`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0 AND COALESCE(status, '') != 'failed'`,
 		wid, int64(round.RoundSlot),
 	).Scan(&res.activeCommits)
 	if res.activeCommits > 0 && round.EndsAt > revealWindowStartRemSec {
@@ -1682,13 +1682,13 @@ GROUP BY round_slot`, walletID, c, sess.CreatedAt)
 }
 
 func (e *Engine) recentVolatilityBars(ctx context.Context) []CandleBar {
-	if e.feedProvider != nil {
-		if resp, err := e.feedProvider.GetCandles(ctx, "10m", 12); err == nil && len(resp.Candles) > 0 {
+	if fp := e.getFeedProvider(); fp != nil {
+		if resp, err := fp.GetCandles(ctx, "10m", 144); err == nil && len(resp.Candles) > 0 {
 			return resp.Candles
 		}
 	}
 	if e.candleProvider != nil {
-		if bars, _, err := e.candleProvider(ctx, "10m", 12); err == nil && len(bars) > 0 {
+		if bars, _, err := e.candleProvider(ctx, "10m", 144); err == nil && len(bars) > 0 {
 			return bars
 		}
 	}

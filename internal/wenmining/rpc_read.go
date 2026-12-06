@@ -263,40 +263,73 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawRPC, bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("rpc request init failed (%s)", rpcHost)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if e.onRPCUsage != nil {
-		e.onRPCUsage(rpcHost, method, custody.ClassifyHeliusCredits(method, params))
-	}
-	resp, err := e.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("rpc unreachable (%s)", rpcHost)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("rpc status %d (%s)", resp.StatusCode, rpcHost)
-	}
-	var out struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("rpc decode failed (%s)", rpcHost)
-	}
-	if out.Error != nil {
-		lowerMsg := strings.ToLower(out.Error.Message)
-		if out.Error.Code == -32016 || strings.Contains(lowerMsg, "min context slot") {
-			return nil, fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: minContextSlot not reached (%s)", rpcHost)
+	backoffDelays := []time.Duration{250 * time.Millisecond, 600 * time.Millisecond}
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			wait := backoffDelays[min(attempt-1, len(backoffDelays)-1)]
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
 		}
-		return nil, fmt.Errorf("rpc error %d (%s)", out.Error.Code, rpcHost)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawRPC, bytes.NewReader(payload))
+		if err != nil {
+			return nil, fmt.Errorf("rpc request init failed (%s)", rpcHost)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if e.onRPCUsage != nil {
+			e.onRPCUsage(rpcHost, method, custody.ClassifyHeliusCredits(method, params))
+		}
+		resp, err := e.httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("rpc unreachable (%s)", rpcHost)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+			ra := strings.TrimSpace(resp.Header.Get("Retry-After"))
+			_ = resp.Body.Close()
+			if attempt < 2 {
+				if secs, pErr := strconv.Atoi(ra); pErr == nil && secs > 0 {
+					capWait := min(time.Duration(secs)*time.Second, 2*time.Second)
+					timer := time.NewTimer(capWait)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return nil, ctx.Err()
+					case <-timer.C:
+					}
+					backoffDelays[min(attempt, len(backoffDelays)-1)] = 0
+				}
+				continue
+			}
+			return nil, fmt.Errorf("rpc status %d (%s)", resp.StatusCode, rpcHost)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("rpc status %d (%s)", resp.StatusCode, rpcHost)
+		}
+		var out struct {
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&out); err != nil {
+			return nil, fmt.Errorf("rpc decode failed (%s)", rpcHost)
+		}
+		if out.Error != nil {
+			lowerMsg := strings.ToLower(out.Error.Message)
+			if out.Error.Code == -32016 || strings.Contains(lowerMsg, "min context slot") {
+				return nil, fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: minContextSlot not reached (%s)", rpcHost)
+			}
+			return nil, fmt.Errorf("rpc error %d (%s)", out.Error.Code, rpcHost)
+		}
+		return out.Result, nil
 	}
-	return out.Result, nil
+	return nil, fmt.Errorf("rpc unreachable (%s)", rpcHost)
 }
 
 func (e *Engine) getMultipleAccountsRaw(ctx context.Context, addrs []string) ([][]byte, []string, []uint64, error) {

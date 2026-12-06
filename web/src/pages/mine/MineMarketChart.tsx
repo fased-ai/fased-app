@@ -383,12 +383,14 @@ export function MineRoundHeaderPill({
   countdownSec = 0,
   compact = false,
   pinnedSlot = null,
+  pinnedHasClaimables = false,
   onUnpin,
 }: {
   round?: RoundTelemetry | null;
   countdownSec?: number;
   compact?: boolean;
   pinnedSlot?: number | null;
+  pinnedHasClaimables?: boolean;
   onUnpin?: () => void;
 }) {
   const entrySlot = round?.roundSlot;
@@ -426,11 +428,12 @@ export function MineRoundHeaderPill({
   const isPinned = pinnedSlot !== null && pinnedSlot !== entrySlot;
 
   if (isPinned && onUnpin) {
+    const pinnedStatus = pinnedHasClaimables ? "Claim" : "Settled";
     return (
       <button
         type="button"
         className="wrx-chart-round-pill is-pinned"
-        aria-label={`Round #${pinnedSlot} Claim — return to live round`}
+        aria-label={`Round #${pinnedSlot} ${pinnedStatus} — return to live round`}
         title="Return to live round"
         onClick={onUnpin}
       >
@@ -440,7 +443,7 @@ export function MineRoundHeaderPill({
         <span className="wrx-crp-sep" aria-hidden="true">
           ·
         </span>
-        <b className="wrx-crp-timer">Claim ↺</b>
+        <b className="wrx-crp-timer">{pinnedStatus} ↺</b>
       </button>
     );
   }
@@ -4860,7 +4863,7 @@ export function MineMarketChart({
   loading = false,
   error = null,
   streak,
-  crowdWeights,
+  crowdWeights: _crowdWeights,
   userWeightsBps,
   plannedSlots = [],
   userMarkers = [],
@@ -5073,8 +5076,8 @@ export function MineMarketChart({
     else setLocalHighlightRange(next);
   };
 
-  const innerBps = round?.innerBps ?? 5;
-  const outerBps = round?.outerBps ?? 20;
+  const innerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
+  const outerBps = round?.liveRaceOuterBps || round?.outerBps || 20;
 
   const dedupBars = (raw: readonly CandleBar[]): CandleBar[] => {
     const sorted = [...raw]
@@ -5301,7 +5304,10 @@ export function MineMarketChart({
   const pulseRolling = useMemo(() => {
     const windowMs = 600_000;
     const lookbackMs = Math.max(15, lookback) * 60_000;
-    const barsSource = prepared.length >= 4 ? prepared : preparedTenMin;
+    const useMainSub10mBars =
+      (effectiveBarInterval === "1m" || effectiveBarInterval === "5m") &&
+      prepared.length >= 4;
+    const barsSource = useMainSub10mBars ? prepared : preparedTenMin;
     if (barsSource.length >= 4) {
       const latestMs = barsSource[barsSource.length - 1].time * 1000;
       const cutoffMs = latestMs - lookbackMs - windowMs;
@@ -5360,13 +5366,13 @@ export function MineMarketChart({
         };
       }
     }
-    return { pcts: crowdWeights.map((w) => w / 100), sampleCount: 0 };
+    return { pcts: [20, 20, 20, 20, 20], sampleCount: 0 };
   }, [
+    effectiveBarInterval,
     prepared,
     preparedTenMin,
     chartRoundOutcomes,
     lookback,
-    crowdWeights,
     innerBps,
     outerBps,
   ]);
@@ -5375,8 +5381,8 @@ export function MineMarketChart({
   const pulseSampleCount = pulseRolling.sampleCount;
 
   useEffect(() => {
-    onPulseHitRatesChange?.(pulseBucketPcts);
-  }, [pulseBucketPcts, onPulseHitRatesChange]);
+    onPulseHitRatesChange?.(pulseSampleCount > 0 ? pulseBucketPcts : []);
+  }, [pulseSampleCount, pulseBucketPcts, onPulseHitRatesChange]);
 
   // Merge explicit userMarkers with plannedSlots fallback if plannedSlots passed separately
   const effectiveUserMarkers = useMemo<readonly UserChartMarker[]>(() => {
@@ -6408,6 +6414,14 @@ export function MineMarketChart({
                   round={round}
                   countdownSec={countdownSec}
                   pinnedSlot={externalFocusRound?.roundSlot ?? null}
+                  pinnedHasClaimables={Boolean(
+                    externalFocusRound &&
+                    effectiveUserMarkers.some(
+                      (m) =>
+                        m.roundSlot === externalFocusRound.roundSlot &&
+                        m.hasUnclaimed,
+                    ),
+                  )}
                   onUnpin={onClearExternalFocus}
                 />
               )}
@@ -6794,111 +6808,113 @@ export function MineMarketChart({
         </div>
       )}
 
-      {styleMode !== "pulse" && styleMode !== "technicals" && (
-        <div
-          className="rmc-sentiment-footer rmc-hitbar"
-          aria-label="Recent 10-minute round outcomes"
-        >
-          <span
-            className={`rmc-regime rmc-hitbar-trend is-${pulseSkew.toLowerCase()}`}
-            title="1h rolling 10m skew (D+E % vs A+B %) · White needle = live round"
-          >
-            {pulseSkew}
-          </span>
+      {styleMode !== "pulse" &&
+        styleMode !== "technicals" &&
+        pulseSampleCount > 0 && (
           <div
-            className="rmc-inline-meter rmc-hitbar-histo"
-            role="img"
-            aria-label={`10m distribution: ${RANGE_LETTERS.map(
-              (l, i) => `${l} ${Math.round(pulseBucketPcts[i] ?? 0)}%`,
-            ).join(", ")}`}
+            className="rmc-sentiment-footer rmc-hitbar"
+            aria-label="Recent 10-minute round outcomes"
           >
-            <div className="rmc-inline-bars">
+            <span
+              className={`rmc-regime rmc-hitbar-trend is-${pulseSkew.toLowerCase()}`}
+              title="1h rolling 10m skew (D+E % vs A+B %) · White needle = live round"
+            >
+              {pulseSkew}
+            </span>
+            <div
+              className="rmc-inline-meter rmc-hitbar-histo"
+              role="img"
+              aria-label={`10m distribution: ${RANGE_LETTERS.map(
+                (l, i) => `${l} ${Math.round(pulseBucketPcts[i] ?? 0)}%`,
+              ).join(", ")}`}
+            >
+              <div className="rmc-inline-bars">
+                {RANGE_LETTERS.map((letter, rIdx) => {
+                  const pct = pulseBucketPcts[rIdx] ?? 0;
+                  return (
+                    <div
+                      key={letter}
+                      className={`rmc-inline-group${hasLiveMove && winIdx === rIdx ? " is-current" : ""}`}
+                      title={`Range ${letter} (${rangePctLabels[rIdx]}): ${pct.toFixed(1)}%`}
+                    >
+                      {inlinePulseBars[rIdx].map((h, bIdx) => (
+                        <i
+                          key={bIdx}
+                          style={{
+                            height: `${Math.max(h > 0 ? 10 : 0, h)}%`,
+                            background: rangeMicrobarColor(rIdx, bIdx, 6),
+                          }}
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+              <i
+                className="rmc-inline-needle"
+                style={{
+                  left: `${Math.max(2, Math.min(98, pulseNeedlePct))}%`,
+                }}
+                aria-hidden="true"
+              />
+            </div>
+            <div
+              className="rmc-hitbar-stats"
+              role="group"
+              aria-label="Range distribution"
+            >
               {RANGE_LETTERS.map((letter, rIdx) => {
                 const pct = pulseBucketPcts[rIdx] ?? 0;
+                const isHi = activeHighlightRange === rIdx;
                 return (
-                  <div
+                  <button
                     key={letter}
-                    className={`rmc-inline-group${hasLiveMove && winIdx === rIdx ? " is-current" : ""}`}
-                    title={`Range ${letter} (${rangePctLabels[rIdx]}): ${pct.toFixed(1)}%`}
+                    type="button"
+                    className={`rmc-hitbar-range-btn${hasLiveMove && winIdx === rIdx ? " is-current" : ""}${isHi ? " is-selected" : ""}`}
+                    aria-pressed={isHi}
+                    title={`Range ${letter} (${rangePctLabels[rIdx]}): ${pct.toFixed(1)}% · Click to highlight range`}
+                    onClick={() => toggleHighlightRange(rIdx)}
                   >
-                    {inlinePulseBars[rIdx].map((h, bIdx) => (
-                      <i
-                        key={bIdx}
-                        style={{
-                          height: `${Math.max(h > 0 ? 10 : 0, h)}%`,
-                          background: rangeMicrobarColor(rIdx, bIdx, 6),
-                        }}
-                      />
-                    ))}
-                  </div>
+                    <b style={{ color: RANGE_TEXT_COLORS[rIdx] }}>{letter}</b>
+                    <em>{Math.round(pct)}%</em>
+                  </button>
                 );
               })}
             </div>
-            <i
-              className="rmc-inline-needle"
-              style={{
-                left: `${Math.max(2, Math.min(98, pulseNeedlePct))}%`,
-              }}
-              aria-hidden="true"
-            />
+            {avgMoveBps10m !== null && (
+              <span
+                className="rmc-hitbar-avg"
+                title={`Avg 10m ±${(avgMoveBps10m / 100).toFixed(2)}%`}
+              >
+                Avg <b>±{(avgMoveBps10m / 100).toFixed(2)}%</b>
+              </span>
+            )}
+            {activeFocusRange && (
+              <button
+                type="button"
+                className="rmc-streak-clear"
+                onClick={clearFocusAll}
+              >
+                Live
+              </button>
+            )}
+            {onApplyPresetFromTechnicals && (
+              <button
+                type="button"
+                className="rmc-sentiment-apply"
+                title="Mirror 10m range distribution into your allocation curve"
+                onClick={() =>
+                  onApplyPresetFromTechnicals(
+                    pulseWeightsFromShares(pulseBucketPcts),
+                    "Pulse",
+                  )
+                }
+              >
+                Apply
+              </button>
+            )}
           </div>
-          <div
-            className="rmc-hitbar-stats"
-            role="group"
-            aria-label="Range distribution"
-          >
-            {RANGE_LETTERS.map((letter, rIdx) => {
-              const pct = pulseBucketPcts[rIdx] ?? 0;
-              const isHi = activeHighlightRange === rIdx;
-              return (
-                <button
-                  key={letter}
-                  type="button"
-                  className={`rmc-hitbar-range-btn${hasLiveMove && winIdx === rIdx ? " is-current" : ""}${isHi ? " is-selected" : ""}`}
-                  aria-pressed={isHi}
-                  title={`Range ${letter} (${rangePctLabels[rIdx]}): ${pct.toFixed(1)}% · Click to highlight range`}
-                  onClick={() => toggleHighlightRange(rIdx)}
-                >
-                  <b style={{ color: RANGE_TEXT_COLORS[rIdx] }}>{letter}</b>
-                  <em>{Math.round(pct)}%</em>
-                </button>
-              );
-            })}
-          </div>
-          {avgMoveBps10m !== null && (
-            <span
-              className="rmc-hitbar-avg"
-              title={`Avg 10m ±${(avgMoveBps10m / 100).toFixed(2)}%`}
-            >
-              Avg <b>±{(avgMoveBps10m / 100).toFixed(2)}%</b>
-            </span>
-          )}
-          {activeFocusRange && (
-            <button
-              type="button"
-              className="rmc-streak-clear"
-              onClick={clearFocusAll}
-            >
-              Live
-            </button>
-          )}
-          {onApplyPresetFromTechnicals && (
-            <button
-              type="button"
-              className="rmc-sentiment-apply"
-              title="Mirror 10m range distribution into your allocation curve"
-              onClick={() =>
-                onApplyPresetFromTechnicals(
-                  pulseWeightsFromShares(pulseBucketPcts),
-                  "Pulse",
-                )
-              }
-            >
-              Apply
-            </button>
-          )}
-        </div>
-      )}
+        )}
     </section>
   );
 }

@@ -258,4 +258,32 @@ describe("History claim join parity (summarizePortfolioRounds & aggregatePastRou
     expect(records[0].satAwardedAtoms).toBe(4_500_000_000n);
     expect(records[0].btcAcquiredAtoms).toBe(15_000n);
   });
+
+  it("tracks claimed satAwardedAtoms/btcAwardedAtoms and separate escapeSolLamports cleanly", () => {
+    const claimedItem = makeClaimItem({
+      roundSlot: 904,
+      selection: 2,
+      stakedSol: 0.05,
+      solLamports: "45000000",
+      solClaimed: false,
+      satAtoms: "0",
+      vestedSatAtoms: "0",
+      satAwardedAtoms: "12000000000",
+      satClaimedAtoms: "12000000000",
+      btcAtoms: "0",
+      btcAwardedAtoms: "25000",
+      btcClaimed: false,
+      solEscape: true,
+      escapeSolLamports: "4750000",
+    });
+
+    const records = aggregatePastRounds([claimedItem], [], 905);
+    expect(records).toHaveLength(1);
+    expect(records[0].satAwardedAtoms).toBe(12_000_000_000n);
+    expect(records[0].btcAcquiredAtoms).toBe(25_000n);
+    expect(records[0].solReturnLamports).toBe(49_750_000n);
+    expect(records[0].solUnclaimedLamports).toBe(45_000_000n);
+    expect(records[0].btcEscapeLamports).toBe(4_750_000n);
+    expect(records[0].hasUnclaimed).toBe(true);
+  });
 });

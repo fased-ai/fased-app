@@ -1919,7 +1919,8 @@ export function MineWorkspace() {
         (c) =>
           (!c.solClaimed && Number(c.solLamports) > 0) ||
           Number(c.vestedSatAtoms) > 0 ||
-          (!c.btcClaimed && Number(c.btcAtoms) > 0),
+          (!c.btcClaimed &&
+            (Number(c.btcAtoms) > 0 || Number(c.escapeSolLamports ?? 0) > 0)),
       );
       const perRangeSol = [0, 0, 0, 0, 0];
       const rangeSet = new Set<number>();
@@ -1932,9 +1933,16 @@ export function MineWorkspace() {
       for (const c of list) {
         const staked = Number(c.stakedSol) || 0;
         totalCommitted += staked;
-        totalSolRet += Number(c.solLamports) / 1e9;
-        totalSat += Number(c.satAtoms || c.vestedSatAtoms) / 1e9;
-        totalBtc += Number(c.btcAtoms) / 1e8;
+        totalSolRet +=
+          (Number(c.solLamports) + Number(c.escapeSolLamports ?? 0)) / 1e9;
+        const awardedSatAtoms =
+          Number(c.satAwardedAtoms ?? 0) > 0
+            ? Number(c.satAwardedAtoms)
+            : Number(c.satAtoms) + Number(c.satClaimedAtoms ?? 0) > 0
+              ? Number(c.satAtoms) + Number(c.satClaimedAtoms ?? 0)
+              : Number(c.vestedSatAtoms);
+        totalSat += awardedSatAtoms / 1e9;
+        totalBtc += Number(c.btcAwardedAtoms || c.btcAtoms) / 1e8;
         if (c.selection >= 0 && c.selection <= 4) {
           rangeSet.add(c.selection);
           perRangeSol[c.selection] += staked;
@@ -2641,7 +2649,31 @@ export function MineWorkspace() {
         sound: "win",
       });
       await loadState();
-      await handleStakeAction("stake", expectedSat);
+      let stakeAmount = expectedSat;
+      try {
+        const freshPf = await fetchMiningPortfolio(
+          core,
+          selectedWalletId,
+          cluster,
+        );
+        if (freshPf && typeof freshPf.satBalance === "number") {
+          const walletSat = Math.floor(freshPf.satBalance);
+          if (walletSat >= 1) {
+            stakeAmount = Math.min(expectedSat, walletSat);
+          } else {
+            stakeAmount = 0;
+          }
+        }
+      } catch {
+        // Fallback to expectedSat if fresh portfolio read fails transiently
+      }
+      if (stakeAmount < 1) {
+        setError(
+          "Claim confirmed, but available wallet WENSAT is below 1 WENSAT; Stake skipped.",
+        );
+        return;
+      }
+      await handleStakeAction("stake", stakeAmount);
     } catch (err) {
       const handled = maybeHandleStepUp(
         err,
@@ -3519,24 +3551,115 @@ export function MineWorkspace() {
     highlightSlotTemporarily(slot);
   }
 
-  function handleClaimUserRound(slot: number) {
+  async function handleClaimUserRound(slot: number, stepUpToken?: string) {
     if (slot <= 0) return;
+    if (!selectedWalletId) {
+      setError(t("Attach a Mining wallet first."));
+      return;
+    }
     const slotItems = (portfolio?.claimItems ?? []).filter(
       (c) => c.roundSlot === slot,
     );
-    const unclaimedSol = slotItems.find(
-      (c) => !c.solClaimed && Number(c.solLamports) > 0,
-    );
-    const unclaimedSat = slotItems.find((c) => Number(c.vestedSatAtoms) > 0);
-    const unclaimedBtc = slotItems.find(
-      (c) => !c.btcClaimed && Number(c.btcAtoms) > 0,
-    );
-    const count =
-      (unclaimedSol ? 1 : 0) + (unclaimedSat ? 1 : 0) + (unclaimedBtc ? 1 : 0);
-    if (count === 1) {
-      if (unclaimedSol) void handleClaimAsset("sol", unclaimedSol);
-      else if (unclaimedSat) void handleClaimAsset("sat", unclaimedSat);
-      else if (unclaimedBtc) void handleClaimAsset("btc", unclaimedBtc);
+    const tasks: { asset: "sol" | "sat" | "btc"; item: ClaimableRoundItem }[] =
+      [];
+    for (const item of slotItems) {
+      if (!item.solClaimed && Number(item.solLamports) > 0) {
+        tasks.push({ asset: "sol", item });
+      }
+      if (Number(item.vestedSatAtoms) > 0) {
+        tasks.push({ asset: "sat", item });
+      }
+      if (
+        !item.btcClaimed &&
+        (Number(item.btcAtoms) > 0 || Number(item.escapeSolLamports ?? 0) > 0)
+      ) {
+        tasks.push({ asset: "btc", item });
+      }
+    }
+    if (tasks.length === 1) {
+      void handleClaimAsset(tasks[0].asset, tasks[0].item, stepUpToken);
+      return;
+    }
+    if (tasks.length > 1) {
+      setBusy(true);
+      setError("");
+      setNotice("");
+      setClaimProgress({ current: 0, total: tasks.length });
+      let completed = 0;
+      let lastSig: string | undefined;
+      try {
+        for (let idx = 0; idx < tasks.length; idx++) {
+          const task = tasks[idx];
+          setClaimProgress({ current: idx + 1, total: tasks.length });
+          const isBtcSolEscape =
+            task.asset === "btc" && Boolean(task.item.solEscape);
+          const isBtcPartialDualEscape =
+            task.asset === "btc" && Boolean(task.item.partialDualEscape);
+          const res = await submitMiningClaim(
+            core,
+            {
+              walletId: selectedWalletId,
+              cluster,
+              asset: task.asset,
+              roundSlot: task.item.roundSlot,
+              shardId:
+                task.item.shardId !== undefined ? task.item.shardId : 255,
+              page: task.item.page ?? 0,
+              entryRow: task.item.entryRow ?? 0,
+              solEscape: isBtcSolEscape,
+              partialDualEscape: isBtcPartialDualEscape,
+              createAta:
+                task.asset === "sat" ||
+                (task.asset === "btc" &&
+                  (!isBtcSolEscape || isBtcPartialDualEscape)),
+            },
+            idx === 0 ? stepUpToken : undefined,
+          );
+          completed++;
+          lastSig = extractTxSignature(res) ?? lastSig;
+        }
+        emitReceipt({
+          status: "ok",
+          title: `Round #${slot} claims confirmed`,
+          detail: `${completed}/${tasks.length} assets claimed`,
+          txSignature: lastSig,
+          roundSlot: slot,
+          category: "claim",
+          sound: "win",
+        });
+        setInspectedMarketRound(null);
+        setRecordsResetSeq((n) => n + 1);
+        await loadState();
+      } catch (err) {
+        const handled =
+          completed === 0 &&
+          maybeHandleStepUp(
+            err,
+            "execute",
+            (tok) => handleClaimUserRound(slot, tok),
+            stepUpToken,
+          );
+        if (!handled) {
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          const msg = formatMineActionError(rawMsg);
+          const st = classifyReceiptErrorStatus(rawMsg);
+          emitReceipt({
+            status: st,
+            title:
+              completed > 0
+                ? `Round #${slot}: ${completed}/${tasks.length} claimed`
+                : st === "warn"
+                  ? "Claim not included"
+                  : "Claim failed",
+            detail: msg,
+            roundSlot: slot,
+          });
+          await loadState();
+        }
+      } finally {
+        setClaimProgress(null);
+        setBusy(false);
+      }
       return;
     }
     setComposerTab("claim");
@@ -4281,17 +4404,28 @@ export function MineWorkspace() {
     () => (status?.sessions ?? []).filter((s) => s.status === "active").length,
     [status?.sessions],
   );
+  const recorderHealthy =
+    Boolean(lifecycle?.recorder?.running) && !lifecycle?.recorder?.stale;
   const candlesAreStale = candleFeedMeta.fixture
     ? false
     : Boolean(candleFeedMeta.stale) ||
+      Boolean(lifecycle?.recorder?.stale) ||
       (candlesObservedAtMs !== null &&
-        feedClockMs - candlesObservedAtMs > 12_000);
+        feedClockMs - candlesObservedAtMs >
+          (recorderHealthy ? 35_000 : 12_000));
 
   const round = useMemo(() => {
     const base = status?.round;
     if (!base) return undefined;
     if (candleFeedMeta.fixture) return base;
     if (candlesAreStale) {
+      if (
+        base.markPriceUsd > 0 &&
+        !lifecycle?.recorder?.stale &&
+        !candleFeedMeta.stale
+      ) {
+        return base;
+      }
       return {
         ...base,
         markPriceUsd: 0,
@@ -4318,7 +4452,12 @@ export function MineWorkspace() {
       };
     }
     return base;
-  }, [status?.round, candleFeedMeta, candlesAreStale]);
+  }, [
+    status?.round,
+    candleFeedMeta,
+    candlesAreStale,
+    lifecycle?.recorder?.stale,
+  ]);
 
   const refreshOracleStatus = useCallback(async () => {
     setOracleLoading(true);
@@ -4380,7 +4519,8 @@ export function MineWorkspace() {
       if (
         (!c.solClaimed && Number(c.solLamports) > 0) ||
         Number(c.vestedSatAtoms) > 0 ||
-        (!c.btcClaimed && Number(c.btcAtoms) > 0)
+        (!c.btcClaimed &&
+          (Number(c.btcAtoms) > 0 || Number(c.escapeSolLamports ?? 0) > 0))
       ) {
         slots.add(c.roundSlot);
       }
@@ -4463,8 +4603,27 @@ export function MineWorkspace() {
     }
     const sourceIsTop10 = raw.reduce((a, b) => a + b, 0) > 0;
     if (!sourceIsTop10) {
-      for (let i = 0; i < 5; i++) {
-        raw[i] = Math.max(0, Number(pulseHitRates[i] ?? 0));
+      if (pulseHitRates.length === 5 && pulseHitRates.some((v) => v > 0)) {
+        for (let i = 0; i < 5; i++) {
+          raw[i] = Math.max(0, Number(pulseHitRates[i] ?? 0));
+        }
+      } else {
+        const winCounts =
+          leaderboard?.windows?.["24h"]?.winningRangeCounts ??
+          leaderboard?.winningRangeCounts ??
+          [];
+        for (let i = 0; i < 5; i++) {
+          raw[i] = Math.max(0, Number(winCounts[i] ?? 0));
+        }
+      }
+    }
+    const rawSum = raw.reduce((a, b) => a + b, 0);
+    if (rawSum > 0) {
+      const hasMajor = raw.some((v) => v / rawSum >= 0.05);
+      if (hasMajor) {
+        for (let i = 0; i < 5; i++) {
+          if (raw[i] > 0 && raw[i] / rawSum < 0.05) raw[i] = 0;
+        }
       }
     }
     const sum = raw.reduce((a, b) => a + b, 0);
@@ -4474,10 +4633,15 @@ export function MineWorkspace() {
         fromTop10: false,
       };
     }
-    const exact = raw.map((v) => (v / sum) * 10000);
+    const activeIdx = [0, 1, 2, 3, 4].filter((i) => raw[i] > 0);
+    const floorPerActive = activeIdx.length <= 1 ? 0 : 500;
+    const distributable = 10000 - activeIdx.length * floorPerActive;
+    const exact = raw.map((v) =>
+      v > 0 ? floorPerActive + (v / sum) * distributable : 0,
+    );
     const floors = exact.map((v) => Math.floor(v));
     let rem = 10000 - floors.reduce((a, b) => a + b, 0);
-    const order = [0, 1, 2, 3, 4].sort(
+    const order = [...activeIdx].sort(
       (a, b) => exact[b] - floors[b] - (exact[a] - floors[a]),
     );
     for (let k = 0; k < order.length && rem > 0; k++) {
@@ -4545,20 +4709,33 @@ export function MineWorkspace() {
       leaderboard?.winningRangeCounts ??
       [];
     const winTotal = winCounts.reduce((a, b) => a + b, 0);
+    const hasPulse =
+      pulseHitRates.length === 5 &&
+      pulseHitRates.some((v) => typeof v === "number" && v > 0);
+    const hitPcts = [0, 1, 2, 3, 4].map((i) =>
+      hasPulse &&
+      typeof pulseHitRates[i] === "number" &&
+      Number.isFinite(pulseHitRates[i])
+        ? pulseHitRates[i]
+        : winTotal > 0
+          ? ((winCounts[i] ?? 0) / winTotal) * 100
+          : 20,
+    );
     return [0, 1, 2, 3, 4].map((i) => {
       const rawShare = Number(round?.buckets?.[i]?.crowdShare ?? 0.2);
       const poolSharePct = rawShare <= 1 ? rawShare * 100 : rawShare;
-      const hitPct =
-        typeof pulseHitRates[i] === "number" &&
-        Number.isFinite(pulseHitRates[i])
-          ? pulseHitRates[i]
-          : winTotal > 0
-            ? ((winCounts[i] ?? 0) / winTotal) * 100
-            : 20;
+      const hitPct = hitPcts[i];
+      let expectedRetX = 0;
+      for (let w = 0; w < 5; w++) {
+        const dist = Math.abs(w - i);
+        const factor = dist === 0 ? 0.995 : dist === 1 ? 0.925 : 0.9;
+        expectedRetX += (hitPcts[w] / 100) * factor;
+      }
       return {
         poolSharePct,
         hitPct,
         edgePct: hitPct - poolSharePct,
+        expectedRetX,
       };
     });
   }, [round?.buckets, pulseHitRates, leaderboard]);
@@ -4605,9 +4782,13 @@ export function MineWorkspace() {
   };
   const poolSol = round?.totalPoolSol ?? 0;
   const liveMiners = round?.minerCount ?? 0;
-  const activeInnerBps = round?.innerBps ?? 5;
-  const activeOuterBps = round?.outerBps ?? 20;
+  const activeInnerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
+  const activeOuterBps = round?.liveRaceOuterBps || round?.outerBps || 20;
   const win24hPct = useMemo(() => {
+    const w24 = leaderboard?.windows?.["24h"];
+    if (typeof w24?.avgWinRateBps === "number" && (w24?.roundsCount ?? 0) > 0) {
+      return w24.avgWinRateBps / 100;
+    }
     const list = leaderboard?.rounds ?? [];
     if (list.length === 0) return null;
     const avg =
@@ -4616,7 +4797,7 @@ export function MineWorkspace() {
         0,
       ) / list.length;
     return avg;
-  }, [leaderboard?.rounds]);
+  }, [leaderboard]);
   const liveBoostMult =
     protoStats &&
     protoStats.phase === 0 &&
@@ -4627,10 +4808,16 @@ export function MineWorkspace() {
     protoStats.boostAwardedSat < protoStats.boostBudgetSat
       ? protoStats.boostMultiplier
       : 1;
+  const capitalGateSol =
+    Number((protoStats as { capitalGateSol?: number } | null)?.capitalGateSol) >
+    0
+      ? Number((protoStats as { capitalGateSol?: number }).capitalGateSol)
+      : 5;
+  const baseRoundSatRate = 1_500_000 / 52_560;
   const liveEstSatPerRound =
     poolSol > 0
-      ? 28.5 * liveBoostMult * Math.min(1, poolSol / 5)
-      : 28.5 * liveBoostMult;
+      ? baseRoundSatRate * liveBoostMult * Math.min(1, poolSol / capitalGateSol)
+      : baseRoundSatRate * liveBoostMult;
 
   const openAddMiningWallet = () => {
     try {
@@ -5435,8 +5622,8 @@ export function MineWorkspace() {
                     (leaderboard?.roundsCount ?? 0) > 0
                   ? leaderboard.avgWinRateBps
                   : null;
-            const innerBps = round?.innerBps ?? 5;
-            const outerBps = round?.outerBps ?? 20;
+            const innerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
+            const outerBps = round?.liveRaceOuterBps || round?.outerBps || 20;
             return (
               <div className="mine-mobile-stats-strip" aria-label={t("Assets")}>
                 <button
@@ -5782,6 +5969,7 @@ export function MineWorkspace() {
                 round={round}
                 stats={protoStats}
                 staking={staking}
+                leaderboard={leaderboard}
                 sessions={status?.sessions ?? []}
                 portfolio={portfolio}
                 protocolRounds={leaderboard?.rounds ?? []}
@@ -5944,6 +6132,37 @@ export function MineWorkspace() {
               pulseHitRates={pulseHitRates}
               pinnedRoundSlot={inspectedMarketRound?.roundSlot ?? null}
               onReturnLive={() => setInspectedMarketRound(null)}
+              onSelectRound={(slot) => {
+                if (slot === null) {
+                  setInspectedMarketRound(null);
+                  return;
+                }
+                const r = (leaderboard?.rounds ?? []).find(
+                  (x) => x.roundSlot === slot,
+                );
+                if (r) {
+                  setInspectedMarketRound({
+                    roundSlot: r.roundSlot,
+                    startSec: (r.start ?? 0) > 0 ? r.start : undefined,
+                    moveBps: r.moveBps,
+                    winningRange: r.winningRange ?? 2,
+                    code: r.code,
+                    settledAt: (r.settledAt ?? 0) > 0 ? r.settledAt : undefined,
+                  });
+                } else {
+                  setInspectedMarketRound({
+                    roundSlot: slot,
+                    moveBps: 0,
+                    winningRange: 2,
+                    code: "C",
+                  });
+                }
+              }}
+              onOpenLookup={() => {
+                setRecordsTab("rounds");
+                setMobileView("activity");
+              }}
+              onClaimWinRound={handleClaimUserRound}
               activeSessionsCount={activeSessionsCount}
               onOpenMobileActivity={() => {
                 setMobileView("activity");

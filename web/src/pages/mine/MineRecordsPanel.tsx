@@ -4,6 +4,7 @@ import { useUI } from "../../ui-preferences";
 import type {
   ClaimableRoundItem,
   EntryHistoryItem,
+  LeaderboardResponse,
   LeaderboardRound,
   PortfolioResponse,
   ProtocolStats,
@@ -329,9 +330,19 @@ export function aggregatePastRounds(
     }
     const committed = solToLamportsBig(c.stakedSol);
     const solRet = bigStr(c.solLamports);
-    const satAwarded = bigStr(c.satAtoms);
+    const escSol = bigStr(c.escapeSolLamports);
+    const satAwarded =
+      bigStr(c.satAwardedAtoms) > 0n
+        ? bigStr(c.satAwardedAtoms)
+        : bigStr(c.satAtoms) + bigStr(c.satClaimedAtoms) > 0n
+          ? bigStr(c.satAtoms) + bigStr(c.satClaimedAtoms)
+          : bigStr(c.vestedSatAtoms);
     const satVested = bigStr(c.vestedSatAtoms);
-    const btcAtoms = bigStr(c.btcAtoms);
+    const btcAwarded =
+      bigStr(c.btcAwardedAtoms) > 0n
+        ? bigStr(c.btcAwardedAtoms)
+        : bigStr(c.btcAtoms);
+    const btcUnclaimed = bigStr(c.btcAtoms);
 
     acc.entryCount += 1;
     acc.items.push(c);
@@ -339,18 +350,24 @@ export function aggregatePastRounds(
     if (c.selection >= 0 && c.selection < 5) {
       acc.rangeLamports[c.selection] += committed > 0n ? committed : 1n;
     }
-    if (c.solEscape && solRet > 0n && btcAtoms === 0n) {
+    acc.solReturnLamports += solRet + escSol;
+    if (!c.solClaimed && solRet > 0n) acc.solUnclaimedLamports += solRet;
+    if (!c.btcClaimed && escSol > 0n) {
+      acc.btcEscapeLamports += escSol;
+    } else if (
+      c.solEscape &&
+      solRet > 0n &&
+      btcUnclaimed === 0n &&
+      escSol === 0n
+    ) {
       if (!c.solClaimed) acc.btcEscapeLamports += solRet;
-      acc.solReturnLamports += solRet;
-    } else {
-      acc.solReturnLamports += solRet;
-      if (!c.solClaimed && solRet > 0n) acc.solUnclaimedLamports += solRet;
     }
     acc.satAwardedAtoms += satAwarded > 0n ? satAwarded : satVested;
     acc.satVestedAtoms += satVested;
     if (satVested > 0n) acc.satUnclaimedAtoms += satVested;
-    acc.btcAcquiredAtoms += btcAtoms;
-    if (!c.btcClaimed && btcAtoms > 0n) acc.btcUnclaimedAtoms += btcAtoms;
+    acc.btcAcquiredAtoms += btcAwarded;
+    if (!c.btcClaimed && btcUnclaimed > 0n)
+      acc.btcUnclaimedAtoms += btcUnclaimed;
   }
 
   // Merge history-only rounds (unsettled multi-range commits or already-closed rounds not in claimItems)
@@ -500,14 +517,19 @@ function itemHasUnclaimedSat(item: ClaimableRoundItem): boolean {
 }
 
 function itemHasUnclaimedBtc(item: ClaimableRoundItem): boolean {
-  return !item.btcClaimed && bigStr(item.btcAtoms) > 0n;
+  return (
+    !item.btcClaimed &&
+    (bigStr(item.btcAtoms) > 0n || bigStr(item.escapeSolLamports) > 0n)
+  );
 }
 
 function itemIsComplete(item: ClaimableRoundItem): boolean {
   const solDone = item.solClaimed || bigStr(item.solLamports) === 0n;
   const satDone =
     bigStr(item.vestedSatAtoms) === 0n && bigStr(item.satAtoms) === 0n;
-  const btcDone = item.btcClaimed || bigStr(item.btcAtoms) === 0n;
+  const btcDone =
+    item.btcClaimed ||
+    (bigStr(item.btcAtoms) === 0n && bigStr(item.escapeSolLamports) === 0n);
   return solDone && satDone && btcDone;
 }
 
@@ -534,6 +556,7 @@ export interface MineClaimsPanelProps {
   onReclaimLp?: (item: ClaimableRoundItem) => void;
   onSelectRound?: (slot: number | null) => void;
   onOpenLookup?: () => void;
+  onClaimWinRound?: (slot: number) => void;
   onAddWallet?: () => void;
 }
 
@@ -557,6 +580,7 @@ export function MineClaimsPanel({
   onReclaimLp,
   onSelectRound,
   onOpenLookup,
+  onClaimWinRound,
   onAddWallet,
 }: MineClaimsPanelProps) {
   const { t } = useUI();
@@ -681,39 +705,50 @@ export function MineClaimsPanel({
 
     for (const c of claimItems) {
       const claimed = bigStr(c.satClaimedAtoms);
-      const awarded = bigStr(c.satAtoms);
+      const awarded =
+        bigStr(c.satAwardedAtoms) > 0n
+          ? bigStr(c.satAwardedAtoms)
+          : bigStr(c.satAtoms) + claimed;
       const serverVested = bigStr(c.vestedSatAtoms);
       const isBootstrapRow =
         awarded > 0n &&
-        (serverVested < awarded || phaseNum === 0 || phaseNum === 2);
+        (c.isBootstrap ||
+          serverVested + claimed < awarded ||
+          phaseNum === 0 ||
+          phaseNum === 2);
       if (!isBootstrapRow) continue;
 
-      let liveVested = serverVested;
+      let liveVestedTotal = serverVested + claimed;
       if (isGraduated && vestingDuration > 0 && awarded > 0n) {
         if (nowSec >= graduatedAt + vestingDuration) {
-          liveVested = awarded;
+          liveVestedTotal = awarded;
         } else {
           const elapsed = BigInt(Math.max(0, nowSec - graduatedAt));
           const tge = (awarded * tgeBps) / 10_000n;
           const linear = ((awarded - tge) * elapsed) / BigInt(vestingDuration);
           const computed = tge + linear;
           const bounded = computed > awarded ? awarded : computed;
-          if (bounded > liveVested) liveVested = bounded;
+          if (bounded > liveVestedTotal) liveVestedTotal = bounded;
         }
       }
+      if (liveVestedTotal > awarded) liveVestedTotal = awarded;
+      const rowClaimable =
+        liveVestedTotal > claimed ? liveVestedTotal - claimed : 0n;
 
       totalAwarded += awarded;
-      totalVested += liveVested;
+      totalVested += liveVestedTotal;
       totalClaimed += claimed;
-      if (liveVested > 0n) {
+      if (rowClaimable > 0n) {
         if (c.roundSlot === viewedSlot) {
-          currentRoundClaimable += liveVested;
+          currentRoundClaimable += rowClaimable;
         } else if (firstOtherClaimableSlot === null) {
           firstOtherClaimableSlot = c.roundSlot;
         }
       }
     }
 
+    const totalClaimable =
+      totalVested > totalClaimed ? totalVested - totalClaimed : 0n;
     const locked = totalAwarded > totalVested ? totalAwarded - totalVested : 0n;
     const pct = portfolio?.vestingProgressPct ?? 100;
     const unlockedBps =
@@ -732,7 +767,7 @@ export function MineClaimsPanel({
       totalAwarded,
       totalVested,
       totalClaimed,
-      claimable: totalVested,
+      claimable: totalClaimable,
       locked,
       unlockedBps,
       isGraduated,
@@ -765,6 +800,10 @@ export function MineClaimsPanel({
 
   const totalSolReadyLamports =
     currentReadySol.reduce((acc, e) => acc + bigStr(e.solLamports), 0n) +
+    currentReadyBtc.reduce(
+      (acc, e) => acc + (!e.btcClaimed ? bigStr(e.escapeSolLamports) : 0n),
+      0n,
+    ) +
     otherUnclaimed.reduce(
       (acc, r) => acc + r.solUnclaimedLamports + r.btcEscapeLamports,
       0n,
@@ -876,12 +915,23 @@ export function MineClaimsPanel({
 
   const entryBtcText = (e: ClaimableRoundItem) => {
     const btc = bigStr(e.btcAtoms);
+    const btcAw = bigStr(e.btcAwardedAtoms);
+    const esc = bigStr(e.escapeSolLamports);
     const sol = bigStr(e.solLamports);
+    if (e.partialDualEscape && btc > 0n && esc > 0n) {
+      return `${formatBtcHuman(btc.toString())} BTC + ${formatSolHuman(esc.toString())} SOL`;
+    }
+    if (esc > 0n && btc === 0n) {
+      return `${formatSolHuman(esc.toString())} SOL`;
+    }
     if (e.solEscape && sol > 0n && btc === 0n) {
       return `${formatSolHuman(sol.toString())} SOL`;
     }
-    if (e.btcClaimed && btc > 0n) {
-      return `${formatBtcHuman(btc.toString())} BTC claimed`;
+    if (e.btcClaimed && (btc > 0n || btcAw > 0n)) {
+      return `${formatBtcHuman((btc > 0n ? btc : btcAw).toString())} BTC claimed`;
+    }
+    if (btc === 0n && esc === 0n && !e.btcClaimed && e.exact) {
+      return "Converting…";
     }
     return `${formatBtcHuman(btc.toString())} BTC`;
   };
@@ -1263,6 +1313,8 @@ export function MineClaimsPanel({
                           if (readySol) onClaimAsset("sol", readySol);
                           else if (readySat) onClaimAsset("sat", readySat);
                           else if (readyBtc) onClaimAsset("btc", readyBtc);
+                        } else if (onClaimWinRound) {
+                          onClaimWinRound(r.roundSlot);
                         } else {
                           onClaimAll();
                         }
@@ -1558,6 +1610,7 @@ interface MineRecordsPanelProps {
   round?: RoundTelemetry;
   stats: ProtocolStats | null;
   staking: StakingOverviewResponse | null;
+  leaderboard?: LeaderboardResponse | null;
   sessions: SessionRecord[];
   portfolio: PortfolioResponse | null;
   protocolRounds: LeaderboardRound[];
@@ -1602,7 +1655,8 @@ export function MineRecordsPanel({
   onTabChange,
   round,
   stats,
-  staking,
+  staking: _staking,
+  leaderboard = null,
   sessions,
   portfolio,
   protocolRounds,
@@ -1741,8 +1795,8 @@ export function MineRecordsPanel({
   const currentSlot = round?.roundSlot ?? 0;
   const phase = (round?.phase ?? "COMMIT").toUpperCase();
   const moveBps = round?.moveBps ?? 0;
-  const innerBps = round?.innerBps ?? 5;
-  const outerBps = round?.outerBps ?? 20;
+  const innerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
+  const outerBps = round?.liveRaceOuterBps || round?.outerBps || 20;
   const hasLiveMove =
     typeof round?.openPriceUsd === "number" && round.openPriceUsd > 0;
   const liveRange =
@@ -1772,19 +1826,31 @@ export function MineRecordsPanel({
   const activeEntries = useMemo(() => {
     const slotClaims = claimItems.filter((c) => c.roundSlot === viewedSlot);
     if (slotClaims.length > 0) {
-      return slotClaims.map((c) => ({
-        key: `${c.roundSlot}-${c.shardId}-${c.page}-${c.entryRow}`,
-        selection: c.selection,
-        amountLamports: solToLamportsBig(c.stakedSol),
-        revealed: c.revealed !== false,
-        solReturnLamports: bigStr(c.solLamports),
-        satAtoms: bigStr(c.satAtoms),
-        vestedSatAtoms: bigStr(c.vestedSatAtoms),
-        btcAtoms: bigStr(c.btcAtoms),
-        btcClaimed: c.btcClaimed,
-        solEscape: Boolean(c.solEscape),
-        claimItem: c,
-      }));
+      return slotClaims.map((c) => {
+        const claimedSat = bigStr(c.satClaimedAtoms);
+        const awardedSat =
+          bigStr(c.satAwardedAtoms) > 0n
+            ? bigStr(c.satAwardedAtoms)
+            : bigStr(c.satAtoms) + claimedSat > 0n
+              ? bigStr(c.satAtoms) + claimedSat
+              : bigStr(c.vestedSatAtoms);
+        return {
+          key: `${c.roundSlot}-${c.shardId}-${c.page}-${c.entryRow}`,
+          selection: c.selection,
+          amountLamports: solToLamportsBig(c.stakedSol),
+          revealed: c.revealed !== false,
+          solReturnLamports: bigStr(c.solLamports),
+          satAtoms: awardedSat,
+          vestedSatAtoms: bigStr(c.vestedSatAtoms),
+          btcAtoms: bigStr(c.btcAtoms),
+          escapeSolLamports: bigStr(c.escapeSolLamports),
+          partialDualEscape: Boolean(c.partialDualEscape),
+          exact: Boolean(c.exact),
+          btcClaimed: c.btcClaimed,
+          solEscape: Boolean(c.solEscape),
+          claimItem: c,
+        };
+      });
     }
     if (!viewedSlot) return [];
     const commits = history.filter(
@@ -1807,6 +1873,9 @@ export function MineRecordsPanel({
       satAtoms: 0n,
       vestedSatAtoms: 0n,
       btcAtoms: 0n,
+      escapeSolLamports: 0n,
+      partialDualEscape: false,
+      exact: false,
       btcClaimed: false,
       solEscape: false,
       claimItem: undefined as ClaimableRoundItem | undefined,
@@ -1814,11 +1883,13 @@ export function MineRecordsPanel({
   }, [claimItems, history, viewedSlot]);
 
   const hasEntryBtc = useMemo(
-    () => activeEntries.some((e) => e.btcAtoms > 0n || e.solEscape),
+    () =>
+      activeEntries.some(
+        (e) =>
+          e.btcAtoms > 0n || e.escapeSolLamports > 0n || e.solEscape || e.exact,
+      ),
     [activeEntries],
   );
-
-  const activeBadgeCount = activeEntries.length + activeSessions.length;
 
   const pastRounds = useMemo(() => {
     const base = aggregatePastRounds(claimItems, history, currentSlot);
@@ -1918,19 +1989,28 @@ export function MineRecordsPanel({
 
   const visibleTapeRounds = protocolRounds.slice(0, 12);
   const tapeKpis = useMemo(() => {
+    const w24 = leaderboard?.windows?.["24h"];
     const list = protocolRounds;
     const totalSol =
-      stats?.volume24hSol ?? list.reduce((s, r) => s + (r.poolSol || 0), 0);
+      typeof w24?.volumeSol === "number" && (w24?.roundsCount ?? 0) > 0
+        ? w24.volumeSol
+        : (stats?.volume24hSol ??
+          list.reduce((s, r) => s + (r.poolSol || 0), 0));
     const avgCrowdWin =
-      list.length > 0
-        ? list.reduce(
-            (s, r) => s + (r.crowdShares?.[r.winningRange ?? 2] ?? 0.2) * 100,
-            0,
-          ) / list.length
-        : 0;
-    const minerBtc24h = staking?.totalBtcDistributed ?? 0;
+      typeof w24?.avgWinRateBps === "number" && (w24?.roundsCount ?? 0) > 0
+        ? w24.avgWinRateBps / 100
+        : list.length > 0
+          ? list.reduce(
+              (s, r) => s + (r.crowdShares?.[r.winningRange ?? 2] ?? 0.2) * 100,
+              0,
+            ) / list.length
+          : 0;
+    const minerBtc24h =
+      typeof w24?.minerBtcTotal === "number"
+        ? w24.minerBtcTotal
+        : (leaderboard?.minerBtcTotal ?? 0);
     return { totalSol, avgCrowdWin, minerBtc24h };
-  }, [protocolRounds, stats, staking]);
+  }, [protocolRounds, stats, leaderboard]);
 
   const streakBySlot = useMemo(() => {
     const m = new Map<number, StreakEntry>();
@@ -2080,6 +2160,16 @@ export function MineRecordsPanel({
       if (kind === "live") {
         const inMoney =
           hasLiveMove && ranges.length > 0 && ranges.includes(liveRange);
+        let estReturnSol: number | undefined;
+        if (hasLiveMove && sum > 0) {
+          estReturnSol = 0;
+          for (let i = 0; i < 5; i++) {
+            if (bySel[i] <= 0) continue;
+            const dist = Math.abs(i - liveRange);
+            estReturnSol +=
+              bySel[i] * (dist === 0 ? 0.995 : dist === 1 ? 0.925 : 0.9);
+          }
+        }
         return {
           slot,
           kind: "live",
@@ -2096,6 +2186,8 @@ export function MineRecordsPanel({
           openPrice: round?.liveOracleOpenUsd || round?.openPriceUsd,
           markPrice: round?.markPriceUsd,
           moveBps,
+          returnSol: estReturnSol,
+          claimItem: undefined,
         };
       }
       return {
@@ -2198,6 +2290,10 @@ export function MineRecordsPanel({
     pastRounds,
     claimItems,
   ]);
+
+  const activeBadgeCount =
+    Math.max(activeEntries.length, livePositions.length) +
+    activeSessions.length;
 
   const hasAnyUnclaimedInPositions = livePositions.some(
     (p) => p.kind === "unclaimed",
@@ -2381,11 +2477,27 @@ export function MineRecordsPanel({
                   const estFinishMs = Date.now() + remRounds * 600_000;
                   const estD = new Date(estFinishMs);
                   const estHm = `${String(estD.getHours()).padStart(2, "0")}:${String(estD.getMinutes()).padStart(2, "0")}`;
+                  const unclaimedSessionSol = sess.sessionRef
+                    ? claimItems.reduce(
+                        (s, c) =>
+                          c.sessionRef === sess.sessionRef
+                            ? s +
+                              (!c.solClaimed
+                                ? Number(c.solLamports) / 1e9
+                                : 0) +
+                              (!c.btcClaimed
+                                ? Number(c.escapeSolLamports ?? 0) / 1e9
+                                : 0)
+                            : s,
+                        0,
+                      )
+                    : 0;
+                  const entitledSol =
+                    sess.totalClaimedSol + unclaimedSessionSol;
                   const retainedPct =
                     sess.totalCommittedSol > 0
                       ? Math.round(
-                          (sess.totalClaimedSol / sess.totalCommittedSol) *
-                            1000,
+                          (entitledSol / sess.totalCommittedSol) * 1000,
                         ) / 10
                       : null;
                   const meta = resolveSessionStateMeta(sess.status);
@@ -2681,7 +2793,7 @@ export function MineRecordsPanel({
                           <span className="wrx-pos-ret-cell">
                             <b>
                               {pos.returnSol !== undefined
-                                ? `${formatSolFloat(pos.returnSol)} SOL`
+                                ? `${pos.kind === "live" ? "~" : ""}${formatSolFloat(pos.returnSol)} SOL`
                                 : "—"}
                             </b>
                             {pos.satAwarded !== undefined &&
@@ -2699,7 +2811,29 @@ export function MineRecordsPanel({
                               className="wrx-icon-btn wrx-focus-btn"
                               aria-label={t("Focus round on chart")}
                               title={t("Focus round on chart")}
-                              onClick={() => setFocusedSlot(pos.slot)}
+                              onClick={() => {
+                                setFocusedSlot(pos.slot);
+                                const pr = protoRoundBySlot.get(
+                                  String(pos.slot),
+                                );
+                                if (pr && onInspectMarketRound) {
+                                  onInspectMarketRound({
+                                    roundSlot: pr.roundSlot,
+                                    startSec: pr.start,
+                                    endSec: pr.start
+                                      ? pr.start + 600
+                                      : undefined,
+                                    openPriceUsd: pr.openPriceUsd,
+                                    closePriceUsd: pr.closePriceUsd,
+                                    moveBps: pr.moveBps,
+                                    winningRange: pr.winningRange ?? 2,
+                                    code: pr.code || "C",
+                                    settledAt: pr.settledAt,
+                                  });
+                                } else {
+                                  onInspectUserRound?.(pos.slot);
+                                }
+                              }}
                             >
                               <svg
                                 viewBox="0 0 24 24"
@@ -2722,11 +2856,15 @@ export function MineRecordsPanel({
                                 type="button"
                                 className="wrx-table-cta is-claim"
                                 disabled={busy}
-                                onClick={() =>
-                                  pos.claimItem
-                                    ? onClaimAsset("sol", pos.claimItem)
-                                    : onClaimAll()
-                                }
+                                onClick={() => {
+                                  if (onClaimWinRound) {
+                                    onClaimWinRound(pos.slot);
+                                  } else if (pos.claimItem) {
+                                    onClaimAsset("sol", pos.claimItem);
+                                  } else {
+                                    onClaimAll();
+                                  }
+                                }}
                               >
                                 Claim →
                               </button>
@@ -2894,14 +3032,38 @@ export function MineRecordsPanel({
                           <td
                             title={
                               viewedSettled
-                                ? exactTip(entry.btcAtoms.toString(), 8, "BTC")
+                                ? entry.escapeSolLamports > 0n &&
+                                  entry.btcAtoms === 0n
+                                  ? exactTip(
+                                      entry.escapeSolLamports.toString(),
+                                      9,
+                                      "SOL",
+                                    )
+                                  : exactTip(
+                                      entry.btcAtoms.toString(),
+                                      8,
+                                      "BTC",
+                                    )
                                 : undefined
                             }
                           >
                             {viewedSettled
-                              ? entry.solEscape && entry.btcAtoms === 0n
-                                ? `${formatSolHuman(entry.solReturnLamports.toString())} SOL`
-                                : formatBtcHuman(entry.btcAtoms.toString())
+                              ? entry.partialDualEscape &&
+                                entry.btcAtoms > 0n &&
+                                entry.escapeSolLamports > 0n
+                                ? `${formatBtcHuman(entry.btcAtoms.toString())} + ${formatSolHuman(entry.escapeSolLamports.toString())} SOL`
+                                : entry.escapeSolLamports > 0n &&
+                                    entry.btcAtoms === 0n
+                                  ? `${formatSolHuman(entry.escapeSolLamports.toString())} SOL`
+                                  : entry.solEscape && entry.btcAtoms === 0n
+                                    ? `${formatSolHuman(entry.solReturnLamports.toString())} SOL`
+                                    : entry.btcAtoms === 0n &&
+                                        !entry.btcClaimed &&
+                                        entry.exact
+                                      ? "Converting…"
+                                      : formatBtcHuman(
+                                          entry.btcAtoms.toString(),
+                                        )
                               : "—"}
                           </td>
                         )}
@@ -3124,7 +3286,36 @@ export function MineRecordsPanel({
                             : undefined
                       }
                     >
-                      <th scope="row">#{pr.roundSlot}</th>
+                      <th scope="row">
+                        <button
+                          type="button"
+                          className="wrx-slot-focus-btn"
+                          title={`Focus round #${pr.roundSlot} on chart`}
+                          onClick={() => {
+                            setFocusedSlot(pr.roundSlot);
+                            const mr = protoRoundBySlot.get(
+                              String(pr.roundSlot),
+                            );
+                            if (mr && onInspectMarketRound) {
+                              onInspectMarketRound({
+                                roundSlot: mr.roundSlot,
+                                startSec: mr.start,
+                                endSec: mr.start ? mr.start + 600 : undefined,
+                                openPriceUsd: mr.openPriceUsd,
+                                closePriceUsd: mr.closePriceUsd,
+                                moveBps: mr.moveBps,
+                                winningRange: mr.winningRange ?? 2,
+                                code: mr.code || "C",
+                                settledAt: mr.settledAt,
+                              });
+                            } else {
+                              onInspectUserRound?.(pr.roundSlot);
+                            }
+                          }}
+                        >
+                          #{pr.roundSlot}
+                        </button>
+                      </th>
                       <td
                         title={exactTip(
                           pr.committedLamports.toString(),
@@ -3168,7 +3359,9 @@ export function MineRecordsPanel({
                             disabled={busy}
                             onClick={() => {
                               setFocusedSlot(pr.roundSlot);
-                              if (pr.hasUnclaimed && onOpenClaim) {
+                              if (pr.hasUnclaimed && onClaimWinRound) {
+                                onClaimWinRound(pr.roundSlot);
+                              } else if (pr.hasUnclaimed && onOpenClaim) {
                                 onOpenClaim();
                               } else {
                                 onTabChange("active");
@@ -3183,7 +3376,18 @@ export function MineRecordsPanel({
                             title={`Load #${pr.roundSlot} allocation into Mine`}
                             aria-label={`Re-mine Round #${pr.roundSlot} curve`}
                             onClick={() => {
-                              if (onLoadCurveWeights && pr.curveWeights) {
+                              const amtStr =
+                                pr.committedLamports > 0n
+                                  ? formatSolFloat(
+                                      Number(pr.committedLamports) / 1e9,
+                                    )
+                                  : undefined;
+                              if (onClonePosition && pr.curveWeights) {
+                                onClonePosition(pr.curveWeights, amtStr);
+                              } else if (
+                                onLoadCurveWeights &&
+                                pr.curveWeights
+                              ) {
                                 onLoadCurveWeights(pr.curveWeights);
                               } else {
                                 onLoadCurveFromSlot(pr.primarySelection);
@@ -3615,9 +3819,27 @@ export function MineRecordsPanel({
                     >
                       {sess.strategyId || "Session"} #
                       {shortSessionRef(sess.id, sess.sessionRef)} (
-                      {RANGE_NAMES[
-                        sess.curve.indexOf(Math.max(...sess.curve))
-                      ] ?? "Custom"}
+                      {(() => {
+                        if (!Array.isArray(sess.curve) || sess.curve.length < 5)
+                          return "Custom";
+                        if (sess.curve.length === 80) {
+                          const sums = [0, 1, 2, 3, 4].map((r) => {
+                            let s = 0;
+                            for (let k = r * 16; k < (r + 1) * 16; k++)
+                              s += sess.curve[k] ?? 0;
+                            return s;
+                          });
+                          return (
+                            RANGE_NAMES[sums.indexOf(Math.max(...sums))] ??
+                            "Custom"
+                          );
+                        }
+                        return (
+                          RANGE_NAMES[
+                            sess.curve.indexOf(Math.max(...sess.curve))
+                          ] ?? "Custom"
+                        );
+                      })()}
                       )
                     </button>
                   ))}

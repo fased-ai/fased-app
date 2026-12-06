@@ -874,10 +874,21 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
-	_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
 	if !e.fixture && entryPtr.State == custody.LedgerBroadcast {
-		_, _ = e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entryPtr.ID)
+		if rec, rErr := e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entryPtr.ID); rErr == nil {
+			entryPtr = &rec
+		}
 	}
+	if entryPtr.State == custody.LedgerFailed {
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET status = 'failed' WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND tx_signature = ? AND kind = 'commit'`, req.WalletID, c, int64(round.RoundSlot), entryPtr.TxSignature)
+		errMsg := strings.TrimSpace(entryPtr.Error)
+		if errMsg == "" {
+			errMsg = entryPtr.State
+		}
+		e.invalidateRPCCache(c)
+		return rev, entryPtr, fmt.Errorf("commit transaction failed on-chain: %s", errMsg)
+	}
+	_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
 	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)
 	e.publish(MiningEvent{Event: "commit.submitted", Cluster: c, RoundSlot: round.RoundSlot})

@@ -8,7 +8,7 @@ import (
 
 const (
 	globalSnapshotTTLSec          int64 = 15
-	globalSnapshotWSHealthyTTLSec int64 = 60
+	globalSnapshotWSHealthyTTLSec int64 = 15
 	walletSnapshotTTLSec          int64 = 15
 	progAuthorityTTLSec           int64 = 900 // 15m (BPF upgrade authority rarely changes; read with 45B dataSlice)
 	roundItemsCacheTTLSec         int64 = 30

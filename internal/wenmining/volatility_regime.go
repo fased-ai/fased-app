@@ -1,6 +1,9 @@
 package wenmining
 
-import "math"
+import (
+	"math"
+	"sort"
+)
 
 // VolatilityTier mirrors WEN's 4-tier BTC realized-volatility range selector.
 type VolatilityTier string
@@ -51,25 +54,29 @@ func ParamsForVolatilityTier(tier VolatilityTier) VolatilityParams {
 	return volatilityTierSpecs[VolatilityStandard]
 }
 
-// ComputeRealizedVolBps computes RMS round-interval return magnitude in bps over 10m bars.
+// ComputeRealizedVolBps computes WEN-canonical median(|returnBps|) over closed 10m bars
+// (matching keeper-lean-v1-daemon.mjs selectVolatilityRegimeTier).
 func ComputeRealizedVolBps(bars []CandleBar) (float64, int) {
 	if len(bars) < 2 {
 		return 0, 0
 	}
-	var sumSq float64
-	samples := 0
+	absMoves := make([]float64, 0, len(bars))
 	for _, b := range bars {
 		if b.Open <= 0 || b.Close <= 0 {
 			continue
 		}
-		retBps := ((b.Close - b.Open) / b.Open) * 10_000.0
-		sumSq += retBps * retBps
-		samples++
+		absMoves = append(absMoves, math.Abs(((b.Close-b.Open)/b.Open)*10_000.0))
 	}
+	samples := len(absMoves)
 	if samples == 0 {
 		return 0, 0
 	}
-	return math.Sqrt(sumSq / float64(samples)), samples
+	sort.Float64s(absMoves)
+	mid := samples / 2
+	if samples%2 == 1 {
+		return absMoves[mid], samples
+	}
+	return (absMoves[mid-1] + absMoves[mid]) / 2.0, samples
 }
 
 // SelectVolatilityRegime applies WEN's 4-tier volatility selector with cold-start default,
@@ -151,25 +158,25 @@ func SelectVolatilityRegime(
 			next = VolatilityHighVol
 		case realizedVolBps >= 13.2:
 			next = VolatilityElevated
-		case realizedVolBps < 5.2:
+		case realizedVolBps <= 5.2:
 			next = VolatilityCalm
 		}
 	case VolatilityElevated:
 		switch {
 		case realizedVolBps >= 24.0:
 			next = VolatilityHighVol
-		case realizedVolBps < 5.2:
+		case realizedVolBps <= 5.2:
 			next = VolatilityCalm
-		case realizedVolBps < 10.8:
+		case realizedVolBps <= 10.8:
 			next = VolatilityStandard
 		}
 	case VolatilityHighVol:
 		switch {
-		case realizedVolBps < 5.2:
+		case realizedVolBps <= 5.2:
 			next = VolatilityCalm
-		case realizedVolBps < 10.8:
+		case realizedVolBps <= 10.8:
 			next = VolatilityStandard
-		case realizedVolBps < 20.0:
+		case realizedVolBps <= 20.0:
 			next = VolatilityElevated
 		}
 	default:
