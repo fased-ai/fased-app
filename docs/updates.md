@@ -6,7 +6,7 @@ Fased uses official [GitHub Releases](https://github.com/fased-ai/fased-app/rele
 
 On official signed releases, open **Settings → Updates → Check desktop release** and click **Update now**:
 
-- **Local installs (`--local`):** Swaps the binary in place and restarts both `fased-app` and `fased-signer.service` cleanly.
+- **Local installs (`--local`):** Swaps the binary in place cleanly across macOS (`launchd`), Windows (Task Scheduler `<RestartOnFailure>` auto-recovery), and Linux (user `systemd` `fased-app-updater.{service,path,timer}` outside read-only sandboxing), restarting `fased-app` and `fased-signer.service` automatically.
 - **Hardened Remote VPS (`--server --hardened`):** Signals the root-isolated `fased-updater.path` → `fased-updater.service` unit (giving zero root access to `fased-app`), verifies signatures, swaps `/usr/local/bin/fased-app`, restarts both `fased-signer` and `fased-app`, and reports progress back in the UI.
 
 You can also check or apply updates directly from the command line:

@@ -555,7 +555,17 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 	pubKey, _ := update.DefaultManifestPubKey()
 	extTrigger, extStatus, policySync := "", "", ""
 	if runtime.GOOS == "linux" && resolvedData != "" && probeDirReadOnly(targetDir) {
-		if _, statErr := os.Stat("/etc/systemd/system/fased-updater.path"); statErr == nil {
+		wireExternal := false
+		if isHardenedServerDataDir(resolvedData, targetDir) {
+			if _, statErr := os.Stat("/etc/systemd/system/fased-updater.path"); statErr == nil {
+				wireExternal = true
+			}
+		} else if userUpdaterPath, uErr := localinstall.UserUpdaterPathUnit(); uErr == nil {
+			if _, statErr := os.Stat(userUpdaterPath); statErr == nil {
+				wireExternal = true
+			}
+		}
+		if wireExternal {
 			extTrigger = filepath.Join(resolvedData, "update-request.json")
 			extStatus = filepath.Join(resolvedData, "update-status.json")
 			policySync = filepath.Join(resolvedData, "update-policy.json")

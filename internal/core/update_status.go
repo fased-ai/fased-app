@@ -74,7 +74,7 @@ func (s *Store) ReadUpdateStatus(ctx context.Context) UpdateStatus {
 		v.State = "observed"
 	}
 	v.Guidance = []UpdateGuidance{
-		{Code: "scope", Message: "Read-only observations can change independently. This is not proof of an installed or latest release. Real wallets and automatic updates are disabled."},
+		{Code: "scope", Message: "Read-only observations can change independently. This is not proof of an installed or latest release."},
 	}
 	if v.Core.Phase == "unavailable" {
 		v.Guidance = append(v.Guidance, UpdateGuidance{Code: "core-unavailable", Message: "Core pause metadata could not be verified. Preserve existing state and use the owner terminal to diagnose; do not reset or restore a database."})

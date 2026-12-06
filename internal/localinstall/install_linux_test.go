@@ -400,3 +400,43 @@ func TestUpgradeReplacesVerifiedFilesAndPreservesState(t *testing.T) {
 		t.Fatal("Upgrade=true accepted tampered existing installation")
 	}
 }
+
+func TestUserSystemdUpdaterUnitsGeneration(t *testing.T) {
+	xdgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+
+	p, _ := installFixture(t)
+	m := Manifest{Root: p.Root, Data: p.Data}
+	ensureUserUpdaterUnits(m)
+
+	pathUnit, err := UserUpdaterPathUnit()
+	if err != nil {
+		t.Fatalf("UserUpdaterPathUnit: %v", err)
+	}
+	if !strings.HasPrefix(pathUnit, filepath.Join(xdgDir, "systemd", "user")) {
+		t.Fatalf("unexpected UserUpdaterPathUnit path: %q", pathUnit)
+	}
+	svcRaw, err := os.ReadFile(filepath.Join(filepath.Dir(pathUnit), userUpdaterServiceUnit))
+	if err != nil {
+		t.Fatalf("missing user updater service unit: %v", err)
+	}
+	for _, want := range []string{"Type=oneshot", "TimeoutStartSec=4min", "update", "self", "--respect-policy", "--trigger-file"} {
+		if !strings.Contains(string(svcRaw), want) {
+			t.Fatalf("user updater service unit missing %q:\n%s", want, string(svcRaw))
+		}
+	}
+	pathRaw, err := os.ReadFile(pathUnit)
+	if err != nil {
+		t.Fatalf("missing user updater path unit: %v", err)
+	}
+	if !strings.Contains(string(pathRaw), "PathChanged="+filepath.Join(p.Data, "update-request.json")) || !strings.Contains(string(pathRaw), "TriggerLimitBurst=3") {
+		t.Fatalf("unexpected user updater path unit:\n%s", string(pathRaw))
+	}
+	timerRaw, err := os.ReadFile(filepath.Join(filepath.Dir(pathUnit), userUpdaterTimerUnit))
+	if err != nil {
+		t.Fatalf("missing user updater timer unit: %v", err)
+	}
+	if !strings.Contains(string(timerRaw), "OnUnitActiveSec=6h") {
+		t.Fatalf("unexpected user updater timer unit:\n%s", string(timerRaw))
+	}
+}

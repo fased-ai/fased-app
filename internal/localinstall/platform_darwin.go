@@ -20,6 +20,11 @@ const label = "org.fased.app"
 func defaultRoot(home string) string {
 	return filepath.Join(home, "Library", "Application Support", "Fased App", "app")
 }
+
+// UserUpdaterPathUnit is only used on Linux local installations.
+func UserUpdaterPathUnit() (string, error) {
+	return "", errors.New("user updater unit not used on darwin")
+}
 func supported() error {
 	if os.Geteuid() == 0 {
 		return errors.New("run Fased App as an ordinary OS user")

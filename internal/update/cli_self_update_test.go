@@ -130,9 +130,10 @@ func TestSprint6CSelfUpdateCLIEd25519TarGzAndWindowsZip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. Linux tar.gz self-update with valid Ed25519 signature swaps both fased-app and fased-signer.
+	// 1. Linux tar.gz self-update with valid Ed25519 signature swaps both fased-app and fased-signer
+	// and preserves existing file mode (e.g. 0700).
 	linuxDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(linuxDir, "fased-app"), []byte("old-app"), 0o755)
+	_ = os.WriteFile(filepath.Join(linuxDir, "fased-app"), []byte("old-app"), 0o700)
 	res, err := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
 		CurrentVersion:   "0.5.1",
 		TargetDir:        linuxDir,
@@ -148,6 +149,9 @@ func TestSprint6CSelfUpdateCLIEd25519TarGzAndWindowsZip(t *testing.T) {
 	}
 	if !res.Applied || !res.SignatureOK || res.LatestVersion != "0.6.0" || len(res.UpdatedBinaries) != 2 {
 		t.Fatalf("unexpected linux self-update result: %+v", res)
+	}
+	if st, statErr := os.Stat(filepath.Join(linuxDir, "fased-app")); statErr != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("expected preserved 0700 mode on existing fased-app, got %v (err=%v)", st, statErr)
 	}
 	gotApp, _ := os.ReadFile(filepath.Join(linuxDir, "fased-app"))
 	gotSig, _ := os.ReadFile(filepath.Join(linuxDir, "fased-signer"))

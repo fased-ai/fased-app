@@ -227,6 +227,29 @@ func readServerConfigBytes(cfgPath string) ([]byte, error) {
 	return bRaw, nil
 }
 
+func isHardenedServerDataDir(resolvedData, targetDir string) bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if hardenedServerConfigDir != "" {
+		if raw, err := readRootServerConfigBytes(filepath.Join(hardenedServerConfigDir, serverConfigFile)); err == nil {
+			var cfg serverConfig
+			if json.Unmarshal(raw, &cfg) == nil && cfg.Hardened {
+				if filepath.Clean(cfg.DataDir) == filepath.Clean(resolvedData) {
+					return true
+				}
+			}
+		}
+	}
+	if filepath.Clean(resolvedData) == filepath.Clean(hardenedDefaultAppDataDir) {
+		return true
+	}
+	if _, ok := findHardenedServerConfig(resolvedData, targetDir); ok {
+		return true
+	}
+	return false
+}
+
 func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, bool) {
 	resolvedTarget := filepath.Clean(absTarget)
 	if rt, err := filepath.EvalSymlinks(resolvedTarget); err == nil {

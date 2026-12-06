@@ -228,6 +228,11 @@ func (c *SelfUpdateController) snapshotLocked() SelfUpdateStatusView {
 	}
 }
 
+// CanApply reports whether verified self-update swaps or external updater triggers are active.
+func (c *SelfUpdateController) CanApply() bool {
+	return c != nil && c.canApply
+}
+
 // Status returns the current self-update capability and live progress snapshot.
 func (c *SelfUpdateController) Status(ctx context.Context) SelfUpdateStatusView {
 	if c == nil {

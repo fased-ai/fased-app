@@ -21,6 +21,8 @@ param(
   [switch]$Help
 )
 
+$InvokedFromFile = -not [string]::IsNullOrEmpty($PSCommandPath)
+& {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -28,9 +30,15 @@ $EntryVersion = '@ENTRY_VERSION@'
 $DevelopmentOnly = '@DEVELOPMENT_ONLY@'
 
 function Fail {
-  param([Parameter(Mandatory = $true)][string]$Message)
+  param(
+    [Parameter(Mandatory = $true)][string]$Message,
+    [int]$Code = 1
+  )
   [Console]::Error.WriteLine("Fased: $Message")
-  exit 1
+  if ($InvokedFromFile) {
+    exit $Code
+  }
+  throw [System.Exception]::new("Fased: $Message")
 }
 
 function Show-Usage {
@@ -39,7 +47,8 @@ function Show-Usage {
 
 if ($Help) {
   Show-Usage
-  exit 0
+  if ($InvokedFromFile) { exit 0 }
+  return
 }
 
 if (-not ($EntryVersion -match '^[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$') -or ($DevelopmentOnly -notin @('0', '1'))) {
@@ -50,7 +59,7 @@ $selectedProfiles = @(@($Local, $Server, $Connect) | Where-Object { $_ })
 if ($selectedProfiles.Count -gt 1) {
   Fail 'Choose at most one of -Local, -Server, or -Connect.'
 }
-$Profile = if ($Local) { 'local' } elseif ($Server) { 'server' } elseif ($Connect) { 'connect' } else { '' }
+$InstallProfile = if ($Local) { 'local' } elseif ($Server) { 'server' } elseif ($Connect) { 'connect' } else { '' }
 
 $selectedActions = @(@($Open, $Start, $Stop, $Status, $Uninstall) | Where-Object { $_ })
 if ($selectedActions.Count -gt 1) {
@@ -58,29 +67,29 @@ if ($selectedActions.Count -gt 1) {
 }
 $Action = if ($Open) { 'open' } elseif ($Start) { 'start' } elseif ($Stop) { 'stop' } elseif ($Status) { 'status' } elseif ($Uninstall) { 'uninstall' } else { 'install' }
 
-if ($Profile -eq 'connect' -and $Action -ne 'install') {
+if ($InstallProfile -eq 'connect' -and $Action -ne 'install') {
   Fail 'Connect does not manage an installation.'
 }
-if (-not [string]::IsNullOrWhiteSpace($Url) -and ($Profile -ne 'connect' -or $Action -ne 'install')) {
+if (-not [string]::IsNullOrWhiteSpace($Url) -and ($InstallProfile -ne 'connect' -or $Action -ne 'install')) {
   Fail '-Url requires -Connect.'
 }
 if ($Purge -and $Action -ne 'uninstall') {
   Fail '-Purge requires -Uninstall.'
 }
-if ($Upgrade -and ($Action -ne 'install' -or $Profile -eq 'connect')) {
+if ($Upgrade -and ($Action -ne 'install' -or $InstallProfile -eq 'connect')) {
   Fail '-Upgrade is only supported with -Local or -Server install.'
 }
-if ($NoOpen -and ($Action -ne 'install' -or ($Profile -in @('server', 'connect')))) {
+if ($NoOpen -and ($Action -ne 'install' -or ($InstallProfile -in @('server', 'connect')))) {
   Fail '-NoOpen is only supported with -Local install.'
 }
-if ($Action -eq 'uninstall' -and ($Profile -notin @('local', 'server'))) {
+if ($Action -eq 'uninstall' -and ($InstallProfile -notin @('local', 'server'))) {
   Fail '-Uninstall requires -Local or -Server.'
 }
-if ($Action -eq 'uninstall' -and $Profile -eq 'local' -and $Purge) {
+if ($Action -eq 'uninstall' -and $InstallProfile -eq 'local' -and $Purge) {
   Fail '-Purge is only supported with -Server -Uninstall.'
 }
 if (-not [string]::IsNullOrWhiteSpace($Transport) -or -not [string]::IsNullOrWhiteSpace($Domain)) {
-  if ($Profile -ne 'server' -or $Action -ne 'install') {
+  if ($InstallProfile -ne 'server' -or $Action -ne 'install') {
     Fail '-Transport and -Domain require -Server.'
   }
 }
@@ -225,47 +234,63 @@ function Invoke-DetachedUninstall {
       Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
-  exit $exitCode
+  if ($exitCode -ne 0) {
+    Fail "Uninstall exited with code $exitCode." $exitCode
+  }
+  return $exitCode
 }
 
 if ($Action -ne 'install') {
-  if ($Profile -eq 'server') {
+  if ($InstallProfile -eq 'server') {
     if (-not (Test-Path -LiteralPath $ServerBin)) {
       Fail 'No installed Fased server binary was found.'
     }
     if ($Action -eq 'uninstall') {
       $uArgs = @('server', 'uninstall')
       if ($Purge) { $uArgs += '--purge' }
-      Invoke-DetachedUninstall -BinaryPath $ServerBin -Arguments $uArgs
+      $null = Invoke-DetachedUninstall -BinaryPath $ServerBin -Arguments $uArgs
+      if ($InvokedFromFile) { exit 0 }
+      return
     }
     if ($Action -eq 'status') {
       & $ServerBin 'server' 'status'
-      exit $LASTEXITCODE
+      if ($LASTEXITCODE -ne 0) { Fail "Fased server status exited with code $LASTEXITCODE." $LASTEXITCODE }
+      if ($InvokedFromFile) { exit 0 }
+      return
     }
     Fail "Use '$ServerBin server status|uninstall' or Task Scheduler for Windows Server."
   } else {
     if (-not (Test-Path -LiteralPath $AppBin)) {
-      if ([string]::IsNullOrEmpty($Profile) -and $Action -eq 'status' -and (Test-Path -LiteralPath $ServerBin)) {
+      if ([string]::IsNullOrEmpty($InstallProfile) -and $Action -eq 'status' -and (Test-Path -LiteralPath $ServerBin)) {
         & $ServerBin 'server' 'status'
-        exit $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { Fail "Fased server status exited with code $LASTEXITCODE." $LASTEXITCODE }
+        if ($InvokedFromFile) { exit 0 }
+        return
       }
       Fail 'No installed Fased Local binary was found.'
     }
     switch ($Action) {
-      'uninstall' { Invoke-DetachedUninstall -BinaryPath $AppBin -Arguments @('uninstall') }
-      'open'      { & $AppBin 'open'; exit $LASTEXITCODE }
-      'start'     { & $AppBin 'service' 'start'; exit $LASTEXITCODE }
-      'stop'      { & $AppBin 'service' 'stop'; exit $LASTEXITCODE }
-      'status'    { & $AppBin 'service' 'status'; exit $LASTEXITCODE }
+      'uninstall' {
+        $null = Invoke-DetachedUninstall -BinaryPath $AppBin -Arguments @('uninstall')
+        if ($InvokedFromFile) { exit 0 }
+        return
+      }
+      'open'   { & $AppBin 'open' }
+      'start'  { & $AppBin 'service' 'start' }
+      'stop'   { & $AppBin 'service' 'stop' }
+      'status' { & $AppBin 'service' 'status' }
     }
+    if ($LASTEXITCODE -ne 0) { Fail "Fased $Action exited with code $LASTEXITCODE." $LASTEXITCODE }
+    if ($InvokedFromFile) { exit 0 }
+    return
   }
 }
 
-if ([string]::IsNullOrEmpty($Profile)) {
-  $Profile = 'local'
+if ([string]::IsNullOrEmpty($InstallProfile)) {
+  $InstallProfile = 'local'
 }
 
-if ($Profile -eq 'server') {
+if ($InstallProfile -eq 'server') {
   if ([string]::IsNullOrEmpty($Transport)) {
     Write-Host 'Fased Server'
     Write-Host '  ssh        - SSH tunnel (loopback only)'
@@ -291,7 +316,7 @@ if ($Profile -eq 'server') {
   }
 }
 
-if ($Profile -eq 'connect') {
+if ($InstallProfile -eq 'connect') {
   if ([string]::IsNullOrWhiteSpace($Url)) {
     $Url = (Read-Host 'Fased instance URL (e.g. https://box.tailnet.ts.net)').Trim()
   }
@@ -459,7 +484,7 @@ try {
     Fail 'Verified Windows archive is missing fased-app.exe.'
   }
 
-  switch ($Profile) {
+  switch ($InstallProfile) {
     'local' {
       $installArgs = @('install', '--bundle', $BundleDir, '--listen', $Listen)
       if (-not $NoAutostart) { $installArgs += '--autostart' }
@@ -468,7 +493,7 @@ try {
         $installArgs += '--upgrade'
       }
       & $Engine @installArgs
-      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      if ($LASTEXITCODE -ne 0) { Fail "Fased install exited with code $LASTEXITCODE." $LASTEXITCODE }
       Install-FasedCmdShim -TargetExe $AppBin
       Ensure-UserPath -Dir $UserBinDir
       if ((-not $NoOpen) -and ($DevelopmentOnly -eq '0') -and ([string]::IsNullOrWhiteSpace($env:CI)) -and ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTIONS))) {
@@ -482,16 +507,17 @@ try {
       $srvArgs = @('server', 'install', '--transport', $Transport, '--listen', $Listen)
       if (-not [string]::IsNullOrEmpty($Domain)) { $srvArgs += @('--domain', $Domain) }
       & $Engine @srvArgs
-      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      if ($LASTEXITCODE -ne 0) { Fail "Fased server install exited with code $LASTEXITCODE." $LASTEXITCODE }
       Ensure-UserPath -Dir $UserBinDir
     }
     'connect' {
       & $Engine 'connect' '--url' $Url
-      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      if ($LASTEXITCODE -ne 0) { Fail "Fased connect exited with code $LASTEXITCODE." $LASTEXITCODE }
     }
   }
 } finally {
   if (Test-Path -LiteralPath $WorkDir) {
     Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
   }
+}
 }

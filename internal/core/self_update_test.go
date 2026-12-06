@@ -546,4 +546,13 @@ func TestSelfUpdateExternalTriggerAndPolicySync(t *testing.T) {
 	if overlaid.Phase != "up_to_date" || overlaid.TargetVersion != "0.7.4" || !overlaid.SignatureVerified {
 		t.Fatalf("expected overlaid external status, got %+v", overlaid)
 	}
+
+	// Verify /api/v1/health reports capabilities.updater=true once CanApply() is true.
+	req := httptest.NewRequest(http.MethodGet, s.URL+"/api/v1/health", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	var health Health
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &health) != nil || !health.Capabilities["updater"] {
+		t.Fatalf("expected capabilities.updater=true when CanApply=true, code=%d body=%s", w.Code, w.Body.String())
+	}
 }
