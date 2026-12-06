@@ -6090,7 +6090,7 @@ export function MineWorkspace() {
                       <span>
                         Vesting{" "}
                         <b>
-                          {Math.round((protoStats.tgeBps ?? 1000) / 100)}% TGE ·{" "}
+                          {Math.round((protoStats.tgeBps ?? 1000) / 100)}% +{" "}
                           {(() => {
                             const vSec =
                               protoStats.vestingDurationSec ?? 2592000;
@@ -6109,7 +6109,7 @@ export function MineWorkspace() {
                   <div className="wrx-bootstrap-banner-bars">
                     <label>
                       <span>
-                        SOL Seed{" "}
+                        SOL{" "}
                         <b>
                           {formatSolFloat(protoStats.lpSol)} /{" "}
                           {formatSolFloat(protoStats.lpSolMin)} SOL
@@ -6123,7 +6123,7 @@ export function MineWorkspace() {
                     </label>
                     <label>
                       <span>
-                        WENSAT Seed{" "}
+                        WENSAT{" "}
                         <b>
                           {formatSatFloat(protoStats.lpSat, { compact: true })}{" "}
                           /{" "}
@@ -7290,9 +7290,10 @@ export function MineWorkspace() {
               until reveal.
             </p>
             <p>
-              During Bootstrap, 50% of treasury inflow seeds the SOL/WENSAT pool
-              with no ordinary BTC rewards until graduation. Full round WENSAT
-              issuance scales linearly up to the 5 SOL round pool gate.
+              During LP Bootstrap, 90% of fees and 50% of minted WENSAT build
+              the SOL/WENSAT liquidity pool with no ordinary BTC rewards until
+              graduation. Full round WENSAT issuance scales linearly up to the 5
+              SOL round pool gate.
             </p>
             <a
               className="mine-link-btn"
