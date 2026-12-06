@@ -17,6 +17,7 @@ param(
   [switch]$Purge,
   [switch]$Upgrade,
   [switch]$NoAutostart,
+  [switch]$NoOpen,
   [switch]$Help
 )
 
@@ -33,7 +34,7 @@ function Fail {
 }
 
 function Show-Usage {
-  Write-Output "Usage: install.ps1 [-Local|-Server|-Connect] [-Url URL] [-Transport ssh|tailscale|cloudflare|domain] [-Domain HOST] [-Open|-Start|-Stop|-Status|-Uninstall] [-Purge] [-Upgrade] [-NoAutostart] [-Listen 127.0.0.1:PORT]"
+  Write-Output "Usage: install.ps1 [-Local|-Server|-Connect] [-Url URL] [-Transport ssh|tailscale|cloudflare|domain] [-Domain HOST] [-Open|-Start|-Stop|-Status|-Uninstall] [-Purge] [-Upgrade] [-NoAutostart] [-NoOpen] [-Listen 127.0.0.1:PORT]"
 }
 
 if ($Help) {
@@ -68,6 +69,9 @@ if ($Purge -and $Action -ne 'uninstall') {
 }
 if ($Upgrade -and ($Action -ne 'install' -or $Profile -eq 'connect')) {
   Fail '-Upgrade is only supported with -Local or -Server install.'
+}
+if ($NoOpen -and ($Action -ne 'install' -or ($Profile -in @('server', 'connect')))) {
+  Fail '-NoOpen is only supported with -Local install.'
 }
 if ($Action -eq 'uninstall' -and ($Profile -notin @('local', 'server'))) {
   Fail '-Uninstall requires -Local or -Server.'
@@ -258,17 +262,7 @@ if ($Action -ne 'install') {
 }
 
 if ([string]::IsNullOrEmpty($Profile)) {
-  Write-Host 'Fased'
-  Write-Host '  Local  - this computer (CLI + browser UI)'
-  Write-Host '  Server - self-hosted VPS/server (SSH, Tailscale, Cloudflare, or Domain)'
-  $choice = (Read-Host 'Choose [local/server, default local]').Trim().ToLowerInvariant()
-  switch ($choice) {
-    ''        { $Profile = 'local' }
-    'local'   { $Profile = 'local' }
-    'server'  { $Profile = 'server' }
-    'connect' { $Profile = 'connect' }
-    default   { Fail 'Choose Local or Server.' }
-  }
+  $Profile = 'local'
 }
 
 if ($Profile -eq 'server') {
@@ -477,6 +471,12 @@ try {
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       Install-FasedCmdShim -TargetExe $AppBin
       Ensure-UserPath -Dir $UserBinDir
+      if ((-not $NoOpen) -and ($DevelopmentOnly -eq '0') -and ([string]::IsNullOrWhiteSpace($env:CI)) -and ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTIONS))) {
+        try {
+          & $AppBin 'open' | Out-Null
+        } catch {
+        }
+      }
     }
     'server' {
       $srvArgs = @('server', 'install', '--transport', $Transport, '--listen', $Listen)

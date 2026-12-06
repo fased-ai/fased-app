@@ -383,7 +383,7 @@ export function ApplicationUpdatesPanel() {
                   {t("Mode")}
                   <select
                     aria-label={t("Update mode")}
-                    value={prefs.policy.mode ?? "manual"}
+                    value={prefs.policy.mode ?? "automatic"}
                     disabled={busy}
                     onChange={(e) =>
                       void savePolicy({

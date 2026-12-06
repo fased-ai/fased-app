@@ -39,12 +39,14 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 	f.SetOutput(errOut)
 	hostname := f.String("hostname", "", "optional Tailscale node name")
 	noServe := f.Bool("no-serve", false, "skip configuring tailscale serve HTTPS :443")
+	keepPublicSSH := f.Bool("keep-public-ssh", false, "keep public inbound ports and public SSH passwords open instead of locking down to Tailscale only")
+	noOSUpdates := f.Bool("no-os-updates", false, "skip enabling automatic OS security patches")
 	dataDir := f.String("data-dir", hardenedDefaultAppDataDir, "hardened Fased data directory")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
-		return errors.New("usage: fased-app server tailscale [--hostname NAME] [--no-serve]")
+		return errors.New("usage: fased-app server tailscale [--hostname NAME] [--no-serve] [--keep-public-ssh] [--no-os-updates]")
 	}
 	if runtime.GOOS != "linux" {
 		return errors.New("server tailscale is supported on Linux servers")
@@ -153,17 +155,54 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 			return fmt.Errorf("tailscale serve: %w", runErr)
 		}
 		probeURL := "https://" + st.Self.DNSName + "/api/v1/health"
-		hCtx, hCancel := context.WithTimeout(ctx, 12*time.Second)
-		defer hCancel()
-		req, _ := http.NewRequestWithContext(hCtx, http.MethodGet, probeURL, nil)
-		if resp, dErr := (&http.Client{Timeout: 8 * time.Second}).Do(req); dErr == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
+		httpClient := &http.Client{Timeout: 12 * time.Second}
+		for attempt := 0; attempt < 3; attempt++ {
+			hCtx, hCancel := context.WithTimeout(ctx, 12*time.Second)
+			req, _ := http.NewRequestWithContext(hCtx, http.MethodGet, probeURL, nil)
+			resp, dErr := httpClient.Do(req)
+			hCancel()
+			if dErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					break
+				}
+			}
+			if attempt < 2 {
+				time.Sleep(2 * time.Second)
+			}
 		}
 	}
 
-	fmt.Fprintf(out, "\nFased is ready!\n  Open: https://%s\n", st.Self.DNSName)
-	fmt.Fprintln(out, "  Lock public ports (optional, recommended): sudo fased server firewall --lock-public")
+	if !*noOSUpdates {
+		if uErr := enableOSSecurityUpdates(ctx, out, errOut); uErr != nil {
+			fmt.Fprintf(errOut, "Warning: could not enable automatic OS security patches automatically: %v\n", uErr)
+		}
+	}
+
+	lockedDown := false
+	if !*keepPublicSSH && !*noServe {
+		if sErr := hardenSSHForTailscale(ctx, out, errOut); sErr != nil {
+			fmt.Fprintf(errOut, "Warning: SSH public-password hardening skipped: %v\n", sErr)
+		}
+		if fErr := applyTailscaleOnlyFirewall(ctx, out, errOut); fErr != nil {
+			return fErr
+		}
+		lockedDown = true
+	}
+
+	if lockedDown {
+		fmt.Fprintf(out, "\nFased is ready and locked down!\n  Open: https://%s\n", st.Self.DNSName)
+		fmt.Fprintln(out, "  All unsolicited public inbound ports (including public SSH port 22) are now closed; only your Tailscale devices can connect.")
+		fmt.Fprintln(out, "  Open that URL on any device signed into your Tailscale account to set your owner password and passkey (your VPS provider web console stays available as an emergency fallback).")
+	} else {
+		fmt.Fprintf(out, "\nFased is ready!\n  Open: https://%s\n", st.Self.DNSName)
+		if *keepPublicSSH {
+			fmt.Fprintln(out, "  Public SSH was kept open (--keep-public-ssh). Lock public ports anytime with: sudo fased server firewall --lock-public")
+		} else {
+			fmt.Fprintln(out, "  Lock public ports anytime with: sudo fased server firewall --lock-public")
+		}
+	}
 	return nil
 }
 
@@ -199,6 +238,101 @@ table inet fased_filter {
 `
 }
 
+func buildSSHTailscaleHardeningConf() string {
+	return `# Managed by Fased hardened server setup
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+Match Address 100.64.0.0/10,fd7a:115c:a1e0::/48,127.0.0.1,::1
+    PasswordAuthentication yes
+    PermitRootLogin yes
+`
+}
+
+func hardenSSHForTailscale(ctx context.Context, out, errOut io.Writer) error {
+	if _, err := os.Stat("/etc/ssh/sshd_config.d"); err != nil {
+		return nil
+	}
+	sshdBin := resolveSystemTool("sshd")
+	if _, err := os.Stat(sshdBin); err != nil {
+		if p, pErr := exec.LookPath("sshd"); pErr == nil {
+			sshdBin = p
+		} else {
+			return nil
+		}
+	}
+	confPath := "/etc/ssh/sshd_config.d/99-fased-hardening.conf"
+	if err := os.WriteFile(confPath, []byte(buildSSHTailscaleHardeningConf()), 0644); err != nil {
+		return err
+	}
+	if err := exec.CommandContext(ctx, sshdBin, "-t").Run(); err != nil {
+		_ = os.Remove(confPath)
+		return fmt.Errorf("sshd config validation failed: %w", err)
+	}
+	if err := serverSystemctlSystem(ctx, "reload", "ssh"); err != nil {
+		_ = serverSystemctlSystem(ctx, "reload", "sshd")
+	}
+	fmt.Fprintln(out, "Hardened SSH: public password authentication disabled (key-only / Tailscale access).")
+	_ = errOut
+	return nil
+}
+
+func enableOSSecurityUpdates(ctx context.Context, out, errOut io.Writer) error {
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		_ = exec.CommandContext(ctx, "apt-get", "update", "-qq").Run()
+		cmd := exec.CommandContext(ctx, "apt-get", "install", "-y", "-qq", "unattended-upgrades")
+		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+		cmd.Stdout = out
+		cmd.Stderr = errOut
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+		autoConf := "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
+		if err := os.WriteFile("/etc/apt/apt.conf.d/20auto-upgrades", []byte(autoConf), 0644); err != nil {
+			return err
+		}
+		_ = serverSystemctlSystem(ctx, "enable", "--now", "unattended-upgrades")
+		fmt.Fprintln(out, "Enabled automatic OS security updates (unattended-upgrades).")
+		return nil
+	}
+	if _, err := exec.LookPath("dnf"); err == nil {
+		cmd := exec.CommandContext(ctx, "dnf", "install", "-y", "-q", "dnf-automatic")
+		cmd.Stdout = out
+		cmd.Stderr = errOut
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+		_ = serverSystemctlSystem(ctx, "enable", "--now", "dnf-automatic.timer")
+		fmt.Fprintln(out, "Enabled automatic OS security updates (dnf-automatic).")
+		return nil
+	}
+	return nil
+}
+
+func applyTailscaleOnlyFirewall(ctx context.Context, out, errOut io.Writer) error {
+	st, err := readLocalTailscaleStatus(ctx)
+	if err != nil || st.BackendState != "Running" {
+		return errors.New("refusing to lock public ports: Tailscale is not connected yet (run 'sudo fased server tailscale' first)")
+	}
+	if exec.CommandContext(ctx, "ip", "link", "show", "tailscale0").Run() != nil {
+		return errors.New("refusing to lock public ports: tailscale0 interface is down")
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		if err := installNftablesPackage(ctx, out, errOut); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile("/etc/nftables.conf", []byte(buildTailscaleOnlyNftablesConf()), 0644); err != nil {
+		return err
+	}
+	if err := runRootCmd(ctx, resolveSystemTool("nft"), "-f", "/etc/nftables.conf"); err != nil {
+		return err
+	}
+	_ = serverSystemctlSystem(ctx, "enable", "--now", "nftables")
+	fmt.Fprintln(out, "Public inbound TCP/UDP ports are now locked down (tailscale0 + loopback allowed).")
+	return nil
+}
+
 func serverFirewallCommand(args []string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("server firewall", flag.ContinueOnError)
 	f.SetOutput(errOut)
@@ -223,27 +357,7 @@ func serverFirewallCommand(args []string, out, errOut io.Writer) error {
 
 	switch {
 	case *lockPublic:
-		st, err := readLocalTailscaleStatus(ctx)
-		if err != nil || st.BackendState != "Running" {
-			return errors.New("refusing to lock public ports: Tailscale is not connected yet (run 'sudo fased server tailscale' first)")
-		}
-		if exec.CommandContext(ctx, "ip", "link", "show", "tailscale0").Run() != nil {
-			return errors.New("refusing to lock public ports: tailscale0 interface is down")
-		}
-		if _, err := exec.LookPath("nft"); err != nil {
-			if err := installNftablesPackage(ctx, out, errOut); err != nil {
-				return err
-			}
-		}
-		if err := os.WriteFile("/etc/nftables.conf", []byte(buildTailscaleOnlyNftablesConf()), 0644); err != nil {
-			return err
-		}
-		if err := runRootCmd(ctx, "nft", "-f", "/etc/nftables.conf"); err != nil {
-			return err
-		}
-		_ = serverSystemctlSystem(ctx, "enable", "--now", "nftables")
-		fmt.Fprintln(out, "Public inbound TCP/UDP ports are now locked down (tailscale0 + loopback allowed).")
-		return nil
+		return applyTailscaleOnlyFirewall(ctx, out, errOut)
 	case *reset:
 		if _, err := exec.LookPath("nft"); err != nil {
 			return nil

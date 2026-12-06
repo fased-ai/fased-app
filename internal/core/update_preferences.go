@@ -174,7 +174,7 @@ func candidateDigest(c UpdateCandidate) string {
 	return update.SnapshotDigest("review-only-update-proposal-v1", c)
 }
 func defaultUpdatePreferences() UpdatePreferences {
-	return UpdatePreferences{Version: 1, Policy: UpdatePolicy{Notify: true}, Proposals: []StoredUpdateProposal{}}
+	return UpdatePreferences{Version: 1, Policy: UpdatePolicy{Mode: "automatic", Notify: true}, Proposals: []StoredUpdateProposal{}}
 }
 func (p UpdatePreferences) Validate() error {
 	if p.Version != 1 || p.Proposals == nil || len(p.Proposals) > maxUpdateProposals {

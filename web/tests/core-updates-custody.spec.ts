@@ -44,7 +44,7 @@ test("Updates keeps manual and automatic preferences without activating releases
   expect((await once(login, "exit"))[0]).toBe(0);
   await page.goto(url + "/#settings/updates");
   const panel = page.getByRole("region", { name: "Updates", exact: true });
-  await expect(panel.getByLabel("Update mode")).toHaveValue("manual");
+  await expect(panel.getByLabel("Update mode")).toHaveValue("automatic");
   await expect(
     panel.getByRole("button", { name: "Check desktop release", exact: true }),
   ).toBeVisible();
@@ -54,6 +54,12 @@ test("Updates keeps manual and automatic preferences without activating releases
   await expect(
     page.getByLabel("Manifest SHA-256", { exact: true }),
   ).toHaveCount(0);
+  await panel.getByLabel("Update mode").selectOption("manual");
+  await expect
+    .poll(
+      async () => (await privateCLI(["updates", "preferences"])).policy.mode,
+    )
+    .toBe("manual");
   await panel.getByLabel("Update mode").selectOption("automatic");
   await expect
     .poll(
