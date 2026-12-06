@@ -130,19 +130,19 @@ func TestAccountSubscribeInvalidatesRPCCache(t *testing.T) {
 	deadline := time.Now().Add(4500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		eng.cacheMu.RLock()
-		_, stillCached := eng.globalCache["devnet:test"]
+		cur, stillCached := eng.globalCache["devnet:test"]
 		eng.cacheMu.RUnlock()
-		if !stillCached {
+		if !stillCached || cur.fetchedAt == 0 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 
 	eng.cacheMu.RLock()
-	_, stillCached := eng.globalCache["devnet:test"]
+	cur, stillCached := eng.globalCache["devnet:test"]
 	eng.cacheMu.RUnlock()
-	if stillCached {
-		t.Fatalf("expected accountNotification to invalidate devnet globalCache")
+	if !stillCached || cur.fetchedAt != 0 {
+		t.Fatalf("expected accountNotification to expire devnet globalCache in-place (exists=%v fetchedAt=%d)", stillCached, cur.fetchedAt)
 	}
 	if subCount.Load() != 2 {
 		t.Fatalf("expected 2 accountSubscribe calls, got %d", subCount.Load())

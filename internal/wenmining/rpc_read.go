@@ -479,6 +479,28 @@ func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, ad
 	return accts, lamps, src, err
 }
 
+// fetchAccountsChunked fetches arbitrary-length address lists in <=100-address batches
+// to satisfy custody's Solana getMultipleAccounts 1..100 limit.
+func (e *Engine) fetchAccountsChunked(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, string, error) {
+	if len(addrs) <= 100 {
+		return e.fetchAccounts(ctx, cluster, walletID, addrs)
+	}
+	outAccts := make([][]byte, len(addrs))
+	outLamps := make([]uint64, len(addrs))
+	var lastSrc string
+	for start := 0; start < len(addrs); start += 100 {
+		end := min(len(addrs), start+100)
+		accts, lamps, src, err := e.fetchAccounts(ctx, cluster, walletID, addrs[start:end])
+		if err != nil {
+			return nil, nil, src, err
+		}
+		lastSrc = src
+		copy(outAccts[start:end], accts)
+		copy(outLamps[start:end], lamps)
+	}
+	return outAccts, outLamps, lastSrc, nil
+}
+
 func (e *Engine) fetchAccountsWithOwners(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []string, []uint64, string, error) {
 	return e.fetchAccountsSlicedWithOwners(ctx, cluster, walletID, addrs, -1, 0)
 }
@@ -1263,7 +1285,7 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 	e.cacheMu.RLock()
 	cached, hasCache := e.globalCache[globalKey]
 	e.cacheMu.RUnlock()
-	if hasCache && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < ttl {
+	if hasCache && cached.fetchedAt > 0 && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < ttl {
 		return cached.data
 	}
 
@@ -1271,7 +1293,7 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		nowInner := e.now().UTC().Unix()
 		ttlInner := e.globalSnapshotTTLForCluster(c, nowInner)
 		e.cacheMu.RLock()
-		if hit, ok := e.globalCache[globalKey]; ok && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < ttlInner {
+		if hit, ok := e.globalCache[globalKey]; ok && hit.fetchedAt > 0 && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < ttlInner {
 			e.cacheMu.RUnlock()
 			return hit.data, nil
 		}
@@ -1617,7 +1639,15 @@ func (e *Engine) readWalletOverlay(ctx context.Context, c, walletID, walletPub s
 	return ov
 }
 
+func (e *Engine) readGlobalOnlySnapshot(ctx context.Context, cluster string) rpcSnapshot {
+	return e.readSnapshotWithOverlay(ctx, cluster, "", false)
+}
+
 func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpcSnapshot {
+	return e.readSnapshotWithOverlay(ctx, cluster, walletID, true)
+}
+
+func (e *Engine) readSnapshotWithOverlay(ctx context.Context, cluster, walletID string, includeWalletOverlay bool) rpcSnapshot {
 	c := normalizeCluster(cluster)
 	bind := e.resolveClusterBinding(ctx, c)
 	nowSec := e.now().UTC().Unix()
@@ -1651,15 +1681,17 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 	}
 
 	var walletPub string
-	if w := e.resolveMiningWallet(ctx, c, walletID); w != nil {
-		if walletID == "" {
-			walletID = w.ID
+	if includeWalletOverlay {
+		if w := e.resolveMiningWallet(ctx, c, walletID); w != nil {
+			if walletID == "" {
+				walletID = w.ID
+			}
+			walletPub = w.PublicKey
 		}
-		walletPub = w.PublicKey
 	}
 
 	snap := e.readGlobalSnapshot(ctx, c, walletID, bind)
-	if walletPub != "" {
+	if includeWalletOverlay && walletPub != "" {
 		ov := e.readWalletOverlay(ctx, c, walletID, walletPub, bind, snap.Mint, snap.BTCMint)
 		snap.WalletSol = ov.walletSol
 		snap.WalletSat = ov.walletSat
@@ -1672,14 +1704,15 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 	return snap
 }
 
-// invalidateGlobalRPCCache clears only global round/depth caches when third-party WS notifications arrive,
-// preserving per-wallet balances, round-items caches, and SelfKeeper sleep state.
+// invalidateGlobalRPCCache marks global round/depth caches stale in-place when third-party WS notifications arrive,
+// preserving Runtime/ShardCount metadata for 1-credit prefetch folding as well as per-wallet caches and SelfKeeper sleep state.
 func (e *Engine) invalidateGlobalRPCCache(cluster string) {
 	c := normalizeCluster(cluster)
 	e.cacheMu.Lock()
 	for k, v := range e.globalCache {
 		if v.cluster == c {
-			delete(e.globalCache, k)
+			v.fetchedAt = 0
+			e.globalCache[k] = v
 		}
 	}
 	revPrefix := c + ":"
@@ -1691,23 +1724,32 @@ func (e *Engine) invalidateGlobalRPCCache(cluster string) {
 	e.cacheMu.Unlock()
 }
 
-// invalidateRPCCache clears cached RPC snapshots and claimable-item caches for cluster so
-// reveal/commit/claim mutations always read fresh on-chain state.
+// invalidateRPCCache marks global snapshots stale and clears all wallet/claimable-item caches for cluster,
+// waking an idle Self-Keeper. Prefer invalidateRPCCacheScoped for single-wallet or autonomous keeper mutations.
 func (e *Engine) invalidateRPCCache(cluster string) {
+	e.invalidateRPCCacheScoped(cluster, "", true)
+}
+
+// invalidateRPCCacheScoped expires globalCache entries in-place (preserving Runtime & ShardCount for
+// single-batch prefetch folding and wsCurrentDerivedSlot), clears walletCache & roundItemsCache scoped
+// to walletID (or all wallets in cluster when walletID is empty), and optionally wakes Self-Keeper.
+func (e *Engine) invalidateRPCCacheScoped(cluster, walletID string, wake bool) {
 	c := normalizeCluster(cluster)
+	wid := strings.TrimSpace(walletID)
 	e.cacheMu.Lock()
 	for k, v := range e.globalCache {
 		if v.cluster == c {
-			delete(e.globalCache, k)
+			v.fetchedAt = 0
+			e.globalCache[k] = v
 		}
 	}
 	for k, v := range e.walletCache {
-		if v.cluster == c {
+		if v.cluster == c && (wid == "" || v.walletID == wid) {
 			delete(e.walletCache, k)
 		}
 	}
 	for k, v := range e.roundItemsCache {
-		if v.cluster == c {
+		if v.cluster == c && (wid == "" || v.walletID == wid) {
 			delete(e.roundItemsCache, k)
 		}
 	}
@@ -1718,10 +1760,11 @@ func (e *Engine) invalidateRPCCache(cluster string) {
 		}
 	}
 	e.cacheMu.Unlock()
-	// Also wake idle Self-Keeper promptly on state mutation.
-	select {
-	case e.keeperWakeCh <- struct{}{}:
-	default:
+	if wake {
+		select {
+		case e.keeperWakeCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -1819,7 +1862,8 @@ func (e *Engine) readRevealedCrowdDepth(ctx context.Context, cluster string, rk 
 	return res.crowdPool, res.totalRevealed, res.hasData
 }
 
-// readFreshRoundAndShards bypasses rpcCache and reads the latest Round + all RoundShard[0..ShardCount-1] accounts.
+// readFreshRoundAndShards bypasses rpcCache and reads the latest Round + all RoundShard[0..ShardCount-1] accounts,
+// folding expected shard PDAs into the same 1-credit getMultipleAccounts call whenever possible.
 func (e *Engine) readFreshRoundAndShards(ctx context.Context, cluster, walletID, prog, ledger string, slot uint64) (*onchain.WENMiningRoundAccount, map[uint8]*onchain.WENMiningRoundShardAccount) {
 	if e.fixture {
 		return nil, nil
@@ -1828,9 +1872,26 @@ func (e *Engine) readFreshRoundAndShards(ctx context.Context, cluster, walletID,
 	if err != nil {
 		return nil, nil
 	}
+	c := normalizeCluster(cluster)
+	expectedShards := uint8(1)
+	e.cacheMu.RLock()
+	if cached, ok := e.globalCache[c+":"+prog+":"+ledger]; ok && cached.data.Round != nil && cached.data.Round.Slot == slot && cached.data.Round.ShardCount > expectedShards {
+		expectedShards = cached.data.Round.ShardCount
+	}
+	e.cacheMu.RUnlock()
+
+	addrs := make([]string, 0, 1+int(expectedShards))
+	addrs = append(addrs, rkAddr)
+	prefetchedSIDs := make(map[uint8]bool, int(expectedShards))
+	for sid := uint8(0); sid < expectedShards && len(addrs) < 100; sid++ {
+		if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sid); sErr == nil && shAddr != "" {
+			addrs = append(addrs, shAddr)
+			prefetchedSIDs[sid] = true
+		}
+	}
 	rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	raws, _, _, fErr := e.fetchAccounts(rCtx, cluster, walletID, []string{rkAddr})
+	raws, _, _, fErr := e.fetchAccounts(rCtx, cluster, walletID, addrs)
 	if fErr != nil || len(raws) == 0 || len(raws[0]) != onchain.WENMiningSpaceRound {
 		return nil, nil
 	}
@@ -1842,14 +1903,25 @@ func (e *Engine) readFreshRoundAndShards(ctx context.Context, cluster, walletID,
 		return &rk, nil
 	}
 	shards := make(map[uint8]*onchain.WENMiningRoundShardAccount, int(rk.ShardCount))
-	addrs := make([]string, 0, int(rk.ShardCount))
-	for sid := uint8(0); sid < rk.ShardCount; sid++ {
-		if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sid); sErr == nil {
-			addrs = append(addrs, shAddr)
+	for _, raw := range raws[1:] {
+		if len(raw) == onchain.WENMiningSpaceRoundShard {
+			if sh, decErr := onchain.DecodeWENMiningRoundShard(raw); decErr == nil && sh.ShardID < rk.ShardCount {
+				cp := sh
+				shards[sh.ShardID] = &cp
+			}
 		}
 	}
-	if len(addrs) > 0 {
-		if shRaws, _, _, shErr := e.fetchAccounts(rCtx, cluster, walletID, addrs); shErr == nil {
+	var missingAddrs []string
+	for sid := uint8(0); sid < rk.ShardCount; sid++ {
+		if prefetchedSIDs[sid] {
+			continue
+		}
+		if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sid); sErr == nil && shAddr != "" {
+			missingAddrs = append(missingAddrs, shAddr)
+		}
+	}
+	if len(missingAddrs) > 0 {
+		if shRaws, _, _, shErr := e.fetchAccountsChunked(rCtx, cluster, walletID, missingAddrs); shErr == nil {
 			for _, raw := range shRaws {
 				if len(raw) == onchain.WENMiningSpaceRoundShard {
 					if sh, decErr := onchain.DecodeWENMiningRoundShard(raw); decErr == nil {

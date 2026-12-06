@@ -115,6 +115,9 @@ func (e *Engine) GetFcodStakingState(ctx context.Context, cluster, walletID stri
 		st := previewFcodStakingState(c, nowSec, "fixture")
 		return st, nil
 	}
+	if !e.IsMiningEnabled() {
+		return previewFcodStakingState(c, nowSec, "stopped"), nil
+	}
 
 	st, _ := e.fcodFlight.Do(cacheKey, func() (FcodStakingState, error) {
 		e.cacheMu.RLock()
@@ -279,6 +282,32 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	}, nil
 }
 
+func (e *Engine) persistFcodVerifiedBuyback(ctx context.Context, cluster, progID, sig string, verified bool) {
+	sigKey := cluster + ":" + progID + ":" + sig
+	e.cacheMu.Lock()
+	if e.fcodVerifiedBuybacks == nil {
+		e.fcodVerifiedBuybacks = make(map[string]bool)
+	} else if len(e.fcodVerifiedBuybacks) > 2048 {
+		clear(e.fcodVerifiedBuybacks)
+	}
+	e.fcodVerifiedBuybacks[sigKey] = verified
+	e.cacheMu.Unlock()
+	if e.db != nil {
+		vInt := 0
+		if verified {
+			vInt = 1
+		}
+		_, _ = e.db.ExecContext(ctx, `
+INSERT INTO fcod_verified_buybacks (cluster, program_id, tx_signature, verified, updated_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(cluster, program_id, tx_signature) DO UPDATE SET
+	verified = excluded.verified,
+	updated_at = excluded.updated_at`,
+			cluster, progID, sig, vInt, e.now().UTC().Unix(),
+		)
+	}
+}
+
 func (e *Engine) verifyFcodFundRewardsTx(ctx context.Context, cluster, progID, vaultStateAddr, sig string) bool {
 	c := normalizeCluster(cluster)
 	sigKey := c + ":" + progID + ":" + sig
@@ -288,6 +317,23 @@ func (e *Engine) verifyFcodFundRewardsTx(ctx context.Context, cluster, progID, v
 		return verified
 	}
 	e.cacheMu.RUnlock()
+	if e.db != nil {
+		var vInt int
+		if err := e.db.QueryRowContext(ctx, `
+SELECT verified FROM fcod_verified_buybacks
+WHERE cluster = ? AND program_id = ? AND tx_signature = ?`, c, progID, sig).Scan(&vInt); err == nil {
+			verified := vInt == 1
+			e.cacheMu.Lock()
+			if e.fcodVerifiedBuybacks == nil {
+				e.fcodVerifiedBuybacks = make(map[string]bool)
+			} else if len(e.fcodVerifiedBuybacks) > 2048 {
+				clear(e.fcodVerifiedBuybacks)
+			}
+			e.fcodVerifiedBuybacks[sigKey] = verified
+			e.cacheMu.Unlock()
+			return verified
+		}
+	}
 
 	raw, err := e.callSolanaRPCForCluster(ctx, c, "getTransaction", []any{
 		sig,
@@ -320,12 +366,7 @@ func (e *Engine) verifyFcodFundRewardsTx(ctx context.Context, cluster, progID, v
 	if txRes.Meta != nil {
 		errTrim := strings.TrimSpace(string(txRes.Meta.Err))
 		if errTrim != "" && errTrim != "null" {
-			e.cacheMu.Lock()
-			if len(e.fcodVerifiedBuybacks) > 2048 {
-				clear(e.fcodVerifiedBuybacks)
-			}
-			e.fcodVerifiedBuybacks[sigKey] = false
-			e.cacheMu.Unlock()
+			e.persistFcodVerifiedBuyback(ctx, c, progID, sig, false)
 			return false
 		}
 	}
@@ -365,20 +406,16 @@ func (e *Engine) verifyFcodFundRewardsTx(ctx context.Context, cluster, progID, v
 		}
 	}
 
-	e.cacheMu.Lock()
-	if e.fcodVerifiedBuybacks == nil {
-		e.fcodVerifiedBuybacks = make(map[string]bool)
-	} else if len(e.fcodVerifiedBuybacks) > 2048 {
-		clear(e.fcodVerifiedBuybacks)
-	}
-	e.fcodVerifiedBuybacks[sigKey] = verified
-	e.cacheMu.Unlock()
+	e.persistFcodVerifiedBuyback(ctx, c, progID, sig, verified)
 	return verified
 }
 
 func isFcodBuybackCacheFresh(hit cachedFcodBuybacks, epochCount uint64, nowSec int64) bool {
 	if nowSec < hit.fetchedAt {
 		return false
+	}
+	if hit.isError {
+		return nowSec-hit.fetchedAt < fcodBuybackErrorTTLSec
 	}
 	if hit.hasEpoch {
 		return hit.epochCount == epochCount && nowSec-hit.fetchedAt < fcodBuybackFallbackTTLSec
@@ -420,8 +457,23 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 				vaultStateAddr,
 				map[string]any{"limit": 25, "commitment": "confirmed"},
 			})
+			cacheErr := func() cachedFcodBuybacks {
+				e.cacheMu.Lock()
+				defer e.cacheMu.Unlock()
+				if e.fcodBuybackCache == nil {
+					e.fcodBuybackCache = make(map[string]cachedFcodBuybacks)
+				}
+				out := cachedFcodBuybacks{fetchedAt: nowInner, isError: true, events: []FcodBuybackEvent{}}
+				if prev, ok := e.fcodBuybackCache[cacheKey]; ok && len(prev.events) > 0 {
+					out.events = prev.events
+					out.totalBuybackSol = prev.totalBuybackSol
+					out.totalBuybackFcod = prev.totalBuybackFcod
+				}
+				e.fcodBuybackCache[cacheKey] = out
+				return out
+			}
 			if err != nil {
-				return cachedFcodBuybacks{events: []FcodBuybackEvent{}}, nil
+				return cacheErr(), nil
 			}
 			var rawItems []struct {
 				Signature string          `json:"signature"`
@@ -430,7 +482,7 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 				Memo      string          `json:"memo"`
 			}
 			if err := json.Unmarshal(raw, &rawItems); err != nil {
-				return cachedFcodBuybacks{events: []FcodBuybackEvent{}}, nil
+				return cacheErr(), nil
 			}
 			for _, item := range rawItems {
 				errStr := ""

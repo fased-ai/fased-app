@@ -759,6 +759,9 @@ type ClaimRequest struct {
 	TaskID            string                       `json:"taskId,omitempty"`
 	DryRunPreview     bool                         `json:"dryRunPreview,omitempty"`
 	ReviewID          string                       `json:"reviewId,omitempty"`
+
+	skipCacheInvalidate bool
+	preClaimItems       []ClaimableRoundItem
 }
 
 // CloseNonceRequest reclaims SOL rent from a settled round's nonce PDA via CloseNonce (Tag 18).
@@ -771,6 +774,8 @@ type CloseNonceRequest struct {
 	TaskID        string `json:"taskId,omitempty"`
 	DryRunPreview bool   `json:"dryRunPreview,omitempty"`
 	ReviewID      string `json:"reviewId,omitempty"`
+
+	skipCacheInvalidate bool
 }
 
 // FallbackSettleRequest advances Tier 2 fallback settlement for a stalled round (>180s past end).

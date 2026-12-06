@@ -18,6 +18,7 @@ const (
 	revealedDepthCacheTTLSec      int64 = 10
 	fcodBuybackCacheTTLSec        int64 = 180
 	fcodBuybackFallbackTTLSec     int64 = 1800
+	fcodBuybackErrorTTLSec        int64 = 120
 )
 
 // callFlight is a zero-dependency generic singleflight coalescer.
@@ -101,6 +102,7 @@ type cachedFcodBuybacks struct {
 	fetchedAt        int64
 	epochCount       uint64
 	hasEpoch         bool
+	isError          bool
 	events           []FcodBuybackEvent
 	totalBuybackSol  float64
 	totalBuybackFcod float64

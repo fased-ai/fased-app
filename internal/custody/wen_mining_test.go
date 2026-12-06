@@ -1539,3 +1539,195 @@ func TestVerifyFcodStakingELFManifestPin(t *testing.T) {
 		t.Fatalf("expected tampered fcode-staking ELF to fail closed, got: %v", err)
 	}
 }
+
+func TestEnsureMiningProgramVerifiedHeaderSliceSingleflightAndSlotChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	elf := make([]byte, 4096)
+	for i := range elf {
+		elf[i] = byte((i*17 + 5) & 0xff)
+	}
+	sum := sha256.Sum256(elf)
+	elfHash := hex.EncodeToString(sum[:])
+
+	progAddr := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	mintID, err := onchain.WENMiningMintPDA(progAddr, ledgerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtAddr, err := onchain.WENMiningRuntimePDA(progAddr, ledgerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progDataAddr, err := onchain.BPFLoaderProgramDataPDA(progAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authAddr := ledgerID
+	_, authKey, err := ValidateSolanaPublicAddress(authAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pdKey, err := ValidateSolanaPublicAddress(progDataAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progAcct := make([]byte, 36)
+	binary.LittleEndian.PutUint32(progAcct[0:4], 2)
+	copy(progAcct[4:36], pdKey[:])
+
+	var curSlot atomic.Uint64
+	curSlot.Store(500_000)
+	var isImmutable atomic.Bool
+	var tampered atomic.Bool
+	var fullMultiCalls atomic.Int32
+	var slicedMultiCalls atomic.Int32
+	var curNow atomic.Int64
+	curNow.Store(1_795_800_000)
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		var res any
+		switch body.Method {
+		case "getGenesisHash":
+			res = SolanaDevnetGenesis
+		case "getMultipleAccounts":
+			var addrs []string
+			_ = json.Unmarshal(body.Params[0], &addrs)
+			var opts struct {
+				DataSlice *struct {
+					Offset int `json:"offset"`
+					Length int `json:"length"`
+				} `json:"dataSlice"`
+			}
+			if len(body.Params) > 1 {
+				_ = json.Unmarshal(body.Params[1], &opts)
+			}
+			if opts.DataSlice != nil && opts.DataSlice.Offset == 0 && opts.DataSlice.Length == 45 {
+				slicedMultiCalls.Add(1)
+			} else {
+				fullMultiCalls.Add(1)
+				time.Sleep(15 * time.Millisecond)
+			}
+			pd := make([]byte, 45+len(elf))
+			binary.LittleEndian.PutUint32(pd[0:4], 3)
+			binary.LittleEndian.PutUint64(pd[4:12], curSlot.Load())
+			if isImmutable.Load() {
+				pd[12] = 0
+			} else {
+				pd[12] = 1
+				copy(pd[13:45], authKey[:])
+			}
+			copy(pd[45:], elf)
+			if tampered.Load() {
+				pd[45] ^= 0xff
+			}
+			sliceData := func(b []byte) []byte {
+				if opts.DataSlice == nil {
+					return b
+				}
+				start := min(opts.DataSlice.Offset, len(b))
+				end := min(start+opts.DataSlice.Length, len(b))
+				return b[start:end]
+			}
+			vals := make([]any, 0, len(addrs))
+			for _, a := range addrs {
+				switch a {
+				case progAddr:
+					vals = append(vals, map[string]any{"owner": onchain.BPFLoaderUpgradeableID, "executable": true, "lamports": 1_000_000, "data": []string{base64.StdEncoding.EncodeToString(sliceData(progAcct)), "base64"}})
+				case progDataAddr:
+					vals = append(vals, map[string]any{"owner": onchain.BPFLoaderUpgradeableID, "executable": false, "lamports": 5_000_000, "data": []string{base64.StdEncoding.EncodeToString(sliceData(pd)), "base64"}})
+				case rtAddr:
+					rtAcct := buildTestWENMiningRuntimeAccount(t, ledgerID, mintID, onchain.WENMiningDevnetBTCMint)
+					vals = append(vals, map[string]any{"owner": progAddr, "executable": false, "lamports": 1_000_000, "data": []string{base64.StdEncoding.EncodeToString(sliceData(rtAcct)), "base64"}})
+				default:
+					vals = append(vals, nil)
+				}
+			}
+			res = map[string]any{"value": vals}
+		}
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(out))}, nil
+	})
+
+	svc, err := NewService(Config{
+		DataDir:      t.TempDir(),
+		FastKDF:      true,
+		RPCTransport: rt,
+		Now:          func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	cl := onchain.WENMiningManifestCluster{
+		Status:                    "active",
+		GenesisHash:               SolanaDevnetGenesis,
+		ProgramID:                 progAddr,
+		ProgramDataAddress:        progDataAddr,
+		DeploymentSlot:            "500000",
+		LedgerID:                  ledgerID,
+		Mint:                      mintID,
+		BTCMint:                   onchain.WENMiningDevnetBTCMint,
+		ExpectedELFBytes:          len(elf),
+		ExpectedELFSHA256:         elfHash,
+		AllowedUpgradeAuthorities: []string{authAddr},
+		AllowImmutable:            true,
+	}
+	pol := &MiningPolicy{Cluster: "mainnet-beta", ProgramID: progAddr, LedgerID: ledgerID, ExpectedELFSHA256: elfHash}
+	rpcURL := "https://primary.helius-rpc.com/?api-key=secret-1"
+
+	// 1. Concurrent initial calls coalesce via singleflight to 1 full un-sliced ELF fetch.
+	errCh := make(chan error, 4)
+	for range 4 {
+		go func() {
+			errCh <- svc.ensureMiningProgramVerified(ctx, rpcURL, pol, cl)
+		}()
+	}
+	for range 4 {
+		if e := <-errCh; e != nil {
+			t.Fatalf("concurrent initial verify failed: %v", e)
+		}
+	}
+	if fullMultiCalls.Load() != 1 || slicedMultiCalls.Load() != 0 {
+		t.Fatalf("expected 1 full call + 0 sliced calls after singleflight, got full=%d sliced=%d", fullMultiCalls.Load(), slicedMultiCalls.Load())
+	}
+
+	// 2. Advance +301s past 5m upgradeable TTL with unchanged slot -> uses 45B header slice only (0 full downloads!).
+	curNow.Add(301)
+	if err := svc.ensureMiningProgramVerified(ctx, rpcURL, pol, cl); err != nil {
+		t.Fatalf("sliced header refresh failed: %v", err)
+	}
+	if fullMultiCalls.Load() != 1 || slicedMultiCalls.Load() != 1 {
+		t.Fatalf("expected 1 full + 1 sliced call on unchanged slot, got full=%d sliced=%d", fullMultiCalls.Load(), slicedMultiCalls.Load())
+	}
+
+	// 3. Program upgraded (slot bumps + ELF tampered) after TTL -> header check misses and full verification fails closed!
+	curNow.Add(301)
+	curSlot.Store(500_001)
+	tampered.Store(true)
+	if err := svc.ensureMiningProgramVerified(ctx, rpcURL, pol, cl); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("expected slot change with tampered ELF to fail closed on full re-download, got: %v", err)
+	}
+	if fullMultiCalls.Load() != 2 || slicedMultiCalls.Load() != 2 {
+		t.Fatalf("expected fallback to full ELF download on slot change, got full=%d sliced=%d", fullMultiCalls.Load(), slicedMultiCalls.Load())
+	}
+
+	// 4. Revoking authority (immutable) upgrades cache TTL to 24h (86400s).
+	tampered.Store(false)
+	isImmutable.Store(true)
+	if err := svc.ensureMiningProgramVerified(ctx, rpcURL, pol, cl); err != nil {
+		t.Fatalf("immutable verify failed: %v", err)
+	}
+	curNow.Add(12 * 3600) // +12h still fresh for immutable program!
+	if !svc.isBPFVerifiedFresh(rpcURL, pol, cl, curNow.Load()) {
+		t.Fatalf("expected immutable BPF verification to remain fresh for 24h")
+	}
+}

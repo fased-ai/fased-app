@@ -229,8 +229,12 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 		}
 		if wantBTC {
 			if mEng := s.loadedWENMiningEngine(); mEng != nil {
-				if rd := mEng.CurrentRound(pCtx, "devnet"); rd.MarkPriceUSD > 0 {
-					out["BTC"] = trade.SolanaPricePoint{PriceUSD: rd.MarkPriceUSD}
+				if pr := mEng.PriceRecorder(); pr != nil {
+					if _, livePrice, _, stale, ok := pr.LiveQuote(pCtx); ok && !stale && livePrice > 0 {
+						out["BTC"] = trade.SolanaPricePoint{PriceUSD: livePrice}
+					} else if tick, ok := pr.CurrentTick(); ok && tick.Quote > 0 {
+						out["BTC"] = trade.SolanaPricePoint{PriceUSD: tick.Quote}
+					}
 				}
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -1838,6 +1839,153 @@ func (s *Service) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []b
 	return vm, nil
 }
 
+const (
+	bpfVerifiedTTLSec          int64 = 300   // 5m for upgradeable BPF programs (45B header re-check)
+	bpfVerifiedImmutableTTLSec int64 = 86400 // 24h once upgrade authority is permanently revoked (None)
+)
+
+type bpfVerifiedRecord struct {
+	verifiedAt  int64
+	slot        uint64
+	fcodSlot    uint64
+	immutable   bool
+	rpcURLHash  [32]byte
+	genesisHash string
+	ledgerID    string
+	mint        string
+	btcMint     string
+}
+
+func bpfVerifiedCacheKey(pol *MiningPolicy, cl onchain.WENMiningManifestCluster) string {
+	fcodKey := ""
+	if cl.FcodStaking != nil && strings.TrimSpace(cl.FcodStaking.ProgramID) != "" {
+		fcodKey = ":" + strings.TrimSpace(cl.FcodStaking.ProgramID) + ":" + strings.ToLower(strings.TrimSpace(cl.FcodStaking.ExpectedELFSHA256))
+	}
+	return fmt.Sprintf("%s:%s:%s%s", pol.Cluster, pol.ProgramID, strings.ToLower(strings.TrimSpace(cl.ExpectedELFSHA256)), fcodKey)
+}
+
+func bpfRecordMatchesBinding(rec bpfVerifiedRecord, rpcURL string, pol *MiningPolicy, cl onchain.WENMiningManifestCluster) bool {
+	return rec.rpcURLHash == sha256.Sum256([]byte(strings.TrimSpace(rpcURL))) &&
+		rec.genesisHash == strings.TrimSpace(cl.GenesisHash) &&
+		rec.ledgerID == strings.TrimSpace(pol.LedgerID) &&
+		rec.mint == strings.TrimSpace(cl.Mint) &&
+		rec.btcMint == strings.TrimSpace(cl.BTCMint)
+}
+
+func (s *Service) isBPFVerifiedFresh(rpcURL string, pol *MiningPolicy, cl onchain.WENMiningManifestCluster, nowSec int64) bool {
+	if pol == nil {
+		return false
+	}
+	cacheKey := bpfVerifiedCacheKey(pol, cl)
+	s.bpfVerifiedMu.Lock()
+	rec, ok := s.bpfVerified[cacheKey]
+	s.bpfVerifiedMu.Unlock()
+	if !ok || !bpfRecordMatchesBinding(rec, rpcURL, pol, cl) {
+		return false
+	}
+	ttl := bpfVerifiedTTLSec
+	if rec.immutable {
+		ttl = bpfVerifiedImmutableTTLSec
+	}
+	return nowSec >= rec.verifiedAt && nowSec-rec.verifiedAt < ttl
+}
+
+// ensureMiningProgramVerified is the signing hot-path verifier: it coalesces concurrent
+// verifications via singleflight, honors cached TTLs (300s upgradeable, 24h immutable),
+// re-checks only the 45-byte ProgramData header (lastDeployedSlot + upgradeAuthority) on
+// expiry, and falls back to full un-sliced ELF SHA-256 verification on first verify, RPC
+// change, slot change, or any header mismatch.
+func (s *Service) ensureMiningProgramVerified(ctx context.Context, rpcURL string, pol *MiningPolicy, cl onchain.WENMiningManifestCluster) error {
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		return errors.New("live RPC transport required to verify Mainnet WEN mining program on-chain")
+	}
+	if strings.TrimSpace(rpcURL) == "" {
+		return errors.New("wallet RPC URL required for live BPF verification")
+	}
+	cacheKey := bpfVerifiedCacheKey(pol, cl)
+	_, err := s.bpfVerifyFlight.Do(cacheKey, func() (struct{}, error) {
+		nowSec := s.now().UTC().Unix()
+		if s.isBPFVerifiedFresh(rpcURL, pol, cl, nowSec) {
+			return struct{}{}, nil
+		}
+		if s.tryFastVerifyBPFHeaders(ctx, rpcURL, pol, cl, cacheKey) {
+			return struct{}{}, nil
+		}
+		return struct{}{}, s.verifyMiningProgramOnChain(ctx, rpcURL, pol, cl)
+	})
+	return err
+}
+
+func (s *Service) tryFastVerifyBPFHeaders(ctx context.Context, rpcURL string, pol *MiningPolicy, cl onchain.WENMiningManifestCluster, cacheKey string) bool {
+	s.bpfVerifiedMu.Lock()
+	prev, hasPrev := s.bpfVerified[cacheKey]
+	s.bpfVerifiedMu.Unlock()
+	if !hasPrev || !bpfRecordMatchesBinding(prev, rpcURL, pol, cl) {
+		return false
+	}
+	progDataAddr, err := onchain.BPFLoaderProgramDataPDA(pol.ProgramID)
+	if err != nil {
+		return false
+	}
+	if strings.TrimSpace(cl.ProgramDataAddress) != "" && progDataAddr != strings.TrimSpace(cl.ProgramDataAddress) {
+		return false
+	}
+	hasFcod := cl.FcodStaking != nil && strings.TrimSpace(cl.FcodStaking.ProgramID) != ""
+	var fcodProgID, fcodPDAddr string
+	headerAddrs := []string{pol.ProgramID, progDataAddr}
+	if hasFcod {
+		fcodProgID = strings.TrimSpace(cl.FcodStaking.ProgramID)
+		fcodPDAddr, err = onchain.BPFLoaderProgramDataPDA(fcodProgID)
+		if err != nil {
+			return false
+		}
+		headerAddrs = append(headerAddrs, fcodProgID, fcodPDAddr)
+	}
+	hAccts, hOwners, _, hExecs, hErr := fetchMultipleAccountsSlicedWithExecRPC(ctx, s.cfg.RPCTransport, rpcURL, headerAddrs, 0, 45)
+	if hErr != nil || len(hAccts) != len(headerAddrs) {
+		return false
+	}
+	if len(hAccts[0]) != 36 || len(hAccts[1]) < 45 || !hExecs[0] || hExecs[1] {
+		return false
+	}
+	pOwn, _ := ValidateSolanaPublicAddressOnly(hOwners[0])
+	pdOwn, _ := ValidateSolanaPublicAddressOnly(hOwners[1])
+	slot, auth, vErr := onchain.VerifyBPFLoaderProgramDataHeader(
+		pol.ProgramID, pOwn, hAccts[0], pdOwn, hAccts[1],
+		cl.AllowedUpgradeAuthorities, cl.AllowImmutable,
+	)
+	if vErr != nil || slot != prev.slot {
+		return false
+	}
+	immutable := auth == ""
+	if hasFcod {
+		if len(hAccts[2]) != 36 || len(hAccts[3]) < 45 || !hExecs[2] || hExecs[3] {
+			return false
+		}
+		fpOwn, _ := ValidateSolanaPublicAddressOnly(hOwners[2])
+		fpdOwn, _ := ValidateSolanaPublicAddressOnly(hOwners[3])
+		fSlot, fAuth, fvErr := onchain.VerifyBPFLoaderProgramDataHeader(
+			fcodProgID, fpOwn, hAccts[2], fpdOwn, hAccts[3],
+			cl.AllowedUpgradeAuthorities, cl.AllowImmutable,
+		)
+		if fvErr != nil || fSlot != prev.fcodSlot {
+			return false
+		}
+		immutable = immutable && fAuth == ""
+	}
+	prev.verifiedAt = s.now().UTC().Unix()
+	prev.immutable = immutable
+	s.bpfVerifiedMu.Lock()
+	if s.bpfVerified == nil {
+		s.bpfVerified = make(map[string]bpfVerifiedRecord)
+	}
+	s.bpfVerified[cacheKey] = prev
+	s.bpfVerifiedMu.Unlock()
+	return true
+}
+
+// verifyMiningProgramOnChain always executes a full un-sliced on-chain genesis, ProgramData ELF
+// SHA-256, upgrade authority, and Runtime PDA verification, updating the in-process cache on success.
 func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string, pol *MiningPolicy, cl onchain.WENMiningManifestCluster) error {
 	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
 		return errors.New("live RPC transport required to verify Mainnet WEN mining program on-chain")
@@ -1845,6 +1993,7 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	if strings.TrimSpace(rpcURL) == "" {
 		return errors.New("wallet RPC URL required for live BPF verification")
 	}
+	cacheKey := bpfVerifiedCacheKey(pol, cl)
 	progDataAddr, err := onchain.BPFLoaderProgramDataPDA(pol.ProgramID)
 	if err != nil {
 		return err
@@ -1852,6 +2001,16 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	if strings.TrimSpace(cl.ProgramDataAddress) != "" && progDataAddr != strings.TrimSpace(cl.ProgramDataAddress) {
 		return fmt.Errorf("programData PDA mismatch: derived %s want %s", progDataAddr, cl.ProgramDataAddress)
 	}
+	hasFcod := cl.FcodStaking != nil && strings.TrimSpace(cl.FcodStaking.ProgramID) != ""
+	var fcodProgID, fcodPDAddr string
+	if hasFcod {
+		fcodProgID = strings.TrimSpace(cl.FcodStaking.ProgramID)
+		fcodPDAddr, err = onchain.BPFLoaderProgramDataPDA(fcodProgID)
+		if err != nil {
+			return fmt.Errorf("fcod staking programData PDA failed: %w", err)
+		}
+	}
+
 	rtAddr, err := onchain.WENMiningRuntimePDA(pol.ProgramID, pol.LedgerID)
 	if err != nil {
 		return err
@@ -1878,7 +2037,7 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	}
 	progOwner, _ := ValidateSolanaPublicAddressOnly(owners[0])
 	pdOwner, _ := ValidateSolanaPublicAddressOnly(owners[1])
-	slot, _, err := onchain.VerifyBPFLoaderProgramDataPrefix(
+	slot, mainAuth, err := onchain.VerifyBPFLoaderProgramDataPrefix(
 		pol.ProgramID, progOwner, accts[0], pdOwner, accts[1],
 		cl.ExpectedELFBytes, cl.ExpectedELFSHA256, cl.AllowedUpgradeAuthorities, cl.AllowImmutable,
 	)
@@ -1903,12 +2062,9 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	if cl.BTCMint != "" && rt.BTCMint != cl.BTCMint {
 		return fmt.Errorf("runtime btcMint mismatch: got %s want %s", rt.BTCMint, cl.BTCMint)
 	}
-	if cl.FcodStaking != nil && strings.TrimSpace(cl.FcodStaking.ProgramID) != "" {
-		fcodProgID := strings.TrimSpace(cl.FcodStaking.ProgramID)
-		fcodPDAddr, fErr := onchain.BPFLoaderProgramDataPDA(fcodProgID)
-		if fErr != nil {
-			return fmt.Errorf("fcod staking programData PDA failed: %w", fErr)
-		}
+	var fcodSlot uint64
+	immutable := mainAuth == ""
+	if hasFcod {
 		fAccts, fOwners, _, fExecs, fErr := fetchMultipleAccountsWithExecRPC(ctx, s.cfg.RPCTransport, rpcURL, []string{fcodProgID, fcodPDAddr})
 		if fErr != nil {
 			return fmt.Errorf("fcod staking program RPC verify failed: %w", fErr)
@@ -1921,20 +2077,33 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 		}
 		fProgOwner, _ := ValidateSolanaPublicAddressOnly(fOwners[0])
 		fPDOwner, _ := ValidateSolanaPublicAddressOnly(fOwners[1])
-		if _, _, vErr := onchain.VerifyBPFLoaderProgramDataPrefix(
+		var fAuth string
+		var vErr error
+		fcodSlot, fAuth, vErr = onchain.VerifyBPFLoaderProgramDataPrefix(
 			fcodProgID, fProgOwner, fAccts[0], fPDOwner, fAccts[1],
 			cl.FcodStaking.ExpectedELFBytes, cl.FcodStaking.ExpectedELFSHA256,
 			cl.AllowedUpgradeAuthorities, cl.AllowImmutable,
-		); vErr != nil {
+		)
+		if vErr != nil {
 			return fmt.Errorf("fcod staking ELF verification failed: %w", vErr)
 		}
+		immutable = immutable && fAuth == ""
 	}
-	cacheKey := fmt.Sprintf("%s:%s:%d:%s", pol.Cluster, pol.ProgramID, slot, strings.ToLower(cl.ExpectedELFSHA256))
 	s.bpfVerifiedMu.Lock()
 	if s.bpfVerified == nil {
-		s.bpfVerified = make(map[string]int64)
+		s.bpfVerified = make(map[string]bpfVerifiedRecord)
 	}
-	s.bpfVerified[cacheKey] = s.now().UTC().Unix()
+	s.bpfVerified[cacheKey] = bpfVerifiedRecord{
+		verifiedAt:  s.now().UTC().Unix(),
+		slot:        slot,
+		fcodSlot:    fcodSlot,
+		immutable:   immutable,
+		rpcURLHash:  sha256.Sum256([]byte(strings.TrimSpace(rpcURL))),
+		genesisHash: strings.TrimSpace(cl.GenesisHash),
+		ledgerID:    strings.TrimSpace(pol.LedgerID),
+		mint:        strings.TrimSpace(cl.Mint),
+		btcMint:     strings.TrimSpace(cl.BTCMint),
+	}
 	s.bpfVerifiedMu.Unlock()
 	return nil
 }

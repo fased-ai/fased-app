@@ -577,35 +577,35 @@ func TestWSNotificationDebouncesAndPreservesFcodCache(t *testing.T) {
 	eng.fcodCache["devnet:w1"] = cachedFcodState{fetchedAt: time.Now().UTC().Unix(), state: FcodStakingState{Cluster: "devnet", Configured: true}}
 	eng.cacheMu.Unlock()
 
-	// Schedule burst of WS notifications; timer debounces to 1500ms without immediately clearing globalCache.
+	// Schedule burst of WS notifications; timer debounces to 3000ms without immediately expiring globalCache.
 	eng.scheduleWSInvalidation("devnet")
 	time.Sleep(100 * time.Millisecond)
 	eng.scheduleWSInvalidation("devnet")
 
 	eng.cacheMu.RLock()
-	_, globalStillCachedDuringDebounce := eng.globalCache["devnet:prog:led"]
+	globalDuring, hasGlobalDuring := eng.globalCache["devnet:prog:led"]
 	eng.cacheMu.RUnlock()
-	if !globalStillCachedDuringDebounce {
-		t.Fatalf("expected globalCache to remain warm during 1500ms debounce window")
+	if !hasGlobalDuring || globalDuring.fetchedAt == 0 {
+		t.Fatalf("expected globalCache to remain warm during debounce window (exists=%v fetchedAt=%d)", hasGlobalDuring, globalDuring.fetchedAt)
 	}
 
-	// Wait for debounced invalidation to fire; globalCache must clear while fcodCache stays preserved!
-	deadline := time.Now().Add(3 * time.Second)
+	// Wait for debounced invalidation to fire; globalCache must expire in-place (fetchedAt==0) while fcodCache stays preserved!
+	deadline := time.Now().Add(4500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		eng.cacheMu.RLock()
-		_, stillThere := eng.globalCache["devnet:prog:led"]
+		cur, stillThere := eng.globalCache["devnet:prog:led"]
 		eng.cacheMu.RUnlock()
-		if !stillThere {
+		if !stillThere || cur.fetchedAt == 0 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	eng.cacheMu.RLock()
-	_, globalAfter := eng.globalCache["devnet:prog:led"]
+	globalAfter, hasGlobalAfter := eng.globalCache["devnet:prog:led"]
 	_, fcodAfter := eng.fcodCache["devnet:w1"]
 	eng.cacheMu.RUnlock()
-	if globalAfter {
-		t.Fatalf("expected debounced WS invalidation to clear globalCache")
+	if !hasGlobalAfter || globalAfter.fetchedAt != 0 {
+		t.Fatalf("expected debounced WS invalidation to expire globalCache in-place (exists=%v fetchedAt=%d)", hasGlobalAfter, globalAfter.fetchedAt)
 	}
 	if !fcodAfter {
 		t.Fatalf("expected WEN WS notification NOT to wipe independent fcodCache")
