@@ -1130,7 +1130,7 @@ ORDER BY round_slot DESC LIMIT 4`,
 						AmountRaw:   plan.SweepLamports,
 						IsBotOrAuto: true,
 					}); rErr == nil && rev.SimulationOK {
-						if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
+						if led, eErr := e.executeNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
 							sweptCount++
 							if len(plan.TokenSweeps) > 0 {
 								reconcileSweep(led)
@@ -1153,7 +1153,7 @@ ORDER BY round_slot DESC LIMIT 4`,
 						CreateDestATA: true,
 						IsBotOrAuto:   true,
 					}); rErr == nil && rev.SimulationOK {
-						if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
+						if led, eErr := e.executeNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
 							sweptCount++
 							if idx+1 < len(plan.TokenSweeps) {
 								reconcileSweep(led)

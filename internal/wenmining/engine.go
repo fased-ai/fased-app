@@ -125,6 +125,32 @@ type Engine struct {
 	mu     sync.RWMutex
 	subs   map[chan MiningEvent]struct{}
 	closed bool
+
+	inFlightTx atomic.Int32
+}
+
+func (e *Engine) trackInFlightTx() func() {
+	if e == nil {
+		return func() {}
+	}
+	e.inFlightTx.Add(1)
+	return func() {
+		e.inFlightTx.Add(-1)
+	}
+}
+
+// HasInFlightExecution reports whether any WEN mining transaction (commit, reveal,
+// claim, staking, rent close, or autonomous SelfKeeper/task action) is currently executing.
+func (e *Engine) HasInFlightExecution() bool {
+	if e == nil {
+		return false
+	}
+	return e.inFlightTx.Load() > 0
+}
+
+func (e *Engine) executeNativeReview(ctx context.Context, walletID, reviewID, actor string) (custody.LedgerEntry, error) {
+	defer e.trackInFlightTx()()
+	return e.custody.ExecuteNativeReview(ctx, walletID, reviewID, actor)
 }
 
 type wsWatcherHandle struct {
