@@ -5644,22 +5644,7 @@ export function MineMarketChart({
   );
 
   const lastBar = prepared[prepared.length - 1] ?? null;
-  const legendBar: TvHoverPoint | null =
-    tvHover ??
-    (lastBar
-      ? {
-          timeMs: lastBar.time * 1000,
-          open: lastBar.open,
-          high: lastBar.high,
-          low: lastBar.low,
-          close: lastBar.close,
-          rawOpen: lastBar.open,
-          rawHigh: lastBar.high,
-          rawLow: lastBar.low,
-          rawClose: lastBar.close,
-          volume: lastBar.volume,
-        }
-      : null);
+  const legendBar: TvHoverPoint | null = tvHover;
 
   const hoveredMarker = useMemo(() => {
     if (!tvHover || !effectiveUserMarkers.length) return null;

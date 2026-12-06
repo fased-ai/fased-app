@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
-import { ExternalLink, SlidersHorizontal } from "../../icons";
+import { ExternalLink, Radio, SlidersHorizontal } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import type {
   ClaimableRoundItem,
@@ -3853,8 +3853,10 @@ export function MinePortfolioPage({
             className="wt-status-dot-item"
             title={online ? t("Connected") : t("Offline")}
           >
-            <i
-              className={`wt-status-dot ${online ? "is-ok" : "is-warn"}`}
+            <Radio
+              size={12}
+              strokeWidth={2}
+              className={`wt-status-icon ${online ? "is-ok" : "is-warn"}`}
               aria-hidden="true"
             />
             {!online ? (

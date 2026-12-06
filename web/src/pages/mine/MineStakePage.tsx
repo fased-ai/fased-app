@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
-import { Check, Copy, ExternalLink } from "../../icons";
+import { Check, Copy, ExternalLink, Radio } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import type {
   FcodStakingState,
@@ -2197,8 +2197,10 @@ export function MineStakePage({
             className="wt-status-dot-item"
             title={online ? t("Connected") : t("Offline")}
           >
-            <i
-              className={`wt-status-dot ${online ? "is-ok" : "is-warn"}`}
+            <Radio
+              size={12}
+              strokeWidth={2}
+              className={`wt-status-icon ${online ? "is-ok" : "is-warn"}`}
               aria-hidden="true"
             />
             {!online ? (
