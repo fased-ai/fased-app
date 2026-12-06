@@ -90,4 +90,18 @@ describe("Wave B: #mine wallet UX and multi-wallet safety contracts", () => {
     expect(mineSrc).toContain('fetchMiningStopPreflight(core, cluster, "")');
     expect(stakeSrc).toContain("Auto-stake claimed WENSAT");
   });
+
+  it("dispatches multi-round and scheduled composer sessions with mode auto so SelfKeeper executes them", () => {
+    const mineSrc = readFileSync(
+      new URL("./pages/MineWorkspace.tsx", import.meta.url),
+      "utf8",
+    );
+    const matches = [
+      ...mineSrc.matchAll(
+        /createMiningSession\([\s\S]{0,450}?mode:\s*"([^"]+)"/g,
+      ),
+    ].map((m) => m[1]);
+    expect(matches.length).toBeGreaterThanOrEqual(2);
+    expect(matches.every((mode) => mode === "auto")).toBe(true);
+  });
 });
