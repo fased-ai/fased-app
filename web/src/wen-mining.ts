@@ -896,6 +896,7 @@ export interface StopPreflightStatus {
   wensatPendingRewardBtcAtoms: string;
   fcodDepositedAtoms: string;
   fcodXfcodAtoms: string;
+  hasStaking?: boolean;
   canStopCompletely: boolean;
   blockingReasons: string[];
 }
@@ -1406,6 +1407,7 @@ export function filterRoleMiningWallets(
         : "";
   return wallets.filter((w) => {
     if (w.role !== "mining" || w.custody !== "native_signer") return false;
+    if (w.policy?.archived) return false;
     if (!want) return true;
     const norm = (c: string) =>
       c === "mainnet" || c === "mainnet-beta" ? "mainnet-beta" : "devnet";
