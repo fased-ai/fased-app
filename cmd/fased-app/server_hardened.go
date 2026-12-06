@@ -28,12 +28,12 @@ const (
 	hardenedDefaultCredDir       = "/etc/credstore.encrypted"
 	hardenedAppSocket            = "/run/fased-signer/app.sock"
 	hardenedOwnerSocket          = "/run/fased-signer/owner.sock"
-	hardenedAppUnitName           = "fased-app.service"
-	hardenedSignerUnitName        = "fased-signer.service"
-	hardenedUpdaterServiceUnit    = "fased-updater.service"
-	hardenedUpdaterPathUnit       = "fased-updater.path"
-	hardenedUpdaterTimerUnit      = "fased-updater.timer"
-	hardenedSignerCredName        = "fased-signer-kek"
+	hardenedAppUnitName          = "fased-app.service"
+	hardenedSignerUnitName       = "fased-signer.service"
+	hardenedUpdaterServiceUnit   = "fased-updater.service"
+	hardenedUpdaterPathUnit      = "fased-updater.path"
+	hardenedUpdaterTimerUnit     = "fased-updater.timer"
+	hardenedSignerCredName       = "fased-signer-kek"
 )
 
 type hardenedUnitSpec struct {
