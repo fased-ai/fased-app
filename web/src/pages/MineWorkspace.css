@@ -17536,8 +17536,25 @@ dialog.mine-dialog .mine-oracle-node-err {
 }
 
 /* Assets Hyperliquid Match: Inline Topbar KPIs, Scroll-Free Left Rail & Scannable Mobile Tabs */
-.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-mobile-only-tab {
+.wrx.fased-mine-root
+  .mine-assets-terminal
+  .wrx-proto-toggle
+  button.wrx-assets-mobile-only-tab {
   display: none;
+}
+
+.wrx.fased-mine-root .wrx-inline-swap-link {
+  display: inline-block;
+  margin-left: 4px;
+  color: var(--wt-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-inline-swap-link:hover {
+  color: var(--wt-danger);
 }
 
 .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-price-inline {
@@ -17678,7 +17695,10 @@ dialog.mine-dialog .mine-oracle-node-err {
 }
 
 @media (max-width: 768px) {
-  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-mobile-only-tab {
+  .wrx.fased-mine-root
+    .mine-assets-terminal
+    .wrx-proto-toggle
+    button.wrx-assets-mobile-only-tab {
     display: inline-flex;
   }
 
@@ -17764,7 +17784,10 @@ dialog.mine-dialog .mine-oracle-node-err {
 }
 
 /* Portfolio Hyperliquid Match: Inline Topbar KPIs, Clean Disconnected State & Mobile Tabs */
-.wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-mobile-only-tab {
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-proto-toggle
+  button.wrx-assets-mobile-only-tab {
   display: none;
 }
 
@@ -17869,7 +17892,10 @@ dialog.mine-dialog .mine-oracle-node-err {
 }
 
 @media (max-width: 768px) {
-  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-mobile-only-tab {
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-proto-toggle
+    button.wrx-assets-mobile-only-tab {
     display: inline-flex;
   }
 

@@ -1493,7 +1493,14 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			pipelineBranch = eval.ActiveBranch
 			pipelinePreset = eval.PresetKey
 		} else if sess.StrategyID != "" {
-			if savedStrat, ok := e.GetSavedStrategy(ctx, sess.StrategyID); ok && (len(savedStrat.UTCWindows) > 0 || len(savedStrat.Conditions) > 0 || len(savedStrat.Rules) > 0) {
+			if savedStrat, ok := e.GetSavedStrategy(ctx, sess.StrategyID); ok && (len(savedStrat.UTCWindows) > 0 || len(savedStrat.Conditions) > 0 || len(savedStrat.Rules) > 0 || savedStrat.Schedule != nil) {
+				if okGate, skipReason := e.checkSavedStrategyScheduleGate(ctx, wallet.ID, cluster, sess, savedStrat.Name, savedStrat.Schedule, round.RoundSlot, nowSec); !okGate {
+					if sess.LastDecision != skipReason {
+						sess.LastDecision = skipReason
+						saveSession(sess)
+					}
+					continue
+				}
 				if !isInUTCWindows(nowSec, savedStrat.UTCWindows) {
 					msg := fmt.Sprintf("Paused outside %s UTC window", savedStrat.Name)
 					if sess.LastDecision != msg {
@@ -1593,6 +1600,42 @@ func (e *Engine) latestSettledOutcome(ctx context.Context, cluster string) (slot
 // across settled rounds committed during this session, plus total claimed SOL.
 // Open/unsettled rounds (>= activeSlot unless already claimed) are excluded so
 // Round 1 never falsely registers as a 100% loss before settlement.
+func (e *Engine) checkSavedStrategyScheduleGate(
+	ctx context.Context,
+	walletID, cluster string,
+	sess SessionRecord,
+	stratName string,
+	sched *StrategySchedule,
+	roundSlot uint64,
+	nowSec int64,
+) (bool, string) {
+	if sched == nil {
+		return true, ""
+	}
+	everyNth := max(1, max(sched.EveryNthRound, sched.Cadence))
+	if everyNth > 1 && sess.StartSlot > 0 && roundSlot >= sess.StartSlot && (roundSlot-sess.StartSlot)%uint64(everyNth) != 0 {
+		return false, fmt.Sprintf("Skipped #%d: cadence 1/%d (%s)", roundSlot, everyNth, stratName)
+	}
+	cooldown := max(0, sched.CooldownRounds)
+	if cooldown > 0 && sess.LastRoundSlot > 0 && roundSlot > sess.LastRoundSlot && roundSlot-sess.LastRoundSlot <= uint64(cooldown) {
+		return false, fmt.Sprintf("Cooldown active for #%d (%s)", roundSlot, stratName)
+	}
+	maxDay := max(0, sched.MaxRoundsPerUtcDay)
+	if maxDay > 0 && e != nil && e.db != nil {
+		utcMidnight := time.Unix(nowSec, 0).UTC().Truncate(24 * time.Hour).Unix()
+		var todayCount int
+		err := e.db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND kind = 'commit' AND created_at >= ? AND COALESCE(status, '') != 'failed'`,
+			walletID, normalizeCluster(cluster), utcMidnight,
+		).Scan(&todayCount)
+		if err == nil && todayCount >= maxDay {
+			return false, fmt.Sprintf("Daily cap (%d/%d) reached (%s)", todayCount, maxDay, stratName)
+		}
+	}
+	return true, ""
+}
+
 func (e *Engine) sessionRealizedDrawdownSOL(ctx context.Context, cluster, walletID string, sess SessionRecord, activeSlot uint64) (maxDrawdownSOL float64, totalClaimedSOL float64, settledRounds int) {
 	if e == nil || e.db == nil || strings.TrimSpace(walletID) == "" {
 		return 0, sess.TotalClaimedSOL, 0

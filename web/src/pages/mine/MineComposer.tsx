@@ -1110,7 +1110,15 @@ export function MineComposer({
               {fundingInsufficient && (
                 <p className="mine-error" role="alert">
                   Need +{formatSolHuman(shortfallLamports.toString())} SOL more
-                  (leave ~0.01 SOL for fees)
+                  (leave ~0.01 SOL for fees){" "}
+                  <a
+                    className="wrx-inline-swap-link"
+                    href="https://jup.ag/swap/USDC-SOL"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Swap USDC → SOL ↗
+                  </a>
                 </p>
               )}
 

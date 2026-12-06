@@ -342,6 +342,88 @@ export function morphCurveWeights(
   return blended;
 }
 
+export function buildWenStrategyExportJson(
+  item: {
+    name: string;
+    subtitle?: string;
+    buckets: readonly number[];
+    utcWindows?: readonly StrategyUTCWindow[];
+    conditions?: readonly StrategyCondition[];
+    rules?: readonly StrategyRule[];
+    schedule?: StrategySchedule;
+  },
+  perRoundSol: number,
+  nowMs = Date.now(),
+): string {
+  const hours = Math.max(1, Math.round(item.schedule?.hours ?? 4));
+  const rounds = Math.max(1, Math.round(item.schedule?.rounds ?? 8));
+  const cadence = Math.max(1, Math.round(item.schedule?.cadence ?? 1));
+  const maxDay = Math.max(
+    1,
+    Math.round(item.schedule?.maxRoundsPerUtcDay ?? 24),
+  );
+  const cooldown = Math.max(0, Math.round(item.schedule?.cooldownRounds ?? 0));
+  const safePerRound = Math.max(0.01, Number(perRoundSol) || 0.05);
+  const perRoundLamports = String(Math.round(safePerRound * 1e9));
+  const startsAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + hours * 3_600_000).toISOString();
+  const conds = (item.conditions ?? []).map((c) => ({
+    metric: c.metric,
+    lookbackMinutes: c.lookbackMinutes,
+    operator: c.operator,
+    valueBps: String(c.valueBps),
+  }));
+  const rules = (item.rules ?? []).map((r) => ({
+    when: (r.when ?? []).map((c) => ({
+      metric: c.metric,
+      lookbackMinutes: c.lookbackMinutes,
+      operator: c.operator,
+      valueBps: String(c.valueBps),
+    })),
+    preset: r.preset ?? "custom",
+    weightsBps: [...r.weightsBps],
+  }));
+  return JSON.stringify(
+    {
+      schema: "wen-strategy/1",
+      name: item.name,
+      description: item.subtitle ?? summarizeStrategyWeights(item.buckets),
+      research: {
+        thesis: item.subtitle ?? summarizeStrategyWeights(item.buckets),
+        horizonMinutes: hours * 60,
+        conditions: conds,
+        outlook: null,
+      },
+      allocation: {
+        preset: "custom",
+        weightsBps: [...item.buckets],
+        mode: rules.length > 0 ? "conditional" : "fixed",
+        rules,
+        amountSol: safePerRound,
+      },
+      schedule: {
+        startsAt,
+        expiresAt,
+        everyNthRound: cadence,
+        anchorRound: "0",
+        utcWindows: [...(item.utcWindows ?? [])],
+        selectedRoundIds: [],
+        skipRoundIds: [],
+        maxRoundsTotal: rounds,
+        maxRoundsPerUtcDay: maxDay,
+        cooldownRounds: cooldown,
+        randomSelection: null,
+        perRoundSol: safePerRound,
+      },
+      limits: {
+        perRoundLamports,
+      },
+    },
+    null,
+    2,
+  );
+}
+
 export function summarizeStrategyWeights(
   weightsBps: readonly number[],
 ): string {
@@ -383,6 +465,9 @@ export interface ParsedStrategyImportPayload {
     utcWindows?: StrategyUTCWindow[];
     everyNthRound?: number;
   };
+  limits?: {
+    perRoundLamports?: string;
+  };
 }
 
 export function normalizeStrategyImportObject(
@@ -415,10 +500,16 @@ export function normalizeStrategyImportObject(
           : [],
       }))
     : undefined;
+  const lamportsRaw = parsedObj?.limits?.perRoundLamports;
+  const lamportsSol =
+    typeof lamportsRaw === "string" && /^[1-9][0-9]*$/.test(lamportsRaw)
+      ? Number(lamportsRaw) / 1e9
+      : undefined;
   const mergedSol =
     parsedObj?.perRoundSol ??
     parsedObj?.schedule?.perRoundSol ??
-    parsedObj?.allocation?.amountSol;
+    parsedObj?.allocation?.amountSol ??
+    lamportsSol;
   const rawSched = parsedObj?.schedule;
   const schedule: StrategySchedule | undefined = rawSched
     ? {
@@ -1788,9 +1879,23 @@ export function MineStrategiesPage({
       [2000, 2000, 2000, 2000, 2000],
       replaySol,
       replayRounds,
-      { utcWindows: activeUtcWindows, conditions: activeConditions },
+      {
+        utcWindows: activeUtcWindows,
+        conditions: activeConditions,
+        cadence: activeCadence,
+        cooldownRounds: activeCooldown,
+        maxRoundsPerUtcDay: activeDailyMax,
+      },
     );
-  }, [replaySol, replayRounds, activeUtcWindows, activeConditions]);
+  }, [
+    replaySol,
+    replayRounds,
+    activeUtcWindows,
+    activeConditions,
+    activeCadence,
+    activeCooldown,
+    activeDailyMax,
+  ]);
 
   const overlaySims = useMemo(() => {
     if (chosenItems.length < 2 || !replayRounds.length) return [];
@@ -1804,6 +1909,9 @@ export function MineStrategiesPage({
           utcWindows: item.utcWindows,
           conditions: item.conditions,
           rules: item.rules,
+          cadence: item.schedule.cadence,
+          cooldownRounds: item.schedule.cooldownRounds,
+          maxRoundsPerUtcDay: item.schedule.maxRoundsPerUtcDay,
         }),
     }));
   }, [chosenItems, replayRounds, cardSims, replaySol]);
@@ -1866,20 +1974,7 @@ export function MineStrategiesPage({
   };
 
   const downloadStrategyJson = (item: StratItem) => {
-    const payload = JSON.stringify(
-      {
-        schema: "fased-strategy/1",
-        name: item.name,
-        bucketsBps: item.buckets,
-        perRoundSol: replaySol,
-        utcWindows: item.utcWindows,
-        conditions: item.conditions,
-        rules: item.rules,
-        schedule: item.schedule,
-      },
-      null,
-      2,
-    );
+    const payload = buildWenStrategyExportJson(item, replaySol);
     const blob = new Blob([payload], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

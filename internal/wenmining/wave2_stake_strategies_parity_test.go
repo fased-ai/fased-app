@@ -211,3 +211,49 @@ func TestSessionRealizedDrawdownIsolatesFailedAndOtherStrategies(t *testing.T) {
 		t.Fatalf("expected isolated 1 settled round with 0.5 SOL drawdown, got dd=%v rounds=%d", dd2, r2)
 	}
 }
+
+func TestCheckSavedStrategyScheduleGateCooldownDailyCapCadence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	now := time.Now().UTC().Unix()
+	sched := &StrategySchedule{
+		EveryNthRound:      2,
+		CooldownRounds:     2,
+		MaxRoundsPerUtcDay: 2,
+	}
+	sess := SessionRecord{
+		WalletID:      "wal-gate",
+		Cluster:       "devnet",
+		StrategyID:    "strat-gate",
+		StartSlot:     100,
+		LastRoundSlot: 100,
+	}
+	// Slot 101 blocked by cadence 1/2
+	if ok, _ := eng.checkSavedStrategyScheduleGate(ctx, "wal-gate", "devnet", sess, "Gate", sched, 101, now); ok {
+		t.Fatalf("expected slot 101 blocked by cadence")
+	}
+	// Slot 102 blocked by cooldown=2 (102-100 <= 2)
+	if ok, _ := eng.checkSavedStrategyScheduleGate(ctx, "wal-gate", "devnet", sess, "Gate", sched, 102, now); ok {
+		t.Fatalf("expected slot 102 blocked by cooldown")
+	}
+	// Slot 104 allowed (cadence (104-100)%2==0 and 104-100 > 2)
+	if ok, reason := eng.checkSavedStrategyScheduleGate(ctx, "wal-gate", "devnet", sess, "Gate", sched, 104, now); !ok {
+		t.Fatalf("expected slot 104 allowed, got blocked: %s", reason)
+	}
+	// Record 2 UTC today commits -> slot 106 blocked by daily cap
+	sel := uint8(2)
+	eng.recordEntry(ctx, "wal-gate", "devnet", 100, 0, 0, 0, 1, false, false, "commit", &sel, "strat-gate", 0.1, 0, 0, "", "s1", "confirmed")
+	eng.recordEntry(ctx, "wal-gate", "devnet", 104, 0, 0, 0, 2, false, false, "commit", &sel, "strat-gate", 0.1, 0, 0, "", "s2", "confirmed")
+	if ok, _ := eng.checkSavedStrategyScheduleGate(ctx, "wal-gate", "devnet", sess, "Gate", sched, 106, now); ok {
+		t.Fatalf("expected slot 106 blocked by daily cap")
+	}
+}

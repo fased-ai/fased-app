@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { computeFcodApyPct } from "./MineFcodStakingPanel";
 import { computeStakeProjection, projectWensatStreamAt } from "./MineStakePage";
 import {
+  buildWenStrategyExportJson,
   normalizeStrategyImportObject,
   simulateStrategyOnRounds,
 } from "./MineStrategiesPage";
@@ -171,6 +172,39 @@ describe("Wave 2 Stake + Strategies parity fixes", () => {
     expect(norm.conditions?.[0]?.valueBps).toBe(15);
     expect(norm.schedule?.cadence).toBe(3);
     expect(norm.schedule?.perRoundSol).toBe(0.02);
+
+    // Export -> Import round-trip in canonical wen-strategy/1 format
+    const exportedRaw = buildWenStrategyExportJson(
+      {
+        name: "Exported Edge",
+        buckets: [1000, 2000, 4000, 2000, 1000],
+        utcWindows: [{ startMinute: 60, endMinute: 120 }],
+        conditions: [
+          {
+            metric: "returnBps",
+            lookbackMinutes: 60,
+            operator: "gte",
+            valueBps: 15,
+          },
+        ],
+        rules: [],
+        schedule: {
+          rounds: 12,
+          cadence: 2,
+          cooldownRounds: 1,
+          maxRoundsPerUtcDay: 6,
+          hours: 4,
+        },
+      },
+      0.03,
+    );
+    const parsedExport = JSON.parse(exportedRaw);
+    expect(parsedExport.schema).toBe("wen-strategy/1");
+    const reimported = normalizeStrategyImportObject(parsedExport);
+    expect(reimported.schedule?.cadence).toBe(2);
+    expect(reimported.schedule?.cooldownRounds).toBe(1);
+    expect(reimported.schedule?.perRoundSol).toBe(0.03);
+    expect(reimported.conditions?.[0]?.valueBps).toBe(15);
   });
 
   it("enforces zero lookahead (bar.time + 600 <= startSec) in pipeline backtest", () => {
