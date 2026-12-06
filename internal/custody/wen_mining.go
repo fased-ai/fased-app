@@ -488,8 +488,78 @@ func IsMiningPolicyTighterOrEqual(prev, next *MiningPolicy) bool {
 	return true
 }
 
+func isFrozenExemptReveal(w WalletPublic, op string) bool {
+	return w.Role == RoleMining && w.Custody == CustodyNativeSigner && op == MiningOpReveal
+}
+
+func isDrainingAllowedMiningOp(op string) bool {
+	switch op {
+	case MiningOpReveal,
+		MiningOpClaim, MiningOpClaimSat, MiningOpClaimBtc, MiningOpClaimSatBatch, MiningOpClaimBtcBatch,
+		MiningOpCloseNonce, MiningOpReclaimLp,
+		MiningOpActivateStake, MiningOpUnstake, MiningOpClaimStaking, MiningOpFcodRedeem,
+		MiningOpFallbackSettle, MiningOpReclaimRent:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) isDrainingAllowedTransferDestLocked(ctx context.Context, w WalletPublic, dest string) bool {
+	destAddr, _, destHandleForm, err := s.resolveDestinationAddressLocked(ctx, dest)
+	if err != nil {
+		return false
+	}
+	if _, isVault := s.isOwnedWalletAddressLocked(ctx, destAddr); isVault {
+		return true
+	}
+	if w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
+		if sd, _, sdHandle, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil {
+			if sd == destAddr || (sdHandle != "" && sdHandle == destHandleForm) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) checkWalletLifecycleExecutionLocked(ctx context.Context, w WalletPublic, op, dest string) error {
+	if w.Policy.Archived {
+		return fmt.Errorf("%w: wallet is archived", ErrPolicyDenied)
+	}
+	if w.Policy.Frozen && !isFrozenExemptReveal(w, op) {
+		return fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
+	}
+	if w.Policy.Draining {
+		if isMiningOperation(op) {
+			if !isDrainingAllowedMiningOp(op) {
+				return fmt.Errorf("%w: wallet is draining from mining; operation %q is disabled", ErrPolicyDenied, op)
+			}
+			return nil
+		}
+		switch op {
+		case "solana.closeTokenAccount", "solana.batchCloseTokenAccount", "solana.burnAndCloseTokenAccount":
+			return nil
+		case "solana.nativeTransfer", "solana.splTransferChecked":
+			if !s.isDrainingAllowedTransferDestLocked(ctx, w, dest) {
+				return fmt.Errorf("%w: wallet is draining from mining; transfers are restricted to an owned vault or sweep destination", ErrPolicyDenied)
+			}
+			return nil
+		default:
+			return fmt.Errorf("%w: wallet is draining from mining; operation %q is disabled", ErrPolicyDenied, op)
+		}
+	}
+	return nil
+}
+
 func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor string) bool {
-	if w.Role != RoleMining || w.Custody != CustodyNativeSigner || w.Policy.Frozen {
+	if w.Role != RoleMining || w.Custody != CustodyNativeSigner || w.Policy.Archived {
+		return false
+	}
+	if w.Policy.Frozen && !isFrozenExemptReveal(w, rev.Operation) {
+		return false
+	}
+	if w.Policy.Draining && !isDrainingAllowedMiningOp(rev.Operation) {
 		return false
 	}
 	if !isMiningOperation(rev.Operation) || !rev.IsBotOrAuto {

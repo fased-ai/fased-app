@@ -114,6 +114,19 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	if !e.fixture && IsAutoSessionMode(in.Mode) && strings.TrimSpace(in.WalletID) == "" {
 		return SessionRecord{}, errors.New("walletId is required for autonomous mining sessions")
 	}
+	if wid := strings.TrimSpace(in.WalletID); wid != "" && e.custody != nil {
+		if w, wErr := e.custody.GetWallet(ctx, wid); wErr == nil {
+			if w.Policy.Archived {
+				return SessionRecord{}, fmt.Errorf("%w: wallet is archived", custody.ErrPolicyDenied)
+			}
+			if w.Policy.Draining {
+				return SessionRecord{}, fmt.Errorf("%w: wallet is draining from mining; new sessions are disabled", custody.ErrPolicyDenied)
+			}
+			if w.Policy.Frozen {
+				return SessionRecord{}, fmt.Errorf("%w: wallet is frozen", custody.ErrPolicyDenied)
+			}
+		}
+	}
 	now := e.now().UTC().Unix()
 	var b [6]byte
 	_, _ = rand.Read(b[:])

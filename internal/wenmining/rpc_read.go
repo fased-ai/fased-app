@@ -409,7 +409,7 @@ func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID s
 	}
 	c := normalizeCluster(cluster)
 	if clean := strings.TrimSpace(preferredID); clean != "" {
-		if w, err := e.custody.GetWallet(ctx, clean); err == nil && w.Role == custody.RoleMining && w.Custody == custody.CustodyNativeSigner && walletMatchesCluster(w, c) {
+		if w, err := e.custody.GetWallet(ctx, clean); err == nil && w.Role == custody.RoleMining && w.Custody == custody.CustodyNativeSigner && !w.Policy.Archived && walletMatchesCluster(w, c) {
 			return &w
 		}
 	}
@@ -419,7 +419,7 @@ func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID s
 	}
 	for i := range wallets {
 		w := wallets[i]
-		if w.Role != custody.RoleMining || w.Custody != custody.CustodyNativeSigner {
+		if w.Role != custody.RoleMining || w.Custody != custody.CustodyNativeSigner || w.Policy.Archived || w.Policy.Frozen || w.Policy.Draining {
 			continue
 		}
 		if walletMatchesCluster(w, c) {
@@ -430,8 +430,8 @@ func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID s
 	return nil
 }
 
-// listMiningWallets returns ALL native RoleMining wallets eligible on the requested cluster
-// so Self-Keeper sweeps every mining wallet without skipping secondary miners.
+// listMiningWallets returns ALL non-archived native RoleMining wallets on the requested cluster.
+// Frozen and Draining wallets remain included so Self-Keeper continues auto-reveal and drain cleanup.
 func (e *Engine) listMiningWallets(ctx context.Context, cluster string) []custody.WalletPublic {
 	if e.custody == nil {
 		return nil
@@ -443,7 +443,7 @@ func (e *Engine) listMiningWallets(ctx context.Context, cluster string) []custod
 	}
 	out := make([]custody.WalletPublic, 0, len(wallets))
 	for _, w := range wallets {
-		if w.Role != custody.RoleMining || w.Custody != custody.CustodyNativeSigner || w.Policy.Frozen {
+		if w.Role != custody.RoleMining || w.Custody != custody.CustodyNativeSigner || w.Policy.Archived {
 			continue
 		}
 		if walletMatchesCluster(w, c) {

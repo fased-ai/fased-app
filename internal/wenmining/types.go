@@ -937,8 +937,35 @@ type StopPreflightStatus struct {
 	WensatPendingRewardAtoms uint64   `json:"wensatPendingRewardBtcAtoms,string"`
 	FcodDepositedAtoms       uint64   `json:"fcodDepositedAtoms,string"`
 	FcodXfcodAtoms           uint64   `json:"fcodXfcodAtoms,string"`
+	HasStaking               bool     `json:"hasStaking"`
 	CanStopCompletely        bool     `json:"canStopCompletely"`
 	BlockingReasons          []string `json:"blockingReasons"`
+}
+
+// WalletRemovalPreflight summarizes every mining/staking/task/balance blocker
+// preventing archiving or permanently deleting a wallet.
+type WalletRemovalPreflight struct {
+	WalletID                 string   `json:"walletId"`
+	Draining                 bool     `json:"draining"`
+	Archived                 bool     `json:"archived"`
+	ActiveSessions           int      `json:"activeSessions"`
+	UnrevealedCommits        int      `json:"unrevealedCommits"`
+	InFlightRounds           int      `json:"inFlightRounds"`
+	ClaimableRounds          int      `json:"claimableRounds"`
+	OpenNonces               int      `json:"openNonces"`
+	WensatWarmingAtoms       uint64   `json:"wensatWarmingAtoms,string"`
+	WensatActiveAtoms        uint64   `json:"wensatActiveAtoms,string"`
+	WensatPendingRewardAtoms uint64   `json:"wensatPendingRewardBtcAtoms,string"`
+	FcodDepositedAtoms       uint64   `json:"fcodDepositedAtoms,string"`
+	FcodXfcodAtoms           uint64   `json:"fcodXfcodAtoms,string"`
+	HasStaking               bool     `json:"hasStaking"`
+	ActiveTasks              int      `json:"activeTasks"`
+	SolLamports              uint64   `json:"solLamports,string"`
+	TokenCount               int      `json:"tokenCount"`
+	CanArchive               bool     `json:"canArchive"`
+	CanDelete                bool     `json:"canDelete"`
+	BlockingReasons          []string `json:"blockingReasons"`
+	DeleteBlockingReasons    []string `json:"deleteBlockingReasons"`
 }
 
 // ReconcileStopRequest triggers graceful drain/claim/nonce/staking reconcile before stopping.

@@ -476,3 +476,112 @@ func TestEnsureSelfKeeperActiveWhenWalletBound(t *testing.T) {
 		t.Fatalf("expected SelfKeeper enabled and running automatically, got %+v", life)
 	}
 }
+
+func TestWaveAPreflightStopVsRemovalAndDrainingGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	svc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatalf("custody.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	eng, err := NewEngine(Config{
+		DataDir:           t.TempDir(),
+		Custody:           svc,
+		FixtureMode:       true,
+		RequireActivation: true,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close() })
+
+	if _, err := eng.ActivateMining(ctx); err != nil {
+		t.Fatalf("ActivateMining: %v", err)
+	}
+
+	w1, err := svc.CreateNativeWallet(ctx, "Miner One", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet w1: %v", err)
+	}
+	w2, err := svc.CreateNativeWallet(ctx, "Miner Two", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet w2: %v", err)
+	}
+	for _, wl := range []custody.WalletPublic{w1, w2} {
+		if _, uErr := svc.UpdatePolicy(ctx, wl.ID, custody.WalletPolicy{
+			Role:              custody.RoleMining,
+			ApprovalMode:      custody.ApprovalBoundedAuto,
+			AutoApproveMaxUSD: 500,
+			AutoConfirmManual: true,
+			Operations:        custody.AllMiningOperations(),
+			Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID},
+			SOLCap:            custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 500_000_000, MaxDailyRaw: 5_000_000_000},
+			Mining: &custody.MiningPolicy{
+				Cluster:               "devnet",
+				ProgramID:             onchain.WENMiningDevnetProgramID,
+				LedgerID:              onchain.WENMiningDevnetLedgerID,
+				ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+				MaxSOLPerRoundLamport: 500_000_000,
+				MaxDailySOLLamports:   5_000_000_000,
+				AutoClaim:             true,
+			},
+		}, true, wl.Policy.PolicyHash, "owner"); uErr != nil {
+			t.Fatalf("UpdatePolicy(%s): %v", wl.ID, uErr)
+		}
+	}
+
+	// 1. Seed settled staking entry only on w1? Actually test PreflightStop with 0 active rounds -> CanStopCompletely=true,
+	// while active session + unrevealed commit on w2 blocks global PreflightStop(ctx, "devnet", "").
+	if _, err := eng.CreateSession(ctx, SessionRecord{
+		WalletID:    w2.ID,
+		Cluster:     "devnet",
+		StrategyID:  "wide",
+		PerRoundSOL: 0.05,
+		RoundsCount: 2,
+	}); err != nil {
+		t.Fatalf("CreateSession w2: %v", err)
+	}
+	round := eng.CurrentRound(ctx, "devnet")
+	sel := uint8(2)
+	eng.recordEntry(ctx, w2.ID, "devnet", round.RoundSlot, 255, 0, 0, 11, false, false, "commit", &sel, "wide", 0.05, 0, 0, "salt-w2", "sig-w2", custody.LedgerConfirmed)
+
+	// Per-wallet preflight for w1 is clear, global preflight catches w2.
+	rm1, err := eng.PreflightWalletRemoval(ctx, w1.ID)
+	if err != nil || !rm1.CanArchive || len(rm1.BlockingReasons) != 0 {
+		t.Fatalf("expected w1 removal clear, got rm=%+v err=%v", rm1, err)
+	}
+	rm2, err := eng.PreflightWalletRemoval(ctx, w2.ID)
+	if err != nil || rm2.CanArchive || rm2.ActiveSessions != 1 || rm2.UnrevealedCommits != 1 {
+		t.Fatalf("expected w2 removal blocked (1 session + 1 unrevealed), got rm=%+v err=%v", rm2, err)
+	}
+	globalPf, err := eng.PreflightStop(ctx, "devnet", "")
+	if err != nil || globalPf.CanStopCompletely || globalPf.ActiveSessions != 1 || globalPf.UnrevealedCommits != 1 {
+		t.Fatalf("expected global PreflightStop to catch w2 blockers, got %+v err=%v", globalPf, err)
+	}
+
+	// 2. Setting Draining on w2 stops new commits & sessions, while listMiningWallets still includes w2 & frozen w1.
+	if _, err := svc.SetFreeze(ctx, w1.ID, true, "test freeze", "owner"); err != nil {
+		t.Fatalf("SetFreeze w1: %v", err)
+	}
+	w2Latest, _ := svc.GetWallet(ctx, w2.ID)
+	drainPol := w2Latest.Policy
+	drainPol.Draining = true
+	if _, err := svc.UpdatePolicy(ctx, w2.ID, drainPol, false, w2Latest.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatalf("UpdatePolicy draining w2: %v", err)
+	}
+	eng.StopSessionsForWallet(ctx, w2.ID)
+
+	activeList := eng.listMiningWallets(ctx, "devnet")
+	if len(activeList) != 2 {
+		t.Fatalf("expected listMiningWallets to keep Frozen w1 & Draining w2 for SelfKeeper reveal/drain, got %d", len(activeList))
+	}
+	if _, _, cErr := eng.SubmitCommit(ctx, CommitRequest{WalletID: w2.ID, Cluster: "devnet", AmountSOL: 0.05}); !errors.Is(cErr, custody.ErrPolicyDenied) {
+		t.Fatalf("expected SubmitCommit blocked on draining w2, got %v", cErr)
+	}
+	if _, sErr := eng.CreateSession(ctx, SessionRecord{WalletID: w2.ID, Cluster: "devnet", StrategyID: "wide", PerRoundSOL: 0.05, RoundsCount: 2}); !errors.Is(sErr, custody.ErrPolicyDenied) {
+		t.Fatalf("expected CreateSession blocked on draining w2, got %v", sErr)
+	}
+}

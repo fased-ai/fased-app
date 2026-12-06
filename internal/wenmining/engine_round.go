@@ -582,6 +582,16 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
+	if wid := strings.TrimSpace(req.WalletID); wid != "" {
+		if w, wErr := e.custody.GetWallet(ctx, wid); wErr == nil {
+			if w.Policy.Archived {
+				return custody.WalletReview{}, nil, fmt.Errorf("%w: wallet is archived", custody.ErrPolicyDenied)
+			}
+			if w.Policy.Draining {
+				return custody.WalletReview{}, nil, fmt.Errorf("%w: wallet is draining from mining; new commits are disabled", custody.ErrPolicyDenied)
+			}
+		}
+	}
 	round := e.CurrentRound(ctx, c)
 	preview := e.PreviewCommit(ctx, req)
 	legs := computeCommitLegs(req, preview)
@@ -1111,6 +1121,11 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 	}
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	if wid := strings.TrimSpace(req.WalletID); wid != "" {
+		if w, wErr := e.custody.GetWallet(ctx, wid); wErr == nil && w.Policy.Archived {
+			return custody.WalletReview{}, nil, fmt.Errorf("%w: wallet is archived", custody.ErrPolicyDenied)
+		}
 	}
 
 	if strings.TrimSpace(req.SaltHex) == "" && len(req.Items) == 0 && req.RoundSlot > 0 {

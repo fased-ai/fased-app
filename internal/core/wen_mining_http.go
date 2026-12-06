@@ -325,7 +325,8 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		pf, pErr := eng.PreflightStop(ctx, r.URL.Query().Get("cluster"), r.URL.Query().Get("walletId"))
+		// Always preflight across ALL active mining wallets so stopping globally never blindsides another wallet.
+		pf, pErr := eng.PreflightStop(ctx, r.URL.Query().Get("cluster"), "")
 		if pErr != nil {
 			writeMiningErr(w, pErr)
 			return
@@ -344,6 +345,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
+		// Global stop lifecycle always drains across all mining wallets and pauses active mining tasks.
+		in.WalletID = ""
+		h.pauseMiningTasks(ctx, "", "mining stopped")
 		res, rErr := eng.ReconcileForStop(ctx, in)
 		if rErr != nil {
 			writeMiningErr(w, rErr)
@@ -363,6 +367,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
+		in.WalletID = ""
 		st, pf, dErr := eng.DeactivateMining(ctx, in)
 		if dErr != nil {
 			if errors.Is(dErr, wenmining.ErrStopBlocked) {
@@ -372,6 +377,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			writeMiningErr(w, dErr)
 			return
 		}
+		h.pauseMiningTasks(ctx, "", "mining stopped")
 		writeJSON(w, 200, map[string]any{"lifecycle": st, "preflight": pf})
 
 	case rel == "self-keeper/toggle":
@@ -1106,15 +1112,27 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				writeError(w, 404, gErr.Error())
 				return
 			}
+			in.Mining.AutoClaim = true
 			nextPol := cur.Policy
 			if in.ApprovalMode != "" {
 				nextPol.ApprovalMode = in.ApprovalMode
+			} else if cur.Role == custody.RoleMining {
+				nextPol.ApprovalMode = custody.ApprovalBoundedAuto
 			}
 			if in.AutoApproveMaxUSD > 0 {
 				nextPol.AutoApproveMaxUSD = in.AutoApproveMaxUSD
 			}
 			if in.AutoConfirmManual != nil {
 				nextPol.AutoConfirmManual = *in.AutoConfirmManual
+			} else if cur.Role == custody.RoleMining && nextPol.ApprovalMode == custody.ApprovalBoundedAuto {
+				nextPol.AutoConfirmManual = true
+			}
+			if cur.Role == custody.RoleMining && nextPol.ApprovalMode == custody.ApprovalBoundedAuto {
+				maxRoundLam := max(in.MaxPerTxLamports, in.Mining.MaxSOLPerRoundLamport)
+				minUSD := max(250.0, float64(maxRoundLam)/1e9*1000.0)
+				if nextPol.AutoApproveMaxUSD < minUSD {
+					nextPol.AutoApproveMaxUSD = minUSD
+				}
 			}
 			ops := append([]string{}, custody.AllMiningOperations()...)
 			ops = append(ops, "solana.nativeTransfer", "solana.splTransferChecked")

@@ -165,6 +165,8 @@ type WalletPolicy struct {
 	Role                 string        `json:"role"`
 	Frozen               bool          `json:"frozen"`
 	FreezeReason         string        `json:"freezeReason,omitempty"`
+	Draining             bool          `json:"draining,omitempty"`
+	Archived             bool          `json:"archived,omitempty"`
 	ApprovalMode         string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
 	AutoApproveMaxUSD    float64       `json:"autoApproveMaxUsd,omitempty"`
 	AutoConfirmManual    bool          `json:"autoConfirmManual,omitempty"`
@@ -701,6 +703,9 @@ func NormalizePolicy(p WalletPolicy) WalletPolicy {
 		out.TokenCaps = normCaps
 	}
 	out.FreezeReason = strings.TrimSpace(out.FreezeReason)
+	if out.Archived {
+		out.Draining = false
+	}
 	out.Mining = NormalizeMiningPolicy(out.Mining)
 	if out.Sweep != nil {
 		sp := NormalizeSweepPolicy(*out.Sweep)
@@ -772,6 +777,12 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 		return false
 	}
 	if prev.Frozen && !next.Frozen {
+		return false
+	}
+	if prev.Draining && !next.Draining && !next.Archived {
+		return false
+	}
+	if prev.Archived && !next.Archived {
 		return false
 	}
 	if approvalRank(next.ApprovalMode) > approvalRank(prev.ApprovalMode) {
