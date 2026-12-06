@@ -24,20 +24,25 @@ Self-hosted, source-available trading, mining, and AI agent terminal built by **
 
 ## Install
 
-Fased distributes signed/attested Linux installers (`Ubuntu 24.04–26.10`, `Debian 12–13`, `Fedora 41–45`, `Rocky & AlmaLinux 9–10` on `amd64` and `arm64`), cross-platform CLI installers (`install.sh` for macOS/Linux, `install.ps1` for Windows), and native Desktop packages (`.dmg` for `macOS 15–26`, `-setup.exe` for `Windows 11 / Server 2025`, and `.deb`, `.rpm`, `.AppImage` for Linux `amd64` + `arm64`) via [GitHub Releases](https://github.com/fased-ai/fased-app/releases). No Go, Node, npm, or Git is required.
+Fased ships official binaries and installers via [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) with SHA-256 + Ed25519 manifest signatures and SLSA Build L3 provenance. No Go, Node, npm, or Git is required.
 
-| Mode                 | Setup and access                                                                                                                                                                   |
-| :------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Desktop / Local**  | Automatic setup for your OS user with isolated `fased-app signer-daemon` + OS Keychain sealing; set a recovery owner password and optionally enroll a 1-tap Passkey (`localhost`). |
-| **Remote Linux VPS** | Hardened separate-UID `systemd` deployment (`fased-app signer-daemon` / `fased-app`) with `systemd-creds`, private HTTPS access, and one-time browser/desktop pairing.             |
-| **Updates**          | Shared **Settings → Updates** and `fased update` flow (Manual default; opt-in Automatic available) preserving all wallet keys, limits, and databases.                              |
+### Choose your install (which is best for you)
+
+| Track                                                        | Best for                                                                                       | Platforms & Install                                                                                                                                                                                                                    |
+| :----------------------------------------------------------- | :--------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Desktop App** _(Recommended for daily personal use)_       | Native window + local background service, OS Keychain sealing, and optional remote VPS pairing | Download from [Latest Release](https://github.com/fased-ai/fased-app/releases/latest): **macOS** `.dmg` (`arm64`), **Windows** `-setup.exe` (`amd64`), or **Linux** `.deb` / `.rpm` / `.AppImage` (`amd64` + `arm64`)                  |
+| **Local Terminal / CLI** _(Lightweight browser UI + CLI)_    | Running locally from terminal on your laptop/workstation (`127.0.0.1:7331`)                    | **macOS / Linux:** `curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh \| bash`<br>**Windows (PowerShell):** `irm https://github.com/fased-ai/fased-app/releases/latest/download/install.ps1 \| iex` |
+| **Remote Linux VPS** _(Recommended for 24/7 mining & tasks)_ | Headless 24/7 uptime (`Ubuntu 24.04–26.10`, `Debian 12–13`, `Fedora 41–45`, `Rocky/Alma 9–10`) | `ssh root@<VPS_IP>` then run one command:<br>`curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh \| bash -s -- --server`                                                                             |
+
+- **Remote VPS one-command flow:** Running `install.sh --server` as `root`/`sudo` automatically installs hardened separate-UID `fased-signer` + `fased-app` services (`systemd-creds` sealed keys + `1 GiB` swap on low-RAM hosts) and starts cleanly over SSH tunnel. Follow the interactive prompt (or run `sudo fased server tailscale` anytime later) to enable private Tailscale HTTPS (`https://<host>.<tailnet>.ts.net`), then optionally run `sudo fased server firewall --lock-public` to close all public inbound ports.
+- **Updates everywhere:** Update in **Settings → Updates** (**Update now** or opt-in **Mode: Automatic** inside your maintenance window) or via CLI (`fased update self` locally, `sudo fased update self` on hardened VPS). See [docs/install.md](docs/install.md) and [docs/updates.md](docs/updates.md).
 
 ## Get started
 
-1. Install Fased from [GitHub Releases](https://github.com/fased-ai/fased-app/releases) and open the printed address (or launch the Desktop app).
-2. Set your recovery owner password and optionally add a 1-tap **Passkey** (or manage Passkeys anytime in **Settings → General**).
-3. Open **Settings → Data & Feeds** and **Settings → AI Providers** to enable the feeds and models you want.
-4. Open **Wallets** to configure your Solana RPC (Helius recommended) and create dedicated `Mining`, `Trading`, or `Vault` wallets.
+1. Install Fased using **Desktop App**, **Local Terminal**, or **Remote Linux VPS** above and open the printed URL (or launch the Desktop app).
+2. Set your recovery **Owner Password** and optionally enroll a 1-tap **Passkey** (on remote servers, claim via the first-run link or `sudo fased pair`, or pair Desktop/another device in **Settings → Connection**).
+3. Open **Settings → Data & Feeds** and **Settings → AI Providers** to enable feeds and models you want.
+4. Open **Wallets** to configure your **Solana RPC** URL (Helius recommended; network is auto-detected) and create `Mining`, `Trading`, or `Vault` wallets.
 5. Open **Mine**, **Trade**, **Tasks**, **News**, or **Chat** from the consolidated top bar.
 
 ## Guides

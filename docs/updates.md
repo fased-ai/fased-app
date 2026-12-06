@@ -1,47 +1,50 @@
 # Updates
 
-Fased uses the official [GitHub releases](https://github.com/fased-ai/fased-app/releases). Installation and updates verify downloaded binaries automatically and preserve the same workspace, owner account, keys, and recovery records.
+Fased uses official [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest). Every update verifies SHA-256 checksums and the Ed25519 manifest signature before swapping binaries, preserves all wallet keys, limits, and SQLite databases, and rolls back automatically if health verification fails.
 
-## CLI & UI Updates
+## UI & CLI updates (Local & Remote VPS)
 
-On official signed installations, open **Settings → Updates → Check desktop release** and click **Update now** to verify the signed release manifest, swap the binary with rollback protection, and restart Fased automatically. You can also check or apply updates from the command line:
+On official signed releases, open **Settings → Updates → Check desktop release** and click **Update now**:
+
+- **Local installs (`--local`):** Swaps the binary in place and restarts both `fased-app` and `fased-signer.service` cleanly.
+- **Hardened Remote VPS (`--server --hardened`):** Signals the root-isolated `fased-updater.path` → `fased-updater.service` unit (giving zero root access to `fased-app`), verifies signatures, swaps `/usr/local/bin/fased-app`, restarts both `fased-signer` and `fased-app`, and reports progress back in the UI.
+
+You can also check or apply updates directly from the command line:
 
 ```sh
-fased update
+# Local install
+fased update self --check
+fased update self
+
+# Hardened Linux VPS
+sudo fased update self --check
+sudo fased update self
 ```
 
-On cross-platform CLI and standalone installations (`Linux`, `macOS`, `Windows`), check or apply the latest verified release with:
-
-```sh
-fased-app update self --check
-fased-app update self
-```
-
-Re-running an already-current installation reports **Already current**. `install.sh --upgrade` (Linux/macOS) and `install.ps1 -Upgrade` (Windows) also upgrade binaries in place while preserving state.
+Re-running an already-current installation reports **Already current**. `install.sh --upgrade` (macOS/Linux) and `install.ps1 -Upgrade` (Windows) also upgrade in place while preserving state.
 
 ## Automatic updates
 
-Automatic updates remain **OFF by default** (`Mode: Manual`). When set to **Automatic** in **Settings → Updates** on an official signed writable installation, Fased checks GitHub Releases periodically and applies verified updates inside your configured **Maintenance window** without interrupting active transactions or signing.
+Automatic updates remain **OFF by default** (`Mode: Manual`). When switched to **Automatic** in **Settings → Updates**:
 
-## Earlier installations
+- **Local installs** check every `6h` and apply verified unpinned updates inside your configured **Maintenance window** when no mining round execution is in flight.
+- **Hardened Remote VPS installs** check every `6h` via `fased-updater.timer` and honor your synced `Mode`, **Maintenance window**, and version pin.
 
-If a managed Linux installation needs an interactive reinstall/upgrade via the official cross-platform CLI installer, run:
+## Diagnostics & earlier installations
 
-```sh
-curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sh
-fased update self
-```
-
-## Recovery
-
-Inspect or recover an interrupted update in **Settings → Updates** or via:
+Check service, update status, and database integrity anytime with:
 
 ```sh
-fased update recover
+fased update status
+fased doctor
 ```
 
-Keep the installation and recovery records intact; an uncertain transaction must be resolved before starting another update.
+If an older Linux installation needs a clean upgrade to the latest entrypoints, run:
+
+```sh
+curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | bash
+```
 
 ## Verification
 
-Official releases verify repository origin, `SHA256SUMS.txt`, SLSA Build L3 provenance, and manifest signatures before installation.
+Official releases verify repository origin, `SHA256SUMS.txt`, SLSA Build L3 provenance, and detached Ed25519 manifest signatures before installation.
