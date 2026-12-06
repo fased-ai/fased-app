@@ -18,7 +18,7 @@ import (
 
 func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetry {
 	c := normalizeCluster(cluster)
-	snap := e.readSnapshot(ctx, c, "")
+	snap := e.readGlobalOnlySnapshot(ctx, c)
 	return e.roundTelemetryFromSnapshot(ctx, c, snap)
 }
 
@@ -675,7 +675,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			_, _ = e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entry.ID)
 		}
 		e.advanceClusterSlotFloorFromObserved(c)
-		e.invalidateRPCCache(c)
+		e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
 		e.publish(MiningEvent{Event: "commit.submitted", Cluster: c, RoundSlot: round.RoundSlot})
 		return rev, &entry, nil
 	}
@@ -895,12 +895,12 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		if errMsg == "" {
 			errMsg = entryPtr.State
 		}
-		e.invalidateRPCCache(c)
+		e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
 		return rev, entryPtr, fmt.Errorf("commit transaction failed on-chain: %s", errMsg)
 	}
 	_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
 	e.advanceClusterSlotFloorFromObserved(c)
-	e.invalidateRPCCache(c)
+	e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
 	e.publish(MiningEvent{Event: "commit.submitted", Cluster: c, RoundSlot: round.RoundSlot})
 	return rev, entryPtr, nil
 }
@@ -1016,7 +1016,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 				}
 			}
 			if len(addrs) > 0 {
-				if raws, _, _, fErr := e.fetchAccounts(ctx, c, walletID, addrs); fErr == nil {
+				if raws, _, _, fErr := e.fetchAccountsChunked(ctx, c, walletID, addrs); fErr == nil {
 					for idx, raw := range raws {
 						if idx < len(keys) && len(raw) == onchain.WENMiningSpacePage {
 							if dec, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
@@ -1130,7 +1130,7 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 
 	if strings.TrimSpace(req.SaltHex) == "" && len(req.Items) == 0 && req.RoundSlot > 0 {
 		if !req.DryRunPreview && !e.fixture {
-			e.invalidateRPCCache(c)
+			e.invalidateRPCCacheScoped(c, req.WalletID, false)
 		}
 		plan, pErr := e.buildGroupedRevealRequests(ctx, req.WalletID, c, req.RoundSlot)
 		if pErr != nil {
@@ -1262,7 +1262,7 @@ func (e *Engine) submitRevealBatchWithJobs(ctx context.Context, c string, bind c
 		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, it.EntryRow, 0, confirmedReveal, false, "reveal", &sel, "", 0, 0, 0, "", entry.TxSignature, entry.State)
 	}
 	e.advanceClusterSlotFloorFromObserved(c)
-	e.invalidateRPCCache(c)
+	e.invalidateRPCCacheScoped(c, req.WalletID, !req.Autonomous)
 	e.publish(MiningEvent{Event: "reveal.submitted", Cluster: c, RoundSlot: req.RoundSlot})
 	return rev, &entry, nil
 }

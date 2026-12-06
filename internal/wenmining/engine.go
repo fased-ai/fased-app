@@ -110,12 +110,14 @@ type Engine struct {
 	keeperFailBackoff   map[string]keeperOpBackoff
 	keeperVolState      map[string]VolatilityRegimeState
 
-	wsMu             sync.Mutex
-	wsGen            uint64
-	wsCancels        map[string]wsWatcherHandle
-	wsHealthyUntil   map[string]int64
-	wsDebounceTimers map[string]*time.Timer
-	wsWG             sync.WaitGroup
+	wsMu                sync.Mutex
+	wsGen               uint64
+	wsCancels           map[string]wsWatcherHandle
+	wsHealthyUntil      map[string]int64
+	wsDebounceTimers    map[string]*time.Timer
+	wsDebounceFirstAt   map[string]time.Time
+	wsLastInvalidatedAt map[string]time.Time
+	wsWG                sync.WaitGroup
 
 	newsMu    sync.Mutex
 	newsShock *NewsShockState
@@ -288,6 +290,44 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (cluster, wallet_id, round_slot)
 );
+CREATE TABLE IF NOT EXISTS mining_settled_entries (
+	cluster TEXT NOT NULL,
+	program_id TEXT NOT NULL,
+	ledger_id TEXT NOT NULL,
+	wallet_id TEXT NOT NULL,
+	round_slot INTEGER NOT NULL,
+	shard_id INTEGER NOT NULL,
+	page INTEGER NOT NULL,
+	entry_row INTEGER NOT NULL,
+	selection INTEGER NOT NULL DEFAULT 2,
+	winning_range INTEGER NOT NULL DEFAULT -1,
+	exact INTEGER NOT NULL DEFAULT 0,
+	revealed INTEGER NOT NULL DEFAULT 0,
+	is_bootstrap INTEGER NOT NULL DEFAULT 0,
+	amount_lamports INTEGER NOT NULL DEFAULT 0,
+	sol_lamports INTEGER NOT NULL DEFAULT 0,
+	sat_awarded_atoms INTEGER NOT NULL DEFAULT 0,
+	sat_claimed_atoms INTEGER NOT NULL DEFAULT 0,
+	btc_awarded_atoms INTEGER NOT NULL DEFAULT 0,
+	escape_sol_lamports INTEGER NOT NULL DEFAULT 0,
+	nonce INTEGER NOT NULL DEFAULT 0,
+	session_ref INTEGER NOT NULL DEFAULT 0,
+	return_to_budget INTEGER NOT NULL DEFAULT 0,
+	has_lp_contribution INTEGER NOT NULL DEFAULT 0,
+	lp_reclaimed INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (cluster, program_id, ledger_id, wallet_id, round_slot, shard_id, page, entry_row)
+);
+CREATE INDEX IF NOT EXISTS idx_mining_settled_entries_wallet
+	ON mining_settled_entries (cluster, program_id, ledger_id, wallet_id, round_slot DESC);
+CREATE TABLE IF NOT EXISTS fcod_verified_buybacks (
+	cluster TEXT NOT NULL,
+	program_id TEXT NOT NULL,
+	tx_signature TEXT NOT NULL,
+	verified INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (cluster, program_id, tx_signature)
+);
 CREATE TABLE IF NOT EXISTS mining_settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL,
@@ -419,6 +459,8 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		wsCancels:            make(map[string]wsWatcherHandle),
 		wsHealthyUntil:       make(map[string]int64),
 		wsDebounceTimers:     make(map[string]*time.Timer),
+		wsDebounceFirstAt:    make(map[string]time.Time),
+		wsLastInvalidatedAt:  make(map[string]time.Time),
 		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),
 		lastSweepCheckAt:     make(map[string]int64),
@@ -707,7 +749,7 @@ func (e *Engine) resolveOracleExpectedPubkeys(ctx context.Context, bind clusterB
 		}
 	}
 	if !e.fixture {
-		snap := e.readSnapshot(ctx, bind.Cluster, "")
+		snap := e.readGlobalOnlySnapshot(ctx, bind.Cluster)
 		if snap.Runtime != nil && strings.TrimSpace(snap.Runtime.Recorders[0]) != "" {
 			return append([]string(nil), snap.Runtime.Recorders[:]...)
 		}

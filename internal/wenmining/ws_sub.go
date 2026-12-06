@@ -155,6 +155,8 @@ func (e *Engine) stopWSWatcher() {
 		}
 		delete(e.wsDebounceTimers, k)
 	}
+	clear(e.wsDebounceFirstAt)
+	clear(e.wsLastInvalidatedAt)
 	clear(e.wsHealthyUntil)
 	e.cacheMu.Unlock()
 	for _, cancel := range cancels {
@@ -181,22 +183,64 @@ func (e *Engine) clearWSHealthy(cluster string) {
 	e.cacheMu.Unlock()
 }
 
+const (
+	wsInvalidationDebounceDelay = 3000 * time.Millisecond
+	wsGlobalInvalidationMinGap  = 12 * time.Second
+)
+
 func (e *Engine) scheduleWSInvalidation(cluster string) {
 	c := normalizeCluster(cluster)
+	now := e.now().UTC()
 	e.cacheMu.Lock()
 	if e.wsDebounceTimers == nil {
 		e.wsDebounceTimers = make(map[string]*time.Timer)
 	}
-	if prev, ok := e.wsDebounceTimers[c]; ok && prev != nil {
+	if e.wsDebounceFirstAt == nil {
+		e.wsDebounceFirstAt = make(map[string]time.Time)
+	}
+	if e.wsLastInvalidatedAt == nil {
+		e.wsLastInvalidatedAt = make(map[string]time.Time)
+	}
+	prev := e.wsDebounceTimers[c]
+	lastAt := e.wsLastInvalidatedAt[c]
+	delay := wsInvalidationDebounceDelay
+	if !lastAt.IsZero() {
+		if elapsed := now.Sub(lastAt); elapsed >= 0 && elapsed < wsGlobalInvalidationMinGap {
+			// Inside cooldown window: keep an already-scheduled trailing-edge timer instead of thrashing
+			// globalCache on every third-party Mainnet commit.
+			if prev != nil {
+				e.cacheMu.Unlock()
+				return
+			}
+			if rem := wsGlobalInvalidationMinGap - elapsed; rem > delay {
+				delay = rem
+			}
+		}
+	}
+	firstAt := e.wsDebounceFirstAt[c]
+	if prev != nil {
+		// Prevent continuous bursts from starving invalidation past wsGlobalInvalidationMinGap.
+		if !firstAt.IsZero() && now.Sub(firstAt) >= wsGlobalInvalidationMinGap-wsInvalidationDebounceDelay {
+			e.cacheMu.Unlock()
+			return
+		}
 		prev.Stop()
+	} else {
+		e.wsDebounceFirstAt[c] = now
 	}
 	var gen *time.Timer
-	gen = time.AfterFunc(3000*time.Millisecond, func() {
+	gen = time.AfterFunc(delay, func() {
+		firedAt := e.now().UTC()
 		e.cacheMu.Lock()
 		cur := e.wsDebounceTimers[c]
 		if cur == gen {
 			delete(e.wsDebounceTimers, c)
+			delete(e.wsDebounceFirstAt, c)
 		}
+		if e.wsLastInvalidatedAt == nil {
+			e.wsLastInvalidatedAt = make(map[string]time.Time)
+		}
+		e.wsLastInvalidatedAt[c] = firedAt
 		e.cacheMu.Unlock()
 		e.invalidateGlobalRPCCache(c)
 	})

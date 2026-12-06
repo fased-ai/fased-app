@@ -399,14 +399,12 @@ func BPFLoaderProgramDataPDA(programID string) (string, error) {
 	return addr, err
 }
 
-// VerifyBPFLoaderProgramDataPrefix validates BPF Loader Upgradeable account state,
-// upgrade authority, zero-padded executable ELF prefix [45 : 45+expectedBytes] SHA-256,
-// and trailing zero bytes. When expectedBytes <= 0, hashes the full data[45:] slice.
-func VerifyBPFLoaderProgramDataPrefix(
+// VerifyBPFLoaderProgramDataHeader validates the BPF Loader Upgradeable program account
+// pointer, owners, 45-byte ProgramData header discriminator, and upgrade authority policy,
+// returning (deploymentSlot, upgradeAuthority, nil). Safe to use with dataSlice(0, 45).
+func VerifyBPFLoaderProgramDataHeader(
 	programID string,
-	progAcctOwner, progAcctData, progDataAcctOwner, progDataAcctData []byte,
-	expectedBytes int,
-	expectedSHA256 string,
+	progAcctOwner, progAcctData, progDataAcctOwner, progDataHeader []byte,
 	allowedAuthorities []string,
 	allowImmutable bool,
 ) (uint64, string, error) {
@@ -422,11 +420,11 @@ func VerifyBPFLoaderProgramDataPrefix(
 	if len(progAcctData) != 36 || binary.LittleEndian.Uint32(progAcctData[:4]) != 2 || !bytes.Equal(progAcctData[4:36], expectedDataKey) {
 		return 0, "", errors.New("BPF loader program account pointer mismatch")
 	}
-	if len(progDataAcctData) <= 45 || len(progDataAcctData) > 10*1024*1024 || binary.LittleEndian.Uint32(progDataAcctData[:4]) != 3 {
+	if len(progDataHeader) < 45 || binary.LittleEndian.Uint32(progDataHeader[:4]) != 3 {
 		return 0, "", errors.New("BPF loader programdata account invalid")
 	}
-	deploymentSlot := binary.LittleEndian.Uint64(progDataAcctData[4:12])
-	hasAuth := progDataAcctData[12]
+	deploymentSlot := binary.LittleEndian.Uint64(progDataHeader[4:12])
+	hasAuth := progDataHeader[12]
 	upgradeAuthority := ""
 	switch hasAuth {
 	case 0:
@@ -434,7 +432,7 @@ func VerifyBPFLoaderProgramDataPrefix(
 			return 0, "", errors.New("immutable BPF program forbidden by policy")
 		}
 	case 1:
-		upgradeAuthority = Base58(progDataAcctData[13:45])
+		upgradeAuthority = Base58(progDataHeader[13:45])
 		if len(allowedAuthorities) > 0 {
 			matched := false
 			for _, a := range allowedAuthorities {
@@ -449,6 +447,30 @@ func VerifyBPFLoaderProgramDataPrefix(
 		}
 	default:
 		return 0, "", fmt.Errorf("invalid BPF upgrade authority option byte %d", hasAuth)
+	}
+	return deploymentSlot, upgradeAuthority, nil
+}
+
+// VerifyBPFLoaderProgramDataPrefix validates BPF Loader Upgradeable account state,
+// upgrade authority, zero-padded executable ELF prefix [45 : 45+expectedBytes] SHA-256,
+// and trailing zero bytes. When expectedBytes <= 0, hashes the full data[45:] slice.
+func VerifyBPFLoaderProgramDataPrefix(
+	programID string,
+	progAcctOwner, progAcctData, progDataAcctOwner, progDataAcctData []byte,
+	expectedBytes int,
+	expectedSHA256 string,
+	allowedAuthorities []string,
+	allowImmutable bool,
+) (uint64, string, error) {
+	if len(progDataAcctData) <= 45 || len(progDataAcctData) > 10*1024*1024 {
+		return 0, "", errors.New("BPF loader programdata account invalid")
+	}
+	deploymentSlot, upgradeAuthority, err := VerifyBPFLoaderProgramDataHeader(
+		programID, progAcctOwner, progAcctData, progDataAcctOwner, progDataAcctData[:45],
+		allowedAuthorities, allowImmutable,
+	)
+	if err != nil {
+		return 0, "", err
 	}
 	elfSlice := progDataAcctData[45:]
 	if expectedBytes > 0 {

@@ -81,7 +81,8 @@ type Service struct {
 	authConsecFails   int
 	authLockUntil     time.Time
 	bpfVerifiedMu     sync.Mutex
-	bpfVerified       map[string]int64
+	bpfVerified       map[string]bpfVerifiedRecord
+	bpfVerifyFlight   callFlight[struct{}]
 	vaultLocked       bool
 	vaultLockedAt     int64
 	vaultLockedReason string
@@ -325,7 +326,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 		rpcRT:             newRPCRuntime(cfg.OnRPCUsage, cfg.CheckRPCQuota),
 		ownerProofs:       make(map[string]ownerProofEntry),
 		passkeyChallenges: make(map[string]passkeyChallengeEntry),
-		bpfVerified:       make(map[string]int64),
+		bpfVerified:       make(map[string]bpfVerifiedRecord),
 		kdfSlots:          make(chan struct{}, 2),
 		idleLockAfter:     cfg.IdleLockTimeout,
 		idleResetCh:       make(chan struct{}, 1),

@@ -548,7 +548,7 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 			if unrevealed > 0 {
 				if round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= revealWindowStartRemSec {
 					if !e.fixture {
-						e.invalidateRPCCache(c)
+						e.invalidateRPCCacheScoped(c, wid, false)
 					}
 					plan, pErr := e.buildGroupedRevealRequests(ctx, wid, c, round.RoundSlot)
 					if pErr != nil {
@@ -608,7 +608,9 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 		}
 
 		// 4. Close open spent nonces to recover SOL rent.
-		e.invalidateRPCCache(c)
+		if len(claimedEntries) > 0 {
+			e.invalidateRPCCacheScoped(c, wid, false)
+		}
 		settledItems, _ := e.ListSettledItemsForCluster(ctx, c, wid)
 		seenNonces := make(map[string]bool)
 		closedNonces := 0
@@ -653,7 +655,7 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 		}
 	}
 
-	e.invalidateRPCCache(c)
+	e.invalidateRPCCacheScoped(c, req.WalletID, true)
 	preflight, pErr := e.PreflightStop(ctx, c, req.WalletID)
 	if pErr != nil {
 		return ReconcileStopResult{Actions: actions}, pErr
@@ -732,6 +734,7 @@ func (e *Engine) maybeFinalizeAutoDrain(ctx context.Context, fallbackCluster str
 		drainCluster = normalizeCluster(nonEmptyStr(fallbackCluster, "devnet"))
 	}
 	var errMsg string
+	didUnwind := false
 	if e.isStoppingIncludeStaking() {
 		var wallets []custody.WalletPublic
 		if strings.TrimSpace(drainWalletID) != "" {
@@ -743,13 +746,18 @@ func (e *Engine) maybeFinalizeAutoDrain(ctx context.Context, fallbackCluster str
 		}
 		for _, w := range wallets {
 			for _, act := range e.unwindStakingForStop(ctx, drainCluster, w) {
+				if act.Status == "done" {
+					didUnwind = true
+				}
 				if act.Status == "error" && errMsg == "" {
 					errMsg = act.Detail
 				}
 			}
 		}
 	}
-	e.invalidateRPCCache(drainCluster)
+	if didUnwind {
+		e.invalidateRPCCacheScoped(drainCluster, drainWalletID, false)
+	}
 	preflight, pErr := e.PreflightStop(ctx, drainCluster, drainWalletID)
 	if pErr != nil {
 		return false, "draining", pErr

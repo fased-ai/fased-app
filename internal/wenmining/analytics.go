@@ -134,7 +134,7 @@ func computeClaimableStakingBtcAtomsForPhase(st *onchain.WENMiningStakingStateAc
 // and bootstrap/graduation state.
 func (e *Engine) ProtocolStats(ctx context.Context, cluster string) (ProtocolStats, error) {
 	c := normalizeCluster(cluster)
-	snap := e.readSnapshot(ctx, c, "")
+	snap := e.readGlobalOnlySnapshot(ctx, c)
 	return e.protocolStatsFromSnapshot(ctx, c, snap)
 }
 
@@ -480,7 +480,7 @@ func (e *Engine) Leaderboard(ctx context.Context, cluster, rawWindow string) (Le
 	}
 	if len(settled) == 0 {
 		// Trigger one fresh on-chain snapshot + 144-round sync so first visit is immediately populated.
-		_ = e.readSnapshot(ctx, c, "")
+		_ = e.readGlobalOnlySnapshot(ctx, c)
 		settled, _ = e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 2000)
 	}
 	return buildLeaderboardFromSettledRounds(c, window, settled, nowSec, "onchain+ledger"), nil

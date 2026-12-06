@@ -8,9 +8,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +30,14 @@ func TestInvalidateGlobalRPCCachePreservesWalletAndRoundItems(t *testing.T) {
 	defer eng.Close()
 
 	eng.cacheMu.Lock()
-	eng.globalCache["devnet:k"] = cachedGlobalSnapshot{cluster: "devnet", fetchedAt: 100}
+	eng.globalCache["devnet:k"] = cachedGlobalSnapshot{
+		cluster:   "devnet",
+		fetchedAt: 100,
+		data: rpcSnapshot{
+			Runtime: &onchain.WENMiningRuntimeAccount{Epoch: 1795800000},
+			Round:   &onchain.WENMiningRoundAccount{Slot: 7, ShardCount: 3},
+		},
+	}
 	eng.revealedDepthCache["devnet:1:0"] = cachedRevealedDepth{fetchedAt: 100, hasData: true}
 	eng.walletCache["devnet:w1"] = cachedWalletOverlay{cluster: "devnet", walletID: "w1", fetchedAt: 100}
 	eng.roundItemsCache["devnet:w1"] = cachedRoundItems{cluster: "devnet", walletID: "w1", fetchedAt: 100}
@@ -37,14 +46,20 @@ func TestInvalidateGlobalRPCCachePreservesWalletAndRoundItems(t *testing.T) {
 	eng.invalidateGlobalRPCCache("devnet")
 
 	eng.cacheMu.RLock()
-	_, hasGlobal := eng.globalCache["devnet:k"]
+	glob, hasGlobal := eng.globalCache["devnet:k"]
 	_, hasDepth := eng.revealedDepthCache["devnet:1:0"]
 	_, hasWallet := eng.walletCache["devnet:w1"]
 	_, hasItems := eng.roundItemsCache["devnet:w1"]
 	eng.cacheMu.RUnlock()
 
-	if hasGlobal || hasDepth {
-		t.Fatalf("expected globalCache and revealedDepthCache to be cleared (global=%v depth=%v)", hasGlobal, hasDepth)
+	if !hasGlobal || glob.fetchedAt != 0 {
+		t.Fatalf("expected globalCache to expire in-place (has=%v fetchedAt=%d)", hasGlobal, glob.fetchedAt)
+	}
+	if glob.data.Runtime == nil || glob.data.Runtime.Epoch != 1795800000 || glob.data.Round == nil || glob.data.Round.ShardCount != 3 {
+		t.Fatalf("expected globalCache Runtime/ShardCount metadata preserved for prefetch folding")
+	}
+	if hasDepth {
+		t.Fatalf("expected revealedDepthCache to be cleared")
 	}
 	if !hasWallet || !hasItems {
 		t.Fatalf("expected walletCache and roundItemsCache to be preserved (wallet=%v items=%v)", hasWallet, hasItems)
@@ -520,5 +535,753 @@ VALUES ('devnet', ?, ?, ?, 3, ?, ?, '{}', ?)`, progID, ledgerID, sl, epoch, epoc
 	if diff := multiCalls.Load() - callsAfterFirst; diff != 1 {
 		t.Fatalf("expected single getMultipleAccounts batch when ShardCount=2 is cached, got %d calls", diff)
 	}
+
+	// Explicit invalidateRPCCacheScoped MUST keep Runtime & ShardCount=2 for 1-credit prefetch folding!
+	callsBeforeInv := multiCalls.Load()
+	eng.invalidateRPCCacheScoped("devnet", "", false)
+	snap3 := eng.readGlobalSnapshot(ctx, "devnet", "", bind)
+	if len(snap3.Shards) != 2 {
+		t.Fatalf("expected 2 shards after in-place invalidation, got %d", len(snap3.Shards))
+	}
+	if diff := multiCalls.Load() - callsBeforeInv; diff != 1 {
+		t.Fatalf("expected 1 getMultipleAccounts call after in-place invalidation, got %d", diff)
+	}
+
+	// readFreshRoundAndShards must also fold [rk, sh0, sh1] into 1 single call!
+	callsBeforeFresh := multiCalls.Load()
+	frk, fsh := eng.readFreshRoundAndShards(ctx, "devnet", "", progID, ledgerID, 6)
+	if frk == nil || len(fsh) != 2 {
+		t.Fatalf("expected readFreshRoundAndShards to decode Round + 2 shards, got round=%v shards=%d", frk != nil, len(fsh))
+	}
+	if diff := multiCalls.Load() - callsBeforeFresh; diff != 1 {
+		t.Fatalf("expected readFreshRoundAndShards to fold into 1 call, got %d", diff)
+	}
 	_ = binary.LittleEndian
+}
+
+func TestInvalidateRPCCacheScopedIsolatesWalletsAndSuppressesWake(t *testing.T) {
+	t.Parallel()
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	eng.cacheMu.Lock()
+	eng.globalCache["devnet:k"] = cachedGlobalSnapshot{
+		cluster:   "devnet",
+		fetchedAt: 500,
+		data:      rpcSnapshot{Runtime: &onchain.WENMiningRuntimeAccount{Epoch: 42}},
+	}
+	eng.walletCache["devnet:w1"] = cachedWalletOverlay{cluster: "devnet", walletID: "w1", fetchedAt: 500}
+	eng.walletCache["devnet:w2"] = cachedWalletOverlay{cluster: "devnet", walletID: "w2", fetchedAt: 500}
+	eng.roundItemsCache["devnet:w1"] = cachedRoundItems{cluster: "devnet", walletID: "w1", fetchedAt: 500}
+	eng.roundItemsCache["devnet:w2"] = cachedRoundItems{cluster: "devnet", walletID: "w2", fetchedAt: 500}
+	eng.cacheMu.Unlock()
+
+	eng.invalidateRPCCacheScoped("devnet", "w1", false)
+
+	eng.cacheMu.RLock()
+	glob, hasGlob := eng.globalCache["devnet:k"]
+	_, hasW1 := eng.walletCache["devnet:w1"]
+	_, hasW2 := eng.walletCache["devnet:w2"]
+	_, hasI1 := eng.roundItemsCache["devnet:w1"]
+	_, hasI2 := eng.roundItemsCache["devnet:w2"]
+	eng.cacheMu.RUnlock()
+
+	if !hasGlob || glob.fetchedAt != 0 || glob.data.Runtime == nil || glob.data.Runtime.Epoch != 42 {
+		t.Fatalf("expected globalCache expired in-place with Runtime preserved")
+	}
+	if hasW1 || hasI1 {
+		t.Fatalf("expected w1 walletCache & roundItemsCache cleared (w=%v i=%v)", hasW1, hasI1)
+	}
+	if !hasW2 || !hasI2 {
+		t.Fatalf("expected w2 walletCache & roundItemsCache preserved (w=%v i=%v)", hasW2, hasI2)
+	}
+	select {
+	case <-eng.keeperWakeCh:
+		t.Fatalf("expected wake=false NOT to send onto keeperWakeCh")
+	default:
+	}
+
+	eng.invalidateRPCCacheScoped("devnet", "w2", true)
+	select {
+	case <-eng.keeperWakeCh:
+	default:
+		t.Fatalf("expected wake=true to enqueue keeperWakeCh")
+	}
+}
+
+func TestMaybeFinalizeAutoDrainDoesNotSpinWakeKeeper(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Seed an active session so PreflightStop reports CanStopCompletely=false while stopping=true.
+	if _, err := eng.db.ExecContext(ctx, `
+INSERT INTO mining_sessions (id, wallet_id, wallet_handle, cluster, strategy_id, mode, status, payload_json, created_at, updated_at)
+VALUES ('drain-sess-1', 'w1', 'miner-1', 'devnet', 'balanced', 'multi_round', 'active', '{}', 1795800000, 1795800000)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = eng.writeSetting(ctx, settingMiningStopping, "true")
+	_ = eng.writeSetting(ctx, settingStoppingCluster, "devnet")
+	_ = eng.writeSetting(ctx, settingStoppingWalletID, "w1")
+	_ = eng.writeSetting(ctx, settingStoppingIncludeStaking, "false")
+	// Drain any prior wake signal.
+	select {
+	case <-eng.keeperWakeCh:
+	default:
+	}
+
+	finalized, summary, dErr := eng.maybeFinalizeAutoDrain(ctx, "devnet")
+	if dErr != nil || finalized || summary == "" {
+		t.Fatalf("expected draining non-finalized result, got finalized=%v summary=%q err=%v", finalized, summary, dErr)
+	}
+	select {
+	case <-eng.keeperWakeCh:
+		t.Fatalf("maybeFinalizeAutoDrain must NEVER wake keeperWakeCh (would cause 0ms spin-loop)")
+	default:
+	}
+}
+
+func TestScheduleWSInvalidationEnforcesMinGap(t *testing.T) {
+	t.Parallel()
+	nowBase := time.Unix(1_795_800_000, 0).UTC()
+	eng, err := NewEngine(Config{
+		DataDir: t.TempDir(),
+		Now:     func() time.Time { return nowBase },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Simulate an invalidation that just happened 2 seconds ago (inside 12s cooldown gap).
+	eng.cacheMu.Lock()
+	eng.wsLastInvalidatedAt["devnet"] = nowBase.Add(-2 * time.Second)
+	eng.globalCache["devnet:p:l"] = cachedGlobalSnapshot{cluster: "devnet", fetchedAt: nowBase.Unix()}
+	eng.cacheMu.Unlock()
+
+	eng.scheduleWSInvalidation("devnet")
+	eng.cacheMu.RLock()
+	firstTimer := eng.wsDebounceTimers["devnet"]
+	eng.cacheMu.RUnlock()
+	if firstTimer == nil {
+		t.Fatalf("expected trailing-edge cooldown timer to be scheduled")
+	}
+
+	// Second notification inside cooldown must preserve the existing trailing-edge timer (no reset/starvation).
+	eng.scheduleWSInvalidation("devnet")
+	eng.cacheMu.RLock()
+	secondTimer := eng.wsDebounceTimers["devnet"]
+	entry := eng.globalCache["devnet:p:l"]
+	eng.cacheMu.RUnlock()
+	if secondTimer != firstTimer {
+		t.Fatalf("expected second WS notification during cooldown to reuse pending trailing-edge timer")
+	}
+	if entry.fetchedAt == 0 {
+		t.Fatalf("expected globalCache to stay warm during 12s cooldown window")
+	}
+}
+
+func TestReadGlobalOnlySnapshotSkipsWalletOverlay(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	epoch := int64(1795800000)
+	curNow := epoch + 5*600 + 100
+	progID := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	mintID, _ := onchain.WENMiningMintPDA(progID, ledgerID)
+	btcMint := onchain.WENMiningDevnetBTCMint
+	rtAddr, _ := onchain.WENMiningRuntimePDA(progID, ledgerID)
+	stAddr, _ := onchain.WENMiningStakingStatePDA(progID, ledgerID)
+	trAddr, _ := onchain.WENMiningTreasuryStatePDA(progID, ledgerID)
+
+	var walletPub string
+	var walletAddrFetches atomic.Int32
+	transport := testRT(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var res any
+		switch req.Method {
+		case "getGenesisHash":
+			res = custody.SolanaDevnetGenesis
+		case "getMultipleAccounts":
+			var addrs []string
+			_ = json.Unmarshal(req.Params[0], &addrs)
+			vals := make([]any, 0, len(addrs))
+			for _, a := range addrs {
+				if walletPub != "" && a == walletPub {
+					walletAddrFetches.Add(1)
+				}
+				var acct []byte
+				owner := progID
+				switch a {
+				case progID:
+					acct = []byte{2, 0, 0, 0}
+					owner = onchain.BPFLoaderUpgradeableID
+				case rtAddr:
+					acct = buildTestRuntimeFrame(ledgerID, mintID, btcMint, epoch, 1)
+				case stAddr:
+					acct = buildTestStakingFrame(ledgerID)
+				case trAddr:
+					acct = buildTestTreasuryFrame(ledgerID, 55_000, 12_500_000_000)
+				}
+				if acct == nil {
+					vals = append(vals, nil)
+				} else {
+					vals = append(vals, map[string]any{
+						"owner":    owner,
+						"lamports": 1_000_000,
+						"data":     []string{base64.StdEncoding.EncodeToString(acct), "base64"},
+					})
+				}
+			}
+			res = map[string]any{"context": map[string]any{"slot": 777}, "value": vals}
+		}
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	})
+
+	custSvc, err := custody.NewService(custody.Config{
+		DataDir:      t.TempDir(),
+		FastKDF:      true,
+		RPCTransport: transport,
+		Now:          func() time.Time { return time.Unix(curNow, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+	w, err := custSvc.CreateNativeWallet(ctx, "Global Test Miner", custody.RoleMining, "https://devnet.helius.test/?api-key=secret-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletPub = w.PublicKey
+
+	eng, err := NewEngine(Config{
+		DataDir:              t.TempDir(),
+		Custody:              custSvc,
+		ManifestSyncInterval: time.Hour,
+		Now:                  func() time.Time { return time.Unix(curNow, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	_ = eng.CurrentRound(ctx, "devnet")
+	_, _ = eng.ProtocolStats(ctx, "devnet")
+	if walletAddrFetches.Load() != 0 {
+		t.Fatalf("expected CurrentRound/ProtocolStats to skip readWalletOverlay, got %d wallet pubkey fetches", walletAddrFetches.Load())
+	}
+
+	_ = eng.readSnapshot(ctx, "devnet", w.ID)
+	if walletAddrFetches.Load() == 0 {
+		t.Fatalf("expected explicit readSnapshot(walletID) to read wallet overlay")
+	}
+}
+
+func TestListRoundItemsReusesLiveRaceRoundAndCachesBootstrapVesting(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	epoch := int64(1795800000)
+	graduatedAt := epoch + 10*600
+	var curNow atomic.Int64
+	curNow.Store(graduatedAt + 5*86400) // 5 days into 30-day bootstrap vesting
+	curSlot, _ := deriveWENMiningSlot(curNow.Load(), &onchain.WENMiningRuntimeAccount{Epoch: epoch})
+
+	progID := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	mintID, _ := onchain.WENMiningMintPDA(progID, ledgerID)
+	btcMint := onchain.WENMiningDevnetBTCMint
+
+	bootSlot := uint64(5)
+	bootRkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, bootSlot)
+	bootPageAddr, _ := onchain.WENMiningShardPagePDA(progID, bootRkAddr, 0, 0)
+	prevSlot := curSlot - 1
+	prevRkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, prevSlot)
+
+	bootRkBytes := buildTestRoundFrame(ledgerID, bootSlot, epoch+4*600, 3, 1_000_000_000, 10_000_000_000, 0, 0, 6_000_000, 6_001_000)
+	// Set OriginalPhase = 0 (bootstrap) at body offset 81 (frame header is 12 bytes).
+	bootRkBytes[12+81] = 0
+	decBoot, err := onchain.DecodeWENMiningRound(bootRkBytes)
+	if err != nil || decBoot.OriginalPhase != 0 {
+		t.Fatalf("failed to build bootstrap round frame: origPhase=%d err=%v", decBoot.OriginalPhase, err)
+	}
+
+	var walletPub string
+	var bootPageFetches atomic.Int32
+	var prevRkFetches atomic.Int32
+	transport := testRT(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var res any
+		switch req.Method {
+		case "getGenesisHash":
+			res = custody.SolanaDevnetGenesis
+		case "getMultipleAccounts":
+			var addrs []string
+			_ = json.Unmarshal(req.Params[0], &addrs)
+			vals := make([]any, 0, len(addrs))
+			for _, a := range addrs {
+				var acct []byte
+				switch a {
+				case bootRkAddr:
+					acct = bootRkBytes
+				case bootPageAddr:
+					bootPageFetches.Add(1)
+					acct = buildTestPageFrame(ledgerID, bootRkAddr, walletPub, bootSlot, 1, 100_000_000, 90_000_000, 10_000_000_000)
+				case prevRkAddr:
+					prevRkFetches.Add(1)
+				}
+				if acct == nil {
+					vals = append(vals, nil)
+				} else {
+					vals = append(vals, map[string]any{
+						"owner":    progID,
+						"lamports": 1_000_000,
+						"data":     []string{base64.StdEncoding.EncodeToString(acct), "base64"},
+					})
+				}
+			}
+			res = map[string]any{"context": map[string]any{"slot": 900}, "value": vals}
+		}
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	})
+
+	custSvc, err := custody.NewService(custody.Config{
+		DataDir:      t.TempDir(),
+		FastKDF:      true,
+		RPCTransport: transport,
+		Now:          func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+	w, err := custSvc.CreateNativeWallet(ctx, "Bootstrap Miner", custody.RoleMining, "https://devnet.helius.test/?api-key=secret-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletPub = w.PublicKey
+
+	eng, err := NewEngine(Config{
+		DataDir:              t.TempDir(),
+		Custody:              custSvc,
+		ManifestSyncInterval: time.Hour,
+		Now:                  func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Seed local bootstrap commit with SOL+BTC claimed & nonce closed, only SAT vesting pending.
+	if _, err := eng.db.ExecContext(ctx, `
+INSERT INTO mining_entries (id, wallet_id, cluster, round_slot, shard_id, page, entry_row, kind, selection, amount_sol, nonce, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed, status, created_at)
+VALUES ('boot-1', ?, 'devnet', ?, 0, 0, 0, 'commit', 2, 0.1, 1, 1, 1, 0, 1, 1, 'confirmed', ?)`, w.ID, int64(bootSlot), epoch); err != nil {
+		t.Fatal(err)
+	}
+
+	seedWarmGlobal := func(now int64) {
+		gKey := "devnet:" + progID + ":" + ledgerID
+		eng.cacheMu.Lock()
+		eng.globalCache[gKey] = cachedGlobalSnapshot{
+			cluster:   "devnet",
+			fetchedAt: now,
+			data: rpcSnapshot{
+				Source:    "devnet-rpc",
+				ProgramID: progID,
+				LedgerID:  ledgerID,
+				Mint:      mintID,
+				BTCMint:   btcMint,
+				RoundSlot: curSlot,
+				Runtime: &onchain.WENMiningRuntimeAccount{
+					Epoch:           epoch,
+					Phase:           1,
+					GraduatedAt:     graduatedAt,
+					VestingDuration: onchain.WENMiningBootstrapVestingSec,
+					TGEBps:          onchain.WENMiningDefaultTGEBps,
+				},
+				LiveRaceRound: &onchain.WENMiningRoundAccount{
+					Slot:  prevSlot,
+					Start: now - 650,
+					Stage: 1, // still observing (< 3)
+				},
+			},
+		}
+		eng.walletCache["devnet:"+w.ID+":"+progID+":"+ledgerID] = cachedWalletOverlay{
+			cluster:   "devnet",
+			walletID:  w.ID,
+			fetchedAt: now,
+		}
+		eng.cacheMu.Unlock()
+	}
+
+	// 1. First read fetches bootstrap Round+Page once, persists mining_settled_entries, and skips fetching prevSlot (LiveRaceRound reused!).
+	seedWarmGlobal(curNow.Load())
+	items1, err := eng.ListClaimableItemsForCluster(ctx, "devnet", w.ID)
+	if err != nil || len(items1) != 1 {
+		t.Fatalf("first ListClaimableItemsForCluster: len=%d err=%v", len(items1), err)
+	}
+	if bootPageFetches.Load() != 1 {
+		t.Fatalf("expected 1 initial bootstrap page fetch, got %d", bootPageFetches.Load())
+	}
+	if prevRkFetches.Load() != 0 {
+		t.Fatalf("expected snap.LiveRaceRound to prevent fetching slot-1, got %d fetches", prevRkFetches.Load())
+	}
+	v1 := items1[0].VestedAtoms
+
+	// 2. Advance +1 hour (within 6h bootstrap cache TTL) and clear roundItemsCache -> 0 bootstrap RPC fetches, vested SAT grows locally!
+	curNow.Add(3600)
+	seedWarmGlobal(curNow.Load())
+	eng.cacheMu.Lock()
+	clear(eng.roundItemsCache)
+	eng.cacheMu.Unlock()
+
+	items2, err := eng.ListClaimableItemsForCluster(ctx, "devnet", w.ID)
+	if err != nil || len(items2) != 1 {
+		t.Fatalf("second ListClaimableItemsForCluster: len=%d err=%v", len(items2), err)
+	}
+	if bootPageFetches.Load() != 1 {
+		t.Fatalf("expected 0 repeat RPC fetches for cached bootstrap vesting entry, got %d total", bootPageFetches.Load())
+	}
+	if items2[0].VestedAtoms <= v1 {
+		t.Fatalf("expected locally computed vested SAT to increase over time (%d -> %d)", v1, items2[0].VestedAtoms)
+	}
+
+	// 3. Invalidating the cached bootstrap entry (as SubmitClaim claim_sat does) forces a fresh RPC read.
+	eng.deleteSettledBootstrapEntry(ctx, "devnet", w.ID, bootSlot, 0, 0, 0)
+	eng.cacheMu.Lock()
+	clear(eng.roundItemsCache)
+	eng.cacheMu.Unlock()
+	if _, err := eng.ListClaimableItemsForCluster(ctx, "devnet", w.ID); err != nil {
+		t.Fatalf("third ListClaimableItemsForCluster: %v", err)
+	}
+	if bootPageFetches.Load() != 2 {
+		t.Fatalf("expected deleted bootstrap entry to re-fetch page once, got %d", bootPageFetches.Load())
+	}
+}
+
+func TestSubmitClaimSkipsGetTransactionWhenPreClaimHasExactPayout(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	progID := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	var getTxCalls atomic.Int32
+	fakeSig := "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
+	blockhash := "11111111111111111111111111111111"
+
+	var walletPub string
+	transport := testRT(func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var res any
+		switch req.Method {
+		case "getGenesisHash":
+			res = custody.SolanaDevnetGenesis
+		case "getLatestBlockhash":
+			res = map[string]any{"value": map[string]any{"blockhash": blockhash, "lastValidBlockHeight": 999999}}
+		case "simulateTransaction":
+			res = map[string]any{"value": map[string]any{"err": nil, "unitsConsumed": 25000}}
+		case "sendTransaction":
+			res = fakeSig
+		case "getSignatureStatuses":
+			res = map[string]any{"value": []any{map[string]any{"confirmationStatus": "confirmed", "err": nil}}}
+		case "getTransaction":
+			getTxCalls.Add(1)
+			res = map[string]any{
+				"slot": 1234,
+				"transaction": map[string]any{
+					"message": map[string]any{
+						"accountKeys": []any{walletPub},
+					},
+				},
+				"meta": map[string]any{
+					"err":               nil,
+					"fee":               5000,
+					"preBalances":       []uint64{1_000_000_000},
+					"postBalances":      []uint64{1_049_995_000},
+					"preTokenBalances":  []any{},
+					"postTokenBalances": []any{},
+				},
+			}
+		case "getMultipleAccounts":
+			res = map[string]any{"context": map[string]any{"slot": 1234}, "value": []any{}}
+		}
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	})
+
+	custSvc, err := custody.NewService(custody.Config{
+		DataDir:      t.TempDir(),
+		FastKDF:      true,
+		RPCTransport: transport,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+
+	w, err := custSvc.CreateNativeWallet(ctx, "Claim Skip Miner", custody.RoleMining, "https://devnet.helius.test/?api-key=secret-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletPub = w.PublicKey
+	pol := w.Policy
+	pol.ApprovalMode = custody.ApprovalBoundedAuto
+	pol.Operations = []string{custody.MiningOpClaim}
+	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, progID}
+	pol.SOLCap = custody.AssetCap{MaxPerTxRaw: 1_000_000_000, MaxDailyRaw: 5_000_000_000}
+	pol.Mining = &custody.MiningPolicy{
+		Cluster:   "devnet",
+		ProgramID: progID,
+		LedgerID:  ledgerID,
+		AutoClaim: true,
+	}
+	if _, err := custSvc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	eng, err := NewEngine(Config{
+		DataDir:              t.TempDir(),
+		Custody:              custSvc,
+		ManifestSyncInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// 1. With preClaimItems containing exact payout for row 0 -> MUST skip 10-credit getTransaction!
+	pre := []ClaimableRoundItem{{
+		RoundSlot:   42,
+		ShardID:     0,
+		Page:        0,
+		EntryRow:    0,
+		EntriesMask: 1,
+		SolLamports: 90_000_000,
+	}}
+	if _, _, err := eng.SubmitClaim(ctx, ClaimRequest{
+		WalletID:      w.ID,
+		Cluster:       "devnet",
+		Asset:         "sol",
+		RoundSlot:     42,
+		ShardID:       0,
+		Page:          0,
+		EntryRow:      0,
+		EntriesMask:   1,
+		Autonomous:    true,
+		preClaimItems: pre,
+	}); err != nil {
+		t.Fatalf("SubmitClaim with preClaimItems failed: %v", err)
+	}
+	if getTxCalls.Load() != 0 {
+		t.Fatalf("expected 0 getTransaction calls when preClaimItems has exact payout, got %d", getTxCalls.Load())
+	}
+
+	// 2. Without preClaimItems (empty fallback) -> MUST fall back to getTransaction once!
+	if _, _, err := eng.SubmitClaim(ctx, ClaimRequest{
+		WalletID:    w.ID,
+		Cluster:     "devnet",
+		Asset:       "sol",
+		RoundSlot:   43,
+		ShardID:     0,
+		Page:        0,
+		EntryRow:    0,
+		EntriesMask: 1,
+		Autonomous:  true,
+	}); err != nil {
+		t.Fatalf("SubmitClaim fallback failed: %v", err)
+	}
+	if getTxCalls.Load() != 1 {
+		t.Fatalf("expected 1 fallback getTransaction call when preClaimItems is missing, got %d", getTxCalls.Load())
+	}
+}
+
+func TestFetchAccountsChunkedSplitsOver100Addresses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	var mu sync.Mutex
+	var batchSizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var addrs []string
+		_ = json.Unmarshal(req.Params[0], &addrs)
+		mu.Lock()
+		batchSizes = append(batchSizes, len(addrs))
+		mu.Unlock()
+		vals := make([]any, len(addrs))
+		for i, a := range addrs {
+			vals[i] = map[string]any{
+				"owner":    "11111111111111111111111111111111",
+				"lamports": uint64(i + 1),
+				"data":     []string{base64.StdEncoding.EncodeToString([]byte(a)), "base64"},
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"value": vals}})
+	}))
+	defer srv.Close()
+
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), DevnetRPCURL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	addrs := make([]string, 235)
+	for i := range addrs {
+		addrs[i] = fmt.Sprintf("addr-%03d", i)
+	}
+	raws, _, _, err := eng.fetchAccountsChunked(ctx, "devnet", "", addrs)
+	if err != nil {
+		t.Fatalf("fetchAccountsChunked: %v", err)
+	}
+	if len(batchSizes) != 3 || batchSizes[0] != 100 || batchSizes[1] != 100 || batchSizes[2] != 35 {
+		t.Fatalf("expected batch sizes [100 100 35], got %v", batchSizes)
+	}
+	if len(raws) != 235 || string(raws[0]) != "addr-000" || string(raws[234]) != "addr-234" {
+		t.Fatalf("expected preserved ordering across chunks (len=%d first=%q last=%q)", len(raws), string(raws[0]), string(raws[234]))
+	}
+}
+
+func TestFcodStakingStage0GateErrorCacheAndSQLitePersistence(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	progID := "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG"
+	vaultAddr := "DEWEH6Z8ft6oJ4nyD9HXXo8Ld7TkJVKyKGEY9HJ5H8hc"
+	var curNow atomic.Int64
+	curNow.Store(1_795_800_000)
+
+	var sigCalls atomic.Int32
+	var getTxCalls atomic.Int32
+	var anyCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		anyCalls.Add(1)
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "getSignaturesForAddress":
+			sigCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]any{"code": -32603, "message": "internal rpc error"}})
+		case "getTransaction":
+			getTxCalls.Add(1)
+			ixData := make([]byte, 9)
+			ixData[0] = onchain.FcodIxFundRewards
+			binary.LittleEndian.PutUint64(ixData[1:9], 5_000_000_000)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"result": map[string]any{
+					"transaction": map[string]any{
+						"message": map[string]any{
+							"instructions": []any{
+								map[string]any{
+									"programId": progID,
+									"accounts":  []string{"11111111111111111111111111111111", vaultAddr},
+									"data":      onchain.Base58(ixData),
+								},
+							},
+						},
+					},
+					"meta": map[string]any{"err": nil},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Stage-0 inactive engine must return Source="stopped" with 0 RPC calls.
+	dormant, err := NewEngine(Config{
+		DataDir:           t.TempDir(),
+		RequireActivation: true,
+		DevnetRPCURL:      srv.URL,
+		HTTPClient:        srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := dormant.GetFcodStakingState(ctx, "devnet", "")
+	dormant.Close()
+	if err != nil || st.Source != "stopped" || anyCalls.Load() != 0 {
+		t.Fatalf("expected Stage-0 gate stopped with 0 RPC calls, got source=%q calls=%d err=%v", st.Source, anyCalls.Load(), err)
+	}
+
+	// 2. Active engine caches getSignaturesForAddress errors for 120s and persists verified buyback signatures in SQLite.
+	sharedDir := t.TempDir()
+	eng1, err := NewEngine(Config{
+		DataDir:      sharedDir,
+		DevnetRPCURL: srv.URL,
+		HTTPClient:   srv.Client(),
+		Now:          func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng1.readFcodBuybacksOnChain(ctx, "devnet", "", progID, vaultAddr, 1)
+	callsAfterFirst := sigCalls.Load()
+	if callsAfterFirst == 0 {
+		t.Fatalf("expected initial getSignaturesForAddress RPC attempt")
+	}
+	eng1.readFcodBuybacksOnChain(ctx, "devnet", "", progID, vaultAddr, 1)
+	if sigCalls.Load() != callsAfterFirst {
+		t.Fatalf("expected getSignaturesForAddress error cached within 120s (got %d vs %d)", sigCalls.Load(), callsAfterFirst)
+	}
+	curNow.Add(121)
+	eng1.readFcodBuybacksOnChain(ctx, "devnet", "", progID, vaultAddr, 1)
+	if sigCalls.Load() <= callsAfterFirst {
+		t.Fatalf("expected getSignaturesForAddress retry after 120s error TTL (got %d vs %d)", sigCalls.Load(), callsAfterFirst)
+	}
+
+	if !eng1.verifyFcodFundRewardsTx(ctx, "devnet", progID, vaultAddr, "sig-buyback-1") {
+		t.Fatalf("expected valid fund_rewards tx to verify true")
+	}
+	if getTxCalls.Load() != 1 {
+		t.Fatalf("expected 1 getTransaction call on first verify, got %d", getTxCalls.Load())
+	}
+	eng1.Close()
+
+	// Re-open fresh Engine against the same SQLite DataDir -> must read persisted verification with 0 RPC calls!
+	eng2, err := NewEngine(Config{
+		DataDir:      sharedDir,
+		DevnetRPCURL: srv.URL,
+		HTTPClient:   srv.Client(),
+		Now:          func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng2.Close()
+	if !eng2.verifyFcodFundRewardsTx(ctx, "devnet", progID, vaultAddr, "sig-buyback-1") {
+		t.Fatalf("expected persisted fund_rewards verification to return true across restart")
+	}
+	if getTxCalls.Load() != 1 {
+		t.Fatalf("expected 0 getTransaction calls across restart, got %d total", getTxCalls.Load())
+	}
 }

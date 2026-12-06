@@ -256,20 +256,11 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			s.mu.Unlock()
 			return LedgerEntry{}, rErr
 		}
-		cachePrefix := fmt.Sprintf("mainnet-beta:%s:", mPol.ProgramID)
-		cachedFresh := false
 		nowSec := s.now().UTC().Unix()
-		s.bpfVerifiedMu.Lock()
-		for k, ts := range s.bpfVerified {
-			if strings.HasPrefix(k, cachePrefix) && strings.HasSuffix(k, ":"+strings.ToLower(cl.ExpectedELFSHA256)) && nowSec-ts < 300 {
-				cachedFresh = true
-				break
-			}
-		}
-		s.bpfVerifiedMu.Unlock()
+		cachedFresh := s.isBPFVerifiedFresh(rpcCredsCheck.PrimaryURL, mPol, cl, nowSec)
 		if !cachedFresh {
 			s.mu.Unlock()
-			if bErr := s.verifyMiningProgramOnChain(ctx, rpcCredsCheck.PrimaryURL, mPol, cl); bErr != nil {
+			if bErr := s.ensureMiningProgramVerified(ctx, rpcCredsCheck.PrimaryURL, mPol, cl); bErr != nil {
 				return LedgerEntry{}, fmt.Errorf("%w: live Mainnet BPF verification failed: %v", ErrPolicyDenied, bErr)
 			}
 			s.mu.Lock()
