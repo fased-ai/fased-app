@@ -774,12 +774,14 @@ test("Sovereign 3-Stage Mining Lifecycle (#mine): Stop & Reconcile -> Stage 0 Ac
     page.getByRole("button", { name: "Stop Mining", exact: true }),
   ).toBeVisible();
   await expect(page.getByText(/Price feed off/i)).not.toBeVisible();
+  const mineStatusBar = page.getByRole("region", {
+    name: "Mining status bar",
+    exact: true,
+  });
   await expect(
-    page
-      .getByRole("region", { name: "Mining status bar", exact: true })
-      .locator('[data-status-id="core"]')
-      .first(),
-  ).toHaveAttribute("title", /Price feed: (On|Stale)/i);
+    mineStatusBar.locator('[data-status-id="oracle"] svg').first(),
+  ).toBeVisible();
+  await expect(mineStatusBar.locator('[data-status-id="core"]')).toHaveCount(0);
   expect(errors, "zero console/page errors during lifecycle toggle").toEqual(
     [],
   );
