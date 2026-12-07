@@ -18,6 +18,8 @@ export function BatchOpsModal({
   core,
   wallets,
   clusters,
+  initialTab = "disperse",
+  initialClusterId = "",
   busy,
   t,
   onRunDisperse,
@@ -29,6 +31,8 @@ export function BatchOpsModal({
   core: CoreRequestOnly;
   wallets: SolanaWallet[];
   clusters: WalletCluster[];
+  initialTab?: BatchTab;
+  initialClusterId?: string;
   busy: boolean;
   t: (key: string) => string;
   onRunDisperse: (req: {
@@ -61,8 +65,10 @@ export function BatchOpsModal({
   const vaultWallets = wallets.filter(
     (w) => w.role === "vault" || w.custody === "hardware_standard",
   );
-  const [tab, setTab] = useState<BatchTab>("disperse");
-  const [clusterId, setClusterId] = useState(clusters[0]?.id ?? "");
+  const [tab, setTab] = useState<BatchTab>(initialTab);
+  const [clusterId, setClusterId] = useState(
+    initialClusterId || clusters[0]?.id || "",
+  );
   const [sourceWalletId, setSourceWalletId] = useState(
     vaultWallets[0]?.id ?? nativeWallets[0]?.id ?? "",
   );

@@ -353,8 +353,31 @@ export const TASK_EVENT_TOPICS: Array<{ value: string; label: string }> = [
   { value: "market.tick", label: "Market update" },
   { value: "mining.round.opened", label: "Mining round" },
   { value: "mining.round.settled", label: "Mining round settled" },
+  { value: "wallet.watch.activity", label: "Watched wallet activity" },
   { value: "world.prediction", label: "Prediction odds" },
 ];
+
+export function handoffTaskDraftToTasks(draft: {
+  name?: string;
+  goalDomain?: GoalDomain;
+  goalObjective?: string;
+  intervalSec?: number;
+  scheduleKind?: ScheduleKind;
+  cronExpr?: string;
+  eventFilter?: string;
+  walletHandle?: string;
+  venue?: string;
+  symbol?: string;
+}): void {
+  try {
+    sessionStorage.setItem("fased.task.draft.v1", JSON.stringify(draft));
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.location.hash = "#tasks";
+  }
+}
 
 export const TASK_CRON_PRESETS: Array<{ value: string; label: string }> = [
   { value: "0 1 * * *", label: "Daily at 01:00" },

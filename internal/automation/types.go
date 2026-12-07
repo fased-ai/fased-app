@@ -400,7 +400,7 @@ func DefaultNotificationPreferences() NotificationPreferences {
 					InApp: true, Sound: true, OSPush: true, Telegram: true, Webhook: false,
 				},
 				Events: map[string]bool{
-					"transfers": true, "signer": true, "caps": true, "rpc": true,
+					"transfers": true, "signer": true, "caps": true, "rpc": true, "watch": true,
 				},
 			},
 			SourceSystem: {

@@ -32,7 +32,7 @@ async function startSolanaRpcStub(): Promise<{
       body += chunk;
     });
     req.on("end", () => {
-      let rpc: { id?: unknown; method?: string } = {};
+      let rpc: { id?: unknown; method?: string; params?: unknown[] } = {};
       try {
         rpc = JSON.parse(body || "{}");
       } catch {
@@ -49,6 +49,20 @@ async function startSolanaRpcStub(): Promise<{
         case "getBalance":
           result = { context: { slot: 380000000 }, value: 0 };
           break;
+        case "getMultipleAccounts": {
+          const pubkeys = Array.isArray(rpc.params?.[0]) ? rpc.params[0] : [];
+          result = {
+            context: { slot: 380000000 },
+            value: pubkeys.map(() => ({
+              lamports: 2_500_000_000,
+              owner: "11111111111111111111111111111111",
+              data: ["", "base64"],
+              executable: false,
+              rentEpoch: 0,
+            })),
+          };
+          break;
+        }
         case "getTokenAccountsByOwner":
           result = { context: { slot: 380000000 }, value: [] };
           break;
@@ -605,6 +619,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-venue-panel")).toContainText(
       "0.20% Swap fee",
     );
+    await expect(page.locator(".wt-venue-panel")).toContainText(
+      "RocketX PAL (Private Send)",
+    );
     await expect(page.locator(".wt-venue-panel")).not.toContainText(
       "Exchange API",
     );
@@ -627,6 +644,75 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await walletsSubbar
       .getByRole("tab", { name: "Solana", exact: true })
       .click();
+
+    // Send & Bridge modal: Multi-chain Bridge quote + Private Send (RocketX PAL) toggle.
+    await page.getByRole("button", { name: "Bridge", exact: true }).click();
+    const sendBridgeDlg = page.getByRole("dialog", {
+      name: /^(Bridge|Send) · /,
+    });
+    await expect(sendBridgeDlg).toBeVisible();
+    await sendBridgeDlg.getByLabel("Amount").fill("0.5");
+    await sendBridgeDlg
+      .getByLabel("Destination 0x Address")
+      .fill("0x1111111111111111111111111111111111111111");
+    await sendBridgeDlg
+      .getByRole("button", { name: "Get Bridge Quote", exact: true })
+      .click();
+    await expect(sendBridgeDlg).toContainText("Relay Solver");
+    await sendBridgeDlg.getByRole("tab", { name: "Send", exact: true }).click();
+    await sendBridgeDlg.getByLabel(/Private Send/i).check();
+    await expect(sendBridgeDlg).toContainText("RocketX PAL");
+    await sendBridgeDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+
+    // Watch tab: batch .txt import (Solana + EVM), Check Now & Automate handoff to #tasks.
+    await walletsSubbar.getByRole("tab", { name: /Watch/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "On-Chain Watchlist" }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Batch Import (.txt)", exact: true })
+      .first()
+      .click();
+    const batchWatchDlg = page.getByRole("dialog", {
+      name: "Batch Import Watchlist (.txt)",
+    });
+    await batchWatchDlg
+      .getByLabel("Addresses (one per line)")
+      .fill(
+        "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp, Whale Sol\n0x1111111111111111111111111111111111111111 # Treasury EVM",
+      );
+    await batchWatchDlg
+      .getByRole("button", { name: "Import Addresses", exact: true })
+      .click();
+    await expect(batchWatchDlg).toBeHidden();
+    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
+      "Whale Sol",
+    );
+    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
+      "Treasury EVM",
+    );
+    await page.getByRole("button", { name: "Check Now", exact: true }).click();
+    await expect(page.locator(".wt-watch-table-wrap")).toContainText("2.5000");
+    await page
+      .getByRole("button", { name: "Automate", exact: true })
+      .first()
+      .click();
+    const watchTaskDlg = page.getByRole("dialog", { name: "New Task" });
+    await expect(watchTaskDlg).toBeVisible();
+    await expect(watchTaskDlg.getByLabel("Event topic")).toHaveValue(
+      "wallet.watch.activity",
+    );
+    await watchTaskDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+    await page.evaluate(() => {
+      window.location.hash = "#wallets/solana";
+    });
+    await expect(
+      walletsSubbar.getByRole("tab", { name: "Solana", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
 
     // Zero horizontal overflow across 3-column desktop viewport.
     const overflow = await page.evaluate(
@@ -869,8 +955,24 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       .click();
     await expect(confirmDialog).toBeHidden();
     await expect(hdImportDialog).toBeHidden();
+    const restoredChip = page.locator(".wt-wcluster-chip", {
+      hasText: "Restored E2E Swarm (3)",
+    });
+    await expect(restoredChip).toBeVisible();
+    await restoredChip
+      .getByRole("button", { name: "Restored E2E Swarm (3)", exact: true })
+      .click();
     await expect(
-      page.locator(".wt-wcluster-chip", { hasText: "Restored E2E Swarm (3)" }),
+      page.getByRole("button", { name: "Distribute SOL", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Consolidate to Vault", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Reclaim Rent", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Cluster Wallets" }),
     ).toBeVisible();
   } finally {
     await rpcStub.close();

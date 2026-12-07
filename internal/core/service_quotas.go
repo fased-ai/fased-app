@@ -145,6 +145,7 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "rocketx", Category: "data_api", Label: "RocketX PAL (Private Send)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 	}
 }
 

@@ -13,7 +13,9 @@ import {
   Pickaxe,
   RefreshCw,
   TrendingUp,
+  Zap,
 } from "../../icons";
+import { handoffTaskDraftToTasks } from "../../tasks";
 import type {
   AuditEntry,
   JupiterSwapQuoteResponse,
@@ -335,6 +337,36 @@ export function WalletDetailPanel({
               >
                 <RefreshCw size={14} aria-hidden="true" />
               </button>
+              {selected.role !== "watch" && !selected.policy.frozen && (
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  aria-label={t("Automate in Tasks")}
+                  title={t("Automate in Tasks")}
+                  onClick={() =>
+                    handoffTaskDraftToTasks({
+                      name: `${selected.name} ${selected.role === "mining" ? t("Mining") : t("Strategy")}`,
+                      goalDomain:
+                        selected.role === "mining"
+                          ? "mining"
+                          : selected.role === "vault"
+                            ? "portfolio"
+                            : "trading",
+                      goalObjective: `Run automated ${selected.role} task on wallet ${selected.name}`,
+                      scheduleKind:
+                        selected.role === "mining" ? "event" : "interval",
+                      eventFilter:
+                        selected.role === "mining"
+                          ? "mining.round.opened"
+                          : undefined,
+                      intervalSec: selected.role === "mining" ? undefined : 60,
+                      walletHandle: selected.handle,
+                    })
+                  }
+                >
+                  <Zap size={14} aria-hidden="true" />
+                </button>
+              )}
               {selected.custody === "native_signer" && (
                 <button
                   type="button"
@@ -422,6 +454,16 @@ export function WalletDetailPanel({
                     <ArrowUpRight size={14} aria-hidden="true" />
                     <span>{t("Send")}</span>
                   </button>
+                  {selected.role !== "vault" && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={() => onOpenSendModal("bridge", "", "9")}
+                    >
+                      <ArrowLeftRight size={14} aria-hidden="true" />
+                      <span>{t("Bridge")}</span>
+                    </button>
+                  )}
                   {selected.role !== "mining" && (
                     <button
                       type="button"

@@ -208,41 +208,54 @@ export function WalletSidebar({
         )}
         {clusters.length > 0 && (
           <div className="wt-wcluster-bar">
-            {clusters.map((c) => (
-              <div key={c.id} className="wt-wcluster-chip">
-                <span>{`${c.name} (${c.walletIds.length})`}</span>
-                {onDeriveClusterWallet && (
+            {clusters.map((c) => {
+              const clusterSel = selectedId === `cluster:${c.id}`;
+              return (
+                <div
+                  key={c.id}
+                  className={`wt-wcluster-chip${clusterSel ? " is-selected" : ""}`}
+                >
                   <button
                     type="button"
-                    className="f-pill"
-                    disabled={busy}
-                    onClick={() => onDeriveClusterWallet(c)}
+                    className="wt-wcluster-select-btn"
+                    aria-current={clusterSel ? "true" : undefined}
+                    onClick={() => onSelect(`cluster:${c.id}`)}
                   >
-                    {t("Derive")}
+                    {`${c.name} (${c.walletIds.length})`}
                   </button>
-                )}
-                {onOpenClusterBackup && (
-                  <button
-                    type="button"
-                    className="f-pill"
-                    disabled={busy}
-                    onClick={() => onOpenClusterBackup(c)}
-                  >
-                    {t("Backup")}
-                  </button>
-                )}
-                {onToggleClusterFreeze && (
-                  <button
-                    type="button"
-                    className={`f-pill${c.frozen ? " is-danger" : ""}`}
-                    disabled={busy}
-                    onClick={() => onToggleClusterFreeze(c)}
-                  >
-                    {c.frozen ? t("Frozen") : t("Freeze")}
-                  </button>
-                )}
-              </div>
-            ))}
+                  {onDeriveClusterWallet && (
+                    <button
+                      type="button"
+                      className="f-pill"
+                      disabled={busy}
+                      onClick={() => onDeriveClusterWallet(c)}
+                    >
+                      {t("Derive")}
+                    </button>
+                  )}
+                  {onOpenClusterBackup && (
+                    <button
+                      type="button"
+                      className="f-pill"
+                      disabled={busy}
+                      onClick={() => onOpenClusterBackup(c)}
+                    >
+                      {t("Backup")}
+                    </button>
+                  )}
+                  {onToggleClusterFreeze && (
+                    <button
+                      type="button"
+                      className={`f-pill${c.frozen ? " is-danger" : ""}`}
+                      disabled={busy}
+                      onClick={() => onToggleClusterFreeze(c)}
+                    >
+                      {c.frozen ? t("Frozen") : t("Freeze")}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

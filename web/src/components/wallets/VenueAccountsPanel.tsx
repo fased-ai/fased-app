@@ -8,7 +8,9 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
+  Zap,
 } from "../../icons";
+import { handoffTaskDraftToTasks } from "../../tasks";
 import {
   approveVenueBuilderFee,
   createVenueAccount,
@@ -464,6 +466,25 @@ export function VenueAccountsPanel({
                 <div className="wt-venue-actions">
                   <button
                     type="button"
+                    className="f-icon-btn"
+                    aria-label={t("Automate in Tasks")}
+                    title={t("Automate in Tasks")}
+                    onClick={() =>
+                      handoffTaskDraftToTasks({
+                        name: `${acct.name} ${t("Perps Task")}`,
+                        goalDomain: "trading",
+                        goalObjective: `Manage Hyperliquid perp automation using ${acct.name}`,
+                        scheduleKind: "interval",
+                        intervalSec: 60,
+                        venue: acct.venue,
+                        walletHandle: `@venue:${acct.id}`,
+                      })
+                    }
+                  >
+                    <Zap size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
                     className={`f-icon-btn${expandedPortfolioId === acct.id ? " is-active" : ""}`}
                     aria-label={t("Portfolio")}
                     aria-expanded={expandedPortfolioId === acct.id}
@@ -697,7 +718,7 @@ export function VenueAccountsPanel({
         <ServiceQuotasSection
           core={core}
           category="data_api"
-          serviceIds={["jupiter"]}
+          serviceIds={["jupiter", "rocketx"]}
           compact
           t={t}
         />

@@ -18,7 +18,9 @@ import {
   Trash2,
   TrendingUp,
   Wallet,
+  Zap,
 } from "../../icons";
+import { handoffTaskDraftToTasks } from "../../tasks";
 import { CoreError } from "../../core";
 import type { AddressBookEntry, CoreRequestOnly } from "../../wallets";
 import {
@@ -925,6 +927,27 @@ export function EvmWalletsPanel({
                   >
                     <RefreshCw size={13} aria-hidden="true" />
                   </button>
+                  {selected.role !== "watch" && !selected.policy.frozen && (
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      title={t("Automate in Tasks")}
+                      aria-label={t("Automate in Tasks")}
+                      onClick={() =>
+                        handoffTaskDraftToTasks({
+                          name: `${selected.name} ${t("EVM Task")}`,
+                          goalDomain:
+                            selected.role === "vault" ? "portfolio" : "trading",
+                          goalObjective: `Monitor and execute policy-capped EVM actions on ${selected.name}`,
+                          scheduleKind: "interval",
+                          intervalSec: 60,
+                          walletHandle: `@evm:${selected.id}`,
+                        })
+                      }
+                    >
+                      <Zap size={13} aria-hidden="true" />
+                    </button>
+                  )}
                   {selected.custody === "native_signer" && (
                     <button
                       type="button"

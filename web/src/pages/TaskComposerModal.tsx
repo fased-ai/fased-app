@@ -16,7 +16,13 @@ import {
   type UniversalTask,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
-import type { SolanaWallet, WalletBalanceResult } from "../wallets";
+import type { EVMWallet } from "../evm-wallets";
+import type {
+  SolanaWallet,
+  VenueAccountPublic,
+  WalletBalanceResult,
+  WalletCluster,
+} from "../wallets";
 
 export type ComposerMode = "single" | "workflow";
 
@@ -73,6 +79,9 @@ export function TaskComposerModal({
   initialDraft = null,
   libraries,
   internalWallets = [],
+  walletClusters = [],
+  evmWallets = [],
+  venueAccounts = [],
   walletBalances = {},
   onClose,
   onCreateTask,
@@ -84,6 +93,9 @@ export function TaskComposerModal({
   initialDraft?: TaskComposerDraftSeed | null;
   libraries: TaskLibraries | null;
   internalWallets?: SolanaWallet[];
+  walletClusters?: WalletCluster[];
+  evmWallets?: EVMWallet[];
+  venueAccounts?: VenueAccountPublic[];
   walletBalances?: Record<string, WalletBalanceResult>;
   onClose: () => void;
   onCreateTask: (input: Partial<UniversalTask>) => Promise<void>;
@@ -239,7 +251,12 @@ export function TaskComposerModal({
     const defaults = defaultDefaultsForDomain(nextGoal);
     if (!personaTouched) setPersonaId(defaults.personaId);
     if (!strategyTouched) setStrategyId(defaults.strategyId);
-    if (walletHandle) {
+    if (
+      walletHandle &&
+      !walletHandle.startsWith("@cluster:") &&
+      !walletHandle.startsWith("@evm:") &&
+      !walletHandle.startsWith("@venue:")
+    ) {
       const nextEligible = eligibleWalletsFor(nextGoal);
       const nextPool = nextEligible.length > 0 ? nextEligible : internalWallets;
       if (!nextPool.some((w) => w.handle === walletHandle)) {
@@ -382,21 +399,60 @@ export function TaskComposerModal({
     goalDomain === "trading" ||
     goalDomain === "portfolio";
 
+  const hasMultiBindings =
+    walletList.length > 0 ||
+    walletClusters.length > 0 ||
+    evmWallets.length > 0 ||
+    venueAccounts.length > 0;
+
   function renderWalletField(spanTwo = false) {
     return (
       <label className={`tsk-field${spanTwo ? " tsk-span-2" : ""}`}>
         <span>{t("Wallet")}</span>
-        {walletList.length > 0 ? (
+        {hasMultiBindings ? (
           <select
             value={walletHandle}
             onChange={(e) => setWalletHandle(e.target.value)}
           >
             <option value="">{t("Default wallet")}</option>
-            {walletList.map((w) => (
-              <option key={w.id} value={w.handle}>
-                {formatWalletOption(w)}
-              </option>
-            ))}
+            {walletList.length > 0 && (
+              <optgroup label={t("Solana Wallets")}>
+                {walletList.map((w) => (
+                  <option key={w.id} value={w.handle}>
+                    {formatWalletOption(w)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {walletClusters.length > 0 && (
+              <optgroup label={t("HD Clusters")}>
+                {walletClusters.map((c) => (
+                  <option key={c.id} value={`@cluster:${c.id}`}>
+                    {`${c.name} (${c.walletIds.length} ${t("wallets")})`}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {evmWallets.length > 0 && (
+              <optgroup label={t("EVM Wallets")}>
+                {evmWallets
+                  .filter((w) => !w.policy.frozen)
+                  .map((w) => (
+                    <option key={w.id} value={`@evm:${w.id}`}>
+                      {`${w.name} (${w.role})`}
+                    </option>
+                  ))}
+              </optgroup>
+            )}
+            {venueAccounts.length > 0 && (
+              <optgroup label={t("API Wallets")}>
+                {venueAccounts.map((v) => (
+                  <option key={v.id} value={`@venue:${v.id}`}>
+                    {`${v.name} (${v.venue})`}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         ) : (
           <input
@@ -516,6 +572,42 @@ export function TaskComposerModal({
                 <option value="auto-sweep">{t("Vault Auto-Sweep")}</option>
               </select>
             </label>
+          )}
+
+          {goalDomain === "mining" && (
+            <div className="tsk-field tsk-span-2">
+              <span>{t("Mining Trigger")}</span>
+              <div
+                className="f-seg"
+                role="group"
+                aria-label={t("Mining Trigger")}
+              >
+                {(
+                  [
+                    { label: "Every round", topic: "mining.round.opened" },
+                    { label: "Round settled", topic: "mining.round.settled" },
+                    { label: "Price move", topic: "market.tick" },
+                    { label: "Watched wallet", topic: "wallet.watch.activity" },
+                  ] as const
+                ).map((preset) => {
+                  const active =
+                    scheduleKind === "event" && eventFilter === preset.topic;
+                  return (
+                    <button
+                      key={preset.topic}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setScheduleKind("event");
+                        setEventFilter(preset.topic);
+                      }}
+                    >
+                      {t(preset.label)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           <label className="tsk-field">

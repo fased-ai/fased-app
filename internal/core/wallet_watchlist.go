@@ -1,0 +1,926 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
+)
+
+const maxWatchedWallets = 500
+
+// WatchedWallet tracks an external Solana or EVM address for balance/activity monitoring & alerts.
+type WatchedWallet struct {
+	ID                string  `json:"id"`
+	Chain             string  `json:"chain"` // solana | evm
+	ChainID           int     `json:"chainId,omitempty"`
+	Address           string  `json:"address"`
+	Label             string  `json:"label"`
+	WatchAssets       bool    `json:"watchAssets"`
+	WatchActivity     bool    `json:"watchActivity"`
+	WatchSend         bool    `json:"watchSend"`
+	WatchReceive      bool    `json:"watchReceive"`
+	MinDeltaUSD       float64 `json:"minDeltaUsd,omitempty"`
+	AlertsEnabled     bool    `json:"alertsEnabled"`
+	LastBalanceNative string  `json:"lastBalanceNative,omitempty"`
+	LastBalanceUSD    float64 `json:"lastBalanceUsd,omitempty"`
+	LastTxHash        string  `json:"lastTxHash,omitempty"`
+	LastCheckedAt     int64   `json:"lastCheckedAt,omitempty"`
+	LastEventSummary  string  `json:"lastEventSummary,omitempty"`
+	CreatedAt         int64   `json:"createdAt"`
+}
+
+// WatchedWalletInput creates a watched address entry.
+type WatchedWalletInput struct {
+	Chain         string   `json:"chain,omitempty"`
+	ChainID       int      `json:"chainId,omitempty"`
+	Address       string   `json:"address"`
+	Label         string   `json:"label,omitempty"`
+	WatchAssets   *bool    `json:"watchAssets,omitempty"`
+	WatchActivity *bool    `json:"watchActivity,omitempty"`
+	WatchSend     *bool    `json:"watchSend,omitempty"`
+	WatchReceive  *bool    `json:"watchReceive,omitempty"`
+	MinDeltaUSD   *float64 `json:"minDeltaUsd,omitempty"`
+	AlertsEnabled *bool    `json:"alertsEnabled,omitempty"`
+}
+
+// WatchedWalletPatch updates watch filters on an existing entry.
+type WatchedWalletPatch struct {
+	Label         *string  `json:"label,omitempty"`
+	WatchAssets   *bool    `json:"watchAssets,omitempty"`
+	WatchActivity *bool    `json:"watchActivity,omitempty"`
+	WatchSend     *bool    `json:"watchSend,omitempty"`
+	WatchReceive  *bool    `json:"watchReceive,omitempty"`
+	MinDeltaUSD   *float64 `json:"minDeltaUsd,omitempty"`
+	AlertsEnabled *bool    `json:"alertsEnabled,omitempty"`
+}
+
+// WatchedWalletBatchRequest imports multiple addresses from a .txt or .csv list.
+type WatchedWalletBatchRequest struct {
+	RawText       string   `json:"rawText"`
+	DefaultChain  string   `json:"defaultChain,omitempty"`
+	WatchAssets   *bool    `json:"watchAssets,omitempty"`
+	WatchActivity *bool    `json:"watchActivity,omitempty"`
+	WatchSend     *bool    `json:"watchSend,omitempty"`
+	WatchReceive  *bool    `json:"watchReceive,omitempty"`
+	MinDeltaUSD   *float64 `json:"minDeltaUsd,omitempty"`
+	AlertsEnabled *bool    `json:"alertsEnabled,omitempty"`
+}
+
+// WatchedWalletBatchResult summarizes bulk .txt import results.
+type WatchedWalletBatchResult struct {
+	Added   int             `json:"added"`
+	Skipped int             `json:"skipped"`
+	Errors  []string        `json:"errors,omitempty"`
+	Items   []WatchedWallet `json:"items"`
+}
+
+// WatchedWalletCheckEvent describes one detected movement on a watched address.
+type WatchedWalletCheckEvent struct {
+	WalletID  string `json:"walletId"`
+	Chain     string `json:"chain"`
+	Address   string `json:"address"`
+	Label     string `json:"label"`
+	Direction string `json:"direction"` // receive | send | activity
+	Summary   string `json:"summary"`
+	TxHash    string `json:"txHash,omitempty"`
+	CheckedAt int64  `json:"checkedAt"`
+}
+
+// WatchedWalletCheckResult reports watchlist check execution summary.
+type WatchedWalletCheckResult struct {
+	Checked int                       `json:"checked"`
+	Events  []WatchedWalletCheckEvent `json:"events"`
+	Items   []WatchedWallet           `json:"items"`
+}
+
+func (s *Store) watchedWalletsPath() string {
+	return filepath.Join(s.dir, "watched-wallets.json")
+}
+
+func newWatchID() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("wch_%d", time.Now().UnixNano())
+	}
+	return "wch_" + hex.EncodeToString(b[:])
+}
+
+func (s *Store) loadWatchedWalletsLocked() ([]WatchedWallet, error) {
+	raw, err := os.ReadFile(s.watchedWalletsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return []WatchedWallet{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []WatchedWallet
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return []WatchedWallet{}, nil
+	}
+	return list, nil
+}
+
+func (s *Store) saveWatchedWalletsLocked(list []WatchedWallet) error {
+	raw, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.watchedWalletsPath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.watchedWalletsPath())
+}
+
+func boolOrDefault(ptr *bool, fallback bool) bool {
+	if ptr == nil {
+		return fallback
+	}
+	return *ptr
+}
+
+func normalizeWatchedAddress(chainHint, rawAddr string) (chain, canonical string, err error) {
+	addr := strings.TrimSpace(rawAddr)
+	if addr == "" {
+		return "", "", errors.New("address required")
+	}
+	hint := strings.ToLower(strings.TrimSpace(chainHint))
+	if hint == "evm" || (hint == "" && strings.HasPrefix(strings.ToLower(addr), "0x")) {
+		cleanEVM, eErr := venuecrypto.ValidateEthereumAddress(addr)
+		if eErr != nil {
+			return "", "", fmt.Errorf("invalid EVM address %q", addr)
+		}
+		return "evm", cleanEVM, nil
+	}
+	if hint == "solana" || hint == "" {
+		cleanSol, _, sErr := custody.ValidateSolanaPublicAddress(addr)
+		if sErr != nil {
+			return "", "", fmt.Errorf("invalid Solana address %q", addr)
+		}
+		return "solana", cleanSol, nil
+	}
+	return "", "", fmt.Errorf("unsupported chain %q", chainHint)
+}
+
+func shortWatchAddr(addr string) string {
+	if len(addr) <= 14 {
+		return addr
+	}
+	return addr[:6] + "..." + addr[len(addr)-4:]
+}
+
+func (s *Store) ListWatchedWallets(_ context.Context) ([]WatchedWallet, error) {
+	if s == nil {
+		return nil, errors.New("store unavailable")
+	}
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	return s.loadWatchedWalletsLocked()
+}
+
+func (s *Store) AddWatchedWallet(_ context.Context, in WatchedWalletInput) (WatchedWallet, error) {
+	if s == nil {
+		return WatchedWallet{}, errors.New("store unavailable")
+	}
+	chain, addr, err := normalizeWatchedAddress(in.Chain, in.Address)
+	if err != nil {
+		return WatchedWallet{}, err
+	}
+	label := strings.TrimSpace(in.Label)
+	if len(label) > 64 {
+		label = label[:64]
+	}
+	if label == "" {
+		label = shortWatchAddr(addr)
+	}
+	minDelta := 0.0
+	if in.MinDeltaUSD != nil && *in.MinDeltaUSD >= 0 {
+		minDelta = *in.MinDeltaUSD
+	}
+
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	list, err := s.loadWatchedWalletsLocked()
+	if err != nil {
+		return WatchedWallet{}, err
+	}
+	if len(list) >= maxWatchedWallets {
+		return WatchedWallet{}, fmt.Errorf("watch list capped at %d addresses", maxWatchedWallets)
+	}
+	for _, item := range list {
+		if item.Chain == chain && strings.EqualFold(item.Address, addr) {
+			return WatchedWallet{}, errors.New("address is already in watchlist")
+		}
+	}
+
+	now := time.Now().Unix()
+	if s.now != nil {
+		now = s.now().Unix()
+	}
+	rec := WatchedWallet{
+		ID:            newWatchID(),
+		Chain:         chain,
+		ChainID:       in.ChainID,
+		Address:       addr,
+		Label:         label,
+		WatchAssets:   boolOrDefault(in.WatchAssets, true),
+		WatchActivity: boolOrDefault(in.WatchActivity, true),
+		WatchSend:     boolOrDefault(in.WatchSend, true),
+		WatchReceive:  boolOrDefault(in.WatchReceive, true),
+		MinDeltaUSD:   minDelta,
+		AlertsEnabled: boolOrDefault(in.AlertsEnabled, true),
+		CreatedAt:     now,
+	}
+	list = append([]WatchedWallet{rec}, list...)
+	if err := s.saveWatchedWalletsLocked(list); err != nil {
+		return WatchedWallet{}, err
+	}
+	return rec, nil
+}
+
+func parseWatchBatchLine(line string) (chainHint, addr, label string, ok bool) {
+	clean := strings.TrimSpace(line)
+	if clean == "" || strings.HasPrefix(clean, "#") || strings.HasPrefix(clean, "//") {
+		return "", "", "", false
+	}
+	if idx := strings.Index(clean, "#"); idx > 0 {
+		label = strings.TrimSpace(clean[idx+1:])
+		clean = strings.TrimSpace(clean[:idx])
+	}
+	parts := strings.Split(clean, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	switch {
+	case len(parts) >= 3:
+		cLow := strings.ToLower(parts[0])
+		if cLow == "solana" || cLow == "sol" {
+			chainHint = "solana"
+		} else if cLow == "evm" || cLow == "eth" || cLow == "arb" || cLow == "base" {
+			chainHint = "evm"
+		}
+		addr = parts[1]
+		if label == "" {
+			label = parts[2]
+		}
+	case len(parts) == 2:
+		if _, _, err0 := normalizeWatchedAddress("", parts[0]); err0 == nil {
+			addr = parts[0]
+			if label == "" {
+				label = parts[1]
+			}
+		} else {
+			label = parts[0]
+			addr = parts[1]
+		}
+	default:
+		fields := strings.Fields(clean)
+		addr = fields[0]
+		if len(fields) > 1 && label == "" {
+			label = strings.Join(fields[1:], " ")
+		}
+	}
+	return chainHint, addr, label, strings.TrimSpace(addr) != ""
+}
+
+func (s *Store) BatchImportWatchedWallets(_ context.Context, req WatchedWalletBatchRequest) (WatchedWalletBatchResult, error) {
+	if s == nil {
+		return WatchedWalletBatchResult{}, errors.New("store unavailable")
+	}
+	lines := strings.Split(req.RawText, "\n")
+	if len(lines) > 1000 {
+		return WatchedWalletBatchResult{}, errors.New("batch import limited to 1000 lines per request")
+	}
+	minDelta := 0.0
+	if req.MinDeltaUSD != nil && *req.MinDeltaUSD >= 0 {
+		minDelta = *req.MinDeltaUSD
+	}
+
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	list, err := s.loadWatchedWalletsLocked()
+	if err != nil {
+		return WatchedWalletBatchResult{}, err
+	}
+	seen := make(map[string]bool, len(list))
+	for _, w := range list {
+		seen[w.Chain+"|"+strings.ToLower(w.Address)] = true
+	}
+
+	now := time.Now().Unix()
+	if s.now != nil {
+		now = s.now().Unix()
+	}
+
+	added := 0
+	skipped := 0
+	var errs []string
+	var created []WatchedWallet
+
+	for idx, rawLine := range lines {
+		chainHint, addrRaw, label, hasData := parseWatchBatchLine(rawLine)
+		if !hasData {
+			continue
+		}
+		if chainHint == "" && strings.TrimSpace(req.DefaultChain) != "" {
+			// Only override auto-detection if raw address isn't 0x...
+			if !strings.HasPrefix(strings.ToLower(addrRaw), "0x") {
+				chainHint = strings.TrimSpace(req.DefaultChain)
+			}
+		}
+		chain, addr, nErr := normalizeWatchedAddress(chainHint, addrRaw)
+		if nErr != nil {
+			errs = append(errs, fmt.Sprintf("line %d: %s", idx+1, nErr.Error()))
+			continue
+		}
+		key := chain + "|" + strings.ToLower(addr)
+		if seen[key] {
+			skipped++
+			continue
+		}
+		if len(list)+len(created) >= maxWatchedWallets {
+			errs = append(errs, fmt.Sprintf("line %d: watch list cap (%d) reached", idx+1, maxWatchedWallets))
+			break
+		}
+		seen[key] = true
+		cleanLabel := strings.TrimSpace(label)
+		if len(cleanLabel) > 64 {
+			cleanLabel = cleanLabel[:64]
+		}
+		if cleanLabel == "" {
+			cleanLabel = shortWatchAddr(addr)
+		}
+		rec := WatchedWallet{
+			ID:            newWatchID(),
+			Chain:         chain,
+			Address:       addr,
+			Label:         cleanLabel,
+			WatchAssets:   boolOrDefault(req.WatchAssets, true),
+			WatchActivity: boolOrDefault(req.WatchActivity, true),
+			WatchSend:     boolOrDefault(req.WatchSend, true),
+			WatchReceive:  boolOrDefault(req.WatchReceive, true),
+			MinDeltaUSD:   minDelta,
+			AlertsEnabled: boolOrDefault(req.AlertsEnabled, true),
+			CreatedAt:     now,
+		}
+		created = append(created, rec)
+		added++
+	}
+
+	if len(created) > 0 {
+		list = append(created, list...)
+		if err := s.saveWatchedWalletsLocked(list); err != nil {
+			return WatchedWalletBatchResult{}, err
+		}
+	}
+	return WatchedWalletBatchResult{
+		Added:   added,
+		Skipped: skipped,
+		Errors:  errs,
+		Items:   list,
+	}, nil
+}
+
+func (s *Store) UpdateWatchedWallet(_ context.Context, id string, patch WatchedWalletPatch) (WatchedWallet, error) {
+	if s == nil {
+		return WatchedWallet{}, errors.New("store unavailable")
+	}
+	cleanID := strings.TrimSpace(id)
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	list, err := s.loadWatchedWalletsLocked()
+	if err != nil {
+		return WatchedWallet{}, err
+	}
+	for i := range list {
+		if list[i].ID != cleanID {
+			continue
+		}
+		if patch.Label != nil {
+			lbl := strings.TrimSpace(*patch.Label)
+			if len(lbl) > 64 {
+				lbl = lbl[:64]
+			}
+			if lbl != "" {
+				list[i].Label = lbl
+			}
+		}
+		if patch.WatchAssets != nil {
+			list[i].WatchAssets = *patch.WatchAssets
+		}
+		if patch.WatchActivity != nil {
+			list[i].WatchActivity = *patch.WatchActivity
+		}
+		if patch.WatchSend != nil {
+			list[i].WatchSend = *patch.WatchSend
+		}
+		if patch.WatchReceive != nil {
+			list[i].WatchReceive = *patch.WatchReceive
+		}
+		if patch.MinDeltaUSD != nil && *patch.MinDeltaUSD >= 0 {
+			list[i].MinDeltaUSD = *patch.MinDeltaUSD
+		}
+		if patch.AlertsEnabled != nil {
+			list[i].AlertsEnabled = *patch.AlertsEnabled
+		}
+		if err := s.saveWatchedWalletsLocked(list); err != nil {
+			return WatchedWallet{}, err
+		}
+		return list[i], nil
+	}
+	return WatchedWallet{}, errors.New("watched wallet not found")
+}
+
+func (s *Store) DeleteWatchedWallet(_ context.Context, id string) (bool, error) {
+	if s == nil {
+		return false, errors.New("store unavailable")
+	}
+	cleanID := strings.TrimSpace(id)
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	list, err := s.loadWatchedWalletsLocked()
+	if err != nil {
+		return false, err
+	}
+	out := make([]WatchedWallet, 0, len(list))
+	removed := false
+	for _, item := range list {
+		if item.ID == cleanID {
+			removed = true
+			continue
+		}
+		out = append(out, item)
+	}
+	if !removed {
+		return false, nil
+	}
+	if err := s.saveWatchedWalletsLocked(out); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) resolveWatchRPCEndpoint(pluginID, fallback string) string {
+	s.pluginsMu.Lock()
+	defer s.pluginsMu.Unlock()
+	doc, err := s.loadDataPluginsLocked()
+	if err != nil || doc == nil {
+		return fallback
+	}
+	for _, rec := range doc.Plugins {
+		if rec.ID != pluginID {
+			continue
+		}
+		if strings.TrimSpace(rec.Endpoint) != "" {
+			return strings.TrimSpace(rec.Endpoint)
+		}
+	}
+	return fallback
+}
+
+func (s *Store) probeSolanaWatchState(ctx context.Context, addr string) (nativeBal string, usdEst float64, sig string, err error) {
+	if s.providerFixture {
+		return "2.5000", 375.0, "5f4xFixtureWatchSig1111111111111111111111111111", nil
+	}
+	if qDec, qErr := s.CheckServiceQuota(ctx, "helius"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
+		return "", 0, "", errors.New("Solana RPC quota exceeded: " + qDec.Reason)
+	}
+	if svc, sErr := s.custodyBackend(); sErr == nil && svc != nil {
+		if res, rErr := svc.ReadDefaultSolanaAccountsSlicedRPC(ctx, []string{addr}, 0, 1); rErr == nil && len(res.Lamports) > 0 {
+			sol := float64(res.Lamports[0]) / 1e9
+			solPrice := s.estimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+			return fmt.Sprintf("%.4f", sol), sol * solPrice, "", nil
+		}
+		if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
+			for _, w := range wallets {
+				if w.RPC.Configured {
+					if res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, []string{addr}, 0, 1); rErr == nil && len(res.Lamports) > 0 {
+						sol := float64(res.Lamports[0]) / 1e9
+						solPrice := s.estimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+						return fmt.Sprintf("%.4f", sol), sol * solPrice, "", nil
+					}
+					break
+				}
+			}
+		}
+	}
+	endpoint := s.resolveWatchRPCEndpoint("solana-mainnet", custody.OfficialMainnetRPC)
+	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
+
+	balPayload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "getBalance",
+		"params":  []any{addr, map[string]any{"commitment": "confirmed"}},
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(balPayload))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, "", err
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, "", fmt.Errorf("solana watch rpc status %d", resp.StatusCode)
+	}
+	s.recordSolanaRPCUsage(endpoint, "watch.getBalance", 1)
+
+	var balResp struct {
+		Result struct {
+			Value uint64 `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &balResp); err != nil {
+		return "", 0, "", err
+	}
+	sol := float64(balResp.Result.Value) / 1e9
+	solPrice := s.estimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+	nativeBal = fmt.Sprintf("%.4f", sol)
+	usdEst = sol * solPrice
+
+	sigPayload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "getSignaturesForAddress",
+		"params":  []any{addr, map[string]any{"limit": 1}},
+	})
+	sReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(sigPayload))
+	sReq.Header.Set("Content-Type", "application/json")
+	if sResp, sErr := client.Do(sReq); sErr == nil {
+		sRaw, _ := io.ReadAll(io.LimitReader(sResp.Body, 64*1024))
+		_ = sResp.Body.Close()
+		if sResp.StatusCode == http.StatusOK {
+			s.recordSolanaRPCUsage(endpoint, "watch.getSignaturesForAddress", 1)
+			var sigList struct {
+				Result []struct {
+					Signature string `json:"signature"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(sRaw, &sigList) == nil && len(sigList.Result) > 0 {
+				sig = sigList.Result[0].Signature
+			}
+		}
+	}
+	return nativeBal, usdEst, sig, nil
+}
+
+func (s *Store) probeEVMWatchState(ctx context.Context, addr string) (nativeBal string, usdEst float64, err error) {
+	if s.providerFixture {
+		return "1.2500", 3750.0, nil
+	}
+	if qErr := s.checkEVMRPCQuota(); qErr != nil {
+		return "", 0, qErr
+	}
+	endpoint := s.resolveWatchRPCEndpoint("evm-mainnet", "https://ethereum-rpc.publicnode.com")
+	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
+	payload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "eth_getBalance",
+		"params":  []any{addr, "latest"},
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, fmt.Errorf("evm watch rpc status %d", resp.StatusCode)
+	}
+	s.recordEVMRPCUsage("watch", 1)
+
+	var out struct {
+		Result string `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", 0, err
+	}
+	hexWei := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(out.Result)), "0x")
+	if hexWei == "" {
+		return "0.0000", 0, nil
+	}
+	weiU, pErr := strconv.ParseUint(hexWei, 16, 64)
+	if pErr != nil {
+		return "0.0000", 0, nil
+	}
+	eth := float64(weiU) / 1e18
+	return fmt.Sprintf("%.4f", eth), eth * 3000.0, nil
+}
+
+// CheckWatchedWallets polls live RPCs (or fixture delta) and emits Notifications + Tasks events when thresholds trigger.
+func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedWalletCheckResult, error) {
+	if s == nil {
+		return WatchedWalletCheckResult{}, errors.New("store unavailable")
+	}
+	filterSet := map[string]bool{}
+	for _, id := range ids {
+		if clean := strings.TrimSpace(id); clean != "" {
+			filterSet[clean] = true
+		}
+	}
+
+	s.watchMu.Lock()
+	list, err := s.loadWatchedWalletsLocked()
+	s.watchMu.Unlock()
+	if err != nil {
+		return WatchedWalletCheckResult{}, err
+	}
+
+	now := time.Now().Unix()
+	if s.now != nil {
+		now = s.now().Unix()
+	}
+
+	type updatedState struct {
+		idx       int
+		nativeBal string
+		usdEst    float64
+		sig       string
+		summary   string
+		checkedAt int64
+		event     *WatchedWalletCheckEvent
+	}
+	var updates []updatedState
+	checked := 0
+
+	for i, w := range list {
+		if len(filterSet) > 0 && !filterSet[w.ID] {
+			continue
+		}
+		checked++
+		var (
+			nativeBal string
+			usdEst    float64
+			sig       string
+			pErr      error
+		)
+		if w.Chain == "evm" {
+			nativeBal, usdEst, pErr = s.probeEVMWatchState(ctx, w.Address)
+		} else {
+			nativeBal, usdEst, sig, pErr = s.probeSolanaWatchState(ctx, w.Address)
+		}
+		if pErr != nil {
+			continue
+		}
+
+		prevNativeNum, _ := strconv.ParseFloat(w.LastBalanceNative, 64)
+		nextNativeNum, _ := strconv.ParseFloat(nativeBal, 64)
+		firstObservation := w.LastCheckedAt == 0
+		balChanged := !firstObservation && math.Abs(nextNativeNum-prevNativeNum) > 1e-6
+		sigChanged := !firstObservation && sig != "" && sig != w.LastTxHash
+		deltaUSD := math.Abs(usdEst - w.LastBalanceUSD)
+		if firstObservation && s.providerFixture {
+			// Fixture mode simulates an initial inbound observation so alert & task trigger pipelines are testable.
+			balChanged = true
+			deltaUSD = usdEst
+		}
+
+		var ev *WatchedWalletCheckEvent
+		summary := w.LastEventSummary
+		if (balChanged || sigChanged) && (!balChanged || deltaUSD >= w.MinDeltaUSD) {
+			dir := "activity"
+			if balChanged {
+				if nextNativeNum >= prevNativeNum {
+					dir = "receive"
+				} else {
+					dir = "send"
+				}
+			}
+			matched := (dir == "receive" && w.WatchReceive) ||
+				(dir == "send" && w.WatchSend) ||
+				(dir == "activity" && w.WatchActivity) ||
+				(balChanged && w.WatchAssets)
+			if matched {
+				unit := "SOL"
+				if w.Chain == "evm" {
+					unit = "ETH"
+				}
+				summary = fmt.Sprintf("%s: %s balance %s %s (~$%.2f)", w.Label, strings.ToUpper(dir), nativeBal, unit, usdEst)
+				ev = &WatchedWalletCheckEvent{
+					WalletID:  w.ID,
+					Chain:     w.Chain,
+					Address:   w.Address,
+					Label:     w.Label,
+					Direction: dir,
+					Summary:   summary,
+					TxHash:    sig,
+					CheckedAt: now,
+				}
+			}
+		}
+
+		updates = append(updates, updatedState{
+			idx:       i,
+			nativeBal: nativeBal,
+			usdEst:    usdEst,
+			sig:       sig,
+			summary:   summary,
+			checkedAt: now,
+			event:     ev,
+		})
+	}
+
+	var events []WatchedWalletCheckEvent
+	s.watchMu.Lock()
+	latestList, lErr := s.loadWatchedWalletsLocked()
+	if lErr == nil && len(latestList) == len(list) {
+		for _, up := range updates {
+			latestList[up.idx].LastBalanceNative = up.nativeBal
+			latestList[up.idx].LastBalanceUSD = up.usdEst
+			if up.sig != "" {
+				latestList[up.idx].LastTxHash = up.sig
+			}
+			latestList[up.idx].LastCheckedAt = up.checkedAt
+			if up.summary != "" {
+				latestList[up.idx].LastEventSummary = up.summary
+			}
+			if up.event != nil {
+				events = append(events, *up.event)
+			}
+		}
+		_ = s.saveWatchedWalletsLocked(latestList)
+		list = latestList
+	}
+	s.watchMu.Unlock()
+
+	if len(events) > 0 {
+		if autoSvc, aErr := s.automationService(); aErr == nil && autoSvc != nil {
+			byID := map[string]WatchedWallet{}
+			for _, w := range list {
+				byID[w.ID] = w
+			}
+			for _, ev := range events {
+				if w, ok := byID[ev.WalletID]; ok && w.AlertsEnabled {
+					metaRaw, _ := json.Marshal(map[string]any{
+						"watchId":   ev.WalletID,
+						"chain":     ev.Chain,
+						"address":   ev.Address,
+						"direction": ev.Direction,
+						"txHash":    ev.TxHash,
+					})
+					_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
+						Source:       automation.SourceWallets,
+						Category:     "watch",
+						EventKey:     "watch",
+						Kind:         automation.KindPrice,
+						Severity:     automation.SeverityInfo,
+						Tone:         "info",
+						Title:        fmt.Sprintf("Watched wallet activity · %s", ev.Label),
+						Body:         ev.Summary,
+						ActionRoute:  "wallets/watch",
+						ActionLabel:  "View",
+						DedupeKey:    fmt.Sprintf("watch:%s:%s:%d", ev.WalletID, ev.Direction, ev.CheckedAt),
+						MetadataJSON: string(metaRaw),
+					})
+				}
+			}
+		}
+		if taskEng := s.loadedTasksEngine(); taskEng != nil {
+			for _, ev := range events {
+				if rawEv, mErr := json.Marshal(ev); mErr == nil {
+					taskEng.EmitEvent(ctx, "wallet.watch.activity", string(rawEv))
+				}
+			}
+		}
+	}
+
+	return WatchedWalletCheckResult{
+		Checked: checked,
+		Events:  events,
+		Items:   list,
+	}, nil
+}
+
+func (h *HTTPHandler) handleWalletWatchAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
+	ctx := r.Context()
+	switch {
+	case rel == "watch":
+		switch r.Method {
+		case http.MethodGet:
+			items, err := h.store.ListWatchedWallets(ctx)
+			if err != nil {
+				writeError(w, 500, "watchlist unavailable")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"items": items, "count": len(items)})
+		case http.MethodPost:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			var req WatchedWalletInput
+			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+				return
+			}
+			created, err := h.store.AddWatchedWallet(ctx, req)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 201, map[string]any{"item": created})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case rel == "watch/batch":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var req WatchedWalletBatchRequest
+		if !httpapi.DecodeStrictJSON(w, r, 256*1024, &req) {
+			return
+		}
+		res, err := h.store.BatchImportWatchedWallets(ctx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case rel == "watch/check":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var req struct {
+			IDs []string `json:"ids,omitempty"`
+		}
+		if r.ContentLength > 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+				return
+			}
+		}
+		res, err := h.store.CheckWatchedWallets(ctx, req.IDs)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case strings.HasPrefix(rel, "watch/"):
+		id := strings.TrimPrefix(rel, "watch/")
+		if id == "" || strings.Contains(id, "/") {
+			writeError(w, 404, "not found")
+			return
+		}
+		switch r.Method {
+		case http.MethodPatch:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			var patch WatchedWalletPatch
+			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &patch) {
+				return
+			}
+			updated, err := h.store.UpdateWatchedWallet(ctx, id, patch)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"item": updated})
+		case http.MethodDelete:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			removed, err := h.store.DeleteWatchedWallet(ctx, id)
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"removed": removed})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	default:
+		writeError(w, 404, "not found")
+	}
+}

@@ -69,12 +69,17 @@ import {
   type WorkflowGraph,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
+import { listEVMWallets, type EVMWallet } from "../evm-wallets";
 import {
   fetchWalletBalance,
+  listVenueAccounts,
+  listWalletClusters,
   listWallets,
   requestPasskeyStepUpToken,
   type SolanaWallet,
+  type VenueAccountPublic,
   type WalletBalanceResult,
+  type WalletCluster,
   type WalletSecurityPosture,
 } from "../wallets";
 import { useWorkspace } from "../workspace";
@@ -128,6 +133,9 @@ export function TasksWorkspace() {
   const [syncingHub, setSyncingHub] = useState(false);
   const [notice, setNotice] = useState("");
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
+  const [clusters, setClusters] = useState<WalletCluster[]>([]);
+  const [evmWallets, setEvmWallets] = useState<EVMWallet[]>([]);
+  const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [securityPosture, setSecurityPosture] =
     useState<WalletSecurityPosture | null>(null);
   const [selectedId, setSelectedId] = useState("");
@@ -287,6 +295,21 @@ export function TasksWorkspace() {
           if (cancelled) return;
           setWallets(res.wallets ?? []);
           if (res.security) setSecurityPosture(res.security);
+        })
+        .catch(() => {}),
+      listWalletClusters(reqCore)
+        .then((res) => {
+          if (!cancelled) setClusters(res.clusters ?? []);
+        })
+        .catch(() => {}),
+      listEVMWallets(reqCore)
+        .then((res) => {
+          if (!cancelled) setEvmWallets(res.wallets ?? []);
+        })
+        .catch(() => {}),
+      listVenueAccounts(reqCore)
+        .then((res) => {
+          if (!cancelled) setVenueAccounts(res.accounts ?? []);
         })
         .catch(() => {}),
       loadAutomationMeta(),
@@ -1274,6 +1297,9 @@ export function TasksWorkspace() {
           initialDraft={composerState.draft ?? null}
           libraries={libraries}
           internalWallets={internalWallets}
+          walletClusters={clusters}
+          evmWallets={evmWallets}
+          venueAccounts={venueAccounts}
           walletBalances={walletBalances}
           onClose={() => setComposerState(null)}
           onCreateTask={handleCreateTask}

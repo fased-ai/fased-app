@@ -1778,3 +1778,233 @@ export async function saveHeliusAdminCredentials(
     stepUpToken ? { "X-Fased-StepUp": stepUpToken } : undefined,
   );
 }
+
+export type SolanaBridgeChain =
+  | "arbitrum"
+  | "base"
+  | "ethereum"
+  | "optimism"
+  | "polygon"
+  | "hypercore"
+  | "hyperevm";
+
+export interface SolanaBridgeQuoteResponse {
+  provider: string;
+  sourceChain: string;
+  sourceAsset: string;
+  amountHuman: string;
+  destinationChain: SolanaBridgeChain | string;
+  destinationAddress: string;
+  depositAddress?: string;
+  depositReady: boolean;
+  receiveAmount: string;
+  receiveSymbol: string;
+  bridgeFeeUsd: number;
+  gasFeeUsd: number;
+  platformFeeBps: number;
+  platformFeePct: string;
+  etaSeconds: number;
+  routeSummary: string;
+  estimated?: boolean;
+  fixture?: boolean;
+  warning?: string;
+}
+
+export async function quoteSolanaBridge(
+  core: CoreRequestOnly,
+  req: {
+    sourceWalletId?: string;
+    sourceAsset: "SOL" | "USDC";
+    amountHuman: string;
+    destinationChain: SolanaBridgeChain;
+    destinationAddress: string;
+    provider?: "relay" | "lifi";
+  },
+): Promise<SolanaBridgeQuoteResponse> {
+  return core.request("wallets/bridge/quote", "POST", req);
+}
+
+export async function prepareSolanaBridge(
+  core: CoreRequestOnly,
+  req: {
+    sourceWalletId: string;
+    sourceAsset: "SOL" | "USDC";
+    amountHuman: string;
+    destinationChain: SolanaBridgeChain;
+    destinationAddress: string;
+    depositAddress: string;
+    provider?: string;
+  },
+): Promise<{ review: WalletReview }> {
+  return core.request("wallets/bridge/prepare", "POST", req);
+}
+
+export interface PrivateSendQuoteResponse {
+  provider: string;
+  layer: string;
+  asset: string;
+  amountHuman: string;
+  recipientAddress: string;
+  depositAddress?: string;
+  depositReady: boolean;
+  receiveAmount: string;
+  providerFeeUsd: number;
+  networkFeeUsd: number;
+  platformFeeBps: number;
+  etaSeconds: number;
+  routeSummary: string;
+  privacyDisclosure: string;
+  needsApiKey?: boolean;
+  estimated?: boolean;
+  fixture?: boolean;
+  warning?: string;
+}
+
+export async function quotePrivateSend(
+  core: CoreRequestOnly,
+  req: {
+    sourceWalletId?: string;
+    asset: "SOL" | "USDC";
+    amountHuman: string;
+    recipientAddress: string;
+    provider?: "rocketx" | "houdini";
+  },
+): Promise<PrivateSendQuoteResponse> {
+  return core.request("wallets/private-send/quote", "POST", req);
+}
+
+export async function preparePrivateSend(
+  core: CoreRequestOnly,
+  req: {
+    sourceWalletId: string;
+    asset: "SOL" | "USDC";
+    amountHuman: string;
+    recipientAddress: string;
+    depositAddress: string;
+    provider?: string;
+  },
+): Promise<{ review: WalletReview }> {
+  return core.request("wallets/private-send/prepare", "POST", req);
+}
+
+export interface WatchedWallet {
+  id: string;
+  chain: "solana" | "evm";
+  chainId?: number;
+  address: string;
+  label: string;
+  watchAssets: boolean;
+  watchActivity: boolean;
+  watchSend: boolean;
+  watchReceive: boolean;
+  minDeltaUsd?: number;
+  alertsEnabled: boolean;
+  lastBalanceNative?: string;
+  lastBalanceUsd?: number;
+  lastTxHash?: string;
+  lastCheckedAt?: number;
+  lastEventSummary?: string;
+  createdAt: number;
+}
+
+export interface WatchedWalletBatchResult {
+  added: number;
+  skipped: number;
+  errors?: string[];
+  items: WatchedWallet[];
+}
+
+export interface WatchedWalletCheckEvent {
+  walletId: string;
+  chain: "solana" | "evm";
+  address: string;
+  label: string;
+  direction: string;
+  summary: string;
+  txHash?: string;
+  checkedAt: number;
+}
+
+export interface WatchedWalletCheckResult {
+  checked: number;
+  events: WatchedWalletCheckEvent[];
+  items: WatchedWallet[];
+}
+
+export async function listWatchedWallets(
+  core: CoreRequestOnly,
+): Promise<{ items: WatchedWallet[]; count: number }> {
+  return core.request("wallets/watch", "GET");
+}
+
+export async function addWatchedWallet(
+  core: CoreRequestOnly,
+  req: {
+    chain?: "solana" | "evm" | "";
+    chainId?: number;
+    address: string;
+    label?: string;
+    watchAssets?: boolean;
+    watchActivity?: boolean;
+    watchSend?: boolean;
+    watchReceive?: boolean;
+    minDeltaUsd?: number;
+    alertsEnabled?: boolean;
+  },
+): Promise<{ item: WatchedWallet }> {
+  return core.request("wallets/watch", "POST", req);
+}
+
+export async function batchImportWatchedWallets(
+  core: CoreRequestOnly,
+  req: {
+    rawText: string;
+    defaultChain?: "solana" | "evm" | "";
+    watchAssets?: boolean;
+    watchActivity?: boolean;
+    watchSend?: boolean;
+    watchReceive?: boolean;
+    minDeltaUsd?: number;
+    alertsEnabled?: boolean;
+  },
+): Promise<WatchedWalletBatchResult> {
+  return core.request("wallets/watch/batch", "POST", req);
+}
+
+export async function updateWatchedWallet(
+  core: CoreRequestOnly,
+  id: string,
+  patch: {
+    label?: string;
+    watchAssets?: boolean;
+    watchActivity?: boolean;
+    watchSend?: boolean;
+    watchReceive?: boolean;
+    minDeltaUsd?: number;
+    alertsEnabled?: boolean;
+  },
+): Promise<{ item: WatchedWallet }> {
+  return core.request(
+    `wallets/watch/${encodeURIComponent(id)}`,
+    "PATCH",
+    patch,
+  );
+}
+
+export async function deleteWatchedWallet(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ removed: boolean }> {
+  return core.request(`wallets/watch/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export async function checkWatchedWallets(
+  core: CoreRequestOnly,
+  ids?: string[],
+): Promise<WatchedWalletCheckResult> {
+  return core.request(
+    "wallets/watch/check",
+    "POST",
+    ids && ids.length > 0 ? { ids } : {},
+  );
+}

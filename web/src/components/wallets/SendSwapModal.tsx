@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, Search, ShieldCheck } from "../../icons";
+import { ChevronDown, Search, Shield, ShieldCheck } from "../../icons";
 import { Dialog } from "../shared";
+import type { EVMWallet } from "../../evm-wallets";
 import {
   type AddressBookEntry,
   type AddressPoisoningCheck,
   type JupiterSwapQuoteResponse,
+  type PrivateSendQuoteResponse,
+  type SolanaBridgeChain,
+  type SolanaBridgeQuoteResponse,
   type SolanaWallet,
   type WalletBalanceResult,
   type WalletReview,
@@ -20,10 +24,21 @@ import {
   shortAddress,
 } from "./wallet-helpers";
 
-export type SendSwapMode = "send" | "swap";
+export type SendSwapMode = "send" | "bridge" | "swap";
 
 const NATIVE_SOL_MINT = "So11111111111111111111111111111111111111112";
+const USDC_MAINNET_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const SOL_FEE_RESERVE_SOL = 0.002;
+
+const BRIDGE_CHAINS: { id: SolanaBridgeChain; label: string }[] = [
+  { id: "arbitrum", label: "Arbitrum" },
+  { id: "base", label: "Base" },
+  { id: "ethereum", label: "Ethereum" },
+  { id: "optimism", label: "Optimism" },
+  { id: "polygon", label: "Polygon" },
+  { id: "hypercore", label: "Hyperliquid Core" },
+  { id: "hyperevm", label: "HyperEVM" },
+];
 
 interface HeldAssetOption {
   kind: "sol" | "spl";
@@ -42,6 +57,7 @@ interface HeldAssetOption {
 export function SendSwapModal({
   wallet,
   wallets,
+  evmWallets = [],
   addressBook = [],
   balance,
   initialMode = "send",
@@ -52,12 +68,17 @@ export function SendSwapModal({
   onClose,
   onCheckAddress,
   onPrepareSend,
+  onQuotePrivateSend,
+  onPreparePrivateSend,
+  onQuoteBridge,
+  onPrepareBridge,
   onFetchSwapQuote,
   onPrepareSwap,
   onExecuteReview,
 }: {
   wallet: SolanaWallet;
   wallets: SolanaWallet[];
+  evmWallets?: EVMWallet[];
   addressBook?: AddressBookEntry[];
   balance?: WalletBalanceResult;
   initialMode?: SendSwapMode;
@@ -76,6 +97,34 @@ export function SendSwapModal({
     decimals?: number;
     createDestAta?: boolean;
   }) => Promise<WalletReview | null>;
+  onQuotePrivateSend?: (req: {
+    asset: "SOL" | "USDC";
+    amountHuman: string;
+    recipientAddress: string;
+    provider: "rocketx" | "houdini";
+  }) => Promise<PrivateSendQuoteResponse | null>;
+  onPreparePrivateSend?: (req: {
+    asset: "SOL" | "USDC";
+    amountHuman: string;
+    recipientAddress: string;
+    depositAddress: string;
+    provider: string;
+  }) => Promise<WalletReview | null>;
+  onQuoteBridge?: (req: {
+    sourceAsset: "SOL" | "USDC";
+    amountHuman: string;
+    destinationChain: SolanaBridgeChain;
+    destinationAddress: string;
+    provider: "relay" | "lifi";
+  }) => Promise<SolanaBridgeQuoteResponse | null>;
+  onPrepareBridge?: (req: {
+    sourceAsset: "SOL" | "USDC";
+    amountHuman: string;
+    destinationChain: SolanaBridgeChain;
+    destinationAddress: string;
+    depositAddress: string;
+    provider: "relay" | "lifi";
+  }) => Promise<WalletReview | null>;
   onFetchSwapQuote: (req: {
     inputMint: string;
     outputMint: string;
@@ -90,7 +139,7 @@ export function SendSwapModal({
   }) => Promise<JupiterSwapQuoteResponse | null>;
   onExecuteReview: (rev: WalletReview) => Promise<boolean>;
 }) {
-  const mode: SendSwapMode = initialMode;
+  const [mode, setMode] = useState<SendSwapMode>(initialMode);
 
   const heldAssets = useMemo<HeldAssetOption[]>(() => {
     const solNum = Number(balance?.sol || "0");
@@ -139,6 +188,21 @@ export function SendSwapModal({
     null,
   );
   const [createAta, setCreateAta] = useState(true);
+  const [privateSend, setPrivateSend] = useState(false);
+  const [privateQuote, setPrivateQuote] =
+    useState<PrivateSendQuoteResponse | null>(null);
+
+  // Bridge state
+  const [bridgeAsset, setBridgeAsset] = useState<"SOL" | "USDC">("SOL");
+  const [bridgeChain, setBridgeChain] = useState<SolanaBridgeChain>("arbitrum");
+  const [bridgeProvider, setBridgeProvider] = useState<"relay" | "lifi">(
+    "relay",
+  );
+  const [bridgeDest, setBridgeDest] = useState(evmWallets[0]?.address ?? "");
+  const [bridgeAmount, setBridgeAmount] = useState("");
+  const [bridgeQuote, setBridgeQuote] =
+    useState<SolanaBridgeQuoteResponse | null>(null);
+
   const [localError, setLocalError] = useState("");
   const [review, setReview] = useState<WalletReview | null>(null);
 
@@ -168,6 +232,10 @@ export function SendSwapModal({
     () => addressBook.filter((e) => e.chain === "solana"),
     [addressBook],
   );
+  const evmContacts = useMemo(
+    () => addressBook.filter((e) => e.chain !== "solana"),
+    [addressBook],
+  );
 
   const selectedAsset = useMemo<HeldAssetOption>(() => {
     const match = heldAssets.find((a) => a.mint === selectedMint);
@@ -188,6 +256,10 @@ export function SendSwapModal({
     }
     return heldAssets[0];
   }, [heldAssets, selectedMint, initialDecimals]);
+
+  const canPrivateSend =
+    Boolean(onQuotePrivateSend) &&
+    (selectedAsset.kind === "sol" || selectedAsset.mint === USDC_MAINNET_MINT);
 
   const filteredAssets = useMemo(() => {
     const q = assetQuery.trim().toLowerCase();
@@ -240,6 +312,26 @@ export function SendSwapModal({
       setLocalError(t("Enter a recipient address or choose a wallet"));
       return;
     }
+    if (privateSend && onQuotePrivateSend) {
+      try {
+        const asset: "SOL" | "USDC" =
+          selectedAsset.kind === "sol" ? "SOL" : "USDC";
+        const q = await onQuotePrivateSend({
+          asset,
+          amountHuman: amtClean,
+          recipientAddress: destClean,
+          provider: "rocketx",
+        });
+        if (q) setPrivateQuote(q);
+      } catch (err) {
+        setLocalError(
+          err instanceof Error
+            ? err.message
+            : t("Could not quote Private Send"),
+        );
+      }
+      return;
+    }
     try {
       const rev = await onPrepareSend({
         operation:
@@ -265,16 +357,119 @@ export function SendSwapModal({
     }
   }
 
+  async function handlePreparePrivateSendReview() {
+    if (!onPreparePrivateSend || !privateQuote?.depositAddress) return;
+    setLocalError("");
+    try {
+      const rev = await onPreparePrivateSend({
+        asset: privateQuote.asset === "USDC" ? "USDC" : "SOL",
+        amountHuman: privateQuote.amountHuman,
+        recipientAddress: privateQuote.recipientAddress,
+        depositAddress: privateQuote.depositAddress,
+        provider: privateQuote.provider,
+      });
+      if (rev) setReview(rev);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : t("Could not prepare Private Send"),
+      );
+    }
+  }
+
+  async function handleQuoteBridgeSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!onQuoteBridge) return;
+    setLocalError("");
+    setReview(null);
+    const amtClean = bridgeAmount.trim();
+    const destClean = bridgeDest.trim();
+    if (!amtClean || Number(amtClean) <= 0) {
+      setLocalError(t("Enter an amount greater than 0"));
+      return;
+    }
+    if (!destClean) {
+      setLocalError(t("Enter a valid 0x destination address"));
+      return;
+    }
+    try {
+      const q = await onQuoteBridge({
+        sourceAsset: bridgeAsset,
+        amountHuman: amtClean,
+        destinationChain: bridgeChain,
+        destinationAddress: destClean,
+        provider: bridgeProvider,
+      });
+      if (q) setBridgeQuote(q);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : t("Could not quote bridge"),
+      );
+    }
+  }
+
+  async function handlePrepareBridgeReview() {
+    if (!onPrepareBridge || !bridgeQuote?.depositAddress) return;
+    setLocalError("");
+    try {
+      const rev = await onPrepareBridge({
+        sourceAsset: bridgeQuote.sourceAsset === "USDC" ? "USDC" : "SOL",
+        amountHuman: bridgeQuote.amountHuman,
+        destinationChain: bridgeQuote.destinationChain as SolanaBridgeChain,
+        destinationAddress: bridgeQuote.destinationAddress,
+        depositAddress: bridgeQuote.depositAddress,
+        provider: (bridgeQuote.provider === "lifi" ? "lifi" : "relay") as
+          "relay" | "lifi",
+      });
+      if (rev) setReview(rev);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : t("Could not prepare bridge"),
+      );
+    }
+  }
+
   return (
     <Dialog
       title={
         mode === "swap"
           ? `${t("Swap")} · ${wallet.name}`
-          : `${t("Send")} · ${wallet.name}`
+          : mode === "bridge"
+            ? `${t("Bridge")} · ${wallet.name}`
+            : `${t("Send")} · ${wallet.name}`
       }
       onClose={onClose}
     >
       <div className="wt-form-stack">
+        {initialMode !== "swap" && onQuoteBridge && (
+          <div className="f-seg" role="tablist" aria-label={t("Transfer mode")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "send"}
+              onClick={() => {
+                setMode("send");
+                setLocalError("");
+                setReview(null);
+              }}
+            >
+              {t("Send")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "bridge"}
+              onClick={() => {
+                setMode("bridge");
+                setLocalError("");
+                setReview(null);
+              }}
+            >
+              {t("Bridge")}
+            </button>
+          </div>
+        )}
         {localError && (
           <div className="wt-notice-err" role="alert">
             {localError}
@@ -544,7 +739,7 @@ export function SendSwapModal({
                 </div>
               )}
 
-              {selectedAsset.kind === "spl" && (
+              {selectedAsset.kind === "spl" && !privateSend && (
                 <label className="wt-toggle-row">
                   <span>
                     {t(
@@ -558,10 +753,258 @@ export function SendSwapModal({
                   />
                 </label>
               )}
+
+              {canPrivateSend && (
+                <div className="wt-pal-box">
+                  <label className="wt-toggle-row">
+                    <span className="wt-pal-label">
+                      <Shield size={13} aria-hidden="true" />
+                      <strong>{t("Private Send")}</strong>
+                      <span className="f-pill">RocketX PAL</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={privateSend}
+                      onChange={(e) => {
+                        setPrivateSend(e.target.checked);
+                        setPrivateQuote(null);
+                        setReview(null);
+                      }}
+                    />
+                  </label>
+                  {privateSend && (
+                    <span className="wt-wmeta-note">
+                      {t(
+                        "Breaks the direct on-chain link between sender and recipient via RocketX PAL. Amount and token remain visible on-chain.",
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
             </>
             <button type="submit" className="wt-btn-rose" disabled={busy}>
-              {t("Review transfer")}
+              {privateSend ? t("Get Private Quote") : t("Review transfer")}
             </button>
+
+            {privateSend && privateQuote && (
+              <div className="wt-review-box">
+                <div className="wt-review-kv">
+                  <span>{t("Route")}</span>
+                  <span className="f-mono">{privateQuote.routeSummary}</span>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Receive")}</span>
+                  <strong className="f-mono">
+                    {`${privateQuote.receiveAmount} ${privateQuote.asset}`}
+                  </strong>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Provider + Network fee")}</span>
+                  <span className="f-mono">
+                    {`$${(privateQuote.providerFeeUsd + privateQuote.networkFeeUsd).toFixed(2)} · ~${Math.round(privateQuote.etaSeconds)}s`}
+                  </span>
+                </div>
+                {privateQuote.warning && (
+                  <div className="wt-wmeta-note">{privateQuote.warning}</div>
+                )}
+                {privateQuote.depositReady && privateQuote.depositAddress && (
+                  <button
+                    type="button"
+                    className="wt-btn-rose"
+                    disabled={busy}
+                    onClick={() => void handlePreparePrivateSendReview()}
+                  >
+                    {t("Review Private Send")}
+                  </button>
+                )}
+              </div>
+            )}
+          </form>
+        )}
+
+        {mode === "bridge" && (
+          <form
+            className="wt-form-stack"
+            onSubmit={(e) => void handleQuoteBridgeSubmit(e)}
+          >
+            <div className="wt-wform-row2">
+              <label className="wt-field">
+                <span>{t("Source Asset")}</span>
+                <div
+                  className="f-seg"
+                  role="group"
+                  aria-label={t("Source Asset")}
+                >
+                  {(["SOL", "USDC"] as const).map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      aria-pressed={bridgeAsset === a}
+                      onClick={() => {
+                        setBridgeAsset(a);
+                        setBridgeQuote(null);
+                        setReview(null);
+                      }}
+                    >
+                      {a}
+                    </button>
+                  ))}
+                </div>
+              </label>
+
+              <label className="wt-field">
+                <span>{t("Destination Chain")}</span>
+                <select
+                  value={bridgeChain}
+                  onChange={(e) => {
+                    setBridgeChain(e.target.value as SolanaBridgeChain);
+                    setBridgeQuote(null);
+                    setReview(null);
+                  }}
+                >
+                  {BRIDGE_CHAINS.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="wt-wform-row2">
+              <label className="wt-field">
+                <span>{t("Amount")}</span>
+                <input
+                  value={bridgeAmount}
+                  onChange={(e) => {
+                    setBridgeAmount(e.target.value);
+                    setBridgeQuote(null);
+                    setReview(null);
+                  }}
+                  placeholder={bridgeAsset === "SOL" ? "0.5" : "25"}
+                  inputMode="decimal"
+                  required
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Bridge Router")}</span>
+                <div
+                  className="f-seg"
+                  role="group"
+                  aria-label={t("Bridge Router")}
+                >
+                  {(
+                    [
+                      { id: "relay", label: "Relay" },
+                      { id: "lifi", label: "LI.FI" },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      aria-pressed={bridgeProvider === p.id}
+                      onClick={() => {
+                        setBridgeProvider(p.id);
+                        setBridgeQuote(null);
+                        setReview(null);
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </label>
+            </div>
+
+            <label className="wt-field">
+              <span>{t("Destination 0x Address")}</span>
+              <input
+                value={bridgeDest}
+                onChange={(e) => {
+                  setBridgeDest(e.target.value);
+                  setBridgeQuote(null);
+                  setReview(null);
+                }}
+                placeholder="0x..."
+                spellCheck={false}
+                required
+              />
+            </label>
+
+            {(evmWallets.length > 0 || evmContacts.length > 0) && (
+              <div className="wt-preset-chips">
+                {evmWallets.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    aria-pressed={
+                      bridgeDest.toLowerCase() === w.address.toLowerCase()
+                    }
+                    onClick={() => {
+                      setBridgeDest(w.address);
+                      setBridgeQuote(null);
+                      setReview(null);
+                    }}
+                  >
+                    {w.name}
+                  </button>
+                ))}
+                {evmContacts.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-pressed={
+                      bridgeDest.toLowerCase() === c.address.toLowerCase()
+                    }
+                    onClick={() => {
+                      setBridgeDest(c.address);
+                      setBridgeQuote(null);
+                      setReview(null);
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <button type="submit" className="wt-btn-rose" disabled={busy}>
+              {t("Get Bridge Quote")}
+            </button>
+
+            {bridgeQuote && (
+              <div className="wt-review-box">
+                <div className="wt-review-kv">
+                  <span>{t("Route")}</span>
+                  <span className="f-mono">{bridgeQuote.routeSummary}</span>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Receive")}</span>
+                  <strong className="f-mono">
+                    {`${bridgeQuote.receiveAmount} ${bridgeQuote.receiveSymbol}`}
+                  </strong>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Bridge + gas fee")}</span>
+                  <span className="f-mono">
+                    {`$${(bridgeQuote.bridgeFeeUsd + bridgeQuote.gasFeeUsd).toFixed(2)} · ${bridgeQuote.platformFeePct} Fased · ~${bridgeQuote.etaSeconds}s`}
+                  </span>
+                </div>
+                {bridgeQuote.warning && (
+                  <div className="wt-wmeta-note">{bridgeQuote.warning}</div>
+                )}
+                {bridgeQuote.depositReady && bridgeQuote.depositAddress && (
+                  <button
+                    type="button"
+                    className="wt-btn-rose"
+                    disabled={busy}
+                    onClick={() => void handlePrepareBridgeReview()}
+                  >
+                    {t("Review Bridge")}
+                  </button>
+                )}
+              </div>
+            )}
           </form>
         )}
 
