@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowDownLeft,
   ArrowUpRight,
-  Bot,
   Check,
+  CircleHelp,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   Globe2,
   KeyRound,
@@ -74,6 +75,67 @@ function evmApprovalLabel(
   if (mode === "manual_review") return t("Ask every time");
   if (mode === "semi_auto") return t("Approve above ceiling");
   return t("Auto with limits");
+}
+
+function evmExplorerBaseUrl(chainId: number): string {
+  switch (chainId) {
+    case 42161:
+      return "https://arbiscan.io";
+    case 8453:
+      return "https://basescan.org";
+    case 10:
+      return "https://optimistic.etherscan.io";
+    case 137:
+      return "https://polygonscan.com";
+    case 11155111:
+      return "https://sepolia.etherscan.io";
+    case 421614:
+      return "https://sepolia.arbiscan.io";
+    case 84532:
+      return "https://sepolia.basescan.org";
+    default:
+      return "https://etherscan.io";
+  }
+}
+
+function evmExplorerAddressUrl(chainId: number, address: string): string {
+  return `${evmExplorerBaseUrl(chainId)}/address/${encodeURIComponent(address)}`;
+}
+
+function evmExplorerTokenUrl(chainId: number, contract: string): string {
+  return `${evmExplorerBaseUrl(chainId)}/token/${encodeURIComponent(contract)}`;
+}
+
+function evmExplorerTxUrl(chainId: number, txHash: string): string {
+  return `${evmExplorerBaseUrl(chainId)}/tx/${encodeURIComponent(txHash)}`;
+}
+
+function evmWalletStatusBadge(w: EVMWallet): {
+  label: string;
+  tone: "ok" | "warn" | "danger" | "muted";
+  reason?: string;
+} {
+  if (w.policy.frozen) {
+    return {
+      label: "Frozen",
+      tone: "danger",
+      reason: "Frozen by owner policy",
+    };
+  }
+  if (w.custody === "watch_only" || w.role === "watch") {
+    return { label: "Watch-only", tone: "muted" };
+  }
+  if (!w.rpc.configured) {
+    return {
+      label: "Setup needed",
+      tone: "warn",
+      reason: "Configure EVM RPC",
+    };
+  }
+  if (w.policy.approvalMode === "manual_review" || w.role === "vault") {
+    return { label: "Manual", tone: "muted" };
+  }
+  return { label: "Active", tone: "ok" };
 }
 
 const EVM_CHAIN_TOKENS: Record<
@@ -331,9 +393,15 @@ export function EvmWalletsPanel({
   onOpenDefaultRpc: () => void;
   t: (key: string) => string;
 }) {
+  const inspectorRef = useRef<HTMLElement>(null);
   const [selectedId, setSelectedId] = useState("");
-  const [detailTab, setDetailTab] = useState<"assets" | "activity" | "limits">(
-    "assets",
+  const [detailTab, setDetailTab] = useState<
+    "assets" | "portfolio" | "activity" | "safety"
+  >("assets");
+  const [isWideDesktop, setIsWideDesktop] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 1200px)").matches
+      : true,
   );
   const [balances, setBalances] = useState<Record<string, EVMBalanceResult>>(
     {},
@@ -344,6 +412,7 @@ export function EvmWalletsPanel({
   >({});
   const [newTokenAddr, setNewTokenAddr] = useState("");
   const [copiedAddr, setCopiedAddr] = useState(false);
+  const [copiedKey, setCopiedKey] = useState("");
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -396,6 +465,20 @@ export function EvmWalletsPanel({
   const [sweepDest, setSweepDest] = useState("");
   const [rpcOverrideUrl, setRpcOverrideUrl] = useState("");
   const [rpcFallbackUrl, setRpcFallbackUrl] = useState("");
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mql = window.matchMedia("(min-width: 1200px)");
+    const sync = () => setIsWideDesktop(mql.matches);
+    sync();
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     if (wallets.length > 0 && !wallets.some((w) => w.id === selectedId)) {
@@ -474,14 +557,30 @@ export function EvmWalletsPanel({
     [wallets, selected],
   );
 
-  async function handleCopy(text: string) {
+  async function handleCopy(text: string, tag = "") {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedAddr(true);
-      window.setTimeout(() => setCopiedAddr(false), 1500);
+      if (tag) {
+        setCopiedKey(tag);
+        window.setTimeout(() => setCopiedKey(""), 1400);
+      } else {
+        setCopiedAddr(true);
+        window.setTimeout(() => setCopiedAddr(false), 1500);
+      }
     } catch {
       // ignore clipboard errors
     }
+  }
+
+  function focusInspectorOrSafety() {
+    if (isWideDesktop) {
+      inspectorRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+      return;
+    }
+    setDetailTab("safety");
   }
 
   async function handleCreateSubmit(e: FormEvent) {
@@ -811,13 +910,446 @@ export function EvmWalletsPanel({
     [selected?.address],
   );
 
+  const selStatus = selected ? evmWalletStatusBadge(selected) : null;
+  const dailyUsedEth = selected
+    ? Number(formatEthFromWei(selected.dailySpentWei || "0")) || 0
+    : 0;
+  const dailyCapEth = selected
+    ? Number(formatEthFromWei(selected.policy.maxDailyWei || "0")) || 0
+    : 0;
+  const dailyPct =
+    dailyCapEth > 0 ? Math.min(100, (dailyUsedEth / dailyCapEth) * 100) : 0;
+  const selLatency = selBalance?.latencyMs ?? selected?.rpc.latencyMs;
+  const rpcHoverTitle = selected
+    ? `${selected.rpc.configured ? formatEndpointUrl(selected.rpc.host) : t("Not configured")}${selected.rpc.networkName ? ` · ${selected.rpc.networkName}` : ""}${selLatency ? ` · ${selLatency}ms` : ""}`
+    : "";
+
+  const assetSlices = useMemo(() => {
+    if (!selBalance) return [];
+    const ethVal = Math.max(0, Number(selBalance.balanceEth) || 0);
+    const tokItems = selBalance.tokens
+      .map((tok) => ({
+        label: tok.symbol,
+        qty: Math.max(0, Number(tok.ui) || 0),
+        ui: tok.ui,
+      }))
+      .filter((x) => x.qty > 0);
+    const totalUnits = ethVal + tokItems.reduce((acc, x) => acc + x.qty, 0);
+    if (totalUnits <= 0) return [];
+    return [
+      ...(ethVal > 0
+        ? [
+            {
+              label: "ETH",
+              pct: (ethVal / totalUnits) * 100,
+              display: `${formatReadableAmount(selBalance.balanceEth)} ETH`,
+              color: DONUT_PALETTE[0],
+            },
+          ]
+        : []),
+      ...tokItems.slice(0, 4).map((x, idx) => ({
+        label: x.label,
+        pct: (x.qty / totalUnits) * 100,
+        display: `${formatReadableAmount(x.ui)} ${x.label}`,
+        color: DONUT_PALETTE[(idx + 1) % DONUT_PALETTE.length],
+      })),
+    ];
+  }, [selBalance]);
+
+  const limitsElement = selected ? (
+    <div className="wt-wtab-stack">
+      <section className="wt-wcard" aria-label={t("Spending limits")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <h3>{t("Approval & Limits")}</h3>
+          </div>
+          <span className="f-pill f-mono">
+            {evmApprovalLabel(approvalMode, t)}
+          </span>
+        </div>
+
+        <div className="wt-form-stack">
+          <div className="wt-field">
+            <span>{t("Approval mode")}</span>
+            <div className="wt-seg" role="group">
+              {(
+                [
+                  "manual_review",
+                  "semi_auto",
+                  "bounded_auto",
+                ] as EVMApprovalMode[]
+              ).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={approvalMode === mode}
+                  disabled={
+                    (selected.role === "vault" || selected.role === "watch") &&
+                    mode !== "manual_review"
+                  }
+                  onClick={() => setApprovalMode(mode)}
+                >
+                  {evmApprovalLabel(mode, t)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="wt-policy-grid">
+            {selected.role !== "vault" && selected.role !== "watch" && (
+              <label className="wt-field">
+                <span>{t("Max per trade (ETH)")}</span>
+                <input
+                  value={maxPerTxEth}
+                  onChange={(e) => setMaxPerTxEth(e.target.value)}
+                />
+              </label>
+            )}
+            <label className="wt-field">
+              <span>{t("Daily limit (ETH)")}</span>
+              <input
+                value={maxDailyEth}
+                disabled={selected.role === "watch"}
+                onChange={(e) => setMaxDailyEth(e.target.value)}
+              />
+            </label>
+            <label className="wt-field">
+              <span>{t("Min gas reserve (ETH)")}</span>
+              <input
+                value={minReserveEth}
+                disabled={selected.role === "watch"}
+                onChange={(e) => setMinReserveEth(e.target.value)}
+              />
+            </label>
+          </div>
+
+          {selected.role === "trading" && (
+            <>
+              <label className="wt-toggle-row">
+                <span>{t("Allow AI & Bots automation")}</span>
+                <input
+                  type="checkbox"
+                  checked={allowAgents}
+                  onChange={(e) => setAllowAgents(e.target.checked)}
+                />
+              </label>
+
+              <details className="wt-wadv">
+                <summary>{t("Allowed recipients")}</summary>
+                <div className="wt-form-stack wt-wadv-body">
+                  <label className="wt-field">
+                    <span>{t("Allowed recipients")}</span>
+                    <textarea
+                      rows={2}
+                      value={recipientsText}
+                      onChange={(e) => setRecipientsText(e.target.value)}
+                      placeholder={t("Paste @wallet:handle or 0x address")}
+                    />
+                  </label>
+                  {otherWallets.length > 0 && (
+                    <div className="wt-preset-chips">
+                      {otherWallets.map((w) => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() =>
+                            setRecipientsText((prev) =>
+                              prev.includes(w.handle)
+                                ? prev
+                                : [prev, w.handle].filter(Boolean).join("\n"),
+                            )
+                          }
+                        >
+                          {`+ ${w.handle}`}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </details>
+            </>
+          )}
+
+          <div className="wt-wcard-foot">
+            <span
+              className="wt-help-icon"
+              role="img"
+              aria-label={t("Increasing limits asks for owner confirmation")}
+              data-tooltip={t("Increasing limits asks for owner confirmation")}
+            >
+              <CircleHelp size={14} aria-hidden="true" />
+            </span>
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              disabled={busy || selected.role === "watch"}
+              onClick={() => void handleSavePolicy()}
+            >
+              {t("Save limits")}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {selected.custody === "native_signer" && selected.role !== "watch" && (
+        <section className="wt-wcard" aria-label={t("Auto-Sweep")}>
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>{t("Auto-Sweep to Vault")}</h3>
+            </div>
+          </div>
+          <div className="wt-form-stack">
+            {(otherWallets.length > 0 || evmAddressBook.length > 0) && (
+              <label className="wt-field">
+                <span>{t("Saved destination")}</span>
+                <select
+                  className="wt-wallet-select"
+                  value={sweepDest}
+                  onChange={(e) => {
+                    if (e.target.value) setSweepDest(e.target.value);
+                  }}
+                >
+                  <option value="">{t("Choose destination...")}</option>
+                  {otherWallets.map((w) => (
+                    <option key={w.id} value={w.handle}>
+                      {`${w.name} (${shortAddress(w.address, 6, 4)})`}
+                    </option>
+                  ))}
+                  {evmAddressBook.map((ab) => (
+                    <option key={ab.id} value={ab.address}>
+                      {`${ab.label} (${shortAddress(ab.address, 6, 4)})`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="wt-field">
+              <span>{t("Auto-sweep destination")}</span>
+              <input
+                value={sweepDest}
+                onChange={(e) => setSweepDest(e.target.value)}
+                placeholder="@wallet:evm-vault or 0x..."
+                spellCheck={false}
+              />
+            </label>
+            <div className="wt-wcard-foot">
+              <span
+                className="wt-help-icon"
+                role="img"
+                aria-label={t("Destination changes require owner confirmation")}
+                data-tooltip={t(
+                  "Destination changes require owner confirmation",
+                )}
+              >
+                <CircleHelp size={14} aria-hidden="true" />
+              </span>
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={() => void handleSavePolicy()}
+              >
+                {t("Save")}
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <section className="wt-wcard" aria-label={t("Active RPC connection")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <Globe2 size={15} aria-hidden="true" />
+            <h3>{t("RPC")}</h3>
+            <span
+              className={`f-pill ${selected.rpc.configured ? "is-ok" : "is-warn"}`}
+            >
+              {selected.rpc.usingDefaultRpc
+                ? t("Default")
+                : selected.rpc.configured
+                  ? t("Custom")
+                  : t("Not set")}
+            </span>
+          </div>
+          <div className="wt-wcard-actions">
+            {!selected.rpc.usingDefaultRpc && defaultRpc?.configured && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={() => void handleSaveWalletRpc(true)}
+              >
+                {t("Use default RPC")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy || !selected.rpc.configured}
+              onClick={() => void refreshBalance(selected)}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>{t("Test connection")}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="wt-hairline-table">
+          <div className="wt-hairline-row">
+            <span className="wt-wmeta-note">{t("Endpoint")}</span>
+            <code className="f-mono">
+              {selected.rpc.configured
+                ? formatEndpointUrl(selected.rpc.host)
+                : t("Not configured")}
+            </code>
+          </div>
+          {selected.rpc.networkName && (
+            <div className="wt-hairline-row">
+              <span className="wt-wmeta-note">{t("Network")}</span>
+              <strong>{`${selected.rpc.networkName} (${selected.rpc.chainId})`}</strong>
+            </div>
+          )}
+          {selLatency ? (
+            <div className="wt-hairline-row">
+              <span className="wt-wmeta-note">{t("Latency")}</span>
+              <span className="f-mono">{`${selLatency} ms`}</span>
+            </div>
+          ) : null}
+        </div>
+
+        <details className="wt-wadv">
+          <summary>{t("Override RPC")}</summary>
+          <div className="wt-form-stack wt-wadv-body">
+            <label className="wt-field">
+              <span>{t("Custom RPC URL")}</span>
+              <input
+                type="url"
+                value={rpcOverrideUrl}
+                onChange={(e) => setRpcOverrideUrl(e.target.value)}
+                placeholder="https://..."
+                spellCheck={false}
+              />
+            </label>
+            <label className="wt-field">
+              <span>{t("Fallback RPC URL (optional)")}</span>
+              <input
+                type="url"
+                value={rpcFallbackUrl}
+                onChange={(e) => setRpcFallbackUrl(e.target.value)}
+                placeholder="https://..."
+                spellCheck={false}
+              />
+            </label>
+            <div className="wt-wcard-foot">
+              <span />
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy || !rpcOverrideUrl.trim()}
+                onClick={() => void handleSaveWalletRpc(false)}
+              >
+                {t("Save RPC")}
+              </button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <section className="wt-wcard" aria-label={t("Wallet Safety")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <LockKeyhole size={15} aria-hidden="true" />
+            <h3>{t("Security & Lifecycle")}</h3>
+          </div>
+        </div>
+        <div className="wt-wsafety-actions">
+          {selected.custody === "native_signer" && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              onClick={() => {
+                setBackupFp("");
+                setBackupPass("");
+                setBackupOpen(true);
+              }}
+            >
+              <Download size={13} aria-hidden="true" />
+              <span>{t("Encrypted backup")}</span>
+            </button>
+          )}
+          {rawKeyExportAllowed && selected.custody === "native_signer" && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              onClick={() => {
+                setRevealedKey(null);
+                setExportAck(false);
+                setExportOpen(true);
+              }}
+            >
+              <KeyRound size={13} aria-hidden="true" />
+              <span>{t("Export Private Key")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busy}
+            onClick={() => void handleToggleFreeze()}
+          >
+            <LockKeyhole size={13} aria-hidden="true" />
+            <span>
+              {t(selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet")}
+            </span>
+          </button>
+          {!confirmRemove ? (
+            <button
+              type="button"
+              className="wt-btn-soft is-danger"
+              disabled={busy}
+              onClick={() => setConfirmRemove(true)}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>{t("Remove wallet")}</span>
+            </button>
+          ) : (
+            <div className="wt-wconfirm-inline">
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy}
+                onClick={() => void handleDeleteWallet()}
+              >
+                {t("Confirm remove")}
+              </button>
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={() => setConfirmRemove(false)}
+              >
+                {t("Cancel")}
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  ) : null;
+
   return (
     <>
-      <div className="wt-wlayout">
+      <div
+        className={`wt-wlayout${selected && isWideDesktop ? " is-3col" : ""}`}
+      >
         <aside className="wt-wsiderail" aria-label={t("EVM Wallets")}>
           <div className="wt-wsiderail-head">
-            <span className="wt-wlabel">{t("EVM Wallets")}</span>
-            <div className="wt-wsiderail-actions">
+            <h2>{t("EVM Wallets")}</h2>
+            <div className="wt-wsiderail-tools">
               <button
                 type="button"
                 className="f-icon-btn"
@@ -849,6 +1381,7 @@ export function EvmWalletsPanel({
               {wallets.map((w) => {
                 const isSel = selected?.id === w.id;
                 const bal = balances[w.id];
+                const st = evmWalletStatusBadge(w);
                 return (
                   <button
                     key={w.id}
@@ -862,32 +1395,39 @@ export function EvmWalletsPanel({
                     <div className="wt-wrow-top">
                       <span className="wt-wrow-name">
                         <span
-                          className={`wt-dot${w.policy.frozen ? " is-danger" : w.rpc.configured ? " is-ok" : ""}`}
+                          className={`wt-dot is-${st.tone}`}
                           aria-hidden="true"
                         />
                         <span className="wt-wrow-name-label">{w.name}</span>
                       </span>
-                      <WalletRoleIcon
-                        role={w.role}
-                        custody={w.custody}
-                        size={11}
-                        compact
-                        tooltipAlign="right"
-                        t={t}
-                      />
+                      <span className="wt-wrow-right">
+                        <WalletRoleIcon
+                          role={w.role}
+                          custody={w.custody}
+                          size={11}
+                          compact
+                          tooltipAlign="right"
+                          t={t}
+                        />
+                        <span
+                          className="wt-wrow-bal f-mono"
+                          data-tooltip={
+                            bal ? `${bal.balanceEth} ETH` : undefined
+                          }
+                          data-tooltip-align="right"
+                        >
+                          {bal
+                            ? `${formatReadableAmount(bal.balanceEth)} ETH`
+                            : "—"}
+                        </span>
+                      </span>
                     </div>
                     <div className="wt-wrow-bot">
                       <span className="f-mono wt-wmeta-note">
                         {shortAddress(w.address, 6, 4)}
                       </span>
-                      <span
-                        className="f-mono"
-                        data-tooltip={bal ? `${bal.balanceEth} ETH` : undefined}
-                        data-tooltip-align="right"
-                      >
-                        {bal
-                          ? `${formatReadableAmount(bal.balanceEth)} ETH`
-                          : w.rpc.networkName || "—"}
+                      <span className={`wt-wstatus-pill is-${st.tone}`}>
+                        {t(st.label)}
                       </span>
                     </div>
                   </button>
@@ -938,332 +1478,654 @@ export function EvmWalletsPanel({
             </div>
           </section>
         ) : (
-          <section className="wt-wmain" aria-label={selected.name}>
-            <div className="wt-wpanel">
-              <div className="wt-whero-top">
-                <div className="wt-whero-id">
-                  {editingName ? (
-                    <div className="wt-rename-inline">
-                      <input
-                        className="wt-rename-input"
-                        aria-label={t("Wallet name")}
-                        value={nameDraft}
-                        disabled={renaming}
-                        autoFocus
-                        maxLength={64}
-                        onChange={(e) => setNameDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleSaveRename();
-                          } else if (e.key === "Escape") {
+          <>
+            <section className="wt-wmain" aria-label={selected.name}>
+              <div className="wt-wpanel wt-whero">
+                <div className="wt-whero-top">
+                  <div className="wt-whero-id">
+                    {editingName ? (
+                      <div className="wt-rename-inline">
+                        <input
+                          className="wt-rename-input"
+                          aria-label={t("Wallet name")}
+                          value={nameDraft}
+                          disabled={renaming}
+                          autoFocus
+                          maxLength={64}
+                          onChange={(e) => setNameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSaveRename();
+                            } else if (e.key === "Escape") {
+                              setNameDraft(selected.name);
+                              setEditingName(false);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={t("Save name")}
+                          data-tooltip={t("Save")}
+                          disabled={renaming || !nameDraft.trim()}
+                          onClick={() => void handleSaveRename()}
+                        >
+                          <Check size={13} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={t("Cancel")}
+                          data-tooltip={t("Cancel")}
+                          disabled={renaming}
+                          onClick={() => {
                             setNameDraft(selected.name);
                             setEditingName(false);
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={t("Save name")}
-                        data-tooltip={t("Save")}
-                        disabled={renaming || !nameDraft.trim()}
-                        onClick={() => void handleSaveRename()}
+                          }}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <h2>{selected.name}</h2>
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={t("Rename wallet")}
+                          data-tooltip={t("Rename wallet")}
+                          disabled={busy}
+                          onClick={() => {
+                            setNameDraft(selected.name);
+                            setEditingName(true);
+                          }}
+                        >
+                          <Pencil size={12} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                    <WalletRoleIcon
+                      role={selected.role}
+                      custody={selected.custody}
+                      t={t}
+                    />
+                    {selStatus && (
+                      <span
+                        className={`wt-wstatus-pill is-${selStatus.tone}`}
+                        data-tooltip={
+                          selStatus.reason ? t(selStatus.reason) : undefined
+                        }
                       >
-                        <Check size={13} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={t("Cancel")}
-                        data-tooltip={t("Cancel")}
-                        disabled={renaming}
-                        onClick={() => {
-                          setNameDraft(selected.name);
-                          setEditingName(false);
-                        }}
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <h2>{selected.name}</h2>
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={t("Rename wallet")}
-                        data-tooltip={t("Rename wallet")}
-                        disabled={busy}
-                        onClick={() => {
-                          setNameDraft(selected.name);
-                          setEditingName(true);
-                        }}
-                      >
-                        <Pencil size={12} aria-hidden="true" />
-                      </button>
-                    </>
-                  )}
-                  <WalletRoleIcon
-                    role={selected.role}
-                    custody={selected.custody}
-                    t={t}
-                  />
-                  {selected.role === "trading" &&
-                    selected.policy.allowAgents && (
-                      <span className="f-pill is-ok">
-                        <Bot size={11} aria-hidden="true" />
-                        <span>{t("AI & Bots")}</span>
+                        {t(selStatus.label)}
                       </span>
                     )}
-                  {selected.policy.frozen && (
-                    <span className="f-pill is-danger">{t("Frozen")}</span>
-                  )}
-                </div>
+                  </div>
 
-                <div className="wt-whero-actions">
-                  <button
-                    type="button"
-                    className="f-icon-btn"
-                    data-tooltip={t("Refresh balance")}
-                    aria-label={t("Refresh balance")}
-                    disabled={busy}
-                    onClick={() => void refreshBalance(selected)}
-                  >
-                    <RefreshCw size={13} aria-hidden="true" />
-                  </button>
-                  {selected.role !== "watch" && !selected.policy.frozen && (
+                  <div className="wt-whero-actions">
+                    <button
+                      type="button"
+                      className="f-icon-btn wt-rpc-icon-btn"
+                      aria-label={`${t("RPC")}: ${selected.rpc.configured ? formatEndpointUrl(selected.rpc.host) : t("Not configured")}`}
+                      data-tooltip={rpcHoverTitle}
+                      onClick={focusInspectorOrSafety}
+                    >
+                      <Globe2 size={14} aria-hidden="true" />
+                      <span
+                        className={`wt-rpc-dot ${selected.rpc.configured ? "is-ok" : "is-danger"}`}
+                        aria-hidden="true"
+                      />
+                    </button>
                     <button
                       type="button"
                       className="f-icon-btn"
-                      data-tooltip={t("Automate in Tasks")}
-                      aria-label={t("Automate in Tasks")}
-                      onClick={() =>
-                        handoffTaskDraftToTasks({
-                          name: `${selected.name} ${t("EVM Task")}`,
-                          goalDomain:
-                            selected.role === "vault" ? "portfolio" : "trading",
-                          goalObjective: `Monitor and execute policy-capped EVM actions on ${selected.name}`,
-                          scheduleKind: "interval",
-                          intervalSec: 60,
-                          walletHandle: `@evm:${selected.id}`,
-                        })
-                      }
+                      data-tooltip={t("Refresh balance")}
+                      aria-label={t("Refresh balance")}
+                      disabled={busy || !selected.rpc.configured}
+                      onClick={() => void refreshBalance(selected)}
                     >
-                      <Zap size={13} aria-hidden="true" />
+                      <RefreshCw size={14} aria-hidden="true" />
                     </button>
-                  )}
-                  {selected.custody === "native_signer" && (
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      data-tooltip={t("Encrypted backup")}
-                      aria-label={t("Encrypted backup")}
-                      disabled={busy}
-                      onClick={() => {
-                        setBackupFp("");
-                        setBackupPass("");
-                        setBackupOpen(true);
-                      }}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                    </button>
-                  )}
-                  {rawKeyExportAllowed &&
-                    selected.custody === "native_signer" && (
+                    {selected.role !== "watch" && !selected.policy.frozen && (
                       <button
                         type="button"
                         className="f-icon-btn"
-                        data-tooltip={t("Export Private Key")}
-                        aria-label={t("Export Private Key")}
-                        disabled={busy}
-                        onClick={() => {
-                          setRevealedKey(null);
-                          setExportAck(false);
-                          setExportOpen(true);
-                        }}
+                        data-tooltip={t("Automate in Tasks")}
+                        aria-label={t("Automate in Tasks")}
+                        onClick={() =>
+                          handoffTaskDraftToTasks({
+                            name: `${selected.name} ${t("EVM Task")}`,
+                            goalDomain:
+                              selected.role === "vault"
+                                ? "portfolio"
+                                : "trading",
+                            goalObjective: `Monitor and execute policy-capped EVM actions on ${selected.name}`,
+                            scheduleKind: "interval",
+                            intervalSec: 60,
+                            walletHandle: `@evm:${selected.id}`,
+                          })
+                        }
                       >
-                        <KeyRound size={13} aria-hidden="true" />
+                        <Zap size={14} aria-hidden="true" />
                       </button>
                     )}
-                  <button
-                    type="button"
-                    className={`f-icon-btn${selected.policy.frozen ? "" : " is-danger"}`}
-                    data-tooltip={t(
-                      selected.policy.frozen
-                        ? "Unfreeze wallet"
-                        : "Freeze wallet",
-                    )}
-                    data-tooltip-align="right"
-                    aria-label={t(
-                      selected.policy.frozen
-                        ? "Unfreeze wallet"
-                        : "Freeze wallet",
-                    )}
-                    disabled={busy}
-                    onClick={() => void handleToggleFreeze()}
-                  >
-                    <LockKeyhole size={13} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="wt-whero-addr-row">
-                <button
-                  type="button"
-                  className="wt-addr-chip f-mono"
-                  onClick={() => void handleCopy(selected.address)}
-                >
-                  <span>{selected.address}</span>
-                  {copiedAddr ? (
-                    <Check size={12} aria-hidden="true" />
-                  ) : (
-                    <Copy size={12} aria-hidden="true" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="wt-addr-chip f-mono"
-                  onClick={() => void handleCopy(selected.handle)}
-                >
-                  <span>{selected.handle}</span>
-                </button>
-                <div className="wt-whero-cta">
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    onClick={() => setReceiveOpen(true)}
-                  >
-                    <ArrowDownLeft size={13} aria-hidden="true" />
-                    <span>{t("Receive")}</span>
-                  </button>
-                  {selected.custody === "native_signer" &&
-                    !selected.policy.frozen && (
+                    {selected.custody === "native_signer" && (
                       <button
                         type="button"
-                        className="wt-btn-rose-sm"
-                        disabled={!selected.rpc.configured}
+                        className="f-icon-btn"
+                        data-tooltip={t("Encrypted backup")}
+                        aria-label={t("Encrypted backup")}
+                        disabled={busy}
                         onClick={() => {
-                          setSendTokenContract("");
-                          setSendTokenSymbol("");
-                          setSendDecimals("18");
-                          setSendOpen(true);
+                          setBackupFp("");
+                          setBackupPass("");
+                          setBackupOpen(true);
                         }}
                       >
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                        <span>{t("Send")}</span>
+                        <Download size={14} aria-hidden="true" />
                       </button>
                     )}
+                    {rawKeyExportAllowed &&
+                      selected.custody === "native_signer" && (
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          data-tooltip={t("Export Private Key")}
+                          aria-label={t("Export Private Key")}
+                          disabled={busy}
+                          onClick={() => {
+                            setRevealedKey(null);
+                            setExportAck(false);
+                            setExportOpen(true);
+                          }}
+                        >
+                          <KeyRound size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      data-tooltip={t(
+                        selected.policy.frozen
+                          ? "Unfreeze wallet"
+                          : "Freeze wallet",
+                      )}
+                      data-tooltip-align="right"
+                      aria-label={t(
+                        selected.policy.frozen
+                          ? "Unfreeze wallet"
+                          : "Freeze wallet",
+                      )}
+                      disabled={busy}
+                      onClick={() => void handleToggleFreeze()}
+                    >
+                      <LockKeyhole size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="wt-whero-mid">
+                  <div className="wt-whero-bal">
+                    <div className="wt-whero-bal-line">
+                      <strong
+                        className="f-mono"
+                        data-tooltip={
+                          selBalance
+                            ? `${selBalance.balanceEth} ETH`
+                            : undefined
+                        }
+                      >
+                        {selBalance
+                          ? `${formatReadableAmount(selBalance.balanceEth)} ETH`
+                          : "— ETH"}
+                      </strong>
+                    </div>
+                    <div className="wt-whero-addr-row">
+                      <button
+                        type="button"
+                        className="wt-waddr-btn f-mono"
+                        data-tooltip={selected.address}
+                        onClick={() => void handleCopy(selected.address)}
+                      >
+                        <span>{shortAddress(selected.address, 8, 6)}</span>
+                        {copiedAddr ? (
+                          <Check size={12} aria-hidden="true" />
+                        ) : (
+                          <Copy size={12} aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="wt-waddr-btn f-mono"
+                        data-tooltip={t("Copy wallet handle")}
+                        onClick={() =>
+                          void handleCopy(selected.handle, "handle")
+                        }
+                      >
+                        <span>{selected.handle}</span>
+                        {copiedKey === "handle" ? (
+                          <Check size={11} aria-hidden="true" />
+                        ) : (
+                          <Copy size={11} aria-hidden="true" />
+                        )}
+                      </button>
+                      <a
+                        className="wt-tok-ext-link"
+                        href={evmExplorerAddressUrl(
+                          selected.rpc.chainId,
+                          selected.address,
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-tooltip={t("View on Explorer")}
+                        aria-label={t("View on Explorer")}
+                      >
+                        <ExternalLink size={12} aria-hidden="true" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="wt-whero-cta">
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={() => setReceiveOpen(true)}
+                    >
+                      <ArrowDownLeft size={14} aria-hidden="true" />
+                      <span>{t("Receive")}</span>
+                    </button>
+                    {selected.custody === "native_signer" &&
+                      !selected.policy.frozen && (
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          disabled={!selected.rpc.configured}
+                          onClick={() => {
+                            setSendTokenContract("");
+                            setSendTokenSymbol("ETH");
+                            setSendDecimals("18");
+                            setSendOpen(true);
+                          }}
+                        >
+                          <ArrowUpRight size={14} aria-hidden="true" />
+                          <span>{t("Send")}</span>
+                        </button>
+                      )}
+                  </div>
+                </div>
+
+                {dailyCapEth > 0 && (
+                  <div className="wt-wusage">
+                    <div className="wt-wusage-labels">
+                      <span>{t("Daily usage")}</span>
+                      <span className="f-mono">
+                        {`${formatReadableAmount(String(dailyUsedEth))} / ${formatReadableAmount(String(dailyCapEth))} ETH`}
+                      </span>
+                    </div>
+                    <div className="wt-wusage-track" aria-hidden="true">
+                      <div
+                        className="wt-wusage-fill"
+                        style={{ width: `${dailyPct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="wt-tabs-underline wt-whero-tabs" role="tablist">
+                  {(
+                    [
+                      { id: "assets", label: t("Assets") },
+                      { id: "portfolio", label: t("Portfolio") },
+                      {
+                        id: "activity",
+                        label:
+                          ledger.length > 0
+                            ? `${t("Activity")} (${ledger.length})`
+                            : t("Activity"),
+                      },
+                      ...(isWideDesktop
+                        ? []
+                        : [
+                            {
+                              id: "safety" as const,
+                              label: t("Limits & Safety"),
+                            },
+                          ]),
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={
+                        isWideDesktop && detailTab === "safety"
+                          ? item.id === "assets"
+                          : detailTab === item.id
+                      }
+                      onClick={() => setDetailTab(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div className="wt-woverview-kpis">
-                <div className="wt-kpi-tile">
-                  <span>{t("ETH Balance")}</span>
-                  <strong
-                    className="f-mono"
-                    data-tooltip={
-                      selBalance ? `${selBalance.balanceEth} ETH` : undefined
-                    }
-                  >
-                    {selBalance
-                      ? `${formatReadableAmount(selBalance.balanceEth)} ETH`
-                      : "—"}
-                  </strong>
-                </div>
-                <div className="wt-kpi-tile">
-                  <span>{t("Network")}</span>
-                  <strong>
-                    {selected.rpc.configured
-                      ? selected.rpc.networkName ||
-                        `Chain ${selected.rpc.chainId}`
-                      : t("Not configured")}
-                  </strong>
-                </div>
-                <div className="wt-kpi-tile">
-                  <span>{t("Spent Today")}</span>
-                  <strong
-                    className="f-mono"
-                    data-tooltip={`${formatEthFromWei(selected.dailySpentWei)} ETH`}
-                  >
-                    {`${formatReadableAmount(formatEthFromWei(selected.dailySpentWei))} ETH`}
-                  </strong>
-                </div>
-              </div>
-
-              <div className="wt-tabs-underline" role="tablist">
-                {(
-                  [
-                    { id: "assets", label: t("Assets") },
-                    { id: "activity", label: t("Activity") },
-                    { id: "limits", label: t("Limits & RPC") },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={detailTab === item.id}
-                    onClick={() => setDetailTab(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              {detailTab === "assets" && (
+              {!isWideDesktop && detailTab === "safety" ? (
+                limitsElement
+              ) : detailTab === "portfolio" ? (
                 <div className="wt-wtab-stack">
-                  {selBalance &&
-                    (() => {
-                      const ethVal = Math.max(
-                        0,
-                        Number(selBalance.balanceEth) || 0,
-                      );
-                      const tokItems = selBalance.tokens
-                        .map((tok) => ({
-                          label: tok.symbol,
-                          qty: Math.max(0, Number(tok.ui) || 0),
-                          ui: tok.ui,
-                        }))
-                        .filter((x) => x.qty > 0);
-                      const totalUnits =
-                        ethVal + tokItems.reduce((acc, x) => acc + x.qty, 0);
-                      if (totalUnits <= 0) return null;
-                      const slices = [
-                        ...(ethVal > 0
-                          ? [
-                              {
-                                label: "ETH",
-                                pct: (ethVal / totalUnits) * 100,
-                                display: `${selBalance.balanceEth} ETH`,
-                                color: DONUT_PALETTE[0],
-                              },
-                            ]
-                          : []),
-                        ...tokItems.slice(0, 4).map((x, idx) => ({
-                          label: x.label,
-                          pct: (x.qty / totalUnits) * 100,
-                          display: `${x.ui} ${x.label}`,
-                          color:
-                            DONUT_PALETTE[(idx + 1) % DONUT_PALETTE.length],
-                        })),
-                      ];
-                      if (slices.length === 0) return null;
-                      return (
-                        <section className="wt-wcard">
-                          <WalletDonutChart
-                            slices={slices}
-                            centerTop={`${formatReadableAmount(selBalance.balanceEth)} ETH`}
-                            centerSub={selBalance.networkName || "EVM"}
-                            title={t("Asset allocation")}
-                          />
-                        </section>
-                      );
-                    })()}
+                  <section className="wt-wcard" aria-label={t("Portfolio")}>
+                    <div className="wt-wcard-head">
+                      <div className="wt-wcard-title">
+                        <Activity size={15} aria-hidden="true" />
+                        <h3>{t("Portfolio")}</h3>
+                      </div>
+                      {selected.rpc.networkName && (
+                        <span className="f-pill">
+                          {selected.rpc.networkName}
+                        </span>
+                      )}
+                    </div>
+                    <div className="wt-wkpibar">
+                      <div className="wt-wkpi">
+                        <span>{t("ETH Balance")}</span>
+                        <strong
+                          className="f-mono"
+                          data-tooltip={
+                            selBalance
+                              ? `${selBalance.balanceEth} ETH`
+                              : undefined
+                          }
+                        >
+                          {selBalance
+                            ? `${formatReadableAmount(selBalance.balanceEth)} ETH`
+                            : "—"}
+                        </strong>
+                      </div>
+                      <div className="wt-wkpi">
+                        <span>{t("Tracked Tokens")}</span>
+                        <strong className="f-mono">
+                          {String(selBalance?.tokens.length ?? 0)}
+                        </strong>
+                      </div>
+                      <div className="wt-wkpi">
+                        <span>{t("Transactions")}</span>
+                        <strong className="f-mono">
+                          {String(ledger.length)}
+                        </strong>
+                      </div>
+                      <div className="wt-wkpi">
+                        <span>{t("Spent Today")}</span>
+                        <strong
+                          className="f-mono"
+                          data-tooltip={`${formatEthFromWei(selected.dailySpentWei)} ETH`}
+                        >
+                          {`${formatReadableAmount(formatEthFromWei(selected.dailySpentWei))} ETH`}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {assetSlices.length > 0 && (
+                      <WalletDonutChart
+                        slices={assetSlices}
+                        centerTop={
+                          selBalance
+                            ? `${formatReadableAmount(selBalance.balanceEth)} ETH`
+                            : "—"
+                        }
+                        centerSub={selBalance?.networkName || "EVM"}
+                      />
+                    )}
+                  </section>
+                </div>
+              ) : detailTab === "activity" ? (
+                <div className="wt-wtab-stack">
                   <section className="wt-wcard">
                     <div className="wt-wcard-head">
-                      <h3>{t("ERC-20 Token Watchlist")}</h3>
+                      <div className="wt-wcard-title">
+                        <Activity size={15} aria-hidden="true" />
+                        <h3>{t("Activity")}</h3>
+                      </div>
                     </div>
+                    {ledger.length === 0 ? (
+                      <div className="wt-wempty-inline">
+                        {t("No EVM transactions recorded yet")}
+                      </div>
+                    ) : (
+                      <div className="wt-act-table-scroll">
+                        <table className="wt-act-table">
+                          <thead>
+                            <tr>
+                              <th>{t("Asset")}</th>
+                              <th>{t("To")}</th>
+                              <th>{t("Hash")}</th>
+                              <th>{t("Status")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ledger.map((tx) => (
+                              <tr key={tx.id}>
+                                <th scope="row" className="f-mono">
+                                  {`${tx.kind === "native_transfer" ? formatReadableAmount(formatEthFromWei(tx.amountRaw)) : formatReadableAmount(tx.amountRaw)} ${tx.assetSymbol}`}
+                                </th>
+                                <td className="f-mono">
+                                  {shortAddress(tx.toAddress, 6, 4)}
+                                </td>
+                                <td className="f-mono">
+                                  <a
+                                    className="wt-tok-ext-link"
+                                    href={evmExplorerTxUrl(
+                                      selected.rpc.chainId,
+                                      tx.txHash,
+                                    )}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-tooltip={tx.txHash}
+                                  >
+                                    {shortAddress(tx.txHash, 8, 6)}
+                                  </a>
+                                </td>
+                                <td>
+                                  <span
+                                    className={`f-pill${tx.state === "broadcast" ? " is-ok" : " is-danger"}`}
+                                  >
+                                    {tx.state}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+                </div>
+              ) : (
+                <div className="wt-wtab-stack">
+                  <section className="wt-wcard" aria-label={t("Balances")}>
+                    <div className="wt-wcard-head">
+                      <div className="wt-wcard-title">
+                        <h3>{t("Tokens")}</h3>
+                        <span className="f-pill f-mono">
+                          {1 + (selBalance?.tokens.length ?? 0)}
+                        </span>
+                      </div>
+                      {selLatency ? (
+                        <span className="wt-wmeta-note f-mono">
+                          {`${selLatency} ms`}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="wt-wkpibar">
+                      <div className="wt-wkpi">
+                        <span>{t("ETH Balance")}</span>
+                        <strong
+                          className="f-mono"
+                          data-tooltip={
+                            selBalance
+                              ? `${selBalance.balanceEth} ETH`
+                              : undefined
+                          }
+                        >
+                          {selBalance
+                            ? `${formatReadableAmount(selBalance.balanceEth)} ETH`
+                            : "—"}
+                        </strong>
+                      </div>
+                      <div className="wt-wkpi">
+                        <span>{t("Network")}</span>
+                        <strong>
+                          {selected.rpc.configured
+                            ? selected.rpc.networkName ||
+                              `Chain ${selected.rpc.chainId}`
+                            : t("Not configured")}
+                        </strong>
+                      </div>
+                      <div className="wt-wkpi">
+                        <span>{t("Spent Today")}</span>
+                        <strong
+                          className="f-mono"
+                          data-tooltip={`${formatEthFromWei(selected.dailySpentWei)} ETH`}
+                        >
+                          {`${formatReadableAmount(formatEthFromWei(selected.dailySpentWei))} ETH`}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {assetSlices.length > 0 && selBalance && (
+                      <WalletDonutChart
+                        slices={assetSlices}
+                        centerTop={`${formatReadableAmount(selBalance.balanceEth)} ETH`}
+                        centerSub={selBalance.networkName || "EVM"}
+                      />
+                    )}
+
+                    <div className="wt-hairline-table">
+                      <div className="wt-hairline-row wt-tok-row">
+                        <div className="wt-tok-left">
+                          <span className="wt-role-icon f-mono">E</span>
+                          <div className="wt-tok-meta">
+                            <div className="wt-tok-title">
+                              <strong>ETH</strong>
+                              <span className="wt-wmeta-note">
+                                {selected.rpc.networkName || "Ethereum"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="wt-tok-right">
+                          <div className="wt-tok-val f-mono">
+                            <strong
+                              data-tooltip={
+                                selBalance
+                                  ? `${selBalance.balanceEth} ETH`
+                                  : undefined
+                              }
+                            >
+                              {selBalance
+                                ? `${formatReadableAmount(selBalance.balanceEth)} ETH`
+                                : "— ETH"}
+                            </strong>
+                          </div>
+                          {selected.custody === "native_signer" &&
+                            !selected.policy.frozen && (
+                              <button
+                                type="button"
+                                className="f-icon-btn"
+                                disabled={!selected.rpc.configured}
+                                data-tooltip={t("Send ETH")}
+                                data-tooltip-align="right"
+                                aria-label={t("Send ETH")}
+                                onClick={() => {
+                                  setSendTokenContract("");
+                                  setSendTokenSymbol("ETH");
+                                  setSendDecimals("18");
+                                  setSendOpen(true);
+                                }}
+                              >
+                                <ArrowUpRight size={13} aria-hidden="true" />
+                              </button>
+                            )}
+                        </div>
+                      </div>
+
+                      {(selBalance?.tokens ?? []).map((tok) => (
+                        <div
+                          key={tok.contract}
+                          className="wt-hairline-row wt-tok-row"
+                        >
+                          <div className="wt-tok-left">
+                            <span className="wt-role-icon f-mono">
+                              {tok.symbol.slice(0, 1)}
+                            </span>
+                            <div className="wt-tok-meta">
+                              <div className="wt-tok-title">
+                                <strong>{tok.symbol}</strong>
+                              </div>
+                              <div className="wt-tok-mint-row">
+                                <button
+                                  type="button"
+                                  className="wt-tok-mint-btn"
+                                  data-tooltip={tok.contract}
+                                  onClick={() =>
+                                    void handleCopy(tok.contract, tok.contract)
+                                  }
+                                >
+                                  <span>
+                                    {shortAddress(tok.contract, 6, 4)}
+                                  </span>
+                                  {copiedKey === tok.contract ? (
+                                    <Check size={10} aria-hidden="true" />
+                                  ) : (
+                                    <Copy size={10} aria-hidden="true" />
+                                  )}
+                                </button>
+                                <a
+                                  className="wt-tok-ext-link"
+                                  href={evmExplorerTokenUrl(
+                                    selected.rpc.chainId,
+                                    tok.contract,
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  data-tooltip={t("View on Explorer")}
+                                  aria-label={t("View on Explorer")}
+                                >
+                                  <ExternalLink size={10} aria-hidden="true" />
+                                </a>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="wt-tok-right">
+                            <div className="wt-tok-val f-mono">
+                              <strong data-tooltip={`${tok.ui} ${tok.symbol}`}>
+                                {`${formatReadableAmount(tok.ui)} ${tok.symbol}`}
+                              </strong>
+                            </div>
+                            {selected.custody === "native_signer" &&
+                              !selected.policy.frozen && (
+                                <button
+                                  type="button"
+                                  className="f-icon-btn"
+                                  data-tooltip={`${t("Send")} ${tok.symbol}`}
+                                  data-tooltip-align="right"
+                                  aria-label={`${t("Send")} ${tok.symbol}`}
+                                  onClick={() => {
+                                    setSendTokenContract(tok.contract);
+                                    setSendTokenSymbol(tok.symbol);
+                                    setSendDecimals(String(tok.decimals));
+                                    setSendOpen(true);
+                                  }}
+                                >
+                                  <ArrowUpRight size={13} aria-hidden="true" />
+                                </button>
+                              )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
                     {(() => {
                       const presets =
                         EVM_CHAIN_TOKENS[selected.rpc.chainId] ?? [];
@@ -1330,385 +2192,21 @@ export function EvmWalletsPanel({
                         <span>{t("Check token")}</span>
                       </button>
                     </form>
-
-                    {selBalance && selBalance.tokens.length > 0 && (
-                      <div className="wt-wtable-wrap">
-                        <table className="wt-wtable">
-                          <thead>
-                            <tr>
-                              <th>{t("Token")}</th>
-                              <th>{t("Contract")}</th>
-                              <th>{t("Balance")}</th>
-                              {selected.custody === "native_signer" &&
-                                !selected.policy.frozen && (
-                                  <th aria-label={t("Send")} />
-                                )}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {selBalance.tokens.map((tok) => (
-                              <tr key={tok.contract}>
-                                <td className="f-mono">{tok.symbol}</td>
-                                <td className="f-mono">
-                                  {shortAddress(tok.contract, 6, 4)}
-                                </td>
-                                <td
-                                  className="f-mono"
-                                  data-tooltip={`${tok.ui} ${tok.symbol}`}
-                                >
-                                  {formatReadableAmount(tok.ui)}
-                                </td>
-                                {selected.custody === "native_signer" &&
-                                  !selected.policy.frozen && (
-                                    <td>
-                                      <button
-                                        type="button"
-                                        className="wt-icon-btn"
-                                        data-tooltip={`${t("Send")} ${tok.symbol}`}
-                                        data-tooltip-align="right"
-                                        aria-label={`${t("Send")} ${tok.symbol}`}
-                                        onClick={() => {
-                                          setSendTokenContract(tok.contract);
-                                          setSendTokenSymbol(tok.symbol);
-                                          setSendDecimals(String(tok.decimals));
-                                          setSendOpen(true);
-                                        }}
-                                      >
-                                        <ArrowUpRight
-                                          size={13}
-                                          aria-hidden="true"
-                                        />
-                                      </button>
-                                    </td>
-                                  )}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
                   </section>
                 </div>
               )}
+            </section>
 
-              {detailTab === "activity" && (
-                <div className="wt-wtab-stack">
-                  <section className="wt-wcard">
-                    {ledger.length === 0 ? (
-                      <div className="wt-wempty-inline">
-                        {t("No EVM transactions recorded yet")}
-                      </div>
-                    ) : (
-                      <div className="wt-wtable-wrap">
-                        <table className="wt-wtable">
-                          <thead>
-                            <tr>
-                              <th>{t("Asset")}</th>
-                              <th>{t("To")}</th>
-                              <th>{t("Hash")}</th>
-                              <th>{t("Status")}</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {ledger.map((tx) => (
-                              <tr key={tx.id}>
-                                <td className="f-mono">
-                                  {`${tx.kind === "native_transfer" ? formatEthFromWei(tx.amountRaw) : tx.amountRaw} ${tx.assetSymbol}`}
-                                </td>
-                                <td className="f-mono">
-                                  {shortAddress(tx.toAddress, 6, 4)}
-                                </td>
-                                <td className="f-mono">
-                                  {shortAddress(tx.txHash, 8, 6)}
-                                </td>
-                                <td>
-                                  <span
-                                    className={`f-pill${tx.state === "broadcast" ? " is-ok" : " is-danger"}`}
-                                  >
-                                    {tx.state}
-                                  </span>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </section>
-                </div>
-              )}
-
-              {detailTab === "limits" && (
-                <div className="wt-wtab-stack">
-                  <section className="wt-wcard">
-                    <div className="wt-wcard-head">
-                      <div className="wt-wcard-title">
-                        <ShieldCheck size={15} aria-hidden="true" />
-                        <h3>{t("Approval & Limits")}</h3>
-                      </div>
-                    </div>
-                    <div className="wt-form-stack">
-                      <div className="wt-field">
-                        <span>{t("Approval mode")}</span>
-                        <div className="wt-seg" role="group">
-                          {(
-                            [
-                              "manual_review",
-                              "semi_auto",
-                              "bounded_auto",
-                            ] as EVMApprovalMode[]
-                          ).map((mode) => (
-                            <button
-                              key={mode}
-                              type="button"
-                              aria-pressed={approvalMode === mode}
-                              disabled={
-                                (selected.role === "vault" ||
-                                  selected.role === "watch") &&
-                                mode !== "manual_review"
-                              }
-                              onClick={() => setApprovalMode(mode)}
-                            >
-                              {evmApprovalLabel(mode, t)}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="wt-policy-grid">
-                        {selected.role !== "vault" &&
-                          selected.role !== "watch" && (
-                            <label className="wt-field">
-                              <span>{t("Max per trade (ETH)")}</span>
-                              <input
-                                value={maxPerTxEth}
-                                onChange={(e) => setMaxPerTxEth(e.target.value)}
-                              />
-                            </label>
-                          )}
-                        <label className="wt-field">
-                          <span>{t("Daily limit (ETH)")}</span>
-                          <input
-                            value={maxDailyEth}
-                            disabled={selected.role === "watch"}
-                            onChange={(e) => setMaxDailyEth(e.target.value)}
-                          />
-                        </label>
-                        <label className="wt-field">
-                          <span>{t("Min gas reserve (ETH)")}</span>
-                          <input
-                            value={minReserveEth}
-                            disabled={selected.role === "watch"}
-                            onChange={(e) => setMinReserveEth(e.target.value)}
-                          />
-                        </label>
-                      </div>
-
-                      {selected.role === "trading" && (
-                        <>
-                          <label className="wt-toggle-row">
-                            <span>{t("Allow AI & Bots automation")}</span>
-                            <input
-                              type="checkbox"
-                              checked={allowAgents}
-                              onChange={(e) => setAllowAgents(e.target.checked)}
-                            />
-                          </label>
-
-                          <details
-                            className="wt-wadv"
-                            open={sendTokenContract ? true : undefined}
-                          >
-                            <summary>
-                              {t("Allowed recipients & Auto-Sweep")}
-                            </summary>
-                            <div className="wt-form-stack wt-wadv-body">
-                              <label className="wt-field">
-                                <span>{t("Allowed recipients")}</span>
-                                <textarea
-                                  rows={2}
-                                  value={recipientsText}
-                                  onChange={(e) =>
-                                    setRecipientsText(e.target.value)
-                                  }
-                                  placeholder={t(
-                                    "Paste @wallet:handle or 0x address",
-                                  )}
-                                />
-                              </label>
-                              {otherWallets.length > 0 && (
-                                <div className="wt-preset-chips">
-                                  {otherWallets.map((w) => (
-                                    <button
-                                      key={w.id}
-                                      type="button"
-                                      onClick={() =>
-                                        setRecipientsText((prev) =>
-                                          prev.includes(w.handle)
-                                            ? prev
-                                            : [prev, w.handle]
-                                                .filter(Boolean)
-                                                .join("\n"),
-                                        )
-                                      }
-                                    >
-                                      {`+ ${w.handle}`}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                              <label className="wt-field">
-                                <span>{t("Auto-sweep destination")}</span>
-                                <input
-                                  value={sweepDest}
-                                  onChange={(e) => setSweepDest(e.target.value)}
-                                  placeholder="@wallet:evm-vault or 0x..."
-                                />
-                              </label>
-                            </div>
-                          </details>
-                        </>
-                      )}
-
-                      <div className="wt-wcard-foot">
-                        <span className="wt-wmeta-note">
-                          {t("Increasing limits asks for owner confirmation")}
-                        </span>
-                        <button
-                          type="button"
-                          className="wt-btn-rose-sm"
-                          disabled={busy || selected.role === "watch"}
-                          onClick={() => void handleSavePolicy()}
-                        >
-                          {t("Save limits")}
-                        </button>
-                      </div>
-                    </div>
-                  </section>
-
-                  <section className="wt-wcard">
-                    <div className="wt-wcard-head">
-                      <div className="wt-wcard-title">
-                        <Activity size={15} aria-hidden="true" />
-                        <h3>{t("RPC")}</h3>
-                      </div>
-                      <span className="f-pill">
-                        {selected.rpc.usingDefaultRpc
-                          ? t("Default")
-                          : t("Custom")}
-                      </span>
-                    </div>
-
-                    <div className="wt-form-stack">
-                      <div className="wt-review-box">
-                        <div className="wt-review-kv">
-                          <span>{t("Endpoint")}</span>
-                          <code className="f-mono">
-                            {formatEndpointUrl(selected.rpc.host)}
-                          </code>
-                        </div>
-                        {selected.rpc.networkName && (
-                          <div className="wt-review-kv">
-                            <span>{t("Network")}</span>
-                            <strong>{`${selected.rpc.networkName} (${selected.rpc.chainId})`}</strong>
-                          </div>
-                        )}
-                        {selected.rpc.latencyMs ? (
-                          <div className="wt-review-kv">
-                            <span>{t("Latency")}</span>
-                            <span className="f-mono">{`${selected.rpc.latencyMs} ms`}</span>
-                          </div>
-                        ) : null}
-                      </div>
-
-                      <div className="wt-wform-row2">
-                        <label className="wt-field">
-                          <span>{t("Custom RPC URL")}</span>
-                          <input
-                            type="url"
-                            value={rpcOverrideUrl}
-                            onChange={(e) => setRpcOverrideUrl(e.target.value)}
-                            placeholder="https://..."
-                            spellCheck={false}
-                          />
-                        </label>
-                        <label className="wt-field">
-                          <span>{t("Fallback RPC URL (optional)")}</span>
-                          <input
-                            type="url"
-                            value={rpcFallbackUrl}
-                            onChange={(e) => setRpcFallbackUrl(e.target.value)}
-                            placeholder="https://..."
-                            spellCheck={false}
-                          />
-                        </label>
-                      </div>
-
-                      <div className="wt-wcard-foot">
-                        <button
-                          type="button"
-                          className="wt-btn-soft"
-                          disabled={busy || !defaultRpc?.configured}
-                          onClick={() => void handleSaveWalletRpc(true)}
-                        >
-                          {t("Use default RPC")}
-                        </button>
-                        <button
-                          type="button"
-                          className="wt-btn-rose-sm"
-                          disabled={busy || !rpcOverrideUrl.trim()}
-                          onClick={() => void handleSaveWalletRpc(false)}
-                        >
-                          {t("Save RPC")}
-                        </button>
-                      </div>
-                    </div>
-                  </section>
-
-                  <section className="wt-wcard">
-                    <div className="wt-wcard-head">
-                      <div className="wt-wcard-title">
-                        <LockKeyhole size={15} aria-hidden="true" />
-                        <h3>{t("Security & Lifecycle")}</h3>
-                      </div>
-                    </div>
-                    <div className="wt-wsafety-actions">
-                      {!confirmRemove ? (
-                        <button
-                          type="button"
-                          className="wt-btn-soft is-danger"
-                          disabled={busy}
-                          onClick={() => setConfirmRemove(true)}
-                        >
-                          <Trash2 size={13} aria-hidden="true" />
-                          <span>{t("Remove wallet")}</span>
-                        </button>
-                      ) : (
-                        <div className="wt-wconfirm-inline">
-                          <button
-                            type="button"
-                            className="wt-btn-rose-sm"
-                            disabled={busy}
-                            onClick={() => void handleDeleteWallet()}
-                          >
-                            {t("Confirm remove")}
-                          </button>
-                          <button
-                            type="button"
-                            className="wt-btn-soft"
-                            disabled={busy}
-                            onClick={() => setConfirmRemove(false)}
-                          >
-                            {t("Cancel")}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </section>
-                </div>
-              )}
-            </div>
-          </section>
+            {isWideDesktop && (
+              <aside
+                ref={inspectorRef}
+                className="wt-winspector"
+                aria-label={t("Wallet Controls")}
+              >
+                {limitsElement}
+              </aside>
+            )}
+          </>
         )}
       </div>
 
@@ -1953,26 +2451,30 @@ export function EvmWalletsPanel({
               />
             </label>
             {(otherWallets.length > 0 || evmAddressBook.length > 0) && (
-              <div className="wt-preset-chips">
-                {otherWallets.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={() => setSendTo(w.handle)}
-                  >
-                    {w.handle}
-                  </button>
-                ))}
-                {evmAddressBook.map((ab) => (
-                  <button
-                    key={ab.id}
-                    type="button"
-                    onClick={() => setSendTo(ab.address)}
-                  >
-                    {ab.label}
-                  </button>
-                ))}
-              </div>
+              <label className="wt-field">
+                <span>{t("Saved recipient")}</span>
+                <select
+                  className="wt-wallet-select"
+                  value={sendTo}
+                  onChange={(e) => {
+                    if (e.target.value) setSendTo(e.target.value);
+                  }}
+                >
+                  <option value="">
+                    {t("Select saved wallet or contact…")}
+                  </option>
+                  {otherWallets.map((w) => (
+                    <option key={w.id} value={w.handle}>
+                      {`${w.name} (${shortAddress(w.address, 6, 4)})`}
+                    </option>
+                  ))}
+                  {evmAddressBook.map((ab) => (
+                    <option key={ab.id} value={ab.address}>
+                      {`${ab.label} (${shortAddress(ab.address, 6, 4)})`}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
 
             <label className="wt-field">

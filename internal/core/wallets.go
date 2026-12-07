@@ -543,6 +543,9 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "watch" || strings.HasPrefix(rel, "watch/"):
 		h.handleWalletWatchAPI(w, r, token, rel)
 
+	case strings.HasPrefix(rel, "osint/"):
+		h.handleWalletOSINTAPI(w, r, token, rel)
+
 	case rel == "export/tax-csv" || rel == "panic-evacuate":
 		h.handleTaxAndPanicAPI(w, r, token, rel)
 

@@ -1958,9 +1958,12 @@ export async function saveJupiterConfig(
 export interface WatchedWallet {
   id: string;
   chain: "solana" | "evm" | "hyperliquid";
+  kind?: "wallet" | "token";
+  symbol?: string;
   chainId?: number;
   address: string;
   label: string;
+  tags?: string[];
   watchAssets: boolean;
   watchActivity: boolean;
   watchSend: boolean;
@@ -2009,9 +2012,12 @@ export async function addWatchedWallet(
   core: CoreRequestOnly,
   req: {
     chain?: "solana" | "evm" | "hyperliquid" | "";
+    kind?: "wallet" | "token";
+    symbol?: string;
     chainId?: number;
     address: string;
     label?: string;
+    tags?: string[];
     watchAssets?: boolean;
     watchActivity?: boolean;
     watchSend?: boolean;
@@ -2028,6 +2034,7 @@ export async function batchImportWatchedWallets(
   req: {
     rawText: string;
     defaultChain?: "solana" | "evm" | "hyperliquid" | "";
+    tags?: string[];
     watchAssets?: boolean;
     watchActivity?: boolean;
     watchSend?: boolean;
@@ -2043,7 +2050,10 @@ export async function updateWatchedWallet(
   core: CoreRequestOnly,
   id: string,
   patch: {
+    kind?: "wallet" | "token";
+    symbol?: string;
     label?: string;
+    tags?: string[];
     watchAssets?: boolean;
     watchActivity?: boolean;
     watchSend?: boolean;
@@ -2075,4 +2085,182 @@ export async function checkWatchedWallets(
     "POST",
     ids && ids.length > 0 ? { ids } : {},
   );
+}
+
+// ---- Wave 6: On-Chain OSINT Sleuth & Token Holder Bubble Map ----
+
+export type OsintNodeCategory =
+  | "center"
+  | "funder"
+  | "inflow"
+  | "outflow"
+  | "entity"
+  | "holder"
+  | "lp"
+  | "cex"
+  | "burn";
+
+export interface OsintNode {
+  id: string;
+  address: string;
+  label: string;
+  tags?: string[];
+  category: OsintNodeCategory;
+  clusterId?: string;
+  volumeSol?: number;
+  volumeUsd?: number;
+  pctSupply?: number;
+  txCount?: number;
+  balanceHuman?: string;
+  entityType?: string;
+  fundedBy?: string;
+}
+
+export interface OsintEdge {
+  id: string;
+  source: string;
+  target: string;
+  direction: "in" | "out" | "both" | "cluster";
+  edgeType:
+    | "transfer"
+    | "funding"
+    | "same_funder"
+    | "direct_transfer"
+    | "same_block_bundle";
+  amountSol?: number;
+  amountUsd?: number;
+  txCount?: number;
+  symbol?: string;
+  label?: string;
+  sampleSig?: string;
+}
+
+export interface OsintActivityItem {
+  signature: string;
+  timestamp: number;
+  kind:
+    | "transfer_in"
+    | "transfer_out"
+    | "swap"
+    | "funding"
+    | "perp_fill"
+    | "deposit"
+    | "withdraw"
+    | "tx";
+  summary: string;
+  amountHuman?: string;
+  symbol?: string;
+  counterparty?: string;
+  counterpartyLabel?: string;
+  feeSol?: number;
+  status: "ok" | "failed";
+}
+
+export interface OsintFunderInfo {
+  address: string;
+  label?: string;
+  category?: string;
+  amountSol?: number;
+  timestamp?: number;
+  signature?: string;
+}
+
+export interface WalletSleuthResponse {
+  address: string;
+  chain: "solana" | "evm" | "hyperliquid";
+  cluster?: string;
+  label?: string;
+  entityType?: string;
+  balanceNative: string;
+  balanceSymbol: string;
+  balanceUsd?: number;
+  funder?: OsintFunderInfo;
+  nodes: OsintNode[];
+  edges: OsintEdge[];
+  activities: OsintActivityItem[];
+  totalInSol: number;
+  totalOutSol: number;
+  txCount: number;
+  creditsUsed: number;
+  cached?: boolean;
+  limitedByPlan?: boolean;
+  note?: string;
+  fetchedAt: number;
+}
+
+export interface TokenClusterGroup {
+  id: string;
+  label: string;
+  colorIndex: number;
+  totalPct: number;
+  holderCount: number;
+  reason: string;
+  sharedFunder?: string;
+  members: string[];
+}
+
+export interface TokenBubbleMapResponse {
+  mint: string;
+  cluster: string;
+  symbol: string;
+  name: string;
+  logoUri?: string;
+  decimals: number;
+  totalSupplyHuman: string;
+  mintAuthorityActive: boolean;
+  freezeAuthorityActive: boolean;
+  top10Pct: number;
+  connectedPct: number;
+  largestClusterPct: number;
+  lpBurnPct: number;
+  holderCount: number;
+  nodes: OsintNode[];
+  edges: OsintEdge[];
+  clusters: TokenClusterGroup[];
+  depth: "fast" | "deep";
+  creditsUsed: number;
+  estimatedDeepCredits: number;
+  cached?: boolean;
+  limitedByPlan?: boolean;
+  note?: string;
+  fetchedAt: number;
+}
+
+export interface OsintDetectResponse {
+  address: string;
+  kind: "solana_wallet" | "solana_mint" | "evm_wallet" | "unknown";
+  cluster?: string;
+}
+
+export async function sleuthWallet(
+  core: CoreRequestOnly,
+  req: {
+    address: string;
+    chain?: "solana" | "evm" | "hyperliquid";
+    cluster?: "mainnet-beta" | "devnet";
+    hop?: number;
+    force?: boolean;
+  },
+): Promise<WalletSleuthResponse> {
+  return core.request("wallets/osint/sleuth", "POST", req);
+}
+
+export async function fetchTokenBubbleMap(
+  core: CoreRequestOnly,
+  req: {
+    mint: string;
+    cluster?: "mainnet-beta" | "devnet";
+    depth?: "fast" | "deep";
+    force?: boolean;
+  },
+): Promise<TokenBubbleMapResponse> {
+  return core.request("wallets/osint/token-map", "POST", req);
+}
+
+export async function detectOsintTarget(
+  core: CoreRequestOnly,
+  address: string,
+  cluster?: string,
+): Promise<OsintDetectResponse> {
+  return core.request("wallets/osint/detect", "POST", { address, cluster });
 }

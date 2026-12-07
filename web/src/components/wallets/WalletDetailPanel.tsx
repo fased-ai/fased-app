@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Globe2,
   KeyRound,
   LockKeyhole,
@@ -45,6 +46,7 @@ import {
   isPublicSolanaRpc,
   rpcProviderLabel,
   shortAddress,
+  solscanAddressUrl,
   walletStatusBadge,
 } from "./wallet-helpers";
 import { WalletRoleIcon } from "./WalletRoleIcon";
@@ -96,6 +98,9 @@ export function WalletDetailPanel({
   onRenameWallet,
   onNavigate,
   onHandoffTradeToken,
+  onInspectTokenMint,
+  externalSwapOutputMint,
+  onReclaimRent,
 }: {
   selected: SolanaWallet;
   wallets: SolanaWallet[];
@@ -157,6 +162,9 @@ export function WalletDetailPanel({
   onRenameWallet?: (id: string, name: string) => Promise<void>;
   onNavigate: (dest: "mine" | "trade") => void;
   onHandoffTradeToken: (mint: string, symbol: string) => void;
+  onInspectTokenMint?: (mint: string) => void;
+  externalSwapOutputMint?: string;
+  onReclaimRent?: () => Promise<void>;
 }) {
   const inspectorRef = useRef<HTMLElement>(null);
   const [swapSeedMint, setSwapSeedMint] = useState("");
@@ -165,6 +173,7 @@ export function WalletDetailPanel({
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(selected.name);
   const [renaming, setRenaming] = useState(false);
+  const [copiedHandle, setCopiedHandle] = useState(false);
   const [isWideDesktop, setIsWideDesktop] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(min-width: 1200px)").matches
@@ -177,7 +186,18 @@ export function WalletDetailPanel({
     setSwapSeedMint("");
     setEditingName(false);
     setNameDraft(selected.name);
+    setCopiedHandle(false);
   }, [selected.id, selected.name]);
+
+  async function handleCopyHandle() {
+    try {
+      await navigator.clipboard.writeText(selected.handle);
+      setCopiedHandle(true);
+      window.setTimeout(() => setCopiedHandle(false), 1400);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   useEffect(() => {
     if (
@@ -496,19 +516,47 @@ export function WalletDetailPanel({
                   </span>
                 ) : null}
               </div>
-              <button
-                type="button"
-                className="wt-waddr-btn f-mono"
-                data-tooltip={selected.publicKey}
-                onClick={() => void onCopyAddress()}
-              >
-                <span>{shortAddress(selected.publicKey, 8, 8)}</span>
-                {copiedAddress ? (
-                  <Check size={12} aria-hidden="true" />
-                ) : (
-                  <Copy size={12} aria-hidden="true" />
-                )}
-              </button>
+              <div className="wt-whero-addr-row">
+                <button
+                  type="button"
+                  className="wt-waddr-btn f-mono"
+                  data-tooltip={selected.publicKey}
+                  onClick={() => void onCopyAddress()}
+                >
+                  <span>{shortAddress(selected.publicKey, 8, 8)}</span>
+                  {copiedAddress ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="wt-waddr-btn f-mono"
+                  data-tooltip={t("Copy wallet handle")}
+                  onClick={() => void handleCopyHandle()}
+                >
+                  <span>{selected.handle}</span>
+                  {copiedHandle ? (
+                    <Check size={11} aria-hidden="true" />
+                  ) : (
+                    <Copy size={11} aria-hidden="true" />
+                  )}
+                </button>
+                <a
+                  className="wt-tok-ext-link"
+                  href={solscanAddressUrl(
+                    selected.publicKey,
+                    selected.rpc.cluster,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-tooltip={t("View on Solscan")}
+                  aria-label={t("View on Solscan")}
+                >
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              </div>
             </div>
 
             <div className="wt-whero-cta">
@@ -613,7 +661,7 @@ export function WalletDetailPanel({
                 data-tooltip={t("Swap fee")}
                 data-tooltip-align="right"
               >
-                {selected.rpc.cluster === "devnet" ? "0%" : "0.20%"}
+                {selected.rpc.cluster === "devnet" ? "0%" : "0.50%"}
               </span>
             </div>
             {swapError && <div className="wt-notice-err">{swapError}</div>}
@@ -623,12 +671,20 @@ export function WalletDetailPanel({
               balance={selBalance}
               minReserveLamports={selected.policy.minReserveLamports}
               initialInputMint={
-                swapSeedMint || "So11111111111111111111111111111111111111112"
+                swapSeedMint ||
+                (externalSwapOutputMint ===
+                "So11111111111111111111111111111111111111112"
+                  ? "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                  : "So11111111111111111111111111111111111111112")
               }
               initialOutputMint={
-                swapSeedMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-                  ? "So11111111111111111111111111111111111111112"
-                  : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                swapSeedMint
+                  ? swapSeedMint ===
+                    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                    ? "So11111111111111111111111111111111111111112"
+                    : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                  : externalSwapOutputMint ||
+                    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
               }
               busy={busy}
               submitLabel={
@@ -749,6 +805,8 @@ export function WalletDetailPanel({
               setActiveTab("swap");
             }}
             onQuickTradeToken={onHandoffTradeToken}
+            onInspectTokenMint={onInspectTokenMint}
+            onReclaimRent={onReclaimRent}
           />
         )}
       </section>

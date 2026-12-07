@@ -848,8 +848,8 @@ func (s *Store) GetCloudRemoteStatus(ctx context.Context) cloud.RemoteStatusBund
 			FCODDiscountPct: 25,
 			PaymentRails:    []string{cloud.RailStripeCard, cloud.RailUSDCSolana, cloud.RailUSDCBase, cloud.RailFCOD, cloud.RailXFCODStake},
 			Tiers: []cloud.PricingTierView{
-				{Tier: cloud.TierFree, Name: "Free Self-Hosted", MonthlyUSD: 0, SolanaSwapFeeBps: 20, HyperliquidFeeTenthsBps: 30, WENMiningFeeBps: 0, APICallsPerMonth: 5000, CloudRunnerSlots: 0},
-				{Tier: cloud.TierWensatStaker, Name: "WENSAT Staker", MonthlyUSD: 0, SolanaSwapFeeBps: 10, HyperliquidFeeTenthsBps: 15, WENMiningFeeBps: 0, APICallsPerMonth: 10000, CloudRunnerSlots: 0},
+				{Tier: cloud.TierFree, Name: "Free Self-Hosted", MonthlyUSD: 0, SolanaSwapFeeBps: 50, HyperliquidFeeTenthsBps: 30, WENMiningFeeBps: 0, APICallsPerMonth: 5000, CloudRunnerSlots: 0},
+				{Tier: cloud.TierWensatStaker, Name: "WENSAT Staker", MonthlyUSD: 0, SolanaSwapFeeBps: 25, HyperliquidFeeTenthsBps: 15, WENMiningFeeBps: 0, APICallsPerMonth: 10000, CloudRunnerSlots: 0},
 				{Tier: cloud.TierPro, Name: "Fased Pro", MonthlyUSD: 39, MonthlyFCODUSDEquivalent: 29.25, SolanaSwapFeeBps: 0, HyperliquidFeeTenthsBps: 0, WENMiningFeeBps: 0, APICallsPerMonth: 100000, CloudRunnerSlots: 15},
 				{Tier: cloud.TierBusiness, Name: "Fased Business & API", MonthlyUSD: 199, MonthlyFCODUSDEquivalent: 149.25, SolanaSwapFeeBps: 0, HyperliquidFeeTenthsBps: 0, WENMiningFeeBps: 0, APICallsPerMonth: 500000, CloudRunnerSlots: 100},
 			},

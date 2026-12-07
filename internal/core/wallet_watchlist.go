@@ -26,33 +26,39 @@ import (
 
 const maxWatchedWallets = 500
 
-// WatchedWallet tracks an external Solana, EVM, or Hyperliquid address for balance/activity monitoring & alerts.
+// WatchedWallet tracks an external Solana, EVM, or Hyperliquid address (or token mint) for monitoring & alerts.
 type WatchedWallet struct {
-	ID                string  `json:"id"`
-	Chain             string  `json:"chain"` // solana | evm | hyperliquid
-	ChainID           int     `json:"chainId,omitempty"`
-	Address           string  `json:"address"`
-	Label             string  `json:"label"`
-	WatchAssets       bool    `json:"watchAssets"`
-	WatchActivity     bool    `json:"watchActivity"`
-	WatchSend         bool    `json:"watchSend"`
-	WatchReceive      bool    `json:"watchReceive"`
-	MinDeltaUSD       float64 `json:"minDeltaUsd,omitempty"`
-	AlertsEnabled     bool    `json:"alertsEnabled"`
-	LastBalanceNative string  `json:"lastBalanceNative,omitempty"`
-	LastBalanceUSD    float64 `json:"lastBalanceUsd,omitempty"`
-	LastTxHash        string  `json:"lastTxHash,omitempty"`
-	LastCheckedAt     int64   `json:"lastCheckedAt,omitempty"`
-	LastEventSummary  string  `json:"lastEventSummary,omitempty"`
-	CreatedAt         int64   `json:"createdAt"`
+	ID                string   `json:"id"`
+	Chain             string   `json:"chain"`          // solana | evm | hyperliquid
+	Kind              string   `json:"kind,omitempty"` // wallet | token (default wallet)
+	Symbol            string   `json:"symbol,omitempty"`
+	ChainID           int      `json:"chainId,omitempty"`
+	Address           string   `json:"address"`
+	Label             string   `json:"label"`
+	Tags              []string `json:"tags,omitempty"`
+	WatchAssets       bool     `json:"watchAssets"`
+	WatchActivity     bool     `json:"watchActivity"`
+	WatchSend         bool     `json:"watchSend"`
+	WatchReceive      bool     `json:"watchReceive"`
+	MinDeltaUSD       float64  `json:"minDeltaUsd,omitempty"`
+	AlertsEnabled     bool     `json:"alertsEnabled"`
+	LastBalanceNative string   `json:"lastBalanceNative,omitempty"`
+	LastBalanceUSD    float64  `json:"lastBalanceUsd,omitempty"`
+	LastTxHash        string   `json:"lastTxHash,omitempty"`
+	LastCheckedAt     int64    `json:"lastCheckedAt,omitempty"`
+	LastEventSummary  string   `json:"lastEventSummary,omitempty"`
+	CreatedAt         int64    `json:"createdAt"`
 }
 
-// WatchedWalletInput creates a watched address entry.
+// WatchedWalletInput creates a watched address or token entry.
 type WatchedWalletInput struct {
 	Chain         string   `json:"chain,omitempty"`
+	Kind          string   `json:"kind,omitempty"`
+	Symbol        string   `json:"symbol,omitempty"`
 	ChainID       int      `json:"chainId,omitempty"`
 	Address       string   `json:"address"`
 	Label         string   `json:"label,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
 	WatchAssets   *bool    `json:"watchAssets,omitempty"`
 	WatchActivity *bool    `json:"watchActivity,omitempty"`
 	WatchSend     *bool    `json:"watchSend,omitempty"`
@@ -61,21 +67,25 @@ type WatchedWalletInput struct {
 	AlertsEnabled *bool    `json:"alertsEnabled,omitempty"`
 }
 
-// WatchedWalletPatch updates watch filters on an existing entry.
+// WatchedWalletPatch updates watch filters or tags on an existing entry.
 type WatchedWalletPatch struct {
-	Label         *string  `json:"label,omitempty"`
-	WatchAssets   *bool    `json:"watchAssets,omitempty"`
-	WatchActivity *bool    `json:"watchActivity,omitempty"`
-	WatchSend     *bool    `json:"watchSend,omitempty"`
-	WatchReceive  *bool    `json:"watchReceive,omitempty"`
-	MinDeltaUSD   *float64 `json:"minDeltaUsd,omitempty"`
-	AlertsEnabled *bool    `json:"alertsEnabled,omitempty"`
+	Kind          *string   `json:"kind,omitempty"`
+	Symbol        *string   `json:"symbol,omitempty"`
+	Label         *string   `json:"label,omitempty"`
+	Tags          *[]string `json:"tags,omitempty"`
+	WatchAssets   *bool     `json:"watchAssets,omitempty"`
+	WatchActivity *bool     `json:"watchActivity,omitempty"`
+	WatchSend     *bool     `json:"watchSend,omitempty"`
+	WatchReceive  *bool     `json:"watchReceive,omitempty"`
+	MinDeltaUSD   *float64  `json:"minDeltaUsd,omitempty"`
+	AlertsEnabled *bool     `json:"alertsEnabled,omitempty"`
 }
 
 // WatchedWalletBatchRequest imports multiple addresses from a .txt or .csv list.
 type WatchedWalletBatchRequest struct {
 	RawText       string   `json:"rawText"`
 	DefaultChain  string   `json:"defaultChain,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
 	WatchAssets   *bool    `json:"watchAssets,omitempty"`
 	WatchActivity *bool    `json:"watchActivity,omitempty"`
 	WatchSend     *bool    `json:"watchSend,omitempty"`
@@ -187,6 +197,43 @@ func normalizeWatchedAddress(chainHint, rawAddr string) (chain, canonical string
 	return "", "", fmt.Errorf("unsupported chain %q", chainHint)
 }
 
+func normalizeWatchKind(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "token") {
+		return "token"
+	}
+	return "wallet"
+}
+
+func normalizeWatchTags(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, t := range in {
+		clean := strings.TrimSpace(t)
+		if clean == "" {
+			continue
+		}
+		if len(clean) > 24 {
+			clean = clean[:24]
+		}
+		key := strings.ToLower(clean)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, clean)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func shortWatchAddr(addr string) string {
 	if len(addr) <= 14 {
 		return addr
@@ -242,12 +289,19 @@ func (s *Store) AddWatchedWallet(_ context.Context, in WatchedWalletInput) (Watc
 	if s.now != nil {
 		now = s.now().Unix()
 	}
+	sym := strings.TrimSpace(in.Symbol)
+	if len(sym) > 16 {
+		sym = sym[:16]
+	}
 	rec := WatchedWallet{
 		ID:            newWatchID(),
 		Chain:         chain,
+		Kind:          normalizeWatchKind(in.Kind),
+		Symbol:        sym,
 		ChainID:       in.ChainID,
 		Address:       addr,
 		Label:         label,
+		Tags:          normalizeWatchTags(in.Tags),
 		WatchAssets:   boolOrDefault(in.WatchAssets, true),
 		WatchActivity: boolOrDefault(in.WatchActivity, true),
 		WatchSend:     boolOrDefault(in.WatchSend, true),
@@ -380,8 +434,10 @@ func (s *Store) BatchImportWatchedWallets(_ context.Context, req WatchedWalletBa
 		rec := WatchedWallet{
 			ID:            newWatchID(),
 			Chain:         chain,
+			Kind:          "wallet",
 			Address:       addr,
 			Label:         cleanLabel,
+			Tags:          normalizeWatchTags(req.Tags),
 			WatchAssets:   boolOrDefault(req.WatchAssets, true),
 			WatchActivity: boolOrDefault(req.WatchActivity, true),
 			WatchSend:     boolOrDefault(req.WatchSend, true),
@@ -423,6 +479,16 @@ func (s *Store) UpdateWatchedWallet(_ context.Context, id string, patch WatchedW
 		if list[i].ID != cleanID {
 			continue
 		}
+		if patch.Kind != nil {
+			list[i].Kind = normalizeWatchKind(*patch.Kind)
+		}
+		if patch.Symbol != nil {
+			sym := strings.TrimSpace(*patch.Symbol)
+			if len(sym) > 16 {
+				sym = sym[:16]
+			}
+			list[i].Symbol = sym
+		}
 		if patch.Label != nil {
 			lbl := strings.TrimSpace(*patch.Label)
 			if len(lbl) > 64 {
@@ -431,6 +497,9 @@ func (s *Store) UpdateWatchedWallet(_ context.Context, id string, patch WatchedW
 			if lbl != "" {
 				list[i].Label = lbl
 			}
+		}
+		if patch.Tags != nil {
+			list[i].Tags = normalizeWatchTags(*patch.Tags)
 		}
 		if patch.WatchAssets != nil {
 			list[i].WatchAssets = *patch.WatchAssets
@@ -747,13 +816,22 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 			posSummary string
 			pErr       error
 		)
-		switch w.Chain {
-		case "evm":
-			nativeBal, usdEst, pErr = s.probeEVMWatchState(ctx, w.Address)
-		case "hyperliquid":
-			nativeBal, usdEst, sig, posSummary, pErr = s.probeHyperliquidWatchState(ctx, w.Address)
-		default:
-			nativeBal, usdEst, sig, pErr = s.probeSolanaWatchState(ctx, w.Address)
+		if w.Kind == "token" {
+			sym := strings.TrimSpace(w.Symbol)
+			if sym == "" {
+				sym = "Token"
+			}
+			posSummary = "Monitoring " + sym + " holders"
+			nativeBal = sym
+		} else {
+			switch w.Chain {
+			case "evm":
+				nativeBal, usdEst, pErr = s.probeEVMWatchState(ctx, w.Address)
+			case "hyperliquid":
+				nativeBal, usdEst, sig, posSummary, pErr = s.probeHyperliquidWatchState(ctx, w.Address)
+			default:
+				nativeBal, usdEst, sig, pErr = s.probeSolanaWatchState(ctx, w.Address)
+			}
 		}
 		if pErr != nil {
 			continue

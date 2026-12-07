@@ -29,6 +29,7 @@ import {
   quoteWalletJupiterSwap,
   renameWallet,
   renameWalletCluster,
+  scanReclaimRent,
   type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
@@ -75,6 +76,7 @@ import {
   ALL_WALLETS_ID,
   WalletSidebar,
 } from "../components/wallets/WalletSidebar";
+import type { OsintInspectSeed } from "../components/wallets/WalletOsintPanel";
 import { WalletWatchPanel } from "../components/wallets/WalletWatchPanel";
 import {
   formatUsdValue,
@@ -284,6 +286,9 @@ export function WalletsWorkspace() {
 
   const [clusters, setClusters] = useState<WalletCluster[]>([]);
   const [watchedWallets, setWatchedWallets] = useState<WatchedWallet[]>([]);
+  const [watchInspectSeed, setWatchInspectSeed] =
+    useState<OsintInspectSeed | null>(null);
+  const [swapOutputMint, setSwapOutputMint] = useState("");
   const [createClusterOpen, setCreateClusterOpen] = useState(false);
   const [clusterRecoveryModal, setClusterRecoveryModal] = useState<{
     open: boolean;
@@ -843,9 +848,27 @@ export function WalletsWorkspace() {
               <WalletWatchPanel
                 core={core}
                 items={watchedWallets}
+                initialInspect={watchInspectSeed}
                 busy={busy}
                 t={t}
                 onChanged={setWatchedWallets}
+                onClearInitialInspect={() => setWatchInspectSeed(null)}
+                onSwapTokenMint={(mint) => {
+                  setSwapOutputMint(mint);
+                  setActiveTab("swap");
+                  selectWalletSection("solana");
+                }}
+                onTradeTokenMint={(mint, symbol) => {
+                  if (selected) {
+                    setTradeSolanaHandoff({
+                      walletId: selected.id,
+                      walletHandle: selected.handle,
+                      mint,
+                      symbol,
+                    });
+                  }
+                  navigate("trade");
+                }}
                 onError={setError}
                 onNotice={setNotice}
               />
@@ -1139,6 +1162,54 @@ export function WalletsWorkspace() {
                       symbol,
                     });
                     navigate("trade");
+                  }}
+                  onInspectTokenMint={(mint) => {
+                    setWatchInspectSeed({
+                      address: mint,
+                      mode: "token",
+                      chain: "solana",
+                    });
+                    selectWalletSection("watch");
+                  }}
+                  externalSwapOutputMint={swapOutputMint}
+                  onReclaimRent={async () => {
+                    setBusy(true);
+                    setError("");
+                    setNotice("");
+                    try {
+                      const scan = await scanReclaimRent(core, {
+                        walletIds: [selected.id],
+                        execute: false,
+                      });
+                      const count = scan.reclaimableAccounts ?? 0;
+                      if (count <= 0) {
+                        setNotice(t("No empty token accounts to reclaim"));
+                        return;
+                      }
+                      await stepUp.runWithStepUp(
+                        "batch-reclaim",
+                        selected.id,
+                        async (tok) => {
+                          const execRes = await scanReclaimRent(
+                            core,
+                            { walletIds: [selected.id], execute: true },
+                            tok,
+                          );
+                          await refreshWalletBalance(selected, true, true);
+                          setNotice(
+                            `${t("Reclaimed")} ${execRes.totalRentSol || "0"} SOL (${execRes.closedCount ?? 0} ${t("accounts")})`,
+                          );
+                        },
+                      );
+                    } catch (err) {
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : t("Reclaim rent failed"),
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                 />
               )}

@@ -221,6 +221,14 @@ export function solscanTokenUrl(mint: string, cluster?: string): string {
   return base;
 }
 
+export function solscanAddressUrl(address: string, cluster?: string): string {
+  const base = `https://solscan.io/account/${encodeURIComponent(address)}`;
+  if ((cluster || "").toLowerCase() === "devnet") {
+    return `${base}?cluster=devnet`;
+  }
+  return base;
+}
+
 export function formatLedgerAssetAmount(
   asset: string,
   amountRaw: string,

@@ -77,7 +77,7 @@ func TestWave3SolanaBridgeAndPrivateSendFixtureAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QuotePrivateSend: %v", err)
 	}
-	if pQuote.Layer != "PAL" || !pQuote.DepositReady || pQuote.DepositAddress == "" || pQuote.PlatformFeeBps != 0 {
+	if pQuote.Layer != "PAL" || !pQuote.DepositReady || pQuote.DepositAddress == "" || pQuote.PlatformFeeBps != 35 {
 		t.Fatalf("unexpected private send quote: %+v", pQuote)
 	}
 
@@ -294,7 +294,7 @@ func TestWave4RenameRocketXConfigAndHyperliquidWatch(t *testing.T) {
 		t.Fatalf("expected 0o600 rocketx-config.json, got err=%v mode=%v", statErr, fi.Mode().Perm())
 	}
 
-	// Verify non-fixture QuotePrivateSend warning does not mention FASED_ROCKETX_API_KEY when key absent
+	// Verify non-fixture QuotePrivateSend warning does not prompt for user API key or leak env var
 	noFixture := fixtureStore(t)
 	noFixture.providerFixture = false
 	pq, pErr := noFixture.QuotePrivateSend(ctx, PrivateSendQuoteRequest{
@@ -306,7 +306,7 @@ func TestWave4RenameRocketXConfigAndHyperliquidWatch(t *testing.T) {
 	if pErr != nil {
 		t.Fatalf("QuotePrivateSend non-fixture: %v", pErr)
 	}
-	if pq.DepositReady || strings.Contains(pq.Warning, "FASED_ROCKETX_API_KEY") || !strings.Contains(pq.Warning, "RocketX API key") {
+	if pq.DepositReady || strings.Contains(pq.Warning, "FASED_ROCKETX_API_KEY") || strings.Contains(pq.Warning, "RocketX API key") || !strings.Contains(pq.Warning, "Private Send routing is temporarily unavailable") {
 		t.Fatalf("unexpected warning string: %q", pq.Warning)
 	}
 

@@ -43,7 +43,7 @@ func TestWave13ACloudEntitlementsRunnerMeteredAPIAndHubMarketplace(t *testing.T)
 	if err := json.Unmarshal(stResp.Body.Bytes(), &status); err != nil {
 		t.Fatal(err)
 	}
-	if status.Entitlement.Tier != cloud.TierFree || status.SolanaFeeBps != 20 || status.HyperliquidFeeTenthsBps != 30 || status.WENMiningFeeBps != 0 {
+	if status.Entitlement.Tier != cloud.TierFree || status.SolanaFeeBps != 50 || status.HyperliquidFeeTenthsBps != 30 || status.WENMiningFeeBps != 0 {
 		t.Fatalf("unexpected default cloud status: %+v", status)
 	}
 
@@ -497,9 +497,9 @@ func TestCloudLiveWalletClaimAndRemoteStatus(t *testing.T) {
 		t.Fatalf("GET /api/v1/cloud/remote-status failed (%d): %s", remoteRec.Code, remoteRec.Body.String())
 	}
 
-	// 3. 1-click wallet tier claim signs proof, verifies remotely, and auto-activates WENSAT Staker (10 bps).
+	// 3. 1-click wallet tier claim signs proof, verifies remotely, and auto-activates WENSAT Staker (25 bps).
 	claimRec := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/cloud/claim/wallet", `{"walletId":"`+w.ID+`","tier":"wensat_staker"}`, token, srv.URL, csrf)
-	if claimRec.Code != 200 || !strings.Contains(claimRec.Body.String(), `"solanaFeeBps":10`) {
+	if claimRec.Code != 200 || !strings.Contains(claimRec.Body.String(), `"solanaFeeBps":25`) {
 		t.Fatalf("POST /api/v1/cloud/claim/wallet failed (%d): %s", claimRec.Code, claimRec.Body.String())
 	}
 }

@@ -9,7 +9,6 @@ import type {
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   formatLedgerAssetAmount,
-  formatSolFromLamports,
   formatUsdValue,
   operationLabel,
   shortAddress,
@@ -145,6 +144,26 @@ export function WalletPortfolioTab({
     };
   }, [analytics.points]);
 
+  const pnl24h = useMemo(() => {
+    if (!balance?.totalUsd || balance.totalUsd <= 0) {
+      return { usdDelta: 0, pctDelta: null as number | null };
+    }
+    let delta = 0;
+    if (balance.solValueUsd && typeof balance.solChange24hPct === "number") {
+      const prev = balance.solValueUsd / (1 + balance.solChange24hPct / 100);
+      if (Number.isFinite(prev)) delta += balance.solValueUsd - prev;
+    }
+    for (const tok of balance.tokens ?? []) {
+      if (tok.valueUsd && typeof tok.change24hPct === "number") {
+        const prev = tok.valueUsd / (1 + tok.change24hPct / 100);
+        if (Number.isFinite(prev)) delta += tok.valueUsd - prev;
+      }
+    }
+    const base = balance.totalUsd - delta;
+    const pctDelta = base > 0 ? (delta / base) * 100 : null;
+    return { usdDelta: delta, pctDelta };
+  }, [balance]);
+
   const journalRows = useMemo(() => {
     return ledger.slice(0, 8).map((le) => ({
       id: le.id,
@@ -222,7 +241,17 @@ export function WalletPortfolioTab({
           </div>
         </div>
 
-        <div className="wt-woverview-kpis">
+        <div className="wt-wkpibar">
+          <div className="wt-wkpi">
+            <span>{t("24h Change")}</span>
+            <strong
+              className={`f-mono ${pnl24h.usdDelta >= 0 ? "is-up" : "is-down"}`}
+            >
+              {pnl24h.pctDelta !== null
+                ? `${pnl24h.usdDelta >= 0 ? "+" : ""}${formatUsdValue(pnl24h.usdDelta)} (${pnl24h.pctDelta >= 0 ? "+" : ""}${pnl24h.pctDelta.toFixed(1)}%)`
+                : "—"}
+            </strong>
+          </div>
           <div className="wt-wkpi">
             <span>{t("Inflow")}</span>
             <strong className="f-mono">{`+${analytics.inflowSol.toFixed(4)} SOL`}</strong>
@@ -232,8 +261,10 @@ export function WalletPortfolioTab({
             <strong className="f-mono">{`-${analytics.outflowSol.toFixed(4)} SOL`}</strong>
           </div>
           <div className="wt-wkpi">
-            <span>{t("Daily spent")}</span>
-            <strong className="f-mono">{`${formatSolFromLamports(wallet.dailySpentLamports)} SOL`}</strong>
+            <span>{t("Holdings")}</span>
+            <strong className="f-mono">
+              {String((balance?.tokens?.length ?? 0) + 1)}
+            </strong>
           </div>
         </div>
 

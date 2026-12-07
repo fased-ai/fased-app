@@ -87,6 +87,8 @@ func pruneServiceRPMLocked(key string, nowUnix int64) []int64 {
 func solanaRPCSourceForMethod(method string) string {
 	low := strings.ToLower(strings.TrimSpace(method))
 	switch {
+	case strings.Contains(low, "osint") || strings.Contains(low, "sleuth") || strings.Contains(low, "bubble"):
+		return "osint"
 	case strings.Contains(low, "wen") || strings.Contains(low, "mining") || strings.Contains(low, "programaccounts"):
 		return "mine"
 	case strings.Contains(low, "watch"):

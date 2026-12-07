@@ -272,10 +272,14 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 
 	solanaUser, cluster := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
 	feeSpec := onchain.EffectiveSolanaPlatformFee(cluster, onchain.SOL, onchain.USDC, onchain.Token, onchain.Token, "")
-	platformFeeUSD := usdEstimate * float64(feeSpec.FeeBps) / 10_000.0
+	bridgeBps := uint16(0)
+	if feeSpec.Enabled || s.providerFixture {
+		bridgeBps = onchain.DefaultBridgeFeeBps
+	}
+	platformFeeUSD := usdEstimate * float64(bridgeBps) / 10_000.0
 	feePct := "0%"
-	if feeSpec.FeeBps > 0 {
-		feePct = fmt.Sprintf("%.2f%%", float64(feeSpec.FeeBps)/100.0)
+	if bridgeBps > 0 {
+		feePct = fmt.Sprintf("%.2f%%", float64(bridgeBps)/100.0)
 	}
 
 	if s.providerFixture {
@@ -301,7 +305,7 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 			ReceiveSymbol:      target.ReceiveSymbol,
 			BridgeFeeUSD:       bridgeFee,
 			GasFeeUSD:          gasFee,
-			PlatformFeeBps:     int(feeSpec.FeeBps),
+			PlatformFeeBps:     int(bridgeBps),
 			PlatformFeePct:     feePct,
 			ETASeconds:         22,
 			RouteSummary:       fmt.Sprintf("Solana %s -> %s Solver -> %s %s", asset, strings.ToUpper(provider), target.Label, target.ReceiveSymbol),
@@ -381,7 +385,7 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 						ReceiveSymbol:      target.ReceiveSymbol,
 						BridgeFeeUSD:       bf,
 						GasFeeUSD:          gf,
-						PlatformFeeBps:     int(feeSpec.FeeBps),
+						PlatformFeeBps:     int(bridgeBps),
 						PlatformFeePct:     feePct,
 						ETASeconds:         eta,
 						RouteSummary:       fmt.Sprintf("Solana %s -> LI.FI Solver -> %s %s", asset, target.Label, target.ReceiveSymbol),
@@ -469,7 +473,7 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 							ReceiveSymbol:      target.ReceiveSymbol,
 							BridgeFeeUSD:       relUSD,
 							GasFeeUSD:          gasUSD,
-							PlatformFeeBps:     int(feeSpec.FeeBps),
+							PlatformFeeBps:     int(bridgeBps),
 							PlatformFeePct:     feePct,
 							ETASeconds:         eta,
 							RouteSummary:       fmt.Sprintf("Solana %s -> Relay Solver -> %s %s", asset, target.Label, target.ReceiveSymbol),
@@ -496,7 +500,7 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 		ReceiveSymbol:      target.ReceiveSymbol,
 		BridgeFeeUSD:       bridgeFee,
 		GasFeeUSD:          0.02,
-		PlatformFeeBps:     int(feeSpec.FeeBps),
+		PlatformFeeBps:     int(bridgeBps),
 		PlatformFeePct:     feePct,
 		ETASeconds:         24,
 		RouteSummary:       fmt.Sprintf("Solana %s -> %s -> %s %s (estimated)", asset, strings.ToUpper(provider), target.Label, target.ReceiveSymbol),
@@ -643,7 +647,9 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 		providerFee = 0.25
 	}
 	netFee := 0.01
-	estOut := amt * (1 - providerFee/usdEstimate)
+	palFeeBps := int(onchain.DefaultPrivateSendFeeBps)
+	palFeeUSD := usdEstimate * float64(palFeeBps) / 10_000.0
+	estOut := amt * (1 - (providerFee+palFeeUSD)/usdEstimate)
 	if estOut < 0 {
 		estOut = 0
 	}
@@ -664,7 +670,7 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 			ReceiveAmount:     fmt.Sprintf("%.6g", estOut),
 			ProviderFeeUSD:    providerFee,
 			NetworkFeeUSD:     netFee,
-			PlatformFeeBps:    0,
+			PlatformFeeBps:    palFeeBps,
 			ETASeconds:        120,
 			RouteSummary:      fmt.Sprintf("Solana %s -> %s PAL -> Solana %s", asset, strings.ToUpper(provider), asset),
 			PrivacyDisclosure: disclosure,
@@ -725,7 +731,7 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 							ReceiveAmount:     fmt.Sprintf("%.6g", best.ToAmount),
 							ProviderFeeUSD:    providerFee,
 							NetworkFeeUSD:     netFee,
-							PlatformFeeBps:    0,
+							PlatformFeeBps:    palFeeBps,
 							ETASeconds:        eta,
 							RouteSummary:      fmt.Sprintf("Solana %s -> RocketX PAL -> Solana %s", asset, asset),
 							PrivacyDisclosure: disclosure,
@@ -736,10 +742,7 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 		}
 	}
 
-	warn := "RocketX PAL live deposit quote unavailable; showing estimated privacy route only"
-	if apiKey == "" {
-		warn = "RocketX API key required for live PAL deposit routes; showing estimated route only"
-	}
+	warn := "Private Send routing is temporarily unavailable; showing estimated privacy route only"
 	return PrivateSendQuoteResponse{
 		Provider:          provider,
 		Layer:             "PAL",
@@ -750,7 +753,7 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 		ReceiveAmount:     fmt.Sprintf("%.6g", estOut),
 		ProviderFeeUSD:    providerFee,
 		NetworkFeeUSD:     netFee,
-		PlatformFeeBps:    0,
+		PlatformFeeBps:    palFeeBps,
 		ETASeconds:        150,
 		RouteSummary:      fmt.Sprintf("Solana %s -> %s PAL -> Solana %s (estimated)", asset, strings.ToUpper(provider), asset),
 		PrivacyDisclosure: disclosure,

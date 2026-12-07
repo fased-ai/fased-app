@@ -534,6 +534,13 @@
   color: var(--wt-text);
 }
 
+.wt-whero-addr-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 :root.wt button.wt-waddr-btn {
   display: inline-flex;
   align-items: center;
@@ -1527,6 +1534,77 @@
   gap: 8px;
 }
 
+.wt-wkpibar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .wt-wkpibar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.wt-summary-donut-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+}
+
+.wt-summary-donut-row .wt-donut-wrap {
+  flex-wrap: nowrap;
+  padding: 0;
+  gap: 12px;
+}
+
+.wt-summary-donut-row .wt-donut-legend {
+  flex: 0 0 auto;
+  min-width: 112px;
+}
+
+@media (max-width: 900px) {
+  .wt-summary-donut-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wt-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.wt-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+  font-size: 11px;
+  font-weight: 550;
+  border: 0;
+  cursor: pointer;
+}
+
+.wt-tag-chip[aria-pressed="true"],
+.wt-tag-chip.is-active {
+  background: var(--wt-surface);
+  color: var(--wt-ink);
+}
+
+.wt-osint-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .wt-wkpi {
   display: grid;
   gap: 3px;
@@ -2132,6 +2210,24 @@
   gap: 12px;
 }
 
+:root.wt .wt-watch-subtabs {
+  background: var(--wt-bg);
+}
+
+:root.wt .wt-watch-subtabs button[aria-selected="true"],
+:root.wt .wt-watch-subtabs button.is-selected {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+:root.wt .wt-filter-seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
 .wt-watch-flags-row {
   display: flex;
   flex-wrap: wrap;
@@ -2410,4 +2506,346 @@
 
 .wt-help-popover a:hover {
   text-decoration: underline;
+}
+
+/* Wave 6: OSINT Wallet Sleuth & Token Bubble Map (strictly var(--wt-*) tokens) */
+.wt-osint-root,
+.wt-osint-stack {
+  display: grid;
+  gap: 14px;
+}
+
+.wt-osint-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wt-osint-input-wrap {
+  flex: 1 1 260px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  border: 1px solid var(--wt-border);
+  color: var(--wt-muted);
+}
+
+.wt-osint-input-wrap input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--wt-ink);
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+}
+
+.wt-osint-input-wrap input:focus {
+  outline: none;
+}
+
+.wt-osint-select {
+  width: auto;
+  min-width: 150px;
+}
+
+.wt-osint-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 980px) {
+  .wt-osint-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wt-osint-inspector {
+  display: grid;
+  gap: 10px;
+}
+
+.wt-osint-cluster-list {
+  display: grid;
+  gap: 8px;
+}
+
+.wt-osint-cluster-card {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+}
+
+.wt-osint-cluster-card.is-selected {
+  background: var(--wt-raised-2);
+}
+
+.wt-osint-cluster-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--wt-ink);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.wt-bubble-stage {
+  background: var(--wt-surface);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.wt-bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wt-bubble-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wt-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wt-leg-item::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--wt-muted);
+}
+
+.wt-leg-item.is-center::before,
+.wt-leg-item.is-outflow::before {
+  background: var(--wt-coral);
+}
+
+.wt-leg-item.is-funder::before {
+  background: var(--wt-warn);
+}
+
+.wt-leg-item.is-inflow::before {
+  background: var(--wt-ok);
+}
+
+.wt-leg-item.is-entity::before,
+.wt-leg-item.is-lp::before {
+  background: var(--wt-cyan);
+}
+
+.wt-leg-item.is-cluster::before {
+  background: var(--wt-range-a);
+}
+
+.wt-leg-item.is-cex::before {
+  background: var(--wt-warn);
+}
+
+.wt-leg-item.is-burn::before {
+  background: var(--wt-dim);
+}
+
+.wt-bubble-svg {
+  width: 100%;
+  height: auto;
+  min-height: 380px;
+  background: var(--wt-bg);
+  border-radius: var(--radius-sm);
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+.wt-bubble-svg.is-panning {
+  cursor: grabbing;
+}
+
+.wt-bubble-grid-dot {
+  fill: var(--wt-raised-2);
+}
+
+.wt-arrow-head.is-in {
+  fill: var(--wt-ok);
+}
+
+.wt-arrow-head.is-out {
+  fill: var(--wt-coral);
+}
+
+.wt-bubble-edge {
+  cursor: pointer;
+}
+
+.wt-bubble-edge path {
+  stroke: var(--wt-border-strong);
+  stroke-width: 1.5;
+  transition: stroke-width 0.15s ease;
+}
+
+.wt-bubble-edge.is-in path {
+  stroke: var(--wt-ok-fill);
+}
+
+.wt-bubble-edge.is-out path {
+  stroke: var(--wt-danger-fill);
+}
+
+.wt-bubble-edge.is-both path {
+  stroke: var(--wt-cyan);
+}
+
+.wt-bubble-edge.is-cluster path {
+  stroke: var(--wt-coral);
+  stroke-dasharray: 4 3;
+}
+
+.wt-bubble-edge.is-active path {
+  stroke-width: 2.6;
+}
+
+.wt-bubble-edge-label {
+  fill: var(--wt-muted);
+  font-size: 9px;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.wt-bubble-node {
+  cursor: grab;
+}
+
+.wt-bubble-node.is-dragging {
+  cursor: grabbing;
+}
+
+.wt-bubble-halo {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 3;
+  transition: stroke 0.15s ease;
+}
+
+.wt-bubble-node:hover .wt-bubble-halo,
+.wt-bubble-node.is-selected .wt-bubble-halo {
+  stroke: var(--wt-border-strong);
+}
+
+.wt-bubble-node circle.wt-bubble-disc {
+  fill: var(--wt-raised-2);
+  stroke: var(--wt-border-strong);
+  stroke-width: 1.8;
+  transition: stroke-width 0.15s ease;
+}
+
+.wt-bubble-node:hover circle.wt-bubble-disc {
+  stroke-width: 2.6;
+}
+
+.wt-bubble-node.is-selected circle.wt-bubble-disc {
+  stroke: var(--wt-ink);
+  stroke-width: 2.8;
+}
+
+.wt-bubble-node.is-center circle.wt-bubble-disc {
+  fill: var(--wt-coral);
+  stroke: var(--wt-ink);
+}
+
+.wt-bubble-node.is-funder circle.wt-bubble-disc {
+  fill: var(--wt-warn-fill);
+  stroke: var(--wt-warn);
+}
+
+.wt-bubble-node.is-inflow circle.wt-bubble-disc {
+  fill: var(--wt-ok-fill);
+  stroke: var(--wt-ok);
+}
+
+.wt-bubble-node.is-outflow circle.wt-bubble-disc {
+  fill: var(--wt-danger-fill);
+  stroke: var(--wt-danger);
+}
+
+.wt-bubble-node.is-entity circle.wt-bubble-disc,
+.wt-bubble-node.is-lp circle.wt-bubble-disc {
+  fill: var(--wt-cyan);
+  stroke: var(--wt-cyan-text);
+}
+
+.wt-bubble-node.is-lp circle.wt-bubble-disc {
+  stroke-dasharray: 4 2;
+}
+
+.wt-bubble-node.is-cex circle.wt-bubble-disc {
+  fill: var(--wt-warn-fill);
+  stroke: var(--wt-warn);
+  stroke-dasharray: 4 2;
+}
+
+.wt-bubble-node.is-burn circle.wt-bubble-disc {
+  fill: var(--wt-dim);
+  stroke: var(--wt-muted);
+  stroke-dasharray: 2 2;
+}
+
+.wt-bubble-node.is-cluster-0 circle.wt-bubble-disc {
+  fill: var(--wt-range-a);
+}
+
+.wt-bubble-node.is-cluster-1 circle.wt-bubble-disc {
+  fill: var(--wt-range-b);
+}
+
+.wt-bubble-node.is-cluster-2 circle.wt-bubble-disc {
+  fill: var(--wt-range-d);
+}
+
+.wt-bubble-node.is-cluster-3 circle.wt-bubble-disc {
+  fill: var(--wt-range-e);
+}
+
+.wt-bubble-node.is-cluster-4 circle.wt-bubble-disc {
+  fill: var(--wt-range-c);
+}
+
+.wt-bubble-val {
+  fill: var(--wt-on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  text-anchor: middle;
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.wt-bubble-lbl {
+  fill: var(--wt-text-2);
+  font-size: 10px;
+  text-anchor: middle;
+  pointer-events: none;
 }
