@@ -308,6 +308,13 @@ export function WalletsWorkspace() {
 
   const balanceFetchedRef = useRef<Set<string>>(new Set());
   const balanceInFlightRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const detailEpochRef = useRef(0);
   const historyCacheRef = useRef<
     Map<string, { fetchedAt: number; txs: OnchainTxRecord[] }>
@@ -481,13 +488,18 @@ export function WalletsWorkspace() {
       async (w) => {
         try {
           const bal = await fetchWalletBalance(core, w.id);
-          balanceFetchedRef.current.add(w.id);
-          if (active) setBalances((prev) => ({ ...prev, [w.id]: bal }));
+          if (mountedRef.current) {
+            balanceFetchedRef.current.add(w.id);
+            setBalances((prev) => ({ ...prev, [w.id]: bal }));
+          }
         } finally {
           balanceInFlightRef.current.delete(w.id);
         }
       },
-      { minWaveDelayMs: 550, isCancelled: () => !active },
+      {
+        minWaveDelayMs: 550,
+        isCancelled: () => !active && !mountedRef.current,
+      },
     ).finally(() => {
       for (const w of toFetch) {
         balanceInFlightRef.current.delete(w.id);
