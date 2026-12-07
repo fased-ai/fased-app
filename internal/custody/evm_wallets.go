@@ -1133,10 +1133,10 @@ func (s *Service) FetchEVMBalance(ctx context.Context, walletID string, tokenCon
 	client := s.evmHTTPClient()
 	start := time.Now()
 	var (
-		chainID    uint64
-		balWeiHex  string
-		tokensOut  = make([]EVMTokenBalance, 0, len(tokenContracts))
-		usedEndpt  = creds.PrimaryURL
+		chainID   uint64
+		balWeiHex string
+		tokensOut = make([]EVMTokenBalance, 0, len(tokenContracts))
+		usedEndpt = creds.PrimaryURL
 	)
 	err = s.callEVMWithFallback(ctx, creds, func(ep string) error {
 		usedEndpt = ep

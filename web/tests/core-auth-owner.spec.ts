@@ -249,6 +249,8 @@ test("expired owner access returns to sign-in without replay or stale-session re
   await expect(
     page.getByRole("button", { name: "Refresh", exact: true }),
   ).toHaveCount(0);
+  await page.locator("#main-content").focus();
+  await page.keyboard.press("r");
   await expect(
     page.getByText("Owner-only fixture reminder", { exact: true }),
   ).toBeVisible();
