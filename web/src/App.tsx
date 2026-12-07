@@ -79,8 +79,174 @@ function WorkspaceToast() {
 }
 
 function WorkspaceShell() {
-  const { t, resolvedTheme } = useUI();
-  const { core, section, openSettingsModal, pushNotification } = useWorkspace();
+  const { t, resolvedTheme, preferences, update } = useUI();
+  const {
+    core,
+    section,
+    navigate,
+    noticesOpen,
+    setNoticesOpen,
+    shortcutsOpen,
+    setShortcutsOpen,
+    settingsModalTab,
+    openSettingsModal,
+    pushNotification,
+  } = useWorkspace();
+  const gChordTimerRef = useRef<number>(0);
+  const gChordActiveRef = useRef(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const editable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(target?.isContentEditable);
+
+      if (e.key === "Escape") {
+        gChordActiveRef.current = false;
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        }
+        return;
+      }
+
+      if (editable) return;
+
+      if (e.key === "?") {
+        e.preventDefault();
+        gChordActiveRef.current = false;
+        setNoticesOpen(false);
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if (shortcutsOpen || settingsModalTab) return;
+
+      const lower = e.key.toLowerCase();
+
+      if (preferences.shortcuts.global) {
+        if (gChordActiveRef.current) {
+          gChordActiveRef.current = false;
+          window.clearTimeout(gChordTimerRef.current);
+          const routeMap: Record<string, string> = {
+            d: "overview",
+            m: "mine",
+            t: "trade",
+            k: "tasks",
+            n: "news",
+            c: "chat",
+            w: "wallets/overview",
+          };
+          const targetRoute = routeMap[lower];
+          if (targetRoute) {
+            e.preventDefault();
+            navigate(targetRoute);
+            return;
+          }
+        }
+
+        if (!e.shiftKey && lower === "g") {
+          gChordActiveRef.current = true;
+          window.clearTimeout(gChordTimerRef.current);
+          gChordTimerRef.current = window.setTimeout(() => {
+            gChordActiveRef.current = false;
+          }, 900);
+          return;
+        }
+
+        if (e.key === ",") {
+          e.preventDefault();
+          openSettingsModal("general");
+          return;
+        }
+
+        if (e.shiftKey && e.key.toUpperCase() === "N") {
+          e.preventDefault();
+          setNoticesOpen(!noticesOpen);
+          return;
+        }
+
+        if (section === "overview" && !e.shiftKey && lower === "r") {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("fased:workspace-refresh"));
+          return;
+        }
+      }
+
+      const activeScope =
+        section === "trade" ||
+        section === "news" ||
+        section === "tasks" ||
+        section === "chat"
+          ? section
+          : null;
+      if (!activeScope || !preferences.shortcuts[activeScope]) return;
+
+      if (
+        (activeScope === "trade" || activeScope === "news") &&
+        !e.shiftKey &&
+        lower === "f"
+      ) {
+        e.preventDefault();
+        update({
+          layoutPreset:
+            preferences.layoutPreset === "flipped" ? "default" : "flipped",
+        });
+        return;
+      }
+
+      if (e.key === "/") {
+        const focusEl = document.querySelector<HTMLElement>(
+          '#main-content [data-shortcut-search], #main-content input[type="search"], #main-content input[placeholder*="Search" i], #main-content textarea',
+        );
+        if (focusEl) {
+          e.preventDefault();
+          focusEl.focus();
+          if (focusEl instanceof HTMLInputElement) focusEl.select();
+        }
+        return;
+      }
+
+      if (
+        (activeScope === "trade" ||
+          activeScope === "news" ||
+          activeScope === "tasks") &&
+        !e.shiftKey &&
+        lower === "r"
+      ) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("fased:workspace-refresh"));
+        const refreshBtn = document.querySelector<HTMLButtonElement>(
+          '#main-content .wt-subbar button[aria-label*="Sync" i], #main-content .wt-subbar button[aria-label*="Refresh" i], #main-content .wt-subbar button[title*="Refresh" i]',
+        );
+        if (refreshBtn && !refreshBtn.disabled) {
+          refreshBtn.click();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.clearTimeout(gChordTimerRef.current);
+    };
+  }, [
+    navigate,
+    noticesOpen,
+    openSettingsModal,
+    preferences.layoutPreset,
+    preferences.shortcuts,
+    section,
+    setNoticesOpen,
+    setShortcutsOpen,
+    settingsModalTab,
+    shortcutsOpen,
+    update,
+  ]);
   const { setLeftEl, setRightEl } = useWorkspaceTelemetrySlots();
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
@@ -254,6 +420,13 @@ function WorkspaceShell() {
                           : core.mode === "ready"
                             ? "ok"
                             : "warn",
+                      dataLocation: core.connection?.location ?? "preview",
+                      dataStatus:
+                        !online || core.mode === "error"
+                          ? "offline"
+                          : core.mode === "ready"
+                            ? "live"
+                            : "preview",
                       tooltip: !online
                         ? `${t("Core")} · ${t("Offline")}`
                         : core.mode === "ready"

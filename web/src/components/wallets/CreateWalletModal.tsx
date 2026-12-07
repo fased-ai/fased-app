@@ -2,7 +2,9 @@ import { useState, type FormEvent } from "react";
 import {
   Bot,
   Check,
+  Download,
   Eye,
+  Layers,
   LockKeyhole,
   Pickaxe,
   Shield,
@@ -22,7 +24,7 @@ import {
   type RpcFieldState,
 } from "./wallet-helpers";
 
-export type CreateModalTab = "create" | "watch" | "restore";
+export type CreateModalTab = "create" | "cluster" | "watch" | "restore";
 
 const PURPOSE_CAPABILITY_SUMMARY: Record<string, string> = {
   mining: "WEN Mining · Auto-reveal, auto-claim & optional Vault sweep",
@@ -56,6 +58,8 @@ export function CreateWalletModal({
   onRestoreBackup,
   onActivateMining,
   onActivateTrading,
+  onOpenCreateCluster,
+  onOpenImportCluster,
 }: {
   initialTab?: CreateModalTab;
   initialRole?: WalletRole;
@@ -85,6 +89,8 @@ export function CreateWalletModal({
   }) => Promise<SolanaWallet | null>;
   onActivateMining: (wallet: SolanaWallet) => Promise<void>;
   onActivateTrading: (wallet: SolanaWallet) => Promise<void>;
+  onOpenCreateCluster?: () => void;
+  onOpenImportCluster?: () => void;
 }) {
   const [tab, setTab] = useState<CreateModalTab>(initialTab);
   const [localError, setLocalError] = useState("");
@@ -135,7 +141,7 @@ export function CreateWalletModal({
     const needCustom = useCustomCreateRpc || !hasGlobalRpc;
     const rpcUrl = needCustom ? resolveRpcUrl(rpcState) : "";
     if (needCustom && !rpcUrl) {
-      setLocalError(t("Enter a Solana RPC URL"));
+      setLocalError(t("Enter an RPC URL"));
       return;
     }
     await onCreateNative({
@@ -152,7 +158,7 @@ export function CreateWalletModal({
     const needCustom = useCustomExtRpc || !hasGlobalRpc;
     const rpcUrl = needCustom ? resolveRpcUrl(extRpcState) : "";
     if (needCustom && !rpcUrl) {
-      setLocalError(t("Enter a Solana RPC URL"));
+      setLocalError(t("Enter an RPC URL"));
       return;
     }
     const attached = await onAttachExternal({
@@ -173,7 +179,7 @@ export function CreateWalletModal({
     const needCustom = useCustomRestoreRpc || !hasGlobalRpc;
     const rpcUrl = needCustom ? resolveRpcUrl(restoreRpcState) : "";
     if (needCustom && !rpcUrl) {
-      setLocalError(t("Enter a Solana RPC URL"));
+      setLocalError(t("Enter an RPC URL"));
       return;
     }
     let parsed: unknown;
@@ -210,7 +216,7 @@ export function CreateWalletModal({
       <div className="wt-rpc-inherit-box">
         <div className="wt-rpc-inherit-row">
           <div>
-            <span className="wt-wmeta-note">{t("Solana RPC")}</span>
+            <span className="wt-wmeta-note">{t("Default RPC")}</span>
             <strong>{rpcProviderLabel(defaultRpc?.host)}</strong>
           </div>
           <button
@@ -305,6 +311,9 @@ export function CreateWalletModal({
           {(
             [
               { id: "create", label: "Create New" },
+              ...(onOpenCreateCluster || onOpenImportCluster
+                ? [{ id: "cluster", label: "HD Cluster" } as const]
+                : []),
               { id: "watch", label: "Watch" },
               { id: "restore", label: "Restore" },
             ] as const
@@ -326,7 +335,45 @@ export function CreateWalletModal({
 
         {localError && <div className="wt-notice-err">{localError}</div>}
 
-        {tab === "create" ? (
+        {tab === "cluster" ? (
+          <div className="wt-form-stack">
+            <span className="wt-wmeta-note">
+              {t(
+                "Create or import a linked HD wallet fleet derived from a single recovery seed.",
+              )}
+            </span>
+            <div className="wt-rail-btns">
+              {onOpenCreateCluster && (
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  disabled={busy}
+                  onClick={() => {
+                    handleClose();
+                    onOpenCreateCluster();
+                  }}
+                >
+                  <Layers size={14} aria-hidden="true" />
+                  <span>{t("Create Wallet Cluster")}</span>
+                </button>
+              )}
+              {onOpenImportCluster && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy}
+                  onClick={() => {
+                    handleClose();
+                    onOpenImportCluster();
+                  }}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span>{t("Import HD Cluster")}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : tab === "create" ? (
           <form
             className="wt-form-stack"
             onSubmit={(e) => void handleCreateSubmit(e)}

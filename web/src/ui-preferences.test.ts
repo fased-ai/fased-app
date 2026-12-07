@@ -52,14 +52,36 @@ describe("UI preferences", () => {
       "invalid",
       "null",
       "[]",
-      '{"theme":"bright","language":"toString","rail":"false"}',
+      '{"theme":"bright","language":"toString","rail":"false","fontScale":"huge","cornerStyle":"round","layoutPreset":"chaos","highContrast":"yes"}',
     ])
       expect(parsePreferences(value)).toEqual(defaultPreferences);
     expect(
       parsePreferences(
         '{"theme":"light","language":"ko","rail":false,"credential":"ignored"}',
       ),
-    ).toEqual({ theme: "light", language: "ko", rail: false });
+    ).toEqual({
+      ...defaultPreferences,
+      theme: "light",
+      language: "ko",
+      rail: false,
+    });
+    expect(
+      parsePreferences(
+        '{"theme":"dark","fontScale":"large","cornerStyle":"soft","layoutPreset":"flipped","highContrast":true,"shortcuts":{"global":false,"mine":true}}',
+      ),
+    ).toEqual({
+      ...defaultPreferences,
+      theme: "dark",
+      fontScale: "large",
+      cornerStyle: "soft",
+      layoutPreset: "flipped",
+      highContrast: true,
+      shortcuts: {
+        ...defaultPreferences.shortcuts,
+        global: false,
+        mine: true,
+      },
+    });
   });
   it("resolves browser languages and provides complete shipped interface catalogs", () => {
     expect(resolveLanguage("system", ["fr-FR", "zh-TW"])).toBe("zh");

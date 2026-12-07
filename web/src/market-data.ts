@@ -332,6 +332,18 @@ export const CHART_VENUES: readonly Venue[] = [
   "custom",
 ];
 
+export const ACTIVE_TRADE_VENUES: readonly Venue[] = ["hyperliquid", "solana"];
+export const ACTIVE_CHART_VENUES: readonly Venue[] = [
+  "hyperliquid",
+  "solana",
+  "custom",
+];
+
+export function isActiveTradeVenue(venue: string): boolean {
+  const norm = venue.trim().toLowerCase();
+  return norm === "hyperliquid" || norm === "solana";
+}
+
 export const DOM_SUPPORTED_VENUES = new Set([
   "hyperliquid",
   "binance",
@@ -539,10 +551,16 @@ export function parseTradeWorkspaceConfig(
     }
     const rawTiles = Array.isArray(v.tiles) ? v.tiles : [];
     const tiles: ChartTileConfig[] = rawTiles.slice(0, 16).map((item, idx) => {
-      const venue =
+      const rawVenue =
         typeof item?.venue === "string" && item.venue.trim()
-          ? item.venue
+          ? item.venue.trim().toLowerCase()
           : createTile(idx).venue;
+      const venue =
+        rawVenue === "hyperliquid" ||
+        rawVenue === "solana" ||
+        rawVenue === "custom"
+          ? rawVenue
+          : "hyperliquid";
       const symbol =
         typeof item?.symbol === "string" && item.symbol.trim()
           ? item.symbol

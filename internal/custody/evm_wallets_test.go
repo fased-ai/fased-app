@@ -1,0 +1,430 @@
+package custody
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
+)
+
+func mockEVMJSONRPCServer(t *testing.T, initialBalances map[string]*big.Int) (*httptest.Server, *[]string) {
+	t.Helper()
+	var mu sync.Mutex
+	broadcasted := make([]string, 0)
+	nonces := make(map[string]uint64)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string            `json:"jsonrpc"`
+			ID      any               `json:"id"`
+			Method  string            `json:"method"`
+			Params  []json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "eth_chainId":
+			result = "0xa4b1" // 42161 Arbitrum One
+		case "eth_getBalance":
+			var addr string
+			_ = json.Unmarshal(req.Params[0], &addr)
+			mu.Lock()
+			bal := initialBalances[strings.ToLower(addr)]
+			mu.Unlock()
+			if bal == nil {
+				bal = big.NewInt(0)
+			}
+			result = "0x" + bal.Text(16)
+		case "eth_getTransactionCount":
+			var addr string
+			_ = json.Unmarshal(req.Params[0], &addr)
+			mu.Lock()
+			n := nonces[strings.ToLower(addr)]
+			mu.Unlock()
+			result = "0x" + big.NewInt(int64(n)).Text(16)
+		case "eth_maxPriorityFeePerGas":
+			result = "0x3b9aca00" // 1 gwei
+		case "eth_getBlockByNumber":
+			result = map[string]string{"baseFeePerGas": "0x77359400"} // 2 gwei
+		case "eth_call":
+			// 100e18 mock ERC-20 balance
+			amt := new(big.Int).Mul(big.NewInt(100), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+			var word [32]byte
+			b := amt.Bytes()
+			copy(word[32-len(b):], b)
+			result = "0x" + hex.EncodeToString(word[:])
+		case "eth_sendRawTransaction":
+			var rawHex string
+			_ = json.Unmarshal(req.Params[0], &rawHex)
+			rawBytes, _ := hex.DecodeString(strings.TrimPrefix(rawHex, "0x"))
+			txHash := venuecrypto.Keccak256(rawBytes)
+			mu.Lock()
+			broadcasted = append(broadcasted, rawHex)
+			mu.Unlock()
+			result = "0x" + hex.EncodeToString(txHash[:])
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"error":   map[string]any{"code": -32601, "message": "method not found"},
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  result,
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &broadcasted
+}
+
+func TestEVMType2TxSigningAndERC20ABI(t *testing.T) {
+	priv, err := hex.DecodeString("4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318")
+	if err != nil {
+		t.Fatal(err)
+	}
+	toBytes, _, err := DecodeEVMAddressBytes("0x000000000000000000000000000000000000dead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTx, txHash, err := SignEVMType2Tx(priv, EVMType2Tx{
+		ChainID:              1,
+		Nonce:                7,
+		MaxPriorityFeePerGas: big.NewInt(1_000_000_000),
+		MaxFeePerGas:         big.NewInt(5_000_000_000),
+		GasLimit:             21_000,
+		To:                   toBytes,
+		Value:                big.NewInt(250_000_000_000_000_000),
+	})
+	if err != nil {
+		t.Fatalf("SignEVMType2Tx: %v", err)
+	}
+	if len(rawTx) < 60 || rawTx[0] != 0x02 {
+		t.Fatalf("expected EIP-1559 0x02 tx envelope, got len=%d prefix=%x", len(rawTx), rawTx[:1])
+	}
+	if !strings.HasPrefix(txHash, "0x") || len(txHash) != 66 {
+		t.Fatalf("unexpected txHash: %s", txHash)
+	}
+
+	calldata, err := EncodeERC20Transfer("0x000000000000000000000000000000000000dEaD", big.NewInt(1_000_000))
+	if err != nil {
+		t.Fatalf("EncodeERC20Transfer: %v", err)
+	}
+	if len(calldata) != 68 || hex.EncodeToString(calldata[:4]) != "a9059cbb" {
+		t.Fatalf("unexpected ERC-20 transfer selector/len: %x len=%d", calldata[:4], len(calldata))
+	}
+}
+
+func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
+	ctx := context.Background()
+	balances := make(map[string]*big.Int)
+	rpcSrv, broadcasted := mockEVMJSONRPCServer(t, balances)
+
+	dir := t.TempDir()
+	svc, err := NewService(Config{
+		DataDir:          dir,
+		FastKDF:          true,
+		AllowLoopbackRPC: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if err := svc.ConfigureOwnerAuth(ctx, "OwnerPass123456!"); err != nil {
+		t.Fatalf("ConfigureOwnerAuth: %v", err)
+	}
+
+	// 1. Configure default EVM RPC
+	defRPC, err := svc.SetDefaultEVMRPC(ctx, rpcSrv.URL, "", "owner")
+	if err != nil {
+		t.Fatalf("SetDefaultEVMRPC: %v", err)
+	}
+	if !defRPC.Configured || defRPC.ChainID != 42161 || defRPC.NetworkName != "Arbitrum One" {
+		t.Fatalf("unexpected default EVM RPC: %+v", defRPC)
+	}
+
+	// 2. Create Trading + Vault + Watch wallets
+	trader, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{
+		Name: "Alpha Arb",
+		Role: EVMRoleTrading,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet trading: %v", err)
+	}
+	if trader.Handle != "@wallet:alpha-arb" || !strings.HasPrefix(trader.Address, "0x") {
+		t.Fatalf("unexpected trader wallet: %+v", trader)
+	}
+
+	vaultW, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{
+		Name: "Cold EVM",
+		Role: EVMRoleVault,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet vault: %v", err)
+	}
+	if vaultW.Policy.ApprovalMode != ApprovalManualReview || vaultW.Policy.AllowAgents {
+		t.Fatalf("expected vault manual-only policy, got %+v", vaultW.Policy)
+	}
+
+	watchW, err := svc.AttachWatchEVMWallet(ctx, EVMAttachWatchRequest{
+		Name:    "Whale",
+		Address: "0x000000000000000000000000000000000000dEaD",
+	})
+	if err != nil {
+		t.Fatalf("AttachWatchEVMWallet: %v", err)
+	}
+
+	// Fund trader on mock chain: 2 ETH
+	twoETH, _ := ParseDecimalToBaseUnits("2", 18)
+	balances[strings.ToLower(trader.Address)] = twoETH
+
+	bal, err := svc.FetchEVMBalance(ctx, trader.ID, []string{"0x0000000000000000000000000000000000001234"})
+	if err != nil {
+		t.Fatalf("FetchEVMBalance: %v", err)
+	}
+	if bal.BalanceETH != "2" || len(bal.Tokens) != 1 || bal.Tokens[0].UI != "100" {
+		t.Fatalf("unexpected balance result: %+v", bal)
+	}
+
+	// 3. Enforce per-tx cap (default 0.1 ETH)
+	if _, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
+		To:        vaultW.Handle,
+		AmountEth: "0.25",
+	}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied above maxPerTx, got %v", err)
+	}
+
+	// Watch wallet cannot sign
+	if _, err := svc.SendEVMTransfer(ctx, watchW.ID, EVMSendRequest{
+		To:        vaultW.Handle,
+		AmountEth: "0.01",
+	}, "owner"); !errors.Is(err, ErrRoleDenied) {
+		t.Fatalf("expected ErrRoleDenied on watch wallet, got %v", err)
+	}
+
+	// 4. Send within limits to @wallet:cold-evm handle
+	entry, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
+		To:        vaultW.Handle,
+		AmountEth: "0.05",
+	}, "owner")
+	if err != nil {
+		t.Fatalf("SendEVMTransfer: %v", err)
+	}
+	if entry.State != "broadcast" || entry.ToAddress != vaultW.Address || len(*broadcasted) != 1 {
+		t.Fatalf("unexpected broadcast entry: %+v broadcasted=%d", entry, len(*broadcasted))
+	}
+
+	// 5. EIP-712 signing
+	var zeroStruct [32]byte
+	sigRes, err := svc.SignEVMTypedData(ctx, trader.ID, EVMSignTypedDataRequest{
+		Domain: venuecrypto.EIP712Domain{
+			Name:              "FasedTest",
+			Version:           "1",
+			ChainID:           big.NewInt(42161),
+			VerifyingContract: vaultW.Address,
+		},
+		StructHashHex: "0x" + hex.EncodeToString(zeroStruct[:]),
+	}, "owner")
+	if err != nil {
+		t.Fatalf("SignEVMTypedData: %v", err)
+	}
+	if sigRes.Address != trader.Address || !strings.HasPrefix(sigRes.Hex, "0x") {
+		t.Fatalf("unexpected EIP-712 sig: %+v", sigRes)
+	}
+
+	// 6. Encrypted recovery archive & restore + local owner socket raw key export gate
+	archive, fp, err := svc.ExportEVMEncryptedRecovery(ctx, trader.ID, "BackupPassphrase!2026", "owner")
+	if err != nil || fp == "" {
+		t.Fatalf("ExportEVMEncryptedRecovery: %v fp=%s", err, fp)
+	}
+
+	// Remove original so unique address constraint allows restore test
+	if deleted, dErr := svc.DeleteEVMWallet(ctx, trader.ID); dErr != nil || !deleted {
+		t.Fatalf("DeleteEVMWallet: %v deleted=%v", dErr, deleted)
+	}
+	restored, err := svc.ImportEVMEncryptedRecovery(ctx, archive, "BackupPassphrase!2026", "Alpha Restored", EVMRoleTrading, "")
+	if err != nil {
+		t.Fatalf("ImportEVMEncryptedRecovery: %v", err)
+	}
+	if restored.Address != trader.Address {
+		t.Fatalf("restored address mismatch: got %s want %s", restored.Address, trader.Address)
+	}
+
+	// Socket parity check: raw key export allowed only on owner.sock with owner proof
+	appSrv, err := StartSocketServerAt(svc, filepath.Join(dir, "app.sock"), -1, 0o600)
+	if err != nil {
+		t.Fatalf("StartAppSocketServerAt: %v", err)
+	}
+	defer func() { _ = appSrv.Close(ctx) }()
+	ownerSrv, err := StartOwnerSocketServerAt(svc, filepath.Join(dir, "owner.sock"), -1, 0o600)
+	if err != nil {
+		t.Fatalf("StartOwnerSocketServerAt: %v", err)
+	}
+	defer func() { _ = ownerSrv.Close(ctx) }()
+
+	appCli, _ := NewSocketClient(appSrv.SocketPath())
+	ownerCli, _ := NewSocketClient(ownerSrv.SocketPath())
+
+	proof, _, err := ownerCli.AuthorizeOwnerAction(ctx, "OwnerPass123456!", "export-raw-key", restored.ID)
+	if err != nil {
+		t.Fatalf("AuthorizeOwnerAction: %v", err)
+	}
+	if _, err := appCli.ExportEVMRawPrivateKey(WithOwnerProof(ctx, proof), restored.ID, true); err == nil {
+		t.Fatal("expected app.sock to deny EVM raw key export")
+	}
+	rawExp, err := ownerCli.ExportEVMRawPrivateKey(WithOwnerProof(ctx, proof), restored.ID, true)
+	if err != nil {
+		t.Fatalf("ownerCli.ExportEVMRawPrivateKey: %v", err)
+	}
+	if rawExp.Address != restored.Address || !strings.HasPrefix(rawExp.PrivateKeyHex, "0x") {
+		t.Fatalf("unexpected raw key export: %+v", rawExp)
+	}
+}
+
+func abiEncodeDynamicString(s string) string {
+	b := []byte(s)
+	paddedLen := ((len(b) + 31) / 32) * 32
+	if paddedLen == 0 {
+		paddedLen = 32
+	}
+	out := make([]byte, 64+paddedLen)
+	out[31] = 32 // offset
+	out[63] = byte(len(b))
+	copy(out[64:], b)
+	return "0x" + hex.EncodeToString(out)
+}
+
+func abiEncodeBytes32(s string) string {
+	var word [32]byte
+	copy(word[:], s)
+	return "0x" + hex.EncodeToString(word[:])
+}
+
+func abiEncodeUint256(v *big.Int) string {
+	var word [32]byte
+	b := v.Bytes()
+	copy(word[32-len(b):], b)
+	return "0x" + hex.EncodeToString(word[:])
+}
+
+func TestEVMBalanceAutoDecodesERC20Metadata(t *testing.T) {
+	ctx := context.Background()
+	const (
+		usdcAddr     = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+		mkrAddr      = "0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2"
+		fallbackAddr = "0x0000000000000000000000000000000000007777"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_chainId":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x1"})
+		case "eth_getBalance":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0xde0b6b3a7640000"}) // 1 ETH
+		case "eth_call":
+			var callObj struct {
+				To   string `json:"to"`
+				Data string `json:"data"`
+			}
+			_ = json.Unmarshal(req.Params[0], &callObj)
+			toLower := strings.ToLower(callObj.To)
+			dataLower := strings.ToLower(callObj.Data)
+			var res string
+			switch {
+			case strings.HasPrefix(dataLower, "0x70a08231"): // balanceOf
+				if toLower == strings.ToLower(usdcAddr) {
+					res = abiEncodeUint256(big.NewInt(125_500_000)) // 125.5 USDC
+				} else if toLower == strings.ToLower(mkrAddr) {
+					amt, _ := ParseDecimalToBaseUnits("3.25", 18)
+					res = abiEncodeUint256(amt)
+				} else {
+					amt, _ := ParseDecimalToBaseUnits("2", 18)
+					res = abiEncodeUint256(amt)
+				}
+			case dataLower == "0x313ce567": // decimals()
+				if toLower == strings.ToLower(usdcAddr) {
+					res = abiEncodeUint256(big.NewInt(6))
+				} else if toLower == strings.ToLower(mkrAddr) {
+					res = abiEncodeUint256(big.NewInt(18))
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error":   map[string]any{"code": -32000, "message": "execution reverted"},
+					})
+					return
+				}
+			case dataLower == "0x95d89b41": // symbol()
+				if toLower == strings.ToLower(usdcAddr) {
+					res = abiEncodeDynamicString("USDC")
+				} else if toLower == strings.ToLower(mkrAddr) {
+					res = abiEncodeBytes32("MKR")
+				} else {
+					res = "0x"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "not found"}})
+		}
+	}))
+	defer srv.Close()
+
+	svc, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		FastKDF:          true,
+		AllowLoopbackRPC: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if _, err := svc.SetDefaultEVMRPC(ctx, srv.URL, "", "owner"); err != nil {
+		t.Fatalf("SetDefaultEVMRPC: %v", err)
+	}
+	w, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "Meta Wallet", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet: %v", err)
+	}
+
+	bal, err := svc.FetchEVMBalance(ctx, w.ID, []string{usdcAddr, mkrAddr, fallbackAddr})
+	if err != nil {
+		t.Fatalf("FetchEVMBalance: %v", err)
+	}
+	if len(bal.Tokens) != 3 {
+		t.Fatalf("expected 3 tokens, got %d (%+v)", len(bal.Tokens), bal.Tokens)
+	}
+	if bal.Tokens[0].Symbol != "USDC" || bal.Tokens[0].Decimals != 6 || bal.Tokens[0].UI != "125.5" {
+		t.Fatalf("USDC decode mismatch: %+v", bal.Tokens[0])
+	}
+	if bal.Tokens[1].Symbol != "MKR" || bal.Tokens[1].Decimals != 18 || bal.Tokens[1].UI != "3.25" {
+		t.Fatalf("MKR bytes32 decode mismatch: %+v", bal.Tokens[1])
+	}
+	if bal.Tokens[2].Decimals != 18 || !strings.Contains(bal.Tokens[2].Symbol, "7777") || bal.Tokens[2].UI != "2" {
+		t.Fatalf("fallback token mismatch: %+v", bal.Tokens[2])
+	}
+}

@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert handoff to #tasks, chart pins & Dark/Light AA contrast", async ({
   page,

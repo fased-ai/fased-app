@@ -120,6 +120,7 @@ export function SettingsModal() {
     openSettingsModal,
     closeSettingsModal,
     setSetupOpen,
+    setShortcutsOpen,
   } = useWorkspace();
   const { setAgentSettingsDrafts } = useWorkspaceDrafts();
 
@@ -224,7 +225,12 @@ export function SettingsModal() {
             {activeTab === "general" && (
               <>
                 <div className="settings-modal-card">
-                  <AppearanceSettings />
+                  <AppearanceSettings
+                    onOpenShortcuts={() => {
+                      closeSettingsModal();
+                      setShortcutsOpen(true);
+                    }}
+                  />
                 </div>
                 {core.mode === "ready" && (
                   <div className="settings-modal-card">

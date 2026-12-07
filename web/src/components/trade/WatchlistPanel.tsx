@@ -4,11 +4,12 @@ import { useUI } from "../../ui-preferences";
 import { Database, Plus, Trash2 } from "../../icons";
 import { Dialog } from "../shared";
 import {
+  ACTIVE_CHART_VENUES,
   CHART_INTERVALS,
-  CHART_VENUES,
   fetchCustomFeeds,
   fetchWatchlists,
   ingestCustomCandles,
+  isActiveTradeVenue,
   saveWatchlist,
   venueDisplayName,
   type CustomFeedSummary,
@@ -21,12 +22,6 @@ import {
 const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
   { id: "all", label: "All" },
   { id: "hyperliquid", label: "Hyperliquid" },
-  { id: "binance", label: "Binance" },
-  { id: "bybit", label: "Bybit" },
-  { id: "okx", label: "OKX" },
-  { id: "coinbase", label: "Coinbase" },
-  { id: "kraken", label: "Kraken" },
-  { id: "lighter", label: "Lighter" },
   { id: "solana", label: "Solana" },
 ];
 
@@ -41,10 +36,11 @@ export function WatchlistPanel({
   enabledVenues?: string[];
   onSelectItem: (item: WatchlistItem) => void;
 }) {
+  const filteredEnabled = (enabledVenues ?? []).filter(
+    (v) => isActiveTradeVenue(v) || v.toLowerCase() === "custom",
+  );
   const venueOptions =
-    enabledVenues && enabledVenues.length > 0
-      ? enabledVenues
-      : [...CHART_VENUES];
+    filteredEnabled.length > 0 ? filteredEnabled : [...ACTIVE_CHART_VENUES];
   const { t } = useUI();
   const core = useCore();
   const [lists, setLists] = useState<Watchlist[]>([]);

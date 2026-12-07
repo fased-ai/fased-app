@@ -1,6 +1,5 @@
 import {
   detectClusterFromUrl,
-  networkShortLabel,
   resolveRpcUrl,
   type RpcFieldState,
 } from "./wallet-helpers";
@@ -9,7 +8,7 @@ export function SolanaRpcPicker({
   state,
   onChange,
   t,
-  urlLabel = "Solana RPC",
+  urlLabel = "RPC URL",
   required = true,
 }: {
   state: RpcFieldState;
@@ -20,7 +19,6 @@ export function SolanaRpcPicker({
 }) {
   const currentUrl =
     state.provider === "custom" ? state.customUrl : resolveRpcUrl(state);
-  const detectedCluster = detectClusterFromUrl(currentUrl);
 
   return (
     <div className="wt-rpc-picker">
@@ -45,14 +43,6 @@ export function SolanaRpcPicker({
           required={required}
         />
       </label>
-
-      {detectedCluster && (
-        <div className="wt-wdetect-row">
-          <span className="f-pill is-ok">
-            {networkShortLabel(detectedCluster)}
-          </span>
-        </div>
-      )}
     </div>
   );
 }

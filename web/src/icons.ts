@@ -68,6 +68,7 @@ export {
   Settings,
   Settings2,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,

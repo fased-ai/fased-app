@@ -578,6 +578,10 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			h.walletsAPI(w, r, token)
 			return
 		}
+		if r.URL.Path == "/api/v1/evm" || strings.HasPrefix(r.URL.Path, "/api/v1/evm/") {
+			h.evmWalletsAPI(w, r, token)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/solana/") {
 			h.solanaTokensAPI(w, r, token)
 			return

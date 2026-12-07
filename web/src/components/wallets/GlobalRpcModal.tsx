@@ -6,9 +6,9 @@ import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
   clearRpcSecrets,
   defaultRpcState,
-  networkShortLabel,
+  formatEndpointUrl,
+  networkLabel,
   resolveRpcUrl,
-  rpcProviderLabel,
   type RpcFieldState,
 } from "./wallet-helpers";
 
@@ -41,7 +41,7 @@ export function GlobalRpcModal({
     setLocalError("");
     const primary = resolveRpcUrl(rpcState);
     if (!primary) {
-      setLocalError(t("Enter a Solana RPC URL"));
+      setLocalError(t("Enter an RPC URL"));
       return;
     }
     const saved = await onSave(primary, "");
@@ -51,23 +51,22 @@ export function GlobalRpcModal({
   }
 
   return (
-    <Dialog title={t("Solana RPC")} onClose={handleClose}>
+    <Dialog title={t("Default RPC")} onClose={handleClose}>
       <form className="wt-form-stack" onSubmit={(e) => void handleSubmit(e)}>
         {defaultRpc?.configured && (
           <div className="wt-review-box">
             <div className="wt-review-kv">
-              <span>{t("Current")}</span>
-              <strong>
-                {rpcProviderLabel(defaultRpc.host)}
-                {defaultRpc.cluster
-                  ? ` · ${networkShortLabel(defaultRpc.cluster)}`
-                  : ""}
-              </strong>
-            </div>
-            <div className="wt-review-kv">
               <span>{t("Endpoint")}</span>
-              <code className="f-mono">{defaultRpc.host}</code>
+              <code className="f-mono">
+                {formatEndpointUrl(defaultRpc.host)}
+              </code>
             </div>
+            {defaultRpc.cluster ? (
+              <div className="wt-review-kv">
+                <span>{t("Network")}</span>
+                <strong>{networkLabel(defaultRpc.cluster)}</strong>
+              </div>
+            ) : null}
           </div>
         )}
 
@@ -81,7 +80,7 @@ export function GlobalRpcModal({
           state={rpcState}
           onChange={setRpcState}
           t={t}
-          urlLabel="Solana RPC"
+          urlLabel="RPC URL"
         />
 
         <button type="submit" className="wt-btn-rose" disabled={busy}>

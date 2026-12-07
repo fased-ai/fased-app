@@ -302,15 +302,19 @@ test.describe("authenticated core UI routing", () => {
         exact: true,
       }),
     ).toBeVisible();
-    await page.getByLabel("Instance location").click();
-    await expect(page.getByRole("dialog")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog")).toHaveCount(0);
     if (isMobile) {
       await page.getByRole("button", { name: "Menu", exact: true }).click();
       await expect(page.locator("#shell-mobile-menu")).toBeVisible();
-      await page.keyboard.press("Escape");
+      await page
+        .locator("#shell-mobile-menu")
+        .getByRole("button", { name: "Settings", exact: true })
+        .click();
+    } else {
+      await page.locator('footer [data-status-id="core"]').click();
     }
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,

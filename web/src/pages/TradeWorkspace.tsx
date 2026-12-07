@@ -44,10 +44,12 @@ import {
   type LabScript,
 } from "../quantlab-desk";
 import {
+  ACTIVE_TRADE_VENUES,
   defaultTradeWorkspaceConfig,
   deleteDrawing,
   ensureTilesForLayout,
   fetchDrawings,
+  isActiveTradeVenue,
   layoutTileCount,
   parseTradeWorkspaceConfig,
   saveDrawing,
@@ -192,7 +194,11 @@ export function TradeWorkspace() {
       if (!mountedRef.current || epoch !== pluginsReqRef.current) return;
       const active = (res.plugins ?? [])
         .filter(
-          (p) => p.category === "exchanges" && p.enabled && p.dataFeedEnabled,
+          (p) =>
+            p.category === "exchanges" &&
+            p.enabled &&
+            p.dataFeedEnabled &&
+            isActiveTradeVenue(p.id),
         )
         .map((p) => p.id);
       setEnabledExchanges(active);
@@ -205,7 +211,7 @@ export function TradeWorkspace() {
               : {
                   ...tile,
                   venue: active[0],
-                  symbol: active[0] === "binance" ? "BTCUSDT" : tile.symbol,
+                  symbol: tile.symbol,
                 },
           ),
         }));
@@ -237,8 +243,17 @@ export function TradeWorkspace() {
         listSolanaTriggers(core),
       ]);
       if (!mountedRef.current || epoch !== tradeReqRef.current) return;
+      const visibleAccounts = accs.filter(
+        (a) =>
+          a.id === "paper" ||
+          a.kind === "paper" ||
+          a.kind === "solana" ||
+          a.kind === "hardware" ||
+          a.id.startsWith("@wallet:") ||
+          a.venue?.toLowerCase() === "hyperliquid",
+      );
       setTrade(snap);
-      setAccounts(accs);
+      setAccounts(visibleAccounts);
       setBots(bts);
       setSolanaTriggers(trigs);
     } catch {}
@@ -342,8 +357,21 @@ export function TradeWorkspace() {
     [core.mode, core.request],
   );
 
-  // Sync active chart venue and fetch live positions/orders when selecting a connected venue account.
+  // Sync active chart venue and fetch live positions/orders when selecting a connected venue or Solana wallet.
   useEffect(() => {
+    if (selectedAccountId.startsWith("@wallet:")) {
+      setVenuePositions([]);
+      setVenueOrders([]);
+      setConfig((prev) => ({
+        ...prev,
+        tiles: prev.tiles.map((tile) =>
+          tile.id === prev.activeTileId && tile.venue !== "solana"
+            ? { ...tile, venue: "solana" }
+            : tile,
+        ),
+      }));
+      return;
+    }
     if (!selectedVenueAccount) {
       setVenuePositions([]);
       setVenueOrders([]);
@@ -360,6 +388,7 @@ export function TradeWorkspace() {
     }));
     void refreshVenueAccountState(selectedVenueAccount.id);
   }, [
+    selectedAccountId,
     selectedVenueAccount?.id,
     selectedVenueAccount?.venue,
     refreshVenueAccountState,
@@ -399,7 +428,13 @@ export function TradeWorkspace() {
       .catch(() => {});
     void listVenueAccounts(core)
       .then((res) => {
-        if (!cancelled) setVenueAccounts(res.accounts ?? []);
+        if (!cancelled) {
+          setVenueAccounts(
+            (res.accounts ?? []).filter(
+              (a) => a.venue.toLowerCase() === "hyperliquid",
+            ),
+          );
+        }
       })
       .catch(() => {});
     void refreshDesk();
@@ -1096,10 +1131,13 @@ export function TradeWorkspace() {
     core.mode === "ready" && !isFixtureDemo && enabledExchanges === null;
   const isZeroState =
     core.mode === "ready" && !isFixtureDemo && enabledExchanges?.length === 0;
+  const activeExchangeChoices = (enabledExchanges ?? []).filter((v) =>
+    isActiveTradeVenue(v),
+  );
   const venueChoices =
-    enabledExchanges && enabledExchanges.length > 0
-      ? enabledExchanges
-      : ["hyperliquid", "binance", "kraken", "solana"];
+    activeExchangeChoices.length > 0
+      ? activeExchangeChoices
+      : [...ACTIVE_TRADE_VENUES];
   const hasLiveAccount = accounts.some((a) => a.executionMode === "live");
   const openPositionsTotal = selectedVenueAccount
     ? venuePositions.length
@@ -1193,6 +1231,7 @@ export function TradeWorkspace() {
             solanaBalance={solanaBalance}
             selectedAccountId={selectedAccountId}
             selectedVenueAccount={selectedVenueAccount}
+            venueAccounts={venueAccounts}
             venuePositions={venuePositions}
             venueOrders={venueOrders}
             activeOrdersCount={activeOrdersCount}
@@ -1252,7 +1291,15 @@ export function TradeWorkspace() {
             onOpenStrategies={() => navigate("trade/strategies")}
             onCreateBot={(req) => void handleCreateBot(req)}
             onAccountChange={(nextId) => setSelectedAccountId(nextId)}
-            onManageWallets={() => navigate("wallets/overview")}
+            onManageWallets={() =>
+              navigate(
+                selectedAccountId.startsWith("venue:") ||
+                  (!selectedAccountId.startsWith("@wallet:") &&
+                    activeTile?.venue === "hyperliquid")
+                  ? "wallets/api"
+                  : "wallets/solana",
+              )
+            }
             onClearJupiterQuote={() => setJupiterQuote(null)}
             onSubmitTrade={(req) => void handleSubmitTrade(req)}
             onQuoteJupiterSwap={(req) => handleQuoteJupiterSwap(req)}

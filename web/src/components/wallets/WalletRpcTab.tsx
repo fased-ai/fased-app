@@ -9,9 +9,9 @@ import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
   clearRpcSecrets,
   defaultRpcState,
-  networkShortLabel,
+  formatEndpointUrl,
+  networkLabel,
   resolveRpcUrl,
-  rpcProviderLabel,
   type RpcFieldState,
 } from "./wallet-helpers";
 
@@ -51,7 +51,7 @@ export function WalletRpcTab({
     setLocalError("");
     const primary = resolveRpcUrl(rpcState);
     if (!primary) {
-      setLocalError(t("Enter a Solana RPC URL"));
+      setLocalError(t("Enter an RPC URL"));
       return;
     }
     const saved = await onSaveRpc(primary, "");
@@ -69,7 +69,7 @@ export function WalletRpcTab({
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
             <Globe2 size={15} aria-hidden="true" />
-            <h3>{t("Solana RPC")}</h3>
+            <h3>{t("RPC")}</h3>
             <span className="f-pill is-ok">
               {usingDefault
                 ? t("Default")
@@ -113,18 +113,15 @@ export function WalletRpcTab({
 
         <div className="wt-hairline-table">
           <div className="wt-hairline-row">
-            <span className="wt-wmeta-note">{t("Provider")}</span>
-            <strong>
-              {rpcProviderLabel(wallet.rpc.host)}
-              {wallet.rpc.cluster
-                ? ` · ${networkShortLabel(wallet.rpc.cluster)}`
-                : ""}
-            </strong>
-          </div>
-          <div className="wt-hairline-row">
             <span className="wt-wmeta-note">{t("Endpoint")}</span>
-            <code className="f-mono">{wallet.rpc.host || "—"}</code>
+            <code className="f-mono">{formatEndpointUrl(wallet.rpc.host)}</code>
           </div>
+          {wallet.rpc.cluster ? (
+            <div className="wt-hairline-row">
+              <span className="wt-wmeta-note">{t("Network")}</span>
+              <strong>{networkLabel(wallet.rpc.cluster)}</strong>
+            </div>
+          ) : null}
           {latency ? (
             <div className="wt-hairline-row">
               <span className="wt-wmeta-note">{t("Latency")}</span>
@@ -145,7 +142,7 @@ export function WalletRpcTab({
               state={rpcState}
               onChange={setRpcState}
               t={t}
-              urlLabel="Solana RPC"
+              urlLabel="RPC URL"
             />
 
             <div className="wt-wcard-foot">

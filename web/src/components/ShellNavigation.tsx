@@ -7,13 +7,9 @@ import {
   LogOut,
   Menu,
   MessageSquare,
-  Monitor,
-  Moon,
   Newspaper,
   Pickaxe,
-  Server,
   Settings2,
-  Sun,
   Wallet,
 } from "../icons";
 import logo from "../assets/fased-logo.svg";
@@ -60,7 +56,7 @@ export function formatAutoLockCountdown(remSec: number): string {
   return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
-export function ShellNavigation({ online = true }: { online?: boolean }) {
+export function ShellNavigation(_props: { online?: boolean }) {
   const {
     core,
     route,
@@ -70,7 +66,7 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
     setNoticesOpen,
     openSettingsModal,
   } = useWorkspace();
-  const { resolvedTheme, update, t } = useUI();
+  const { t } = useUI();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const autoLockCheckRef = useRef(0);
@@ -137,7 +133,7 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
     if (mobileMenuOpen) menuButton.current?.focus();
   }
 
-  const utility = (name: string, Icon: typeof Sun, action: () => void) => (
+  const utility = (name: string, Icon: typeof Bell, action: () => void) => (
     <button
       type="button"
       className="shell-icon"
@@ -148,15 +144,6 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
       <Icon size={17} aria-hidden="true" />
     </button>
   );
-
-  const isLive = online && core.mode === "ready";
-  const isOffline = !online || core.mode === "error";
-  const locationKind = core.connection?.location ?? "preview";
-  const statusTooltip = !online
-    ? t("Offline")
-    : core.mode === "ready"
-      ? `${t(locationKind === "remote" ? "Remote" : "Local")} · ${t("Connected")}`
-      : t("Preview");
 
   return (
     <header className="shell-header">
@@ -276,12 +263,6 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
           )}
         </span>
 
-        {utility(
-          resolvedTheme === "dark" ? "Light" : "Dark",
-          resolvedTheme === "dark" ? Sun : Moon,
-          () => update({ theme: resolvedTheme === "dark" ? "light" : "dark" }),
-        )}
-
         {core.mode === "ready" && (
           <button
             type="button"
@@ -312,22 +293,6 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
         )}
 
         {utility("Settings", Settings2, () => openSettingsModal("general"))}
-
-        <button
-          type="button"
-          className="shell-instance"
-          aria-label={t("Instance location")}
-          data-tooltip={statusTooltip}
-          data-location={locationKind}
-          data-status={isOffline ? "offline" : isLive ? "live" : "preview"}
-          onClick={() => openSettingsModal("instance")}
-        >
-          {locationKind === "remote" ? (
-            <Server size={15} aria-hidden="true" />
-          ) : (
-            <Monitor size={15} aria-hidden="true" />
-          )}
-        </button>
 
         {core.mode === "ready" && (
           <button

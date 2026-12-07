@@ -27,11 +27,9 @@ import {
   ChevronDown,
   Clock3,
   ExternalLink,
-  Monitor,
   Pause,
   Play,
   Plus,
-  RefreshCw,
   SlidersHorizontal,
   Square,
   Wallet,
@@ -113,7 +111,7 @@ import {
   type StopPreflightStatus,
   type StrategyPreset,
 } from "../wen-mining";
-import { useUI } from "../ui-preferences";
+import { LAYOUT_RESET_EVENT, useUI } from "../ui-preferences";
 import type { SolanaWallet } from "../wallets";
 import { useWorkspace } from "../workspace";
 import {
@@ -167,19 +165,13 @@ import {
   type ScheduleDraft,
 } from "./mine/MineScheduleGrid";
 import {
-  DEFAULT_MINE_DISPLAY_PREFS,
   loadMineDisplayPrefs,
   saveMineDisplayPrefs,
-  type CornerStylePref,
-  type FontScalePref,
-  type LayoutPresetPref,
   type MineDisplayPrefs,
 } from "./mine/mine-preferences";
 import {
-  playTradingSound,
   ThemedTooltipLayer,
   type AlertCategory,
-  type SoundMode,
   type TradingSoundKind,
 } from "./mine/mine-trading-ux";
 import {
@@ -378,19 +370,17 @@ function humanizeScheduleKind(kind: string): string {
 }
 
 export function MineWorkspace() {
-  const { t } = useUI();
+  const { t, preferences: uiPrefs, update: updateUiPrefs } = useUI();
   const {
     core,
     streamClient,
     navigate,
     tab,
     openSettingsModal,
+    settingsModalTab,
+    shortcutsOpen,
     pushNotification,
-    notificationPrefs,
-    updateNotificationPrefs,
   } = useWorkspace();
-  const notificationPrefsRef = useRef(notificationPrefs);
-  notificationPrefsRef.current = notificationPrefs;
   const [importedPipeline, setImportedPipeline] =
     useState<StrategyPipelineSpec | null>(() =>
       typeof window !== "undefined"
@@ -544,13 +534,19 @@ export function MineWorkspace() {
   );
   const displayPrefsRef = useRef<MineDisplayPrefs>(displayPrefs);
   displayPrefsRef.current = displayPrefs;
-  const [displayOpen, setDisplayOpen] = useState(false);
-  const displayMenuRef = useRef<HTMLDivElement>(null);
 
   // Sync per-wallet display prefs on wallet change
   useEffect(() => {
     setDisplayPrefs(loadMineDisplayPrefs(walletOwner));
   }, [walletOwner]);
+
+  useEffect(() => {
+    const onReset = () => {
+      setDisplayPrefs((prev) => ({ ...prev, chartHeightPx: null }));
+    };
+    window.addEventListener(LAYOUT_RESET_EVENT, onReset);
+    return () => window.removeEventListener(LAYOUT_RESET_EVENT, onReset);
+  }, []);
 
   const updateDisplayPrefs = useCallback((patch: Partial<MineDisplayPrefs>) => {
     const next = saveMineDisplayPrefs(walletOwnerRef.current, patch);
@@ -695,28 +691,16 @@ export function MineWorkspace() {
   );
 
   useEffect(() => {
-    if (!walletMenuOpen && !displayOpen) return;
+    if (!walletMenuOpen) return;
     function onPointerDown(e: MouseEvent) {
       const node = e.target as Node;
-      if (
-        walletMenuOpen &&
-        walletMenuRef.current &&
-        !walletMenuRef.current.contains(node)
-      ) {
+      if (walletMenuRef.current && !walletMenuRef.current.contains(node)) {
         setWalletMenuOpen(false);
-      }
-      if (
-        displayOpen &&
-        displayMenuRef.current &&
-        !displayMenuRef.current.contains(node)
-      ) {
-        setDisplayOpen(false);
       }
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setWalletMenuOpen(false);
-        setDisplayOpen(false);
       }
     }
     document.addEventListener("mousedown", onPointerDown);
@@ -725,7 +709,7 @@ export function MineWorkspace() {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [walletMenuOpen, displayOpen]);
+  }, [walletMenuOpen]);
   const [revealAlertEnabled, setRevealAlertEnabled] = useState<boolean>(() => {
     try {
       return (
@@ -853,7 +837,6 @@ export function MineWorkspace() {
   const [marketsOpen, setMarketsOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [curveInfoOpen, setCurveInfoOpen] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [allocModalOpen, setAllocModalOpen] = useState(false);
   const [saveStratOpen, setSaveStratOpen] = useState(false);
@@ -4258,7 +4241,7 @@ export function MineWorkspace() {
     revealOrClaim: () => {},
   });
 
-  // Global power-user keyboard shortcuts (1–5 subroutes, / search focus, ? shortcuts modal, Esc closes modals)
+  // Global power-user keyboard shortcuts (1–5 subroutes, / search focus, Esc closes modals)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const anyModalOpen =
@@ -4266,6 +4249,7 @@ export function MineWorkspace() {
       rulesOpen ||
       curveInfoOpen ||
       shortcutsOpen ||
+      Boolean(settingsModalTab) ||
       scheduleOpen ||
       allocModalOpen ||
       saveStratOpen ||
@@ -4286,14 +4270,12 @@ export function MineWorkspace() {
         return;
       }
       if (e.key === "Escape") {
-        setShortcutsOpen(false);
         setMarketsOpen(false);
         setRulesOpen(false);
         setCurveInfoOpen(false);
-        setDisplayOpen(false);
         return;
       }
-      if (anyModalOpen) return;
+      if (anyModalOpen || !uiPrefs.shortcuts.mine) return;
       // Shift+1..5 switches curve preset directly on #mine (e.code first for non-US keyboard layouts)
       if (e.shiftKey && subRoute === "mine") {
         const codeIdx = [
@@ -4388,28 +4370,18 @@ export function MineWorkspace() {
       }
       if (subRoute === "mine" && (e.key === "f" || e.key === "F")) {
         e.preventDefault();
+        const nextLayout =
+          uiPrefs.layoutPreset === "flipped" ? "default" : "flipped";
+        updateUiPrefs({ layoutPreset: nextLayout });
+        return;
+      }
+      if (
+        subRoute === "mine" &&
+        !e.shiftKey &&
+        (e.key === "s" || e.key === "S")
+      ) {
+        e.preventDefault();
         setChartExpanded((v) => !v);
-        return;
-      }
-      if (!e.shiftKey && (e.key === "s" || e.key === "S")) {
-        e.preventDefault();
-        const order: SoundMode[] = ["all", "important", "muted"];
-        const curPrefs = notificationPrefsRef.current;
-        const curIdx = order.indexOf(curPrefs.soundMode);
-        const nextMode = order[(curIdx + 1) % order.length];
-        void updateNotificationPrefs({ ...curPrefs, soundMode: nextMode });
-        if (nextMode !== "muted") {
-          playTradingSound("fill", nextMode, { force: true });
-        }
-        setNotice(
-          `Sound: ${nextMode === "all" ? "All cues" : nextMode === "important" ? "Key alerts only" : "Muted"}`,
-        );
-        return;
-      }
-      if (e.key === "?") {
-        e.preventDefault();
-        setDisplayOpen(false);
-        setShortcutsOpen(true);
         return;
       }
       if (e.key === "/") {
@@ -4430,11 +4402,14 @@ export function MineWorkspace() {
     subRoute,
     presets,
     handleComposerTabChange,
-    updateDisplayPrefs,
+    uiPrefs.shortcuts.mine,
+    uiPrefs.layoutPreset,
+    updateUiPrefs,
     marketsOpen,
     rulesOpen,
     curveInfoOpen,
     shortcutsOpen,
+    settingsModalTab,
     scheduleOpen,
     allocModalOpen,
     saveStratOpen,
@@ -5049,10 +5024,10 @@ export function MineWorkspace() {
   return (
     <section
       className={`wrx fased-mine-root mine-shell is-mine-terminal${draggingSplit ? " is-dragging-split" : ""}`}
-      data-corners={displayPrefs.cornerStyle}
-      data-font-scale={displayPrefs.fontScale}
-      data-layout={displayPrefs.layoutPreset}
-      data-contrast={displayPrefs.highContrast ? "high" : "normal"}
+      data-corners={uiPrefs.cornerStyle}
+      data-font-scale={uiPrefs.fontScale}
+      data-layout={uiPrefs.layoutPreset}
+      data-contrast={uiPrefs.highContrast ? "high" : "normal"}
       aria-label={t("Mine")}
     >
       <ThemedTooltipLayer />
@@ -5173,7 +5148,6 @@ export function MineWorkspace() {
                 title={`${currentWallet.name} (${shortAddr(currentWallet.publicKey)})`}
                 onClick={() => {
                   setWalletMenuOpen((v) => !v);
-                  setDisplayOpen(false);
                 }}
               >
                 <Wallet size={13} aria-hidden="true" />
@@ -5294,220 +5268,6 @@ export function MineWorkspace() {
               <span>Add Wallet</span>
             </button>
           )}
-
-          <div className="wrx-display-wrap" ref={displayMenuRef}>
-            <button
-              type="button"
-              className={`icon-btn wrx-display-btn${displayOpen ? " is-active" : ""}`}
-              aria-label="Terminal display settings"
-              aria-expanded={displayOpen}
-              title="Display & layout"
-              onClick={() => {
-                setDisplayOpen((v) => !v);
-                setWalletMenuOpen(false);
-              }}
-            >
-              <Monitor size={14} aria-hidden="true" />
-            </button>
-            {displayOpen && (
-              <div
-                className="wrx-display-popover"
-                role="dialog"
-                aria-label="Terminal display settings"
-              >
-                <div className="wrx-dp-head">
-                  <strong>Display</strong>
-                  <button
-                    type="button"
-                    className="wrx-dp-reset"
-                    onClick={() => {
-                      updateDisplayPrefs({
-                        ...DEFAULT_MINE_DISPLAY_PREFS,
-                        soundMode: displayPrefs.soundMode,
-                      });
-                      setDisplayOpen(false);
-                      pushToast({
-                        tone: "info",
-                        title: "Layout reset to Standard",
-                        record: false,
-                        durationMs: 2500,
-                      });
-                    }}
-                  >
-                    Reset layout
-                  </button>
-                </div>
-
-                <div className="wrx-dp-row">
-                  <span>Text size</span>
-                  <div className="wrx-dp-seg" role="group">
-                    {(
-                      [
-                        ["compact", "90%"],
-                        ["default", "100%"],
-                        ["large", "112%"],
-                      ] as [FontScalePref, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        aria-pressed={displayPrefs.fontScale === val}
-                        onClick={() => updateDisplayPrefs({ fontScale: val })}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="wrx-dp-row">
-                  <span>Corners</span>
-                  <div className="wrx-dp-seg" role="group">
-                    {(
-                      [
-                        ["sharp", "Sharp"],
-                        ["soft", "Soft"],
-                      ] as [CornerStylePref, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        aria-pressed={displayPrefs.cornerStyle === val}
-                        onClick={() => updateDisplayPrefs({ cornerStyle: val })}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="wrx-dp-row">
-                  <span>Layout</span>
-                  <div className="wrx-dp-seg" role="group">
-                    {(
-                      [
-                        ["default", "Default"],
-                        ["flipped", "Flipped"],
-                        ["pro", "Pro"],
-                      ] as [LayoutPresetPref, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        aria-pressed={displayPrefs.layoutPreset === val}
-                        onClick={() =>
-                          updateDisplayPrefs({ layoutPreset: val })
-                        }
-                      >
-                        {t(label)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="wrx-dp-row">
-                  <span>Sound &amp; Alerts</span>
-                  <div className="wrx-dp-seg" role="group">
-                    <span className="wrx-dp-pill">
-                      {notificationPrefs.soundMode === "all"
-                        ? "All"
-                        : notificationPrefs.soundMode === "important"
-                          ? "Key"
-                          : "Muted"}
-                    </span>
-                    <button
-                      type="button"
-                      className="wrx-dp-mini-btn"
-                      onClick={() => {
-                        setDisplayOpen(false);
-                        openSettingsModal("notifications");
-                      }}
-                    >
-                      Notifications →
-                    </button>
-                  </div>
-                </div>
-
-                <div className="wrx-dp-toggles">
-                  <button
-                    type="button"
-                    className="wrx-dp-toggle-row"
-                    role="switch"
-                    aria-checked={displayPrefs.showPreviewBands}
-                    onClick={() =>
-                      updateDisplayPrefs({
-                        showPreviewBands: !displayPrefs.showPreviewBands,
-                      })
-                    }
-                  >
-                    <span>{t("Curve preview bands")}</span>
-                    <span
-                      className={`wrx-dp-switch${displayPrefs.showPreviewBands ? " is-on" : ""}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="wrx-dp-toggle-row"
-                    role="switch"
-                    aria-checked={displayPrefs.showHitBar}
-                    onClick={() =>
-                      updateDisplayPrefs({
-                        showHitBar: !displayPrefs.showHitBar,
-                      })
-                    }
-                  >
-                    <span>{t("10m hit bar")}</span>
-                    <span
-                      className={`wrx-dp-switch${displayPrefs.showHitBar ? " is-on" : ""}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="wrx-dp-toggle-row"
-                    role="switch"
-                    aria-checked={displayPrefs.highContrast}
-                    onClick={() =>
-                      updateDisplayPrefs({
-                        highContrast: !displayPrefs.highContrast,
-                      })
-                    }
-                  >
-                    <span>High contrast</span>
-                    <span
-                      className={`wrx-dp-switch${displayPrefs.highContrast ? " is-on" : ""}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Keyboard shortcuts"
-            title="Shortcuts (?)"
-            onClick={() => setShortcutsOpen(true)}
-          >
-            <span className="mine-shortcut-glyph" aria-hidden="true">
-              ?
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Refresh round telemetry"
-            title="Refresh"
-            onClick={() => void loadState()}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-          </button>
         </div>
       </header>
 
@@ -5893,6 +5653,9 @@ export function MineWorkspace() {
                     updateDisplayPrefs({ showPreviewBands: next })
                   }
                   showHitBar={displayPrefs.showHitBar}
+                  onToggleHitBar={(next) =>
+                    updateDisplayPrefs({ showHitBar: next })
+                  }
                   chartHeightPx={
                     chartExpanded ? null : displayPrefs.chartHeightPx
                   }
@@ -6018,7 +5781,7 @@ export function MineWorkspace() {
               />
             </div>
 
-            {displayPrefs.layoutPreset === "pro" && (
+            {uiPrefs.layoutPreset === "pro" && (
               <MineDepthRail
                 round={round}
                 leaderboard={leaderboard}
@@ -6702,119 +6465,6 @@ export function MineWorkspace() {
               })()}
             </button>
           </section>
-        </Dialog>
-      )}
-
-      {shortcutsOpen && (
-        <Dialog
-          title={t("Keyboard shortcuts")}
-          className="mine-dialog"
-          onClose={() => setShortcutsOpen(false)}
-        >
-          <dl className="wrx-shortcuts-dl mine-shortcuts-dl">
-            <div>
-              <dt>Mine</dt>
-              <dd>
-                <kbd>1</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Assets</dt>
-              <dd>
-                <kbd>2</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Portfolio</dt>
-              <dd>
-                <kbd>3</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Stake</dt>
-              <dd>
-                <kbd>4</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Strategies</dt>
-              <dd>
-                <kbd>5</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Switch curve preset (1–5)</dt>
-              <dd>
-                <kbd>Shift</kbd>+<kbd>1–5</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Focus Mine composer</dt>
-              <dd>
-                <kbd>M</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Submit Mine entry</dt>
-              <dd>
-                <kbd>Shift</kbd>+<kbd>M</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Load Smart Money skew</dt>
-              <dd>
-                <kbd>Shift</kbd>+<kbd>S</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Reveal / open Claims</dt>
-              <dd>
-                <kbd>R</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Open Claims</dt>
-              <dd>
-                <kbd>C</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Expand / collapse chart</dt>
-              <dd>
-                <kbd>F</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Cycle sound alerts</dt>
-              <dd>
-                <kbd>S</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Measure WEN range</dt>
-              <dd>
-                <kbd>Shift</kbd>+Drag
-              </dd>
-            </div>
-            <div>
-              <dt>Focus search filter</dt>
-              <dd>
-                <kbd>/</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Shortcuts</dt>
-              <dd>
-                <kbd>?</kbd>
-              </dd>
-            </div>
-            <div>
-              <dt>Close modal / menu</dt>
-              <dd>
-                <kbd>Esc</kbd>
-              </dd>
-            </div>
-          </dl>
         </Dialog>
       )}
 

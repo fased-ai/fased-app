@@ -31,7 +31,7 @@ import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import { mapWithConcurrency } from "../lib/rpc-pace";
 import { StepUpModal } from "../components/wallets/StepUpModal";
-import { Layers, Plus, RefreshCw, Settings, Shield } from "../icons";
+import { Layers, Plus, Settings, Shield } from "../icons";
 import {
   activateUniversalTask,
   addTaskEdge,
@@ -376,10 +376,20 @@ export function TasksWorkspace() {
         }
       }, 200);
     };
+    const onManualRefresh = () => {
+      void reloadRef.current.loadTasks();
+      void reloadRef.current.loadSelectedDetail();
+      void reloadRef.current.loadAutomationMeta();
+      if (reloadRef.current.activeTab === "workflows") {
+        void reloadRef.current.loadAllEdges();
+      }
+    };
+    window.addEventListener("fased:workspace-refresh", onManualRefresh);
     const unsubTasks = streamClient.subscribe("tasks", schedule);
     const unsubAuto = streamClient.subscribe("automation", schedule);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener("fased:workspace-refresh", onManualRefresh);
       unsubTasks();
       unsubAuto();
     };
@@ -971,21 +981,6 @@ export function TasksWorkspace() {
             onClick={() => setLibraryOpen(true)}
           >
             <Layers size={14} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="f-icon-btn"
-            aria-label={t("Refresh")}
-            title={t("Refresh")}
-            onClick={() => {
-              void loadTasks();
-              void loadSelectedDetail();
-              void loadAutomationMeta();
-              if (activeTab === "workflows") void loadAllEdges();
-            }}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
           </button>
 
           <button

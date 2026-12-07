@@ -67,9 +67,6 @@ export const TRADING_DEFAULT_PROGRAMS = [
 export const TRADING_VENUES: readonly { id: string; label: string }[] = [
   { id: "solana", label: "Solana" },
   { id: "hyperliquid", label: "Hyperliquid" },
-  { id: "lighter", label: "Lighter" },
-  { id: "polymarket", label: "Polymarket" },
-  { id: "kalshi", label: "Kalshi" },
 ];
 
 export type RpcClusterChoice = "mainnet-beta" | "devnet";
@@ -269,16 +266,44 @@ export function networkShortLabel(cluster?: string): string {
 }
 
 export function rpcProviderLabel(host?: string): string {
-  const clean = (host ?? "").toLowerCase().trim();
+  const clean = (host ?? "").trim();
   if (!clean) return "Not configured";
-  if (clean.includes("helius")) return "Helius";
-  if (
-    clean.includes("api.mainnet-beta.solana.com") ||
-    clean.includes("api.devnet.solana.com")
-  ) {
-    return "Public Solana";
-  }
   return clean.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+}
+
+export function formatEndpointUrl(host?: string): string {
+  const raw = (host ?? "").trim();
+  if (!raw) return "—";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const isLoopback = /^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(
+    raw,
+  );
+  return `${isLoopback ? "http" : "https"}://${raw}`;
+}
+
+export function evmNetworkLabel(
+  chainId?: number,
+  networkName?: string,
+): string {
+  if (networkName && networkName.trim()) return networkName.trim();
+  switch (chainId) {
+    case 1:
+      return "Ethereum";
+    case 42161:
+      return "Arbitrum";
+    case 8453:
+      return "Base";
+    case 10:
+      return "Optimism";
+    case 999:
+      return "HyperEVM";
+    case 11155111:
+      return "Sepolia";
+    case 421614:
+      return "Arbitrum Sepolia";
+    default:
+      return chainId && chainId > 0 ? `Chain #${chainId}` : "Unverified";
+  }
 }
 
 export function approvalModeLabel(

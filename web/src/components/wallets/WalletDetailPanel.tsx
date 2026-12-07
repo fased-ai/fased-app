@@ -5,8 +5,10 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Download,
   Globe2,
-  MoreHorizontal,
+  KeyRound,
+  LockKeyhole,
   RefreshCw,
 } from "../../icons";
 import type {
@@ -130,8 +132,6 @@ export function WalletDetailPanel({
   onNavigate: (dest: "mine" | "trade") => void;
   onHandoffTradeToken: (mint: string, symbol: string) => void;
 }) {
-  const [heroMenuOpen, setHeroMenuOpen] = useState(false);
-  const heroMenuRef = useRef<HTMLDivElement>(null);
   const inspectorRef = useRef<HTMLElement>(null);
   const [isWideDesktop, setIsWideDesktop] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -152,24 +152,6 @@ export function WalletDetailPanel({
     mql.addEventListener("change", sync);
     return () => mql.removeEventListener("change", sync);
   }, []);
-
-  useEffect(() => {
-    if (!heroMenuOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (!heroMenuRef.current?.contains(e.target as Node)) {
-        setHeroMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHeroMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [heroMenuOpen]);
 
   const pendingCount = reviews.filter((r) => r.status === "prepared").length;
   const dailyUsedSol = Number(selected.dailySpentLamports || "0") / 1e9;
@@ -284,73 +266,44 @@ export function WalletDetailPanel({
               >
                 <RefreshCw size={14} aria-hidden="true" />
               </button>
-              <div className="wt-wmenu-wrap" ref={heroMenuRef}>
+              {selected.custody === "native_signer" && (
                 <button
                   type="button"
                   className="f-icon-btn"
-                  aria-label={t("Wallet actions")}
-                  title={t("Wallet actions")}
-                  aria-haspopup="menu"
-                  aria-expanded={heroMenuOpen}
+                  aria-label={t("Encrypted backup")}
+                  title={t("Encrypted backup")}
                   disabled={busy}
-                  onClick={() => setHeroMenuOpen((v) => !v)}
+                  onClick={onOpenBackup}
                 >
-                  <MoreHorizontal size={14} aria-hidden="true" />
+                  <Download size={14} aria-hidden="true" />
                 </button>
-                {heroMenuOpen && (
-                  <div className="wt-wmenu" role="menu">
-                    {selected.custody === "native_signer" && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setHeroMenuOpen(false);
-                          onOpenBackup();
-                        }}
-                      >
-                        {t("Encrypted backup")}
-                      </button>
-                    )}
-                    {rawKeyExportAllowed &&
-                      selected.custody === "native_signer" && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setHeroMenuOpen(false);
-                            onOpenExportKey();
-                          }}
-                        >
-                          {t("Export Private Key")}
-                        </button>
-                      )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setHeroMenuOpen(false);
-                        focusInspectorOrSafety();
-                      }}
-                    >
-                      {t("RPC & Permissions")}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setHeroMenuOpen(false);
-                        void onToggleFreeze();
-                      }}
-                    >
-                      {t(
-                        selected.policy.frozen
-                          ? "Unfreeze wallet"
-                          : "Freeze wallet",
-                      )}
-                    </button>
-                  </div>
+              )}
+              {rawKeyExportAllowed && selected.custody === "native_signer" && (
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  aria-label={t("Export Private Key")}
+                  title={t("Export Private Key")}
+                  disabled={busy}
+                  onClick={onOpenExportKey}
+                >
+                  <KeyRound size={14} aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="f-icon-btn"
+                aria-label={t(
+                  selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
                 )}
-              </div>
+                title={t(
+                  selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
+                )}
+                disabled={busy}
+                onClick={() => void onToggleFreeze()}
+              >
+                <LockKeyhole size={14} aria-hidden="true" />
+              </button>
             </div>
           </div>
 

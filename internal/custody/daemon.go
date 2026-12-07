@@ -101,6 +101,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 		mux.HandleFunc("/v1/owner/import-raw", ss.handleOwnerImportRaw)
 		mux.HandleFunc("/v1/owner/export-raw", ss.handleOwnerExportRaw)
 		mux.HandleFunc("/v1/owner/export-raw-key", ss.handleOwnerExportRawKey)
+		mux.HandleFunc("/v1/owner/evm-export-raw-key", ss.handleOwnerEVMExportRawKey)
 	}
 	mux.HandleFunc("/v1/wallets", ss.handleWallets)
 	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
@@ -116,6 +117,12 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/wallets/", ss.handleWalletSubroute)
 	mux.HandleFunc("/v1/hyperliquid/keys", ss.handleHyperliquidKeys)
 	mux.HandleFunc("/v1/hyperliquid/keys/", ss.handleHyperliquidKeySubroute)
+	mux.HandleFunc("/v1/evm/rpc/default", ss.handleEVMDefaultRPC)
+	mux.HandleFunc("/v1/evm/wallets", ss.handleEVMWallets)
+	mux.HandleFunc("/v1/evm/wallets/create", ss.handleEVMCreateWallet)
+	mux.HandleFunc("/v1/evm/wallets/attach", ss.handleEVMAttachWatch)
+	mux.HandleFunc("/v1/evm/wallets/restore", ss.handleEVMRestoreWallet)
+	mux.HandleFunc("/v1/evm/wallets/", ss.handleEVMWalletSubroute)
 	mux.HandleFunc("/v1/mining/manifest", ss.handleMiningManifest)
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -734,6 +741,37 @@ func (s *SocketServer) handleOwnerExportRawKey(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer clear(out.SolanaCLIJSON)
+	w.Header().Set("Cache-Control", "no-store")
+	writeSockJSON(w, http.StatusOK, out)
+}
+
+func (s *SocketServer) handleOwnerEVMExportRawKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isOwnerSocket {
+		writeSockErr(w, fmt.Errorf("%w: raw key export requires Local owner socket", ErrOwnerAuthRequired))
+		return
+	}
+	var req struct {
+		WalletID                    string `json:"walletId"`
+		AcknowledgeCustodyReduction bool   `json:"acknowledgeCustodyReduction"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
+	if err := s.svc.ConsumeOwnerProofBound("export-raw-key", req.WalletID, "", proof); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	out, err := s.svc.ExportEVMRawPrivateKey(r.Context(), req.WalletID, req.AcknowledgeCustodyReduction)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeSockJSON(w, http.StatusOK, out)
 }

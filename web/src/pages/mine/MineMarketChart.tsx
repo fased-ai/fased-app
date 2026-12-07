@@ -192,6 +192,7 @@ export interface MineMarketChartProps {
   showPreviewBands?: boolean;
   onTogglePreviewBands?: (next: boolean) => void;
   showHitBar?: boolean;
+  onToggleHitBar?: (next: boolean) => void;
   chartHeightPx?: number | null;
   onClaimUserRound?: (roundSlot: number) => void;
   onInspectUserRound?: (roundSlot: number) => void;
@@ -4880,6 +4881,7 @@ export function MineMarketChart({
   showPreviewBands = true,
   onTogglePreviewBands,
   showHitBar = false,
+  onToggleHitBar,
   chartHeightPx = null,
   onClaimUserRound,
   onInspectUserRound,
@@ -4962,6 +4964,12 @@ export function MineMarketChart({
   useEffect(() => {
     setLocalShowPreview(showPreviewBands);
   }, [showPreviewBands]);
+  const [localShowHitBar, setLocalShowHitBar] = useState<boolean>(
+    () => showHitBar,
+  );
+  useEffect(() => {
+    setLocalShowHitBar(showHitBar);
+  }, [showHitBar]);
   useEffect(() => {
     try {
       localStorage.setItem("fased:mine:last-chart-tool", lastTool);
@@ -5547,6 +5555,18 @@ export function MineMarketChart({
         setLocalShowPreview((v) => {
           const next = !v;
           onTogglePreviewBands?.(next);
+          return next;
+        }),
+    },
+    {
+      key: "hitbar",
+      label: "10m hit bar",
+      color: "#E5476A",
+      active: localShowHitBar,
+      toggle: () =>
+        setLocalShowHitBar((v) => {
+          const next = !v;
+          onToggleHitBar?.(next);
           return next;
         }),
     },
@@ -6787,7 +6807,7 @@ export function MineMarketChart({
         </div>
       )}
 
-      {showHitBar &&
+      {localShowHitBar &&
         styleMode !== "pulse" &&
         styleMode !== "technicals" &&
         pulseSampleCount > 0 && (
