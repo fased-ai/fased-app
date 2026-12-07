@@ -470,6 +470,34 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "clusters" || strings.HasPrefix(rel, "clusters/") || strings.HasPrefix(rel, "batch/"):
 		h.handleWalletClustersAndBatchAPI(w, r, token, rel)
 
+	case rel == "rpc/helius-usage":
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, h.store.FetchHeliusAdminUsage(ctx))
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				ProjectID string `json:"projectId"`
+				APIKey    string `json:"apiKey"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+				return
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "rpc", "helius-usage")
+			if !ok {
+				return
+			}
+			if err := h.store.SaveHeliusAdminCredentials(in.ProjectID, in.APIKey); err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, h.store.FetchHeliusAdminUsage(authCtx))
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
 	case rel == "rpc/default":
 		switch r.Method {
 		case http.MethodGet:

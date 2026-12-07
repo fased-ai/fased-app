@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowLeftRight,
+  BarChart3,
   LockKeyhole,
   Plus,
   RefreshCw,
@@ -13,11 +14,17 @@ import {
   createVenueAccount,
   deleteVenueAccount,
   fetchVenueAccountBalance,
+  fetchVenueAccountOpenOrders,
+  fetchVenueAccountPositions,
   testVenueAccountConnection,
   updateVenueAccountPolicy,
   type CoreRequestOnly,
   type VenueAccountPublic,
+  type VenueOpenOrder,
+  type VenuePosition,
 } from "../../wallets";
+import { ServiceQuotasSection } from "../ServiceQuotasSection";
+import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import { formatUsdValue, shortAddress } from "./wallet-helpers";
 
 export function VenueAccountsPanel({
@@ -46,6 +53,56 @@ export function VenueAccountsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [expandedPortfolioId, setExpandedPortfolioId] = useState("");
+  const [portfolioState, setPortfolioState] = useState<
+    Record<
+      string,
+      {
+        loading: boolean;
+        positions: VenuePosition[];
+        orders: VenueOpenOrder[];
+      }
+    >
+  >({});
+
+  async function togglePortfolio(acct: VenueAccountPublic) {
+    if (expandedPortfolioId === acct.id) {
+      setExpandedPortfolioId("");
+      return;
+    }
+    setExpandedPortfolioId(acct.id);
+    setPortfolioState((p) => ({
+      ...p,
+      [acct.id]: {
+        loading: true,
+        positions: p[acct.id]?.positions ?? [],
+        orders: p[acct.id]?.orders ?? [],
+      },
+    }));
+    try {
+      const [posRes, ordRes] = await Promise.all([
+        fetchVenueAccountPositions(core, acct.id),
+        fetchVenueAccountOpenOrders(core, acct.id),
+      ]);
+      setPortfolioState((p) => ({
+        ...p,
+        [acct.id]: {
+          loading: false,
+          positions: posRes.positions ?? [],
+          orders: ordRes.orders ?? [],
+        },
+      }));
+    } catch {
+      setPortfolioState((p) => ({
+        ...p,
+        [acct.id]: {
+          loading: false,
+          positions: p[acct.id]?.positions ?? [],
+          orders: p[acct.id]?.orders ?? [],
+        },
+      }));
+    }
+  }
 
   const hlAccounts = accounts.filter((a) => a.venue === "hyperliquid");
 
@@ -407,6 +464,16 @@ export function VenueAccountsPanel({
                 <div className="wt-venue-actions">
                   <button
                     type="button"
+                    className={`f-icon-btn${expandedPortfolioId === acct.id ? " is-active" : ""}`}
+                    aria-label={t("Portfolio")}
+                    aria-expanded={expandedPortfolioId === acct.id}
+                    title={t("Portfolio & Risk")}
+                    onClick={() => void togglePortfolio(acct)}
+                  >
+                    <BarChart3 size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
                     className="f-icon-btn"
                     aria-label={t("Test connection")}
                     title={t("Test connection")}
@@ -492,10 +559,149 @@ export function VenueAccountsPanel({
                   <span>{`${acct.policy.maxLeverage}x ${acct.policy.marginMode || "isolated"}`}</span>
                 ) : null}
               </div>
+              {expandedPortfolioId === acct.id &&
+                (() => {
+                  const pf = portfolioState[acct.id];
+                  const positions = pf?.positions ?? [];
+                  const orders = pf?.orders ?? [];
+                  const equity = acct.accountValueUsd || 0;
+                  const avail = Math.min(
+                    equity,
+                    Math.max(0, acct.withdrawableUsd || 0),
+                  );
+                  const marginUsed = Math.max(0, equity - avail);
+                  const marginPct =
+                    equity > 0 ? Math.round((marginUsed / equity) * 100) : 0;
+                  const totalUpnl = positions.reduce(
+                    (acc, pos) => acc + (pos.unrealizedPnl || 0),
+                    0,
+                  );
+                  const totalNotional = positions.reduce(
+                    (acc, pos) =>
+                      acc +
+                      Math.abs(
+                        (pos.quantity || 0) *
+                          (pos.markPrice || pos.entryPrice || 0),
+                      ),
+                    0,
+                  );
+                  return (
+                    <div
+                      className="wt-hl-portfolio"
+                      aria-label={t("Portfolio & Risk")}
+                    >
+                      <div className="wt-woverview-kpis">
+                        <div className="wt-wkpi">
+                          <span>{t("Unrealized PnL")}</span>
+                          <strong
+                            className={`f-mono ${totalUpnl >= 0 ? "is-up" : "is-down"}`}
+                          >
+                            {`${totalUpnl < 0 ? "-" : "+"}${formatUsdValue(Math.abs(totalUpnl)) || "$0.00"}`}
+                          </strong>
+                        </div>
+                        <div className="wt-wkpi">
+                          <span>{t("Margin used")}</span>
+                          <strong className="f-mono">{`${marginPct}%`}</strong>
+                        </div>
+                        <div className="wt-wkpi">
+                          <span>{t("Notional")}</span>
+                          <strong className="f-mono">
+                            {formatUsdValue(totalNotional) || "$0.00"}
+                          </strong>
+                        </div>
+                      </div>
+                      {equity > 0 && (
+                        <WalletDonutChart
+                          slices={[
+                            {
+                              label: t("Available"),
+                              pct: equity > 0 ? (avail / equity) * 100 : 100,
+                              display: formatUsdValue(avail),
+                              color: DONUT_PALETTE[3],
+                            },
+                            ...(marginUsed > 0
+                              ? [
+                                  {
+                                    label: t("Margin used"),
+                                    pct: (marginUsed / equity) * 100,
+                                    display: formatUsdValue(marginUsed),
+                                    color: DONUT_PALETTE[1],
+                                  },
+                                ]
+                              : []),
+                          ]}
+                          centerTop={formatUsdValue(equity)}
+                          centerSub={t("Equity")}
+                          size={96}
+                        />
+                      )}
+                      {pf?.loading ? (
+                        <div className="wt-wempty-inline">
+                          {t("Loading positions…")}
+                        </div>
+                      ) : positions.length > 0 ? (
+                        <div className="wt-act-table-scroll">
+                          <table className="wt-act-table">
+                            <thead>
+                              <tr>
+                                <th>{t("Market")}</th>
+                                <th>{t("Side")}</th>
+                                <th>{t("Size")}</th>
+                                <th>{t("uPnL")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {positions.map((pos, idx) => (
+                                <tr key={`${pos.symbol}-${idx}`}>
+                                  <th scope="row">{pos.symbol}</th>
+                                  <td>{pos.side}</td>
+                                  <td className="f-mono">{pos.quantity}</td>
+                                  <td
+                                    className={`f-mono ${pos.unrealizedPnl >= 0 ? "is-up" : "is-down"}`}
+                                  >
+                                    {`${pos.unrealizedPnl >= 0 ? "+" : ""}${pos.unrealizedPnl.toFixed(2)}`}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="wt-wmeta-note f-mono">
+                          {`${t("Open positions")}: 0 · ${t("Orders")}: ${orders.length}`}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
             </div>
           ))}
         </div>
       )}
+
+      <div className="wt-wcard" aria-label={t("Routing & Execution APIs")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <ArrowLeftRight size={14} aria-hidden="true" />
+            <h3>{t("Routing & Execution APIs")}</h3>
+          </div>
+          <span
+            className="f-pill f-mono"
+            title={t(
+              "Fased Swap fee: 0.20% standard · 0.10% WENSAT staker · 0% FCODE Pro",
+            )}
+          >
+            {t("0.20% Swap fee")}
+          </span>
+        </div>
+        <ServiceQuotasSection
+          core={core}
+          category="data_api"
+          serviceIds={["jupiter"]}
+          compact
+          t={t}
+        />
+      </div>
     </div>
   );
 }

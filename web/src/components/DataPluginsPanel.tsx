@@ -25,15 +25,19 @@ const RECORDER_SYMBOL_PRESETS = [
   { venue: "hyperliquid", symbol: "BTC", base: "BTC", label: "HL BTC" },
   { venue: "hyperliquid", symbol: "ETH", base: "ETH", label: "HL ETH" },
   { venue: "hyperliquid", symbol: "SOL", base: "SOL", label: "HL SOL" },
-  { venue: "bybit", symbol: "BTCUSDT", base: "BTC", label: "Bybit BTC" },
-  { venue: "okx", symbol: "BTC-USDT-SWAP", base: "BTC", label: "OKX BTC" },
-  {
-    venue: "deribit",
-    symbol: "BTC-PERPETUAL",
-    base: "BTC",
-    label: "Deribit BTC",
-  },
 ] as const;
+
+const HIDDEN_EXCHANGE_FEEDS = new Set([
+  "binance",
+  "bybit",
+  "okx",
+  "kraken",
+  "coinbase",
+  "deribit",
+  "lighter",
+  "alpaca",
+  "ibkr",
+]);
 
 function formatDiskBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
@@ -45,7 +49,6 @@ const CATEGORIES: { id: PluginCategory; label: string }[] = [
   { id: "exchanges", label: "Exchanges" },
   { id: "news", label: "News" },
   { id: "predictions", label: "Predictions" },
-  { id: "rpcs", label: "Chain RPCs" },
 ];
 
 export function DataPluginsPanel() {
@@ -146,7 +149,18 @@ export function DataPluginsPanel() {
   }, [load]);
 
   const categoryPlugins = useMemo(
-    () => plugins.filter((p) => p.category === category),
+    () =>
+      plugins.filter((p) => {
+        if (p.category !== category) return false;
+        if (
+          category === "exchanges" &&
+          p.builtIn &&
+          HIDDEN_EXCHANGE_FEEDS.has(p.id.toLowerCase())
+        ) {
+          return false;
+        }
+        return true;
+      }),
     [plugins, category],
   );
 
@@ -269,12 +283,18 @@ export function DataPluginsPanel() {
           {CATEGORIES.map((c) => {
             const count =
               c.id === "exchanges"
-                ? summary.activeExchanges
+                ? categoryPlugins.length > 0 && category === "exchanges"
+                  ? categoryPlugins.filter((p) => p.enabled).length
+                  : plugins.filter(
+                      (p) =>
+                        p.category === "exchanges" &&
+                        p.enabled &&
+                        (!p.builtIn ||
+                          !HIDDEN_EXCHANGE_FEEDS.has(p.id.toLowerCase())),
+                    ).length
                 : c.id === "news"
                   ? summary.activeNews
-                  : c.id === "predictions"
-                    ? summary.activePredictions
-                    : summary.activeRpcs;
+                  : summary.activePredictions;
             return (
               <button
                 key={c.id}

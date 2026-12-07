@@ -23,7 +23,8 @@ import {
   walletActivityVisual,
 } from "./wallet-helpers";
 
-type ActivityFilter = "all" | "pending" | "transfers" | "security";
+type ActivityFilter =
+  "all" | "pending" | "swaps" | "mining" | "transfers" | "security";
 
 function formatDateTime(unixSec: number): string {
   if (!unixSec) return "—";
@@ -122,12 +123,30 @@ export function WalletActivityTab({
         out.push({ kind: "review", ts: rv.createdAt, data: rv });
       }
     }
-    if (filter === "all" || filter === "transfers") {
+    if (
+      filter === "all" ||
+      filter === "transfers" ||
+      filter === "swaps" ||
+      filter === "mining"
+    ) {
       for (const le of ledger) {
+        const op = (le.operation || "").toLowerCase();
+        if (filter === "swaps" && !op.includes("swap")) continue;
+        if (
+          filter === "mining" &&
+          !op.includes("wen.") &&
+          !op.includes("commit") &&
+          !op.includes("reveal") &&
+          !op.includes("claim")
+        ) {
+          continue;
+        }
         out.push({ kind: "ledger", ts: le.createdAt, data: le });
       }
       for (const tx of history) {
         if (!ledgerSigs.has(tx.signature)) {
+          if (filter === "swaps" && tx.direction !== "swap") continue;
+          if (filter === "mining") continue;
           out.push({ kind: "onchain", ts: tx.blockTime, data: tx });
         }
       }
@@ -140,8 +159,63 @@ export function WalletActivityTab({
     return out.sort((a, b) => b.ts - a.ts);
   }, [filter, reviews, pendingReviews, ledger, history, ledgerSigs, audit]);
 
+  const flowStats = useMemo(() => {
+    let inLamports = 0;
+    let outLamports = 0;
+    let feesLamports = 0;
+    let swapCount = 0;
+    let mineCount = 0;
+    for (const tx of history) {
+      const delta = Number(tx.solDeltaLamports || 0);
+      const fee = Number(tx.feeLamports || 0);
+      if (delta > 0) inLamports += delta;
+      if (delta < 0) outLamports += Math.abs(delta);
+      if (Number.isFinite(fee) && fee > 0) feesLamports += fee;
+      if (tx.direction === "swap") swapCount++;
+    }
+    for (const le of ledger) {
+      const op = (le.operation || "").toLowerCase();
+      if (op.includes("swap")) swapCount++;
+      if (op.includes("wen.") || op.includes("commit") || op.includes("claim"))
+        mineCount++;
+    }
+    const totalFlow = inLamports + outLamports;
+    const inPct =
+      totalFlow > 0 ? Math.round((inLamports / totalFlow) * 100) : 50;
+    return {
+      inSol: (inLamports / 1e9).toFixed(3),
+      outSol: (outLamports / 1e9).toFixed(3),
+      feeSol: (feesLamports / 1e9).toFixed(4),
+      inPct,
+      swapCount,
+      mineCount,
+    };
+  }, [history, ledger]);
+
   return (
     <section className="wt-wcard" aria-label={t("Activity")}>
+      {(history.length > 0 || ledger.length > 0) && (
+        <div className="wt-act-flow" aria-label={t("Activity summary")}>
+          <div className="wt-act-flow-kpis f-mono">
+            <span>{`${t("Inflow")}: +${flowStats.inSol} SOL`}</span>
+            <span>{`${t("Outflow")}: -${flowStats.outSol} SOL`}</span>
+            <span>{`${t("Fees")}: ${flowStats.feeSol} SOL`}</span>
+            {flowStats.swapCount > 0 && (
+              <span>{`${t("Swaps")}: ${flowStats.swapCount}`}</span>
+            )}
+            {flowStats.mineCount > 0 && (
+              <span>{`${t("Mining")}: ${flowStats.mineCount}`}</span>
+            )}
+          </div>
+          <div className="wt-act-flow-bar" aria-hidden="true">
+            <i className="is-in" style={{ width: `${flowStats.inPct}%` }} />
+            <i
+              className="is-out"
+              style={{ width: `${Math.max(0, 100 - flowStats.inPct)}%` }}
+            />
+          </div>
+        </div>
+      )}
       <div className="wt-wcard-head">
         <div
           className="wt-preset-chips"
@@ -158,6 +232,8 @@ export function WalletActivityTab({
                     ? `${t("Pending")} (${pendingReviews.length})`
                     : t("Pending"),
               },
+              { id: "swaps", label: t("Swaps") },
+              { id: "mining", label: t("Mining") },
               { id: "transfers", label: t("Transfers") },
               { id: "security", label: t("Security") },
             ] as const

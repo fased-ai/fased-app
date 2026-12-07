@@ -5,38 +5,43 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
 // ServiceQuotaRule governs daily spend, credit budgets, RPM ceilings, and failover for AI Providers & Data/RPC APIs.
 type ServiceQuotaRule struct {
-	ServiceID         string   `json:"serviceId"` // openai | anthropic | google | deepseek | xai | openrouter | helius | jupiter | birdeye | telegram
-	Category          string   `json:"category"`  // ai_provider | data_api
-	Label             string   `json:"label"`
-	MaxDailyUSD       float64  `json:"maxDailyUsd,omitempty"`
-	MaxMonthlyUSD     float64  `json:"maxMonthlyUsd,omitempty"`
-	MaxRequestsPerMin int      `json:"maxRequestsPerMin,omitempty"`
-	DailyCreditBudget int64    `json:"dailyCreditBudget,omitempty"`
-	ReadOnly          bool     `json:"readOnly,omitempty"`
-	FailoverService   string   `json:"failoverService,omitempty"`
-	FailClosed        bool     `json:"failClosed"`
-	Paused            bool     `json:"paused"`
-	AllowedTasks      []string `json:"allowedTasks,omitempty"`
-	SpentTodayUSD     float64  `json:"spentTodayUsd"`
-	SpentMonthUSD     float64  `json:"spentMonthUsd"`
-	RequestsToday     int64    `json:"requestsToday"`
-	CreditsToday      int64    `json:"creditsToday"`
-	DayUTC            string   `json:"dayUtc"`
-	MonthUTC          string   `json:"monthUtc"`
-	Warning80Pct      bool     `json:"warning80Pct"`
-	UpdatedAt         int64    `json:"updatedAt"`
+	ServiceID         string           `json:"serviceId"` // openai | anthropic | google | deepseek | xai | openrouter | helius | evm_rpc | jupiter | birdeye | telegram
+	Category          string           `json:"category"`  // ai_provider | data_api
+	Label             string           `json:"label"`
+	MaxDailyUSD       float64          `json:"maxDailyUsd,omitempty"`
+	MaxMonthlyUSD     float64          `json:"maxMonthlyUsd,omitempty"`
+	MaxRequestsPerMin int              `json:"maxRequestsPerMin,omitempty"`
+	DailyCreditBudget int64            `json:"dailyCreditBudget,omitempty"`
+	ReadOnly          bool             `json:"readOnly,omitempty"`
+	FailoverService   string           `json:"failoverService,omitempty"`
+	FailClosed        bool             `json:"failClosed"`
+	Paused            bool             `json:"paused"`
+	AllowedTasks      []string         `json:"allowedTasks,omitempty"`
+	SpentTodayUSD     float64          `json:"spentTodayUsd"`
+	SpentMonthUSD     float64          `json:"spentMonthUsd"`
+	RequestsToday     int64            `json:"requestsToday"`
+	CreditsToday      int64            `json:"creditsToday"`
+	HourlyCredits     [24]int64        `json:"hourlyCredits,omitempty"`
+	BySource          map[string]int64 `json:"bySource,omitempty"`
+	DayUTC            string           `json:"dayUtc"`
+	MonthUTC          string           `json:"monthUtc"`
+	Warning80Pct      bool             `json:"warning80Pct"`
+	UpdatedAt         int64            `json:"updatedAt"`
 }
 
 // ServiceQuotaDecision reports whether a provider/API call is permitted or should fail over.
@@ -77,30 +82,53 @@ func pruneServiceRPMLocked(key string, nowUnix int64) []int64 {
 	return keep
 }
 
-// recordSolanaRPCUsage records real upstream Solana/Helius RPC calls into ServiceQuotas ("helius")
-// whenever the sanitized host targets Helius (or any Solana RPC when explicitly metered).
-func (s *Store) recordSolanaRPCUsage(host, _ string, credits int64) {
+// recordSolanaRPCUsage records real upstream Solana RPC calls into ServiceQuotas ("helius")
+// for any Solana RPC provider, tracking both local daily credits and hourly/source attribution.
+func (s *Store) recordSolanaRPCUsage(_ string, method string, credits int64) {
 	if s == nil || credits <= 0 {
 		return
 	}
-	h := strings.ToLower(strings.TrimSpace(host))
-	if !strings.Contains(h, "helius") {
-		return
+	src := "rpc"
+	low := strings.ToLower(strings.TrimSpace(method))
+	switch {
+	case strings.Contains(low, "wen") || strings.Contains(low, "mining") || strings.Contains(low, "programaccounts"):
+		src = "mine"
+	case strings.Contains(low, "asset") || strings.Contains(low, "token") || strings.Contains(low, "history") || strings.Contains(low, "signature"):
+		src = "wallets"
+	case strings.Contains(low, "balance") || strings.Contains(low, "account"):
+		src = "balance"
 	}
-	_, _ = s.RecordServiceUsage(context.Background(), "helius", 0, credits)
+	_, _ = s.RecordServiceUsageWithSource(context.Background(), "helius", src, 0, credits)
 }
 
 func (s *Store) checkSolanaRPCQuota(host, _ string) error {
-	if s == nil {
-		return nil
-	}
-	h := strings.ToLower(strings.TrimSpace(host))
-	if !strings.Contains(h, "helius") {
+	if s == nil || strings.TrimSpace(host) == "" {
 		return nil
 	}
 	dec, err := s.CheckServiceQuota(context.Background(), "helius")
 	if err == nil && !dec.Allowed && dec.FailClosed {
-		return errors.New("Helius RPC quota exceeded: " + dec.Reason)
+		return errors.New("Solana RPC quota exceeded: " + dec.Reason)
+	}
+	return nil
+}
+
+func (s *Store) recordEVMRPCUsage(source string, credits int64) {
+	if s == nil || credits <= 0 {
+		return
+	}
+	if strings.TrimSpace(source) == "" {
+		source = "evm"
+	}
+	_, _ = s.RecordServiceUsageWithSource(context.Background(), "evm_rpc", source, 0, credits)
+}
+
+func (s *Store) checkEVMRPCQuota() error {
+	if s == nil {
+		return nil
+	}
+	dec, err := s.CheckServiceQuota(context.Background(), "evm_rpc")
+	if err == nil && !dec.Allowed && dec.FailClosed {
+		return errors.New("EVM RPC quota exceeded: " + dec.Reason)
 	}
 	return nil
 }
@@ -114,8 +142,9 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "google", Category: "ai_provider", Label: "Google Gemini", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "openrouter", Category: "ai_provider", Label: "OpenRouter", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "helius", Category: "data_api", Label: "Helius Solana RPC & DAS", DailyCreditBudget: 250_000, MaxRequestsPerMin: 120, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", DailyCreditBudget: 100_000, MaxRequestsPerMin: 120, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 	}
 }
 
@@ -130,6 +159,8 @@ func refreshQuotaRollover(r *ServiceQuotaRule, now time.Time) {
 		r.SpentTodayUSD = 0
 		r.RequestsToday = 0
 		r.CreditsToday = 0
+		r.HourlyCredits = [24]int64{}
+		r.BySource = nil
 		r.DayUTC = day
 	}
 	if r.MonthUTC != month {
@@ -152,8 +183,15 @@ func (s *Store) loadServiceQuotasLocked(now time.Time) ([]ServiceQuotaRule, erro
 	if err := json.Unmarshal(raw, &list); err != nil || len(list) == 0 {
 		return defaultServiceQuotas(now), nil
 	}
+	seen := make(map[string]bool, len(list))
 	for i := range list {
 		refreshQuotaRollover(&list[i], now)
+		seen[list[i].ServiceID] = true
+	}
+	for _, def := range defaultServiceQuotas(now) {
+		if !seen[def.ServiceID] {
+			list = append(list, def)
+		}
 	}
 	return list, nil
 }
@@ -292,8 +330,14 @@ func (s *Store) CheckServiceQuota(_ context.Context, serviceID string) (ServiceQ
 }
 
 // RecordServiceUsage increments daily/monthly USD spend, request count, and API credit consumption.
-func (s *Store) RecordServiceUsage(_ context.Context, serviceID string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
+func (s *Store) RecordServiceUsage(ctx context.Context, serviceID string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
+	return s.RecordServiceUsageWithSource(ctx, serviceID, "", spentUSD, credits)
+}
+
+// RecordServiceUsageWithSource increments spend, request count, credits, hourly bucket, and source attribution.
+func (s *Store) RecordServiceUsageWithSource(_ context.Context, serviceID, source string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
 	sid := strings.ToLower(strings.TrimSpace(serviceID))
+	src := strings.ToLower(strings.TrimSpace(source))
 	now := time.Now().UTC()
 	serviceQuotasMu.Lock()
 	defer serviceQuotasMu.Unlock()
@@ -311,6 +355,13 @@ func (s *Store) RecordServiceUsage(_ context.Context, serviceID string, spentUSD
 			list[i].RequestsToday++
 			if credits > 0 {
 				list[i].CreditsToday += credits
+				list[i].HourlyCredits[now.Hour()] += credits
+				if src != "" {
+					if list[i].BySource == nil {
+						list[i].BySource = make(map[string]int64, 4)
+					}
+					list[i].BySource[src] += credits
+				}
 			}
 			rpmKey := serviceRPMKey(s.dir, sid)
 			recent := pruneServiceRPMLocked(rpmKey, now.Unix())
@@ -322,6 +373,171 @@ func (s *Store) RecordServiceUsage(_ context.Context, serviceID string, spentUSD
 		}
 	}
 	return ServiceQuotaRule{}, fmt.Errorf("unknown service %q", sid)
+}
+
+var heliusProjectIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,80}$`)
+
+type heliusAdminStored struct {
+	ProjectIDMasked string              `json:"projectIdMasked"`
+	SealedProjectID *sealedPluginSecret `json:"sealedProjectId,omitempty"`
+	SealedAPIKey    *sealedPluginSecret `json:"sealedApiKey,omitempty"`
+	UpdatedAt       int64               `json:"updatedAt"`
+}
+
+// HeliusUsageReport contains optional Helius Admin API billing usage metadata (never secrets).
+type HeliusUsageReport struct {
+	Configured              bool             `json:"configured"`
+	ProjectIDMasked         string           `json:"projectIdMasked,omitempty"`
+	CreditsRemaining        int64            `json:"creditsRemaining,omitempty"`
+	CreditsUsed             int64            `json:"creditsUsed,omitempty"`
+	PrepaidCreditsRemaining int64            `json:"prepaidCreditsRemaining,omitempty"`
+	PrepaidCreditsUsed      int64            `json:"prepaidCreditsUsed,omitempty"`
+	CreditsLimit            int64            `json:"creditsLimit,omitempty"`
+	Plan                    string           `json:"plan,omitempty"`
+	CycleStart              string           `json:"cycleStart,omitempty"`
+	CycleEnd                string           `json:"cycleEnd,omitempty"`
+	Breakdown               map[string]int64 `json:"breakdown,omitempty"`
+	FetchedAt               int64            `json:"fetchedAt,omitempty"`
+	Error                   string           `json:"error,omitempty"`
+}
+
+func (s *Store) heliusAdminPath() string {
+	return filepath.Join(s.dir, "helius-admin.json")
+}
+
+func maskProjectID(pid string) string {
+	if len(pid) <= 8 {
+		return "****"
+	}
+	return pid[:4] + "…" + pid[len(pid)-4:]
+}
+
+// SaveHeliusAdminCredentials stores encrypted Helius Project ID and API Key for billing usage lookups.
+func (s *Store) SaveHeliusAdminCredentials(projectID, apiKey string) error {
+	pid := strings.TrimSpace(projectID)
+	key := strings.TrimSpace(apiKey)
+	if pid == "" {
+		if err := os.Remove(s.heliusAdminPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if !heliusProjectIDRe.MatchString(pid) {
+		return errors.New("Helius project ID must be 4..80 alphanumeric/hyphen characters")
+	}
+	if len(key) < 8 || len(key) > 256 {
+		return errors.New("Helius API key must be 8..256 characters")
+	}
+	sPID, err := s.sealPluginValue("helius-admin", "projectId", pid)
+	if err != nil {
+		return err
+	}
+	sKey, err := s.sealPluginValue("helius-admin", "apiKey", key)
+	if err != nil {
+		return err
+	}
+	rec := heliusAdminStored{
+		ProjectIDMasked: maskProjectID(pid),
+		SealedProjectID: sPID,
+		SealedAPIKey:    sKey,
+		UpdatedAt:       time.Now().UTC().Unix(),
+	}
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.heliusAdminPath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.heliusAdminPath())
+}
+
+// FetchHeliusAdminUsage queries Helius Admin API (/v0/admin/projects/{id}/usage) if configured.
+func (s *Store) FetchHeliusAdminUsage(ctx context.Context) HeliusUsageReport {
+	raw, err := os.ReadFile(s.heliusAdminPath())
+	if err != nil {
+		return HeliusUsageReport{Configured: false}
+	}
+	var rec heliusAdminStored
+	if json.Unmarshal(raw, &rec) != nil || rec.SealedProjectID == nil || rec.SealedAPIKey == nil {
+		return HeliusUsageReport{Configured: false}
+	}
+	out := HeliusUsageReport{
+		Configured:      true,
+		ProjectIDMasked: rec.ProjectIDMasked,
+		FetchedAt:       time.Now().UTC().Unix(),
+	}
+	if s.providerFixture {
+		out.Plan = "fixture"
+		out.CreditsLimit = 1_000_000
+		out.CreditsUsed = 12_400
+		out.CreditsRemaining = 987_600
+		out.Breakdown = map[string]int64{"rpc": 5400, "das": 7000}
+		return out
+	}
+	pid, err := s.unsealPluginValue("helius-admin", "projectId", rec.SealedProjectID)
+	if err != nil || !heliusProjectIDRe.MatchString(pid) {
+		out.Error = "Stored Helius credentials could not be unsealed"
+		return out
+	}
+	key, err := s.unsealPluginValue("helius-admin", "apiKey", rec.SealedAPIKey)
+	if err != nil || key == "" {
+		out.Error = "Stored Helius API key could not be unsealed"
+		return out
+	}
+	endpoint := "https://admin-api.helius.xyz/v0/admin/projects/" + pid + "/usage"
+	client := netguard.NewSafeClient(8*time.Second, netguard.Options{})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		out.Error = "Could not create Helius usage request"
+		return out
+	}
+	req.Header.Set("X-Api-Key", key)
+	resp, err := client.Do(req)
+	if err != nil {
+		out.Error = "Helius Admin API request failed"
+		return out
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		out.Error = fmt.Sprintf("Helius Admin API returned HTTP %d", resp.StatusCode)
+		return out
+	}
+	var parsed struct {
+		CreditsRemaining        int64            `json:"creditsRemaining"`
+		CreditsUsed             int64            `json:"creditsUsed"`
+		PrepaidCreditsRemaining int64            `json:"prepaidCreditsRemaining"`
+		PrepaidCreditsUsed      int64            `json:"prepaidCreditsUsed"`
+		Credits                 map[string]int64 `json:"credits"`
+		CreditCycle             struct {
+			Start string `json:"start"`
+			End   string `json:"end"`
+		} `json:"creditCycle"`
+		SubscriptionDetails struct {
+			CreditsLimit int64  `json:"creditsLimit"`
+			Plan         string `json:"plan"`
+			BillingCycle struct {
+				Start string `json:"start"`
+				End   string `json:"end"`
+			} `json:"billingCycle"`
+		} `json:"subscriptionDetails"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		out.Error = "Invalid Helius usage response"
+		return out
+	}
+	out.CreditsRemaining = parsed.CreditsRemaining
+	out.CreditsUsed = parsed.CreditsUsed
+	out.PrepaidCreditsRemaining = parsed.PrepaidCreditsRemaining
+	out.PrepaidCreditsUsed = parsed.PrepaidCreditsUsed
+	out.CreditsLimit = parsed.SubscriptionDetails.CreditsLimit
+	out.Plan = parsed.SubscriptionDetails.Plan
+	out.CycleStart = nonEmpty(parsed.CreditCycle.Start, parsed.SubscriptionDetails.BillingCycle.Start)
+	out.CycleEnd = nonEmpty(parsed.CreditCycle.End, parsed.SubscriptionDetails.BillingCycle.End)
+	out.Breakdown = parsed.Credits
+	return out
 }
 
 func (h *HTTPHandler) handleServiceQuotasAPI(w http.ResponseWriter, r *http.Request, token string) {

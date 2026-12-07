@@ -61,7 +61,8 @@ import {
   type RpcClusterChoice,
 } from "./wallet-helpers";
 
-export type WalletDetailTab = "tokens" | "activity" | "safety";
+export type WalletDetailTab =
+  "tokens" | "swap" | "portfolio" | "activity" | "safety";
 
 export type RunWithStepUpFn = (
   action: string,

@@ -44,6 +44,8 @@ import {
   type EVMWalletRole,
 } from "../../evm-wallets";
 import { Dialog } from "../shared";
+import { ServiceQuotasSection } from "../ServiceQuotasSection";
+import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   encodeQrMatrix,
   formatEndpointUrl,
@@ -289,6 +291,13 @@ export function EvmDefaultRpcModal({
           <span>{t("Save for all wallets")}</span>
         </button>
       </form>
+      <ServiceQuotasSection
+        core={core}
+        category="data_api"
+        serviceIds={["evm_rpc"]}
+        compact
+        t={t}
+      />
     </Dialog>
   );
 }
@@ -1065,6 +1074,53 @@ export function EvmWalletsPanel({
 
               {detailTab === "assets" && (
                 <div className="wt-wtab-stack">
+                  {selBalance &&
+                    (() => {
+                      const ethVal = Math.max(
+                        0,
+                        Number(selBalance.balanceEth) || 0,
+                      );
+                      const tokItems = selBalance.tokens
+                        .map((tok) => ({
+                          label: tok.symbol,
+                          qty: Math.max(0, Number(tok.ui) || 0),
+                          ui: tok.ui,
+                        }))
+                        .filter((x) => x.qty > 0);
+                      const totalUnits =
+                        ethVal + tokItems.reduce((acc, x) => acc + x.qty, 0);
+                      if (totalUnits <= 0) return null;
+                      const slices = [
+                        ...(ethVal > 0
+                          ? [
+                              {
+                                label: "ETH",
+                                pct: (ethVal / totalUnits) * 100,
+                                display: `${selBalance.balanceEth} ETH`,
+                                color: DONUT_PALETTE[0],
+                              },
+                            ]
+                          : []),
+                        ...tokItems.slice(0, 4).map((x, idx) => ({
+                          label: x.label,
+                          pct: (x.qty / totalUnits) * 100,
+                          display: `${x.ui} ${x.label}`,
+                          color:
+                            DONUT_PALETTE[(idx + 1) % DONUT_PALETTE.length],
+                        })),
+                      ];
+                      if (slices.length === 0) return null;
+                      return (
+                        <section className="wt-wcard">
+                          <WalletDonutChart
+                            slices={slices}
+                            centerTop={`${selBalance.balanceEth} ETH`}
+                            centerSub={selBalance.networkName || "EVM"}
+                            title={t("Asset allocation")}
+                          />
+                        </section>
+                      );
+                    })()}
                   <section className="wt-wcard">
                     <div className="wt-wcard-head">
                       <h3>{t("ERC-20 Token Watchlist")}</h3>

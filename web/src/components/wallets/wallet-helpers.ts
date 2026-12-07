@@ -271,6 +271,11 @@ export function rpcProviderLabel(host?: string): string {
   return clean.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
 }
 
+export function isPublicSolanaRpc(host?: string): boolean {
+  const h = rpcProviderLabel(host).toLowerCase();
+  return h === "api.mainnet-beta.solana.com" || h === "api.devnet.solana.com";
+}
+
 export function formatEndpointUrl(host?: string): string {
   const raw = (host ?? "").trim();
   if (!raw) return "—";

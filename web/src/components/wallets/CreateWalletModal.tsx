@@ -106,7 +106,7 @@ export function CreateWalletModal({
   const [clusterTouched, setClusterTouched] = useState(Boolean(initialCluster));
   const [useCustomCreateRpc, setUseCustomCreateRpc] = useState(!hasGlobalRpc);
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState(defaultCluster, "custom"),
+    defaultRpcState(defaultCluster, hasGlobalRpc ? "custom" : "public"),
   );
 
   // Watch state
@@ -114,7 +114,7 @@ export function CreateWalletModal({
   const [extPubKey, setExtPubKey] = useState("");
   const [useCustomExtRpc, setUseCustomExtRpc] = useState(!hasGlobalRpc);
   const [extRpcState, setExtRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState(defaultCluster, "custom"),
+    defaultRpcState(defaultCluster, hasGlobalRpc ? "custom" : "public"),
   );
 
   // Restore state

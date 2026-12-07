@@ -1152,6 +1152,8 @@ export interface ServiceQuotaRule {
   spentMonthUsd: number;
   requestsToday: number;
   creditsToday: number;
+  hourlyCredits?: number[];
+  bySource?: Record<string, number>;
   dayUtc: string;
   monthUtc: string;
   warning80Pct: boolean;
@@ -1737,5 +1739,42 @@ export async function listWalletDeFiPositions(
   return core.request(
     `wallets/${encodeURIComponent(walletId)}/defi/positions`,
     "GET",
+  );
+}
+
+export interface HeliusUsageReport {
+  configured: boolean;
+  projectIdMasked?: string;
+  creditsRemaining?: number;
+  creditsUsed?: number;
+  prepaidCreditsRemaining?: number;
+  prepaidCreditsUsed?: number;
+  creditsLimit?: number;
+  plan?: string;
+  cycleStart?: string;
+  cycleEnd?: string;
+  breakdown?: Record<string, number>;
+  fetchedAt?: number;
+  error?: string;
+}
+
+export async function fetchHeliusAdminUsage(
+  core: CoreRequestOnly,
+): Promise<HeliusUsageReport> {
+  return core.request("wallets/rpc/helius-usage", "GET");
+}
+
+export async function saveHeliusAdminCredentials(
+  core: CoreRequestOnly,
+  projectId: string,
+  apiKey: string,
+  stepUpToken?: string,
+): Promise<HeliusUsageReport> {
+  return core.request(
+    "wallets/rpc/helius-usage",
+    "PUT",
+    { projectId, apiKey },
+    undefined,
+    stepUpToken ? { "X-Fased-StepUp": stepUpToken } : undefined,
   );
 }

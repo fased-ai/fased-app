@@ -25,6 +25,7 @@ import {
   listWalletClusters,
   listWallets,
   lockSignerVault,
+  quoteWalletJupiterSwap,
   type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
@@ -966,6 +967,36 @@ export function WalletsWorkspace() {
                   onUnarchiveWallet={actions.handleUnarchiveWallet}
                   onDeleteWallet={actions.handleDeleteWallet}
                   onExecuteReview={actions.handleExecuteReview}
+                  onFetchSwapQuote={async (req) => {
+                    setBusy(true);
+                    setError("");
+                    try {
+                      return await quoteWalletJupiterSwap(core, selected.id, {
+                        ...req,
+                        prepareReview: false,
+                      });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  onPrepareSwap={async (req) => {
+                    setBusy(true);
+                    setError("");
+                    try {
+                      const res = await quoteWalletJupiterSwap(
+                        core,
+                        selected.id,
+                        {
+                          ...req,
+                          prepareReview: true,
+                        },
+                      );
+                      await loadActivity(selected.id);
+                      return res;
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
                   onCheckStatus={actions.handleCheckStatus}
                   onNavigate={(dest) => navigate(dest)}
                   onHandoffTradeToken={(mint, symbol) => {
