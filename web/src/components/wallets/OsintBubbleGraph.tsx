@@ -1,4 +1,10 @@
-import { useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { Plus, RotateCcw } from "../../icons";
 import type { OsintEdge, OsintNode, TokenClusterGroup } from "../../wallets";
 
@@ -200,10 +206,48 @@ export function OsintBubbleGraph({
   onSelectEdge?: (edge: OsintEdge) => void;
 }) {
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [dragOverrides, setDragOverrides] = useState<
+    Record<string, { x: number; y: number }>
+  >({});
+  const [draggingId, setDraggingId] = useState<string>("");
+  const [panning, setPanning] = useState(false);
 
-  const placed = useMemo(
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragStateRef = useRef<{
+    type: "node" | "pan" | null;
+    nodeId?: string;
+    startClientX: number;
+    startClientY: number;
+    startOriginX: number;
+    startOriginY: number;
+    moved: boolean;
+  }>({
+    type: null,
+    startClientX: 0,
+    startClientY: 0,
+    startOriginX: 0,
+    startOriginY: 0,
+    moved: false,
+  });
+
+  useEffect(() => {
+    setDragOverrides({});
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
+  }, [mode, nodes]);
+
+  const placedBase = useMemo(
     () => computeBubbleLayout(mode, nodes, edges, clusters),
     [mode, nodes, edges, clusters],
+  );
+  const placed = useMemo(
+    () =>
+      placedBase.map((p) => {
+        const ov = dragOverrides[p.node.id];
+        return ov ? { ...p, x: ov.x, y: ov.y } : p;
+      }),
+    [placedBase, dragOverrides],
   );
   const posById = useMemo(
     () => new Map(placed.map((p) => [p.node.id, p])),
@@ -212,8 +256,88 @@ export function OsintBubbleGraph({
 
   const vw = STAGE_W / zoom;
   const vh = STAGE_H / zoom;
-  const vx = (STAGE_W - vw) / 2;
-  const vy = (STAGE_H - vh) / 2;
+  const vx = (STAGE_W - vw) / 2 + pan.x;
+  const vy = (STAGE_H - vh) / 2 + pan.y;
+
+  function clientDeltaToSvg(
+    dxPx: number,
+    dyPx: number,
+  ): { dx: number; dy: number } {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      return { dx: dxPx, dy: dyPx };
+    }
+    return {
+      dx: (dxPx / rect.width) * vw,
+      dy: (dyPx / rect.height) * vh,
+    };
+  }
+
+  function handleNodePointerDown(
+    ev: ReactPointerEvent<SVGGElement>,
+    p: PositionedNode,
+  ) {
+    ev.stopPropagation();
+    ev.currentTarget.setPointerCapture?.(ev.pointerId);
+    setDraggingId(p.node.id);
+    dragStateRef.current = {
+      type: "node",
+      nodeId: p.node.id,
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
+      startOriginX: p.x,
+      startOriginY: p.y,
+      moved: false,
+    };
+  }
+
+  function handleSvgPointerDown(ev: ReactPointerEvent<SVGSVGElement>) {
+    if (ev.button !== 0) return;
+    ev.currentTarget.setPointerCapture?.(ev.pointerId);
+    setPanning(true);
+    dragStateRef.current = {
+      type: "pan",
+      startClientX: ev.clientX,
+      startClientY: ev.clientY,
+      startOriginX: pan.x,
+      startOriginY: pan.y,
+      moved: false,
+    };
+  }
+
+  function handleSvgPointerMove(ev: ReactPointerEvent<SVGSVGElement>) {
+    const st = dragStateRef.current;
+    if (!st.type) return;
+    const rawDx = ev.clientX - st.startClientX;
+    const rawDy = ev.clientY - st.startClientY;
+    if (Math.hypot(rawDx, rawDy) > 3) {
+      st.moved = true;
+    }
+    const { dx, dy } = clientDeltaToSvg(rawDx, rawDy);
+    if (st.type === "node" && st.nodeId) {
+      const nx = Math.max(24, Math.min(STAGE_W - 24, st.startOriginX + dx));
+      const ny = Math.max(24, Math.min(STAGE_H - 24, st.startOriginY + dy));
+      const nid = st.nodeId;
+      setDragOverrides((prev) => ({ ...prev, [nid]: { x: nx, y: ny } }));
+    } else if (st.type === "pan") {
+      setPan({
+        x: Math.max(-STAGE_W / 2, Math.min(STAGE_W / 2, st.startOriginX - dx)),
+        y: Math.max(-STAGE_H / 2, Math.min(STAGE_H / 2, st.startOriginY - dy)),
+      });
+    }
+  }
+
+  function handleSvgPointerUp(ev: ReactPointerEvent<SVGSVGElement>) {
+    if (!dragStateRef.current.type) return;
+    try {
+      ev.currentTarget.releasePointerCapture?.(ev.pointerId);
+    } catch {
+      // ignore if capture not active
+    }
+    dragStateRef.current.type = null;
+    setDraggingId("");
+    setPanning(false);
+  }
 
   return (
     <div className="wt-bubble-stage">
@@ -247,7 +371,7 @@ export function OsintBubbleGraph({
             className="f-icon-btn"
             aria-label={t("Zoom out")}
             onClick={() =>
-              setZoom((z) => Math.max(0.75, +(z - 0.15).toFixed(2)))
+              setZoom((z) => Math.max(0.7, +(z - 0.15).toFixed(2)))
             }
           >
             <span>−</span>
@@ -257,7 +381,7 @@ export function OsintBubbleGraph({
             className="f-icon-btn"
             aria-label={t("Zoom in")}
             onClick={() =>
-              setZoom((z) => Math.min(1.6, +(z + 0.15).toFixed(2)))
+              setZoom((z) => Math.min(1.8, +(z + 0.15).toFixed(2)))
             }
           >
             <Plus size={12} aria-hidden="true" />
@@ -265,8 +389,13 @@ export function OsintBubbleGraph({
           <button
             type="button"
             className="f-icon-btn"
-            aria-label={t("Reset zoom")}
-            onClick={() => setZoom(1)}
+            aria-label={t("Reset layout")}
+            data-tooltip={t("Reset layout")}
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+              setDragOverrides({});
+            }}
           >
             <RotateCcw size={12} aria-hidden="true" />
           </button>
@@ -274,7 +403,8 @@ export function OsintBubbleGraph({
       </div>
 
       <svg
-        className="wt-bubble-svg"
+        ref={svgRef}
+        className={`wt-bubble-svg${panning ? " is-panning" : ""}`}
         viewBox={`${vx} ${vy} ${vw} ${vh}`}
         role="img"
         aria-label={
@@ -282,8 +412,20 @@ export function OsintBubbleGraph({
             ? t("Wallet activity flow graph")
             : t("Token holder cluster bubble map")
         }
+        onPointerDown={handleSvgPointerDown}
+        onPointerMove={handleSvgPointerMove}
+        onPointerUp={handleSvgPointerUp}
+        onPointerCancel={handleSvgPointerUp}
       >
         <defs>
+          <pattern
+            id="wt-bubble-dot-grid"
+            width="28"
+            height="28"
+            patternUnits="userSpaceOnUse"
+          >
+            <circle cx="14" cy="14" r="1" className="wt-bubble-grid-dot" />
+          </pattern>
           <marker
             id="wt-arrow-in"
             viewBox="0 0 10 10"
@@ -307,6 +449,13 @@ export function OsintBubbleGraph({
             <path d="M 0 1 L 10 5 L 0 9 z" className="wt-arrow-head is-out" />
           </marker>
         </defs>
+        <rect
+          x={-STAGE_W}
+          y={-STAGE_H}
+          width={STAGE_W * 3}
+          height={STAGE_H * 3}
+          fill="url(#wt-bubble-dot-grid)"
+        />
 
         {edges.map((e, idx) => {
           const a = posById.get(e.source);
@@ -363,6 +512,7 @@ export function OsintBubbleGraph({
               ? `is-cluster-${p.clusterColorIdx}`
               : "",
             isSel ? "is-selected" : "",
+            draggingId === p.node.id ? "is-dragging" : "",
           ]
             .filter(Boolean)
             .join(" ");
@@ -380,7 +530,13 @@ export function OsintBubbleGraph({
               role="button"
               tabIndex={0}
               aria-label={`${p.node.label} ${metric}`}
-              onClick={() => onSelectNode(p.node)}
+              onPointerDown={(ev) => handleNodePointerDown(ev, p)}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                if (!dragStateRef.current.moved) {
+                  onSelectNode(p.node);
+                }
+              }}
               onKeyDown={(ev) => {
                 if (ev.key === "Enter" || ev.key === " ") {
                   ev.preventDefault();
@@ -388,17 +544,23 @@ export function OsintBubbleGraph({
                 }
               }}
             >
-              <circle r={p.r} />
-              {metric && p.r >= 18 && (
+              <circle r={p.r + 5} className="wt-bubble-halo" />
+              <circle r={p.r} className="wt-bubble-disc" />
+              {metric && p.r >= 17 && (
                 <text y={3} className="wt-bubble-val">
                   {metric}
                 </text>
               )}
-              <text y={p.r + 12} className="wt-bubble-lbl">
+              <text y={p.r + 13} className="wt-bubble-lbl">
                 {p.node.label.length > 16
                   ? `${p.node.label.slice(0, 14)}…`
                   : p.node.label}
               </text>
+              {p.node.tags && p.node.tags.length > 0 && (
+                <text y={p.r + 24} className="wt-bubble-edge-label">
+                  {p.node.tags[0]}
+                </text>
+              )}
             </g>
           );
         })}

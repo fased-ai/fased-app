@@ -1,26 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import {
-  Activity,
-  ExternalLink,
-  KeyRound,
-  Pause,
-  Play,
-  RefreshCw,
-  Shield,
-} from "../../icons";
+import { Activity, Pause, Play, RefreshCw, Shield } from "../../icons";
 import {
   fetchHeliusAdminUsage,
-  fetchJupiterConfig,
-  fetchPrivateSendConfig,
   listServiceQuotas,
   saveHeliusAdminCredentials,
-  saveJupiterConfig,
-  savePrivateSendConfig,
   upsertServiceQuota,
   type CoreRequestOnly,
   type HeliusUsageReport,
-  type JupiterConfig,
-  type PrivateSendConfig,
   type ServiceQuotaRule,
 } from "../../wallets";
 import { ServiceQuotasSection } from "../ServiceQuotasSection";
@@ -30,7 +16,7 @@ const ENGINE_DEFS = [
   { key: "wallets", label: "Wallets & Stats" },
   { key: "trade", label: "Trading" },
   { key: "watch", label: "Watchlist" },
-  { key: "osint", label: "OSINT / Sleuth" },
+  { key: "osint", label: "Investigate" },
 ] as const;
 
 export function WalletUsageApisPanel({
@@ -56,12 +42,6 @@ export function WalletUsageApisPanel({
   const [heliusQuota, setHeliusQuota] = useState<ServiceQuotaRule | null>(null);
   const [engineCaps, setEngineCaps] = useState<Record<string, string>>({});
 
-  const [jupCfg, setJupCfg] = useState<JupiterConfig | null>(null);
-  const [jupKeyInput, setJupKeyInput] = useState("");
-
-  const [rkCfg, setRkCfg] = useState<PrivateSendConfig | null>(null);
-  const [rkKeyInput, setRkKeyInput] = useState("");
-
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -69,11 +49,9 @@ export function WalletUsageApisPanel({
   const loadAll = useCallback(async () => {
     setHeliusLoading(true);
     try {
-      const [hRes, qRes, jRes, rRes] = await Promise.allSettled([
+      const [hRes, qRes] = await Promise.allSettled([
         fetchHeliusAdminUsage(core),
         listServiceQuotas(core),
-        fetchJupiterConfig(core),
-        fetchPrivateSendConfig(core),
       ]);
       if (hRes.status === "fulfilled") setHeliusUsage(hRes.value);
       if (qRes.status === "fulfilled") {
@@ -88,8 +66,6 @@ export function WalletUsageApisPanel({
         }
         setEngineCaps(caps);
       }
-      if (jRes.status === "fulfilled") setJupCfg(jRes.value);
-      if (rRes.status === "fulfilled") setRkCfg(rRes.value);
     } finally {
       setHeliusLoading(false);
     }
@@ -192,52 +168,6 @@ export function WalletUsageApisPanel({
       }
     }
     await handleSaveEnginePolicies(nextLimits, heliusQuota.pausedEngines ?? []);
-  }
-
-  async function handleSaveJupiter(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await saveJupiterConfig(core, jupKeyInput.trim());
-      setJupCfg(res);
-      setJupKeyInput("");
-      setNotice(
-        res.hasApiKey
-          ? t("Jupiter API key saved")
-          : t("Jupiter API key cleared"),
-      );
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : t("Could not save Jupiter key"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleSaveRocketX(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await savePrivateSendConfig(core, rkKeyInput.trim());
-      setRkCfg(res);
-      setRkKeyInput("");
-      setNotice(
-        res.hasApiKey
-          ? t("RocketX API key saved")
-          : t("RocketX API key cleared"),
-      );
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : t("Could not save RocketX key"),
-      );
-    } finally {
-      setBusy(false);
-    }
   }
 
   const heliusPct =
@@ -390,141 +320,6 @@ export function WalletUsageApisPanel({
             </div>
           </form>
         </div>
-
-        <div className="wt-wcard">
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <KeyRound size={14} aria-hidden="true" />
-              <h3>{t("Routing API Keys")}</h3>
-            </div>
-          </div>
-
-          <form
-            className="wt-form-stack"
-            onSubmit={(e) => void handleSaveJupiter(e)}
-          >
-            <div className="wt-wcard-head">
-              <strong>{t("Jupiter Swap API")}</strong>
-              <span className={`f-pill${jupCfg?.hasApiKey ? " is-ok" : ""}`}>
-                {jupCfg?.hasApiKey
-                  ? jupCfg.maskedApiKey || t("Configured")
-                  : t("Lite / Unkeyed")}
-              </span>
-            </div>
-            <div className="wt-pal-key-row">
-              <input
-                type="password"
-                aria-label={t("Jupiter API key")}
-                placeholder={t("Paste Jupiter API key…")}
-                value={jupKeyInput}
-                onChange={(e) => setJupKeyInput(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="wt-btn-rose-sm"
-                disabled={busy || !jupKeyInput.trim()}
-              >
-                {t("Save")}
-              </button>
-              {jupCfg?.hasApiKey && jupCfg.source === "user" && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => {
-                    setBusy(true);
-                    void saveJupiterConfig(core, "")
-                      .then((res) => {
-                        setJupCfg(res);
-                        setNotice(t("Jupiter API key cleared"));
-                      })
-                      .finally(() => setBusy(false));
-                  }}
-                >
-                  {t("Clear")}
-                </button>
-              )}
-            </div>
-            <div className="wt-wcard-head">
-              <span className="wt-field-hint">
-                {t("Enables authenticated Jupiter Swap API v2 routing.")}
-              </span>
-              <a
-                className="wt-rpc-rec-link"
-                href="https://portal.jup.ag"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span>{t("Get key")}</span>
-                <ExternalLink size={11} aria-hidden="true" />
-              </a>
-            </div>
-          </form>
-
-          <form
-            className="wt-form-stack"
-            onSubmit={(e) => void handleSaveRocketX(e)}
-          >
-            <div className="wt-wcard-head">
-              <strong>{t("RocketX PAL (Private Send)")}</strong>
-              <span className={`f-pill${rkCfg?.hasApiKey ? " is-ok" : ""}`}>
-                {rkCfg?.hasApiKey
-                  ? rkCfg.source === "partner"
-                    ? t("Partner")
-                    : rkCfg.maskedApiKey || t("Configured")
-                  : t("Not set")}
-              </span>
-            </div>
-            <div className="wt-pal-key-row">
-              <input
-                type="password"
-                aria-label={t("RocketX API key")}
-                placeholder={t("Paste RocketX x-api-key…")}
-                value={rkKeyInput}
-                onChange={(e) => setRkKeyInput(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="wt-btn-rose-sm"
-                disabled={busy || !rkKeyInput.trim()}
-              >
-                {t("Save")}
-              </button>
-              {rkCfg?.hasApiKey && rkCfg.source === "user" && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => {
-                    setBusy(true);
-                    void savePrivateSendConfig(core, "")
-                      .then((res) => {
-                        setRkCfg(res);
-                        setNotice(t("RocketX API key cleared"));
-                      })
-                      .finally(() => setBusy(false));
-                  }}
-                >
-                  {t("Clear")}
-                </button>
-              )}
-            </div>
-            <div className="wt-wcard-head">
-              <span className="wt-field-hint">
-                {t("Encrypted locally for live Private Send deposit quotes.")}
-              </span>
-              <a
-                className="wt-rpc-rec-link"
-                href="https://rocketx.exchange/apis"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span>{t("Get key")}</span>
-                <ExternalLink size={11} aria-hidden="true" />
-              </a>
-            </div>
-          </form>
-        </div>
       </div>
 
       <div className="wt-wcard">
@@ -607,13 +402,13 @@ export function WalletUsageApisPanel({
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
             <Shield size={14} aria-hidden="true" />
-            <h3>{t("RPC & Routing Quotas")}</h3>
+            <h3>{t("RPC Quotas")}</h3>
           </div>
         </div>
         <ServiceQuotasSection
           core={core}
           category="data_api"
-          serviceIds={["helius", "evm_rpc", "jupiter", "rocketx"]}
+          serviceIds={["helius", "evm_rpc"]}
           compact
           t={t}
         />

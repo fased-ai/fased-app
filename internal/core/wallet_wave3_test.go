@@ -77,7 +77,7 @@ func TestWave3SolanaBridgeAndPrivateSendFixtureAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QuotePrivateSend: %v", err)
 	}
-	if pQuote.Layer != "PAL" || !pQuote.DepositReady || pQuote.DepositAddress == "" || pQuote.PlatformFeeBps != 0 {
+	if pQuote.Layer != "PAL" || !pQuote.DepositReady || pQuote.DepositAddress == "" || pQuote.PlatformFeeBps != 35 {
 		t.Fatalf("unexpected private send quote: %+v", pQuote)
 	}
 

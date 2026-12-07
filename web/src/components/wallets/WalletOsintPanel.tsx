@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   Copy,
   Crosshair,
@@ -10,12 +11,14 @@ import {
   RefreshCw,
   Search,
   Shield,
+  TrendingUp,
 } from "../../icons";
 import {
   addWatchedWallet,
   batchImportWatchedWallets,
   detectOsintTarget,
   fetchTokenBubbleMap,
+  listWatchedWallets,
   sleuthWallet,
   type CoreRequestOnly,
   type OsintEdge,
@@ -26,6 +29,12 @@ import {
 } from "../../wallets";
 import { OsintBubbleGraph } from "./OsintBubbleGraph";
 import {
+  DONUT_PALETTE,
+  WalletDonutChart,
+  type DonutSlice,
+} from "./WalletDonutChart";
+import {
+  formatReadableAmount,
   shortAddress,
   solscanAddressUrl,
   solscanTokenUrl,
@@ -36,7 +45,6 @@ export interface OsintInspectSeed {
   address: string;
   mode?: "auto" | "wallet" | "token";
   chain?: "solana" | "evm" | "hyperliquid";
-  cluster?: "mainnet-beta" | "devnet";
   label?: string;
 }
 
@@ -44,18 +52,24 @@ export function WalletOsintPanel({
   core,
   seed,
   fromWatchlist = false,
+  watchedItems = [],
   t,
   onBackToWatchlist,
   onWatchedUpdated,
+  onSwapTokenMint,
+  onTradeTokenMint,
   onError,
   onNotice,
 }: {
   core: CoreRequestOnly;
   seed?: OsintInspectSeed | null;
   fromWatchlist?: boolean;
+  watchedItems?: WatchedWallet[];
   t: (key: string) => string;
   onBackToWatchlist?: () => void;
   onWatchedUpdated?: (items: WatchedWallet[]) => void;
+  onSwapTokenMint?: (mint: string) => void;
+  onTradeTokenMint?: (mint: string, symbol: string) => void;
   onError: (msg: string) => void;
   onNotice: (msg: string) => void;
 }) {
@@ -65,9 +79,6 @@ export function WalletOsintPanel({
   );
   const [chain, setChain] = useState<"solana" | "evm" | "hyperliquid">(
     seed?.chain || "solana",
-  );
-  const [cluster, setCluster] = useState<"mainnet-beta" | "devnet">(
-    seed?.cluster || "mainnet-beta",
   );
   const [depth, setDepth] = useState<"fast" | "deep">("fast");
   const [loading, setLoading] = useState(false);
@@ -84,6 +95,10 @@ export function WalletOsintPanel({
   const [actFilter, setActFilter] = useState<"all" | "in" | "out" | "swap">(
     "all",
   );
+  const [timeWindow, setTimeWindow] = useState<"all" | "24h" | "7d" | "30d">(
+    "all",
+  );
+  const [hideDust, setHideDust] = useState(false);
   const [copiedAddr, setCopiedAddr] = useState("");
 
   async function runInspect(
@@ -92,7 +107,6 @@ export function WalletOsintPanel({
     targetChain: "solana" | "evm" | "hyperliquid",
     targetDepth: "fast" | "deep",
     force = false,
-    targetCluster: "mainnet-beta" | "devnet" = cluster,
   ) {
     const clean = targetAddr.trim();
     if (!clean) return;
@@ -109,7 +123,7 @@ export function WalletOsintPanel({
           resolvedMode = "wallet";
           if (resolvedChain === "solana") resolvedChain = "evm";
         } else {
-          const det = await detectOsintTarget(core, clean, targetCluster);
+          const det = await detectOsintTarget(core, clean, "mainnet-beta");
           resolvedMode = det.kind === "solana_mint" ? "token" : "wallet";
           resolvedChain = det.kind === "evm_wallet" ? "evm" : "solana";
         }
@@ -117,7 +131,7 @@ export function WalletOsintPanel({
       if (resolvedMode === "token") {
         const res = await fetchTokenBubbleMap(core, {
           mint: clean,
-          cluster: targetCluster,
+          cluster: "mainnet-beta",
           depth: targetDepth,
           force,
         });
@@ -127,7 +141,7 @@ export function WalletOsintPanel({
         const res = await sleuthWallet(core, {
           address: clean,
           chain: resolvedChain,
-          cluster: targetCluster,
+          cluster: "mainnet-beta",
           hop: 1,
           force,
         });
@@ -171,14 +185,40 @@ export function WalletOsintPanel({
     }
   }
 
-  async function handleAddWatch(addr: string, label?: string) {
+  const watchedAddrSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const it of watchedItems) {
+      s.add(it.address.toLowerCase());
+    }
+    return s;
+  }, [watchedItems]);
+
+  async function handleAddWatch(
+    addr: string,
+    label?: string,
+    kind: "wallet" | "token" = "wallet",
+    symbol?: string,
+    tags?: string[],
+  ) {
     try {
-      const targetChain = addr.startsWith("0x") ? chain : "solana";
+      const targetChain =
+        kind === "token" ? "solana" : addr.startsWith("0x") ? chain : "solana";
       const res = await addWatchedWallet(core, {
         address: addr,
         chain: targetChain === "solana" ? "solana" : targetChain,
-        label: label || shortAddress(addr, 4, 4),
+        kind,
+        symbol,
+        label: label || symbol || shortAddress(addr, 4, 4),
+        tags,
       });
+      if (onWatchedUpdated) {
+        try {
+          const fresh = await listWatchedWallets(core);
+          onWatchedUpdated(fresh.items ?? []);
+        } catch {
+          onWatchedUpdated([res.item, ...watchedItems]);
+        }
+      }
       onNotice(`${t("Added to Watchlist")}: ${res.item.label}`);
     } catch (err) {
       onError(
@@ -196,6 +236,7 @@ export function WalletOsintPanel({
       const res = await batchImportWatchedWallets(core, {
         rawText,
         defaultChain: "solana",
+        tags: ["Insider", clusterLabel],
         alertsEnabled: true,
       });
       if (onWatchedUpdated) onWatchedUpdated(res.items ?? []);
@@ -209,24 +250,133 @@ export function WalletOsintPanel({
 
   const filteredActivities = useMemo(() => {
     if (!sleuthData) return [];
-    if (actFilter === "all") return sleuthData.activities;
-    if (actFilter === "in") {
-      return sleuthData.activities.filter(
-        (a) =>
-          a.kind === "transfer_in" ||
-          a.kind === "funding" ||
-          a.kind === "deposit",
-      );
+    const nowSec = Math.floor(Date.now() / 1000);
+    const cutoffSec =
+      timeWindow === "24h"
+        ? nowSec - 86400
+        : timeWindow === "7d"
+          ? nowSec - 7 * 86400
+          : timeWindow === "30d"
+            ? nowSec - 30 * 86400
+            : 0;
+    return sleuthData.activities.filter((a) => {
+      if (actFilter === "in") {
+        if (
+          a.kind !== "transfer_in" &&
+          a.kind !== "funding" &&
+          a.kind !== "deposit"
+        ) {
+          return false;
+        }
+      } else if (actFilter === "out") {
+        if (a.kind !== "transfer_out" && a.kind !== "withdraw") {
+          return false;
+        }
+      } else if (actFilter === "swap") {
+        if (a.kind !== "swap" && a.kind !== "perp_fill") {
+          return false;
+        }
+      }
+      if (cutoffSec > 0 && a.timestamp > 0 && a.timestamp < cutoffSec) {
+        return false;
+      }
+      if (hideDust && a.symbol === "SOL") {
+        const amt = Number(a.amountHuman || "0");
+        if (Number.isFinite(amt) && amt > 0 && amt < 0.05) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [sleuthData, actFilter, timeWindow, hideDust]);
+
+  const filteredWalletGraph = useMemo(() => {
+    if (!sleuthData)
+      return { nodes: [] as OsintNode[], edges: [] as OsintEdge[] };
+    if (!hideDust) {
+      return { nodes: sleuthData.nodes, edges: sleuthData.edges };
     }
-    if (actFilter === "out") {
-      return sleuthData.activities.filter(
-        (a) => a.kind === "transfer_out" || a.kind === "withdraw",
-      );
-    }
-    return sleuthData.activities.filter(
-      (a) => a.kind === "swap" || a.kind === "perp_fill",
+    const edges = sleuthData.edges.filter(
+      (e) =>
+        e.edgeType === "funding" ||
+        !(
+          e.symbol === "SOL" &&
+          (e.amountSol ?? 0) > 0 &&
+          (e.amountSol ?? 0) < 0.05
+        ),
     );
-  }, [sleuthData, actFilter]);
+    const keepIds = new Set<string>();
+    for (const e of edges) {
+      keepIds.add(e.source);
+      keepIds.add(e.target);
+    }
+    const nodes = sleuthData.nodes.filter(
+      (n) =>
+        n.category === "center" || n.category === "funder" || keepIds.has(n.id),
+    );
+    return { nodes, edges };
+  }, [sleuthData, hideDust]);
+
+  const walletDonutSlices = useMemo<DonutSlice[]>(() => {
+    if (!sleuthData) return [];
+    const totalFlow = sleuthData.totalInSol + sleuthData.totalOutSol;
+    if (totalFlow > 0) {
+      return [
+        {
+          label: t("Inflow"),
+          pct: Math.max(2, (sleuthData.totalInSol / totalFlow) * 100),
+          display: `+${formatReadableAmount(String(sleuthData.totalInSol))} ${sleuthData.balanceSymbol}`,
+          color: DONUT_PALETTE[3],
+        },
+        {
+          label: t("Outflow"),
+          pct: Math.max(2, (sleuthData.totalOutSol / totalFlow) * 100),
+          display: `-${formatReadableAmount(String(sleuthData.totalOutSol))} ${sleuthData.balanceSymbol}`,
+          color: DONUT_PALETTE[1],
+        },
+      ];
+    }
+    return [
+      {
+        label: sleuthData.balanceSymbol,
+        pct: 100,
+        display: `${sleuthData.balanceNative} ${sleuthData.balanceSymbol}`,
+        color: DONUT_PALETTE[0],
+      },
+    ];
+  }, [sleuthData, t]);
+
+  const tokenDonutSlices = useMemo<DonutSlice[]>(() => {
+    if (!tokenData) return [];
+    let clPct = 0;
+    let soloPct = 0;
+    let lpPct = 0;
+    let cexPct = 0;
+    let burnPct = 0;
+    for (const n of tokenData.nodes) {
+      const p = n.pctSupply || 0;
+      if (n.category === "lp") lpPct += p;
+      else if (n.category === "cex") cexPct += p;
+      else if (n.category === "burn") burnPct += p;
+      else if (n.clusterId) clPct += p;
+      else soloPct += p;
+    }
+    const items = [
+      { label: t("Clusters"), val: clPct, color: DONUT_PALETTE[1] },
+      { label: t("Independent"), val: soloPct, color: DONUT_PALETTE[2] },
+      { label: t("DEX LP"), val: lpPct, color: DONUT_PALETTE[0] },
+      { label: t("CEX"), val: cexPct, color: DONUT_PALETTE[3] },
+      { label: t("Burn"), val: burnPct, color: DONUT_PALETTE[4] },
+    ].filter((x) => x.val > 0);
+    const total = items.reduce((acc, x) => acc + x.val, 0);
+    if (total <= 0) return [];
+    return items.map((x) => ({
+      label: x.label,
+      pct: (x.val / total) * 100,
+      display: `${x.val.toFixed(1)}%`,
+      color: x.color,
+    }));
+  }, [tokenData, t]);
 
   return (
     <div className="wt-osint-root" aria-label={t("On-Chain Investigate")}>
@@ -277,24 +427,6 @@ export function WalletOsintPanel({
             <option value="hyperliquid">Hyperliquid</option>
           </select>
         )}
-        {!query.trim().startsWith("0x") && (
-          <div className="f-seg" role="group" aria-label={t("Cluster")}>
-            <button
-              type="button"
-              aria-pressed={cluster === "mainnet-beta"}
-              onClick={() => setCluster("mainnet-beta")}
-            >
-              {t("Mainnet")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={cluster === "devnet"}
-              onClick={() => setCluster("devnet")}
-            >
-              {t("Devnet")}
-            </button>
-          </div>
-        )}
         <div className="f-seg" role="group" aria-label={t("Scan depth")}>
           <button
             type="button"
@@ -306,7 +438,7 @@ export function WalletOsintPanel({
           <button
             type="button"
             aria-pressed={depth === "deep"}
-            data-tooltip={t("Deep scan (~2,200 Helius credits)")}
+            data-tooltip={t("Deep multi-hop cluster scan")}
             onClick={() => setDepth("deep")}
           >
             {t("Deep")}
@@ -417,53 +549,93 @@ export function WalletOsintPanel({
                   type="button"
                   className="wt-btn-soft"
                   onClick={() =>
-                    void handleAddWatch(sleuthData.address, sleuthData.label)
+                    void handleAddWatch(
+                      sleuthData.address,
+                      sleuthData.label,
+                      "wallet",
+                    )
                   }
                 >
                   <Plus size={12} aria-hidden="true" />
-                  <span>{t("Watch")}</span>
+                  <span>
+                    {watchedAddrSet.has(sleuthData.address.toLowerCase())
+                      ? t("Watching")
+                      : t("Watch")}
+                  </span>
                 </button>
               </div>
             </div>
 
-            <div className="wt-wkpibar">
-              <div className="wt-wkpi">
-                <span>{t("Balance")}</span>
-                <strong className="f-mono">
-                  {`${sleuthData.balanceNative} ${sleuthData.balanceSymbol}`}
-                </strong>
+            <div className="wt-summary-donut-row">
+              <div className="wt-wkpibar">
+                <div className="wt-wkpi">
+                  <span>{t("Balance")}</span>
+                  <strong className="f-mono">
+                    {`${sleuthData.balanceNative} ${sleuthData.balanceSymbol}`}
+                  </strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Total Inflow")}</span>
+                  <strong className="f-mono wt-pos">
+                    {`+${sleuthData.totalInSol.toFixed(2)} ${sleuthData.balanceSymbol}`}
+                  </strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Total Outflow")}</span>
+                  <strong className="f-mono wt-neg">
+                    {`-${sleuthData.totalOutSol.toFixed(2)} ${sleuthData.balanceSymbol}`}
+                  </strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Interactions")}</span>
+                  <strong className="f-mono">
+                    {String(sleuthData.txCount)}
+                  </strong>
+                </div>
               </div>
-              <div className="wt-wkpi">
-                <span>{t("Total Inflow")}</span>
-                <strong className="f-mono wt-pos">
-                  {`+${sleuthData.totalInSol.toFixed(2)} ${sleuthData.balanceSymbol}`}
-                </strong>
-              </div>
-              <div className="wt-wkpi">
-                <span>{t("Total Outflow")}</span>
-                <strong className="f-mono wt-neg">
-                  {`-${sleuthData.totalOutSol.toFixed(2)} ${sleuthData.balanceSymbol}`}
-                </strong>
-              </div>
-              <div className="wt-wkpi">
-                <span>{t("Credits")}</span>
-                <strong className="f-mono">
-                  {sleuthData.cached
-                    ? `0 (${t("Cached")})`
-                    : String(sleuthData.creditsUsed)}
-                </strong>
+              <WalletDonutChart
+                slices={walletDonutSlices}
+                centerTop={`${sleuthData.nodes.length}`}
+                centerSub={t("Entities")}
+                size={96}
+              />
+            </div>
+
+            <div className="wt-osint-filters">
+              <div className="wt-preset-chips">
+                {(
+                  [
+                    { id: "all", label: t("All time") },
+                    { id: "24h", label: "24h" },
+                    { id: "7d", label: "7d" },
+                    { id: "30d", label: "30d" },
+                  ] as const
+                ).map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    aria-pressed={timeWindow === w.id}
+                    onClick={() => setTimeWindow(w.id)}
+                  >
+                    {w.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  aria-pressed={hideDust}
+                  onClick={() => setHideDust((v) => !v)}
+                >
+                  {t("Hide dust (< 0.05 SOL)")}
+                </button>
               </div>
             </div>
-            {(sleuthData.limitedByPlan || sleuthData.note) && (
-              <div className="wt-wmeta-note">{sleuthData.note}</div>
-            )}
           </div>
 
           <div className="wt-osint-grid">
             <OsintBubbleGraph
               mode="wallet-flow"
-              nodes={sleuthData.nodes}
-              edges={sleuthData.edges}
+              nodes={filteredWalletGraph.nodes}
+              edges={filteredWalletGraph.edges}
               selectedNodeId={selectedNode?.id}
               t={t}
               onSelectNode={(n) => {
@@ -485,6 +657,15 @@ export function WalletOsintPanel({
                       <span>{t("Label")}</span>
                       <strong>{selectedNode.label}</strong>
                     </div>
+                    {selectedNode.tags && selectedNode.tags.length > 0 && (
+                      <div className="wt-tag-row">
+                        {selectedNode.tags.map((tg) => (
+                          <span key={tg} className="wt-tag-chip is-active">
+                            {tg}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <div className="wt-kv-row">
                       <span>{t("Role")}</span>
                       <span className="f-mono">{selectedNode.category}</span>
@@ -742,28 +923,80 @@ export function WalletOsintPanel({
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                 </button>
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  onClick={() =>
+                    void handleAddWatch(
+                      tokenData.mint,
+                      tokenData.symbol || tokenData.name,
+                      "token",
+                      tokenData.symbol,
+                      ["Token"],
+                    )
+                  }
+                >
+                  <Plus size={12} aria-hidden="true" />
+                  <span>
+                    {watchedAddrSet.has(tokenData.mint.toLowerCase())
+                      ? t("Watching")
+                      : t("Watch Token")}
+                  </span>
+                </button>
+                {onSwapTokenMint && (
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    onClick={() => onSwapTokenMint(tokenData.mint)}
+                  >
+                    <ArrowLeftRight size={12} aria-hidden="true" />
+                    <span>{t("Swap")}</span>
+                  </button>
+                )}
+                {onTradeTokenMint && (
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    onClick={() =>
+                      onTradeTokenMint(tokenData.mint, tokenData.symbol)
+                    }
+                  >
+                    <TrendingUp size={12} aria-hidden="true" />
+                    <span>{t("Trade")}</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="wt-wkpibar">
-              <div className="wt-wkpi">
-                <span>{t("Top 10 Held")}</span>
-                <strong className="f-mono">{`${tokenData.top10Pct.toFixed(1)}%`}</strong>
+            <div className="wt-summary-donut-row">
+              <div className="wt-wkpibar">
+                <div className="wt-wkpi">
+                  <span>{t("Top 10 Held")}</span>
+                  <strong className="f-mono">{`${tokenData.top10Pct.toFixed(1)}%`}</strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Connected Clusters")}</span>
+                  <strong className="f-mono wt-warn">{`${tokenData.connectedPct.toFixed(1)}%`}</strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Largest Cluster")}</span>
+                  <strong className="f-mono">{`${tokenData.largestClusterPct.toFixed(1)}%`}</strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("LP / Burn")}</span>
+                  <strong className="f-mono">{`${tokenData.lpBurnPct.toFixed(1)}%`}</strong>
+                </div>
               </div>
-              <div className="wt-wkpi">
-                <span>{t("Connected Clusters")}</span>
-                <strong className="f-mono wt-warn">{`${tokenData.connectedPct.toFixed(1)}%`}</strong>
-              </div>
-              <div className="wt-wkpi">
-                <span>{t("Largest Cluster")}</span>
-                <strong className="f-mono">{`${tokenData.largestClusterPct.toFixed(1)}%`}</strong>
-              </div>
-              <div className="wt-wkpi">
-                <span>{t("LP / Burn")}</span>
-                <strong className="f-mono">{`${tokenData.lpBurnPct.toFixed(1)}%`}</strong>
-              </div>
+              {tokenDonutSlices.length > 0 && (
+                <WalletDonutChart
+                  slices={tokenDonutSlices}
+                  centerTop={`${tokenData.top10Pct.toFixed(0)}%`}
+                  centerSub={t("Top 10")}
+                  size={96}
+                />
+              )}
             </div>
-            {(tokenData.limitedByPlan || tokenData.note) && (
+            {tokenData.note && (
               <div className="wt-wmeta-note">{tokenData.note}</div>
             )}
           </div>
@@ -888,6 +1121,11 @@ export function WalletOsintPanel({
                       <div className="wt-tok-title">
                         <strong>{h.label}</strong>
                         <span className="f-pill">{h.category}</span>
+                        {h.tags?.map((tg) => (
+                          <span key={tg} className="wt-tag-chip is-active">
+                            {tg}
+                          </span>
+                        ))}
                       </div>
                     </td>
                     <td className="f-mono">{`${(h.pctSupply ?? 0).toFixed(2)}%`}</td>

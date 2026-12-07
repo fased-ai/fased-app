@@ -97,6 +97,8 @@ export function WalletDetailPanel({
   onNavigate,
   onHandoffTradeToken,
   onInspectTokenMint,
+  externalSwapOutputMint,
+  onReclaimRent,
 }: {
   selected: SolanaWallet;
   wallets: SolanaWallet[];
@@ -159,6 +161,8 @@ export function WalletDetailPanel({
   onNavigate: (dest: "mine" | "trade") => void;
   onHandoffTradeToken: (mint: string, symbol: string) => void;
   onInspectTokenMint?: (mint: string) => void;
+  externalSwapOutputMint?: string;
+  onReclaimRent?: () => Promise<void>;
 }) {
   const inspectorRef = useRef<HTMLElement>(null);
   const [swapSeedMint, setSwapSeedMint] = useState("");
@@ -615,7 +619,7 @@ export function WalletDetailPanel({
                 data-tooltip={t("Swap fee")}
                 data-tooltip-align="right"
               >
-                {selected.rpc.cluster === "devnet" ? "0%" : "0.20%"}
+                {selected.rpc.cluster === "devnet" ? "0%" : "0.50%"}
               </span>
             </div>
             {swapError && <div className="wt-notice-err">{swapError}</div>}
@@ -625,12 +629,20 @@ export function WalletDetailPanel({
               balance={selBalance}
               minReserveLamports={selected.policy.minReserveLamports}
               initialInputMint={
-                swapSeedMint || "So11111111111111111111111111111111111111112"
+                swapSeedMint ||
+                (externalSwapOutputMint ===
+                "So11111111111111111111111111111111111111112"
+                  ? "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                  : "So11111111111111111111111111111111111111112")
               }
               initialOutputMint={
-                swapSeedMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-                  ? "So11111111111111111111111111111111111111112"
-                  : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                swapSeedMint
+                  ? swapSeedMint ===
+                    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                    ? "So11111111111111111111111111111111111111112"
+                    : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                  : externalSwapOutputMint ||
+                    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
               }
               busy={busy}
               submitLabel={
@@ -752,6 +764,7 @@ export function WalletDetailPanel({
             }}
             onQuickTradeToken={onHandoffTradeToken}
             onInspectTokenMint={onInspectTokenMint}
+            onReclaimRent={onReclaimRent}
           />
         )}
       </section>

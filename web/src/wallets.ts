@@ -1958,9 +1958,12 @@ export async function saveJupiterConfig(
 export interface WatchedWallet {
   id: string;
   chain: "solana" | "evm" | "hyperliquid";
+  kind?: "wallet" | "token";
+  symbol?: string;
   chainId?: number;
   address: string;
   label: string;
+  tags?: string[];
   watchAssets: boolean;
   watchActivity: boolean;
   watchSend: boolean;
@@ -2009,9 +2012,12 @@ export async function addWatchedWallet(
   core: CoreRequestOnly,
   req: {
     chain?: "solana" | "evm" | "hyperliquid" | "";
+    kind?: "wallet" | "token";
+    symbol?: string;
     chainId?: number;
     address: string;
     label?: string;
+    tags?: string[];
     watchAssets?: boolean;
     watchActivity?: boolean;
     watchSend?: boolean;
@@ -2028,6 +2034,7 @@ export async function batchImportWatchedWallets(
   req: {
     rawText: string;
     defaultChain?: "solana" | "evm" | "hyperliquid" | "";
+    tags?: string[];
     watchAssets?: boolean;
     watchActivity?: boolean;
     watchSend?: boolean;
@@ -2043,7 +2050,10 @@ export async function updateWatchedWallet(
   core: CoreRequestOnly,
   id: string,
   patch: {
+    kind?: "wallet" | "token";
+    symbol?: string;
     label?: string;
+    tags?: string[];
     watchAssets?: boolean;
     watchActivity?: boolean;
     watchSend?: boolean;
@@ -2094,6 +2104,7 @@ export interface OsintNode {
   id: string;
   address: string;
   label: string;
+  tags?: string[];
   category: OsintNodeCategory;
   clusterId?: string;
   volumeSol?: number;

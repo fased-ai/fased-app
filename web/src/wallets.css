@@ -1527,6 +1527,66 @@
   gap: 8px;
 }
 
+.wt-wkpibar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .wt-wkpibar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.wt-summary-donut-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+}
+
+@media (max-width: 900px) {
+  .wt-summary-donut-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wt-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.wt-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+  font-size: 11px;
+  font-weight: 550;
+  border: 0;
+  cursor: pointer;
+}
+
+.wt-tag-chip[aria-pressed="true"],
+.wt-tag-chip.is-active {
+  background: var(--wt-surface);
+  color: var(--wt-ink);
+}
+
+.wt-osint-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .wt-wkpi {
   display: grid;
   gap: 3px;
@@ -2578,10 +2638,20 @@
 .wt-bubble-svg {
   width: 100%;
   height: auto;
-  min-height: 360px;
+  min-height: 380px;
   background: var(--wt-bg);
   border-radius: var(--radius-sm);
   user-select: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+.wt-bubble-svg.is-panning {
+  cursor: grabbing;
+}
+
+.wt-bubble-grid-dot {
+  fill: var(--wt-raised-2);
 }
 
 .wt-arrow-head.is-in {
@@ -2631,84 +2701,100 @@
 }
 
 .wt-bubble-node {
-  cursor: pointer;
+  cursor: grab;
 }
 
-.wt-bubble-node circle {
+.wt-bubble-node.is-dragging {
+  cursor: grabbing;
+}
+
+.wt-bubble-halo {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 3;
+  transition: stroke 0.15s ease;
+}
+
+.wt-bubble-node:hover .wt-bubble-halo,
+.wt-bubble-node.is-selected .wt-bubble-halo {
+  stroke: var(--wt-border-strong);
+}
+
+.wt-bubble-node circle.wt-bubble-disc {
   fill: var(--wt-raised-2);
   stroke: var(--wt-border-strong);
   stroke-width: 1.8;
-  transition: transform 0.15s ease;
+  transition: stroke-width 0.15s ease;
 }
 
-.wt-bubble-node:hover circle {
+.wt-bubble-node:hover circle.wt-bubble-disc {
+  stroke-width: 2.6;
+}
+
+.wt-bubble-node.is-selected circle.wt-bubble-disc {
+  stroke: var(--wt-ink);
   stroke-width: 2.8;
 }
 
-.wt-bubble-node.is-selected circle {
-  stroke: var(--wt-ink);
-  stroke-width: 3;
-}
-
-.wt-bubble-node.is-center circle {
+.wt-bubble-node.is-center circle.wt-bubble-disc {
   fill: var(--wt-coral);
   stroke: var(--wt-ink);
 }
 
-.wt-bubble-node.is-funder circle {
+.wt-bubble-node.is-funder circle.wt-bubble-disc {
   fill: var(--wt-warn-fill);
   stroke: var(--wt-warn);
 }
 
-.wt-bubble-node.is-inflow circle {
+.wt-bubble-node.is-inflow circle.wt-bubble-disc {
   fill: var(--wt-ok-fill);
   stroke: var(--wt-ok);
 }
 
-.wt-bubble-node.is-outflow circle {
+.wt-bubble-node.is-outflow circle.wt-bubble-disc {
   fill: var(--wt-danger-fill);
   stroke: var(--wt-danger);
 }
 
-.wt-bubble-node.is-entity circle,
-.wt-bubble-node.is-lp circle {
+.wt-bubble-node.is-entity circle.wt-bubble-disc,
+.wt-bubble-node.is-lp circle.wt-bubble-disc {
   fill: var(--wt-cyan);
   stroke: var(--wt-cyan-text);
 }
 
-.wt-bubble-node.is-lp circle {
+.wt-bubble-node.is-lp circle.wt-bubble-disc {
   stroke-dasharray: 4 2;
 }
 
-.wt-bubble-node.is-cex circle {
+.wt-bubble-node.is-cex circle.wt-bubble-disc {
   fill: var(--wt-warn-fill);
   stroke: var(--wt-warn);
   stroke-dasharray: 4 2;
 }
 
-.wt-bubble-node.is-burn circle {
+.wt-bubble-node.is-burn circle.wt-bubble-disc {
   fill: var(--wt-dim);
   stroke: var(--wt-muted);
   stroke-dasharray: 2 2;
 }
 
-.wt-bubble-node.is-cluster-0 circle {
+.wt-bubble-node.is-cluster-0 circle.wt-bubble-disc {
   fill: var(--wt-range-a);
 }
 
-.wt-bubble-node.is-cluster-1 circle {
+.wt-bubble-node.is-cluster-1 circle.wt-bubble-disc {
   fill: var(--wt-range-b);
 }
 
-.wt-bubble-node.is-cluster-2 circle {
+.wt-bubble-node.is-cluster-2 circle.wt-bubble-disc {
   fill: var(--wt-range-d);
 }
 
-.wt-bubble-node.is-cluster-3 circle {
+.wt-bubble-node.is-cluster-3 circle.wt-bubble-disc {
   fill: var(--wt-range-e);
 }
 
-.wt-bubble-node.is-cluster-4 circle {
+.wt-bubble-node.is-cluster-4 circle.wt-bubble-disc {
   fill: var(--wt-range-c);
 }
 

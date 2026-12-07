@@ -73,6 +73,7 @@ export {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Tag,
   TerminalSquare,
   Trash2,
   TrendingUp,

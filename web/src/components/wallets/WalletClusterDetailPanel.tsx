@@ -142,7 +142,7 @@ export function WalletClusterDetailPanel({
       }
     }
     const denom = rawSlices.reduce((s, r) => s + r.value, 0);
-    const slices: DonutSlice[] =
+    let slices: DonutSlice[] =
       denom > 0
         ? rawSlices.map((r, i) => ({
             label: r.label,
@@ -151,6 +151,15 @@ export function WalletClusterDetailPanel({
             color: DONUT_PALETTE[i % DONUT_PALETTE.length],
           }))
         : [];
+    if (slices.length === 0 && members.length > 0) {
+      const equalPct = 100 / members.length;
+      slices = members.slice(0, 5).map((m, i) => ({
+        label: m.name,
+        pct: equalPct,
+        display: `${equalPct.toFixed(0)}%`,
+        color: DONUT_PALETTE[i % DONUT_PALETTE.length],
+      }));
+    }
     const assets = Array.from(assetMap.values()).sort(
       (a, b) => b.valueUsd - a.valueUsd || b.amount - a.amount,
     );
@@ -308,35 +317,49 @@ export function WalletClusterDetailPanel({
           </div>
         </div>
 
-        <div className="wt-wkpibar">
-          <div className="wt-wkpi">
-            <span>{t("Total SOL")}</span>
-            <strong
-              className="f-mono"
-              data-tooltip={`${stats.totalSol.toFixed(9)} SOL`}
-            >
-              {`${formatReadableAmount(String(stats.totalSol))} SOL`}
-            </strong>
+        <div className="wt-summary-donut-row">
+          <div className="wt-wkpibar">
+            <div className="wt-wkpi">
+              <span>{t("Total SOL")}</span>
+              <strong
+                className="f-mono"
+                data-tooltip={`${stats.totalSol.toFixed(9)} SOL`}
+              >
+                {`${formatReadableAmount(String(stats.totalSol))} SOL`}
+              </strong>
+            </div>
+            <div className="wt-wkpi">
+              <span>{t("Total Value")}</span>
+              <strong className="f-mono">
+                {stats.totalUsd > 0 ? formatUsdValue(stats.totalUsd) : "—"}
+              </strong>
+            </div>
+            <div className="wt-wkpi">
+              <span>{t("Active")}</span>
+              <strong className="f-mono">{`${stats.activeCount} / ${members.length}`}</strong>
+            </div>
+            <div className="wt-wkpi">
+              <span>{t("Daily spent")}</span>
+              <strong
+                className="f-mono"
+                data-tooltip={`${stats.dailySpentSol.toFixed(9)} SOL`}
+              >
+                {`${formatReadableAmount(String(stats.dailySpentSol))} SOL`}
+              </strong>
+            </div>
           </div>
-          <div className="wt-wkpi">
-            <span>{t("Total Value")}</span>
-            <strong className="f-mono">
-              {stats.totalUsd > 0 ? formatUsdValue(stats.totalUsd) : "—"}
-            </strong>
-          </div>
-          <div className="wt-wkpi">
-            <span>{t("Active")}</span>
-            <strong className="f-mono">{`${stats.activeCount} / ${members.length}`}</strong>
-          </div>
-          <div className="wt-wkpi">
-            <span>{t("Daily spent")}</span>
-            <strong
-              className="f-mono"
-              data-tooltip={`${stats.dailySpentSol.toFixed(9)} SOL`}
-            >
-              {`${formatReadableAmount(String(stats.dailySpentSol))} SOL`}
-            </strong>
-          </div>
+          {stats.slices.length > 0 && (
+            <WalletDonutChart
+              slices={stats.slices}
+              centerTop={
+                stats.totalUsd > 0
+                  ? formatUsdValue(stats.totalUsd)
+                  : `${formatReadableAmount(String(stats.totalSol))} SOL`
+              }
+              centerSub={t("Swarm")}
+              size={96}
+            />
+          )}
         </div>
 
         <div className="wt-cluster-batch-bar">
@@ -382,82 +405,67 @@ export function WalletClusterDetailPanel({
         </div>
       </div>
 
-      {(stats.slices.length > 0 || stats.assets.length > 0) && (
+      {stats.assets.length > 0 && (
         <div className="wt-wpanel">
           <div className="wt-wcard-head">
             <h3>{t("Cluster Allocation")}</h3>
-            {stats.assets.length > 0 && (
-              <span className="f-pill f-mono">{`${stats.assets.length} ${t("assets")}`}</span>
-            )}
+            <span className="f-pill f-mono">{`${stats.assets.length} ${t("assets")}`}</span>
           </div>
-          {stats.slices.length > 0 && (
-            <WalletDonutChart
-              slices={stats.slices}
-              centerTop={
-                stats.totalUsd > 0
-                  ? formatUsdValue(stats.totalUsd)
-                  : `${formatReadableAmount(String(stats.totalSol))} SOL`
-              }
-              centerSub={t("Cluster")}
-            />
-          )}
-          {stats.assets.length > 0 && (
-            <div className="wt-hairline-table">
-              {stats.assets.map((a) => (
-                <div key={a.mint} className="wt-hairline-row wt-tok-row">
-                  <div className="wt-tok-left">
-                    <TokenAvatar
-                      mint={a.mint}
-                      symbol={a.symbol}
-                      logoUri={a.logoUri}
-                      size={28}
-                    />
-                    <div className="wt-tok-meta">
-                      <div className="wt-tok-title">
-                        <strong>{a.symbol}</strong>
-                        <span className="wt-wmeta-note">{a.name}</span>
-                      </div>
-                      <div className="wt-tok-mint-row">
-                        <button
-                          type="button"
-                          className="wt-tok-mint-btn"
-                          data-tooltip={a.mint}
-                          onClick={() => void copyMint(a.mint)}
-                        >
-                          <span>{shortAddress(a.mint, 4, 4)}</span>
-                          {copiedMint === a.mint ? (
-                            <Check size={10} aria-hidden="true" />
-                          ) : (
-                            <Copy size={10} aria-hidden="true" />
-                          )}
-                        </button>
-                        <a
-                          className="wt-tok-ext-link"
-                          href={solscanTokenUrl(a.mint, rpcCluster)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-tooltip={t("View on Solscan")}
-                          aria-label={t("View on Solscan")}
-                        >
-                          <ExternalLink size={10} aria-hidden="true" />
-                        </a>
-                      </div>
+          <div className="wt-hairline-table">
+            {stats.assets.map((a) => (
+              <div key={a.mint} className="wt-hairline-row wt-tok-row">
+                <div className="wt-tok-left">
+                  <TokenAvatar
+                    mint={a.mint}
+                    symbol={a.symbol}
+                    logoUri={a.logoUri}
+                    size={28}
+                  />
+                  <div className="wt-tok-meta">
+                    <div className="wt-tok-title">
+                      <strong>{a.symbol}</strong>
+                      <span className="wt-wmeta-note">{a.name}</span>
+                    </div>
+                    <div className="wt-tok-mint-row">
+                      <button
+                        type="button"
+                        className="wt-tok-mint-btn"
+                        data-tooltip={a.mint}
+                        onClick={() => void copyMint(a.mint)}
+                      >
+                        <span>{shortAddress(a.mint, 4, 4)}</span>
+                        {copiedMint === a.mint ? (
+                          <Check size={10} aria-hidden="true" />
+                        ) : (
+                          <Copy size={10} aria-hidden="true" />
+                        )}
+                      </button>
+                      <a
+                        className="wt-tok-ext-link"
+                        href={solscanTokenUrl(a.mint, rpcCluster)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-tooltip={t("View on Solscan")}
+                        aria-label={t("View on Solscan")}
+                      >
+                        <ExternalLink size={10} aria-hidden="true" />
+                      </a>
                     </div>
                   </div>
-                  <div className="wt-tok-val f-mono">
-                    <strong data-tooltip={`${a.amount} ${a.symbol}`}>
-                      {`${formatReadableAmount(String(a.amount))} ${a.symbol}`}
-                    </strong>
-                    {a.valueUsd > 0 && (
-                      <span className="wt-wmeta-note">
-                        {formatUsdValue(a.valueUsd)}
-                      </span>
-                    )}
-                  </div>
                 </div>
-              ))}
-            </div>
-          )}
+                <div className="wt-tok-val f-mono">
+                  <strong data-tooltip={`${a.amount} ${a.symbol}`}>
+                    {`${formatReadableAmount(String(a.amount))} ${a.symbol}`}
+                  </strong>
+                  {a.valueUsd > 0 && (
+                    <span className="wt-wmeta-note">
+                      {formatUsdValue(a.valueUsd)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

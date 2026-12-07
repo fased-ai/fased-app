@@ -35,18 +35,19 @@ const (
 )
 
 type OsintNode struct {
-	ID           string  `json:"id"`
-	Address      string  `json:"address"`
-	Label        string  `json:"label"`
-	Category     string  `json:"category"` // center | funder | inflow | outflow | entity | holder | lp | cex | burn
-	ClusterID    string  `json:"clusterId,omitempty"`
-	VolumeSOL    float64 `json:"volumeSol,omitempty"`
-	VolumeUSD    float64 `json:"volumeUsd,omitempty"`
-	PctSupply    float64 `json:"pctSupply,omitempty"`
-	TxCount      int     `json:"txCount,omitempty"`
-	BalanceHuman string  `json:"balanceHuman,omitempty"`
-	EntityType   string  `json:"entityType,omitempty"`
-	FundedBy     string  `json:"fundedBy,omitempty"`
+	ID           string   `json:"id"`
+	Address      string   `json:"address"`
+	Label        string   `json:"label"`
+	Tags         []string `json:"tags,omitempty"`
+	Category     string   `json:"category"` // center | funder | inflow | outflow | entity | holder | lp | cex | burn
+	ClusterID    string   `json:"clusterId,omitempty"`
+	VolumeSOL    float64  `json:"volumeSol,omitempty"`
+	VolumeUSD    float64  `json:"volumeUsd,omitempty"`
+	PctSupply    float64  `json:"pctSupply,omitempty"`
+	TxCount      int      `json:"txCount,omitempty"`
+	BalanceHuman string   `json:"balanceHuman,omitempty"`
+	EntityType   string   `json:"entityType,omitempty"`
+	FundedBy     string   `json:"fundedBy,omitempty"`
 }
 
 type OsintEdge struct {
@@ -400,6 +401,143 @@ func (s *Store) checkOSINTQuota(ctx context.Context) error {
 	return nil
 }
 
+type userAddrMeta struct {
+	label string
+	tags  []string
+}
+
+func mergeTagsUnique(base []string, extra ...string) []string {
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	var out []string
+	for _, raw := range append(append([]string(nil), base...), extra...) {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		k := strings.ToLower(clean)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+func (s *Store) buildUserAddressDirectory(ctx context.Context) map[string]userAddrMeta {
+	dir := map[string]userAddrMeta{}
+	add := func(addr, label string, tags ...string) {
+		k := strings.ToLower(strings.TrimSpace(addr))
+		if k == "" {
+			return
+		}
+		cur := dir[k]
+		if cur.label == "" && strings.TrimSpace(label) != "" {
+			cur.label = strings.TrimSpace(label)
+		}
+		cur.tags = mergeTagsUnique(cur.tags, tags...)
+		dir[k] = cur
+	}
+	if s == nil {
+		return dir
+	}
+	if svc, err := s.custodyBackend(); err == nil && svc != nil {
+		if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
+			for _, w := range wallets {
+				add(w.PublicKey, w.Name, "Own Wallet")
+			}
+		}
+		if evmWallets, eErr := svc.ListEVMWallets(ctx); eErr == nil {
+			for _, w := range evmWallets {
+				add(w.Address, w.Name, "Own Wallet")
+			}
+		}
+	}
+	if watched, err := s.ListWatchedWallets(ctx); err == nil {
+		for _, w := range watched {
+			tags := append([]string{"Watched"}, w.Tags...)
+			add(w.Address, w.Label, tags...)
+		}
+	}
+	s.pluginsMu.Lock()
+	_ = s.pluginsMu // noop guard order; address book has its own mutex
+	s.pluginsMu.Unlock()
+	addressBookMu.Lock()
+	if contacts, err := s.loadAddressBookLocked(); err == nil {
+		for _, c := range contacts {
+			tag := "Contact"
+			if strings.TrimSpace(c.Category) != "" {
+				tag = strings.Title(strings.TrimSpace(c.Category)) //nolint:staticcheck
+			}
+			add(c.Address, c.Label, tag)
+		}
+	}
+	addressBookMu.Unlock()
+	return dir
+}
+
+func (s *Store) enrichSleuthWithUserLabels(ctx context.Context, out *WalletSleuthResponse) {
+	if out == nil {
+		return
+	}
+	dir := s.buildUserAddressDirectory(ctx)
+	if len(dir) == 0 {
+		return
+	}
+	lookup := func(addr string) (userAddrMeta, bool) {
+		m, ok := dir[strings.ToLower(strings.TrimSpace(addr))]
+		return m, ok
+	}
+	if m, ok := lookup(out.Address); ok && m.label != "" {
+		out.Label = m.label
+	}
+	if out.Funder != nil {
+		if m, ok := lookup(out.Funder.Address); ok && m.label != "" {
+			out.Funder.Label = m.label
+		}
+	}
+	for i := range out.Nodes {
+		if m, ok := lookup(out.Nodes[i].Address); ok {
+			if m.label != "" {
+				out.Nodes[i].Label = m.label
+			}
+			if len(m.tags) > 0 {
+				out.Nodes[i].Tags = mergeTagsUnique(out.Nodes[i].Tags, m.tags...)
+			}
+		}
+	}
+	for i := range out.Activities {
+		if cp := out.Activities[i].Counterparty; cp != "" {
+			if m, ok := lookup(cp); ok && m.label != "" {
+				out.Activities[i].CounterpartyLabel = m.label
+			}
+		}
+	}
+}
+
+func (s *Store) enrichTokenMapWithUserLabels(ctx context.Context, out *TokenBubbleMapResponse) {
+	if out == nil {
+		return
+	}
+	dir := s.buildUserAddressDirectory(ctx)
+	if len(dir) == 0 {
+		return
+	}
+	if m, ok := dir[strings.ToLower(strings.TrimSpace(out.Mint))]; ok && m.label != "" && out.Name == "" {
+		out.Name = m.label
+	}
+	for i := range out.Nodes {
+		if m, ok := dir[strings.ToLower(strings.TrimSpace(out.Nodes[i].Address))]; ok {
+			if m.label != "" {
+				out.Nodes[i].Label = m.label
+			}
+			if len(m.tags) > 0 {
+				out.Nodes[i].Tags = mergeTagsUnique(out.Nodes[i].Tags, m.tags...)
+			}
+		}
+	}
+}
+
 func (s *Store) SleuthWallet(ctx context.Context, req WalletSleuthRequest) (WalletSleuthResponse, error) {
 	addr := strings.TrimSpace(req.Address)
 	if addr == "" {
@@ -443,6 +581,7 @@ func (s *Store) SleuthWallet(ctx context.Context, req WalletSleuthRequest) (Wall
 		if ok && time.Since(ent.fetchedAt) < osintCacheTTL {
 			out := ent.resp
 			out.Cached = true
+			s.enrichSleuthWithUserLabels(ctx, &out)
 			return out, nil
 		}
 	}
@@ -475,6 +614,7 @@ func (s *Store) SleuthWallet(ctx context.Context, req WalletSleuthRequest) (Wall
 	osintCacheMu.Lock()
 	osintSleuthCache[cacheKey] = osintSleuthCacheEnt{resp: out, fetchedAt: time.Now()}
 	osintCacheMu.Unlock()
+	s.enrichSleuthWithUserLabels(ctx, &out)
 	return out, nil
 }
 
@@ -1027,13 +1167,6 @@ func (s *Store) liveSleuthSolana(ctx context.Context, addr, cluster string) (Wal
 		})
 	}
 	out.CreditsUsed = credits
-	if c == "devnet" {
-		out.Note = "Devnet scan uses standard Solana RPC (Helius Wallet API covers Mainnet)."
-	} else if heliusKey == "" {
-		out.Note = "Showing RPC activity flow. Add a Helius RPC key in Solana RPC settings for CEX/DEX identity tags and Origin Funder."
-	} else if out.LimitedByPlan {
-		out.Note = "Helius free-tier key skips /funded-by and /batch-identity; upgrade Helius plan for automatic entity & funder attribution."
-	}
 	return out, nil
 }
 
@@ -1208,6 +1341,7 @@ func (s *Store) BuildTokenBubbleMap(ctx context.Context, req TokenBubbleMapReque
 		if ok && time.Since(ent.fetchedAt) < osintCacheTTL {
 			out := ent.resp
 			out.Cached = true
+			s.enrichTokenMapWithUserLabels(ctx, &out)
 			return out, nil
 		}
 	}
@@ -1231,6 +1365,7 @@ func (s *Store) BuildTokenBubbleMap(ctx context.Context, req TokenBubbleMapReque
 	osintCacheMu.Lock()
 	osintTokenMapCache[cacheKey] = osintTokenMapCacheEnt{resp: out, fetchedAt: time.Now()}
 	osintCacheMu.Unlock()
+	s.enrichTokenMapWithUserLabels(ctx, &out)
 	return out, nil
 }
 
@@ -1794,11 +1929,7 @@ func (s *Store) liveBuildTokenBubbleMap(ctx context.Context, mint, cluster, dept
 	out.CreditsUsed = credits
 	if rateLimitedHolders {
 		out.LimitedByPlan = true
-		out.Note = "Public Solana RPC rate-limited top-holder scans. Configure a Helius RPC key in Solana → Default RPC to unlock full holder bubble maps and insider clusters."
-	} else if heliusKey == "" {
-		out.Note = "Top holders fetched via Solana RPC. Add a Helius Paid key in Solana RPC settings to trace funded-by clusters and LP/CEX labels."
-	} else if out.LimitedByPlan {
-		out.Note = "Helius free-tier key skips /funded-by and /batch-identity clustering; upgrade Helius plan for automatic insider cluster links."
+		out.Note = "Top-holder distribution is temporarily unavailable; try again shortly."
 	}
 	return out, nil
 }

@@ -6,8 +6,13 @@ import (
 )
 
 const (
-	// DefaultSolanaPlatformFeeBps is Fased's transparent default Jupiter Swap v2 platform fee (0.20%).
-	DefaultSolanaPlatformFeeBps uint16 = 20
+	// DefaultSolanaPlatformFeeBps is Fased's transparent default Jupiter Swap v2 platform fee (0.50%).
+	// Plain wallet-to-wallet Send transfers are always 0 bps (network gas only).
+	DefaultSolanaPlatformFeeBps uint16 = 50
+	// DefaultPrivateSendFeeBps is Fased's RocketX PAL engine fee (0.35%).
+	DefaultPrivateSendFeeBps uint16 = 35
+	// DefaultBridgeFeeBps is Fased's cross-chain Relay/LI.FI integrator fee (0.25%).
+	DefaultBridgeFeeBps uint16 = 25
 	// MaxSolanaPlatformFeeBps is the hard wire-level ceiling on Jupiter platform fees (1.00%).
 	MaxSolanaPlatformFeeBps uint16 = 100
 

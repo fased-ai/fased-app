@@ -37,12 +37,12 @@ func TestWave6SolanaPlatformFeeAndAntiHijackWireValidation(t *testing.T) {
 
 	// Mainnet schedules across tiers.
 	std := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierStandard)
-	if !std.Enabled || std.FeeBps != 20 || std.FeeOwner != treasury || std.FeeAccount == "" {
+	if !std.Enabled || std.FeeBps != 50 || std.FeeOwner != treasury || std.FeeAccount == "" {
 		t.Fatalf("unexpected standard schedule: %+v", std)
 	}
 	staker := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierWensatStaker)
-	if !staker.Enabled || staker.FeeBps != 10 {
-		t.Fatalf("expected 50%% discount (10 bps) for wensat_staker, got %+v", staker)
+	if !staker.Enabled || staker.FeeBps != 25 {
+		t.Fatalf("expected 50%% discount (25 bps) for wensat_staker, got %+v", staker)
 	}
 	pro := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierFcodePro)
 	if pro.Enabled || pro.FeeBps != 0 {

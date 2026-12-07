@@ -102,6 +102,52 @@ func TestWave6OSINTSleuthBubbleMapAndQuotas(t *testing.T) {
 	}); uErr != nil {
 		t.Fatalf("UpsertServiceQuota stNoFix: %v", uErr)
 	}
+	// 5. Watchlist token mint + tags auto-enrich Investigate labels & tags
+	tokItem, addErr := st.AddWatchedWallet(ctx, WatchedWalletInput{
+		Chain:   "solana",
+		Kind:    "token",
+		Symbol:  "USDC",
+		Address: onchain.USDC,
+		Label:   "USD Coin Watch",
+		Tags:    []string{"Core", "Stable"},
+	})
+	if addErr != nil || tokItem.Kind != "token" || tokItem.Symbol != "USDC" || len(tokItem.Tags) != 2 {
+		t.Fatalf("AddWatchedWallet(token) failed: item=%+v err=%v", tokItem, addErr)
+	}
+	patched, pErr := st.UpdateWatchedWallet(ctx, tokItem.ID, WatchedWalletPatch{
+		Tags: &[]string{"Whale", "Stable"},
+	})
+	if pErr != nil || len(patched.Tags) != 2 || patched.Tags[0] != "Whale" {
+		t.Fatalf("UpdateWatchedWallet(tags) failed: item=%+v err=%v", patched, pErr)
+	}
+	if chk, cErr := st.CheckWatchedWallets(ctx, []string{tokItem.ID}); cErr != nil || chk.Checked != 1 {
+		t.Fatalf("CheckWatchedWallets(token) failed: chk=%+v err=%v", chk, cErr)
+	}
+	_, _ = st.AddWatchedWallet(ctx, WatchedWalletInput{
+		Chain:   "solana",
+		Kind:    "wallet",
+		Address: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+		Label:   "My Sniper Buddy",
+		Tags:    []string{"Smart Money", "Sniper"},
+	})
+	slEnriched, eErr := st.SleuthWallet(ctx, WalletSleuthRequest{
+		Address: "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp",
+		Chain:   "solana",
+		Cluster: "mainnet-beta",
+	})
+	if eErr != nil {
+		t.Fatalf("enriched SleuthWallet: %v", eErr)
+	}
+	foundTag := false
+	for _, n := range slEnriched.Nodes {
+		if n.Address == "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" && n.Label == "My Sniper Buddy" && len(n.Tags) >= 2 {
+			foundTag = true
+		}
+	}
+	if !foundTag {
+		t.Fatalf("expected SleuthWallet node auto-labeled from Watchlist tags, got nodes=%+v", slEnriched.Nodes)
+	}
+
 	if _, bErr := stNoFix.BuildTokenBubbleMap(ctx, TokenBubbleMapRequest{Mint: onchain.USDC}); bErr == nil {
 		t.Fatalf("expected paused osint engine to block BuildTokenBubbleMap")
 	}

@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Pickaxe,
   ShieldCheck,
+  Trash2,
   TrendingUp,
 } from "../../icons";
 import {
@@ -55,6 +56,7 @@ export function WalletOverviewTab({
   onQuickSwapToken,
   onQuickTradeToken,
   onInspectTokenMint,
+  onReclaimRent,
 }: {
   wallet: SolanaWallet;
   balance?: WalletBalanceResult;
@@ -72,6 +74,7 @@ export function WalletOverviewTab({
   onQuickSwapToken: (mint: string) => void;
   onQuickTradeToken?: (mint: string, symbol: string) => void;
   onInspectTokenMint?: (mint: string) => void;
+  onReclaimRent?: () => Promise<void>;
 }) {
   const [connDraft, setConnDraft] = useState<WalletConnections>(
     wallet.connections,
@@ -156,11 +159,27 @@ export function WalletOverviewTab({
             <h3>{t("Tokens")}</h3>
             <span className="f-pill">{tokens.length + 1}</span>
           </div>
-          {balance && (
-            <span className="wt-wmeta-note f-mono">
-              {`${balance.latencyMs} ms`}
-            </span>
-          )}
+          <div className="wt-whero-actions">
+            {onReclaimRent && !isWatch && !isVault && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                data-tooltip={t(
+                  "Close empty SPL token accounts to recover ~0.002 SOL rent",
+                )}
+                onClick={() => void onReclaimRent()}
+              >
+                <Trash2 size={12} aria-hidden="true" />
+                <span>{t("Reclaim Rent")}</span>
+              </button>
+            )}
+            {balance && (
+              <span className="wt-wmeta-note f-mono">
+                {`${balance.latencyMs} ms`}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="wt-woverview-kpis">

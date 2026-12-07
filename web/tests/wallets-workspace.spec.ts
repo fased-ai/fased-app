@@ -855,7 +855,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "Trade-only Exchange API Keys",
     );
 
-    // Dedicated 5th tab Usage & APIs consolidates Helius billing, per-engine quotas, Jupiter/RocketX keys & Service Quotas.
+    // Dedicated 5th tab Usage & APIs focuses strictly on Helius billing & RPC Quotas (no RocketX/Jupiter user API key forms).
     await walletsSubbar.getByRole("tab", { name: "Usage & APIs" }).click();
     await expect(page.getByLabel("Usage & APIs")).toContainText(
       "Helius Billing & Credits Sync",
@@ -863,11 +863,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.getByLabel("Usage & APIs")).toContainText(
       "Per-Engine Solana RPC Quotas",
     );
-    await expect(page.getByLabel("Usage & APIs")).toContainText(
-      "OSINT / Sleuth",
+    await expect(page.getByLabel("Usage & APIs")).toContainText("Investigate");
+    await expect(page.getByLabel("Usage & APIs")).toContainText("RPC Quotas");
+    await expect(page.getByLabel("Usage & APIs")).not.toContainText(
+      "RocketX API key",
     );
-    await expect(page.getByLabel("Usage & APIs")).toContainText(
-      "RPC & Routing Quotas",
+    await expect(page.getByLabel("Usage & APIs")).not.toContainText(
+      "Jupiter Swap API",
     );
 
     // Bottom Signer status indicator reflects live ready Custody V2 signer (never Read-only).
@@ -980,7 +982,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-watch-table-wrap")).toBeVisible();
 
     // Wave 6 OSINT: clicking a watched wallet opens Wallet Sleuth Bubble Flow & Activity,
-    // and Token Bubble Map inspects holder clusters cleanly inside Investigate.
+    // Token Bubble Map saves tokens & tags to Watchlist cleanly, and Dust filters work live.
     await page
       .locator(".wt-watch-table-wrap")
       .getByRole("button", { name: "Sleuth Whale Sol", exact: true })
@@ -992,11 +994,16 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "Received 85.0000 SOL",
     );
     await expect(
-      page.locator("svg.wt-bubble-svg circle").first(),
+      page.locator("svg.wt-bubble-svg circle.wt-bubble-disc").first(),
     ).toBeVisible();
     await expect(page.locator(".wt-osint-root")).toContainText(
       "On-Chain Activity",
     );
+    await expect(page.locator(".wt-osint-root")).not.toContainText("Credits");
+    await expect(page.locator(".wt-osint-root")).not.toContainText("Devnet");
+    await page
+      .getByRole("button", { name: "Hide dust (< 0.05 SOL)", exact: true })
+      .click();
 
     await page
       .getByLabel("Address or token mint")
@@ -1009,7 +1016,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     );
     await expect(page.locator(".wt-osint-root")).toContainText("Raydium AMM");
     await expect(
-      page.locator("svg.wt-bubble-svg circle").first(),
+      page.locator("svg.wt-bubble-svg circle.wt-bubble-disc").first(),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Watch Token", exact: true })
+      .click();
+    await expect(
+      page.getByRole("button", { name: "Watching", exact: true }),
     ).toBeVisible();
     await page
       .locator(".wt-osint-root")
@@ -1026,6 +1039,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(
       walletsSubbar.getByRole("tab", { name: /^Solana / }),
     ).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.getByRole("button", { name: "Reclaim Rent", exact: true }).first(),
+    ).toBeVisible();
 
     // Zero horizontal overflow across 3-column desktop viewport.
     const overflow = await page.evaluate(
