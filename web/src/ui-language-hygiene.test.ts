@@ -113,7 +113,7 @@ describe("UI translation catalog hygiene", () => {
       "components/AgentRulesMemoryPanel.tsx",
       "components/AgentUsagePanel.tsx",
       "components/ApplicationUpdatesPanel.tsx",
-      "components/CloudSettingsPanel.tsx",
+      "components/LocalMcpAccessSection.tsx",
       "components/CoreGate.tsx",
       "components/ErrorBoundary.tsx",
       "components/InstanceConnection.tsx",

@@ -22,7 +22,6 @@ import {
   RefreshCw,
   Server,
   SlidersHorizontal,
-  Sparkles,
 } from "../icons";
 import { AppearanceSettings, useUI } from "../ui-preferences";
 import { resolveMcpDisplayOrigin } from "../desktop-runtime";
@@ -49,9 +48,9 @@ const ApplicationUpdatesPanel = lazy(() =>
     default: m.ApplicationUpdatesPanel,
   })),
 );
-const CloudSettingsPanel = lazy(() =>
-  import("./CloudSettingsPanel").then((m) => ({
-    default: m.CloudSettingsPanel,
+const LocalMcpAccessSection = lazy(() =>
+  import("./LocalMcpAccessSection").then((m) => ({
+    default: m.LocalMcpAccessSection,
   })),
 );
 const ConnectAgentModal = lazy(() =>
@@ -105,7 +104,6 @@ const SETTINGS_TABS: {
   { id: "providers", label: "AI Providers", icon: Plug, readyOnly: true },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "data", label: "Data & Feeds", icon: Database, readyOnly: true },
-  { id: "cloud", label: "Cloud & API", icon: Sparkles, readyOnly: true },
   { id: "notifications", label: "Notifications", icon: Bell, readyOnly: true },
   { id: "instance", label: "Connection", icon: Server },
   { id: "updates", label: "Updates", icon: RefreshCw },
@@ -435,35 +433,6 @@ export function SettingsModal() {
                 {core.mode === "ready" && (
                   <PasskeysSettingsSection core={core} t={t} />
                 )}
-                <div
-                  className="settings-modal-card"
-                  data-testid="privacy-zero-telemetry-card"
-                >
-                  <div className="settings-modal-row">
-                    <strong>{t("Privacy & Zero Telemetry")}</strong>
-                    <span className="pill">{t("Local-first")}</span>
-                  </div>
-                  <dl className="settings-detail-kv">
-                    <div>
-                      <dt>{t("Background telemetry")}</dt>
-                      <dd className="mono">{t("Off (0 beacons)")}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("Market & task storage")}</dt>
-                      <dd className="mono">{t("Local SQLite only")}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("Wallet custody")}</dt>
-                      <dd className="mono">
-                        {t("Isolated signer & OS keychain")}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{t("Cloud & News relays")}</dt>
-                      <dd className="mono">{t("Opt-in only")}</dd>
-                    </div>
-                  </dl>
-                </div>
               </>
             )}
 
@@ -508,6 +477,7 @@ export function SettingsModal() {
                 ) : (
                   <p role="status">{t("Loading")}</p>
                 )}
+                <LocalMcpAccessSection core={core} />
               </>
             )}
 
@@ -516,10 +486,6 @@ export function SettingsModal() {
                 <DataPluginsPanel />
                 <ServiceQuotasSection core={core} category="data_api" t={t} />
               </>
-            )}
-
-            {activeTab === "cloud" && core.mode === "ready" && (
-              <CloudSettingsPanel core={core} />
             )}
 
             {activeTab === "instance" && (
