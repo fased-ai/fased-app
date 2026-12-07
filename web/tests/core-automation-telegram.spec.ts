@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, and Dark/Light AA contrast", async ({
   page,
@@ -159,6 +159,8 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
   };
 
   let dialog = await openNotificationsTab();
+  await expect(dialog.getByTestId("notifications-global-card")).toBeVisible();
+  await expect(dialog.getByTestId("notifications-engines-card")).toBeVisible();
   const tgCard = dialog.getByTestId("telegram-card");
   await expect(tgCard).toBeVisible();
 

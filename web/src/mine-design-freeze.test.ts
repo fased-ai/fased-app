@@ -1572,10 +1572,14 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(shareSrc).toContain("Mine Bitcoin & Satcoin every 10 minutes.");
     expect(assetsSrc).toContain("curvePoints: curvePoints.length >= 2");
     expect(techSrc).toContain("Array.isArray(rawBars)");
+    const inboxSrc = readFileSync(
+      new URL("./components/NotificationInboxPopover.tsx", import.meta.url),
+      "utf8",
+    );
     expect(compSrc).toContain("Swap on Jupiter");
     expect(compSrc).toContain("Graduating LP liquidity");
     expect(wsSrc).toContain("Position live · Round #");
-    expect(wsSrc).toContain("wrx-ap-item is-");
+    expect(inboxSrc).toContain("f-inbox-item");
     expect(wsSrc).toContain("Layout reset to Standard");
     expect(wsSrc).toContain("Full settlement rules");
     expect(wsSrc).toContain("10m · 5 ranges (60s commit cutoff)");

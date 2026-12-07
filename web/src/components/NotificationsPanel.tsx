@@ -22,12 +22,28 @@ import {
   setOSNotificationsEnabled,
   type OSNotificationPermission,
 } from "../os-notifications";
+import { ENGINE_NOTIFICATION_CATALOG } from "../notifications";
+import type { NotificationSource, NotificationStyle } from "../automation";
+import { playTradingSound } from "../notifications-audio";
+import {
+  Bell,
+  ChevronDown,
+  ChevronRight,
+  Monitor,
+  Send,
+  Volume2,
+  Webhook,
+} from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 
 export function NotificationsPanel() {
   const { t } = useUI();
-  const { core } = useWorkspace();
+  const { core, notificationPrefs, updateNotificationPrefs, pushNotification } =
+    useWorkspace();
+
+  const [expandedEngine, setExpandedEngine] =
+    useState<NotificationSource | null>(null);
 
   const [tg, setTg] = useState<TelegramConfigView | null>(null);
   const [tgEnabled, setTgEnabled] = useState(false);
@@ -224,8 +240,359 @@ export function NotificationsPanel() {
     );
   }
 
+  function handleTestEngine(src: NotificationSource) {
+    const label =
+      ENGINE_NOTIFICATION_CATALOG.find((e) => e.id === src)?.label ?? src;
+    pushNotification({
+      source: src,
+      tone: src === "news" || src === "wallets" ? "warn" : "info",
+      title: `${t(label)} · ${t("Test notification")}`,
+      detail: `${t("Style")}: ${notificationPrefs.engines[src].style}`,
+      actionRoute:
+        src === "wallets"
+          ? "wallets/overview"
+          : src === "system"
+            ? undefined
+            : src,
+      actionLabel: t("Open"),
+      sound: notificationPrefs.engines[src].channels.sound ? "fill" : undefined,
+      record: false,
+    });
+  }
+
   return (
     <>
+      <div
+        className="settings-modal-card"
+        data-testid="notifications-global-card"
+      >
+        <div className="settings-modal-row">
+          <strong>{t("Global alert controls")}</strong>
+          <label className="settings-checkbox-label">
+            <input
+              type="checkbox"
+              checked={notificationPrefs.dnd}
+              onChange={(e) =>
+                void updateNotificationPrefs({
+                  ...notificationPrefs,
+                  dnd: e.target.checked,
+                })
+              }
+            />
+            {t("Do not disturb")}
+          </label>
+        </div>
+
+        <div className="f-ntf-global-grid">
+          <div className="settings-field">
+            <span>{t("Sound mode")}</span>
+            <div className="settings-mcp-form-actions">
+              {(
+                [
+                  ["all", "All cues"],
+                  ["important", "Key alerts"],
+                  ["muted", "Muted"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={
+                    notificationPrefs.soundMode === mode
+                      ? "primary"
+                      : "secondary"
+                  }
+                  onClick={() => {
+                    void updateNotificationPrefs({
+                      ...notificationPrefs,
+                      soundMode: mode,
+                    });
+                    if (mode !== "muted") {
+                      playTradingSound("fill", mode, { force: true });
+                    }
+                  }}
+                >
+                  {t(label)}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="secondary"
+                onClick={() =>
+                  playTradingSound(
+                    "win",
+                    notificationPrefs.soundMode === "muted"
+                      ? "all"
+                      : notificationPrefs.soundMode,
+                    { force: true },
+                  )
+                }
+              >
+                {t("Test chime")}
+              </button>
+            </div>
+          </div>
+
+          <label className="settings-field">
+            <span>{t("Max simultaneous toasts")}</span>
+            <select
+              aria-label={t("Max simultaneous toasts")}
+              value={String(notificationPrefs.maxVisibleToasts)}
+              onChange={(e) =>
+                void updateNotificationPrefs({
+                  ...notificationPrefs,
+                  maxVisibleToasts: Number(e.target.value) || 4,
+                })
+              }
+            >
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </label>
+
+          <label className="settings-field">
+            <span>{t("Auto-dismiss")}</span>
+            <select
+              aria-label={t("Auto-dismiss")}
+              value={notificationPrefs.dismissPreset}
+              onChange={(e) =>
+                void updateNotificationPrefs({
+                  ...notificationPrefs,
+                  dismissPreset: e.target
+                    .value as typeof notificationPrefs.dismissPreset,
+                })
+              }
+            >
+              <option value="short">{t("Short")}</option>
+              <option value="normal">{t("Normal")}</option>
+              <option value="long">{t("Long")}</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div
+        className="settings-modal-card"
+        data-testid="notifications-engines-card"
+      >
+        <div className="settings-modal-row">
+          <strong>{t("Engines & services")}</strong>
+          <span className="pill">
+            {`${Object.values(notificationPrefs.engines).filter((e) => e.enabled).length} / ${ENGINE_NOTIFICATION_CATALOG.length}`}
+          </span>
+        </div>
+
+        <div className="f-ntf-engine-list">
+          {ENGINE_NOTIFICATION_CATALOG.map((meta) => {
+            const pref = notificationPrefs.engines[meta.id];
+            const isExpanded = expandedEngine === meta.id;
+            const channelDefs = [
+              {
+                key: "inApp" as const,
+                label: t("In-app overlay"),
+                icon: Bell,
+              },
+              {
+                key: "sound" as const,
+                label: t("Sound"),
+                icon: Volume2,
+              },
+              {
+                key: "osPush" as const,
+                label: t("Browser notifications"),
+                icon: Monitor,
+              },
+              {
+                key: "telegram" as const,
+                label: t("Telegram"),
+                icon: Send,
+              },
+              {
+                key: "webhook" as const,
+                label: t("Webhook"),
+                icon: Webhook,
+              },
+            ];
+            return (
+              <div
+                key={meta.id}
+                className="f-ntf-engine-item"
+                data-testid={`engine-notify-${meta.id}`}
+              >
+                <div className="f-ntf-engine-row">
+                  <div className="f-ntf-engine-lead">
+                    <label className="settings-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={pref.enabled}
+                        onChange={(e) =>
+                          void updateNotificationPrefs({
+                            ...notificationPrefs,
+                            engines: {
+                              ...notificationPrefs.engines,
+                              [meta.id]: {
+                                ...pref,
+                                enabled: e.target.checked,
+                              },
+                            },
+                          })
+                        }
+                      />
+                      <strong>{t(meta.label)}</strong>
+                    </label>
+                  </div>
+
+                  <div className="f-ntf-engine-controls">
+                    <select
+                      className="f-ntf-style-select"
+                      aria-label={`${t(meta.label)} ${t("Alert style")}`}
+                      value={pref.style}
+                      disabled={!pref.enabled}
+                      onChange={(e) =>
+                        void updateNotificationPrefs({
+                          ...notificationPrefs,
+                          engines: {
+                            ...notificationPrefs.engines,
+                            [meta.id]: {
+                              ...pref,
+                              style: e.target.value as NotificationStyle,
+                            },
+                          },
+                        })
+                      }
+                    >
+                      <option value="toast">{t("Toast")}</option>
+                      <option value="ticker">{t("Top ticker")}</option>
+                      <option value="pill">{t("Compact pill")}</option>
+                      <option value="action_card">{t("Action card")}</option>
+                      <option value="banner">{t("Banner")}</option>
+                      <option value="inbox">{t("Inbox only")}</option>
+                      <option value="off">{t("Off")}</option>
+                    </select>
+
+                    <div className="f-ntf-ch-group" role="group">
+                      {channelDefs.map((ch) => {
+                        const Icon = ch.icon;
+                        const active = pref.channels[ch.key];
+                        return (
+                          <button
+                            key={ch.key}
+                            type="button"
+                            className="f-ntf-ch-btn"
+                            disabled={!pref.enabled}
+                            aria-pressed={active}
+                            aria-label={`${t(meta.label)} · ${ch.label}`}
+                            title={ch.label}
+                            onClick={() =>
+                              void updateNotificationPrefs({
+                                ...notificationPrefs,
+                                engines: {
+                                  ...notificationPrefs.engines,
+                                  [meta.id]: {
+                                    ...pref,
+                                    channels: {
+                                      ...pref.channels,
+                                      [ch.key]: !active,
+                                    },
+                                  },
+                                },
+                              })
+                            }
+                          >
+                            <Icon size={13} aria-hidden="true" />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={!pref.enabled}
+                      onClick={() => handleTestEngine(meta.id)}
+                    >
+                      {t("Test")}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      aria-expanded={isExpanded}
+                      aria-label={`${t(meta.label)} ${t("Event filters")}`}
+                      onClick={() =>
+                        setExpandedEngine(isExpanded ? null : meta.id)
+                      }
+                    >
+                      {isExpanded ? (
+                        <ChevronDown size={14} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="f-ntf-events-grid">
+                    {meta.events.map((ev) => (
+                      <label key={ev.key} className="settings-checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={pref.events[ev.key] !== false}
+                          disabled={!pref.enabled}
+                          onChange={(e) =>
+                            void updateNotificationPrefs({
+                              ...notificationPrefs,
+                              engines: {
+                                ...notificationPrefs.engines,
+                                [meta.id]: {
+                                  ...pref,
+                                  events: {
+                                    ...pref.events,
+                                    [ev.key]: e.target.checked,
+                                  },
+                                },
+                              },
+                            })
+                          }
+                        />
+                        {t(ev.label)}
+                      </label>
+                    ))}
+                    {meta.id === "news" && (
+                      <label className="settings-checkbox-label">
+                        <span>{t("Min urgency")}</span>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0"
+                          max="1"
+                          style={{ width: 68 }}
+                          value={String(pref.minUrgency ?? 0.75)}
+                          onChange={(e) =>
+                            void updateNotificationPrefs({
+                              ...notificationPrefs,
+                              engines: {
+                                ...notificationPrefs.engines,
+                                news: {
+                                  ...pref,
+                                  minUrgency: Number(e.target.value) || 0,
+                                },
+                              },
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="settings-modal-card" data-testid="telegram-card">
         <div className="settings-modal-row">
           <strong>{t("Telegram bot")}</strong>
@@ -509,6 +876,19 @@ export function NotificationsPanel() {
               }
             />
             {t("Browser notifications")}
+          </label>
+          <label className="settings-checkbox-label">
+            <input
+              type="checkbox"
+              checked={notificationPrefs.osPushOnlyWhenHidden}
+              onChange={(e) =>
+                void updateNotificationPrefs({
+                  ...notificationPrefs,
+                  osPushOnlyWhenHidden: e.target.checked,
+                })
+              }
+            />
+            {t("Only when unfocused")}
           </label>
           <button
             type="button"

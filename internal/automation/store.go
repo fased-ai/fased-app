@@ -186,12 +186,62 @@ CREATE TABLE IF NOT EXISTS kv_secrets(
 		_ = db.Close()
 		return nil, err
 	}
+	if err := ensureNotificationColumns(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &store{
 		dir: dir,
 		key: key,
 		db:  db,
 		now: nowFn,
 	}, nil
+}
+
+func ensureNotificationColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(notifications)`)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if sErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); sErr == nil {
+			existing[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	_ = rows.Close()
+
+	addCols := []string{
+		"source",
+		"category",
+		"tone",
+		"sound",
+		"event_key",
+		"tx_signature",
+		"action_route",
+		"action_label",
+		"dedupe_key",
+	}
+	for _, col := range addCols {
+		if existing[col] {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE notifications ADD COLUMN %s TEXT NOT NULL DEFAULT ''`, col)); err != nil {
+			return err
+		}
+	}
+	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_notifications_source ON notifications(source, created_at DESC)`); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_notifications_dedupe ON notifications(dedupe_key, created_at DESC)`); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (st *store) close() error {
@@ -427,7 +477,36 @@ func (st *store) deleteTrigger(ctx context.Context, id string) (bool, error) {
 	return n > 0, nil
 }
 
-func (st *store) insertNotification(ctx context.Context, n Notification) (Notification, error) {
+func clampText(raw string, max int) string {
+	trimmed := strings.TrimSpace(raw)
+	if max <= 0 || len(trimmed) <= max {
+		return trimmed
+	}
+	return trimmed[:max]
+}
+
+const notificationColumnsSQL = `id, trigger_id, trigger_name, source, category, kind, severity, tone, sound, event_key, title, body, ticker, venue, tx_signature, action_route, action_label, dedupe_key, urgency, is_read, untrusted, metadata_json, delivery_status, created_at`
+
+func scanNotificationRow(scanner interface{ Scan(dest ...any) error }) (Notification, error) {
+	var n Notification
+	var readInt, untrustedInt int
+	err := scanner.Scan(
+		&n.ID, &n.TriggerID, &n.TriggerName, &n.Source, &n.Category, &n.Kind, &n.Severity, &n.Tone,
+		&n.Sound, &n.EventKey, &n.Title, &n.Body, &n.Ticker, &n.Venue, &n.TxSignature,
+		&n.ActionRoute, &n.ActionLabel, &n.DedupeKey, &n.Urgency, &readInt, &untrustedInt,
+		&n.MetadataJSON, &n.DeliveryStatus, &n.CreatedAt,
+	)
+	if err != nil {
+		return Notification{}, err
+	}
+	n.Source = InferNotificationSource(n.Source, n.Kind)
+	n.Tone = NormalizeNotificationTone(n.Tone, n.Severity)
+	n.Read = readInt != 0
+	n.Untrusted = untrustedInt != 0
+	return n, nil
+}
+
+func (st *store) insertNotification(ctx context.Context, n Notification) (Notification, bool, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
@@ -436,12 +515,27 @@ func (st *store) insertNotification(ctx context.Context, n Notification) (Notifi
 		_, _ = rand.Read(buf)
 		n.ID = fmt.Sprintf("ntf-%d-%x", st.now().UTC().UnixMilli(), buf[:4])
 	}
-	if n.Severity == "" {
+	n.Severity = strings.ToLower(strings.TrimSpace(n.Severity))
+	if !validSeverities[n.Severity] {
 		n.Severity = SeverityInfo
 	}
+	n.Kind = clampText(n.Kind, 64)
 	if n.Kind == "" {
 		n.Kind = "system"
 	}
+	n.Source = InferNotificationSource(n.Source, n.Kind)
+	n.Category = clampText(n.Category, 48)
+	n.Tone = NormalizeNotificationTone(n.Tone, n.Severity)
+	n.Sound = clampText(strings.ToLower(n.Sound), 24)
+	n.EventKey = clampText(strings.ToLower(n.EventKey), 48)
+	n.Title = clampText(n.Title, 180)
+	n.Body = clampText(n.Body, 800)
+	n.Ticker = clampText(n.Ticker, 32)
+	n.Venue = clampText(n.Venue, 48)
+	n.TxSignature = clampText(n.TxSignature, 128)
+	n.ActionRoute = clampText(n.ActionRoute, 128)
+	n.ActionLabel = clampText(n.ActionLabel, 48)
+	n.DedupeKey = clampText(n.DedupeKey, 160)
 	if n.MetadataJSON == "" {
 		n.MetadataJSON = "{}"
 	}
@@ -449,21 +543,36 @@ func (st *store) insertNotification(ctx context.Context, n Notification) (Notifi
 		n.CreatedAt = st.now().UTC().Unix()
 	}
 
+	if n.DedupeKey != "" {
+		cutoff := n.CreatedAt - 120
+		if strings.HasPrefix(n.DedupeKey, "system:update:") {
+			cutoff = 0
+		}
+		row := st.db.QueryRowContext(ctx,
+			fmt.Sprintf(`SELECT %s FROM notifications WHERE dedupe_key=? AND created_at >= ? ORDER BY created_at DESC LIMIT 1`, notificationColumnsSQL),
+			n.DedupeKey, cutoff,
+		)
+		if existing, dErr := scanNotificationRow(row); dErr == nil && existing.ID != "" {
+			return existing, true, nil
+		}
+	}
+
 	_, err := st.db.ExecContext(ctx,
-		`INSERT INTO notifications(id, trigger_id, trigger_name, kind, severity, title, body, ticker, venue, urgency, is_read, untrusted, metadata_json, delivery_status, created_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		n.ID, n.TriggerID, n.TriggerName, n.Kind, n.Severity, n.Title, n.Body,
-		n.Ticker, n.Venue, n.Urgency, boolToInt(n.Read), boolToInt(n.Untrusted),
+		`INSERT INTO notifications(id, trigger_id, trigger_name, source, category, kind, severity, tone, sound, event_key, title, body, ticker, venue, tx_signature, action_route, action_label, dedupe_key, urgency, is_read, untrusted, metadata_json, delivery_status, created_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		n.ID, n.TriggerID, n.TriggerName, n.Source, n.Category, n.Kind, n.Severity, n.Tone,
+		n.Sound, n.EventKey, n.Title, n.Body, n.Ticker, n.Venue, n.TxSignature,
+		n.ActionRoute, n.ActionLabel, n.DedupeKey, n.Urgency, boolToInt(n.Read), boolToInt(n.Untrusted),
 		n.MetadataJSON, n.DeliveryStatus, n.CreatedAt,
 	)
 	if err != nil {
-		return Notification{}, err
+		return Notification{}, false, err
 	}
 	_, _ = st.db.ExecContext(ctx,
 		`DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY created_at DESC, id DESC LIMIT ?)`,
 		maxNotificationsRetained,
 	)
-	return n, nil
+	return n, false, nil
 }
 
 func (st *store) updateNotificationDelivery(ctx context.Context, id, status string) error {
@@ -493,14 +602,20 @@ func (st *store) listNotifications(ctx context.Context, filter NotificationFilte
 		where = append(where, "severity = ?")
 		args = append(args, sev)
 	}
+	if src := strings.ToLower(strings.TrimSpace(filter.Source)); src != "" {
+		if !validSources[src] {
+			return NotificationList{}, fmt.Errorf("unsupported source filter %q", filter.Source)
+		}
+		where = append(where, "source = ?")
+		args = append(args, src)
+	}
 	whereClause := ""
 	if len(where) > 0 {
 		whereClause = "WHERE " + strings.Join(where, " AND ")
 	}
 	query := fmt.Sprintf(
-		`SELECT id, trigger_id, trigger_name, kind, severity, title, body, ticker, venue, urgency, is_read, untrusted, metadata_json, delivery_status, created_at
-		 FROM notifications %s ORDER BY created_at DESC, id DESC LIMIT ?`,
-		whereClause,
+		`SELECT %s FROM notifications %s ORDER BY created_at DESC, id DESC LIMIT ?`,
+		notificationColumnsSQL, whereClause,
 	)
 	args = append(args, limit)
 	rows, err := st.db.QueryContext(ctx, query, args...)
@@ -511,17 +626,10 @@ func (st *store) listNotifications(ctx context.Context, filter NotificationFilte
 
 	items := []Notification{}
 	for rows.Next() {
-		var n Notification
-		var readInt, untrustedInt int
-		if err := rows.Scan(
-			&n.ID, &n.TriggerID, &n.TriggerName, &n.Kind, &n.Severity, &n.Title, &n.Body,
-			&n.Ticker, &n.Venue, &n.Urgency, &readInt, &untrustedInt,
-			&n.MetadataJSON, &n.DeliveryStatus, &n.CreatedAt,
-		); err != nil {
-			return NotificationList{}, err
+		n, sErr := scanNotificationRow(rows)
+		if sErr != nil {
+			return NotificationList{}, sErr
 		}
-		n.Read = readInt != 0
-		n.Untrusted = untrustedInt != 0
 		items = append(items, n)
 	}
 	if err := rows.Err(); err != nil {
@@ -536,6 +644,27 @@ func (st *store) listNotifications(ctx context.Context, filter NotificationFilte
 		UnreadCount:   unread,
 		Total:         total,
 	}, nil
+}
+
+func (st *store) clearNotifications(ctx context.Context, source string) (int, error) {
+	src := strings.ToLower(strings.TrimSpace(source))
+	if src != "" && !validSources[src] {
+		return 0, fmt.Errorf("unsupported source filter %q", source)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var res sql.Result
+	var err error
+	if src == "" {
+		res, err = st.db.ExecContext(ctx, `DELETE FROM notifications`)
+	} else {
+		res, err = st.db.ExecContext(ctx, `DELETE FROM notifications WHERE source=?`, src)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 func (st *store) markNotificationsRead(ctx context.Context, id string, all bool) (int, error) {

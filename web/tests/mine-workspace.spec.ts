@@ -212,11 +212,20 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     page.locator(".wrx-toast-stack .wrx-stack-toast").first(),
   ).toBeVisible();
 
-  // Verify Stage 1 Bell Alerts popover & Display popover open cleanly
-  await page.getByRole("button", { name: "Mining alerts history" }).click();
+  // Verify unified Top-Bar Notification Bell replaces internal Mine Bell and surfaces the Mine alert
   await expect(
-    page.getByRole("dialog", { name: "Mining alerts history" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Mining alerts history" }),
+  ).toHaveCount(0);
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+  }
+  await page.getByRole("button", { name: /^Notifications,/ }).click();
+  const inboxDialog = page.getByRole("dialog", { name: "Notification inbox" });
+  await expect(inboxDialog).toBeVisible();
+  await expect(inboxDialog).toContainText(/Entered Rounds|0\.2 SOL/i);
+  await page.keyboard.press("Escape");
+  await expect(inboxDialog).toHaveCount(0);
+
   await page.getByRole("button", { name: "Terminal display settings" }).click();
   await expect(
     page.getByRole("dialog", { name: "Terminal display settings" }),

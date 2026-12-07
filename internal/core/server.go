@@ -526,6 +526,13 @@ func (s *Server) startAgentTasks() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer recoverBackgroundPanic("notifications-bridge")
+		s.Store.runNotificationsBridge(ctx)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
 		defer recoverBackgroundPanic("sqlite-wal-checkpoint")
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()

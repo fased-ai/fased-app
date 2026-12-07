@@ -1,4 +1,11 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ShellFooterVersion } from "./components/ShellFooterVersion";
 import { ShellNavigation } from "./components/ShellNavigation";
 import { StatusDotRail, type StatusDotItem } from "./components/StatusDotRail";
@@ -10,6 +17,7 @@ import {
   WorkspaceProvider,
 } from "./workspace";
 import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
+import { NotificationViewport } from "./components/NotificationViewport";
 import { CoreProvider } from "./core";
 import { CoreGate } from "./components/CoreGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -72,21 +80,51 @@ function WorkspaceToast() {
 
 function WorkspaceShell() {
   const { t, resolvedTheme } = useUI();
-  const { core, section, openSettingsModal } = useWorkspace();
+  const { core, section, openSettingsModal, pushNotification } = useWorkspace();
   const { setLeftEl, setRightEl } = useWorkspaceTelemetrySlots();
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
   );
+  const wasOnlineRef = useRef(online);
   useEffect(() => {
-    const onOnline = () => setOnline(true);
-    const onOffline = () => setOnline(false);
+    const onOnline = () => {
+      setOnline(true);
+      if (!wasOnlineRef.current) {
+        wasOnlineRef.current = true;
+        pushNotification({
+          source: "system",
+          eventKey: "connection",
+          tone: "success",
+          title: t("Connection restored"),
+          durationMs: 4000,
+          record: false,
+          dedupeKey: "system:net:online",
+        });
+      }
+    };
+    const onOffline = () => {
+      setOnline(false);
+      if (wasOnlineRef.current) {
+        wasOnlineRef.current = false;
+        pushNotification({
+          source: "system",
+          eventKey: "connection",
+          severity: "critical",
+          tone: "error",
+          title: t("Offline"),
+          detail: t("Check your network connection."),
+          dedupeKey: "system:net:offline",
+          record: false,
+        });
+      }
+    };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, []);
+  }, [pushNotification, t]);
   useEffect(() => {
     const labels: Record<string, string> = {
       overview: t("Dashboard"),
@@ -244,6 +282,7 @@ function WorkspaceShell() {
       <LocalizedErrorBoundary key="err-dialogs">
         <WorkspaceDialogs />
       </LocalizedErrorBoundary>
+      <NotificationViewport />
       <WorkspaceToast />
     </>
   );

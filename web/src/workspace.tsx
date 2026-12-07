@@ -13,9 +13,15 @@ import { useCore } from "./core";
 import { AIConnectionProvider } from "./ai-connection";
 import { useAgentProfilesV2 } from "./agents/useAgentProfilesV2";
 import {
+  clearNotifications,
+  createNotification,
+  getNotificationPreferences,
   listNotifications,
   markNotificationsRead,
+  saveNotificationPreferences,
   type NotificationItem,
+  type NotificationPreferences,
+  type NotificationSource,
 } from "./automation";
 import { FasedStreamClient } from "./stream-store";
 import {
@@ -23,6 +29,18 @@ import {
   getOSNotificationsEnabled,
   OS_NOTIFY_PREF_EVENT,
 } from "./os-notifications";
+import { playTradingSound } from "./notifications-audio";
+import {
+  loadCachedNotificationPreferences,
+  normalizeNotificationPreferences,
+  resolveDismissDurationMs,
+  resolveEffectiveNotificationStyle,
+  resolveNotificationTone,
+  saveCachedNotificationPreferences,
+  serverNotificationToPush,
+  type OverlayNotificationItem,
+  type PushNotificationInput,
+} from "./notifications";
 type WorkspaceAction =
   | { type: "setup"; patch: Partial<SetupSettings> }
   | { type: "profile"; id: string };
@@ -249,7 +267,7 @@ function useWorkspaceState() {
   const core = useCore();
   const toastActions = useContext(WorkspaceToastActionsContext);
   if (!toastActions) throw new Error("Workspace toast provider is missing");
-  const { setToast, notify } = toastActions;
+  const { setToast } = toastActions;
   const streamClientRef = useRef<FasedStreamClient | null>(null);
   if (!streamClientRef.current) {
     streamClientRef.current = new FasedStreamClient();
@@ -270,6 +288,8 @@ function useWorkspaceState() {
   const [osNotifyEnabled, setOsNotifyEnabled] = useState<boolean>(() =>
     getOSNotificationsEnabled(),
   );
+  const osNotifyEnabledRef = useRef(osNotifyEnabled);
+  osNotifyEnabledRef.current = osNotifyEnabled;
   useEffect(() => {
     const syncPref = () => setOsNotifyEnabled(getOSNotificationsEnabled());
     window.addEventListener(OS_NOTIFY_PREF_EVENT, syncPref);
@@ -279,22 +299,384 @@ function useWorkspaceState() {
       window.removeEventListener("storage", syncPref);
     };
   }, []);
+
+  const [notificationPrefs, setNotificationPrefs] =
+    useState<NotificationPreferences>(() =>
+      loadCachedNotificationPreferences(),
+    );
+  const notificationPrefsRef = useRef(notificationPrefs);
+  notificationPrefsRef.current = notificationPrefs;
+
+  const [overlayQueue, setOverlayQueue] = useState<OverlayNotificationItem[]>(
+    [],
+  );
+  const overlaySeqRef = useRef(0);
+  const overlayTimersRef = useRef<Map<string, number>>(new Map());
+  const recentDedupeKeysRef = useRef<Map<string, number>>(new Map());
+
+  const dismissOverlay = useCallback((id: string) => {
+    const timer = overlayTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      overlayTimersRef.current.delete(id);
+    }
+    setOverlayQueue((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const scheduleOverlayDismiss = useCallback((id: string, ms: number) => {
+    if (ms <= 0) return;
+    const existing = overlayTimersRef.current.get(id);
+    if (existing !== undefined) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
+      overlayTimersRef.current.delete(id);
+      setOverlayQueue((prev) => prev.filter((item) => item.id !== id));
+    }, ms);
+    overlayTimersRef.current.set(id, timer);
+  }, []);
+
+  const pauseOverlay = useCallback((id: string) => {
+    const existing = overlayTimersRef.current.get(id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      overlayTimersRef.current.delete(id);
+    }
+  }, []);
+
+  const resumeOverlay = useCallback(
+    (id: string, durationMs: number) => {
+      if (durationMs <= 0) return;
+      scheduleOverlayDismiss(
+        id,
+        Math.min(4500, Math.max(2500, durationMs / 2)),
+      );
+    },
+    [scheduleOverlayDismiss],
+  );
+
   useEffect(() => {
-    if (core.mode !== "ready" || !osNotifyEnabled || !streamClientRef.current)
-      return;
+    const timers = overlayTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  const [liveNotices, setLiveNotices] = useState<NotificationItem[]>([]);
+  const liveNoticesRef = useRef(liveNotices);
+  liveNoticesRef.current = liveNotices;
+  const [liveUnreadCount, setLiveUnreadCount] = useState(0);
+
+  const pushNotification = useCallback(
+    (opts: PushNotificationInput) => {
+      const prefs = notificationPrefsRef.current;
+      const enginePref = prefs.engines[opts.source] ?? prefs.engines.system;
+      const tone = resolveNotificationTone(opts.tone, opts.severity);
+      const isKillSwitch =
+        opts.kind === "kill_switch" || opts.eventKey === "kill_switch";
+
+      if (!isKillSwitch) {
+        if (!enginePref.enabled) return;
+        if (
+          opts.eventKey &&
+          opts.eventKey in enginePref.events &&
+          enginePref.events[opts.eventKey] === false
+        ) {
+          return;
+        }
+      }
+
+      const nowMs = Date.now();
+      const dedupeKey =
+        opts.dedupeKey?.trim() ||
+        (opts.record !== false
+          ? `ui-${opts.source}-${nowMs}-${++overlaySeqRef.current}`
+          : "");
+      if (dedupeKey) {
+        for (const [k, at] of recentDedupeKeysRef.current.entries()) {
+          if (nowMs - at > 30_000) recentDedupeKeysRef.current.delete(k);
+        }
+        if (recentDedupeKeysRef.current.has(dedupeKey)) {
+          return;
+        }
+        recentDedupeKeysRef.current.set(dedupeKey, nowMs);
+      }
+
+      const effectiveStyle = resolveEffectiveNotificationStyle(
+        {
+          source: opts.source,
+          category: opts.category,
+          kind: opts.kind,
+          tone,
+          severity: opts.severity,
+          styleOverride: opts.styleOverride,
+          eventKey: opts.eventKey,
+        },
+        enginePref,
+      );
+
+      if (
+        !prefs.dnd &&
+        enginePref.channels.inApp &&
+        effectiveStyle !== "off" &&
+        effectiveStyle !== "inbox"
+      ) {
+        const id = opts.id || `ov-${++overlaySeqRef.current}`;
+        const durationMs = resolveDismissDurationMs(
+          prefs.dismissPreset,
+          tone,
+          effectiveStyle,
+          opts.durationMs,
+        );
+        const item: OverlayNotificationItem = {
+          id,
+          source: opts.source,
+          style: effectiveStyle,
+          tone,
+          category: opts.category,
+          icon: opts.icon,
+          title: opts.title,
+          detail: opts.detail,
+          ticker: opts.ticker,
+          txSignature: opts.txSignature,
+          roundSlot: opts.roundSlot,
+          actionLabel: opts.actionLabel,
+          actionRoute: opts.actionRoute,
+          onAction: opts.onAction,
+          durationMs,
+          persistent: durationMs === 0,
+          dedupeKey: dedupeKey || undefined,
+        };
+        setOverlayQueue((prev) => {
+          const filtered = dedupeKey
+            ? prev.filter((x) => x.dedupeKey !== dedupeKey)
+            : prev;
+          const byStyle = (s: OverlayNotificationItem["style"], max: number) =>
+            filtered.filter((x) => x.style === s).slice(-(max - 1));
+          if (item.style === "toast") {
+            const others = filtered.filter((x) => x.style !== "toast");
+            return [
+              ...others,
+              ...byStyle("toast", prefs.maxVisibleToasts),
+              item,
+            ];
+          }
+          if (item.style === "ticker") {
+            const others = filtered.filter((x) => x.style !== "ticker");
+            return [...others, item];
+          }
+          if (item.style === "pill") {
+            const others = filtered.filter((x) => x.style !== "pill");
+            return [...others, ...byStyle("pill", 3), item];
+          }
+          return [...filtered.slice(-11), item];
+        });
+        scheduleOverlayDismiss(id, durationMs);
+      }
+
+      if (!prefs.dnd && enginePref.channels.sound && opts.sound) {
+        playTradingSound(opts.sound, prefs.soundMode);
+      }
+
+      if (osNotifyEnabledRef.current && enginePref.channels.osPush) {
+        dispatchOSNotification(
+          opts.id || dedupeKey || `os-${nowMs}`,
+          opts.title,
+          opts.detail,
+          false,
+          prefs.osPushOnlyWhenHidden,
+        );
+      }
+
+      if (opts.record !== false) {
+        const localItem: NotificationItem = {
+          id: opts.id || dedupeKey || `local-${nowMs}`,
+          source: opts.source,
+          category: opts.category,
+          kind: opts.kind || opts.source,
+          severity:
+            opts.severity ??
+            (tone === "error" ? "critical" : tone === "warn" ? "warn" : "info"),
+          tone,
+          sound: opts.sound,
+          eventKey: opts.eventKey,
+          title: opts.title,
+          body: opts.detail ?? "",
+          ticker: opts.ticker,
+          venue: opts.venue,
+          txSignature: opts.txSignature,
+          actionRoute: opts.actionRoute,
+          actionLabel: opts.actionLabel,
+          dedupeKey: dedupeKey || undefined,
+          urgency: opts.urgency ?? (tone === "error" ? 0.9 : 0.6),
+          read: false,
+          untrusted: false,
+          createdAt: Math.floor(nowMs / 1000),
+        };
+        setLiveNotices((prev) => {
+          if (
+            prev.some(
+              (x) =>
+                x.id === localItem.id ||
+                (dedupeKey && x.dedupeKey === dedupeKey),
+            )
+          ) {
+            return prev;
+          }
+          setLiveUnreadCount((c) => c + 1);
+          return [localItem, ...prev].slice(0, 80);
+        });
+        if (core.mode === "ready") {
+          void createNotification(core, {
+            source: opts.source,
+            category: opts.category,
+            kind: opts.kind || opts.source,
+            severity:
+              opts.severity ??
+              (tone === "error"
+                ? "critical"
+                : tone === "warn"
+                  ? "warn"
+                  : "info"),
+            tone,
+            sound: opts.sound,
+            eventKey: opts.eventKey,
+            title: opts.title,
+            body: opts.detail,
+            ticker: opts.ticker,
+            venue: opts.venue,
+            txSignature: opts.txSignature,
+            actionRoute: opts.actionRoute,
+            actionLabel: opts.actionLabel,
+            dedupeKey: dedupeKey || undefined,
+            urgency: opts.urgency,
+          })
+            .then((saved) => {
+              if (!saved?.id) return;
+              recentDedupeKeysRef.current.set(saved.id, Date.now());
+              setLiveNotices((prev) => {
+                const idx = prev.findIndex(
+                  (x) =>
+                    x.id === localItem.id ||
+                    (dedupeKey && x.dedupeKey === dedupeKey) ||
+                    x.id === saved.id,
+                );
+                if (idx === -1) return [saved, ...prev].slice(0, 80);
+                const copy = [...prev];
+                copy[idx] = saved;
+                return copy;
+              });
+            })
+            .catch(() => {
+              // Keep optimistic local notification if server persistence failed cleanly.
+            });
+        }
+      }
+    },
+    [core.mode, core.request, scheduleOverlayDismiss],
+  );
+
+  const pushNotificationRef = useRef(pushNotification);
+  pushNotificationRef.current = pushNotification;
+
+  const notifyUnified = useCallback((title: string, detail?: string) => {
+    pushNotificationRef.current({
+      source: "system",
+      tone: "success",
+      title,
+      detail,
+      durationMs: 4500,
+      record: false,
+    });
+  }, []);
+
+  const refreshNotificationPrefs = useCallback(async () => {
+    if (core.mode !== "ready") return;
+    try {
+      const serverPrefs = await getNotificationPreferences(core);
+      const norm = normalizeNotificationPreferences(serverPrefs);
+      setNotificationPrefs(norm);
+      saveCachedNotificationPreferences(norm);
+    } catch {
+      // Non-fatal: keep cached preferences.
+    }
+  }, [core.mode, core.request]);
+
+  const updateNotificationPrefs = useCallback(
+    async (nextInput: NotificationPreferences) => {
+      const norm = normalizeNotificationPreferences(nextInput);
+      setNotificationPrefs(norm);
+      saveCachedNotificationPreferences(norm);
+      if (core.mode !== "ready") return norm;
+      try {
+        const saved = await saveNotificationPreferences(core, norm);
+        const finalNorm = normalizeNotificationPreferences(saved);
+        setNotificationPrefs(finalNorm);
+        saveCachedNotificationPreferences(finalNorm);
+        return finalNorm;
+      } catch {
+        return norm;
+      }
+    },
+    [core.mode, core.request],
+  );
+
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    void refreshNotificationPrefs();
+  }, [core.mode, core.instanceId, refreshNotificationPrefs]);
+
+  useEffect(() => {
+    if (core.mode !== "ready" || !streamClientRef.current) return;
     return streamClientRef.current.subscribe("automation", (msg) => {
       const payload = msg.payload as
         | {
             type?: string;
-            notification?: { id?: string; title?: string; body?: string };
+            notification?: NotificationItem;
           }
         | undefined;
-      const ntf = payload?.notification;
-      if (ntf?.title) {
-        dispatchOSNotification(ntf.id ?? "", ntf.title, ntf.body);
+      if (!payload) return;
+      if (payload.type === "preferences_updated") {
+        void refreshNotificationPrefs();
+        return;
+      }
+      if (payload.type === "notifications_cleared") {
+        setLiveNotices([]);
+        setLiveUnreadCount(0);
+        return;
+      }
+      const ntf = payload.notification;
+      if (!ntf?.id || !ntf.title) return;
+
+      const dedupeMatch = ntf.dedupeKey || ntf.id;
+      const alreadyRenderedLocally =
+        recentDedupeKeysRef.current.has(ntf.id) ||
+        (ntf.dedupeKey
+          ? recentDedupeKeysRef.current.has(ntf.dedupeKey)
+          : false);
+
+      setLiveNotices((prev) => {
+        const existingIdx = prev.findIndex(
+          (x) =>
+            x.id === ntf.id ||
+            (ntf.dedupeKey ? x.dedupeKey === ntf.dedupeKey : false),
+        );
+        if (existingIdx !== -1) {
+          const copy = [...prev];
+          copy[existingIdx] = ntf;
+          return copy;
+        }
+        if (!ntf.read) {
+          setLiveUnreadCount((c) => c + 1);
+        }
+        return [ntf, ...prev].slice(0, 80);
+      });
+
+      if (!alreadyRenderedLocally) {
+        recentDedupeKeysRef.current.set(dedupeMatch, Date.now());
+        pushNotificationRef.current(serverNotificationToPush(ntf));
       }
     });
-  }, [core.mode, osNotifyEnabled]);
+  }, [core.mode, refreshNotificationPrefs]);
   const agents = useAgentProfilesV2(core);
   const state = useMemo(() => {
     const profiles =
@@ -354,11 +736,26 @@ function useWorkspaceState() {
         )
         .then((res) => {
           if (!active || !res) return;
+          const avail = Boolean(res.available);
+          const ver =
+            typeof res.latestVersion === "string" ? res.latestVersion : "";
           setAppUpdate({
-            available: Boolean(res.available),
-            latestVersion:
-              typeof res.latestVersion === "string" ? res.latestVersion : "",
+            available: avail,
+            latestVersion: ver,
           });
+          if (avail && ver) {
+            pushNotificationRef.current({
+              source: "system",
+              category: "system",
+              eventKey: "updates",
+              tone: "info",
+              title: `Fased ${ver} available`,
+              detail: "Update ready in Settings -> Updates",
+              actionLabel: "Update",
+              actionRoute: "settings/updates",
+              dedupeKey: `system:update:${ver}`,
+            });
+          }
         })
         .catch(() => {
           // Non-fatal: keep last known status without surfacing noise.
@@ -436,10 +833,6 @@ function useWorkspaceState() {
     state.profiles.find((p) => p.id === state.selectedProfile) ??
     state.profiles[0];
   const [section, tab = "overview"] = route.split("/");
-  const [liveNotices, setLiveNotices] = useState<NotificationItem[]>([]);
-  const liveNoticesRef = useRef(liveNotices);
-  liveNoticesRef.current = liveNotices;
-  const [liveUnreadCount, setLiveUnreadCount] = useState(0);
   const refreshLiveNotices = useCallback(async () => {
     if (core.mode !== "ready") return;
     if (typeof document !== "undefined" && document.hidden) return;
@@ -493,6 +886,27 @@ function useWorkspaceState() {
         if (wasUnread) {
           setLiveUnreadCount((c) => Math.max(0, c - 1));
         }
+      } catch {
+        // Non-fatal.
+      }
+    },
+    [core.mode, core.request],
+  );
+  const clearLiveNotices = useCallback(
+    async (source?: NotificationSource) => {
+      if (source) {
+        setLiveNotices((prev) => {
+          const next = prev.filter((n) => n.source !== source);
+          setLiveUnreadCount(next.filter((n) => !n.read).length);
+          return next;
+        });
+      } else {
+        setLiveNotices([]);
+        setLiveUnreadCount(0);
+      }
+      if (core.mode !== "ready") return;
+      try {
+        await clearNotifications(core, source);
       } catch {
         // Non-fatal.
       }
@@ -590,8 +1004,16 @@ function useWorkspaceState() {
       liveNotices,
       markAllLiveNoticesRead,
       markLiveNoticeRead,
+      clearLiveNotices,
+      notificationPrefs,
+      updateNotificationPrefs,
+      overlayQueue,
+      pushNotification,
+      dismissOverlay,
+      pauseOverlay,
+      resumeOverlay,
       navigate,
-      notify,
+      notify: notifyUnified,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,
@@ -628,8 +1050,16 @@ function useWorkspaceState() {
       liveNotices,
       markAllLiveNoticesRead,
       markLiveNoticeRead,
+      clearLiveNotices,
+      notificationPrefs,
+      updateNotificationPrefs,
+      overlayQueue,
+      pushNotification,
+      dismissOverlay,
+      pauseOverlay,
+      resumeOverlay,
       navigate,
-      notify,
+      notifyUnified,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,

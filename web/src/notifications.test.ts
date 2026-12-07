@@ -1,0 +1,102 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  normalizeNotificationPreferences,
+  resolveDismissDurationMs,
+  resolveEffectiveNotificationStyle,
+  resolveNotificationSource,
+} from "./notifications";
+import { shouldSuppressOSPushForVisibleTab } from "./os-notifications";
+
+describe("unified notifications engine helpers", () => {
+  it("normalizes preferences and preserves safe defaults", () => {
+    const prefs = normalizeNotificationPreferences({
+      soundMode: "all",
+      maxVisibleToasts: 99,
+      osPushOnlyWhenHidden: false,
+      engines: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES.engines,
+        news: {
+          ...DEFAULT_NOTIFICATION_PREFERENCES.engines.news,
+          style: "toast",
+          minUrgency: 1.8,
+        },
+      },
+    });
+    expect(prefs.maxVisibleToasts).toBe(4);
+    expect(prefs.osPushOnlyWhenHidden).toBe(false);
+    expect(prefs.engines.news.style).toBe("toast");
+    expect(prefs.engines.news.minUrgency).toBe(1);
+    expect(prefs.engines.mine.style).toBe("toast");
+    expect(prefs.engines.tasks.style).toBe("pill");
+  });
+
+  it("enforces distinct engine styles and critical safety upgrades", () => {
+    expect(
+      resolveEffectiveNotificationStyle(
+        { source: "mine", tone: "success" },
+        DEFAULT_NOTIFICATION_PREFERENCES.engines.mine,
+      ),
+    ).toBe("toast");
+    expect(
+      resolveEffectiveNotificationStyle(
+        { source: "news", tone: "info" },
+        DEFAULT_NOTIFICATION_PREFERENCES.engines.news,
+      ),
+    ).toBe("ticker");
+    expect(
+      resolveEffectiveNotificationStyle(
+        { source: "tasks", eventKey: "runs", tone: "info" },
+        DEFAULT_NOTIFICATION_PREFERENCES.engines.tasks,
+      ),
+    ).toBe("pill");
+    expect(
+      resolveEffectiveNotificationStyle(
+        { source: "tasks", category: "approval", tone: "warn" },
+        DEFAULT_NOTIFICATION_PREFERENCES.engines.tasks,
+      ),
+    ).toBe("action_card");
+    expect(
+      resolveEffectiveNotificationStyle(
+        {
+          source: "wallets",
+          eventKey: "signer",
+          severity: "critical",
+          tone: "error",
+        },
+        DEFAULT_NOTIFICATION_PREFERENCES.engines.wallets,
+      ),
+    ).toBe("banner");
+  });
+
+  it("maps legacy kinds to canonical sources and computes persistent/preset durations", () => {
+    expect(resolveNotificationSource("", "wen_mining")).toBe("mine");
+    expect(resolveNotificationSource("", "fasedscript")).toBe("trade");
+    expect(resolveNotificationSource("", "prediction")).toBe("news");
+    expect(resolveNotificationSource("", "kill_switch")).toBe("tasks");
+    expect(resolveNotificationSource("", "custody_lock")).toBe("wallets");
+
+    expect(resolveDismissDurationMs("normal", "warn", "action_card")).toBe(0);
+    expect(resolveDismissDurationMs("normal", "error", "banner")).toBe(0);
+    expect(resolveDismissDurationMs("short", "info", "toast")).toBe(5200);
+    expect(resolveDismissDurationMs("long", "info", "pill")).toBe(6525);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("suppresses OS push notifications when the tab is visible and focused and deduction flag is enabled", () => {
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      hasFocus: () => true,
+    });
+    expect(shouldSuppressOSPushForVisibleTab(true)).toBe(true);
+    expect(shouldSuppressOSPushForVisibleTab(false)).toBe(false);
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      hasFocus: () => false,
+    });
+    expect(shouldSuppressOSPushForVisibleTab(true)).toBe(false);
+  });
+});
