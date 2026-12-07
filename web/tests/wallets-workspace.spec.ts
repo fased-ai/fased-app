@@ -572,7 +572,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       controls.getByLabel("Automatic (Policy-Capped)", { exact: true }),
     ).toBeVisible();
     await expect(
-      controls.getByRole("button", { name: "Ask every time", exact: true }),
+      controls.getByRole("button", { name: "Manual", exact: true }),
     ).toHaveCount(0);
     await expect(controls).toContainText("Auto-Sweep to Vault");
     await expect(controls).toContainText("RPC");
@@ -696,7 +696,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(overview).toContainText("Hyperliquid");
     await ensureControlsVisible();
     await expect(
-      controls.getByRole("button", { name: "Ask every time", exact: true }),
+      controls.getByRole("button", { name: "Manual", exact: true }),
     ).toBeVisible();
 
     // All Wallets portfolio rollup appears in sidebar with 2+ wallets.
@@ -927,9 +927,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(
       page.getByRole("tab", { name: "Watchlist", selected: true }),
     ).toBeVisible();
-    await expect(
-      page.getByRole("group", { name: "Chain filter" }),
-    ).toContainText("Hyperliquid");
+    await expect(page.getByLabel("Chain filter")).toContainText("Hyperliquid");
     await page
       .getByRole("button", { name: "Batch Import (.txt)", exact: true })
       .first()

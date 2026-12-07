@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,6 +41,7 @@ type ServiceQuotaRule struct {
 	CreditsToday      int64            `json:"creditsToday"`
 	HourlyCredits     [24]int64        `json:"hourlyCredits,omitempty"`
 	BySource          map[string]int64 `json:"bySource,omitempty"`
+	ByHost            map[string]int64 `json:"byHost,omitempty"`
 	DayUTC            string           `json:"dayUtc"`
 	MonthUTC          string           `json:"monthUtc"`
 	Warning80Pct      bool             `json:"warning80Pct"`
@@ -154,14 +156,30 @@ func sanitizePausedEngines(in []string) []string {
 	return out
 }
 
+func sanitizeRPCHostLabel(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			return strings.ToLower(u.Hostname())
+		}
+	}
+	if i := strings.IndexAny(s, "?/#"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
 // recordSolanaRPCUsage records real upstream Solana RPC calls into ServiceQuotas ("helius")
-// for any Solana RPC provider, tracking both local daily credits and hourly/source attribution.
-func (s *Store) recordSolanaRPCUsage(_ string, method string, credits int64) {
+// for any Solana RPC provider, tracking both local daily credits and hourly/source/host attribution.
+func (s *Store) recordSolanaRPCUsage(host string, method string, credits int64) {
 	if s == nil || credits <= 0 {
 		return
 	}
 	src := solanaRPCSourceForMethod(method)
-	_, _ = s.RecordServiceUsageWithSource(context.Background(), "helius", src, 0, credits)
+	_, _ = s.RecordServiceUsageWithSourceAndHost(context.Background(), "helius", src, host, 0, credits)
 }
 
 func (s *Store) checkSolanaRPCQuota(host, method string) error {
@@ -226,6 +244,7 @@ func refreshQuotaRollover(r *ServiceQuotaRule, now time.Time) {
 		r.CreditsToday = 0
 		r.HourlyCredits = [24]int64{}
 		r.BySource = nil
+		r.ByHost = nil
 		r.DayUTC = day
 	}
 	if r.MonthUTC != month {
@@ -439,9 +458,15 @@ func (s *Store) RecordServiceUsage(ctx context.Context, serviceID string, spentU
 }
 
 // RecordServiceUsageWithSource increments spend, request count, credits, hourly bucket, and source attribution.
-func (s *Store) RecordServiceUsageWithSource(_ context.Context, serviceID, source string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
+func (s *Store) RecordServiceUsageWithSource(ctx context.Context, serviceID, source string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
+	return s.RecordServiceUsageWithSourceAndHost(ctx, serviceID, source, "", spentUSD, credits)
+}
+
+// RecordServiceUsageWithSourceAndHost increments spend, request count, credits, hourly bucket, source, and sanitized RPC host attribution.
+func (s *Store) RecordServiceUsageWithSourceAndHost(_ context.Context, serviceID, source, host string, spentUSD float64, credits int64) (ServiceQuotaRule, error) {
 	sid := strings.ToLower(strings.TrimSpace(serviceID))
 	src := strings.ToLower(strings.TrimSpace(source))
+	cleanHost := sanitizeRPCHostLabel(host)
 	now := time.Now().UTC()
 	serviceQuotasMu.Lock()
 	defer serviceQuotasMu.Unlock()
@@ -465,6 +490,12 @@ func (s *Store) RecordServiceUsageWithSource(_ context.Context, serviceID, sourc
 						list[i].BySource = make(map[string]int64, 4)
 					}
 					list[i].BySource[src] += credits
+				}
+				if cleanHost != "" {
+					if list[i].ByHost == nil {
+						list[i].ByHost = make(map[string]int64, 4)
+					}
+					list[i].ByHost[cleanHost] += credits
 				}
 			}
 			rpmKey := serviceRPMKey(s.dir, sid)

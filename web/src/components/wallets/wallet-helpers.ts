@@ -366,11 +366,11 @@ export function approvalModeLabel(
 ): string {
   switch (mode) {
     case "manual_review":
-      return "Ask every time";
+      return "Manual";
     case "semi_auto":
-      return role === "mining" ? "Auto-claim" : "Semi-auto";
+      return role === "mining" ? "Auto-claim" : "Hybrid";
     case "bounded_auto":
-      return "Auto with limits";
+      return "Auto";
   }
 }
 

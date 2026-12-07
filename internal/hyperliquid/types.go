@@ -74,6 +74,46 @@ type AccountState struct {
 	OpenOrders   []OpenOrder `json:"openOrders"`
 }
 
+// UserFill describes a historical execution fill returned by POST /info (type=userFills).
+type UserFill struct {
+	Coin      string `json:"coin"`
+	Px        string `json:"px"`
+	Sz        string `json:"sz"`
+	Side      string `json:"side"`
+	Time      int64  `json:"time"`
+	Dir       string `json:"dir"`
+	ClosedPnl string `json:"closedPnl"`
+	Fee       string `json:"fee"`
+	FeeToken  string `json:"feeToken,omitempty"`
+	Hash      string `json:"hash,omitempty"`
+	Oid       uint64 `json:"oid,omitempty"`
+	Crossed   bool   `json:"crossed,omitempty"`
+}
+
+// UserFunding describes a periodic funding payment returned by POST /info (type=userFunding).
+type UserFunding struct {
+	Time        int64  `json:"time"`
+	Hash        string `json:"hash,omitempty"`
+	Coin        string `json:"coin"`
+	Usdc        string `json:"usdc"`
+	Szi         string `json:"szi"`
+	FundingRate string `json:"fundingRate"`
+}
+
+// PortfolioPoint represents a single timestamped account equity or PnL sample.
+type PortfolioPoint struct {
+	Timestamp int64   `json:"ts"`
+	Value     float64 `json:"value"`
+}
+
+// PortfolioPeriod holds equity history, cumulative PnL history, and period volume.
+type PortfolioPeriod struct {
+	Period              string           `json:"period"`
+	AccountValueHistory []PortfolioPoint `json:"accountValueHistory"`
+	PnlHistory          []PortfolioPoint `json:"pnlHistory"`
+	Volume              string           `json:"vlm"`
+}
+
 // OrderDraft contains operator input from UI/CLI prior to policy validation and EIP-712 digesting.
 type OrderDraft struct {
 	Asset               string `json:"asset"`

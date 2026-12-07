@@ -159,7 +159,6 @@ func buildPinnedTokens() (map[string]TokenMeta, []TokenMeta) {
 			Name:                    "Coinbase Wrapped BTC",
 			Decimals:                8,
 			TokenProgram:            "spl",
-			LogoURI:                 "/wen/btc-icon.svg",
 			Verified:                boolPtr(true),
 			OrganicScore:            floatPtr(98),
 			MintAuthorityDisabled:   boolPtr(false),
@@ -172,7 +171,6 @@ func buildPinnedTokens() (map[string]TokenMeta, []TokenMeta) {
 			Name:         "Coinbase Wrapped BTC",
 			Decimals:     8,
 			TokenProgram: "spl",
-			LogoURI:      "/wen/btc-icon.svg",
 			Verified:     boolPtr(true),
 			OrganicScore: floatPtr(98),
 			Source:       "pinned",
@@ -714,6 +712,22 @@ type jupTokenV2Item struct {
 		MintAuthorityDisabled   *bool `json:"mintAuthorityDisabled"`
 		FreezeAuthorityDisabled *bool `json:"freezeAuthorityDisabled"`
 	} `json:"audit"`
+}
+
+func (e *Engine) lookupJupiterIconURL(ctx context.Context, mint string) string {
+	if e == nil || strings.TrimSpace(mint) == "" {
+		return ""
+	}
+	hits, err := e.fetchJupiterTokensV2(ctx, mint)
+	if err != nil || len(hits) == 0 {
+		return ""
+	}
+	for _, h := range hits {
+		if h.Mint == mint && h.RemoteLogoURI != "" {
+			return NormalizeIconURL(h.RemoteLogoURI)
+		}
+	}
+	return NormalizeIconURL(hits[0].RemoteLogoURI)
 }
 
 func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]TokenMeta, error) {

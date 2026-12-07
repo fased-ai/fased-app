@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -349,6 +350,139 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 		Positions:    positions,
 		OpenOrders:   openOrders,
 	}, nil
+}
+
+// FetchUserFills retrieves recent execution fills via POST /info {"type":"userFills"}.
+func (c *Client) FetchUserFills(ctx context.Context, address string) ([]UserFill, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type": "userFills",
+		"user": canon,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var fills []UserFill
+	if err := json.Unmarshal(raw, &fills); err != nil {
+		return nil, errors.New("malformed userFills response")
+	}
+	if len(fills) > 200 {
+		fills = fills[:200]
+	}
+	return fills, nil
+}
+
+// FetchUserFunding retrieves funding ledger events via POST /info {"type":"userFunding"}.
+func (c *Client) FetchUserFunding(ctx context.Context, address string, startTimeMs int64) ([]UserFunding, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	if startTimeMs <= 0 {
+		startTimeMs = time.Now().Add(-30 * 24 * time.Hour).UnixMilli()
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type":      "userFunding",
+		"user":      canon,
+		"startTime": startTimeMs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var wire []struct {
+		Time  int64  `json:"time"`
+		Hash  string `json:"hash"`
+		Delta struct {
+			Coin        string `json:"coin"`
+			Usdc        string `json:"usdc"`
+			Szi         string `json:"szi"`
+			FundingRate string `json:"fundingRate"`
+		} `json:"delta"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil, errors.New("malformed userFunding response")
+	}
+	out := make([]UserFunding, 0, len(wire))
+	for i := len(wire) - 1; i >= 0 && len(out) < 200; i-- {
+		w := wire[i]
+		out = append(out, UserFunding{
+			Time:        w.Time,
+			Hash:        w.Hash,
+			Coin:        w.Delta.Coin,
+			Usdc:        w.Delta.Usdc,
+			Szi:         w.Delta.Szi,
+			FundingRate: w.Delta.FundingRate,
+		})
+	}
+	return out, nil
+}
+
+func parsePortfolioTupleSeries(raw [][2]json.RawMessage) []PortfolioPoint {
+	out := make([]PortfolioPoint, 0, len(raw))
+	for _, pair := range raw {
+		var ts int64
+		if err := json.Unmarshal(pair[0], &ts); err != nil {
+			var f float64
+			if err := json.Unmarshal(pair[0], &f); err == nil {
+				ts = int64(f)
+			}
+		}
+		var val float64
+		if err := json.Unmarshal(pair[1], &val); err != nil {
+			var s string
+			if err := json.Unmarshal(pair[1], &s); err == nil {
+				val, _ = strconv.ParseFloat(strings.TrimSpace(s), 64)
+			}
+		}
+		if ts > 0 {
+			out = append(out, PortfolioPoint{Timestamp: ts, Value: val})
+		}
+	}
+	return out
+}
+
+// FetchPortfolio retrieves equity and PnL curve history across day/week/month/allTime periods.
+func (c *Client) FetchPortfolio(ctx context.Context, address string) ([]PortfolioPeriod, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type": "portfolio",
+		"user": canon,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var pairs [][2]json.RawMessage
+	if err := json.Unmarshal(raw, &pairs); err != nil {
+		return nil, errors.New("malformed portfolio response")
+	}
+	out := make([]PortfolioPeriod, 0, len(pairs))
+	for _, item := range pairs {
+		var period string
+		if json.Unmarshal(item[0], &period) != nil || period == "" {
+			continue
+		}
+		var wire struct {
+			AccountValueHistory [][2]json.RawMessage `json:"accountValueHistory"`
+			PnlHistory          [][2]json.RawMessage `json:"pnlHistory"`
+			Vlm                 string              `json:"vlm"`
+		}
+		if json.Unmarshal(item[1], &wire) != nil {
+			continue
+		}
+		out = append(out, PortfolioPeriod{
+			Period:              period,
+			AccountValueHistory: parsePortfolioTupleSeries(wire.AccountValueHistory),
+			PnlHistory:          parsePortfolioTupleSeries(wire.PnlHistory),
+			Volume:              wire.Vlm,
+		})
+	}
+	return out, nil
 }
 
 // BuildOrderWirePayload constructs the JSON body for POST /exchange limit orders.

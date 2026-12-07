@@ -874,17 +874,15 @@ export function WalletsWorkspace() {
               />
             </section>
           ) : walletSection === "api" ? (
-            <section className="wt-wmain" aria-label={t("API Wallets")}>
-              <VenueAccountsPanel
-                core={core}
-                accounts={venueAccounts}
-                t={t}
-                onChanged={setVenueAccounts}
-                onOpenBridge={(acct) =>
-                  setBridgeModal({ open: true, account: acct ?? null })
-                }
-              />
-            </section>
+            <VenueAccountsPanel
+              core={core}
+              accounts={venueAccounts}
+              t={t}
+              onChanged={setVenueAccounts}
+              onOpenBridge={(acct) =>
+                setBridgeModal({ open: true, account: acct ?? null })
+              }
+            />
           ) : walletSection === "evm" ? (
             <EvmWalletsPanel
               core={core}
