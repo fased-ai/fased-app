@@ -1176,12 +1176,32 @@ func (s *Service) FetchEVMBalance(ctx context.Context, walletID string, tokenCon
 		if pErr != nil {
 			continue
 		}
+		dec := 18
+		var decHex string
+		if dErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{
+			map[string]string{"to": canonContract, "data": "0x313ce567"},
+			"latest",
+		}, &decHex); dErr == nil {
+			if parsedDec, ok := DecodeABIUint8(decHex); ok {
+				dec = parsedDec
+			}
+		}
+		sym := canonContract[:6] + "…" + canonContract[len(canonContract)-4:]
+		var symHex string
+		if sErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{
+			map[string]string{"to": canonContract, "data": "0x95d89b41"},
+			"latest",
+		}, &symHex); sErr == nil {
+			if parsedSym, ok := DecodeABIStringOrBytes32(symHex); ok {
+				sym = parsedSym
+			}
+		}
 		tokensOut = append(tokensOut, EVMTokenBalance{
 			Contract: canonContract,
-			Symbol:   canonContract[:6] + "…" + canonContract[len(canonContract)-4:],
-			Decimals: 18,
+			Symbol:   sym,
+			Decimals: dec,
 			Raw:      amt.String(),
-			UI:       FormatBaseUnitsToDecimal(amt, 18),
+			UI:       FormatTokenUnits(amt, dec),
 		})
 	}
 

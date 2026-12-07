@@ -6391,4 +6391,7 @@ export const pageCopy = {
     "超限审批",
     "한도 초과 시 승인",
   ],
+  Sim: ["Сим.", "Sim.", "模拟", "모의"],
+  "Trade only": ["Только торговля", "Solo trading", "仅限交易", "거래 전용"],
+  "Max lev": ["Макс. плечо", "Apal. máx.", "最大杠杆", "최대 레버리지"],
 } satisfies Record<string, [string, string, string, string]>;

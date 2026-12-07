@@ -62,6 +62,7 @@ export function TradeTerminalGrid({
   solanaBalance,
   selectedAccountId,
   selectedVenueAccount,
+  venueAccounts = [],
   venuePositions,
   venueOrders,
   activeOrdersCount,
@@ -130,6 +131,7 @@ export function TradeTerminalGrid({
   solanaBalance: WalletBalanceResult | null;
   selectedAccountId: string;
   selectedVenueAccount: VenueAccountPublic | null | undefined;
+  venueAccounts?: VenueAccountPublic[];
   venuePositions: VenuePosition[];
   venueOrders: VenueOpenOrder[];
   activeOrdersCount: number;
@@ -463,6 +465,7 @@ export function TradeTerminalGrid({
                 accounts={accounts}
                 selectedAccountId={selectedAccountId}
                 selectedVenueAccount={selectedVenueAccount ?? undefined}
+                venueAccounts={venueAccounts}
                 solanaBalance={solanaBalance}
                 initialSolanaMint={initialSolanaMint}
                 prefillPrice={prefillPrice}

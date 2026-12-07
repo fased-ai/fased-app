@@ -31,13 +31,7 @@ const SCRIPT_CATEGORIES = [
   "indicator",
 ] as const;
 
-const STRATEGY_VENUES = [
-  "hyperliquid",
-  "binance",
-  "bybit",
-  "kraken",
-  "solana",
-] as const;
+const STRATEGY_VENUES = ["hyperliquid", "solana"] as const;
 
 const DEFAULT_SCRIPT_SOURCE =
   'const ef = ema(close, 8);\nconst es = ema(close, 21);\nplot("EF", ef, "accent", "overlay");\nstrategy({ long: crossover(ef, es), exitLong: crossunder(ef, es), stopLossPct: 2.0 });';

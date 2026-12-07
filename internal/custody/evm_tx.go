@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
@@ -223,6 +225,79 @@ func EncodeERC20BalanceOf(ownerAddr string) ([]byte, error) {
 	out[0], out[1], out[2], out[3] = 0x70, 0xa0, 0x82, 0x31
 	copy(out[4+12:4+32], ownerBytes[:])
 	return out, nil
+}
+
+// DecodeABIUint8 decodes an ABI-encoded uint8/uint256 return word into [0..36].
+func DecodeABIUint8(hexData string) (int, bool) {
+	clean := strings.TrimPrefix(strings.TrimSpace(hexData), "0x")
+	if len(clean) == 0 || len(clean)%2 != 0 {
+		return 0, false
+	}
+	raw, err := hex.DecodeString(clean)
+	if err != nil || len(raw) < 32 {
+		return 0, false
+	}
+	v := new(big.Int).SetBytes(raw[len(raw)-32:])
+	if !v.IsInt64() {
+		return 0, false
+	}
+	n := v.Int64()
+	if n < 0 || n > 36 {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func cleanPrintableTokenSymbol(b []byte) (string, bool) {
+	trimmed := strings.TrimSpace(strings.TrimRight(string(b), "\x00"))
+	if idx := strings.IndexByte(trimmed, 0); idx >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	if trimmed == "" || len(trimmed) > 32 || !utf8.ValidString(trimmed) {
+		return "", false
+	}
+	for _, r := range trimmed {
+		if !unicode.IsPrint(r) || unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return trimmed, true
+}
+
+// DecodeABIStringOrBytes32 decodes either a standard ABI dynamic string or a fixed bytes32 ERC-20 symbol().
+func DecodeABIStringOrBytes32(hexData string) (string, bool) {
+	clean := strings.TrimPrefix(strings.TrimSpace(hexData), "0x")
+	if len(clean) == 0 || len(clean)%2 != 0 {
+		return "", false
+	}
+	raw, err := hex.DecodeString(clean)
+	if err != nil {
+		return "", false
+	}
+	if len(raw) == 32 {
+		return cleanPrintableTokenSymbol(raw)
+	}
+	if len(raw) >= 96 {
+		offBig := new(big.Int).SetBytes(raw[:32])
+		if offBig.IsInt64() {
+			off := int(offBig.Int64())
+			if off >= 0 && off+32 <= len(raw) {
+				lenBig := new(big.Int).SetBytes(raw[off : off+32])
+				if lenBig.IsInt64() {
+					n := int(lenBig.Int64())
+					if n > 0 && n <= 64 && off+32+n <= len(raw) {
+						return cleanPrintableTokenSymbol(raw[off+32 : off+32+n])
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// FormatTokenUnits formats a raw token integer balance using the given decimals precision.
+func FormatTokenUnits(raw *big.Int, decimals int) string {
+	return FormatBaseUnitsToDecimal(raw, decimals)
 }
 
 // ParseDecimalToBaseUnits converts a decimal string (e.g. "0.25") into base integer units for up to 18 decimals.

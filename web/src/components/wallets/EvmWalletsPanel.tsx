@@ -74,6 +74,103 @@ function evmApprovalLabel(
   return t("Auto with limits");
 }
 
+const EVM_CHAIN_TOKENS: Record<
+  number,
+  { symbol: string; address: string; decimals: number }[]
+> = {
+  1: [
+    {
+      symbol: "USDC",
+      address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+      decimals: 6,
+    },
+    {
+      symbol: "WETH",
+      address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+      decimals: 18,
+    },
+  ],
+  42161: [
+    {
+      symbol: "USDC",
+      address: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      decimals: 6,
+    },
+    {
+      symbol: "WETH",
+      address: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+      decimals: 18,
+    },
+  ],
+  8453: [
+    {
+      symbol: "USDC",
+      address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      decimals: 6,
+    },
+    {
+      symbol: "WETH",
+      address: "0x4200000000000000000000000000000000000006",
+      decimals: 18,
+    },
+  ],
+  10: [
+    {
+      symbol: "USDC",
+      address: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+      decimals: 6,
+    },
+    {
+      symbol: "WETH",
+      address: "0x4200000000000000000000000000000000000006",
+      decimals: 18,
+    },
+  ],
+  137: [
+    {
+      symbol: "USDC",
+      address: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+      decimals: 6,
+    },
+    {
+      symbol: "WETH",
+      address: "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619",
+      decimals: 18,
+    },
+  ],
+  11155111: [
+    {
+      symbol: "USDC",
+      address: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+      decimals: 6,
+    },
+    {
+      symbol: "WETH",
+      address: "0x7b79995e5f793A07Bc00c21412e50Ecae098E7f9",
+      decimals: 18,
+    },
+  ],
+  421614: [
+    {
+      symbol: "USDC",
+      address: "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
+      decimals: 6,
+    },
+  ],
+  84532: [
+    {
+      symbol: "USDC",
+      address: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      decimals: 6,
+    },
+    {
+      symbol: "WETH",
+      address: "0x4200000000000000000000000000000000000006",
+      decimals: 18,
+    },
+  ],
+};
+
 export function EvmDefaultRpcModal({
   defaultRpc,
   busy,
@@ -908,7 +1005,12 @@ export function EvmWalletsPanel({
                         type="button"
                         className="wt-btn-rose-sm"
                         disabled={!selected.rpc.configured}
-                        onClick={() => setSendOpen(true)}
+                        onClick={() => {
+                          setSendTokenContract("");
+                          setSendTokenSymbol("");
+                          setSendDecimals("18");
+                          setSendOpen(true);
+                        }}
                       >
                         <ArrowUpRight size={13} aria-hidden="true" />
                         <span>{t("Send")}</span>
@@ -967,6 +1069,41 @@ export function EvmWalletsPanel({
                     <div className="wt-wcard-head">
                       <h3>{t("ERC-20 Token Watchlist")}</h3>
                     </div>
+                    {(() => {
+                      const presets =
+                        EVM_CHAIN_TOKENS[selected.rpc.chainId] ?? [];
+                      if (presets.length === 0) return null;
+                      return (
+                        <div className="wt-preset-chips">
+                          {presets.map((tok) => (
+                            <button
+                              key={tok.address}
+                              type="button"
+                              onClick={() => {
+                                const prev = tokenContracts[selected.id] ?? [];
+                                const next = Array.from(
+                                  new Set([...prev, tok.address]),
+                                );
+                                setTokenContracts((p) => ({
+                                  ...p,
+                                  [selected.id]: next,
+                                }));
+                                void fetchEVMBalance(core, selected.id, next)
+                                  .then((res) =>
+                                    setBalances((b) => ({
+                                      ...b,
+                                      [selected.id]: res,
+                                    })),
+                                  )
+                                  .catch(() => {});
+                              }}
+                            >
+                              {`+ ${tok.symbol}`}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
                     <form
                       className="wt-wform-row2"
                       onSubmit={(e) => {
@@ -1007,6 +1144,10 @@ export function EvmWalletsPanel({
                               <th>{t("Token")}</th>
                               <th>{t("Contract")}</th>
                               <th>{t("Balance")}</th>
+                              {selected.custody === "native_signer" &&
+                                !selected.policy.frozen && (
+                                  <th aria-label={t("Send")} />
+                                )}
                             </tr>
                           </thead>
                           <tbody>
@@ -1017,6 +1158,28 @@ export function EvmWalletsPanel({
                                   {shortAddress(tok.contract, 6, 4)}
                                 </td>
                                 <td className="f-mono">{tok.ui}</td>
+                                {selected.custody === "native_signer" &&
+                                  !selected.policy.frozen && (
+                                    <td>
+                                      <button
+                                        type="button"
+                                        className="wt-icon-btn"
+                                        title={`${t("Send")} ${tok.symbol}`}
+                                        aria-label={`${t("Send")} ${tok.symbol}`}
+                                        onClick={() => {
+                                          setSendTokenContract(tok.contract);
+                                          setSendTokenSymbol(tok.symbol);
+                                          setSendDecimals(String(tok.decimals));
+                                          setSendOpen(true);
+                                        }}
+                                      >
+                                        <ArrowUpRight
+                                          size={13}
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    </td>
+                                  )}
                               </tr>
                             ))}
                           </tbody>
@@ -1151,7 +1314,10 @@ export function EvmWalletsPanel({
                             />
                           </label>
 
-                          <details className="wt-wadv">
+                          <details
+                            className="wt-wadv"
+                            open={sendTokenContract ? true : undefined}
+                          >
                             <summary>
                               {t("Allowed recipients & Auto-Sweep")}
                             </summary>
@@ -1619,7 +1785,10 @@ export function EvmWalletsPanel({
               />
             </label>
 
-            <details className="wt-wadv">
+            <details
+              className="wt-wadv"
+              open={sendTokenContract ? true : undefined}
+            >
               <summary>{t("ERC-20 token (optional)")}</summary>
               <div className="wt-form-stack wt-wadv-body">
                 <label className="wt-field">

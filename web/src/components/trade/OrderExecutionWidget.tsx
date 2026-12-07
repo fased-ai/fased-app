@@ -126,6 +126,7 @@ export function OrderExecutionWidget({
   initialMode = "manual",
   selectedAccountId,
   selectedVenueAccount = null,
+  venueAccounts = [],
   solanaBalance = null,
   initialSolanaMint = "",
   prefillPrice = null,
@@ -149,6 +150,7 @@ export function OrderExecutionWidget({
   initialMode?: TradeMode;
   selectedAccountId?: string;
   selectedVenueAccount?: VenueAccountPublic | null;
+  venueAccounts?: VenueAccountPublic[];
   solanaBalance?: WalletBalanceResult | null;
   initialSolanaMint?: string;
   prefillPrice?: { price: number; side?: TradeSide; nonce: number } | null;
@@ -278,20 +280,9 @@ export function OrderExecutionWidget({
     !isSolanaWallet &&
     execMode === "live" &&
     !selectedVenueAccount?.policy.spotOnly &&
-    ["hyperliquid", "bybit", "okx", "lighter", "deribit"].includes(normVenue);
-  const isLiveCexVenue =
-    !isSolanaWallet &&
-    execMode === "live" &&
-    [
-      "hyperliquid",
-      "binance",
-      "bybit",
-      "okx",
-      "kraken",
-      "coinbase",
-      "deribit",
-      "lighter",
-    ].includes(normVenue);
+    normVenue === "hyperliquid";
+  const isLiveVenue =
+    !isSolanaWallet && execMode === "live" && normVenue === "hyperliquid";
 
   useEffect(() => {
     if (initialSolanaMint && initialSolanaMint.length >= 32) {
@@ -359,7 +350,7 @@ export function OrderExecutionWidget({
       if (Number.isFinite(sl) && sl > 0) req.slices = sl;
       if (Number.isFinite(cad) && cad > 0) req.intervalSeconds = cad;
     }
-    if (isLiveCexVenue) {
+    if (isLiveVenue) {
       req.timeInForce = strategy === "market" ? "Ioc" : timeInForce;
     }
     if (isPerpVenue) {
@@ -405,6 +396,11 @@ export function OrderExecutionWidget({
                     a.id === selectedAccount.id &&
                     a.id.startsWith("@wallet:") &&
                     solanaBalance;
+                  const vAcct = a.id.startsWith("venue:")
+                    ? venueAccounts.find(
+                        (va) => va.id === a.id.slice("venue:".length),
+                      )
+                    : undefined;
                   return (
                     <button
                       key={a.id}
@@ -420,7 +416,11 @@ export function OrderExecutionWidget({
                       <span className="mono wt-muted-mini">
                         {isActiveSol
                           ? `${Number(solanaBalance.sol || 0).toFixed(2)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`
-                          : a.role || a.executionMode}
+                          : vAcct
+                            ? `${formatCurrencyUSD(vAcct.accountValueUsd || 0)}${vAcct.network === "testnet" ? ` · ${t("Testnet")}` : ""}`
+                            : a.id === "paper"
+                              ? t("Sim")
+                              : a.role || a.executionMode}
                       </span>
                     </button>
                   );
@@ -442,6 +442,45 @@ export function OrderExecutionWidget({
             )}
           </div>
         </div>
+
+        {selectedVenueAccount && (
+          <div className="trd-acct-strip" data-testid="trade-acct-summary">
+            <div className="trd-acct-chips">
+              <span className="wt-role-chip">{t("Trade only")}</span>
+              {selectedVenueAccount.network === "testnet" && (
+                <span className="wt-role-chip">{t("Testnet")}</span>
+              )}
+              {selectedVenueAccount.brokerTagEnabled && (
+                <span className="wt-role-chip">{t("Partner")}</span>
+              )}
+              {selectedVenueAccount.policy.frozen && (
+                <span className="wt-role-chip is-danger">{t("Frozen")}</span>
+              )}
+            </div>
+            <div className="trd-acct-metrics mono">
+              <span>{`${t("Equity")} ${formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)}`}</span>
+              <span>{`${t("Max lev")} ${selectedVenueAccount.policy.maxLeverage || 1}x`}</span>
+            </div>
+          </div>
+        )}
+
+        {isSolanaWallet && (
+          <div className="trd-acct-strip" data-testid="trade-acct-summary">
+            <div className="trd-acct-chips">
+              <span className="wt-role-chip">Solana</span>
+              {selectedAccount.role && (
+                <span className="wt-role-chip">{selectedAccount.role}</span>
+              )}
+            </div>
+            <div className="trd-acct-metrics mono">
+              <span>
+                {solanaBalance
+                  ? `${Number(solanaBalance.sol || 0).toFixed(3)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`
+                  : "—"}
+              </span>
+            </div>
+          </div>
+        )}
 
         {isSolanaWallet ? (
           <div className="trd-swap-stack" data-testid="trade-jupiter-swap">
@@ -710,7 +749,7 @@ export function OrderExecutionWidget({
               </div>
             )}
 
-            {isLiveCexVenue && (
+            {isLiveVenue && (
               <div className="trd-perp-box" data-testid="trade-perp-controls">
                 {isPerpVenue && (
                   <div className="wt-amount-top">
@@ -840,7 +879,11 @@ export function OrderExecutionWidget({
           <button
             type="submit"
             className="wt-btn-rose"
-            disabled={busy || Boolean(trade?.killSwitchActive)}
+            disabled={
+              busy ||
+              Boolean(trade?.killSwitchActive) ||
+              Boolean(selectedVenueAccount?.policy.frozen)
+            }
           >
             {trade?.killSwitchActive ? (
               <>

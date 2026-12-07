@@ -24,7 +24,6 @@ import {
   baseAssetFromSymbol,
   CANDLE_STYLES,
   CHART_INTERVALS,
-  CHART_VENUES,
   fetchCandles,
   fetchCrossExchangeComposite,
   fetchFootprint,
@@ -152,10 +151,16 @@ export function ChartTile({
   const priceTextRef = useRef<HTMLElement | null>(null);
   const volTextRef = useRef<HTMLSpanElement | null>(null);
 
-  const venueList =
-    enabledVenues && enabledVenues.length > 0
-      ? enabledVenues
-      : [...CHART_VENUES];
+  const filteredEnabled = (enabledVenues ?? []).filter(
+    (v) => v === "hyperliquid" || v === "solana" || v === "custom",
+  );
+  const baseVenues =
+    filteredEnabled.length > 0
+      ? filteredEnabled
+      : ["hyperliquid", "solana", "custom"];
+  const venueList = baseVenues.includes(tile.venue)
+    ? baseVenues
+    : [tile.venue, ...baseVenues];
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
   const overlayCount = activeDrawings.length + activeOrders.length;

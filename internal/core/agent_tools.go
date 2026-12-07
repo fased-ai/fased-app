@@ -1381,8 +1381,31 @@ func toolListWallets(ctx context.Context, s *Store, _ string, rawArgs json.RawMe
 		}
 		accounts = append(accounts, row)
 	}
+	evmAccounts := make([]map[string]any, 0)
+	if evmWallets, eErr := cs.ListEVMWallets(ctx); eErr == nil {
+		for _, w := range evmWallets {
+			row := map[string]any{
+				"walletId":      w.ID,
+				"handle":        w.Handle,
+				"name":          w.Name,
+				"role":          w.Role,
+				"custody":       w.Custody,
+				"address":       w.Address,
+				"allowAgents":   w.Policy.AllowAgents,
+				"frozen":        w.Policy.Frozen,
+				"chainId":       w.RPC.ChainID,
+				"networkName":   w.RPC.NetworkName,
+				"rpcConfigured": w.RPC.Configured,
+				"maxTxWei":      w.Policy.MaxPerTxWei,
+				"dailyLimitWei": w.Policy.MaxDailyWei,
+				"dailySpentWei": w.DailySpentWei,
+			}
+			evmAccounts = append(evmAccounts, row)
+		}
+	}
 	return map[string]any{
 		"accounts":       accounts,
+		"evmAccounts":    evmAccounts,
 		"proposalCount":  0,
 		"signingEnabled": s.liveCustodyEnabled(),
 		"financialExec":  s.liveCustodyEnabled(),

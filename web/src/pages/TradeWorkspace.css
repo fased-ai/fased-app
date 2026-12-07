@@ -659,6 +659,36 @@
   color: var(--wt-muted);
 }
 
+.wt-role-chip.is-danger {
+  background: var(--wt-danger-bg);
+  color: var(--wt-danger);
+}
+
+.trd-acct-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  border: 0;
+}
+
+.trd-acct-chips,
+.trd-acct-metrics {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trd-acct-metrics {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
 .wt-muted-mini {
   font-size: 11px;
   color: var(--wt-muted);

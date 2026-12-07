@@ -184,11 +184,29 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     page.getByRole("button", { name: "Emergency stop", exact: true }),
   ).toBeVisible();
 
-  // Persistent Watchlist modal add -> reload -> click picks symbol into active tile.
+  // Persistent Watchlist modal add (only Hyperliquid / Solana active; CEX & Lighter hidden) -> reload -> click picks symbol into active tile.
   const watchlist = page.getByRole("complementary", {
     name: "Watchlist",
     exact: true,
   });
+  await expect(
+    watchlist.getByRole("button", { name: "Hyperliquid", exact: true }),
+  ).toBeVisible();
+  await expect(
+    watchlist.getByRole("button", { name: "Solana", exact: true }),
+  ).toBeVisible();
+  for (const hiddenVenue of [
+    "Binance",
+    "Bybit",
+    "OKX",
+    "Coinbase",
+    "Kraken",
+    "Lighter",
+  ]) {
+    await expect(
+      watchlist.getByRole("button", { name: hiddenVenue, exact: true }),
+    ).toHaveCount(0);
+  }
   await watchlist
     .getByRole("button", { name: "Add to watchlist", exact: true })
     .click();
@@ -196,6 +214,28 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     name: "Add to watchlist",
     exact: true,
   });
+  const venueGroup = addDialog.getByRole("group", {
+    name: "Watchlist venue",
+    exact: true,
+  });
+  await expect(
+    venueGroup.getByRole("button", { name: "Hyperliquid", exact: true }),
+  ).toBeVisible();
+  await expect(
+    venueGroup.getByRole("button", { name: "Solana", exact: true }),
+  ).toBeVisible();
+  for (const hiddenVenue of [
+    "Binance",
+    "Bybit",
+    "OKX",
+    "Coinbase",
+    "Kraken",
+    "Lighter",
+  ]) {
+    await expect(
+      venueGroup.getByRole("button", { name: hiddenVenue, exact: true }),
+    ).toHaveCount(0);
+  }
   await addDialog.getByLabel("Add ticker", { exact: true }).fill("DOGE");
   await addDialog.getByRole("button", { name: "Add", exact: true }).click();
   await expect(addDialog).toHaveCount(0);
@@ -214,16 +254,25 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "DOGE",
   );
 
-  // Dark + Light WCAG AA contrast & zero horizontal overflow.
+  // Dark + Light + Flipped layout parity & WCAG AA contrast + zero horizontal overflow.
   for (const theme of ["dark", "light"] as const) {
     await page.evaluate((chosenTheme) => {
       localStorage.setItem(
         "fased.ui-preferences.v1",
-        JSON.stringify({ theme: chosenTheme, language: "en", rail: true }),
+        JSON.stringify({
+          theme: chosenTheme,
+          language: "en",
+          rail: true,
+          layoutPreset: chosenTheme === "dark" ? "flipped" : "default",
+        }),
       );
     }, theme);
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-layout",
+      theme === "dark" ? "flipped" : "default",
+    );
     const report = await auditPageAccessibility(page, { checkContrast: true });
     expect(
       report.violations,

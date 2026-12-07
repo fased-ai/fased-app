@@ -213,4 +213,37 @@ func TestEVMWalletsHTTPEndpointsAndSecurity(t *testing.T) {
 	if bakResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST backup failed: code=%d", bakResp.StatusCode)
 	}
+
+	// 7. Agent toolListWallets exposes EVM wallets (allowAgents status) without leaking secrets.
+	toolResRaw, err := toolListWallets(t.Context(), s, "default", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("toolListWallets: %v", err)
+	}
+	toolJSON, _ := json.Marshal(toolResRaw)
+	if strings.Contains(string(toolJSON), "PrivateKey") || strings.Contains(string(toolJSON), "privateKeyHex") {
+		t.Fatalf("toolListWallets leaked private key fields: %s", toolJSON)
+	}
+	var toolOut struct {
+		EVMAccounts []struct {
+			WalletID    string `json:"walletId"`
+			Handle      string `json:"handle"`
+			AllowAgents bool   `json:"allowAgents"`
+			ChainID     uint64 `json:"chainId"`
+		} `json:"evmAccounts"`
+	}
+	if err := json.Unmarshal(toolJSON, &toolOut); err != nil {
+		t.Fatalf("unmarshal toolListWallets: %v", err)
+	}
+	var foundTrading bool
+	for _, ea := range toolOut.EVMAccounts {
+		if ea.WalletID == trOut.Wallet.ID {
+			foundTrading = true
+			if !ea.AllowAgents || ea.Handle != "@wallet:base-alpha" || ea.ChainID != 8453 {
+				t.Fatalf("unexpected trading EVM entry in toolListWallets: %+v", ea)
+			}
+		}
+	}
+	if !foundTrading {
+		t.Fatalf("expected %s in toolListWallets evmAccounts, got %+v", trOut.Wallet.ID, toolOut.EVMAccounts)
+	}
 }

@@ -297,3 +297,134 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 		t.Fatalf("unexpected raw key export: %+v", rawExp)
 	}
 }
+
+func abiEncodeDynamicString(s string) string {
+	b := []byte(s)
+	paddedLen := ((len(b) + 31) / 32) * 32
+	if paddedLen == 0 {
+		paddedLen = 32
+	}
+	out := make([]byte, 64+paddedLen)
+	out[31] = 32 // offset
+	out[63] = byte(len(b))
+	copy(out[64:], b)
+	return "0x" + hex.EncodeToString(out)
+}
+
+func abiEncodeBytes32(s string) string {
+	var word [32]byte
+	copy(word[:], s)
+	return "0x" + hex.EncodeToString(word[:])
+}
+
+func abiEncodeUint256(v *big.Int) string {
+	var word [32]byte
+	b := v.Bytes()
+	copy(word[32-len(b):], b)
+	return "0x" + hex.EncodeToString(word[:])
+}
+
+func TestEVMBalanceAutoDecodesERC20Metadata(t *testing.T) {
+	ctx := context.Background()
+	const (
+		usdcAddr     = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+		mkrAddr      = "0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2"
+		fallbackAddr = "0x0000000000000000000000000000000000007777"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_chainId":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x1"})
+		case "eth_getBalance":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0xde0b6b3a7640000"}) // 1 ETH
+		case "eth_call":
+			var callObj struct {
+				To   string `json:"to"`
+				Data string `json:"data"`
+			}
+			_ = json.Unmarshal(req.Params[0], &callObj)
+			toLower := strings.ToLower(callObj.To)
+			dataLower := strings.ToLower(callObj.Data)
+			var res string
+			switch {
+			case strings.HasPrefix(dataLower, "0x70a08231"): // balanceOf
+				if toLower == strings.ToLower(usdcAddr) {
+					res = abiEncodeUint256(big.NewInt(125_500_000)) // 125.5 USDC
+				} else if toLower == strings.ToLower(mkrAddr) {
+					amt, _ := ParseDecimalToBaseUnits("3.25", 18)
+					res = abiEncodeUint256(amt)
+				} else {
+					amt, _ := ParseDecimalToBaseUnits("2", 18)
+					res = abiEncodeUint256(amt)
+				}
+			case dataLower == "0x313ce567": // decimals()
+				if toLower == strings.ToLower(usdcAddr) {
+					res = abiEncodeUint256(big.NewInt(6))
+				} else if toLower == strings.ToLower(mkrAddr) {
+					res = abiEncodeUint256(big.NewInt(18))
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error":   map[string]any{"code": -32000, "message": "execution reverted"},
+					})
+					return
+				}
+			case dataLower == "0x95d89b41": // symbol()
+				if toLower == strings.ToLower(usdcAddr) {
+					res = abiEncodeDynamicString("USDC")
+				} else if toLower == strings.ToLower(mkrAddr) {
+					res = abiEncodeBytes32("MKR")
+				} else {
+					res = "0x"
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "not found"}})
+		}
+	}))
+	defer srv.Close()
+
+	svc, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		FastKDF:          true,
+		AllowLoopbackRPC: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if _, err := svc.SetDefaultEVMRPC(ctx, srv.URL, "", "owner"); err != nil {
+		t.Fatalf("SetDefaultEVMRPC: %v", err)
+	}
+	w, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "Meta Wallet", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet: %v", err)
+	}
+
+	bal, err := svc.FetchEVMBalance(ctx, w.ID, []string{usdcAddr, mkrAddr, fallbackAddr})
+	if err != nil {
+		t.Fatalf("FetchEVMBalance: %v", err)
+	}
+	if len(bal.Tokens) != 3 {
+		t.Fatalf("expected 3 tokens, got %d (%+v)", len(bal.Tokens), bal.Tokens)
+	}
+	if bal.Tokens[0].Symbol != "USDC" || bal.Tokens[0].Decimals != 6 || bal.Tokens[0].UI != "125.5" {
+		t.Fatalf("USDC decode mismatch: %+v", bal.Tokens[0])
+	}
+	if bal.Tokens[1].Symbol != "MKR" || bal.Tokens[1].Decimals != 18 || bal.Tokens[1].UI != "3.25" {
+		t.Fatalf("MKR bytes32 decode mismatch: %+v", bal.Tokens[1])
+	}
+	if bal.Tokens[2].Decimals != 18 || !strings.Contains(bal.Tokens[2].Symbol, "7777") || bal.Tokens[2].UI != "2" {
+		t.Fatalf("fallback token mismatch: %+v", bal.Tokens[2])
+	}
+}

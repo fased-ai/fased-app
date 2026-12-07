@@ -1996,4 +1996,7 @@ export const trCopy: Record<string, string> = {
   "Wallet frozen": "Cüzdan donduruldu",
   "Wallet unfrozen": "Cüzdan çözülüp etkinleştirildi",
   "Approve above ceiling": "Tavanın üzerinde onayla",
+  Sim: "Simülasyon",
+  "Trade only": "Yalnızca işlem",
+  "Max lev": "Maks. kaldıraç",
 };
