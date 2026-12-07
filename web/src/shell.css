@@ -386,8 +386,12 @@
   max-width: none;
   flex: 1 0 auto;
 }
+:where(.wt [data-tooltip]) {
+  position: relative;
+}
 .wt [data-tooltip]::after {
   content: attr(data-tooltip);
+  display: none;
   position: absolute;
   top: calc(100% + 6px);
   left: 50%;
@@ -401,6 +405,9 @@
     0 0 0 1px var(--wt-border);
   color: var(--wt-text);
   white-space: nowrap;
+  max-width: min(320px, calc(100vw - 24px));
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   font-weight: 400;
   pointer-events: none;
@@ -408,7 +415,23 @@
   visibility: hidden;
   z-index: 70;
 }
+.wt [data-tooltip-align="right"]::after,
+.wt .wt-whero-side > button[data-tooltip]:last-child::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.wt [data-tooltip-align="left"]::after {
+  left: 0;
+  right: auto;
+  transform: none;
+}
+.wt [data-tooltip-pos="top"]::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
 .wt [data-tooltip]:is(:hover, :focus)::after {
+  display: block;
   opacity: 1;
   visibility: visible;
 }

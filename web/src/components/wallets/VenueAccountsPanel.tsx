@@ -25,7 +25,6 @@ import {
   type VenueOpenOrder,
   type VenuePosition,
 } from "../../wallets";
-import { ServiceQuotasSection } from "../ServiceQuotasSection";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import { formatUsdValue, shortAddress } from "./wallet-helpers";
 
@@ -449,7 +448,9 @@ export function VenueAccountsPanel({
                   {acct.brokerTagEnabled && (
                     <span
                       className="f-pill is-ok"
-                      title={acct.brokerRebateNote || t("Partner routing")}
+                      data-tooltip={
+                        acct.brokerRebateNote || t("Partner routing")
+                      }
                     >
                       {t("Partner")}
                     </span>
@@ -457,7 +458,7 @@ export function VenueAccountsPanel({
                   {acct.lastTestedAt ? (
                     <span
                       className={`f-pill${acct.lastConnectionOk ? " is-ok" : " is-danger"}`}
-                      title={acct.lastConnectionNote || ""}
+                      data-tooltip={acct.lastConnectionNote || undefined}
                     >
                       {acct.lastConnectionOk ? t("Connected") : t("Error")}
                     </span>
@@ -468,7 +469,7 @@ export function VenueAccountsPanel({
                     type="button"
                     className="f-icon-btn"
                     aria-label={t("Automate in Tasks")}
-                    title={t("Automate in Tasks")}
+                    data-tooltip={t("Automate in Tasks")}
                     onClick={() =>
                       handoffTaskDraftToTasks({
                         name: `${acct.name} ${t("Perps Task")}`,
@@ -488,7 +489,7 @@ export function VenueAccountsPanel({
                     className={`f-icon-btn${expandedPortfolioId === acct.id ? " is-active" : ""}`}
                     aria-label={t("Portfolio")}
                     aria-expanded={expandedPortfolioId === acct.id}
-                    title={t("Portfolio & Risk")}
+                    data-tooltip={t("Portfolio & Risk")}
                     onClick={() => void togglePortfolio(acct)}
                   >
                     <BarChart3 size={13} aria-hidden="true" />
@@ -497,7 +498,7 @@ export function VenueAccountsPanel({
                     type="button"
                     className="f-icon-btn"
                     aria-label={t("Test connection")}
-                    title={t("Test connection")}
+                    data-tooltip={t("Test connection")}
                     disabled={busy}
                     onClick={() => void handleTestConnection(acct)}
                   >
@@ -507,7 +508,7 @@ export function VenueAccountsPanel({
                     type="button"
                     className="f-icon-btn"
                     aria-label={t("Refresh balance")}
-                    title={t("Refresh balance")}
+                    data-tooltip={t("Refresh balance")}
                     disabled={busy}
                     onClick={() => void handleRefreshBalance(acct)}
                   >
@@ -699,30 +700,6 @@ export function VenueAccountsPanel({
           ))}
         </div>
       )}
-
-      <div className="wt-wcard" aria-label={t("Routing & Execution APIs")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <ArrowLeftRight size={14} aria-hidden="true" />
-            <h3>{t("Routing & Execution APIs")}</h3>
-          </div>
-          <span
-            className="f-pill f-mono"
-            title={t(
-              "Fased Swap fee: 0.20% standard · 0.10% WENSAT staker · 0% FCODE Pro",
-            )}
-          >
-            {t("0.20% Swap fee")}
-          </span>
-        </div>
-        <ServiceQuotasSection
-          core={core}
-          category="data_api"
-          serviceIds={["jupiter", "rocketx"]}
-          compact
-          t={t}
-        />
-      </div>
     </div>
   );
 }

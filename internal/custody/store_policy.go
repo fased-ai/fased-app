@@ -180,6 +180,40 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 	return s.getWalletLocked(ctx, cur.ID)
 }
 
+// RenameWallet updates a Solana wallet's display label without changing its handle, key, or policy.
+func (s *Service) RenameWallet(ctx context.Context, walletID, name, actor string) (WalletPublic, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return WalletPublic{}, errors.New("custody store closed")
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || len([]rune(cleanName)) > 64 {
+		return WalletPublic{}, errors.New("wallet name must be 1–64 characters")
+	}
+	cur, err := s.getWalletLocked(ctx, walletID)
+	if err != nil {
+		return WalletPublic{}, err
+	}
+	nowSec := s.now().UTC().Unix()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return WalletPublic{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE wallets SET name = ?, updated_at = ? WHERE id = ?`, cleanName, nowSec, cur.ID); err != nil {
+		return WalletPublic{}, err
+	}
+	if err := s.appendAuditExecLocked(ctx, tx, cur.ID, "wallet_renamed", firstStr(actor, "owner"),
+		fmt.Sprintf("Renamed wallet %q -> %q", cur.Name, cleanName), cur.Policy.PolicyHash); err != nil {
+		return WalletPublic{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return WalletPublic{}, err
+	}
+	return s.getWalletLocked(ctx, cur.ID)
+}
+
 // SetFreeze toggles emergency freeze immediately on a wallet without requiring loosen confirmation.
 func (s *Service) SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error) {
 	s.mu.Lock()

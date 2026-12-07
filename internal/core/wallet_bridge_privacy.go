@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -671,7 +672,7 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 		}, nil
 	}
 
-	apiKey := strings.TrimSpace(os.Getenv("FASED_ROCKETX_API_KEY"))
+	apiKey, _, _, _ := s.resolveRocketXAPIKey()
 	if apiKey != "" && provider == "rocketx" {
 		fromToken := "SOL"
 		toToken := "SOL"
@@ -737,7 +738,7 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 
 	warn := "RocketX PAL live deposit quote unavailable; showing estimated privacy route only"
 	if apiKey == "" {
-		warn = "Set FASED_ROCKETX_API_KEY in signer/core environment to issue live RocketX PAL deposit routes; showing estimated route only"
+		warn = "RocketX API key required for live PAL deposit routes; showing estimated route only"
 	}
 	return PrivateSendQuoteResponse{
 		Provider:          provider,
@@ -820,8 +821,132 @@ func (s *Store) PreparePrivateSend(ctx context.Context, req PrivateSendPrepareRe
 	return svc.PrepareReview(ctx, prep)
 }
 
+// PrivateSendConfigResponse reports non-secret RocketX API key configuration state.
+type PrivateSendConfigResponse struct {
+	HasAPIKey    bool   `json:"hasApiKey"`
+	Source       string `json:"source"` // partner | user | env | none
+	MaskedAPIKey string `json:"maskedApiKey,omitempty"`
+	UpdatedAt    int64  `json:"updatedAt,omitempty"`
+}
+
+type rocketxConfigDoc struct {
+	Version      int                 `json:"version"`
+	SealedAPIKey *sealedPluginSecret `json:"sealedApiKey,omitempty"`
+	UpdatedAt    int64               `json:"updatedAt,omitempty"`
+}
+
+func (s *Store) rocketxConfigPath() string {
+	return filepath.Join(s.dir, "rocketx-config.json")
+}
+
+func (s *Store) loadRocketXConfigDoc() (rocketxConfigDoc, error) {
+	if s == nil || strings.TrimSpace(s.dir) == "" {
+		return rocketxConfigDoc{Version: 1}, nil
+	}
+	raw, err := readPrivateFile(s.rocketxConfigPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return rocketxConfigDoc{Version: 1}, nil
+	}
+	if err != nil {
+		return rocketxConfigDoc{Version: 1}, err
+	}
+	var doc rocketxConfigDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return rocketxConfigDoc{Version: 1}, nil
+	}
+	if doc.Version <= 0 {
+		doc.Version = 1
+	}
+	return doc, nil
+}
+
+func (s *Store) resolveRocketXAPIKey() (apiKey, source, masked string, updatedAt int64) {
+	if partner := strings.TrimSpace(onchain.FasedRocketXPartnerAPIKey); partner != "" {
+		return partner, "partner", maskPluginSecret(partner), 0
+	}
+	if s != nil {
+		doc, err := s.loadRocketXConfigDoc()
+		if err == nil && doc.SealedAPIKey != nil && len(doc.SealedAPIKey.Ciphertext) > 0 {
+			if plain, uErr := s.unsealPluginValue("rocketx", "apiKey", doc.SealedAPIKey); uErr == nil && strings.TrimSpace(plain) != "" {
+				m := doc.SealedAPIKey.Masked
+				if m == "" {
+					m = maskPluginSecret(plain)
+				}
+				return strings.TrimSpace(plain), "user", m, doc.UpdatedAt
+			}
+		}
+	}
+	if envKey := onchain.ConfiguredRocketXPartnerAPIKey(); envKey != "" {
+		return envKey, "env", maskPluginSecret(envKey), 0
+	}
+	return "", "none", "", 0
+}
+
+// GetPrivateSendConfig returns non-secret metadata for the configured RocketX API key.
+func (s *Store) GetPrivateSendConfig() PrivateSendConfigResponse {
+	key, src, masked, updatedAt := s.resolveRocketXAPIKey()
+	return PrivateSendConfigResponse{
+		HasAPIKey:    key != "",
+		Source:       src,
+		MaskedAPIKey: masked,
+		UpdatedAt:    updatedAt,
+	}
+}
+
+// SavePrivateSendConfig stores or clears the user's sealed RocketX API key on disk (0o600).
+func (s *Store) SavePrivateSendConfig(apiKey string) (PrivateSendConfigResponse, error) {
+	if s == nil || strings.TrimSpace(s.dir) == "" {
+		return PrivateSendConfigResponse{}, errors.New("workspace store unavailable")
+	}
+	trimmed := strings.TrimSpace(apiKey)
+	if trimmed == "" {
+		_ = os.Remove(s.rocketxConfigPath())
+		return s.GetPrivateSendConfig(), nil
+	}
+	sealed, err := s.sealPluginValue("rocketx", "apiKey", trimmed)
+	if err != nil {
+		return PrivateSendConfigResponse{}, err
+	}
+	doc := rocketxConfigDoc{
+		Version:      1,
+		SealedAPIKey: sealed,
+		UpdatedAt:    time.Now().UnixMilli(),
+	}
+	if err := WritePrivateJSON(s.rocketxConfigPath(), doc); err != nil {
+		return PrivateSendConfigResponse{}, err
+	}
+	return s.GetPrivateSendConfig(), nil
+}
+
 func (h *HTTPHandler) handleWalletBridgeAndPrivacyAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
 	ctx := r.Context()
+	if rel == "private-send/config" {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, h.store.GetPrivateSendConfig())
+			return
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var req struct {
+				APIKey string `json:"apiKey"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
+				return
+			}
+			cfg, err := h.store.SavePrivateSendConfig(req.APIKey)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, cfg)
+			return
+		default:
+			writeError(w, 405, "method not allowed")
+			return
+		}
+	}
 	if r.Method != http.MethodPost {
 		writeError(w, 405, "method not allowed")
 		return

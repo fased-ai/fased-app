@@ -208,7 +208,7 @@ export function HyperliquidBridgeModal({
             {quote.depositAddress && (
               <div className="wt-review-kv">
                 <span>{t("Solver deposit")}</span>
-                <span className="f-mono" title={quote.depositAddress}>
+                <span className="f-mono" data-tooltip={quote.depositAddress}>
                   {shortAddress(quote.depositAddress, 6, 6)}
                 </span>
               </div>

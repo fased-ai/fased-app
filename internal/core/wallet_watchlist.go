@@ -26,10 +26,10 @@ import (
 
 const maxWatchedWallets = 500
 
-// WatchedWallet tracks an external Solana or EVM address for balance/activity monitoring & alerts.
+// WatchedWallet tracks an external Solana, EVM, or Hyperliquid address for balance/activity monitoring & alerts.
 type WatchedWallet struct {
 	ID                string  `json:"id"`
-	Chain             string  `json:"chain"` // solana | evm
+	Chain             string  `json:"chain"` // solana | evm | hyperliquid
 	ChainID           int     `json:"chainId,omitempty"`
 	Address           string  `json:"address"`
 	Label             string  `json:"label"`
@@ -163,6 +163,13 @@ func normalizeWatchedAddress(chainHint, rawAddr string) (chain, canonical string
 		return "", "", errors.New("address required")
 	}
 	hint := strings.ToLower(strings.TrimSpace(chainHint))
+	if hint == "hyperliquid" || hint == "hl" {
+		cleanHL, eErr := venuecrypto.ValidateEthereumAddress(addr)
+		if eErr != nil {
+			return "", "", fmt.Errorf("invalid Hyperliquid address %q", addr)
+		}
+		return "hyperliquid", cleanHL, nil
+	}
 	if hint == "evm" || (hint == "" && strings.HasPrefix(strings.ToLower(addr), "0x")) {
 		cleanEVM, eErr := venuecrypto.ValidateEthereumAddress(addr)
 		if eErr != nil {
@@ -274,6 +281,8 @@ func parseWatchBatchLine(line string) (chainHint, addr, label string, ok bool) {
 		cLow := strings.ToLower(parts[0])
 		if cLow == "solana" || cLow == "sol" {
 			chainHint = "solana"
+		} else if cLow == "hyperliquid" || cLow == "hl" {
+			chainHint = "hyperliquid"
 		} else if cLow == "evm" || cLow == "eth" || cLow == "arb" || cLow == "base" {
 			chainHint = "evm"
 		}
@@ -629,6 +638,67 @@ func (s *Store) probeEVMWatchState(ctx context.Context, addr string) (nativeBal 
 	return fmt.Sprintf("%.4f", eth), eth * 3000.0, nil
 }
 
+const hyperliquidPublicInfoURL = "https://api.hyperliquid.xyz/info"
+
+func (s *Store) probeHyperliquidWatchState(ctx context.Context, addr string) (nativeBal string, usdEst float64, sig string, posSummary string, err error) {
+	if s.providerFixture {
+		return "12500.00", 12500.0, "hl:BTC:+0.50", "1 open position: BTC +0.50 ($+142.30)", nil
+	}
+	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
+	payload, _ := json.Marshal(map[string]any{
+		"type": "clearinghouseState",
+		"user": addr,
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, hyperliquidPublicInfoURL, bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, "", "", err
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, "", "", fmt.Errorf("hyperliquid info status %d", resp.StatusCode)
+	}
+	var out struct {
+		MarginSummary struct {
+			AccountValue string `json:"accountValue"`
+		} `json:"marginSummary"`
+		AssetPositions []struct {
+			Position struct {
+				Coin          string `json:"coin"`
+				Szi           string `json:"szi"`
+				UnrealizedPnl string `json:"unrealizedPnl"`
+			} `json:"position"`
+		} `json:"assetPositions"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", 0, "", "", err
+	}
+	equity, _ := strconv.ParseFloat(strings.TrimSpace(out.MarginSummary.AccountValue), 64)
+	var active []string
+	var fpParts []string
+	for _, ap := range out.AssetPositions {
+		sz, _ := strconv.ParseFloat(strings.TrimSpace(ap.Position.Szi), 64)
+		if math.Abs(sz) < 1e-9 || strings.TrimSpace(ap.Position.Coin) == "" {
+			continue
+		}
+		upnl, _ := strconv.ParseFloat(strings.TrimSpace(ap.Position.UnrealizedPnl), 64)
+		fpParts = append(fpParts, fmt.Sprintf("%s:%s", ap.Position.Coin, ap.Position.Szi))
+		if len(active) < 3 {
+			active = append(active, fmt.Sprintf("%s %+.4g (%+.2f)", ap.Position.Coin, sz, upnl))
+		}
+	}
+	if len(fpParts) == 0 {
+		posSummary = "No open perp positions"
+		sig = "hl:0"
+	} else {
+		posSummary = fmt.Sprintf("%d open: %s", len(fpParts), strings.Join(active, ", "))
+		sig = "hl:" + strings.Join(fpParts, "|")
+	}
+	return fmt.Sprintf("%.2f", equity), equity, sig, posSummary, nil
+}
+
 // CheckWatchedWallets polls live RPCs (or fixture delta) and emits Notifications + Tasks events when thresholds trigger.
 func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedWalletCheckResult, error) {
 	if s == nil {
@@ -671,14 +741,18 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 		}
 		checked++
 		var (
-			nativeBal string
-			usdEst    float64
-			sig       string
-			pErr      error
+			nativeBal  string
+			usdEst     float64
+			sig        string
+			posSummary string
+			pErr       error
 		)
-		if w.Chain == "evm" {
+		switch w.Chain {
+		case "evm":
 			nativeBal, usdEst, pErr = s.probeEVMWatchState(ctx, w.Address)
-		} else {
+		case "hyperliquid":
+			nativeBal, usdEst, sig, posSummary, pErr = s.probeHyperliquidWatchState(ctx, w.Address)
+		default:
 			nativeBal, usdEst, sig, pErr = s.probeSolanaWatchState(ctx, w.Address)
 		}
 		if pErr != nil {
@@ -699,6 +773,9 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 
 		var ev *WatchedWalletCheckEvent
 		summary := w.LastEventSummary
+		if posSummary != "" && (firstObservation || !balChanged) {
+			summary = posSummary
+		}
 		if (balChanged || sigChanged) && (!balChanged || deltaUSD >= w.MinDeltaUSD) {
 			dir := "activity"
 			if balChanged {
@@ -716,8 +793,13 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 				unit := "SOL"
 				if w.Chain == "evm" {
 					unit = "ETH"
+				} else if w.Chain == "hyperliquid" {
+					unit = "USDC"
 				}
 				summary = fmt.Sprintf("%s: %s balance %s %s (~$%.2f)", w.Label, strings.ToUpper(dir), nativeBal, unit, usdEst)
+				if posSummary != "" {
+					summary += " · " + posSummary
+				}
 				ev = &WatchedWalletCheckEvent{
 					WalletID:  w.ID,
 					Chain:     w.Chain,

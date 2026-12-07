@@ -158,7 +158,7 @@ export function AddressBookModal({
                         <strong>{entry.label}</strong>
                       </span>
                     </td>
-                    <td className="f-mono" title={entry.address}>
+                    <td className="f-mono" data-tooltip={entry.address}>
                       {shortAddress(entry.address, 6, 6)}
                     </td>
                     <td>

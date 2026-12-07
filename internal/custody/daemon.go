@@ -1187,6 +1187,21 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			writeSockJSON(w, http.StatusOK, wp)
+		case http.MethodPatch:
+			var req struct {
+				Name  string `json:"name"`
+				Actor string `json:"actor"`
+			}
+			if err := decodeSockBody(r, &req); err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			wp, err := s.svc.RenameWallet(r.Context(), walletID, req.Name, req.Actor)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, wp)
 		case http.MethodDelete:
 			if !s.requireOwnerProof(w, r, "delete", walletID) {
 				return

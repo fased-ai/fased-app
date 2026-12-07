@@ -172,8 +172,49 @@ export function formatPctChange(v?: number | null): string {
   return `${sign}${v.toFixed(1)}%`;
 }
 
+export function formatReadableAmount(
+  raw: string | number | undefined | null,
+  maxDecimals = 3,
+): string {
+  if (raw === undefined || raw === null) return "0";
+  const cleaned = typeof raw === "number" ? String(raw) : String(raw).trim();
+  if (!cleaned) return "0";
+  const n = Number(cleaned.replace(/,/g, ""));
+  if (!Number.isFinite(n)) return cleaned;
+  if (n === 0) return "0";
+  const abs = Math.abs(n);
+  let decimals = maxDecimals;
+  if (abs >= 1000) decimals = Math.min(2, maxDecimals);
+  else if (abs < 0.001 && abs > 0) decimals = Math.max(4, maxDecimals);
+  const formatted = n.toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: decimals,
+  });
+  return formatted;
+}
+
+export function dailyCapUsagePct(w: SolanaWallet): number {
+  const cap = Number(
+    (w.role === "mining" && w.policy.mining?.maxDailySolLamports) ||
+      w.policy.solCap.maxDailyRaw ||
+      "0",
+  );
+  if (!Number.isFinite(cap) || cap <= 0) return 0;
+  const spent = Number(w.dailySpentLamports || "0");
+  if (!Number.isFinite(spent) || spent <= 0) return 0;
+  return Math.min(100, (spent / cap) * 100);
+}
+
 export function solscanTxUrl(signature: string, cluster?: string): string {
   const base = `https://solscan.io/tx/${encodeURIComponent(signature)}`;
+  if ((cluster || "").toLowerCase() === "devnet") {
+    return `${base}?cluster=devnet`;
+  }
+  return base;
+}
+
+export function solscanTokenUrl(mint: string, cluster?: string): string {
+  const base = `https://solscan.io/token/${encodeURIComponent(mint)}`;
   if ((cluster || "").toLowerCase() === "devnet") {
     return `${base}?cluster=devnet`;
   }
@@ -742,33 +783,119 @@ export function encodeQrMatrix(text: string): {
 export interface WalletStatusBadgeInfo {
   label: string;
   tone: "ok" | "warn" | "danger" | "muted";
+  reason?: string;
 }
 
 export function walletStatusBadge(
   w: SolanaWallet,
   vaultLocked = false,
+  opts?: {
+    balance?: { lamports?: string; solLamports?: string } | null;
+    balanceError?: string | null;
+  },
 ): WalletStatusBadgeInfo {
-  if (w.policy.archived) return { label: "Archived", tone: "muted" };
-  if (w.policy.frozen) return { label: "Frozen", tone: "danger" };
-  if (w.policy.draining) return { label: "Draining", tone: "warn" };
-  if (w.custody === "watch_only") return { label: "Read-Only", tone: "muted" };
-  if (w.custody === "hardware_standard") {
-    return { label: "Hardware", tone: "muted" };
+  if (w.policy.archived) {
+    return {
+      label: "Archived",
+      tone: "muted",
+      reason: "Wallet is archived and hidden from execution",
+    };
   }
-  if (vaultLocked) return { label: "Vault Locked", tone: "warn" };
+  if (w.policy.frozen) {
+    return {
+      label: "Frozen",
+      tone: "danger",
+      reason:
+        w.policy.freezeReason?.trim() ||
+        "Emergency freeze active — all transfers blocked",
+    };
+  }
+  if (w.policy.draining) {
+    return {
+      label: "Draining",
+      tone: "warn",
+      reason: "Wallet is draining funds before retirement",
+    };
+  }
+  if (w.custody === "watch_only") {
+    return {
+      label: "Read-Only",
+      tone: "muted",
+      reason: "Watch-only address — no private key stored",
+    };
+  }
+  if (w.custody === "hardware_standard") {
+    return {
+      label: "Hardware",
+      tone: "muted",
+      reason: "External hardware / manual signature wallet",
+    };
+  }
+  if (vaultLocked) {
+    return {
+      label: "Vault Locked",
+      tone: "warn",
+      reason: "Unlock local custody vault to sign transactions",
+    };
+  }
+  const dailyCap = Number(
+    (w.role === "mining" && w.policy.mining?.maxDailySolLamports) ||
+      w.policy.solCap.maxDailyRaw ||
+      "0",
+  );
+  const capPct = dailyCapUsagePct(w);
+  if (dailyCap > 0 && capPct >= 100) {
+    return {
+      label: "Cap reached",
+      tone: "warn",
+      reason: "Daily spend cap reached (100%)",
+    };
+  }
+  if (opts?.balanceError) {
+    return { label: "RPC error", tone: "danger", reason: opts.balanceError };
+  }
+  const minReserve = Number(w.policy.minReserveLamports || "0");
+  const curRaw = opts?.balance?.lamports ?? opts?.balance?.solLamports;
+  const curSol = curRaw !== undefined ? Number(curRaw) : NaN;
+  if (Number.isFinite(curSol) && minReserve > 0 && curSol < minReserve) {
+    return {
+      label: "Low reserve",
+      tone: "warn",
+      reason: `Balance below ${(minReserve / 1e9).toFixed(3).replace(/\.?0+$/, "")} SOL reserve floor`,
+    };
+  }
   if (w.role === "mining" && !isMiningWalletReady(w)) {
-    return { label: "Setup needed", tone: "warn" };
+    return {
+      label: "Setup needed",
+      tone: "warn",
+      reason: "Enable WEN Mining connection & Automatic approval to mine",
+    };
   }
   if (
     (w.role === "trading" || w.role === "agent") &&
     !isTradingWalletReady(w)
   ) {
-    return { label: "Setup needed", tone: "warn" };
+    return {
+      label: "Setup needed",
+      tone: "warn",
+      reason: "Enable Trade connection or Agents, set RPC, and allow execution",
+    };
   }
   if (w.role === "vault" || w.policy.approvalMode === "manual_review") {
-    return { label: "Manual", tone: "muted" };
+    return {
+      label: "Manual",
+      tone: "muted",
+      reason: "Manual review mode — every transaction requires owner sign-off",
+    };
   }
-  return { label: "Active", tone: "ok" };
+  return {
+    label: "Active",
+    tone: "ok",
+    reason:
+      capPct >= 80
+        ? `Ready · ${capPct.toFixed(0)}% of daily spend cap used`
+        : "Ready for automated and manual execution within policy caps",
+  };
 }
 
 export function walletActivityVisual(

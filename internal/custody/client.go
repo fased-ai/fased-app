@@ -378,6 +378,14 @@ func (c *SocketClient) SetFreeze(ctx context.Context, walletID string, frozen bo
 	return out, err
 }
 
+func (c *SocketClient) RenameWallet(ctx context.Context, walletID, name, actor string) (WalletPublic, error) {
+	var out WalletPublic
+	err := c.do(ctx, http.MethodPatch, "/v1/wallets/"+url.PathEscape(walletID), map[string]any{
+		"name": name, "actor": actor,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) GetGlobalFreeze(ctx context.Context) (GlobalFreezeState, error) {
 	var out GlobalFreezeState
 	err := c.do(ctx, http.MethodGet, "/v1/global-freeze", nil, &out)
@@ -856,6 +864,14 @@ func (c *SocketClient) SetEVMFreeze(ctx context.Context, walletID string, frozen
 	var out EVMWalletPublic
 	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/freeze", map[string]any{
 		"frozen": frozen, "reason": reason, "actor": actor,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) RenameEVMWallet(ctx context.Context, walletID, name, actor string) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodPatch, "/v1/evm/wallets/"+url.PathEscape(walletID), map[string]any{
+		"name": name, "actor": actor,
 	}, &out)
 	return out, err
 }

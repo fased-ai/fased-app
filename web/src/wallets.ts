@@ -635,6 +635,18 @@ export async function updateWalletPolicy(
   );
 }
 
+export async function renameWallet(
+  core: CoreRequestOnly,
+  walletId: string,
+  name: string,
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
+    `wallets/${encodeURIComponent(walletId)}`,
+    "PATCH",
+    { name },
+  );
+}
+
 export async function setWalletFreeze(
   core: CoreRequestOnly,
   walletId: string,
@@ -1887,9 +1899,29 @@ export async function preparePrivateSend(
   return core.request("wallets/private-send/prepare", "POST", req);
 }
 
+export interface PrivateSendConfig {
+  hasApiKey: boolean;
+  source: "partner" | "user" | "env" | "none";
+  maskedApiKey?: string;
+  updatedAt?: number;
+}
+
+export async function fetchPrivateSendConfig(
+  core: CoreRequestOnly,
+): Promise<PrivateSendConfig> {
+  return core.request("wallets/private-send/config", "GET");
+}
+
+export async function savePrivateSendConfig(
+  core: CoreRequestOnly,
+  apiKey: string,
+): Promise<PrivateSendConfig> {
+  return core.request("wallets/private-send/config", "PUT", { apiKey });
+}
+
 export interface WatchedWallet {
   id: string;
-  chain: "solana" | "evm";
+  chain: "solana" | "evm" | "hyperliquid";
   chainId?: number;
   address: string;
   label: string;
@@ -1940,7 +1972,7 @@ export async function listWatchedWallets(
 export async function addWatchedWallet(
   core: CoreRequestOnly,
   req: {
-    chain?: "solana" | "evm" | "";
+    chain?: "solana" | "evm" | "hyperliquid" | "";
     chainId?: number;
     address: string;
     label?: string;
@@ -1959,7 +1991,7 @@ export async function batchImportWatchedWallets(
   core: CoreRequestOnly,
   req: {
     rawText: string;
-    defaultChain?: "solana" | "evm" | "";
+    defaultChain?: "solana" | "evm" | "hyperliquid" | "";
     watchAssets?: boolean;
     watchActivity?: boolean;
     watchSend?: boolean;

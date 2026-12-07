@@ -385,7 +385,13 @@ func (h *HTTPHandler) localRawKeyExportAllowed(r *http.Request) bool {
 }
 
 func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token string) {
-	if !h.allowRate(r, "wallets", 120) {
+	rateKey := "wallets"
+	rateLimit := 240
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		rateKey = "wallets_read"
+		rateLimit = 600
+	}
+	if !h.allowRate(r, rateKey, rateLimit) {
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
@@ -461,7 +467,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "venues" || strings.HasPrefix(rel, "venues/") || rel == "bridge/hyperliquid/quote" || rel == "bridge/hyperliquid/prepare":
 		h.handleVenueAccountsAPI(w, r, token, rel)
 
-	case rel == "bridge/quote" || rel == "bridge/prepare" || rel == "private-send/quote" || rel == "private-send/prepare":
+	case rel == "bridge/quote" || rel == "bridge/prepare" || rel == "private-send/quote" || rel == "private-send/prepare" || rel == "private-send/config":
 		h.handleWalletBridgeAndPrivacyAPI(w, r, token, rel)
 
 	case rel == "watch" || strings.HasPrefix(rel, "watch/"):
@@ -1324,7 +1330,26 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		writeJSON(w, 200, map[string]any{"entry": entry})
 
 	case !strings.Contains(rel, "/"):
-		if r.Method != http.MethodDelete {
+		switch r.Method {
+		case http.MethodPatch:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				Name string `json:"name"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+				return
+			}
+			rec, err := svc.RenameWallet(ctx, rel, in.Name, "owner")
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"wallet": rec})
+			return
+		case http.MethodDelete:
+		default:
 			writeError(w, 405, "method not allowed")
 			return
 		}

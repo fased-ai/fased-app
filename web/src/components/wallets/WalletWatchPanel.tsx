@@ -1,4 +1,11 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import {
   Bell,
   BellOff,
@@ -41,9 +48,13 @@ export function WalletWatchPanel({
   onError: (msg: string) => void;
   onNotice: (msg: string) => void;
 }) {
-  const [chainFilter, setChainFilter] = useState<"all" | "solana" | "evm">(
-    "all",
-  );
+  const [chainFilter, setChainFilter] = useState<
+    "all" | "solana" | "evm" | "hyperliquid"
+  >("all");
+  const [addChain, setAddChain] = useState<
+    "" | "solana" | "evm" | "hyperliquid"
+  >("");
+  const [autoPollSec, setAutoPollSec] = useState<0 | 60 | 300>(0);
   const [addOpen, setAddOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -62,7 +73,9 @@ export function WalletWatchPanel({
 
   // Batch import state
   const [batchText, setBatchText] = useState("");
-  const [batchChain, setBatchChain] = useState<"" | "solana" | "evm">("");
+  const [batchChain, setBatchChain] = useState<
+    "" | "solana" | "evm" | "hyperliquid"
+  >("");
   const [batchSummary, setBatchSummary] = useState("");
 
   const filteredItems = useMemo(() => {
@@ -85,6 +98,7 @@ export function WalletWatchPanel({
     setSubmitting(true);
     try {
       const res = await addWatchedWallet(core, {
+        chain: addChain || undefined,
         address: address.trim(),
         label: label.trim(),
         watchAssets,
@@ -205,6 +219,17 @@ export function WalletWatchPanel({
     }
   }
 
+  const checkNowRef = useRef(handleCheckNow);
+  checkNowRef.current = handleCheckNow;
+
+  useEffect(() => {
+    if (autoPollSec <= 0 || items.length === 0) return;
+    const timer = window.setInterval(() => {
+      void checkNowRef.current();
+    }, autoPollSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [autoPollSec, items.length]);
+
   async function handleCopy(item: WatchedWallet) {
     try {
       await navigator.clipboard.writeText(item.address);
@@ -232,6 +257,7 @@ export function WalletWatchPanel({
                 { id: "all", label: t("All") },
                 { id: "solana", label: "Solana" },
                 { id: "evm", label: "EVM" },
+                { id: "hyperliquid", label: "Hyperliquid" },
               ] as const
             ).map((opt) => (
               <button
@@ -247,6 +273,19 @@ export function WalletWatchPanel({
         </div>
 
         <div className="wt-whero-actions">
+          <div className="wt-autopoll-wrap">
+            <select
+              aria-label={t("Auto-check cadence")}
+              value={String(autoPollSec)}
+              onChange={(e) =>
+                setAutoPollSec(Number(e.target.value) as 0 | 60 | 300)
+              }
+            >
+              <option value="0">{t("Auto: Off")}</option>
+              <option value="60">{t("Auto: 1m")}</option>
+              <option value="300">{t("Auto: 5m")}</option>
+            </select>
+          </div>
           <button
             type="button"
             className="wt-btn-soft"
@@ -289,9 +328,25 @@ export function WalletWatchPanel({
           className="wt-wcard wt-wform"
           onSubmit={(e) => void handleAddSubmit(e)}
         >
-          <div className="wt-wform-row3">
+          <div className="wt-wform-row2">
             <label className="wt-field">
-              <span>{t("Solana or 0x EVM Address")}</span>
+              <span>{t("Chain")}</span>
+              <select
+                value={addChain}
+                onChange={(e) =>
+                  setAddChain(
+                    e.target.value as "" | "solana" | "evm" | "hyperliquid",
+                  )
+                }
+              >
+                <option value="">{t("Auto-detect (Solana / 0x EVM)")}</option>
+                <option value="solana">Solana</option>
+                <option value="evm">EVM</option>
+                <option value="hyperliquid">Hyperliquid (0x · Zero RPC)</option>
+              </select>
+            </label>
+            <label className="wt-field">
+              <span>{t("Address")}</span>
               <input
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
@@ -300,6 +355,8 @@ export function WalletWatchPanel({
                 spellCheck={false}
               />
             </label>
+          </div>
+          <div className="wt-wform-row2">
             <label className="wt-field">
               <span>{t("Label")}</span>
               <input
@@ -412,7 +469,7 @@ export function WalletWatchPanel({
                       <button
                         type="button"
                         className="wt-waddr-btn f-mono"
-                        title={item.address}
+                        data-tooltip={item.address}
                         onClick={() => void handleCopy(item)}
                       >
                         <span>{shortAddress(item.address, 6, 4)}</span>
@@ -426,12 +483,16 @@ export function WalletWatchPanel({
                   </td>
                   <td>
                     <span className="f-pill f-mono">
-                      {item.chain === "evm" ? "EVM" : "SOL"}
+                      {item.chain === "evm"
+                        ? "EVM"
+                        : item.chain === "hyperliquid"
+                          ? "HL"
+                          : "SOL"}
                     </span>
                   </td>
                   <td className="f-mono">
                     {item.lastBalanceNative
-                      ? `${item.lastBalanceNative} ${item.chain === "evm" ? "ETH" : "SOL"}${item.lastBalanceUsd ? ` · ${formatUsdValue(item.lastBalanceUsd)}` : ""}`
+                      ? `${item.lastBalanceNative} ${item.chain === "evm" ? "ETH" : item.chain === "hyperliquid" ? "USDC" : "SOL"}${item.lastBalanceUsd && item.chain !== "hyperliquid" ? ` · ${formatUsdValue(item.lastBalanceUsd)}` : ""}`
                       : "—"}
                   </td>
                   <td>
@@ -471,7 +532,7 @@ export function WalletWatchPanel({
                             ? t("Mute alerts")
                             : t("Enable alerts")
                         }
-                        title={
+                        data-tooltip={
                           item.alertsEnabled
                             ? t("Alerts On")
                             : t("Alerts Muted")
@@ -489,7 +550,7 @@ export function WalletWatchPanel({
                       <button
                         type="button"
                         className="wt-btn-soft"
-                        title={t("Automate reaction in Tasks")}
+                        data-tooltip={t("Automate reaction in Tasks")}
                         onClick={() =>
                           handoffTaskDraftToTasks({
                             name: `${t("Watch Alert")} · ${item.label}`,
@@ -507,7 +568,8 @@ export function WalletWatchPanel({
                         type="button"
                         className="f-icon-btn is-danger"
                         aria-label={t("Remove watched address")}
-                        title={t("Remove")}
+                        data-tooltip={t("Remove")}
+                        data-tooltip-align="right"
                         onClick={() => void handleDelete(item)}
                       >
                         <Trash2 size={13} aria-hidden="true" />
@@ -545,12 +607,15 @@ export function WalletWatchPanel({
                 <select
                   value={batchChain}
                   onChange={(e) =>
-                    setBatchChain(e.target.value as "" | "solana" | "evm")
+                    setBatchChain(
+                      e.target.value as "" | "solana" | "evm" | "hyperliquid",
+                    )
                   }
                 >
                   <option value="">{t("Auto-detect (Solana / 0x EVM)")}</option>
                   <option value="solana">Solana</option>
                   <option value="evm">EVM</option>
+                  <option value="hyperliquid">Hyperliquid</option>
                 </select>
               </label>
             </div>

@@ -6,6 +6,7 @@ import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import {
+  Activity,
   BookOpen,
   Download,
   Globe2,
@@ -27,6 +28,7 @@ import {
   listWatchedWallets,
   lockSignerVault,
   quoteWalletJupiterSwap,
+  renameWallet,
   type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
@@ -49,6 +51,7 @@ import {
   type EVMWallet,
 } from "../evm-wallets";
 import { AllWalletsOverview } from "../components/wallets/AllWalletsOverview";
+import { ApiUsageModal } from "../components/wallets/ApiUsageModal";
 import type { CreateModalTab } from "../components/wallets/CreateWalletModal";
 import {
   EvmDefaultRpcModal,
@@ -272,6 +275,7 @@ export function WalletsWorkspace() {
   const [addressBook, setAddressBook] = useState<AddressBookEntry[]>([]);
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [addressBookOpen, setAddressBookOpen] = useState(false);
+  const [apiUsageOpen, setApiUsageOpen] = useState(false);
   const [bridgeModal, setBridgeModal] = useState<{
     open: boolean;
     account?: VenueAccountPublic | null;
@@ -642,10 +646,18 @@ export function WalletsWorkspace() {
             >
               {(
                 [
-                  { id: "solana", label: t("Solana") },
-                  { id: "evm", label: t("EVM") },
-                  { id: "api", label: t("API Wallets") },
-                  { id: "watch", label: t("Watch") },
+                  { id: "solana", label: t("Solana"), count: wallets.length },
+                  { id: "evm", label: t("EVM"), count: evmWallets.length },
+                  {
+                    id: "api",
+                    label: t("API Wallets"),
+                    count: hlAccounts.length,
+                  },
+                  {
+                    id: "watch",
+                    label: t("Watch"),
+                    count: watchedWallets.length,
+                  },
                 ] as const
               ).map((item) => (
                 <button
@@ -657,15 +669,7 @@ export function WalletsWorkspace() {
                   onClick={() => selectWalletSection(item.id)}
                 >
                   <span>{item.label}</span>
-                  {item.id === "evm" && evmWallets.length > 0 && (
-                    <span className="f-tab-count">{evmWallets.length}</span>
-                  )}
-                  {item.id === "api" && hlAccounts.length > 0 && (
-                    <span className="f-tab-count">{hlAccounts.length}</span>
-                  )}
-                  {item.id === "watch" && watchedWallets.length > 0 && (
-                    <span className="f-tab-count">{watchedWallets.length}</span>
-                  )}
+                  <span className="f-tab-count">{item.count}</span>
                 </button>
               ))}
             </div>
@@ -694,7 +698,7 @@ export function WalletsWorkspace() {
                   type="button"
                   className="wt-btn-soft"
                   disabled={busy}
-                  title={t("Lock signer vault")}
+                  data-tooltip={t("Lock signer vault")}
                   onClick={() => void handleLockVault()}
                 >
                   <LockKeyhole size={13} aria-hidden="true" />
@@ -707,7 +711,7 @@ export function WalletsWorkspace() {
                 type="button"
                 className="f-icon-btn"
                 disabled={busy}
-                title={t("Default RPC")}
+                data-tooltip={t("Default RPC")}
                 aria-label={t("Default RPC")}
                 onClick={() =>
                   walletSection === "evm"
@@ -723,7 +727,7 @@ export function WalletsWorkspace() {
                 type="button"
                 className="f-icon-btn"
                 disabled={busy}
-                title={t("Batch Ops & Rent Reclaim")}
+                data-tooltip={t("Batch Ops & Rent Reclaim")}
                 aria-label={t("Batch Ops & Rent Reclaim")}
                 onClick={() =>
                   setBatchOpsState({ open: true, tab: "disperse" })
@@ -736,7 +740,21 @@ export function WalletsWorkspace() {
               type="button"
               className="f-icon-btn"
               disabled={busy}
-              title={t("Address Book")}
+              data-tooltip={t("API & Usage")}
+              data-tooltip-align={
+                walletSection === "solana" ? undefined : "right"
+              }
+              aria-label={t("API & Usage")}
+              onClick={() => setApiUsageOpen(true)}
+            >
+              <Activity size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="f-icon-btn"
+              disabled={busy}
+              data-tooltip={t("Address Book")}
+              data-tooltip-align="right"
               aria-label={t("Address Book")}
               onClick={() => setAddressBookOpen(true)}
             >
@@ -748,7 +766,8 @@ export function WalletsWorkspace() {
                   type="button"
                   className="f-icon-btn"
                   disabled={busy}
-                  title={t("Export CSV")}
+                  data-tooltip={t("Export CSV")}
+                  data-tooltip-align="right"
                   aria-label={t("Export CSV")}
                   aria-expanded={exportMenuOpen}
                   aria-haspopup="menu"
@@ -1008,6 +1027,26 @@ export function WalletsWorkspace() {
                   onRefreshBalance={(w) => refreshWalletBalance(w)}
                   onRefreshHistory={(id) => loadHistory(id)}
                   onToggleFreeze={actions.handleToggleFreeze}
+                  onRenameWallet={async (id, nextName) => {
+                    setBusy(true);
+                    setError("");
+                    try {
+                      const res = await renameWallet(core, id, nextName);
+                      setWallets((prev) =>
+                        prev.map((w) => (w.id === id ? res.wallet : w)),
+                      );
+                      setNotice(t("Wallet renamed"));
+                    } catch (err) {
+                      const msg =
+                        err instanceof Error
+                          ? err.message
+                          : t("Failed to rename wallet");
+                      setError(msg);
+                      throw err;
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
                   onOpenBackup={() => {
                     setBackupResult(null);
                     setBackupOpen(true);
@@ -1241,6 +1280,14 @@ export function WalletsWorkspace() {
             }}
             onClose={() => setEvmDefaultRpcOpen(false)}
             t={t}
+          />
+        )}
+
+        {apiUsageOpen && (
+          <ApiUsageModal
+            core={core}
+            t={t}
+            onClose={() => setApiUsageOpen(false)}
           />
         )}
 

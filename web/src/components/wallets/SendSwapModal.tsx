@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, Search, Shield, ShieldCheck } from "../../icons";
+import { useCore } from "../../core";
+import {
+  ChevronDown,
+  ExternalLink,
+  Search,
+  Shield,
+  ShieldCheck,
+} from "../../icons";
 import { Dialog } from "../shared";
 import type { EVMWallet } from "../../evm-wallets";
 import {
+  fetchPrivateSendConfig,
+  savePrivateSendConfig,
   type AddressBookEntry,
   type AddressPoisoningCheck,
   type JupiterSwapQuoteResponse,
+  type PrivateSendConfig,
   type PrivateSendQuoteResponse,
   type SolanaBridgeChain,
   type SolanaBridgeQuoteResponse,
@@ -299,6 +309,54 @@ export function SendSwapModal({
     return formatUsdValue(n * selectedAsset.priceUsd);
   }, [amount, selectedAsset.priceUsd]);
 
+  const core = useCore();
+  const [rkCfg, setRkCfg] = useState<PrivateSendConfig | null>(null);
+  const [rkKeyOpen, setRkKeyOpen] = useState(false);
+  const [rkKeyInput, setRkKeyInput] = useState("");
+  const [rkSaving, setRkSaving] = useState(false);
+
+  useEffect(() => {
+    if (!privateSend || rkCfg !== null) return;
+    void fetchPrivateSendConfig(core)
+      .then((res) => setRkCfg(res))
+      .catch(() => {});
+  }, [privateSend, rkCfg, core]);
+
+  async function handleSaveRocketXKey() {
+    if (!rkKeyInput.trim()) return;
+    setRkSaving(true);
+    setLocalError("");
+    try {
+      const res = await savePrivateSendConfig(core, rkKeyInput.trim());
+      setRkCfg(res);
+      setRkKeyInput("");
+      setRkKeyOpen(false);
+      if (
+        res.hasApiKey &&
+        onQuotePrivateSend &&
+        amount.trim() &&
+        Number(amount) > 0 &&
+        destination.trim()
+      ) {
+        const asset: "SOL" | "USDC" =
+          selectedAsset.kind === "sol" ? "SOL" : "USDC";
+        const q = await onQuotePrivateSend({
+          asset,
+          amountHuman: amount.trim(),
+          recipientAddress: destination.trim(),
+          provider: "rocketx",
+        });
+        if (q) setPrivateQuote(q);
+      }
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : t("Could not save RocketX key"),
+      );
+    } finally {
+      setRkSaving(false);
+    }
+  }
+
   async function handlePrepare(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
@@ -479,6 +537,7 @@ export function SendSwapModal({
         {mode === "swap" ? (
           <SolanaSwapComposer
             walletId={wallet.id}
+            cluster={wallet.rpc.cluster}
             balance={balance}
             minReserveLamports={wallet.policy.minReserveLamports}
             initialInputMint={initialMint || NATIVE_SOL_MINT}
@@ -773,11 +832,63 @@ export function SendSwapModal({
                     />
                   </label>
                   {privateSend && (
-                    <span className="wt-wmeta-note">
-                      {t(
-                        "Breaks the direct on-chain link between sender and recipient via RocketX PAL. Amount and token remain visible on-chain.",
+                    <>
+                      <span className="wt-wmeta-note">
+                        {t(
+                          "Breaks the direct on-chain link between sender and recipient via RocketX PAL. Amount and token remain visible on-chain.",
+                        )}
+                      </span>
+                      {rkCfg && !rkCfg.hasApiKey && (
+                        <div className="wt-pal-key-box">
+                          {!rkKeyOpen ? (
+                            <div className="wt-pal-key-row">
+                              <button
+                                type="button"
+                                className="wt-btn-soft"
+                                onClick={() => setRkKeyOpen(true)}
+                              >
+                                {t("Add RocketX API key")}
+                              </button>
+                              <a
+                                className="wt-rpc-rec-link"
+                                href="https://rocketx.exchange/apis"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <span>{t("Get key")}</span>
+                                <ExternalLink size={11} aria-hidden="true" />
+                              </a>
+                            </div>
+                          ) : (
+                            <div className="wt-pal-key-row">
+                              <input
+                                type="password"
+                                aria-label={t("RocketX API key")}
+                                placeholder={t("Paste RocketX x-api-key…")}
+                                value={rkKeyInput}
+                                onChange={(e) => setRkKeyInput(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="wt-btn-rose-sm"
+                                disabled={rkSaving || !rkKeyInput.trim()}
+                                onClick={() => void handleSaveRocketXKey()}
+                              >
+                                {t("Save")}
+                              </button>
+                              <button
+                                type="button"
+                                className="wt-btn-soft"
+                                disabled={rkSaving}
+                                onClick={() => setRkKeyOpen(false)}
+                              >
+                                {t("Cancel")}
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       )}
-                    </span>
+                    </>
                   )}
                 </div>
               )}
