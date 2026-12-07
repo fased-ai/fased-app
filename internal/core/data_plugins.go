@@ -20,6 +20,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/vault"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -1209,7 +1210,12 @@ func (s *Store) syncSolanaRPCPluginFromCustody(ctx context.Context, cluster, raw
 		return
 	}
 	en := true
-	_, _ = s.UpdateDataPlugin(ctx, targetID, DataPluginPatch{Enabled: &en, Endpoint: &raw})
+	patch := DataPluginPatch{Enabled: &en, Endpoint: &raw}
+	if !onchain.IsReleaseBuild() && os.Getenv("FASED_ALLOW_LOOPBACK_RPC") == "1" && isLoopbackOSINTURL(raw) {
+		allowLocal := true
+		patch.AllowLocalhost = &allowLocal
+	}
+	_, _ = s.UpdateDataPlugin(ctx, targetID, patch)
 	if eng := s.loadedWENMiningEngine(); eng != nil && eng.IsMiningEnabled() {
 		eng.RestartWSWatcherIfEnabled(c)
 	}

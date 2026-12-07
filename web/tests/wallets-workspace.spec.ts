@@ -15,6 +15,86 @@ import {
 
 installCoreFixture();
 
+const B58_ALPHABET =
+  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+function decodeBase58To32(addr: string): Buffer {
+  const bytes = [0];
+  for (const ch of addr) {
+    const val = B58_ALPHABET.indexOf(ch);
+    if (val < 0) throw new Error(`Invalid base58 char: ${ch}`);
+    let carry = val;
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58;
+      bytes[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+  for (const ch of addr) {
+    if (ch === "1") bytes.push(0);
+    else break;
+  }
+  const out = Buffer.alloc(32);
+  const raw = Buffer.from(bytes.reverse());
+  raw.copy(out, Math.max(0, 32 - raw.length));
+  return out;
+}
+
+function buildMintBase64(decimals: number): string {
+  const buf = Buffer.alloc(82);
+  buf.writeUInt32LE(0, 0); // mintAuthority = None
+  buf.writeUInt8(decimals, 44);
+  buf.writeUInt8(1, 45); // isInitialized = true
+  buf.writeUInt32LE(0, 46); // freezeAuthority = None
+  return buf.toString("base64");
+}
+
+function buildTokenAccountBase64(mint: string, owner: string): string {
+  const buf = Buffer.alloc(165);
+  decodeBase58To32(mint).copy(buf, 0);
+  decodeBase58To32(owner).copy(buf, 32);
+  buf.writeUInt8(1, 108); // state = Initialized
+  return buf.toString("base64");
+}
+
+const OSINT_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const OSINT_WHALE_ADDR = "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp";
+const OSINT_BINANCE_ADDR = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+const OSINT_RAYDIUM_ADDR = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8";
+const OSINT_TRADER_ADDR = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+const OSINT_BURN_ADDR = "1nc1nerator11111111111111111111111111111111";
+
+const OSINT_TOKEN_ACCOUNTS: {
+  address: string;
+  owner: string;
+  uiAmount: number;
+}[] = [
+  {
+    address: "TokenAcctRayLP111111111111111111111111111111",
+    owner: OSINT_RAYDIUM_ADDR,
+    uiAmount: 184_000_000,
+  },
+  {
+    address: "TokenAcctWhale111111111111111111111111111111",
+    owner: OSINT_WHALE_ADDR,
+    uiAmount: 68_000_000,
+  },
+  {
+    address: "TokenAcctTrader11111111111111111111111111111",
+    owner: OSINT_TRADER_ADDR,
+    uiAmount: 54_000_000,
+  },
+  {
+    address: "TokenAcctBurn1111111111111111111111111111111",
+    owner: OSINT_BURN_ADDR,
+    uiAmount: 41_000_000,
+  },
+];
+
 async function startSolanaRpcStub(): Promise<{
   baseUrl: string;
   hostPort: string;
@@ -47,19 +127,80 @@ async function startSolanaRpcStub(): Promise<{
           result = 380000000;
           break;
         case "getBalance":
-          result = { context: { slot: 380000000 }, value: 0 };
-          break;
-        case "getMultipleAccounts": {
-          const pubkeys = Array.isArray(rpc.params?.[0]) ? rpc.params[0] : [];
           result = {
             context: { slot: 380000000 },
-            value: pubkeys.map(() => ({
-              lamports: 2_500_000_000,
-              owner: "11111111111111111111111111111111",
-              data: ["", "base64"],
-              executable: false,
-              rentEpoch: 0,
+            value: rpc.params?.[0] === OSINT_WHALE_ADDR ? 2_500_000_000 : 0,
+          };
+          break;
+        case "getAccountInfo":
+          result =
+            rpc.params?.[0] === OSINT_USDC_MINT
+              ? {
+                  context: { slot: 380000000 },
+                  value: {
+                    lamports: 1_461_600,
+                    owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                    data: [buildMintBase64(6), "base64"],
+                    executable: false,
+                    rentEpoch: 0,
+                  },
+                }
+              : { context: { slot: 380000000 }, value: null };
+          break;
+        case "getTokenSupply":
+          result = {
+            context: { slot: 380000000 },
+            value: {
+              amount: "1000000000000000",
+              decimals: 6,
+              uiAmount: 1_000_000_000,
+              uiAmountString: "1000000000",
+            },
+          };
+          break;
+        case "getTokenLargestAccounts":
+          result = {
+            context: { slot: 380000000 },
+            value: OSINT_TOKEN_ACCOUNTS.map((ta) => ({
+              address: ta.address,
+              amount: String(ta.uiAmount * 1_000_000),
+              decimals: 6,
+              uiAmount: ta.uiAmount,
+              uiAmountString: String(ta.uiAmount),
             })),
+          };
+          break;
+        case "getMultipleAccounts": {
+          const pubkeys = Array.isArray(rpc.params?.[0])
+            ? (rpc.params[0] as string[])
+            : [];
+          const tokenOwnerByTA = new Map(
+            OSINT_TOKEN_ACCOUNTS.map((ta) => [ta.address, ta.owner]),
+          );
+          result = {
+            context: { slot: 380000000 },
+            value: pubkeys.map((pk) => {
+              const owner = tokenOwnerByTA.get(pk);
+              if (owner) {
+                return {
+                  lamports: 2_039_280,
+                  owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                  data: [
+                    buildTokenAccountBase64(OSINT_USDC_MINT, owner),
+                    "base64",
+                  ],
+                  executable: false,
+                  rentEpoch: 0,
+                };
+              }
+              return {
+                lamports: 2_500_000_000,
+                owner: "11111111111111111111111111111111",
+                data: ["", "base64"],
+                executable: false,
+                rentEpoch: 0,
+              };
+            }),
           };
           break;
         }
@@ -76,9 +217,68 @@ async function startSolanaRpcStub(): Promise<{
           };
           break;
         case "getRecentPrioritizationFees":
-        case "getSignaturesForAddress":
           result = [];
           break;
+        case "getSignaturesForAddress":
+          result =
+            rpc.params?.[0] === OSINT_WHALE_ADDR
+              ? [
+                  {
+                    signature: "5FundSig1111111111111111111111111111111111111",
+                    blockTime: 1733500000,
+                    err: null,
+                  },
+                  {
+                    signature: "5OutSig1111111111111111111111111111111111111",
+                    blockTime: 1733503600,
+                    err: null,
+                  },
+                ]
+              : [];
+          break;
+        case "getTransaction": {
+          const sig = String(rpc.params?.[0] || "");
+          if (sig.startsWith("5FundSig")) {
+            result = {
+              blockTime: 1733500000,
+              meta: {
+                fee: 5000,
+                preBalances: [100_000_000_000, 0],
+                postBalances: [14_999_995_000, 85_000_000_000],
+                err: null,
+              },
+              transaction: {
+                message: {
+                  accountKeys: [
+                    { pubkey: OSINT_BINANCE_ADDR, signer: true },
+                    { pubkey: OSINT_WHALE_ADDR, signer: false },
+                  ],
+                },
+              },
+            };
+          } else if (sig.startsWith("5OutSig")) {
+            result = {
+              blockTime: 1733503600,
+              meta: {
+                fee: 5000,
+                preBalances: [85_000_000_000, 0],
+                postBalances: [73_749_995_000, 11_250_000_000],
+                err: null,
+              },
+              transaction: {
+                message: {
+                  accountKeys: [
+                    { pubkey: OSINT_WHALE_ADDR, signer: true },
+                    { pubkey: OSINT_TRADER_ADDR, signer: false },
+                  ],
+                },
+              },
+            };
+          } else {
+            result = null;
+          }
+          break;
+        }
       }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? 1, result }));
@@ -100,7 +300,7 @@ async function startSolanaRpcStub(): Promise<{
 test("Wallets workspace creates Mining & Trading wallets with step-up, updates RPC cleanly, and has zero dev jargon", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const rpcStub = await startSolanaRpcStub();
   try {
     await page.goto(url);
@@ -664,7 +864,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "Per-Engine Solana RPC Quotas",
     );
     await expect(page.getByLabel("Usage & APIs")).toContainText(
-      "RocketX PAL (Private Send)",
+      "OSINT / Sleuth",
     );
     await expect(page.getByLabel("Usage & APIs")).toContainText(
       "RPC & Routing Quotas",
@@ -754,7 +954,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByLabel("Auto-check cadence", { exact: true })
       .selectOption("60");
     await page.getByRole("button", { name: "Check Now", exact: true }).click();
-    await expect(page.locator(".wt-watch-table-wrap")).toContainText("2.5000");
+    await expect(page.locator(".wt-watch-table-wrap")).toContainText("2.5000", {
+      timeout: 15_000,
+    });
     await expect(page.locator(".wt-watch-table-wrap")).toContainText("USDC");
     await expect(page.locator(".wt-watch-table-wrap")).toContainText(
       /perp positions|open:/,
@@ -771,6 +973,53 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await watchTaskDlg
       .getByRole("button", { name: "Close dialog", exact: true })
       .click();
+
+    await page.evaluate(() => {
+      window.location.hash = "#wallets/watch";
+    });
+    await expect(page.locator(".wt-watch-table-wrap")).toBeVisible();
+
+    // Wave 6 OSINT: clicking a watched wallet opens Wallet Sleuth Bubble Flow & Activity,
+    // and Token Bubble Map inspects holder clusters cleanly inside Investigate.
+    await page
+      .locator(".wt-watch-table-wrap")
+      .getByRole("button", { name: "Sleuth Whale Sol", exact: true })
+      .click();
+    await expect(page.locator(".wt-osint-root")).toContainText(
+      "Binance Hot Wallet",
+    );
+    await expect(page.locator(".wt-osint-root")).toContainText(
+      "Received 85.0000 SOL",
+    );
+    await expect(
+      page.locator("svg.wt-bubble-svg circle").first(),
+    ).toBeVisible();
+    await expect(page.locator(".wt-osint-root")).toContainText(
+      "On-Chain Activity",
+    );
+
+    await page
+      .getByLabel("Address or token mint")
+      .fill("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    await page.getByLabel("Scan mode").selectOption("token");
+    await page.getByRole("button", { name: "Inspect", exact: true }).click();
+    await expect(page.locator(".wt-osint-root")).toContainText("Top 10 Held");
+    await expect(page.locator(".wt-osint-root")).toContainText(
+      "Connected Clusters",
+    );
+    await expect(page.locator(".wt-osint-root")).toContainText("Raydium AMM");
+    await expect(
+      page.locator("svg.wt-bubble-svg circle").first(),
+    ).toBeVisible();
+    await page
+      .locator(".wt-osint-root")
+      .getByRole("button", { name: "Sleuth", exact: true })
+      .nth(1)
+      .click();
+    await expect(page.locator(".wt-osint-root")).toContainText(
+      "On-Chain Activity",
+    );
+
     await page.evaluate(() => {
       window.location.hash = "#wallets/solana";
     });

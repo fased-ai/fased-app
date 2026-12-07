@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Crosshair,
   ExternalLink,
   Pickaxe,
   ShieldCheck,
@@ -53,6 +54,7 @@ export function WalletOverviewTab({
   onQuickSendToken,
   onQuickSwapToken,
   onQuickTradeToken,
+  onInspectTokenMint,
 }: {
   wallet: SolanaWallet;
   balance?: WalletBalanceResult;
@@ -69,6 +71,7 @@ export function WalletOverviewTab({
   onQuickSendToken: (mint: string, decimals: number) => void;
   onQuickSwapToken: (mint: string) => void;
   onQuickTradeToken?: (mint: string, symbol: string) => void;
+  onInspectTokenMint?: (mint: string) => void;
 }) {
   const [connDraft, setConnDraft] = useState<WalletConnections>(
     wallet.connections,
@@ -386,6 +389,17 @@ export function WalletOverviewTab({
                       >
                         <ExternalLink size={10} aria-hidden="true" />
                       </a>
+                      {onInspectTokenMint && (
+                        <button
+                          type="button"
+                          className="wt-tok-ext-link"
+                          data-tooltip={t("Inspect holders")}
+                          aria-label={`${t("Inspect holders")} ${symbol}`}
+                          onClick={() => onInspectTokenMint(tok.mint)}
+                        >
+                          <Crosshair size={10} aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                     {tok.priceUsd ? (
                       <div className="wt-tok-sub f-mono">

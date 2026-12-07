@@ -96,6 +96,7 @@ export function WalletDetailPanel({
   onRenameWallet,
   onNavigate,
   onHandoffTradeToken,
+  onInspectTokenMint,
 }: {
   selected: SolanaWallet;
   wallets: SolanaWallet[];
@@ -157,6 +158,7 @@ export function WalletDetailPanel({
   onRenameWallet?: (id: string, name: string) => Promise<void>;
   onNavigate: (dest: "mine" | "trade") => void;
   onHandoffTradeToken: (mint: string, symbol: string) => void;
+  onInspectTokenMint?: (mint: string) => void;
 }) {
   const inspectorRef = useRef<HTMLElement>(null);
   const [swapSeedMint, setSwapSeedMint] = useState("");
@@ -749,6 +751,7 @@ export function WalletDetailPanel({
               setActiveTab("swap");
             }}
             onQuickTradeToken={onHandoffTradeToken}
+            onInspectTokenMint={onInspectTokenMint}
           />
         )}
       </section>

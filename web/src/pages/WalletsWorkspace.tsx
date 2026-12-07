@@ -75,6 +75,7 @@ import {
   ALL_WALLETS_ID,
   WalletSidebar,
 } from "../components/wallets/WalletSidebar";
+import type { OsintInspectSeed } from "../components/wallets/WalletOsintPanel";
 import { WalletWatchPanel } from "../components/wallets/WalletWatchPanel";
 import {
   formatUsdValue,
@@ -284,6 +285,8 @@ export function WalletsWorkspace() {
 
   const [clusters, setClusters] = useState<WalletCluster[]>([]);
   const [watchedWallets, setWatchedWallets] = useState<WatchedWallet[]>([]);
+  const [watchInspectSeed, setWatchInspectSeed] =
+    useState<OsintInspectSeed | null>(null);
   const [createClusterOpen, setCreateClusterOpen] = useState(false);
   const [clusterRecoveryModal, setClusterRecoveryModal] = useState<{
     open: boolean;
@@ -843,9 +846,11 @@ export function WalletsWorkspace() {
               <WalletWatchPanel
                 core={core}
                 items={watchedWallets}
+                initialInspect={watchInspectSeed}
                 busy={busy}
                 t={t}
                 onChanged={setWatchedWallets}
+                onClearInitialInspect={() => setWatchInspectSeed(null)}
                 onError={setError}
                 onNotice={setNotice}
               />
@@ -1139,6 +1144,14 @@ export function WalletsWorkspace() {
                       symbol,
                     });
                     navigate("trade");
+                  }}
+                  onInspectTokenMint={(mint) => {
+                    setWatchInspectSeed({
+                      address: mint,
+                      mode: "token",
+                      chain: "solana",
+                    });
+                    selectWalletSection("watch");
                   }}
                 />
               )}
