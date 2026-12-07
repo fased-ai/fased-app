@@ -240,6 +240,105 @@ export const catalog = {
     "OpenAI 테스트",
   ],
   "Paper only": ["Только на бумаге", "Solo simulación", "仅模拟", "모의 전용"],
+  "Step 1 of 2": ["Шаг 1 из 2", "Paso 1 de 2", "第 1 步，共 2 步", "1/2단계"],
+  "Create Owner Password": [
+    "Создайте пароль владельца",
+    "Crear contraseña de propietario",
+    "创建所有者密码",
+    "소유자 비밀번호 만들기",
+  ],
+  "Required once to protect server unlock and wallet custody.": [
+    "Требуется один раз для защиты разблокировки сервера и хранения кошельков.",
+    "Se requiere una vez para proteger el desbloqueo del servidor y la custodia de carteras.",
+    "只需设置一次，用于保护服务器解锁与钱包托管。",
+    "서버 잠금 해제와 지갑 보관을 보호하기 위해 한 번 필요합니다.",
+  ],
+  "Protects wallet custody and session unlock on this computer.": [
+    "Защищает хранение кошельков и разблокировку сессии на этом компьютере.",
+    "Protege la custodia de carteras y el desbloqueo de sesión en este equipo.",
+    "保护此计算机上的钱包托管与会话解锁。",
+    "이 컴퓨터의 지갑 보관과 세션 잠금 해제를 보호합니다.",
+  ],
+  "New owner password": [
+    "Новый пароль владельца",
+    "Nueva contraseña de propietario",
+    "新所有者密码",
+    "새 소유자 비밀번호",
+  ],
+  "At least 6 characters": [
+    "Минимум 6 символов",
+    "Al menos 6 caracteres",
+    "至少 6 个字符",
+    "최소 6자",
+  ],
+  "Set password & continue": [
+    "Установить пароль и продолжить",
+    "Establecer contraseña y continuar",
+    "设置密码并继续",
+    "비밀번호 설정 후 계속",
+  ],
+  "Skip for now": [
+    "Пропустить пока",
+    "Omitir por ahora",
+    "暂时跳过",
+    "지금 건너뛰기",
+  ],
+  "Open the 1-click setup link from your server terminal, or paste the pairing code below.":
+    [
+      "Откройте ссылку настройки в 1 клик из терминала сервера или вставьте код привязки ниже.",
+      "Abre el enlace de configuración en 1 clic desde la terminal de tu servidor o pega el código de emparejamiento abajo.",
+      "请打开服务器终端中的一键设置链接，或在下方粘贴配对码。",
+      "서버 터미널의 원클릭 설정 링크를 열거나 아래에 페어링 코드를 붙여넣으세요.",
+    ],
+  "Owner Password": [
+    "Пароль владельца",
+    "Contraseña de propietario",
+    "所有者密码",
+    "소유자 비밀번호",
+  ],
+  Set: ["Задан", "Configurada", "已设置", "설정됨"],
+  "Protects Fased unlock, Passkey enrollment, and wallet custody.": [
+    "Защищает разблокировку Fased, регистрацию Passkey и хранение кошельков.",
+    "Protege el desbloqueo de Fased, el registro de Passkey y la custodia de carteras.",
+    "保护 Fased 解锁、Passkey 注册与钱包托管。",
+    "Fased 잠금 해제, 패스키 등록 및 지갑 보관을 보호합니다.",
+  ],
+  "Set an Owner Password to protect unlock and wallet custody.": [
+    "Установите пароль владельца для защиты разблокировки и хранения кошельков.",
+    "Establece una contraseña de propietario para proteger el desbloqueo y la custodia de carteras.",
+    "设置所有者密码以保护解锁和钱包托管。",
+    "잠금 해제와 지갑 보관을 보호하려면 소유자 비밀번호를 설정하세요.",
+  ],
+  "Set password": [
+    "Задать пароль",
+    "Establecer contraseña",
+    "设置密码",
+    "비밀번호 설정",
+  ],
+  "Use at least 12 characters.": [
+    "Используйте минимум 12 символов.",
+    "Usa al menos 12 caracteres.",
+    "请至少使用 12 个字符。",
+    "최소 12자를 입력하세요.",
+  ],
+  "Use at least 6 characters.": [
+    "Используйте минимум 6 символов.",
+    "Usa al menos 6 caracteres.",
+    "请至少使用 6 个字符。",
+    "최소 6자를 입력하세요.",
+  ],
+  "Failed to set owner password.": [
+    "Не удалось установить пароль владельца.",
+    "No se pudo establecer la contraseña de propietario.",
+    "设置所有者密码失败。",
+    "소유자 비밀번호를 설정하지 못했습니다.",
+  ],
+  "Owner Password saved.": [
+    "Пароль владельца сохранён.",
+    "Contraseña de propietario guardada.",
+    "所有者密码已保存。",
+    "소유자 비밀번호가 저장되었습니다.",
+  ],
 } satisfies Record<string, readonly [string, string, string, string]>;
 
 export const trCatalog: Record<string, string> = {

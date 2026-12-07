@@ -138,6 +138,12 @@ export function SettingsModal() {
   const [updateRecoveryOpen, setUpdateRecoveryOpen] = useState(false);
   const [sessionLockBusy, setSessionLockBusy] = useState(false);
   const [sessionLockError, setSessionLockError] = useState("");
+  const [pwFormOpen, setPwFormOpen] = useState(false);
+  const [newOwnerPw, setNewOwnerPw] = useState("");
+  const [confirmOwnerPw, setConfirmOwnerPw] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState("");
+  const [pwSaved, setPwSaved] = useState(false);
 
   useEffect(() => {
     if (!settingsModalTab) return;
@@ -284,6 +290,145 @@ export function SettingsModal() {
                       <p className="field-error" role="alert">
                         {sessionLockError}
                       </p>
+                    )}
+                  </div>
+                )}
+                {core.mode === "ready" && (
+                  <div
+                    className="settings-modal-card"
+                    data-testid="owner-password-settings-card"
+                  >
+                    <div className="settings-modal-row">
+                      <strong>{t("Owner Password")}</strong>
+                      <span className="pill">
+                        {core.passwordAvailable ? t("Set") : t("Not set")}
+                      </span>
+                    </div>
+                    {core.passwordAvailable ? (
+                      <p className="field-note">
+                        {t(
+                          "Protects Fased unlock, Passkey enrollment, and wallet custody.",
+                        )}
+                      </p>
+                    ) : !pwFormOpen ? (
+                      <div className="settings-actions">
+                        <p className="field-note">
+                          {t(
+                            "Set an Owner Password to protect unlock and wallet custody.",
+                          )}
+                        </p>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => {
+                            setPwError("");
+                            setPwSaved(false);
+                            setPwFormOpen(true);
+                          }}
+                        >
+                          {t("Set password")}
+                        </button>
+                      </div>
+                    ) : (
+                      <form
+                        className="settings-form-stack"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          setPwError("");
+                          setPwSaved(false);
+                          const minLen = core.remoteAccess ? 12 : 6;
+                          if (newOwnerPw.length < minLen) {
+                            setPwError(
+                              minLen >= 12
+                                ? t("Use at least 12 characters.")
+                                : t("Use at least 6 characters."),
+                            );
+                            return;
+                          }
+                          if (newOwnerPw !== confirmOwnerPw) {
+                            setPwError(t("Passwords do not match."));
+                            return;
+                          }
+                          setPwBusy(true);
+                          void core
+                            .setOwnerPassword(newOwnerPw)
+                            .then(() => {
+                              setNewOwnerPw("");
+                              setConfirmOwnerPw("");
+                              setPwFormOpen(false);
+                              setPwSaved(true);
+                            })
+                            .catch((err) =>
+                              setPwError(
+                                err instanceof Error
+                                  ? err.message
+                                  : t("Failed to set owner password."),
+                              ),
+                            )
+                            .finally(() => setPwBusy(false));
+                        }}
+                      >
+                        <label htmlFor="settings-owner-password">
+                          {t("New owner password")}
+                        </label>
+                        <input
+                          id="settings-owner-password"
+                          type="password"
+                          autoComplete="new-password"
+                          minLength={core.remoteAccess ? 12 : 6}
+                          maxLength={1024}
+                          required
+                          value={newOwnerPw}
+                          onChange={(e) => {
+                            setNewOwnerPw(e.target.value);
+                            setPwError("");
+                          }}
+                        />
+                        <label htmlFor="settings-owner-password-confirm">
+                          {t("Confirm Owner Password")}
+                        </label>
+                        <input
+                          id="settings-owner-password-confirm"
+                          type="password"
+                          autoComplete="new-password"
+                          minLength={core.remoteAccess ? 12 : 6}
+                          maxLength={1024}
+                          required
+                          value={confirmOwnerPw}
+                          onChange={(e) => {
+                            setConfirmOwnerPw(e.target.value);
+                            setPwError("");
+                          }}
+                        />
+                        {pwError && (
+                          <p className="field-error" role="alert">
+                            {pwError}
+                          </p>
+                        )}
+                        <div className="settings-actions">
+                          <button
+                            type="submit"
+                            className="primary"
+                            disabled={pwBusy}
+                          >
+                            {pwBusy ? t("Saving…") : t("Set password")}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={pwBusy}
+                            onClick={() => {
+                              setPwFormOpen(false);
+                              setPwError("");
+                            }}
+                          >
+                            {t("Cancel")}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                    {pwSaved && (
+                      <p className="field-note">{t("Owner Password saved.")}</p>
                     )}
                   </div>
                 )}

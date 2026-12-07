@@ -237,6 +237,39 @@ mkdir -p -m 0700 "$cache_root"
 work=$(mktemp -d "$cache_root/entry.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
+wiz_color=0
+if [[ -t 2 && -z ${NO_COLOR:-} && -z ${CI:-} && -z ${GITHUB_ACTIONS:-} && ${TERM:-} != dumb ]]; then
+  wiz_color=1
+fi
+wiz_paint() {
+  local code=$1 text=$2
+  if [[ $wiz_color == 1 && -n $code ]]; then
+    printf '%b%s\033[0m' "$code" "$text"
+  else
+    printf '%s' "$text"
+  fi
+}
+wiz_local_banner() {
+  printf '\n' >&2
+  printf '%s\n' "$(wiz_paint '\033[90m' '╭──────────────────────────────────────────────────────────────╮')" >&2
+  printf '%s\n' "$(wiz_paint '\033[90m' '│')  $(wiz_paint '\033[38;2;229;71;106m\033[1m' '███████╗ █████╗ ███████╗███████╗██████╗')     $(wiz_paint '\033[97m\033[1m' 'LOCAL WIZARD')    $(wiz_paint '\033[90m' '│')" >&2
+  printf '%s\n' "$(wiz_paint '\033[90m' '│')  $(wiz_paint '\033[38;2;229;71;106m\033[1m' '██╔════╝██╔══██╗██╔════╝██╔════╝██╔══██╗')   $(wiz_paint '\033[2m' "v${entry_version}")          $(wiz_paint '\033[90m' '│')" >&2
+  printf '%s\n' "$(wiz_paint '\033[90m' '│')  $(wiz_paint '\033[38;2;229;71;106m\033[1m' '█████╗  ███████║███████╗█████╗  ██║  ██║')                   $(wiz_paint '\033[90m' '│')" >&2
+  printf '%s\n' "$(wiz_paint '\033[90m' '│')  $(wiz_paint '\033[38;2;229;71;106m\033[1m' '██╔══╝  ██╔══██║╚════██║██╔══╝  ██║  ██║')                   $(wiz_paint '\033[90m' '│')" >&2
+  printf '%s\n' "$(wiz_paint '\033[90m' '│')  $(wiz_paint '\033[38;2;229;71;106m\033[1m' '██║     ██║  ██║███████║███████╗██████╔╝')   $(wiz_paint '\033[97m\033[1m' 'Local Sovereign') $(wiz_paint '\033[90m' '│')" >&2
+  printf '%s\n' "$(wiz_paint '\033[90m' '│')  $(wiz_paint '\033[38;2;229;71;106m\033[1m' '╚═╝     ╚═╝  ╚═╝╚══════╝╚══════╝╚═════╝')                    $(wiz_paint '\033[90m' '│')" >&2
+  printf '%s\n\n' "$(wiz_paint '\033[90m' '╰──────────────────────────────────────────────────────────────╯')" >&2
+}
+wiz_step_ok() {
+  printf '  %s %s %s\n' "$(wiz_paint '\033[2m' "[$1/$2]")" "$(wiz_paint '\033[32m\033[1m' '✓')" "$3" >&2
+}
+
+wizard_local=0
+if [[ $profile == local && $development_only == 0 && -z ${CI:-} && -z ${GITHUB_ACTIONS:-} ]]; then
+  wizard_local=1
+  wiz_local_banner
+fi
+
 curl_args=(-q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --noproxy '*' --connect-timeout 10 --max-time 180 --max-filesize 268435456 -H 'Accept-Encoding: identity')
 if [[ $development_only == 1 ]]; then
   if [[ $os_name == darwin ]]; then
@@ -248,7 +281,9 @@ if [[ $development_only == 1 ]]; then
 fi
 
 archive_path="$work/archive.${archive_ext}"
-printf 'Downloading and verifying Fased (%s)…\n' "$target" >&2
+if [[ $wizard_local == 0 ]]; then
+  printf 'Downloading and verifying Fased (%s)…\n' "$target" >&2
+fi
 curl "${curl_args[@]}" --output "$archive_path" "$archive_url"
 if [[ $os_name == darwin ]]; then
   read -r actual _ < <(shasum -a 256 "$archive_path")
@@ -256,6 +291,9 @@ else
   read -r actual _ < <(sha256sum "$archive_path")
 fi
 [[ $actual == "$archive_sha256" ]] || die 'Archive checksum differs; nothing was executed.'
+if [[ $wizard_local == 1 ]]; then
+  wiz_step_ok 1 4 "Verified & downloaded Fased ($target)"
+fi
 if [[ $development_only == 0 && ${FASED_REQUIRE_ATTESTATION:-0} == 1 ]]; then
   command -v gh >/dev/null 2>&1 || die 'FASED_REQUIRE_ATTESTATION=1 requires GitHub CLI (gh).'
   gh attestation verify "$archive_path" --repo fased-ai/fased-app >/dev/null || die 'GitHub build provenance attestation verification failed.'
@@ -290,21 +328,58 @@ case "$profile" in
     if [[ $upgrade == 1 || -f "$app_root/install.json" ]]; then
       local_args+=(--upgrade)
     fi
-    "$bundle_engine" "${local_args[@]}"
+    if [[ $wizard_local == 1 ]]; then
+      if ! install_out=$("$bundle_engine" "${local_args[@]}" 2>&1); then
+        printf '%s\n' "$install_out" >&2
+        exit 1
+      fi
+      wiz_step_ok 2 4 'Installed Fased Core, Isolated Key Vault & CLI'
+    else
+      "$bundle_engine" "${local_args[@]}"
+    fi
     bin_dir="$HOME/.local/bin"
     mkdir -p "$bin_dir" 2>/dev/null || true
     if [[ -d $bin_dir && ! -e "$bin_dir/fased" && ! -L "$bin_dir/fased" && -x "$app_root/fased-app" ]]; then
       ln -s "$app_root/fased-app" "$bin_dir/fased" 2>/dev/null || true
     fi
+    opened_browser=0
     if [[ $no_open == 0 && $development_only == 0 && -z ${CI:-} && -z ${GITHUB_ACTIONS:-} && -x "$app_root/fased-app" ]]; then
       if [[ $os_name == darwin || -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
-        "$app_root/fased-app" open >/dev/null 2>&1 || true
+        if "$app_root/fased-app" open >/dev/null 2>&1; then
+          opened_browser=1
+        fi
       fi
+    fi
+    if [[ $wizard_local == 1 ]]; then
+      wiz_step_ok 3 4 "Started background service (http://$listen) & signed auto-updates"
+      if [[ $opened_browser == 1 ]]; then
+        wiz_step_ok 4 4 "Opened Fased in your browser"
+      else
+        wiz_step_ok 4 4 "Ready to open at http://$listen"
+      fi
+      printf '\n%s\n' "$(wiz_paint '\033[38;2;229;71;106m\033[1m' '╭─ FASED IS READY ─────────────────────────────────────────────╮')" >&2
+      printf '  %s\n' "$(wiz_paint '\033[97m\033[1m' "URL:  http://$listen")" >&2
+      printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'WHAT HAPPENS NEXT:')" >&2
+      printf '  1. Create your Owner Password (6+ chars) & optional Passkey\n' >&2
+      printf '  2. Add a wallet & Solana RPC in Wallets, or explore Trade & News\n' >&2
+      printf '  3. Signed automatic updates are ON (Settings -> Updates)\n' >&2
+      printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'HELPER COMMANDS:')" >&2
+      printf '  • Open UI:          fased open\n' >&2
+      printf '  • Service status:   fased status\n' >&2
+      printf '  • Full diagnostics: fased doctor\n' >&2
+      printf '  • Manual update:    fased update self\n' >&2
+      printf '  • Uninstall cleanly: fased uninstall\n' >&2
+      printf '%s\n\n' "$(wiz_paint '\033[38;2;229;71;106m' '╰──────────────────────────────────────────────────────────────╯')" >&2
     fi
     ;;
   server)
+    auto_tailscale=0
+    if [[ $hardened == 1 && $explicit_transport == 0 && $os_name == linux && $has_tty == 1 ]]; then
+      auto_tailscale=1
+    fi
     srv_args=(server install)
     if [[ $hardened == 1 ]]; then srv_args+=(--hardened); fi
+    if [[ $auto_tailscale == 1 ]]; then srv_args+=(--quiet); fi
     srv_args+=(--transport "$server_transport" --listen "$listen")
     if [[ -n $server_domain ]]; then srv_args+=(--domain "$server_domain"); fi
     if [[ $hardened == 1 && $(id -u) != 0 ]]; then
@@ -314,7 +389,7 @@ case "$profile" in
     fi
     if [[ $hardened == 1 && $explicit_transport == 0 && $os_name == linux ]]; then
       if [[ $has_tty == 1 ]]; then
-        ts_args=(server tailscale)
+        ts_args=(server tailscale --from-installer)
         if [[ $keep_public_ssh == 1 ]]; then ts_args+=(--keep-public-ssh); fi
         if [[ $(id -u) != 0 ]]; then
           sudo /usr/local/bin/fased-app "${ts_args[@]}" <&3

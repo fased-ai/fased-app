@@ -493,6 +493,33 @@ function useCoreState() {
     },
     [request, inspect, refresh, changePending],
   );
+  const setOwnerPassword = useCallback(
+    async (password: string) => {
+      const epoch = ++authGeneration.current;
+      setError("");
+      changePending(epoch, 1);
+      try {
+        const res = await request<{
+          ok: boolean;
+          hasPassword: boolean;
+          signerConfigured?: boolean;
+        }>("auth/password", "POST", { password });
+        if (epoch !== authGeneration.current) return res;
+        await refresh();
+        return res;
+      } catch (e) {
+        if (epoch === authGeneration.current) {
+          setError(
+            e instanceof Error ? e.message : "Failed to set owner password",
+          );
+        }
+        throw e;
+      } finally {
+        changePending(epoch, -1);
+      }
+    },
+    [request, refresh, changePending],
+  );
   const authenticate = useCallback(
     async (
       password: string,
@@ -806,6 +833,7 @@ function useCoreState() {
       connection,
       authenticate,
       unlockLocalWalletPassword,
+      setOwnerPassword,
       pair,
       updateSetup,
       updateSessionAutoLock,
@@ -842,6 +870,7 @@ function useCoreState() {
       connection,
       authenticate,
       unlockLocalWalletPassword,
+      setOwnerPassword,
       pair,
       updateSetup,
       updateSessionAutoLock,

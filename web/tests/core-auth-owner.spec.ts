@@ -32,6 +32,13 @@ test("Local owner setup opens without a password and keeps logout final", async 
   await start(false, "127.0.0.1:0", "local", false);
   await page.goto(url);
   await expect(
+    page.getByRole("heading", { name: "Create Owner Password", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Skip for now", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
+  await expect(
     page.getByRole("button", { name: "Sign out", exact: true }),
   ).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
