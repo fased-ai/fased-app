@@ -1,9 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowLeftRight,
   BarChart3,
+  Check,
   CircleHelp,
+  Copy,
+  ExternalLink,
+  Layers,
   LockKeyhole,
   Plus,
   RefreshCw,
@@ -14,20 +18,63 @@ import {
 import { handoffTaskDraftToTasks } from "../../tasks";
 import {
   approveVenueBuilderFee,
+  cancelVenueAccountOrder,
   createVenueAccount,
   deleteVenueAccount,
   fetchVenueAccountBalance,
+  fetchVenueAccountFills,
+  fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
+  fetchVenueAccountPortfolio,
   fetchVenueAccountPositions,
   testVenueAccountConnection,
   updateVenueAccountPolicy,
   type CoreRequestOnly,
   type VenueAccountPublic,
   type VenueOpenOrder,
+  type VenuePortfolioPeriod,
   type VenuePosition,
+  type VenueUserFill,
+  type VenueUserFunding,
 } from "../../wallets";
+import { Dialog } from "../shared";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
-import { formatUsdValue, shortAddress } from "./wallet-helpers";
+import {
+  formatReadableAmount,
+  formatUsdValue,
+  shortAddress,
+} from "./wallet-helpers";
+
+type HLTab = "positions" | "orders" | "portfolio" | "journal" | "safety";
+type PortfolioWindow = "day" | "week" | "month" | "allTime";
+
+const ALL_HL_ID = "__all_hl__";
+
+function hlApprovalLabel(mode: string, t: (k: string) => string): string {
+  if (mode === "manual_review") return t("Manual");
+  if (mode === "bounded_auto") return t("Auto");
+  return t("Hybrid");
+}
+
+function hypurrAddressUrl(addr: string, network?: string): string {
+  if ((network || "").toLowerCase() === "testnet") {
+    return `https://app.hyperliquid-testnet.xyz/explorer/address/${encodeURIComponent(addr)}`;
+  }
+  return `https://hypurrscan.io/address/${encodeURIComponent(addr)}`;
+}
+
+function hypurrTxUrl(hash: string, network?: string): string {
+  if ((network || "").toLowerCase() === "testnet") {
+    return `https://app.hyperliquid-testnet.xyz/explorer/tx/${encodeURIComponent(hash)}`;
+  }
+  return `https://hypurrscan.io/tx/${encodeURIComponent(hash)}`;
+}
+
+function formatShortTime(tsMs: number): string {
+  if (!tsMs) return "—";
+  const d = new Date(tsMs);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 export function VenueAccountsPanel({
   core,
@@ -42,6 +89,23 @@ export function VenueAccountsPanel({
   onChanged: (next: VenueAccountPublic[]) => void;
   onOpenBridge: (acct?: VenueAccountPublic) => void;
 }) {
+  const inspectorRef = useRef<HTMLElement>(null);
+  const hlAccounts = useMemo(
+    () => accounts.filter((a) => a.venue === "hyperliquid"),
+    [accounts],
+  );
+  const [selectedId, setSelectedId] = useState("");
+  const [activeTab, setActiveTab] = useState<HLTab>("positions");
+  const [portfolioWindow, setPortfolioWindow] =
+    useState<PortfolioWindow>("day");
+  const [journalView, setJournalView] = useState<"fills" | "funding">("fills");
+  const [isWideDesktop, setIsWideDesktop] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 1200px)").matches
+      : true,
+  );
+
+  // Add account modal state
   const [adding, setAdding] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [name, setName] = useState("");
@@ -53,66 +117,157 @@ export function VenueAccountsPanel({
   const [maxDailyVolumeUsd, setMaxDailyVolumeUsd] = useState("2500");
   const [maxLeverage, setMaxLeverage] = useState("5");
   const [allowTasks, setAllowTasks] = useState(true);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [expandedPortfolioId, setExpandedPortfolioId] = useState("");
-  const [portfolioState, setPortfolioState] = useState<
+  const [copiedKey, setCopiedKey] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  // Per-account live HL analytics cache
+  const [detailCache, setDetailCache] = useState<
     Record<
       string,
       {
         loading: boolean;
         positions: VenuePosition[];
         orders: VenueOpenOrder[];
+        fills: VenueUserFill[];
+        funding: VenueUserFunding[];
+        periods: VenuePortfolioPeriod[];
       }
     >
   >({});
 
-  async function togglePortfolio(acct: VenueAccountPublic) {
-    if (expandedPortfolioId === acct.id) {
-      setExpandedPortfolioId("");
+  // Inspector draft state for selected account
+  const selected = useMemo(() => {
+    if (selectedId === ALL_HL_ID) return null;
+    return hlAccounts.find((a) => a.id === selectedId) ?? hlAccounts[0] ?? null;
+  }, [hlAccounts, selectedId]);
+  const viewingAll = selectedId === ALL_HL_ID && hlAccounts.length > 0;
+
+  const [approvalMode, setApprovalMode] = useState<
+    "manual_review" | "semi_auto" | "bounded_auto"
+  >("semi_auto");
+  const [draftMaxOrder, setDraftMaxOrder] = useState("500");
+  const [draftMaxDailyVol, setDraftMaxDailyVol] = useState("2500");
+  const [draftMaxDailyLoss, setDraftMaxDailyLoss] = useState("1000");
+  const [draftMaxLev, setDraftMaxLev] = useState("5");
+  const [draftAllowTasks, setDraftAllowTasks] = useState(true);
+  const [draftAllowAgents, setDraftAllowAgents] = useState(false);
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
       return;
     }
-    setExpandedPortfolioId(acct.id);
-    setPortfolioState((p) => ({
+    const mql = window.matchMedia("(min-width: 1200px)");
+    const sync = () => setIsWideDesktop(mql.matches);
+    sync();
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (
+      selectedId !== ALL_HL_ID &&
+      hlAccounts.length > 0 &&
+      !hlAccounts.some((a) => a.id === selectedId)
+    ) {
+      setSelectedId(hlAccounts[0].id);
+    }
+  }, [hlAccounts, selectedId]);
+
+  useEffect(() => {
+    if (!selected) return;
+    setApprovalMode(selected.policy.approvalMode || "semi_auto");
+    setDraftMaxOrder(String(selected.policy.maxOrderUsd ?? 500));
+    setDraftMaxDailyVol(String(selected.policy.maxDailyVolumeUsd ?? 2500));
+    setDraftMaxDailyLoss(String(selected.policy.maxDailyLossUsd ?? 1000));
+    setDraftMaxLev(String(selected.policy.maxLeverage ?? 5));
+    setDraftAllowTasks(Boolean(selected.policy.allowTasks));
+    setDraftAllowAgents(Boolean(selected.policy.allowAgents));
+    setConfirmRemove(false);
+  }, [selected?.id, selected?.updatedAt]);
+
+  async function loadAccountAnalytics(acct: VenueAccountPublic, force = false) {
+    if (
+      !force &&
+      detailCache[acct.id]?.positions &&
+      !detailCache[acct.id].loading
+    ) {
+      // already fetched once; still allow explicit refresh via force
+    }
+    setDetailCache((p) => ({
       ...p,
       [acct.id]: {
         loading: true,
         positions: p[acct.id]?.positions ?? [],
         orders: p[acct.id]?.orders ?? [],
+        fills: p[acct.id]?.fills ?? [],
+        funding: p[acct.id]?.funding ?? [],
+        periods: p[acct.id]?.periods ?? [],
       },
     }));
-    try {
-      const [posRes, ordRes] = await Promise.all([
-        fetchVenueAccountPositions(core, acct.id),
-        fetchVenueAccountOpenOrders(core, acct.id),
-      ]);
-      setPortfolioState((p) => ({
-        ...p,
-        [acct.id]: {
-          loading: false,
-          positions: posRes.positions ?? [],
-          orders: ordRes.orders ?? [],
-        },
-      }));
-    } catch {
-      setPortfolioState((p) => ({
-        ...p,
-        [acct.id]: {
-          loading: false,
-          positions: p[acct.id]?.positions ?? [],
-          orders: p[acct.id]?.orders ?? [],
-        },
-      }));
-    }
+    const [posRes, ordRes, fillRes, fundRes, pfRes] = await Promise.allSettled([
+      fetchVenueAccountPositions(core, acct.id),
+      fetchVenueAccountOpenOrders(core, acct.id),
+      fetchVenueAccountFills(core, acct.id),
+      fetchVenueAccountFunding(core, acct.id),
+      fetchVenueAccountPortfolio(core, acct.id),
+    ]);
+    setDetailCache((p) => ({
+      ...p,
+      [acct.id]: {
+        loading: false,
+        positions:
+          posRes.status === "fulfilled"
+            ? (posRes.value.positions ?? [])
+            : (p[acct.id]?.positions ?? []),
+        orders:
+          ordRes.status === "fulfilled"
+            ? (ordRes.value.orders ?? [])
+            : (p[acct.id]?.orders ?? []),
+        fills:
+          fillRes.status === "fulfilled"
+            ? (fillRes.value.fills ?? [])
+            : (p[acct.id]?.fills ?? []),
+        funding:
+          fundRes.status === "fulfilled"
+            ? (fundRes.value.funding ?? [])
+            : (p[acct.id]?.funding ?? []),
+        periods:
+          pfRes.status === "fulfilled"
+            ? (pfRes.value.periods ?? [])
+            : (p[acct.id]?.periods ?? []),
+      },
+    }));
   }
 
-  const hlAccounts = accounts.filter((a) => a.venue === "hyperliquid");
+  useEffect(() => {
+    if (!selected) return;
+    if (!detailCache[selected.id]) {
+      void loadAccountAnalytics(selected);
+    }
+  }, [selected?.id]);
+
+  async function copyText(text: string, tag: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(tag);
+      window.setTimeout(() => setCopiedKey(""), 1400);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       const res = await createVenueAccount(core, {
         name: name.trim(),
@@ -137,44 +292,58 @@ export function VenueAccountsPanel({
         },
       });
       onChanged([...accounts, res.account]);
+      setSelectedId(res.account.id);
       setAdding(false);
       setName("");
       setMainAddress("");
       setAgentAddress("");
       setAgentPrivateKey("");
+      setNotice(`${t("Connected")}: ${res.account.name}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add API wallet");
+      setError(
+        err instanceof Error ? err.message : t("Could not add API wallet"),
+      );
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleToggleFreeze(acct: VenueAccountPublic) {
+  async function handleRefreshAll() {
     setBusy(true);
     setError("");
     try {
-      const res = await updateVenueAccountPolicy(core, acct.id, {
-        ...acct.policy,
-        frozen: !acct.policy.frozen,
-      });
-      onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update policy");
+      const updated = [...accounts];
+      for (const acct of hlAccounts) {
+        try {
+          const res = await fetchVenueAccountBalance(core, acct.id);
+          const idx = updated.findIndex((a) => a.id === acct.id);
+          if (idx >= 0) updated[idx] = res.account;
+        } catch {
+          // continue refreshing remaining wallets
+        }
+      }
+      onChanged(updated);
+      if (selected) {
+        await loadAccountAnalytics(selected, true);
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleRefreshBalance(acct: VenueAccountPublic) {
+  async function handleRefreshAccount(acct: VenueAccountPublic) {
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const res = await fetchVenueAccountBalance(core, acct.id);
       onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+      await loadAccountAnalytics(res.account, true);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not refresh venue balance",
+        err instanceof Error
+          ? err.message
+          : t("Could not refresh venue balance"),
       );
     } finally {
       setBusy(false);
@@ -189,13 +358,80 @@ export function VenueAccountsPanel({
       const res = await testVenueAccountConnection(core, acct.id);
       onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
       if (res.probe.ok) {
-        setNotice(res.probe.message || "Connection verified");
+        setNotice(res.probe.message || t("Connection verified"));
       } else {
-        setError(res.probe.message || "Connection test failed");
+        setError(res.probe.message || t("Connection test failed"));
       }
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not test venue connection",
+        err instanceof Error
+          ? err.message
+          : t("Could not test venue connection"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSavePolicy() {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await updateVenueAccountPolicy(core, selected.id, {
+        ...selected.policy,
+        approvalMode,
+        maxOrderUsd: Math.max(1, Number(draftMaxOrder) || 500),
+        maxDailyVolumeUsd: Math.max(1, Number(draftMaxDailyVol) || 2500),
+        maxDailyLossUsd: Math.max(1, Number(draftMaxDailyLoss) || 1000),
+        maxLeverage: Math.max(1, Math.min(50, Number(draftMaxLev) || 5)),
+        allowTasks: draftAllowTasks,
+        allowAgents: draftAllowAgents,
+      });
+      onChanged(accounts.map((a) => (a.id === selected.id ? res.account : a)));
+      setNotice(t("Limits saved"));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Could not update policy"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleFreeze(acct: VenueAccountPublic) {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await updateVenueAccountPolicy(core, acct.id, {
+        ...acct.policy,
+        frozen: !acct.policy.frozen,
+      });
+      onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+      setNotice(
+        res.account.policy.frozen ? t("Wallet frozen") : t("Wallet unfrozen"),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Could not update policy"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelOrder(orderId: string, symbol: string) {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    try {
+      await cancelVenueAccountOrder(core, selected.id, orderId, symbol);
+      setNotice(`${t("Order cancelled")} · ${symbol}`);
+      await loadAccountAnalytics(selected, true);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Could not cancel order"),
       );
     } finally {
       setBusy(false);
@@ -247,7 +483,6 @@ export function VenueAccountsPanel({
           return;
         }
       }
-      // Fallback when no injected EVM wallet is active: verify live on-chain maxBuilderFee directly from Hyperliquid L1.
       const res = await approveVenueBuilderFee(core, acct.id, {
         verifyOnchainOnly: true,
       });
@@ -255,7 +490,7 @@ export function VenueAccountsPanel({
       if (res.message) setNotice(res.message);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not verify builder fee",
+        err instanceof Error ? err.message : t("Could not verify builder fee"),
       );
     } finally {
       setBusy(false);
@@ -268,138 +503,168 @@ export function VenueAccountsPanel({
     try {
       await deleteVenueAccount(core, id);
       onChanged(accounts.filter((a) => a.id !== id));
+      setConfirmRemove(false);
+      setSelectedId("");
+      setNotice(t("Wallet removed"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not remove account");
+      setError(
+        err instanceof Error ? err.message : t("Could not remove account"),
+      );
     } finally {
       setBusy(false);
     }
   }
 
-  return (
-    <div className="wt-wpanel wt-venue-panel">
-      <div className="wt-whero-top">
-        <div className="wt-whero-id">
-          <h2>{t("API Wallets")}</h2>
-          <span className="f-pill">{hlAccounts.length}</span>
-          <div className="wt-help-anchor">
-            <button
-              type="button"
-              className="f-icon-btn"
-              aria-label={t("API wallet setup guide")}
-              aria-expanded={helpOpen}
-              data-tooltip={t("API wallet setup guide")}
-              onClick={() => setHelpOpen((v) => !v)}
-            >
-              <CircleHelp size={14} aria-hidden="true" />
-            </button>
-            {helpOpen && (
-              <div className="wt-help-popover" role="dialog">
-                <strong>{t("Trade-only Exchange API Keys")}</strong>
-                <span>
-                  {t(
-                    "Connect non-custodial agent or API wallets (Hyperliquid and supported venues) with trading permissions only — withdrawals remain disabled on-exchange.",
-                  )}
-                </span>
-                <a
-                  href="https://docs.fased.ai/guide/api-wallets"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {t("Open API Wallet Docs")}
-                </a>
-              </div>
-            )}
+  const totalEquityUsd = useMemo(
+    () => hlAccounts.reduce((acc, a) => acc + (a.accountValueUsd || 0), 0),
+    [hlAccounts],
+  );
+  const totalAvailUsd = useMemo(
+    () => hlAccounts.reduce((acc, a) => acc + (a.withdrawableUsd || 0), 0),
+    [hlAccounts],
+  );
+  const totalPositionsCount = useMemo(
+    () => hlAccounts.reduce((acc, a) => acc + (a.openPositions || 0), 0),
+    [hlAccounts],
+  );
+
+  const curAnalytics = selected ? detailCache[selected.id] : undefined;
+  const positions = curAnalytics?.positions ?? [];
+  const orders = curAnalytics?.orders ?? [];
+  const fills = curAnalytics?.fills ?? [];
+  const funding = curAnalytics?.funding ?? [];
+  const periods = curAnalytics?.periods ?? [];
+
+  const equity = selected?.accountValueUsd || 0;
+  const avail = Math.min(equity, Math.max(0, selected?.withdrawableUsd || 0));
+  const marginUsed = Math.max(0, equity - avail);
+  const totalUpnl = positions.reduce(
+    (acc, pos) => acc + (pos.unrealizedPnl || 0),
+    0,
+  );
+  const totalNotional = positions.reduce(
+    (acc, pos) =>
+      acc +
+      Math.abs((pos.quantity || 0) * (pos.markPrice || pos.entryPrice || 0)),
+    0,
+  );
+
+  const activePeriod = useMemo(() => {
+    const match = periods.find((p) => p.period === portfolioWindow);
+    return match ?? periods[0] ?? null;
+  }, [periods, portfolioWindow]);
+
+  const pnlStats = useMemo(() => {
+    let realizedPnl = 0;
+    let totalFees = 0;
+    let wins = 0;
+    let closedTrades = 0;
+    for (const f of fills) {
+      const pnl = Number(f.closedPnl || "0") || 0;
+      const fee = Number(f.fee || "0") || 0;
+      totalFees += Math.abs(fee);
+      if (pnl !== 0) {
+        closedTrades++;
+        if (pnl > 0) wins++;
+        realizedPnl += pnl;
+      }
+    }
+    const netFunding = funding.reduce(
+      (acc, f) => acc + (Number(f.usdc || "0") || 0),
+      0,
+    );
+    return {
+      realizedPnl,
+      totalFees,
+      netFunding,
+      winRate: closedTrades > 0 ? Math.round((wins / closedTrades) * 100) : 0,
+    };
+  }, [fills, funding]);
+
+  const chartSeries = useMemo(() => {
+    const pts = activePeriod?.accountValueHistory ?? [];
+    if (pts.length < 2) return null;
+    const minY = Math.min(...pts.map((p) => p.value));
+    const maxY = Math.max(...pts.map((p) => p.value));
+    const span = maxY - minY || 1;
+    const w = 560;
+    const h = 136;
+    const padY = 12;
+    const coords = pts.map((p, idx) => {
+      const x = (idx / (pts.length - 1)) * w;
+      const y = padY + (1 - (p.value - minY) / span) * (h - padY * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const lastVal = pts[pts.length - 1].value;
+    const firstVal = pts[0].value;
+    return {
+      line: coords.join(" "),
+      area: `0,${h} ${coords.join(" ")} ${w},${h}`,
+      positive: lastVal >= firstVal,
+      delta: lastVal - firstVal,
+      firstVal,
+      lastVal,
+    };
+  }, [activePeriod]);
+
+  const inspectorElement = selected ? (
+    <div className="wt-wtab-stack">
+      <section className="wt-wcard" aria-label={t("Spending limits")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <h3>{t("Approval & Limits")}</h3>
           </div>
+          <span className="f-pill f-mono">
+            {hlApprovalLabel(approvalMode, t)}
+          </span>
         </div>
-        <div className="wt-whero-actions">
-          {hlAccounts.length > 0 && (
-            <button
-              type="button"
-              className="wt-btn-soft"
-              onClick={() => onOpenBridge(hlAccounts[0])}
-            >
-              <ArrowLeftRight size={13} aria-hidden="true" />
-              <span>{t("Fund USDC")}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="wt-btn-rose-sm"
-            onClick={() => setAdding((v) => !v)}
-          >
-            <Plus size={13} aria-hidden="true" />
-            <span>{t("Hyperliquid API")}</span>
-          </button>
-        </div>
-      </div>
 
-      {error && <div className="wt-notice-err">{error}</div>}
-      {notice && <div className="wt-notice-ok">{notice}</div>}
-
-      {adding && (
-        <form
-          className="wt-wform wt-venue-form"
-          onSubmit={(e) => void handleCreate(e)}
-        >
-          <div className="wt-wform-row2">
-            <label className="wt-field">
-              <span>{t("Account name")}</span>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Hyperliquid Perps"
-                required
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Network")}</span>
-              <select
-                value={network}
-                onChange={(e) => setNetwork(e.target.value)}
+        <div className="wt-form-stack">
+          <div className="wt-field">
+            <span className="wt-field-help-head">
+              <span>{t("Approval mode")}</span>
+              <span
+                className="wt-help-icon"
+                role="img"
+                aria-label={t(
+                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
+                )}
+                data-tooltip={t(
+                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
+                )}
               >
-                <option value="mainnet">Mainnet</option>
-                <option value="testnet">Testnet</option>
-              </select>
-            </label>
+                <CircleHelp size={12} aria-hidden="true" />
+              </span>
+            </span>
+            <div
+              className="wt-seg"
+              role="group"
+              aria-label={t("Approval mode")}
+            >
+              {(["manual_review", "semi_auto", "bounded_auto"] as const).map(
+                (mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={approvalMode === mode}
+                    onClick={() => setApprovalMode(mode)}
+                  >
+                    {hlApprovalLabel(mode, t)}
+                  </button>
+                ),
+              )}
+            </div>
           </div>
 
-          <div className="wt-wform-row2">
-            <label className="wt-field">
-              <span>{t("Main 0x address")}</span>
-              <input
-                value={mainAddress}
-                onChange={(e) => setMainAddress(e.target.value)}
-                placeholder="0x..."
-                required
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("API / Agent 0x address")}</span>
-              <input
-                value={agentAddress}
-                onChange={(e) => setAgentAddress(e.target.value)}
-                placeholder="0x..."
-              />
-            </label>
-          </div>
-          <label className="wt-field">
-            <span>{t("API / Agent private key (trade-only, encrypted)")}</span>
-            <input
-              type="password"
-              value={agentPrivateKey}
-              onChange={(e) => setAgentPrivateKey(e.target.value)}
-              placeholder="0x..."
-            />
-          </label>
-
-          <div className="wt-wform-row3">
+          <div className="wt-policy-grid">
             <label className="wt-field">
               <span>{t("Max order (USD)")}</span>
               <input
                 type="number"
                 min="1"
-                value={maxOrderUsd}
-                onChange={(e) => setMaxOrderUsd(e.target.value)}
+                value={draftMaxOrder}
+                onChange={(e) => setDraftMaxOrder(e.target.value)}
               />
             </label>
             <label className="wt-field">
@@ -407,8 +672,17 @@ export function VenueAccountsPanel({
               <input
                 type="number"
                 min="1"
-                value={maxDailyVolumeUsd}
-                onChange={(e) => setMaxDailyVolumeUsd(e.target.value)}
+                value={draftMaxDailyVol}
+                onChange={(e) => setDraftMaxDailyVol(e.target.value)}
+              />
+            </label>
+            <label className="wt-field">
+              <span>{t("Daily loss limit (USD)")}</span>
+              <input
+                type="number"
+                min="1"
+                value={draftMaxDailyLoss}
+                onChange={(e) => setDraftMaxDailyLoss(e.target.value)}
               />
             </label>
             <label className="wt-field">
@@ -416,320 +690,1121 @@ export function VenueAccountsPanel({
               <input
                 type="number"
                 min="1"
-                max="40"
-                value={maxLeverage}
-                onChange={(e) => setMaxLeverage(e.target.value)}
+                max="50"
+                value={draftMaxLev}
+                onChange={(e) => setDraftMaxLev(e.target.value)}
               />
             </label>
           </div>
 
-          <label className="wt-toggle-row">
-            <span>{t("Allow automated tasks")}</span>
-            <input
-              type="checkbox"
-              checked={allowTasks}
-              onChange={(e) => setAllowTasks(e.target.checked)}
-            />
-          </label>
+          <div className="wt-toggle-list">
+            <label className="wt-toggle-row">
+              <span>{t("Allow automated tasks")}</span>
+              <input
+                type="checkbox"
+                checked={draftAllowTasks}
+                onChange={(e) => setDraftAllowTasks(e.target.checked)}
+              />
+            </label>
+            <label className="wt-toggle-row">
+              <span>{t("Allow AI & Bots automation")}</span>
+              <input
+                type="checkbox"
+                checked={draftAllowAgents}
+                onChange={(e) => setDraftAllowAgents(e.target.checked)}
+              />
+            </label>
+          </div>
 
-          <div className="wt-wform-actions">
+          <div className="wt-wcard-foot">
+            <span />
             <button
               type="button"
-              className="wt-btn-soft"
-              onClick={() => setAdding(false)}
+              className="wt-btn-rose-sm"
+              disabled={busy}
+              onClick={() => void handleSavePolicy()}
             >
-              {t("Cancel")}
-            </button>
-            <button type="submit" className="wt-btn-rose-sm" disabled={busy}>
-              {t("Connect API wallet")}
+              {t("Save limits")}
             </button>
           </div>
-        </form>
-      )}
-
-      {hlAccounts.length === 0 ? (
-        <div className="wt-wempty-inline">
-          {t("No Hyperliquid API wallets connected yet")}
         </div>
-      ) : (
-        <div className="wt-venue-list">
-          {hlAccounts.map((acct) => (
-            <div key={acct.id} className="wt-venue-card">
-              <div className="wt-venue-card-top">
-                <div className="wt-venue-title">
-                  <span
-                    className={`wt-dot${acct.policy.frozen ? " is-danger" : ""}`}
-                    aria-hidden="true"
-                  />
-                  <strong>{acct.name}</strong>
-                  <span className="f-pill">{acct.venue}</span>
-                  {acct.network && acct.network !== "mainnet" && (
-                    <span className="f-pill">{acct.network}</span>
-                  )}
-                  {acct.policy.frozen && (
-                    <span className="f-pill is-danger">{t("Frozen")}</span>
-                  )}
-                  {!acct.withdrawalsEnabled && (
-                    <span className="f-pill is-ok">
-                      <ShieldCheck size={11} aria-hidden="true" />
-                      <span>{t("Trade-only")}</span>
+      </section>
+
+      <section className="wt-wcard" aria-label={t("Builder fee")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <h3>{t("Builder fee")}</h3>
+          </div>
+          <span
+            className={`f-pill ${selected.builderFeeApproved ? "is-ok" : "is-warn"}`}
+          >
+            {selected.builderFeeApproved
+              ? `${selected.builderFeeRatePct || "0.03%"} ✓`
+              : t("Not verified")}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="wt-btn-soft"
+          disabled={busy}
+          onClick={() => void handleApproveBuilderFee(selected)}
+        >
+          {selected.builderFeeApproved
+            ? `${t("Builder fee")} (${selected.builderFeeRatePct || "0.03%"})`
+            : `${t("Approve builder fee")} (${selected.builderFeeRatePct || "0.03%"})`}
+        </button>
+      </section>
+
+      <section className="wt-wcard" aria-label={t("Wallet Safety")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <LockKeyhole size={15} aria-hidden="true" />
+            <h3>{t("Security & Lifecycle")}</h3>
+          </div>
+        </div>
+        <div className="wt-wsafety-actions">
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busy}
+            onClick={() => void handleTestConnection(selected)}
+          >
+            <Activity size={13} aria-hidden="true" />
+            <span>{t("Test connection")}</span>
+          </button>
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busy}
+            onClick={() => void handleToggleFreeze(selected)}
+          >
+            <LockKeyhole size={13} aria-hidden="true" />
+            <span>
+              {selected.policy.frozen
+                ? t("Unfreeze wallet")
+                : t("Freeze wallet")}
+            </span>
+          </button>
+          {!confirmRemove ? (
+            <button
+              type="button"
+              className="wt-btn-soft is-danger"
+              disabled={busy}
+              onClick={() => setConfirmRemove(true)}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>{t("Remove wallet")}</span>
+            </button>
+          ) : (
+            <div className="wt-wconfirm-inline">
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy}
+                onClick={() => void handleDelete(selected.id)}
+              >
+                {t("Confirm remove")}
+              </button>
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={() => setConfirmRemove(false)}
+              >
+                {t("Cancel")}
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  ) : null;
+
+  return (
+    <>
+      <div
+        className={`wt-wlayout${selected && isWideDesktop ? " is-3col" : ""} wt-venue-panel`}
+      >
+        <aside className="wt-wsiderail" aria-label={t("API Wallets")}>
+          <div className="wt-wsiderail-head">
+            <h2>{t("API Wallets")}</h2>
+            <div className="wt-wsiderail-tools">
+              <div className="wt-help-anchor">
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  aria-label={t("API wallet setup guide")}
+                  aria-expanded={helpOpen}
+                  data-tooltip={t("API wallet setup guide")}
+                  onClick={() => setHelpOpen((v) => !v)}
+                >
+                  <CircleHelp size={13} aria-hidden="true" />
+                </button>
+                {helpOpen && (
+                  <div className="wt-help-popover" role="dialog">
+                    <strong>{t("Trade-only Exchange API Keys")}</strong>
+                    <span>
+                      {t(
+                        "Connect non-custodial agent or API wallets (Hyperliquid and supported venues) with trading permissions only — withdrawals remain disabled on-exchange.",
+                      )}
                     </span>
-                  )}
-                  {acct.brokerTagEnabled && (
+                    <a
+                      href="https://docs.fased.ai/guide/api-wallets"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t("Open API Wallet Docs")}
+                    </a>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="f-icon-btn"
+                data-tooltip={t("Refresh balances")}
+                aria-label={t("Refresh balances")}
+                disabled={busy || hlAccounts.length === 0}
+                onClick={() => void handleRefreshAll()}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy}
+                onClick={() => setAdding(true)}
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>{t("New")}</span>
+              </button>
+            </div>
+          </div>
+
+          {hlAccounts.length === 0 ? (
+            <div className="wt-wlist-empty">
+              <span>{t("No Hyperliquid API wallets yet")}</span>
+            </div>
+          ) : (
+            <div className="wt-wlist">
+              {hlAccounts.length > 1 && (
+                <button
+                  type="button"
+                  className={`wt-wrow wt-wrow-all${viewingAll ? " is-selected" : ""}`}
+                  onClick={() => setSelectedId(ALL_HL_ID)}
+                >
+                  <div className="wt-wrow-top">
+                    <span className="wt-wrow-name">
+                      <Layers size={13} aria-hidden="true" />
+                      <span>{t("All HL Wallets")}</span>
+                      <span className="f-pill f-mono">{hlAccounts.length}</span>
+                    </span>
+                    <strong className="wt-wrow-bal f-mono">
+                      {formatUsdValue(totalEquityUsd) || "$0.00"}
+                    </strong>
+                  </div>
+                </button>
+              )}
+
+              {hlAccounts.map((acct) => {
+                const isSel = selected?.id === acct.id;
+                const statusTone = acct.policy.frozen
+                  ? "danger"
+                  : acct.lastTestedAt && !acct.lastConnectionOk
+                    ? "danger"
+                    : "ok";
+                return (
+                  <button
+                    key={acct.id}
+                    type="button"
+                    className={`wt-wrow${isSel ? " is-selected" : ""}`}
+                    onClick={() => setSelectedId(acct.id)}
+                  >
+                    <div className="wt-wrow-top">
+                      <span className="wt-wrow-name">
+                        <span
+                          className={`wt-dot is-${statusTone}`}
+                          aria-hidden="true"
+                        />
+                        <span className="wt-wrow-name-label">{acct.name}</span>
+                      </span>
+                      <span className="wt-wrow-right f-mono">
+                        {formatUsdValue(acct.accountValueUsd || 0) || "$0.00"}
+                      </span>
+                    </div>
+                    <div className="wt-wrow-bot">
+                      <span className="f-mono wt-wmeta-note">
+                        {acct.mainAddress
+                          ? shortAddress(acct.mainAddress, 6, 4)
+                          : acct.network || "mainnet"}
+                      </span>
+                      <span className="wt-wmeta-note f-mono">
+                        {`${acct.openPositions ?? 0} pos · ${acct.openOrders ?? 0} ord`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+
+        {hlAccounts.length === 0 ? (
+          <section className="wt-wmain" aria-label={t("API Wallets")}>
+            <div className="wt-wpanel wt-wempty-hero">
+              <BarChart3 size={28} aria-hidden="true" />
+              <h2>{t("Connect Hyperliquid API Wallet")}</h2>
+              <div className="wt-wempty-actions">
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  onClick={() => setAdding(true)}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{t("Hyperliquid API")}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : viewingAll || !selected ? (
+          <section className="wt-wmain" aria-label={t("All HL Wallets")}>
+            <div className="wt-wpanel wt-whero">
+              <div className="wt-whero-top">
+                <div className="wt-whero-id">
+                  <h2>{t("All HL Wallets")}</h2>
+                  <span className="f-pill f-mono">{hlAccounts.length}</span>
+                </div>
+                <div className="wt-whero-actions">
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    onClick={() => setAdding(true)}
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                    <span>{t("Hyperliquid API")}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="wt-wkpibar">
+                <div className="wt-wkpi">
+                  <span>{t("Total Equity")}</span>
+                  <strong className="f-mono">
+                    {formatUsdValue(totalEquityUsd) || "$0.00"}
+                  </strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Withdrawable")}</span>
+                  <strong className="f-mono">
+                    {formatUsdValue(totalAvailUsd) || "$0.00"}
+                  </strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Open Positions")}</span>
+                  <strong className="f-mono">{totalPositionsCount}</strong>
+                </div>
+                <div className="wt-wkpi">
+                  <span>{t("Accounts")}</span>
+                  <strong className="f-mono">{hlAccounts.length}</strong>
+                </div>
+              </div>
+              {totalEquityUsd > 0 && (
+                <WalletDonutChart
+                  slices={hlAccounts
+                    .filter((a) => (a.accountValueUsd || 0) > 0)
+                    .slice(0, 5)
+                    .map((a, idx) => ({
+                      label: a.name,
+                      pct: ((a.accountValueUsd || 0) / totalEquityUsd) * 100,
+                      display: formatUsdValue(a.accountValueUsd || 0),
+                      color: DONUT_PALETTE[idx % DONUT_PALETTE.length],
+                    }))}
+                  centerTop={formatUsdValue(totalEquityUsd)}
+                  centerSub="Hyperliquid"
+                />
+              )}
+              <div className="wt-hairline-table">
+                {hlAccounts.map((acct) => (
+                  <div key={acct.id} className="wt-hairline-row wt-tok-row">
+                    <div className="wt-tok-left">
+                      <span
+                        className={`wt-dot is-${acct.policy.frozen ? "danger" : "ok"}`}
+                      />
+                      <div className="wt-tok-meta">
+                        <strong>{acct.name}</strong>
+                        <span className="wt-wmeta-note f-mono">
+                          {acct.mainAddress
+                            ? shortAddress(acct.mainAddress, 8, 6)
+                            : acct.network}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="wt-tok-right">
+                      <strong className="f-mono">
+                        {formatUsdValue(acct.accountValueUsd || 0) || "$0.00"}
+                      </strong>
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        onClick={() => setSelectedId(acct.id)}
+                      >
+                        {t("Open")}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
+            <section className="wt-wmain" aria-label={selected.name}>
+              {error && <div className="wt-notice-err">{error}</div>}
+              {notice && <div className="wt-notice-ok">{notice}</div>}
+
+              <div className="wt-wpanel wt-whero">
+                <div className="wt-whero-top">
+                  <div className="wt-whero-id">
+                    <h2>{selected.name}</h2>
+                    <span className="f-pill">{`Hyperliquid · ${selected.network || "mainnet"}`}</span>
                     <span
-                      className="f-pill is-ok"
-                      data-tooltip={
-                        acct.brokerRebateNote || t("Partner routing")
+                      className={`wt-wstatus-pill is-${selected.policy.frozen ? "danger" : "ok"}`}
+                    >
+                      {selected.policy.frozen ? t("Frozen") : t("Active")}
+                    </span>
+                  </div>
+                  <div className="wt-whero-actions">
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      data-tooltip={t("Refresh balance")}
+                      aria-label={t("Refresh balance")}
+                      disabled={busy}
+                      onClick={() => void handleRefreshAccount(selected)}
+                    >
+                      <RefreshCw
+                        size={14}
+                        className={
+                          curAnalytics?.loading ? "is-spin" : undefined
+                        }
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      data-tooltip={t("Test connection")}
+                      aria-label={t("Test connection")}
+                      disabled={busy}
+                      onClick={() => void handleTestConnection(selected)}
+                    >
+                      <Activity size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      data-tooltip={t("Automate in Tasks")}
+                      aria-label={t("Automate in Tasks")}
+                      onClick={() =>
+                        handoffTaskDraftToTasks({
+                          name: `${selected.name} ${t("Perps Task")}`,
+                          goalDomain: "trading",
+                          goalObjective: `Manage Hyperliquid perp automation using ${selected.name}`,
+                          scheduleKind: "interval",
+                          intervalSec: 60,
+                          venue: selected.venue,
+                          walletHandle: `@venue:${selected.id}`,
+                        })
                       }
                     >
-                      {t("Partner")}
-                    </span>
-                  )}
-                  {acct.lastTestedAt ? (
-                    <span
-                      className={`f-pill${acct.lastConnectionOk ? " is-ok" : " is-danger"}`}
-                      data-tooltip={acct.lastConnectionNote || undefined}
+                      <Zap size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      data-tooltip={
+                        selected.policy.frozen ? t("Unfreeze") : t("Freeze")
+                      }
+                      data-tooltip-align="right"
+                      aria-label={
+                        selected.policy.frozen ? t("Unfreeze") : t("Freeze")
+                      }
+                      disabled={busy}
+                      onClick={() => void handleToggleFreeze(selected)}
                     >
-                      {acct.lastConnectionOk ? t("Connected") : t("Error")}
-                    </span>
-                  ) : null}
+                      <LockKeyhole size={14} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
-                <div className="wt-venue-actions">
-                  <button
-                    type="button"
-                    className="f-icon-btn"
-                    aria-label={t("Automate in Tasks")}
-                    data-tooltip={t("Automate in Tasks")}
-                    onClick={() =>
-                      handoffTaskDraftToTasks({
-                        name: `${acct.name} ${t("Perps Task")}`,
-                        goalDomain: "trading",
-                        goalObjective: `Manage Hyperliquid perp automation using ${acct.name}`,
-                        scheduleKind: "interval",
-                        intervalSec: 60,
-                        venue: acct.venue,
-                        walletHandle: `@venue:${acct.id}`,
-                      })
-                    }
-                  >
-                    <Zap size={13} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className={`f-icon-btn${expandedPortfolioId === acct.id ? " is-active" : ""}`}
-                    aria-label={t("Portfolio")}
-                    aria-expanded={expandedPortfolioId === acct.id}
-                    data-tooltip={t("Portfolio & Risk")}
-                    onClick={() => void togglePortfolio(acct)}
-                  >
-                    <BarChart3 size={13} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="f-icon-btn"
-                    aria-label={t("Test connection")}
-                    data-tooltip={t("Test connection")}
-                    disabled={busy}
-                    onClick={() => void handleTestConnection(acct)}
-                  >
-                    <Activity size={13} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="f-icon-btn"
-                    aria-label={t("Refresh balance")}
-                    data-tooltip={t("Refresh balance")}
-                    disabled={busy}
-                    onClick={() => void handleRefreshBalance(acct)}
-                  >
-                    <RefreshCw size={13} aria-hidden="true" />
-                  </button>
-                  {acct.accountType === "hyperliquid_api" && (
-                    <>
-                      <button
-                        type="button"
-                        className="wt-btn-soft"
-                        onClick={() => onOpenBridge(acct)}
+
+                <div className="wt-whero-mid">
+                  <div className="wt-whero-bal">
+                    <div className="wt-whero-bal-line">
+                      <strong className="f-mono">
+                        {formatUsdValue(equity) || "$0.00"}
+                      </strong>
+                      <span
+                        className={`wt-whero-usd f-mono ${totalUpnl >= 0 ? "is-up" : "is-down"}`}
                       >
-                        <ArrowLeftRight size={12} aria-hidden="true" />
-                        <span>{t("Fund USDC")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="wt-btn-soft"
-                        disabled={busy}
-                        onClick={() => void handleApproveBuilderFee(acct)}
-                      >
-                        {acct.builderFeeApproved
-                          ? `${t("Builder fee")} (${acct.builderFeeRatePct || "0.03%"}) ✓`
-                          : `${t("Approve builder fee")} (${acct.builderFeeRatePct || "0.03%"})`}
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    disabled={busy}
-                    onClick={() => void handleToggleFreeze(acct)}
-                  >
-                    <LockKeyhole size={12} aria-hidden="true" />
-                    <span>
-                      {acct.policy.frozen ? t("Unfreeze") : t("Freeze")}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="f-icon-btn"
-                    aria-label={t("Remove")}
-                    disabled={busy}
-                    onClick={() => void handleDelete(acct.id)}
-                  >
-                    <Trash2 size={13} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-              <div className="wt-venue-meta f-mono">
-                {acct.balanceFetchedAt || acct.accountValueUsd ? (
-                  <span>{`Equity: ${formatUsdValue(acct.accountValueUsd || 0)} (Avail: ${formatUsdValue(acct.withdrawableUsd || 0)})`}</span>
-                ) : null}
-                {acct.openPositions ? (
-                  <span>{`${acct.openPositions} pos`}</span>
-                ) : null}
-                {acct.openOrders ? (
-                  <span>{`${acct.openOrders} orders`}</span>
-                ) : null}
-                {acct.mainAddress && (
-                  <span>{`Main: ${shortAddress(acct.mainAddress, 6, 4)}`}</span>
-                )}
-                {acct.agentAddress && (
-                  <span>{`Agent: ${shortAddress(acct.agentAddress, 6, 4)}`}</span>
-                )}
-                {acct.maskedKey && <span>{`Key: ${acct.maskedKey}`}</span>}
-                <span>{`Max $${acct.policy.maxOrderUsd}/order`}</span>
-                <span>{`Volume cap $${acct.policy.maxDailyVolumeUsd || acct.policy.maxDailyLossUsd}/day`}</span>
-                {acct.policy.maxLeverage ? (
-                  <span>{`${acct.policy.maxLeverage}x ${acct.policy.marginMode || "isolated"}`}</span>
-                ) : null}
-              </div>
-              {expandedPortfolioId === acct.id &&
-                (() => {
-                  const pf = portfolioState[acct.id];
-                  const positions = pf?.positions ?? [];
-                  const orders = pf?.orders ?? [];
-                  const equity = acct.accountValueUsd || 0;
-                  const avail = Math.min(
-                    equity,
-                    Math.max(0, acct.withdrawableUsd || 0),
-                  );
-                  const marginUsed = Math.max(0, equity - avail);
-                  const marginPct =
-                    equity > 0 ? Math.round((marginUsed / equity) * 100) : 0;
-                  const totalUpnl = positions.reduce(
-                    (acc, pos) => acc + (pos.unrealizedPnl || 0),
-                    0,
-                  );
-                  const totalNotional = positions.reduce(
-                    (acc, pos) =>
-                      acc +
-                      Math.abs(
-                        (pos.quantity || 0) *
-                          (pos.markPrice || pos.entryPrice || 0),
-                      ),
-                    0,
-                  );
-                  return (
-                    <div
-                      className="wt-hl-portfolio"
-                      aria-label={t("Portfolio & Risk")}
-                    >
-                      <div className="wt-woverview-kpis">
-                        <div className="wt-wkpi">
-                          <span>{t("Unrealized PnL")}</span>
-                          <strong
-                            className={`f-mono ${totalUpnl >= 0 ? "is-up" : "is-down"}`}
+                        {`uPnL ${totalUpnl >= 0 ? "+" : "-"}${formatUsdValue(Math.abs(totalUpnl)) || "$0.00"}`}
+                      </span>
+                    </div>
+                    <div className="wt-whero-addr-row">
+                      {selected.mainAddress && (
+                        <>
+                          <button
+                            type="button"
+                            className="wt-waddr-btn f-mono"
+                            data-tooltip={`${t("Main")}: ${selected.mainAddress}`}
+                            onClick={() =>
+                              void copyText(selected.mainAddress!, "main")
+                            }
                           >
-                            {`${totalUpnl < 0 ? "-" : "+"}${formatUsdValue(Math.abs(totalUpnl)) || "$0.00"}`}
-                          </strong>
-                        </div>
-                        <div className="wt-wkpi">
-                          <span>{t("Margin used")}</span>
-                          <strong className="f-mono">{`${marginPct}%`}</strong>
-                        </div>
-                        <div className="wt-wkpi">
-                          <span>{t("Notional")}</span>
-                          <strong className="f-mono">
-                            {formatUsdValue(totalNotional) || "$0.00"}
-                          </strong>
-                        </div>
-                      </div>
-                      {equity > 0 && (
-                        <WalletDonutChart
-                          slices={[
-                            {
-                              label: t("Available"),
-                              pct: equity > 0 ? (avail / equity) * 100 : 100,
-                              display: formatUsdValue(avail),
-                              color: DONUT_PALETTE[3],
-                            },
-                            ...(marginUsed > 0
-                              ? [
-                                  {
-                                    label: t("Margin used"),
-                                    pct: (marginUsed / equity) * 100,
-                                    display: formatUsdValue(marginUsed),
-                                    color: DONUT_PALETTE[1],
-                                  },
-                                ]
-                              : []),
-                          ]}
-                          centerTop={formatUsdValue(equity)}
-                          centerSub={t("Equity")}
-                          size={96}
-                        />
+                            <span>
+                              {shortAddress(selected.mainAddress, 8, 6)}
+                            </span>
+                            {copiedKey === "main" ? (
+                              <Check size={11} aria-hidden="true" />
+                            ) : (
+                              <Copy size={11} aria-hidden="true" />
+                            )}
+                          </button>
+                          <a
+                            className="wt-tok-ext-link"
+                            href={hypurrAddressUrl(
+                              selected.mainAddress,
+                              selected.network,
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-tooltip={t("View on Explorer")}
+                            aria-label={t("View on Explorer")}
+                          >
+                            <ExternalLink size={12} aria-hidden="true" />
+                          </a>
+                        </>
                       )}
-                      {pf?.loading ? (
-                        <div className="wt-wempty-inline">
-                          {t("Loading positions…")}
-                        </div>
-                      ) : positions.length > 0 ? (
-                        <div className="wt-act-table-scroll">
-                          <table className="wt-act-table">
-                            <thead>
-                              <tr>
-                                <th>{t("Market")}</th>
-                                <th>{t("Side")}</th>
-                                <th>{t("Size")}</th>
-                                <th>{t("uPnL")}</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {positions.map((pos, idx) => (
-                                <tr key={`${pos.symbol}-${idx}`}>
-                                  <th scope="row">{pos.symbol}</th>
-                                  <td>{pos.side}</td>
-                                  <td className="f-mono">{pos.quantity}</td>
-                                  <td
-                                    className={`f-mono ${pos.unrealizedPnl >= 0 ? "is-up" : "is-down"}`}
-                                  >
-                                    {`${pos.unrealizedPnl >= 0 ? "+" : ""}${pos.unrealizedPnl.toFixed(2)}`}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ) : (
-                        <div className="wt-wmeta-note f-mono">
-                          {`${t("Open positions")}: 0 · ${t("Orders")}: ${orders.length}`}
-                        </div>
+                      {selected.agentAddress && (
+                        <button
+                          type="button"
+                          className="wt-waddr-btn f-mono"
+                          data-tooltip={`${t("API Agent")}: ${selected.agentAddress}`}
+                          onClick={() =>
+                            void copyText(selected.agentAddress!, "agent")
+                          }
+                        >
+                          <span>{`Agent: ${shortAddress(selected.agentAddress, 6, 4)}`}</span>
+                          {copiedKey === "agent" ? (
+                            <Check size={11} aria-hidden="true" />
+                          ) : (
+                            <Copy size={11} aria-hidden="true" />
+                          )}
+                        </button>
                       )}
                     </div>
-                  );
-                })()}
+                  </div>
+
+                  <div className="wt-whero-cta">
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={() => onOpenBridge(selected)}
+                    >
+                      <ArrowLeftRight size={14} aria-hidden="true" />
+                      <span>{t("Fund USDC")}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="wt-tabs-underline wt-whero-tabs" role="tablist">
+                  {(
+                    [
+                      {
+                        id: "positions",
+                        label: `${t("Positions")} (${positions.length})`,
+                      },
+                      {
+                        id: "orders",
+                        label: `${t("Orders")} (${orders.length})`,
+                      },
+                      { id: "portfolio", label: t("Portfolio") },
+                      {
+                        id: "journal",
+                        label:
+                          fills.length > 0
+                            ? `${t("Journal")} (${fills.length})`
+                            : t("Journal"),
+                      },
+                      ...(isWideDesktop
+                        ? []
+                        : [
+                            {
+                              id: "safety" as const,
+                              label: t("Limits & Safety"),
+                            },
+                          ]),
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={
+                        isWideDesktop && activeTab === "safety"
+                          ? item.id === "positions"
+                          : activeTab === item.id
+                      }
+                      onClick={() => setActiveTab(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {!isWideDesktop && activeTab === "safety" ? (
+                inspectorElement
+              ) : activeTab === "orders" ? (
+                <section className="wt-wcard" aria-label={t("Orders")}>
+                  <div className="wt-wcard-head">
+                    <h3>{t("Open Orders")}</h3>
+                    <span className="f-pill f-mono">{orders.length}</span>
+                  </div>
+                  {orders.length === 0 ? (
+                    <div className="wt-wempty-inline">
+                      {t("No open resting orders")}
+                    </div>
+                  ) : (
+                    <div className="wt-act-table-scroll">
+                      <table className="wt-act-table">
+                        <thead>
+                          <tr>
+                            <th>{t("Market")}</th>
+                            <th>{t("Side")}</th>
+                            <th>{t("Price")}</th>
+                            <th>{t("Size")}</th>
+                            <th aria-label={t("Actions")} />
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {orders.map((ord) => (
+                            <tr key={ord.orderId}>
+                              <th scope="row">{ord.symbol}</th>
+                              <td>{ord.side}</td>
+                              <td className="f-mono">
+                                {formatReadableAmount(String(ord.price))}
+                              </td>
+                              <td className="f-mono">
+                                {formatReadableAmount(String(ord.quantity))}
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="wt-btn-soft is-danger"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleCancelOrder(
+                                      ord.orderId,
+                                      ord.symbol,
+                                    )
+                                  }
+                                >
+                                  {t("Cancel")}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              ) : activeTab === "portfolio" ? (
+                <section className="wt-wcard" aria-label={t("Portfolio")}>
+                  <div className="wt-wcard-head">
+                    <h3>{t("Portfolio & Equity Curve")}</h3>
+                    <div className="f-seg" role="group">
+                      {(
+                        [
+                          { id: "day", label: "24h" },
+                          { id: "week", label: "7d" },
+                          { id: "month", label: "30d" },
+                          { id: "allTime", label: "All" },
+                        ] as const
+                      ).map((w) => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          aria-pressed={portfolioWindow === w.id}
+                          onClick={() => setPortfolioWindow(w.id)}
+                        >
+                          {w.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="wt-wkpibar">
+                    <div className="wt-wkpi">
+                      <span>{t("Account Value")}</span>
+                      <strong className="f-mono">
+                        {formatUsdValue(equity) || "$0.00"}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Period PnL")}</span>
+                      <strong
+                        className={`f-mono ${(chartSeries?.delta ?? 0) >= 0 ? "is-up" : "is-down"}`}
+                      >
+                        {chartSeries
+                          ? `${chartSeries.delta >= 0 ? "+" : "-"}${formatUsdValue(Math.abs(chartSeries.delta)) || "$0.00"}`
+                          : "—"}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Volume")}</span>
+                      <strong className="f-mono">
+                        {activePeriod?.vlm
+                          ? formatUsdValue(Number(activePeriod.vlm) || 0)
+                          : "—"}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Margin Used")}</span>
+                      <strong className="f-mono">
+                        {formatUsdValue(marginUsed) || "$0.00"}
+                      </strong>
+                    </div>
+                  </div>
+                  {chartSeries ? (
+                    <div className="wt-hl-chart-box">
+                      <svg
+                        viewBox="0 0 560 136"
+                        className="wt-hl-chart-svg"
+                        role="img"
+                        aria-label={t("Hyperliquid equity curve")}
+                      >
+                        <polygon
+                          points={chartSeries.area}
+                          fill={
+                            chartSeries.positive
+                              ? "var(--wt-ok-fill)"
+                              : "var(--wt-danger-fill)"
+                          }
+                          opacity="0.25"
+                        />
+                        <polyline
+                          fill="none"
+                          stroke={
+                            chartSeries.positive
+                              ? "var(--wt-ok)"
+                              : "var(--wt-danger)"
+                          }
+                          strokeWidth="2.2"
+                          points={chartSeries.line}
+                        />
+                      </svg>
+                    </div>
+                  ) : (
+                    <div className="wt-wempty-inline">
+                      {t("No equity history recorded for this window yet")}
+                    </div>
+                  )}
+                  {equity > 0 && (
+                    <WalletDonutChart
+                      slices={[
+                        {
+                          label: t("Available"),
+                          pct: (avail / equity) * 100,
+                          display: formatUsdValue(avail),
+                          color: DONUT_PALETTE[3],
+                        },
+                        ...(marginUsed > 0
+                          ? [
+                              {
+                                label: t("Margin Used"),
+                                pct: (marginUsed / equity) * 100,
+                                display: formatUsdValue(marginUsed),
+                                color: DONUT_PALETTE[1],
+                              },
+                            ]
+                          : []),
+                      ]}
+                      centerTop={formatUsdValue(equity)}
+                      centerSub={t("Equity")}
+                      size={96}
+                    />
+                  )}
+                </section>
+              ) : activeTab === "journal" ? (
+                <section className="wt-wcard" aria-label={t("Journal")}>
+                  <div className="wt-wcard-head">
+                    <h3>{t("Trade Journal & Funding")}</h3>
+                    <div className="f-seg" role="group">
+                      <button
+                        type="button"
+                        aria-pressed={journalView === "fills"}
+                        onClick={() => setJournalView("fills")}
+                      >
+                        {`${t("Fills")} (${fills.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={journalView === "funding"}
+                        onClick={() => setJournalView("funding")}
+                      >
+                        {`${t("Funding")} (${funding.length})`}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="wt-wkpibar">
+                    <div className="wt-wkpi">
+                      <span>{t("Realized PnL")}</span>
+                      <strong
+                        className={`f-mono ${pnlStats.realizedPnl >= 0 ? "is-up" : "is-down"}`}
+                      >
+                        {`${pnlStats.realizedPnl >= 0 ? "+" : "-"}${formatUsdValue(Math.abs(pnlStats.realizedPnl)) || "$0.00"}`}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Win Rate")}</span>
+                      <strong className="f-mono">{`${pnlStats.winRate}%`}</strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Total Fees")}</span>
+                      <strong className="f-mono">
+                        {formatUsdValue(pnlStats.totalFees) || "$0.00"}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Net Funding")}</span>
+                      <strong
+                        className={`f-mono ${pnlStats.netFunding >= 0 ? "is-up" : "is-down"}`}
+                      >
+                        {`${pnlStats.netFunding >= 0 ? "+" : "-"}${formatUsdValue(Math.abs(pnlStats.netFunding)) || "$0.00"}`}
+                      </strong>
+                    </div>
+                  </div>
+                  {journalView === "fills" ? (
+                    fills.length === 0 ? (
+                      <div className="wt-wempty-inline">
+                        {t("No trade fills recorded yet")}
+                      </div>
+                    ) : (
+                      <div className="wt-act-table-scroll">
+                        <table className="wt-act-table">
+                          <thead>
+                            <tr>
+                              <th>{t("Time")}</th>
+                              <th>{t("Market")}</th>
+                              <th>{t("Action")}</th>
+                              <th>{t("Size")}</th>
+                              <th>{t("Price")}</th>
+                              <th>{t("PnL")}</th>
+                              <th>{t("Fee")}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {fills.map((f, i) => {
+                              const pnl = Number(f.closedPnl || "0") || 0;
+                              return (
+                                <tr key={`${f.oid || f.time}-${i}`}>
+                                  <td className="f-mono">
+                                    {formatShortTime(f.time)}
+                                  </td>
+                                  <th scope="row">{f.coin}</th>
+                                  <td>
+                                    {f.dir ||
+                                      (f.side === "B" ? t("Buy") : t("Sell"))}
+                                  </td>
+                                  <td className="f-mono">{f.sz}</td>
+                                  <td className="f-mono">{f.px}</td>
+                                  <td
+                                    className={`f-mono ${pnl > 0 ? "is-up" : pnl < 0 ? "is-down" : ""}`}
+                                  >
+                                    {pnl === 0
+                                      ? "—"
+                                      : `${pnl > 0 ? "+" : ""}$${pnl.toFixed(2)}`}
+                                  </td>
+                                  <td className="f-mono">
+                                    {f.hash ? (
+                                      <a
+                                        className="wt-tok-ext-link"
+                                        href={hypurrTxUrl(
+                                          f.hash,
+                                          selected.network,
+                                        )}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                      >
+                                        {`$${Number(f.fee || "0").toFixed(2)}`}
+                                      </a>
+                                    ) : (
+                                      `$${Number(f.fee || "0").toFixed(2)}`
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  ) : funding.length === 0 ? (
+                    <div className="wt-wempty-inline">
+                      {t("No funding ledger payments yet")}
+                    </div>
+                  ) : (
+                    <div className="wt-act-table-scroll">
+                      <table className="wt-act-table">
+                        <thead>
+                          <tr>
+                            <th>{t("Time")}</th>
+                            <th>{t("Market")}</th>
+                            <th>{t("Position Size")}</th>
+                            <th>{t("Rate")}</th>
+                            <th>{t("Funding")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {funding.map((fd, i) => {
+                            const amt = Number(fd.usdc || "0") || 0;
+                            return (
+                              <tr key={`${fd.time}-${i}`}>
+                                <td className="f-mono">
+                                  {formatShortTime(fd.time)}
+                                </td>
+                                <th scope="row">{fd.coin}</th>
+                                <td className="f-mono">{fd.szi}</td>
+                                <td className="f-mono">{fd.fundingRate}</td>
+                                <td
+                                  className={`f-mono ${amt >= 0 ? "is-up" : "is-down"}`}
+                                >
+                                  {`${amt >= 0 ? "+" : ""}$${amt.toFixed(4)}`}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              ) : (
+                <section className="wt-wcard" aria-label={t("Positions")}>
+                  <div className="wt-wcard-head">
+                    <h3>{t("Open Positions")}</h3>
+                    <span className="f-pill f-mono">{positions.length}</span>
+                  </div>
+                  <div className="wt-wkpibar">
+                    <div className="wt-wkpi">
+                      <span>{t("Account Value")}</span>
+                      <strong className="f-mono">
+                        {formatUsdValue(equity) || "$0.00"}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Withdrawable")}</span>
+                      <strong className="f-mono">
+                        {formatUsdValue(avail) || "$0.00"}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Notional")}</span>
+                      <strong className="f-mono">
+                        {formatUsdValue(totalNotional) || "$0.00"}
+                      </strong>
+                    </div>
+                    <div className="wt-wkpi">
+                      <span>{t("Unrealized PnL")}</span>
+                      <strong
+                        className={`f-mono ${totalUpnl >= 0 ? "is-up" : "is-down"}`}
+                      >
+                        {`${totalUpnl >= 0 ? "+" : "-"}${formatUsdValue(Math.abs(totalUpnl)) || "$0.00"}`}
+                      </strong>
+                    </div>
+                  </div>
+                  {positions.length > 0 && totalNotional > 0 && (
+                    <WalletDonutChart
+                      slices={positions.slice(0, 5).map((pos, idx) => {
+                        const val = Math.abs(
+                          (pos.quantity || 0) *
+                            (pos.markPrice || pos.entryPrice || 0),
+                        );
+                        return {
+                          label: pos.symbol,
+                          pct: (val / totalNotional) * 100,
+                          display: formatUsdValue(val),
+                          color: DONUT_PALETTE[idx % DONUT_PALETTE.length],
+                        };
+                      })}
+                      centerTop={formatUsdValue(totalNotional)}
+                      centerSub={t("Exposure")}
+                      size={96}
+                    />
+                  )}
+                  {curAnalytics?.loading ? (
+                    <div className="wt-wempty-inline">
+                      {t("Loading positions…")}
+                    </div>
+                  ) : positions.length === 0 ? (
+                    <div className="wt-wempty-inline">
+                      {t("No open perpetual positions")}
+                    </div>
+                  ) : (
+                    <div className="wt-act-table-scroll">
+                      <table className="wt-act-table">
+                        <thead>
+                          <tr>
+                            <th>{t("Market")}</th>
+                            <th>{t("Side")}</th>
+                            <th>{t("Size")}</th>
+                            <th>{t("Entry")}</th>
+                            <th>{t("Leverage")}</th>
+                            <th>{t("uPnL")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {positions.map((pos, idx) => (
+                            <tr key={`${pos.symbol}-${idx}`}>
+                              <th scope="row">{pos.symbol}</th>
+                              <td>{pos.side}</td>
+                              <td className="f-mono">{pos.quantity}</td>
+                              <td className="f-mono">{pos.entryPrice}</td>
+                              <td className="f-mono">
+                                {`${pos.leverage || 1}x`}
+                              </td>
+                              <td
+                                className={`f-mono ${pos.unrealizedPnl >= 0 ? "is-up" : "is-down"}`}
+                              >
+                                {`${pos.unrealizedPnl >= 0 ? "+" : ""}$${pos.unrealizedPnl.toFixed(2)}`}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              )}
+            </section>
+
+            {isWideDesktop && (
+              <aside
+                ref={inspectorRef}
+                className="wt-winspector"
+                aria-label={t("Wallet Controls")}
+              >
+                {inspectorElement}
+              </aside>
+            )}
+          </>
+        )}
+      </div>
+
+      {adding && (
+        <Dialog
+          title={t("Connect Hyperliquid API Wallet")}
+          onClose={() => setAdding(false)}
+        >
+          <form
+            className="wt-form-stack"
+            onSubmit={(e) => void handleCreate(e)}
+          >
+            <div className="wt-wform-row2">
+              <label className="wt-field">
+                <span>{t("Account name")}</span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Hyperliquid Perps"
+                  required
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Network")}</span>
+                <select
+                  value={network}
+                  onChange={(e) => setNetwork(e.target.value)}
+                >
+                  <option value="mainnet">Mainnet</option>
+                  <option value="testnet">Testnet</option>
+                </select>
+              </label>
             </div>
-          ))}
-        </div>
+            <div className="wt-wform-row2">
+              <label className="wt-field">
+                <span>{t("Main 0x address")}</span>
+                <input
+                  value={mainAddress}
+                  onChange={(e) => setMainAddress(e.target.value)}
+                  placeholder="0x..."
+                  required
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("API / Agent 0x address")}</span>
+                <input
+                  value={agentAddress}
+                  onChange={(e) => setAgentAddress(e.target.value)}
+                  placeholder="0x..."
+                />
+              </label>
+            </div>
+            <label className="wt-field">
+              <span>
+                {t("API / Agent private key (trade-only, encrypted)")}
+              </span>
+              <input
+                type="password"
+                value={agentPrivateKey}
+                onChange={(e) => setAgentPrivateKey(e.target.value)}
+                placeholder="0x..."
+              />
+            </label>
+            <div className="wt-wform-row3">
+              <label className="wt-field">
+                <span>{t("Max order (USD)")}</span>
+                <input
+                  type="number"
+                  min="1"
+                  value={maxOrderUsd}
+                  onChange={(e) => setMaxOrderUsd(e.target.value)}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Max daily volume (USD)")}</span>
+                <input
+                  type="number"
+                  min="1"
+                  value={maxDailyVolumeUsd}
+                  onChange={(e) => setMaxDailyVolumeUsd(e.target.value)}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Max leverage")}</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="50"
+                  value={maxLeverage}
+                  onChange={(e) => setMaxLeverage(e.target.value)}
+                />
+              </label>
+            </div>
+            <label className="wt-toggle-row">
+              <span>{t("Allow automated tasks")}</span>
+              <input
+                type="checkbox"
+                checked={allowTasks}
+                onChange={(e) => setAllowTasks(e.target.checked)}
+              />
+            </label>
+            <button type="submit" className="wt-btn-rose" disabled={busy}>
+              <Plus size={14} aria-hidden="true" />
+              <span>{t("Connect API wallet")}</span>
+            </button>
+          </form>
+        </Dialog>
       )}
-    </div>
+    </>
   );
 }

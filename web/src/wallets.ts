@@ -1170,6 +1170,7 @@ export interface ServiceQuotaRule {
   creditsToday: number;
   hourlyCredits?: number[];
   bySource?: Record<string, number>;
+  byHost?: Record<string, number>;
   dayUtc: string;
   monthUtc: string;
   warning80Pct: boolean;
@@ -1284,6 +1285,42 @@ export async function testVenueAccountConnection(
   );
 }
 
+export interface VenueUserFill {
+  coin: string;
+  px: string;
+  sz: string;
+  side: string;
+  time: number;
+  dir: string;
+  closedPnl: string;
+  fee: string;
+  feeToken?: string;
+  hash?: string;
+  oid?: number;
+  crossed?: boolean;
+}
+
+export interface VenueUserFunding {
+  time: number;
+  hash?: string;
+  coin: string;
+  usdc: string;
+  szi: string;
+  fundingRate: string;
+}
+
+export interface VenuePortfolioPoint {
+  ts: number;
+  value: number;
+}
+
+export interface VenuePortfolioPeriod {
+  period: string;
+  accountValueHistory: VenuePortfolioPoint[];
+  pnlHistory: VenuePortfolioPoint[];
+  vlm: string;
+}
+
 export async function fetchVenueAccountPositions(
   core: CoreRequestOnly,
   id: string,
@@ -1299,6 +1336,33 @@ export async function fetchVenueAccountOpenOrders(
   id: string,
 ): Promise<{ orders: VenueOpenOrder[]; count: number }> {
   return core.request(`wallets/venues/${encodeURIComponent(id)}/orders`, "GET");
+}
+
+export async function fetchVenueAccountFills(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ fills: VenueUserFill[]; count: number }> {
+  return core.request(`wallets/venues/${encodeURIComponent(id)}/fills`, "GET");
+}
+
+export async function fetchVenueAccountFunding(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ funding: VenueUserFunding[]; count: number }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/funding`,
+    "GET",
+  );
+}
+
+export async function fetchVenueAccountPortfolio(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ periods: VenuePortfolioPeriod[]; count: number }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/portfolio`,
+    "GET",
+  );
 }
 
 export async function cancelVenueAccountOrder(
@@ -1803,7 +1867,7 @@ export async function saveHeliusAdminCredentials(
     "PUT",
     { projectId, apiKey },
     undefined,
-    stepUpToken ? { "X-Fased-StepUp": stepUpToken } : undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
   );
 }
 

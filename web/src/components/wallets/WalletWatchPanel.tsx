@@ -14,11 +14,13 @@ import {
   ClipboardPaste,
   Copy,
   Crosshair,
+  ExternalLink,
   Eye,
   Plus,
   RefreshCw,
   Tag,
   Trash2,
+  Wallet,
   Zap,
 } from "../../icons";
 import { handoffTaskDraftToTasks } from "../../tasks";
@@ -32,9 +34,29 @@ import {
   type WatchedWallet,
 } from "../../wallets";
 import { Dialog } from "../shared";
-import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
+import { TokenAvatar } from "./TokenAvatar";
 import { WalletOsintPanel, type OsintInspectSeed } from "./WalletOsintPanel";
-import { formatUsdValue, shortAddress } from "./wallet-helpers";
+import {
+  formatUsdValue,
+  shortAddress,
+  solscanAddressUrl,
+  solscanTokenUrl,
+} from "./wallet-helpers";
+
+function watchExplorerUrl(item: WatchedWallet): string {
+  if (item.kind === "token") {
+    return item.chain === "evm"
+      ? `https://etherscan.io/token/${encodeURIComponent(item.address)}`
+      : solscanTokenUrl(item.address, "mainnet");
+  }
+  if (item.chain === "evm") {
+    return `https://etherscan.io/address/${encodeURIComponent(item.address)}`;
+  }
+  if (item.chain === "hyperliquid") {
+    return `https://app.hyperliquid.xyz/explorer/address/${encodeURIComponent(item.address)}`;
+  }
+  return solscanAddressUrl(item.address, "mainnet");
+}
 
 const PRESET_WATCH_TAGS = ["Whale", "Smart Money", "Insider", "Dev", "CEX"];
 
@@ -124,45 +146,6 @@ export function WalletWatchPanel({
       }
     }
     return Array.from(s);
-  }, [items]);
-
-  const watchStats = useMemo(() => {
-    let wallets = 0;
-    let tokens = 0;
-    let alertsOn = 0;
-    let solCount = 0;
-    let evmCount = 0;
-    let hlCount = 0;
-    for (const it of items) {
-      if (it.kind === "token") tokens++;
-      else wallets++;
-      if (it.alertsEnabled) alertsOn++;
-      if (it.chain === "evm") evmCount++;
-      else if (it.chain === "hyperliquid") hlCount++;
-      else solCount++;
-    }
-    const denom = Math.max(1, items.length);
-    const slices = [
-      { label: "Solana", val: solCount, color: DONUT_PALETTE[0] },
-      { label: "EVM", val: evmCount, color: DONUT_PALETTE[2] },
-      { label: "Hyperliquid", val: hlCount, color: DONUT_PALETTE[3] },
-    ]
-      .filter((x) => x.val > 0)
-      .map((x) => ({
-        label: x.label,
-        pct: (x.val / denom) * 100,
-        display: String(x.val),
-        color: x.color,
-      }));
-    return {
-      wallets,
-      tokens,
-      alertsOn,
-      solana: solCount,
-      evm: evmCount,
-      hyperliquid: hlCount,
-      slices,
-    };
   }, [items]);
 
   const filteredItems = useMemo(() => {
@@ -398,120 +381,85 @@ export function WalletWatchPanel({
           </div>
           {watchMode === "list" && (
             <>
-              <div
-                className="f-seg wt-filter-seg"
-                role="group"
+              <select
+                className="wt-wallet-select wt-watch-select"
                 aria-label={t("Type filter")}
+                value={kindFilter}
+                onChange={(e) =>
+                  setKindFilter(e.target.value as "all" | "wallet" | "token")
+                }
               >
-                {(
-                  [
-                    { id: "all", label: t("All"), count: items.length },
-                    {
-                      id: "wallet",
-                      label: t("Wallets"),
-                      count: watchStats.wallets,
-                    },
-                    {
-                      id: "token",
-                      label: t("Tokens"),
-                      count: watchStats.tokens,
-                    },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={kindFilter === opt.id}
-                    onClick={() => setKindFilter(opt.id)}
-                  >
-                    <span>{opt.label}</span>
-                    <span className="f-tab-count">{opt.count}</span>
-                  </button>
-                ))}
-              </div>
-              <div
-                className="f-seg wt-filter-seg"
-                role="group"
+                <option value="all">{t("All")}</option>
+                <option value="wallet">{t("Wallets")}</option>
+                <option value="token">{t("Tokens")}</option>
+              </select>
+              <select
+                className="wt-wallet-select wt-watch-select"
                 aria-label={t("Chain filter")}
+                value={chainFilter}
+                onChange={(e) =>
+                  setChainFilter(
+                    e.target.value as "all" | "solana" | "evm" | "hyperliquid",
+                  )
+                }
               >
-                {(
-                  [
-                    { id: "all", label: t("All"), count: items.length },
-                    { id: "solana", label: "Solana", count: watchStats.solana },
-                    { id: "evm", label: "EVM", count: watchStats.evm },
-                    {
-                      id: "hyperliquid",
-                      label: "Hyperliquid",
-                      count: watchStats.hyperliquid,
-                    },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={chainFilter === opt.id}
-                    onClick={() => setChainFilter(opt.id)}
-                  >
-                    <span>{opt.label}</span>
-                    <span className="f-tab-count">{opt.count}</span>
-                  </button>
-                ))}
+                <option value="all">{t("All")}</option>
+                <option value="solana">Solana</option>
+                <option value="evm">EVM</option>
+                <option value="hyperliquid">Hyperliquid</option>
+              </select>
+              <div className="wt-autopoll-wrap">
+                <select
+                  aria-label={t("Auto-check cadence")}
+                  value={String(autoPollSec)}
+                  onChange={(e) =>
+                    setAutoPollSec(Number(e.target.value) as 0 | 60 | 300)
+                  }
+                >
+                  <option value="0">{t("Auto: Off")}</option>
+                  <option value="60">{t("Auto: 1m")}</option>
+                  <option value="300">{t("Auto: 5m")}</option>
+                </select>
               </div>
+              <button
+                type="button"
+                className="f-icon-btn"
+                disabled={busy || checking || items.length === 0}
+                aria-label={t("Check Now")}
+                data-tooltip={checking ? t("Checking...") : t("Check Now")}
+                onClick={() => void handleCheckNow()}
+              >
+                <RefreshCw
+                  size={13}
+                  className={checking ? "f-spin" : undefined}
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                className="f-icon-btn"
+                disabled={busy}
+                aria-label={t("Batch Import (.txt)")}
+                data-tooltip={t("Batch Import (.txt)")}
+                onClick={() => {
+                  setBatchSummary("");
+                  setBatchOpen(true);
+                }}
+              >
+                <ClipboardPaste size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy}
+                onClick={() => setAddOpen((v) => !v)}
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>{t("Add Address")}</span>
+              </button>
             </>
           )}
         </div>
-
-        {watchMode === "list" && (
-          <div className="wt-whero-actions">
-            <div className="wt-autopoll-wrap">
-              <select
-                aria-label={t("Auto-check cadence")}
-                value={String(autoPollSec)}
-                onChange={(e) =>
-                  setAutoPollSec(Number(e.target.value) as 0 | 60 | 300)
-                }
-              >
-                <option value="0">{t("Auto: Off")}</option>
-                <option value="60">{t("Auto: 1m")}</option>
-                <option value="300">{t("Auto: 5m")}</option>
-              </select>
-            </div>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || checking || items.length === 0}
-              onClick={() => void handleCheckNow()}
-            >
-              <RefreshCw
-                size={13}
-                className={checking ? "f-spin" : undefined}
-                aria-hidden="true"
-              />
-              <span>{checking ? t("Checking...") : t("Check Now")}</span>
-            </button>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy}
-              onClick={() => {
-                setBatchSummary("");
-                setBatchOpen(true);
-              }}
-            >
-              <ClipboardPaste size={13} aria-hidden="true" />
-              <span>{t("Batch Import (.txt)")}</span>
-            </button>
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              disabled={busy}
-              onClick={() => setAddOpen((v) => !v)}
-            >
-              <Plus size={13} aria-hidden="true" />
-              <span>{t("Add Address")}</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {watchMode === "investigate" ? (
@@ -533,43 +481,6 @@ export function WalletWatchPanel({
         />
       ) : (
         <>
-          {items.length > 0 && (
-            <div className="wt-wcard wt-summary-donut-row">
-              <div className="wt-wkpibar">
-                <div className="wt-wkpi">
-                  <span>{t("Tracked")}</span>
-                  <strong className="f-mono">{String(items.length)}</strong>
-                </div>
-                <div className="wt-wkpi">
-                  <span>{t("Wallets")}</span>
-                  <strong className="f-mono">
-                    {String(watchStats.wallets)}
-                  </strong>
-                </div>
-                <div className="wt-wkpi">
-                  <span>{t("Tokens")}</span>
-                  <strong className="f-mono">
-                    {String(watchStats.tokens)}
-                  </strong>
-                </div>
-                <div className="wt-wkpi">
-                  <span>{t("Alerts On")}</span>
-                  <strong className="f-mono">
-                    {String(watchStats.alertsOn)}
-                  </strong>
-                </div>
-              </div>
-              {watchStats.slices.length > 0 && (
-                <WalletDonutChart
-                  slices={watchStats.slices}
-                  centerTop={String(items.length)}
-                  centerSub={t("Watched")}
-                  size={92}
-                />
-              )}
-            </div>
-          )}
-
           {availableTags.length > 0 && (
             <div
               className="wt-tag-row"
@@ -783,7 +694,8 @@ export function WalletWatchPanel({
               <table className="wt-wtable">
                 <thead>
                   <tr>
-                    <th>{t("Wallet")}</th>
+                    <th>{t("Asset")}</th>
+                    <th>{t("Label")}</th>
                     <th>{t("Chain")}</th>
                     <th>{t("Balance")}</th>
                     <th>{t("Track")}</th>
@@ -797,103 +709,132 @@ export function WalletWatchPanel({
                     return (
                       <tr key={item.id}>
                         <td>
-                          <div className="wt-tok-meta">
-                            <div className="wt-tok-title">
+                          <div className="wt-watch-asset-cell">
+                            {isToken ? (
+                              <TokenAvatar
+                                mint={item.address}
+                                symbol={item.symbol || item.label}
+                                size={24}
+                              />
+                            ) : (
+                              <span className="wt-watch-avatar">
+                                <Wallet size={13} aria-hidden="true" />
+                              </span>
+                            )}
+                            <div className="wt-tok-meta">
+                              <div className="wt-tok-title">
+                                <button
+                                  type="button"
+                                  className="wt-wlink-btn"
+                                  data-tooltip={
+                                    isToken
+                                      ? t("Inspect Token Bubble Map")
+                                      : t("Open Wallet Sleuth")
+                                  }
+                                  onClick={() => {
+                                    setInspectSeed({
+                                      address: item.address,
+                                      mode: isToken ? "token" : "wallet",
+                                      chain: item.chain,
+                                      label: item.label,
+                                    });
+                                    setOpenedFromList(true);
+                                    setWatchMode("investigate");
+                                  }}
+                                >
+                                  <strong>{item.label}</strong>
+                                </button>
+                                {isToken && (
+                                  <span className="f-pill">
+                                    {item.symbol || t("Token")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="wt-addr-actions-inline">
+                                <button
+                                  type="button"
+                                  className="wt-waddr-btn f-mono"
+                                  data-tooltip={item.address}
+                                  onClick={() => void handleCopy(item)}
+                                >
+                                  <span>
+                                    {shortAddress(item.address, 6, 4)}
+                                  </span>
+                                  {copiedId === item.id ? (
+                                    <Check size={11} aria-hidden="true" />
+                                  ) : (
+                                    <Copy size={11} aria-hidden="true" />
+                                  )}
+                                </button>
+                                <a
+                                  href={watchExplorerUrl(item)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="wt-waddr-btn"
+                                  data-tooltip={t("Open in explorer")}
+                                  aria-label={`${t("Open in explorer")} ${item.label}`}
+                                >
+                                  <ExternalLink size={11} aria-hidden="true" />
+                                </a>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="wt-tag-row">
+                            {(item.tags ?? []).map((tg) => (
+                              <button
+                                key={tg}
+                                type="button"
+                                className="wt-tag-chip is-active"
+                                data-tooltip={t("Remove tag")}
+                                onClick={() =>
+                                  void handleToggleItemTag(item, tg)
+                                }
+                              >
+                                <span>{tg}</span>
+                              </button>
+                            ))}
+                            {editingTagId === item.id ? (
+                              <input
+                                type="text"
+                                className="wt-rename-input"
+                                placeholder="Whale"
+                                aria-label={t("Add tag")}
+                                value={customTagInput}
+                                onChange={(e) =>
+                                  setCustomTagInput(e.target.value)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void handleToggleItemTag(
+                                      item,
+                                      customTagInput,
+                                    );
+                                    setCustomTagInput("");
+                                    setEditingTagId("");
+                                  } else if (e.key === "Escape") {
+                                    setCustomTagInput("");
+                                    setEditingTagId("");
+                                  }
+                                }}
+                                autoFocus
+                              />
+                            ) : (
                               <button
                                 type="button"
-                                className="wt-wlink-btn"
-                                data-tooltip={
-                                  isToken
-                                    ? t("Inspect Token Bubble Map")
-                                    : t("Open Wallet Sleuth")
-                                }
+                                className="wt-tag-chip"
+                                aria-label={`${t("Tag")} ${item.label}`}
+                                data-tooltip={t("Add tag")}
                                 onClick={() => {
-                                  setInspectSeed({
-                                    address: item.address,
-                                    mode: isToken ? "token" : "wallet",
-                                    chain: item.chain,
-                                    label: item.label,
-                                  });
-                                  setOpenedFromList(true);
-                                  setWatchMode("investigate");
+                                  setCustomTagInput("");
+                                  setEditingTagId(item.id);
                                 }}
                               >
-                                <strong>{item.label}</strong>
+                                <Tag size={10} aria-hidden="true" />
                               </button>
-                              {isToken && (
-                                <span className="f-pill">
-                                  {item.symbol || t("Token")}
-                                </span>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              className="wt-waddr-btn f-mono"
-                              data-tooltip={item.address}
-                              onClick={() => void handleCopy(item)}
-                            >
-                              <span>{shortAddress(item.address, 6, 4)}</span>
-                              {copiedId === item.id ? (
-                                <Check size={11} aria-hidden="true" />
-                              ) : (
-                                <Copy size={11} aria-hidden="true" />
-                              )}
-                            </button>
-                            <div className="wt-tag-row">
-                              {(item.tags ?? []).map((tg) => (
-                                <button
-                                  key={tg}
-                                  type="button"
-                                  className="wt-tag-chip is-active"
-                                  data-tooltip={t("Remove tag")}
-                                  onClick={() =>
-                                    void handleToggleItemTag(item, tg)
-                                  }
-                                >
-                                  <span>{tg}</span>
-                                </button>
-                              ))}
-                              {editingTagId === item.id ? (
-                                <input
-                                  type="text"
-                                  className="wt-rename-input"
-                                  placeholder="Whale"
-                                  aria-label={t("Add tag")}
-                                  value={customTagInput}
-                                  onChange={(e) =>
-                                    setCustomTagInput(e.target.value)
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      void handleToggleItemTag(
-                                        item,
-                                        customTagInput,
-                                      );
-                                      setCustomTagInput("");
-                                      setEditingTagId("");
-                                    } else if (e.key === "Escape") {
-                                      setCustomTagInput("");
-                                      setEditingTagId("");
-                                    }
-                                  }}
-                                  autoFocus
-                                />
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="wt-tag-chip"
-                                  aria-label={`${t("Tag")} ${item.label}`}
-                                  data-tooltip={t("Add tag")}
-                                  onClick={() => {
-                                    setCustomTagInput("");
-                                    setEditingTagId(item.id);
-                                  }}
-                                >
-                                  <Tag size={10} aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
+                            )}
                           </div>
                         </td>
                         <td>

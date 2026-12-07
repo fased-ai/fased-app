@@ -1102,6 +1102,98 @@ func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]c
 	return s.venueCEXClient().FetchOpenOrders(ctx, rec.Venue, rec.Network, creds)
 }
 
+// FetchVenueAccountFills returns recent execution fills for a Hyperliquid API wallet.
+func (s *Store) FetchVenueAccountFills(ctx context.Context, id string) ([]hyperliquid.UserFill, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.providerFixture {
+		now := time.Now().UnixMilli()
+		return []hyperliquid.UserFill{
+			{Coin: "BTC", Px: "60450", Sz: "0.02", Side: "B", Time: now - 3600_000, Dir: "Open Long", ClosedPnl: "0", Fee: "0.42", FeeToken: "USDC"},
+			{Coin: "ETH", Px: "3120", Sz: "0.50", Side: "A", Time: now - 14400_000, Dir: "Close Long", ClosedPnl: "48.50", Fee: "0.54", FeeToken: "USDC"},
+		}, nil
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return []hyperliquid.UserFill{}, nil
+	}
+	queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
+	if queryAddr == "" {
+		return []hyperliquid.UserFill{}, nil
+	}
+	cli, cErr := s.hyperliquidInfoClient(rec.Network)
+	if cErr != nil {
+		return nil, cErr
+	}
+	return cli.FetchUserFills(ctx, queryAddr)
+}
+
+// FetchVenueAccountFunding returns periodic funding payments for a Hyperliquid API wallet.
+func (s *Store) FetchVenueAccountFunding(ctx context.Context, id string) ([]hyperliquid.UserFunding, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.providerFixture {
+		now := time.Now().UnixMilli()
+		return []hyperliquid.UserFunding{
+			{Time: now - 3600_000, Coin: "BTC", Usdc: "-0.14", Szi: "0.02", FundingRate: "0.0000125"},
+		}, nil
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return []hyperliquid.UserFunding{}, nil
+	}
+	queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
+	if queryAddr == "" {
+		return []hyperliquid.UserFunding{}, nil
+	}
+	cli, cErr := s.hyperliquidInfoClient(rec.Network)
+	if cErr != nil {
+		return nil, cErr
+	}
+	return cli.FetchUserFunding(ctx, queryAddr, 0)
+}
+
+// FetchVenueAccountPortfolio returns equity & PnL history curves for a Hyperliquid API wallet.
+func (s *Store) FetchVenueAccountPortfolio(ctx context.Context, id string) ([]hyperliquid.PortfolioPeriod, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.providerFixture {
+		now := time.Now().UnixMilli()
+		eq := []hyperliquid.PortfolioPoint{
+			{Timestamp: now - 86400_000, Value: 9800},
+			{Timestamp: now - 43200_000, Value: 10050},
+			{Timestamp: now, Value: 10240},
+		}
+		pnl := []hyperliquid.PortfolioPoint{
+			{Timestamp: now - 86400_000, Value: 0},
+			{Timestamp: now - 43200_000, Value: 250},
+			{Timestamp: now, Value: 440},
+		}
+		return []hyperliquid.PortfolioPeriod{
+			{Period: "day", AccountValueHistory: eq, PnlHistory: pnl, Volume: "28500"},
+			{Period: "week", AccountValueHistory: eq, PnlHistory: pnl, Volume: "142000"},
+			{Period: "month", AccountValueHistory: eq, PnlHistory: pnl, Volume: "520000"},
+			{Period: "allTime", AccountValueHistory: eq, PnlHistory: pnl, Volume: "1250000"},
+		}, nil
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return []hyperliquid.PortfolioPeriod{}, nil
+	}
+	queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
+	if queryAddr == "" {
+		return []hyperliquid.PortfolioPeriod{}, nil
+	}
+	cli, cErr := s.hyperliquidInfoClient(rec.Network)
+	if cErr != nil {
+		return nil, cErr
+	}
+	return cli.FetchPortfolio(ctx, queryAddr)
+}
+
 // CancelVenueAccountOrder cancels one resting live exchange order on a CEX venue account.
 func (s *Store) CancelVenueAccountOrder(ctx context.Context, id, symbol, orderID string) error {
 	rec, err := s.loadVenueAccountRecord(id)
@@ -1795,6 +1887,42 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, map[string]any{"orders": orders, "count": len(orders)})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/fills"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/fills")
+		fills, err := h.store.FetchVenueAccountFills(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"fills": fills, "count": len(fills)})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/funding"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/funding")
+		funding, err := h.store.FetchVenueAccountFunding(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"funding": funding, "count": len(funding)})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/portfolio"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/portfolio")
+		periods, err := h.store.FetchVenueAccountPortfolio(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"periods": periods, "count": len(periods)})
 	case strings.HasPrefix(rel, "venues/") && strings.Contains(rel, "/orders/") && strings.HasSuffix(rel, "/cancel"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

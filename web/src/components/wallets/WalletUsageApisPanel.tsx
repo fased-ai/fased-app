@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Activity, Pause, Play, RefreshCw, Shield } from "../../icons";
+import {
+  Activity,
+  CircleHelp,
+  Pause,
+  Play,
+  RefreshCw,
+  Settings2,
+  Shield,
+} from "../../icons";
+import { Dialog } from "../shared";
 import {
   fetchHeliusAdminUsage,
   listServiceQuotas,
@@ -43,6 +52,7 @@ export function WalletUsageApisPanel({
   const [engineCaps, setEngineCaps] = useState<Record<string, string>>({});
 
   const [busy, setBusy] = useState(false);
+  const [heliusModalOpen, setHeliusModalOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -92,6 +102,7 @@ export function WalletUsageApisPanel({
       setHeliusUsage(next);
       setHeliusProjectId("");
       setHeliusAdminKey("");
+      setHeliusModalOpen(false);
       setNotice(
         next.configured
           ? t("Helius billing sync saved")
@@ -190,12 +201,24 @@ export function WalletUsageApisPanel({
       )}
 
       <div className="wt-usage-cards">
-        <div className="wt-wcard">
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <Activity size={14} aria-hidden="true" />
-              <h3>{t("Helius Billing & Credits Sync")}</h3>
-            </div>
+        <div className="wt-wcard wt-helius-sync-bar">
+          <div className="wt-helius-sync-left">
+            <Activity size={14} aria-hidden="true" />
+            <h3>{t("Helius Billing & Credits Sync")}</h3>
+            {heliusUsage?.configured ? (
+              <span className="f-pill f-mono">
+                {`${(heliusUsage.creditsRemaining ?? 0).toLocaleString()} ${t("left")} · ${(heliusUsage.creditsUsed ?? 0).toLocaleString()}${heliusUsage.creditsLimit ? `/${heliusUsage.creditsLimit.toLocaleString()}` : ""} (${heliusUsage.plan || t("Standard")})`}
+              </span>
+            ) : (
+              <span className="f-pill">{t("Not connected")}</span>
+            )}
+            {heliusLowWarn && (
+              <span className="wt-notice-warn">
+                {t("Helius cycle credits reached 80%+ usage")}
+              </span>
+            )}
+          </div>
+          <div className="wt-helius-sync-actions">
             <button
               type="button"
               className="f-icon-btn"
@@ -210,58 +233,80 @@ export function WalletUsageApisPanel({
                 aria-hidden="true"
               />
             </button>
+            <button
+              type="button"
+              className="wt-btn-soft"
+              onClick={() => setHeliusModalOpen(true)}
+            >
+              <Settings2 size={13} aria-hidden="true" />
+              <span>
+                {heliusUsage?.configured ? t("Manage") : t("Connect")}
+              </span>
+            </button>
           </div>
+        </div>
+      </div>
 
-          {heliusLowWarn && (
-            <div className="wt-notice-warn">
-              {t("Helius cycle credits reached 80%+ usage")}
-            </div>
-          )}
-
-          {heliusUsage?.configured ? (
-            <div className="wt-kv-rows">
-              <div className="wt-kv-row">
-                <span>{t("Plan")}</span>
-                <strong>{heliusUsage.plan || t("Standard")}</strong>
-              </div>
-              <div className="wt-kv-row">
-                <span>{t("Credits used")}</span>
-                <strong className="f-mono">
-                  {(heliusUsage.creditsUsed ?? 0).toLocaleString()}
-                  {heliusUsage.creditsLimit
-                    ? ` / ${heliusUsage.creditsLimit.toLocaleString()}`
-                    : ""}
-                </strong>
-              </div>
-              <div className="wt-kv-row">
-                <span>{t("Remaining")}</span>
-                <strong className="f-mono">
-                  {(heliusUsage.creditsRemaining ?? 0).toLocaleString()}
-                </strong>
-              </div>
-              {heliusUsage.cycleEnd && (
-                <div className="wt-kv-row">
-                  <span>{t("Cycle ends")}</span>
-                  <strong className="f-mono">{heliusUsage.cycleEnd}</strong>
-                </div>
-              )}
-            </div>
-          ) : (
-            <p className="wt-field-hint">
-              {t(
-                "Connect Helius Admin API to monitor live cycle credit balance.",
-              )}
-            </p>
-          )}
-
+      {heliusModalOpen && (
+        <Dialog
+          onClose={() => setHeliusModalOpen(false)}
+          title={t("Helius Billing & Credits Sync")}
+        >
           <form
             className="wt-form-stack"
             onSubmit={(e) => void handleSaveHeliusAdmin(e)}
           >
-            <div className="wt-pal-key-row">
+            <div className="wt-field-help-head">
+              <span className="wt-field-hint">
+                {t(
+                  "Sync exact cycle credits and remaining allowance from Helius Dashboard.",
+                )}
+              </span>
+              <span
+                className="wt-help-tip"
+                data-tooltip={t(
+                  "Project ID lives in Helius Dashboard -> Project Settings. Admin API Key lives under Helius -> API Keys -> Admin API (read-only billing & credits sync).",
+                )}
+              >
+                <CircleHelp size={13} aria-hidden="true" />
+              </span>
+            </div>
+            {heliusUsage?.configured && (
+              <div className="wt-kv-rows">
+                <div className="wt-kv-row">
+                  <span>{t("Plan")}</span>
+                  <strong>{heliusUsage.plan || t("Standard")}</strong>
+                </div>
+                <div className="wt-kv-row">
+                  <span>{t("Credits used")}</span>
+                  <strong className="f-mono">
+                    {(heliusUsage.creditsUsed ?? 0).toLocaleString()}
+                    {heliusUsage.creditsLimit
+                      ? ` / ${heliusUsage.creditsLimit.toLocaleString()}`
+                      : ""}
+                  </strong>
+                </div>
+                <div className="wt-kv-row">
+                  <span>{t("Remaining")}</span>
+                  <strong className="f-mono">
+                    {(heliusUsage.creditsRemaining ?? 0).toLocaleString()}
+                  </strong>
+                </div>
+                {heliusUsage.cycleEnd && (
+                  <div className="wt-kv-row">
+                    <span>{t("Cycle ends")}</span>
+                    <strong className="f-mono">{heliusUsage.cycleEnd}</strong>
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="wt-field">
+              <label htmlFor="helius-project-id">
+                {t("Helius Project ID")}
+              </label>
               <input
+                id="helius-project-id"
                 type="text"
-                aria-label={t("Helius Project ID")}
                 placeholder={
                   heliusUsage?.projectIdMasked
                     ? `${t("Project ID")} (${heliusUsage.projectIdMasked})`
@@ -270,22 +315,20 @@ export function WalletUsageApisPanel({
                 value={heliusProjectId}
                 onChange={(e) => setHeliusProjectId(e.target.value)}
               />
+            </div>
+            <div className="wt-field">
+              <label htmlFor="helius-admin-key">
+                {t("Helius Admin API key")}
+              </label>
               <input
+                id="helius-admin-key"
                 type="password"
-                aria-label={t("Helius Admin API key")}
                 placeholder={t("Admin API key…")}
                 value={heliusAdminKey}
                 onChange={(e) => setHeliusAdminKey(e.target.value)}
               />
-              <button
-                type="submit"
-                className="wt-btn-rose-sm"
-                disabled={
-                  busy || !heliusProjectId.trim() || !heliusAdminKey.trim()
-                }
-              >
-                {t("Save")}
-              </button>
+            </div>
+            <div className="wt-dialog-actions">
               {heliusUsage?.configured && (
                 <button
                   type="button"
@@ -302,6 +345,7 @@ export function WalletUsageApisPanel({
                             await saveHeliusAdminCredentials(core, "", "", tok),
                           );
                           setNotice(t("Helius billing credentials cleared"));
+                          setHeliusModalOpen(false);
                         };
                         if (runWithStepUp) {
                           await runWithStepUp("rpc", "helius-usage", run);
@@ -317,10 +361,19 @@ export function WalletUsageApisPanel({
                   {t("Clear")}
                 </button>
               )}
+              <button
+                type="submit"
+                className="wt-btn-rose-sm"
+                disabled={
+                  busy || !heliusProjectId.trim() || !heliusAdminKey.trim()
+                }
+              >
+                {t("Save")}
+              </button>
             </div>
           </form>
-        </div>
-      </div>
+        </Dialog>
+      )}
 
       <div className="wt-wcard">
         <div className="wt-wcard-head">

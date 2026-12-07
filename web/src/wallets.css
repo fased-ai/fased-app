@@ -2849,3 +2849,94 @@
   text-anchor: middle;
   pointer-events: none;
 }
+
+.wt-field-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wt-watch-select {
+  width: auto;
+  min-width: 96px;
+  height: 28px;
+  padding: 0 24px 0 8px;
+  font-size: 12px;
+}
+
+.wt-watch-asset-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wt-watch-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wt-raised-2);
+  color: var(--wt-muted);
+  flex-shrink: 0;
+}
+
+.wt-addr-actions-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wt-helius-sync-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+}
+
+.wt-helius-sync-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wt-helius-sync-left h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wt-helius-sync-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wt-hl-chart-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--wt-raised);
+}
+
+.wt-hl-chart-svg {
+  width: 100%;
+  height: 128px;
+  display: block;
+}
+
+.wt-wtable .is-up {
+  color: var(--wt-ok);
+}
+
+.wt-wtable .is-down {
+  color: var(--wt-danger);
+}

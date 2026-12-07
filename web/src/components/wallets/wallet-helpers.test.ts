@@ -74,9 +74,9 @@ describe("wallet-helpers", () => {
   it("maps internal developer enums to plain human labels", () => {
     expect(roleLabel("agent")).toBe("AI & Bots");
     expect(roleLabel("mining")).toBe("Mining");
-    expect(approvalModeLabel("manual_review")).toBe("Ask every time");
+    expect(approvalModeLabel("manual_review")).toBe("Manual");
     expect(approvalModeLabel("semi_auto", "mining")).toBe("Auto-claim");
-    expect(approvalModeLabel("bounded_auto")).toBe("Auto with limits");
+    expect(approvalModeLabel("bounded_auto")).toBe("Auto");
     expect(reviewStatusLabel("prepared", true)).toBe("Waiting for approval");
     expect(reviewStatusLabel("prepared", false)).toBe("Simulation failed");
     expect(ledgerStateLabel("broadcast")).toBe("Submitted");

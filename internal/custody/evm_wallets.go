@@ -29,7 +29,9 @@ const (
 	EVMRoleVault   = "vault"
 	EVMRoleWatch   = "watch"
 
-	evmRecoveryFormat = "fased-evm-v1"
+	evmRecoveryFormat    = "fased-evm-v1"
+	defaultPublicEVMRPC  = "https://ethereum-rpc.publicnode.com"
+	defaultPublicEVMHost = "ethereum-rpc.publicnode.com"
 )
 
 // ValidEVMRole reports whether an EVM wallet role is supported.
@@ -539,6 +541,16 @@ func (s *Service) uniqueEVMWalletIDLocked(ctx context.Context, name, role string
 	return randomHexID(base, 4)
 }
 
+func defaultPublicEVMRPCStatus() EVMRPCStatus {
+	return EVMRPCStatus{
+		Configured:      true,
+		UsingDefaultRPC: true,
+		Host:            defaultPublicEVMHost,
+		ChainID:         1,
+		NetworkName:     "Ethereum",
+	}
+}
+
 func (s *Service) getDefaultEVMRPCStatusLocked(ctx context.Context) (EVMRPCStatus, error) {
 	if s.db == nil {
 		return EVMRPCStatus{}, errors.New("custody store closed")
@@ -546,14 +558,14 @@ func (s *Service) getDefaultEVMRPCStatusLocked(ctx context.Context) (EVMRPCStatu
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT rpc_status_json FROM evm_default_rpc WHERE id = 1`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) || strings.TrimSpace(raw) == "" {
-		return EVMRPCStatus{}, nil
+		return defaultPublicEVMRPCStatus(), nil
 	}
 	if err != nil {
 		return EVMRPCStatus{}, err
 	}
 	var out EVMRPCStatus
-	if json.Unmarshal([]byte(raw), &out) != nil {
-		return EVMRPCStatus{}, nil
+	if json.Unmarshal([]byte(raw), &out) != nil || !out.Configured {
+		return defaultPublicEVMRPCStatus(), nil
 	}
 	return out, nil
 }
@@ -563,7 +575,7 @@ func (s *Service) unsealDefaultEVMRPCLocked(ctx context.Context) (sealedRPCPaylo
 	err := s.db.QueryRowContext(ctx, `SELECT primary_nonce, primary_ct, fallback_nonce, fallback_ct FROM evm_default_rpc WHERE id = 1`).
 		Scan(&pn, &pc, &fn, &fc)
 	if errors.Is(err, sql.ErrNoRows) || len(pc) == 0 {
-		return sealedRPCPayload{}, errors.New("default EVM RPC is not configured")
+		return sealedRPCPayload{PrimaryURL: defaultPublicEVMRPC}, nil
 	}
 	if err != nil {
 		return sealedRPCPayload{}, err

@@ -81,12 +81,14 @@ func TestEngineSearchEnrichAndCSPSafeIconProxy(t *testing.T) {
 				body = `[{"id":"` + fakeMint + `","name":"Fased Token","symbol":"FASED","icon":"https://cdn.example.com/fased.png","decimals":6,"tokenProgram":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","isVerified":true,"organicScore":91.5,"organicScoreLabel":"high","usdPrice":2.5,"liquidity":1200000,"mcap":25000000,"stats24h":{"priceChange":4.25},"audit":{"isSus":false,"mintAuthorityDisabled":true,"freezeAuthorityDisabled":true}}]`
 			} else if strings.Contains(q, svgMint) {
 				body = `[{"id":"` + svgMint + `","name":"SVG Coin","symbol":"SVGC","icon":"https://cdn.example.com/bad.svg","decimals":9,"tokenProgram":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","usdPrice":0.1}]`
+			} else if strings.Contains(q, "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm") {
+				body = `[{"id":"EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm","name":"dogwifhat","symbol":"WIF","icon":"https://cdn.example.com/wif.png","decimals":6,"tokenProgram":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","isVerified":true,"usdPrice":1.8}]`
 			} else {
 				body = `[]`
 			}
 		case strings.Contains(r.URL.String(), "/price/v3"):
 			body = `{"` + onchain.SOL + `":{"usdPrice":160.0,"priceChange24h":3.5,"liquidity":500000000},"` + fakeMint + `":{"usdPrice":2.5,"priceChange24h":4.25,"liquidity":1200000}}`
-		case strings.HasSuffix(r.URL.Path, "/fased.png"):
+		case strings.HasSuffix(r.URL.Path, "/fased.png"), strings.HasSuffix(r.URL.Path, "/wif.png"):
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/png"}}, Body: io.NopCloser(bytes.NewReader(validPNG))}, nil
 		case strings.HasSuffix(r.URL.Path, "/bad.svg"):
 			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/svg+xml"}}, Body: io.NopCloser(bytes.NewReader(maliciousSVG))}, nil
@@ -151,5 +153,11 @@ func TestEngineSearchEnrichAndCSPSafeIconProxy(t *testing.T) {
 	svgBytes, svgCT, err := eng.GetTokenIcon(ctx, svgMint)
 	if err != nil || !strings.HasPrefix(svgCT, "image/svg+xml") || bytes.Contains(svgBytes, []byte("<script>")) {
 		t.Fatalf("expected safe monogram SVG fallback without script tag, err=%v ct=%q body=%s", err, svgCT, string(svgBytes))
+	}
+
+	// 5. Pinned token without hardcoded RemoteLogoURI dynamically resolves its icon via Jupiter metadata!
+	wifBytes, wifCT, err := eng.GetTokenIcon(ctx, "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm")
+	if err != nil || wifCT != "image/png" || !bytes.Equal(wifBytes, validPNG) {
+		t.Fatalf("expected dynamic Jupiter metadata PNG icon for WIF, err=%v ct=%q len=%d", err, wifCT, len(wifBytes))
 	}
 }

@@ -195,6 +195,14 @@ func (e *Engine) GetTokenIcon(ctx context.Context, mint string) ([]byte, string,
 			return data, ct, nil
 		}
 	}
+	if !e.cfg.FixtureMode {
+		if jupURL := e.lookupJupiterIconURL(ctx, cleanMint); jupURL != "" && jupURL != NormalizeIconURL(remoteURL) {
+			if data, ct, ext, ok := e.fetchSafeRasterIcon(ctx, jupURL); ok {
+				e.writeCachedIcon(cleanMint, ext, data)
+				return data, ct, nil
+			}
+		}
+	}
 	return GenerateMonogramSVG(cleanMint, symbol), "image/svg+xml; charset=utf-8", nil
 }
 

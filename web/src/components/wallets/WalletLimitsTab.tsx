@@ -30,12 +30,14 @@ import {
 const CAPABILITY_GROUPS = [
   {
     id: "swaps",
-    label: "Swaps & Limit Orders",
+    label: "Swaps & Orders",
+    hint: "Allow instant swaps and limit/trigger orders",
     ops: ["jupiter.swap", "jupiter.trigger", "trade.order"],
   },
   {
     id: "defi",
-    label: "DeFi & LP",
+    label: "DeFi & Staking",
+    hint: "Allow deposits, withdrawals, LP, and staking",
     ops: [
       "solana.defi.deposit",
       "solana.defi.withdraw",
@@ -46,7 +48,8 @@ const CAPABILITY_GROUPS = [
   },
   {
     id: "transfers",
-    label: "Transfers out",
+    label: "External Transfers",
+    hint: "Allow sending SOL and tokens to other addresses",
     ops: ["solana.nativeTransfer", "solana.splTransferChecked"],
   },
 ] as const;
@@ -336,7 +339,21 @@ export function WalletLimitsTab({
         <div className="wt-form-stack">
           {!isMining && (
             <div className="wt-field">
-              <span>{t("Approval mode")}</span>
+              <span className="wt-field-help-head">
+                <span>{t("Approval mode")}</span>
+                <span
+                  className="wt-help-icon"
+                  role="img"
+                  aria-label={t(
+                    "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
+                  )}
+                  data-tooltip={t(
+                    "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
+                  )}
+                >
+                  <CircleHelp size={12} aria-hidden="true" />
+                </span>
+              </span>
               <div
                 className="wt-seg"
                 role="group"
@@ -458,7 +475,17 @@ export function WalletLimitsTab({
                   );
                   return (
                     <label key={group.id} className="wt-toggle-row">
-                      <span>{t(group.label)}</span>
+                      <span className="wt-field-help-head">
+                        <span>{t(group.label)}</span>
+                        <span
+                          className="wt-help-icon"
+                          role="img"
+                          aria-label={t(group.hint)}
+                          data-tooltip={t(group.hint)}
+                        >
+                          <CircleHelp size={12} aria-hidden="true" />
+                        </span>
+                      </span>
                       <input
                         type="checkbox"
                         checked={enabled}
@@ -565,8 +592,20 @@ export function WalletLimitsTab({
                   </div>
                   <div className="wt-toggle-list">
                     <label className="wt-toggle-row">
-                      <span>
-                        {t("Allow swapping any Solana token (Jupiter)")}
+                      <span className="wt-field-help-head">
+                        <span>{t("Unverified tokens")}</span>
+                        <span
+                          className="wt-help-icon"
+                          role="img"
+                          aria-label={t(
+                            "OFF: verified tokens only · ON: allow swapping any Solana mint",
+                          )}
+                          data-tooltip={t(
+                            "OFF: verified tokens only · ON: allow swapping any Solana mint",
+                          )}
+                        >
+                          <CircleHelp size={12} aria-hidden="true" />
+                        </span>
                       </span>
                       <input
                         type="checkbox"
@@ -575,8 +614,20 @@ export function WalletLimitsTab({
                       />
                     </label>
                     <label className="wt-toggle-row">
-                      <span>
-                        {t("Block tokens with active freeze authority")}
+                      <span className="wt-field-help-head">
+                        <span>{t("Block freezable tokens")}</span>
+                        <span
+                          className="wt-help-icon"
+                          role="img"
+                          aria-label={t(
+                            "Blocks buying tokens whose creator can freeze your token account",
+                          )}
+                          data-tooltip={t(
+                            "Blocks buying tokens whose creator can freeze your token account",
+                          )}
+                        >
+                          <CircleHelp size={12} aria-hidden="true" />
+                        </span>
                       </span>
                       <input
                         type="checkbox"

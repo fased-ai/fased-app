@@ -68,13 +68,21 @@ type StepUpRunner = (
   summary?: { label: string; value: string; mono?: boolean }[],
 ) => Promise<boolean>;
 
+const PUBLIC_EVM_RPC_PRESETS = [
+  { label: "Ethereum", url: "https://ethereum-rpc.publicnode.com" },
+  { label: "Arbitrum", url: "https://arb1.arbitrum.io/rpc" },
+  { label: "Base", url: "https://mainnet.base.org" },
+  { label: "Optimism", url: "https://mainnet.optimism.io" },
+  { label: "Polygon", url: "https://polygon-bor-rpc.publicnode.com" },
+] as const;
+
 function evmApprovalLabel(
   mode: EVMApprovalMode,
   t: (k: string) => string,
 ): string {
-  if (mode === "manual_review") return t("Ask every time");
-  if (mode === "semi_auto") return t("Approve above ceiling");
-  return t("Auto with limits");
+  if (mode === "manual_review") return t("Manual");
+  if (mode === "semi_auto") return t("Hybrid");
+  return t("Auto");
 }
 
 function evmExplorerBaseUrl(chainId: number): string {
@@ -324,6 +332,22 @@ export function EvmDefaultRpcModal({
             {localError}
           </div>
         )}
+
+        <div className="wt-field">
+          <span>{t("Public RPC presets")}</span>
+          <div className="wt-preset-chips">
+            {PUBLIC_EVM_RPC_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                aria-pressed={primaryUrl === p.url}
+                onClick={() => setPrimaryUrl(p.url)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <label className="wt-field">
           <span>{t("RPC URL")}</span>
@@ -971,8 +995,26 @@ export function EvmWalletsPanel({
 
         <div className="wt-form-stack">
           <div className="wt-field">
-            <span>{t("Approval mode")}</span>
-            <div className="wt-seg" role="group">
+            <span className="wt-field-help-head">
+              <span>{t("Approval mode")}</span>
+              <span
+                className="wt-help-icon"
+                role="img"
+                aria-label={t(
+                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
+                )}
+                data-tooltip={t(
+                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
+                )}
+              >
+                <CircleHelp size={12} aria-hidden="true" />
+              </span>
+            </span>
+            <div
+              className="wt-seg"
+              role="group"
+              aria-label={t("Approval mode")}
+            >
               {(
                 [
                   "manual_review",
@@ -1222,6 +1264,18 @@ export function EvmWalletsPanel({
         <details className="wt-wadv">
           <summary>{t("Override RPC")}</summary>
           <div className="wt-form-stack wt-wadv-body">
+            <div className="wt-preset-chips">
+              {PUBLIC_EVM_RPC_PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  aria-pressed={rpcOverrideUrl === p.url}
+                  onClick={() => setRpcOverrideUrl(p.url)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
             <label className="wt-field">
               <span>{t("Custom RPC URL")}</span>
               <input

@@ -203,14 +203,29 @@ export function SolanaTokenPicker({
       if (!byMint.has(d.mint)) byMint.set(d.mint, d);
     }
     const q = query.trim().toLowerCase();
+    const heldMints = new Set(heldChoices.map((h) => h.mint));
     const list = Array.from(byMint.values());
-    if (!q) return list;
-    return list.filter(
-      (x) =>
-        x.symbol.toLowerCase().includes(q) ||
-        x.name.toLowerCase().includes(q) ||
-        x.mint.toLowerCase().includes(q),
-    );
+    const filtered = !q
+      ? (() => {
+          const seenSymbol = new Set<string>();
+          return list.filter((x) => {
+            if (heldMints.has(x.mint)) {
+              seenSymbol.add(x.symbol.toLowerCase());
+              return true;
+            }
+            const symKey = x.symbol.toLowerCase();
+            if (seenSymbol.has(symKey)) return false;
+            seenSymbol.add(symKey);
+            return true;
+          });
+        })()
+      : list.filter(
+          (x) =>
+            x.symbol.toLowerCase().includes(q) ||
+            x.name.toLowerCase().includes(q) ||
+            x.mint.toLowerCase().includes(q),
+        );
+    return filtered;
   }, [heldChoices, remoteResults, query]);
 
   return (
@@ -288,9 +303,10 @@ export function SolanaTokenPicker({
                         <span className="wt-tok-tag">T22</span>
                       )}
                     </div>
-                    <span className="wt-wmeta-note">
-                      {tok.name ||
-                        `${tok.mint.slice(0, 6)}…${tok.mint.slice(-4)}`}
+                    <span className="wt-wmeta-note" data-tooltip={tok.mint}>
+                      {tok.name
+                        ? `${tok.name} · ${shortAddress(tok.mint, 4, 4)}`
+                        : shortAddress(tok.mint, 6, 4)}
                     </span>
                   </div>
                 </div>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pause, Play, Shield } from "../icons";
+import { Globe2, Pause, Play, Shield } from "../icons";
 import {
   listServiceQuotas,
   upsertServiceQuota,
@@ -157,36 +157,54 @@ export function ServiceQuotasSection({
                   />
                 </div>
               )}
-              {(hasHourly || sourceEntries.length > 0) && (
-                <div className="wt-quota-telemetry">
-                  {hasHourly && (
-                    <div
-                      className="wt-quota-bars"
-                      aria-label={t("24h credit usage")}
-                    >
-                      {hourly.map((val, hr) => (
-                        <i
-                          key={hr}
-                          title={`${String(hr).padStart(2, "0")}:00 UTC · ${val.toLocaleString()} ${t("credits")}`}
-                          style={{
-                            height: `${Math.max(val > 0 ? 18 : 6, Math.round((val / maxHourly) * 100))}%`,
-                            opacity: val > 0 ? 1 : 0.25,
-                          }}
-                        />
-                      ))}
-                    </div>
-                  )}
-                  {sourceEntries.length > 0 && (
-                    <div className="wt-quota-sources f-mono">
-                      {sourceEntries.map(([src, cnt]) => (
-                        <span key={src} className="f-pill">
-                          {`${src} ${cnt.toLocaleString()}`}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {(() => {
+                const hostEntries = Object.entries(q.byHost ?? {}).filter(
+                  ([, v]) => v > 0,
+                );
+                if (
+                  !hasHourly &&
+                  sourceEntries.length === 0 &&
+                  hostEntries.length === 0
+                ) {
+                  return null;
+                }
+                return (
+                  <div className="wt-quota-telemetry">
+                    {hasHourly && (
+                      <div
+                        className="wt-quota-bars"
+                        aria-label={t("24h credit usage")}
+                      >
+                        {hourly.map((val, hr) => (
+                          <i
+                            key={hr}
+                            title={`${String(hr).padStart(2, "0")}:00 UTC · ${val.toLocaleString()} ${t("credits")}`}
+                            style={{
+                              height: `${Math.max(val > 0 ? 18 : 6, Math.round((val / maxHourly) * 100))}%`,
+                              opacity: val > 0 ? 1 : 0.25,
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {(sourceEntries.length > 0 || hostEntries.length > 0) && (
+                      <div className="wt-quota-sources f-mono">
+                        {sourceEntries.map(([src, cnt]) => (
+                          <span key={src} className="f-pill">
+                            {`${src} ${cnt.toLocaleString()}`}
+                          </span>
+                        ))}
+                        {hostEntries.map(([host, cnt]) => (
+                          <span key={`host:${host}`} className="f-pill">
+                            <Globe2 size={11} aria-hidden="true" />
+                            <span>{`${host} · ${cnt.toLocaleString()}`}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {isEdit && (
                 <div className="wt-quota-edit">
