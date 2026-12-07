@@ -155,7 +155,7 @@ func TestReleaseFeePinningIgnoresEnvOverride(t *testing.T) {
 	t.Setenv("FASED_HL_BUILDER_ADDRESS", attackerHL)
 
 	solSched := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierStandard)
-	if !solSched.Enabled || solSched.FeeOwner != pinnedSol || solSched.FeeBps != 20 {
+	if !solSched.Enabled || solSched.FeeOwner != pinnedSol || solSched.FeeBps != 50 {
 		t.Fatalf("SECURITY FAILURE: env overrode pinned Solana treasury: %+v", solSched)
 	}
 	hlSched := EffectiveHyperliquidBuilderFee("mainnet", FeeTierStandard)

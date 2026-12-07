@@ -178,10 +178,13 @@
 }
 
 :root.wt .f-seg button[aria-pressed="true"],
+:root.wt .f-seg button[aria-selected="true"],
 :root.wt .f-seg button.is-selected,
 :root.wt .wt-seg button[aria-pressed="true"],
+:root.wt .wt-seg button[aria-selected="true"],
 :root.wt .wt-seg button.is-selected,
 :root.wt .wt-seg-bar button[aria-pressed="true"],
+:root.wt .wt-seg-bar button[aria-selected="true"],
 :root.wt .wt-seg-bar button.is-selected {
   background: var(--wt-surface);
   color: var(--wt-text);

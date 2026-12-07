@@ -459,9 +459,6 @@ func (s *Store) buildUserAddressDirectory(ctx context.Context) map[string]userAd
 			add(w.Address, w.Label, tags...)
 		}
 	}
-	s.pluginsMu.Lock()
-	_ = s.pluginsMu // noop guard order; address book has its own mutex
-	s.pluginsMu.Unlock()
 	addressBookMu.Lock()
 	if contacts, err := s.loadAddressBookLocked(); err == nil {
 		for _, c := range contacts {

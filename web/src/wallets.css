@@ -534,6 +534,13 @@
   color: var(--wt-text);
 }
 
+.wt-whero-addr-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 :root.wt button.wt-waddr-btn {
   display: inline-flex;
   align-items: center;
@@ -1546,6 +1553,17 @@
   align-items: center;
 }
 
+.wt-summary-donut-row .wt-donut-wrap {
+  flex-wrap: nowrap;
+  padding: 0;
+  gap: 12px;
+}
+
+.wt-summary-donut-row .wt-donut-legend {
+  flex: 0 0 auto;
+  min-width: 112px;
+}
+
 @media (max-width: 900px) {
   .wt-summary-donut-row {
     grid-template-columns: 1fr;
@@ -2190,6 +2208,24 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+}
+
+:root.wt .wt-watch-subtabs {
+  background: var(--wt-bg);
+}
+
+:root.wt .wt-watch-subtabs button[aria-selected="true"],
+:root.wt .wt-watch-subtabs button.is-selected {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+:root.wt .wt-filter-seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .wt-watch-flags-row {

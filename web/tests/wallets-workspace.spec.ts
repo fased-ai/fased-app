@@ -925,8 +925,11 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     // Watch tab: batch .txt import (Solana + EVM), Check Now & Automate handoff to #tasks.
     await walletsSubbar.getByRole("tab", { name: /Watch/ }).click();
     await expect(
-      page.getByRole("heading", { name: "On-Chain Watchlist" }),
+      page.getByRole("tab", { name: "Watchlist", selected: true }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("group", { name: "Chain filter" }),
+    ).toContainText("Hyperliquid");
     await page
       .getByRole("button", { name: "Batch Import (.txt)", exact: true })
       .first()

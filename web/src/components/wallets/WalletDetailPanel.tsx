@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Globe2,
   KeyRound,
   LockKeyhole,
@@ -45,6 +46,7 @@ import {
   isPublicSolanaRpc,
   rpcProviderLabel,
   shortAddress,
+  solscanAddressUrl,
   walletStatusBadge,
 } from "./wallet-helpers";
 import { WalletRoleIcon } from "./WalletRoleIcon";
@@ -171,6 +173,7 @@ export function WalletDetailPanel({
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(selected.name);
   const [renaming, setRenaming] = useState(false);
+  const [copiedHandle, setCopiedHandle] = useState(false);
   const [isWideDesktop, setIsWideDesktop] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(min-width: 1200px)").matches
@@ -183,7 +186,18 @@ export function WalletDetailPanel({
     setSwapSeedMint("");
     setEditingName(false);
     setNameDraft(selected.name);
+    setCopiedHandle(false);
   }, [selected.id, selected.name]);
+
+  async function handleCopyHandle() {
+    try {
+      await navigator.clipboard.writeText(selected.handle);
+      setCopiedHandle(true);
+      window.setTimeout(() => setCopiedHandle(false), 1400);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   useEffect(() => {
     if (
@@ -502,19 +516,47 @@ export function WalletDetailPanel({
                   </span>
                 ) : null}
               </div>
-              <button
-                type="button"
-                className="wt-waddr-btn f-mono"
-                data-tooltip={selected.publicKey}
-                onClick={() => void onCopyAddress()}
-              >
-                <span>{shortAddress(selected.publicKey, 8, 8)}</span>
-                {copiedAddress ? (
-                  <Check size={12} aria-hidden="true" />
-                ) : (
-                  <Copy size={12} aria-hidden="true" />
-                )}
-              </button>
+              <div className="wt-whero-addr-row">
+                <button
+                  type="button"
+                  className="wt-waddr-btn f-mono"
+                  data-tooltip={selected.publicKey}
+                  onClick={() => void onCopyAddress()}
+                >
+                  <span>{shortAddress(selected.publicKey, 8, 8)}</span>
+                  {copiedAddress ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="wt-waddr-btn f-mono"
+                  data-tooltip={t("Copy wallet handle")}
+                  onClick={() => void handleCopyHandle()}
+                >
+                  <span>{selected.handle}</span>
+                  {copiedHandle ? (
+                    <Check size={11} aria-hidden="true" />
+                  ) : (
+                    <Copy size={11} aria-hidden="true" />
+                  )}
+                </button>
+                <a
+                  className="wt-tok-ext-link"
+                  href={solscanAddressUrl(
+                    selected.publicKey,
+                    selected.rpc.cluster,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-tooltip={t("View on Solscan")}
+                  aria-label={t("View on Solscan")}
+                >
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              </div>
             </div>
 
             <div className="wt-whero-cta">

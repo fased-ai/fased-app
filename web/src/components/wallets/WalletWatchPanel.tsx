@@ -154,7 +154,15 @@ export function WalletWatchPanel({
         display: String(x.val),
         color: x.color,
       }));
-    return { wallets, tokens, alertsOn, slices };
+    return {
+      wallets,
+      tokens,
+      alertsOn,
+      solana: solCount,
+      evm: evmCount,
+      hyperliquid: hlCount,
+      slices,
+    };
   }, [items]);
 
   const filteredItems = useMemo(() => {
@@ -359,11 +367,16 @@ export function WalletWatchPanel({
     <div className="wt-watch-panel">
       <div className="wt-wcard wt-watch-toolbar">
         <div className="wt-watch-toolbar-left">
-          <div className="f-seg" role="tablist" aria-label={t("Watch mode")}>
+          <div
+            className="f-seg wt-watch-subtabs"
+            role="tablist"
+            aria-label={t("Watch mode")}
+          >
             <button
               type="button"
               role="tab"
               aria-selected={watchMode === "list"}
+              className={watchMode === "list" ? "is-selected" : undefined}
               onClick={() => {
                 setWatchMode("list");
                 onClearInitialInspect?.();
@@ -375,6 +388,9 @@ export function WalletWatchPanel({
               type="button"
               role="tab"
               aria-selected={watchMode === "investigate"}
+              className={
+                watchMode === "investigate" ? "is-selected" : undefined
+              }
               onClick={() => setWatchMode("investigate")}
             >
               {t("Investigate")}
@@ -382,21 +398,24 @@ export function WalletWatchPanel({
           </div>
           {watchMode === "list" && (
             <>
-              <div className="wt-wcard-title">
-                <Eye size={15} aria-hidden="true" />
-                <h2>{t("On-Chain Watchlist")}</h2>
-                <span className="f-pill f-mono">{items.length}</span>
-              </div>
               <div
-                className="f-seg"
+                className="f-seg wt-filter-seg"
                 role="group"
-                aria-label={t("Chain filter")}
+                aria-label={t("Type filter")}
               >
                 {(
                   [
-                    { id: "all", label: t("All") },
-                    { id: "wallet", label: t("Wallets") },
-                    { id: "token", label: t("Tokens") },
+                    { id: "all", label: t("All"), count: items.length },
+                    {
+                      id: "wallet",
+                      label: t("Wallets"),
+                      count: watchStats.wallets,
+                    },
+                    {
+                      id: "token",
+                      label: t("Tokens"),
+                      count: watchStats.tokens,
+                    },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -405,21 +424,26 @@ export function WalletWatchPanel({
                     aria-pressed={kindFilter === opt.id}
                     onClick={() => setKindFilter(opt.id)}
                   >
-                    {opt.label}
+                    <span>{opt.label}</span>
+                    <span className="f-tab-count">{opt.count}</span>
                   </button>
                 ))}
               </div>
               <div
-                className="f-seg"
+                className="f-seg wt-filter-seg"
                 role="group"
                 aria-label={t("Chain filter")}
               >
                 {(
                   [
-                    { id: "all", label: t("All") },
-                    { id: "solana", label: "Solana" },
-                    { id: "evm", label: "EVM" },
-                    { id: "hyperliquid", label: "Hyperliquid" },
+                    { id: "all", label: t("All"), count: items.length },
+                    { id: "solana", label: "Solana", count: watchStats.solana },
+                    { id: "evm", label: "EVM", count: watchStats.evm },
+                    {
+                      id: "hyperliquid",
+                      label: "Hyperliquid",
+                      count: watchStats.hyperliquid,
+                    },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -428,7 +452,8 @@ export function WalletWatchPanel({
                     aria-pressed={chainFilter === opt.id}
                     onClick={() => setChainFilter(opt.id)}
                   >
-                    {opt.label}
+                    <span>{opt.label}</span>
+                    <span className="f-tab-count">{opt.count}</span>
                   </button>
                 ))}
               </div>
