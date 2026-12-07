@@ -470,7 +470,7 @@ func (c *Client) FetchPortfolio(ctx context.Context, address string) ([]Portfoli
 		var wire struct {
 			AccountValueHistory [][2]json.RawMessage `json:"accountValueHistory"`
 			PnlHistory          [][2]json.RawMessage `json:"pnlHistory"`
-			Vlm                 string              `json:"vlm"`
+			Vlm                 string               `json:"vlm"`
 		}
 		if json.Unmarshal(item[1], &wire) != nil {
 			continue

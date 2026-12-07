@@ -29,9 +29,9 @@ const (
 	EVMRoleVault   = "vault"
 	EVMRoleWatch   = "watch"
 
-	evmRecoveryFormat     = "fased-evm-v1"
-	defaultPublicEVMRPC   = "https://ethereum-rpc.publicnode.com"
-	defaultPublicEVMHost  = "ethereum-rpc.publicnode.com"
+	evmRecoveryFormat    = "fased-evm-v1"
+	defaultPublicEVMRPC  = "https://ethereum-rpc.publicnode.com"
+	defaultPublicEVMHost = "ethereum-rpc.publicnode.com"
 )
 
 // ValidEVMRole reports whether an EVM wallet role is supported.
