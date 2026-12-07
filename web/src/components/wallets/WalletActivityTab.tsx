@@ -26,6 +26,14 @@ import {
 type ActivityFilter =
   "all" | "pending" | "swaps" | "mining" | "transfers" | "security";
 
+const NOISY_AUDIT_ACTIONS = new Set([
+  "wallet_created",
+  "policy_updated",
+  "rpc_updated",
+  "wallet_renamed",
+  "connections_updated",
+]);
+
 function formatDateTime(unixSec: number): string {
   if (!unixSec) return "—";
   return new Date(unixSec * 1000).toLocaleString([], {
@@ -153,6 +161,7 @@ export function WalletActivityTab({
     }
     if (filter === "all" || filter === "security") {
       for (const au of audit) {
+        if (filter === "all" && NOISY_AUDIT_ACTIONS.has(au.action)) continue;
         out.push({ kind: "audit", ts: au.timestamp, data: au });
       }
     }
@@ -235,7 +244,7 @@ export function WalletActivityTab({
               { id: "swaps", label: t("Swaps") },
               { id: "mining", label: t("Mining") },
               { id: "transfers", label: t("Transfers") },
-              { id: "security", label: t("Security") },
+              { id: "security", label: t("Audit") },
             ] as const
           ).map((f) => (
             <button
@@ -378,9 +387,20 @@ export function WalletActivityTab({
                         </span>
                       </th>
                       <td>
-                        <div className="wt-act-detail">
+                        <div
+                          className="wt-act-detail"
+                          data-tooltip={[
+                            timeStr,
+                            le.destination,
+                            le.txSignature || "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        >
                           <span>
-                            {`${timeStr} · ${resolveRecipientLabel(le.destination, wallets)}`}
+                            {le.destination
+                              ? `${t("To")} ${resolveRecipientLabel(le.destination, wallets)}`
+                              : operationLabel(le.operation)}
                           </span>
                           {matchedTx?.tokenDeltas &&
                             matchedTx.tokenDeltas.length > 0 && (
@@ -485,11 +505,22 @@ export function WalletActivityTab({
                         </span>
                       </th>
                       <td>
-                        <div className="wt-act-detail">
+                        <div
+                          className="wt-act-detail"
+                          data-tooltip={[
+                            timeStr,
+                            tx.counterparty || "",
+                            tx.feeLamports
+                              ? `${t("Fee")}: ${formatSolFromLamports(tx.feeLamports)} SOL`
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        >
                           <span>
                             {tx.counterparty
-                              ? `${timeStr} · ${resolveRecipientLabel(tx.counterparty, wallets)}`
-                              : timeStr}
+                              ? `${tx.direction === "in" ? t("From") : t("To")} ${resolveRecipientLabel(tx.counterparty, wallets)}`
+                              : t(directionLabel(tx.direction))}
                           </span>
                           {deltas.length > 0 && (
                             <div className="wt-wact-deltas">
@@ -582,8 +613,8 @@ export function WalletActivityTab({
                       </span>
                     </th>
                     <td>
-                      <div className="wt-act-detail">
-                        <span>{`${timeStr} · ${au.summary}`}</span>
+                      <div className="wt-act-detail" data-tooltip={timeStr}>
+                        <span>{au.summary}</span>
                       </div>
                     </td>
                     <td className="f-mono">—</td>

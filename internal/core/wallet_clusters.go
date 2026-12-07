@@ -468,6 +468,34 @@ func (s *Store) SetWalletClusterFreeze(ctx context.Context, clusterID string, fr
 	return WalletCluster{}, updated, errors.New("wallet cluster not found")
 }
 
+func (s *Store) RenameWalletCluster(_ context.Context, clusterID, name string) (WalletCluster, error) {
+	cleanID := strings.TrimSpace(clusterID)
+	cleanName := strings.TrimSpace(name)
+	if cleanID == "" {
+		return WalletCluster{}, errors.New("cluster id is required")
+	}
+	if rc := len([]rune(cleanName)); rc < 1 || rc > 64 {
+		return WalletCluster{}, errors.New("cluster name must be 1..64 characters")
+	}
+	walletClustersMu.Lock()
+	defer walletClustersMu.Unlock()
+	list, err := s.loadWalletClustersLocked()
+	if err != nil {
+		return WalletCluster{}, err
+	}
+	for i := range list {
+		if list[i].ID == cleanID {
+			list[i].Name = cleanName
+			list[i].UpdatedAt = time.Now().UnixMilli()
+			if err := s.saveWalletClustersLocked(list); err != nil {
+				return WalletCluster{}, err
+			}
+			return list[i], nil
+		}
+	}
+	return WalletCluster{}, errors.New("wallet cluster not found")
+}
+
 func (s *Store) DeleteWalletCluster(_ context.Context, clusterID string) error {
 	clean := strings.TrimSpace(clusterID)
 	walletClustersMu.Lock()
@@ -1464,6 +1492,28 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 				return
 			}
 			writeJSON(w, 200, map[string]any{"cluster": cluster, "updatedWallets": updated})
+			return
+		}
+		if r.Method == http.MethodPatch && !strings.Contains(tail, "/") {
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				Name string `json:"name"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+				return
+			}
+			cluster, err := h.store.RenameWalletCluster(ctx, tail, in.Name)
+			if err != nil {
+				if strings.Contains(strings.ToLower(err.Error()), "not found") {
+					writeError(w, 404, err.Error())
+				} else {
+					writeError(w, 400, err.Error())
+				}
+				return
+			}
+			writeJSON(w, 200, map[string]any{"cluster": cluster})
 			return
 		}
 		if r.Method == http.MethodDelete {

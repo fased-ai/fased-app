@@ -509,7 +509,7 @@ func (s *Store) probeSolanaWatchState(ctx context.Context, addr string) (nativeB
 	if s.providerFixture {
 		return "2.5000", 375.0, "5f4xFixtureWatchSig1111111111111111111111111111", nil
 	}
-	if qDec, qErr := s.CheckServiceQuota(ctx, "helius"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
+	if qDec, qErr := s.CheckServiceQuotaForSource(ctx, "helius", "watch"); qErr == nil && !qDec.Allowed && (qDec.FailClosed || strings.Contains(strings.ToLower(qDec.Reason), "engine")) {
 		return "", 0, "", errors.New("Solana RPC quota exceeded: " + qDec.Reason)
 	}
 	if svc, sErr := s.custodyBackend(); sErr == nil && svc != nil {

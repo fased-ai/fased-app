@@ -176,7 +176,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route

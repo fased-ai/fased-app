@@ -312,7 +312,7 @@ export function CreateWalletModal({
             [
               { id: "create", label: "Create New" },
               ...(onOpenCreateCluster || onOpenImportCluster
-                ? [{ id: "cluster", label: "HD Cluster" } as const]
+                ? [{ id: "cluster", label: "Cluster" } as const]
                 : []),
               { id: "watch", label: "Watch" },
               { id: "restore", label: "Restore" },
@@ -339,7 +339,7 @@ export function CreateWalletModal({
           <div className="wt-form-stack">
             <span className="wt-wmeta-note">
               {t(
-                "Create or import a linked HD wallet fleet derived from a single recovery seed.",
+                "Create or import a linked wallet fleet derived from a single recovery seed.",
               )}
             </span>
             <div className="wt-rail-btns">
@@ -368,7 +368,7 @@ export function CreateWalletModal({
                   }}
                 >
                   <Download size={14} aria-hidden="true" />
-                  <span>{t("Import HD Cluster")}</span>
+                  <span>{t("Import Cluster")}</span>
                 </button>
               )}
             </div>

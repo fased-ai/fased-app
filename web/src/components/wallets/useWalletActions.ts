@@ -904,8 +904,7 @@ export function useWalletActions({
           setClusters((prev) =>
             prev.map((c) => (c.id === cluster.id ? res.cluster : c)),
           );
-          setSelectedId(res.wallet.id);
-          setActiveTab("tokens");
+          setSelectedId(`cluster:${cluster.id}`);
           setNotice(
             `${res.wallet.name} derived (${res.wallet.derivationPath})`,
           );
@@ -956,13 +955,13 @@ export function useWalletActions({
           URL.revokeObjectURL(url);
           out = res;
           setClusterRecoveryModal((prev) => ({ ...prev, result: res }));
-          setNotice(t("HD root backup downloaded"));
+          setNotice(t("Cluster recovery backup downloaded"));
         },
         undefined,
         undefined,
         [
           { label: t("Cluster"), value: cluster.name },
-          { label: t("Action"), value: t("Cluster HD Recovery Backup") },
+          { label: t("Action"), value: t("Cluster Recovery Backup") },
         ],
       );
       return out;
@@ -970,7 +969,7 @@ export function useWalletActions({
       setError(
         err instanceof Error
           ? err.message
-          : "Could not export HD cluster recovery",
+          : "Could not export cluster recovery",
       );
       return null;
     } finally {
@@ -1011,12 +1010,12 @@ export function useWalletActions({
         },
         undefined,
         undefined,
-        [{ label: t("Action"), value: t("Import HD Cluster") }],
+        [{ label: t("Action"), value: t("Import Cluster") }],
       );
       return ok;
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not restore HD cluster",
+        err instanceof Error ? err.message : "Could not restore cluster",
       );
       return false;
     } finally {

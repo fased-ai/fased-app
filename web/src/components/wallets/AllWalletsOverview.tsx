@@ -3,10 +3,11 @@ import { Plus, Wallet } from "../../icons";
 import type { SolanaWallet, WalletBalanceResult } from "../../wallets";
 import { TokenAvatar } from "./TokenAvatar";
 import {
+  formatReadableAmount,
   formatUsdValue,
   normalizeClusterChoice,
-  roleLabel,
 } from "./wallet-helpers";
+import { WalletRoleIcon } from "./WalletRoleIcon";
 
 interface AggAsset {
   mint: string;
@@ -204,23 +205,35 @@ export function AllWalletsOverview({
                     onClick={() => onSelectWallet(w.id)}
                   >
                     <div className="wt-tok-title">
+                      <WalletRoleIcon
+                        role={w.role}
+                        custody={w.custody}
+                        compact
+                        t={t}
+                      />
                       <strong>{w.name}</strong>
-                      <span
-                        className={`wt-role-pill${w.policy.frozen ? " is-frozen" : w.role === "vault" ? " is-vault" : w.role === "agent" ? " is-agent" : w.role === "mining" ? " is-mining" : ""}`}
-                      >
-                        {w.policy.frozen ? t("Frozen") : t(roleLabel(w.role))}
-                      </span>
+                      {w.policy.frozen && (
+                        <span className="wt-wstatus-pill is-danger">
+                          {t("Frozen")}
+                        </span>
+                      )}
                     </div>
                     <div className="wt-tok-val f-mono">
                       <strong>
                         {bal
                           ? bal.totalUsd
                             ? formatUsdValue(bal.totalUsd)
-                            : `${bal.sol} SOL`
+                            : `${formatReadableAmount(bal.sol)} SOL`
                           : "—"}
                       </strong>
                       {bal?.totalUsd ? (
-                        <span className="wt-wmeta-note">{`${bal.sol} SOL`}</span>
+                        <span
+                          className="wt-wmeta-note"
+                          data-tooltip={`${bal.sol} SOL`}
+                          data-tooltip-align="right"
+                        >
+                          {`${formatReadableAmount(bal.sol)} SOL`}
+                        </span>
                       ) : null}
                     </div>
                   </button>

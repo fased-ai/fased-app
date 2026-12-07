@@ -21,6 +21,52 @@ import (
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
+const walletBalanceCacheTTL = 30 * time.Second
+
+type walletBalanceCacheEntry struct {
+	bal       custody.BalanceResult
+	fetchedAt time.Time
+}
+
+func (s *Store) getCachedWalletBalance(id string) (custody.BalanceResult, bool) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return custody.BalanceResult{}, false
+	}
+	now := time.Now()
+	s.walletBalanceCacheMu.Lock()
+	defer s.walletBalanceCacheMu.Unlock()
+	ent, ok := s.walletBalanceCache[id]
+	if !ok || now.Sub(ent.fetchedAt) >= walletBalanceCacheTTL {
+		return custody.BalanceResult{}, false
+	}
+	return ent.bal, true
+}
+
+func (s *Store) setCachedWalletBalance(id string, bal custody.BalanceResult) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	s.walletBalanceCacheMu.Lock()
+	if s.walletBalanceCache == nil {
+		s.walletBalanceCache = make(map[string]walletBalanceCacheEntry)
+	}
+	s.walletBalanceCache[id] = walletBalanceCacheEntry{bal: bal, fetchedAt: time.Now()}
+	s.walletBalanceCacheMu.Unlock()
+}
+
+func (s *Store) invalidateWalletBalanceCache(id string) {
+	if s == nil {
+		return
+	}
+	s.walletBalanceCacheMu.Lock()
+	if strings.TrimSpace(id) == "" {
+		s.walletBalanceCache = nil
+	} else if s.walletBalanceCache != nil {
+		delete(s.walletBalanceCache, id)
+	}
+	s.walletBalanceCacheMu.Unlock()
+}
+
 // ConfigureCustodySocket sets the external isolated signer Unix socket or Windows Named Pipe
 // endpoint so core never initializes an in-process signer-vault directory inside s.dir.
 func (s *Store) ConfigureCustodySocket(sockPath string) {
@@ -470,6 +516,30 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "bridge/quote" || rel == "bridge/prepare" || rel == "private-send/quote" || rel == "private-send/prepare" || rel == "private-send/config":
 		h.handleWalletBridgeAndPrivacyAPI(w, r, token, rel)
 
+	case rel == "jupiter/config":
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, h.store.GetJupiterConfig())
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				APIKey string `json:"apiKey"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+				return
+			}
+			cfg, err := h.store.SaveJupiterConfig(in.APIKey)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, cfg)
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
 	case rel == "watch" || strings.HasPrefix(rel, "watch/"):
 		h.handleWalletWatchAPI(w, r, token, rel)
 
@@ -540,6 +610,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			h.store.syncSolanaRPCPluginFromCustody(authCtx, st.Cluster, in.PrimaryRPCURL)
+			h.store.invalidateWalletBalanceCache("")
 			writeJSON(w, 200, map[string]any{"defaultRpc": st})
 		default:
 			writeError(w, 405, "method not allowed")
@@ -902,6 +973,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		h.store.syncSolanaRPCPluginFromCustody(authCtx, rec.RPC.Cluster, in.PrimaryRPCURL)
+		h.store.invalidateWalletBalanceCache(id)
 		writeJSON(w, 200, map[string]any{"wallet": rec})
 
 	case strings.HasSuffix(rel, "/balance"):
@@ -913,8 +985,15 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		id := strings.TrimSuffix(rel, "/balance")
+		force := strings.TrimSpace(r.URL.Query().Get("force")) == "1"
+		if !force {
+			if cached, ok := h.store.getCachedWalletBalance(id); ok {
+				writeJSON(w, 200, cached)
+				return
+			}
+		}
 		if wal, wErr := svc.GetWallet(ctx, id); wErr == nil && strings.Contains(strings.ToLower(wal.RPC.Host), "helius") {
-			if qDec, qErr := h.store.CheckServiceQuota(ctx, "helius"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
+			if qDec, qErr := h.store.CheckServiceQuotaForSource(ctx, "helius", "balance"); qErr == nil && !qDec.Allowed && (qDec.FailClosed || strings.Contains(strings.ToLower(qDec.Reason), "engine")) {
 				writeError(w, 429, "Helius RPC quota exceeded: "+qDec.Reason)
 				return
 			}
@@ -927,6 +1006,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
 			bal = eng.EnrichBalance(ctx, bal, h.store.walletAccountReader(svc, id))
 		}
+		h.store.setCachedWalletBalance(id, bal)
 		writeJSON(w, 200, bal)
 
 	case strings.HasSuffix(rel, "/history"):
@@ -1280,6 +1360,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				writeCustodyError(w, err)
 				return
 			}
+			h.store.invalidateWalletBalanceCache(walletID)
 			writeJSON(w, 200, map[string]any{"entry": entry})
 		case "submit-signed":
 			if !h.v2Mutation(w, r, token, true) {
@@ -1304,6 +1385,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				writeCustodyError(w, err)
 				return
 			}
+			h.store.invalidateWalletBalanceCache(walletID)
 			writeJSON(w, 200, map[string]any{"entry": entry})
 		default:
 			writeError(w, 404, "unknown review action")
