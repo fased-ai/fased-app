@@ -1860,6 +1860,7 @@ export function MineWorkspace() {
         category: "claim",
         sound: "win",
         durationMs: 12_000,
+        record: false,
         actionLabel: "Claim →",
         onAction: () => {
           navigate("mine");
@@ -1883,6 +1884,7 @@ export function MineWorkspace() {
         category: "claim",
         sound: "win",
         durationMs: 12_000,
+        record: false,
         actionLabel: "Activate →",
         onAction: () => {
           navigate("mine/stake");
@@ -2203,6 +2205,7 @@ export function MineWorkspace() {
         category: "alert",
         sound: "live",
         durationMs: 7_000,
+        record: false,
       });
     }
     if (
@@ -2249,6 +2252,7 @@ export function MineWorkspace() {
         category: "alert",
         sound: "closing",
         durationMs: 7_000,
+        record: false,
       });
     }
   }, [
@@ -4234,6 +4238,7 @@ export function MineWorkspace() {
       eventKey: "reveal",
       sound: "reveal",
       durationMs: 10_000,
+      record: false,
     });
   }, [
     revealAlertEnabled,

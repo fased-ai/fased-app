@@ -754,6 +754,7 @@ function useWorkspaceState() {
               actionLabel: "Update",
               actionRoute: "settings/updates",
               dedupeKey: `system:update:${ver}`,
+              record: false,
             });
           }
         })
