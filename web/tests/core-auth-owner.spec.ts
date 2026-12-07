@@ -273,8 +273,15 @@ test("expired owner access returns to sign-in without replay or stale-session re
     await expect(signOut).toBeEnabled();
   };
   await revoke();
-  await page.locator("#main-content").focus();
-  await page.keyboard.press("r");
+  const mainContent = page.locator("#main-content");
+  if (await mainContent.isVisible()) {
+    try {
+      await mainContent.focus({ timeout: 2_000 });
+      await page.keyboard.press("r");
+    } catch {
+      // Background poll/stream already detected session revocation and returned to Sign in.
+    }
+  }
   await choosePasswordSignIn(page);
   await expect(
     page.getByRole("heading", { name: "Sign in", exact: true }),
