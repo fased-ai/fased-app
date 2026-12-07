@@ -6,7 +6,7 @@
 
 Self-hosted desktop and Linux server app for **WEN mining**, **AI chat**, **automated tasks**, **wallets**, and upcoming **trading** & **news**.
 
-[Install](#install) · [Docs](https://docs.fased.ai) · [Releases](https://github.com/fased-ai/fased-app/releases/latest) · [Pricing & Commercial](COMMERCIAL.md) · [License](LICENSE)
+[Install](#install) · [Docs](https://docs.fased.ai) · [Releases](https://github.com/fased-ai/fased-app/releases/latest) · [Commercial](COMMERCIAL.md) · [License](LICENSE)
 
 <img src="https://fased.ai/art/hero-dark.webp" alt="Fased workspace" width="100%" />
 
@@ -77,10 +77,7 @@ What the VPS wizard does automatically:
 
 ---
 
-## Pricing & License
+## License
 
-- **Self-hosted app (`$0`):** Free to run personally or internally across **Mine**, **Chat & AI**, **Tasks**, **Wallets**, and upcoming **Trade** & **News**.
-- **WEN Mining:** Follows separate on-chain protocol economics (`0%` extra Fased app fee).
-- **Live Trading (`Coming next`):** Transparent execution fees will apply when live **Solana** and **Hyperliquid** trading launches. Optional future tiers will only be listed once available.
-
-Source-available under [FSAL-1.0](LICENSE) by **Fased AI / Fcode AI**. See [COMMERCIAL.md](COMMERCIAL.md), [PRIVACY.md](PRIVACY.md), and [TRADEMARK.md](TRADEMARK.md).
+- Free to self-host personally or internally on your own computer or Linux server.
+- Source-available under [FSAL-1.0](LICENSE) by **Fased AI / Fcode AI**. See [COMMERCIAL.md](COMMERCIAL.md), [PRIVACY.md](PRIVACY.md), and [TRADEMARK.md](TRADEMARK.md).
