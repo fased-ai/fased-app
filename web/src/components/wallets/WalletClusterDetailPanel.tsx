@@ -167,7 +167,8 @@ export function WalletClusterDetailPanel({
               type="button"
               className={`f-icon-btn${cluster.frozen ? "" : " is-danger"}`}
               aria-label={cluster.frozen ? t("Unfreeze") : t("Freeze")}
-              title={cluster.frozen ? t("Unfreeze") : t("Freeze")}
+              data-tooltip={cluster.frozen ? t("Unfreeze") : t("Freeze")}
+              data-tooltip-align="right"
               disabled={busy}
               onClick={onToggleFreeze}
             >

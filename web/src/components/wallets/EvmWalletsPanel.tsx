@@ -11,6 +11,7 @@ import {
   Globe2,
   KeyRound,
   LockKeyhole,
+  Pencil,
   Plus,
   RefreshCw,
   Shield,
@@ -18,6 +19,7 @@ import {
   Trash2,
   TrendingUp,
   Wallet,
+  X,
   Zap,
 } from "../../icons";
 import { handoffTaskDraftToTasks } from "../../tasks";
@@ -32,6 +34,7 @@ import {
   formatEthFromWei,
   ethToWeiString,
   listEVMLedger,
+  renameEVMWallet,
   sendEVMTransfer,
   setDefaultEVMRPC,
   setEVMFreeze,
@@ -43,7 +46,6 @@ import {
   type EVMRawKeyExport,
   type EVMRPCStatus,
   type EVMWallet,
-  type EVMWalletRole,
 } from "../../evm-wallets";
 import { Dialog } from "../shared";
 import { ServiceQuotasSection } from "../ServiceQuotasSection";
@@ -51,8 +53,10 @@ import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   encodeQrMatrix,
   formatEndpointUrl,
+  formatReadableAmount,
   shortAddress,
 } from "./wallet-helpers";
+import { WalletRoleIcon } from "./WalletRoleIcon";
 
 type StepUpRunner = (
   action: string,
@@ -62,12 +66,6 @@ type StepUpRunner = (
   bindingDigest?: string,
   summary?: { label: string; value: string; mono?: boolean }[],
 ) => Promise<boolean>;
-
-function evmRoleLabel(role: EVMWalletRole, t: (k: string) => string): string {
-  if (role === "vault") return t("Vault");
-  if (role === "watch") return t("Watch");
-  return t("Trading");
-}
 
 function evmApprovalLabel(
   mode: EVMApprovalMode,
@@ -346,6 +344,9 @@ export function EvmWalletsPanel({
   >({});
   const [newTokenAddr, setNewTokenAddr] = useState("");
   const [copiedAddr, setCopiedAddr] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
 
   // Modals
   const [createOpen, setCreateOpen] = useState(false);
@@ -648,6 +649,33 @@ export function EvmWalletsPanel({
     }
   }
 
+  async function handleSaveRename() {
+    if (!selected) {
+      setEditingName(false);
+      return;
+    }
+    const clean = nameDraft.trim();
+    if (!clean || clean === selected.name) {
+      setNameDraft(selected.name);
+      setEditingName(false);
+      return;
+    }
+    setRenaming(true);
+    setError("");
+    try {
+      await renameEVMWallet(core, selected.id, clean);
+      await onReload();
+      setEditingName(false);
+      setNotice(t("Wallet renamed"));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to rename wallet"),
+      );
+    } finally {
+      setRenaming(false);
+    }
+  }
+
   async function handleSendSubmit(e: FormEvent) {
     e.preventDefault();
     if (!selected) return;
@@ -793,7 +821,7 @@ export function EvmWalletsPanel({
               <button
                 type="button"
                 className="f-icon-btn"
-                title={t("Refresh balances")}
+                data-tooltip={t("Refresh balances")}
                 aria-label={t("Refresh balances")}
                 disabled={busy}
                 onClick={() => void refreshAllBalances()}
@@ -826,7 +854,10 @@ export function EvmWalletsPanel({
                     key={w.id}
                     type="button"
                     className={`wt-wrow${isSel ? " is-selected" : ""}`}
-                    onClick={() => setSelectedId(w.id)}
+                    onClick={() => {
+                      setSelectedId(w.id);
+                      setEditingName(false);
+                    }}
                   >
                     <div className="wt-wrow-top">
                       <span className="wt-wrow-name">
@@ -834,17 +865,28 @@ export function EvmWalletsPanel({
                           className={`wt-dot${w.policy.frozen ? " is-danger" : w.rpc.configured ? " is-ok" : ""}`}
                           aria-hidden="true"
                         />
-                        <span>{w.name}</span>
+                        <span className="wt-wrow-name-label">{w.name}</span>
                       </span>
-                      <span className="f-pill">{evmRoleLabel(w.role, t)}</span>
+                      <WalletRoleIcon
+                        role={w.role}
+                        custody={w.custody}
+                        size={11}
+                        compact
+                        tooltipAlign="right"
+                        t={t}
+                      />
                     </div>
                     <div className="wt-wrow-bot">
                       <span className="f-mono wt-wmeta-note">
                         {shortAddress(w.address, 6, 4)}
                       </span>
-                      <span className="f-mono">
+                      <span
+                        className="f-mono"
+                        data-tooltip={bal ? `${bal.balanceEth} ETH` : undefined}
+                        data-tooltip-align="right"
+                      >
                         {bal
-                          ? `${Number(bal.balanceEth).toFixed(4)} ETH`
+                          ? `${formatReadableAmount(bal.balanceEth)} ETH`
                           : w.rpc.networkName || "—"}
                       </span>
                     </div>
@@ -900,10 +942,73 @@ export function EvmWalletsPanel({
             <div className="wt-wpanel">
               <div className="wt-whero-top">
                 <div className="wt-whero-id">
-                  <h2>{selected.name}</h2>
-                  <span className="f-pill">
-                    {evmRoleLabel(selected.role, t)}
-                  </span>
+                  {editingName ? (
+                    <div className="wt-rename-inline">
+                      <input
+                        className="wt-rename-input"
+                        aria-label={t("Wallet name")}
+                        value={nameDraft}
+                        disabled={renaming}
+                        autoFocus
+                        maxLength={64}
+                        onChange={(e) => setNameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleSaveRename();
+                          } else if (e.key === "Escape") {
+                            setNameDraft(selected.name);
+                            setEditingName(false);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-label={t("Save name")}
+                        data-tooltip={t("Save")}
+                        disabled={renaming || !nameDraft.trim()}
+                        onClick={() => void handleSaveRename()}
+                      >
+                        <Check size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-label={t("Cancel")}
+                        data-tooltip={t("Cancel")}
+                        disabled={renaming}
+                        onClick={() => {
+                          setNameDraft(selected.name);
+                          setEditingName(false);
+                        }}
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <h2>{selected.name}</h2>
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-label={t("Rename wallet")}
+                        data-tooltip={t("Rename wallet")}
+                        disabled={busy}
+                        onClick={() => {
+                          setNameDraft(selected.name);
+                          setEditingName(true);
+                        }}
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
+                  <WalletRoleIcon
+                    role={selected.role}
+                    custody={selected.custody}
+                    t={t}
+                  />
                   {selected.role === "trading" &&
                     selected.policy.allowAgents && (
                       <span className="f-pill is-ok">
@@ -920,7 +1025,7 @@ export function EvmWalletsPanel({
                   <button
                     type="button"
                     className="f-icon-btn"
-                    title={t("Refresh balance")}
+                    data-tooltip={t("Refresh balance")}
                     aria-label={t("Refresh balance")}
                     disabled={busy}
                     onClick={() => void refreshBalance(selected)}
@@ -931,7 +1036,7 @@ export function EvmWalletsPanel({
                     <button
                       type="button"
                       className="f-icon-btn"
-                      title={t("Automate in Tasks")}
+                      data-tooltip={t("Automate in Tasks")}
                       aria-label={t("Automate in Tasks")}
                       onClick={() =>
                         handoffTaskDraftToTasks({
@@ -952,7 +1057,7 @@ export function EvmWalletsPanel({
                     <button
                       type="button"
                       className="f-icon-btn"
-                      title={t("Encrypted backup")}
+                      data-tooltip={t("Encrypted backup")}
                       aria-label={t("Encrypted backup")}
                       disabled={busy}
                       onClick={() => {
@@ -969,7 +1074,7 @@ export function EvmWalletsPanel({
                       <button
                         type="button"
                         className="f-icon-btn"
-                        title={t("Export Private Key")}
+                        data-tooltip={t("Export Private Key")}
                         aria-label={t("Export Private Key")}
                         disabled={busy}
                         onClick={() => {
@@ -984,11 +1089,12 @@ export function EvmWalletsPanel({
                   <button
                     type="button"
                     className={`f-icon-btn${selected.policy.frozen ? "" : " is-danger"}`}
-                    title={t(
+                    data-tooltip={t(
                       selected.policy.frozen
                         ? "Unfreeze wallet"
                         : "Freeze wallet",
                     )}
+                    data-tooltip-align="right"
                     aria-label={t(
                       selected.policy.frozen
                         ? "Unfreeze wallet"
@@ -1054,8 +1160,15 @@ export function EvmWalletsPanel({
               <div className="wt-woverview-kpis">
                 <div className="wt-kpi-tile">
                   <span>{t("ETH Balance")}</span>
-                  <strong className="f-mono">
-                    {selBalance ? `${selBalance.balanceEth} ETH` : "—"}
+                  <strong
+                    className="f-mono"
+                    data-tooltip={
+                      selBalance ? `${selBalance.balanceEth} ETH` : undefined
+                    }
+                  >
+                    {selBalance
+                      ? `${formatReadableAmount(selBalance.balanceEth)} ETH`
+                      : "—"}
                   </strong>
                 </div>
                 <div className="wt-kpi-tile">
@@ -1069,8 +1182,11 @@ export function EvmWalletsPanel({
                 </div>
                 <div className="wt-kpi-tile">
                   <span>{t("Spent Today")}</span>
-                  <strong className="f-mono">
-                    {`${formatEthFromWei(selected.dailySpentWei)} ETH`}
+                  <strong
+                    className="f-mono"
+                    data-tooltip={`${formatEthFromWei(selected.dailySpentWei)} ETH`}
+                  >
+                    {`${formatReadableAmount(formatEthFromWei(selected.dailySpentWei))} ETH`}
                   </strong>
                 </div>
               </div>
@@ -1137,7 +1253,7 @@ export function EvmWalletsPanel({
                         <section className="wt-wcard">
                           <WalletDonutChart
                             slices={slices}
-                            centerTop={`${selBalance.balanceEth} ETH`}
+                            centerTop={`${formatReadableAmount(selBalance.balanceEth)} ETH`}
                             centerSub={selBalance.networkName || "EVM"}
                             title={t("Asset allocation")}
                           />
@@ -1236,14 +1352,20 @@ export function EvmWalletsPanel({
                                 <td className="f-mono">
                                   {shortAddress(tok.contract, 6, 4)}
                                 </td>
-                                <td className="f-mono">{tok.ui}</td>
+                                <td
+                                  className="f-mono"
+                                  data-tooltip={`${tok.ui} ${tok.symbol}`}
+                                >
+                                  {formatReadableAmount(tok.ui)}
+                                </td>
                                 {selected.custody === "native_signer" &&
                                   !selected.policy.frozen && (
                                     <td>
                                       <button
                                         type="button"
                                         className="wt-icon-btn"
-                                        title={`${t("Send")} ${tok.symbol}`}
+                                        data-tooltip={`${t("Send")} ${tok.symbol}`}
+                                        data-tooltip-align="right"
                                         aria-label={`${t("Send")} ${tok.symbol}`}
                                         onClick={() => {
                                           setSendTokenContract(tok.contract);

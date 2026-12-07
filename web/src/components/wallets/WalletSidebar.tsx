@@ -8,11 +8,13 @@ import {
   type WalletSecurityPosture,
 } from "../../wallets";
 import {
+  dailyCapUsagePct,
+  formatReadableAmount,
   formatUsdValue,
   normalizeClusterChoice,
-  roleLabel,
   walletStatusBadge,
 } from "./wallet-helpers";
+import { WalletRoleIcon } from "./WalletRoleIcon";
 
 export const ALL_WALLETS_ID = "__all__";
 export const VENUES_VIEW_ID = "__venues__";
@@ -81,7 +83,8 @@ export function WalletSidebar({
   function renderWalletRow(w: SolanaWallet) {
     const bal = balances[w.id];
     const isSel = w.id === selectedId;
-    const badge = walletStatusBadge(w, vaultLocked);
+    const badge = walletStatusBadge(w, vaultLocked, { balance: bal });
+    const capPct = dailyCapUsagePct(w);
     const dotCls =
       badge.tone === "danger"
         ? "is-danger"
@@ -101,23 +104,40 @@ export function WalletSidebar({
         <div className="wt-wrow-top">
           <span className="wt-wrow-name">
             <span className={`wt-dot ${dotCls}`} aria-hidden="true" />
-            <span>{w.name}</span>
+            <span className="wt-wrow-name-label">{w.name}</span>
           </span>
-          <span
-            className={`wt-role-pill${w.policy.frozen ? " is-frozen" : w.policy.draining ? " is-warn" : w.role === "vault" ? " is-vault" : w.role === "agent" ? " is-agent" : w.role === "mining" ? " is-mining" : ""}`}
-          >
-            {t(roleLabel(w.role))}
-          </span>
+          <WalletRoleIcon
+            role={w.role}
+            custody={w.custody}
+            size={11}
+            compact
+            tooltipAlign="right"
+            t={t}
+          />
         </div>
         <div className="wt-wrow-meta">
-          <span className="f-mono">
+          <span
+            className="f-mono"
+            data-tooltip={bal ? `${bal.sol} SOL` : undefined}
+          >
             {bal
               ? bal.totalUsd
-                ? `${formatUsdValue(bal.totalUsd)} · ${bal.sol} SOL`
-                : `${bal.sol} SOL`
+                ? `${formatUsdValue(bal.totalUsd)} · ${formatReadableAmount(bal.sol)} SOL`
+                : `${formatReadableAmount(bal.sol)} SOL`
               : "—"}
           </span>
-          <span className={`wt-wstatus-txt is-${badge.tone}`}>
+          <span
+            className={`wt-wstatus-txt is-${badge.tone}`}
+            data-tooltip={badge.reason ? t(badge.reason) : undefined}
+            data-tooltip-align="right"
+          >
+            {capPct >= 80 && capPct < 100 && (
+              <span
+                className="wt-cap-dot"
+                aria-hidden="true"
+                style={{ marginRight: 4 }}
+              />
+            )}
             {t(badge.label)}
           </span>
         </div>
@@ -134,7 +154,7 @@ export function WalletSidebar({
             type="button"
             className="f-icon-btn"
             aria-label={t("Refresh balances")}
-            title={t("Refresh balances")}
+            data-tooltip={t("Refresh balances")}
             disabled={busy}
             onClick={onRefreshAll}
           >

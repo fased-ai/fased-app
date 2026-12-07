@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowUpRight,
+  Check,
+  Copy,
+  ExternalLink,
   Pickaxe,
   ShieldCheck,
   TrendingUp,
@@ -16,11 +19,13 @@ import { TokenAvatar } from "./TokenAvatar";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   formatPctChange,
+  formatReadableAmount,
   formatSolFromLamports,
   formatUsdValue,
   isMiningWalletReady,
   isTradingWalletReady,
   shortAddress,
+  solscanTokenUrl,
   TRADING_VENUES,
 } from "./wallet-helpers";
 
@@ -85,6 +90,15 @@ export function WalletOverviewTab({
   const isMining = wallet.role === "mining";
   const isTradingOrAgent = wallet.role === "trading" || wallet.role === "agent";
   const tokens = balance?.tokens ?? [];
+  const [copiedMint, setCopiedMint] = useState("");
+
+  function handleCopyMint(mint: string) {
+    void navigator.clipboard?.writeText(mint).catch(() => {});
+    setCopiedMint(mint);
+    window.setTimeout(() => {
+      setCopiedMint((prev) => (prev === mint ? "" : prev));
+    }, 1500);
+  }
   const connDirty =
     JSON.stringify(connDraft) !== JSON.stringify(wallet.connections);
 
@@ -155,14 +169,20 @@ export function WalletOverviewTab({
           </div>
           <div className="wt-wkpi">
             <span>{t("SOL Balance")}</span>
-            <strong className="f-mono">
-              {balance ? `${balance.sol} SOL` : "—"}
+            <strong
+              className="f-mono"
+              data-tooltip={balance ? `${balance.sol} SOL` : undefined}
+            >
+              {balance ? `${formatReadableAmount(balance.sol)} SOL` : "—"}
             </strong>
           </div>
           <div className="wt-wkpi">
             <span>{t("Daily spent")}</span>
-            <strong className="f-mono">
-              {`${formatSolFromLamports(wallet.dailySpentLamports)} SOL`}
+            <strong
+              className="f-mono"
+              data-tooltip={`${formatSolFromLamports(wallet.dailySpentLamports)} SOL`}
+            >
+              {`${formatReadableAmount(formatSolFromLamports(wallet.dailySpentLamports))} SOL`}
             </strong>
           </div>
         </div>
@@ -192,6 +212,45 @@ export function WalletOverviewTab({
                   <strong>SOL</strong>
                   <span className="wt-wmeta-note">Solana</span>
                 </div>
+                <div className="wt-tok-mint-row">
+                  <button
+                    type="button"
+                    className="wt-tok-mint-btn"
+                    data-tooltip="So11111111111111111111111111111111111111112"
+                    onClick={() =>
+                      handleCopyMint(
+                        "So11111111111111111111111111111111111111112",
+                      )
+                    }
+                  >
+                    <span>
+                      {shortAddress(
+                        "So11111111111111111111111111111111111111112",
+                        4,
+                        4,
+                      )}
+                    </span>
+                    {copiedMint ===
+                    "So11111111111111111111111111111111111111112" ? (
+                      <Check size={10} aria-hidden="true" />
+                    ) : (
+                      <Copy size={10} aria-hidden="true" />
+                    )}
+                  </button>
+                  <a
+                    className="wt-tok-ext-link"
+                    href={solscanTokenUrl(
+                      "So11111111111111111111111111111111111111112",
+                      wallet.rpc.cluster,
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-tooltip={t("View on Solscan")}
+                    aria-label={t("View on Solscan")}
+                  >
+                    <ExternalLink size={10} aria-hidden="true" />
+                  </a>
+                </div>
                 {balance?.solPriceUsd ? (
                   <div className="wt-tok-sub f-mono">
                     <span>{formatUsdValue(balance.solPriceUsd)}</span>
@@ -208,7 +267,11 @@ export function WalletOverviewTab({
             </div>
             <div className="wt-wasset-val">
               <div className="wt-tok-val f-mono">
-                <strong>{balance ? `${balance.sol} SOL` : "—"}</strong>
+                <strong
+                  data-tooltip={balance ? `${balance.sol} SOL` : undefined}
+                >
+                  {balance ? `${formatReadableAmount(balance.sol)} SOL` : "—"}
+                </strong>
                 {balance?.solValueUsd ? (
                   <span className="wt-wmeta-note">
                     {formatUsdValue(balance.solValueUsd)}
@@ -221,7 +284,8 @@ export function WalletOverviewTab({
                     type="button"
                     className="f-icon-btn"
                     aria-label={`${t("Send")} SOL`}
-                    title={`${t("Send")} SOL`}
+                    data-tooltip={`${t("Send")} SOL`}
+                    data-tooltip-align={!isMining ? undefined : "right"}
                     onClick={() =>
                       onQuickSendToken(
                         "So11111111111111111111111111111111111111112",
@@ -237,7 +301,7 @@ export function WalletOverviewTab({
                         type="button"
                         className="f-icon-btn"
                         aria-label={`${t("Swap")} SOL`}
-                        title={`${t("Swap")} SOL`}
+                        data-tooltip={`${t("Swap")} SOL`}
                         onClick={() =>
                           onQuickSwapToken(
                             "So11111111111111111111111111111111111111112",
@@ -251,7 +315,8 @@ export function WalletOverviewTab({
                           type="button"
                           className="f-icon-btn"
                           aria-label={`${t("Trade")} SOL`}
-                          title={`${t("Trade")} SOL`}
+                          data-tooltip={`${t("Trade")} SOL`}
+                          data-tooltip-align="right"
                           onClick={() =>
                             onQuickTradeToken(
                               "So11111111111111111111111111111111111111112",
@@ -277,7 +342,7 @@ export function WalletOverviewTab({
             const isT22 = tok.tokenProgram === "token-2022";
             return (
               <div className="wt-hairline-row wt-tok-row" key={tok.mint}>
-                <div className="wt-tok-left" title={tok.mint}>
+                <div className="wt-tok-left">
                   <TokenAvatar
                     mint={tok.mint}
                     symbol={symbol}
@@ -297,6 +362,31 @@ export function WalletOverviewTab({
                       {isT22 && <span className="wt-tok-tag">T22</span>}
                       <span className="wt-wmeta-note">{displayName}</span>
                     </div>
+                    <div className="wt-tok-mint-row">
+                      <button
+                        type="button"
+                        className="wt-tok-mint-btn"
+                        data-tooltip={tok.mint}
+                        onClick={() => handleCopyMint(tok.mint)}
+                      >
+                        <span>{shortAddress(tok.mint, 4, 4)}</span>
+                        {copiedMint === tok.mint ? (
+                          <Check size={10} aria-hidden="true" />
+                        ) : (
+                          <Copy size={10} aria-hidden="true" />
+                        )}
+                      </button>
+                      <a
+                        className="wt-tok-ext-link"
+                        href={solscanTokenUrl(tok.mint, wallet.rpc.cluster)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-tooltip={t("View on Solscan")}
+                        aria-label={t("View on Solscan")}
+                      >
+                        <ExternalLink size={10} aria-hidden="true" />
+                      </a>
+                    </div>
                     {tok.priceUsd ? (
                       <div className="wt-tok-sub f-mono">
                         <span>{formatUsdValue(tok.priceUsd)}</span>
@@ -313,7 +403,9 @@ export function WalletOverviewTab({
                 </div>
                 <div className="wt-wasset-val">
                   <div className="wt-tok-val f-mono">
-                    <strong>{`${tok.amountHuman} ${symbol}`}</strong>
+                    <strong data-tooltip={`${tok.amountHuman} ${symbol}`}>
+                      {`${formatReadableAmount(tok.amountHuman)} ${symbol}`}
+                    </strong>
                     {tok.valueUsd ? (
                       <span className="wt-wmeta-note">
                         {formatUsdValue(tok.valueUsd)}
@@ -326,7 +418,8 @@ export function WalletOverviewTab({
                         type="button"
                         className="f-icon-btn"
                         aria-label={`${t("Send")} ${symbol}`}
-                        title={`${t("Send")} ${symbol}`}
+                        data-tooltip={`${t("Send")} ${symbol}`}
+                        data-tooltip-align={!isMining ? undefined : "right"}
                         onClick={() => onQuickSendToken(tok.mint, tok.decimals)}
                       >
                         <ArrowUpRight size={13} aria-hidden="true" />
@@ -337,7 +430,7 @@ export function WalletOverviewTab({
                             type="button"
                             className="f-icon-btn"
                             aria-label={`${t("Swap")} ${symbol}`}
-                            title={`${t("Swap")} ${symbol}`}
+                            data-tooltip={`${t("Swap")} ${symbol}`}
                             onClick={() => onQuickSwapToken(tok.mint)}
                           >
                             <ArrowLeftRight size={13} aria-hidden="true" />
@@ -347,7 +440,8 @@ export function WalletOverviewTab({
                               type="button"
                               className="f-icon-btn"
                               aria-label={`${t("Trade")} ${symbol}`}
-                              title={`${t("Trade")} ${symbol}`}
+                              data-tooltip={`${t("Trade")} ${symbol}`}
+                              data-tooltip-align="right"
                               onClick={() =>
                                 onQuickTradeToken(tok.mint, symbol)
                               }

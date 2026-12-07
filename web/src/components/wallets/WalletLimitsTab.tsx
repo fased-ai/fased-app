@@ -325,7 +325,8 @@ export function WalletLimitsTab({
             <span
               className="wt-exec-badge"
               aria-label={t("Automatic (Policy-Capped)")}
-              title={`${t("Execution")}: ${t("Automatic (Policy-Capped)")}`}
+              data-tooltip={`${t("Execution")}: ${t("Automatic (Policy-Capped)")}`}
+              data-tooltip-align="right"
             >
               <Zap size={13} aria-hidden="true" />
             </span>
@@ -412,7 +413,7 @@ export function WalletLimitsTab({
                 />
               </label>
               <label className="wt-toggle-row">
-                <span>{t("Auto-stake WENSAT")}</span>
+                <span>{t("Auto-stake mined rewards")}</span>
                 <input
                   type="checkbox"
                   checked={autoStakeWensat}
@@ -644,7 +645,7 @@ export function WalletLimitsTab({
               className="wt-help-icon"
               role="img"
               aria-label={t("Increasing limits asks for owner confirmation")}
-              title={t("Increasing limits asks for owner confirmation")}
+              data-tooltip={t("Increasing limits asks for owner confirmation")}
             >
               <CircleHelp size={14} aria-hidden="true" />
             </span>
@@ -687,11 +688,7 @@ export function WalletLimitsTab({
 
           <div className="wt-form-stack">
             <label className="wt-toggle-row">
-              <span>
-                {t(
-                  "Automatically sweep excess SOL or tokens to a Vault or cold address",
-                )}
-              </span>
+              <span>{t("Auto-sweep excess to Vault")}</span>
               <input
                 type="checkbox"
                 checked={sweepEnabled}
@@ -824,7 +821,9 @@ export function WalletLimitsTab({
                 className="wt-help-icon"
                 role="img"
                 aria-label={t("Destination changes require owner confirmation")}
-                title={t("Destination changes require owner confirmation")}
+                data-tooltip={t(
+                  "Destination changes require owner confirmation",
+                )}
               >
                 <CircleHelp size={14} aria-hidden="true" />
               </span>
@@ -834,7 +833,7 @@ export function WalletLimitsTab({
                 disabled={busy}
                 onClick={handleSave}
               >
-                {t("Save sweep policy")}
+                {t("Save")}
               </button>
             </div>
           </div>

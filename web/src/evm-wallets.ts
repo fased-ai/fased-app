@@ -157,6 +157,16 @@ export async function updateEVMPolicy(
   );
 }
 
+export async function renameEVMWallet(
+  core: CoreRequestOnly,
+  walletId: string,
+  name: string,
+): Promise<{ wallet: EVMWallet }> {
+  return core.request(`evm/wallets/${encodeURIComponent(walletId)}`, "PATCH", {
+    name,
+  });
+}
+
 export async function setEVMFreeze(
   core: CoreRequestOnly,
   walletId: string,

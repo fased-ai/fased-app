@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/automation"
@@ -196,5 +198,140 @@ bad-address-line
 	rem, err := st.ListWatchedWallets(ctx)
 	if err != nil || len(rem) != 1 {
 		t.Fatalf("expected 1 watched wallet remaining, got len=%d err=%v", len(rem), err)
+	}
+}
+
+func TestWave4RenameRocketXConfigAndHyperliquidWatch(t *testing.T) {
+	t.Parallel()
+	st := fixtureStore(t)
+	st.providerFixture = true
+	ctx := context.Background()
+
+	svc, err := st.custodyBackend()
+	if err != nil {
+		t.Fatalf("custodyBackend: %v", err)
+	}
+	solW, err := svc.CreateNativeWallet(ctx, "Orig Sol", custody.RoleTrading, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatalf("CreateNativeWallet: %v", err)
+	}
+	evmW, err := svc.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{
+		Name: "Orig EVM",
+		Role: custody.EVMRoleTrading,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet: %v", err)
+	}
+
+	ts, token, csrf := startV2HTTPTestServer(t, st)
+
+	// 1. Solana wallet rename via PATCH
+	solPatchBody, _ := json.Marshal(map[string]any{"name": "Desk Alpha"})
+	solResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/wallets/"+solW.ID, ts.URL, token, csrf, string(solPatchBody), "application/json")
+	if solResp.StatusCode != http.StatusOK {
+		solResp.Body.Close()
+		t.Fatalf("PATCH /api/v1/wallets/%s status %d", solW.ID, solResp.StatusCode)
+	}
+	var solOut struct {
+		Wallet custody.WalletPublic `json:"wallet"`
+	}
+	_ = json.NewDecoder(solResp.Body).Decode(&solOut)
+	solResp.Body.Close()
+	if solOut.Wallet.Name != "Desk Alpha" || solOut.Wallet.Handle != solW.Handle || solOut.Wallet.Policy.PolicyHash != solW.Policy.PolicyHash {
+		t.Fatalf("unexpected Solana rename result: %+v", solOut.Wallet)
+	}
+
+	// Empty name rejected
+	badSolBody, _ := json.Marshal(map[string]any{"name": "   "})
+	badSolResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/wallets/"+solW.ID, ts.URL, token, csrf, string(badSolBody), "application/json")
+	badSolResp.Body.Close()
+	if badSolResp.StatusCode == http.StatusOK {
+		t.Fatalf("expected non-200 for blank Solana rename")
+	}
+
+	// 2. EVM wallet rename via PATCH
+	evmPatchBody, _ := json.Marshal(map[string]any{"name": "Arbitrum Desk"})
+	evmResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/evm/wallets/"+evmW.ID, ts.URL, token, csrf, string(evmPatchBody), "application/json")
+	if evmResp.StatusCode != http.StatusOK {
+		evmResp.Body.Close()
+		t.Fatalf("PATCH /api/v1/evm/wallets/%s status %d", evmW.ID, evmResp.StatusCode)
+	}
+	var evmOut struct {
+		Wallet custody.EVMWalletPublic `json:"wallet"`
+	}
+	_ = json.NewDecoder(evmResp.Body).Decode(&evmOut)
+	evmResp.Body.Close()
+	if evmOut.Wallet.Name != "Arbitrum Desk" || evmOut.Wallet.Address != evmW.Address {
+		t.Fatalf("unexpected EVM rename result: %+v", evmOut.Wallet)
+	}
+
+	// 3. RocketX Private Send config GET / PUT + clean warning without raw env var
+	cfgGet := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/private-send/config", ts.URL, token, csrf, "", "application/json")
+	if cfgGet.StatusCode != http.StatusOK {
+		cfgGet.Body.Close()
+		t.Fatalf("GET private-send/config status %d", cfgGet.StatusCode)
+	}
+	var cfgResp PrivateSendConfigResponse
+	_ = json.NewDecoder(cfgGet.Body).Decode(&cfgResp)
+	cfgGet.Body.Close()
+	if cfgResp.HasAPIKey {
+		t.Fatalf("expected HasAPIKey=false initially, got %+v", cfgResp)
+	}
+
+	saveKeyBody, _ := json.Marshal(map[string]any{"apiKey": "rkx_live_secret_123456"})
+	cfgPut := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/wallets/private-send/config", ts.URL, token, csrf, string(saveKeyBody), "application/json")
+	if cfgPut.StatusCode != http.StatusOK {
+		cfgPut.Body.Close()
+		t.Fatalf("PUT private-send/config status %d", cfgPut.StatusCode)
+	}
+	_ = json.NewDecoder(cfgPut.Body).Decode(&cfgResp)
+	cfgPut.Body.Close()
+	if !cfgResp.HasAPIKey || cfgResp.Source != "user" || cfgResp.MaskedAPIKey == "" || strings.Contains(cfgResp.MaskedAPIKey, "secret_123456") {
+		t.Fatalf("unexpected saved RocketX config: %+v", cfgResp)
+	}
+	fi, statErr := os.Stat(st.rocketxConfigPath())
+	if statErr != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0o600 rocketx-config.json, got err=%v mode=%v", statErr, fi.Mode().Perm())
+	}
+
+	// Verify non-fixture QuotePrivateSend warning does not mention FASED_ROCKETX_API_KEY when key absent
+	noFixture := fixtureStore(t)
+	noFixture.providerFixture = false
+	pq, pErr := noFixture.QuotePrivateSend(ctx, PrivateSendQuoteRequest{
+		Asset:            "SOL",
+		AmountHuman:      "1.5",
+		RecipientAddress: solW.PublicKey,
+		Provider:         "rocketx",
+	})
+	if pErr != nil {
+		t.Fatalf("QuotePrivateSend non-fixture: %v", pErr)
+	}
+	if pq.DepositReady || strings.Contains(pq.Warning, "FASED_ROCKETX_API_KEY") || !strings.Contains(pq.Warning, "RocketX API key") {
+		t.Fatalf("unexpected warning string: %q", pq.Warning)
+	}
+
+	// Clear saved key
+	clearBody, _ := json.Marshal(map[string]any{"apiKey": ""})
+	cfgClr := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/wallets/private-send/config", ts.URL, token, csrf, string(clearBody), "application/json")
+	_ = json.NewDecoder(cfgClr.Body).Decode(&cfgResp)
+	cfgClr.Body.Close()
+	if cfgResp.HasAPIKey {
+		t.Fatalf("expected HasAPIKey=false after clear, got %+v", cfgResp)
+	}
+
+	// 4. Hyperliquid Watch support + batch import + CheckWatchedWallets
+	hlBatch, bErr := st.BatchImportWatchedWallets(ctx, WatchedWalletBatchRequest{
+		RawText: "hyperliquid,0x2222222222222222222222222222222222222222,HL Whale\n",
+	})
+	if bErr != nil || hlBatch.Added != 1 || hlBatch.Items[0].Chain != "hyperliquid" {
+		t.Fatalf("Hyperliquid batch import failed: res=%+v err=%v", hlBatch, bErr)
+	}
+	chk, cErr := st.CheckWatchedWallets(ctx, []string{hlBatch.Items[0].ID})
+	if cErr != nil || chk.Checked != 1 {
+		t.Fatalf("CheckWatchedWallets(hyperliquid): chk=%+v err=%v", chk, cErr)
+	}
+	list, _ := st.ListWatchedWallets(ctx)
+	if len(list) != 1 || !strings.Contains(list[0].LastEventSummary, "BTC") || list[0].LastBalanceNative != "12500.00" {
+		t.Fatalf("expected Hyperliquid summary/balance updated, got %+v", list)
 	}
 }

@@ -1053,6 +1053,30 @@ func (s *Service) UpdateEVMPolicy(ctx context.Context, walletID string, next EVM
 	return s.getEVMWalletLocked(ctx, cur.ID)
 }
 
+// RenameEVMWallet updates the display name of an EVM wallet without touching its handle, key, or policy.
+func (s *Service) RenameEVMWallet(ctx context.Context, walletID, name, actor string) (EVMWalletPublic, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return EVMWalletPublic{}, errors.New("custody store closed")
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || len([]rune(cleanName)) > 64 {
+		return EVMWalletPublic{}, errors.New("wallet name must be 1–64 characters")
+	}
+	cur, err := s.getEVMWalletLocked(ctx, walletID)
+	if err != nil {
+		return EVMWalletPublic{}, err
+	}
+	nowSec := s.now().UTC().Unix()
+	if _, err := s.db.ExecContext(ctx, `UPDATE evm_wallets SET name = ?, updated_at = ? WHERE id = ?`, cleanName, nowSec, cur.ID); err != nil {
+		return EVMWalletPublic{}, err
+	}
+	_ = s.appendAuditLocked(ctx, cur.ID, "evm_wallet_renamed", firstStr(actor, "owner"),
+		fmt.Sprintf("Renamed EVM wallet %q -> %q", cur.Name, cleanName), "")
+	return s.getEVMWalletLocked(ctx, cur.ID)
+}
+
 // SetEVMFreeze freezes or unfreezes an EVM wallet.
 func (s *Service) SetEVMFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (EVMWalletPublic, error) {
 	s.mu.Lock()

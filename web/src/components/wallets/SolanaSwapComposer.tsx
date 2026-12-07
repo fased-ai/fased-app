@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import {
   ArrowLeftRight,
+  Check,
   ChevronDown,
+  Copy,
+  ExternalLink,
   RefreshCw,
   Search,
   Shield,
@@ -19,7 +22,12 @@ import {
   type WalletBalanceResult,
 } from "../../wallets";
 import { TokenAvatar } from "./TokenAvatar";
-import { formatUsdValue } from "./wallet-helpers";
+import {
+  formatReadableAmount,
+  formatUsdValue,
+  shortAddress,
+  solscanTokenUrl,
+} from "./wallet-helpers";
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -279,9 +287,6 @@ export function SolanaTokenPicker({
                       {tok.tokenProgram === "token-2022" && (
                         <span className="wt-tok-tag">T22</span>
                       )}
-                      {tok.freezeAuthorityDisabled === false && (
-                        <span className="wt-tok-warn-tag">{t("Freeze")}</span>
-                      )}
                     </div>
                     <span className="wt-wmeta-note">
                       {tok.name ||
@@ -322,6 +327,7 @@ export function SolanaTokenPicker({
 
 export function SolanaSwapComposer({
   walletId,
+  cluster,
   balance,
   minReserveLamports,
   initialInputMint,
@@ -333,6 +339,7 @@ export function SolanaSwapComposer({
   onSubmitSwap,
 }: {
   walletId: string;
+  cluster?: string;
   balance?: WalletBalanceResult | null;
   minReserveLamports?: string;
   initialInputMint?: string;
@@ -346,6 +353,15 @@ export function SolanaSwapComposer({
   onSubmitSwap: (req: JupiterSwapQuoteRequest) => Promise<void> | void;
 }) {
   const { t } = useUI();
+  const [copiedMint, setCopiedMint] = useState("");
+
+  function copyMintAddr(mint: string) {
+    void navigator.clipboard?.writeText(mint).catch(() => {});
+    setCopiedMint(mint);
+    window.setTimeout(() => {
+      setCopiedMint((prev) => (prev === mint ? "" : prev));
+    }, 1500);
+  }
 
   const heldChoices = useMemo<SwapTokenChoice[]>(() => {
     const out: SwapTokenChoice[] = [];
@@ -547,12 +563,7 @@ export function SolanaSwapComposer({
 
   const impactNum = Number(quote?.priceImpactPct || "0");
   const highImpact = Number.isFinite(impactNum) && impactNum >= 2;
-  const hasShieldWarn = Boolean(
-    quote?.outputFreezeAuthority ||
-    quote?.outputIsSus ||
-    receiveToken.freezeAuthorityDisabled === false ||
-    receiveToken.isSus,
-  );
+  const hasShieldWarn = Boolean(quote?.outputIsSus || receiveToken.isSus);
 
   const payUsd =
     quote?.inputValueUsd && quote.inputValueUsd > 0
@@ -569,10 +580,39 @@ export function SolanaSwapComposer({
       {/* Pay box */}
       <div className="wt-swap-box">
         <div className="wt-swap-box-head">
-          <span className="wt-field-label">{t("Pay")}</span>
+          <div className="wt-tok-mint-row">
+            <span className="wt-field-label">{t("Pay")}</span>
+            <button
+              type="button"
+              className="wt-tok-mint-btn"
+              data-tooltip={payToken.mint}
+              onClick={() => copyMintAddr(payToken.mint)}
+            >
+              <span>{shortAddress(payToken.mint, 4, 4)}</span>
+              {copiedMint === payToken.mint ? (
+                <Check size={10} aria-hidden="true" />
+              ) : (
+                <Copy size={10} aria-hidden="true" />
+              )}
+            </button>
+            <a
+              className="wt-tok-ext-link"
+              href={solscanTokenUrl(payToken.mint, cluster)}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tooltip={t("View on Solscan")}
+              aria-label={t("View on Solscan")}
+            >
+              <ExternalLink size={10} aria-hidden="true" />
+            </a>
+          </div>
           {payToken.balanceHuman && (
-            <span className="wt-wmeta-note f-mono">
-              {`${t("Balance")}: ${payToken.balanceHuman} ${payToken.symbol}`}
+            <span
+              className="wt-wmeta-note f-mono"
+              data-tooltip={`${payToken.balanceHuman} ${payToken.symbol}`}
+              data-tooltip-align="right"
+            >
+              {`${t("Balance")}: ${formatReadableAmount(payToken.balanceHuman)} ${payToken.symbol}`}
             </span>
           )}
         </div>
@@ -628,7 +668,7 @@ export function SolanaSwapComposer({
           type="button"
           className="icon-button wt-swap-flip-btn"
           aria-label={t("Flip tokens")}
-          title={t("Flip tokens")}
+          data-tooltip={t("Flip tokens")}
           onClick={flipPair}
         >
           <ArrowLeftRight size={13} aria-hidden="true" />
@@ -638,7 +678,32 @@ export function SolanaSwapComposer({
       {/* Receive box */}
       <div className="wt-swap-box">
         <div className="wt-swap-box-head">
-          <span className="wt-field-label">{t("Receive")}</span>
+          <div className="wt-tok-mint-row">
+            <span className="wt-field-label">{t("Receive")}</span>
+            <button
+              type="button"
+              className="wt-tok-mint-btn"
+              data-tooltip={receiveToken.mint}
+              onClick={() => copyMintAddr(receiveToken.mint)}
+            >
+              <span>{shortAddress(receiveToken.mint, 4, 4)}</span>
+              {copiedMint === receiveToken.mint ? (
+                <Check size={10} aria-hidden="true" />
+              ) : (
+                <Copy size={10} aria-hidden="true" />
+              )}
+            </button>
+            <a
+              className="wt-tok-ext-link"
+              href={solscanTokenUrl(receiveToken.mint, cluster)}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tooltip={t("View on Solscan")}
+              aria-label={t("View on Solscan")}
+            >
+              <ExternalLink size={10} aria-hidden="true" />
+            </a>
+          </div>
           <div className="wt-swap-slip-group">
             {[10, 50, 100].map((bps) => (
               <button
@@ -655,7 +720,8 @@ export function SolanaSwapComposer({
               type="button"
               className="icon-button"
               aria-label={t("Refresh quote")}
-              title={t("Refresh quote")}
+              data-tooltip={t("Refresh quote")}
+              data-tooltip-align="right"
               disabled={quoting}
               onClick={() => void runQuote(amount)}
             >
@@ -700,12 +766,7 @@ export function SolanaSwapComposer({
       {hasShieldWarn && (
         <div className="wt-swap-warn" role="status">
           <Shield size={13} aria-hidden="true" />
-          <span>
-            {quote?.outputFreezeAuthority ||
-            receiveToken.freezeAuthorityDisabled === false
-              ? t("Token has active freeze authority")
-              : t("Flagged by Jupiter Shield safety check")}
-          </span>
+          <span>{t("Flagged by Jupiter Shield safety check")}</span>
         </div>
       )}
 

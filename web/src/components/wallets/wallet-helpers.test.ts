@@ -194,7 +194,7 @@ describe("wallet-helpers", () => {
 
   it("computes clear human wallet status badges and activity visuals", () => {
     const base = sampleWallet();
-    expect(walletStatusBadge(base, false)).toEqual({
+    expect(walletStatusBadge(base, false)).toMatchObject({
       label: "Setup needed",
       tone: "warn",
     });
@@ -203,26 +203,26 @@ describe("wallet-helpers", () => {
         ...base,
         policy: { ...base.policy, archived: true },
       }),
-    ).toEqual({ label: "Archived", tone: "muted" });
+    ).toMatchObject({ label: "Archived", tone: "muted" });
     expect(
       walletStatusBadge({
         ...base,
         policy: { ...base.policy, frozen: true },
       }),
-    ).toEqual({ label: "Frozen", tone: "danger" });
+    ).toMatchObject({ label: "Frozen", tone: "danger" });
     expect(
       walletStatusBadge({
         ...base,
         policy: { ...base.policy, draining: true },
       }),
-    ).toEqual({ label: "Draining", tone: "warn" });
+    ).toMatchObject({ label: "Draining", tone: "warn" });
     expect(
       walletStatusBadge({ ...base, custody: "watch_only", role: "watch" }),
-    ).toEqual({ label: "Read-Only", tone: "muted" });
+    ).toMatchObject({ label: "Read-Only", tone: "muted" });
     expect(
       walletStatusBadge({ ...base, custody: "hardware_standard" }),
-    ).toEqual({ label: "Hardware", tone: "muted" });
-    expect(walletStatusBadge(base, true)).toEqual({
+    ).toMatchObject({ label: "Hardware", tone: "muted" });
+    expect(walletStatusBadge(base, true)).toMatchObject({
       label: "Vault Locked",
       tone: "warn",
     });
@@ -241,11 +241,34 @@ describe("wallet-helpers", () => {
         },
       },
     });
-    expect(walletStatusBadge(readyMiner, false)).toEqual({
+    expect(walletStatusBadge(readyMiner, false)).toMatchObject({
       label: "Active",
       tone: "ok",
     });
-    expect(walletStatusBadge(sampleWallet({ role: "vault" }), false)).toEqual({
+    expect(
+      walletStatusBadge({
+        ...readyMiner,
+        dailySpentLamports: "5000000000",
+      }),
+    ).toMatchObject({ label: "Cap reached", tone: "warn" });
+    expect(
+      walletStatusBadge(readyMiner, false, {
+        balanceError: "429 Too Many Requests",
+      }),
+    ).toMatchObject({ label: "RPC error", tone: "danger" });
+    expect(
+      walletStatusBadge(
+        {
+          ...readyMiner,
+          policy: { ...readyMiner.policy, minReserveLamports: "50000000" },
+        },
+        false,
+        { balance: { lamports: "10000000" } },
+      ),
+    ).toMatchObject({ label: "Low reserve", tone: "warn" });
+    expect(
+      walletStatusBadge(sampleWallet({ role: "vault" }), false),
+    ).toMatchObject({
       label: "Manual",
       tone: "muted",
     });

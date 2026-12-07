@@ -79,7 +79,7 @@ export function SolanaRpcPicker({
           target="_blank"
           rel="noopener noreferrer"
         >
-          <span>{t("Recommended: Helius")}</span>
+          <span>{t("Helius")}</span>
           <ExternalLink size={11} aria-hidden="true" />
         </a>
       </div>

@@ -145,13 +145,16 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     const walletsSubbar = page.locator(".wt-wallets-subbar");
     await expect(walletsSubbar).toBeVisible();
     await expect(
-      walletsSubbar.getByRole("tab", { name: "Solana", exact: true }),
+      walletsSubbar.getByRole("tab", { name: /^Solana \d+$/ }),
     ).toBeVisible();
     await expect(
-      walletsSubbar.getByRole("tab", { name: "EVM", exact: true }),
+      walletsSubbar.getByRole("tab", { name: /^EVM \d+$/ }),
     ).toBeVisible();
     await expect(
-      walletsSubbar.getByRole("tab", { name: "API Wallets", exact: true }),
+      walletsSubbar.getByRole("tab", { name: /^API Wallets \d+$/ }),
+    ).toBeVisible();
+    await expect(
+      walletsSubbar.getByRole("tab", { name: /^Watch \d+$/ }),
     ).toBeVisible();
     await expect(walletsSubbar).not.toContainText("Helius");
 
@@ -282,7 +285,30 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     const overview = page.locator(".wt-wmain");
     await expect(
       overview.getByRole("button", { name: "Open Mine", exact: true }),
-    ).toBeVisible();
+    ).toHaveCount(0);
+    await expect(
+      overview.getByRole("button", { name: "Open Trade", exact: true }),
+    ).toHaveCount(0);
+    await overview
+      .getByRole("button", { name: "Rename wallet", exact: true })
+      .click();
+    await overview
+      .getByLabel("Wallet name", { exact: true })
+      .fill("Mining Beta");
+    await overview
+      .getByRole("button", { name: "Save name", exact: true })
+      .click();
+    await expect(page.locator(".wt-wlist")).toContainText("Mining Beta");
+    await overview
+      .getByRole("button", { name: "Rename wallet", exact: true })
+      .click();
+    await overview
+      .getByLabel("Wallet name", { exact: true })
+      .fill("Mining Alpha");
+    await overview
+      .getByRole("button", { name: "Save name", exact: true })
+      .click();
+    await expect(page.locator(".wt-wlist")).toContainText("Mining Alpha");
     await expect(
       overview.getByRole("tab", { name: "Swap", exact: true }),
     ).toBeVisible();
@@ -356,7 +382,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
 
     // Role-adapted Mining limits: no raw Allowed programs / Allowed actions clutter.
     await expect(controls.getByLabel("Allowed programs")).toHaveCount(0);
-    await expect(controls.getByText("Auto-stake WENSAT")).toBeVisible();
+    await expect(controls.getByText("Auto-stake mined rewards")).toBeVisible();
+    await expect(
+      controls.getByText("Auto-sweep excess to Vault"),
+    ).toBeVisible();
 
     await controls.getByText("Override RPC", { exact: true }).click();
 
@@ -589,7 +618,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       if (!(await dismissBtn.isVisible().catch(() => false))) break;
       await dismissBtn.click();
     }
-    await walletsSubbar.getByRole("tab", { name: "EVM", exact: true }).click();
+    await walletsSubbar.getByRole("tab", { name: /^EVM / }).click();
     await page
       .getByRole("button", { name: "Create EVM Wallet", exact: true })
       .click();
@@ -606,25 +635,29 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-wlist")).toContainText("EVM Trader");
     await expect(page.locator(".wt-whero-addr-row")).toContainText(/@wallet:/);
 
-    await walletsSubbar
-      .getByRole("tab", { name: "API Wallets", exact: true })
-      .click();
+    await walletsSubbar.getByRole("tab", { name: /^API Wallets / }).click();
     await expect(page.locator(".wt-venue-panel")).toContainText("API Wallets");
     await expect(page.locator(".wt-venue-panel")).toContainText(
       "Trade-only · No withdrawals",
     );
-    await expect(page.locator(".wt-venue-panel")).toContainText(
+    await expect(page.locator(".wt-venue-panel")).not.toContainText(
       "Routing & Execution APIs",
-    );
-    await expect(page.locator(".wt-venue-panel")).toContainText(
-      "0.20% Swap fee",
-    );
-    await expect(page.locator(".wt-venue-panel")).toContainText(
-      "RocketX PAL (Private Send)",
     );
     await expect(page.locator(".wt-venue-panel")).not.toContainText(
       "Exchange API",
     );
+
+    // Subbar API & Usage modal consolidates RocketX PAL key + RPC & Routing Quotas cleanly.
+    await walletsSubbar
+      .getByRole("button", { name: "API & Usage", exact: true })
+      .click();
+    const apiUsageDlg = page.getByRole("dialog", { name: "API & Usage" });
+    await expect(apiUsageDlg).toBeVisible();
+    await expect(apiUsageDlg).toContainText("RocketX PAL (Private Send)");
+    await expect(apiUsageDlg).toContainText("RPC & Routing Quotas");
+    await apiUsageDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
 
     // Settings -> Data & Feeds excludes moved Chain RPCs & Data Quotas and hides deferred CEX feeds.
     await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -641,9 +674,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Close dialog", exact: true })
       .click();
 
-    await walletsSubbar
-      .getByRole("tab", { name: "Solana", exact: true })
-      .click();
+    await walletsSubbar.getByRole("tab", { name: /^Solana / }).click();
 
     // Send & Bridge modal: Multi-chain Bridge quote + Private Send (RocketX PAL) toggle.
     await page.getByRole("button", { name: "Bridge", exact: true }).click();
@@ -681,7 +712,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await batchWatchDlg
       .getByLabel("Addresses (one per line)")
       .fill(
-        "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp, Whale Sol\n0x1111111111111111111111111111111111111111 # Treasury EVM",
+        "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp, Whale Sol\n0x1111111111111111111111111111111111111111 # Treasury EVM\nhyperliquid,0x2222222222222222222222222222222222222222,HL Whale",
       );
     await batchWatchDlg
       .getByRole("button", { name: "Import Addresses", exact: true })
@@ -693,8 +724,18 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-watch-table-wrap")).toContainText(
       "Treasury EVM",
     );
+    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
+      "HL Whale",
+    );
+    await page
+      .getByLabel("Auto-check cadence", { exact: true })
+      .selectOption("60");
     await page.getByRole("button", { name: "Check Now", exact: true }).click();
     await expect(page.locator(".wt-watch-table-wrap")).toContainText("2.5000");
+    await expect(page.locator(".wt-watch-table-wrap")).toContainText("USDC");
+    await expect(page.locator(".wt-watch-table-wrap")).toContainText(
+      /perp positions|open:/,
+    );
     await page
       .getByRole("button", { name: "Automate", exact: true })
       .first()
@@ -711,7 +752,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       window.location.hash = "#wallets/solana";
     });
     await expect(
-      walletsSubbar.getByRole("tab", { name: "Solana", exact: true }),
+      walletsSubbar.getByRole("tab", { name: /^Solana / }),
     ).toHaveAttribute("aria-selected", "true");
 
     // Zero horizontal overflow across 3-column desktop viewport.
@@ -880,7 +921,9 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       .getByLabel("Encrypted HD recovery archive")
       .inputValue();
     expect(exportedJson).toContain("ciphertext");
-    await hdBackupDialog.getByRole("button", { name: "Close" }).click();
+    await hdBackupDialog
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
     await expect(hdBackupDialog).toBeHidden();
 
     // Import into a brand-new empty vault to prove deterministic cross-vault SLIP-0010 recovery.

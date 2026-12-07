@@ -255,7 +255,8 @@ export function WalletActivityTab({
             type="button"
             className="f-icon-btn"
             aria-label={t("Refresh activity")}
-            title={t("Refresh activity")}
+            data-tooltip={t("Refresh activity")}
+            data-tooltip-align="right"
             disabled={busy}
             onClick={() => void onRefreshHistory()}
           >
@@ -430,7 +431,7 @@ export function WalletActivityTab({
                             <button
                               type="button"
                               className="wt-btn-soft f-mono"
-                              title={le.txSignature}
+                              data-tooltip={le.txSignature}
                               onClick={() =>
                                 void copySignature(le.txSignature!)
                               }
@@ -448,7 +449,8 @@ export function WalletActivityTab({
                               target="_blank"
                               rel="noopener noreferrer"
                               aria-label={t("View on Solscan")}
-                              title={t("View on Solscan")}
+                              data-tooltip={t("View on Solscan")}
+                              data-tooltip-align="right"
                             >
                               <ExternalLink size={12} aria-hidden="true" />
                             </a>
@@ -535,7 +537,7 @@ export function WalletActivityTab({
                           <button
                             type="button"
                             className="wt-btn-soft f-mono"
-                            title={tx.signature}
+                            data-tooltip={tx.signature}
                             onClick={() => void copySignature(tx.signature)}
                           >
                             <span>{shortAddress(tx.signature, 4, 4)}</span>
@@ -554,7 +556,8 @@ export function WalletActivityTab({
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={t("View on Solscan")}
-                            title={t("View on Solscan")}
+                            data-tooltip={t("View on Solscan")}
+                            data-tooltip-align="right"
                           >
                             <ExternalLink size={12} aria-hidden="true" />
                           </a>

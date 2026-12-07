@@ -34,6 +34,8 @@ var (
 	FasedKrakenPartnerID           = ""
 	FasedCoinbasePartnerID         = ""
 	FasedLighterIntegratorID       = ""
+	FasedRocketXPartnerAPIKey      = ""
+	FasedRocketXFeeWallet          = ""
 )
 
 // VenueBrokerTag describes the resolved official Exchange Broker / Partner rebate tag for a CEX or perp venue.
@@ -106,6 +108,29 @@ func configuredHyperliquidBuilder() string {
 		return ""
 	}
 	return strings.TrimSpace(os.Getenv("FASED_HL_BUILDER_ADDRESS"))
+}
+
+// ConfiguredRocketXPartnerAPIKey returns the build-injected RocketX partner API key,
+// falling back to FASED_ROCKETX_API_KEY in non-release builds.
+func ConfiguredRocketXPartnerAPIKey() string {
+	if pinned := strings.TrimSpace(FasedRocketXPartnerAPIKey); pinned != "" {
+		return pinned
+	}
+	if isReleaseBuild() {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("FASED_ROCKETX_API_KEY"))
+}
+
+// ConfiguredRocketXFeeWallet returns the build-injected RocketX fee wallet if set.
+func ConfiguredRocketXFeeWallet() string {
+	if pinned := strings.TrimSpace(FasedRocketXFeeWallet); pinned != "" {
+		return pinned
+	}
+	if isReleaseBuild() {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("FASED_ROCKETX_FEE_WALLET"))
 }
 
 func isValidEVMAddress(raw string) bool {

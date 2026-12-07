@@ -152,6 +152,22 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 					return
 				}
 				writeJSON(w, 200, map[string]any{"wallet": rec})
+			case http.MethodPatch:
+				if !h.v2Mutation(w, r, token, true) {
+					return
+				}
+				var in struct {
+					Name string `json:"name"`
+				}
+				if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+					return
+				}
+				rec, err := svc.RenameEVMWallet(ctx, id, in.Name, "owner")
+				if err != nil {
+					writeCustodyError(w, err)
+					return
+				}
+				writeJSON(w, 200, map[string]any{"wallet": rec})
 			case http.MethodDelete:
 				if !h.v2Mutation(w, r, token, true) {
 					return

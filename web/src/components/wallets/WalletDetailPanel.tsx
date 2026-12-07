@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowLeftRight,
-  ArrowRight,
   ArrowUpRight,
   Check,
   Copy,
@@ -10,9 +9,9 @@ import {
   Globe2,
   KeyRound,
   LockKeyhole,
-  Pickaxe,
+  Pencil,
   RefreshCw,
-  TrendingUp,
+  X,
   Zap,
 } from "../../icons";
 import { handoffTaskDraftToTasks } from "../../tasks";
@@ -40,16 +39,15 @@ import { WalletOverviewTab, type MiningDraft } from "./WalletOverviewTab";
 import { WalletPortfolioTab } from "./WalletPortfolioTab";
 import {
   custodyLabel,
+  formatReadableAmount,
   formatSolFromLamports,
   formatUsdValue,
-  isMiningWalletReady,
   isPublicSolanaRpc,
-  isTradingWalletReady,
-  roleLabel,
   rpcProviderLabel,
   shortAddress,
   walletStatusBadge,
 } from "./wallet-helpers";
+import { WalletRoleIcon } from "./WalletRoleIcon";
 
 export function WalletDetailPanel({
   selected,
@@ -95,6 +93,7 @@ export function WalletDetailPanel({
   onFetchSwapQuote,
   onPrepareSwap,
   onCheckStatus,
+  onRenameWallet,
   onNavigate,
   onHandoffTradeToken,
 }: {
@@ -155,6 +154,7 @@ export function WalletDetailPanel({
     slippageBps: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
   onCheckStatus: (entry: LedgerEntry) => Promise<void>;
+  onRenameWallet?: (id: string, name: string) => Promise<void>;
   onNavigate: (dest: "mine" | "trade") => void;
   onHandoffTradeToken: (mint: string, symbol: string) => void;
 }) {
@@ -162,6 +162,9 @@ export function WalletDetailPanel({
   const [swapSeedMint, setSwapSeedMint] = useState("");
   const [swapReview, setSwapReview] = useState<WalletReview | null>(null);
   const [swapError, setSwapError] = useState("");
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(selected.name);
+  const [renaming, setRenaming] = useState(false);
   const [isWideDesktop, setIsWideDesktop] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(min-width: 1200px)").matches
@@ -172,7 +175,9 @@ export function WalletDetailPanel({
     setSwapReview(null);
     setSwapError("");
     setSwapSeedMint("");
-  }, [selected.id]);
+    setEditingName(false);
+    setNameDraft(selected.name);
+  }, [selected.id, selected.name]);
 
   useEffect(() => {
     if (
@@ -203,14 +208,33 @@ export function WalletDetailPanel({
     selected.role !== "watch" &&
     !selected.policy.frozen &&
     !selected.policy.archived;
-  const statusBadge = walletStatusBadge(selected, vaultLocked);
-  const miningReady =
-    selected.role === "mining" && isMiningWalletReady(selected);
-  const tradingReady =
-    (selected.role === "trading" || selected.role === "agent") &&
-    isTradingWalletReady(selected);
+  const statusBadge = walletStatusBadge(selected, vaultLocked, {
+    balance: selBalance,
+  });
   const isPublicRpc = isPublicSolanaRpc(selected.rpc.host);
   const rpcHoverTitle = `${rpcProviderLabel(selected.rpc.host)} · ${selected.rpc.cluster}${selBalance?.latencyMs ? ` · ${selBalance.latencyMs}ms` : ""}${isPublicRpc ? ` · ${t("Public RPC (rate-limited)")}` : ""}`;
+
+  async function handleSaveRename() {
+    if (!onRenameWallet) {
+      setEditingName(false);
+      return;
+    }
+    const clean = nameDraft.trim();
+    if (!clean || clean === selected.name) {
+      setNameDraft(selected.name);
+      setEditingName(false);
+      return;
+    }
+    setRenaming(true);
+    try {
+      await onRenameWallet(selected.id, clean);
+      setEditingName(false);
+    } catch {
+      // error banner already shown by workspace
+    } finally {
+      setRenaming(false);
+    }
+  }
 
   function focusInspectorOrSafety() {
     if (isWideDesktop) {
@@ -273,13 +297,81 @@ export function WalletDetailPanel({
         <div className="wt-wpanel wt-whero">
           <div className="wt-whero-top">
             <div className="wt-whero-id">
-              <h2>{selected.name}</h2>
+              {editingName ? (
+                <div className="wt-rename-inline">
+                  <input
+                    className="wt-rename-input"
+                    aria-label={t("Wallet name")}
+                    value={nameDraft}
+                    disabled={renaming}
+                    autoFocus
+                    maxLength={64}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSaveRename();
+                      } else if (e.key === "Escape") {
+                        setNameDraft(selected.name);
+                        setEditingName(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={t("Save name")}
+                    data-tooltip={t("Save")}
+                    disabled={renaming || !nameDraft.trim()}
+                    onClick={() => void handleSaveRename()}
+                  >
+                    <Check size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={t("Cancel")}
+                    data-tooltip={t("Cancel")}
+                    disabled={renaming}
+                    onClick={() => {
+                      setNameDraft(selected.name);
+                      setEditingName(false);
+                    }}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <h2>{selected.name}</h2>
+                  {onRenameWallet && (
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      aria-label={t("Rename wallet")}
+                      data-tooltip={t("Rename wallet")}
+                      disabled={busy}
+                      onClick={() => {
+                        setNameDraft(selected.name);
+                        setEditingName(true);
+                      }}
+                    >
+                      <Pencil size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </>
+              )}
+              <WalletRoleIcon
+                role={selected.role}
+                custody={selected.custody}
+                t={t}
+              />
               <span
-                className={`wt-role-pill${selected.policy.frozen ? " is-frozen" : selected.role === "vault" ? " is-vault" : selected.role === "agent" ? " is-agent" : selected.role === "mining" ? " is-mining" : ""}`}
+                className={`wt-wstatus-pill is-${statusBadge.tone}`}
+                data-tooltip={
+                  statusBadge.reason ? t(statusBadge.reason) : undefined
+                }
               >
-                {t(roleLabel(selected.role))}
-              </span>
-              <span className={`wt-wstatus-pill is-${statusBadge.tone}`}>
                 {t(statusBadge.label)}
               </span>
               {selected.custody !== "native_signer" && (
@@ -290,35 +382,11 @@ export function WalletDetailPanel({
             </div>
 
             <div className="wt-whero-actions">
-              {miningReady && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  title={`${t("WEN Mining")} · ${t("Ready to mine")} · ${formatSolFromLamports(selected.policy.mining?.maxSolPerRoundLamports) || "0.5"} SOL/rd · ${formatSolFromLamports(selected.policy.mining?.maxDailySolLamports) || "5"} SOL/d`}
-                  onClick={() => onNavigate("mine")}
-                >
-                  <Pickaxe size={12} aria-hidden="true" />
-                  <span>{t("Open Mine")}</span>
-                  <ArrowRight size={12} aria-hidden="true" />
-                </button>
-              )}
-              {tradingReady && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  title={`${t("Trading & Agents")} · ${t("Ready to trade")}`}
-                  onClick={() => onNavigate("trade")}
-                >
-                  <TrendingUp size={12} aria-hidden="true" />
-                  <span>{t("Open Trade")}</span>
-                  <ArrowRight size={12} aria-hidden="true" />
-                </button>
-              )}
               <button
                 type="button"
                 className="f-icon-btn wt-rpc-icon-btn"
                 aria-label={`${t("RPC")}: ${rpcProviderLabel(selected.rpc.host)}`}
-                title={rpcHoverTitle}
+                data-tooltip={rpcHoverTitle}
                 onClick={focusInspectorOrSafety}
               >
                 <Globe2 size={14} aria-hidden="true" />
@@ -331,7 +399,7 @@ export function WalletDetailPanel({
                 type="button"
                 className="f-icon-btn"
                 aria-label={t("Refresh balance")}
-                title={t("Refresh balance")}
+                data-tooltip={t("Refresh balance")}
                 disabled={busy}
                 onClick={() => void onRefreshBalance(selected)}
               >
@@ -342,7 +410,7 @@ export function WalletDetailPanel({
                   type="button"
                   className="f-icon-btn"
                   aria-label={t("Automate in Tasks")}
-                  title={t("Automate in Tasks")}
+                  data-tooltip={t("Automate in Tasks")}
                   onClick={() =>
                     handoffTaskDraftToTasks({
                       name: `${selected.name} ${selected.role === "mining" ? t("Mining") : t("Strategy")}`,
@@ -372,7 +440,7 @@ export function WalletDetailPanel({
                   type="button"
                   className="f-icon-btn"
                   aria-label={t("Encrypted backup")}
-                  title={t("Encrypted backup")}
+                  data-tooltip={t("Encrypted backup")}
                   disabled={busy}
                   onClick={onOpenBackup}
                 >
@@ -384,7 +452,7 @@ export function WalletDetailPanel({
                   type="button"
                   className="f-icon-btn"
                   aria-label={t("Export Private Key")}
-                  title={t("Export Private Key")}
+                  data-tooltip={t("Export Private Key")}
                   disabled={busy}
                   onClick={onOpenExportKey}
                 >
@@ -397,9 +465,10 @@ export function WalletDetailPanel({
                 aria-label={t(
                   selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
                 )}
-                title={t(
+                data-tooltip={t(
                   selected.policy.frozen ? "Unfreeze wallet" : "Freeze wallet",
                 )}
+                data-tooltip-align="right"
                 disabled={busy}
                 onClick={() => void onToggleFreeze()}
               >
@@ -411,8 +480,15 @@ export function WalletDetailPanel({
           <div className="wt-whero-mid">
             <div className="wt-whero-bal">
               <div className="wt-whero-bal-line">
-                <strong className="f-mono">
-                  {selBalance ? `${selBalance.sol} SOL` : "— SOL"}
+                <strong
+                  className="f-mono"
+                  data-tooltip={
+                    selBalance ? `${selBalance.sol} SOL` : undefined
+                  }
+                >
+                  {selBalance
+                    ? `${formatReadableAmount(selBalance.sol)} SOL`
+                    : "— SOL"}
                 </strong>
                 {selBalance?.totalUsd ? (
                   <span className="wt-whero-usd f-mono">
@@ -423,7 +499,7 @@ export function WalletDetailPanel({
               <button
                 type="button"
                 className="wt-waddr-btn f-mono"
-                title={selected.publicKey}
+                data-tooltip={selected.publicKey}
                 onClick={() => void onCopyAddress()}
               >
                 <span>{shortAddress(selected.publicKey, 8, 8)}</span>
@@ -534,18 +610,16 @@ export function WalletDetailPanel({
               </div>
               <span
                 className="f-pill f-mono"
-                title={t(
-                  "Fased Swap fee: 0.20% standard · 0.10% WENSAT staker · 0% FCODE Pro",
-                )}
+                data-tooltip={t("Swap fee")}
+                data-tooltip-align="right"
               >
-                {selected.rpc.cluster === "devnet"
-                  ? "0% · Devnet"
-                  : t("0.20% Swap fee")}
+                {selected.rpc.cluster === "devnet" ? "0%" : "0.20%"}
               </span>
             </div>
             {swapError && <div className="wt-notice-err">{swapError}</div>}
             <SolanaSwapComposer
               walletId={selected.id}
+              cluster={selected.rpc.cluster}
               balance={selBalance}
               minReserveLamports={selected.policy.minReserveLamports}
               initialInputMint={
