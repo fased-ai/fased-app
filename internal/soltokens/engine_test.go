@@ -155,9 +155,14 @@ func TestEngineSearchEnrichAndCSPSafeIconProxy(t *testing.T) {
 		t.Fatalf("expected safe monogram SVG fallback without script tag, err=%v ct=%q body=%s", err, svgCT, string(svgBytes))
 	}
 
-	// 5. Pinned token without hardcoded RemoteLogoURI dynamically resolves its icon via Jupiter metadata!
-	wifBytes, wifCT, err := eng.GetTokenIcon(ctx, "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm")
+	// 5. Pinned token without hardcoded RemoteLogoURI dynamically resolves its icon via Jupiter metadata
+	// AND getMetaFast merges SQLite remote_logo_uri onto pinned metadata without shadowing!
+	wifMint := "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"
+	wifBytes, wifCT, err := eng.GetTokenIcon(ctx, wifMint)
 	if err != nil || wifCT != "image/png" || !bytes.Equal(wifBytes, validPNG) {
 		t.Fatalf("expected dynamic Jupiter metadata PNG icon for WIF, err=%v ct=%q len=%d", err, wifCT, len(wifBytes))
+	}
+	if mergedMeta, ok := eng.getMetaFast(ctx, wifMint); !ok || mergedMeta.RemoteLogoURI == "" {
+		t.Fatalf("expected getMetaFast to merge persisted RemoteLogoURI onto pinned token, got %+v", mergedMeta)
 	}
 }

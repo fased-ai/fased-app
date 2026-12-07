@@ -69,12 +69,41 @@ type StepUpRunner = (
 ) => Promise<boolean>;
 
 const PUBLIC_EVM_RPC_PRESETS = [
-  { label: "Ethereum", url: "https://ethereum-rpc.publicnode.com" },
-  { label: "Arbitrum", url: "https://arb1.arbitrum.io/rpc" },
-  { label: "Base", url: "https://mainnet.base.org" },
-  { label: "Optimism", url: "https://mainnet.optimism.io" },
-  { label: "Polygon", url: "https://polygon-bor-rpc.publicnode.com" },
+  {
+    chainId: 1,
+    label: "Ethereum (L1)",
+    nativeSymbol: "ETH",
+    url: "https://ethereum-rpc.publicnode.com",
+  },
+  {
+    chainId: 42161,
+    label: "Arbitrum One (L2)",
+    nativeSymbol: "ETH",
+    url: "https://arb1.arbitrum.io/rpc",
+  },
+  {
+    chainId: 8453,
+    label: "Base (L2)",
+    nativeSymbol: "ETH",
+    url: "https://mainnet.base.org",
+  },
+  {
+    chainId: 10,
+    label: "Optimism (L2)",
+    nativeSymbol: "ETH",
+    url: "https://mainnet.optimism.io",
+  },
+  {
+    chainId: 137,
+    label: "Polygon (L2)",
+    nativeSymbol: "POL",
+    url: "https://polygon-bor-rpc.publicnode.com",
+  },
 ] as const;
+
+function evmNativeSymbol(chainId: number): string {
+  return chainId === 137 ? "POL" : "ETH";
+}
 
 function evmApprovalLabel(
   mode: EVMApprovalMode,
@@ -458,6 +487,7 @@ export function EvmWalletsPanel({
 
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
+  const [sendChainId, setSendChainId] = useState(1);
   const [sendTo, setSendTo] = useState("");
   const [sendAmount, setSendAmount] = useState("");
   const [sendTokenContract, setSendTokenContract] = useState("");
@@ -810,14 +840,18 @@ export function EvmWalletsPanel({
         selected.id,
         async (stepUpToken) => {
           const isToken = Boolean(sendTokenContract.trim());
+          const nativeSym = evmNativeSymbol(sendChainId);
           const res = await sendEVMTransfer(
             core,
             selected.id,
             {
+              chainId: sendChainId,
               to: sendTo.trim(),
               amountEth: sendAmount.trim(),
               tokenContract: isToken ? sendTokenContract.trim() : undefined,
-              tokenSymbol: isToken ? sendTokenSymbol.trim() || "ERC20" : "ETH",
+              tokenSymbol: isToken
+                ? sendTokenSymbol.trim() || "ERC20"
+                : nativeSym,
               decimals: isToken ? Number(sendDecimals) || 18 : 18,
             },
             stepUpToken,
@@ -836,10 +870,16 @@ export function EvmWalletsPanel({
         undefined,
         [
           { label: t("From"), value: selected.name },
+          {
+            label: t("Network"),
+            value:
+              PUBLIC_EVM_RPC_PRESETS.find((c) => c.chainId === sendChainId)
+                ?.label || `Chain ${sendChainId}`,
+          },
           { label: t("To"), value: sendTo.trim(), mono: true },
           {
             label: t("Amount"),
-            value: `${sendAmount.trim()} ${sendTokenContract.trim() ? sendTokenSymbol : "ETH"}`,
+            value: `${sendAmount.trim()} ${sendTokenContract.trim() ? sendTokenSymbol : evmNativeSymbol(sendChainId)}`,
           },
         ],
       );
@@ -1795,8 +1835,10 @@ export function EvmWalletsPanel({
                           className="wt-btn-soft"
                           disabled={!selected.rpc.configured}
                           onClick={() => {
+                            const cid = selected.rpc.chainId || 1;
+                            setSendChainId(cid);
                             setSendTokenContract("");
-                            setSendTokenSymbol("ETH");
+                            setSendTokenSymbol(evmNativeSymbol(cid));
                             setSendDecimals("18");
                             setSendOpen(true);
                           }}
@@ -2092,8 +2134,10 @@ export function EvmWalletsPanel({
                                 data-tooltip-align="right"
                                 aria-label={t("Send ETH")}
                                 onClick={() => {
+                                  const cid = selected.rpc.chainId || 1;
+                                  setSendChainId(cid);
                                   setSendTokenContract("");
-                                  setSendTokenSymbol("ETH");
+                                  setSendTokenSymbol(evmNativeSymbol(cid));
                                   setSendDecimals("18");
                                   setSendOpen(true);
                                 }}
@@ -2166,6 +2210,7 @@ export function EvmWalletsPanel({
                                   data-tooltip-align="right"
                                   aria-label={`${t("Send")} ${tok.symbol}`}
                                   onClick={() => {
+                                    setSendChainId(selected.rpc.chainId || 1);
                                     setSendTokenContract(tok.contract);
                                     setSendTokenSymbol(tok.symbol);
                                     setSendDecimals(String(tok.decimals));
@@ -2494,6 +2539,69 @@ export function EvmWalletsPanel({
             className="wt-form-stack"
             onSubmit={(e) => void handleSendSubmit(e)}
           >
+            <div className="wt-field">
+              <div className="wt-field-help-head">
+                <label htmlFor="evm-send-chain">{t("Network")}</label>
+                <span
+                  className="wt-help-tip"
+                  data-tooltip={t(
+                    "Same 0x wallet address works on Ethereum L1 and L2 rollups (Arbitrum, Base, Optimism, Polygon). Balances and ERC-20 contracts are specific to the selected network.",
+                  )}
+                >
+                  <CircleHelp size={13} aria-hidden="true" />
+                </span>
+              </div>
+              <select
+                id="evm-send-chain"
+                className="wt-wallet-select"
+                aria-label={t("Network")}
+                value={String(sendChainId)}
+                onChange={(e) => {
+                  const nextCid = Number(e.target.value) || 1;
+                  setSendChainId(nextCid);
+                  setSendTokenContract("");
+                  setSendTokenSymbol(evmNativeSymbol(nextCid));
+                  setSendDecimals("18");
+                }}
+              >
+                {PUBLIC_EVM_RPC_PRESETS.map((c) => (
+                  <option key={c.chainId} value={String(c.chainId)}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="wt-preset-chips">
+              <button
+                type="button"
+                aria-pressed={!sendTokenContract.trim()}
+                onClick={() => {
+                  setSendTokenContract("");
+                  setSendTokenSymbol(evmNativeSymbol(sendChainId));
+                  setSendDecimals("18");
+                }}
+              >
+                {evmNativeSymbol(sendChainId)}
+              </button>
+              {(EVM_CHAIN_TOKENS[sendChainId] ?? []).map((tok) => (
+                <button
+                  key={`${sendChainId}-${tok.address}`}
+                  type="button"
+                  aria-pressed={
+                    sendTokenContract.trim().toLowerCase() ===
+                    tok.address.toLowerCase()
+                  }
+                  onClick={() => {
+                    setSendTokenContract(tok.address);
+                    setSendTokenSymbol(tok.symbol);
+                    setSendDecimals(String(tok.decimals));
+                  }}
+                >
+                  {tok.symbol}
+                </button>
+              ))}
+            </div>
             <label className="wt-field">
               <span>{t("To (@wallet:handle or 0x address)")}</span>
               <input

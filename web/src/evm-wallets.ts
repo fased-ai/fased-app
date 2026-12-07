@@ -202,6 +202,7 @@ export async function sendEVMTransfer(
   core: CoreRequestOnly,
   walletId: string,
   req: {
+    chainId?: number;
     to: string;
     amountEth?: string;
     tokenContract?: string;

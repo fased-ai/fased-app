@@ -564,8 +564,12 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				return
 			}
 			var in struct {
-				ProjectID string `json:"projectId"`
-				APIKey    string `json:"apiKey"`
+				Action       string `json:"action"`
+				ID           string `json:"id"`
+				Label        string `json:"label"`
+				ProjectID    string `json:"projectId"`
+				APIKey       string `json:"apiKey"`
+				LowCreditPct int    `json:"lowCreditPct"`
 			}
 			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
 				return
@@ -574,7 +578,20 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			if !ok {
 				return
 			}
-			if err := h.store.SaveHeliusAdminCredentials(in.ProjectID, in.APIKey); err != nil {
+			var err error
+			switch strings.TrimSpace(in.Action) {
+			case "delete":
+				err = h.store.DeleteHeliusProject(in.ID)
+			case "clear":
+				err = h.store.ClearHeliusProjects()
+			default:
+				if strings.TrimSpace(in.ProjectID) == "" && strings.TrimSpace(in.Action) == "" {
+					err = h.store.ClearHeliusProjects()
+				} else {
+					err = h.store.UpsertHeliusProject(in.ID, in.Label, in.ProjectID, in.APIKey, in.LowCreditPct)
+				}
+			}
+			if err != nil {
 				writeError(w, 400, err.Error())
 				return
 			}

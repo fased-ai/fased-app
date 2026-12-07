@@ -249,6 +249,29 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 		t.Fatalf("unexpected EIP-712 sig: %+v", sigRes)
 	}
 
+	// 6. Multi-chain L1/L2 public RPC lookup + chainId mismatch guard on SendEVMTransfer.
+	for _, cid := range []uint64{1, 42161, 8453, 10, 137} {
+		if u, name, ok := publicEVMRPCByChainID(cid); !ok || u == "" || name == "" {
+			t.Fatalf("expected public L1/L2 RPC preset for chainId=%d", cid)
+		}
+	}
+	if _, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
+		ChainID:   999999,
+		To:        vaultW.Handle,
+		AmountEth: "0.01",
+	}, "owner"); err == nil || !strings.Contains(err.Error(), "unsupported target EVM chainId") {
+		t.Fatalf("expected unsupported chainId error, got %v", err)
+	}
+	// When mock RPC returns Arbitrum 42161 matching wallet RPC ChainID 42161, send succeeds:
+	matchedEntry, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
+		ChainID:   42161,
+		To:        vaultW.Handle,
+		AmountEth: "0.01",
+	}, "owner")
+	if err != nil || matchedEntry.ChainID != 42161 {
+		t.Fatalf("expected Arbitrum chainId 42161 send to succeed, err=%v entry=%+v", err, matchedEntry)
+	}
+
 	// 6. Encrypted recovery archive & restore + local owner socket raw key export gate
 	archive, fp, err := svc.ExportEVMEncryptedRecovery(ctx, trader.ID, "BackupPassphrase!2026", "owner")
 	if err != nil || fp == "" {

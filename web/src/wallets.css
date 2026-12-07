@@ -2940,3 +2940,59 @@
 .wt-wtable .is-down {
   color: var(--wt-danger);
 }
+
+.wt-helius-card {
+  display: grid;
+  gap: 12px;
+}
+
+.wt-helius-project-list {
+  display: grid;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wt-border);
+}
+
+.wt-helius-project-row {
+  display: grid;
+  gap: 6px;
+}
+
+.wt-helius-project-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wt-helius-project-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wt-helius-credits-left {
+  font-size: 12px;
+  color: var(--wt-ink);
+}
+
+.wt-helius-modal-list {
+  display: grid;
+  gap: 8px;
+}
+
+.wt-helius-modal-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md, 8px);
+  background: var(--wt-raised);
+}
+
+.wt-wusage-fill.is-low {
+  background: var(--wt-danger);
+}

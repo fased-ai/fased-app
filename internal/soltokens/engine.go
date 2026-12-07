@@ -87,15 +87,24 @@ type Config struct {
 
 // Engine manages 3-layer Solana token metadata, search, pricing, and CSP-safe icon proxying.
 type Engine struct {
-	cfg        Config
-	db         *sql.DB
-	iconDir    string
-	httpClient *http.Client
-	iconClient *http.Client
-	mu         sync.RWMutex
-	pinned     map[string]TokenMeta
-	pinnedList []TokenMeta
-	negMeta    map[string]int64 // mint -> unix expiry for bare/Devnet mints without metadata (15m TTL)
+	cfg          Config
+	db           *sql.DB
+	iconDir      string
+	httpClient   *http.Client
+	iconClient   *http.Client
+	mu           sync.RWMutex
+	iconMu       sync.Mutex
+	iconInflight map[string]*iconCall
+	pinned       map[string]TokenMeta
+	pinnedList   []TokenMeta
+	negMeta      map[string]int64 // mint -> unix expiry for bare/Devnet mints without metadata (15m TTL)
+}
+
+type iconCall struct {
+	done chan struct{}
+	data []byte
+	ct   string
+	err  error
 }
 
 // ProxyIconPath returns the canonical same-origin icon proxy URL for a mint.
@@ -145,7 +154,6 @@ func buildPinnedTokens() (map[string]TokenMeta, []TokenMeta) {
 			Name:                    "Tether USD",
 			Decimals:                6,
 			TokenProgram:            "spl",
-			RemoteLogoURI:           "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB/logo.png",
 			PriceUSD:                1.0,
 			Verified:                boolPtr(true),
 			OrganicScore:            floatPtr(99),
@@ -602,11 +610,9 @@ ON CONFLICT(mint) DO UPDATE SET
 }
 
 func (e *Engine) getMetaFast(ctx context.Context, mint string) (TokenMeta, bool) {
-	if p, ok := e.pinned[mint]; ok {
-		return p, true
-	}
+	pinnedMeta, isPinned := e.pinned[mint]
 	if e.db == nil {
-		return TokenMeta{}, false
+		return pinnedMeta, isPinned
 	}
 	e.mu.RLock()
 	row := e.db.QueryRowContext(ctx, `
@@ -618,7 +624,17 @@ FROM token_meta WHERE mint = ?`, mint)
 	m, err := scanTokenMetaRow(row)
 	e.mu.RUnlock()
 	if err != nil {
-		return TokenMeta{}, false
+		return pinnedMeta, isPinned
+	}
+	if isPinned {
+		// Merge dynamically resolved remote_logo_uri & live stats from SQLite onto pinned token defaults.
+		if pinnedMeta.RemoteLogoURI == "" && m.RemoteLogoURI != "" {
+			pinnedMeta.RemoteLogoURI = m.RemoteLogoURI
+		}
+		if pinnedMeta.PriceUSD <= 0 && m.PriceUSD > 0 {
+			pinnedMeta.PriceUSD = m.PriceUSD
+		}
+		return pinnedMeta, true
 	}
 	if m.LogoURI == "" {
 		m.LogoURI = ProxyIconPath(m.Mint)
@@ -728,6 +744,89 @@ func (e *Engine) lookupJupiterIconURL(ctx context.Context, mint string) string {
 		}
 	}
 	return NormalizeIconURL(hits[0].RemoteLogoURI)
+}
+
+func (e *Engine) batchResolveMissingIcons(ctx context.Context, list []TokenMeta) {
+	if e == nil || e.cfg.FixtureMode || len(list) == 0 {
+		return
+	}
+	var need []string
+	seen := make(map[string]bool)
+	for _, it := range list {
+		mint := strings.TrimSpace(it.Mint)
+		if mint == "" || mint == onchain.SOL || seen[mint] || strings.HasPrefix(it.LogoURI, "/wen/") {
+			continue
+		}
+		if _, _, cached := e.readCachedIcon(mint); cached {
+			continue
+		}
+		if meta, ok := e.getMetaFast(ctx, mint); ok && meta.RemoteLogoURI != "" {
+			continue
+		}
+		seen[mint] = true
+		need = append(need, mint)
+		if len(need) >= 50 {
+			break
+		}
+	}
+	if len(need) == 0 {
+		return
+	}
+	_, _ = e.fetchJupiterTokensV2(ctx, strings.Join(need, ","))
+}
+
+func (e *Engine) lookupDexScreenerIconURL(ctx context.Context, mint string) string {
+	if e == nil || e.cfg.FixtureMode || strings.TrimSpace(mint) == "" {
+		return ""
+	}
+	u := "https://api.dexscreener.com/latest/dex/tokens/" + url.PathEscape(strings.TrimSpace(mint))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamRespBytes))
+	_ = resp.Body.Close()
+	if rErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	var doc struct {
+		Pairs []struct {
+			BaseToken struct {
+				Address string `json:"address"`
+				Name    string `json:"name"`
+				Symbol  string `json:"symbol"`
+			} `json:"baseToken"`
+			Info struct {
+				ImageURL string `json:"imageUrl"`
+			} `json:"info"`
+		} `json:"pairs"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Pairs) == 0 {
+		return ""
+	}
+	for _, p := range doc.Pairs {
+		if !strings.EqualFold(p.BaseToken.Address, mint) {
+			continue
+		}
+		if img := NormalizeIconURL(p.Info.ImageURL); img != "" {
+			e.upsertMeta(ctx, TokenMeta{
+				Mint:          mint,
+				Symbol:        strings.TrimSpace(p.BaseToken.Symbol),
+				Name:          strings.TrimSpace(p.BaseToken.Name),
+				LogoURI:       ProxyIconPath(mint),
+				RemoteLogoURI: img,
+				Source:        "dexscreener",
+				UpdatedAt:     e.cfg.Now().Unix(),
+			})
+			return img
+		}
+	}
+	return ""
 }
 
 func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]TokenMeta, error) {
@@ -844,6 +943,9 @@ func (e *Engine) Search(ctx context.Context, query string, limit int) []TokenMet
 	byMint := make(map[string]TokenMeta)
 	// 1. Always start with pinned tokens matching query (or default popular list if query is empty).
 	for _, p := range e.pinnedList {
+		if qLower == "" && p.Mint == onchain.WENMiningDevnetBTCMint {
+			continue
+		}
 		if qLower == "" ||
 			strings.Contains(strings.ToLower(p.Symbol), qLower) ||
 			strings.Contains(strings.ToLower(p.Name), qLower) ||
@@ -935,6 +1037,7 @@ LIMIT 25`, "%"+qLower+"%", "%"+qLower+"%", q)
 	if len(results) > limit {
 		results = results[:limit]
 	}
+	e.batchResolveMissingIcons(ctx, results)
 	return results
 }
 
