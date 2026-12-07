@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowLeftRight,
+  ArrowRight,
   ArrowUpRight,
   Check,
   Copy,
@@ -9,10 +10,13 @@ import {
   Globe2,
   KeyRound,
   LockKeyhole,
+  Pickaxe,
   RefreshCw,
+  TrendingUp,
 } from "../../icons";
 import type {
   AuditEntry,
+  JupiterSwapQuoteResponse,
   LedgerEntry,
   OnchainTxRecord,
   SolanaWallet,
@@ -24,15 +28,21 @@ import type {
   WalletReview,
   WalletRPCStatus,
 } from "../../wallets";
+import { SimulationDiffCard } from "./SimulationDiffCard";
+import { SolanaSwapComposer } from "./SolanaSwapComposer";
 import type { SendSwapMode } from "./SendSwapModal";
 import type { WalletDetailTab } from "./useWalletActions";
 import { WalletActivityTab } from "./WalletActivityTab";
 import { WalletLimitsTab } from "./WalletLimitsTab";
 import { WalletOverviewTab, type MiningDraft } from "./WalletOverviewTab";
+import { WalletPortfolioTab } from "./WalletPortfolioTab";
 import {
   custodyLabel,
   formatSolFromLamports,
   formatUsdValue,
+  isMiningWalletReady,
+  isPublicSolanaRpc,
+  isTradingWalletReady,
   roleLabel,
   rpcProviderLabel,
   shortAddress,
@@ -80,6 +90,8 @@ export function WalletDetailPanel({
   onUnarchiveWallet,
   onDeleteWallet,
   onExecuteReview,
+  onFetchSwapQuote,
+  onPrepareSwap,
   onCheckStatus,
   onNavigate,
   onHandoffTradeToken,
@@ -128,16 +140,37 @@ export function WalletDetailPanel({
   onUnarchiveWallet?: (target: SolanaWallet) => Promise<boolean>;
   onDeleteWallet: (ackFundedDelete?: boolean) => Promise<void>;
   onExecuteReview: (rv: WalletReview) => Promise<boolean>;
+  onFetchSwapQuote?: (req: {
+    inputMint: string;
+    outputMint: string;
+    amountHuman: string;
+    slippageBps: number;
+  }) => Promise<JupiterSwapQuoteResponse | null>;
+  onPrepareSwap?: (req: {
+    inputMint: string;
+    outputMint: string;
+    amountHuman: string;
+    slippageBps: number;
+  }) => Promise<JupiterSwapQuoteResponse | null>;
   onCheckStatus: (entry: LedgerEntry) => Promise<void>;
   onNavigate: (dest: "mine" | "trade") => void;
   onHandoffTradeToken: (mint: string, symbol: string) => void;
 }) {
   const inspectorRef = useRef<HTMLElement>(null);
+  const [swapSeedMint, setSwapSeedMint] = useState("");
+  const [swapReview, setSwapReview] = useState<WalletReview | null>(null);
+  const [swapError, setSwapError] = useState("");
   const [isWideDesktop, setIsWideDesktop] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(min-width: 1200px)").matches
       : true,
   );
+
+  useEffect(() => {
+    setSwapReview(null);
+    setSwapError("");
+    setSwapSeedMint("");
+  }, [selected.id]);
 
   useEffect(() => {
     if (
@@ -169,6 +202,13 @@ export function WalletDetailPanel({
     !selected.policy.frozen &&
     !selected.policy.archived;
   const statusBadge = walletStatusBadge(selected, vaultLocked);
+  const miningReady =
+    selected.role === "mining" && isMiningWalletReady(selected);
+  const tradingReady =
+    (selected.role === "trading" || selected.role === "agent") &&
+    isTradingWalletReady(selected);
+  const isPublicRpc = isPublicSolanaRpc(selected.rpc.host);
+  const rpcHoverTitle = `${rpcProviderLabel(selected.rpc.host)} · ${selected.rpc.cluster}${selBalance?.latencyMs ? ` · ${selBalance.latencyMs}ms` : ""}${isPublicRpc ? ` · ${t("Public RPC (rate-limited)")}` : ""}`;
 
   function focusInspectorOrSafety() {
     if (isWideDesktop) {
@@ -211,6 +251,10 @@ export function WalletDetailPanel({
 
   const detailTabs: { id: WalletDetailTab; label: string }[] = [
     { id: "tokens", label: t("Assets") },
+    ...(canSendOrSwap && onFetchSwapQuote && onPrepareSwap
+      ? [{ id: "swap" as const, label: t("Swap") }]
+      : []),
+    { id: "portfolio", label: t("Portfolio") },
     {
       id: "activity",
       label:
@@ -244,17 +288,42 @@ export function WalletDetailPanel({
             </div>
 
             <div className="wt-whero-actions">
+              {miningReady && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  title={`${t("WEN Mining")} · ${t("Ready to mine")} · ${formatSolFromLamports(selected.policy.mining?.maxSolPerRoundLamports) || "0.5"} SOL/rd · ${formatSolFromLamports(selected.policy.mining?.maxDailySolLamports) || "5"} SOL/d`}
+                  onClick={() => onNavigate("mine")}
+                >
+                  <Pickaxe size={12} aria-hidden="true" />
+                  <span>{t("Open Mine")}</span>
+                  <ArrowRight size={12} aria-hidden="true" />
+                </button>
+              )}
+              {tradingReady && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  title={`${t("Trading & Agents")} · ${t("Ready to trade")}`}
+                  onClick={() => onNavigate("trade")}
+                >
+                  <TrendingUp size={12} aria-hidden="true" />
+                  <span>{t("Open Trade")}</span>
+                  <ArrowRight size={12} aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
-                className="wt-btn-soft wt-wrpc-chip"
-                title={selected.rpc.host || t("Change RPC")}
+                className="f-icon-btn wt-rpc-icon-btn"
+                aria-label={`${t("RPC")}: ${rpcProviderLabel(selected.rpc.host)}`}
+                title={rpcHoverTitle}
                 onClick={focusInspectorOrSafety}
               >
-                <Globe2 size={12} aria-hidden="true" />
-                <span>{rpcProviderLabel(selected.rpc.host)}</span>
-                {selBalance?.latencyMs ? (
-                  <span className="f-mono">{`${selBalance.latencyMs}ms`}</span>
-                ) : null}
+                <Globe2 size={14} aria-hidden="true" />
+                <span
+                  className={`wt-rpc-dot ${!selected.rpc.configured ? "is-danger" : isPublicRpc ? "is-warn" : "is-ok"}`}
+                  aria-hidden="true"
+                />
               </button>
               <button
                 type="button"
@@ -411,6 +480,106 @@ export function WalletDetailPanel({
 
         {!isWideDesktop && activeTab === "safety" ? (
           limitsElement
+        ) : activeTab === "swap" &&
+          canSendOrSwap &&
+          onFetchSwapQuote &&
+          onPrepareSwap ? (
+          <section className="wt-wcard" aria-label={t("Swap")}>
+            <div className="wt-wcard-head">
+              <div className="wt-wcard-title">
+                <ArrowLeftRight size={15} aria-hidden="true" />
+                <h3>{t("Swap")}</h3>
+              </div>
+              <span
+                className="f-pill f-mono"
+                title={t(
+                  "Fased Swap fee: 0.20% standard · 0.10% WENSAT staker · 0% FCODE Pro",
+                )}
+              >
+                {selected.rpc.cluster === "devnet"
+                  ? "0% · Devnet"
+                  : t("0.20% Swap fee")}
+              </span>
+            </div>
+            {swapError && <div className="wt-notice-err">{swapError}</div>}
+            <SolanaSwapComposer
+              walletId={selected.id}
+              balance={selBalance}
+              minReserveLamports={selected.policy.minReserveLamports}
+              initialInputMint={
+                swapSeedMint || "So11111111111111111111111111111111111111112"
+              }
+              initialOutputMint={
+                swapSeedMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                  ? "So11111111111111111111111111111111111111112"
+                  : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+              }
+              busy={busy}
+              submitLabel={t("Review swap")}
+              onFetchQuote={(req) =>
+                onFetchSwapQuote({
+                  inputMint: req.inputMint,
+                  outputMint: req.outputMint,
+                  amountHuman: req.amountHuman || "",
+                  slippageBps: req.slippageBps || 50,
+                })
+              }
+              onSubmitSwap={async (req) => {
+                setSwapError("");
+                setSwapReview(null);
+                try {
+                  const res = await onPrepareSwap({
+                    inputMint: req.inputMint,
+                    outputMint: req.outputMint,
+                    amountHuman: req.amountHuman || "",
+                    slippageBps: req.slippageBps || 50,
+                  });
+                  if (res?.review) setSwapReview(res.review);
+                } catch (err) {
+                  setSwapError(
+                    err instanceof Error
+                      ? err.message
+                      : t("Could not prepare swap"),
+                  );
+                }
+              }}
+            />
+            {swapReview && (
+              <div className="wt-review-box">
+                <SimulationDiffCard review={swapReview} t={t} />
+                {swapReview.simulationError && !swapReview.simPreview && (
+                  <div className="wt-notice-err">
+                    {swapReview.simulationError}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="wt-btn-rose"
+                  disabled={busy || !swapReview.simulationOk}
+                  onClick={async () => {
+                    const ok = await onExecuteReview(swapReview);
+                    if (ok) setSwapReview(null);
+                  }}
+                >
+                  {t(
+                    swapReview.custody === "hardware_standard"
+                      ? "Sign on Hardware"
+                      : "Approve & Send",
+                  )}
+                </button>
+              </div>
+            )}
+          </section>
+        ) : activeTab === "portfolio" ? (
+          <WalletPortfolioTab
+            wallet={selected}
+            balance={selBalance}
+            ledger={ledger}
+            history={history}
+            t={t}
+            onOpenSwap={canSendOrSwap ? () => setActiveTab("swap") : undefined}
+            onNavigate={onNavigate}
+          />
         ) : activeTab === "activity" ? (
           <WalletActivityTab
             wallets={wallets}
@@ -444,7 +613,10 @@ export function WalletDetailPanel({
             onQuickSendToken={(mint, decimals) =>
               onOpenSendModal("send", mint, String(decimals))
             }
-            onQuickSwapToken={(mint) => onOpenSendModal("swap", mint, "6")}
+            onQuickSwapToken={(mint) => {
+              setSwapSeedMint(mint);
+              setActiveTab("swap");
+            }}
             onQuickTradeToken={onHandoffTradeToken}
           />
         )}

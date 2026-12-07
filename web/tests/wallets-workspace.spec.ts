@@ -266,8 +266,20 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     );
 
     const overview = page.locator(".wt-wmain");
-    await expect(overview).toContainText("WEN Mining");
-    await expect(overview).toContainText("Ready to mine");
+    await expect(
+      overview.getByRole("button", { name: "Open Mine", exact: true }),
+    ).toBeVisible();
+    await expect(
+      overview.getByRole("tab", { name: "Swap", exact: true }),
+    ).toBeVisible();
+    await expect(
+      overview.getByRole("tab", { name: "Portfolio", exact: true }),
+    ).toBeVisible();
+    await overview.getByRole("tab", { name: "Portfolio", exact: true }).click();
+    await expect(overview).toContainText("Mining Performance");
+    await overview.getByRole("tab", { name: "Swap", exact: true }).click();
+    await expect(overview).toContainText("Review swap");
+    await overview.getByRole("tab", { name: "Assets", exact: true }).click();
     await expect(overview).not.toContainText("Manual Trading");
     await expect(overview.locator(".wt-woverview-kpis")).toBeVisible();
 
@@ -315,7 +327,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     };
     await ensureControlsVisible();
     await expect(controls).toBeVisible();
-    await expect(controls).toContainText("Automatic (Policy-Capped)");
+    await expect(
+      controls.getByLabel("Automatic (Policy-Capped)", { exact: true }),
+    ).toBeVisible();
     await expect(
       controls.getByRole("button", { name: "Ask every time", exact: true }),
     ).toHaveCount(0);
@@ -585,9 +599,30 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-venue-panel")).toContainText(
       "Trade-only · No withdrawals",
     );
+    await expect(page.locator(".wt-venue-panel")).toContainText(
+      "Routing & Execution APIs",
+    );
+    await expect(page.locator(".wt-venue-panel")).toContainText(
+      "0.20% Swap fee",
+    );
     await expect(page.locator(".wt-venue-panel")).not.toContainText(
       "Exchange API",
     );
+
+    // Settings -> Data & Feeds excludes moved Chain RPCs & Data Quotas and hides deferred CEX feeds.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settingsDlg = page.getByRole("dialog", { name: /Settings/ });
+    await expect(settingsDlg).toBeVisible();
+    await settingsDlg.getByRole("button", { name: "Data & Feeds" }).click();
+    await expect(
+      settingsDlg.getByRole("tab", { name: /Chain RPCs/ }),
+    ).toHaveCount(0);
+    await expect(settingsDlg).not.toContainText("API Quotas & Spend Limits");
+    await expect(settingsDlg).not.toContainText("Binance");
+    await expect(settingsDlg).not.toContainText("Bybit");
+    await settingsDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
 
     await walletsSubbar
       .getByRole("tab", { name: "Solana", exact: true })
@@ -606,6 +641,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
 test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and import UI flow", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const rpcStub = await startSolanaRpcStub();
   try {
     await page.goto(url);

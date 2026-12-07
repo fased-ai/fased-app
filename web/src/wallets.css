@@ -1797,3 +1797,260 @@
     min-height: 44px;
   }
 }
+
+/* Wave 1 + Wave 2 Wallets Overhaul Primitives */
+.wt-rpc-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.wt-rpc-rec-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+  text-decoration: none;
+}
+
+.wt-rpc-rec-link:hover {
+  color: var(--wt-text);
+  text-decoration: underline;
+}
+
+.wt-notice-warn {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-warn-bg);
+  color: var(--wt-warn);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.wt-rpc-icon-btn {
+  position: relative;
+}
+
+.wt-rpc-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--wt-muted);
+}
+
+.wt-rpc-dot.is-ok {
+  background: var(--wt-ok);
+}
+
+.wt-rpc-dot.is-warn {
+  background: var(--wt-warn);
+}
+
+.wt-rpc-dot.is-danger {
+  background: var(--wt-danger);
+}
+
+.wt-exec-badge,
+.wt-help-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  cursor: help;
+}
+
+.wt-exec-badge {
+  color: var(--wt-ok);
+}
+
+.wt-quota-section.is-compact {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  background: transparent;
+}
+
+.wt-quota-telemetry {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.wt-quota-bars {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: end;
+  gap: 2px;
+  height: 24px;
+  padding: 2px 4px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-surface);
+}
+
+.wt-quota-bars > i {
+  display: block;
+  min-height: 2px;
+  border-radius: 2px;
+  background: var(--wt-coral);
+}
+
+.wt-quota-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wt-donut-wrap {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+
+.wt-donut-svg-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.wt-donut-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.wt-donut-seg {
+  cursor: pointer;
+  transition: stroke-width 120ms ease;
+}
+
+.wt-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+  padding: 10px;
+}
+
+.wt-donut-center > strong {
+  font-size: 12px;
+  color: var(--wt-text);
+  line-height: 1.15;
+}
+
+.wt-donut-center > span {
+  font-size: 10px;
+  color: var(--wt-muted);
+  line-height: 1.15;
+}
+
+.wt-donut-legend {
+  display: grid;
+  gap: 5px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.wt-donut-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+  color: var(--wt-text-2);
+}
+
+.wt-donut-legend-row.is-active {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+.wt-donut-legend-row > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.wt-donut-name {
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.wt-donut-val {
+  margin-left: auto;
+  color: var(--wt-muted);
+  font-size: 11px;
+}
+
+.wt-act-flow {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+}
+
+.wt-act-flow-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--wt-text-2);
+}
+
+.wt-act-flow-bar {
+  display: flex;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--wt-raised-2);
+}
+
+.wt-act-flow-bar > i.is-in {
+  background: var(--wt-ok);
+}
+
+.wt-act-flow-bar > i.is-out {
+  background: var(--wt-danger);
+}
+
+.wt-port-chart-box {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+}
+
+.wt-port-spark {
+  width: 100%;
+  height: 70px;
+  display: block;
+}
+
+.wt-hl-portfolio {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--wt-border);
+}

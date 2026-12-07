@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  CircleHelp,
   Download,
   KeyRound,
   LockKeyhole,
   ShieldCheck,
   Trash2,
+  Zap,
 } from "../../icons";
 import type {
   ApprovalMode,
@@ -319,17 +321,19 @@ export function WalletLimitsTab({
             <ShieldCheck size={15} aria-hidden="true" />
             <h3>{t("Approval & Limits")}</h3>
           </div>
+          {isMining && (
+            <span
+              className="wt-exec-badge"
+              aria-label={t("Automatic (Policy-Capped)")}
+              title={`${t("Execution")}: ${t("Automatic (Policy-Capped)")}`}
+            >
+              <Zap size={13} aria-hidden="true" />
+            </span>
+          )}
         </div>
 
         <div className="wt-form-stack">
-          {isMining ? (
-            <div className="wt-wstatus-line">
-              <span>{t("Execution")}</span>
-              <span className="wt-wstatus-txt is-ok">
-                {t("Automatic (Policy-Capped)")}
-              </span>
-            </div>
-          ) : (
+          {!isMining && (
             <div className="wt-field">
               <span>{t("Approval mode")}</span>
               <div
@@ -636,8 +640,13 @@ export function WalletLimitsTab({
           )}
 
           <div className="wt-wcard-foot">
-            <span className="wt-wmeta-note">
-              {t("Increasing limits asks for owner confirmation")}
+            <span
+              className="wt-help-icon"
+              role="img"
+              aria-label={t("Increasing limits asks for owner confirmation")}
+              title={t("Increasing limits asks for owner confirmation")}
+            >
+              <CircleHelp size={14} aria-hidden="true" />
             </span>
             <button
               type="button"
@@ -811,8 +820,13 @@ export function WalletLimitsTab({
             )}
 
             <div className="wt-wcard-foot">
-              <span className="wt-wmeta-note">
-                {t("Destination changes require owner confirmation")}
+              <span
+                className="wt-help-icon"
+                role="img"
+                aria-label={t("Destination changes require owner confirmation")}
+                title={t("Destination changes require owner confirmation")}
+              >
+                <CircleHelp size={14} aria-hidden="true" />
               </span>
               <button
                 type="button"

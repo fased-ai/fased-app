@@ -271,8 +271,10 @@ export function WalletModals({
     <>
       {globalRpcOpen && (
         <GlobalRpcModal
+          core={core}
           defaultRpc={defaultRpc}
           busy={busy}
+          runWithStepUp={stepUp.runWithStepUp}
           t={t}
           onSave={onSaveDefaultRpc}
           onClose={() => setGlobalRpcOpen(false)}

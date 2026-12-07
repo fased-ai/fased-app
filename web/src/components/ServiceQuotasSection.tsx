@@ -10,10 +10,14 @@ import {
 export function ServiceQuotasSection({
   core,
   category,
+  serviceIds,
+  compact = false,
   t,
 }: {
   core: CoreRequestOnly;
   category: "ai_provider" | "data_api";
+  serviceIds?: string[];
+  compact?: boolean;
   t: (key: string) => string;
 }) {
   const [quotas, setQuotas] = useState<ServiceQuotaRule[]>([]);
@@ -27,14 +31,20 @@ export function ServiceQuotasSection({
     void listServiceQuotas(core)
       .then((res) => {
         if (!cancelled) {
-          setQuotas(res.quotas.filter((q) => q.category === category));
+          setQuotas(
+            res.quotas.filter(
+              (q) =>
+                q.category === category &&
+                (!serviceIds || serviceIds.includes(q.serviceId)),
+            ),
+          );
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [core, category]);
+  }, [core, category, serviceIds?.join(",")]);
 
   async function saveRule(rule: ServiceQuotaRule) {
     setBusy(true);
@@ -55,13 +65,21 @@ export function ServiceQuotasSection({
   if (quotas.length === 0) return null;
 
   return (
-    <section className="settings-modal-card wt-quota-section">
-      <div className="wt-quota-head">
-        <h3>
-          <Shield size={14} aria-hidden="true" />
-          <span>{t("API Quotas & Spend Limits")}</span>
-        </h3>
-      </div>
+    <section
+      className={
+        compact
+          ? "wt-quota-section is-compact"
+          : "settings-modal-card wt-quota-section"
+      }
+    >
+      {!compact && (
+        <div className="wt-quota-head">
+          <h3>
+            <Shield size={14} aria-hidden="true" />
+            <span>{t("API Quotas & Spend Limits")}</span>
+          </h3>
+        </div>
+      )}
       {error && <div className="wt-notice-err">{error}</div>}
       <div className="wt-quota-list">
         {quotas.map((q) => {
@@ -72,6 +90,12 @@ export function ServiceQuotasSection({
               : q.dailyCreditBudget && q.dailyCreditBudget > 0
                 ? Math.min(100, (q.creditsToday / q.dailyCreditBudget) * 100)
                 : 0;
+          const hourly = q.hourlyCredits ?? [];
+          const maxHourly = Math.max(1, ...hourly);
+          const hasHourly = hourly.some((n) => n > 0);
+          const sourceEntries = Object.entries(q.bySource ?? {}).filter(
+            ([, v]) => v > 0,
+          );
           return (
             <div key={q.serviceId} className="wt-quota-row">
               <div className="wt-quota-row-top">
@@ -90,8 +114,10 @@ export function ServiceQuotasSection({
                 <div className="wt-quota-actions">
                   <span className="f-mono wt-wmeta-note">
                     {category === "ai_provider"
-                      ? `$${q.spentTodayUsd.toFixed(2)} / $${(q.maxDailyUsd ?? 0).toFixed(0)} ${t("day")}`
-                      : `${q.creditsToday.toLocaleString()} / ${(q.dailyCreditBudget ?? 0).toLocaleString()} ${t("credits")}`}
+                      ? `$${q.spentTodayUsd.toFixed(2)} / ${q.maxDailyUsd && q.maxDailyUsd > 0 ? `$${q.maxDailyUsd.toFixed(0)}` : t("Unlimited")} ${t("day")}`
+                      : q.dailyCreditBudget && q.dailyCreditBudget > 0
+                        ? `${q.creditsToday.toLocaleString()} / ${q.dailyCreditBudget.toLocaleString()} ${t("credits")}`
+                        : `${q.creditsToday.toLocaleString()} ${t("credits")} · ${t("Unlimited")}`}
                   </span>
                   <button
                     type="button"
@@ -123,9 +149,44 @@ export function ServiceQuotasSection({
                   </button>
                 </div>
               </div>
-              <div className="wt-wusage-track" aria-hidden="true">
-                <div className="wt-wusage-fill" style={{ width: `${pct}%` }} />
-              </div>
+              {((q.dailyCreditBudget ?? 0) > 0 || (q.maxDailyUsd ?? 0) > 0) && (
+                <div className="wt-wusage-track" aria-hidden="true">
+                  <div
+                    className="wt-wusage-fill"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              )}
+              {(hasHourly || sourceEntries.length > 0) && (
+                <div className="wt-quota-telemetry">
+                  {hasHourly && (
+                    <div
+                      className="wt-quota-bars"
+                      aria-label={t("24h credit usage")}
+                    >
+                      {hourly.map((val, hr) => (
+                        <i
+                          key={hr}
+                          title={`${String(hr).padStart(2, "0")}:00 UTC · ${val.toLocaleString()} ${t("credits")}`}
+                          style={{
+                            height: `${Math.max(val > 0 ? 18 : 6, Math.round((val / maxHourly) * 100))}%`,
+                            opacity: val > 0 ? 1 : 0.25,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {sourceEntries.length > 0 && (
+                    <div className="wt-quota-sources f-mono">
+                      {sourceEntries.map(([src, cnt]) => (
+                        <span key={src} className="f-pill">
+                          {`${src} ${cnt.toLocaleString()}`}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {isEdit && (
                 <div className="wt-quota-edit">

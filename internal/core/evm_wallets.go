@@ -195,11 +195,16 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 					}
 				}
 			}
+			if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
+				writeError(w, 429, qErr.Error())
+				return
+			}
 			bal, err := svc.FetchEVMBalance(ctx, id, tokens)
 			if err != nil {
 				writeCustodyError(w, err)
 				return
 			}
+			h.store.recordEVMRPCUsage("balance", int64(1+len(tokens)*3))
 			writeJSON(w, 200, bal)
 
 		case "policy":
@@ -320,11 +325,16 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 					return
 				}
 			}
+			if qErr := h.store.checkEVMRPCQuota(); qErr != nil {
+				writeError(w, 429, qErr.Error())
+				return
+			}
 			entry, err := svc.SendEVMTransfer(callCtx, id, in, "owner")
 			if err != nil {
 				writeCustodyError(w, err)
 				return
 			}
+			h.store.recordEVMRPCUsage("send", 4)
 			writeJSON(w, 200, map[string]any{"entry": entry})
 
 		case "sign-typed-data":

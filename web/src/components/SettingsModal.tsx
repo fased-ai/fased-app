@@ -488,10 +488,7 @@ export function SettingsModal() {
             )}
 
             {activeTab === "data" && core.mode === "ready" && (
-              <>
-                <DataPluginsPanel />
-                <ServiceQuotasSection core={core} category="data_api" t={t} />
-              </>
+              <DataPluginsPanel />
             )}
 
             {activeTab === "instance" && (

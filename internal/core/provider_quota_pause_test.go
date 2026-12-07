@@ -151,3 +151,49 @@ func TestHeliusServiceQuotaRPMAndUsageWiring(t *testing.T) {
 		t.Fatalf("expected custody DAS(10)+getMultipleAccounts(1) = +11 Helius credits, got delta=%d (before=%d after=%d)", delta, beforeCredits, afterCredits)
 	}
 }
+
+func TestDataAPIQuotasDefaultUnlimitedAndMeteringBreakdown(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := fixtureStore(t)
+
+	rules, err := s.ListServiceQuotas(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]ServiceQuotaRule{}
+	for _, r := range rules {
+		byID[r.ServiceID] = r
+	}
+	for _, sid := range []string{"helius", "evm_rpc", "jupiter"} {
+		r, ok := byID[sid]
+		if !ok {
+			t.Fatalf("expected default quota rule %q", sid)
+		}
+		if r.DailyCreditBudget != 0 || r.MaxRequestsPerMin != 0 {
+			t.Fatalf("expected default %q unlimited (0 budget & 0 rpm), got budget=%d rpm=%d", sid, r.DailyCreditBudget, r.MaxRequestsPerMin)
+		}
+	}
+
+	s.recordSolanaRPCUsage("https://api.mainnet-beta.solana.com", "getAssetsByOwner", 10)
+	s.recordEVMRPCUsage("balance", 4)
+	after, err := s.ListServiceQuotas(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotSol, gotEvm ServiceQuotaRule
+	for _, r := range after {
+		if r.ServiceID == "helius" {
+			gotSol = r
+		}
+		if r.ServiceID == "evm_rpc" {
+			gotEvm = r
+		}
+	}
+	if gotSol.CreditsToday < 10 || gotSol.BySource["wallets"] < 10 {
+		t.Fatalf("expected non-helius Solana RPC usage tracked cleanly, got %+v", gotSol)
+	}
+	if gotEvm.CreditsToday < 4 || gotEvm.BySource["balance"] < 4 {
+		t.Fatalf("expected EVM RPC usage tracked cleanly, got %+v", gotEvm)
+	}
+}

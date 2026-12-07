@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeftRight,
-  ArrowRight,
   ArrowUpRight,
   Pickaxe,
   ShieldCheck,
@@ -14,6 +13,7 @@ import {
   type WalletConnections,
 } from "../../wallets";
 import { TokenAvatar } from "./TokenAvatar";
+import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   formatPctChange,
   formatSolFromLamports,
@@ -23,14 +23,6 @@ import {
   shortAddress,
   TRADING_VENUES,
 } from "./wallet-helpers";
-
-const ALLOC_PALETTE = [
-  "var(--wt-range-c)",
-  "var(--wt-coral)",
-  "var(--wt-range-b)",
-  "var(--wt-ok)",
-  "var(--wt-muted)",
-];
 
 export interface MiningDraft {
   maxPerRoundSol: string;
@@ -50,8 +42,8 @@ export function WalletOverviewTab({
   onActivateMining,
   onActivateTrading,
   onSaveConnections,
-  onOpenMine,
-  onOpenTrade,
+  onOpenMine: _onOpenMine,
+  onOpenTrade: _onOpenTrade,
   onOpenSafety: _onOpenSafety,
   onQuickSendToken,
   onQuickSwapToken,
@@ -98,14 +90,18 @@ export function WalletOverviewTab({
 
   const allocSlices = useMemo(() => {
     if (!balance?.totalUsd || balance.totalUsd <= 0) return [];
-    const slices: { label: string; usd: number; pct: number; color: string }[] =
-      [];
+    const slices: {
+      label: string;
+      pct: number;
+      display: string;
+      color: string;
+    }[] = [];
     if (balance.solValueUsd && balance.solValueUsd > 0) {
       slices.push({
         label: "SOL",
-        usd: balance.solValueUsd,
         pct: (balance.solValueUsd / balance.totalUsd) * 100,
-        color: ALLOC_PALETTE[0],
+        display: formatUsdValue(balance.solValueUsd),
+        color: DONUT_PALETTE[0],
       });
     }
     const sorted = [...(balance.tokens ?? [])]
@@ -116,30 +112,23 @@ export function WalletOverviewTab({
       const usd = tok.valueUsd ?? 0;
       slices.push({
         label: sym,
-        usd,
         pct: (usd / balance.totalUsd!) * 100,
-        color: ALLOC_PALETTE[(idx + 1) % ALLOC_PALETTE.length],
+        display: formatUsdValue(usd),
+        color: DONUT_PALETTE[(idx + 1) % DONUT_PALETTE.length],
       });
     });
     const usedPct = slices.reduce((acc, s) => acc + s.pct, 0);
     if (usedPct < 98.5 && sorted.length > 3) {
+      const remPct = Math.max(0, 100 - usedPct);
       slices.push({
         label: t("Other"),
-        usd: Math.max(0, balance.totalUsd * ((100 - usedPct) / 100)),
-        pct: Math.max(0, 100 - usedPct),
-        color: ALLOC_PALETTE[4],
+        pct: remPct,
+        display: formatUsdValue((balance.totalUsd * remPct) / 100),
+        color: DONUT_PALETTE[4],
       });
     }
     return slices;
   }, [balance, t]);
-
-  const mp = wallet.policy.mining;
-  const roundSolLabel = mp
-    ? formatSolFromLamports(mp.maxSolPerRoundLamports) || "0.5"
-    : "0.5";
-  const dailySolLabel = mp
-    ? formatSolFromLamports(mp.maxDailySolLamports) || "5"
-    : "5";
 
   return (
     <div className="wt-wtab-stack">
@@ -179,28 +168,14 @@ export function WalletOverviewTab({
         </div>
 
         {allocSlices.length > 0 && (
-          <div className="wt-alloc-wrap" aria-label={t("Asset allocation")}>
-            <div className="wt-alloc-bar">
-              {allocSlices.map((s) => (
-                <i
-                  key={s.label}
-                  style={{
-                    width: `${Math.max(3, s.pct)}%`,
-                    background: s.color,
-                  }}
-                />
-              ))}
-            </div>
-            <div className="wt-alloc-legend">
-              {allocSlices.map((s) => (
-                <span key={s.label} className="wt-alloc-item">
-                  <i style={{ background: s.color }} aria-hidden="true" />
-                  <span>{s.label}</span>
-                  <b className="f-mono">{`${Math.round(s.pct)}%`}</b>
-                </span>
-              ))}
-            </div>
-          </div>
+          <WalletDonutChart
+            slices={allocSlices}
+            centerTop={
+              balance?.totalUsd ? formatUsdValue(balance.totalUsd) : "—"
+            }
+            centerSub={t("Total")}
+            title={t("Asset allocation")}
+          />
         )}
 
         <div className="wt-hairline-table">
@@ -391,56 +366,32 @@ export function WalletOverviewTab({
         </div>
       </section>
 
-      {/* 2. WEN Mining Status Card (Limits live in Right Rail) */}
-      {isMining && (
+      {/* 2. One-click activation prompt only when a Mining wallet is not yet activated */}
+      {isMining && !miningReady && (
         <section className="wt-wcard" aria-label={t("WEN Mining")}>
           <div className="wt-wcard-head">
             <div className="wt-wcard-title">
               <Pickaxe size={15} aria-hidden="true" />
               <h3>{t("WEN Mining")}</h3>
-              <span
-                className={`f-pill${wallet.policy.draining ? " is-warn" : miningReady ? " is-ok" : " is-warn"}`}
-              >
-                {wallet.policy.draining
-                  ? t("Draining")
-                  : miningReady
-                    ? t("Ready to mine")
-                    : t("Setup needed")}
+              <span className="f-pill is-warn">{t("Setup needed")}</span>
+            </div>
+          </div>
+          <div className="wt-wactivate-bar">
+            <div className="wt-wactivate-summary">
+              <strong>{t("Activate for WEN Mining")}</strong>
+              <span>
+                {`0.5 SOL / round · 5 SOL / day · ${t("Automatic (Policy-Capped)")}`}
               </span>
             </div>
-            <button type="button" className="wt-btn-soft" onClick={onOpenMine}>
-              <span>{t("Open Mine")}</span>
-              <ArrowRight size={13} aria-hidden="true" />
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              disabled={busy || wallet.policy.frozen || wallet.policy.archived}
+              onClick={() => void onActivateMining()}
+            >
+              {t("Activate")}
             </button>
           </div>
-
-          {!miningReady ? (
-            <div className="wt-wactivate-bar">
-              <div className="wt-wactivate-summary">
-                <strong>{t("Activate for WEN Mining")}</strong>
-                <span>
-                  {`0.5 SOL / round · 5 SOL / day · ${t("Automatic (Policy-Capped)")}`}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={
-                  busy || wallet.policy.frozen || wallet.policy.archived
-                }
-                onClick={() => void onActivateMining()}
-              >
-                {t("Activate")}
-              </button>
-            </div>
-          ) : (
-            <div className="wt-wmeta-row">
-              <span className="f-mono">
-                {`${roundSolLabel} SOL / round · ${dailySolLabel} SOL / day`}
-              </span>
-              <span>{t("Auto-reveal & auto-claim on")}</span>
-            </div>
-          )}
         </section>
       )}
 
@@ -455,10 +406,6 @@ export function WalletOverviewTab({
                 {tradingReady ? t("Ready to trade") : t("Setup needed")}
               </span>
             </div>
-            <button type="button" className="wt-btn-soft" onClick={onOpenTrade}>
-              <span>{t("Open Trade")}</span>
-              <ArrowRight size={13} aria-hidden="true" />
-            </button>
           </div>
 
           {!tradingReady && (
