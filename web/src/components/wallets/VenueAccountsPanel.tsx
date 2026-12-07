@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeftRight,
   BarChart3,
+  CircleHelp,
   LockKeyhole,
   Plus,
   RefreshCw,
@@ -42,6 +43,7 @@ export function VenueAccountsPanel({
   onOpenBridge: (acct?: VenueAccountPublic) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [name, setName] = useState("");
   const [network, setNetwork] = useState("mainnet");
   const [mainAddress, setMainAddress] = useState("");
@@ -279,7 +281,35 @@ export function VenueAccountsPanel({
         <div className="wt-whero-id">
           <h2>{t("API Wallets")}</h2>
           <span className="f-pill">{hlAccounts.length}</span>
-          <span className="f-pill">{t("Trade-only · No withdrawals")}</span>
+          <div className="wt-help-anchor">
+            <button
+              type="button"
+              className="f-icon-btn"
+              aria-label={t("API wallet setup guide")}
+              aria-expanded={helpOpen}
+              data-tooltip={t("API wallet setup guide")}
+              onClick={() => setHelpOpen((v) => !v)}
+            >
+              <CircleHelp size={14} aria-hidden="true" />
+            </button>
+            {helpOpen && (
+              <div className="wt-help-popover" role="dialog">
+                <strong>{t("Trade-only Exchange API Keys")}</strong>
+                <span>
+                  {t(
+                    "Connect non-custodial agent or API wallets (Hyperliquid and supported venues) with trading permissions only — withdrawals remain disabled on-exchange.",
+                  )}
+                </span>
+                <a
+                  href="https://docs.fased.ai/guide/api-wallets"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t("Open API Wallet Docs")}
+                </a>
+              </div>
+            )}
+          </div>
         </div>
         <div className="wt-whero-actions">
           {hlAccounts.length > 0 && (

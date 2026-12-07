@@ -130,6 +130,8 @@ type Store struct {
 	sessionAutoLockLoaded         bool
 	sessionAutoLockMin            int
 	inFlightMiningExec            atomic.Int32
+	walletBalanceCacheMu          sync.Mutex
+	walletBalanceCache            map[string]walletBalanceCacheEntry
 }
 
 func (s *Store) trackMiningExecution() func() {

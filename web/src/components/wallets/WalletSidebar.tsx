@@ -34,9 +34,6 @@ export function WalletSidebar({
   onRefreshAll,
   onRegisterPasskey,
   onOpenPasswordSetup,
-  onDeriveClusterWallet,
-  onOpenClusterBackup,
-  onToggleClusterFreeze,
 }: {
   wallets: SolanaWallet[];
   clusters?: WalletCluster[];
@@ -52,9 +49,6 @@ export function WalletSidebar({
   onRefreshAll: () => void;
   onRegisterPasskey: () => void;
   onOpenPasswordSetup: () => void;
-  onDeriveClusterWallet?: (cluster: WalletCluster) => void;
-  onOpenClusterBackup?: (cluster: WalletCluster) => void;
-  onToggleClusterFreeze?: (cluster: WalletCluster) => void;
 }) {
   const activeWallets = useMemo(
     () => wallets.filter((w) => !w.policy.archived),
@@ -230,50 +224,40 @@ export function WalletSidebar({
           <div className="wt-wcluster-bar">
             {clusters.map((c) => {
               const clusterSel = selectedId === `cluster:${c.id}`;
+              const memberWallets = wallets.filter((w) =>
+                c.walletIds.includes(w.id),
+              );
+              const memberSol = memberWallets.reduce((s, w) => {
+                const v = Number(balances[w.id]?.sol || "0");
+                return Number.isFinite(v) ? s + v : s;
+              }, 0);
+              const memberUsd = memberWallets.reduce((s, w) => {
+                const v = balances[w.id]?.totalUsd || 0;
+                return Number.isFinite(v) ? s + v : s;
+              }, 0);
               return (
-                <div
+                <button
                   key={c.id}
-                  className={`wt-wcluster-chip${clusterSel ? " is-selected" : ""}`}
+                  type="button"
+                  className={`wt-wrow wt-wcluster-row${clusterSel ? " is-selected" : ""}`}
+                  aria-current={clusterSel ? "true" : undefined}
+                  onClick={() => onSelect(`cluster:${c.id}`)}
                 >
-                  <button
-                    type="button"
-                    className="wt-wcluster-select-btn"
-                    aria-current={clusterSel ? "true" : undefined}
-                    onClick={() => onSelect(`cluster:${c.id}`)}
-                  >
-                    {`${c.name} (${c.walletIds.length})`}
-                  </button>
-                  {onDeriveClusterWallet && (
-                    <button
-                      type="button"
-                      className="f-pill"
-                      disabled={busy}
-                      onClick={() => onDeriveClusterWallet(c)}
-                    >
-                      {t("Derive")}
-                    </button>
-                  )}
-                  {onOpenClusterBackup && (
-                    <button
-                      type="button"
-                      className="f-pill"
-                      disabled={busy}
-                      onClick={() => onOpenClusterBackup(c)}
-                    >
-                      {t("Backup")}
-                    </button>
-                  )}
-                  {onToggleClusterFreeze && (
-                    <button
-                      type="button"
-                      className={`f-pill${c.frozen ? " is-danger" : ""}`}
-                      disabled={busy}
-                      onClick={() => onToggleClusterFreeze(c)}
-                    >
-                      {c.frozen ? t("Frozen") : t("Freeze")}
-                    </button>
-                  )}
-                </div>
+                  <div className="wt-wrow-top">
+                    <span className="wt-wrow-name">
+                      <Layers size={13} aria-hidden="true" />
+                      <span>{c.name}</span>
+                    </span>
+                    <WalletRoleIcon role={c.role} compact t={t} />
+                  </div>
+                  <div className="wt-wrow-meta">
+                    <span className="f-mono">
+                      {memberUsd > 0
+                        ? formatUsdValue(memberUsd)
+                        : `${formatReadableAmount(String(memberSol))} SOL`}
+                    </span>
+                  </div>
+                </button>
               );
             })}
           </div>

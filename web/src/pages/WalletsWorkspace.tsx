@@ -6,7 +6,6 @@ import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import {
-  Activity,
   BookOpen,
   Download,
   Globe2,
@@ -29,6 +28,7 @@ import {
   lockSignerVault,
   quoteWalletJupiterSwap,
   renameWallet,
+  renameWalletCluster,
   type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
@@ -51,7 +51,7 @@ import {
   type EVMWallet,
 } from "../evm-wallets";
 import { AllWalletsOverview } from "../components/wallets/AllWalletsOverview";
-import { ApiUsageModal } from "../components/wallets/ApiUsageModal";
+import { WalletUsageApisPanel } from "../components/wallets/WalletUsageApisPanel";
 import type { CreateModalTab } from "../components/wallets/CreateWalletModal";
 import {
   EvmDefaultRpcModal,
@@ -83,12 +83,13 @@ import {
 } from "../components/wallets/wallet-helpers";
 import "../wallets.css";
 
-type WalletSection = "solana" | "evm" | "api" | "watch";
+type WalletSection = "solana" | "evm" | "api" | "watch" | "usage";
 
 function sectionFromRoute(route: string): WalletSection {
   if (route === "wallets/evm") return "evm";
   if (route === "wallets/api") return "api";
   if (route === "wallets/watch") return "watch";
+  if (route === "wallets/usage") return "usage";
   return "solana";
 }
 
@@ -275,7 +276,6 @@ export function WalletsWorkspace() {
   const [addressBook, setAddressBook] = useState<AddressBookEntry[]>([]);
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [addressBookOpen, setAddressBookOpen] = useState(false);
-  const [apiUsageOpen, setApiUsageOpen] = useState(false);
   const [bridgeModal, setBridgeModal] = useState<{
     open: boolean;
     account?: VenueAccountPublic | null;
@@ -308,6 +308,13 @@ export function WalletsWorkspace() {
 
   const balanceFetchedRef = useRef<Set<string>>(new Set());
   const balanceInFlightRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const detailEpochRef = useRef(0);
   const historyCacheRef = useRef<
     Map<string, { fetchedAt: number; txs: OnchainTxRecord[] }>
@@ -439,13 +446,13 @@ export function WalletsWorkspace() {
   );
 
   const refreshWalletBalance = useCallback(
-    async (w: SolanaWallet, silent = false) => {
+    async (w: SolanaWallet, silent = false, force = false) => {
       if (!silent) {
         setBusy(true);
         setError("");
       }
       try {
-        const bal = await fetchWalletBalance(core, w.id);
+        const bal = await fetchWalletBalance(core, w.id, force);
         setBalances((prev) => ({ ...prev, [w.id]: bal }));
       } catch (e) {
         if (!silent) {
@@ -481,13 +488,18 @@ export function WalletsWorkspace() {
       async (w) => {
         try {
           const bal = await fetchWalletBalance(core, w.id);
-          balanceFetchedRef.current.add(w.id);
-          if (active) setBalances((prev) => ({ ...prev, [w.id]: bal }));
+          if (mountedRef.current) {
+            balanceFetchedRef.current.add(w.id);
+            setBalances((prev) => ({ ...prev, [w.id]: bal }));
+          }
         } finally {
           balanceInFlightRef.current.delete(w.id);
         }
       },
-      { minWaveDelayMs: 550, isCancelled: () => !active },
+      {
+        minWaveDelayMs: 550,
+        isCancelled: () => !active && !mountedRef.current,
+      },
     ).finally(() => {
       for (const w of toFetch) {
         balanceInFlightRef.current.delete(w.id);
@@ -525,7 +537,7 @@ export function WalletsWorkspace() {
         configured,
         2,
         async (w) => {
-          const bal = await fetchWalletBalance(core, w.id);
+          const bal = await fetchWalletBalance(core, w.id, true);
           setBalances((prev) => ({ ...prev, [w.id]: bal }));
         },
         { minWaveDelayMs: 550 },
@@ -658,6 +670,11 @@ export function WalletsWorkspace() {
                     label: t("Watch"),
                     count: watchedWallets.length,
                   },
+                  {
+                    id: "usage",
+                    label: t("Usage & APIs"),
+                    count: undefined,
+                  },
                 ] as const
               ).map((item) => (
                 <button
@@ -669,7 +686,9 @@ export function WalletsWorkspace() {
                   onClick={() => selectWalletSection(item.id)}
                 >
                   <span>{item.label}</span>
-                  <span className="f-tab-count">{item.count}</span>
+                  {item.count !== undefined && (
+                    <span className="f-tab-count">{item.count}</span>
+                  )}
                 </button>
               ))}
             </div>
@@ -736,19 +755,6 @@ export function WalletsWorkspace() {
                 <Layers size={14} aria-hidden="true" />
               </button>
             )}
-            <button
-              type="button"
-              className="f-icon-btn"
-              disabled={busy}
-              data-tooltip={t("API & Usage")}
-              data-tooltip-align={
-                walletSection === "solana" ? undefined : "right"
-              }
-              aria-label={t("API & Usage")}
-              onClick={() => setApiUsageOpen(true)}
-            >
-              <Activity size={14} aria-hidden="true" />
-            </button>
             <button
               type="button"
               className="f-icon-btn"
@@ -826,7 +832,13 @@ export function WalletsWorkspace() {
             </div>
           )}
 
-          {walletSection === "watch" ? (
+          {walletSection === "usage" ? (
+            <WalletUsageApisPanel
+              core={core}
+              runWithStepUp={stepUp.runWithStepUp}
+              t={t}
+            />
+          ) : walletSection === "watch" ? (
             <section className="wt-wmain" aria-label={t("Watch")}>
               <WalletWatchPanel
                 core={core}
@@ -896,19 +908,6 @@ export function WalletsWorkspace() {
                 onRefreshAll={() => void refreshAllBalances()}
                 onRegisterPasskey={() => void stepUp.handleRegisterPasskey()}
                 onOpenPasswordSetup={stepUp.openPasswordSetup}
-                onDeriveClusterWallet={(c) =>
-                  void actions.handleDeriveClusterWallet(c)
-                }
-                onOpenClusterBackup={(c) =>
-                  setClusterRecoveryModal({
-                    open: true,
-                    mode: "export",
-                    cluster: c,
-                  })
-                }
-                onToggleClusterFreeze={(c) =>
-                  void actions.handleToggleClusterFreeze(c)
-                }
               />
 
               {viewingAll ? (
@@ -946,6 +945,26 @@ export function WalletsWorkspace() {
                   onDeriveWallet={() =>
                     void actions.handleDeriveClusterWallet(selectedCluster)
                   }
+                  onRenameCluster={async (id, nextName) => {
+                    setBusy(true);
+                    setError("");
+                    try {
+                      const res = await renameWalletCluster(core, id, nextName);
+                      setClusters((prev) =>
+                        prev.map((c) => (c.id === id ? res.cluster : c)),
+                      );
+                      setNotice(t("Cluster renamed"));
+                    } catch (err) {
+                      const msg =
+                        err instanceof Error
+                          ? err.message
+                          : t("Failed to rename cluster");
+                      setError(msg);
+                      throw err;
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
                   onOpenBackup={() =>
                     setClusterRecoveryModal({
                       open: true,
@@ -1024,7 +1043,7 @@ export function WalletsWorkspace() {
                   copiedAddress={actions.copiedAddress}
                   t={t}
                   onCopyAddress={actions.copyAddress}
-                  onRefreshBalance={(w) => refreshWalletBalance(w)}
+                  onRefreshBalance={(w) => refreshWalletBalance(w, false, true)}
                   onRefreshHistory={(id) => loadHistory(id)}
                   onToggleFreeze={actions.handleToggleFreeze}
                   onRenameWallet={async (id, nextName) => {
@@ -1137,15 +1156,15 @@ export function WalletsWorkspace() {
                     label: t("Signer"),
                     tone: vaultLocked
                       ? "warn"
-                      : core.capabilities?.walletSigner
+                      : securityPosture
                         ? "ok"
-                        : "muted",
+                        : "danger",
                     tooltip: `${t("Signer")} · ${
                       vaultLocked
                         ? t("Vault locked")
-                        : core.capabilities?.walletSigner
-                          ? t("Signer ready")
-                          : t("Read-only")
+                        : securityPosture
+                          ? t("Ready")
+                          : t("Offline")
                     }`,
                     alertText: vaultLocked ? t("Vault locked") : undefined,
                   },
@@ -1280,14 +1299,6 @@ export function WalletsWorkspace() {
             }}
             onClose={() => setEvmDefaultRpcOpen(false)}
             t={t}
-          />
-        )}
-
-        {apiUsageOpen && (
-          <ApiUsageModal
-            core={core}
-            t={t}
-            onClose={() => setApiUsageOpen(false)}
           />
         )}
 

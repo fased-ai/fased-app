@@ -121,9 +121,7 @@ export function ClusterRecoveryModal({
   return (
     <Dialog
       title={
-        mode === "export"
-          ? t("Cluster HD Recovery Backup")
-          : t("Import HD Cluster")
+        mode === "export" ? t("Cluster Recovery Backup") : t("Import Cluster")
       }
       onClose={onClose}
     >
@@ -139,7 +137,7 @@ export function ClusterRecoveryModal({
             <>
               <div className="wt-notice-ok">
                 <ShieldCheck size={14} aria-hidden="true" />
-                <span>{t("HD root backup downloaded")}</span>
+                <span>{t("Cluster recovery backup downloaded")}</span>
               </div>
               <div className="wt-backup-fp">
                 <span>{t("Fingerprint")}</span>
@@ -148,7 +146,7 @@ export function ClusterRecoveryModal({
               <textarea
                 readOnly
                 className="wt-wjson-area f-mono"
-                aria-label={t("Encrypted HD recovery archive")}
+                aria-label={t("Encrypted cluster recovery archive")}
                 rows={6}
                 value={JSON.stringify(effectiveExported.archive, null, 2)}
               />
@@ -266,7 +264,7 @@ export function ClusterRecoveryModal({
             </div>
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               <ArrowUp size={14} aria-hidden="true" />
-              <span>{t("Restore HD Cluster")}</span>
+              <span>{t("Restore Cluster")}</span>
             </button>
           </form>
         )}

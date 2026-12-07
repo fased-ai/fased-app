@@ -1,10 +1,14 @@
-import { useMemo } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Check,
+  Copy,
   Download,
+  ExternalLink,
   Layers,
   LockKeyhole,
+  Pencil,
   Plus,
   ShieldAlert,
   Trash2,
@@ -16,19 +20,33 @@ import type {
   WalletBalanceResult,
   WalletCluster,
 } from "../../wallets";
+import { TokenAvatar } from "./TokenAvatar";
 import {
   DONUT_PALETTE,
   WalletDonutChart,
   type DonutSlice,
 } from "./WalletDonutChart";
+import { WalletRoleIcon } from "./WalletRoleIcon";
 import {
+  formatReadableAmount,
   formatUsdValue,
-  roleLabel,
   shortAddress,
+  solscanTokenUrl,
   walletStatusBadge,
 } from "./wallet-helpers";
 
 export type BatchModalTab = "disperse" | "consolidate" | "rent" | "evacuate";
+
+const NATIVE_SOL_MINT = "So11111111111111111111111111111111111111112";
+
+interface AggregatedClusterAsset {
+  mint: string;
+  symbol: string;
+  name: string;
+  logoUri?: string;
+  amount: number;
+  valueUsd: number;
+}
 
 export function WalletClusterDetailPanel({
   cluster,
@@ -39,6 +57,7 @@ export function WalletClusterDetailPanel({
   t,
   onSelectWallet,
   onDeriveWallet,
+  onRenameCluster,
   onOpenBackup,
   onToggleFreeze,
   onOpenBatchTab,
@@ -51,14 +70,20 @@ export function WalletClusterDetailPanel({
   t: (key: string) => string;
   onSelectWallet: (walletId: string) => void;
   onDeriveWallet: () => void;
+  onRenameCluster?: (clusterId: string, name: string) => Promise<void>;
   onOpenBackup: () => void;
   onToggleFreeze: () => void;
   onOpenBatchTab: (tab: BatchModalTab) => void;
 }) {
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [copiedMint, setCopiedMint] = useState("");
+
   const members = useMemo(
     () => wallets.filter((w) => cluster.walletIds.includes(w.id)),
     [wallets, cluster],
   );
+  const rpcCluster = members[0]?.rpc.cluster || "mainnet-beta";
 
   const stats = useMemo(() => {
     let totalSol = 0;
@@ -66,6 +91,7 @@ export function WalletClusterDetailPanel({
     let dailySpentSol = 0;
     let activeCount = 0;
     const rawSlices: { label: string; value: number; display: string }[] = [];
+    const assetMap = new Map<string, AggregatedClusterAsset>();
 
     for (const w of members) {
       if (!w.policy.frozen && !w.policy.archived) activeCount++;
@@ -80,8 +106,39 @@ export function WalletClusterDetailPanel({
         rawSlices.push({
           label: w.name,
           value: val,
-          display: usd > 0 ? formatUsdValue(usd) : `${sol.toFixed(2)} SOL`,
+          display:
+            usd > 0
+              ? formatUsdValue(usd)
+              : `${formatReadableAmount(String(sol))} SOL`,
         });
+      }
+      if (b && Number.isFinite(sol) && sol > 0) {
+        const cur = assetMap.get(NATIVE_SOL_MINT) ?? {
+          mint: NATIVE_SOL_MINT,
+          symbol: "SOL",
+          name: "Solana",
+          logoUri: "/wen/sol-icon.svg",
+          amount: 0,
+          valueUsd: 0,
+        };
+        cur.amount += sol;
+        cur.valueUsd += b.solValueUsd || 0;
+        assetMap.set(NATIVE_SOL_MINT, cur);
+      }
+      for (const tok of b?.tokens ?? []) {
+        const amt = Number(tok.amountHuman || "0");
+        if (!Number.isFinite(amt) || amt <= 0) continue;
+        const cur = assetMap.get(tok.mint) ?? {
+          mint: tok.mint,
+          symbol: tok.symbol || shortAddress(tok.mint, 4, 4),
+          name: tok.name || tok.symbol || shortAddress(tok.mint, 4, 4),
+          logoUri: tok.logoUri,
+          amount: 0,
+          valueUsd: 0,
+        };
+        cur.amount += amt;
+        cur.valueUsd += tok.valueUsd || 0;
+        assetMap.set(tok.mint, cur);
       }
     }
     const denom = rawSlices.reduce((s, r) => s + r.value, 0);
@@ -94,14 +151,43 @@ export function WalletClusterDetailPanel({
             color: DONUT_PALETTE[i % DONUT_PALETTE.length],
           }))
         : [];
+    const assets = Array.from(assetMap.values()).sort(
+      (a, b) => b.valueUsd - a.valueUsd || b.amount - a.amount,
+    );
     return {
       totalSol,
       totalUsd,
       dailySpentSol,
       activeCount,
       slices,
+      assets,
     };
   }, [members, balances]);
+
+  async function submitRename(e: FormEvent) {
+    e.preventDefault();
+    const next = renameDraft.trim();
+    if (!next || next === cluster.name || !onRenameCluster) {
+      setRenaming(false);
+      return;
+    }
+    try {
+      await onRenameCluster(cluster.id, next);
+      setRenaming(false);
+    } catch {
+      // parent error state surfaces notice
+    }
+  }
+
+  async function copyMint(mint: string) {
+    try {
+      await navigator.clipboard.writeText(mint);
+      setCopiedMint(mint);
+      window.setTimeout(() => setCopiedMint(""), 1400);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  }
 
   return (
     <section className="wt-wmain" aria-label={t("Wallet Cluster")}>
@@ -109,8 +195,53 @@ export function WalletClusterDetailPanel({
         <div className="wt-whero-top">
           <div className="wt-whero-id">
             <Layers size={16} aria-hidden="true" />
-            <h2>{cluster.name}</h2>
-            <span className="wt-role-pill">{t(roleLabel(cluster.role))}</span>
+            {renaming ? (
+              <form
+                className="wt-rename-inline"
+                onSubmit={(e) => void submitRename(e)}
+              >
+                <input
+                  type="text"
+                  className="wt-rename-input"
+                  aria-label={t("Cluster name")}
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  maxLength={64}
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setRenaming(false);
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="f-icon-btn"
+                  aria-label={t("Save")}
+                  disabled={busy || !renameDraft.trim()}
+                >
+                  <Check size={13} aria-hidden="true" />
+                </button>
+              </form>
+            ) : (
+              <>
+                <h2>{cluster.name}</h2>
+                {onRenameCluster && (
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={t("Rename cluster")}
+                    data-tooltip={t("Rename cluster")}
+                    disabled={busy}
+                    onClick={() => {
+                      setRenameDraft(cluster.name);
+                      setRenaming(true);
+                    }}
+                  >
+                    <Pencil size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </>
+            )}
+            <WalletRoleIcon role={cluster.role} t={t} />
             <span className="f-pill f-mono">{`${members.length} ${t("wallets")}`}</span>
             {cluster.frozen && (
               <span className="wt-wstatus-pill is-danger">{t("Frozen")}</span>
@@ -134,7 +265,7 @@ export function WalletClusterDetailPanel({
               onClick={onOpenBackup}
             >
               <Download size={12} aria-hidden="true" />
-              <span>{t("Backup HD")}</span>
+              <span>{t("Backup")}</span>
             </button>
             <button
               type="button"
@@ -148,7 +279,7 @@ export function WalletClusterDetailPanel({
                       : cluster.role === "vault"
                         ? "portfolio"
                         : "trading",
-                  goalObjective: `Coordinate ${cluster.name} (${members.length} HD wallets) under cluster risk caps`,
+                  goalObjective: `Coordinate ${cluster.name} (${members.length} wallets) under cluster risk caps`,
                   scheduleKind:
                     cluster.role === "mining" ? "event" : "interval",
                   eventFilter:
@@ -180,7 +311,12 @@ export function WalletClusterDetailPanel({
         <div className="wt-wkpibar">
           <div className="wt-wkpi">
             <span>{t("Total SOL")}</span>
-            <strong className="f-mono">{`${stats.totalSol.toFixed(4)} SOL`}</strong>
+            <strong
+              className="f-mono"
+              data-tooltip={`${stats.totalSol.toFixed(9)} SOL`}
+            >
+              {`${formatReadableAmount(String(stats.totalSol))} SOL`}
+            </strong>
           </div>
           <div className="wt-wkpi">
             <span>{t("Total Value")}</span>
@@ -194,7 +330,12 @@ export function WalletClusterDetailPanel({
           </div>
           <div className="wt-wkpi">
             <span>{t("Daily spent")}</span>
-            <strong className="f-mono">{`${stats.dailySpentSol.toFixed(4)} SOL`}</strong>
+            <strong
+              className="f-mono"
+              data-tooltip={`${stats.dailySpentSol.toFixed(9)} SOL`}
+            >
+              {`${formatReadableAmount(String(stats.dailySpentSol))} SOL`}
+            </strong>
           </div>
         </div>
 
@@ -241,20 +382,82 @@ export function WalletClusterDetailPanel({
         </div>
       </div>
 
-      {stats.slices.length > 0 && (
+      {(stats.slices.length > 0 || stats.assets.length > 0) && (
         <div className="wt-wpanel">
           <div className="wt-wcard-head">
             <h3>{t("Cluster Allocation")}</h3>
+            {stats.assets.length > 0 && (
+              <span className="f-pill f-mono">{`${stats.assets.length} ${t("assets")}`}</span>
+            )}
           </div>
-          <WalletDonutChart
-            slices={stats.slices}
-            centerTop={
-              stats.totalUsd > 0
-                ? formatUsdValue(stats.totalUsd)
-                : `${stats.totalSol.toFixed(2)} SOL`
-            }
-            centerSub={t("Cluster")}
-          />
+          {stats.slices.length > 0 && (
+            <WalletDonutChart
+              slices={stats.slices}
+              centerTop={
+                stats.totalUsd > 0
+                  ? formatUsdValue(stats.totalUsd)
+                  : `${formatReadableAmount(String(stats.totalSol))} SOL`
+              }
+              centerSub={t("Cluster")}
+            />
+          )}
+          {stats.assets.length > 0 && (
+            <div className="wt-hairline-table">
+              {stats.assets.map((a) => (
+                <div key={a.mint} className="wt-hairline-row wt-tok-row">
+                  <div className="wt-tok-left">
+                    <TokenAvatar
+                      mint={a.mint}
+                      symbol={a.symbol}
+                      logoUri={a.logoUri}
+                      size={28}
+                    />
+                    <div className="wt-tok-meta">
+                      <div className="wt-tok-title">
+                        <strong>{a.symbol}</strong>
+                        <span className="wt-wmeta-note">{a.name}</span>
+                      </div>
+                      <div className="wt-tok-mint-row">
+                        <button
+                          type="button"
+                          className="wt-tok-mint-btn"
+                          data-tooltip={a.mint}
+                          onClick={() => void copyMint(a.mint)}
+                        >
+                          <span>{shortAddress(a.mint, 4, 4)}</span>
+                          {copiedMint === a.mint ? (
+                            <Check size={10} aria-hidden="true" />
+                          ) : (
+                            <Copy size={10} aria-hidden="true" />
+                          )}
+                        </button>
+                        <a
+                          className="wt-tok-ext-link"
+                          href={solscanTokenUrl(a.mint, rpcCluster)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-tooltip={t("View on Solscan")}
+                          aria-label={t("View on Solscan")}
+                        >
+                          <ExternalLink size={10} aria-hidden="true" />
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="wt-tok-val f-mono">
+                    <strong data-tooltip={`${a.amount} ${a.symbol}`}>
+                      {`${formatReadableAmount(String(a.amount))} ${a.symbol}`}
+                    </strong>
+                    {a.valueUsd > 0 && (
+                      <span className="wt-wmeta-note">
+                        {formatUsdValue(a.valueUsd)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -283,23 +486,41 @@ export function WalletClusterDetailPanel({
                   className="wt-wrow-clickable"
                   onClick={() => onSelectWallet(w.id)}
                 >
-                  <td className="f-mono">{w.derivationPath || `#${idx}`}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="wt-wlink-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectWallet(w.id);
-                      }}
-                    >
-                      {w.name}
-                    </button>
+                  <td
+                    className="f-mono"
+                    data-tooltip={w.derivationPath || undefined}
+                  >
+                    {idx + 1}
                   </td>
-                  <td className="f-mono">{shortAddress(w.publicKey, 6, 4)}</td>
-                  <td className="f-mono">
+                  <td>
+                    <span className="wt-winline-badge">
+                      <WalletRoleIcon
+                        role={w.role}
+                        custody={w.custody}
+                        compact
+                        t={t}
+                      />
+                      <button
+                        type="button"
+                        className="wt-wlink-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectWallet(w.id);
+                        }}
+                      >
+                        {w.name}
+                      </button>
+                    </span>
+                  </td>
+                  <td className="f-mono" data-tooltip={w.publicKey}>
+                    {shortAddress(w.publicKey, 6, 4)}
+                  </td>
+                  <td
+                    className="f-mono"
+                    data-tooltip={b ? `${b.sol} SOL` : undefined}
+                  >
                     {b
-                      ? `${b.sol} SOL${b.totalUsd ? ` · ${formatUsdValue(b.totalUsd)}` : ""}`
+                      ? `${formatReadableAmount(b.sol)} SOL${b.totalUsd ? ` · ${formatUsdValue(b.totalUsd)}` : ""}`
                       : "—"}
                   </td>
                   <td>

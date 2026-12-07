@@ -31,6 +31,8 @@ type ServiceQuotaRule struct {
 	FailoverService   string           `json:"failoverService,omitempty"`
 	FailClosed        bool             `json:"failClosed"`
 	Paused            bool             `json:"paused"`
+	EngineLimits      map[string]int64 `json:"engineLimits,omitempty"`
+	PausedEngines     []string         `json:"pausedEngines,omitempty"`
 	AllowedTasks      []string         `json:"allowedTasks,omitempty"`
 	SpentTodayUSD     float64          `json:"spentTodayUsd"`
 	SpentMonthUSD     float64          `json:"spentMonthUsd"`
@@ -82,31 +84,91 @@ func pruneServiceRPMLocked(key string, nowUnix int64) []int64 {
 	return keep
 }
 
+func solanaRPCSourceForMethod(method string) string {
+	low := strings.ToLower(strings.TrimSpace(method))
+	switch {
+	case strings.Contains(low, "wen") || strings.Contains(low, "mining") || strings.Contains(low, "programaccounts"):
+		return "mine"
+	case strings.Contains(low, "watch"):
+		return "watch"
+	case strings.Contains(low, "trade") || strings.Contains(low, "swap"):
+		return "trade"
+	case strings.Contains(low, "asset") || strings.Contains(low, "token") || strings.Contains(low, "history") || strings.Contains(low, "signature"):
+		return "wallets"
+	case strings.Contains(low, "balance") || strings.Contains(low, "account"):
+		return "balance"
+	default:
+		return "rpc"
+	}
+}
+
+func engineQuotaBucketForSource(src string) string {
+	switch strings.ToLower(strings.TrimSpace(src)) {
+	case "balance", "wallets":
+		return "wallets"
+	default:
+		return strings.ToLower(strings.TrimSpace(src))
+	}
+}
+
+func sanitizeEngineLimits(in map[string]int64) map[string]int64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(in))
+	for k, v := range in {
+		clean := strings.ToLower(strings.TrimSpace(k))
+		if clean == "" || v <= 0 {
+			continue
+		}
+		out[clean] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sanitizePausedEngines(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		clean := strings.ToLower(strings.TrimSpace(raw))
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // recordSolanaRPCUsage records real upstream Solana RPC calls into ServiceQuotas ("helius")
 // for any Solana RPC provider, tracking both local daily credits and hourly/source attribution.
 func (s *Store) recordSolanaRPCUsage(_ string, method string, credits int64) {
 	if s == nil || credits <= 0 {
 		return
 	}
-	src := "rpc"
-	low := strings.ToLower(strings.TrimSpace(method))
-	switch {
-	case strings.Contains(low, "wen") || strings.Contains(low, "mining") || strings.Contains(low, "programaccounts"):
-		src = "mine"
-	case strings.Contains(low, "asset") || strings.Contains(low, "token") || strings.Contains(low, "history") || strings.Contains(low, "signature"):
-		src = "wallets"
-	case strings.Contains(low, "balance") || strings.Contains(low, "account"):
-		src = "balance"
-	}
+	src := solanaRPCSourceForMethod(method)
 	_, _ = s.RecordServiceUsageWithSource(context.Background(), "helius", src, 0, credits)
 }
 
-func (s *Store) checkSolanaRPCQuota(host, _ string) error {
+func (s *Store) checkSolanaRPCQuota(host, method string) error {
 	if s == nil || strings.TrimSpace(host) == "" {
 		return nil
 	}
-	dec, err := s.CheckServiceQuota(context.Background(), "helius")
-	if err == nil && !dec.Allowed && dec.FailClosed {
+	src := solanaRPCSourceForMethod(method)
+	dec, err := s.CheckServiceQuotaForSource(context.Background(), "helius", src)
+	if err == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "engine")) {
 		return errors.New("Solana RPC quota exceeded: " + dec.Reason)
 	}
 	return nil
@@ -249,6 +311,8 @@ func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (Serv
 			list[i].FailoverService = strings.ToLower(strings.TrimSpace(in.FailoverService))
 			list[i].FailClosed = in.FailClosed
 			list[i].Paused = in.Paused
+			list[i].EngineLimits = sanitizeEngineLimits(in.EngineLimits)
+			list[i].PausedEngines = sanitizePausedEngines(in.PausedEngines)
 			list[i].AllowedTasks = in.AllowedTasks
 			list[i].UpdatedAt = now.Unix()
 			refreshQuotaRollover(&list[i], now)
@@ -272,6 +336,8 @@ func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (Serv
 			FailoverService:   strings.ToLower(strings.TrimSpace(in.FailoverService)),
 			FailClosed:        in.FailClosed,
 			Paused:            in.Paused,
+			EngineLimits:      sanitizeEngineLimits(in.EngineLimits),
+			PausedEngines:     sanitizePausedEngines(in.PausedEngines),
 			AllowedTasks:      in.AllowedTasks,
 			DayUTC:            now.Format("2006-01-02"),
 			MonthUTC:          now.Format("2006-01"),
@@ -287,8 +353,15 @@ func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (Serv
 }
 
 // CheckServiceQuota evaluates whether an AI Provider or Data/RPC API call is permitted under its policy.
-func (s *Store) CheckServiceQuota(_ context.Context, serviceID string) (ServiceQuotaDecision, error) {
+func (s *Store) CheckServiceQuota(ctx context.Context, serviceID string) (ServiceQuotaDecision, error) {
+	return s.CheckServiceQuotaForSource(ctx, serviceID, "")
+}
+
+// CheckServiceQuotaForSource evaluates service-wide and per-engine caps/pauses for a given call source.
+func (s *Store) CheckServiceQuotaForSource(_ context.Context, serviceID, source string) (ServiceQuotaDecision, error) {
 	sid := strings.ToLower(strings.TrimSpace(serviceID))
+	src := strings.ToLower(strings.TrimSpace(source))
+	bucket := engineQuotaBucketForSource(src)
 	now := time.Now().UTC()
 	serviceQuotasMu.Lock()
 	defer serviceQuotasMu.Unlock()
@@ -303,6 +376,34 @@ func (s *Store) CheckServiceQuota(_ context.Context, serviceID string) (ServiceQ
 		}
 		if r.Paused {
 			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s is paused by quota policy", r.Label), FailoverService: r.FailoverService, FailClosed: r.FailClosed}, nil
+		}
+		if bucket != "" {
+			for _, pe := range r.PausedEngines {
+				if pe == bucket || pe == src {
+					return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s %s engine is paused", r.Label, bucket), FailoverService: r.FailoverService, FailClosed: r.FailClosed}, nil
+				}
+			}
+			if len(r.EngineLimits) > 0 {
+				var capVal int64
+				if v, ok := r.EngineLimits[bucket]; ok && v > 0 {
+					capVal = v
+				} else if src != "" {
+					if v, ok := r.EngineLimits[src]; ok && v > 0 {
+						capVal = v
+					}
+				}
+				if capVal > 0 {
+					var used int64
+					if bucket == "wallets" {
+						used = r.BySource["wallets"] + r.BySource["balance"]
+					} else {
+						used = r.BySource[bucket]
+					}
+					if used >= capVal {
+						return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s %s engine reached daily cap (%d / %d credits)", r.Label, bucket, used, capVal), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: true}, nil
+					}
+				}
+			}
 		}
 		if r.MaxDailyUSD > 0 && r.SpentTodayUSD >= r.MaxDailyUSD {
 			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached daily USD cap ($%.2f / $%.2f)", r.Label, r.SpentTodayUSD, r.MaxDailyUSD), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: true}, nil

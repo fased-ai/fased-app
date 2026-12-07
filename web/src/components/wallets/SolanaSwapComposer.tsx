@@ -562,7 +562,7 @@ export function SolanaSwapComposer({
   }
 
   const impactNum = Number(quote?.priceImpactPct || "0");
-  const highImpact = Number.isFinite(impactNum) && impactNum >= 2;
+  const highImpact = Number.isFinite(impactNum) && impactNum >= 1;
   const hasShieldWarn = Boolean(quote?.outputIsSus || receiveToken.isSus);
 
   const payUsd =
@@ -785,12 +785,14 @@ export function SolanaSwapComposer({
               {`${quote.minOutAmountHuman} ${quote.outputSymbol}`}
             </strong>
           </div>
-          <div>
-            <span>{t("Price impact")}</span>
-            <strong className={`f-mono${highImpact ? " wt-neg" : ""}`}>
-              {`${quote.priceImpactPct}%`}
-            </strong>
-          </div>
+          {highImpact && (
+            <div>
+              <span>{t("Price impact")}</span>
+              <strong className="f-mono wt-neg">
+                {`${quote.priceImpactPct}%`}
+              </strong>
+            </div>
+          )}
           {quote.platformFeeBps && quote.platformFeeBps > 0 ? (
             <div>
               <span>{t("Fased fee")}</span>

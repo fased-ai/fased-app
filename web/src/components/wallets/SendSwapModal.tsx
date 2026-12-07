@@ -149,7 +149,10 @@ export function SendSwapModal({
   }) => Promise<JupiterSwapQuoteResponse | null>;
   onExecuteReview: (rev: WalletReview) => Promise<boolean>;
 }) {
-  const [mode, setMode] = useState<SendSwapMode>(initialMode);
+  const mode = initialMode;
+  const oneClickSwap =
+    wallet.custody === "native_signer" &&
+    wallet.policy.approvalMode !== "manual_review";
 
   const heldAssets = useMemo<HeldAssetOption[]>(() => {
     const solNum = Number(balance?.sol || "0");
@@ -500,34 +503,6 @@ export function SendSwapModal({
       onClose={onClose}
     >
       <div className="wt-form-stack">
-        {initialMode !== "swap" && onQuoteBridge && (
-          <div className="f-seg" role="tablist" aria-label={t("Transfer mode")}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "send"}
-              onClick={() => {
-                setMode("send");
-                setLocalError("");
-                setReview(null);
-              }}
-            >
-              {t("Send")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "bridge"}
-              onClick={() => {
-                setMode("bridge");
-                setLocalError("");
-                setReview(null);
-              }}
-            >
-              {t("Bridge")}
-            </button>
-          </div>
-        )}
         {localError && (
           <div className="wt-notice-err" role="alert">
             {localError}
@@ -547,7 +522,7 @@ export function SendSwapModal({
                 : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
             }
             busy={busy}
-            submitLabel={t("Review swap")}
+            submitLabel={oneClickSwap ? undefined : t("Review swap")}
             onFetchQuote={(req) =>
               onFetchSwapQuote({
                 inputMint: req.inputMint,
@@ -565,7 +540,18 @@ export function SendSwapModal({
                   amountHuman: req.amountHuman || "",
                   slippageBps: req.slippageBps || 50,
                 });
-                if (res?.review) setReview(res.review);
+                if (res?.review) {
+                  if (oneClickSwap && res.review.simulationOk) {
+                    const ok = await onExecuteReview(res.review);
+                    if (ok) {
+                      onClose();
+                    } else {
+                      setReview(res.review);
+                    }
+                  } else {
+                    setReview(res.review);
+                  }
+                }
               } catch (err) {
                 setLocalError(
                   err instanceof Error
@@ -575,7 +561,7 @@ export function SendSwapModal({
               }
             }}
           />
-        ) : (
+        ) : mode === "send" ? (
           <form
             className="wt-form-stack"
             onSubmit={(e) => void handlePrepare(e)}
@@ -766,36 +752,36 @@ export function SendSwapModal({
                 )}
 
               {(otherWallets.length > 0 || solanaContacts.length > 0) && (
-                <div className="wt-preset-chips">
-                  {otherWallets.map((w) => (
-                    <button
-                      key={w.id}
-                      type="button"
-                      aria-pressed={
-                        destination === w.publicKey || destination === w.handle
-                      }
-                      onClick={() => {
-                        setDestination(w.publicKey);
-                        setReview(null);
-                      }}
-                    >
-                      {w.name}
-                    </button>
-                  ))}
-                  {solanaContacts.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      aria-pressed={destination === c.address}
-                      onClick={() => {
-                        setDestination(c.address);
-                        setReview(null);
-                      }}
-                    >
-                      {c.label}
-                    </button>
-                  ))}
-                </div>
+                <select
+                  className="wt-wallet-select"
+                  aria-label={t("Choose saved recipient")}
+                  value={destination}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setDestination(e.target.value);
+                    setReview(null);
+                  }}
+                >
+                  <option value="">{t("Choose wallet or contact…")}</option>
+                  {otherWallets.length > 0 && (
+                    <optgroup label={t("My Wallets")}>
+                      {otherWallets.map((w) => (
+                        <option key={w.id} value={w.publicKey}>
+                          {`${w.name} (${shortAddress(w.publicKey)})`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {solanaContacts.length > 0 && (
+                    <optgroup label={t("Address Book")}>
+                      {solanaContacts.map((c) => (
+                        <option key={c.id} value={c.address}>
+                          {`${c.label} (${shortAddress(c.address)})`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
               )}
 
               {selectedAsset.kind === "spl" && !privateSend && (
@@ -931,7 +917,7 @@ export function SendSwapModal({
               </div>
             )}
           </form>
-        )}
+        ) : null}
 
         {mode === "bridge" && (
           <form
@@ -1043,40 +1029,37 @@ export function SendSwapModal({
             </label>
 
             {(evmWallets.length > 0 || evmContacts.length > 0) && (
-              <div className="wt-preset-chips">
-                {evmWallets.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    aria-pressed={
-                      bridgeDest.toLowerCase() === w.address.toLowerCase()
-                    }
-                    onClick={() => {
-                      setBridgeDest(w.address);
-                      setBridgeQuote(null);
-                      setReview(null);
-                    }}
-                  >
-                    {w.name}
-                  </button>
-                ))}
-                {evmContacts.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    aria-pressed={
-                      bridgeDest.toLowerCase() === c.address.toLowerCase()
-                    }
-                    onClick={() => {
-                      setBridgeDest(c.address);
-                      setBridgeQuote(null);
-                      setReview(null);
-                    }}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
+              <select
+                className="wt-wallet-select"
+                aria-label={t("Choose saved EVM destination")}
+                value={bridgeDest}
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  setBridgeDest(e.target.value);
+                  setBridgeQuote(null);
+                  setReview(null);
+                }}
+              >
+                <option value="">{t("Choose wallet or contact…")}</option>
+                {evmWallets.length > 0 && (
+                  <optgroup label={t("My EVM Wallets")}>
+                    {evmWallets.map((w) => (
+                      <option key={w.id} value={w.address}>
+                        {`${w.name} (${shortAddress(w.address)})`}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {evmContacts.length > 0 && (
+                  <optgroup label={t("Address Book")}>
+                    {evmContacts.map((c) => (
+                      <option key={c.id} value={c.address}>
+                        {`${c.label} (${shortAddress(c.address)})`}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
             )}
 
             <button type="submit" className="wt-btn-rose" disabled={busy}>

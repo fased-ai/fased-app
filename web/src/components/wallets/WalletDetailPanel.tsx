@@ -631,7 +631,12 @@ export function WalletDetailPanel({
                   : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
               }
               busy={busy}
-              submitLabel={t("Review swap")}
+              submitLabel={
+                selected.custody === "native_signer" &&
+                selected.policy.approvalMode !== "manual_review"
+                  ? undefined
+                  : t("Review swap")
+              }
               onFetchQuote={(req) =>
                 onFetchSwapQuote({
                   inputMint: req.inputMint,
@@ -643,6 +648,9 @@ export function WalletDetailPanel({
               onSubmitSwap={async (req) => {
                 setSwapError("");
                 setSwapReview(null);
+                const oneClick =
+                  selected.custody === "native_signer" &&
+                  selected.policy.approvalMode !== "manual_review";
                 try {
                   const res = await onPrepareSwap({
                     inputMint: req.inputMint,
@@ -650,7 +658,14 @@ export function WalletDetailPanel({
                     amountHuman: req.amountHuman || "",
                     slippageBps: req.slippageBps || 50,
                   });
-                  if (res?.review) setSwapReview(res.review);
+                  if (res?.review) {
+                    if (oneClick && res.review.simulationOk) {
+                      const ok = await onExecuteReview(res.review);
+                      if (!ok) setSwapReview(res.review);
+                    } else {
+                      setSwapReview(res.review);
+                    }
+                  }
                 } catch (err) {
                   setSwapError(
                     err instanceof Error

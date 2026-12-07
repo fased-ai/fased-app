@@ -712,9 +712,11 @@ export async function updateWalletRPC(
 export async function fetchWalletBalance(
   core: CoreRequestOnly,
   walletId: string,
+  force = false,
 ): Promise<WalletBalanceResult> {
+  const qs = force ? "?force=1" : "";
   return core.request<WalletBalanceResult>(
-    `wallets/${encodeURIComponent(walletId)}/balance`,
+    `wallets/${encodeURIComponent(walletId)}/balance${qs}`,
     "POST",
     {},
   );
@@ -1159,6 +1161,8 @@ export interface ServiceQuotaRule {
   failoverService?: string;
   failClosed: boolean;
   paused: boolean;
+  engineLimits?: Record<string, number>;
+  pausedEngines?: string[];
   allowedTasks?: string[];
   spentTodayUsd: number;
   spentMonthUsd: number;
@@ -1558,6 +1562,18 @@ export async function setWalletClusterFreeze(
   );
 }
 
+export async function renameWalletCluster(
+  core: CoreRequestOnly,
+  clusterId: string,
+  name: string,
+): Promise<{ cluster: WalletCluster }> {
+  return core.request(
+    `wallets/clusters/${encodeURIComponent(clusterId)}`,
+    "PATCH",
+    { name },
+  );
+}
+
 export async function deleteWalletCluster(
   core: CoreRequestOnly,
   clusterId: string,
@@ -1917,6 +1933,26 @@ export async function savePrivateSendConfig(
   apiKey: string,
 ): Promise<PrivateSendConfig> {
   return core.request("wallets/private-send/config", "PUT", { apiKey });
+}
+
+export interface JupiterConfig {
+  hasApiKey: boolean;
+  source: "user" | "plugin" | "none";
+  maskedApiKey?: string;
+  updatedAt?: number;
+}
+
+export async function fetchJupiterConfig(
+  core: CoreRequestOnly,
+): Promise<JupiterConfig> {
+  return core.request("wallets/jupiter/config", "GET");
+}
+
+export async function saveJupiterConfig(
+  core: CoreRequestOnly,
+  apiKey: string,
+): Promise<JupiterConfig> {
+  return core.request("wallets/jupiter/config", "PUT", { apiKey });
 }
 
 export interface WatchedWallet {

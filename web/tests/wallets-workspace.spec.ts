@@ -318,7 +318,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await overview.getByRole("tab", { name: "Portfolio", exact: true }).click();
     await expect(overview).toContainText("Mining Performance");
     await overview.getByRole("tab", { name: "Swap", exact: true }).click();
-    await expect(overview).toContainText("Review swap");
+    await expect(overview).toContainText("Swap SOL → USDC");
+    await expect(overview).not.toContainText("Price impact");
     await overview.getByRole("tab", { name: "Assets", exact: true }).click();
     await expect(overview).not.toContainText("Manual Trading");
     await expect(overview.locator(".wt-woverview-kpis")).toBeVisible();
@@ -637,7 +638,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
 
     await walletsSubbar.getByRole("tab", { name: /^API Wallets / }).click();
     await expect(page.locator(".wt-venue-panel")).toContainText("API Wallets");
-    await expect(page.locator(".wt-venue-panel")).toContainText(
+    await expect(page.locator(".wt-venue-panel")).not.toContainText(
       "Trade-only · No withdrawals",
     );
     await expect(page.locator(".wt-venue-panel")).not.toContainText(
@@ -646,18 +647,33 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-venue-panel")).not.toContainText(
       "Exchange API",
     );
+    await page
+      .locator(".wt-venue-panel")
+      .getByRole("button", { name: "API wallet setup guide", exact: true })
+      .click();
+    await expect(page.locator(".wt-help-popover")).toContainText(
+      "Trade-only Exchange API Keys",
+    );
 
-    // Subbar API & Usage modal consolidates RocketX PAL key + RPC & Routing Quotas cleanly.
-    await walletsSubbar
-      .getByRole("button", { name: "API & Usage", exact: true })
-      .click();
-    const apiUsageDlg = page.getByRole("dialog", { name: "API & Usage" });
-    await expect(apiUsageDlg).toBeVisible();
-    await expect(apiUsageDlg).toContainText("RocketX PAL (Private Send)");
-    await expect(apiUsageDlg).toContainText("RPC & Routing Quotas");
-    await apiUsageDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
+    // Dedicated 5th tab Usage & APIs consolidates Helius billing, per-engine quotas, Jupiter/RocketX keys & Service Quotas.
+    await walletsSubbar.getByRole("tab", { name: "Usage & APIs" }).click();
+    await expect(page.getByLabel("Usage & APIs")).toContainText(
+      "Helius Billing & Credits Sync",
+    );
+    await expect(page.getByLabel("Usage & APIs")).toContainText(
+      "Per-Engine Solana RPC Quotas",
+    );
+    await expect(page.getByLabel("Usage & APIs")).toContainText(
+      "RocketX PAL (Private Send)",
+    );
+    await expect(page.getByLabel("Usage & APIs")).toContainText(
+      "RPC & Routing Quotas",
+    );
+
+    // Bottom Signer status indicator reflects live ready Custody V2 signer (never Read-only).
+    const signerDot = page.locator('[data-status-id="signer"]');
+    await expect(signerDot).toHaveAttribute("data-status-tone", "ok");
+    await expect(signerDot).toHaveAttribute("aria-label", /Ready/);
 
     // Settings -> Data & Feeds excludes moved Chain RPCs & Data Quotas and hides deferred CEX feeds.
     await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -676,24 +692,31 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
 
     await walletsSubbar.getByRole("tab", { name: /^Solana / }).click();
 
-    // Send & Bridge modal: Multi-chain Bridge quote + Private Send (RocketX PAL) toggle.
+    // Separate Bridge & Send modals: Bridge has zero Send/Private Send bleed; Send has Private Send & dropdown picker.
     await page.getByRole("button", { name: "Bridge", exact: true }).click();
-    const sendBridgeDlg = page.getByRole("dialog", {
-      name: /^(Bridge|Send) · /,
-    });
-    await expect(sendBridgeDlg).toBeVisible();
-    await sendBridgeDlg.getByLabel("Amount").fill("0.5");
-    await sendBridgeDlg
+    const bridgeDlg = page.getByRole("dialog", { name: /^Bridge · / });
+    await expect(bridgeDlg).toBeVisible();
+    await expect(bridgeDlg).not.toContainText("Private Send");
+    await expect(bridgeDlg).not.toContainText("Review transfer");
+    await bridgeDlg.getByLabel("Amount").fill("0.5");
+    await bridgeDlg
       .getByLabel("Destination 0x Address")
       .fill("0x1111111111111111111111111111111111111111");
-    await sendBridgeDlg
+    await bridgeDlg
       .getByRole("button", { name: "Get Bridge Quote", exact: true })
       .click();
-    await expect(sendBridgeDlg).toContainText("Relay Solver");
-    await sendBridgeDlg.getByRole("tab", { name: "Send", exact: true }).click();
-    await sendBridgeDlg.getByLabel(/Private Send/i).check();
-    await expect(sendBridgeDlg).toContainText("RocketX PAL");
-    await sendBridgeDlg
+    await expect(bridgeDlg).toContainText("Relay Solver");
+    await bridgeDlg
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const sendDlg = page.getByRole("dialog", { name: /^Send · / });
+    await expect(sendDlg).toBeVisible();
+    await expect(sendDlg.locator("select.wt-wallet-select")).toBeVisible();
+    await sendDlg.getByLabel(/Private Send/i).check();
+    await expect(sendDlg).toContainText("RocketX PAL");
+    await sendDlg
       .getByRole("button", { name: "Close dialog", exact: true })
       .click();
 
@@ -846,7 +869,7 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       exact: true,
     });
     await addDialogCluster
-      .getByRole("tab", { name: "HD Cluster", exact: true })
+      .getByRole("tab", { name: "Cluster", exact: true })
       .click();
     await addDialogCluster
       .getByRole("button", { name: "Create Wallet Cluster", exact: true })
@@ -871,13 +894,13 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
     await expect(confirmDialog).toBeHidden();
     await expect(clusterDialog).toBeHidden();
 
-    const clusterChip = page.locator(".wt-wcluster-chip", {
-      hasText: "E2E Swarm (2)",
+    const clusterRow = page.locator(".wt-wlist button.wt-wcluster-row", {
+      hasText: "E2E Swarm",
     });
-    await expect(clusterChip).toBeVisible();
-    await clusterChip
-      .getByRole("button", { name: "Derive", exact: true })
-      .click();
+    await expect(clusterRow).toBeVisible();
+    await clusterRow.click();
+    await expect(page.locator(".wt-whero-id")).toContainText("2 wallets");
+    await page.getByRole("button", { name: "Derive", exact: true }).click();
     await expect(confirmDialog).toBeVisible();
     await confirmDialog
       .getByLabel("Owner password", { exact: true })
@@ -886,16 +909,11 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       .getByRole("button", { name: "Confirm", exact: true })
       .click();
     await expect(confirmDialog).toBeHidden();
-    await expect(
-      page.locator(".wt-wcluster-chip", { hasText: "E2E Swarm (3)" }),
-    ).toBeVisible();
+    await expect(page.locator(".wt-whero-id")).toContainText("3 wallets");
 
-    await page
-      .locator(".wt-wcluster-chip", { hasText: "E2E Swarm (3)" })
-      .getByRole("button", { name: "Backup", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Backup", exact: true }).click();
     const hdBackupDialog = page.getByRole("dialog", {
-      name: "Cluster HD Recovery Backup",
+      name: "Cluster Recovery Backup",
       exact: true,
     });
     await expect(hdBackupDialog).toBeVisible();
@@ -918,7 +936,7 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
     await expect(confirmDialog).toBeHidden();
     await expect(hdBackupDialog).toContainText("Fingerprint");
     const exportedJson = await hdBackupDialog
-      .getByLabel("Encrypted HD recovery archive")
+      .getByLabel("Encrypted cluster recovery archive")
       .inputValue();
     expect(exportedJson).toContain("ciphertext");
     await hdBackupDialog
@@ -970,13 +988,13 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
 
     await page.getByRole("button", { name: "New", exact: true }).click();
     await addDialogCluster
-      .getByRole("tab", { name: "HD Cluster", exact: true })
+      .getByRole("tab", { name: "Cluster", exact: true })
       .click();
     await addDialogCluster
-      .getByRole("button", { name: "Import HD Cluster", exact: true })
+      .getByRole("button", { name: "Import Cluster", exact: true })
       .click();
     const hdImportDialog = page.getByRole("dialog", {
-      name: "Import HD Cluster",
+      name: "Import Cluster",
       exact: true,
     });
     await expect(hdImportDialog).toBeVisible();
@@ -987,7 +1005,7 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       .getByLabel("Recovery passphrase")
       .fill("hd-e2e-passphrase-2026");
     await hdImportDialog
-      .getByRole("button", { name: "Restore HD Cluster", exact: true })
+      .getByRole("button", { name: "Restore Cluster", exact: true })
       .click();
     await expect(confirmDialog).toBeVisible();
     await confirmDialog
@@ -998,13 +1016,11 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       .click();
     await expect(confirmDialog).toBeHidden();
     await expect(hdImportDialog).toBeHidden();
-    const restoredChip = page.locator(".wt-wcluster-chip", {
-      hasText: "Restored E2E Swarm (3)",
+    const restoredRow = page.locator(".wt-wlist button.wt-wcluster-row", {
+      hasText: "Restored E2E Swarm",
     });
-    await expect(restoredChip).toBeVisible();
-    await restoredChip
-      .getByRole("button", { name: "Restored E2E Swarm (3)", exact: true })
-      .click();
+    await expect(restoredRow).toBeVisible();
+    await restoredRow.click();
     await expect(
       page.getByRole("button", { name: "Distribute SOL", exact: true }),
     ).toBeVisible();

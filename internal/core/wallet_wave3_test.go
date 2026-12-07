@@ -335,3 +335,104 @@ func TestWave4RenameRocketXConfigAndHyperliquidWatch(t *testing.T) {
 		t.Fatalf("expected Hyperliquid summary/balance updated, got %+v", list)
 	}
 }
+
+func TestWave5ClusterRenameEngineQuotasAndJupiterConfig(t *testing.T) {
+	t.Parallel()
+	st := fixtureStore(t)
+	ctx := context.Background()
+	ts, token, csrf := startV2HTTPTestServer(t, st)
+
+	// 1. Create Cluster + Rename via PATCH /api/v1/wallets/clusters/:id
+	createReq, _ := json.Marshal(map[string]any{
+		"name":   "Swarm Alpha",
+		"role":   custody.RoleTrading,
+		"count":  2,
+		"rpcUrl": custody.OfficialDevnetRPC,
+	})
+	cResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/clusters/create", ts.URL, token, csrf, string(createReq), "application/json")
+	if cResp.StatusCode != http.StatusCreated {
+		cResp.Body.Close()
+		t.Fatalf("POST clusters/create status %d", cResp.StatusCode)
+	}
+	var cData struct {
+		Cluster WalletCluster `json:"cluster"`
+	}
+	_ = json.NewDecoder(cResp.Body).Decode(&cData)
+	cResp.Body.Close()
+	if cData.Cluster.ID == "" || cData.Cluster.Name != "Swarm Alpha" {
+		t.Fatalf("unexpected cluster: %+v", cData.Cluster)
+	}
+
+	patchReq, _ := json.Marshal(map[string]any{"name": "Alpha Prime"})
+	pResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/wallets/clusters/"+cData.Cluster.ID, ts.URL, token, csrf, string(patchReq), "application/json")
+	if pResp.StatusCode != http.StatusOK {
+		pResp.Body.Close()
+		t.Fatalf("PATCH clusters rename status %d", pResp.StatusCode)
+	}
+	var pData struct {
+		Cluster WalletCluster `json:"cluster"`
+	}
+	_ = json.NewDecoder(pResp.Body).Decode(&pData)
+	pResp.Body.Close()
+	if pData.Cluster.Name != "Alpha Prime" {
+		t.Fatalf("expected renamed cluster 'Alpha Prime', got %q", pData.Cluster.Name)
+	}
+
+	// 2. Per-engine quota caps and paused engines
+	if _, err := st.UpsertServiceQuota(ctx, ServiceQuotaRule{
+		ServiceID:     "helius",
+		Category:      "data_api",
+		Label:         "Helius",
+		PausedEngines: []string{"watch"},
+		EngineLimits:  map[string]int64{"wallets": 2},
+	}); err != nil {
+		t.Fatalf("UpsertServiceQuota: %v", err)
+	}
+	if err := st.checkSolanaRPCQuota("mainnet.helius-rpc.com", "watch"); err == nil {
+		t.Fatalf("expected paused watch engine to be blocked")
+	}
+	if err := st.checkSolanaRPCQuota("mainnet.helius-rpc.com", "getBalance"); err != nil {
+		t.Fatalf("expected wallets/balance under cap to pass, got %v", err)
+	}
+	st.recordSolanaRPCUsage("mainnet.helius-rpc.com", "getBalance", 2)
+	if err := st.checkSolanaRPCQuota("mainnet.helius-rpc.com", "getBalance"); err == nil {
+		t.Fatalf("expected wallets engine cap (2/2) to block next balance call")
+	}
+	if err := st.checkSolanaRPCQuota("mainnet.helius-rpc.com", "wenMining"); err != nil {
+		t.Fatalf("expected uncapped mine engine to stay allowed, got %v", err)
+	}
+
+	// 3. Jupiter API key GET / PUT (0o600 sealed)
+	jGet := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/jupiter/config", ts.URL, token, csrf, "", "")
+	var jCfg JupiterConfigResponse
+	_ = json.NewDecoder(jGet.Body).Decode(&jCfg)
+	jGet.Body.Close()
+	if jCfg.HasAPIKey {
+		t.Fatalf("expected empty jupiter config initially, got %+v", jCfg)
+	}
+
+	jPutBody, _ := json.Marshal(map[string]any{"apiKey": "jup_live_secret_987654"})
+	jPut := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/wallets/jupiter/config", ts.URL, token, csrf, string(jPutBody), "application/json")
+	if jPut.StatusCode != http.StatusOK {
+		jPut.Body.Close()
+		t.Fatalf("PUT jupiter/config status %d", jPut.StatusCode)
+	}
+	_ = json.NewDecoder(jPut.Body).Decode(&jCfg)
+	jPut.Body.Close()
+	if !jCfg.HasAPIKey || jCfg.Source != "user" || jCfg.MaskedAPIKey == "" || strings.Contains(jCfg.MaskedAPIKey, "secret_987654") {
+		t.Fatalf("unexpected saved Jupiter config: %+v", jCfg)
+	}
+	jfi, jStatErr := os.Stat(st.jupiterConfigPath())
+	if jStatErr != nil || jfi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0o600 jupiter-config.json, got err=%v mode=%v", jStatErr, jfi.Mode().Perm())
+	}
+
+	// Clear Jupiter API key
+	jClrBody, _ := json.Marshal(map[string]any{"apiKey": ""})
+	jClr := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/wallets/jupiter/config", ts.URL, token, csrf, string(jClrBody), "application/json")
+	_ = json.NewDecoder(jClr.Body).Decode(&jCfg)
+	jClr.Body.Close()
+	if jCfg.HasAPIKey {
+		t.Fatalf("expected HasAPIKey=false after Jupiter clear, got %+v", jCfg)
+	}
+}
