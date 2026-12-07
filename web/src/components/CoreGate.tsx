@@ -34,6 +34,23 @@ function extractPairCode(raw: string): string {
   const match = trimmed.match(/#pair=([A-Za-z0-9_-]{43})(?:&|$)/);
   return match ? match[1] : trimmed;
 }
+function localPasswordDismissedKey(instanceId: string): string {
+  return `fased.localPasswordOnboardingDismissed.${instanceId || "default"}`;
+}
+function isLocalPasswordOnboardingDismissed(instanceId: string): boolean {
+  try {
+    return localStorage.getItem(localPasswordDismissedKey(instanceId)) === "1";
+  } catch {
+    return false;
+  }
+}
+function markLocalPasswordOnboardingDismissed(instanceId: string): void {
+  try {
+    localStorage.setItem(localPasswordDismissedKey(instanceId), "1");
+  } catch {
+    /* local storage unavailable */
+  }
+}
 export function CoreGate({ children }: { children: ReactNode }) {
   const { t: uiText } = useUI();
   const core = useCore();
@@ -44,6 +61,7 @@ export function CoreGate({ children }: { children: ReactNode }) {
   const [claimError, setClaimError] = useState("");
   const [passwordSignIn, setPasswordSignIn] = useState(false);
   const [pairGate, setPairGate] = useState(false);
+  const [localPasswordDismissedId, setLocalPasswordDismissedId] = useState("");
   const [passkeyPrompt, setPasskeyPrompt] = useState<{
     password: string;
     instanceId: string;
@@ -442,7 +460,25 @@ export function CoreGate({ children }: { children: ReactNode }) {
       /* error is rendered by the core controller */
     }
   }
-  if (core.mode === "ready" && !passkeyPrompt) {
+  const activeInstanceId = core.connection?.instanceId ?? core.instanceId ?? "";
+  const needsRemotePasswordOnboarding =
+    core.mode === "ready" &&
+    !passkeyPrompt &&
+    core.pairingAvailable &&
+    !core.localAccess &&
+    !core.passwordAvailable;
+  const needsLocalPasswordOnboarding =
+    core.mode === "ready" &&
+    !passkeyPrompt &&
+    core.localAccess &&
+    core.localAutoEnter &&
+    !core.passwordAvailable &&
+    !core.aiFixture &&
+    localPasswordDismissedId !== (activeInstanceId || "__local__") &&
+    !isLocalPasswordOnboardingDismissed(activeInstanceId);
+  const needsFirstRunPassword =
+    needsRemotePasswordOnboarding || needsLocalPasswordOnboarding;
+  if (core.mode === "ready" && !passkeyPrompt && !needsFirstRunPassword) {
     return children;
   }
   const pairingInProgress =
@@ -478,7 +514,141 @@ export function CoreGate({ children }: { children: ReactNode }) {
           <strong>Fased</strong>
         </div>
         {!minimalLocalGate && <InstanceSummary compact />}
-        {passkeyPrompt ? (
+        {needsFirstRunPassword ? (
+          <form
+            data-testid="first-run-password-step"
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault();
+              setClaimError("");
+              const enteredPassword = password;
+              const minLen = needsRemotePasswordOnboarding ? 12 : 6;
+              if (enteredPassword.length < minLen) {
+                setClaimError(
+                  minLen >= 12
+                    ? "Use at least 12 characters for your Owner Password."
+                    : "Use at least 6 characters for your Owner Password.",
+                );
+                return;
+              }
+              if (enteredPassword !== confirmPassword) {
+                setClaimError("Passwords do not match.");
+                return;
+              }
+              const targetInstance = activeInstanceId;
+              const shouldCheckPasskey =
+                isWebAuthnAvailable() &&
+                !isPasskeyOnboardingDismissed(targetInstance);
+              if (shouldCheckPasskey) {
+                setPasskeyPrompt({
+                  password: enteredPassword,
+                  instanceId: targetInstance,
+                  checking: true,
+                });
+              }
+              void core
+                .setOwnerPassword(enteredPassword)
+                .then(async () => {
+                  setPassword("");
+                  setConfirmPassword("");
+                  if (shouldCheckPasskey) {
+                    await maybePromptPasskeyOnboarding(
+                      enteredPassword,
+                      targetInstance,
+                    );
+                  }
+                })
+                .catch((err) => {
+                  setPasskeyPrompt(null);
+                  setClaimError(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to set owner password.",
+                  );
+                });
+            }}
+          >
+            <div className="settings-body">
+              <span className="pill">{uiText("Step 1 of 2")}</span>
+              <h1>{uiText("Create Owner Password")}</h1>
+              <p className="field-note">
+                {needsRemotePasswordOnboarding
+                  ? uiText(
+                      "Required once to protect server unlock and wallet custody.",
+                    )
+                  : uiText(
+                      "Protects wallet custody and session unlock on this computer.",
+                    )}
+              </p>
+              <label htmlFor="first-run-owner-password">
+                {uiText("New owner password")}
+              </label>
+              <input
+                id="first-run-owner-password"
+                type="password"
+                autoFocus
+                autoComplete="new-password"
+                required
+                minLength={needsRemotePasswordOnboarding ? 12 : 6}
+                maxLength={1024}
+                placeholder={
+                  needsRemotePasswordOnboarding
+                    ? uiText("At least 12 characters")
+                    : uiText("At least 6 characters")
+                }
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setClaimError("");
+                }}
+              />
+              <label htmlFor="first-run-owner-password-confirm">
+                {uiText("Confirm Owner Password")}
+              </label>
+              <input
+                id="first-run-owner-password-confirm"
+                type="password"
+                autoComplete="new-password"
+                required
+                minLength={needsRemotePasswordOnboarding ? 12 : 6}
+                maxLength={1024}
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  setClaimError("");
+                }}
+              />
+              {claimError && (
+                <p className="core-error" role="alert">
+                  {claimError}
+                </p>
+              )}
+              <button className="primary" disabled={core.saving}>
+                {core.saving
+                  ? uiText("Saving…")
+                  : uiText("Set password & continue")}
+                <ArrowRight size={15} />
+              </button>
+              {needsLocalPasswordOnboarding && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={core.saving}
+                  onClick={() => {
+                    markLocalPasswordOnboardingDismissed(activeInstanceId);
+                    setLocalPasswordDismissedId(
+                      activeInstanceId || "__local__",
+                    );
+                    setPassword("");
+                    setConfirmPassword("");
+                    setClaimError("");
+                  }}
+                >
+                  {uiText("Skip for now")}
+                </button>
+              )}
+            </div>
+          </form>
+        ) : passkeyPrompt ? (
           passkeyPrompt.checking ? (
             <div className="empty-state" role="status">
               <ShieldCheck size={28} />
@@ -755,6 +925,11 @@ export function CoreGate({ children }: { children: ReactNode }) {
           <form onSubmit={submitPair}>
             <div className="settings-body">
               <h1>{uiText("Pair this device")}</h1>
+              <p className="field-note">
+                {uiText(
+                  "Open the 1-click setup link from your server terminal, or paste the pairing code below.",
+                )}
+              </p>
               <label htmlFor="pair-code">{uiText("Pairing code")}</label>
               <input
                 id="pair-code"

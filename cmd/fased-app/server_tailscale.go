@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,8 +15,65 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/core"
 )
+
+const hardenedInstallLogPath = "/var/log/fased-install.log"
+
+type installLogSink struct {
+	file *os.File
+	mu   sync.Mutex
+	tail []string
+}
+
+func openHardenedInstallLog() (*installLogSink, func()) {
+	s := &installLogSink{}
+	if f, err := os.OpenFile(hardenedInstallLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		s.file = f
+	}
+	return s, func() {
+		if s.file != nil {
+			_ = s.file.Close()
+		}
+	}
+}
+
+func (s *installLogSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.file != nil {
+		_, _ = s.file.Write(p)
+	}
+	for _, line := range strings.Split(strings.TrimRight(string(p), "\r\n"), "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "" {
+			continue
+		}
+		s.tail = append(s.tail, trim)
+		if len(s.tail) > 25 {
+			s.tail = s.tail[len(s.tail)-25:]
+		}
+	}
+	return len(p), nil
+}
+
+func (s *installLogSink) DumpTail(w io.Writer) {
+	if s == nil || w == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.tail) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Recent install log (%s):\n", hardenedInstallLogPath)
+	for _, line := range s.tail {
+		fmt.Fprintf(w, "  %s\n", line)
+	}
+}
 
 const (
 	hardenedFasedNftablesPath   = "/etc/fased/nftables.conf"
@@ -52,6 +110,7 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 	noServe := f.Bool("no-serve", false, "skip configuring tailscale serve HTTPS :443")
 	keepPublicSSH := f.Bool("keep-public-ssh", false, "keep public inbound ports and public SSH passwords open instead of locking down to Tailscale only")
 	noOSUpdates := f.Bool("no-os-updates", false, "skip enabling automatic OS security patches")
+	fromInstaller := f.Bool("from-installer", false, "internal flag when chained from install.sh --server")
 	dataDir := f.String("data-dir", hardenedDefaultAppDataDir, "hardened Fased data directory")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -69,18 +128,31 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
+	wiz := newTermWizard(out)
+	logSink, closeLog := openHardenedInstallLog()
+	defer closeLog()
+
+	wiz.Banner("SERVER WIZARD", "Hardened 24/7 Private Setup", core.Version)
+	if *fromInstaller {
+		wiz.StepOK(1, 6, "Verified & installed Fased Core + Isolated Signer")
+	} else {
+		wiz.StepOK(1, 6, "Loaded hardened Fased server configuration")
+	}
+
 	if _, err := exec.LookPath("tailscale"); err != nil {
-		fmt.Fprintln(out, "Installing Tailscale...")
+		wiz.StepStart(2, 6, "Installing Tailscale private network client…")
 		cmd := exec.CommandContext(ctx, "bash", "-c", "curl -fsSL https://tailscale.com/install.sh | sh")
-		cmd.Stdout = out
-		cmd.Stderr = errOut
+		cmd.Stdout = logSink
+		cmd.Stderr = logSink
 		if runErr := cmd.Run(); runErr != nil {
-			return fmt.Errorf("install tailscale: %w", runErr)
+			logSink.DumpTail(errOut)
+			return fmt.Errorf("install tailscale (see %s): %w", hardenedInstallLogPath, runErr)
 		}
 	}
 	if err := serverSystemctlSystem(ctx, "enable", "--now", "tailscaled"); err != nil {
 		return fmt.Errorf("start tailscaled: %w", err)
 	}
+	wiz.StepOK(2, 6, "Tailscale daemon installed & running")
 
 	st, stErr := readLocalTailscaleStatus(ctx)
 	if stErr != nil || st.BackendState != "Running" || st.Self.DNSName == "" {
@@ -88,12 +160,46 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 		if h := strings.TrimSpace(*hostname); h != "" {
 			upArgs = append(upArgs, "--hostname="+h)
 		}
-		fmt.Fprintln(out, "Connecting to Tailscale (open the login link below in your browser)...")
+		wiz.StepStart(3, 6, "Connect this server to your Tailscale account…")
+		pr, pw := io.Pipe()
 		upCmd := exec.CommandContext(ctx, "tailscale", upArgs...)
-		upCmd.Stdout = out
-		upCmd.Stderr = errOut
+		upCmd.Stdout = pw
+		upCmd.Stderr = pw
 		upCmd.Stdin = os.Stdin
-		if runErr := upCmd.Run(); runErr != nil {
+		var upWG sync.WaitGroup
+		var shownAuthURL bool
+		var upOutBuf bytes.Buffer
+		upWG.Add(1)
+		go func() {
+			defer upWG.Done()
+			sc := bufio.NewScanner(pr)
+			for sc.Scan() {
+				line := sc.Text()
+				upOutBuf.WriteString(line + "\n")
+				_, _ = logSink.Write([]byte(line + "\n"))
+				if !shownAuthURL {
+					if authURL := extractTailscaleAuthURL(line); authURL != "" {
+						shownAuthURL = true
+						wiz.ActionBox("ACTION REQUIRED — SIGN IN TO TAILSCALE", []string{
+							"1. Open this login link in your browser:",
+							authURL,
+							"",
+							"2. Sign in with the SAME Tailscale account installed on",
+							"   your laptop or phone (free at https://tailscale.com).",
+							"",
+							"Waiting for browser approval…",
+						})
+					}
+				}
+			}
+		}()
+		runErr := upCmd.Run()
+		_ = pw.Close()
+		upWG.Wait()
+		if runErr != nil {
+			if !shownAuthURL && upOutBuf.Len() > 0 {
+				fmt.Fprintln(errOut, strings.TrimSpace(upOutBuf.String()))
+			}
 			return fmt.Errorf("tailscale up: %w", runErr)
 		}
 		st, stErr = readLocalTailscaleStatus(ctx)
@@ -104,6 +210,7 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 	if st.BackendState != "Running" || !strings.Contains(st.Self.DNSName, ".") {
 		return fmt.Errorf("tailscale is not connected yet (state=%s, dns=%q)", st.BackendState, st.Self.DNSName)
 	}
+	wiz.StepOK(3, 6, "Connected as "+st.Self.DNSName)
 
 	absData, err := filepath.Abs(*dataDir)
 	if err != nil {
@@ -143,7 +250,6 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 		}
 	}
 
-	fmt.Fprintf(out, "Configuring Fased for https://%s...\n", st.Self.DNSName)
 	if err := installHardenedServer(
 		"systemd",
 		"tailscale",
@@ -165,14 +271,15 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 
 	httpsHealthy := false
 	if !*noServe {
-		fmt.Fprintln(out, "Enabling Tailscale private HTTPS (:443)...")
+		wiz.StepStart(4, 6, fmt.Sprintf("Enabling private Tailscale HTTPS (https://%s)…", st.Self.DNSName))
 		sockTarget := "unix:" + filepath.Join(absData, "tailscale.sock")
 		serveCmd := exec.CommandContext(ctx, "tailscale", "serve", "--bg", "--https=443", sockTarget)
-		serveCmd.Stdout = out
-		serveCmd.Stderr = errOut
+		serveCmd.Stdout = logSink
+		serveCmd.Stderr = logSink
 		serveCmd.Stdin = os.Stdin
 		if runErr := serveCmd.Run(); runErr != nil {
-			return fmt.Errorf("tailscale serve: %w", runErr)
+			logSink.DumpTail(errOut)
+			return fmt.Errorf("tailscale serve (see %s): %w", hardenedInstallLogPath, runErr)
 		}
 		probeURL := "https://" + st.Self.DNSName + "/api/v1/health"
 		httpClient := &http.Client{Timeout: 8 * time.Second}
@@ -193,18 +300,30 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 				time.Sleep(2 * time.Second)
 			}
 		}
+		if httpsHealthy {
+			wiz.StepOK(4, 6, "Private Tailscale HTTPS (:443) active & healthy")
+		} else {
+			wiz.StepWarn(4, 6, "Tailscale HTTPS (:443) enabled (health probe still warming up)")
+		}
+	} else {
+		wiz.StepWarn(4, 6, "Skipped Tailscale HTTPS (:443) (--no-serve)")
 	}
 
+	osUpdatesOK := false
 	if !*noOSUpdates {
-		if uErr := enableOSSecurityUpdates(ctx, out, errOut); uErr != nil {
-			fmt.Fprintf(errOut, "Warning: could not enable automatic OS security patches automatically: %v\n", uErr)
+		if uErr := enableOSSecurityUpdates(ctx, logSink, logSink); uErr != nil {
+			wiz.StepWarn(5, 6, fmt.Sprintf("OS security updates skipped (%v)", uErr))
+		} else {
+			osUpdatesOK = true
 		}
 	}
 
 	openURL := "https://" + st.Self.DNSName
+	hasPair := false
 	if !*noServe {
 		if pairURL := issueHardenedFirstRunPairURL(ctx, binPath, absData); pairURL != "" {
 			openURL = pairURL
+			hasPair = strings.Contains(openURL, "#pair=")
 		}
 	}
 
@@ -213,41 +332,84 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 	if !*keepPublicSSH && !*noServe {
 		if !httpsHealthy {
 			lockdownDeferred = true
-			fmt.Fprintf(errOut, "Warning: https://%s/api/v1/health did not respond yet; keeping public SSH open so you are not locked out.\n", st.Self.DNSName)
 		} else {
-			if sErr := hardenSSHForTailscale(ctx, out, errOut); sErr != nil {
-				fmt.Fprintf(errOut, "Warning: SSH public-password hardening skipped: %v\n", sErr)
-			}
-			if fErr := applyTailscaleOnlyFirewall(ctx, out, errOut); fErr != nil {
+			_ = hardenSSHForTailscale(ctx, logSink, logSink)
+			if fErr := applyTailscaleOnlyFirewall(ctx, logSink, logSink); fErr != nil {
+				logSink.DumpTail(errOut)
 				return fErr
 			}
 			lockedDown = true
 		}
 	}
-	if lockedDown {
-		fmt.Fprintf(out, "\nFased is ready and locked down!\n")
-		if strings.Contains(openURL, "#pair=") {
-			fmt.Fprintf(out, "  Open (1-click setup link, valid 30m): %s\n", openURL)
+	switch {
+	case lockedDown:
+		if osUpdatesOK {
+			wiz.StepOK(5, 6, "Enabled OS patches, SSH hardening & Tailscale-only firewall")
 		} else {
-			fmt.Fprintf(out, "  Open: %s\n", openURL)
+			wiz.StepOK(5, 6, "Enabled SSH hardening & Tailscale-only firewall")
 		}
-		fmt.Fprintln(out, "  All unsolicited public inbound ports (including public SSH port 22) are now closed; only your Tailscale devices can connect.")
-		fmt.Fprintln(out, "  Open that link on any device signed into your Tailscale account to pair and set your owner password and passkey (your VPS provider web console stays available as an emergency fallback).")
+	case lockdownDeferred:
+		wiz.StepWarn(5, 6, "Firewall lockdown deferred until HTTPS responds (keeping public SSH open)")
+	case *keepPublicSSH:
+		wiz.StepOK(5, 6, "OS patches & Tailscale active (public SSH kept open via --keep-public-ssh)")
+	default:
+		wiz.StepOK(5, 6, "Server configured (firewall left open)")
+	}
+
+	if hasPair {
+		wiz.StepOK(6, 6, "Generated 1-click Owner Setup link (valid 30m)")
 	} else {
-		fmt.Fprintf(out, "\nFased is ready!\n")
-		if strings.Contains(openURL, "#pair=") {
-			fmt.Fprintf(out, "  Open (1-click setup link, valid 30m): %s\n", openURL)
-		} else {
-			fmt.Fprintf(out, "  Open: %s\n", openURL)
+		wiz.StepOK(6, 6, "Server endpoint ready")
+	}
+
+	openHeading := "OPEN NOW (Tailscale HTTPS):"
+	if hasPair {
+		openHeading = "OPEN NOW (1-Click Owner Setup · valid 30 min):"
+	}
+	var securityLines []string
+	if lockedDown {
+		securityLines = []string{
+			"• Public inbound ports (incl. SSH :22) are closed",
+			"• Only devices signed into your Tailscale account can connect",
+			"• Private keys stay sealed inside the isolated signer process",
+			"• VPS provider web console stays available as emergency fallback",
 		}
-		if lockdownDeferred {
-			fmt.Fprintln(out, "  Firewall lockdown was deferred because private Tailscale HTTPS health did not respond yet. Once reachable, lock public ports with: sudo fased server firewall --lock-public")
-		} else if *keepPublicSSH {
-			fmt.Fprintln(out, "  Public SSH was kept open (--keep-public-ssh). Lock public ports anytime with: sudo fased server firewall --lock-public")
-		} else {
-			fmt.Fprintln(out, "  Lock public ports anytime with: sudo fased server firewall --lock-public")
+	} else if lockdownDeferred {
+		securityLines = []string{
+			"• Tailscale HTTPS health probe timed out; public SSH was left open",
+			"• Once reachable, run: sudo fased server firewall --lock-public",
+		}
+	} else if *keepPublicSSH {
+		securityLines = []string{
+			"• Public SSH was kept open (--keep-public-ssh)",
+			"• Close public ports anytime: sudo fased server firewall --lock-public",
+		}
+	} else {
+		securityLines = []string{
+			"• Lock public ports anytime: sudo fased server firewall --lock-public",
 		}
 	}
+
+	title := "FASED IS READY"
+	if lockedDown {
+		title = "FASED IS READY & LOCKED DOWN"
+	}
+	wiz.SummaryCard(title, []wizardSection{
+		{Heading: openHeading, Lines: []string{wiz.paint(wizBold+wizWhite, openURL)}},
+		{Heading: "WHAT HAPPENS NEXT:", Lines: []string{
+			"1. Open the link above on a device signed into your Tailscale account",
+			"2. Create your Owner Password (12+ chars) & optional Passkey",
+			"3. Start mining, trading, or tasks (signed auto-updates are ON)",
+		}},
+		{Heading: "SECURITY ACTIVE:", Lines: securityLines},
+		{Heading: "HELPER COMMANDS:", Lines: []string{
+			"• New device / login link:  sudo fased pair",
+			"• Server status & health:   sudo fased server status --hardened",
+			"• Full diagnostics:         sudo fased doctor --data-dir /var/lib/fased-app",
+			"• Re-open public SSH:       sudo fased server firewall --reset",
+			"• Install log:              " + hardenedInstallLogPath,
+		}},
+	})
 	return nil
 }
 

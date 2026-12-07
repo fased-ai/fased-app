@@ -1802,4 +1802,27 @@ export const trCopy: Record<string, string> = {
   "Session auto-lock: Never": "Oturum otomatik kilidi: Hiçbir zaman",
   "Locks the browser UI only. Background mining, auto-reveal, auto-claim, and tasks keep running.":
     "Yalnızca tarayıcı arayüzünü kilitler. Arka planda madencilik, otomatik açıklama, otomatik toplama ve görevler çalışmaya devam eder.",
+  "Step 1 of 2": "Adım 1 / 2",
+  "Create Owner Password": "Sahip Parolası Oluştur",
+  "Required once to protect server unlock and wallet custody.":
+    "Sunucu kilidi açma ve cüzdan korumasını güvenceye almak için bir kez gereklidir.",
+  "Protects wallet custody and session unlock on this computer.":
+    "Bu bilgisayarda cüzdan korumasını ve oturum kilidi açmayı güvenceye alır.",
+  "New owner password": "Yeni sahip parolası",
+  "At least 6 characters": "En az 6 karakter",
+  "Set password & continue": "Parolayı ayarla ve devam et",
+  "Skip for now": "Şimdilik atla",
+  "Open the 1-click setup link from your server terminal, or paste the pairing code below.":
+    "Sunucu terminalinizdeki tek tıkla kurulum bağlantısını açın veya aşağıdaki eşleştirme kodunu yapıştırın.",
+  "Owner Password": "Sahip Parolası",
+  Set: "Ayarlandı",
+  "Protects Fased unlock, Passkey enrollment, and wallet custody.":
+    "Fased kilidi açmayı, Passkey kaydını ve cüzdan korumasını güvenceye alır.",
+  "Set an Owner Password to protect unlock and wallet custody.":
+    "Kilit açmayı ve cüzdan korumasını güvenceye almak için bir Sahip Parolası belirleyin.",
+  "Set password": "Parolayı ayarla",
+  "Use at least 12 characters.": "En az 12 karakter kullanın.",
+  "Use at least 6 characters.": "En az 6 karakter kullanın.",
+  "Failed to set owner password.": "Sahip parolası ayarlanamadı.",
+  "Owner Password saved.": "Sahip Parolası kaydedildi.",
 };

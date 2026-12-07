@@ -419,9 +419,21 @@ $WorkDir = Join-Path $CacheRoot ('entry-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
 
 try {
+  $WizardLocal = ($InstallProfile -eq 'local') -and ($DevelopmentOnly -eq '0') -and ([string]::IsNullOrWhiteSpace($env:CI)) -and ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTIONS))
+  if ($WizardLocal) {
+    Write-Host ''
+    Write-Host '+--------------------------------------------------------------+' -ForegroundColor DarkGray
+    Write-Host '|   FASED LOCAL WIZARD                               v' -NoNewline -ForegroundColor Red
+    Write-Host "$EntryVersion   |" -ForegroundColor Gray
+    Write-Host '|   Local Sovereign Setup                              Windows |' -ForegroundColor DarkGray
+    Write-Host '+--------------------------------------------------------------+' -ForegroundColor DarkGray
+    Write-Host ''
+  }
   $ZipPath = Join-Path $WorkDir "fased-app-windows-$TargetArch.zip"
   $ExtractDir = Join-Path $WorkDir 'extract'
-  Write-Host 'Downloading and verifying Fased for Windows...'
+  if (-not $WizardLocal) {
+    Write-Host 'Downloading and verifying Fased for Windows...'
+  }
   Invoke-PinnedDownload -Uri $ArchiveUrl -OutFile $ZipPath -IsDevelopmentFixture ($DevelopmentOnly -eq '1')
   $zipInfo = Get-Item -LiteralPath $ZipPath
   if ($zipInfo.Length -le 0 -or $zipInfo.Length -gt 268435456) {
@@ -430,6 +442,9 @@ try {
   $ActualHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($ActualHash -ne $ArchiveSha256) {
     Fail 'Windows archive checksum differs; nothing was executed.'
+  }
+  if ($WizardLocal) {
+    Write-Host "  [1/4] [OK] Verified & downloaded Fased (windows-$TargetArch)" -ForegroundColor Green
   }
   if ($DevelopmentOnly -eq '0' -and ($env:FASED_REQUIRE_ATTESTATION -eq '1')) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -492,15 +507,51 @@ try {
       if ($Upgrade -or (Test-Path -LiteralPath $existingManifest)) {
         $installArgs += '--upgrade'
       }
-      & $Engine @installArgs
-      if ($LASTEXITCODE -ne 0) { Fail "Fased install exited with code $LASTEXITCODE." $LASTEXITCODE }
+      if ($WizardLocal) {
+        $installRaw = & $Engine @installArgs 2>&1
+        if ($LASTEXITCODE -ne 0) {
+          $installRaw | ForEach-Object { Write-Host $_ }
+          Fail "Fased install exited with code $LASTEXITCODE." $LASTEXITCODE
+        }
+        Write-Host '  [2/4] [OK] Installed Fased Core, Isolated Key Vault & CLI' -ForegroundColor Green
+      } else {
+        & $Engine @installArgs
+        if ($LASTEXITCODE -ne 0) { Fail "Fased install exited with code $LASTEXITCODE." $LASTEXITCODE }
+      }
       Install-FasedCmdShim -TargetExe $AppBin
       Ensure-UserPath -Dir $UserBinDir
+      $openedBrowser = $false
       if ((-not $NoOpen) -and ($DevelopmentOnly -eq '0') -and ([string]::IsNullOrWhiteSpace($env:CI)) -and ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTIONS))) {
         try {
           & $AppBin 'open' | Out-Null
+          $openedBrowser = $true
         } catch {
         }
+      }
+      if ($WizardLocal) {
+        Write-Host "  [3/4] [OK] Started background task (http://$Listen) & signed auto-updates" -ForegroundColor Green
+        if ($openedBrowser) {
+          Write-Host '  [4/4] [OK] Opened Fased in your browser' -ForegroundColor Green
+        } else {
+          Write-Host "  [4/4] [OK] Ready to open at http://$Listen" -ForegroundColor Green
+        }
+        Write-Host ''
+        Write-Host '+-- FASED IS READY --------------------------------------------+' -ForegroundColor Red
+        Write-Host "  URL:  http://$Listen" -ForegroundColor White
+        Write-Host ''
+        Write-Host '  WHAT HAPPENS NEXT:' -ForegroundColor White
+        Write-Host '  1. Create your Owner Password (6+ chars) & optional Passkey'
+        Write-Host '  2. Add a wallet & Solana RPC in Wallets, or explore Trade & News'
+        Write-Host '  3. Signed automatic updates are ON (Settings -> Updates)'
+        Write-Host ''
+        Write-Host '  HELPER COMMANDS:' -ForegroundColor White
+        Write-Host '  * Open UI:           fased open'
+        Write-Host '  * Service status:    fased status'
+        Write-Host '  * Full diagnostics:  fased doctor'
+        Write-Host '  * Manual update:     fased update self'
+        Write-Host '  * Uninstall cleanly: fased uninstall'
+        Write-Host '+--------------------------------------------------------------+' -ForegroundColor Red
+        Write-Host ''
       }
     }
     'server' {

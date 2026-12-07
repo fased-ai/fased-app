@@ -1,29 +1,86 @@
 import { expect, test } from "@playwright/test";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { binary, captureScreenshot, exec } from "./helpers/core-fixture.ts";
+
+async function startRemoteSigner(rootDir: string) {
+  const signerDir = join(rootDir, "signer");
+  await mkdir(signerDir, { recursive: true, mode: 0o700 });
+  const sockPath = join(rootDir, "signer.sock");
+  const token = randomBytes(32).toString("hex");
+  const signerBootstrap = join(rootDir, "signer-bootstrap.token");
+  const appBootstrap = join(rootDir, "app-bootstrap.token");
+  await writeFile(signerBootstrap, token, { mode: 0o600 });
+  await chmod(signerBootstrap, 0o600);
+  await writeFile(appBootstrap, token, { mode: 0o600 });
+  await chmod(appBootstrap, 0o600);
+
+  let signerOut = "";
+  const signer = spawn(
+    binary,
+    [
+      "signer-daemon",
+      "--data-dir",
+      signerDir,
+      "--socket",
+      sockPath,
+      "--require-owner-auth",
+      "--owner-bootstrap-token-file",
+      signerBootstrap,
+      "--allow-insecure-dev-kek",
+    ],
+    { env: { ...process.env, FASED_ALLOW_INSECURE_DEV_KEK: "1" } },
+  );
+  signer.stdout.on("data", (d) => (signerOut += String(d)));
+  signer.stderr.on("data", (d) => (signerOut += String(d)));
+  await expect
+    .poll(() => signerOut.includes('"status":"listening"'))
+    .toBe(true);
+
+  return {
+    sockPath,
+    appBootstrap,
+    async stop() {
+      if (signer.exitCode === null) {
+        const exited = once(signer, "exit");
+        signer.kill("SIGTERM");
+        await exited;
+      }
+    },
+  };
+}
 
 test("Remote SSH pairing flow, device management, revocation, and logout stay clean", async ({
   page,
   browser,
   isMobile,
 }) => {
-  const remoteDir = await mkdtemp(join(tmpdir(), "fased-pair-e2e-"));
+  const remoteDir = await mkdtemp(join(tmpdir(), "fased-pair-"));
+  const signer = await startRemoteSigner(remoteDir);
   let daemonOut = "";
-  const daemon = spawn(binary, [
-    "serve",
-    "--instance-location",
-    "remote",
-    "--remote-transport",
-    "ssh",
-    "--listen",
-    "127.0.0.1:0",
-    "--data-dir",
-    remoteDir,
-  ]);
+  const daemon = spawn(
+    binary,
+    [
+      "serve",
+      "--instance-location",
+      "remote",
+      "--remote-transport",
+      "ssh",
+      "--custody-socket",
+      signer.sockPath,
+      "--custody-bootstrap-token-file",
+      signer.appBootstrap,
+      "--listen",
+      "127.0.0.1:0",
+      "--data-dir",
+      remoteDir,
+    ],
+    { env: { ...process.env, FASED_ALLOW_INSECURE_DEV_KEK: "1" } },
+  );
   daemon.stdout.on("data", (d) => (daemonOut += String(d)));
   daemon.stderr.on("data", (d) => (daemonOut += String(d)));
 
@@ -49,7 +106,7 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
     await expect(page.locator('input[type="password"]')).toHaveCount(0);
     await expect(page.getByText("Remote", { exact: true })).toBeVisible();
 
-    // 2. CLI `pair --json` produces one-time #pair= URL that auto-enters #overview (Dashboard).
+    // 2. CLI `pair --json` produces one-time #pair= URL -> mandatory 12-char Owner Password -> #overview (Dashboard).
     const { stdout: pairRaw } = await exec(binary, [
       "pair",
       "--data-dir",
@@ -71,13 +128,28 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
     expect(issued.sshCommand).toContain("ssh -N -L");
 
     await page.goto(issued.url);
+    expect(page.url()).not.toContain("#pair=");
+    await expect(
+      page.getByRole("heading", { name: "Create Owner Password", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Skip for now", exact: true }),
+    ).toHaveCount(0);
+    await page
+      .getByLabel("New owner password", { exact: true })
+      .fill("fased-remote-owner-pass-2026");
+    await page
+      .getByLabel("Confirm Owner Password", { exact: true })
+      .fill("fased-remote-owner-pass-2026");
+    await page
+      .getByRole("button", { name: "Set password & continue", exact: true })
+      .click();
     await expect(
       page.getByRole("button", { name: "Sign out", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Dashboard", exact: true }),
     ).toBeVisible();
-    expect(page.url()).not.toContain("#pair=");
 
     // 3. Settings -> Connection shows Devices panel and issues a link for a second device.
     await page.goto(remoteURL + "/#settings/connection");
@@ -118,22 +190,31 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
       await removeButton.click();
       await expect(removeButton).toHaveCount(0);
 
-      // Revoked second context immediately loses access on reload.
+      // Revoked second context immediately loses access on reload (shows Sign in with Owner password).
       await page2.reload();
       await expect(
-        page2.getByRole("heading", { name: "Pair this device", exact: true }),
+        page2.getByRole("heading", { name: "Sign in", exact: true }),
+      ).toBeVisible();
+      await expect(
+        page2.getByRole("button", { name: "Use pairing code", exact: true }),
       ).toBeVisible();
     } finally {
       await context2.close();
     }
 
-    // 5. Explicit Sign out persists across reload and rejects already-used code.
+    // 5. Explicit Sign out persists across reload, switches to pairing form, and rejects already-used code.
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Pair this device", exact: true }),
+      page.getByRole("heading", { name: "Sign in", exact: true }),
     ).toBeVisible();
     await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Use pairing code", exact: true })
+      .click();
     await expect(
       page.getByRole("heading", { name: "Pair this device", exact: true }),
     ).toBeVisible();
@@ -165,6 +246,7 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
       daemon.kill("SIGTERM");
       await exited;
     }
+    await signer.stop();
     await rm(remoteDir, { recursive: true, force: true });
   }
 });
@@ -172,19 +254,28 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
 test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1/auth/remote", async ({
   page,
 }) => {
-  const remoteDir = await mkdtemp(join(tmpdir(), "fased-ts-pair-e2e-"));
+  const remoteDir = await mkdtemp(join(tmpdir(), "fased-ts-"));
+  const signer = await startRemoteSigner(remoteDir);
   let daemonOut = "";
-  const daemon = spawn(binary, [
-    "serve",
-    "--instance-location",
-    "remote",
-    "--remote-transport",
-    "ssh",
-    "--listen",
-    "127.0.0.1:0",
-    "--data-dir",
-    remoteDir,
-  ]);
+  const daemon = spawn(
+    binary,
+    [
+      "serve",
+      "--instance-location",
+      "remote",
+      "--remote-transport",
+      "ssh",
+      "--custody-socket",
+      signer.sockPath,
+      "--custody-bootstrap-token-file",
+      signer.appBootstrap,
+      "--listen",
+      "127.0.0.1:0",
+      "--data-dir",
+      remoteDir,
+    ],
+    { env: { ...process.env, FASED_ALLOW_INSECURE_DEV_KEK: "1" } },
+  );
   daemon.stdout.on("data", (d) => (daemonOut += String(d)));
   daemon.stderr.on("data", (d) => (daemonOut += String(d)));
 
@@ -245,6 +336,18 @@ test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1
     const issued = JSON.parse(pairRaw) as { url: string };
     await page.goto(issued.url);
     await expect(
+      page.getByRole("heading", { name: "Create Owner Password", exact: true }),
+    ).toBeVisible();
+    await page
+      .getByLabel("New owner password", { exact: true })
+      .fill("fased-tailscale-owner-pass-2026");
+    await page
+      .getByLabel("Confirm Owner Password", { exact: true })
+      .fill("fased-tailscale-owner-pass-2026");
+    await page
+      .getByRole("button", { name: "Set password & continue", exact: true })
+      .click();
+    await expect(
       page.getByRole("button", { name: "Sign out", exact: true }),
     ).toBeVisible();
     expect(remoteAuthCalls).toBe(0);
@@ -257,6 +360,7 @@ test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1
       daemon.kill("SIGTERM");
       await exited;
     }
+    await signer.stop();
     await rm(remoteDir, { recursive: true, force: true });
   }
 });

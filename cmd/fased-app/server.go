@@ -638,6 +638,7 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 	binPath := f.String("binary", "", "explicit fased-app binary path (skips copying current binary)")
 	start := f.Bool("start", true, "enable and start Fased server service")
 	noQR := f.Bool("no-qr", false, "omit terminal QR code when auto-pairing")
+	quiet := f.Bool("quiet", false, "suppress non-JSON human summary output")
 	jsonOut := f.Bool("json", false, "output JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -675,7 +676,11 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 				return err
 			}
 		}
-		return installHardenedServer(manager, chosenTransport, *domain, *listen, *dataDir, *signerDataDir, *prefix, resolvedServiceDir, *credDir, *binPath, *start, *noQR, *jsonOut, out)
+		renderOut := out
+		if *quiet {
+			renderOut = io.Discard
+		}
+		return installHardenedServer(manager, chosenTransport, *domain, *listen, *dataDir, *signerDataDir, *prefix, resolvedServiceDir, *credDir, *binPath, *start, *noQR, *jsonOut, renderOut)
 	}
 
 	resolvedServiceDir, err := resolveServerServiceDir(manager, *serviceDir, *systemdDir)
@@ -861,6 +866,10 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 			payload["sshCommand"] = sshCommand
 		}
 		return json.NewEncoder(out).Encode(payload)
+	}
+
+	if *quiet {
+		return nil
 	}
 
 	fmt.Fprintf(out, "Installed %s (%s on %s)\n", plan.ServiceFile, cfg.Transport, cfg.Listen)
