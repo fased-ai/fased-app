@@ -689,3 +689,106 @@ func TestKindDrawingBreachAndEvaluateMatching(t *testing.T) {
 		t.Fatal("expected venue/symbol mismatch error from EvaluateTrigger")
 	}
 }
+
+func TestNotificationPreferencesDedupeSourceAndClear(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+	svc, err := NewService(Config{
+		DataDir: dir,
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	prefs, err := svc.GetNotificationPreferences(t.Context())
+	if err != nil {
+		t.Fatalf("GetNotificationPreferences: %v", err)
+	}
+	if !prefs.OSPushOnlyWhenHidden || prefs.Engines[SourceNews].Style != StyleTicker {
+		t.Fatalf("unexpected defaults: %+v", prefs)
+	}
+
+	// Dedupe identical notifications by DedupeKey within window.
+	n1, err := svc.RecordNotification(t.Context(), Notification{
+		Source:      SourceMine,
+		Category:    "fill",
+		EventKey:    "fills",
+		Kind:        "mining",
+		Severity:    SeverityInfo,
+		Tone:        "success",
+		Title:       "Entered round #100",
+		ActionRoute: "mine",
+		DedupeKey:   "mine:round:100",
+	})
+	if err != nil {
+		t.Fatalf("RecordNotification 1: %v", err)
+	}
+	n2, err := svc.RecordNotification(t.Context(), Notification{
+		Source:      SourceMine,
+		Category:    "fill",
+		EventKey:    "fills",
+		Kind:        "mining",
+		Severity:    SeverityInfo,
+		Tone:        "success",
+		Title:       "Entered round #100 duplicate",
+		ActionRoute: "mine",
+		DedupeKey:   "mine:round:100",
+	})
+	if err != nil {
+		t.Fatalf("RecordNotification 2: %v", err)
+	}
+	if n1.ID == "" || n1.ID != n2.ID {
+		t.Fatalf("expected deduplication to return same notification ID %q, got %q", n1.ID, n2.ID)
+	}
+
+	// Event filter suppresses disabled mine.oracle event while preserving kill_switch.
+	minePref := prefs.Engines[SourceMine]
+	minePref.Events["oracle"] = false
+	prefs.Engines[SourceMine] = minePref
+	if _, err := svc.SaveNotificationPreferences(t.Context(), prefs); err != nil {
+		t.Fatalf("SaveNotificationPreferences: %v", err)
+	}
+	suppressed, err := svc.RecordNotification(t.Context(), Notification{
+		Source:   SourceMine,
+		EventKey: "oracle",
+		Kind:     "mining",
+		Title:    "Suppressed oracle warning",
+	})
+	if err != nil {
+		t.Fatalf("RecordNotification suppressed: %v", err)
+	}
+	if suppressed.ID != "" {
+		t.Fatalf("expected disabled eventKey oracle to be filtered, got %+v", suppressed)
+	}
+
+	if _, err := svc.RecordNotification(t.Context(), Notification{
+		Source:   SourceTrade,
+		EventKey: "fills",
+		Kind:     "trade",
+		Title:    "Filled BTC perp",
+	}); err != nil {
+		t.Fatalf("RecordNotification trade: %v", err)
+	}
+
+	mineOnly, err := svc.ListNotifications(t.Context(), NotificationFilter{Source: SourceMine, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListNotifications mine: %v", err)
+	}
+	if len(mineOnly.Notifications) != 1 || mineOnly.Notifications[0].Source != SourceMine {
+		t.Fatalf("expected 1 mine notification, got %+v", mineOnly.Notifications)
+	}
+
+	deleted, err := svc.ClearNotifications(t.Context(), SourceMine)
+	if err != nil || deleted != 1 {
+		t.Fatalf("ClearNotifications(mine) = %d err=%v, want 1", deleted, err)
+	}
+	remaining, err := svc.ListNotifications(t.Context(), NotificationFilter{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListNotifications remaining: %v", err)
+	}
+	if remaining.Total != 1 || remaining.Notifications[0].Source != SourceTrade {
+		t.Fatalf("expected 1 trade notification remaining, got %+v", remaining)
+	}
+}

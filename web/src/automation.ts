@@ -90,21 +90,82 @@ export type TriggerInput = {
   action: TriggerAction;
 };
 
+export type NotificationSource =
+  "mine" | "trade" | "tasks" | "news" | "chat" | "wallets" | "system";
+
+export type NotificationStyle =
+  "toast" | "ticker" | "pill" | "action_card" | "banner" | "inbox" | "off";
+
+export type NotificationDismissPreset = "short" | "normal" | "long";
+
+export type EngineNotificationChannels = {
+  inApp: boolean;
+  sound: boolean;
+  osPush: boolean;
+  telegram: boolean;
+  webhook: boolean;
+};
+
+export type EngineNotificationPref = {
+  enabled: boolean;
+  style: NotificationStyle;
+  channels: EngineNotificationChannels;
+  minUrgency?: number;
+  events: Record<string, boolean>;
+};
+
+export type NotificationPreferences = {
+  dnd: boolean;
+  soundMode: "all" | "important" | "muted";
+  maxVisibleToasts: number;
+  dismissPreset: NotificationDismissPreset;
+  osPushOnlyWhenHidden: boolean;
+  engines: Record<NotificationSource, EngineNotificationPref>;
+};
+
 export type NotificationItem = {
   id: string;
   triggerId?: string;
   triggerName?: string;
+  source?: NotificationSource | string;
+  category?: string;
   kind: string;
   severity: NotificationSeverity | string;
+  tone?: "success" | "info" | "warn" | "error" | string;
+  sound?: string;
+  eventKey?: string;
   title: string;
   body: string;
   ticker?: string;
   venue?: string;
+  txSignature?: string;
+  actionRoute?: string;
+  actionLabel?: string;
+  dedupeKey?: string;
   urgency: number;
   read: boolean;
   untrusted: boolean;
   deliveryStatus?: string;
   createdAt: number;
+};
+
+export type CreateNotificationInput = {
+  source: NotificationSource;
+  category?: string;
+  kind?: string;
+  severity?: NotificationSeverity;
+  tone?: "success" | "info" | "warn" | "error";
+  sound?: string;
+  eventKey?: string;
+  title: string;
+  body?: string;
+  ticker?: string;
+  venue?: string;
+  txSignature?: string;
+  actionRoute?: string;
+  actionLabel?: string;
+  dedupeKey?: string;
+  urgency?: number;
 };
 
 export type NotificationList = {
@@ -305,14 +366,59 @@ export function evaluateAutomationNow(core: CoreRequestOnly) {
 
 export function listNotifications(
   core: CoreRequestOnly,
-  params: { unreadOnly?: boolean; severity?: string; limit?: number } = {},
+  params: {
+    unreadOnly?: boolean;
+    severity?: string;
+    source?: string;
+    limit?: number;
+  } = {},
 ) {
   const q = new URLSearchParams();
   if (params.unreadOnly) q.set("unreadOnly", "1");
   if (params.severity) q.set("severity", params.severity);
+  if (params.source) q.set("source", params.source);
   q.set("limit", String(params.limit ?? 50));
   return core.request<NotificationList>(
     `automation/notifications?${q.toString()}`,
+  );
+}
+
+export function createNotification(
+  core: CoreRequestOnly,
+  payload: CreateNotificationInput,
+) {
+  return core.request<NotificationItem>(
+    "automation/notifications",
+    "POST",
+    payload,
+  );
+}
+
+export function clearNotifications(
+  core: CoreRequestOnly,
+  source?: NotificationSource | "",
+) {
+  const q = source ? `?source=${encodeURIComponent(source)}` : "";
+  return core.request<{ deleted: number }>(
+    `automation/notifications${q}`,
+    "DELETE",
+  );
+}
+
+export function getNotificationPreferences(core: CoreRequestOnly) {
+  return core.request<NotificationPreferences>(
+    "automation/notifications/preferences",
+  );
+}
+
+export function saveNotificationPreferences(
+  core: CoreRequestOnly,
+  prefs: NotificationPreferences,
+) {
+  return core.request<NotificationPreferences>(
+    "automation/notifications/preferences",
+    "PUT",
+    prefs,
   );
 }
 

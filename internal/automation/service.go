@@ -40,6 +40,8 @@ type Config struct {
 	OnNotify         func(ctx context.Context, n Notification) string
 }
 
+const notificationPrefsKey = "notification_preferences_v1"
+
 // Service manages event-driven triggers, pause/kill-switch controls, bounded
 // notifications, encrypted webhook/telegram KV storage, and live SSE broadcasts.
 type Service struct {
@@ -51,6 +53,9 @@ type Service struct {
 	cfg              Config
 	notifyMu         sync.RWMutex
 	onNotify         func(ctx context.Context, n Notification) string
+	prefsMu          sync.RWMutex
+	prefsLoaded      bool
+	cachedPrefs      NotificationPreferences
 	promptMu         sync.RWMutex
 	onAgentPrompt    func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
 	promptBudgetMu   sync.Mutex
@@ -168,14 +173,21 @@ func (s *Service) SetState(ctx context.Context, action, reason, actor string) (C
 	})
 	if strings.EqualFold(strings.TrimSpace(action), StateActionKill) {
 		ntf, rErr := s.RecordNotification(ctx, Notification{
-			Kind:      "kill_switch",
-			Severity:  SeverityCritical,
-			Title:     "Kill switch activated",
-			Body:      fmt.Sprintf("All automated triggers paused by %s. Reason: %s", state.UpdatedBy, state.KillSwitchReason),
-			Urgency:   1.0,
-			Untrusted: false,
+			Source:      SourceTasks,
+			Category:    "security",
+			EventKey:    "kill_switch",
+			Kind:        "kill_switch",
+			Severity:    SeverityCritical,
+			Tone:        "error",
+			Sound:       "error",
+			Title:       "Kill switch activated",
+			Body:        fmt.Sprintf("All automated triggers paused by %s. Reason: %s", state.UpdatedBy, state.KillSwitchReason),
+			ActionRoute: "tasks",
+			ActionLabel: "Open Tasks",
+			Urgency:     1.0,
+			Untrusted:   false,
 		})
-		if rErr == nil {
+		if rErr == nil && ntf.ID != "" {
 			s.dispatchOutbound(ctx, ntf, true, true)
 		}
 	}
@@ -207,27 +219,127 @@ func (s *Service) MarkNotificationsRead(ctx context.Context, id string, all bool
 	return s.store.markNotificationsRead(ctx, id, all)
 }
 
-// RecordNotification persists an alert and broadcasts it to SSE listeners.
+// ClearNotifications deletes persisted notifications (all or scoped to one source) and broadcasts reset.
+func (s *Service) ClearNotifications(ctx context.Context, source string) (int, error) {
+	deleted, err := s.store.clearNotifications(ctx, source)
+	if err != nil {
+		return 0, err
+	}
+	s.bus.Publish(StreamEvent{
+		Type:      "notifications_cleared",
+		Timestamp: s.now().UTC().UnixMilli(),
+	})
+	return deleted, nil
+}
+
+// GetNotificationPreferences loads normalized notification settings across all Fased engines.
+func (s *Service) GetNotificationPreferences(ctx context.Context) (NotificationPreferences, error) {
+	s.prefsMu.RLock()
+	if s.prefsLoaded {
+		cp := NormalizeNotificationPreferences(s.cachedPrefs)
+		s.prefsMu.RUnlock()
+		return cp, nil
+	}
+	s.prefsMu.RUnlock()
+
+	var stored NotificationPreferences
+	found, err := s.GetJSONValue(ctx, notificationPrefsKey, &stored)
+	if err != nil {
+		return DefaultNotificationPreferences(), err
+	}
+	norm := DefaultNotificationPreferences()
+	if found {
+		norm = NormalizeNotificationPreferences(stored)
+	}
+	s.prefsMu.Lock()
+	s.cachedPrefs = norm
+	s.prefsLoaded = true
+	s.prefsMu.Unlock()
+	return norm, nil
+}
+
+// SaveNotificationPreferences validates, seals, caches, and broadcasts notification preferences.
+func (s *Service) SaveNotificationPreferences(ctx context.Context, in NotificationPreferences) (NotificationPreferences, error) {
+	norm := NormalizeNotificationPreferences(in)
+	if err := s.SetJSONValue(ctx, notificationPrefsKey, norm); err != nil {
+		return NotificationPreferences{}, err
+	}
+	s.prefsMu.Lock()
+	s.cachedPrefs = norm
+	s.prefsLoaded = true
+	s.prefsMu.Unlock()
+	s.bus.Publish(StreamEvent{
+		Type:      "preferences_updated",
+		Timestamp: s.now().UTC().UnixMilli(),
+	})
+	return norm, nil
+}
+
+// RecordNotification persists an alert, honors engine preferences & dedupe rules, and broadcasts via stream.
 func (s *Service) RecordNotification(ctx context.Context, n Notification) (Notification, error) {
-	saved, err := s.store.insertNotification(ctx, n)
+	n.Source = InferNotificationSource(n.Source, n.Kind)
+	n.Tone = NormalizeNotificationTone(n.Tone, n.Severity)
+
+	prefs, pErr := s.GetNotificationPreferences(ctx)
+	enginePref, hasEnginePref := prefs.Engines[n.Source]
+	// Explicit automation rules (TriggerID != "") always record when fired; ambient engine events respect user filters.
+	if pErr == nil && hasEnginePref && strings.TrimSpace(n.TriggerID) == "" && n.Kind != "kill_switch" {
+		if !enginePref.Enabled || enginePref.Style == StyleOff {
+			return Notification{}, nil
+		}
+		if n.EventKey != "" && len(enginePref.Events) > 0 {
+			if allowed, exists := enginePref.Events[strings.ToLower(strings.TrimSpace(n.EventKey))]; exists && !allowed {
+				return Notification{}, nil
+			}
+		}
+	}
+
+	saved, deduped, err := s.store.insertNotification(ctx, n)
 	if err != nil {
 		return Notification{}, err
 	}
+	if deduped {
+		return saved, nil
+	}
+
 	s.bus.Publish(StreamEvent{
 		Type:         "notification",
 		Timestamp:    s.now().UTC().UnixMilli(),
 		Notification: &saved,
 	})
+
+	if pErr == nil && hasEnginePref && strings.TrimSpace(n.TriggerID) == "" && n.Kind != "kill_switch" && n.Kind != "approval" && !prefs.DND {
+		if enginePref.Channels.Telegram || enginePref.Channels.Webhook {
+			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook); status != "" {
+				saved.DeliveryStatus = status
+				_ = s.store.updateNotificationDelivery(ctx, saved.ID, status)
+			}
+		}
+	}
 	return saved, nil
 }
 
 // NotifyApproval records a guarded approval notification and dispatches outbound Telegram alerts when enabled.
 func (s *Service) NotifyApproval(ctx context.Context, title, body, metadataJSON string) (Notification, error) {
+	source := SourceTasks
+	actionRoute := "tasks"
+	lowMeta := strings.ToLower(metadataJSON + " " + title)
+	if strings.Contains(lowMeta, "desk") || strings.Contains(lowMeta, "pm approval") || strings.Contains(lowMeta, "ticket") {
+		source = SourceTrade
+		actionRoute = "trade/desk"
+	}
 	ntf, err := s.RecordNotification(ctx, Notification{
+		Source:       source,
+		Category:     "approval",
+		EventKey:     "approvals",
 		Kind:         "approval",
 		Severity:     SeverityWarn,
+		Tone:         "warn",
+		Sound:        "closing",
 		Title:        title,
 		Body:         body,
+		ActionRoute:  actionRoute,
+		ActionLabel:  "Review",
 		Urgency:      0.90,
 		Untrusted:    false,
 		MetadataJSON: metadataJSON,
@@ -235,9 +347,11 @@ func (s *Service) NotifyApproval(ctx context.Context, title, body, metadataJSON 
 	if err != nil {
 		return Notification{}, err
 	}
-	if status := s.dispatchOutbound(ctx, ntf, true, false); status != "" {
-		ntf.DeliveryStatus = status
-		_ = s.store.updateNotificationDelivery(ctx, ntf.ID, status)
+	if ntf.ID != "" {
+		if status := s.dispatchOutbound(ctx, ntf, true, false); status != "" {
+			ntf.DeliveryStatus = status
+			_ = s.store.updateNotificationDelivery(ctx, ntf.ID, status)
+		}
 	}
 	return ntf, nil
 }
@@ -507,16 +621,29 @@ func (s *Service) evaluateTrigger(ctx context.Context, tr Trigger, dryRun, ignor
 		}
 	}
 
+	trigSource := InferNotificationSource("", tr.Kind)
+	trigRoute := "tasks"
+	switch trigSource {
+	case SourceNews:
+		trigRoute = "news"
+	case SourceTrade:
+		trigRoute = "trade"
+	}
 	metaBytes, _ := json.Marshal(ev.meta)
 	ntf, err := s.RecordNotification(ctx, Notification{
 		TriggerID:    tr.ID,
 		TriggerName:  tr.Name,
+		Source:       trigSource,
+		Category:     "trigger",
+		EventKey:     "triggers",
 		Kind:         tr.Kind,
 		Severity:     tr.Action.Severity,
 		Title:        title,
 		Body:         body,
 		Ticker:       ev.ticker,
 		Venue:        ev.venue,
+		ActionRoute:  trigRoute,
+		ActionLabel:  "View",
 		Urgency:      urgency,
 		Untrusted:    ev.untrusted,
 		MetadataJSON: string(metaBytes),

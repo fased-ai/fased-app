@@ -17,6 +17,7 @@ import {
   Wallet,
 } from "../icons";
 import logo from "../assets/fased-logo.svg";
+import { NotificationInboxPopover } from "./NotificationInboxPopover";
 import { useWorkspace } from "../workspace";
 import { useUI } from "../ui-preferences";
 
@@ -60,8 +61,15 @@ export function formatAutoLockCountdown(remSec: number): string {
 }
 
 export function ShellNavigation({ online = true }: { online?: boolean }) {
-  const { core, route, navigate, unread, setNoticesOpen, openSettingsModal } =
-    useWorkspace();
+  const {
+    core,
+    route,
+    navigate,
+    unread,
+    noticesOpen,
+    setNoticesOpen,
+    openSettingsModal,
+  } = useWorkspace();
   const { resolvedTheme, update, t } = useUI();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -254,11 +262,11 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
           </button>
         </span>
 
-        <span className="shell-desktop-utility">
+        <span className="shell-desktop-utility" data-notices-toggle="1">
           {utility(
             `${t("Notifications")}, ${unread} ${t("unread")}`,
             Bell,
-            () => setNoticesOpen(true),
+            () => setNoticesOpen(!noticesOpen),
           )}
           {unread > 0 && (
             <span
@@ -334,6 +342,7 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
           </button>
         )}
       </div>
+      <NotificationInboxPopover />
     </header>
   );
 }

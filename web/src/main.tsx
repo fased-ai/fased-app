@@ -8,6 +8,7 @@ import "./primitives.css";
 import "./wen-app.css";
 import "./shell.css";
 import "./dashboard.css";
+import "./components/notifications.css";
 initDesktopRuntime();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

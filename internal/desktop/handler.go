@@ -990,7 +990,11 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPut
 	case "/api/v1/automation/evaluate", "/api/v1/automation/notifications/read", "/api/v1/automation/webhook/test", "/api/v1/automation/telegram/test", "/api/v1/automation/telegram/simulate":
 		return method == http.MethodPost
-	case "/api/v1/automation/notifications", "/api/v1/automation/stream":
+	case "/api/v1/automation/notifications":
+		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
+	case "/api/v1/automation/notifications/preferences":
+		return method == http.MethodGet || method == http.MethodPut
+	case "/api/v1/automation/stream":
 		return method == http.MethodGet
 	case "/api/v1/lab/scripts":
 		return method == http.MethodGet || method == http.MethodPut
@@ -1301,7 +1305,14 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/automation/notifications":
 		for key := range q {
-			if key != "limit" && key != "unreadOnly" && key != "severity" {
+			if key != "limit" && key != "unreadOnly" && key != "severity" && key != "source" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/automation/notifications":
+		for key := range q {
+			if key != "source" {
 				return false
 			}
 		}

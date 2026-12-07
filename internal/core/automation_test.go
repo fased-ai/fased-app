@@ -388,3 +388,48 @@ func TestTelegramDeskApprovalBriefPositionsAndWebhookTest(t *testing.T) {
 		t.Fatalf("expected kill switch refusal on /approve, got %d: %s", refuseResp.StatusCode, refuseRaw)
 	}
 }
+
+func TestAutomationNotificationsPreferencesCreateAndClear(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	// 1. Default preferences load cleanly over GET /api/v1/automation/notifications/preferences.
+	getPrefs := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/automation/notifications/preferences", ts.URL, token, "", "", "")
+	prefsRaw, _ := io.ReadAll(getPrefs.Body)
+	getPrefs.Body.Close()
+	if getPrefs.StatusCode != http.StatusOK || !strings.Contains(string(prefsRaw), `"osPushOnlyWhenHidden":true`) {
+		t.Fatalf("GET notifications/preferences = %d: %s", getPrefs.StatusCode, prefsRaw)
+	}
+
+	// 2. PUT /api/v1/automation/notifications/preferences saves updated soundMode and maxVisibleToasts (clamped).
+	putPrefs := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/automation/notifications/preferences", ts.URL, token, csrf, `{"dnd":false,"soundMode":"all","maxVisibleToasts":9,"dismissPreset":"short","osPushOnlyWhenHidden":true,"engines":{"mine":{"enabled":true,"style":"toast","channels":{"inApp":true,"sound":true,"osPush":true,"telegram":false,"webhook":false},"events":{"fills":true}}}}`, "application/json")
+	putRaw, _ := io.ReadAll(putPrefs.Body)
+	putPrefs.Body.Close()
+	if putPrefs.StatusCode != http.StatusOK || !strings.Contains(string(putRaw), `"maxVisibleToasts":4`) || !strings.Contains(string(putRaw), `"soundMode":"all"`) {
+		t.Fatalf("PUT notifications/preferences = %d: %s", putPrefs.StatusCode, putRaw)
+	}
+
+	// 3. POST /api/v1/automation/notifications persists source/style metadata & filters cleanly by ?source=.
+	postMine := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/automation/notifications", ts.URL, token, csrf, `{"source":"mine","category":"fill","eventKey":"fills","tone":"success","sound":"fill","title":"Committed 0.2 SOL","body":"Round #42","actionRoute":"mine","dedupeKey":"mine:test:42"}`, "application/json")
+	postMineRaw, _ := io.ReadAll(postMine.Body)
+	postMine.Body.Close()
+	if postMine.StatusCode != http.StatusOK || !strings.Contains(string(postMineRaw), `"source":"mine"`) {
+		t.Fatalf("POST notifications = %d: %s", postMine.StatusCode, postMineRaw)
+	}
+
+	listMine := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/automation/notifications?source=mine&limit=10", ts.URL, token, "", "", "")
+	listRaw, _ := io.ReadAll(listMine.Body)
+	listMine.Body.Close()
+	if listMine.StatusCode != http.StatusOK || !strings.Contains(string(listRaw), `"Committed 0.2 SOL"`) {
+		t.Fatalf("GET notifications?source=mine = %d: %s", listMine.StatusCode, listRaw)
+	}
+
+	// 4. DELETE /api/v1/automation/notifications?source=mine clears mine entries cleanly.
+	delMine := doV2JSONRequest(t, http.MethodDelete, ts.URL+"/api/v1/automation/notifications?source=mine", ts.URL, token, csrf, "", "")
+	delRaw, _ := io.ReadAll(delMine.Body)
+	delMine.Body.Close()
+	if delMine.StatusCode != http.StatusOK || !strings.Contains(string(delRaw), `"deleted":1`) {
+		t.Fatalf("DELETE notifications?source=mine = %d: %s", delMine.StatusCode, delRaw)
+	}
+}

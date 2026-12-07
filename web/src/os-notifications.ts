@@ -43,14 +43,28 @@ export async function requestOSNotificationPermission(): Promise<OSNotificationP
   }
 }
 
+export function shouldSuppressOSPushForVisibleTab(
+  onlyWhenHidden: boolean,
+): boolean {
+  if (!onlyWhenHidden || typeof document === "undefined") return false;
+  const visible = document.visibilityState === "visible";
+  const focused =
+    typeof document.hasFocus === "function" ? document.hasFocus() : false;
+  return visible && focused;
+}
+
 export function dispatchOSNotification(
   id: string,
   title: string,
   body?: string,
   force = false,
+  onlyWhenHidden = false,
 ): boolean {
   if (!isOSNotificationSupported()) return false;
   if (!force && !getOSNotificationsEnabled()) return false;
+  if (!force && shouldSuppressOSPushForVisibleTab(onlyWhenHidden)) {
+    return false;
+  }
   if (window.Notification.permission !== "granted") return false;
   const key = id.trim();
   if (key && !force) {

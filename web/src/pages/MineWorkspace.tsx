@@ -23,7 +23,6 @@ import {
 import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import {
   ArrowUpRight,
-  Bell,
   Check,
   ChevronDown,
   Clock3,
@@ -177,15 +176,9 @@ import {
   type MineDisplayPrefs,
 } from "./mine/mine-preferences";
 import {
-  ActionGlyph,
-  formatAlertAge,
-  loadAlertHistory,
   playTradingSound,
-  resolveAlertVisualMeta,
-  saveAlertHistory,
   ThemedTooltipLayer,
   type AlertCategory,
-  type AlertHistoryEntry,
   type SoundMode,
   type TradingSoundKind,
 } from "./mine/mine-trading-ux";
@@ -226,18 +219,6 @@ interface MineReceipt {
   roundSlot?: number;
   category?: AlertCategory;
   sound?: TradingSoundKind;
-}
-
-interface MineToastItem {
-  id: number;
-  tone: "success" | "warn" | "error" | "info";
-  title: string;
-  detail?: string;
-  txSignature?: string;
-  roundSlot?: number;
-  actionLabel?: string;
-  onAction?: () => void;
-  durationMs: number;
 }
 
 function extractTxSignature(res: unknown): string | undefined {
@@ -398,8 +379,18 @@ function humanizeScheduleKind(kind: string): string {
 
 export function MineWorkspace() {
   const { t } = useUI();
-  const { core, streamClient, navigate, tab, openSettingsModal } =
-    useWorkspace();
+  const {
+    core,
+    streamClient,
+    navigate,
+    tab,
+    openSettingsModal,
+    pushNotification,
+    notificationPrefs,
+    updateNotificationPrefs,
+  } = useWorkspace();
+  const notificationPrefsRef = useRef(notificationPrefs);
+  notificationPrefsRef.current = notificationPrefs;
   const [importedPipeline, setImportedPipeline] =
     useState<StrategyPipelineSpec | null>(() =>
       typeof window !== "undefined"
@@ -556,85 +547,14 @@ export function MineWorkspace() {
   const [displayOpen, setDisplayOpen] = useState(false);
   const displayMenuRef = useRef<HTMLDivElement>(null);
 
-  const [alertsOpen, setAlertsOpen] = useState(false);
-  const [alertsFilter, setAlertsFilter] = useState<"all" | AlertCategory>(
-    "all",
-  );
-  const alertsMenuRef = useRef<HTMLDivElement>(null);
-  const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>(() =>
-    loadAlertHistory(null),
-  );
-  const unreadAlertCount = useMemo(
-    () => alertHistory.filter((item) => !item.read).length,
-    [alertHistory],
-  );
-
-  // Sync per-wallet display prefs & alert history on wallet change
+  // Sync per-wallet display prefs on wallet change
   useEffect(() => {
     setDisplayPrefs(loadMineDisplayPrefs(walletOwner));
-    setAlertHistory(loadAlertHistory(walletOwner));
   }, [walletOwner]);
 
   const updateDisplayPrefs = useCallback((patch: Partial<MineDisplayPrefs>) => {
     const next = saveMineDisplayPrefs(walletOwnerRef.current, patch);
     setDisplayPrefs(next);
-  }, []);
-
-  // Mark alerts read when opening the Alerts popover
-  useEffect(() => {
-    if (!alertsOpen) return;
-    setAlertHistory((prev) => {
-      if (!prev.some((x) => !x.read)) return prev;
-      const next = prev.map((x) => (x.read ? x : { ...x, read: true }));
-      saveAlertHistory(walletOwnerRef.current, next);
-      return next;
-    });
-  }, [alertsOpen]);
-
-  const [toastStack, setToastStack] = useState<MineToastItem[]>([]);
-  const toastSeqRef = useRef(0);
-  const toastTimersRef = useRef<Map<number, number>>(new Map());
-
-  const dismissToast = useCallback((id: number) => {
-    const timer = toastTimersRef.current.get(id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      toastTimersRef.current.delete(id);
-    }
-    setToastStack((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const scheduleToastDismiss = useCallback((id: number, ms: number) => {
-    const existing = toastTimersRef.current.get(id);
-    if (existing !== undefined) window.clearTimeout(existing);
-    const timer = window.setTimeout(() => {
-      toastTimersRef.current.delete(id);
-      setToastStack((prev) => prev.filter((item) => item.id !== id));
-    }, ms);
-    toastTimersRef.current.set(id, timer);
-  }, []);
-
-  const pauseToast = useCallback((id: number) => {
-    const existing = toastTimersRef.current.get(id);
-    if (existing !== undefined) {
-      window.clearTimeout(existing);
-      toastTimersRef.current.delete(id);
-    }
-  }, []);
-
-  const resumeToast = useCallback(
-    (id: number, durationMs: number) => {
-      scheduleToastDismiss(id, Math.min(4500, Math.max(2500, durationMs / 2)));
-    },
-    [scheduleToastDismiss],
-  );
-
-  useEffect(() => {
-    const timers = toastTimersRef.current;
-    return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer);
-      timers.clear();
-    };
   }, []);
 
   const pushToast = useCallback(
@@ -650,51 +570,47 @@ export function MineWorkspace() {
       category?: AlertCategory;
       sound?: TradingSoundKind;
       record?: boolean;
+      eventKey?: string;
     }) => {
-      toastSeqRef.current += 1;
-      const id = toastSeqRef.current;
-      const durationMs =
-        opts.durationMs ??
-        (opts.tone === "error" || opts.tone === "warn" ? 12_000 : 8_000);
-      const nextItem: MineToastItem = {
-        id,
+      const eventKey =
+        opts.eventKey ??
+        (opts.category === "claim"
+          ? "keeper"
+          : opts.category === "fill"
+            ? "fills"
+            : opts.title.toLowerCase().includes("reveal")
+              ? "reveal"
+              : opts.title.toLowerCase().includes("won")
+                ? "wins"
+                : opts.title.toLowerCase().includes("session")
+                  ? "sessions"
+                  : opts.title.toLowerCase().includes("oracle")
+                    ? "oracle"
+                    : "fills");
+      pushNotification({
+        source: "mine",
+        category: opts.category ?? "alert",
+        eventKey,
         tone: opts.tone,
+        severity:
+          opts.tone === "error"
+            ? "critical"
+            : opts.tone === "warn"
+              ? "warn"
+              : "info",
         title: opts.title,
         detail: opts.detail,
         txSignature: opts.txSignature,
         roundSlot: opts.roundSlot,
         actionLabel: opts.actionLabel,
+        actionRoute: "mine",
         onAction: opts.onAction,
-        durationMs,
-      };
-      setToastStack((prev) => [...prev.slice(-3), nextItem]);
-      scheduleToastDismiss(id, durationMs);
-      if (opts.sound) {
-        playTradingSound(opts.sound, displayPrefsRef.current.soundMode);
-      }
-      if (opts.record !== false) {
-        const entry: AlertHistoryEntry = {
-          id: `al-${Date.now()}-${id}`,
-          at: Date.now(),
-          category: opts.category ?? "alert",
-          tone: opts.tone,
-          title: opts.title,
-          detail: opts.detail,
-          txSig: opts.txSignature ?? null,
-          roundSlot:
-            typeof opts.roundSlot === "number" && opts.roundSlot > 0
-              ? String(opts.roundSlot)
-              : null,
-          read: false,
-        };
-        setAlertHistory((prev) => {
-          const next = [entry, ...prev].slice(0, 40);
-          saveAlertHistory(walletOwnerRef.current, next);
-          return next;
-        });
-      }
+        durationMs: opts.durationMs,
+        sound: opts.sound,
+        record: opts.record,
+      });
     },
-    [scheduleToastDismiss],
+    [pushNotification],
   );
 
   const [composerTab, setComposerTab] = useState<ComposerTab>(
@@ -732,7 +648,7 @@ export function MineWorkspace() {
 
   const emitReceipt = useCallback(
     (r: Omit<MineReceipt, "id">) => {
-      const tone: MineToastItem["tone"] =
+      const tone: "success" | "warn" | "error" | "info" =
         r.status === "ok" ? "success" : r.status === "warn" ? "warn" : "error";
       const lowTitle = r.title.toLowerCase();
       const inferredCategory: AlertCategory =
@@ -779,7 +695,7 @@ export function MineWorkspace() {
   );
 
   useEffect(() => {
-    if (!walletMenuOpen && !displayOpen && !alertsOpen) return;
+    if (!walletMenuOpen && !displayOpen) return;
     function onPointerDown(e: MouseEvent) {
       const node = e.target as Node;
       if (
@@ -796,19 +712,11 @@ export function MineWorkspace() {
       ) {
         setDisplayOpen(false);
       }
-      if (
-        alertsOpen &&
-        alertsMenuRef.current &&
-        !alertsMenuRef.current.contains(node)
-      ) {
-        setAlertsOpen(false);
-      }
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setWalletMenuOpen(false);
         setDisplayOpen(false);
-        setAlertsOpen(false);
       }
     }
     document.addEventListener("mousedown", onPointerDown);
@@ -817,7 +725,7 @@ export function MineWorkspace() {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [walletMenuOpen, displayOpen, alertsOpen]);
+  }, [walletMenuOpen, displayOpen]);
   const [revealAlertEnabled, setRevealAlertEnabled] = useState<boolean>(() => {
     try {
       return (
@@ -927,7 +835,6 @@ export function MineWorkspace() {
       selectedWalletId &&
       prevWalletIdRef.current !== selectedWalletId
     ) {
-      setToastStack([]);
       seenClaimSlotsRef.current = null;
       seenMaturedStakeRef.current = false;
     }
@@ -1953,6 +1860,7 @@ export function MineWorkspace() {
         category: "claim",
         sound: "win",
         durationMs: 12_000,
+        record: false,
         actionLabel: "Claim →",
         onAction: () => {
           navigate("mine");
@@ -1976,6 +1884,7 @@ export function MineWorkspace() {
         category: "claim",
         sound: "win",
         durationMs: 12_000,
+        record: false,
         actionLabel: "Activate →",
         onAction: () => {
           navigate("mine/stake");
@@ -2296,6 +2205,7 @@ export function MineWorkspace() {
         category: "alert",
         sound: "live",
         durationMs: 7_000,
+        record: false,
       });
     }
     if (
@@ -2342,6 +2252,7 @@ export function MineWorkspace() {
         category: "alert",
         sound: "closing",
         durationMs: 7_000,
+        record: false,
       });
     }
   }, [
@@ -4318,30 +4229,23 @@ export function MineWorkspace() {
       return;
     }
     lastAlertedRevealSlotRef.current = curSlot;
-    playTradingSound("reveal", displayPrefsRef.current.soundMode);
     pushToast({
       tone: "warn",
       title: `Round #${curSlot} Reveal Open`,
       detail: "Your committed entry is ready to reveal",
       roundSlot: curSlot,
       category: "alert",
+      eventKey: "reveal",
+      sound: "reveal",
       durationMs: 10_000,
+      record: false,
     });
-    try {
-      if (
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted"
-      ) {
-        new Notification(`Round #${curSlot} Reveal Open`, {
-          body: "Your committed mining entry is ready to reveal.",
-        });
-      }
-    } catch {}
   }, [
     revealAlertEnabled,
     status?.round?.roundSlot,
     status?.round?.phase,
     hasUnrevealedDirect,
+    pushToast,
   ]);
 
   const shortcutActionsRef = useRef<{
@@ -4387,7 +4291,6 @@ export function MineWorkspace() {
         setRulesOpen(false);
         setCurveInfoOpen(false);
         setDisplayOpen(false);
-        setAlertsOpen(false);
         return;
       }
       if (anyModalOpen) return;
@@ -4491,9 +4394,10 @@ export function MineWorkspace() {
       if (!e.shiftKey && (e.key === "s" || e.key === "S")) {
         e.preventDefault();
         const order: SoundMode[] = ["all", "important", "muted"];
-        const curIdx = order.indexOf(displayPrefsRef.current.soundMode);
+        const curPrefs = notificationPrefsRef.current;
+        const curIdx = order.indexOf(curPrefs.soundMode);
         const nextMode = order[(curIdx + 1) % order.length];
-        updateDisplayPrefs({ soundMode: nextMode });
+        void updateNotificationPrefs({ ...curPrefs, soundMode: nextMode });
         if (nextMode !== "muted") {
           playTradingSound("fill", nextMode, { force: true });
         }
@@ -4505,7 +4409,6 @@ export function MineWorkspace() {
       if (e.key === "?") {
         e.preventDefault();
         setDisplayOpen(false);
-        setAlertsOpen(false);
         setShortcutsOpen(true);
         return;
       }
@@ -5271,7 +5174,6 @@ export function MineWorkspace() {
                 onClick={() => {
                   setWalletMenuOpen((v) => !v);
                   setDisplayOpen(false);
-                  setAlertsOpen(false);
                 }}
               >
                 <Wallet size={13} aria-hidden="true" />
@@ -5393,147 +5295,6 @@ export function MineWorkspace() {
             </button>
           )}
 
-          <div className="wrx-alerts-wrap" ref={alertsMenuRef}>
-            <button
-              type="button"
-              className={`icon-btn wrx-alerts-btn${alertsOpen ? " is-active" : ""}`}
-              aria-label="Mining alerts history"
-              aria-expanded={alertsOpen}
-              title="Alerts & trade history"
-              onClick={() => {
-                setAlertsOpen((v) => !v);
-                setDisplayOpen(false);
-                setWalletMenuOpen(false);
-              }}
-            >
-              <Bell size={14} aria-hidden="true" />
-              {unreadAlertCount > 0 && (
-                <i className="wrx-unread-dot" aria-hidden="true" />
-              )}
-            </button>
-            {alertsOpen && (
-              <div
-                className="wrx-alerts-popover"
-                role="dialog"
-                aria-label="Mining alerts history"
-              >
-                <div className="wrx-ap-head">
-                  <strong>Alerts</strong>
-                  <div className="wrx-ap-tabs" role="tablist">
-                    {(
-                      [
-                        ["all", "All"],
-                        ["fill", "Fills"],
-                        ["claim", "Claims"],
-                        ["alert", "Signals"],
-                      ] as const
-                    ).map(([cat, label]) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        role="tab"
-                        aria-selected={alertsFilter === cat}
-                        className={alertsFilter === cat ? "is-active" : ""}
-                        onClick={() => setAlertsFilter(cat)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {alertHistory.length > 0 && (
-                    <button
-                      type="button"
-                      className="wrx-ap-clear"
-                      onClick={() => {
-                        setAlertHistory([]);
-                        saveAlertHistory(walletOwner, []);
-                      }}
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <div className="wrx-ap-list">
-                  {(() => {
-                    const filtered =
-                      alertsFilter === "all"
-                        ? alertHistory
-                        : alertHistory.filter(
-                            (x) => x.category === alertsFilter,
-                          );
-                    if (filtered.length === 0) {
-                      return (
-                        <p className="wrx-ap-empty">No recent mining alerts.</p>
-                      );
-                    }
-                    return filtered.map((entry) => {
-                      const vis = resolveAlertVisualMeta(entry);
-                      return (
-                        <div
-                          key={entry.id}
-                          className={`wrx-ap-item is-${entry.tone}`}
-                        >
-                          <ActionGlyph
-                            kind={vis.icon}
-                            tone={vis.tone}
-                            size={12}
-                          />
-                          <div className="wrx-ap-copy">
-                            <div className="wrx-ap-row">
-                              <b>{entry.title}</b>
-                              <span className="wrx-ap-age">
-                                {formatAlertAge(entry.at)}
-                              </span>
-                            </div>
-                            {entry.detail && (
-                              <span className="wrx-ap-detail">
-                                {entry.detail}
-                              </span>
-                            )}
-                            {(entry.roundSlot || entry.txSig) && (
-                              <div className="wrx-ap-links">
-                                {entry.roundSlot && (
-                                  <button
-                                    type="button"
-                                    className="wrx-ap-link"
-                                    onClick={() => {
-                                      setAlertsOpen(false);
-                                      navigate("mine");
-                                      if (entry.category === "claim") {
-                                        setMobileView("mine");
-                                        handleComposerTabChange("claim");
-                                      } else {
-                                        handleInspectUserRound(
-                                          Number(entry.roundSlot),
-                                        );
-                                      }
-                                    }}
-                                  >
-                                    #{entry.roundSlot} →
-                                  </button>
-                                )}
-                                {entry.txSig && (
-                                  <a
-                                    className="wrx-ap-link"
-                                    href={`https://solscan.io/tx/${encodeURIComponent(entry.txSig)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                  >
-                                    Tx ↗
-                                  </a>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    });
-                  })()}
-                </div>
-              </div>
-            )}
-          </div>
-
           <div className="wrx-display-wrap" ref={displayMenuRef}>
             <button
               type="button"
@@ -5543,7 +5304,6 @@ export function MineWorkspace() {
               title="Display & layout"
               onClick={() => {
                 setDisplayOpen((v) => !v);
-                setAlertsOpen(false);
                 setWalletMenuOpen(false);
               }}
             >
@@ -5646,50 +5406,24 @@ export function MineWorkspace() {
                 </div>
 
                 <div className="wrx-dp-row">
-                  <span>Sound</span>
+                  <span>Sound &amp; Alerts</span>
                   <div className="wrx-dp-seg" role="group">
-                    {(
-                      [
-                        ["all", "All"],
-                        ["important", "Key"],
-                        ["muted", "Muted"],
-                      ] as [SoundMode, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        aria-pressed={displayPrefs.soundMode === val}
-                        onClick={() => {
-                          updateDisplayPrefs({ soundMode: val });
-                          if (val !== "muted") {
-                            playTradingSound("fill", val, { force: true });
-                          }
-                        }}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                    <span className="wrx-dp-pill">
+                      {notificationPrefs.soundMode === "all"
+                        ? "All"
+                        : notificationPrefs.soundMode === "important"
+                          ? "Key"
+                          : "Muted"}
+                    </span>
                     <button
                       type="button"
                       className="wrx-dp-mini-btn"
-                      title="Play test sound"
                       onClick={() => {
-                        playTradingSound(
-                          "win",
-                          displayPrefs.soundMode === "muted"
-                            ? "all"
-                            : displayPrefs.soundMode,
-                          { force: true },
-                        );
-                        pushToast({
-                          tone: "info",
-                          title: "Test",
-                          record: false,
-                          durationMs: 2200,
-                        });
+                        setDisplayOpen(false);
+                        openSettingsModal("notifications");
                       }}
                     >
-                      Test
+                      Notifications →
                     </button>
                   </div>
                 </div>
@@ -6758,79 +6492,10 @@ export function MineWorkspace() {
         </footer>
       )}
 
-      {notice && toastStack.length === 0 && (
+      {notice && (
         <p className="wrx-toast mine-floating-toast" role="status">
           {notice}
         </p>
-      )}
-
-      {toastStack.length > 0 && (
-        <div
-          className="wrx-toast-stack"
-          aria-live="polite"
-          aria-label="Mining notifications"
-        >
-          {toastStack.map((item) => {
-            const vis = resolveAlertVisualMeta({
-              tone: item.tone,
-              title: item.title,
-            });
-            return (
-              <div
-                key={item.id}
-                className={`wrx-settled-toast wrx-stack-toast is-${item.tone}`}
-                role={item.tone === "error" ? "alert" : "status"}
-                onMouseEnter={() => pauseToast(item.id)}
-                onMouseLeave={() => resumeToast(item.id, item.durationMs)}
-              >
-                <ActionGlyph kind={vis.icon} tone={vis.tone} size={12} />
-                <div className="wrx-toast-copy">
-                  <strong>{item.title}</strong>
-                  {(item.detail || item.txSignature) && (
-                    <span className="wrx-toast-meta">
-                      {item.detail && <span>{item.detail}</span>}
-                      {item.txSignature && (
-                        <a
-                          href={`https://solscan.io/tx/${encodeURIComponent(item.txSignature)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="wrx-toast-link"
-                        >
-                          Tx ↗
-                        </a>
-                      )}
-                    </span>
-                  )}
-                </div>
-                {item.actionLabel && item.onAction && (
-                  <button
-                    type="button"
-                    className="wrx-primary wrx-toast-cta"
-                    onClick={() => {
-                      item.onAction?.();
-                      dismissToast(item.id);
-                    }}
-                  >
-                    {item.actionLabel}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="wrx-icon wrx-toast-close"
-                  aria-label="Dismiss notification"
-                  onClick={() => dismissToast(item.id)}
-                >
-                  ×
-                </button>
-                <span
-                  className="wrx-toast-progress"
-                  style={{ animationDuration: `${item.durationMs}ms` }}
-                  aria-hidden="true"
-                />
-              </div>
-            );
-          })}
-        </div>
       )}
 
       {scheduleOpen && (

@@ -67,18 +67,31 @@ func (s *Store) tradeService() (*trade.Service, error) {
 				return
 			}
 			urgency := 0.55
+			tone := "info"
+			sound := "fill"
 			if severity == "critical" {
 				urgency = 0.95
+				tone = "error"
+				sound = "error"
 			} else if severity == "warn" {
 				urgency = 0.75
+				tone = "warn"
+				sound = "closing"
 			}
 			_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-				Kind:      "trade",
-				Severity:  severity,
-				Title:     title,
-				Body:      body,
-				Urgency:   urgency,
-				Untrusted: false,
+				Source:      automation.SourceTrade,
+				Category:    "order",
+				EventKey:    "fills",
+				Kind:        "trade",
+				Severity:    severity,
+				Tone:        tone,
+				Sound:       sound,
+				Title:       title,
+				Body:        body,
+				ActionRoute: "trade",
+				ActionLabel: "Trade",
+				Urgency:     urgency,
+				Untrusted:   false,
 			})
 		},
 	})

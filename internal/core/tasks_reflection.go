@@ -36,12 +36,19 @@ func (s *Store) dispatchTaskNotifications(ctx context.Context, task tasks.Task, 
 		return
 	}
 	severity := "info"
+	tone := "success"
+	eventKey := "runs"
 	urgency := 0.55
+	sound := ""
 	if run.Status == "failed" {
 		severity = "critical"
+		tone = "error"
+		eventKey = "failures"
 		urgency = 0.90
+		sound = "error"
 	} else if run.ThresholdHit {
 		severity = "warn"
+		tone = "warn"
 		urgency = 0.80
 	}
 	channels := strings.Join(task.ExecutionBinding.NotificationChannels, ", ")
@@ -50,12 +57,20 @@ func (s *Store) dispatchTaskNotifications(ctx context.Context, task tasks.Task, 
 		body = fmt.Sprintf("Task %s finished (%s)", task.Name, run.Status)
 	}
 	_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-		Kind:      "task",
-		Severity:  severity,
-		Title:     fmt.Sprintf("[%s] %s", strings.ToUpper(string(task.GoalDomain)), task.Name),
-		Body:      fmt.Sprintf("%s (channels: %s)", body, channels),
-		Urgency:   urgency,
-		Untrusted: task.Tainted,
+		Source:      automation.SourceTasks,
+		Category:    "task_run",
+		EventKey:    eventKey,
+		Kind:        "task",
+		Severity:    severity,
+		Tone:        tone,
+		Sound:       sound,
+		Title:       fmt.Sprintf("[%s] %s", strings.ToUpper(string(task.GoalDomain)), task.Name),
+		Body:        fmt.Sprintf("%s (channels: %s)", body, channels),
+		ActionRoute: "tasks",
+		ActionLabel: "View",
+		DedupeKey:   "task-run:" + run.ID,
+		Urgency:     urgency,
+		Untrusted:   task.Tainted,
 	})
 }
 

@@ -45,6 +45,30 @@ const (
 	SeverityWarn     = "warn"
 	SeverityCritical = "critical"
 
+	SourceMine    = "mine"
+	SourceTrade   = "trade"
+	SourceTasks   = "tasks"
+	SourceNews    = "news"
+	SourceChat    = "chat"
+	SourceWallets = "wallets"
+	SourceSystem  = "system"
+
+	StyleToast      = "toast"
+	StyleTicker     = "ticker"
+	StylePill       = "pill"
+	StyleActionCard = "action_card"
+	StyleBanner     = "banner"
+	StyleInbox      = "inbox"
+	StyleOff        = "off"
+
+	SoundModeAll       = "all"
+	SoundModeImportant = "important"
+	SoundModeMuted     = "muted"
+
+	DismissPresetShort  = "short"
+	DismissPresetNormal = "normal"
+	DismissPresetLong   = "long"
+
 	StateActionPause  = "pause"
 	StateActionResume = "resume"
 	StateActionKill   = "kill"
@@ -99,6 +123,33 @@ var (
 		SeverityInfo:     true,
 		SeverityWarn:     true,
 		SeverityCritical: true,
+	}
+
+	validSources = map[string]bool{
+		SourceMine:    true,
+		SourceTrade:   true,
+		SourceTasks:   true,
+		SourceNews:    true,
+		SourceChat:    true,
+		SourceWallets: true,
+		SourceSystem:  true,
+	}
+
+	validStyles = map[string]bool{
+		StyleToast:      true,
+		StyleTicker:     true,
+		StylePill:       true,
+		StyleActionCard: true,
+		StyleBanner:     true,
+		StyleInbox:      true,
+		StyleOff:        true,
+	}
+
+	validTones = map[string]bool{
+		"success": true,
+		"info":    true,
+		"warn":    true,
+		"error":   true,
 	}
 )
 
@@ -177,12 +228,21 @@ type Notification struct {
 	ID             string  `json:"id"`
 	TriggerID      string  `json:"triggerId,omitempty"`
 	TriggerName    string  `json:"triggerName,omitempty"`
+	Source         string  `json:"source,omitempty"`
+	Category       string  `json:"category,omitempty"`
 	Kind           string  `json:"kind"`
 	Severity       string  `json:"severity"`
+	Tone           string  `json:"tone,omitempty"`
+	Sound          string  `json:"sound,omitempty"`
+	EventKey       string  `json:"eventKey,omitempty"`
 	Title          string  `json:"title"`
 	Body           string  `json:"body"`
 	Ticker         string  `json:"ticker,omitempty"`
 	Venue          string  `json:"venue,omitempty"`
+	TxSignature    string  `json:"txSignature,omitempty"`
+	ActionRoute    string  `json:"actionRoute,omitempty"`
+	ActionLabel    string  `json:"actionLabel,omitempty"`
+	DedupeKey      string  `json:"dedupeKey,omitempty"`
 	Urgency        float64 `json:"urgency"`
 	Read           bool    `json:"read"`
 	Untrusted      bool    `json:"untrusted"`
@@ -195,7 +255,238 @@ type Notification struct {
 type NotificationFilter struct {
 	UnreadOnly bool
 	Severity   string
+	Source     string
 	Limit      int
+}
+
+// EngineNotificationChannels controls delivery targets for one engine/service.
+type EngineNotificationChannels struct {
+	InApp    bool `json:"inApp"`
+	Sound    bool `json:"sound"`
+	OSPush   bool `json:"osPush"`
+	Telegram bool `json:"telegram"`
+	Webhook  bool `json:"webhook"`
+}
+
+// EngineNotificationPref controls visual style, channels, and per-event filters for an engine.
+type EngineNotificationPref struct {
+	Enabled    bool                       `json:"enabled"`
+	Style      string                     `json:"style"`
+	Channels   EngineNotificationChannels `json:"channels"`
+	MinUrgency float64                    `json:"minUrgency,omitempty"`
+	Events     map[string]bool            `json:"events,omitempty"`
+}
+
+// NotificationPreferences configures global and per-engine Fased notifications.
+type NotificationPreferences struct {
+	DND                  bool                              `json:"dnd"`
+	SoundMode            string                            `json:"soundMode"`
+	MaxVisibleToasts     int                               `json:"maxVisibleToasts"`
+	DismissPreset        string                            `json:"dismissPreset"`
+	OSPushOnlyWhenHidden bool                              `json:"osPushOnlyWhenHidden"`
+	Engines              map[string]EngineNotificationPref `json:"engines"`
+}
+
+// IsValidNotificationSource reports whether raw matches a canonical notification engine source.
+func IsValidNotificationSource(raw string) bool {
+	return validSources[strings.ToLower(strings.TrimSpace(raw))]
+}
+
+// InferNotificationSource resolves a canonical notification source from an explicit source or kind.
+func InferNotificationSource(source, kind string) string {
+	s := strings.ToLower(strings.TrimSpace(source))
+	if validSources[s] {
+		return s
+	}
+	k := strings.ToLower(strings.TrimSpace(kind))
+	switch {
+	case strings.HasPrefix(k, "mine") || k == "mining" || k == "wen_mining":
+		return SourceMine
+	case k == "trade" || k == "desk" || k == KindPrice || k == KindIndicator || k == KindDrawingBreach || k == KindFasedScript:
+		return SourceTrade
+	case k == KindNews || k == KindPrediction:
+		return SourceNews
+	case k == "task" || k == "tasks" || k == KindCron || k == "kill_switch" || k == "approval":
+		return SourceTasks
+	case strings.HasPrefix(k, "wallet") || strings.HasPrefix(k, "custody") || k == "signer":
+		return SourceWallets
+	case k == "chat" || k == "agent":
+		return SourceChat
+	default:
+		return SourceSystem
+	}
+}
+
+// NormalizeNotificationTone resolves the semantic UI tone for a notification.
+func NormalizeNotificationTone(tone, severity string) string {
+	t := strings.ToLower(strings.TrimSpace(tone))
+	if validTones[t] {
+		return t
+	}
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case SeverityCritical:
+		return "error"
+	case SeverityWarn:
+		return "warn"
+	default:
+		return "info"
+	}
+}
+
+// DefaultNotificationPreferences returns canonical defaults across all 7 Fased engines.
+func DefaultNotificationPreferences() NotificationPreferences {
+	return NotificationPreferences{
+		DND:                  false,
+		SoundMode:            SoundModeImportant,
+		MaxVisibleToasts:     4,
+		DismissPreset:        DismissPresetNormal,
+		OSPushOnlyWhenHidden: true,
+		Engines: map[string]EngineNotificationPref{
+			SourceMine: {
+				Enabled: true,
+				Style:   StyleToast,
+				Channels: EngineNotificationChannels{
+					InApp: true, Sound: true, OSPush: true, Telegram: true, Webhook: false,
+				},
+				Events: map[string]bool{
+					"fills": true, "wins": true, "reveal": true, "keeper": true, "sessions": true, "oracle": true,
+				},
+			},
+			SourceTrade: {
+				Enabled: true,
+				Style:   StyleToast,
+				Channels: EngineNotificationChannels{
+					InApp: true, Sound: true, OSPush: true, Telegram: true, Webhook: true,
+				},
+				Events: map[string]bool{
+					"fills": true, "stops": true, "approvals": true, "triggers": true,
+				},
+			},
+			SourceNews: {
+				Enabled:    true,
+				Style:      StyleTicker,
+				MinUrgency: 0.75,
+				Channels: EngineNotificationChannels{
+					InApp: true, Sound: false, OSPush: false, Telegram: false, Webhook: false,
+				},
+				Events: map[string]bool{
+					"breaking": true, "watchlist": true, "predictions": false,
+				},
+			},
+			SourceTasks: {
+				Enabled: true,
+				Style:   StylePill,
+				Channels: EngineNotificationChannels{
+					InApp: true, Sound: false, OSPush: true, Telegram: true, Webhook: true,
+				},
+				Events: map[string]bool{
+					"runs": false, "failures": true, "approvals": true, "kill_switch": true,
+				},
+			},
+			SourceChat: {
+				Enabled: true,
+				Style:   StylePill,
+				Channels: EngineNotificationChannels{
+					InApp: true, Sound: false, OSPush: true, Telegram: false, Webhook: false,
+				},
+				Events: map[string]bool{
+					"completed": true, "approvals": true, "errors": true,
+				},
+			},
+			SourceWallets: {
+				Enabled: true,
+				Style:   StyleToast,
+				Channels: EngineNotificationChannels{
+					InApp: true, Sound: true, OSPush: true, Telegram: true, Webhook: false,
+				},
+				Events: map[string]bool{
+					"transfers": true, "signer": true, "caps": true, "rpc": true,
+				},
+			},
+			SourceSystem: {
+				Enabled: true,
+				Style:   StylePill,
+				Channels: EngineNotificationChannels{
+					InApp: true, Sound: false, OSPush: false, Telegram: false, Webhook: false,
+				},
+				Events: map[string]bool{
+					"updates": true, "connection": true, "health": true,
+				},
+			},
+		},
+	}
+}
+
+// NormalizeNotificationPreferences validates and fills missing defaults safely.
+func NormalizeNotificationPreferences(in NotificationPreferences) NotificationPreferences {
+	def := DefaultNotificationPreferences()
+	out := NotificationPreferences{
+		DND:                  in.DND,
+		SoundMode:            strings.ToLower(strings.TrimSpace(in.SoundMode)),
+		MaxVisibleToasts:     in.MaxVisibleToasts,
+		DismissPreset:        strings.ToLower(strings.TrimSpace(in.DismissPreset)),
+		OSPushOnlyWhenHidden: in.OSPushOnlyWhenHidden,
+		Engines:              make(map[string]EngineNotificationPref, len(def.Engines)),
+	}
+	if out.SoundMode != SoundModeAll && out.SoundMode != SoundModeImportant && out.SoundMode != SoundModeMuted {
+		out.SoundMode = def.SoundMode
+	}
+	if out.MaxVisibleToasts < 2 {
+		if out.MaxVisibleToasts == 0 {
+			out.MaxVisibleToasts = def.MaxVisibleToasts
+		} else {
+			out.MaxVisibleToasts = 2
+		}
+	} else if out.MaxVisibleToasts > 4 {
+		out.MaxVisibleToasts = 4
+	}
+	if out.DismissPreset != DismissPresetShort && out.DismissPreset != DismissPresetNormal && out.DismissPreset != DismissPresetLong {
+		out.DismissPreset = def.DismissPreset
+	}
+
+	for source, defEng := range def.Engines {
+		rawEng, exists := in.Engines[source]
+		if !exists {
+			copiedEvents := make(map[string]bool, len(defEng.Events))
+			for k, v := range defEng.Events {
+				copiedEvents[k] = v
+			}
+			defEng.Events = copiedEvents
+			out.Engines[source] = defEng
+			continue
+		}
+		style := strings.ToLower(strings.TrimSpace(rawEng.Style))
+		if !validStyles[style] {
+			style = defEng.Style
+		}
+		minUrg := rawEng.MinUrgency
+		if math.IsNaN(minUrg) || math.IsInf(minUrg, 0) || minUrg < 0 {
+			minUrg = defEng.MinUrgency
+		} else if minUrg > 1 {
+			minUrg = 1
+		}
+		if source == SourceNews && minUrg == 0 && rawEng.MinUrgency == 0 {
+			minUrg = defEng.MinUrgency
+		}
+		events := make(map[string]bool, len(defEng.Events))
+		for k, v := range defEng.Events {
+			events[k] = v
+		}
+		for k, v := range rawEng.Events {
+			cleanKey := strings.ToLower(strings.TrimSpace(k))
+			if cleanKey != "" && len(cleanKey) <= 48 {
+				events[cleanKey] = v
+			}
+		}
+		out.Engines[source] = EngineNotificationPref{
+			Enabled:    rawEng.Enabled,
+			Style:      style,
+			Channels:   rawEng.Channels,
+			MinUrgency: minUrg,
+			Events:     events,
+		}
+	}
+	return out
 }
 
 // NotificationList bundles queried notifications and live unread totals.

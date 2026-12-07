@@ -59,7 +59,7 @@ import "../wallets.css";
 export function WalletsWorkspace() {
   const { t } = useUI();
   const core = useCore();
-  const { agents, navigate } = useWorkspace();
+  const { agents, navigate, pushNotification } = useWorkspace();
 
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -88,8 +88,55 @@ export function WalletsWorkspace() {
   const [revealedKey, setRevealedKey] = useState<RawKeyExport | null>(null);
 
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [error, setErrorState] = useState("");
+  const [notice, setNoticeState] = useState("");
+
+  const setError = useCallback(
+    (msg: string) => {
+      setErrorState(msg);
+      if (msg) {
+        const low = msg.toLowerCase();
+        pushNotification({
+          source: "wallets",
+          eventKey: low.includes("rpc")
+            ? "rpc"
+            : low.includes("limit") || low.includes("cap")
+              ? "caps"
+              : low.includes("vault") || low.includes("locked")
+                ? "signer"
+                : "transfers",
+          tone: "error",
+          severity:
+            low.includes("vault") || low.includes("rpc") ? "critical" : "warn",
+          sound: "error",
+          title: t("Wallet alert"),
+          detail: msg,
+          actionRoute: "wallets/overview",
+        });
+      }
+    },
+    [pushNotification, t],
+  );
+
+  const setNotice = useCallback(
+    (msg: string) => {
+      setNoticeState(msg);
+      if (
+        msg &&
+        /sent|transfer|swapped|evacuated|reclaimed|created|restored/i.test(msg)
+      ) {
+        pushNotification({
+          source: "wallets",
+          eventKey: "transfers",
+          tone: "success",
+          sound: "fill",
+          title: msg,
+          actionRoute: "wallets/activity",
+        });
+      }
+    },
+    [pushNotification],
+  );
 
   const [createModal, setCreateModal] = useState<{
     open: boolean;
@@ -396,8 +443,28 @@ export function WalletsWorkspace() {
       const st = await lockSignerVault(core, "manual");
       setVaultLockStatus(st);
       setNotice(t("Signer vault locked."));
+      pushNotification({
+        source: "wallets",
+        eventKey: "signer",
+        tone: "warn",
+        title: t("Signer vault locked."),
+        actionRoute: "wallets/security",
+        dedupeKey: "wallets:signer:locked",
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Failed to lock vault"));
+      const msg =
+        err instanceof Error ? err.message : t("Failed to lock vault");
+      setError(msg);
+      pushNotification({
+        source: "wallets",
+        eventKey: "signer",
+        severity: "critical",
+        tone: "error",
+        sound: "error",
+        title: t("Failed to lock vault"),
+        detail: msg,
+        actionRoute: "wallets/security",
+      });
     } finally {
       setBusy(false);
     }
@@ -868,6 +935,15 @@ export function WalletsWorkspace() {
               setVaultUnlockModal({ open: false, retry: null });
               setError("");
               setNotice(t("Signer vault unlocked."));
+              pushNotification({
+                source: "wallets",
+                eventKey: "signer",
+                tone: "success",
+                sound: "fill",
+                title: t("Signer vault unlocked."),
+                actionRoute: "wallets/security",
+                dedupeKey: "wallets:signer:unlocked",
+              });
               await loadWallets();
               if (retry) {
                 await retry();

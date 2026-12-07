@@ -680,26 +680,117 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, sweep)
 
 	case rel == "notifications":
-		if r.Method != http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
+			limit, err := queryPositiveInt(q.Get("limit"), 50, 200)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			unreadOnly := q.Get("unreadOnly") == "1" || strings.EqualFold(q.Get("unreadOnly"), "true")
+			list, err := autoSvc.ListNotifications(ctx, automation.NotificationFilter{
+				UnreadOnly: unreadOnly,
+				Severity:   q.Get("severity"),
+				Source:     q.Get("source"),
+				Limit:      limit,
+			})
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, list)
+		case http.MethodPost:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				Source      string  `json:"source"`
+				Category    string  `json:"category"`
+				Kind        string  `json:"kind"`
+				Severity    string  `json:"severity"`
+				Tone        string  `json:"tone"`
+				Sound       string  `json:"sound"`
+				EventKey    string  `json:"eventKey"`
+				Title       string  `json:"title"`
+				Body        string  `json:"body"`
+				Ticker      string  `json:"ticker"`
+				Venue       string  `json:"venue"`
+				TxSignature string  `json:"txSignature"`
+				ActionRoute string  `json:"actionRoute"`
+				ActionLabel string  `json:"actionLabel"`
+				DedupeKey   string  `json:"dedupeKey"`
+				Urgency     float64 `json:"urgency"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+			if strings.TrimSpace(in.Title) == "" {
+				writeError(w, 400, "title is required")
+				return
+			}
+			saved, err := autoSvc.RecordNotification(ctx, automation.Notification{
+				Source:      in.Source,
+				Category:    in.Category,
+				Kind:        in.Kind,
+				Severity:    in.Severity,
+				Tone:        in.Tone,
+				Sound:       in.Sound,
+				EventKey:    in.EventKey,
+				Title:       in.Title,
+				Body:        in.Body,
+				Ticker:      in.Ticker,
+				Venue:       in.Venue,
+				TxSignature: in.TxSignature,
+				ActionRoute: in.ActionRoute,
+				ActionLabel: in.ActionLabel,
+				DedupeKey:   in.DedupeKey,
+				Urgency:     in.Urgency,
+			})
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, saved)
+		case http.MethodDelete:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			deleted, err := autoSvc.ClearNotifications(ctx, q.Get("source"))
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]int{"deleted": deleted})
+		default:
 			writeError(w, 405, "method not allowed")
-			return
 		}
-		limit, err := queryPositiveInt(q.Get("limit"), 50, 200)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
+
+	case rel == "notifications/preferences":
+		switch r.Method {
+		case http.MethodGet:
+			prefs, err := autoSvc.GetNotificationPreferences(ctx)
+			if err != nil {
+				writeError(w, 500, "notification preferences unavailable")
+				return
+			}
+			writeJSON(w, 200, prefs)
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in automation.NotificationPreferences
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+			prefs, err := autoSvc.SaveNotificationPreferences(ctx, in)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, prefs)
+		default:
+			writeError(w, 405, "method not allowed")
 		}
-		unreadOnly := q.Get("unreadOnly") == "1" || strings.EqualFold(q.Get("unreadOnly"), "true")
-		list, err := autoSvc.ListNotifications(ctx, automation.NotificationFilter{
-			UnreadOnly: unreadOnly,
-			Severity:   q.Get("severity"),
-			Limit:      limit,
-		})
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, list)
 
 	case rel == "notifications/read":
 		if r.Method != http.MethodPost {

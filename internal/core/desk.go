@@ -140,18 +140,31 @@ func (s *Store) deskService() (*desk.Service, error) {
 				return
 			}
 			urgency := 0.5
+			tone := "info"
+			sound := "fill"
 			if severity == "critical" {
 				urgency = 0.95
+				tone = "error"
+				sound = "error"
 			} else if severity == "warn" {
 				urgency = 0.75
+				tone = "warn"
+				sound = "closing"
 			}
 			_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-				Kind:      "desk",
-				Severity:  severity,
-				Title:     title,
-				Body:      body,
-				Urgency:   urgency,
-				Untrusted: false,
+				Source:      automation.SourceTrade,
+				Category:    "order",
+				EventKey:    "triggers",
+				Kind:        "desk",
+				Severity:    severity,
+				Tone:        tone,
+				Sound:       sound,
+				Title:       title,
+				Body:        body,
+				ActionRoute: "trade/desk",
+				ActionLabel: "Desk",
+				Urgency:     urgency,
+				Untrusted:   false,
 			})
 		},
 		OnApprovalTicket: func(ctx context.Context, ticket desk.OrderTicket) {

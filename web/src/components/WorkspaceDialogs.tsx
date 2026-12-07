@@ -3,7 +3,7 @@ import { AIModelPicker } from "../pages/AIConnectionPickers";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useUI } from "../ui-preferences";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
-import { ArrowRight, CheckCheck, Plus } from "../icons";
+import { ArrowRight, Plus } from "../icons";
 import { isProvider } from "../state";
 import { Dialog } from "../components/shared";
 import { useWorkspace } from "../workspace";
@@ -24,11 +24,6 @@ export function WorkspaceDialogs() {
     closeSettingsModal,
     providersOpen,
     setProvidersOpen,
-    noticesOpen,
-    setNoticesOpen,
-    liveNotices,
-    markAllLiveNoticesRead,
-    markLiveNoticeRead,
     profileOpen,
     setProfileOpen,
     profileName,
@@ -157,47 +152,6 @@ export function WorkspaceDialogs() {
               {uiText("Open Chat ")}
               <ArrowRight size={14} />
             </button>
-          </div>
-        </Dialog>
-      )}
-      {noticesOpen && (
-        <Dialog
-          title={uiText("Notification inbox")}
-          onClose={() => setNoticesOpen(false)}
-        >
-          <div className="notice-tools">
-            <button
-              className="text-button"
-              onClick={() => {
-                if (core.mode === "ready") {
-                  void markAllLiveNoticesRead();
-                }
-              }}
-            >
-              {uiText("Mark all read ")}
-              <CheckCheck size={14} />
-            </button>
-          </div>
-          <div className="notice-list">
-            {liveNotices.length === 0 ? (
-              <p className="subtle">{uiText("No notifications yet.")}</p>
-            ) : (
-              liveNotices.map((n) => (
-                <article
-                  key={n.id}
-                  className={n.read ? "read" : ""}
-                  onClick={() => {
-                    if (!n.read) void markLiveNoticeRead(n.id);
-                  }}
-                >
-                  <span className="dot" />
-                  <div>
-                    <strong>{n.title}</strong>
-                    {n.body && <p>{n.body}</p>}
-                  </div>
-                </article>
-              ))
-            )}
           </div>
         </Dialog>
       )}
