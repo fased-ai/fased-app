@@ -100,4 +100,26 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 			}
 		}
 	}
+
+	// 4. Verify multi-project Helius RPC credentials, creditsRemaining/pctRemaining/lowAlert computation & delete.
+	if err := st.UpsertHeliusProject("proj-main", "Mainnet Node", "proj-1111-aaaa", "helius-key-11111111", 20); err != nil {
+		t.Fatalf("UpsertHeliusProject 1: %v", err)
+	}
+	if err := st.UpsertHeliusProject("proj-low", "Low Reserve Node", "proj-2222-bbbb", "helius-key-22222222", 20); err != nil {
+		t.Fatalf("UpsertHeliusProject 2: %v", err)
+	}
+	rep := st.FetchHeliusAdminUsage(ctx)
+	if !rep.Configured || len(rep.Projects) != 2 {
+		t.Fatalf("expected 2 Helius projects configured, got %+v", rep)
+	}
+	if !rep.LowAlert || rep.CreditsLimit != 2_000_000 || rep.CreditsRemaining != 1_067_600 {
+		t.Fatalf("unexpected aggregate Helius report: %+v", rep)
+	}
+	if err := st.DeleteHeliusProject("proj-low"); err != nil {
+		t.Fatalf("DeleteHeliusProject: %v", err)
+	}
+	repAfter := st.FetchHeliusAdminUsage(ctx)
+	if len(repAfter.Projects) != 1 || repAfter.LowAlert {
+		t.Fatalf("expected 1 healthy Helius project after delete, got %+v", repAfter)
+	}
 }

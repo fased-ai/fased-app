@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Settings2,
   Shield,
+  Trash2,
 } from "../../icons";
 import { Dialog } from "../shared";
 import {
@@ -44,8 +45,10 @@ export function WalletUsageApisPanel({
   const [heliusUsage, setHeliusUsage] = useState<HeliusUsageReport | null>(
     null,
   );
+  const [heliusLabel, setHeliusLabel] = useState("");
   const [heliusProjectId, setHeliusProjectId] = useState("");
-  const [heliusAdminKey, setHeliusAdminKey] = useState("");
+  const [heliusApiKey, setHeliusApiKey] = useState("");
+  const [heliusLowPct, setHeliusLowPct] = useState("20");
   const [heliusLoading, setHeliusLoading] = useState(false);
 
   const [heliusQuota, setHeliusQuota] = useState<ServiceQuotaRule | null>(null);
@@ -85,29 +88,28 @@ export function WalletUsageApisPanel({
     void loadAll();
   }, [loadAll]);
 
-  async function handleSaveHeliusAdmin(e: FormEvent) {
+  async function handleSaveHeliusProject(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
     setNotice("");
     const pid = heliusProjectId.trim();
-    const key = heliusAdminKey.trim();
+    const key = heliusApiKey.trim();
+    const lbl = heliusLabel.trim();
+    const threshold = Math.max(1, Math.min(90, Number(heliusLowPct) || 20));
     const run = async (stepUpToken?: string) => {
       const next = await saveHeliusAdminCredentials(
         core,
         pid,
         key,
         stepUpToken,
+        { action: "upsert", label: lbl, lowCreditPct: threshold },
       );
       setHeliusUsage(next);
+      setHeliusLabel("");
       setHeliusProjectId("");
-      setHeliusAdminKey("");
-      setHeliusModalOpen(false);
-      setNotice(
-        next.configured
-          ? t("Helius billing sync saved")
-          : t("Helius billing credentials cleared"),
-      );
+      setHeliusApiKey("");
+      setNotice(t("Helius RPC project saved"));
     };
     try {
       if (runWithStepUp) {
@@ -120,6 +122,35 @@ export function WalletUsageApisPanel({
         err instanceof Error
           ? err.message
           : t("Could not save Helius credentials"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveHeliusProject(projectEntryId: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const run = async (stepUpToken?: string) => {
+      const next = await saveHeliusAdminCredentials(core, "", "", stepUpToken, {
+        action: "delete",
+        id: projectEntryId,
+      });
+      setHeliusUsage(next);
+      setNotice(t("Helius RPC project removed"));
+    };
+    try {
+      if (runWithStepUp) {
+        await runWithStepUp("rpc", "helius-usage", run);
+      } else {
+        await run();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("Could not remove Helius project"),
       );
     } finally {
       setBusy(false);
@@ -181,11 +212,21 @@ export function WalletUsageApisPanel({
     await handleSaveEnginePolicies(nextLimits, heliusQuota.pausedEngines ?? []);
   }
 
-  const heliusPct =
-    heliusUsage?.creditsLimit && heliusUsage.creditsLimit > 0
-      ? ((heliusUsage.creditsUsed ?? 0) / heliusUsage.creditsLimit) * 100
-      : 0;
-  const heliusLowWarn = heliusUsage?.configured && heliusPct >= 80;
+  const heliusProjects = heliusUsage?.projects ?? [];
+  const heliusRemainingPct =
+    heliusUsage?.pctRemaining !== undefined
+      ? heliusUsage.pctRemaining
+      : heliusUsage?.creditsLimit && heliusUsage.creditsLimit > 0
+        ? Math.round(
+            ((heliusUsage.creditsRemaining ?? 0) / heliusUsage.creditsLimit) *
+              1000,
+          ) / 10
+        : 0;
+  const heliusLowWarn = Boolean(
+    heliusUsage?.configured &&
+    (heliusUsage.lowAlert ||
+      (heliusUsage.creditsLimit && heliusRemainingPct <= 20)),
+  );
 
   return (
     <section className="wt-wmain wt-usage-grid" aria-label={t("Usage & APIs")}>
@@ -201,177 +242,253 @@ export function WalletUsageApisPanel({
       )}
 
       <div className="wt-usage-cards">
-        <div className="wt-wcard wt-helius-sync-bar">
-          <div className="wt-helius-sync-left">
-            <Activity size={14} aria-hidden="true" />
-            <h3>{t("Helius Billing & Credits Sync")}</h3>
-            {heliusUsage?.configured ? (
-              <span className="f-pill f-mono">
-                {`${(heliusUsage.creditsRemaining ?? 0).toLocaleString()} ${t("left")} · ${(heliusUsage.creditsUsed ?? 0).toLocaleString()}${heliusUsage.creditsLimit ? `/${heliusUsage.creditsLimit.toLocaleString()}` : ""} (${heliusUsage.plan || t("Standard")})`}
-              </span>
-            ) : (
-              <span className="f-pill">{t("Not connected")}</span>
-            )}
-            {heliusLowWarn && (
-              <span className="wt-notice-warn">
-                {t("Helius cycle credits reached 80%+ usage")}
-              </span>
-            )}
+        <div className="wt-wcard wt-helius-card">
+          <div className="wt-helius-sync-bar">
+            <div className="wt-helius-sync-left">
+              <Activity size={14} aria-hidden="true" />
+              <h3>{t("Helius RPC")}</h3>
+              {heliusUsage?.configured ? (
+                <span className="f-pill f-mono">
+                  {`${(heliusUsage.creditsRemaining ?? 0).toLocaleString()} ${t("left")}${heliusUsage.creditsLimit ? ` (${heliusRemainingPct}%)` : ""}${heliusProjects.length > 1 ? ` · ${heliusProjects.length} ${t("projects")}` : ""}`}
+                </span>
+              ) : (
+                <span className="f-pill">{t("Not connected")}</span>
+              )}
+              {heliusLowWarn && (
+                <span className="wt-notice-warn">
+                  {`${t("Low Helius credits")} (${heliusRemainingPct}% ${t("left")})`}
+                </span>
+              )}
+            </div>
+            <div className="wt-helius-sync-actions">
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={heliusLoading || busy}
+                onClick={() => void loadAll()}
+              >
+                <RefreshCw
+                  size={13}
+                  className={heliusLoading ? "is-spin" : undefined}
+                  aria-hidden="true"
+                />
+                <span>{t("Refresh")}</span>
+              </button>
+              <button
+                type="button"
+                className="wt-btn-soft"
+                onClick={() => setHeliusModalOpen(true)}
+              >
+                <Settings2 size={13} aria-hidden="true" />
+                <span>
+                  {heliusUsage?.configured ? t("Manage") : t("Connect")}
+                </span>
+              </button>
+            </div>
           </div>
-          <div className="wt-helius-sync-actions">
-            <button
-              type="button"
-              className="f-icon-btn"
-              disabled={heliusLoading || busy}
-              data-tooltip={t("Refresh")}
-              aria-label={t("Refresh Helius usage")}
-              onClick={() => void loadAll()}
-            >
-              <RefreshCw
-                size={13}
-                className={heliusLoading ? "is-spin" : undefined}
-                aria-hidden="true"
-              />
-            </button>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              onClick={() => setHeliusModalOpen(true)}
-            >
-              <Settings2 size={13} aria-hidden="true" />
-              <span>
-                {heliusUsage?.configured ? t("Manage") : t("Connect")}
-              </span>
-            </button>
-          </div>
+
+          {heliusUsage?.configured && heliusProjects.length > 0 && (
+            <div className="wt-helius-project-list">
+              {heliusProjects.map((p) => {
+                const remPct =
+                  p.pctRemaining ??
+                  (p.creditsLimit && p.creditsLimit > 0
+                    ? Math.round((p.creditsRemaining / p.creditsLimit) * 1000) /
+                      10
+                    : 0);
+                return (
+                  <div key={p.id} className="wt-helius-project-row">
+                    <div className="wt-helius-project-head">
+                      <div className="wt-helius-project-title">
+                        <strong>{p.label}</strong>
+                        <span className="f-pill f-mono">
+                          {p.projectIdMasked || p.id}
+                        </span>
+                        {p.plan && <span className="f-pill">{p.plan}</span>}
+                        {p.lowAlert && (
+                          <span className="wt-notice-warn">
+                            {`${t("Low credits")} <= ${p.lowCreditPct ?? 20}%`}
+                          </span>
+                        )}
+                      </div>
+                      <span className="f-mono wt-helius-credits-left">
+                        {p.error
+                          ? p.error
+                          : `${p.creditsRemaining.toLocaleString()} ${t("credits left")}${p.creditsLimit ? ` · ${remPct}% (${p.creditsUsed.toLocaleString()} / ${p.creditsLimit.toLocaleString()} ${t("used")})` : ""}`}
+                      </span>
+                    </div>
+                    {!p.error && (p.creditsLimit ?? 0) > 0 && (
+                      <div className="wt-wusage-bar">
+                        <div
+                          className={`wt-wusage-fill${p.lowAlert ? " is-low" : ""}`}
+                          style={{
+                            width: `${Math.max(2, Math.min(100, remPct))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
       {heliusModalOpen && (
         <Dialog
           onClose={() => setHeliusModalOpen(false)}
-          title={t("Helius Billing & Credits Sync")}
+          title={t("Helius RPC Projects")}
         >
-          <form
-            className="wt-form-stack"
-            onSubmit={(e) => void handleSaveHeliusAdmin(e)}
-          >
+          <div className="wt-form-stack">
             <div className="wt-field-help-head">
               <span className="wt-field-hint">
                 {t(
-                  "Sync exact cycle credits and remaining allowance from Helius Dashboard.",
+                  "Dashboard -> select project -> copy Project ID from Project Settings or URL (/projects/<id>), then copy your regular Helius API key from API Keys.",
                 )}
               </span>
               <span
                 className="wt-help-tip"
                 data-tooltip={t(
-                  "Project ID lives in Helius Dashboard -> Project Settings. Admin API Key lives under Helius -> API Keys -> Admin API (read-only billing & credits sync).",
+                  "Helius requires the API key to belong to the exact Project ID entered. Add as many Helius projects as you want to monitor credits left and trigger low-credit alerts.",
                 )}
               >
                 <CircleHelp size={13} aria-hidden="true" />
               </span>
             </div>
-            {heliusUsage?.configured && (
-              <div className="wt-kv-rows">
-                <div className="wt-kv-row">
-                  <span>{t("Plan")}</span>
-                  <strong>{heliusUsage.plan || t("Standard")}</strong>
-                </div>
-                <div className="wt-kv-row">
-                  <span>{t("Credits used")}</span>
-                  <strong className="f-mono">
-                    {(heliusUsage.creditsUsed ?? 0).toLocaleString()}
-                    {heliusUsage.creditsLimit
-                      ? ` / ${heliusUsage.creditsLimit.toLocaleString()}`
-                      : ""}
-                  </strong>
-                </div>
-                <div className="wt-kv-row">
-                  <span>{t("Remaining")}</span>
-                  <strong className="f-mono">
-                    {(heliusUsage.creditsRemaining ?? 0).toLocaleString()}
-                  </strong>
-                </div>
-                {heliusUsage.cycleEnd && (
-                  <div className="wt-kv-row">
-                    <span>{t("Cycle ends")}</span>
-                    <strong className="f-mono">{heliusUsage.cycleEnd}</strong>
+
+            {heliusProjects.length > 0 && (
+              <div className="wt-helius-modal-list">
+                {heliusProjects.map((p) => (
+                  <div key={p.id} className="wt-helius-modal-item">
+                    <div>
+                      <strong>{p.label}</strong>
+                      <div className="f-mono wt-wmeta-note">
+                        {`${p.projectIdMasked || p.id} · ${p.creditsRemaining.toLocaleString()} ${t("credits left")}`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      disabled={busy}
+                      aria-label={`${t("Remove")} ${p.label}`}
+                      data-tooltip={t("Remove")}
+                      onClick={() => void handleRemoveHeliusProject(p.id)}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                    </button>
                   </div>
-                )}
+                ))}
               </div>
             )}
-            <div className="wt-field">
-              <label htmlFor="helius-project-id">
-                {t("Helius Project ID")}
-              </label>
-              <input
-                id="helius-project-id"
-                type="text"
-                placeholder={
-                  heliusUsage?.projectIdMasked
-                    ? `${t("Project ID")} (${heliusUsage.projectIdMasked})`
-                    : t("Helius Project ID")
-                }
-                value={heliusProjectId}
-                onChange={(e) => setHeliusProjectId(e.target.value)}
-              />
-            </div>
-            <div className="wt-field">
-              <label htmlFor="helius-admin-key">
-                {t("Helius Admin API key")}
-              </label>
-              <input
-                id="helius-admin-key"
-                type="password"
-                placeholder={t("Admin API key…")}
-                value={heliusAdminKey}
-                onChange={(e) => setHeliusAdminKey(e.target.value)}
-              />
-            </div>
-            <div className="wt-dialog-actions">
-              {heliusUsage?.configured && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => {
-                    setHeliusProjectId("");
-                    setHeliusAdminKey("");
-                    void (async () => {
-                      setBusy(true);
-                      try {
-                        const run = async (tok?: string) => {
-                          setHeliusUsage(
-                            await saveHeliusAdminCredentials(core, "", "", tok),
-                          );
-                          setNotice(t("Helius billing credentials cleared"));
-                          setHeliusModalOpen(false);
-                        };
-                        if (runWithStepUp) {
-                          await runWithStepUp("rpc", "helius-usage", run);
-                        } else {
-                          await run();
+
+            <form
+              className="wt-form-stack"
+              onSubmit={(e) => void handleSaveHeliusProject(e)}
+            >
+              <div className="wt-wform-row2">
+                <div className="wt-field">
+                  <label htmlFor="helius-proj-label">
+                    {t("Label (optional)")}
+                  </label>
+                  <input
+                    id="helius-proj-label"
+                    type="text"
+                    placeholder="Mainnet Node"
+                    value={heliusLabel}
+                    onChange={(e) => setHeliusLabel(e.target.value)}
+                  />
+                </div>
+                <div className="wt-field">
+                  <label htmlFor="helius-low-pct">
+                    {t("Low-credit alert (%)")}
+                  </label>
+                  <input
+                    id="helius-low-pct"
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={heliusLowPct}
+                    onChange={(e) => setHeliusLowPct(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="wt-field">
+                <label htmlFor="helius-project-id">
+                  {t("Helius Project ID")}
+                </label>
+                <input
+                  id="helius-project-id"
+                  type="text"
+                  placeholder={t(
+                    "Paste Project ID from Helius Project Settings",
+                  )}
+                  value={heliusProjectId}
+                  onChange={(e) => setHeliusProjectId(e.target.value)}
+                />
+              </div>
+              <div className="wt-field">
+                <label htmlFor="helius-api-key">{t("Helius API key")}</label>
+                <input
+                  id="helius-api-key"
+                  type="password"
+                  placeholder={t("Paste regular Helius API key…")}
+                  value={heliusApiKey}
+                  onChange={(e) => setHeliusApiKey(e.target.value)}
+                />
+              </div>
+              <div className="wt-dialog-actions">
+                {heliusUsage?.configured && (
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={busy}
+                    onClick={() => {
+                      setHeliusLabel("");
+                      setHeliusProjectId("");
+                      setHeliusApiKey("");
+                      void (async () => {
+                        setBusy(true);
+                        try {
+                          const run = async (tok?: string) => {
+                            setHeliusUsage(
+                              await saveHeliusAdminCredentials(
+                                core,
+                                "",
+                                "",
+                                tok,
+                                { action: "clear" },
+                              ),
+                            );
+                            setNotice(t("Helius RPC credentials cleared"));
+                            setHeliusModalOpen(false);
+                          };
+                          if (runWithStepUp) {
+                            await runWithStepUp("rpc", "helius-usage", run);
+                          } else {
+                            await run();
+                          }
+                        } finally {
+                          setBusy(false);
                         }
-                      } finally {
-                        setBusy(false);
-                      }
-                    })();
-                  }}
+                      })();
+                    }}
+                  >
+                    {t("Clear all")}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="wt-btn-rose-sm"
+                  disabled={
+                    busy || !heliusProjectId.trim() || !heliusApiKey.trim()
+                  }
                 >
-                  {t("Clear")}
+                  {t("Add Helius Project")}
                 </button>
-              )}
-              <button
-                type="submit"
-                className="wt-btn-rose-sm"
-                disabled={
-                  busy || !heliusProjectId.trim() || !heliusAdminKey.trim()
-                }
-              >
-                {t("Save")}
-              </button>
-            </div>
-          </form>
+              </div>
+            </form>
+          </div>
         </Dialog>
       )}
 

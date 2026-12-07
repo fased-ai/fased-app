@@ -1834,6 +1834,26 @@ export async function listWalletDeFiPositions(
   );
 }
 
+export interface HeliusProjectUsageReport {
+  id: string;
+  label: string;
+  projectIdMasked?: string;
+  creditsRemaining: number;
+  creditsUsed: number;
+  prepaidCreditsRemaining?: number;
+  prepaidCreditsUsed?: number;
+  creditsLimit?: number;
+  pctRemaining?: number;
+  lowAlert?: boolean;
+  lowCreditPct?: number;
+  plan?: string;
+  cycleStart?: string;
+  cycleEnd?: string;
+  breakdown?: Record<string, number>;
+  fetchedAt?: number;
+  error?: string;
+}
+
 export interface HeliusUsageReport {
   configured: boolean;
   projectIdMasked?: string;
@@ -1842,10 +1862,14 @@ export interface HeliusUsageReport {
   prepaidCreditsRemaining?: number;
   prepaidCreditsUsed?: number;
   creditsLimit?: number;
+  pctRemaining?: number;
+  lowAlert?: boolean;
+  lowCreditPct?: number;
   plan?: string;
   cycleStart?: string;
   cycleEnd?: string;
   breakdown?: Record<string, number>;
+  projects?: HeliusProjectUsageReport[];
   fetchedAt?: number;
   error?: string;
 }
@@ -1861,11 +1885,24 @@ export async function saveHeliusAdminCredentials(
   projectId: string,
   apiKey: string,
   stepUpToken?: string,
+  opts?: {
+    action?: "upsert" | "delete" | "clear";
+    id?: string;
+    label?: string;
+    lowCreditPct?: number;
+  },
 ): Promise<HeliusUsageReport> {
   return core.request(
     "wallets/rpc/helius-usage",
     "PUT",
-    { projectId, apiKey },
+    {
+      action: opts?.action,
+      id: opts?.id,
+      label: opts?.label,
+      projectId,
+      apiKey,
+      lowCreditPct: opts?.lowCreditPct,
+    },
     undefined,
     stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
   );

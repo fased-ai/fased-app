@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-const maxTokenIconBytes = 256 * 1024
+const maxTokenIconBytes = 1024 * 1024
 
 var monogramPalette = []string{
 	"#E5476A",
@@ -178,6 +178,33 @@ func (e *Engine) GetTokenIcon(ctx context.Context, mint string) ([]byte, string,
 	if data, ct, ok := e.readCachedIcon(cleanMint); ok {
 		return data, ct, nil
 	}
+	e.iconMu.Lock()
+	if e.iconInflight == nil {
+		e.iconInflight = make(map[string]*iconCall)
+	}
+	if call, active := e.iconInflight[cleanMint]; active {
+		e.iconMu.Unlock()
+		select {
+		case <-call.done:
+			return call.data, call.ct, call.err
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+	call := &iconCall{done: make(chan struct{})}
+	e.iconInflight[cleanMint] = call
+	e.iconMu.Unlock()
+
+	call.data, call.ct, call.err = e.resolveAndCacheIcon(ctx, cleanMint)
+	close(call.done)
+
+	e.iconMu.Lock()
+	delete(e.iconInflight, cleanMint)
+	e.iconMu.Unlock()
+	return call.data, call.ct, call.err
+}
+
+func (e *Engine) resolveAndCacheIcon(ctx context.Context, cleanMint string) ([]byte, string, error) {
 	var symbol, remoteURL string
 	if meta, ok := e.getMetaFast(ctx, cleanMint); ok {
 		symbol = meta.Symbol
@@ -202,32 +229,40 @@ func (e *Engine) GetTokenIcon(ctx context.Context, mint string) ([]byte, string,
 				return data, ct, nil
 			}
 		}
+		if dsURL := e.lookupDexScreenerIconURL(ctx, cleanMint); dsURL != "" && dsURL != NormalizeIconURL(remoteURL) {
+			if data, ct, ext, ok := e.fetchSafeRasterIcon(ctx, dsURL); ok {
+				e.writeCachedIcon(cleanMint, ext, data)
+				return data, ct, nil
+			}
+		}
 	}
 	return GenerateMonogramSVG(cleanMint, symbol), "image/svg+xml; charset=utf-8", nil
 }
 
 func (e *Engine) fetchSafeRasterIcon(ctx context.Context, targetURL string) ([]byte, string, string, bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return nil, "", "", false
+	candidates := []string{targetURL}
+	if strings.HasPrefix(targetURL, "https://ipfs.io/ipfs/") {
+		candidates = append(candidates, "https://gateway.pinata.cloud/ipfs/"+strings.TrimPrefix(targetURL, "https://ipfs.io/ipfs/"))
 	}
-	req.Header.Set("Accept", "image/png,image/webp,image/jpeg,image/gif;q=0.9,*/*;q=0.1")
-	req.Header.Set("User-Agent", "FasedTokenIconProxy/1.0")
-	resp, err := e.iconClient.Do(req)
-	if err != nil {
-		return nil, "", "", false
+	for _, candidate := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Accept", "image/png,image/webp,image/jpeg,image/gif;q=0.9,*/*;q=0.1")
+		req.Header.Set("User-Agent", "FasedTokenIconProxy/1.0")
+		resp, err := e.iconClient.Do(req)
+		if err != nil {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenIconBytes+1))
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 || err != nil || len(data) > maxTokenIconBytes {
+			continue
+		}
+		if ct, ext, ok := DetectSafeRasterImage(data); ok {
+			return data, ct, ext, true
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", "", false
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenIconBytes+1))
-	if err != nil || len(data) > maxTokenIconBytes {
-		return nil, "", "", false
-	}
-	ct, ext, ok := DetectSafeRasterImage(data)
-	if !ok {
-		return nil, "", "", false
-	}
-	return data, ct, ext, true
+	return nil, "", "", false
 }

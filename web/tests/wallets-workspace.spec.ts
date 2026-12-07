@@ -857,9 +857,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
 
     // Dedicated 5th tab Usage & APIs focuses strictly on Helius billing & RPC Quotas (no RocketX/Jupiter user API key forms).
     await walletsSubbar.getByRole("tab", { name: "Usage & APIs" }).click();
-    await expect(page.getByLabel("Usage & APIs")).toContainText(
-      "Helius Billing & Credits Sync",
-    );
+    await expect(page.getByLabel("Usage & APIs")).toContainText("Helius RPC");
     await expect(page.getByLabel("Usage & APIs")).toContainText(
       "Per-Engine Solana RPC Quotas",
     );

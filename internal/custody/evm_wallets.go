@@ -127,6 +127,7 @@ type EVMAttachWatchRequest struct {
 
 // EVMSendRequest defines a native ETH or ERC-20 transfer initiated by the owner.
 type EVMSendRequest struct {
+	ChainID         uint64 `json:"chainId,omitempty"`
 	To              string `json:"to"`
 	AmountEth       string `json:"amountEth,omitempty"`
 	AmountWei       string `json:"amountWei,omitempty"`
@@ -539,6 +540,23 @@ func (s *Service) uniqueEVMWalletIDLocked(ctx context.Context, name, role string
 		}
 	}
 	return randomHexID(base, 4)
+}
+
+func publicEVMRPCByChainID(chainID uint64) (string, string, bool) {
+	switch chainID {
+	case 1:
+		return "https://ethereum-rpc.publicnode.com", "Ethereum", true
+	case 42161:
+		return "https://arb1.arbitrum.io/rpc", "Arbitrum One", true
+	case 8453:
+		return "https://mainnet.base.org", "Base", true
+	case 10:
+		return "https://mainnet.optimism.io", "Optimism", true
+	case 137:
+		return "https://polygon-bor-rpc.publicnode.com", "Polygon", true
+	default:
+		return "", "", false
+	}
 }
 
 func defaultPublicEVMRPCStatus() EVMRPCStatus {
@@ -1320,6 +1338,13 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 	if err != nil {
 		return EVMLedgerEntry{}, err
 	}
+	if req.ChainID > 0 && w.RPC.ChainID > 0 && req.ChainID != w.RPC.ChainID {
+		pubURL, _, ok := publicEVMRPCByChainID(req.ChainID)
+		if !ok {
+			return EVMLedgerEntry{}, fmt.Errorf("unsupported target EVM chainId %d", req.ChainID)
+		}
+		creds = sealedRPCPayload{PrimaryURL: pubURL}
+	}
 
 	isERC20 := strings.TrimSpace(req.TokenContract) != ""
 	var tokenContract string
@@ -1374,6 +1399,9 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		cid, _, pErr := probeEVMRPC(ctx, client, ep)
 		if pErr != nil {
 			return pErr
+		}
+		if req.ChainID > 0 && cid != req.ChainID {
+			return fmt.Errorf("EVM RPC chainId %d does not match requested chainId %d", cid, req.ChainID)
 		}
 		var nonceHex, balHex string
 		if nErr := evmJSONRPCCall(ctx, client, ep, "eth_getTransactionCount", []any{w.Address, "pending"}, &nonceHex); nErr != nil {

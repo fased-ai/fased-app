@@ -792,39 +792,73 @@ export function SolanaSwapComposer({
         </div>
       )}
 
-      {/* Quote details */}
-      {quote && (
-        <div className="wt-kv-rows">
-          <div>
-            <span>{t("Minimum received")}</span>
-            <strong className="f-mono">
-              {`${quote.minOutAmountHuman} ${quote.outputSymbol}`}
-            </strong>
-          </div>
-          {highImpact && (
+      {/* Quote details & selected token mint line above MEV protection */}
+      <div className="wt-kv-rows">
+        {quote && (
+          <>
             <div>
-              <span>{t("Price impact")}</span>
-              <strong className="f-mono wt-neg">
-                {`${quote.priceImpactPct}%`}
-              </strong>
-            </div>
-          )}
-          {quote.platformFeeBps && quote.platformFeeBps > 0 ? (
-            <div>
-              <span>{t("Fased fee")}</span>
+              <span>{t("Minimum received")}</span>
               <strong className="f-mono">
-                {`${(quote.platformFeeBps / 100).toFixed(2)}%${quote.platformFeeHuman && quote.platformFeeSymbol ? ` (${quote.platformFeeHuman} ${quote.platformFeeSymbol})` : ""}`}
+                {`${quote.minOutAmountHuman} ${quote.outputSymbol}`}
               </strong>
             </div>
-          ) : null}
-          {quote.routeHops.length > 0 && (
-            <div>
-              <span>{t("Route")}</span>
-              <strong className="f-mono">{quote.routeHops.join(" → ")}</strong>
-            </div>
-          )}
+            {highImpact && (
+              <div>
+                <span>{t("Price impact")}</span>
+                <strong className="f-mono wt-neg">
+                  {`${quote.priceImpactPct}%`}
+                </strong>
+              </div>
+            )}
+            {quote.platformFeeBps && quote.platformFeeBps > 0 ? (
+              <div>
+                <span>{t("Fased fee")}</span>
+                <strong className="f-mono">
+                  {`${(quote.platformFeeBps / 100).toFixed(2)}%${quote.platformFeeHuman && quote.platformFeeSymbol ? ` (${quote.platformFeeHuman} ${quote.platformFeeSymbol})` : ""}`}
+                </strong>
+              </div>
+            ) : null}
+            {quote.routeHops.length > 0 && (
+              <div>
+                <span>{t("Route")}</span>
+                <strong className="f-mono">
+                  {quote.routeHops.join(" → ")}
+                </strong>
+              </div>
+            )}
+          </>
+        )}
+        <div>
+          <span>{t("Token mint")}</span>
+          <span className="wt-addr-actions-inline">
+            <button
+              type="button"
+              className="wt-tok-mint-btn"
+              data-tooltip={receiveToken.mint}
+              onClick={() => copyMintAddr(receiveToken.mint)}
+            >
+              <strong className="f-mono">
+                {shortAddress(receiveToken.mint, 6, 6)}
+              </strong>
+              {copiedMint === receiveToken.mint ? (
+                <Check size={10} aria-hidden="true" />
+              ) : (
+                <Copy size={10} aria-hidden="true" />
+              )}
+            </button>
+            <a
+              className="wt-tok-ext-link"
+              href={solscanTokenUrl(receiveToken.mint, cluster)}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tooltip={t("View on Solscan")}
+              aria-label={t("View on Solscan")}
+            >
+              <ExternalLink size={10} aria-hidden="true" />
+            </a>
+          </span>
         </div>
-      )}
+      </div>
 
       <div className="wt-swap-mev-row">
         <span className="wt-field-label">{t("MEV protection")}</span>

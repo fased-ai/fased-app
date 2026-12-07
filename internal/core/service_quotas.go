@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/netguard"
 )
@@ -512,28 +514,65 @@ func (s *Store) RecordServiceUsageWithSourceAndHost(_ context.Context, serviceID
 
 var heliusProjectIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,80}$`)
 
-type heliusAdminStored struct {
+type heliusProjectStored struct {
+	ID              string              `json:"id"`
+	Label           string              `json:"label"`
 	ProjectIDMasked string              `json:"projectIdMasked"`
 	SealedProjectID *sealedPluginSecret `json:"sealedProjectId,omitempty"`
 	SealedAPIKey    *sealedPluginSecret `json:"sealedApiKey,omitempty"`
+	LowCreditPct    int                 `json:"lowCreditPct,omitempty"`
 	UpdatedAt       int64               `json:"updatedAt"`
 }
 
-// HeliusUsageReport contains optional Helius Admin API billing usage metadata (never secrets).
-type HeliusUsageReport struct {
-	Configured              bool             `json:"configured"`
+type heliusStoreFile struct {
+	Projects []heliusProjectStored `json:"projects,omitempty"`
+	// Legacy single-project fields for seamless transparent read compatibility.
+	ProjectIDMasked string              `json:"projectIdMasked,omitempty"`
+	SealedProjectID *sealedPluginSecret `json:"sealedProjectId,omitempty"`
+	SealedAPIKey    *sealedPluginSecret `json:"sealedApiKey,omitempty"`
+	UpdatedAt       int64               `json:"updatedAt,omitempty"`
+}
+
+// HeliusProjectUsageReport contains per-project Helius RPC cycle credits & remaining balance.
+type HeliusProjectUsageReport struct {
+	ID                      string           `json:"id"`
+	Label                   string           `json:"label"`
 	ProjectIDMasked         string           `json:"projectIdMasked,omitempty"`
-	CreditsRemaining        int64            `json:"creditsRemaining,omitempty"`
-	CreditsUsed             int64            `json:"creditsUsed,omitempty"`
+	CreditsRemaining        int64            `json:"creditsRemaining"`
+	CreditsUsed             int64            `json:"creditsUsed"`
 	PrepaidCreditsRemaining int64            `json:"prepaidCreditsRemaining,omitempty"`
 	PrepaidCreditsUsed      int64            `json:"prepaidCreditsUsed,omitempty"`
 	CreditsLimit            int64            `json:"creditsLimit,omitempty"`
+	PctRemaining            float64          `json:"pctRemaining,omitempty"`
+	LowAlert                bool             `json:"lowAlert,omitempty"`
+	LowCreditPct            int              `json:"lowCreditPct,omitempty"`
 	Plan                    string           `json:"plan,omitempty"`
 	CycleStart              string           `json:"cycleStart,omitempty"`
 	CycleEnd                string           `json:"cycleEnd,omitempty"`
 	Breakdown               map[string]int64 `json:"breakdown,omitempty"`
 	FetchedAt               int64            `json:"fetchedAt,omitempty"`
 	Error                   string           `json:"error,omitempty"`
+}
+
+// HeliusUsageReport contains optional Helius RPC billing & credits metadata (never secrets).
+type HeliusUsageReport struct {
+	Configured              bool                       `json:"configured"`
+	ProjectIDMasked         string                     `json:"projectIdMasked,omitempty"`
+	CreditsRemaining        int64                      `json:"creditsRemaining,omitempty"`
+	CreditsUsed             int64                      `json:"creditsUsed,omitempty"`
+	PrepaidCreditsRemaining int64                      `json:"prepaidCreditsRemaining,omitempty"`
+	PrepaidCreditsUsed      int64                      `json:"prepaidCreditsUsed,omitempty"`
+	CreditsLimit            int64                      `json:"creditsLimit,omitempty"`
+	PctRemaining            float64                    `json:"pctRemaining,omitempty"`
+	LowAlert                bool                       `json:"lowAlert,omitempty"`
+	LowCreditPct            int                        `json:"lowCreditPct,omitempty"`
+	Plan                    string                     `json:"plan,omitempty"`
+	CycleStart              string                     `json:"cycleStart,omitempty"`
+	CycleEnd                string                     `json:"cycleEnd,omitempty"`
+	Breakdown               map[string]int64           `json:"breakdown,omitempty"`
+	Projects                []HeliusProjectUsageReport `json:"projects,omitempty"`
+	FetchedAt               int64                      `json:"fetchedAt,omitempty"`
+	Error                   string                     `json:"error,omitempty"`
 }
 
 func (s *Store) heliusAdminPath() string {
@@ -547,18 +586,119 @@ func maskProjectID(pid string) string {
 	return pid[:4] + "…" + pid[len(pid)-4:]
 }
 
-// SaveHeliusAdminCredentials stores encrypted Helius Project ID and API Key for billing usage lookups.
-func (s *Store) SaveHeliusAdminCredentials(projectID, apiKey string) error {
-	pid := strings.TrimSpace(projectID)
-	key := strings.TrimSpace(apiKey)
-	if pid == "" {
+func normalizeHeliusLowPct(pct int) int {
+	if pct <= 0 {
+		return 20
+	}
+	if pct > 90 {
+		return 90
+	}
+	return pct
+}
+
+func computeHeliusPctRemaining(remaining, used, limit int64) float64 {
+	denom := limit
+	if denom <= 0 && (remaining > 0 || used > 0) {
+		denom = remaining + used
+	}
+	if denom <= 0 {
+		return 0
+	}
+	pct := (float64(remaining) / float64(denom)) * 100
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return math.Round(pct*10) / 10
+}
+
+func (s *Store) loadHeliusProjectsLocked() []heliusProjectStored {
+	raw, err := os.ReadFile(s.heliusAdminPath())
+	if err != nil {
+		return nil
+	}
+	var doc heliusStoreFile
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	if len(doc.Projects) > 0 {
+		for i := range doc.Projects {
+			if strings.TrimSpace(doc.Projects[i].Label) == "" {
+				doc.Projects[i].Label = fmt.Sprintf("Project %d", i+1)
+			}
+			doc.Projects[i].LowCreditPct = normalizeHeliusLowPct(doc.Projects[i].LowCreditPct)
+		}
+		return doc.Projects
+	}
+	if doc.SealedProjectID != nil && doc.SealedAPIKey != nil {
+		return []heliusProjectStored{{
+			ID:              "proj-primary",
+			Label:           "Primary Project",
+			ProjectIDMasked: doc.ProjectIDMasked,
+			SealedProjectID: doc.SealedProjectID,
+			SealedAPIKey:    doc.SealedAPIKey,
+			LowCreditPct:    20,
+			UpdatedAt:       doc.UpdatedAt,
+		}}
+	}
+	return nil
+}
+
+func (s *Store) saveHeliusProjectsLocked(projects []heliusProjectStored) error {
+	if len(projects) == 0 {
 		if err := os.Remove(s.heliusAdminPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
+	raw, err := json.MarshalIndent(heliusStoreFile{Projects: projects}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.heliusAdminPath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.heliusAdminPath())
+}
+
+// SaveHeliusAdminCredentials preserves backwards compatibility for single-project callers and clearing all projects.
+func (s *Store) SaveHeliusAdminCredentials(projectID, apiKey string) error {
+	if strings.TrimSpace(projectID) == "" {
+		return s.ClearHeliusProjects()
+	}
+	return s.UpsertHeliusProject("", "", projectID, apiKey, 20)
+}
+
+// ClearHeliusProjects removes all saved Helius project credentials.
+func (s *Store) ClearHeliusProjects() error {
+	return s.saveHeliusProjectsLocked(nil)
+}
+
+// DeleteHeliusProject removes one saved Helius project by ID.
+func (s *Store) DeleteHeliusProject(id string) error {
+	target := strings.TrimSpace(id)
+	if target == "" {
+		return errors.New("project entry id required")
+	}
+	projects := s.loadHeliusProjectsLocked()
+	filtered := make([]heliusProjectStored, 0, len(projects))
+	for _, p := range projects {
+		if p.ID != target {
+			filtered = append(filtered, p)
+		}
+	}
+	return s.saveHeliusProjectsLocked(filtered)
+}
+
+// UpsertHeliusProject encrypts and stores a Helius Project ID + regular Helius API key for credit monitoring.
+func (s *Store) UpsertHeliusProject(id, label, projectID, apiKey string, lowCreditPct int) error {
+	pid := strings.TrimSpace(projectID)
+	key := strings.TrimSpace(apiKey)
 	if !heliusProjectIDRe.MatchString(pid) {
-		return errors.New("Helius project ID must be 4..80 alphanumeric/hyphen characters")
+		return errors.New("Helius Project ID must be 4..80 alphanumeric/hyphen characters")
 	}
 	if len(key) < 8 || len(key) > 256 {
 		return errors.New("Helius API key must be 8..256 characters")
@@ -571,74 +711,99 @@ func (s *Store) SaveHeliusAdminCredentials(projectID, apiKey string) error {
 	if err != nil {
 		return err
 	}
-	rec := heliusAdminStored{
+	projects := s.loadHeliusProjectsLocked()
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		prefix := pid
+		if len(prefix) > 10 {
+			prefix = prefix[:10]
+		}
+		cleanID = "proj-" + prefix
+	}
+	cleanLabel := strings.TrimSpace(label)
+	if cleanLabel == "" {
+		cleanLabel = fmt.Sprintf("Project %d (%s)", len(projects)+1, maskProjectID(pid))
+	}
+	rec := heliusProjectStored{
+		ID:              cleanID,
+		Label:           cleanLabel,
 		ProjectIDMasked: maskProjectID(pid),
 		SealedProjectID: sPID,
 		SealedAPIKey:    sKey,
+		LowCreditPct:    normalizeHeliusLowPct(lowCreditPct),
 		UpdatedAt:       time.Now().UTC().Unix(),
 	}
-	raw, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return err
+	replaced := false
+	for i := range projects {
+		if projects[i].ID == cleanID || projects[i].ProjectIDMasked == rec.ProjectIDMasked {
+			rec.ID = projects[i].ID
+			projects[i] = rec
+			replaced = true
+			break
+		}
 	}
-	tmp := s.heliusAdminPath() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
+	if !replaced {
+		projects = append(projects, rec)
 	}
-	return os.Rename(tmp, s.heliusAdminPath())
+	return s.saveHeliusProjectsLocked(projects)
 }
 
-// FetchHeliusAdminUsage queries Helius Admin API (/v0/admin/projects/{id}/usage) if configured.
-func (s *Store) FetchHeliusAdminUsage(ctx context.Context) HeliusUsageReport {
-	raw, err := os.ReadFile(s.heliusAdminPath())
-	if err != nil {
-		return HeliusUsageReport{Configured: false}
-	}
-	var rec heliusAdminStored
-	if json.Unmarshal(raw, &rec) != nil || rec.SealedProjectID == nil || rec.SealedAPIKey == nil {
-		return HeliusUsageReport{Configured: false}
-	}
-	out := HeliusUsageReport{
-		Configured:      true,
+func (s *Store) fetchOneHeliusProjectUsage(ctx context.Context, client *http.Client, rec heliusProjectStored) HeliusProjectUsageReport {
+	now := time.Now().UTC().Unix()
+	lowPct := normalizeHeliusLowPct(rec.LowCreditPct)
+	rep := HeliusProjectUsageReport{
+		ID:              rec.ID,
+		Label:           rec.Label,
 		ProjectIDMasked: rec.ProjectIDMasked,
-		FetchedAt:       time.Now().UTC().Unix(),
+		LowCreditPct:    lowPct,
+		FetchedAt:       now,
 	}
 	if s.providerFixture {
-		out.Plan = "fixture"
-		out.CreditsLimit = 1_000_000
-		out.CreditsUsed = 12_400
-		out.CreditsRemaining = 987_600
-		out.Breakdown = map[string]int64{"rpc": 5400, "das": 7000}
-		return out
+		rep.Plan = "Developer"
+		rep.CreditsLimit = 1_000_000
+		if strings.Contains(strings.ToLower(rec.Label), "low") {
+			rep.CreditsUsed = 920_000
+			rep.CreditsRemaining = 80_000
+		} else {
+			rep.CreditsUsed = 12_400
+			rep.CreditsRemaining = 987_600
+		}
+		rep.PctRemaining = computeHeliusPctRemaining(rep.CreditsRemaining, rep.CreditsUsed, rep.CreditsLimit)
+		rep.LowAlert = rep.CreditsLimit > 0 && rep.PctRemaining <= float64(lowPct)
+		rep.Breakdown = map[string]int64{"rpc": rep.CreditsUsed}
+		return rep
 	}
 	pid, err := s.unsealPluginValue("helius-admin", "projectId", rec.SealedProjectID)
 	if err != nil || !heliusProjectIDRe.MatchString(pid) {
-		out.Error = "Stored Helius credentials could not be unsealed"
-		return out
+		rep.Error = "Stored Helius Project ID could not be unsealed"
+		return rep
 	}
 	key, err := s.unsealPluginValue("helius-admin", "apiKey", rec.SealedAPIKey)
 	if err != nil || key == "" {
-		out.Error = "Stored Helius API key could not be unsealed"
-		return out
+		rep.Error = "Stored Helius API key could not be unsealed"
+		return rep
 	}
-	endpoint := "https://admin-api.helius.xyz/v0/admin/projects/" + pid + "/usage"
-	client := netguard.NewSafeClient(8*time.Second, netguard.Options{})
+	endpoint := "https://admin-api.helius.xyz/v0/admin/projects/" + url.PathEscape(pid) + "/usage"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		out.Error = "Could not create Helius usage request"
-		return out
+		rep.Error = "Could not create Helius usage request"
+		return rep
 	}
 	req.Header.Set("X-Api-Key", key)
 	resp, err := client.Do(req)
 	if err != nil {
-		out.Error = "Helius Admin API request failed"
-		return out
+		rep.Error = "Helius RPC usage API request failed"
+		return rep
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		out.Error = fmt.Sprintf("Helius Admin API returned HTTP %d", resp.StatusCode)
-		return out
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			rep.Error = fmt.Sprintf("Helius usage API rejected HTTP %d — check that Project ID matches API key", resp.StatusCode)
+		} else {
+			rep.Error = fmt.Sprintf("Helius usage API returned HTTP %d", resp.StatusCode)
+		}
+		return rep
 	}
 	var parsed struct {
 		CreditsRemaining        int64            `json:"creditsRemaining"`
@@ -660,18 +825,82 @@ func (s *Store) FetchHeliusAdminUsage(ctx context.Context) HeliusUsageReport {
 		} `json:"subscriptionDetails"`
 	}
 	if json.Unmarshal(body, &parsed) != nil {
-		out.Error = "Invalid Helius usage response"
-		return out
+		rep.Error = "Invalid Helius usage response"
+		return rep
 	}
-	out.CreditsRemaining = parsed.CreditsRemaining
-	out.CreditsUsed = parsed.CreditsUsed
-	out.PrepaidCreditsRemaining = parsed.PrepaidCreditsRemaining
-	out.PrepaidCreditsUsed = parsed.PrepaidCreditsUsed
-	out.CreditsLimit = parsed.SubscriptionDetails.CreditsLimit
-	out.Plan = parsed.SubscriptionDetails.Plan
-	out.CycleStart = nonEmpty(parsed.CreditCycle.Start, parsed.SubscriptionDetails.BillingCycle.Start)
-	out.CycleEnd = nonEmpty(parsed.CreditCycle.End, parsed.SubscriptionDetails.BillingCycle.End)
-	out.Breakdown = parsed.Credits
+	rep.CreditsRemaining = parsed.CreditsRemaining
+	rep.CreditsUsed = parsed.CreditsUsed
+	rep.PrepaidCreditsRemaining = parsed.PrepaidCreditsRemaining
+	rep.PrepaidCreditsUsed = parsed.PrepaidCreditsUsed
+	rep.CreditsLimit = parsed.SubscriptionDetails.CreditsLimit
+	rep.Plan = parsed.SubscriptionDetails.Plan
+	rep.CycleStart = nonEmpty(parsed.CreditCycle.Start, parsed.SubscriptionDetails.BillingCycle.Start)
+	rep.CycleEnd = nonEmpty(parsed.CreditCycle.End, parsed.SubscriptionDetails.BillingCycle.End)
+	rep.Breakdown = parsed.Credits
+	rep.PctRemaining = computeHeliusPctRemaining(rep.CreditsRemaining, rep.CreditsUsed, rep.CreditsLimit)
+	rep.LowAlert = (rep.CreditsLimit > 0 || rep.CreditsUsed > 0) && rep.PctRemaining <= float64(lowPct)
+	return rep
+}
+
+// FetchHeliusAdminUsage queries Helius RPC usage across all connected Helius projects and emits low-credit notifications.
+func (s *Store) FetchHeliusAdminUsage(ctx context.Context) HeliusUsageReport {
+	projects := s.loadHeliusProjectsLocked()
+	if len(projects) == 0 {
+		return HeliusUsageReport{Configured: false}
+	}
+	client := netguard.NewSafeClient(8*time.Second, netguard.Options{})
+	reports := make([]HeliusProjectUsageReport, len(projects))
+	var wg sync.WaitGroup
+	for i, p := range projects {
+		wg.Add(1)
+		go func(idx int, rec heliusProjectStored) {
+			defer wg.Done()
+			reports[idx] = s.fetchOneHeliusProjectUsage(ctx, client, rec)
+		}(i, p)
+	}
+	wg.Wait()
+
+	out := HeliusUsageReport{
+		Configured:      true,
+		ProjectIDMasked: reports[0].ProjectIDMasked,
+		Plan:            reports[0].Plan,
+		CycleStart:      reports[0].CycleStart,
+		CycleEnd:        reports[0].CycleEnd,
+		Breakdown:       reports[0].Breakdown,
+		LowCreditPct:    reports[0].LowCreditPct,
+		Projects:        reports,
+		FetchedAt:       time.Now().UTC().Unix(),
+		Error:           reports[0].Error,
+	}
+	dayUTC := time.Now().UTC().Format("2006-01-02")
+	for _, r := range reports {
+		out.CreditsRemaining += r.CreditsRemaining
+		out.CreditsUsed += r.CreditsUsed
+		out.PrepaidCreditsRemaining += r.PrepaidCreditsRemaining
+		out.PrepaidCreditsUsed += r.PrepaidCreditsUsed
+		out.CreditsLimit += r.CreditsLimit
+		if r.LowAlert {
+			out.LowAlert = true
+			if !s.providerFixture {
+				if autoSvc, aErr := s.automationService(); aErr == nil && autoSvc != nil {
+					_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
+						Source:      automation.SourceWallets,
+						Category:    "rpc",
+						EventKey:    "helius_low_credits",
+						Kind:        "system",
+						Severity:    automation.SeverityWarn,
+						Tone:        "warn",
+						Title:       fmt.Sprintf("Helius RPC credits low · %s", r.Label),
+						Body:        fmt.Sprintf("%d credits remaining (%.1f%% left)", r.CreditsRemaining, r.PctRemaining),
+						ActionRoute: "wallets/usage",
+						ActionLabel: "View Usage",
+						DedupeKey:   fmt.Sprintf("helius-low:%s:%s", r.ID, dayUTC),
+					})
+				}
+			}
+		}
+	}
+	out.PctRemaining = computeHeliusPctRemaining(out.CreditsRemaining, out.CreditsUsed, out.CreditsLimit)
 	return out
 }
 

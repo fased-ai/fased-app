@@ -64,6 +64,7 @@ export function TokenAvatar({
       setResolvedSrc(cached);
       return;
     }
+    setResolvedSrc("");
     if (core.mode !== "ready") return;
     let active = true;
     let pending = inflightMap.get(mint);
@@ -75,7 +76,9 @@ export function TokenAvatar({
         )
         .then((res) => {
           const uri = res?.dataUri || null;
-          if (uri) dataUriCache.set(mint, uri);
+          if (uri && !uri.startsWith("data:image/svg+xml")) {
+            dataUriCache.set(mint, uri);
+          }
           return uri;
         })
         .catch(() => null)
