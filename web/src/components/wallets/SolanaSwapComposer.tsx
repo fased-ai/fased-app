@@ -43,11 +43,24 @@ export interface SwapTokenChoice {
   balanceHuman?: string;
   balanceNumeric?: number;
   priceUsd?: number;
+  change24hPct?: number | null;
+  liquidityUsd?: number;
+  marketCapUsd?: number;
   valueUsd?: number;
   verified?: boolean | null;
   organicScore?: number | null;
+  organicLabel?: string;
+  mintAuthorityDisabled?: boolean | null;
   freezeAuthorityDisabled?: boolean | null;
   isSus?: boolean;
+}
+
+function formatCompactUsd(v?: number): string {
+  if (!v || !Number.isFinite(v) || v <= 0) return "";
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
 }
 
 function defaultChoices(): SwapTokenChoice[] {
@@ -127,8 +140,13 @@ export function SolanaTokenPicker({
                     logoUri: m.logoUri,
                     tokenProgram: m.tokenProgram,
                     priceUsd: m.priceUsd,
+                    change24hPct: m.change24hPct,
+                    liquidityUsd: m.liquidityUsd,
+                    marketCapUsd: m.marketCapUsd,
                     verified: m.verified,
                     organicScore: m.organicScore,
+                    organicLabel: m.organicLabel,
+                    mintAuthorityDisabled: m.mintAuthorityDisabled,
                     freezeAuthorityDisabled: m.freezeAuthorityDisabled,
                     isSus: m.isSus,
                   },
@@ -157,8 +175,13 @@ export function SolanaTokenPicker({
                 logoUri: m.logoUri,
                 tokenProgram: m.tokenProgram,
                 priceUsd: m.priceUsd,
+                change24hPct: m.change24hPct,
+                liquidityUsd: m.liquidityUsd,
+                marketCapUsd: m.marketCapUsd,
                 verified: m.verified,
                 organicScore: m.organicScore,
+                organicLabel: m.organicLabel,
+                mintAuthorityDisabled: m.mintAuthorityDisabled,
                 freezeAuthorityDisabled: m.freezeAuthorityDisabled,
                 isSus: m.isSus,
               })),
@@ -292,16 +315,29 @@ export function SolanaTokenPicker({
                   <div className="wt-tok-meta">
                     <div className="wt-tok-title">
                       <strong>{tok.symbol}</strong>
-                      {tok.verified && (
+                      {tok.verified ? (
                         <ShieldCheck
                           size={12}
                           className="wt-tok-verified"
                           aria-label={t("Verified token")}
+                          data-tooltip={t("Jupiter Verified")}
                         />
-                      )}
+                      ) : tok.isSus ? (
+                        <Shield
+                          size={12}
+                          className="wt-tok-warn"
+                          aria-label={t("Flagged token")}
+                          data-tooltip={t("Jupiter Shield Warning")}
+                        />
+                      ) : null}
                       {tok.tokenProgram === "token-2022" && (
                         <span className="wt-tok-tag">T22</span>
                       )}
+                      {tok.marketCapUsd && tok.marketCapUsd > 0 ? (
+                        <span className="wt-tok-tag f-mono">
+                          {`MC ${formatCompactUsd(tok.marketCapUsd)}`}
+                        </span>
+                      ) : null}
                     </div>
                     <span className="wt-wmeta-note" data-tooltip={tok.mint}>
                       {tok.name
@@ -323,6 +359,9 @@ export function SolanaTokenPicker({
                   ) : tok.priceUsd && tok.priceUsd > 0 ? (
                     <span className="wt-wmeta-note">
                       {formatUsdValue(tok.priceUsd)}
+                      {tok.liquidityUsd && tok.liquidityUsd > 0
+                        ? ` · Liq ${formatCompactUsd(tok.liquidityUsd)}`
+                        : ""}
                     </span>
                   ) : null}
                 </div>
@@ -369,6 +408,7 @@ export function SolanaSwapComposer({
   onSubmitSwap: (req: JupiterSwapQuoteRequest) => Promise<void> | void;
 }) {
   const { t } = useUI();
+  const core = useCore();
   const [copiedMint, setCopiedMint] = useState("");
 
   function copyMintAddr(mint: string) {
@@ -440,6 +480,48 @@ export function SolanaSwapComposer({
   const [receiveToken, setReceiveToken] = useState<SwapTokenChoice>(() =>
     resolveInitial(initialOutputMint || USDC_MINT, USDC_MINT),
   );
+  const metaFetchedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (core.mode !== "ready" || !receiveToken.mint) return;
+    if (
+      (receiveToken.marketCapUsd && receiveToken.marketCapUsd > 0) ||
+      metaFetchedRef.current.has(receiveToken.mint)
+    ) {
+      return;
+    }
+    metaFetchedRef.current.add(receiveToken.mint);
+    let cancelled = false;
+    void lookupSolanaTokenMeta(core, [receiveToken.mint], walletId)
+      .then((res) => {
+        const m = res.tokens?.[receiveToken.mint];
+        if (!m || cancelled) return;
+        setReceiveToken((cur) =>
+          cur.mint !== m.mint
+            ? cur
+            : {
+                ...cur,
+                verified: m.verified ?? cur.verified,
+                organicScore: m.organicScore ?? cur.organicScore,
+                organicLabel: m.organicLabel || cur.organicLabel,
+                liquidityUsd: m.liquidityUsd ?? cur.liquidityUsd,
+                marketCapUsd: m.marketCapUsd ?? cur.marketCapUsd,
+                change24hPct: m.change24hPct ?? cur.change24hPct,
+                mintAuthorityDisabled:
+                  m.mintAuthorityDisabled ?? cur.mintAuthorityDisabled,
+                freezeAuthorityDisabled:
+                  m.freezeAuthorityDisabled ?? cur.freezeAuthorityDisabled,
+                isSus: cur.isSus || m.isSus,
+              },
+        );
+      })
+      .catch(() => {
+        // optional enrichment
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [core, receiveToken.mint, receiveToken.marketCapUsd, walletId]);
   const [amount, setAmount] = useState("0.1");
   const [slippageBps, setSlippageBps] = useState(50);
   const [mevProtectMode, setMevProtectMode] = useState<
@@ -828,6 +910,31 @@ export function SolanaSwapComposer({
             )}
           </>
         )}
+        <div>
+          <span>{t("Token status")}</span>
+          <span className="wt-addr-actions-inline f-mono">
+            {receiveToken.verified ? (
+              <span className="wt-tok-status-ok">
+                <ShieldCheck size={11} aria-hidden="true" />
+                <span>{t("Verified")}</span>
+              </span>
+            ) : (
+              <span className="wt-wmeta-note">{t("Unverified")}</span>
+            )}
+            {receiveToken.organicLabel && (
+              <span className="f-pill">{`Org: ${receiveToken.organicLabel}`}</span>
+            )}
+            {receiveToken.liquidityUsd && receiveToken.liquidityUsd > 0 ? (
+              <span>{`Liq ${formatCompactUsd(receiveToken.liquidityUsd)}`}</span>
+            ) : null}
+            {receiveToken.marketCapUsd && receiveToken.marketCapUsd > 0 ? (
+              <span>{`MCap ${formatCompactUsd(receiveToken.marketCapUsd)}`}</span>
+            ) : null}
+            {receiveToken.freezeAuthorityDisabled === false && (
+              <span className="wt-neg">{t("Freezable")}</span>
+            )}
+          </span>
+        </div>
         <div>
           <span>{t("Token mint")}</span>
           <span className="wt-addr-actions-inline">

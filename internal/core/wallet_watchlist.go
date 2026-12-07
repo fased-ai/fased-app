@@ -574,6 +574,92 @@ func (s *Store) resolveWatchRPCEndpoint(pluginID, fallback string) string {
 	return fallback
 }
 
+func (s *Store) batchProbeSolanaWatchBalances(ctx context.Context, addrs []string) map[string]float64 {
+	out := make(map[string]float64, len(addrs))
+	if s.providerFixture || len(addrs) == 0 {
+		return out
+	}
+	if qDec, qErr := s.CheckServiceQuotaForSource(ctx, "helius", "watch"); qErr == nil && !qDec.Allowed && (qDec.FailClosed || strings.Contains(strings.ToLower(qDec.Reason), "engine")) {
+		return out
+	}
+	dedup := make([]string, 0, len(addrs))
+	seen := make(map[string]bool, len(addrs))
+	for _, a := range addrs {
+		if a != "" && !seen[a] {
+			seen[a] = true
+			dedup = append(dedup, a)
+		}
+	}
+	for i := 0; i < len(dedup); i += 100 {
+		end := i + 100
+		if end > len(dedup) {
+			end = len(dedup)
+		}
+		chunk := dedup[i:end]
+		resolved := false
+		if svc, sErr := s.custodyBackend(); sErr == nil && svc != nil {
+			if res, rErr := svc.ReadDefaultSolanaAccountsSlicedRPC(ctx, chunk, 0, 1); rErr == nil && len(res.Lamports) == len(chunk) {
+				for j, a := range chunk {
+					out[a] = float64(res.Lamports[j]) / 1e9
+				}
+				resolved = true
+			} else if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
+				for _, w := range wallets {
+					if !w.RPC.Configured {
+						continue
+					}
+					if res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, chunk, 0, 1); rErr == nil && len(res.Lamports) == len(chunk) {
+						for j, a := range chunk {
+							out[a] = float64(res.Lamports[j]) / 1e9
+						}
+						resolved = true
+					}
+					break
+				}
+			}
+		}
+		if !resolved {
+			endpoint := s.resolveWatchRPCEndpoint("solana-mainnet", custody.OfficialMainnetRPC)
+			client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  "getMultipleAccounts",
+				"params": []any{
+					chunk,
+					map[string]any{"encoding": "base64", "dataSlice": map[string]int{"offset": 0, "length": 0}, "commitment": "confirmed"},
+				},
+			})
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			if resp, err := client.Do(req); err == nil {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					s.recordSolanaRPCUsage(endpoint, "watch.getMultipleAccounts", 1)
+					var rpcResp struct {
+						Result struct {
+							Value []*struct {
+								Lamports uint64 `json:"lamports"`
+							} `json:"value"`
+						} `json:"result"`
+					}
+					if json.Unmarshal(raw, &rpcResp) == nil && len(rpcResp.Result.Value) == len(chunk) {
+						for j, a := range chunk {
+							if rpcResp.Result.Value[j] != nil {
+								out[a] = float64(rpcResp.Result.Value[j].Lamports) / 1e9
+							} else {
+								out[a] = 0
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (s *Store) probeSolanaWatchState(ctx context.Context, addr string) (nativeBal string, usdEst float64, sig string, err error) {
 	if s.providerFixture {
 		return "2.5000", 375.0, "5f4xFixtureWatchSig1111111111111111111111111111", nil
@@ -647,7 +733,11 @@ func (s *Store) probeSolanaWatchState(ctx context.Context, addr string) (nativeB
 		sRaw, _ := io.ReadAll(io.LimitReader(sResp.Body, 64*1024))
 		_ = sResp.Body.Close()
 		if sResp.StatusCode == http.StatusOK {
-			s.recordSolanaRPCUsage(endpoint, "watch.getSignaturesForAddress", 1)
+			sigCredits := int64(1)
+			if strings.Contains(strings.ToLower(endpoint), "helius") {
+				sigCredits = 10
+			}
+			s.recordSolanaRPCUsage(endpoint, "watch.getSignaturesForAddress", sigCredits)
 			var sigList struct {
 				Result []struct {
 					Signature string `json:"signature"`
@@ -804,6 +894,22 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 	var updates []updatedState
 	checked := 0
 
+	// Pre-batch ALL Solana wallet addresses into a single 1-credit getMultipleAccounts RPC call!
+	var solAddrs []string
+	for _, w := range list {
+		if len(filterSet) > 0 && !filterSet[w.ID] {
+			continue
+		}
+		if w.Kind != "token" && w.Chain != "evm" && w.Chain != "hyperliquid" {
+			solAddrs = append(solAddrs, w.Address)
+		}
+	}
+	solBatchBals := s.batchProbeSolanaWatchBalances(ctx, solAddrs)
+	var batchSolPrice float64
+	if len(solBatchBals) > 0 {
+		batchSolPrice = s.estimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
+	}
+
 	for i, w := range list {
 		if len(filterSet) > 0 && !filterSet[w.ID] {
 			continue
@@ -830,7 +936,12 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 			case "hyperliquid":
 				nativeBal, usdEst, sig, posSummary, pErr = s.probeHyperliquidWatchState(ctx, w.Address)
 			default:
-				nativeBal, usdEst, sig, pErr = s.probeSolanaWatchState(ctx, w.Address)
+				if solVal, batched := solBatchBals[w.Address]; batched {
+					nativeBal = fmt.Sprintf("%.4f", solVal)
+					usdEst = solVal * batchSolPrice
+				} else {
+					nativeBal, usdEst, sig, pErr = s.probeSolanaWatchState(ctx, w.Address)
+				}
 			}
 		}
 		if pErr != nil {

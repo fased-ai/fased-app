@@ -2993,6 +2993,43 @@
   background: var(--wt-raised);
 }
 
+.wt-helius-project-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--wt-border);
+}
+
+.wt-helius-project-line:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.wt-helius-project-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wt-helius-bar-inline {
+  width: 84px;
+  flex-shrink: 0;
+}
+
+.wt-tok-status-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--wt-ok);
+}
+
+.wt-tok-warn {
+  color: var(--wt-warn);
+}
+
 .wt-wusage-fill.is-low {
   background: var(--wt-danger);
 }
