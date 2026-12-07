@@ -1,60 +1,86 @@
 <p align="center">
-  <img src="https://docs.fased.ai/assets/fased-mark-color.svg" alt="Fased" width="96">
+  <img src="https://docs.fased.ai/assets/fased-mark-color.svg" alt="Fased" width="84" />
 </p>
 
 # Fased
 
-Self-hosted, source-available trading, mining, and AI agent terminal built by **Fcode AI**. Run Fased on your own computer or private Linux server with one consolidated workspace for **Mine**, **Trade**, **Tasks**, **News**, **Chat**, and self-custodial **Wallets**.
+Self-hosted desktop and Linux server app for **WEN mining**, **AI chat**, **automated tasks**, **wallets**, and upcoming **trading** & **news**.
 
-**[Install](#install) · [User guide](https://docs.fased.ai) · [Wallets](https://docs.fased.ai/guide/wallets) · [Mining](https://docs.fased.ai/wen/mining) · [Privacy](PRIVACY.md) · [Commercial & Tiers](COMMERCIAL.md)**
+[Install](#install) · [Docs](https://docs.fased.ai) · [Releases](https://github.com/fased-ai/fased-app/releases/latest) · [Pricing & Commercial](COMMERCIAL.md) · [License](LICENSE)
 
-> **Architecture, Privacy & Safety:** **Zero background telemetry.** Keys, API secrets, and SQLite databases stay strictly on your own machine inside an isolated custody signer (`fased-app signer-daemon`) with OS Keychain / `systemd-creds` sealing, FIDO2/WebAuthn Passkeys, and cryptographic audit chains. Live non-WEN Mainnet execution and WEN Mainnet mining remain gated by explicit owner activation and safety caps; paper trading, charting, local market recording, News, and deterministic Tasks run immediately out of the box.
+<img src="https://fased.ai/art/hero-dark.webp" alt="Fased workspace" width="100%" />
 
-## What’s inside
+---
 
-| Workspace      | Capabilities                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| :------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Mine**       | Native WEN Mining terminal with live 10-minute BTC/USD candles, Technicals & Pulse overlays, 5-range allocation curves (`A–E`), atomic single-transaction multi-range commits, multi-wallet support, autonomous Self-Keeper reveal/claim/close-nonce lifecycle, Staking, and optional Vault auto-sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| **Trade**      | Multi-chart `1×1`–`2×2` Lightweight Charts v5 terminal across 15 venues, 9 candle styles, **Self-Hosted Market Data Recorder** (`marketdata.sqlite`), **`$0/mo` Cross-Exchange Aggregator** (USD-normalized CVD, Funding, OI, Liquidations across Binance, Bybit, OKX, Hyperliquid, Deribit), **Orderbook Liquidity Heatmap**, **TPO Market Profile**, **Liquidation Overlay**, **Free Public Deribit Options GEX / IV / Max-Pain** (Call/Put walls, Gamma Flip, 25D skew, implied move, term structure), Footprint, DOM, Tape, VP, **11 Sovereign Solana Order Modes**, `xStocks` RWAs, **Direct Signed Solana DeFi Pools** (`#trade/pools` with `SimulationDiffCard`), sandboxed Strategy IDE with 4-Gate validation, and Paper Desk. |
-| **Wallets**    | Isolated two-process Solana custody (`Mining`, `Trading`, `AI & Bots`, `Vault`, `Watch`, Hardware), instant empty wallet creation, zero-popup bounded-auto hot wallets within signer-enforced caps, 1-tap Passkey onboarding (`Touch ID` / `YubiKey` / `Windows Hello`), Helius (Recommended), Public Solana, and Custom Solana RPC presets, Helius DAS + dual SPL/Token-2022 balances, Unified Send & Simulation Preview, Multi-Venue Hyperliquid & CEX API vault, Relay Bridge, HD Wallet Clusters, Rent Reclaim, Tax CSV, Address Book anti-poisoning, and Panic Evacuate.                                                                                                                                                           |
-| **Tasks**      | Universal Task Engine (`standalone`, `ai`, `hybrid`) with visual multi-node DAG flows, Self-Learning 4-Gate Reflection, orderflow/liquidation DAG nodes, cron/interval/continuous/event triggers, signed Community Hub Marketplace sync & publishing, optional 24/7 Cloud Runner wake-up alerts, webhooks, and Telegram alerts/approvals with `/kill`.                                                                                                                                                                                                                                                                                                                                                                                  |
-| **News**       | Three-column live terminal combining global macro releases (`FRED`, `SEC`, `GDELT`, `USGS`, RSS, optional `Fased Curated News`), Polymarket & Kalshi prediction odds/spreads, clickable chart event pins, and one-click trigger handoff into **Tasks**.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| **Chat & MCP** | Multi-provider AI workspace (OAuth, API keys, local servers, Host CLI/ACP for Codex, Claude, Antigravity, Gemini, Grok) with persistent FTS5 memory, `/compact`, `/side`, voice input, `67` Agent V2 tools, `64` MCP tools + `19` MCP resources (`/mcp` and `/api/v1/mcp`), **1-Click External Agent Connect** (one-sentence prompt, Claude Code, Codex, Cursor JSON), unified local `/api/v1/market/points` REST/WS API + `/llms.txt`, and external SSRF-guarded MCP clients.                                                                                                                                                                                                                                                          |
-| **Settings**   | Unified `SettingsModal` (`General` + Passkeys + Privacy & Zero Telemetry, `AI Providers` + API Quotas, `Agents`, `Data & Feeds` + Market Recorder + personal API keys for Alpaca/IBKR/Polygon/Databento, `Cloud & API` + 1-click Wallet Tier Claims + Wake-Up Alerts, `Notifications`, `Connection`, `Updates`, `System`) plus `fased-app doctor` and hot SQLite `backup` / `restore`.                                                                                                                                                                                                                                                                                                                                                  |
+## Features
+
+- **Mine** _(Live)_: WEN mining terminal with live 10-minute BTC/USD rounds, multi-wallet support, automated 24/7 rounds, claiming, and staking.
+- **Chat & AI Providers** _(Live)_: Connect OpenAI, Anthropic, Google, xAI, local models, or host CLIs in one workspace with local memory and MCP support.
+- **Tasks** _(Live)_: Run scheduled or event-driven automation workflows with approval cards and Telegram alerts.
+- **Wallets** _(Live)_: Self-custodial Solana wallets with Passkey unlock, spending caps, Helius/custom RPC, and encrypted backups.
+- **Trade** _(Coming next)_: Multi-venue charting with Solana and Hyperliquid execution.
+- **News** _(Coming next)_: Live macro headlines, prediction markets, and chart alerts.
+
+---
 
 ## Install
 
-Fased ships official binaries and installers via [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) with SHA-256 + Ed25519 manifest signatures and SLSA Build L3 provenance. No Go, Node, npm, or Git is required.
+Download verified binaries from [GitHub Releases](https://github.com/fased-ai/fased-app/releases/latest) (no Go, Node, or Git required):
 
-### Choose your install (which is best for you)
+### 1. Desktop App
 
-| Track                                                        | Best for                                                                                       | Platforms & Install                                                                                                                                                                                                                    |
-| :----------------------------------------------------------- | :--------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Desktop App** _(Recommended for daily personal use)_       | Native window + local background service, OS Keychain sealing, and optional remote VPS pairing | Download from [Latest Release](https://github.com/fased-ai/fased-app/releases/latest): **macOS** `.dmg` (`arm64`), **Windows** `-setup.exe` (`amd64`), or **Linux** `.deb` / `.rpm` / `.AppImage` (`amd64` + `arm64`)                  |
-| **Local Terminal / CLI** _(Lightweight browser UI + CLI)_    | Running locally from terminal on your laptop/workstation (`127.0.0.1:7331`)                    | **macOS / Linux:** `curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh \| bash`<br>**Windows (PowerShell):** `irm https://github.com/fased-ai/fased-app/releases/latest/download/install.ps1 \| iex` |
-| **Remote Linux VPS** _(Recommended for 24/7 mining & tasks)_ | Headless 24/7 uptime (`Ubuntu 24.04–26.10`, `Debian 12–13`, `Fedora 41–45`, `Rocky/Alma 9–10`) | `ssh root@<VPS_IP>` (or `sudo` user) then run one command:<br>`curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh \| sudo bash -s -- --server`                                                       |
+Download the native installer for your OS from [Latest Release](https://github.com/fased-ai/fased-app/releases/latest):
 
-- **Local 1-command flow:** Automatically installs for your user, enables signed **Automatic updates**, starts the background service on `127.0.0.1:7331`, and opens your browser directly to **Create owner password / Passkey**. Zero prompts or follow-up commands.
-- **Remote VPS 1-command flow:** Connects over `ssh root@<VPS_IP>`, automatically installs hardened separate-UID `fased-signer` + `fased-app` (`systemd-creds`, `1 GiB` swap on low-RAM hosts, `fased-updater.{service,path,timer}` with **Automatic updates ON**), installs Tailscale and prints one Tailscale login link, configures private Tailscale HTTPS (`https://<host>.<tailnet>.ts.net`), enables automatic OS security patches (`unattended-upgrades` / `dnf-automatic`), disables public SSH password login, and locks `nftables` to drop all unsolicited public inbound traffic (including port `22`; pass `--keep-public-ssh` to leave public SSH open).
-- **1-minute Tailscale setup:** Create a free [Tailscale](https://tailscale.com) account, install Tailscale on your laptop or phone, confirm **MagicDNS** and **HTTPS Certificates** are enabled, open the printed VPS Tailscale URL while signed into that **same** account, then open the printed `#pair=` link to set your 12+ character **Owner Password** and **Passkey**. Pair extra devices anytime in **Settings → Connection** or via `sudo fased pair`.
-- **Security model (Local vs Remote VPS):**
-  - **Built-in Fased security (always on):** Separate `fased-signer` process owns all private keys (`fased-app` never touches them); keys are sealed by your OS keychain (macOS Keychain / Windows DPAPI / Linux Secret Service) or `systemd-creds` + your **Owner Password** & **Passkey**; signed Ed25519 updates verify checksums and automatically roll back on failure, paired with idle session auto-lock.
-  - **Local user checklist:** Keep full-disk encryption enabled on your computer (`FileVault` / `BitLocker` / `LUKS`) + OS login lock, choose a strong **Owner Password**, add a **Passkey**, and store an offline recovery phrase backup.
-  - **Remote VPS automatic protections:** Fased is reachable only over private Tailscale HTTPS (`:443`) from devices signed into your Tailscale account, unsolicited public inbound traffic (including port `22`) is dropped by a scoped `nftables` table (`tailscale0`, `lo`, WireGuard `41641/udp`, DHCP, and ICMPv6 PMTUD only, resettable via `sudo fased server firewall --reset`), public SSH password login is disabled on `00-fased-hardening.conf`, and both OS security patches and signed Fased updates stay automatic by default (`--keep-public-ssh` opts out of closing public SSH).
-- **Updates & troubleshooting:** Signed **Automatic updates** are ON by default via **Settings → Updates** (or configure a **Maintenance window**, switch to **Manual**, or run `fased update self` / `sudo systemctl start fased-updater.service`). See [docs/install.md](docs/install.md), [docs/install.md#troubleshooting](docs/install.md#troubleshooting), and [docs/updates.md](docs/updates.md).
+- **macOS:** `.dmg` (`arm64`)
+- **Windows:** `-setup.exe` (`amd64`)
+- **Linux:** `.deb`, `.rpm`, or `.AppImage` (`amd64`, `arm64`)
 
-## Get started
+### 2. Local Terminal / CLI
 
-1. Install Fased using **Desktop App**, **Local Terminal**, or **Remote Linux VPS** above and open the printed URL (or launch the Desktop app).
-2. Set your recovery **Owner Password** and optionally enroll a 1-tap **Passkey** (on remote servers, claim via the first-run link or `sudo fased pair`, or pair Desktop/another device in **Settings → Connection**).
-3. Open **Settings → Data & Feeds** and **Settings → AI Providers** to enable feeds and models you want.
-4. Open **Wallets** to configure your **Solana RPC** URL (Helius recommended; network is auto-detected) and create `Mining`, `Trading`, or `Vault` wallets.
-5. Open **Mine**, **Trade**, **Tasks**, **News**, or **Chat** from the consolidated top bar.
+**macOS / Linux:**
 
-## Guides
+```bash
+curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | bash
+```
 
-[Install](https://docs.fased.ai/guide/install) · [Quickstart](https://docs.fased.ai/guide/quickstart) · [Wallets](https://docs.fased.ai/guide/wallets) · [Trade](https://docs.fased.ai/guide/trading) · [Tasks](https://docs.fased.ai/guide/tasks) · [News](https://docs.fased.ai/guide/news) · [Mining](https://docs.fased.ai/wen/mining)
+**Windows (PowerShell):**
 
-## License & Commercial Terms
+```powershell
+irm https://github.com/fased-ai/fased-app/releases/latest/download/install.ps1 | iex
+```
 
-Original Fased App code is **Source-Available and Auditable** under the [Fased Source-Available License 1.0](LICENSE) (`Copyright (c) 2026 Fased AI / Fcode AI`). Personal and internal self-hosted use is free; hosted/competing services, fee or tier circumvention, and third-party redistribution of modified builds require a [Commercial License](COMMERCIAL.md). Brand usage is governed by the [Trademark Policy](TRADEMARK.md). Third-party notices remain in [NOTICE](NOTICE).
+Installs for your user, turns on automatic signed updates, starts the local service, and opens your browser directly to set an optional **Owner Password** and **Passkey**.
+
+### 3. 24/7 Linux VPS
+
+SSH into your server (`Ubuntu`, `Debian`, `Fedora`, `Rocky`, or `AlmaLinux`) and run:
+
+```bash
+curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sudo bash -s -- --server
+```
+
+What the VPS wizard does automatically:
+
+- Installs isolated server services and turns on automatic signed updates and OS security patches.
+- Installs Tailscale and prints one sign-in link to connect the server to your private Tailscale account.
+- Prints and saves your **Tailscale domain** (`https://<host>.<tailnet>.ts.net`), **SSH over Tailscale** command (`ssh <user>@<host>.<tailnet>.ts.net`), and 1-click `#pair=` setup link, then locks down public inbound ports (`--keep-public-ssh` keeps public port `22` open).
+
+> New to Tailscale? Create a free account at [tailscale.com](https://tailscale.com), install it on your laptop or phone, enable **MagicDNS** + **HTTPS Certificates** in DNS settings, then authorize the server using the same account.
+
+---
+
+## Updates & Privacy
+
+- **Zero background telemetry:** Private keys, chats, and workspace records stay on your computer or VPS.
+- **Automatic signed updates:** Enabled by default (`Settings → Updates`) with automatic health checks and rollback.
+- **Troubleshooting & CLI:** See [docs/install.md](docs/install.md), [docs/updates.md](docs/updates.md), or the full [User Guide](https://docs.fased.ai).
+
+---
+
+## Pricing & License
+
+- **Self-hosted app (`$0`):** Free to run personally or internally across **Mine**, **Chat & AI**, **Tasks**, **Wallets**, and upcoming **Trade** & **News**.
+- **WEN Mining:** Follows separate on-chain protocol economics (`0%` extra Fased app fee).
+- **Live Trading (`Coming next`):** Transparent execution fees will apply when live **Solana** and **Hyperliquid** trading launches. Optional future tiers will only be listed once available.
+
+Source-available under [FSAL-1.0](LICENSE) by **Fased AI / Fcode AI**. See [COMMERCIAL.md](COMMERCIAL.md), [PRIVACY.md](PRIVACY.md), and [TRADEMARK.md](TRADEMARK.md).

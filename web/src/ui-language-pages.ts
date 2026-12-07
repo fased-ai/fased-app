@@ -5458,13 +5458,25 @@ export const pageCopy = {
     "生成 MCP 令牌失败。",
     "MCP 토큰 생성에 실패했습니다.",
   ],
-  "Token injected below for one-time copy. Revoke anytime in Settings → Cloud & API.":
+  "Token injected below for one-time copy. Revoke anytime in Settings → Agents.":
     [
-      "Токен подставлен ниже для однократного копирования. Отозвать можно в Настройки → Облако и API.",
-      "Token insertado abajo para copia única. Revócalo cuando quieras en Ajustes → Nube y API.",
-      "令牌已填入下方供一次性复制，可随时在「设置 → 云与 API」中撤销。",
-      "일회성 복사용 토큰이 아래에 삽입되었습니다. 설정 → 클라우드 및 API에서 언제든 폐기할 수 있습니다.",
+      "Токен подставлен ниже для однократного копирования. Отозвать можно в Настройки → Агенты.",
+      "Token insertado abajo para copia única. Revócalo cuando quieras en Ajustes → Agentes.",
+      "令牌已填入下方供一次性复制，可随时在「设置 → 智能体」中撤销。",
+      "일회성 복사용 토큰이 아래에 삽입되었습니다. 설정 → 에이전트에서 언제든 폐기할 수 있습니다.",
     ],
+  "Local MCP Access": [
+    "Локальный доступ MCP",
+    "Acceso MCP local",
+    "本地 MCP 访问",
+    "로컬 MCP 액세스",
+  ],
+  "Failed to load MCP keys": [
+    "Не удалось загрузить ключи MCP",
+    "No se pudieron cargar las claves MCP",
+    "加载 MCP 密钥失败",
+    "MCP 키를 불러오지 못했습니다",
+  ],
   "Client preset": ["Клиент", "Cliente", "客户端预设", "클라이언트 프리셋"],
   "One-Sentence": ["Одна фраза", "Una frase", "一句话连接", "한 문장 프롬프트"],
   "Claude Code": ["Claude Code", "Claude Code", "Claude Code", "Claude Code"],

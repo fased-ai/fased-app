@@ -221,7 +221,7 @@ export function ConnectAgentModal({
               <Check size={13} aria-hidden="true" />
               <span>
                 {t(
-                  "Token injected below for one-time copy. Revoke anytime in Settings → Cloud & API.",
+                  "Token injected below for one-time copy. Revoke anytime in Settings → Agents.",
                 )}
               </span>
             </div>

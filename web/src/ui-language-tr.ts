@@ -1688,8 +1688,10 @@ export const trCopy: Record<string, string> = {
   "Generate scoped token": "Kapsamlı token oluştur",
   "Rotate scoped token": "Kapsamlı tokeni yenile",
   "Failed to generate MCP token.": "MCP tokeni oluşturulamadı.",
-  "Token injected below for one-time copy. Revoke anytime in Settings → Cloud & API.":
-    "Tek seferlik kopyalama için token aşağıya eklendi. İstediğiniz zaman Ayarlar → Bulut ve API bölümünden iptal edebilirsiniz.",
+  "Token injected below for one-time copy. Revoke anytime in Settings → Agents.":
+    "Tek seferlik kopyalama için token aşağıya eklendi. İstediğiniz zaman Ayarlar → Ajanlar bölümünden iptal edebilirsiniz.",
+  "Local MCP Access": "Yerel MCP Erişimi",
+  "Failed to load MCP keys": "MCP anahtarları yüklenemedi",
   "Client preset": "İstemci ön ayarı",
   "One-Sentence": "Tek Cümle",
   "Claude Code": "Claude Code",

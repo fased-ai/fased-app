@@ -1,16 +1,23 @@
-# Fased App product guide
+# Fased App guide
 
-Fased is the self-hosted agent, research, charting, intelligence, mining, and trading operating system in the **Fcode AI** ecosystem (`v0.7.x`). A shared design language never pools keys or grants spending authority, and Fased enforces strict total **`0` telemetry** (`PRIVACY.md`).
+Fased is a self-hosted desktop and Linux server app built by **Fcode AI** with **zero telemetry** ([PRIVACY.md](../PRIVACY.md)). Live financial execution on Mainnet stays gated behind explicit owner activation.
 
-**Availability:** Attested dual-arch Linux (`amd64` + `arm64`) bundles, cross-platform CLI (`install.sh`, `install.ps1`, `fased update self`), unsigned desktop packages, live AI providers (OAuth, API key, local server, Host CLI/ACP), zero-by-default pluggable `Data & Feeds`, native Go Custody V2 (`fased-app signer-daemon`), and Stages 1–6 engines are shipped. Default non-Devnet live financial execution, Mainnet custody, and auto-updates remain strictly disabled (`--execution-profile=off`, `--allow-mainnet-custody=false`, `updater: false`). See the [User guide](https://docs.fased.ai).
+See the public user guide at [docs.fased.ai](https://docs.fased.ai).
 
-The single `56px` borderless top bar covers **Mine, Trade, Tasks, News, Chat** (plus brand logo → **Dashboard** `#overview`, mobile menu `<= 768px`, and icon-only right tools: **Wallets**, notifications, theme toggle, **Settings** gear opening `<SettingsModal>`, connection status icon, and sign out).
+## Workspaces
 
-- **Mine (`#mine`):** WEN-aligned 3-pane mining terminal with 5-range allocation curve, `RoleMining` wallet binding, `Manual`/`Semi-Auto`/`Auto` task templates, and Claim/Stake panels (Devnet active; Mainnet strictly gated).
-- **Trade (`#trade`):** Borderless 3-pane terminal with synchronized `1×1`–`2×2` multi-asset charts, 9 candle styles + Orderflow/Heatmap/TPO/Options GEX, execution ticket, DOM/Tape, Positions/Orders, and Bots routing.
-- **Tasks (`#tasks`):** Universal Task Engine Command Center with Visual Flow Canvas, `continuous`/`interval`/`cron`/`once`/`event` cadences, Task Chain DAGs, Persona/Skill/Strategy/Template libraries, and live log streaming.
-- **News (`#news`):** Clean 3-pane global News wire, Macro & SEC Form 4 filings, Polymarket↔Kalshi prediction odds, and chart event pins (all sources opt-in from `Settings → Data & Feeds`).
-- **Chat (`#chat`):** Conversational Agent V2 with `/api/v1/mcp` (`/mcp` alias), External MCP Client, Rules/Memory, and fail-closed Telegram controls.
-- **Wallets (`#wallets`):** Native Go Custody V2 (`fased-app signer-daemon` over Unix sockets with `SO_PEERCRED`/`LOCAL_PEERCRED`, OS KEK sealing, Helius-preferred Solana RPC + witness cross-check, fail-closed policy/caps, pre-sign simulation gate, hash-chained audit log, owner step-up confirmation, and Argon2id encrypted recovery backups).
+| Workspace                | Status          | Overview                                                                                                               |
+| :----------------------- | :-------------- | :--------------------------------------------------------------------------------------------------------------------- |
+| **Mine** (`#mine`)       | **Live**        | WEN mining terminal with 10-minute BTC/USD rounds, multi-wallet support, automated 24/7 rounds, claiming, and staking. |
+| **Wallets** (`#wallets`) | **Live**        | Self-custodial Solana wallets with isolated key signing, spending limits, Helius/custom RPC, and Passkey unlock.       |
+| **Tasks** (`#tasks`)     | **Live**        | Scheduled and event-driven automation workflows with approval policies and Telegram alerts.                            |
+| **Chat** (`#chat`)       | **Live**        | Multi-provider AI workspace (API keys, OAuth, local models, host CLIs, and local MCP access).                          |
+| **Trade** (`#trade`)     | **Coming next** | Multi-venue charting and live Solana & Hyperliquid execution.                                                          |
+| **News** (`#news`)       | **Coming next** | Live headlines, macro events, prediction markets, and chart alerts.                                                    |
 
-Read [Satcoin Mining](satcoin-mining.md) for WEN boundaries, [Installation](install.md) and [Updates](updates.md) for deployment, and [Shared design language](design-language.md) for Fased's WEN Muted Pro Dark/Light tokens.
+## Repository docs
+
+- [Installation & Tailscale VPS setup](install.md)
+- [Automatic & manual updates](updates.md)
+- [Satcoin / WEN mining notes](satcoin-mining.md)
+- [Shared design language](design-language.md)

@@ -394,12 +394,14 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 	if lockedDown {
 		title = "FASED IS READY & LOCKED DOWN"
 	}
+	serverDetails := buildTailscaleServerDetails(st.Self.DNSName, st.Self.TailscaleIPs, resolveTailscaleSSHUser())
 	wiz.SummaryCard(title, []wizardSection{
 		{Heading: openHeading, Lines: []string{wiz.paint(wizBold+wizWhite, openURL)}},
+		{Heading: "SAVE THESE SERVER DETAILS:", Lines: serverDetails},
 		{Heading: "WHAT HAPPENS NEXT:", Lines: []string{
 			"1. Open the link above on a device signed into your Tailscale account",
 			"2. Create your Owner Password (12+ chars) & optional Passkey",
-			"3. Start mining, trading, or tasks (signed auto-updates are ON)",
+			"3. Start mining, Chat, or Tasks (signed auto-updates are ON)",
 		}},
 		{Heading: "SECURITY ACTIVE:", Lines: securityLines},
 		{Heading: "HELPER COMMANDS:", Lines: []string{
@@ -411,6 +413,47 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 		}},
 	})
 	return nil
+}
+
+func resolveTailscaleSSHUser() string {
+	sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER"))
+	if sudoUser != "" && sudoUser != "root" {
+		return sudoUser
+	}
+	return "root"
+}
+
+func buildTailscaleServerDetails(dnsName string, ips []string, sshUser string) []string {
+	userName := strings.TrimSpace(sshUser)
+	if userName == "" {
+		userName = "root"
+	}
+	host := strings.TrimSuffix(strings.TrimSpace(dnsName), ".")
+	var lines []string
+	if host != "" {
+		lines = append(lines,
+			"• Tailscale domain:     https://"+host,
+			fmt.Sprintf("• SSH via Tailscale:    ssh %s@%s", userName, host),
+		)
+	}
+	firstIP := ""
+	for _, rawIP := range ips {
+		ip := strings.TrimSpace(rawIP)
+		if ip == "" {
+			continue
+		}
+		if firstIP == "" {
+			firstIP = ip
+		}
+		if !strings.Contains(ip, ":") {
+			firstIP = ip
+			break
+		}
+	}
+	if firstIP != "" {
+		lines = append(lines, fmt.Sprintf("• SSH via Tailscale IP: ssh %s@%s", userName, firstIP))
+	}
+	return lines
 }
 
 func parseIssuedPairURL(raw []byte) string {

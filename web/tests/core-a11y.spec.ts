@@ -76,7 +76,6 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
     for (const tabName of [
       "Agents",
       "Data & Feeds",
-      "Cloud & API",
       "Notifications",
       "Connection",
       "Updates",

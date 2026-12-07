@@ -193,3 +193,24 @@ func TestServerFirewallRequiresActionOrRoot(t *testing.T) {
 		t.Fatalf("expected non-root sudo error from serverFirewallCommand, got %v", err)
 	}
 }
+
+func TestBuildTailscaleServerDetails(t *testing.T) {
+	t.Parallel()
+
+	lines := buildTailscaleServerDetails("box.tail40fcde.ts.net.", []string{"fd7a:115c:a1e0::1", "100.64.10.25"}, "ubuntu")
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"https://box.tail40fcde.ts.net",
+		"ssh ubuntu@box.tail40fcde.ts.net",
+		"ssh ubuntu@100.64.10.25",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("buildTailscaleServerDetails missing %q in:\n%s", want, joined)
+		}
+	}
+
+	fallbackLines := buildTailscaleServerDetails("vps.tailnet.ts.net", nil, "")
+	if got := strings.Join(fallbackLines, "\n"); !strings.Contains(got, "ssh root@vps.tailnet.ts.net") {
+		t.Fatalf("expected root fallback in %q", got)
+	}
+}
