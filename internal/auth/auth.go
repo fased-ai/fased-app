@@ -14,7 +14,7 @@ import (
 
 // ValidPassword checks the minimum rune count and maximum byte bound for owner passwords.
 func ValidPassword(password string) bool {
-	return utf8.RuneCountInString(password) >= 12 && len(password) <= 1024
+	return utf8.RuneCountInString(password) >= 8 && len(password) <= 1024
 }
 
 // RandomToken returns a 43-character base64url encoding of 32 random bytes.

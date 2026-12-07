@@ -37,7 +37,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	idleLockMinutes := flags.Int("idle-lock-minutes", 0, "optional automatic vault idle lock timeout in minutes (0 keeps persisted setting or disabled)")
 	requireOwnerAuth := flags.Bool("require-owner-auth", false, "require in-signer owner authorization proofs for all privileged IPC actions")
 	ownerBootstrapTokenFile := flags.String("owner-bootstrap-token-file", "", "optional 0600 one-time bootstrap token file permitting initial owner enrollment over app.sock while unenrolled")
-	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..12 allowed in single-UID local mode; multi-UID remote always enforces 12)")
+	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..8 allowed in single-UID local mode; multi-UID remote always enforces 8)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
 	allowMainnetCustody := flags.Bool("allow-mainnet-custody", false, "explicitly unlock non-WEN Mainnet native custody signing inside fased-signer")
 	fixtureRPC := flags.Bool("fixture-rpc", false, "development-only fixture RPC mode for isolated local testing")

@@ -663,7 +663,7 @@ func TestRemoteOwnerPasswordRequires12CharsAndBootstrapToken(t *testing.T) {
 		return w
 	}
 
-	// 1. Remote owner password rejects short (< 12 char) passwords cleanly.
+	// 1. Remote owner password rejects short (< 8 char) passwords cleanly.
 	if w := setPassword("abc123"); w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for 6-char remote password, got %d: %s", w.Code, w.Body.String())
 	}

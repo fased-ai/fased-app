@@ -89,10 +89,21 @@ func (w *termWizard) Banner(mode, subtitle, version string) {
 		{`██║     ██║  ██║███████║███████╗██████╔╝`, strings.TrimSpace(subtitle)},
 		{`╚═╝     ╚═╝  ╚═╝╚══════╝╚══════╝╚═════╝`, ""},
 	}
-	fmt.Fprintln(w.out)
-	fmt.Fprintln(w.out, w.paint(wizSlate, "╭"+strings.Repeat("─", wizBoxLen)+"╮"))
+	boxLen := wizBoxLen
 	for _, row := range art {
-		pad := wizBoxLen - 4 - utf8.RuneCountInString(row.glyph) - utf8.RuneCountInString(row.right)
+		rightLen := utf8.RuneCountInString(row.right)
+		needed := 4 + utf8.RuneCountInString(row.glyph)
+		if rightLen > 0 {
+			needed += 2 + rightLen
+		}
+		if needed > boxLen {
+			boxLen = needed
+		}
+	}
+	fmt.Fprintln(w.out)
+	fmt.Fprintln(w.out, w.paint(wizSlate, "╭"+strings.Repeat("─", boxLen)+"╮"))
+	for _, row := range art {
+		pad := boxLen - 4 - utf8.RuneCountInString(row.glyph) - utf8.RuneCountInString(row.right)
 		if pad < 2 {
 			pad = 2
 		}
@@ -113,7 +124,7 @@ func (w *termWizard) Banner(mode, subtitle, version string) {
 			w.paint(wizSlate, "│"),
 		)
 	}
-	fmt.Fprintln(w.out, w.paint(wizSlate, "╰"+strings.Repeat("─", wizBoxLen)+"╯"))
+	fmt.Fprintln(w.out, w.paint(wizSlate, "╰"+strings.Repeat("─", boxLen)+"╯"))
 	fmt.Fprintln(w.out)
 }
 

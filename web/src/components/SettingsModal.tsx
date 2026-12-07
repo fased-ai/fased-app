@@ -334,11 +334,11 @@ export function SettingsModal() {
                           e.preventDefault();
                           setPwError("");
                           setPwSaved(false);
-                          const minLen = core.remoteAccess ? 12 : 6;
+                          const minLen = core.remoteAccess ? 8 : 6;
                           if (newOwnerPw.length < minLen) {
                             setPwError(
-                              minLen >= 12
-                                ? t("Use at least 12 characters.")
+                              minLen >= 8
+                                ? t("Use at least 8 characters.")
                                 : t("Use at least 6 characters."),
                             );
                             return;
@@ -373,7 +373,7 @@ export function SettingsModal() {
                           id="settings-owner-password"
                           type="password"
                           autoComplete="new-password"
-                          minLength={core.remoteAccess ? 12 : 6}
+                          minLength={core.remoteAccess ? 8 : 6}
                           maxLength={1024}
                           required
                           value={newOwnerPw}
@@ -389,7 +389,7 @@ export function SettingsModal() {
                           id="settings-owner-password-confirm"
                           type="password"
                           autoComplete="new-password"
-                          minLength={core.remoteAccess ? 12 : 6}
+                          minLength={core.remoteAccess ? 8 : 6}
                           maxLength={1024}
                           required
                           value={confirmOwnerPw}

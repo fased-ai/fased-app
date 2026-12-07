@@ -107,7 +107,7 @@ func (s *Store) IssueClaimCode(ctx context.Context) (ClaimCode, error) {
 }
 func (s *Store) Claim(ctx context.Context, code, password string) (string, error) {
 	if !validPassword(password) {
-		return "", errors.New("use a password of at least 12 characters and at most 1024 bytes")
+		return "", errors.New("use a password of at least 8 characters and at most 1024 bytes")
 	}
 	s.authMu.Lock()
 	var hash string
