@@ -1307,3 +1307,9 @@
 .wt-wtable tbody tr:hover {
   background: var(--wt-raised);
 }
+
+:root.wt[data-contrast="high"] {
+  --wt-border: color-mix(in srgb, var(--wt-text) 20%, transparent);
+  --wt-border-strong: color-mix(in srgb, var(--wt-text) 34%, transparent);
+  --wt-muted: var(--wt-text-2);
+}

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ArrowDownLeft, ArrowUpRight, Trash2 } from "../../icons";
+import { ArrowDownLeft, ArrowUpRight, ShieldAlert, Trash2 } from "../../icons";
 import { Dialog } from "../shared";
 import {
   scanReclaimRent,
@@ -12,7 +12,7 @@ import {
 } from "../../wallets";
 import { shortAddress } from "./wallet-helpers";
 
-type BatchTab = "disperse" | "consolidate" | "rent";
+type BatchTab = "disperse" | "consolidate" | "rent" | "evacuate";
 
 export function BatchOpsModal({
   core,
@@ -23,6 +23,7 @@ export function BatchOpsModal({
   onRunDisperse,
   onRunConsolidate,
   onExecuteReclaimRent,
+  onOpenEvacuate,
   onClose,
 }: {
   core: CoreRequestOnly;
@@ -53,6 +54,7 @@ export function BatchOpsModal({
     includeDust?: boolean;
     destinationVault?: string;
   }) => Promise<RentReclaimResponse | null>;
+  onOpenEvacuate?: () => void;
   onClose: () => void;
 }) {
   const nativeWallets = wallets.filter((w) => w.custody === "native_signer");
@@ -183,6 +185,9 @@ export function BatchOpsModal({
               { id: "disperse", label: t("Disperse / Top-Up") },
               { id: "consolidate", label: t("Consolidate to Vault") },
               { id: "rent", label: t("Rent Reclaim") },
+              ...(onOpenEvacuate
+                ? [{ id: "evacuate", label: t("Evacuate") } as const]
+                : []),
             ] as const
           ).map((item) => (
             <button
@@ -202,7 +207,7 @@ export function BatchOpsModal({
 
         {error && <div className="wt-notice-err">{error}</div>}
 
-        {clusters.length > 0 && (
+        {clusters.length > 0 && tab !== "evacuate" && (
           <label className="wt-field">
             <span>{t("Target cluster")}</span>
             <select
@@ -518,6 +523,28 @@ export function BatchOpsModal({
               </div>
             )}
           </>
+        )}
+
+        {tab === "evacuate" && onOpenEvacuate && (
+          <div className="wt-form-stack">
+            <span className="wt-wmeta-note">
+              {t(
+                "Freeze active non-vault wallets and sweep all available SOL & SPL balances into a designated Vault wallet.",
+              )}
+            </span>
+            <button
+              type="button"
+              className="wt-btn-rose"
+              disabled={isBusy}
+              onClick={() => {
+                onClose();
+                onOpenEvacuate();
+              }}
+            >
+              <ShieldAlert size={14} aria-hidden="true" />
+              <span>{t("Evacuate to Vault")}</span>
+            </button>
+          </div>
         )}
       </div>
     </Dialog>

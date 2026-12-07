@@ -86,6 +86,7 @@ async function startSolanaRpcStub(): Promise<{
 test("Wallets workspace creates Mining & Trading wallets with step-up, updates RPC cleanly, and has zero dev jargon", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const rpcStub = await startSolanaRpcStub();
   try {
     await page.goto(url);
@@ -126,17 +127,25 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       expect(bodyText).not.toContain(forbidden);
     }
 
-    // 1. Configure Solana RPC once (shared across all wallets) via the top bar.
-    const globalRpcBar = page.getByRole("region", {
-      name: "Solana RPC",
-      exact: true,
-    });
-    await expect(globalRpcBar).toBeVisible();
-    await globalRpcBar
-      .getByRole("button", { name: "Configure", exact: true })
+    // 1. Configure Default RPC once (shared across all wallets) via the top bar.
+    const walletsSubbar = page.locator(".wt-wallets-subbar");
+    await expect(walletsSubbar).toBeVisible();
+    await expect(
+      walletsSubbar.getByRole("tab", { name: "Solana", exact: true }),
+    ).toBeVisible();
+    await expect(
+      walletsSubbar.getByRole("tab", { name: "EVM", exact: true }),
+    ).toBeVisible();
+    await expect(
+      walletsSubbar.getByRole("tab", { name: "API Wallets", exact: true }),
+    ).toBeVisible();
+    await expect(walletsSubbar).not.toContainText("Helius");
+
+    await walletsSubbar
+      .getByRole("button", { name: "Default RPC", exact: true })
       .click();
     const globalRpcDialog = page.getByRole("dialog", {
-      name: "Solana RPC",
+      name: "Default RPC",
       exact: true,
     });
     await expect(globalRpcDialog).toBeVisible();
@@ -157,7 +166,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       globalRpcDialog.getByText("Backup RPC URL", { exact: true }),
     ).toHaveCount(0);
     await globalRpcDialog
-      .getByLabel("Solana RPC", { exact: true })
+      .getByLabel("RPC URL", { exact: true })
       .fill(rpcStub.baseUrl);
     await globalRpcDialog
       .getByRole("button", { name: "Save for all wallets", exact: true })
@@ -194,9 +203,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .click();
     await expect(confirmDialog).toBeHidden();
     await expect(globalRpcDialog).toBeHidden();
-    await expect(globalRpcBar).toContainText(rpcStub.hostPort);
 
-    // 2. Create a Mining wallet inheriting Workspace Solana RPC cleanly (no per-wallet RPC re-entry!).
+    // 2. Create a Mining wallet inheriting Default RPC cleanly (no per-wallet RPC re-entry!).
     await page.getByRole("button", { name: "New", exact: true }).click();
     const createDialog = page.getByRole("dialog", {
       name: "Add Wallet",
@@ -222,7 +230,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "WEN Mining", exact: true })
       .click();
     await createDialog.getByLabel("Wallet name").fill("Mining Alpha");
-    await expect(createDialog).toContainText("Solana RPC");
+    await expect(createDialog).toContainText("Default RPC");
+    await expect(createDialog).toContainText(rpcStub.hostPort);
     await createDialog
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
@@ -311,22 +320,21 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       controls.getByRole("button", { name: "Ask every time", exact: true }),
     ).toHaveCount(0);
     await expect(controls).toContainText("Auto-Sweep to Vault");
-    await expect(controls).toContainText("Solana RPC");
+    await expect(controls).toContainText("RPC");
+    await expect(controls).toContainText(rpcStub.hostPort);
     await expect(controls).toContainText("Default");
     await expect(controls).not.toContainText("Workspace RPC");
+    await expect(controls).not.toContainText("Provider");
 
-    // Advanced controls & Override RPC disclosures work cleanly.
-    await expect(controls.getByLabel("Allowed programs")).not.toBeVisible();
-    await controls.getByText("Advanced controls", { exact: true }).click();
-    await expect(controls.getByLabel("Allowed programs")).toBeVisible();
+    // Role-adapted Mining limits: no raw Allowed programs / Allowed actions clutter.
+    await expect(controls.getByLabel("Allowed programs")).toHaveCount(0);
+    await expect(controls.getByText("Auto-stake WENSAT")).toBeVisible();
 
     await controls.getByText("Override RPC", { exact: true }).click();
 
     // Failing RPC endpoint fails live RPC check cleanly after step-up (no infinite password modal loop) and keeps user input intact.
     const failingRpcUrl = `${rpcStub.baseUrl}/fail`;
-    await controls
-      .getByLabel("Solana RPC", { exact: true })
-      .fill(failingRpcUrl);
+    await controls.getByLabel("RPC URL", { exact: true }).fill(failingRpcUrl);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })
       .click();
@@ -339,13 +347,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .click();
     await expect(confirmDialog).toBeHidden();
     await expect(page.locator(".wt-notice-err").first()).toBeVisible();
-    await expect(
-      controls.getByLabel("Solana RPC", { exact: true }),
-    ).toHaveValue(failingRpcUrl);
+    await expect(controls.getByLabel("RPC URL", { exact: true })).toHaveValue(
+      failingRpcUrl,
+    );
 
     // Saving a valid per-wallet RPC override succeeds cleanly and shows Custom + Use default RPC reset.
     await controls
-      .getByLabel("Solana RPC", { exact: true })
+      .getByLabel("RPC URL", { exact: true })
       .fill(`${rpcStub.baseUrl}/override`);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })
@@ -363,7 +371,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     );
     await expect(controls).toContainText("Custom");
 
-    // Reset wallet back to default Solana RPC cleanly.
+    // Reset wallet back to default RPC cleanly.
     await controls
       .getByRole("button", { name: "Use default RPC", exact: true })
       .click();
@@ -377,12 +385,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(confirmDialog).toBeHidden();
     await expect(controls).toContainText("Default");
 
-    // 5. Local-only gated Export Private Key modal via Hero overflow menu (requires risk ack + fresh step-up -> blurred Base58 + Solana CLI JSON + 30s auto-wipe).
+    // 5. Local-only gated Export Private Key modal via Hero icon button (requires risk ack + fresh step-up -> blurred Base58 + Solana CLI JSON + 30s auto-wipe).
     await page
-      .getByRole("button", { name: "Wallet actions", exact: true })
-      .click();
-    await page
-      .getByRole("menuitem", { name: "Export Private Key", exact: true })
+      .locator(".wt-whero-actions")
+      .getByRole("button", { name: "Export Private Key", exact: true })
       .click();
     const exportDialog = page.getByRole("dialog", {
       name: "Export Private Key · Mining Alpha",
@@ -411,13 +417,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Clear & Close", exact: true })
       .click();
 
-    // 6. Create a Trading wallet inheriting Solana RPC automatically, verify All Wallets rollup & Trading & Agents controls.
+    // 6. Create a Trading wallet inheriting Default RPC automatically, verify All Wallets rollup & Trading & Agents controls.
     await page.getByRole("button", { name: "New", exact: true }).click();
     await createDialog
       .getByRole("button", { name: "Trading", exact: true })
       .click();
     await createDialog.getByLabel("Wallet name").fill("Main Trader");
-    await expect(createDialog).toContainText("Solana RPC");
+    await expect(createDialog).toContainText("Default RPC");
     await createDialog
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
@@ -546,6 +552,47 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(confirmDialog).toBeHidden();
     await expect(page.locator(".wt-wlist")).toContainText("Mining Alpha");
 
+    // 8. Verify EVM tab native wallet creation & API Wallets Hyperliquid-only view.
+    for (let i = 0; i < 3; i++) {
+      const dismissBtn = page
+        .locator(".f-ntf-banner-host")
+        .getByRole("button", { name: "Dismiss notification" })
+        .first();
+      if (!(await dismissBtn.isVisible().catch(() => false))) break;
+      await dismissBtn.click();
+    }
+    await walletsSubbar.getByRole("tab", { name: "EVM", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Create EVM Wallet", exact: true })
+      .click();
+    const evmCreateDialog = page.getByRole("dialog", {
+      name: "Add EVM Wallet",
+      exact: true,
+    });
+    await expect(evmCreateDialog).toBeVisible();
+    await evmCreateDialog.getByLabel("Wallet name").fill("EVM Trader");
+    await evmCreateDialog
+      .getByRole("button", { name: "Create EVM Wallet", exact: true })
+      .click();
+    await expect(evmCreateDialog).toBeHidden();
+    await expect(page.locator(".wt-wlist")).toContainText("EVM Trader");
+    await expect(page.locator(".wt-whero-addr-row")).toContainText(/@wallet:/);
+
+    await walletsSubbar
+      .getByRole("tab", { name: "API Wallets", exact: true })
+      .click();
+    await expect(page.locator(".wt-venue-panel")).toContainText("API Wallets");
+    await expect(page.locator(".wt-venue-panel")).toContainText(
+      "Trade-only · No withdrawals",
+    );
+    await expect(page.locator(".wt-venue-panel")).not.toContainText(
+      "Exchange API",
+    );
+
+    await walletsSubbar
+      .getByRole("tab", { name: "Solana", exact: true })
+      .click();
+
     // Zero horizontal overflow across 3-column desktop viewport.
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
@@ -583,20 +630,17 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       exact: true,
     });
 
-    // Configure Solana RPC against local stub before creating HD cluster.
-    const globalRpcBar = page.getByRole("region", {
-      name: "Solana RPC",
-      exact: true,
-    });
-    await globalRpcBar
-      .getByRole("button", { name: "Configure", exact: true })
+    // Configure Default RPC against local stub before creating HD cluster.
+    const walletsSubbar = page.locator(".wt-wallets-subbar");
+    await walletsSubbar
+      .getByRole("button", { name: "Default RPC", exact: true })
       .click();
     const globalRpcDialog = page.getByRole("dialog", {
-      name: "Solana RPC",
+      name: "Default RPC",
       exact: true,
     });
     await globalRpcDialog
-      .getByLabel("Solana RPC", { exact: true })
+      .getByLabel("RPC URL", { exact: true })
       .fill(rpcStub.baseUrl);
     await globalRpcDialog
       .getByRole("button", { name: "Save for all wallets", exact: true })
@@ -633,11 +677,16 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
     expect(posture.security?.processIsolated).toBe(true);
     expect(posture.auditChainVerified).toBe(true);
 
-    await page
-      .getByRole("button", { name: "More wallet options", exact: true })
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    const addDialogCluster = page.getByRole("dialog", {
+      name: "Add Wallet",
+      exact: true,
+    });
+    await addDialogCluster
+      .getByRole("tab", { name: "HD Cluster", exact: true })
       .click();
-    await page
-      .getByRole("menuitem", { name: "Create Wallet Cluster", exact: true })
+    await addDialogCluster
+      .getByRole("button", { name: "Create Wallet Cluster", exact: true })
       .click();
     const clusterDialog = page.getByRole("dialog", {
       name: "Create Wallet Cluster",
@@ -735,11 +784,11 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       page.getByRole("heading", { name: "Wallets", level: 1, exact: true }),
     ).toBeVisible();
 
-    await globalRpcBar
-      .getByRole("button", { name: "Configure", exact: true })
+    await walletsSubbar
+      .getByRole("button", { name: "Default RPC", exact: true })
       .click();
     await globalRpcDialog
-      .getByLabel("Solana RPC", { exact: true })
+      .getByLabel("RPC URL", { exact: true })
       .fill(rpcStub.baseUrl);
     await globalRpcDialog
       .getByRole("button", { name: "Save for all wallets", exact: true })
@@ -754,11 +803,12 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
     await expect(confirmDialog).toBeHidden();
     await expect(globalRpcDialog).toBeHidden();
 
-    await page
-      .getByRole("button", { name: "More wallet options", exact: true })
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await addDialogCluster
+      .getByRole("tab", { name: "HD Cluster", exact: true })
       .click();
-    await page
-      .getByRole("menuitem", { name: "Import HD Cluster", exact: true })
+    await addDialogCluster
+      .getByRole("button", { name: "Import HD Cluster", exact: true })
       .click();
     const hdImportDialog = page.getByRole("dialog", {
       name: "Import HD Cluster",

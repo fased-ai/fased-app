@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unified Ticket, persistent Watchlist, Dark/Light AA contrast, and zero external calls", async ({
   page,

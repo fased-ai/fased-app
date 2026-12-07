@@ -300,6 +300,15 @@ export function WalletModals({
           onRestoreBackup={onRestoreBackup}
           onActivateMining={onActivateMining}
           onActivateTrading={onActivateTrading}
+          onOpenCreateCluster={() => setCreateClusterOpen(true)}
+          onOpenImportCluster={() =>
+            setClusterRecoveryModal({
+              open: true,
+              mode: "import",
+              cluster: null,
+              result: null,
+            })
+          }
         />
       )}
 
@@ -500,6 +509,7 @@ export function WalletModals({
               setBusy(false);
             }
           }}
+          onOpenEvacuate={() => setPanicOpen(true)}
           onClose={() => setBatchOpsOpen(false)}
         />
       )}

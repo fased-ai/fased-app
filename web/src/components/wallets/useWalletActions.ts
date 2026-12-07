@@ -260,7 +260,7 @@ export function useWalletActions({
                 maxDailySolLamports: dailyLamports,
                 allowedStrategies:
                   target.policy.mining?.allowedStrategies ?? [],
-                autoClaim: true,
+                autoClaim: draft.autoClaim,
                 autoStakeWensat: Boolean(draft.autoStakeWensat),
                 allowFallbackCrank: Boolean(draft.allowFallbackCrank),
                 allowMainnet:

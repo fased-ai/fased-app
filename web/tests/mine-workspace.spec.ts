@@ -80,27 +80,24 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await expect(page.getByText("DEVNET", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/\b(LV1X|BPF|ELF)\b/)).toHaveCount(0);
 
-  // 2. Verify hit-rate bar is hidden by default and reveals 5 clickable A-E buttons via Display toggle, Indicators (RSI 14), Pulse 24-round streak, & Technicals modal.
+  // 2. Verify hit-rate bar is hidden by default and reveals 5 clickable A-E buttons via fx Indicators menu, Pulse 24-round streak, & Technicals modal.
   const hitbarGroup = page.getByRole("group", {
     name: "Range distribution",
     exact: true,
   });
   await expect(hitbarGroup).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "Terminal display settings", exact: true })
-    .click();
-  await page.getByRole("switch", { name: "10m hit bar", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Terminal display settings", exact: true })
-    .click();
+  await page.getByRole("button", { name: /Indicators/ }).click();
+  const indMenu = page.getByRole("menu", {
+    name: "Toggle chart indicators",
+    exact: true,
+  });
+  await indMenu.getByRole("menuitemcheckbox", { name: "10m hit bar" }).click();
+  await page.keyboard.press("Escape");
   await expect(hitbarGroup.locator("button")).toHaveCount(5);
-  await page
-    .getByRole("button", { name: "Terminal display settings", exact: true })
-    .click();
-  await page.getByRole("switch", { name: "10m hit bar", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Terminal display settings", exact: true })
-    .click();
+  await page.getByRole("button", { name: /Indicators/ }).click();
+  await indMenu.getByRole("menuitemcheckbox", { name: "10m hit bar" }).click();
+  await page.keyboard.press("Escape");
+  await expect(hitbarGroup).toHaveCount(0);
 
   await page.getByRole("button", { name: /Timeframe/ }).click();
   await page
@@ -109,10 +106,6 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .click();
 
   await page.getByRole("button", { name: /Indicators/ }).click();
-  const indMenu = page.getByRole("menu", {
-    name: "Toggle chart indicators",
-    exact: true,
-  });
   await indMenu.getByRole("menuitemcheckbox", { name: /RSI \(14\)/ }).click();
   await indMenu.getByRole("menuitemcheckbox", { name: /10m Avg Move/ }).click();
   await page.keyboard.press("Escape");
@@ -226,11 +219,48 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await page.keyboard.press("Escape");
   await expect(inboxDialog).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Terminal display settings" }).click();
   await expect(
-    page.getByRole("dialog", { name: "Terminal display settings" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Terminal display settings" }),
+  ).toHaveCount(0);
+  await expect(
+    page
+      .locator(".mine-topbar")
+      .getByRole("button", { name: "Keyboard shortcuts" }),
+  ).toHaveCount(0);
+
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page
+      .locator("#shell-mobile-menu")
+      .getByRole("button", { name: "Settings", exact: true })
+      .click();
+  } else {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+  }
+  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
+  await expect(settingsDialog).toBeVisible();
+  await settingsDialog
+    .getByRole("button", { name: "Soft", exact: true })
+    .click();
+  await expect(page.locator("html")).toHaveAttribute("data-corners", "soft");
+  await settingsDialog
+    .getByRole("button", { name: "Flipped", exact: true })
+    .click();
+  await expect(page.locator("html")).toHaveAttribute("data-layout", "flipped");
+  await settingsDialog
+    .getByRole("button", { name: "Reset layout", exact: true })
+    .click();
+  await expect(page.locator("html")).toHaveAttribute("data-corners", "sharp");
+  await expect(page.locator("html")).toHaveAttribute("data-layout", "default");
   await page.keyboard.press("Escape");
+
+  await page.keyboard.press("?");
+  const shortcutsDialog = page.getByRole("dialog", {
+    name: "Keyboard shortcuts",
+  });
+  await expect(shortcutsDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(shortcutsDialog).toHaveCount(0);
 
   if (isMobile) {
     await mobileViews.getByRole("button", { name: /^Activity/ }).click();
@@ -941,7 +971,10 @@ test("Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal
     };
     expect(bodyA.miningActivationPending).toBe(true);
 
-    await page.getByRole("button", { name: "Refresh round telemetry" }).click();
+    await expect(
+      page.getByRole("button", { name: "Refresh round telemetry" }),
+    ).toHaveCount(0);
+    await page.reload();
     const walletPill = page.getByRole("button", {
       name: "Mining wallet",
       exact: true,
@@ -1030,7 +1063,7 @@ test("Wave B (#mine): Unified wallet popover (1 -> N wallets), slim Limits modal
     ).toBe(true);
     const bodyB = (await createB.json()) as { wallet: { id: string } };
 
-    await page.getByRole("button", { name: "Refresh round telemetry" }).click();
+    await page.reload();
     await walletPill.click();
     const menu2 = page.getByRole("menu", {
       name: "Mining wallets",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useUI } from "../ui-preferences";
 import {
   ArrowRight,
@@ -7,7 +7,6 @@ import {
   Globe2,
   Pickaxe,
   Plus,
-  RefreshCw,
   Shield,
   TrendingUp,
   Wallet,
@@ -159,12 +158,13 @@ function formatAge(tsSeconds: number): string {
 
 export function Overview() {
   const { t } = useUI();
-  const { core, navigate, openSettingsModal, setSetupOpen } = useWorkspace();
+  const { core, streamClient, navigate, openSettingsModal, setSetupOpen } =
+    useWorkspace();
   const isReady = core.mode === "ready";
 
-  const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
+  const lastBalanceFetchRef = useRef(0);
 
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [balances, setBalances] = useState<Record<string, WalletBalanceResult>>(
@@ -188,6 +188,39 @@ export function Overview() {
   const reload = useCallback(() => {
     setRefreshTick((v) => v + 1);
   }, []);
+
+  useEffect(() => {
+    if (!isReady) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        reload();
+      }, 300);
+    };
+    const onManualRefresh = () => {
+      lastBalanceFetchRef.current = 0;
+      reload();
+    };
+    window.addEventListener("fased:workspace-refresh", onManualRefresh);
+    const unsubs = streamClient
+      ? [
+          streamClient.subscribe("mining", schedule),
+          streamClient.subscribe("tasks", schedule),
+          streamClient.subscribe("automation", schedule),
+          streamClient.subscribe("desk", schedule),
+          streamClient.subscribe("intel", schedule),
+          streamClient.subscribe("notifications", schedule),
+        ]
+      : [];
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener("fased:workspace-refresh", onManualRefresh);
+      for (const unsub of unsubs) unsub();
+    };
+  }, [isReady, streamClient, reload]);
 
   const reqCore = useMemo(
     () => ({
@@ -214,12 +247,10 @@ export function Overview() {
       setHeadlines([]);
       setPredictions(null);
       setLoadError("");
-      setLoading(false);
       return;
     }
 
     let cancelled = false;
-    setLoading(true);
     setLoadError("");
 
     async function loadDashboard() {
@@ -255,7 +286,6 @@ export function Overview() {
       if (hadCriticalFailure && walletList.length === 0) {
         setLoadError("Dashboard data unavailable");
       }
-      setLoading(false);
 
       // Wave 2 (Trading & News — max 4 concurrent)
       const [tradeRes, deskRes, intelRes, predRes] = await Promise.allSettled([
@@ -282,7 +312,12 @@ export function Overview() {
       if (miningRes.status === "fulfilled") setMining(miningRes.value);
       if (botsRes.status === "fulfilled") setTradeBots(botsRes.value ?? []);
 
-      if (walletList.length > 0 && !cancelled) {
+      if (
+        walletList.length > 0 &&
+        !cancelled &&
+        (refreshTick === 0 || Date.now() - lastBalanceFetchRef.current > 30_000)
+      ) {
+        lastBalanceFetchRef.current = Date.now();
         const primaryCluster = walletList[0]?.rpc.cluster ?? "";
         const balanceTargets = primaryCluster
           ? walletList.filter((w) => w.rpc.cluster === primaryCluster)
@@ -539,16 +574,6 @@ export function Overview() {
           >
             <Wallet size={13} aria-hidden="true" />
             <span>{t("Add wallet")}</span>
-          </button>
-          <button
-            type="button"
-            className="f-icon-btn"
-            aria-label={t("Refresh")}
-            title={t("Refresh")}
-            disabled={loading}
-            onClick={reload}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
           </button>
         </div>
       </header>

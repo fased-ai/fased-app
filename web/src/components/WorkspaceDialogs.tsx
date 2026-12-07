@@ -11,6 +11,11 @@ import { useWorkspace } from "../workspace";
 const SettingsModal = lazy(() =>
   import("./SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
+const KeyboardShortcutsModal = lazy(() =>
+  import("./KeyboardShortcutsModal").then((m) => ({
+    default: m.KeyboardShortcutsModal,
+  })),
+);
 export function WorkspaceDialogs() {
   const { t: uiText } = useUI();
   const {
@@ -22,6 +27,7 @@ export function WorkspaceDialogs() {
     settingsModalTab,
     openSettingsModal,
     closeSettingsModal,
+    shortcutsOpen,
     providersOpen,
     setProvidersOpen,
     profileOpen,
@@ -98,6 +104,11 @@ export function WorkspaceDialogs() {
       {settingsModalTab && (
         <Suspense fallback={null}>
           <SettingsModal />
+        </Suspense>
+      )}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutsModal />
         </Suspense>
       )}
       {setupOpen && (

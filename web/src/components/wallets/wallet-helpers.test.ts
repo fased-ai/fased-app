@@ -81,9 +81,11 @@ describe("wallet-helpers", () => {
     expect(reviewStatusLabel("prepared", false)).toBe("Simulation failed");
     expect(ledgerStateLabel("broadcast")).toBe("Submitted");
     expect(auditActionLabel("policy_updated")).toBe("Limits updated");
-    expect(rpcProviderLabel("https://devnet.helius-rpc.com")).toBe("Helius");
+    expect(rpcProviderLabel("https://devnet.helius-rpc.com")).toBe(
+      "devnet.helius-rpc.com",
+    );
     expect(rpcProviderLabel("https://api.devnet.solana.com")).toBe(
-      "Public Solana",
+      "api.devnet.solana.com",
     );
     expect(rpcProviderLabel("https://rpc.example.com")).toBe("rpc.example.com");
   });

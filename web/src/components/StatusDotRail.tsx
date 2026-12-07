@@ -21,6 +21,8 @@ export interface StatusDotItem {
   onClick?: () => void;
   ariaLabel?: string;
   className?: string;
+  dataLocation?: string;
+  dataStatus?: string;
 }
 
 function toneClass(tone: StatusDotTone): string {
@@ -145,6 +147,8 @@ export function StatusDotRail({
               aria-label={label}
               data-status-id={item.id}
               data-status-tone={item.tone}
+              data-location={item.dataLocation}
+              data-status={item.dataStatus}
               onClick={item.onClick}
             >
               {dot}
@@ -163,6 +167,8 @@ export function StatusDotRail({
             aria-label={label}
             data-status-id={item.id}
             data-status-tone={item.tone}
+            data-location={item.dataLocation}
+            data-status={item.dataStatus}
           >
             {dot}
             {hasAlert ? (

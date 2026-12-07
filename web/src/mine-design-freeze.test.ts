@@ -1576,11 +1576,16 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       new URL("./components/NotificationInboxPopover.tsx", import.meta.url),
       "utf8",
     );
+    const uiPrefsSrc = readFileSync(
+      new URL("./ui-preferences.tsx", import.meta.url),
+      "utf8",
+    );
     expect(compSrc).toContain("Swap on Jupiter");
     expect(compSrc).toContain("Graduating LP liquidity");
     expect(wsSrc).toContain("Position live · Round #");
     expect(inboxSrc).toContain("f-inbox-item");
-    expect(wsSrc).toContain("Layout reset to Standard");
+    expect(uiPrefsSrc).toContain("resetDisplayLayout");
+    expect(uiPrefsSrc).toContain("Reset layout");
     expect(wsSrc).toContain("Full settlement rules");
     expect(wsSrc).toContain("10m · 5 ranges (60s commit cutoff)");
     expect(cssSrc).toContain(".wrx-modal-distribution .mine-bin-group");

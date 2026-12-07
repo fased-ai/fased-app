@@ -246,7 +246,9 @@ test("expired owner access returns to sign-in without replay or stale-session re
   });
   expect(createResp.ok()).toBe(true);
   const baseline = await readAll();
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Refresh", exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Owner-only fixture reminder", { exact: true }),
   ).toBeVisible();
@@ -269,7 +271,8 @@ test("expired owner access returns to sign-in without replay or stale-session re
     await expect(signOut).toBeEnabled();
   };
   await revoke();
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.locator("#main-content").focus();
+  await page.keyboard.press("r");
   await choosePasswordSignIn(page);
   await expect(
     page.getByRole("heading", { name: "Sign in", exact: true }),
@@ -357,7 +360,8 @@ test("expired owner access returns to sign-in without replay or stale-session re
       await route.fulfill({ response });
       oldReadDelivered = true;
     });
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.locator("#main-content").focus();
+    await page.keyboard.press("r");
     await expect.poll(() => oldReadHeld).toBe(true);
     await revoke();
     if (isMobile) {
@@ -419,7 +423,8 @@ test("expired owner access returns to sign-in without replay or stale-session re
     await page.getByRole("button", { name: "Close dialog" }).first().click();
   }
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.locator("#main-content").focus();
+  await page.keyboard.press("r");
   await expect(page.getByRole("alert").first()).toContainText(
     "Dashboard data unavailable",
   );
@@ -439,6 +444,7 @@ test("expired owner access returns to sign-in without replay or stale-session re
 
 test("claim, UI/CLI setup, restart and logout preserve one Local instance", async ({
   page,
+  isMobile,
 }) => {
   await page.goto(url + "/#overview");
   await expect(page.getByRole("heading", { name: "Open Fased" })).toBeVisible();
@@ -466,7 +472,11 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
   ).toBe(false);
   expect(output).not.toContain(claim.code);
   expect(output).not.toContain(fixturePassword);
-  await page.getByRole("button", { name: "Instance location" }).click();
+  if (isMobile) {
+    await page.goto(url + "/#settings/connection");
+  } else {
+    await page.locator('footer [data-status-id="core"]').click();
+  }
   const instance = page.getByRole("dialog", { name: /Settings \/ Connection/ });
   await expect(instance.getByText("Local", { exact: true })).toBeVisible();
   await expect(
@@ -513,7 +523,11 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     "watch",
   ]);
   await page.reload();
-  await page.getByRole("button", { name: "Instance location" }).click();
+  if (isMobile) {
+    await page.goto(url + "/#settings/connection");
+  } else {
+    await page.locator('footer [data-status-id="core"]').click();
+  }
   await page
     .getByRole("dialog", { name: /Settings \/ Connection/ })
     .getByRole("button", { name: "Setup", exact: true })
@@ -549,11 +563,11 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
   await expect(page.getByTestId("saved-deployment-preference")).toHaveText(
     "Remote",
   );
-  await expect(page.getByLabel("Instance location")).toHaveAttribute(
-    "data-location",
-    "local",
-  );
-  await expect(page.getByLabel("Instance location")).toHaveText("");
+  if (!isMobile) {
+    await expect(
+      page.locator('footer [data-status-id="core"]'),
+    ).toHaveAttribute("data-location", "local");
+  }
   const unchangedHealth = await (
     await page.request.get(`${url}/api/v1/health`)
   ).json();
@@ -679,10 +693,11 @@ test("installation connection rejects Remote tunnels without changing Local data
   });
   expect(mutatePreference).toBe(200);
   await page.reload();
-  await expect(page.getByLabel("Instance location")).toHaveAttribute(
-    "data-location",
-    "local",
-  );
+  if (!isMobile) {
+    await expect(
+      page.locator('footer [data-status-id="core"]'),
+    ).toHaveAttribute("data-location", "local");
+  }
   const before = await page.evaluate(async () => {
     const headers = {
       Authorization:
@@ -768,10 +783,11 @@ test("installation connection rejects Remote tunnels without changing Local data
     expect(after.settings.host).toBe(before.settings.host);
     expect(after.settings.walletMode).toBe(before.settings.walletMode);
     expect(after.settings.provider).toBe(before.settings.provider);
-    await expect(page.getByLabel("Instance location")).toHaveAttribute(
-      "data-location",
-      "local",
-    );
+    if (!isMobile) {
+      await expect(
+        page.locator('footer [data-status-id="core"]'),
+      ).toHaveAttribute("data-location", "local");
+    }
     await captureScreenshot(page, {
       path: `.evidence/installation-local-${isMobile ? "mobile" : "desktop"}.png`,
       fullPage: true,

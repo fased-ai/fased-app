@@ -176,7 +176,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api))$/.test(
     route,
   )
     ? route
@@ -824,6 +824,7 @@ function useWorkspaceState() {
     setProvidersPreset(null);
   }, []);
   const [noticesOpen, setNoticesOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [pendingChatPrompt, setPendingChatPrompt] =
     useState<PendingChatPrompt | null>(null);
@@ -993,6 +994,8 @@ function useWorkspaceState() {
       clearProvidersPreset,
       noticesOpen,
       setNoticesOpen,
+      shortcutsOpen,
+      setShortcutsOpen,
       profileOpen,
       setProfileOpen,
       setToast,
@@ -1041,6 +1044,7 @@ function useWorkspaceState() {
       openProvidersWith,
       clearProvidersPreset,
       noticesOpen,
+      shortcutsOpen,
       profileOpen,
       setToast,
       profileName,

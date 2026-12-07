@@ -20,16 +20,6 @@ import {
 } from "../../wallets";
 import { formatUsdValue, shortAddress } from "./wallet-helpers";
 
-const CEX_VENUES = [
-  { id: "binance", label: "Binance" },
-  { id: "kraken", label: "Kraken" },
-  { id: "coinbase", label: "Coinbase" },
-  { id: "okx", label: "OKX" },
-  { id: "bybit", label: "Bybit" },
-  { id: "lighter", label: "Lighter" },
-  { id: "polymarket", label: "Polymarket" },
-];
-
 export function VenueAccountsPanel({
   core,
   accounts,
@@ -43,73 +33,57 @@ export function VenueAccountsPanel({
   onChanged: (next: VenueAccountPublic[]) => void;
   onOpenBridge: (acct?: VenueAccountPublic) => void;
 }) {
-  const [addingKind, setAddingKind] = useState<
-    "" | "hyperliquid_api" | "cex_api"
-  >("");
+  const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
-  const [venue, setVenue] = useState("binance");
   const [network, setNetwork] = useState("mainnet");
   const [mainAddress, setMainAddress] = useState("");
   const [agentAddress, setAgentAddress] = useState("");
   const [agentPrivateKey, setAgentPrivateKey] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [apiSecret, setApiSecret] = useState("");
-  const [passphrase, setPassphrase] = useState("");
-  const [withdrawalsEnabled, setWithdrawalsEnabled] = useState(false);
   const [maxOrderUsd, setMaxOrderUsd] = useState("500");
-  const [maxDailyLossUsd, setMaxDailyLossUsd] = useState("250");
+  const [maxDailyVolumeUsd, setMaxDailyVolumeUsd] = useState("2500");
   const [maxLeverage, setMaxLeverage] = useState("5");
   const [allowTasks, setAllowTasks] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const hlAccounts = accounts.filter((a) => a.venue === "hyperliquid");
+
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
-    if (!addingKind) return;
     setBusy(true);
     setError("");
     try {
-      const isHL = addingKind === "hyperliquid_api";
       const res = await createVenueAccount(core, {
         name: name.trim(),
-        accountType: addingKind,
-        venue: isHL ? "hyperliquid" : venue,
+        accountType: "hyperliquid_api",
+        venue: "hyperliquid",
         network,
-        mainAddress: isHL ? mainAddress.trim() : undefined,
-        agentAddress: isHL ? agentAddress.trim() : undefined,
-        agentPrivateKey: isHL ? agentPrivateKey.trim() : undefined,
-        apiKey: !isHL ? apiKey.trim() : undefined,
-        apiSecret: !isHL ? apiSecret.trim() : undefined,
-        passphrase: !isHL && passphrase.trim() ? passphrase.trim() : undefined,
-        withdrawalsEnabled: !isHL && withdrawalsEnabled,
+        mainAddress: mainAddress.trim(),
+        agentAddress: agentAddress.trim() || undefined,
+        agentPrivateKey: agentPrivateKey.trim() || undefined,
+        withdrawalsEnabled: false,
         policy: {
-          approvalMode: withdrawalsEnabled ? "manual_review" : "semi_auto",
+          approvalMode: "semi_auto",
           maxOrderUsd: Number(maxOrderUsd) || 500,
-          maxDailyVolumeUsd: (Number(maxOrderUsd) || 500) * 5,
-          maxDailyLossUsd: Number(maxDailyLossUsd) || 250,
-          maxLeverage: isHL ? Number(maxLeverage) || 5 : undefined,
+          maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
+          maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
+          maxLeverage: Number(maxLeverage) || 5,
           marginMode: "isolated",
-          spotOnly: !isHL,
-          allowTasks: !withdrawalsEnabled && allowTasks,
+          spotOnly: false,
+          allowTasks,
           allowAgents: false,
           frozen: false,
         },
       });
       onChanged([...accounts, res.account]);
-      setAddingKind("");
+      setAdding(false);
       setName("");
       setMainAddress("");
       setAgentAddress("");
       setAgentPrivateKey("");
-      setApiKey("");
-      setApiSecret("");
-      setPassphrase("");
-      setWithdrawalsEnabled(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not add exchange account",
-      );
+      setError(err instanceof Error ? err.message : "Could not add API wallet");
     } finally {
       setBusy(false);
     }
@@ -245,41 +219,28 @@ export function VenueAccountsPanel({
     <div className="wt-wpanel wt-venue-panel">
       <div className="wt-whero-top">
         <div className="wt-whero-id">
-          <h2>{t("Hyperliquid & Exchanges")}</h2>
-          <span className="f-pill">{accounts.length}</span>
+          <h2>{t("API Wallets")}</h2>
+          <span className="f-pill">{hlAccounts.length}</span>
+          <span className="f-pill">{t("Trade-only · No withdrawals")}</span>
         </div>
         <div className="wt-whero-actions">
-          <button
-            type="button"
-            className="wt-btn-soft"
-            onClick={() =>
-              onOpenBridge(accounts.find((a) => a.venue === "hyperliquid"))
-            }
-          >
-            <ArrowLeftRight size={13} aria-hidden="true" />
-            <span>{t("Bridge to Hyperliquid")}</span>
-          </button>
-          <button
-            type="button"
-            className="wt-btn-soft"
-            onClick={() =>
-              setAddingKind((k) =>
-                k === "hyperliquid_api" ? "" : "hyperliquid_api",
-              )
-            }
-          >
-            <Plus size={13} aria-hidden="true" />
-            <span>{t("Hyperliquid API")}</span>
-          </button>
+          {hlAccounts.length > 0 && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              onClick={() => onOpenBridge(hlAccounts[0])}
+            >
+              <ArrowLeftRight size={13} aria-hidden="true" />
+              <span>{t("Fund USDC")}</span>
+            </button>
+          )}
           <button
             type="button"
             className="wt-btn-rose-sm"
-            onClick={() =>
-              setAddingKind((k) => (k === "cex_api" ? "" : "cex_api"))
-            }
+            onClick={() => setAdding((v) => !v)}
           >
             <Plus size={13} aria-hidden="true" />
-            <span>{t("Exchange API")}</span>
+            <span>{t("Hyperliquid API")}</span>
           </button>
         </div>
       </div>
@@ -287,7 +248,7 @@ export function VenueAccountsPanel({
       {error && <div className="wt-notice-err">{error}</div>}
       {notice && <div className="wt-notice-ok">{notice}</div>}
 
-      {addingKind && (
+      {adding && (
         <form
           className="wt-wform wt-venue-form"
           onSubmit={(e) => void handleCreate(e)}
@@ -298,133 +259,50 @@ export function VenueAccountsPanel({
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={
-                  addingKind === "hyperliquid_api"
-                    ? "Hyperliquid Perps"
-                    : "Binance Spot"
-                }
+                placeholder="Hyperliquid Perps"
                 required
               />
             </label>
-            {addingKind === "cex_api" ? (
-              <div className="wt-wform-row2">
-                <label className="wt-field">
-                  <span>{t("Exchange")}</span>
-                  <select
-                    value={venue}
-                    onChange={(e) => setVenue(e.target.value)}
-                  >
-                    {CEX_VENUES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="wt-field">
-                  <span>{t("Network")}</span>
-                  <select
-                    value={network}
-                    onChange={(e) => setNetwork(e.target.value)}
-                  >
-                    <option value="mainnet">Mainnet</option>
-                    <option value="testnet">Testnet</option>
-                  </select>
-                </label>
-              </div>
-            ) : (
-              <label className="wt-field">
-                <span>{t("Network")}</span>
-                <select
-                  value={network}
-                  onChange={(e) => setNetwork(e.target.value)}
-                >
-                  <option value="mainnet">Mainnet</option>
-                  <option value="testnet">Testnet</option>
-                </select>
-              </label>
-            )}
+            <label className="wt-field">
+              <span>{t("Network")}</span>
+              <select
+                value={network}
+                onChange={(e) => setNetwork(e.target.value)}
+              >
+                <option value="mainnet">Mainnet</option>
+                <option value="testnet">Testnet</option>
+              </select>
+            </label>
           </div>
 
-          {addingKind === "hyperliquid_api" ? (
-            <>
-              <div className="wt-wform-row2">
-                <label className="wt-field">
-                  <span>{t("Main 0x address")}</span>
-                  <input
-                    value={mainAddress}
-                    onChange={(e) => setMainAddress(e.target.value)}
-                    placeholder="0x..."
-                    required
-                  />
-                </label>
-                <label className="wt-field">
-                  <span>{t("API / Agent 0x address")}</span>
-                  <input
-                    value={agentAddress}
-                    onChange={(e) => setAgentAddress(e.target.value)}
-                    placeholder="0x..."
-                  />
-                </label>
-              </div>
-              <label className="wt-field">
-                <span>
-                  {t("API / Agent private key (trade-only, encrypted)")}
-                </span>
-                <input
-                  type="password"
-                  value={agentPrivateKey}
-                  onChange={(e) => setAgentPrivateKey(e.target.value)}
-                  placeholder="0x..."
-                />
-              </label>
-            </>
-          ) : (
-            <>
-              <div className="wt-wform-row2">
-                <label className="wt-field">
-                  <span>{t("API key")}</span>
-                  <input
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    required
-                  />
-                </label>
-                <label className="wt-field">
-                  <span>{t("API secret")}</span>
-                  <input
-                    type="password"
-                    value={apiSecret}
-                    onChange={(e) => setApiSecret(e.target.value)}
-                    required
-                  />
-                </label>
-              </div>
-              {(venue === "okx" || venue === "coinbase") && (
-                <label className="wt-field">
-                  <span>
-                    {venue === "okx"
-                      ? t("API passphrase")
-                      : t("API passphrase (optional)")}
-                  </span>
-                  <input
-                    type="password"
-                    value={passphrase}
-                    onChange={(e) => setPassphrase(e.target.value)}
-                    required={venue === "okx"}
-                  />
-                </label>
-              )}
-              <label className="wt-toggle-row">
-                <span>{t("API key has withdrawals enabled")}</span>
-                <input
-                  type="checkbox"
-                  checked={withdrawalsEnabled}
-                  onChange={(e) => setWithdrawalsEnabled(e.target.checked)}
-                />
-              </label>
-            </>
-          )}
+          <div className="wt-wform-row2">
+            <label className="wt-field">
+              <span>{t("Main 0x address")}</span>
+              <input
+                value={mainAddress}
+                onChange={(e) => setMainAddress(e.target.value)}
+                placeholder="0x..."
+                required
+              />
+            </label>
+            <label className="wt-field">
+              <span>{t("API / Agent 0x address")}</span>
+              <input
+                value={agentAddress}
+                onChange={(e) => setAgentAddress(e.target.value)}
+                placeholder="0x..."
+              />
+            </label>
+          </div>
+          <label className="wt-field">
+            <span>{t("API / Agent private key (trade-only, encrypted)")}</span>
+            <input
+              type="password"
+              value={agentPrivateKey}
+              onChange={(e) => setAgentPrivateKey(e.target.value)}
+              placeholder="0x..."
+            />
+          </label>
 
           <div className="wt-wform-row3">
             <label className="wt-field">
@@ -437,34 +315,31 @@ export function VenueAccountsPanel({
               />
             </label>
             <label className="wt-field">
-              <span>{t("Max daily loss (USD)")}</span>
+              <span>{t("Max daily volume (USD)")}</span>
               <input
                 type="number"
                 min="1"
-                value={maxDailyLossUsd}
-                onChange={(e) => setMaxDailyLossUsd(e.target.value)}
+                value={maxDailyVolumeUsd}
+                onChange={(e) => setMaxDailyVolumeUsd(e.target.value)}
               />
             </label>
-            {addingKind === "hyperliquid_api" && (
-              <label className="wt-field">
-                <span>{t("Max leverage")}</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="40"
-                  value={maxLeverage}
-                  onChange={(e) => setMaxLeverage(e.target.value)}
-                />
-              </label>
-            )}
+            <label className="wt-field">
+              <span>{t("Max leverage")}</span>
+              <input
+                type="number"
+                min="1"
+                max="40"
+                value={maxLeverage}
+                onChange={(e) => setMaxLeverage(e.target.value)}
+              />
+            </label>
           </div>
 
           <label className="wt-toggle-row">
             <span>{t("Allow automated tasks")}</span>
             <input
               type="checkbox"
-              disabled={withdrawalsEnabled}
-              checked={!withdrawalsEnabled && allowTasks}
+              checked={allowTasks}
               onChange={(e) => setAllowTasks(e.target.checked)}
             />
           </label>
@@ -473,24 +348,24 @@ export function VenueAccountsPanel({
             <button
               type="button"
               className="wt-btn-soft"
-              onClick={() => setAddingKind("")}
+              onClick={() => setAdding(false)}
             >
               {t("Cancel")}
             </button>
             <button type="submit" className="wt-btn-rose-sm" disabled={busy}>
-              {t("Connect account")}
+              {t("Connect API wallet")}
             </button>
           </div>
         </form>
       )}
 
-      {accounts.length === 0 ? (
+      {hlAccounts.length === 0 ? (
         <div className="wt-wempty-inline">
-          {t("No Hyperliquid or exchange accounts connected yet")}
+          {t("No Hyperliquid API wallets connected yet")}
         </div>
       ) : (
         <div className="wt-venue-list">
-          {accounts.map((acct) => (
+          {hlAccounts.map((acct) => (
             <div key={acct.id} className="wt-venue-card">
               <div className="wt-venue-card-top">
                 <div className="wt-venue-title">
@@ -612,7 +487,7 @@ export function VenueAccountsPanel({
                 )}
                 {acct.maskedKey && <span>{`Key: ${acct.maskedKey}`}</span>}
                 <span>{`Max $${acct.policy.maxOrderUsd}/order`}</span>
-                <span>{`Loss cap $${acct.policy.maxDailyLossUsd}/day`}</span>
+                <span>{`Volume cap $${acct.policy.maxDailyVolumeUsd || acct.policy.maxDailyLossUsd}/day`}</span>
                 {acct.policy.maxLeverage ? (
                   <span>{`${acct.policy.maxLeverage}x ${acct.policy.marginMode || "isolated"}`}</span>
                 ) : null}

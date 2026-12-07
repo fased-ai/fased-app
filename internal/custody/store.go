@@ -343,7 +343,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 	return svc, nil
 }
 
-const custodySchemaVersion = 2
+const custodySchemaVersion = 3
 
 func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	var userVersion int
@@ -433,7 +433,55 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			reserved_lamports INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (wallet_id, day_utc)
 		)`)
-		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 2`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS evm_wallets (
+			id TEXT PRIMARY KEY,
+			handle TEXT NOT NULL UNIQUE,
+			name TEXT NOT NULL,
+			custody TEXT NOT NULL,
+			role TEXT NOT NULL,
+			address TEXT NOT NULL UNIQUE,
+			key_nonce BLOB,
+			key_ciphertext BLOB,
+			policy_json TEXT NOT NULL,
+			rpc_status_json TEXT NOT NULL,
+			rpc_primary_nonce BLOB,
+			rpc_primary_ct BLOB,
+			rpc_fallback_nonce BLOB,
+			rpc_fallback_ct BLOB,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS evm_default_rpc (
+			id INTEGER PRIMARY KEY CHECK(id=1),
+			rpc_status_json TEXT NOT NULL,
+			primary_nonce BLOB,
+			primary_ct BLOB,
+			fallback_nonce BLOB,
+			fallback_ct BLOB,
+			updated_at INTEGER NOT NULL
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS evm_daily_usage (
+			wallet_id TEXT NOT NULL,
+			chain_id INTEGER NOT NULL,
+			day_utc TEXT NOT NULL,
+			spent_wei TEXT NOT NULL DEFAULT '0',
+			tx_count INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (wallet_id, chain_id, day_utc)
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS evm_ledger (
+			id TEXT PRIMARY KEY,
+			wallet_id TEXT NOT NULL,
+			chain_id INTEGER NOT NULL,
+			tx_hash TEXT NOT NULL,
+			to_address TEXT NOT NULL,
+			asset_symbol TEXT NOT NULL,
+			amount_raw TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			state TEXT NOT NULL,
+			error_msg TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`)
+		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 3`)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO signer_meta (id) VALUES (1)`); err != nil {
 		return err

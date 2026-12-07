@@ -804,3 +804,152 @@ func (c *SocketClient) SetIdleLockMinutes(ctx context.Context, minutes int, acto
 	err := c.do(ctx, http.MethodPut, "/v1/vault/idle-lock", map[string]any{"idleLockMinutes": minutes, "actor": actor}, &out)
 	return out, err
 }
+
+func (c *SocketClient) ExportEVMRawPrivateKey(ctx context.Context, walletID string, ack bool) (EVMRawKeyExport, error) {
+	var out EVMRawKeyExport
+	err := c.do(ctx, http.MethodPost, "/v1/owner/evm-export-raw-key", map[string]any{
+		"walletId": walletID, "acknowledgeCustodyReduction": ack,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) ListEVMWallets(ctx context.Context) ([]EVMWalletPublic, error) {
+	var resp struct {
+		Wallets []EVMWalletPublic `json:"wallets"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/v1/evm/wallets", nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Wallets == nil {
+		return []EVMWalletPublic{}, nil
+	}
+	return resp.Wallets, nil
+}
+
+func (c *SocketClient) GetEVMWallet(ctx context.Context, idOrHandle string) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodGet, "/v1/evm/wallets/"+url.PathEscape(idOrHandle), nil, &out)
+	return out, err
+}
+
+func (c *SocketClient) CreateNativeEVMWallet(ctx context.Context, req EVMCreateWalletRequest) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/create", req, &out)
+	return out, err
+}
+
+func (c *SocketClient) AttachWatchEVMWallet(ctx context.Context, req EVMAttachWatchRequest) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/attach", req, &out)
+	return out, err
+}
+
+func (c *SocketClient) UpdateEVMPolicy(ctx context.Context, walletID string, next EVMPolicy, confirmLoosen bool, actor string) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodPut, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/policy", map[string]any{
+		"policy": next, "confirmLoosen": confirmLoosen, "actor": actor,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SetEVMFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/freeze", map[string]any{
+		"frozen": frozen, "reason": reason, "actor": actor,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) DeleteEVMWallet(ctx context.Context, walletID string) (bool, error) {
+	var resp struct {
+		Deleted bool `json:"deleted"`
+	}
+	err := c.do(ctx, http.MethodDelete, "/v1/evm/wallets/"+url.PathEscape(walletID), nil, &resp)
+	return resp.Deleted, err
+}
+
+func (c *SocketClient) GetDefaultEVMRPC(ctx context.Context) (EVMRPCStatus, error) {
+	var out EVMRPCStatus
+	err := c.do(ctx, http.MethodGet, "/v1/evm/rpc/default", nil, &out)
+	return out, err
+}
+
+func (c *SocketClient) SetDefaultEVMRPC(ctx context.Context, primaryURL, fallbackURL, actor string) (EVMRPCStatus, error) {
+	var out EVMRPCStatus
+	err := c.do(ctx, http.MethodPut, "/v1/evm/rpc/default", map[string]string{
+		"primaryUrl": primaryURL, "fallbackUrl": fallbackURL, "actor": actor,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SetEVMWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodPut, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/rpc", map[string]string{
+		"primaryUrl": primaryURL, "fallbackUrl": fallbackURL, "actor": actor,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) FetchEVMBalance(ctx context.Context, walletID string, tokenContracts []string) (EVMBalanceResult, error) {
+	var out EVMBalanceResult
+	q := ""
+	if len(tokenContracts) > 0 {
+		q = "?tokens=" + url.QueryEscape(strings.Join(tokenContracts, ","))
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/balance"+q, nil, &out)
+	return out, err
+}
+
+func (c *SocketClient) SendEVMTransfer(ctx context.Context, walletID string, req EVMSendRequest, actor string) (EVMLedgerEntry, error) {
+	var out EVMLedgerEntry
+	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/send", map[string]any{
+		"request": req, "actor": actor,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignEVMTypedData(ctx context.Context, walletID string, req EVMSignTypedDataRequest, actor string) (EVMSignedTypedData, error) {
+	var out EVMSignedTypedData
+	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/sign-typed-data", map[string]any{
+		"request": req, "actor": actor,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) ListEVMLedger(ctx context.Context, walletID string, limit int) ([]EVMLedgerEntry, error) {
+	var resp struct {
+		Entries []EVMLedgerEntry `json:"entries"`
+	}
+	q := ""
+	if limit > 0 {
+		q = "?limit=" + strconv.Itoa(limit)
+	}
+	if err := c.do(ctx, http.MethodGet, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/ledger"+q, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Entries == nil {
+		return []EVMLedgerEntry{}, nil
+	}
+	return resp.Entries, nil
+}
+
+func (c *SocketClient) ExportEVMEncryptedRecovery(ctx context.Context, walletID, passphrase, actor string) ([]byte, string, error) {
+	var resp struct {
+		Archive     json.RawMessage `json:"archive"`
+		Fingerprint string          `json:"fingerprint"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/backup", map[string]string{
+		"passphrase": passphrase, "actor": actor,
+	}, &resp); err != nil {
+		return nil, "", err
+	}
+	return resp.Archive, resp.Fingerprint, nil
+}
+
+func (c *SocketClient) ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (EVMWalletPublic, error) {
+	var out EVMWalletPublic
+	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/restore", map[string]any{
+		"archive": json.RawMessage(archiveRaw), "passphrase": passphrase, "name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
+	}, &out)
+	return out, err
+}

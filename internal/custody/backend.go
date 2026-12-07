@@ -76,6 +76,23 @@ type Backend interface {
 	ListActivity(ctx context.Context, walletID string) (reviews []WalletReview, ledger []LedgerEntry, audit []AuditEntry, err error)
 	ExportEncryptedRecovery(ctx context.Context, walletID, passphrase, actor string) ([]byte, string, error)
 	ImportEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (WalletPublic, error)
+
+	ListEVMWallets(ctx context.Context) ([]EVMWalletPublic, error)
+	GetEVMWallet(ctx context.Context, idOrHandle string) (EVMWalletPublic, error)
+	CreateNativeEVMWallet(ctx context.Context, req EVMCreateWalletRequest) (EVMWalletPublic, error)
+	AttachWatchEVMWallet(ctx context.Context, req EVMAttachWatchRequest) (EVMWalletPublic, error)
+	UpdateEVMPolicy(ctx context.Context, walletID string, next EVMPolicy, confirmLoosen bool, actor string) (EVMWalletPublic, error)
+	SetEVMFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (EVMWalletPublic, error)
+	DeleteEVMWallet(ctx context.Context, walletID string) (bool, error)
+	GetDefaultEVMRPC(ctx context.Context) (EVMRPCStatus, error)
+	SetDefaultEVMRPC(ctx context.Context, primaryURL, fallbackURL, actor string) (EVMRPCStatus, error)
+	SetEVMWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (EVMWalletPublic, error)
+	FetchEVMBalance(ctx context.Context, walletID string, tokenContracts []string) (EVMBalanceResult, error)
+	SendEVMTransfer(ctx context.Context, walletID string, req EVMSendRequest, actor string) (EVMLedgerEntry, error)
+	SignEVMTypedData(ctx context.Context, walletID string, req EVMSignTypedDataRequest, actor string) (EVMSignedTypedData, error)
+	ListEVMLedger(ctx context.Context, walletID string, limit int) ([]EVMLedgerEntry, error)
+	ExportEVMEncryptedRecovery(ctx context.Context, walletID, passphrase, actor string) ([]byte, string, error)
+	ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (EVMWalletPublic, error)
 }
 
 var (

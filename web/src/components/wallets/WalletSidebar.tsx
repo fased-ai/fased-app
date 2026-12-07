@@ -1,13 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeftRight,
-  KeyRound,
-  Layers,
-  MoreHorizontal,
-  Plus,
-  RefreshCw,
-  Wallet,
-} from "../../icons";
+import { useMemo } from "react";
+import { KeyRound, Layers, Plus, RefreshCw, Wallet } from "../../icons";
 import {
   isWebAuthnAvailable,
   type SolanaWallet,
@@ -28,7 +20,6 @@ export const VENUES_VIEW_ID = "__venues__";
 export function WalletSidebar({
   wallets,
   clusters = [],
-  venueCount = 0,
   selectedId,
   balances,
   vaultLocked = false,
@@ -41,20 +32,12 @@ export function WalletSidebar({
   onRefreshAll,
   onRegisterPasskey,
   onOpenPasswordSetup,
-  onOpenAddressBook,
-  onOpenBridge,
-  onExportTaxCsv,
-  onOpenPanicEvacuate,
-  onOpenCreateCluster,
-  onOpenImportCluster,
-  onOpenBatchOps,
   onDeriveClusterWallet,
   onOpenClusterBackup,
   onToggleClusterFreeze,
 }: {
   wallets: SolanaWallet[];
   clusters?: WalletCluster[];
-  venueCount?: number;
   selectedId: string;
   balances: Record<string, WalletBalanceResult>;
   vaultLocked?: boolean;
@@ -67,20 +50,10 @@ export function WalletSidebar({
   onRefreshAll: () => void;
   onRegisterPasskey: () => void;
   onOpenPasswordSetup: () => void;
-  onOpenAddressBook?: () => void;
-  onOpenBridge?: () => void;
-  onExportTaxCsv?: (format: "standard" | "cointracker" | "koinly") => void;
-  onOpenPanicEvacuate?: () => void;
-  onOpenCreateCluster?: () => void;
-  onOpenImportCluster?: () => void;
-  onOpenBatchOps?: () => void;
   onDeriveClusterWallet?: (cluster: WalletCluster) => void;
   onOpenClusterBackup?: (cluster: WalletCluster) => void;
   onToggleClusterFreeze?: (cluster: WalletCluster) => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
   const activeWallets = useMemo(
     () => wallets.filter((w) => !w.policy.archived),
     [wallets],
@@ -104,22 +77,6 @@ export function WalletSidebar({
     }
     return { mixed: clusterSet.size > 1, totalUsd, totalSol };
   }, [activeWallets, balances]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
 
   function renderWalletRow(w: SolanaWallet) {
     const bal = balances[w.id];
@@ -183,129 +140,6 @@ export function WalletSidebar({
           >
             <RefreshCw size={14} aria-hidden="true" />
           </button>
-          <div className="wt-wmenu-wrap" ref={menuRef}>
-            <button
-              type="button"
-              className="f-icon-btn"
-              aria-label={t("More wallet options")}
-              title={t("More wallet options")}
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              <MoreHorizontal size={14} aria-hidden="true" />
-            </button>
-            {menuOpen && (
-              <div className="wt-wmenu" role="menu">
-                {onOpenCreateCluster && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenCreateCluster();
-                    }}
-                  >
-                    {t("Create Wallet Cluster")}
-                  </button>
-                )}
-                {onOpenImportCluster && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenImportCluster();
-                    }}
-                  >
-                    {t("Import HD Cluster")}
-                  </button>
-                )}
-                {onOpenBatchOps && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenBatchOps();
-                    }}
-                  >
-                    {t("Batch Ops & Rent Reclaim")}
-                  </button>
-                )}
-                {onOpenAddressBook && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenAddressBook();
-                    }}
-                  >
-                    {t("Address Book")}
-                  </button>
-                )}
-                {onOpenBridge && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenBridge();
-                    }}
-                  >
-                    {t("Bridge to Hyperliquid")}
-                  </button>
-                )}
-                {onExportTaxCsv && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onExportTaxCsv("standard");
-                      }}
-                    >
-                      {t("Export Tax CSV")}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onExportTaxCsv("koinly");
-                      }}
-                    >
-                      {t("Export Koinly CSV")}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onExportTaxCsv("cointracker");
-                      }}
-                    >
-                      {t("Export CoinTracker CSV")}
-                    </button>
-                  </>
-                )}
-                {onOpenPanicEvacuate && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="is-danger"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenPanicEvacuate();
-                    }}
-                  >
-                    {t("Evacuate to Vault")}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
           <button
             type="button"
             className="wt-btn-rose-sm"
@@ -411,20 +245,6 @@ export function WalletSidebar({
             ))}
           </div>
         )}
-        <button
-          type="button"
-          className={`wt-wrow wt-wrow-all${selectedId === VENUES_VIEW_ID ? " is-selected" : ""}`}
-          aria-current={selectedId === VENUES_VIEW_ID ? "true" : undefined}
-          onClick={() => onSelect(VENUES_VIEW_ID)}
-        >
-          <div className="wt-wrow-top">
-            <span className="wt-wrow-name">
-              <ArrowLeftRight size={13} aria-hidden="true" />
-              <span>{t("Hyperliquid & Exchanges")}</span>
-            </span>
-            <span className="f-pill">{venueCount}</span>
-          </div>
-        </button>
       </div>
 
       {(securityPosture?.passkeyEnabled ||

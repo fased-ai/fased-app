@@ -24,9 +24,7 @@ export function AddressBookModal({
 }) {
   const [label, setLabel] = useState("");
   const [address, setAddress] = useState("");
-  const [chain, setChain] = useState<"solana" | "evm" | "hyperliquid">(
-    "solana",
-  );
+  const [chain, setChain] = useState<"solana" | "evm">("solana");
   const [category, setCategory] = useState<
     "vault" | "exchange" | "whale" | "contact"
   >("vault");
@@ -110,7 +108,7 @@ export function AddressBookModal({
                 onChange={(e) => {
                   const val = e.target.value;
                   setAddress(val);
-                  if (val.trim().startsWith("0x")) setChain("hyperliquid");
+                  if (val.trim().startsWith("0x")) setChain("evm");
                   else setChain("solana");
                 }}
                 placeholder={t("Solana Base58 or 0x EVM address")}
@@ -121,12 +119,9 @@ export function AddressBookModal({
               <span>{t("Network")}</span>
               <select
                 value={chain}
-                onChange={(e) =>
-                  setChain(e.target.value as "solana" | "evm" | "hyperliquid")
-                }
+                onChange={(e) => setChain(e.target.value as "solana" | "evm")}
               >
                 <option value="solana">Solana</option>
-                <option value="hyperliquid">Hyperliquid</option>
                 <option value="evm">EVM</option>
               </select>
             </label>
