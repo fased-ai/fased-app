@@ -321,6 +321,18 @@ export const catalog = {
     "请至少使用 12 个字符。",
     "최소 12자를 입력하세요.",
   ],
+  "At least 8 characters": [
+    "Минимум 8 символов",
+    "Al menos 8 caracteres",
+    "至少 8 个字符",
+    "최소 8자",
+  ],
+  "Use at least 8 characters.": [
+    "Используйте минимум 8 символов.",
+    "Usa al menos 8 caracteres.",
+    "请至少使用 8 个字符。",
+    "최소 8자를 입력하세요.",
+  ],
   "Use at least 6 characters.": [
     "Используйте минимум 6 символов.",
     "Usa al menos 6 caracteres.",

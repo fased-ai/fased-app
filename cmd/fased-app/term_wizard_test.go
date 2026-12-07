@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestTermWizardExtractURLAndPlainRendering(t *testing.T) {
@@ -23,7 +24,7 @@ func TestTermWizardExtractURLAndPlainRendering(t *testing.T) {
 	if w.color {
 		t.Fatal("bytes.Buffer wizard must disable ANSI escapes")
 	}
-	w.Banner("SERVER WIZARD", "Hardened 24/7", "0.7.5")
+	w.Banner("SERVER WIZARD", "", "0.7.5")
 	w.StepOK(1, 6, "Installed Fased Core")
 	w.ActionBox("ACTION REQUIRED", []string{"Open:", "https://login.tailscale.com/a/abc"})
 	w.SummaryCard("FASED IS READY & LOCKED DOWN", []wizardSection{
@@ -42,6 +43,20 @@ func TestTermWizardExtractURLAndPlainRendering(t *testing.T) {
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("rendered wizard missing %q:\n%s", want, rendered)
+		}
+	}
+	var bannerWidths []int
+	for _, line := range strings.Split(rendered, "\n") {
+		if strings.HasPrefix(line, "╭") || strings.HasPrefix(line, "│") || strings.HasPrefix(line, "╰") {
+			bannerWidths = append(bannerWidths, utf8.RuneCountInString(line))
+			if strings.Contains(line, "ACTION REQUIRED") {
+				break
+			}
+		}
+	}
+	for i := 1; i < len(bannerWidths) && i < 8; i++ {
+		if bannerWidths[i] != bannerWidths[0] {
+			t.Fatalf("banner row %d width = %d, want %d:\n%s", i, bannerWidths[i], bannerWidths[0], rendered)
 		}
 	}
 	if strings.Contains(rendered, "\033[") {

@@ -132,7 +132,7 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 	logSink, closeLog := openHardenedInstallLog()
 	defer closeLog()
 
-	wiz.Banner("SERVER WIZARD", "Hardened 24/7 Private Setup", core.Version)
+	wiz.Banner("SERVER WIZARD", "", core.Version)
 	if *fromInstaller {
 		wiz.StepOK(1, 6, "Verified & installed Fased Core + Isolated Signer")
 	} else {
@@ -400,7 +400,7 @@ func serverTailscaleCommand(args []string, out, errOut io.Writer) error {
 		{Heading: "SAVE THESE SERVER DETAILS:", Lines: serverDetails},
 		{Heading: "WHAT HAPPENS NEXT:", Lines: []string{
 			"1. Open the link above on a device signed into your Tailscale account",
-			"2. Create your Owner Password (12+ chars) & optional Passkey",
+			"2. Create your Owner Password (8+ chars) & optional Passkey",
 			"3. Start mining, Chat, or Tasks (signed auto-updates are ON)",
 		}},
 		{Heading: "SECURITY ACTIVE:", Lines: securityLines},

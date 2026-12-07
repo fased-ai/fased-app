@@ -381,7 +381,7 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.instanceLocation == "remote" {
 		if !validPassword(req.Password) {
-			writeError(w, 400, "use a password of at least 12 characters and at most 1024 bytes")
+			writeError(w, 400, "use a password of at least 8 characters and at most 1024 bytes")
 			return
 		}
 	} else if !validLocalPassword(req.Password) {
@@ -515,7 +515,7 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 			if sec, sErr := cs.SecurityStatus(r.Context()); sErr == nil && sec.OwnerAuthEnforced {
 				msg := "Custody signer owner authorization is enforced but not enrolled yet. Configure signer owner auth (or restart local fased-signer with --owner-socket)."
 				if enrollErr != nil && strings.Contains(enrollErr.Error(), "at least") {
-					msg = "Custody signer rejected owner password length. Use at least 12 characters or restart local fased-signer with --min-owner-password 6."
+					msg = "Custody signer rejected owner password length. Use at least 8 characters or restart local fased-signer with --min-owner-password 6."
 				}
 				writeAuthCodeError(w, 409, msg, "signer_owner_auth_unenrolled")
 				return

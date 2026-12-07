@@ -10,14 +10,14 @@ import (
 
 func TestValidPasswordAndTokens(t *testing.T) {
 	t.Parallel()
-	if ValidPassword("short") {
+	if ValidPassword("short12") {
 		t.Fatal("admitted short password")
 	}
-	if !ValidPassword("eleven123456") {
-		t.Fatal("rejected 12-rune ASCII password")
+	if !ValidPassword("eight123") {
+		t.Fatal("rejected 8-rune ASCII password")
 	}
-	if !ValidPassword(strings.Repeat("é", 12)) {
-		t.Fatal("rejected 12-rune UTF-8 password")
+	if !ValidPassword(strings.Repeat("é", 8)) {
+		t.Fatal("rejected 8-rune UTF-8 password")
 	}
 	if ValidPassword(strings.Repeat("a", 1025)) {
 		t.Fatal("admitted oversized password")

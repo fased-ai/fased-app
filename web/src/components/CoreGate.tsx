@@ -521,11 +521,11 @@ export function CoreGate({ children }: { children: ReactNode }) {
               event.preventDefault();
               setClaimError("");
               const enteredPassword = password;
-              const minLen = needsRemotePasswordOnboarding ? 12 : 6;
+              const minLen = needsRemotePasswordOnboarding ? 8 : 6;
               if (enteredPassword.length < minLen) {
                 setClaimError(
-                  minLen >= 12
-                    ? "Use at least 12 characters for your Owner Password."
+                  minLen >= 8
+                    ? "Use at least 8 characters for your Owner Password."
                     : "Use at least 6 characters for your Owner Password.",
                 );
                 return;
@@ -588,11 +588,11 @@ export function CoreGate({ children }: { children: ReactNode }) {
                 autoFocus
                 autoComplete="new-password"
                 required
-                minLength={needsRemotePasswordOnboarding ? 12 : 6}
+                minLength={needsRemotePasswordOnboarding ? 8 : 6}
                 maxLength={1024}
                 placeholder={
                   needsRemotePasswordOnboarding
-                    ? uiText("At least 12 characters")
+                    ? uiText("At least 8 characters")
                     : uiText("At least 6 characters")
                 }
                 value={password}
@@ -1067,11 +1067,13 @@ export function CoreGate({ children }: { children: ReactNode }) {
             </div>
           </form>
         )}
-        {core.mode !== "loading" &&
+        {native &&
+          core.mode !== "loading" &&
           !minimalLocalGate &&
           !autoEnteringLocal &&
-          (!core.localAccess || (native && core.mode === "error")) && (
-            <RemoteConnection expanded={native && core.mode === "error"} />
+          !needsFirstRunPassword &&
+          !passkeyPrompt && (
+            <RemoteConnection expanded={core.mode === "error"} />
           )}
       </section>
     </main>

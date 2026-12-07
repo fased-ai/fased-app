@@ -421,11 +421,11 @@ New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
 try {
   $WizardLocal = ($InstallProfile -eq 'local') -and ($DevelopmentOnly -eq '0') -and ([string]::IsNullOrWhiteSpace($env:CI)) -and ([string]::IsNullOrWhiteSpace($env:GITHUB_ACTIONS))
   if ($WizardLocal) {
+    $VerPad = ('v' + $EntryVersion).PadLeft(14)
     Write-Host ''
     Write-Host '+--------------------------------------------------------------+' -ForegroundColor DarkGray
-    Write-Host '|   FASED LOCAL WIZARD                               v' -NoNewline -ForegroundColor Red
-    Write-Host "$EntryVersion   |" -ForegroundColor Gray
-    Write-Host '|   Local Sovereign Setup                              Windows |' -ForegroundColor DarkGray
+    Write-Host '|   FASED LOCAL WIZARD                          ' -NoNewline -ForegroundColor Red
+    Write-Host "$VerPad |" -ForegroundColor Gray
     Write-Host '+--------------------------------------------------------------+' -ForegroundColor DarkGray
     Write-Host ''
   }

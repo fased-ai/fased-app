@@ -19,7 +19,7 @@ import (
 const (
 	ownerProofHeader       = "X-Fased-Signer-Proof"
 	ownerProofTTL          = 90 * time.Second
-	ownerMinPassChars      = 12
+	ownerMinPassChars      = 8
 	ownerMinLocalPassChars = 6
 	ownerMaxPassBytes      = 1024
 	maxOwnerProofs         = 64

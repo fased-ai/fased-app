@@ -1824,6 +1824,8 @@ export const trCopy: Record<string, string> = {
     "Kilit açmayı ve cüzdan korumasını güvenceye almak için bir Sahip Parolası belirleyin.",
   "Set password": "Parolayı ayarla",
   "Use at least 12 characters.": "En az 12 karakter kullanın.",
+  "At least 8 characters": "En az 8 karakter",
+  "Use at least 8 characters.": "En az 8 karakter kullanın.",
   "Use at least 6 characters.": "En az 6 karakter kullanın.",
   "Failed to set owner password.": "Sahip parolası ayarlanamadı.",
   "Owner Password saved.": "Sahip Parolası kaydedildi.",

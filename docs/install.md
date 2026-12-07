@@ -70,7 +70,7 @@ Pass `--keep-public-ssh` (`... | sudo bash -s -- --server --keep-public-ssh`) on
    - **Tailscale domain:** `https://<host>.<tailnet>.ts.net`
    - **SSH over Tailscale:** `ssh <user>@<host>.<tailnet>.ts.net`
    - **One-click `#pair=` URL:** opens your private server session directly.
-4. **Claim your server:** Open the `#pair=` link on your Tailscale-connected device, set a mandatory **Owner Password** (`12+` chars), and add an optional **Passkey**.
+4. **Claim your server:** Open the `#pair=` link on your Tailscale-connected device, set a mandatory **Owner Password** (`8+` chars), and add an optional **Passkey**.
 5. **Pair more devices later:** Approve from **Settings → Connection**, or SSH via Tailscale and run `sudo fased pair`.
 
 ---
