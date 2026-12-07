@@ -24,6 +24,7 @@ import {
   listWalletActivity,
   listWalletClusters,
   listWallets,
+  listWatchedWallets,
   lockSignerVault,
   quoteWalletJupiterSwap,
   type AddressBookEntry,
@@ -40,6 +41,7 @@ import {
   type WalletRole,
   type WalletRPCStatus,
   type WalletSecurityPosture,
+  type WatchedWallet,
 } from "../wallets";
 import {
   listEVMWallets,
@@ -60,12 +62,17 @@ import {
 } from "../components/wallets/useWalletActions";
 import { useWalletStepUp } from "../components/wallets/useWalletStepUp";
 import { VenueAccountsPanel } from "../components/wallets/VenueAccountsPanel";
+import {
+  WalletClusterDetailPanel,
+  type BatchModalTab,
+} from "../components/wallets/WalletClusterDetailPanel";
 import { WalletDetailPanel } from "../components/wallets/WalletDetailPanel";
 import { WalletModals } from "../components/wallets/WalletModals";
 import {
   ALL_WALLETS_ID,
   WalletSidebar,
 } from "../components/wallets/WalletSidebar";
+import { WalletWatchPanel } from "../components/wallets/WalletWatchPanel";
 import {
   formatUsdValue,
   rpcProviderLabel,
@@ -73,11 +80,12 @@ import {
 } from "../components/wallets/wallet-helpers";
 import "../wallets.css";
 
-type WalletSection = "solana" | "evm" | "api";
+type WalletSection = "solana" | "evm" | "api" | "watch";
 
 function sectionFromRoute(route: string): WalletSection {
   if (route === "wallets/evm") return "evm";
   if (route === "wallets/api") return "api";
+  if (route === "wallets/watch") return "watch";
   return "solana";
 }
 
@@ -271,6 +279,7 @@ export function WalletsWorkspace() {
   const [panicOpen, setPanicOpen] = useState(false);
 
   const [clusters, setClusters] = useState<WalletCluster[]>([]);
+  const [watchedWallets, setWatchedWallets] = useState<WatchedWallet[]>([]);
   const [createClusterOpen, setCreateClusterOpen] = useState(false);
   const [clusterRecoveryModal, setClusterRecoveryModal] = useState<{
     open: boolean;
@@ -278,12 +287,20 @@ export function WalletsWorkspace() {
     cluster: WalletCluster | null;
     result?: { archive: unknown; fingerprint: string } | null;
   }>({ open: false, mode: "export", cluster: null, result: null });
-  const [batchOpsOpen, setBatchOpsOpen] = useState(false);
+  const [batchOpsState, setBatchOpsState] = useState<{
+    open: boolean;
+    tab?: BatchModalTab;
+    clusterId?: string;
+  }>({ open: false });
 
   const viewingAll = selectedId === ALL_WALLETS_ID && wallets.length > 0;
-  const selected = viewingAll
-    ? null
-    : (wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null);
+  const selectedCluster = selectedId.startsWith("cluster:")
+    ? (clusters.find((c) => `cluster:${c.id}` === selectedId) ?? null)
+    : null;
+  const selected =
+    viewingAll || selectedCluster
+      ? null
+      : (wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null);
 
   const balanceFetchedRef = useRef<Set<string>>(new Set());
   const balanceInFlightRef = useRef<Set<string>>(new Set());
@@ -327,7 +344,9 @@ export function WalletsWorkspace() {
       if (list.length > 0) {
         const firstActive = list.find((w) => !w.policy.archived) ?? list[0];
         setSelectedId((prev) =>
-          prev === ALL_WALLETS_ID || list.some((w) => w.id === prev)
+          prev === ALL_WALLETS_ID ||
+          prev.startsWith("cluster:") ||
+          list.some((w) => w.id === prev)
             ? prev
             : firstActive.id,
         );
@@ -339,7 +358,8 @@ export function WalletsWorkspace() {
         listVenueAccounts(core),
         listWalletClusters(core),
         listEVMWallets(core),
-      ]).then(([abRes, venRes, cluRes, evmRes]) => {
+        listWatchedWallets(core),
+      ]).then(([abRes, venRes, cluRes, evmRes, watchRes]) => {
         if (abRes.status === "fulfilled") {
           setAddressBook(abRes.value.entries ?? []);
         }
@@ -357,6 +377,9 @@ export function WalletsWorkspace() {
           if (typeof evmRes.value.rawKeyExportAllowed === "boolean") {
             setEvmRawKeyExportAllowed(evmRes.value.rawKeyExportAllowed);
           }
+        }
+        if (watchRes.status === "fulfilled") {
+          setWatchedWallets(watchRes.value.items ?? []);
         }
       });
       return list;
@@ -596,7 +619,7 @@ export function WalletsWorkspace() {
     return Number.isFinite(val) ? sum + val : sum;
   }, 0);
   const hasThreeCols = Boolean(
-    walletSection === "solana" && selected && !viewingAll,
+    walletSection === "solana" && selected && !viewingAll && !selectedCluster,
   );
   const hlAccounts = venueAccounts.filter((a) => a.venue === "hyperliquid");
   const vaultLocked = Boolean(vaultLockStatus?.locked);
@@ -622,6 +645,7 @@ export function WalletsWorkspace() {
                   { id: "solana", label: t("Solana") },
                   { id: "evm", label: t("EVM") },
                   { id: "api", label: t("API Wallets") },
+                  { id: "watch", label: t("Watch") },
                 ] as const
               ).map((item) => (
                 <button
@@ -638,6 +662,9 @@ export function WalletsWorkspace() {
                   )}
                   {item.id === "api" && hlAccounts.length > 0 && (
                     <span className="f-tab-count">{hlAccounts.length}</span>
+                  )}
+                  {item.id === "watch" && watchedWallets.length > 0 && (
+                    <span className="f-tab-count">{watchedWallets.length}</span>
                   )}
                 </button>
               ))}
@@ -698,7 +725,9 @@ export function WalletsWorkspace() {
                 disabled={busy}
                 title={t("Batch Ops & Rent Reclaim")}
                 aria-label={t("Batch Ops & Rent Reclaim")}
-                onClick={() => setBatchOpsOpen(true)}
+                onClick={() =>
+                  setBatchOpsState({ open: true, tab: "disperse" })
+                }
               >
                 <Layers size={14} aria-hidden="true" />
               </button>
@@ -778,7 +807,19 @@ export function WalletsWorkspace() {
             </div>
           )}
 
-          {walletSection === "api" ? (
+          {walletSection === "watch" ? (
+            <section className="wt-wmain" aria-label={t("Watch")}>
+              <WalletWatchPanel
+                core={core}
+                items={watchedWallets}
+                busy={busy}
+                t={t}
+                onChanged={setWatchedWallets}
+                onError={setError}
+                onNotice={setNotice}
+              />
+            </section>
+          ) : walletSection === "api" ? (
             <section className="wt-wmain" aria-label={t("API Wallets")}>
               <VenueAccountsPanel
                 core={core}
@@ -871,6 +912,39 @@ export function WalletsWorkspace() {
                     }
                   />
                 </section>
+              ) : selectedCluster ? (
+                <WalletClusterDetailPanel
+                  cluster={selectedCluster}
+                  wallets={wallets}
+                  balances={balances}
+                  vaultLocked={vaultLocked}
+                  busy={busy}
+                  t={t}
+                  onSelectWallet={(id) => {
+                    setSelectedId(id);
+                    setActiveTab("tokens");
+                  }}
+                  onDeriveWallet={() =>
+                    void actions.handleDeriveClusterWallet(selectedCluster)
+                  }
+                  onOpenBackup={() =>
+                    setClusterRecoveryModal({
+                      open: true,
+                      mode: "export",
+                      cluster: selectedCluster,
+                    })
+                  }
+                  onToggleFreeze={() =>
+                    void actions.handleToggleClusterFreeze(selectedCluster)
+                  }
+                  onOpenBatchTab={(tab) =>
+                    setBatchOpsState({
+                      open: true,
+                      tab,
+                      clusterId: selectedCluster.id,
+                    })
+                  }
+                />
               ) : !selected ? (
                 <section className="wt-wmain" aria-label={t("Selected wallet")}>
                   <div className="wt-wpanel wt-wempty-hero">
@@ -1088,6 +1162,7 @@ export function WalletsWorkspace() {
         <WalletModals
           core={core}
           wallets={wallets}
+          evmWallets={evmWallets}
           clusters={clusters}
           selected={selected}
           selBalance={selBalance}
@@ -1125,8 +1200,12 @@ export function WalletsWorkspace() {
           setCreateClusterOpen={setCreateClusterOpen}
           clusterRecoveryModal={clusterRecoveryModal}
           setClusterRecoveryModal={setClusterRecoveryModal}
-          batchOpsOpen={batchOpsOpen}
-          setBatchOpsOpen={setBatchOpsOpen}
+          batchOpsOpen={batchOpsState.open}
+          batchOpsTab={batchOpsState.tab}
+          batchOpsClusterId={batchOpsState.clusterId}
+          setBatchOpsOpen={(v) =>
+            setBatchOpsState((prev) => ({ ...prev, open: v }))
+          }
           pendingLoosen={actions.pendingLoosen}
           setPendingLoosen={actions.setPendingLoosen}
           stepUp={stepUp}

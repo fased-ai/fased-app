@@ -1,0 +1,893 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
+)
+
+const rocketxQuotationURL = "https://api.rocketx.exchange/v1/quotation"
+
+// SolanaBridgeQuoteRequest asks for a cross-chain bridge quote from a Solana wallet.
+type SolanaBridgeQuoteRequest struct {
+	SourceWalletID     string `json:"sourceWalletId,omitempty"`
+	SourceAsset        string `json:"sourceAsset"` // SOL | USDC
+	AmountHuman        string `json:"amountHuman"`
+	DestinationChain   string `json:"destinationChain"`   // arbitrum | base | ethereum | optimism | polygon | hypercore | hyperevm
+	DestinationAddress string `json:"destinationAddress"` // 0x...
+	Provider           string `json:"provider,omitempty"` // relay | lifi
+}
+
+// SolanaBridgeQuoteResponse returns cross-chain bridge routing metadata and solver deposit target.
+type SolanaBridgeQuoteResponse struct {
+	Provider           string  `json:"provider"`
+	SourceChain        string  `json:"sourceChain"`
+	SourceAsset        string  `json:"sourceAsset"`
+	AmountHuman        string  `json:"amountHuman"`
+	DestinationChain   string  `json:"destinationChain"`
+	DestinationAddress string  `json:"destinationAddress"`
+	DepositAddress     string  `json:"depositAddress,omitempty"`
+	DepositReady       bool    `json:"depositReady"`
+	ReceiveAmount      string  `json:"receiveAmount"`
+	ReceiveSymbol      string  `json:"receiveSymbol"`
+	BridgeFeeUSD       float64 `json:"bridgeFeeUsd"`
+	GasFeeUSD          float64 `json:"gasFeeUsd"`
+	PlatformFeeBps     int     `json:"platformFeeBps"`
+	PlatformFeePct     string  `json:"platformFeePct"`
+	ETASeconds         int     `json:"etaSeconds"`
+	RouteSummary       string  `json:"routeSummary"`
+	Estimated          bool    `json:"estimated,omitempty"`
+	Fixture            bool    `json:"fixture,omitempty"`
+	Warning            string  `json:"warning,omitempty"`
+}
+
+// SolanaBridgePrepareRequest prepares a signer-verified bridge deposit review.
+type SolanaBridgePrepareRequest struct {
+	SourceWalletID     string `json:"sourceWalletId"`
+	SourceAsset        string `json:"sourceAsset"`
+	AmountHuman        string `json:"amountHuman"`
+	DestinationChain   string `json:"destinationChain"`
+	DestinationAddress string `json:"destinationAddress"`
+	DepositAddress     string `json:"depositAddress"`
+	Provider           string `json:"provider,omitempty"`
+}
+
+// PrivateSendQuoteRequest quotes a Solflare PAL / RocketX unlinkable transfer from Solana.
+type PrivateSendQuoteRequest struct {
+	SourceWalletID   string `json:"sourceWalletId,omitempty"`
+	Asset            string `json:"asset"` // SOL | USDC
+	AmountHuman      string `json:"amountHuman"`
+	RecipientAddress string `json:"recipientAddress"`
+	Provider         string `json:"provider,omitempty"` // rocketx | houdini
+}
+
+// PrivateSendQuoteResponse describes a PAL private-send route and solver deposit instruction.
+type PrivateSendQuoteResponse struct {
+	Provider          string  `json:"provider"`
+	Layer             string  `json:"layer"`
+	Asset             string  `json:"asset"`
+	AmountHuman       string  `json:"amountHuman"`
+	RecipientAddress  string  `json:"recipientAddress"`
+	DepositAddress    string  `json:"depositAddress,omitempty"`
+	DepositReady      bool    `json:"depositReady"`
+	ReceiveAmount     string  `json:"receiveAmount"`
+	ProviderFeeUSD    float64 `json:"providerFeeUsd"`
+	NetworkFeeUSD     float64 `json:"networkFeeUsd"`
+	PlatformFeeBps    int     `json:"platformFeeBps"`
+	ETASeconds        int     `json:"etaSeconds"`
+	RouteSummary      string  `json:"routeSummary"`
+	PrivacyDisclosure string  `json:"privacyDisclosure"`
+	NeedsAPIKey       bool    `json:"needsApiKey,omitempty"`
+	Estimated         bool    `json:"estimated,omitempty"`
+	Fixture           bool    `json:"fixture,omitempty"`
+	Warning           string  `json:"warning,omitempty"`
+}
+
+// PrivateSendPrepareRequest prepares a signer-verified PAL private send review.
+type PrivateSendPrepareRequest struct {
+	SourceWalletID   string `json:"sourceWalletId"`
+	Asset            string `json:"asset"`
+	AmountHuman      string `json:"amountHuman"`
+	RecipientAddress string `json:"recipientAddress"`
+	DepositAddress   string `json:"depositAddress"`
+	Provider         string `json:"provider,omitempty"`
+}
+
+type bridgeChainTarget struct {
+	Slug          string
+	Label         string
+	RelayChainID  int
+	LifiChainKey  string
+	LifiToToken   string
+	RelayToToken  string
+	ReceiveSymbol string
+}
+
+var supportedSolanaBridgeChains = map[string]bridgeChainTarget{
+	"arbitrum": {
+		Slug:          "arbitrum",
+		Label:         "Arbitrum",
+		RelayChainID:  42161,
+		LifiChainKey:  "ARB",
+		LifiToToken:   arbitrumUSDCAddress,
+		RelayToToken:  arbitrumUSDCAddress,
+		ReceiveSymbol: "USDC",
+	},
+	"base": {
+		Slug:          "base",
+		Label:         "Base",
+		RelayChainID:  8453,
+		LifiChainKey:  "BASE",
+		LifiToToken:   "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+		RelayToToken:  "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+		ReceiveSymbol: "USDC",
+	},
+	"ethereum": {
+		Slug:          "ethereum",
+		Label:         "Ethereum",
+		RelayChainID:  1,
+		LifiChainKey:  "ETH",
+		LifiToToken:   "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+		RelayToToken:  "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+		ReceiveSymbol: "USDC",
+	},
+	"optimism": {
+		Slug:          "optimism",
+		Label:         "Optimism",
+		RelayChainID:  10,
+		LifiChainKey:  "OPT",
+		LifiToToken:   "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+		RelayToToken:  "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+		ReceiveSymbol: "USDC",
+	},
+	"polygon": {
+		Slug:          "polygon",
+		Label:         "Polygon",
+		RelayChainID:  137,
+		LifiChainKey:  "POL",
+		LifiToToken:   "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+		RelayToToken:  "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+		ReceiveSymbol: "USDC",
+	},
+	"hypercore": {
+		Slug:          "hypercore",
+		Label:         "Hyperliquid Core",
+		RelayChainID:  1337,
+		LifiChainKey:  "ARB",
+		LifiToToken:   arbitrumUSDCAddress,
+		RelayToToken:  evmNativeZeroAddr,
+		ReceiveSymbol: "USDC",
+	},
+	"hyperevm": {
+		Slug:          "hyperevm",
+		Label:         "HyperEVM",
+		RelayChainID:  999,
+		LifiChainKey:  "ARB",
+		LifiToToken:   arbitrumUSDCAddress,
+		RelayToToken:  evmNativeZeroAddr,
+		ReceiveSymbol: "USDC",
+	},
+}
+
+func resolveBridgeChainTarget(raw string) (bridgeChainTarget, bool) {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	if key == "" {
+		key = "arbitrum"
+	}
+	t, ok := supportedSolanaBridgeChains[key]
+	return t, ok
+}
+
+func (s *Store) resolveSolanaBridgeWalletAndCluster(ctx context.Context, walletID string) (pubkey, cluster string) {
+	pubkey = "11111111111111111111111111111111"
+	cluster = "mainnet-beta"
+	if s == nil {
+		return pubkey, cluster
+	}
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return pubkey, cluster
+	}
+	if wid := strings.TrimSpace(walletID); wid != "" {
+		if w, wErr := svc.GetWallet(ctx, wid); wErr == nil {
+			if w.PublicKey != "" {
+				pubkey = w.PublicKey
+			}
+			if strings.TrimSpace(w.RPC.Cluster) != "" {
+				cluster = w.RPC.Cluster
+			}
+			return pubkey, cluster
+		}
+	}
+	if wallets, lErr := svc.ListWallets(ctx); lErr == nil {
+		for _, w := range wallets {
+			if w.Custody == custody.CustodyNativeSigner && w.PublicKey != "" {
+				pubkey = w.PublicKey
+				if strings.TrimSpace(w.RPC.Cluster) != "" {
+					cluster = w.RPC.Cluster
+				}
+				break
+			}
+		}
+	}
+	return pubkey, cluster
+}
+
+func (s *Store) estimateSolanaBridgeInputUSD(ctx context.Context, asset string, amt float64) float64 {
+	if asset != "SOL" {
+		return amt
+	}
+	solPrice := 150.0
+	if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+		if pm := eng.FetchPrices(ctx, []string{onchain.SOL}); pm[onchain.SOL].USDPrice > 0 {
+			solPrice = pm[onchain.SOL].USDPrice
+		}
+	}
+	return amt * solPrice
+}
+
+func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequest) (SolanaBridgeQuoteResponse, error) {
+	asset := strings.ToUpper(strings.TrimSpace(req.SourceAsset))
+	if asset != "USDC" && asset != "SOL" {
+		return SolanaBridgeQuoteResponse{}, errors.New("sourceAsset must be USDC or SOL")
+	}
+	amt, err := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
+	if err != nil || amt <= 0 {
+		return SolanaBridgeQuoteResponse{}, errors.New("amountHuman must be positive")
+	}
+	target, ok := resolveBridgeChainTarget(req.DestinationChain)
+	if !ok {
+		return SolanaBridgeQuoteResponse{}, errors.New("destinationChain must be arbitrum, base, ethereum, optimism, polygon, hypercore, or hyperevm")
+	}
+	destAddr, err := venuecrypto.ValidateEthereumAddress(req.DestinationAddress)
+	if err != nil {
+		return SolanaBridgeQuoteResponse{}, errors.New("valid 0x destinationAddress required")
+	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider != "lifi" {
+		provider = "relay"
+	}
+
+	usdEstimate := s.estimateSolanaBridgeInputUSD(ctx, asset, amt)
+	if usdEstimate < 5.0 {
+		return SolanaBridgeQuoteResponse{}, errors.New("minimum bridge amount is $5.00 USD equivalent")
+	}
+
+	solanaUser, cluster := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
+	feeSpec := onchain.EffectiveSolanaPlatformFee(cluster, onchain.SOL, onchain.USDC, onchain.Token, onchain.Token, "")
+	platformFeeUSD := usdEstimate * float64(feeSpec.FeeBps) / 10_000.0
+	feePct := "0%"
+	if feeSpec.FeeBps > 0 {
+		feePct = fmt.Sprintf("%.2f%%", float64(feeSpec.FeeBps)/100.0)
+	}
+
+	if s.providerFixture {
+		bridgeFee := usdEstimate * 0.0012
+		if bridgeFee < 0.25 {
+			bridgeFee = 0.25
+		}
+		gasFee := 0.02
+		receive := usdEstimate - bridgeFee - gasFee - platformFeeUSD
+		if receive < 0 {
+			receive = 0
+		}
+		return SolanaBridgeQuoteResponse{
+			Provider:           provider,
+			SourceChain:        "solana",
+			SourceAsset:        asset,
+			AmountHuman:        strings.TrimSpace(req.AmountHuman),
+			DestinationChain:   target.Slug,
+			DestinationAddress: destAddr,
+			DepositAddress:     "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+			DepositReady:       true,
+			ReceiveAmount:      fmt.Sprintf("%.2f", receive),
+			ReceiveSymbol:      target.ReceiveSymbol,
+			BridgeFeeUSD:       bridgeFee,
+			GasFeeUSD:          gasFee,
+			PlatformFeeBps:     int(feeSpec.FeeBps),
+			PlatformFeePct:     feePct,
+			ETASeconds:         22,
+			RouteSummary:       fmt.Sprintf("Solana %s -> %s Solver -> %s %s", asset, strings.ToUpper(provider), target.Label, target.ReceiveSymbol),
+			Fixture:            true,
+		}, nil
+	}
+
+	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
+	inCurrency := onchain.USDC
+	inAmountRaw := strconv.FormatInt(int64(amt*1_000_000), 10)
+	if asset == "SOL" {
+		inCurrency = onchain.SOL
+		inAmountRaw = strconv.FormatInt(int64(amt*1_000_000_000), 10)
+	}
+
+	if provider == "lifi" {
+		q := url.Values{}
+		q.Set("fromChain", "SOL")
+		q.Set("toChain", target.LifiChainKey)
+		q.Set("fromToken", inCurrency)
+		q.Set("toToken", target.LifiToToken)
+		q.Set("fromAmount", inAmountRaw)
+		q.Set("fromAddress", solanaUser)
+		q.Set("toAddress", destAddr)
+		lReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, lifiBridgeQuoteURL+"?"+q.Encode(), nil)
+		lReq.Header.Set("Accept", "application/json")
+		if resp, rErr := client.Do(lReq); rErr == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var parsed struct {
+					Estimate struct {
+						ToAmount          string `json:"toAmount"`
+						ExecutionDuration int    `json:"executionDuration"`
+						FeeCosts          []struct {
+							AmountUSD string `json:"amountUSD"`
+						} `json:"feeCosts"`
+						GasCosts []struct {
+							AmountUSD string `json:"amountUSD"`
+						} `json:"gasCosts"`
+					} `json:"estimate"`
+					TransactionRequest struct {
+						To string `json:"to"`
+					} `json:"transactionRequest"`
+				}
+				if json.Unmarshal(raw, &parsed) == nil && strings.TrimSpace(parsed.Estimate.ToAmount) != "" {
+					toRaw, _ := strconv.ParseFloat(strings.TrimSpace(parsed.Estimate.ToAmount), 64)
+					receiveUSDC := toRaw / 1_000_000.0
+					var bf, gf float64
+					for _, fc := range parsed.Estimate.FeeCosts {
+						v, _ := strconv.ParseFloat(fc.AmountUSD, 64)
+						bf += v
+					}
+					for _, gc := range parsed.Estimate.GasCosts {
+						v, _ := strconv.ParseFloat(gc.AmountUSD, 64)
+						gf += v
+					}
+					eta := parsed.Estimate.ExecutionDuration
+					if eta <= 0 {
+						eta = 35
+					}
+					depAddr := ""
+					if clean, _, vErr := custody.ValidateSolanaPublicAddress(strings.TrimSpace(parsed.TransactionRequest.To)); vErr == nil {
+						depAddr = clean
+						recordVerifiedBridgeDeposit(solanaUser, asset, target.Slug+":"+destAddr, depAddr)
+					}
+					return SolanaBridgeQuoteResponse{
+						Provider:           "lifi",
+						SourceChain:        "solana",
+						SourceAsset:        asset,
+						AmountHuman:        strings.TrimSpace(req.AmountHuman),
+						DestinationChain:   target.Slug,
+						DestinationAddress: destAddr,
+						DepositAddress:     depAddr,
+						DepositReady:       depAddr != "",
+						ReceiveAmount:      fmt.Sprintf("%.2f", receiveUSDC),
+						ReceiveSymbol:      target.ReceiveSymbol,
+						BridgeFeeUSD:       bf,
+						GasFeeUSD:          gf,
+						PlatformFeeBps:     int(feeSpec.FeeBps),
+						PlatformFeePct:     feePct,
+						ETASeconds:         eta,
+						RouteSummary:       fmt.Sprintf("Solana %s -> LI.FI Solver -> %s %s", asset, target.Label, target.ReceiveSymbol),
+					}, nil
+				}
+			}
+		}
+	} else {
+		payload, _ := json.Marshal(map[string]any{
+			"user":                solanaUser,
+			"recipient":           destAddr,
+			"originChainId":       792703809,
+			"destinationChainId":  target.RelayChainID,
+			"originCurrency":      inCurrency,
+			"destinationCurrency": target.RelayToToken,
+			"amount":              inAmountRaw,
+			"tradeType":           "EXACT_INPUT",
+		})
+		hReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, relayBridgeQuoteURL, bytes.NewReader(payload))
+		hReq.Header.Set("Content-Type", "application/json")
+		hReq.Header.Set("Accept", "application/json")
+		if resp, rErr := client.Do(hReq); rErr == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var parsed struct {
+					Details struct {
+						CurrencyOut struct {
+							AmountFormatted string `json:"amountFormatted"`
+							AmountUSD       string `json:"amountUsd"`
+						} `json:"currencyOut"`
+						TimeEstimate int `json:"timeEstimate"`
+					} `json:"details"`
+					Fees struct {
+						Gas struct {
+							AmountUSD string `json:"amountUsd"`
+						} `json:"gas"`
+						Relayer struct {
+							AmountUSD string `json:"amountUsd"`
+						} `json:"relayer"`
+					} `json:"fees"`
+					Steps []struct {
+						DepositAddress string `json:"depositAddress"`
+						Items          []struct {
+							Data struct {
+								To string `json:"to"`
+							} `json:"data"`
+						} `json:"items"`
+					} `json:"steps"`
+				}
+				if json.Unmarshal(raw, &parsed) == nil {
+					recStr := strings.TrimSpace(parsed.Details.CurrencyOut.AmountFormatted)
+					if recStr == "" {
+						recStr = strings.TrimSpace(parsed.Details.CurrencyOut.AmountUSD)
+					}
+					if recStr != "" {
+						gasUSD, _ := strconv.ParseFloat(parsed.Fees.Gas.AmountUSD, 64)
+						relUSD, _ := strconv.ParseFloat(parsed.Fees.Relayer.AmountUSD, 64)
+						eta := parsed.Details.TimeEstimate
+						if eta <= 0 {
+							eta = 24
+						}
+						depAddr := ""
+						for _, st := range parsed.Steps {
+							candidate := strings.TrimSpace(st.DepositAddress)
+							if candidate == "" && len(st.Items) > 0 {
+								candidate = strings.TrimSpace(st.Items[0].Data.To)
+							}
+							if clean, _, vErr := custody.ValidateSolanaPublicAddress(candidate); vErr == nil {
+								depAddr = clean
+								recordVerifiedBridgeDeposit(solanaUser, asset, target.Slug+":"+destAddr, depAddr)
+								break
+							}
+						}
+						return SolanaBridgeQuoteResponse{
+							Provider:           "relay",
+							SourceChain:        "solana",
+							SourceAsset:        asset,
+							AmountHuman:        strings.TrimSpace(req.AmountHuman),
+							DestinationChain:   target.Slug,
+							DestinationAddress: destAddr,
+							DepositAddress:     depAddr,
+							DepositReady:       depAddr != "",
+							ReceiveAmount:      recStr,
+							ReceiveSymbol:      target.ReceiveSymbol,
+							BridgeFeeUSD:       relUSD,
+							GasFeeUSD:          gasUSD,
+							PlatformFeeBps:     int(feeSpec.FeeBps),
+							PlatformFeePct:     feePct,
+							ETASeconds:         eta,
+							RouteSummary:       fmt.Sprintf("Solana %s -> Relay Solver -> %s %s", asset, target.Label, target.ReceiveSymbol),
+						}, nil
+					}
+				}
+			}
+		}
+	}
+
+	bridgeFee := usdEstimate * 0.0012
+	if bridgeFee < 0.25 {
+		bridgeFee = 0.25
+	}
+	return SolanaBridgeQuoteResponse{
+		Provider:           provider,
+		SourceChain:        "solana",
+		SourceAsset:        asset,
+		AmountHuman:        strings.TrimSpace(req.AmountHuman),
+		DestinationChain:   target.Slug,
+		DestinationAddress: destAddr,
+		DepositReady:       false,
+		ReceiveAmount:      fmt.Sprintf("%.2f", usdEstimate-bridgeFee-0.02-platformFeeUSD),
+		ReceiveSymbol:      target.ReceiveSymbol,
+		BridgeFeeUSD:       bridgeFee,
+		GasFeeUSD:          0.02,
+		PlatformFeeBps:     int(feeSpec.FeeBps),
+		PlatformFeePct:     feePct,
+		ETASeconds:         24,
+		RouteSummary:       fmt.Sprintf("Solana %s -> %s -> %s %s (estimated)", asset, strings.ToUpper(provider), target.Label, target.ReceiveSymbol),
+		Estimated:          true,
+		Warning:            fmt.Sprintf("Live %s bridge quote unavailable; showing unverified estimate only", strings.ToUpper(provider)),
+	}, nil
+}
+
+func (s *Store) PrepareSolanaBridge(ctx context.Context, req SolanaBridgePrepareRequest) (custody.WalletReview, error) {
+	if s.isGlobalKillActive(ctx) {
+		return custody.WalletReview{}, errGlobalKillSwitchActive
+	}
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return custody.WalletReview{}, errors.New("custody signer unavailable")
+	}
+	wid := strings.TrimSpace(req.SourceWalletID)
+	if wid == "" {
+		return custody.WalletReview{}, errors.New("sourceWalletId required")
+	}
+	if err := s.checkMainnetCustodyAllowed(ctx, svc, wid); err != nil {
+		return custody.WalletReview{}, err
+	}
+	w, err := svc.GetWallet(ctx, wid)
+	if err != nil {
+		return custody.WalletReview{}, err
+	}
+	if w.Role == custody.RoleVault {
+		return custody.WalletReview{}, fmt.Errorf("%w: vault wallets cannot initiate unallowlisted bridge deposits", custody.ErrRoleDenied)
+	}
+	target, ok := resolveBridgeChainTarget(req.DestinationChain)
+	if !ok {
+		return custody.WalletReview{}, errors.New("invalid destinationChain")
+	}
+	destEVM, err := venuecrypto.ValidateEthereumAddress(req.DestinationAddress)
+	if err != nil {
+		return custody.WalletReview{}, errors.New("valid 0x destinationAddress required")
+	}
+	depAddr, _, err := custody.ValidateSolanaPublicAddress(req.DepositAddress)
+	if err != nil {
+		return custody.WalletReview{}, errors.New("valid Solana solver depositAddress required from bridge quote")
+	}
+	asset := strings.ToUpper(strings.TrimSpace(req.SourceAsset))
+	amtStr := strings.TrimSpace(req.AmountHuman)
+	if amtStr == "" {
+		return custody.WalletReview{}, errors.New("amountHuman required")
+	}
+	if !s.providerFixture {
+		if !hasVerifiedBridgeDeposit(w.PublicKey, asset, target.Slug+":"+destEVM, depAddr) {
+			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server quote for this wallet and destination", custody.ErrPolicyDenied)
+		}
+	}
+
+	prep := custody.PrepareReviewRequest{
+		WalletID:           wid,
+		Destination:        depAddr,
+		AmountHuman:        amtStr,
+		AllowBridgeDeposit: true,
+	}
+	switch asset {
+	case "SOL":
+		prep.Operation = "solana.nativeTransfer"
+	case "USDC":
+		prep.Operation = "solana.splTransferChecked"
+		prep.Mint = onchain.USDC
+		prep.Decimals = 6
+		prep.CreateDestATA = true
+	default:
+		return custody.WalletReview{}, errors.New("sourceAsset must be SOL or USDC")
+	}
+	return svc.PrepareReview(ctx, prep)
+}
+
+var (
+	verifiedPrivateSendMu sync.Mutex
+	verifiedPrivateSends  = map[string]time.Time{}
+)
+
+func privateSendKey(sourcePubkey, asset, recipient, deposit string) string {
+	return strings.TrimSpace(sourcePubkey) + "|" + strings.ToUpper(strings.TrimSpace(asset)) + "|" + strings.TrimSpace(recipient) + "|" + strings.TrimSpace(deposit)
+}
+
+func recordVerifiedPrivateSendDeposit(sourcePubkey, asset, recipient, deposit string) {
+	if strings.TrimSpace(sourcePubkey) == "" || strings.TrimSpace(deposit) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	verifiedPrivateSendMu.Lock()
+	defer verifiedPrivateSendMu.Unlock()
+	for k, exp := range verifiedPrivateSends {
+		if now.After(exp) {
+			delete(verifiedPrivateSends, k)
+		}
+	}
+	verifiedPrivateSends[privateSendKey(sourcePubkey, asset, recipient, deposit)] = now.Add(5 * time.Minute)
+}
+
+func hasVerifiedPrivateSendDeposit(sourcePubkey, asset, recipient, deposit string) bool {
+	now := time.Now().UTC()
+	key := privateSendKey(sourcePubkey, asset, recipient, deposit)
+	verifiedPrivateSendMu.Lock()
+	defer verifiedPrivateSendMu.Unlock()
+	exp, ok := verifiedPrivateSends[key]
+	if !ok {
+		return false
+	}
+	if now.After(exp) {
+		delete(verifiedPrivateSends, key)
+		return false
+	}
+	return true
+}
+
+func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteRequest) (PrivateSendQuoteResponse, error) {
+	asset := strings.ToUpper(strings.TrimSpace(req.Asset))
+	if asset != "SOL" && asset != "USDC" {
+		return PrivateSendQuoteResponse{}, errors.New("asset must be SOL or USDC")
+	}
+	amt, err := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
+	if err != nil || amt <= 0 {
+		return PrivateSendQuoteResponse{}, errors.New("amountHuman must be positive")
+	}
+	recipient, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.RecipientAddress))
+	if err != nil {
+		return PrivateSendQuoteResponse{}, errors.New("valid Solana recipientAddress required")
+	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider != "houdini" {
+		provider = "rocketx"
+	}
+
+	if qDec, qErr := s.CheckServiceQuota(ctx, "rocketx"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
+		return PrivateSendQuoteResponse{}, errors.New("RocketX PAL quota exceeded: " + qDec.Reason)
+	}
+	_, _ = s.RecordServiceUsageWithSource(ctx, "rocketx", "private-send", 0, 1)
+
+	usdEstimate := s.estimateSolanaBridgeInputUSD(ctx, asset, amt)
+	if usdEstimate < 5.0 {
+		return PrivateSendQuoteResponse{}, errors.New("minimum Private Send amount is $5.00 USD equivalent")
+	}
+
+	providerFee := usdEstimate * 0.0045
+	if providerFee < 0.25 {
+		providerFee = 0.25
+	}
+	netFee := 0.01
+	estOut := amt * (1 - providerFee/usdEstimate)
+	if estOut < 0 {
+		estOut = 0
+	}
+	disclosure := "Routes through RocketX PAL to break the direct on-chain link between sender and recipient. Amount and token remain visible on-chain."
+
+	if s.providerFixture {
+		solanaUser, _ := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
+		fixtureDeposit := "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp"
+		recordVerifiedPrivateSendDeposit(solanaUser, asset, recipient, fixtureDeposit)
+		return PrivateSendQuoteResponse{
+			Provider:          provider,
+			Layer:             "PAL",
+			Asset:             asset,
+			AmountHuman:       strings.TrimSpace(req.AmountHuman),
+			RecipientAddress:  recipient,
+			DepositAddress:    fixtureDeposit,
+			DepositReady:      true,
+			ReceiveAmount:     fmt.Sprintf("%.6g", estOut),
+			ProviderFeeUSD:    providerFee,
+			NetworkFeeUSD:     netFee,
+			PlatformFeeBps:    0,
+			ETASeconds:        120,
+			RouteSummary:      fmt.Sprintf("Solana %s -> %s PAL -> Solana %s", asset, strings.ToUpper(provider), asset),
+			PrivacyDisclosure: disclosure,
+			Fixture:           true,
+		}, nil
+	}
+
+	apiKey := strings.TrimSpace(os.Getenv("FASED_ROCKETX_API_KEY"))
+	if apiKey != "" && provider == "rocketx" {
+		fromToken := "SOL"
+		toToken := "SOL"
+		if asset == "USDC" {
+			fromToken = onchain.USDC
+			toToken = onchain.USDC
+		}
+		q := url.Values{}
+		q.Set("fromToken", fromToken)
+		q.Set("toToken", toToken)
+		q.Set("fromNetwork", "solana")
+		q.Set("toNetwork", "solana")
+		q.Set("amount", strings.TrimSpace(req.AmountHuman))
+		q.Set("slippage", "1")
+		client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
+		hReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rocketxQuotationURL+"?"+q.Encode(), nil)
+		hReq.Header.Set("Accept", "application/json")
+		hReq.Header.Set("x-api-key", apiKey)
+		if resp, rErr := client.Do(hReq); rErr == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var parsed struct {
+					Quotes []struct {
+						ToAmount       float64 `json:"toAmount"`
+						DepositAddress string  `json:"depositAddress"`
+						EstTimeSeconds int     `json:"estTimeInSeconds"`
+						ExchangeInfo   struct {
+							Title string `json:"title"`
+						} `json:"exchangeInfo"`
+					} `json:"quotes"`
+				}
+				if json.Unmarshal(raw, &parsed) == nil && len(parsed.Quotes) > 0 {
+					best := parsed.Quotes[0]
+					if clean, _, vErr := custody.ValidateSolanaPublicAddress(strings.TrimSpace(best.DepositAddress)); vErr == nil {
+						solanaUser, _ := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
+						recordVerifiedPrivateSendDeposit(solanaUser, asset, recipient, clean)
+						eta := best.EstTimeSeconds
+						if eta <= 0 {
+							eta = 150
+						}
+						return PrivateSendQuoteResponse{
+							Provider:          "rocketx",
+							Layer:             "PAL",
+							Asset:             asset,
+							AmountHuman:       strings.TrimSpace(req.AmountHuman),
+							RecipientAddress:  recipient,
+							DepositAddress:    clean,
+							DepositReady:      true,
+							ReceiveAmount:     fmt.Sprintf("%.6g", best.ToAmount),
+							ProviderFeeUSD:    providerFee,
+							NetworkFeeUSD:     netFee,
+							PlatformFeeBps:    0,
+							ETASeconds:        eta,
+							RouteSummary:      fmt.Sprintf("Solana %s -> RocketX PAL -> Solana %s", asset, asset),
+							PrivacyDisclosure: disclosure,
+						}, nil
+					}
+				}
+			}
+		}
+	}
+
+	warn := "RocketX PAL live deposit quote unavailable; showing estimated privacy route only"
+	if apiKey == "" {
+		warn = "Set FASED_ROCKETX_API_KEY in signer/core environment to issue live RocketX PAL deposit routes; showing estimated route only"
+	}
+	return PrivateSendQuoteResponse{
+		Provider:          provider,
+		Layer:             "PAL",
+		Asset:             asset,
+		AmountHuman:       strings.TrimSpace(req.AmountHuman),
+		RecipientAddress:  recipient,
+		DepositReady:      false,
+		ReceiveAmount:     fmt.Sprintf("%.6g", estOut),
+		ProviderFeeUSD:    providerFee,
+		NetworkFeeUSD:     netFee,
+		PlatformFeeBps:    0,
+		ETASeconds:        150,
+		RouteSummary:      fmt.Sprintf("Solana %s -> %s PAL -> Solana %s (estimated)", asset, strings.ToUpper(provider), asset),
+		PrivacyDisclosure: disclosure,
+		NeedsAPIKey:       apiKey == "",
+		Estimated:         true,
+		Warning:           warn,
+	}, nil
+}
+
+func (s *Store) PreparePrivateSend(ctx context.Context, req PrivateSendPrepareRequest) (custody.WalletReview, error) {
+	if s.isGlobalKillActive(ctx) {
+		return custody.WalletReview{}, errGlobalKillSwitchActive
+	}
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return custody.WalletReview{}, errors.New("custody signer unavailable")
+	}
+	wid := strings.TrimSpace(req.SourceWalletID)
+	if wid == "" {
+		return custody.WalletReview{}, errors.New("sourceWalletId required")
+	}
+	if err := s.checkMainnetCustodyAllowed(ctx, svc, wid); err != nil {
+		return custody.WalletReview{}, err
+	}
+	w, err := svc.GetWallet(ctx, wid)
+	if err != nil {
+		return custody.WalletReview{}, err
+	}
+	if w.Role == custody.RoleVault {
+		return custody.WalletReview{}, fmt.Errorf("%w: vault wallets cannot initiate PAL private transfers", custody.ErrRoleDenied)
+	}
+	recipient, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.RecipientAddress))
+	if err != nil {
+		return custody.WalletReview{}, errors.New("valid Solana recipientAddress required")
+	}
+	depAddr, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.DepositAddress))
+	if err != nil {
+		return custody.WalletReview{}, errors.New("valid PAL depositAddress required from quote")
+	}
+	asset := strings.ToUpper(strings.TrimSpace(req.Asset))
+	amtStr := strings.TrimSpace(req.AmountHuman)
+	if amtStr == "" {
+		return custody.WalletReview{}, errors.New("amountHuman required")
+	}
+	if !s.providerFixture {
+		if !hasVerifiedPrivateSendDeposit(w.PublicKey, asset, recipient, depAddr) {
+			return custody.WalletReview{}, fmt.Errorf("%w: PAL depositAddress was not issued by a fresh server quote for this wallet and recipient", custody.ErrPolicyDenied)
+		}
+	}
+
+	prep := custody.PrepareReviewRequest{
+		WalletID:           wid,
+		Destination:        depAddr,
+		AmountHuman:        amtStr,
+		AllowBridgeDeposit: true,
+	}
+	switch asset {
+	case "SOL":
+		prep.Operation = "solana.nativeTransfer"
+	case "USDC":
+		prep.Operation = "solana.splTransferChecked"
+		prep.Mint = onchain.USDC
+		prep.Decimals = 6
+		prep.CreateDestATA = true
+	default:
+		return custody.WalletReview{}, errors.New("asset must be SOL or USDC")
+	}
+	return svc.PrepareReview(ctx, prep)
+}
+
+func (h *HTTPHandler) handleWalletBridgeAndPrivacyAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
+	ctx := r.Context()
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	switch rel {
+	case "bridge/quote":
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var req SolanaBridgeQuoteRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		q, err := h.store.QuoteSolanaBridge(ctx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, q)
+
+	case "bridge/prepare":
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req SolanaBridgePrepareRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		rev, err := h.store.PrepareSolanaBridge(ctx, req)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"review": rev})
+
+	case "private-send/quote":
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var req PrivateSendQuoteRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		q, err := h.store.QuotePrivateSend(ctx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, q)
+
+	case "private-send/prepare":
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req PrivateSendPrepareRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		rev, err := h.store.PreparePrivateSend(ctx, req)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"review": rev})
+
+	default:
+		writeError(w, 404, "not found")
+	}
+}

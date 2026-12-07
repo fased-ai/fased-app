@@ -92,6 +92,7 @@ type Store struct {
 	solTokensMu                   sync.Mutex
 	solTokensSvc                  *soltokens.Engine
 	pluginsMu                     sync.Mutex
+	watchMu                       sync.Mutex
 	dataPlugins                   *dataPluginsDoc
 	enforceDataPlugins            bool
 	custodyMu                     sync.Mutex

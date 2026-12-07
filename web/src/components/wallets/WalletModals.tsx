@@ -1,7 +1,12 @@
 import type { Dispatch, SetStateAction } from "react";
+import type { EVMWallet } from "../../evm-wallets";
 import {
   checkAddressPoisoning,
+  preparePrivateSend,
+  prepareSolanaBridge,
   prepareWalletReview,
+  quotePrivateSend,
+  quoteSolanaBridge,
   quoteWalletJupiterSwap,
   scanReclaimRent,
   type AddressBookEntry,
@@ -24,6 +29,7 @@ import {
 import { AddressBookModal } from "./AddressBookModal";
 import { BackupModal } from "./BackupModal";
 import { BatchOpsModal } from "./BatchOpsModal";
+import type { BatchModalTab } from "./WalletClusterDetailPanel";
 import { ClusterRecoveryModal } from "./ClusterRecoveryModal";
 import { CreateClusterModal } from "./CreateClusterModal";
 import { CreateWalletModal, type CreateModalTab } from "./CreateWalletModal";
@@ -41,6 +47,7 @@ import type { useWalletStepUp } from "./useWalletStepUp";
 export function WalletModals({
   core,
   wallets,
+  evmWallets = [],
   clusters,
   selected,
   selBalance,
@@ -79,6 +86,8 @@ export function WalletModals({
   clusterRecoveryModal,
   setClusterRecoveryModal,
   batchOpsOpen,
+  batchOpsTab,
+  batchOpsClusterId,
   setBatchOpsOpen,
   pendingLoosen,
   setPendingLoosen,
@@ -103,6 +112,7 @@ export function WalletModals({
 }: {
   core: CoreRequestOnly;
   wallets: SolanaWallet[];
+  evmWallets?: EVMWallet[];
   clusters: WalletCluster[];
   selected: SolanaWallet | null;
   selBalance?: WalletBalanceResult;
@@ -181,6 +191,8 @@ export function WalletModals({
     }>
   >;
   batchOpsOpen: boolean;
+  batchOpsTab?: BatchModalTab;
+  batchOpsClusterId?: string;
   setBatchOpsOpen: (v: boolean) => void;
   pendingLoosen: {
     summaryRows: { label: string; value: string }[];
@@ -326,6 +338,7 @@ export function WalletModals({
         <SendSwapModal
           wallet={selected}
           wallets={wallets}
+          evmWallets={evmWallets}
           addressBook={addressBook}
           balance={selBalance}
           initialMode={sendModal.mode}
@@ -340,6 +353,58 @@ export function WalletModals({
             setError("");
             try {
               const res = await prepareWalletReview(core, selected.id, req);
+              await loadActivity(selected.id);
+              return res.review;
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onQuotePrivateSend={async (req) => {
+            setBusy(true);
+            setError("");
+            try {
+              return await quotePrivateSend(core, {
+                sourceWalletId: selected.id,
+                ...req,
+              });
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onPreparePrivateSend={async (req) => {
+            setBusy(true);
+            setError("");
+            try {
+              const res = await preparePrivateSend(core, {
+                sourceWalletId: selected.id,
+                ...req,
+              });
+              await loadActivity(selected.id);
+              return res.review;
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onQuoteBridge={async (req) => {
+            setBusy(true);
+            setError("");
+            try {
+              return await quoteSolanaBridge(core, {
+                sourceWalletId: selected.id,
+                ...req,
+              });
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onPrepareBridge={async (req) => {
+            setBusy(true);
+            setError("");
+            try {
+              const res = await prepareSolanaBridge(core, {
+                sourceWalletId: selected.id,
+                ...req,
+              });
               await loadActivity(selected.id);
               return res.review;
             } finally {
@@ -477,6 +542,8 @@ export function WalletModals({
           core={core}
           wallets={wallets}
           clusters={clusters}
+          initialTab={batchOpsTab}
+          initialClusterId={batchOpsClusterId}
           busy={busy}
           t={t}
           onRunDisperse={onRunBatchDisperse}
