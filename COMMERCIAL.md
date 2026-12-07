@@ -1,18 +1,13 @@
-# Commercial Terms & Fees
+# Commercial Licensing
 
 Fased App is **Source-Available and Auditable** under the [Fased Source-Available License 1.0](LICENSE) (`Fased AI / Fcode AI`). Personal and internal self-hosted use is free.
 
 > **Software & Protocol Separation:** `Fased AI / Fcode AI` develops Fased App and sets commercial licensing terms. The on-chain `WEN` / `WENSAT` protocol operates independently on Solana with separate protocol economics.
 
-## 1. Pricing & Fees
+## 1. Self-Hosted Access
 
-| Area                                    | Status                           | Terms                                                                                                                                         |
-| :-------------------------------------- | :------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Self-Hosted App**                     | **Available now (`$0`)**         | Free to run on your desktop or Linux VPS across **Mine**, **Wallets**, **Chat & AI Providers**, **Tasks**, and upcoming **Trade** & **News**. |
-| **WEN Mining**                          | **Available now (`0%` app fee)** | Separate on-chain protocol rules and rewards (`docs.wen.network`) with zero extra Fased app fee.                                              |
-| **Live Trading (Solana & Hyperliquid)** | **Coming next**                  | Transparent execution fees will apply on live mainnet **Solana** and **Hyperliquid** trades when live trading launches.                       |
-
-Optional paid tiers or add-ons are not offered yet and will be published here only if and when built.
+- **Self-Hosted App (Free):** Personal and internal self-hosted use on your own computer or Linux VPS is free across **Mine**, **Wallets**, **Chat & AI Providers**, **Tasks**, and upcoming **Trade** & **News**.
+- **WEN Mining:** Follows separate on-chain protocol economics (`docs.wen.network`).
 
 ## 2. Commercial Source-Code License
 
