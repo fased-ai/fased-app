@@ -16,6 +16,11 @@ import {
   Zap,
 } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
+import { saveEventTrigger } from "../../automation";
+import {
+  computeRiskRewardPlan,
+  normalizeRiskRewardPoints,
+} from "./drawing-tools";
 import {
   evaluateLabIndicator,
   type LabScript,
@@ -162,6 +167,9 @@ export function ChartTile({
   onAddPaperOrder,
   onPickPrice,
   onQuickSide,
+  onPrefillBracketOrder,
+  onNotifyBanner,
+  accountEquityUsd = 10000,
   onCloseVenuePosition,
   onReverseVenuePosition,
   onCloseDeskPosition,
@@ -201,6 +209,15 @@ export function ChartTile({
   onAddPaperOrder?: (o: PaperOrderPreview) => void;
   onPickPrice?: (price: number) => void;
   onQuickSide?: (side: "buy" | "sell", price?: number) => void;
+  onPrefillBracketOrder?: (req: {
+    side: "buy" | "sell";
+    entry: number;
+    stop: number;
+    target: number;
+    quantity: number;
+  }) => void;
+  onNotifyBanner?: (msg: string) => void;
+  accountEquityUsd?: number;
   onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onCloseDeskPosition?: (id: string) => void;
@@ -240,6 +257,7 @@ export function ChartTile({
   const [pendingModify, setPendingModify] =
     useState<ChartLineModifyRequest | null>(null);
   const [modifyBusy, setModifyBusy] = useState(false);
+  const [rrRiskPct, setRrRiskPct] = useState(1);
   const [reverseConfirmKey, setReverseConfirmKey] = useState<string | null>(
     null,
   );
@@ -315,6 +333,25 @@ export function ChartTile({
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
   const overlayCount = activeDrawings.length + activeOrders.length;
+  const latestRR = useMemo(() => {
+    for (let i = activeDrawings.length - 1; i >= 0; i--) {
+      const d = activeDrawings[i];
+      if ((d.kind === "long_rr" || d.kind === "short_rr") && d.p2) {
+        const side: "buy" | "sell" = d.kind === "long_rr" ? "buy" : "sell";
+        const pts = normalizeRiskRewardPoints(side, d.p1, d.p2, d.p3);
+        const plan = computeRiskRewardPlan({
+          side,
+          entry: pts.entry,
+          stop: pts.stop,
+          target: pts.target,
+          equityUsd: accountEquityUsd,
+          riskPct: rrRiskPct,
+        });
+        return { drawing: d, side, pts, plan };
+      }
+    }
+    return null;
+  }, [activeDrawings, accountEquityUsd, rrRiskPct]);
   const seriesKey = `${tile.venue}:${tile.symbol}:${tile.interval}:${tile.style}:${tile.pool ?? ""}:${priceMode}:${activeProvider}`;
   const isFootprint = tile.style === "footprint";
 
@@ -1434,7 +1471,12 @@ export function ChartTile({
                     { id: "none", label: "Cursor" },
                     { id: "hline", label: "H-Line" },
                     { id: "trendline", label: "Trendline" },
+                    { id: "channel", label: "Channel" },
                     { id: "fib", label: "Fibonacci" },
+                    { id: "avwap", label: "Anchored VWAP" },
+                    { id: "long_rr", label: "Long R:R" },
+                    { id: "short_rr", label: "Short R:R" },
+                    { id: "alert_line", label: "Price Alert" },
                   ] as const
                 ).map((item) => (
                   <button
@@ -1796,6 +1838,49 @@ export function ChartTile({
           </span>
         )}
       </div>
+
+      {!isFootprint && latestRR && (
+        <div className="trd-rr-bar" data-testid={`chart-rr-bar-${tile.id}`}>
+          <div className="trd-rr-metrics mono">
+            <strong className={latestRR.side === "buy" ? "wt-pos" : "wt-neg"}>
+              {latestRR.side === "buy" ? t("Long") : t("Short")}
+            </strong>
+            <span>{`R:R ${latestRR.plan.rrRatio.toFixed(2)}`}</span>
+            <span>{`SL ${formatMarketPrice(latestRR.pts.stop)}`}</span>
+            <span>{`TP ${formatMarketPrice(latestRR.pts.target)}`}</span>
+            <span>{`Qty ${latestRR.plan.quantity >= 1 ? latestRR.plan.quantity.toFixed(3) : latestRR.plan.quantity.toPrecision(3)}`}</span>
+          </div>
+          <div className="trd-rr-actions">
+            <select
+              aria-label={t("Risk %")}
+              value={rrRiskPct}
+              onChange={(e) => setRrRiskPct(Number(e.target.value) || 1)}
+            >
+              <option value={0.5}>0.5%</option>
+              <option value={1}>1%</option>
+              <option value={2}>2%</option>
+            </select>
+            {onPrefillBracketOrder && (
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid={`chart-rr-apply-${tile.id}`}
+                onClick={() =>
+                  onPrefillBracketOrder({
+                    side: latestRR.side,
+                    entry: latestRR.pts.entry,
+                    stop: latestRR.pts.stop,
+                    target: latestRR.pts.target,
+                    quantity: latestRR.plan.quantity,
+                  })
+                }
+              >
+                {t("Size to ticket")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {!isFootprint && (tileLivePos || tileDeskPos) && (
         <div
@@ -2163,6 +2248,43 @@ export function ChartTile({
                   ...tile,
                   drawings: [...tile.drawings, d].slice(-32),
                 });
+              }
+              if (d.kind === "alert_line") {
+                const isAbove =
+                  latest && Number.isFinite(latest.close)
+                    ? d.p1.price >= latest.close
+                    : true;
+                if (core.mode === "ready") {
+                  void saveEventTrigger(core, {
+                    id: `alert-${d.id}`.slice(0, 64),
+                    name: `${tile.symbol} @ ${d.p1.price}`.slice(0, 64),
+                    kind: "price",
+                    enabled: true,
+                    cooldownSeconds: 300,
+                    condition: {
+                      venue: tile.venue,
+                      symbol: tile.symbol,
+                      interval: tile.interval,
+                      comparator: isAbove ? "cross_above" : "cross_below",
+                      threshold: d.p1.price,
+                    },
+                    action: {
+                      type: "notify",
+                      sendTelegram: true,
+                      severity: "warn",
+                    },
+                  })
+                    .then(() => {
+                      onNotifyBanner?.(
+                        `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
+                      );
+                    })
+                    .catch(() => {});
+                } else {
+                  onNotifyBanner?.(
+                    `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
+                  );
+                }
               }
             }}
             onAddPaperOrder={(o: PaperOrderPreview) => {

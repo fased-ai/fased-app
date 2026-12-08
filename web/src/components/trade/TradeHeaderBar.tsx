@@ -8,6 +8,7 @@ export type TradeSubTab =
 const LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
   { id: "1x1", label: "1×1" },
   { id: "1x2", label: "1×2" },
+  { id: "2x1", label: "2×1" },
   { id: "2x2", label: "2×2" },
 ];
 
@@ -47,6 +48,8 @@ export function TradeHeaderBar({
   subTab,
   layout,
   syncCrosshair,
+  syncSymbol = false,
+  syncInterval = false,
   showEvents,
   feedsActive,
   feedsBusy,
@@ -57,6 +60,8 @@ export function TradeHeaderBar({
   onNavigateTab,
   onSetLayout,
   onToggleCrosshair,
+  onToggleSyncSymbol,
+  onToggleSyncInterval,
   onToggleEvents,
   onToggleFeeds,
   onToggleKill,
@@ -65,6 +70,8 @@ export function TradeHeaderBar({
   subTab: TradeSubTab;
   layout: TradeLayoutMode;
   syncCrosshair: boolean;
+  syncSymbol?: boolean;
+  syncInterval?: boolean;
   showEvents: boolean;
   feedsActive: boolean;
   feedsBusy: boolean;
@@ -75,6 +82,8 @@ export function TradeHeaderBar({
   onNavigateTab: (tab: TradeSubTab) => void;
   onSetLayout: (layout: TradeLayoutMode) => void;
   onToggleCrosshair: () => void;
+  onToggleSyncSymbol?: () => void;
+  onToggleSyncInterval?: () => void;
   onToggleEvents: () => void;
   onToggleFeeds: (enable: boolean) => void;
   onToggleKill: (active: boolean) => void;
@@ -139,6 +148,30 @@ export function TradeHeaderBar({
               <Crosshair size={14} aria-hidden="true" />
             </button>
 
+            {layout !== "1x1" && onToggleSyncSymbol && (
+              <button
+                type="button"
+                className={`trade-mini-btn ${syncSymbol ? "is-selected" : ""}`}
+                aria-label={t("Sync symbol")}
+                aria-pressed={syncSymbol}
+                onClick={onToggleSyncSymbol}
+              >
+                {t("Sym")}
+              </button>
+            )}
+
+            {layout !== "1x1" && onToggleSyncInterval && (
+              <button
+                type="button"
+                className={`trade-mini-btn ${syncInterval ? "is-selected" : ""}`}
+                aria-label={t("Sync interval")}
+                aria-pressed={syncInterval}
+                onClick={onToggleSyncInterval}
+              >
+                {t("TF")}
+              </button>
+            )}
+
             <button
               type="button"
               className={`f-icon-btn ${showEvents ? "is-selected" : ""}`}
@@ -171,7 +204,8 @@ export function TradeHeaderBar({
           <button
             type="button"
             className="wt-btn-rose-sm"
-            disabled={tradeBusy}
+            data-testid="trade-kill-toggle-btn"
+            disabled={tradeBusy || !coreReady}
             onClick={() => onToggleKill(false)}
           >
             <Shield size={13} aria-hidden="true" />
@@ -181,6 +215,7 @@ export function TradeHeaderBar({
           <button
             type="button"
             className="trade-mini-btn trade-danger-btn"
+            data-testid="trade-kill-toggle-btn"
             disabled={tradeBusy || !coreReady}
             onClick={() => onToggleKill(true)}
           >

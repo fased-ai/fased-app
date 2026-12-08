@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS chart_drawings (
 	p1_price REAL NOT NULL,
 	p2_time INTEGER,
 	p2_price REAL,
+	p3_time INTEGER,
+	p3_price REAL,
 	label TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
@@ -142,8 +144,18 @@ CREATE TABLE IF NOT EXISTS custom_feeds (
 	PRIMARY KEY (symbol, interval)
 );
 `
-	_, err := s.metaDB.Exec(ddl)
-	return err
+	if _, err := s.metaDB.Exec(ddl); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE chart_drawings ADD COLUMN p3_time INTEGER;`,
+		`ALTER TABLE chart_drawings ADD COLUMN p3_price REAL;`,
+	} {
+		if _, mErr := s.metaDB.Exec(stmt); mErr != nil && !strings.Contains(strings.ToLower(mErr.Error()), "duplicate column") {
+			return mErr
+		}
+	}
+	return nil
 }
 
 func partitionKeyForTime(tsSec int64) string {
@@ -471,8 +483,8 @@ func (s *Store) DeleteWatchlist(ctx context.Context, id string) (bool, error) {
 
 func scanDrawingRow(scan func(dest ...any) error) (ChartDrawing, error) {
 	var d ChartDrawing
-	var p2Time sql.NullInt64
-	var p2Price sql.NullFloat64
+	var p2Time, p3Time sql.NullInt64
+	var p2Price, p3Price sql.NullFloat64
 	if err := scan(
 		&d.ID,
 		&d.Venue,
@@ -483,6 +495,8 @@ func scanDrawingRow(scan func(dest ...any) error) (ChartDrawing, error) {
 		&d.P1.Price,
 		&p2Time,
 		&p2Price,
+		&p3Time,
+		&p3Price,
 		&d.Label,
 		&d.CreatedAt,
 		&d.UpdatedAt,
@@ -491,6 +505,9 @@ func scanDrawingRow(scan func(dest ...any) error) (ChartDrawing, error) {
 	}
 	if p2Time.Valid && p2Price.Valid {
 		d.P2 = &DrawingPoint{Time: p2Time.Int64, Price: p2Price.Float64}
+	}
+	if p3Time.Valid && p3Price.Valid {
+		d.P3 = &DrawingPoint{Time: p3Time.Int64, Price: p3Price.Float64}
 	}
 	return d, nil
 }
@@ -517,7 +534,7 @@ func (s *Store) ListDrawings(ctx context.Context, venue, symbol, interval string
 		args = append(args, iv)
 	}
 	query := `
-SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, label, created_at, updated_at
+SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, label, created_at, updated_at
 FROM chart_drawings`
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
@@ -555,7 +572,7 @@ func (s *Store) GetDrawing(ctx context.Context, id string) (ChartDrawing, bool, 
 		return ChartDrawing{}, false, errors.New("marketdata store closed")
 	}
 	row := s.metaDB.QueryRowContext(ctx, `
-SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, label, created_at, updated_at
+SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, label, created_at, updated_at
 FROM chart_drawings
 WHERE id = ?
 `, cleanID)
@@ -616,15 +633,19 @@ func (s *Store) SaveDrawing(ctx context.Context, d ChartDrawing) (ChartDrawing, 
 		}
 	}
 
-	var p2Time sql.NullInt64
-	var p2Price sql.NullFloat64
+	var p2Time, p3Time sql.NullInt64
+	var p2Price, p3Price sql.NullFloat64
 	if clean.P2 != nil {
 		p2Time = sql.NullInt64{Int64: clean.P2.Time, Valid: true}
 		p2Price = sql.NullFloat64{Float64: clean.P2.Price, Valid: true}
 	}
+	if clean.P3 != nil {
+		p3Time = sql.NullInt64{Int64: clean.P3.Time, Valid: true}
+		p3Price = sql.NullFloat64{Float64: clean.P3.Price, Valid: true}
+	}
 	if _, err := s.metaDB.ExecContext(ctx, `
-INSERT INTO chart_drawings (id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, label, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO chart_drawings (id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, label, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	venue = excluded.venue,
 	symbol = excluded.symbol,
@@ -634,9 +655,11 @@ ON CONFLICT(id) DO UPDATE SET
 	p1_price = excluded.p1_price,
 	p2_time = excluded.p2_time,
 	p2_price = excluded.p2_price,
+	p3_time = excluded.p3_time,
+	p3_price = excluded.p3_price,
 	label = excluded.label,
 	updated_at = excluded.updated_at
-`, clean.ID, clean.Venue, clean.Symbol, clean.Interval, clean.Kind, clean.P1.Time, clean.P1.Price, p2Time, p2Price, clean.Label, clean.CreatedAt, clean.UpdatedAt); err != nil {
+`, clean.ID, clean.Venue, clean.Symbol, clean.Interval, clean.Kind, clean.P1.Time, clean.P1.Price, p2Time, p2Price, p3Time, p3Price, clean.Label, clean.CreatedAt, clean.UpdatedAt); err != nil {
 		return ChartDrawing{}, err
 	}
 	return clean, nil

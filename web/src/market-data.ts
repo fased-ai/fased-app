@@ -285,7 +285,7 @@ export type Watchlist = {
   updatedAt?: number;
 };
 
-export type TradeLayoutMode = "1x1" | "1x2" | "2x2" | "3x3" | "4x4";
+export type TradeLayoutMode = "1x1" | "1x2" | "2x1" | "2x2" | "3x3" | "4x4";
 export type OrderflowTab =
   | "ticket"
   | "footprint"
@@ -296,13 +296,32 @@ export type OrderflowTab =
   | "intel"
   | "desk";
 export type DrawingToolMode =
-  "none" | "hline" | "trendline" | "fib" | "paper_buy" | "paper_sell";
+  | "none"
+  | "hline"
+  | "trendline"
+  | "channel"
+  | "fib"
+  | "avwap"
+  | "long_rr"
+  | "short_rr"
+  | "alert_line"
+  | "paper_buy"
+  | "paper_sell";
 
 export type ChartDrawing = {
   id: string;
-  kind: "hline" | "trendline" | "fib";
+  kind:
+    | "hline"
+    | "trendline"
+    | "channel"
+    | "fib"
+    | "avwap"
+    | "long_rr"
+    | "short_rr"
+    | "alert_line";
   p1: { time: number; price: number };
   p2?: { time: number; price: number };
+  p3?: { time: number; price: number };
   label?: string;
   venue?: string;
   symbol?: string;
@@ -408,6 +427,8 @@ export type TradeWorkspaceConfig = {
   version: 1;
   layout: TradeLayoutMode;
   syncCrosshair: boolean;
+  syncSymbol?: boolean;
+  syncInterval?: boolean;
   activeTileId: string;
   showWatchlist: boolean;
   showOrderflow: boolean;
@@ -537,6 +558,7 @@ export function layoutTileCount(layout: TradeLayoutMode): number {
     case "1x1":
       return 1;
     case "1x2":
+    case "2x1":
       return 2;
     case "2x2":
       return 4;
@@ -650,7 +672,7 @@ export function parseTradeWorkspaceConfig(
     const v = JSON.parse(raw) as Partial<TradeWorkspaceConfig>;
     if (!v || v.version !== 1) return def;
     const layout: TradeLayoutMode = (
-      ["1x1", "1x2", "2x2", "3x3", "4x4"] as const
+      ["1x1", "1x2", "2x1", "2x2", "3x3", "4x4"] as const
     ).includes(v.layout as TradeLayoutMode)
       ? (v.layout as TradeLayoutMode)
       : def.layout;
@@ -793,6 +815,8 @@ export function parseTradeWorkspaceConfig(
       version: 1,
       layout,
       syncCrosshair: v.syncCrosshair !== false,
+      syncSymbol: Boolean(v.syncSymbol),
+      syncInterval: Boolean(v.syncInterval),
       activeTileId,
       showWatchlist: v.showWatchlist !== false,
       showOrderflow: v.showOrderflow !== false,
