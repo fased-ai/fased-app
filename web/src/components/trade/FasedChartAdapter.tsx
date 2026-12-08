@@ -190,6 +190,8 @@ export function FasedChartAdapter({
   scriptTimes,
   scriptPlots,
   scriptSignals,
+  comparePoints,
+  compareLabel,
   deskPositions,
   tradePlans,
   venuePositions,
@@ -237,6 +239,8 @@ export function FasedChartAdapter({
   scriptTimes?: number[];
   scriptPlots?: ScriptPlotSeries[];
   scriptSignals?: ScriptSignalMarker[];
+  comparePoints?: { time: number; value: number }[];
+  compareLabel?: string;
   deskPositions?: PaperPosition[];
   tradePlans?: TradeOrderPlan[];
   venuePositions?: VenuePosition[];
@@ -326,6 +330,7 @@ export function FasedChartAdapter({
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const trendSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const scriptSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
+  const compareSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const heatmapPrimitiveRef = useRef<HeatmapPrimitive | null>(null);
   const tpoPrimitiveRef = useRef<TPOProfilePrimitive | null>(null);
@@ -939,6 +944,14 @@ export function FasedChartAdapter({
         }
         volumeProfilePrimitiveRef.current = null;
       }
+      if (compareSeriesRef.current) {
+        try {
+          chart.removeSeries(compareSeriesRef.current);
+        } catch {
+          /* ignore */
+        }
+        compareSeriesRef.current = null;
+      }
       compositeCvdSeriesRef.current = null;
       compositeSpotCvdSeriesRef.current = null;
       compositeDeltaSeriesRef.current = null;
@@ -1240,6 +1253,47 @@ export function FasedChartAdapter({
       scriptSeriesRef.current.push(line);
     }
   }, [candles, scriptPlots, scriptTimes]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    if (compareSeriesRef.current) {
+      try {
+        chart.removeSeries(compareSeriesRef.current);
+      } catch {}
+      compareSeriesRef.current = null;
+    }
+    if (!candles.length || !comparePoints || comparePoints.length === 0) return;
+
+    const p = paletteRef.current;
+    const deduped: { time: UTCTimestamp; value: number }[] = [];
+    for (const pt of comparePoints) {
+      if (!Number.isFinite(pt.time) || !Number.isFinite(pt.value)) continue;
+      if (
+        deduped.length > 0 &&
+        (deduped[deduped.length - 1].time as number) === pt.time
+      ) {
+        deduped[deduped.length - 1] = {
+          time: pt.time as UTCTimestamp,
+          value: pt.value,
+        };
+      } else {
+        deduped.push({ time: pt.time as UTCTimestamp, value: pt.value });
+      }
+    }
+    if (deduped.length === 0) return;
+
+    const series = chart.addSeries(LineSeries, {
+      color: p.warn,
+      lineWidth: 2,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      title: compareLabel || "REF",
+    });
+    series.setData(deduped);
+    compareSeriesRef.current = series;
+  }, [candles, compareLabel, comparePoints]);
 
   useEffect(() => {
     const cSeries = candleSeriesRef.current;

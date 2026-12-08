@@ -303,6 +303,32 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText(
     "OI & Funding",
   );
+
+  // Cross-market reference overlay + Read-only FRED macro feed check.
+  await tile1.getByTestId("chart-layers-btn-tile-1").click();
+  await tile1
+    .getByTestId("chart-compare-section-tile-1")
+    .getByRole("button", { name: "FRED US 10Y", exact: true })
+    .click();
+  const comparePill = tile1.getByTestId("chart-compare-pill-tile-1");
+  await expect(comparePill).toBeVisible();
+  await expect(comparePill).toContainText("FRED US 10Y");
+  await comparePill.click();
+  await expect(comparePill).toBeHidden();
+
+  await tile1.locator("button.trade-symbol-pill").click();
+  const refPicker = tile1.getByTestId("market-picker-popover");
+  await refPicker.getByRole("button", { name: "FRED", exact: true }).click();
+  await refPicker.locator('button[data-symbol="DGS10"]').click();
+  await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeVisible();
+  await expect(page.getByTestId("trade-readonly-badge")).toBeVisible();
+  await tile1.locator("button.trade-symbol-pill").click();
+  const restoreHl = tile1.getByTestId("market-picker-popover");
+  await restoreHl
+    .getByRole("button", { name: "Hyperliquid", exact: true })
+    .click();
+  await restoreHl.locator('button[data-symbol="BTC"]').click();
+  await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeHidden();
   await tile1.getByTestId("chart-record-toggle-tile-1").click();
   await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toContainText(
     "Recording",

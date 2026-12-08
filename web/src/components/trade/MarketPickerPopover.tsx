@@ -5,10 +5,12 @@ import {
   formatCompactMarketCap,
   formatCompactVolume,
   formatMarketPrice,
+  isReferenceOnlyVenue,
   venueDisplayName,
   type CustomFeedSummary,
   type Instrument,
 } from "../../market-data";
+import { REFERENCE_SYMBOL_PRESETS } from "./reference-overlays";
 import { useUI } from "../../ui-preferences";
 import {
   BASE58_MINT_RE,
@@ -585,6 +587,58 @@ export function MarketPickerPopover({
               <span className="subtle mono">{cf.barCount}</span>
             </button>
           ))}
+        </div>
+      )}
+
+      {isReferenceOnlyVenue(draftVenue) && (
+        <div
+          className="trd-market-picker-list"
+          role="listbox"
+          aria-label={venueDisplayName(draftVenue)}
+        >
+          {(REFERENCE_SYMBOL_PRESETS[draftVenue] ?? [])
+            .filter((preset) => {
+              const ql = query.trim().toLowerCase();
+              if (!ql) return true;
+              return (
+                preset.symbol.toLowerCase().includes(ql) ||
+                preset.label.toLowerCase().includes(ql) ||
+                (preset.subtitle?.toLowerCase().includes(ql) ?? false)
+              );
+            })
+            .map((preset) => {
+              const selected =
+                normActiveVenue === draftVenue &&
+                activeSymbol.toUpperCase() === preset.symbol.toUpperCase();
+              return (
+                <button
+                  key={`${draftVenue}:${preset.symbol}`}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`trd-market-row ${selected ? "is-selected" : ""}`}
+                  data-symbol={preset.symbol}
+                  onClick={() => {
+                    onSelect({
+                      venue: draftVenue,
+                      symbol: preset.symbol,
+                      label: preset.label,
+                    });
+                    onClose();
+                  }}
+                >
+                  <span className="trd-market-row-main">
+                    <strong>{preset.label}</strong>
+                    <span className="trd-market-badge">{t("Read-only")}</span>
+                  </span>
+                  <span className="trd-market-row-metrics mono">
+                    <span className="subtle">
+                      {preset.subtitle || preset.symbol}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
         </div>
       )}
     </form>
