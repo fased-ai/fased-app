@@ -880,6 +880,8 @@ func allowed(method, route string) bool {
 				default:
 					return false
 				}
+			case 3:
+				return method == http.MethodPost && validPathSegment(vParts[0]) && vParts[1] == "positions" && (vParts[2] == "close" || vParts[2] == "reverse")
 			case 4:
 				return method == http.MethodPost && validPathSegment(vParts[0]) && vParts[1] == "orders" && validPathSegment(vParts[2]) && vParts[3] == "cancel"
 			default:
@@ -993,7 +995,8 @@ func allowed(method, route string) bool {
 	case "/llms.txt":
 		return method == http.MethodGet || method == http.MethodHead
 	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/custom-feeds", "/api/v1/market/stream",
-		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/options/gex", "/api/v1/market/recorder/status":
+		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/options/gex", "/api/v1/market/recorder/status",
+		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers":
 		return method == http.MethodGet
 	case "/api/v1/market/recorder/config":
 		return method == http.MethodPut
@@ -1146,7 +1149,7 @@ func responseLimit(route string) int64 {
 	if strings.HasPrefix(route, "/api/v1/lab/") {
 		return 2 * 1024 * 1024
 	}
-	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
+	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/data-plugins" || strings.HasPrefix(route, "/api/v1/data-plugins/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
 		return 1 * 1024 * 1024
 	}
 	if route == "/api/v1/updates/desktop-release" || route == "/llms.txt" {
@@ -1165,8 +1168,13 @@ func allowedQuery(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	for _, values := range q {
-		if len(values) != 1 || len(values[0]) > 800 {
+	allowLargeMints := r.Method == http.MethodGet && (r.URL.Path == "/api/v1/solana/prices" || r.URL.Path == "/api/v1/solana/tokens/meta")
+	for key, values := range q {
+		maxLen := 800
+		if allowLargeMints && key == "mints" {
+			maxLen = 3072
+		}
+		if len(values) != 1 || len(values[0]) > maxLen {
 			return false
 		}
 	}
@@ -1218,8 +1226,22 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/candles":
 		for key := range q {
 			switch key {
-			case "venue", "symbol", "interval", "style", "limit", "brickSize", "rangeSize", "reversal", "boxSize", "lineBreakCount", "tickCount", "volumeThreshold":
+			case "venue", "symbol", "interval", "style", "limit", "from", "to", "pool", "mode", "provider", "brickSize", "rangeSize", "reversal", "boxSize", "lineBreakCount", "tickCount", "volumeThreshold":
 			default:
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/solana/pools":
+		for key := range q {
+			if key != "mint" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/solana/markers":
+		for key := range q {
+			if key != "walletId" && key != "mint" && key != "limit" {
 				return false
 			}
 		}

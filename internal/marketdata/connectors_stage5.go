@@ -11,14 +11,22 @@ import (
 
 func okxBarParam(iv string) string {
 	switch iv {
-	case "1m", "5m", "15m":
+	case "1m", "3m", "5m", "15m", "30m":
 		return iv
 	case "1h":
 		return "1H"
+	case "2h":
+		return "2H"
 	case "4h":
 		return "4H"
+	case "8h":
+		return "4H"
+	case "12h":
+		return "12H"
 	case "1d":
 		return "1D"
+	case "1w":
+		return "1W"
 	default:
 		return "1H"
 	}
@@ -47,14 +55,22 @@ func deribitResolutionParam(iv string) string {
 	switch iv {
 	case "1m":
 		return "1"
+	case "3m":
+		return "3"
 	case "5m":
 		return "5"
 	case "15m":
 		return "15"
+	case "30m":
+		return "30"
 	case "1h":
 		return "60"
+	case "2h":
+		return "120"
 	case "4h":
 		return "240"
+	case "12h":
+		return "720"
 	case "1d":
 		return "1D"
 	default:

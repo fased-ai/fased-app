@@ -53,6 +53,9 @@ type TokenMeta struct {
 	Change24hPct            *float64 `json:"change24hPct,omitempty"`
 	LiquidityUSD            float64  `json:"liquidityUsd,omitempty"`
 	MarketCapUSD            float64  `json:"marketCapUsd,omitempty"`
+	CirculatingSupply       float64  `json:"circulatingSupply,omitempty"`
+	TotalSupply             float64  `json:"totalSupply,omitempty"`
+	FDVUSD                  float64  `json:"fdvUsd,omitempty"`
 	Verified                *bool    `json:"verified,omitempty"`
 	OrganicScore            *float64 `json:"organicScore,omitempty"`
 	OrganicLabel            string   `json:"organicLabel,omitempty"`
@@ -78,6 +81,8 @@ type Config struct {
 	DataDir       string
 	HTTPTransport http.RoundTripper
 	APIKeyFunc    func() string
+	QuotaCheck    func(source string) error
+	QuotaRecord   func(source, host string, count int)
 	FixtureMode   bool
 	TokensBaseURL string // Optional override for tests
 	PriceBaseURL  string // Optional override for tests
@@ -483,6 +488,9 @@ CREATE TABLE IF NOT EXISTS token_meta (
 	freeze_auth_disabled INTEGER NOT NULL DEFAULT -1,
 	liquidity_usd REAL NOT NULL DEFAULT 0,
 	market_cap_usd REAL NOT NULL DEFAULT 0,
+	circulating_supply REAL NOT NULL DEFAULT 0,
+	total_supply REAL NOT NULL DEFAULT 0,
+	fdv_usd REAL NOT NULL DEFAULT 0,
 	tags_json TEXT NOT NULL DEFAULT '[]',
 	source TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL DEFAULT 0
@@ -496,8 +504,17 @@ CREATE TABLE IF NOT EXISTS token_prices (
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
 `
-	_, err := db.Exec(ddl)
-	return err
+	if _, err := db.Exec(ddl); err != nil {
+		return err
+	}
+	for _, alter := range []string{
+		`ALTER TABLE token_meta ADD COLUMN circulating_supply REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE token_meta ADD COLUMN total_supply REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE token_meta ADD COLUMN fdv_usd REAL NOT NULL DEFAULT 0`,
+	} {
+		_, _ = db.Exec(alter)
+	}
+	return nil
 }
 
 // Close closes the underlying SQLite connection.
@@ -558,8 +575,9 @@ INSERT INTO token_meta (
 	mint, symbol, name, decimals, token_program, remote_logo_uri,
 	is_verified, organic_score, organic_label, is_sus,
 	mint_auth_disabled, freeze_auth_disabled, liquidity_usd, market_cap_usd,
+	circulating_supply, total_supply, fdv_usd,
 	tags_json, source, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(mint) DO UPDATE SET
 	symbol = CASE WHEN excluded.symbol != '' THEN excluded.symbol ELSE token_meta.symbol END,
 	name = CASE WHEN excluded.name != '' THEN excluded.name ELSE token_meta.name END,
@@ -574,6 +592,9 @@ ON CONFLICT(mint) DO UPDATE SET
 	freeze_auth_disabled = CASE WHEN excluded.freeze_auth_disabled >= 0 THEN excluded.freeze_auth_disabled ELSE token_meta.freeze_auth_disabled END,
 	liquidity_usd = CASE WHEN excluded.liquidity_usd > 0 THEN excluded.liquidity_usd ELSE token_meta.liquidity_usd END,
 	market_cap_usd = CASE WHEN excluded.market_cap_usd > 0 THEN excluded.market_cap_usd ELSE token_meta.market_cap_usd END,
+	circulating_supply = CASE WHEN excluded.circulating_supply > 0 THEN excluded.circulating_supply ELSE token_meta.circulating_supply END,
+	total_supply = CASE WHEN excluded.total_supply > 0 THEN excluded.total_supply ELSE token_meta.total_supply END,
+	fdv_usd = CASE WHEN excluded.fdv_usd > 0 THEN excluded.fdv_usd ELSE token_meta.fdv_usd END,
 	tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE token_meta.tags_json END,
 	source = CASE WHEN excluded.source != '' THEN excluded.source ELSE token_meta.source END,
 	updated_at = excluded.updated_at
@@ -581,7 +602,8 @@ ON CONFLICT(mint) DO UPDATE SET
 		m.Mint, m.Symbol, m.Name, m.Decimals, prog, NormalizeIconURL(m.RemoteLogoURI),
 		triStateToInt(m.Verified), orgScore, m.OrganicLabel, isSus,
 		triStateToInt(m.MintAuthorityDisabled), triStateToInt(m.FreezeAuthorityDisabled),
-		m.LiquidityUSD, m.MarketCapUSD, tagsJSON, m.Source, m.UpdatedAt,
+		m.LiquidityUSD, m.MarketCapUSD, m.CirculatingSupply, m.TotalSupply, m.FDVUSD,
+		tagsJSON, m.Source, m.UpdatedAt,
 	)
 }
 
@@ -619,6 +641,7 @@ func (e *Engine) getMetaFast(ctx context.Context, mint string) (TokenMeta, bool)
 SELECT mint, symbol, name, decimals, token_program, remote_logo_uri,
        is_verified, organic_score, organic_label, is_sus,
        mint_auth_disabled, freeze_auth_disabled, liquidity_usd, market_cap_usd,
+       circulating_supply, total_supply, fdv_usd,
        tags_json, source, updated_at
 FROM token_meta WHERE mint = ?`, mint)
 	m, err := scanTokenMetaRow(row)
@@ -633,6 +656,21 @@ FROM token_meta WHERE mint = ?`, mint)
 		}
 		if pinnedMeta.PriceUSD <= 0 && m.PriceUSD > 0 {
 			pinnedMeta.PriceUSD = m.PriceUSD
+		}
+		if pinnedMeta.LiquidityUSD <= 0 && m.LiquidityUSD > 0 {
+			pinnedMeta.LiquidityUSD = m.LiquidityUSD
+		}
+		if pinnedMeta.MarketCapUSD <= 0 && m.MarketCapUSD > 0 {
+			pinnedMeta.MarketCapUSD = m.MarketCapUSD
+		}
+		if pinnedMeta.CirculatingSupply <= 0 && m.CirculatingSupply > 0 {
+			pinnedMeta.CirculatingSupply = m.CirculatingSupply
+		}
+		if pinnedMeta.TotalSupply <= 0 && m.TotalSupply > 0 {
+			pinnedMeta.TotalSupply = m.TotalSupply
+		}
+		if pinnedMeta.FDVUSD <= 0 && m.FDVUSD > 0 {
+			pinnedMeta.FDVUSD = m.FDVUSD
 		}
 		return pinnedMeta, true
 	}
@@ -660,6 +698,7 @@ func scanTokenMetaRow(s rowScanner) (TokenMeta, error) {
 		&m.Mint, &m.Symbol, &m.Name, &m.Decimals, &m.TokenProgram, &m.RemoteLogoURI,
 		&ver, &orgScore, &m.OrganicLabel, &isSus,
 		&mintDis, &freezeDis, &m.LiquidityUSD, &m.MarketCapUSD,
+		&m.CirculatingSupply, &m.TotalSupply, &m.FDVUSD,
 		&tagsJSON, &m.Source, &m.UpdatedAt,
 	); err != nil {
 		return TokenMeta{}, err
@@ -719,6 +758,9 @@ type jupTokenV2Item struct {
 	Tags              []string `json:"tags"`
 	USDPrice          float64  `json:"usdPrice"`
 	MCap              float64  `json:"mcap"`
+	FDV               float64  `json:"fdv"`
+	CircSupply        float64  `json:"circSupply"`
+	TotalSupply       float64  `json:"totalSupply"`
 	Liquidity         float64  `json:"liquidity"`
 	Stats24h          *struct {
 		PriceChange *float64 `json:"priceChange"`
@@ -834,6 +876,11 @@ func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]Toke
 	if q == "" {
 		return nil, nil
 	}
+	if e.cfg.QuotaCheck != nil {
+		if qErr := e.cfg.QuotaCheck("tokens"); qErr != nil {
+			return nil, qErr
+		}
+	}
 	key := e.jupAPIKey()
 	endpoints := []string{}
 	if e.cfg.TokensBaseURL != "" {
@@ -872,6 +919,13 @@ func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]Toke
 			lastErr = jErr
 			continue
 		}
+		if e.cfg.QuotaRecord != nil {
+			host := "api.jup.ag"
+			if parsedU, pErr := url.Parse(base); pErr == nil && parsedU.Hostname() != "" {
+				host = parsedU.Hostname()
+			}
+			e.cfg.QuotaRecord("tokens", host, 1)
+		}
 		now := e.cfg.Now().Unix()
 		out := make([]TokenMeta, 0, len(items))
 		for _, it := range items {
@@ -886,22 +940,25 @@ func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]Toke
 				prog = "native"
 			}
 			m := TokenMeta{
-				Mint:          mint,
-				Symbol:        strings.TrimSpace(it.Symbol),
-				Name:          strings.TrimSpace(it.Name),
-				Decimals:      it.Decimals,
-				TokenProgram:  prog,
-				LogoURI:       ProxyIconPath(mint),
-				RemoteLogoURI: NormalizeIconURL(it.Icon),
-				PriceUSD:      it.USDPrice,
-				LiquidityUSD:  it.Liquidity,
-				MarketCapUSD:  it.MCap,
-				Verified:      it.IsVerified,
-				OrganicScore:  it.OrganicScore,
-				OrganicLabel:  strings.TrimSpace(it.OrganicScoreLabel),
-				Tags:          it.Tags,
-				Source:        "jupiter-v2",
-				UpdatedAt:     now,
+				Mint:              mint,
+				Symbol:            strings.TrimSpace(it.Symbol),
+				Name:              strings.TrimSpace(it.Name),
+				Decimals:          it.Decimals,
+				TokenProgram:      prog,
+				LogoURI:           ProxyIconPath(mint),
+				RemoteLogoURI:     NormalizeIconURL(it.Icon),
+				PriceUSD:          it.USDPrice,
+				LiquidityUSD:      it.Liquidity,
+				MarketCapUSD:      it.MCap,
+				CirculatingSupply: it.CircSupply,
+				TotalSupply:       it.TotalSupply,
+				FDVUSD:            it.FDV,
+				Verified:          it.IsVerified,
+				OrganicScore:      it.OrganicScore,
+				OrganicLabel:      strings.TrimSpace(it.OrganicScoreLabel),
+				Tags:              it.Tags,
+				Source:            "jupiter-v2",
+				UpdatedAt:         now,
 			}
 			if mint == onchain.SOL {
 				m.LogoURI = "/wen/sol-icon.svg"
@@ -1146,8 +1203,12 @@ func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, rea
 		}
 		var name, symbol, uri, source string
 		var decimals uint8
-		if dec, dErr := DecodeSPLMintDecimals(mintBytes); dErr == nil {
+		var totalSupply float64
+		if supRaw, dec, dErr := DecodeSPLMintInfo(mintBytes); dErr == nil {
 			decimals = dec
+			if supRaw > 0 && dec <= 18 {
+				totalSupply = float64(supRaw) / math.Pow10(int(dec))
+			}
 		}
 		if n, s, u, d, ok := DecodeToken2022Metadata(mintBytes); ok {
 			name, symbol, uri, decimals, source = n, s, u, d, "onchain-t22"
@@ -1176,6 +1237,7 @@ func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, rea
 			Symbol:        symbol,
 			Name:          name,
 			Decimals:      decimals,
+			TotalSupply:   totalSupply,
 			TokenProgram:  prog,
 			LogoURI:       ProxyIconPath(mint),
 			RemoteLogoURI: remoteImg,
@@ -1290,6 +1352,11 @@ func (e *Engine) fetchJupiterPricesV3(ctx context.Context, mints []string) (map[
 	if len(mints) == 0 {
 		return nil, nil
 	}
+	if e.cfg.QuotaCheck != nil {
+		if qErr := e.cfg.QuotaCheck("price"); qErr != nil {
+			return nil, qErr
+		}
+	}
 	key := e.jupAPIKey()
 	endpoints := []string{}
 	if e.cfg.PriceBaseURL != "" {
@@ -1331,6 +1398,13 @@ func (e *Engine) fetchJupiterPricesV3(ctx context.Context, mints []string) (map[
 		if jErr := json.Unmarshal(raw, &parsed); jErr != nil {
 			lastErr = jErr
 			continue
+		}
+		if e.cfg.QuotaRecord != nil {
+			host := "api.jup.ag"
+			if parsedU, pErr := url.Parse(base); pErr == nil && parsedU.Hostname() != "" {
+				host = parsedU.Hostname()
+			}
+			e.cfg.QuotaRecord("price", host, 1)
 		}
 		now := e.cfg.Now().Unix()
 		out := make(map[string]TokenPrice, len(parsed))

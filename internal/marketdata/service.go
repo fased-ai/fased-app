@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -12,18 +13,25 @@ import (
 
 // Config parameterizes a marketdata Service.
 type Config struct {
-	DataDir          string
-	FixtureMode      bool
-	Now              func() time.Time
-	HTTPTransport    http.RoundTripper // Tests only.
-	WSEndpoints      map[string]string // Tests only.
-	FeedIdleGrace    time.Duration     // Tests only.
-	FeedEmitInterval time.Duration     // Tests only.
+	DataDir            string
+	FixtureMode        bool
+	Now                func() time.Time
+	HTTPTransport      http.RoundTripper // Tests only.
+	WSEndpoints        map[string]string // Tests only.
+	FeedIdleGrace      time.Duration     // Tests only.
+	FeedEmitInterval   time.Duration     // Tests only.
+	SolanaPollInterval time.Duration     // Tests only.
+	ProviderKeyFunc    func(providerID string) (string, bool)
+	QuotaCheckFunc     func(serviceID, source string) error
+	QuotaRecordFunc    func(serviceID, source, host string, count int)
+	SolanaSupplyFunc   func(ctx context.Context, mint string) (supply, mcapUSD float64, ok bool)
+	SolanaPriceFunc    func(ctx context.Context, mint string) (priceUSD float64, ok bool)
 }
 
 // Service unifies multi-venue market data connectors, deterministic chart transforms,
 // monthly SQLite candle persistence, watchlists, lazy upstream WebSockets, and in-process pub/sub.
 type Service struct {
+	cfg             Config
 	store           *Store
 	bus             *Bus
 	client          *upstreamClient
@@ -31,6 +39,8 @@ type Service struct {
 	hub             *FeedHub
 	flight          *callGroup
 	candleCache     *ttlCache[[]Candle]
+	hlCatalogCache  *ttlCache[[]Instrument]
+	poolListCache   *ttlCache[[]SolanaPoolInfo]
 	bookCache       *ttlCache[OrderBookSnapshot]
 	tradeCache      *ttlCache[[]TradeTick]
 	cohortCache     *ttlCache[CohortSnapshot]
@@ -57,15 +67,18 @@ func NewService(cfg Config) (*Service, error) {
 	bus := NewBus()
 	cache := newFeedCache(nowFn)
 	client := newUpstreamClient(cfg.HTTPTransport)
+	client.now = nowFn
 	client.poolCache = newTTLCache[string](256, nowFn)
 	svc := &Service{
+		cfg:             cfg,
 		store:           store,
 		bus:             bus,
 		client:          client,
 		cache:           cache,
-		hub:             newFeedHub(hubOptions{fixtureMode: cfg.FixtureMode, cache: cache, bus: bus, now: nowFn, wsEndpoints: cfg.WSEndpoints, idleGrace: cfg.FeedIdleGrace, emitInterval: cfg.FeedEmitInterval}),
 		flight:          newCallGroup(),
 		candleCache:     newTTLCache[[]Candle](128, nowFn),
+		hlCatalogCache:  newTTLCache[[]Instrument](16, nowFn),
+		poolListCache:   newTTLCache[[]SolanaPoolInfo](256, nowFn),
 		bookCache:       newTTLCache[OrderBookSnapshot](128, nowFn),
 		tradeCache:      newTTLCache[[]TradeTick](128, nowFn),
 		cohortCache:     newTTLCache[CohortSnapshot](16, nowFn),
@@ -76,9 +89,23 @@ func NewService(cfg Config) (*Service, error) {
 		fixtureMode:     cfg.FixtureMode,
 		now:             nowFn,
 	}
+	svc.hub = newFeedHub(hubOptions{
+		fixtureMode:    cfg.FixtureMode,
+		cache:          cache,
+		bus:            bus,
+		now:            nowFn,
+		wsEndpoints:    cfg.WSEndpoints,
+		idleGrace:      cfg.FeedIdleGrace,
+		emitInterval:   cfg.FeedEmitInterval,
+		solanaPollFreq: cfg.SolanaPollInterval,
+		solanaPriceFn:  cfg.SolanaPriceFunc,
+		hlCoinFn: func(hCtx context.Context, sym string) string {
+			return svc.resolveHyperliquidCoin(hCtx, sym)
+		},
+	})
 	// Zero-by-default: only auto-resume recorder if the owner previously enabled it in meta.sqlite.
-	if cfg, err := store.GetRecorderConfig(context.Background()); err == nil && cfg.Enabled && len(cfg.Symbols) > 0 {
-		svc.startRecorderLoop(cfg)
+	if rCfg, err := store.GetRecorderConfig(context.Background()); err == nil && rCfg.Enabled && len(rCfg.Symbols) > 0 {
+		svc.startRecorderLoop(rCfg)
 	}
 	return svc, nil
 }
@@ -162,6 +189,14 @@ func (s *Service) SubscribeMulti(filters []Filter) (<-chan Event, func()) {
 	return s.bus.SubscribeMulti(filters)
 }
 
+// BusHasSubscribers reports whether any active subscriber matches evt.
+func (s *Service) BusHasSubscribers(evt Event) bool {
+	if s == nil || s.bus == nil {
+		return false
+	}
+	return s.bus.HasSubscribers(evt)
+}
+
 // Publish emits an event onto the in-process marketdata bus.
 func (s *Service) Publish(evt Event) {
 	if evt.Timestamp == 0 {
@@ -175,10 +210,37 @@ func (s *Service) PruneOldPartitions(maxAgeDays int) (int, error) {
 	return s.store.PruneOldPartitions(maxAgeDays)
 }
 
-// ListInstruments lists known tracked symbols across venues or for a specific venue.
+// ListInstruments lists live/cached symbols across venues or for a specific venue.
 func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]Instrument, error) {
 	nowSec := s.now().UTC().Unix()
-	all := defaultInstrumentsCatalog(nowSec)
+	wantVenue := ""
+	if strings.TrimSpace(venueFilter) != "" {
+		v, err := NormalizeVenue(venueFilter)
+		if err != nil {
+			return nil, err
+		}
+		wantVenue = v
+	}
+
+	var all []Instrument
+	if wantVenue == "" || wantVenue == VenueHyperliquid {
+		if hlItems, err := s.listHyperliquidInstruments(ctx); err == nil && len(hlItems) > 0 {
+			all = append(all, hlItems...)
+		} else {
+			for _, inst := range defaultInstrumentsCatalog(nowSec) {
+				if inst.Venue == VenueHyperliquid {
+					all = append(all, inst)
+				}
+			}
+		}
+	}
+	if wantVenue != VenueHyperliquid {
+		for _, inst := range defaultInstrumentsCatalog(nowSec) {
+			if inst.Venue != VenueHyperliquid {
+				all = append(all, inst)
+			}
+		}
+	}
 	if customFeeds, err := s.store.ListCustomFeeds(ctx); err == nil {
 		seen := make(map[string]bool, len(customFeeds))
 		for _, f := range customFeeds {
@@ -196,16 +258,12 @@ func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]In
 			})
 		}
 	}
-	if strings.TrimSpace(venueFilter) == "" {
+	if wantVenue == "" {
 		return all, nil
-	}
-	v, err := NormalizeVenue(venueFilter)
-	if err != nil {
-		return nil, err
 	}
 	filtered := make([]Instrument, 0, len(all))
 	for _, inst := range all {
-		if inst.Venue == v {
+		if inst.Venue == wantVenue {
 			filtered = append(filtered, inst)
 		}
 	}
@@ -215,23 +273,386 @@ func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]In
 // GetCandles returns normalized OHLCV or transformed candles, backed by monthly SQLite
 // partitions and offline synthetic FixtureMode when configured.
 func (s *Service) GetCandles(ctx context.Context, venue, symbol, interval string, opts TransformOptions, limit int) (CandleSeries, error) {
-	v, err := NormalizeVenue(venue)
+	return s.GetCandlesWithOptions(ctx, CandleQuery{
+		Venue:    venue,
+		Symbol:   symbol,
+		Interval: interval,
+		Options:  opts,
+		Limit:    limit,
+	})
+}
+
+func cloneCandles(in []Candle) []Candle {
+	out := make([]Candle, len(in))
+	copy(out, in)
+	return out
+}
+
+func scaleCandlesMarketCap(bars []Candle, supply float64) []Candle {
+	if len(bars) == 0 || supply <= 0 || math.IsNaN(supply) || math.IsInf(supply, 0) {
+		return bars
+	}
+	out := cloneCandles(bars)
+	for i := range out {
+		out[i].Open *= supply
+		out[i].High *= supply
+		out[i].Low *= supply
+		out[i].Close *= supply
+	}
+	return out
+}
+
+func (s *Service) solanaProviderCandidates(requested string) ([]SolanaOHLCVProvider, error) {
+	req := strings.ToLower(strings.TrimSpace(requested))
+	if req != "" && req != "auto" {
+		p, ok := solanaOHLCVProviders[req]
+		if !ok {
+			return nil, fmt.Errorf("unsupported solana provider %q", requested)
+		}
+		if p.RequiresKey() {
+			key := ""
+			if s.cfg.ProviderKeyFunc != nil {
+				key, _ = s.cfg.ProviderKeyFunc(p.ID())
+			}
+			if strings.TrimSpace(key) == "" {
+				return nil, fmt.Errorf("provider %q is disabled or missing API key in Usage & APIs", req)
+			}
+			if s.cfg.QuotaCheckFunc != nil {
+				if qErr := s.cfg.QuotaCheckFunc(p.ID(), "ohlcv"); qErr != nil {
+					return nil, qErr
+				}
+			}
+		}
+		return []SolanaOHLCVProvider{p}, nil
+	}
+	order := []string{"birdeye", "coingecko_pro", "mobula"}
+	out := make([]SolanaOHLCVProvider, 0, 4)
+	for _, id := range order {
+		if s.cfg.ProviderKeyFunc == nil {
+			continue
+		}
+		key, enabled := s.cfg.ProviderKeyFunc(id)
+		if !enabled || strings.TrimSpace(key) == "" {
+			continue
+		}
+		if s.cfg.QuotaCheckFunc != nil {
+			if s.cfg.QuotaCheckFunc(id, "ohlcv") != nil {
+				continue
+			}
+		}
+		if p, ok := solanaOHLCVProviders[id]; ok {
+			out = append(out, p)
+		}
+	}
+	out = append(out, solanaOHLCVProviders["geckoterminal"])
+	return out, nil
+}
+
+func (s *Service) getSolanaCandles(ctx context.Context, q CandleQuery, sym, iv string, opts TransformOptions, stepSec, startSec, endSec, nowSec int64, limit int) (CandleSeries, error) {
+	mode := strings.ToLower(strings.TrimSpace(q.Mode))
+	if mode != "mcap" {
+		mode = "price"
+	}
+	explicitPool := strings.TrimSpace(q.Pool)
+	var poolMeta SolanaPoolInfo
+	if pools, pErr := s.ListSolanaPools(ctx, sym); pErr == nil && len(pools) > 0 {
+		if explicitPool != "" {
+			poolMeta.Address = explicitPool
+			for _, p := range pools {
+				if strings.EqualFold(p.Address, explicitPool) {
+					poolMeta = p
+					break
+				}
+			}
+		} else {
+			poolMeta = pools[0]
+		}
+	}
+	if poolMeta.Address == "" {
+		if explicitPool != "" {
+			poolMeta.Address = explicitPool
+		} else {
+			poolAddr, err := s.client.resolveSolanaPool(ctx, sym)
+			if err != nil {
+				return CandleSeries{}, err
+			}
+			poolMeta.Address = poolAddr
+		}
+	}
+	if poolMeta.TokenSide == "" {
+		poolMeta.TokenSide = "base"
+	}
+	storageSym := "pool:" + poolMeta.Address
+	if poolMeta.TokenSide == "quote" {
+		storageSym += ":quote"
+	}
+
+	nowBucket := (nowSec / stepSec) * stepSec
+	var (
+		base        []Candle
+		source      = "sqlite-cache"
+		usedProv    = ""
+		rateLimited bool
+		warnMsg     string
+		fetchErr    error
+	)
+
+	if s.fixtureMode {
+		base = generateSyntheticCandles(VenueSolana, sym, stepSec, startSec, limit)
+		_ = s.store.UpsertCandles(ctx, VenueSolana, storageSym, iv, base)
+		if s.cache != nil {
+			s.cache.UpsertCandles(VenueSolana, sym, iv, base)
+		}
+		source = "fixture"
+		usedProv = "fixture"
+	} else {
+		cachedSQL, _ := s.store.QueryCandles(ctx, VenueSolana, storageSym, iv, startSec, endSec, limit)
+		isHistPage := q.ToSec > 0 && endSec < nowBucket-stepSec
+		if isHistPage && len(cachedSQL) >= max(1, (limit*4)/5) {
+			base = cachedSQL
+			source = "sqlite-cache"
+		} else {
+			providers, provErr := s.solanaProviderCandidates(q.Provider)
+			if provErr != nil {
+				return CandleSeries{}, provErr
+			}
+			provTag := providers[0].ID()
+			cacheKey := fmt.Sprintf("sol:%s:%s:%s:%d:%d:%s", storageSym, iv, provTag, endSec, limit, strings.TrimSpace(q.Provider))
+			ramTTL := 20 * time.Second
+			if providers[0].RequiresKey() {
+				ramTTL = 5 * time.Second
+			}
+			if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
+				base = hit
+				source = provTag
+				usedProv = provTag
+			} else if len(cachedSQL) > 0 && cachedSQL[len(cachedSQL)-1].Time >= endSec-stepSec && providers[0].ID() == "geckoterminal" && s.client.checkCooldown("api.geckoterminal.com") != nil {
+				base = cachedSQL
+				source = "sqlite-cache"
+				usedProv = "geckoterminal"
+				rateLimited = true
+				warnMsg = "GeckoTerminal rate-limit cooldown active; showing cached bars"
+			} else {
+				type solFetchOut struct {
+					bars     []Candle
+					provider string
+				}
+				res, err := s.flight.Do(cacheKey, func() (any, error) {
+					if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
+						return solFetchOut{bars: hit, provider: provTag}, nil
+					}
+					fetchLimit := limit
+					if !isHistPage && len(cachedSQL) > 0 && endSec > cachedSQL[len(cachedSQL)-1].Time {
+						missing := int((endSec-cachedSQL[len(cachedSQL)-1].Time)/stepSec) + 3
+						if missing < 10 {
+							missing = 10
+						}
+						if missing < fetchLimit {
+							fetchLimit = missing
+						}
+					}
+					var lastErr error
+					for _, prov := range providers {
+						key := ""
+						if prov.RequiresKey() && s.cfg.ProviderKeyFunc != nil {
+							key, _ = s.cfg.ProviderKeyFunc(prov.ID())
+						}
+						if s.cfg.QuotaCheckFunc != nil {
+							if qErr := s.cfg.QuotaCheckFunc(prov.ID(), "ohlcv"); qErr != nil {
+								lastErr = qErr
+								continue
+							}
+						}
+						fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+						fetched, fErr := prov.FetchOHLCV(fetchCtx, s.client, SolanaOHLCVRequest{
+							Mint:      sym,
+							Pool:      poolMeta.Address,
+							TokenSide: poolMeta.TokenSide,
+							Interval:  iv,
+							StartSec:  startSec,
+							EndSec:    endSec,
+							Limit:     fetchLimit,
+						}, key)
+						cancel()
+						if fErr != nil || len(fetched) == 0 {
+							if fErr != nil {
+								lastErr = fErr
+							} else {
+								lastErr = fmt.Errorf("%s returned no bars", prov.ID())
+							}
+							continue
+						}
+						if s.cfg.QuotaRecordFunc != nil {
+							host := "api.geckoterminal.com"
+							switch prov.ID() {
+							case "birdeye":
+								host = "public-api.birdeye.so"
+							case "coingecko_pro":
+								host = "pro-api.coingecko.com"
+							case "mobula":
+								host = "api.mobula.io"
+							}
+							s.cfg.QuotaRecordFunc(prov.ID(), "ohlcv", host, 1)
+						}
+						merged := fetched
+						if len(cachedSQL) > 0 {
+							byTime := make(map[int64]Candle, len(cachedSQL)+len(fetched))
+							for _, c := range cachedSQL {
+								byTime[c.Time] = c
+							}
+							for _, c := range fetched {
+								byTime[c.Time] = c
+							}
+							comb := make([]Candle, 0, len(byTime))
+							for _, c := range byTime {
+								comb = append(comb, c)
+							}
+							if san, sErr := sanitizeCandles(comb); sErr == nil {
+								merged = san
+							}
+						}
+						if s.cache != nil {
+							s.cache.UpsertCandles(VenueSolana, sym, iv, merged)
+						}
+						upCtx, upCancel := context.WithTimeout(context.Background(), 4*time.Second)
+						_ = s.store.UpsertCandles(upCtx, VenueSolana, storageSym, iv, fetched)
+						upCancel()
+						if len(merged) > limit {
+							merged = merged[len(merged)-limit:]
+						}
+						s.candleCache.set(cacheKey, merged, ramTTL)
+						return solFetchOut{bars: merged, provider: prov.ID()}, nil
+					}
+					return nil, lastErr
+				})
+				fetchErr = err
+				if fetchErr == nil {
+					if out, ok := res.(solFetchOut); ok && len(out.bars) > 0 {
+						base = out.bars
+						source = out.provider
+						usedProv = out.provider
+					}
+				}
+			}
+			if len(base) == 0 {
+				if len(cachedSQL) == 0 {
+					cachedSQL, _ = s.store.QueryCandles(ctx, VenueSolana, storageSym, iv, 0, endSec, limit)
+				}
+				if len(cachedSQL) > 0 {
+					base = cachedSQL
+					source = "sqlite-cache"
+					var rlErr *RateLimitError
+					if errors.As(fetchErr, &rlErr) {
+						rateLimited = true
+						warnMsg = rlErr.Error()
+					} else if fetchErr != nil {
+						warnMsg = "Showing cached historical bars while upstream market feed recovers"
+					}
+				} else if fetchErr != nil {
+					return CandleSeries{}, fetchErr
+				}
+			}
+		}
+		if q.ToSec == 0 && s.cache != nil && len(base) > 0 {
+			if wsBars, _, hasWS := s.cache.GetCandles(VenueSolana, sym, iv, limit); hasWS && len(wsBars) > 0 {
+				wsTip := wsBars[len(wsBars)-1]
+				baseTip := base[len(base)-1]
+				if wsTip.Time == baseTip.Time {
+					merged := cloneCandles(base)
+					if wsTip.High > merged[len(merged)-1].High {
+						merged[len(merged)-1].High = wsTip.High
+					}
+					if wsTip.Low > 0 && wsTip.Low < merged[len(merged)-1].Low {
+						merged[len(merged)-1].Low = wsTip.Low
+					}
+					merged[len(merged)-1].Close = wsTip.Close
+					base = merged
+				} else if wsTip.Time > baseTip.Time {
+					merged := make([]Candle, len(base), len(base)+1)
+					copy(merged, base)
+					merged = append(merged, wsTip)
+					base = merged
+				}
+			}
+		}
+	}
+
+	if limit > 0 && len(base) > limit {
+		base = base[len(base)-limit:]
+	}
+	var supply, mcapUSD float64
+	if s.cfg.SolanaSupplyFunc != nil {
+		if sp, mc, ok := s.cfg.SolanaSupplyFunc(ctx, sym); ok {
+			supply = sp
+			mcapUSD = mc
+		}
+	}
+	if mcapUSD <= 0 && poolMeta.MarketCapUSD > 0 {
+		mcapUSD = poolMeta.MarketCapUSD
+	}
+	if mcapUSD <= 0 && poolMeta.FDVUSD > 0 {
+		mcapUSD = poolMeta.FDVUSD
+	}
+	if supply <= 0 && mcapUSD > 0 && len(base) > 0 && base[len(base)-1].Close > 0 {
+		supply = mcapUSD / base[len(base)-1].Close
+	}
+	if mcapUSD <= 0 && supply > 0 && len(base) > 0 {
+		mcapUSD = supply * base[len(base)-1].Close
+	}
+	workBars := base
+	if mode == "mcap" {
+		if supply <= 0 {
+			return CandleSeries{}, errors.New("token supply unavailable for Market-Cap mode")
+		}
+		workBars = scaleCandlesMarketCap(base, supply)
+	}
+	transformed, err := TransformCandles(workBars, opts)
 	if err != nil {
 		return CandleSeries{}, err
 	}
-	sym, err := NormalizeSymbol(symbol)
+	return CandleSeries{
+		Venue:            VenueSolana,
+		Symbol:           sym,
+		Interval:         iv,
+		Style:            opts.Style,
+		Candles:          transformed,
+		Source:           source,
+		Pool:             poolMeta.Address,
+		PoolDEX:          poolMeta.DEX,
+		PoolLiquidityUSD: poolMeta.LiquidityUSD,
+		Mode:             mode,
+		Supply:           supply,
+		MarketCapUSD:     mcapUSD,
+		Provider:         usedProv,
+		RateLimited:      rateLimited,
+		Warning:          warnMsg,
+		Fixture:          s.fixtureMode,
+		UpdatedAt:        nowSec,
+	}, nil
+}
+
+// GetCandlesWithOptions supports from/to historical pagination, Solana pool selection,
+// Price vs Market-Cap scaling, and BYOK OHLCV providers.
+func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (CandleSeries, error) {
+	v, err := NormalizeVenue(q.Venue)
 	if err != nil {
 		return CandleSeries{}, err
 	}
-	iv, err := NormalizeInterval(interval)
+	sym, err := NormalizeSymbol(q.Symbol)
 	if err != nil {
 		return CandleSeries{}, err
 	}
+	iv, err := NormalizeInterval(q.Interval)
+	if err != nil {
+		return CandleSeries{}, err
+	}
+	opts := q.Options
 	style, err := NormalizeStyle(opts.Style)
 	if err != nil {
 		return CandleSeries{}, err
 	}
 	opts.Style = style
+	limit := q.Limit
 	if limit <= 0 || limit > maxCandlesLimit {
 		limit = 200
 	}
@@ -239,12 +660,27 @@ func (s *Service) GetCandles(ctx context.Context, venue, symbol, interval string
 	stepSec, _ := IntervalSeconds(iv)
 	nowSec := s.now().UTC().Unix()
 	endSec := (nowSec / stepSec) * stepSec
+	if q.ToSec > 0 {
+		endSec = q.ToSec
+	}
 	startSec := endSec - int64(limit)*stepSec
+	if q.FromSec > 0 {
+		startSec = q.FromSec
+	}
+
+	if v == VenueSolana && style != StyleTick && style != StyleVolume {
+		return s.getSolanaCandles(ctx, q, sym, iv, opts, stepSec, startSec, endSec, nowSec, limit)
+	}
+
+	fetchSym := sym
+	if v == VenueHyperliquid && !s.fixtureMode {
+		fetchSym = s.resolveHyperliquidCoin(ctx, sym)
+	}
 
 	var base []Candle
 	source := "cache"
 	if v == VenueCustom {
-		cached, qErr := s.store.QueryCandles(ctx, v, sym, iv, 0, 0, limit)
+		cached, qErr := s.store.QueryCandles(ctx, v, sym, iv, q.FromSec, q.ToSec, limit)
 		if qErr != nil {
 			return CandleSeries{}, qErr
 		}
@@ -269,7 +705,11 @@ func (s *Service) GetCandles(ctx context.Context, venue, symbol, interval string
 		}
 		source = "fixture"
 	} else {
-		cacheKey := fmt.Sprintf("candles:%s:%s:%s:%d", v, venueQuerySymbol(v, sym), iv, limit)
+		fetchEnd := nowSec
+		if q.ToSec > 0 {
+			fetchEnd = q.ToSec
+		}
+		cacheKey := fmt.Sprintf("candles:%s:%s:%s:%d:%d:%d", v, venueQuerySymbol(v, fetchSym), iv, limit, q.FromSec, q.ToSec)
 		if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
 			base = hit
 			source = v
@@ -280,15 +720,15 @@ func (s *Service) GetCandles(ctx context.Context, venue, symbol, interval string
 				}
 				fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 				defer cancel()
-				fetched, err := s.client.fetchCandles(fetchCtx, v, sym, iv, startSec, nowSec, limit)
+				fetched, err := s.client.fetchCandles(fetchCtx, v, fetchSym, iv, startSec, fetchEnd, limit)
 				if err != nil || len(fetched) == 0 {
 					return nil, err
 				}
 				merged := fetched
-				if s.cache != nil {
-					merged = s.cache.UpsertCandles(v, sym, iv, fetched)
+				if q.ToSec == 0 && s.cache != nil {
+					merged = s.cache.UpsertCandles(v, fetchSym, iv, fetched)
 				}
-				_ = s.store.UpsertCandles(fetchCtx, v, sym, iv, merged)
+				_ = s.store.UpsertCandles(fetchCtx, v, fetchSym, iv, merged)
 				s.candleCache.set(cacheKey, merged, 2*time.Second)
 				return merged, nil
 			})
@@ -299,7 +739,7 @@ func (s *Service) GetCandles(ctx context.Context, venue, symbol, interval string
 				}
 			}
 			if len(base) == 0 {
-				cached, cacheErr := s.store.QueryCandles(ctx, v, sym, iv, startSec, nowSec, limit)
+				cached, cacheErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit)
 				if cacheErr == nil && len(cached) > 0 {
 					base = cached
 				} else if fetchErr != nil {
@@ -307,13 +747,12 @@ func (s *Service) GetCandles(ctx context.Context, venue, symbol, interval string
 				}
 			}
 		}
-		if s.cache != nil && len(base) > 0 {
-			if wsBars, _, hasWS := s.cache.GetCandles(v, sym, iv, limit); hasWS && len(wsBars) > 0 {
+		if q.ToSec == 0 && s.cache != nil && len(base) > 0 {
+			if wsBars, _, hasWS := s.cache.GetCandles(v, fetchSym, iv, limit); hasWS && len(wsBars) > 0 {
 				wsTip := wsBars[len(wsBars)-1]
 				baseTip := base[len(base)-1]
 				if wsTip.Time == baseTip.Time && wsTip.Volume > baseTip.Volume {
-					merged := make([]Candle, len(base))
-					copy(merged, base)
+					merged := cloneCandles(base)
 					merged[len(merged)-1] = wsTip
 					base = merged
 				} else if wsTip.Time > baseTip.Time {
@@ -420,7 +859,11 @@ func (s *Service) GetOrderBook(ctx context.Context, venue, symbol string, limit 
 		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		book, fetchErr := s.client.fetchOrderBook(fetchCtx, v, sym, limit, nowMs)
+		fetchSym := sym
+		if v == VenueHyperliquid {
+			fetchSym = s.resolveHyperliquidCoin(fetchCtx, sym)
+		}
+		book, fetchErr := s.client.fetchOrderBook(fetchCtx, v, fetchSym, limit, nowMs)
 		if fetchErr != nil {
 			return OrderBookSnapshot{}, fetchErr
 		}
@@ -470,7 +913,11 @@ func (s *Service) GetTrades(ctx context.Context, venue, symbol string, limit int
 		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		trades, fetchErr := s.client.fetchTrades(fetchCtx, v, sym, limit)
+		fetchSym := sym
+		if v == VenueHyperliquid {
+			fetchSym = s.resolveHyperliquidCoin(fetchCtx, sym)
+		}
+		trades, fetchErr := s.client.fetchTrades(fetchCtx, v, fetchSym, limit)
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
@@ -843,9 +1290,6 @@ func defaultInstrumentsCatalog(nowSec int64) []Instrument {
 		{Venue: VenueBybit, Symbol: "BTCUSDT", Base: "BTC", Quote: "USDT", AssetClass: "crypto_perp", TickSize: 0.1, LotSize: 0.001, MaxLeverage: 50, UpdatedAt: nowSec},
 		{Venue: VenueKraken, Symbol: "XBTUSD", Base: "BTC", Quote: "USD", AssetClass: "crypto_spot", TickSize: 0.1, LotSize: 0.0001, UpdatedAt: nowSec},
 		{Venue: VenueSolana, Symbol: "So11111111111111111111111111111111111111112", Base: "SOL", Quote: "USDC", AssetClass: "solana_dex", TickSize: 0.01, LotSize: 0.01, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "ETH", Base: "ETH", Quote: "USDC", AssetClass: "crypto_perp", TickSize: 0.01, LotSize: 0.0001, MaxLeverage: 25, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "BTC", Base: "BTC", Quote: "USDC", AssetClass: "crypto_perp", TickSize: 0.1, LotSize: 0.00001, MaxLeverage: 40, UpdatedAt: nowSec},
-		{Venue: VenueLighter, Symbol: "SOL", Base: "SOL", Quote: "USDC", AssetClass: "crypto_perp", TickSize: 0.01, LotSize: 0.01, MaxLeverage: 20, UpdatedAt: nowSec},
 		{Venue: VenueOKX, Symbol: "BTC-USDT-SWAP", Base: "BTC", Quote: "USDT", AssetClass: "crypto_perp", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 50, UpdatedAt: nowSec},
 		{Venue: VenueCoinbase, Symbol: "BTC-USD", Base: "BTC", Quote: "USD", AssetClass: "crypto_spot", TickSize: 0.01, LotSize: 0.0001, UpdatedAt: nowSec},
 		{Venue: VenueDeribit, Symbol: "BTC-PERPETUAL", Base: "BTC", Quote: "USD", AssetClass: "crypto_perp", TickSize: 0.5, LotSize: 10, MaxLeverage: 50, UpdatedAt: nowSec},

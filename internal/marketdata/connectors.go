@@ -56,20 +56,37 @@ func parseSignedFloatStrict(raw any) (float64, bool) {
 }
 
 func normalizeCoinBase(symbol string) string {
-	s := strings.ToUpper(strings.TrimSpace(symbol))
+	raw := strings.TrimSpace(symbol)
+	if raw == "" {
+		return ""
+	}
+	upper := strings.ToUpper(raw)
+	trim := raw
 	for _, suf := range []string{"-PERP", "-USD", "/USDT", "/USD", "USDT", "USDC"} {
-		if strings.HasSuffix(s, suf) && len(s) > len(suf) {
-			s = strings.TrimSuffix(s, suf)
+		if strings.HasSuffix(upper, suf) && len(raw) > len(suf) {
+			trim = raw[:len(raw)-len(suf)]
+			upper = upper[:len(upper)-len(suf)]
 			break
 		}
 	}
-	return s
+	if len(trim) > 1 && trim[0] == 'k' && trim[1] >= 'A' && trim[1] <= 'Z' {
+		return "k" + strings.ToUpper(trim[1:])
+	}
+	if len(trim) > 1 && strings.EqualFold(trim[:1], "k") {
+		if rest := strings.ToUpper(trim[1:]); trim[0] == 'k' && (rest == "PEPE" || rest == "BONK" || rest == "SHIB" || rest == "FLOKI" || rest == "LUNC" || rest == "NEIRO" || rest == "DOGS") {
+			return "k" + rest
+		}
+	}
+	return upper
 }
 
 func venueQuerySymbol(venue, symbol string) string {
 	s := strings.TrimSpace(symbol)
 	switch venue {
-	case VenueHyperliquid, VenueLighter:
+	case VenueHyperliquid:
+		if strings.HasPrefix(s, "@") || strings.Contains(s, "/") {
+			return s
+		}
 		return normalizeCoinBase(s)
 	case VenueBinance, VenueBybit:
 		up := strings.ToUpper(s)
@@ -616,16 +633,26 @@ func bybitIntervalParam(iv string) string {
 	switch iv {
 	case "1m":
 		return "1"
+	case "3m":
+		return "3"
 	case "5m":
 		return "5"
 	case "15m":
 		return "15"
+	case "30m":
+		return "30"
 	case "1h":
 		return "60"
+	case "2h":
+		return "120"
 	case "4h":
 		return "240"
+	case "12h":
+		return "720"
 	case "1d":
 		return "D"
+	case "1w":
+		return "W"
 	default:
 		return "60"
 	}
@@ -639,12 +666,16 @@ func krakenIntervalParam(iv string) int {
 		return 5
 	case "15m":
 		return 15
+	case "30m":
+		return 30
 	case "1h":
 		return 60
 	case "4h":
 		return 240
 	case "1d":
 		return 1440
+	case "1w":
+		return 10080
 	default:
 		return 60
 	}
@@ -652,17 +683,19 @@ func krakenIntervalParam(iv string) int {
 
 func geckoTimeframeParams(iv string) (tf string, agg int) {
 	switch iv {
-	case "1m":
+	case "1m", "3m":
 		return "minute", 1
 	case "5m":
 		return "minute", 5
-	case "15m":
+	case "15m", "30m":
 		return "minute", 15
-	case "1h":
+	case "1h", "2h":
 		return "hour", 1
-	case "4h":
+	case "4h", "8h":
 		return "hour", 4
-	case "1d":
+	case "12h":
+		return "hour", 12
+	case "1d", "1w":
 		return "day", 1
 	default:
 		return "hour", 1
@@ -690,11 +723,23 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 	qSym := venueQuerySymbol(venue, symbol)
 	switch venue {
 	case VenueHyperliquid:
+		if interval == "10s" {
+			return nil, errors.New("hyperliquid REST candleSnapshot does not support 10s interval")
+		}
+		hlInterval := interval
+		fetchLim := limit
+		if interval == "10m" {
+			hlInterval = "5m"
+			fetchLim = minInt(max(limit*2, 20), maxCandlesLimit)
+			if startSec > 0 && endSec > 0 && startSec < endSec {
+				_ = fetchLim
+			}
+		}
 		body, err := json.Marshal(map[string]any{
 			"type": "candleSnapshot",
 			"req": map[string]any{
 				"coin":      qSym,
-				"interval":  interval,
+				"interval":  hlInterval,
 				"startTime": startSec * 1000,
 				"endTime":   endSec * 1000,
 			},
@@ -706,7 +751,17 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 		if err != nil {
 			return nil, err
 		}
-		return ParseHyperliquidCandles(raw)
+		bars, err := ParseHyperliquidCandles(raw)
+		if err != nil {
+			return nil, err
+		}
+		if interval == "10m" {
+			bars = resampleCandles(bars, 600)
+			if limit > 0 && len(bars) > limit {
+				bars = bars[len(bars)-limit:]
+			}
+		}
+		return bars, nil
 
 	case VenueBinance:
 		u := fmt.Sprintf("/api/v3/klines?symbol=%s&interval=%s&limit=%d",
@@ -748,25 +803,6 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 			return nil, err
 		}
 		return ParseGeckoTerminalOHLCV(raw)
-
-	case VenueLighter:
-		marketID, err := c.resolveLighterMarketID(ctx, qSym)
-		if err != nil {
-			return nil, err
-		}
-		if endSec <= 0 {
-			endSec = time.Now().Unix()
-		}
-		if startSec <= 0 || startSec >= endSec {
-			startSec = endSec - int64(limit)*validIntervals[interval]
-		}
-		u := fmt.Sprintf("https://mainnet.zklighter.elliot.ai/api/v1/candles?market_id=%d&resolution=%s&start_timestamp=%d&end_timestamp=%d&count_back=%d",
-			marketID, url.QueryEscape(interval), startSec*1000, endSec*1000, minInt(limit, 1000))
-		raw, err := c.get(ctx, u)
-		if err != nil {
-			return nil, err
-		}
-		return ParseLighterCandles(raw)
 
 	case VenueOKX:
 		u := fmt.Sprintf("https://www.okx.com/api/v5/market/candles?instId=%s&bar=%s&limit=%d",
@@ -845,54 +881,68 @@ func (c *upstreamClient) resolveSolanaPool(ctx context.Context, symbolOrPool str
 				return hit, nil
 			}
 		}
+		var ds struct {
+			Pairs []struct {
+				ChainID     string `json:"chainId"`
+				PairAddress string `json:"pairAddress"`
+				Volume      struct {
+					H24 float64 `json:"h24"`
+				} `json:"volume"`
+				Liquidity struct {
+					USD float64 `json:"usd"`
+				} `json:"liquidity"`
+			} `json:"pairs"`
+		}
+		bestAddr := ""
+		bestLiq := -1.0
+		bestVol := -1.0
 		if len(cleaned) >= 32 && len(cleaned) <= 44 && !strings.ContainsAny(cleaned, "/-:") {
 			// Look up DexScreener pairs if this is a token mint rather than a pool address.
 			u := fmt.Sprintf("https://api.dexscreener.com/latest/dex/tokens/%s", url.PathEscape(cleaned))
 			raw, err := c.get(ctx, u)
-			if err == nil {
-				var ds struct {
-					Pairs []struct {
-						ChainID     string `json:"chainId"`
-						PairAddress string `json:"pairAddress"`
-					} `json:"pairs"`
-				}
-				if jsonErr := json.Unmarshal(raw, &ds); jsonErr == nil {
-					for _, p := range ds.Pairs {
-						if strings.EqualFold(p.ChainID, "solana") && p.PairAddress != "" {
-							if c.poolCache != nil {
-								c.poolCache.set(cacheKey, p.PairAddress, 15*time.Minute)
-							}
-							return p.PairAddress, nil
-						}
+			if err == nil && json.Unmarshal(raw, &ds) == nil {
+				for _, p := range ds.Pairs {
+					if !strings.EqualFold(p.ChainID, "solana") || strings.TrimSpace(p.PairAddress) == "" {
+						continue
+					}
+					if p.Liquidity.USD > bestLiq || (p.Liquidity.USD == bestLiq && p.Volume.H24 > bestVol) {
+						bestAddr = strings.TrimSpace(p.PairAddress)
+						bestLiq = p.Liquidity.USD
+						bestVol = p.Volume.H24
 					}
 				}
 			}
-			if c.poolCache != nil {
-				c.poolCache.set(cacheKey, cleaned, 15*time.Minute)
+			if bestAddr == "" {
+				bestAddr = cleaned
 			}
-			return cleaned, nil
+			if c.poolCache != nil {
+				c.poolCache.set(cacheKey, bestAddr, 15*time.Minute)
+			}
+			return bestAddr, nil
 		}
 		u := fmt.Sprintf("https://api.dexscreener.com/latest/dex/search?q=%s", url.QueryEscape(cleaned))
 		raw, err := c.get(ctx, u)
 		if err != nil {
 			return "", err
 		}
-		var ds struct {
-			Pairs []struct {
-				ChainID     string `json:"chainId"`
-				PairAddress string `json:"pairAddress"`
-			} `json:"pairs"`
-		}
 		if err := json.Unmarshal(raw, &ds); err != nil {
 			return "", err
 		}
 		for _, p := range ds.Pairs {
-			if strings.EqualFold(p.ChainID, "solana") && p.PairAddress != "" {
-				if c.poolCache != nil {
-					c.poolCache.set(cacheKey, p.PairAddress, 15*time.Minute)
-				}
-				return p.PairAddress, nil
+			if !strings.EqualFold(p.ChainID, "solana") || strings.TrimSpace(p.PairAddress) == "" {
+				continue
 			}
+			if p.Liquidity.USD > bestLiq || (p.Liquidity.USD == bestLiq && p.Volume.H24 > bestVol) {
+				bestAddr = strings.TrimSpace(p.PairAddress)
+				bestLiq = p.Liquidity.USD
+				bestVol = p.Volume.H24
+			}
+		}
+		if bestAddr != "" {
+			if c.poolCache != nil {
+				c.poolCache.set(cacheKey, bestAddr, 15*time.Minute)
+			}
+			return bestAddr, nil
 		}
 		return "", fmt.Errorf("no solana pool resolved for %q", symbolOrPool)
 	}
@@ -942,17 +992,6 @@ func (c *upstreamClient) fetchOrderBook(ctx context.Context, venue, symbol strin
 			return OrderBookSnapshot{}, err
 		}
 		return ParseBybitOrderBook(raw, venue, symbol)
-	case VenueLighter:
-		marketID, err := c.resolveLighterMarketID(ctx, qSym)
-		if err != nil {
-			return OrderBookSnapshot{}, err
-		}
-		u := fmt.Sprintf("https://mainnet.zklighter.elliot.ai/api/v1/orderBookOrders?market_id=%d&limit=%d", marketID, minInt(limit, 100))
-		raw, err := c.get(ctx, u)
-		if err != nil {
-			return OrderBookSnapshot{}, err
-		}
-		return ParseLighterOrderBook(raw, venue, symbol, nowMs)
 	case VenueOKX:
 		u := fmt.Sprintf("https://www.okx.com/api/v5/market/books?instId=%s&sz=%d", url.QueryEscape(qSym), minInt(limit, 50))
 		raw, err := c.get(ctx, u)
@@ -1156,17 +1195,6 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 			})
 		}
 		return out, nil
-	case VenueLighter:
-		marketID, err := c.resolveLighterMarketID(ctx, qSym)
-		if err != nil {
-			return nil, err
-		}
-		u := fmt.Sprintf("https://mainnet.zklighter.elliot.ai/api/v1/recentTrades?market_id=%d&limit=%d", marketID, minInt(limit, 100))
-		raw, err := c.get(ctx, u)
-		if err != nil {
-			return nil, err
-		}
-		return ParseLighterTrades(raw)
 	case VenueOKX:
 		u := fmt.Sprintf("https://www.okx.com/api/v5/market/trades?instId=%s&limit=%d", url.QueryEscape(qSym), minInt(limit, 100))
 		raw, err := c.get(ctx, u)

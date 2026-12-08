@@ -129,10 +129,18 @@ func DecodeToken2022Metadata(mintData []byte) (name, symbol, uri string, decimal
 	return "", "", "", decimals, false
 }
 
+// DecodeSPLMintInfo extracts raw supply and decimals from an initialized SPL or Token-2022 mint account.
+func DecodeSPLMintInfo(mintData []byte) (supplyRaw uint64, decimals uint8, err error) {
+	if len(mintData) < 82 || mintData[45] == 0 {
+		return 0, 0, errors.New("not an initialized SPL mint account")
+	}
+	supplyRaw = binary.LittleEndian.Uint64(mintData[36:44])
+	decimals = mintData[44]
+	return supplyRaw, decimals, nil
+}
+
 // DecodeSPLMintDecimals extracts decimals from a standard 82-byte SPL or Token-2022 mint account.
 func DecodeSPLMintDecimals(mintData []byte) (uint8, error) {
-	if len(mintData) < 82 || mintData[45] == 0 {
-		return 0, errors.New("not an initialized SPL mint account")
-	}
-	return mintData[44], nil
+	_, dec, err := DecodeSPLMintInfo(mintData)
+	return dec, err
 }

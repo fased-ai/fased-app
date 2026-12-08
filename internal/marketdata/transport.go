@@ -9,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
@@ -23,26 +25,27 @@ const (
 )
 
 var allowedUpstreamHosts = map[string]bool{
-	"api.hyperliquid.xyz":         true,
-	"stats-data.hyperliquid.xyz":  true,
-	"api.binance.com":             true,
-	"fapi.binance.com":            true,
-	"data-api.binance.vision":     true,
-	"api.bybit.com":               true,
-	"api.kraken.com":              true,
-	"www.okx.com":                 true,
-	"api.exchange.coinbase.com":   true,
-	"www.bitstamp.net":            true,
-	"api.gemini.com":              true,
-	"www.deribit.com":             true,
-	"data.alpaca.markets":         true,
-	"api.geckoterminal.com":       true,
-	"api.dexscreener.com":         true,
-	"mainnet.zklighter.elliot.ai": true,
-	"api.testnet.lighter.xyz":     true,
-	"fred.stlouisfed.org":         true,
-	"data.sec.gov":                true,
-	"www.sec.gov":                 true,
+	"api.hyperliquid.xyz":        true,
+	"stats-data.hyperliquid.xyz": true,
+	"api.binance.com":            true,
+	"fapi.binance.com":           true,
+	"data-api.binance.vision":    true,
+	"api.bybit.com":              true,
+	"api.kraken.com":             true,
+	"www.okx.com":                true,
+	"api.exchange.coinbase.com":  true,
+	"www.bitstamp.net":           true,
+	"api.gemini.com":             true,
+	"www.deribit.com":            true,
+	"data.alpaca.markets":        true,
+	"api.geckoterminal.com":      true,
+	"api.dexscreener.com":        true,
+	"public-api.birdeye.so":      true,
+	"pro-api.coingecko.com":      true,
+	"api.mobula.io":              true,
+	"fred.stlouisfed.org":        true,
+	"data.sec.gov":               true,
+	"www.sec.gov":                true,
 }
 
 var allowedUpstreamWSHosts = map[string]bool{
@@ -115,11 +118,31 @@ func interleavePublicIPs(addrs []net.IPAddr) []net.IPAddr {
 	return out
 }
 
+// RateLimitError indicates an upstream HTTP 429 rate-limit backoff window is active.
+type RateLimitError struct {
+	Host       string
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitError) Error() string {
+	if e == nil {
+		return "upstream rate limited"
+	}
+	secs := int(e.RetryAfter.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	return fmt.Sprintf("upstream %s rate-limited (retry after %ds)", e.Host, secs)
+}
+
 // upstreamClient wraps an SSRF-safe, redirect-disabled, TLS 1.2+ HTTP client.
 type upstreamClient struct {
-	http       *http.Client
-	poolCache  *ttlCache[string]
-	poolFlight *callGroup
+	http          *http.Client
+	poolCache     *ttlCache[string]
+	poolFlight    *callGroup
+	cooldownMu    sync.Mutex
+	cooldownUntil map[string]time.Time
+	now           func() time.Time
 }
 
 func newUpstreamClient(override http.RoundTripper) *upstreamClient {
@@ -138,9 +161,77 @@ func newUpstreamClient(override http.RoundTripper) *upstreamClient {
 			Timeout:       defaultRequestTimeout,
 			CheckRedirect: netguard.RefuseRedirects,
 		},
-		poolCache:  newTTLCache[string](256, nil),
-		poolFlight: newCallGroup(),
+		poolCache:     newTTLCache[string](256, nil),
+		poolFlight:    newCallGroup(),
+		cooldownUntil: make(map[string]time.Time),
+		now:           time.Now,
 	}
+}
+
+func (c *upstreamClient) nowTime() time.Time {
+	if c != nil && c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *upstreamClient) checkCooldown(host string) error {
+	if c == nil || host == "" {
+		return nil
+	}
+	c.cooldownMu.Lock()
+	until, ok := c.cooldownUntil[host]
+	c.cooldownMu.Unlock()
+	if !ok {
+		return nil
+	}
+	rem := until.Sub(c.nowTime())
+	if rem <= 0 {
+		c.cooldownMu.Lock()
+		delete(c.cooldownUntil, host)
+		c.cooldownMu.Unlock()
+		return nil
+	}
+	return &RateLimitError{Host: host, RetryAfter: rem}
+}
+
+func parseRetryAfterHeader(raw string, now time.Time) time.Duration {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return 30 * time.Second
+	}
+	if secs, err := strconv.Atoi(clean); err == nil {
+		d := time.Duration(secs) * time.Second
+		if d < 5*time.Second {
+			return 5 * time.Second
+		}
+		if d > 120*time.Second {
+			return 120 * time.Second
+		}
+		return d
+	}
+	if t, err := http.ParseTime(clean); err == nil {
+		d := t.Sub(now)
+		if d < 5*time.Second {
+			return 5 * time.Second
+		}
+		if d > 120*time.Second {
+			return 120 * time.Second
+		}
+		return d
+	}
+	return 30 * time.Second
+}
+
+func (c *upstreamClient) recordRateLimit(host, retryAfterHeader string) *RateLimitError {
+	now := c.nowTime()
+	d := parseRetryAfterHeader(retryAfterHeader, now)
+	if c != nil && host != "" {
+		c.cooldownMu.Lock()
+		c.cooldownUntil[host] = now.Add(d)
+		c.cooldownMu.Unlock()
+	}
+	return &RateLimitError{Host: host, RetryAfter: d}
 }
 
 func validateUpstreamWSURL(rawURL string) (*url.URL, error) {
@@ -190,6 +281,10 @@ func (c *upstreamClient) openRequest(ctx context.Context, method, rawURL string,
 	if err != nil {
 		return nil, "", err
 	}
+	host := strings.ToLower(u.Hostname())
+	if rlErr := c.checkCooldown(host); rlErr != nil {
+		return nil, "", rlErr
+	}
 	var reader io.Reader
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
@@ -201,7 +296,6 @@ func (c *upstreamClient) openRequest(ctx context.Context, method, rawURL string,
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	host := strings.ToLower(u.Hostname())
 	if host == "data.sec.gov" || host == "www.sec.gov" || host == "fred.stlouisfed.org" {
 		req.Header.Set("User-Agent", secEDGARUserAgent)
 	} else {
@@ -221,6 +315,11 @@ func (c *upstreamClient) openRequest(ctx context.Context, method, rawURL string,
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
 		return nil, "", errors.New("upstream redirect blocked by security policy")
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		ra := resp.Header.Get("Retry-After")
+		resp.Body.Close()
+		return nil, "", c.recordRateLimit(host, ra)
 	}
 	return resp, host, nil
 }

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,8 +21,18 @@ func (s *Store) solTokens() (*soltokens.Engine, error) {
 		DataDir:       s.dir,
 		HTTPTransport: s.marketDataTransport,
 		APIKeyFunc:    s.jupiterAPIKey,
-		FixtureMode:   s.providerFixture,
-		Now:           s.now,
+		QuotaCheck: func(source string) error {
+			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), "jupiter", source)
+			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
+				return errors.New("Jupiter API quota exceeded: " + dec.Reason)
+			}
+			return nil
+		},
+		QuotaRecord: func(source, host string, count int) {
+			s.RecordServiceUsageWithSourceAndHost(context.Background(), "jupiter", source, host, float64(count), 0)
+		},
+		FixtureMode: s.providerFixture,
+		Now:         s.now,
 	})
 	if err != nil {
 		return nil, err

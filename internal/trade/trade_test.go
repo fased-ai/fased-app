@@ -470,3 +470,36 @@ func TestTradeServiceOpMuDoesNotBlockDuringNetworkIO(t *testing.T) {
 	close(releaseCancel)
 	_ = <-cancelDone
 }
+
+func TestNormalizeOrderRequestPreservesAndValidatesExecutionFields(t *testing.T) {
+	norm, err := NormalizeOrderRequest(OrderRequest{
+		Venue:       "hyperliquid",
+		Symbol:      "BTC",
+		Interval:    "15m",
+		Strategy:    StrategyLimit,
+		Side:        SideBuy,
+		Quantity:    0.25,
+		EntryPrice:  95000,
+		AccountID:   "venue:hl_1",
+		Leverage:    12,
+		TimeInForce: "ALO",
+		ReduceOnly:  true,
+		MarginMode:  "CROSS",
+	})
+	if err != nil {
+		t.Fatalf("NormalizeOrderRequest valid failed: %v", err)
+	}
+	if !norm.ReduceOnly || norm.Leverage != 12 || norm.TimeInForce != "alo" || norm.MarginMode != "cross" {
+		t.Fatalf("NormalizeOrderRequest dropped execution fields: %+v", norm)
+	}
+
+	for _, bad := range []OrderRequest{
+		{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, TimeInForce: "fok"},
+		{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, MarginMode: "portfolio"},
+		{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, Leverage: 101},
+	} {
+		if _, err := NormalizeOrderRequest(bad); err == nil {
+			t.Fatalf("expected error for invalid execution fields %+v", bad)
+		}
+	}
+}

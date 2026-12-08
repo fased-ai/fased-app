@@ -234,6 +234,11 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "rocketx", Category: "data_api", Label: "RocketX PAL (Private Send)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "geckoterminal", Category: "data_api", Label: "GeckoTerminal Solana OHLCV", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "dexscreener", Category: "data_api", Label: "DexScreener Solana Pools", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "birdeye", Category: "data_api", Label: "Birdeye Solana OHLCV (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "coingecko_pro", Category: "data_api", Label: "CoinGecko Pro On-Chain (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "mobula", Category: "data_api", Label: "Mobula Solana Data (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 	}
 }
 
@@ -864,7 +869,7 @@ func (s *Store) FetchHeliusAdminUsage(ctx context.Context) HeliusUsageReport {
 	if len(projects) == 0 {
 		return HeliusUsageReport{Configured: false}
 	}
-	client := netguard.NewSafeClient(8*time.Second, netguard.Options{})
+	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
 	reports := make([]HeliusProjectUsageReport, len(projects))
 	var wg sync.WaitGroup
 	for i, p := range projects {

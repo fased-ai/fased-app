@@ -595,16 +595,52 @@ func (s *Store) resolveHyperliquidCustodyV2Account(ctx context.Context, accountI
 	return &vRec, cs, true
 }
 
-func (s *Store) nextHyperliquidCustodyV2Nonce(ctx context.Context, cs custody.Backend, accountID string) uint64 {
+func (s *Store) nextHyperliquidCustodyV2KeyState(ctx context.Context, cs custody.Backend, accountID string) (uint64, string) {
 	floor := uint64(s.now().UnixMilli())
+	vaultAddr := ""
 	if keys, err := cs.ListHyperliquidAgentKeys(ctx); err == nil {
 		for _, k := range keys {
-			if k.AccountID == accountID && k.LastNonce >= floor {
-				floor = k.LastNonce + 1
+			if k.AccountID == accountID {
+				vaultAddr = strings.TrimSpace(k.VaultAddress)
+				if k.LastNonce >= floor {
+					floor = k.LastNonce + 1
+				}
+				break
 			}
 		}
 	}
-	return floor
+	return floor, vaultAddr
+}
+
+// formatHyperliquidPerpPrice formats a Hyperliquid perp order limit price cleanly
+// without scientific notation, obeying <= 5 significant figures and <= max(0, 6-szDecimals) decimals.
+func formatHyperliquidPerpPrice(price float64, szDecimals int) string {
+	if math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 {
+		return "0"
+	}
+	maxDec := 6 - szDecimals
+	if maxDec < 0 {
+		maxDec = 0
+	}
+	exp := int(math.Floor(math.Log10(price)))
+	sigDec := 5 - 1 - exp
+	dec := sigDec
+	if dec > maxDec {
+		dec = maxDec
+	}
+	if dec < 0 {
+		factor := math.Pow10(-dec)
+		rounded := math.Round(price/factor) * factor
+		return strconv.FormatFloat(rounded, 'f', 0, 64)
+	}
+	scale := math.Pow10(dec)
+	rounded := math.Round(price*scale) / scale
+	out := strconv.FormatFloat(rounded, 'f', dec, 64)
+	if strings.ContainsRune(out, '.') {
+		out = strings.TrimRight(out, "0")
+		out = strings.TrimRight(out, ".")
+	}
+	return out
 }
 
 func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.OrderPlan) error {
@@ -612,7 +648,8 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 	if err != nil || oid == 0 {
 		return nil
 	}
-	assetSym := strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(plan.Symbol), "-PERP"))
+	assetSym := strings.TrimSuffix(strings.TrimSpace(plan.Symbol), "-PERP")
+	assetSym = strings.TrimSuffix(assetSym, "-perp")
 
 	// Prefer unified Custody V2 secp256k1 signing inside fased-signer for venue:<id> accounts.
 	if vRec, cs, ok := s.resolveHyperliquidCustodyV2Account(ctx, plan.AccountID); ok {
@@ -624,25 +661,30 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 		if mErr != nil {
 			return mErr
 		}
-		var assetID *uint32
+		var (
+			assetID    *uint32
+			canonAsset = strings.ToUpper(assetSym)
+		)
 		for _, m := range markets.Markets {
 			if strings.EqualFold(m.Symbol, assetSym) {
 				id := m.AssetIndex
 				assetID = &id
+				canonAsset = m.Symbol
 				break
 			}
 		}
 		if assetID == nil {
 			return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
 		}
-		cancelNonce := s.nextHyperliquidCustodyV2Nonce(ctx, cs, vRec.ID)
+		cancelNonce, vaultAddr := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
 		policy := venuecrypto.HyperliquidPolicy{
-			Version: 1,
-			Network: vRec.Network,
+			Version:      1,
+			Network:      vRec.Network,
+			VaultAddress: vaultAddr,
 		}
 		intent := venuecrypto.HyperliquidCancelIntent{
 			Network:    vRec.Network,
-			Asset:      assetSym,
+			Asset:      canonAsset,
 			AssetIndex: *assetID,
 			OrderID:    oid,
 			Nonce:      cancelNonce,
@@ -694,17 +736,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		v := false
 		isCross = &v
 	}
-	draft := hyperliquid.OrderDraft{
-		Asset:         strings.ToUpper(strings.TrimSuffix(req.Symbol, "-PERP")),
-		IsBuy:         req.Side == trade.SideBuy,
-		IsCross:       isCross,
-		LimitPrice:    strconv.FormatFloat(effPrice, 'g', 5, 64),
-		Size:          strconv.FormatFloat(req.Quantity, 'f', -1, 64),
-		Leverage:      lev,
-		ReduceOnly:    req.ReduceOnly,
-		TimeInForce:   tif,
-		ClientOrderID: "0x" + hex.EncodeToString(cloid[:]),
-	}
+	baseSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(req.Symbol), "-PERP"), "-perp")
 
 	// Route Hyperliquid venue:<id> accounts directly through fased-signer Custody V2 secp256k1/EIP-712.
 	if vRec, cs, ok := s.resolveHyperliquidCustodyV2Account(ctx, req.AccountID); ok {
@@ -716,6 +748,26 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if mErr != nil {
 			return trade.LiveExecReceipt{}, mErr
 		}
+		canonAsset := strings.ToUpper(baseSym)
+		szDecimals := 2
+		for _, m := range markets.Markets {
+			if strings.EqualFold(m.Symbol, baseSym) {
+				canonAsset = m.Symbol // Preserve exact HL asset casing (e.g. kPEPE)
+				szDecimals = m.SzDecimals
+				break
+			}
+		}
+		draft := hyperliquid.OrderDraft{
+			Asset:         canonAsset,
+			IsBuy:         req.Side == trade.SideBuy,
+			IsCross:       isCross,
+			LimitPrice:    formatHyperliquidPerpPrice(effPrice, szDecimals),
+			Size:          strconv.FormatFloat(req.Quantity, 'f', -1, 64),
+			Leverage:      lev,
+			ReduceOnly:    req.ReduceOnly,
+			TimeInForce:   tif,
+			ClientOrderID: "0x" + hex.EncodeToString(cloid[:]),
+		}
 		maxLev := vRec.Policy.MaxLeverage
 		if maxLev == 0 {
 			maxLev = 5
@@ -724,23 +776,29 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if vRec.Policy.MaxOrderUSD > 0 {
 			maxNotional = uint64(vRec.Policy.MaxOrderUSD * 1_000_000)
 		}
+		orderNonce, vaultAddr := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
+		if orderNonce == 0 {
+			orderNonce = 1
+		}
+		// Dedicated UpdateLeverage signing requires bound "hyperliquid-sign" proof on fased-signer
+		// (deferred to PR 1C /leverage endpoint so order submit uses one monotonic orderNonce).
+		lastNonce := orderNonce - 1
 		policy := venuecrypto.HyperliquidPolicy{
 			Version:                   1,
 			Network:                   vRec.Network,
-			AllowedAssets:             []string{draft.Asset},
+			VaultAddress:              vaultAddr,
+			AllowedAssets:             []string{canonAsset},
 			MaxLeverage:               maxLev,
 			MaxNotionalMicroUSD:       maxNotional,
 			MaxOrderPriceBpsDeviation: 500,
 			ExpiresAt:                 now + 300,
 		}
-		levNonce := s.nextHyperliquidCustodyV2Nonce(ctx, cs, vRec.ID)
-		orderNonce := levNonce + 1
 		cappedProfile, previewMaxOrder := s.stage4MainnetCapped()
 		previewMainnetCapped := cappedProfile && policy.Network == "mainnet"
 		if !previewMainnetCapped {
 			previewMaxOrder = 0
 		}
-		preview, _, pErr := hyperliquid.PreviewOrderForProfile(markets, policy, draft, levNonce, orderNonce, now, previewMainnetCapped, previewMaxOrder)
+		preview, _, pErr := hyperliquid.PreviewOrderForProfile(markets, policy, draft, lastNonce, orderNonce, now, previewMainnetCapped, previewMaxOrder)
 		if pErr != nil {
 			return trade.LiveExecReceipt{}, pErr
 		}

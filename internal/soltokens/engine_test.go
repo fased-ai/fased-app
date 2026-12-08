@@ -166,3 +166,45 @@ func TestEngineSearchEnrichAndCSPSafeIconProxy(t *testing.T) {
 		t.Fatalf("expected getMetaFast to merge persisted RemoteLogoURI onto pinned token, got %+v", mergedMeta)
 	}
 }
+
+func TestDecodeSPLMintInfoAndPinnedSupplyPreserved(t *testing.T) {
+	mintBytes := make([]byte, 82)
+	binary.LittleEndian.PutUint64(mintBytes[36:44], 1_500_000_000_000) // 1.5M tokens @ 6 decimals
+	mintBytes[44] = 6
+	mintBytes[45] = 1
+
+	supplyRaw, dec, err := DecodeSPLMintInfo(mintBytes)
+	if err != nil {
+		t.Fatalf("DecodeSPLMintInfo failed: %v", err)
+	}
+	if supplyRaw != 1_500_000_000_000 || dec != 6 {
+		t.Fatalf("unexpected SPL mint info: supply=%d dec=%d", supplyRaw, dec)
+	}
+
+	eng, err := NewEngine(Config{
+		DataDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	solMint := onchain.SOL
+	eng.upsertMeta(t.Context(), TokenMeta{
+		Mint:              solMint,
+		Symbol:            "SOL",
+		Name:              "Solana",
+		Decimals:          9,
+		MarketCapUSD:      95_000_000_000,
+		LiquidityUSD:      450_000_000,
+		CirculatingSupply: 475_000_000,
+		TotalSupply:       580_000_000,
+		FDVUSD:            116_000_000_000,
+		Source:            "jupiter-v2",
+		UpdatedAt:         1760000000,
+	})
+	got, ok := eng.getMetaFast(t.Context(), solMint)
+	if !ok || got.MarketCapUSD != 95_000_000_000 || got.CirculatingSupply != 475_000_000 || got.FDVUSD != 116_000_000_000 {
+		t.Fatalf("getMetaFast dropped pinned supply/mcap fields: %+v ok=%v", got, ok)
+	}
+}
