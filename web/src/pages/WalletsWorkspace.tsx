@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCore } from "../core";
-import { mapWithConcurrency } from "../lib/rpc-pace";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
@@ -18,6 +17,7 @@ import { setTradeSolanaHandoff } from "../trade-engine";
 import {
   fetchVaultLockStatus,
   fetchWalletBalance,
+  fetchWalletBalancesSummary,
   fetchWalletHistory,
   listAddressBook,
   listVenueAccounts,
@@ -313,6 +313,7 @@ export function WalletsWorkspace() {
 
   const balanceFetchedRef = useRef<Set<string>>(new Set());
   const balanceInFlightRef = useRef<Set<string>>(new Set());
+  const summaryFetchedKeyRef = useRef<string>("");
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -476,44 +477,77 @@ export function WalletsWorkspace() {
 
   useEffect(() => {
     if (core.mode !== "ready" || wallets.length === 0) return;
+    const configuredIds = wallets
+      .filter((w) => w.rpc.configured)
+      .map((w) => w.id)
+      .sort()
+      .join(",");
+    if (!configuredIds || summaryFetchedKeyRef.current === configuredIds)
+      return;
+    summaryFetchedKeyRef.current = configuredIds;
     let active = true;
-    const toFetch = wallets.filter(
-      (w) =>
-        w.rpc.configured &&
-        !balanceFetchedRef.current.has(w.id) &&
-        !balanceInFlightRef.current.has(w.id),
-    );
-    if (toFetch.length === 0) return;
-    for (const w of toFetch) {
-      balanceInFlightRef.current.add(w.id);
-    }
-    void mapWithConcurrency(
-      toFetch,
-      2,
-      async (w) => {
-        try {
-          const bal = await fetchWalletBalance(core, w.id);
-          if (mountedRef.current) {
-            balanceFetchedRef.current.add(w.id);
-            setBalances((prev) => ({ ...prev, [w.id]: bal }));
+    void fetchWalletBalancesSummary(core)
+      .then((summary) => {
+        if (!active && !mountedRef.current) return;
+        setBalances((prev) => {
+          const next = { ...prev };
+          for (const [id, bal] of Object.entries(summary)) {
+            const existing = prev[id];
+            if (
+              existing &&
+              (existing.dasUsed || (existing.tokens?.length ?? 0) > 0)
+            ) {
+              next[id] = {
+                ...existing,
+                lamports: bal.lamports,
+                sol: bal.sol,
+                solPriceUsd: bal.solPriceUsd ?? existing.solPriceUsd,
+                solValueUsd: bal.solValueUsd ?? existing.solValueUsd,
+                solChange24hPct:
+                  bal.solChange24hPct ?? existing.solChange24hPct,
+              };
+            } else {
+              next[id] = bal;
+            }
           }
-        } finally {
-          balanceInFlightRef.current.delete(w.id);
-        }
-      },
-      {
-        minWaveDelayMs: 550,
-        isCancelled: () => !active && !mountedRef.current,
-      },
-    ).finally(() => {
-      for (const w of toFetch) {
-        balanceInFlightRef.current.delete(w.id);
-      }
-    });
+          return next;
+        });
+      })
+      .catch(() => {
+        // Selected-wallet full balance fetch below still runs reliably.
+      });
     return () => {
       active = false;
     };
   }, [core.mode, core.request, wallets]);
+
+  useEffect(() => {
+    if (core.mode !== "ready" || !selected || !selected.rpc.configured) return;
+    const wid = selected.id;
+    if (
+      balanceFetchedRef.current.has(wid) ||
+      balanceInFlightRef.current.has(wid)
+    ) {
+      return;
+    }
+    let active = true;
+    balanceInFlightRef.current.add(wid);
+    void fetchWalletBalance(core, wid)
+      .then((bal) => {
+        if (!active && !mountedRef.current) return;
+        balanceFetchedRef.current.add(wid);
+        setBalances((prev) => ({ ...prev, [wid]: bal }));
+      })
+      .catch(() => {
+        // Ignore silent fetch error; explicit refresh surfaces toast/error.
+      })
+      .finally(() => {
+        balanceInFlightRef.current.delete(wid);
+      });
+    return () => {
+      active = false;
+    };
+  }, [core.mode, core.request, selected?.id, selected?.rpc.configured]);
 
   useEffect(() => {
     const epoch = ++detailEpochRef.current;
@@ -538,21 +572,23 @@ export function WalletsWorkspace() {
     try {
       const list = await loadWallets();
       const configured = list.filter((w) => w.rpc.configured);
-      await mapWithConcurrency(
-        configured,
-        2,
-        async (w) => {
-          const bal = await fetchWalletBalance(core, w.id, true);
-          setBalances((prev) => ({ ...prev, [w.id]: bal }));
-        },
-        { minWaveDelayMs: 550 },
-      );
+      if (configured.length > 0) {
+        const summary = await fetchWalletBalancesSummary(core, true);
+        setBalances((prev) => ({ ...prev, ...summary }));
+      }
+      if (selected && selected.rpc.configured) {
+        const selBal = await fetchWalletBalance(core, selected.id, true);
+        balanceFetchedRef.current.add(selected.id);
+        setBalances((prev) => ({ ...prev, [selected.id]: selBal }));
+      }
       if (selected) {
         await loadActivity(selected.id);
         if (activeTab === "activity") {
           await loadHistory(selected.id, true);
         }
       }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Balance refresh failed");
     } finally {
       setBusy(false);
     }

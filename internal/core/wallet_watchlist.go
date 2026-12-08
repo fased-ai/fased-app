@@ -32,10 +32,17 @@ type WatchedWallet struct {
 	Chain             string   `json:"chain"`          // solana | evm | hyperliquid
 	Kind              string   `json:"kind,omitempty"` // wallet | token (default wallet)
 	Symbol            string   `json:"symbol,omitempty"`
+	Name              string   `json:"name,omitempty"`
 	ChainID           int      `json:"chainId,omitempty"`
 	Address           string   `json:"address"`
 	Label             string   `json:"label"`
 	Tags              []string `json:"tags,omitempty"`
+	Verified          *bool    `json:"verified,omitempty"`
+	IsSus             bool     `json:"isSus,omitempty"`
+	PriceUSD          float64  `json:"priceUsd,omitempty"`
+	Change24hPct      *float64 `json:"change24hPct,omitempty"`
+	LiquidityUSD      float64  `json:"liquidityUsd,omitempty"`
+	MarketCapUSD      float64  `json:"marketCapUsd,omitempty"`
 	WatchAssets       bool     `json:"watchAssets"`
 	WatchActivity     bool     `json:"watchActivity"`
 	WatchSend         bool     `json:"watchSend"`
@@ -241,16 +248,105 @@ func shortWatchAddr(addr string) string {
 	return addr[:6] + "..." + addr[len(addr)-4:]
 }
 
-func (s *Store) ListWatchedWallets(_ context.Context) ([]WatchedWallet, error) {
+func (s *Store) enrichWatchedSolanaTokens(ctx context.Context, list []WatchedWallet) []WatchedWallet {
+	if s == nil || len(list) == 0 {
+		return list
+	}
+	seen := make(map[string]struct{}, len(list))
+	mints := make([]string, 0, len(list))
+	for _, w := range list {
+		if normalizeWatchKind(w.Kind) != "token" || w.Chain != "solana" {
+			continue
+		}
+		mint := strings.TrimSpace(w.Address)
+		if mint == "" {
+			continue
+		}
+		if _, ok := seen[mint]; ok {
+			continue
+		}
+		seen[mint] = struct{}{}
+		mints = append(mints, mint)
+		if len(mints) >= 100 {
+			break
+		}
+	}
+	if len(mints) == 0 {
+		return list
+	}
+	eng, err := s.solTokens()
+	if err != nil || eng == nil {
+		return list
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	metas := eng.LookupMints(subCtx, mints, nil)
+	prices := eng.FetchPrices(subCtx, mints)
+
+	out := make([]WatchedWallet, len(list))
+	copy(out, list)
+	for i := range out {
+		if normalizeWatchKind(out[i].Kind) != "token" || out[i].Chain != "solana" {
+			continue
+		}
+		mint := strings.TrimSpace(out[i].Address)
+		if m, ok := metas[mint]; ok {
+			if strings.TrimSpace(out[i].Symbol) == "" && strings.TrimSpace(m.Symbol) != "" {
+				sym := strings.TrimSpace(m.Symbol)
+				if len(sym) > 16 {
+					sym = sym[:16]
+				}
+				out[i].Symbol = sym
+			}
+			if name := strings.TrimSpace(m.Name); name != "" {
+				out[i].Name = name
+			}
+			if strings.TrimSpace(out[i].Label) == "" || out[i].Label == shortWatchAddr(mint) {
+				if out[i].Name != "" {
+					out[i].Label = out[i].Name
+				} else if out[i].Symbol != "" {
+					out[i].Label = out[i].Symbol
+				}
+			}
+			out[i].Verified = m.Verified
+			out[i].IsSus = m.IsSus
+			if m.LiquidityUSD > 0 {
+				out[i].LiquidityUSD = m.LiquidityUSD
+			}
+			if m.MarketCapUSD > 0 {
+				out[i].MarketCapUSD = m.MarketCapUSD
+			}
+			if m.PriceUSD > 0 {
+				out[i].PriceUSD = m.PriceUSD
+			}
+			if m.Change24hPct != nil {
+				out[i].Change24hPct = m.Change24hPct
+			}
+		}
+		if p, ok := prices[mint]; ok && p.USDPrice > 0 {
+			out[i].PriceUSD = p.USDPrice
+			if p.Change24hPct != nil {
+				out[i].Change24hPct = p.Change24hPct
+			}
+		}
+	}
+	return out
+}
+
+func (s *Store) ListWatchedWallets(ctx context.Context) ([]WatchedWallet, error) {
 	if s == nil {
 		return nil, errors.New("store unavailable")
 	}
 	s.watchMu.Lock()
-	defer s.watchMu.Unlock()
-	return s.loadWatchedWalletsLocked()
+	list, err := s.loadWatchedWalletsLocked()
+	s.watchMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichWatchedSolanaTokens(ctx, list), nil
 }
 
-func (s *Store) AddWatchedWallet(_ context.Context, in WatchedWalletInput) (WatchedWallet, error) {
+func (s *Store) AddWatchedWallet(ctx context.Context, in WatchedWalletInput) (WatchedWallet, error) {
 	if s == nil {
 		return WatchedWallet{}, errors.New("store unavailable")
 	}
@@ -258,6 +354,7 @@ func (s *Store) AddWatchedWallet(_ context.Context, in WatchedWalletInput) (Watc
 	if err != nil {
 		return WatchedWallet{}, err
 	}
+	kind := normalizeWatchKind(in.Kind)
 	label := strings.TrimSpace(in.Label)
 	if len(label) > 64 {
 		label = label[:64]
@@ -265,9 +362,32 @@ func (s *Store) AddWatchedWallet(_ context.Context, in WatchedWalletInput) (Watc
 	if label == "" {
 		label = shortWatchAddr(addr)
 	}
+	sym := strings.TrimSpace(in.Symbol)
+	if len(sym) > 16 {
+		sym = sym[:16]
+	}
 	minDelta := 0.0
 	if in.MinDeltaUSD != nil && *in.MinDeltaUSD >= 0 {
 		minDelta = *in.MinDeltaUSD
+	}
+	var tokenMetaPreview *WatchedWallet
+	if kind == "token" && chain == "solana" {
+		enriched := s.enrichWatchedSolanaTokens(ctx, []WatchedWallet{{
+			Chain:   chain,
+			Kind:    kind,
+			Symbol:  sym,
+			Address: addr,
+			Label:   label,
+		}})
+		if len(enriched) == 1 {
+			tokenMetaPreview = &enriched[0]
+			if sym == "" && tokenMetaPreview.Symbol != "" {
+				sym = tokenMetaPreview.Symbol
+			}
+			if (label == "" || label == shortWatchAddr(addr)) && tokenMetaPreview.Label != "" {
+				label = tokenMetaPreview.Label
+			}
+		}
 	}
 
 	s.watchMu.Lock()
@@ -289,14 +409,10 @@ func (s *Store) AddWatchedWallet(_ context.Context, in WatchedWalletInput) (Watc
 	if s.now != nil {
 		now = s.now().Unix()
 	}
-	sym := strings.TrimSpace(in.Symbol)
-	if len(sym) > 16 {
-		sym = sym[:16]
-	}
 	rec := WatchedWallet{
 		ID:            newWatchID(),
 		Chain:         chain,
-		Kind:          normalizeWatchKind(in.Kind),
+		Kind:          kind,
 		Symbol:        sym,
 		ChainID:       in.ChainID,
 		Address:       addr,
@@ -309,6 +425,15 @@ func (s *Store) AddWatchedWallet(_ context.Context, in WatchedWalletInput) (Watc
 		MinDeltaUSD:   minDelta,
 		AlertsEnabled: boolOrDefault(in.AlertsEnabled, true),
 		CreatedAt:     now,
+	}
+	if tokenMetaPreview != nil {
+		rec.Name = tokenMetaPreview.Name
+		rec.Verified = tokenMetaPreview.Verified
+		rec.IsSus = tokenMetaPreview.IsSus
+		rec.PriceUSD = tokenMetaPreview.PriceUSD
+		rec.Change24hPct = tokenMetaPreview.Change24hPct
+		rec.LiquidityUSD = tokenMetaPreview.LiquidityUSD
+		rec.MarketCapUSD = tokenMetaPreview.MarketCapUSD
 	}
 	list = append([]WatchedWallet{rec}, list...)
 	if err := s.saveWatchedWalletsLocked(list); err != nil {
@@ -909,6 +1034,13 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 	if len(solBatchBals) > 0 {
 		batchSolPrice = s.estimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
 	}
+	enrichedTokens := s.enrichWatchedSolanaTokens(ctx, list)
+	enrichedTokByID := make(map[string]WatchedWallet, len(enrichedTokens))
+	for _, et := range enrichedTokens {
+		if normalizeWatchKind(et.Kind) == "token" && et.Chain == "solana" {
+			enrichedTokByID[et.ID] = et
+		}
+	}
 
 	for i, w := range list {
 		if len(filterSet) > 0 && !filterSet[w.ID] {
@@ -924,10 +1056,25 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 		)
 		if w.Kind == "token" {
 			sym := strings.TrimSpace(w.Symbol)
+			if tok, ok := enrichedTokByID[w.ID]; ok {
+				if sym == "" && strings.TrimSpace(tok.Symbol) != "" {
+					sym = strings.TrimSpace(tok.Symbol)
+				}
+				if tok.PriceUSD > 0 {
+					usdEst = tok.PriceUSD
+					priceLine := fmt.Sprintf("%s $%.4g", nonEmpty(sym, "SPL"), tok.PriceUSD)
+					if tok.Change24hPct != nil {
+						priceLine += fmt.Sprintf(" (%+.1f%%)", *tok.Change24hPct)
+					}
+					posSummary = priceLine
+				}
+			}
 			if sym == "" {
 				sym = "Token"
 			}
-			posSummary = "Monitoring " + sym + " holders"
+			if posSummary == "" {
+				posSummary = "Monitoring " + sym + " holders"
+			}
 			nativeBal = sym
 		} else {
 			switch w.Chain {
@@ -1080,7 +1227,7 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 	return WatchedWalletCheckResult{
 		Checked: checked,
 		Events:  events,
-		Items:   list,
+		Items:   s.enrichWatchedSolanaTokens(ctx, list),
 	}, nil
 }
 

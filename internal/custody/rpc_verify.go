@@ -1013,9 +1013,34 @@ func verifyAddressLookupTablesRPC(ctx context.Context, transport http.RoundTripp
 	return nil
 }
 
-// estimatePriorityFeeRPC queries recent prioritization fees matching WEN's bounded fee policy:
-// returns (0, nil) when uncongested/all-zero, (0, err) on RPC failure, or P75 clamped to
-// [5_000, 50_000] micro-lamports/CU when congested, cached for 15s per (rpcURL, accounts).
+func clampCongestedPriorityFee(raw uint64) uint64 {
+	if raw == 0 {
+		return 0
+	}
+	if raw < minCongestedPriorityFeeMicroLamport {
+		return minCongestedPriorityFeeMicroLamport
+	}
+	if raw > maxPriorityFeeMicroLamport {
+		return maxPriorityFeeMicroLamport
+	}
+	return raw
+}
+
+func isMainnetHeliusRPCHost(rpcURL string) bool {
+	if !isHeliusRPCHost(rpcURL) {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rpcURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return !strings.HasPrefix(host, "devnet.") && !strings.HasPrefix(host, "testnet.")
+}
+
+// estimatePriorityFeeRPC queries Helius getPriorityFeeEstimate (1 cr on Mainnet Helius RPCs,
+// with automatic fallback to getRecentPrioritizationFees) or standard getRecentPrioritizationFees,
+// returning 0 when uncongested or bounded [5_000, 50_000] micro-lamports/CU cached for 15s.
 func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, accounts ...string) (uint64, error) {
 	cleanAccts := make([]string, 0, len(accounts))
 	for _, a := range accounts {
@@ -1036,31 +1061,50 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 		priorityFeeCacheMu.Unlock()
 	}
 
-	var fees []struct {
-		PrioritizationFee uint64 `json:"prioritizationFee"`
-	}
-	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getRecentPrioritizationFees", []any{cleanAccts}, &fees); err != nil {
-		return 0, err
-	}
-	if len(fees) == 0 {
-		return 0, nil
-	}
-	vals := make([]uint64, 0, len(fees))
-	for _, f := range fees {
-		if f.PrioritizationFee > 0 {
-			vals = append(vals, f.PrioritizationFee)
+	var result uint64
+	resolved := false
+	if isMainnetHeliusRPCHost(rpcURL) {
+		paramObj := map[string]any{
+			"options": map[string]any{
+				"priorityLevel": "Medium",
+				"recommended":   true,
+			},
+		}
+		if len(cleanAccts) > 0 {
+			paramObj["accountKeys"] = cleanAccts
+		}
+		var heliusRes struct {
+			PriorityFeeEstimate float64 `json:"priorityFeeEstimate"`
+		}
+		if _, err := rpcJSONCall(ctx, transport, rpcURL, "getPriorityFeeEstimate", []any{paramObj}, &heliusRes); err == nil {
+			var est uint64
+			if heliusRes.PriorityFeeEstimate > 0 {
+				est = uint64(math.Round(heliusRes.PriorityFeeEstimate))
+			}
+			result = clampCongestedPriorityFee(est)
+			resolved = true
 		}
 	}
-	var result uint64
-	if len(vals) > 0 {
-		slices.Sort(vals)
-		p75 := vals[((len(vals)-1)*3)/4]
-		if p75 < minCongestedPriorityFeeMicroLamport {
-			result = minCongestedPriorityFeeMicroLamport
-		} else if p75 > maxPriorityFeeMicroLamport {
-			result = maxPriorityFeeMicroLamport
-		} else {
-			result = p75
+
+	if !resolved {
+		var fees []struct {
+			PrioritizationFee uint64 `json:"prioritizationFee"`
+		}
+		if _, err := rpcJSONCall(ctx, transport, rpcURL, "getRecentPrioritizationFees", []any{cleanAccts}, &fees); err != nil {
+			return 0, err
+		}
+		if len(fees) == 0 {
+			return 0, nil
+		}
+		vals := make([]uint64, 0, len(fees))
+		for _, f := range fees {
+			if f.PrioritizationFee > 0 {
+				vals = append(vals, f.PrioritizationFee)
+			}
+		}
+		if len(vals) > 0 {
+			slices.Sort(vals)
+			result = clampCongestedPriorityFee(vals[((len(vals)-1)*3)/4])
 		}
 	}
 	if useCache {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 func doV2JSONWithStepUp(t *testing.T, method, url, origin, token, csrf, stepUp, body string) *http.Response {
@@ -720,4 +721,39 @@ func TestStepUpHeaderAndScopeContract(t *testing.T) {
 			t.Fatalf("normalizeStepUpScope(%q, \"\") = (%q, %q), want (%q, \"*\")", act, normAct, normWID, act)
 		}
 	}
+}
+
+func TestWalletBalancesSummaryEndpoint(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	s.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	for _, name := range []string{"Wallet One", "Wallet Two"} {
+		resp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf,
+			fmt.Sprintf(`{"name":%q,"role":"agent","rpcUrl":"https://api.mainnet-beta.solana.com"}`, name),
+			"application/json",
+		)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("create %s status=%d", name, resp.StatusCode)
+		}
+	}
+
+	sumResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/balances/summary", ts.URL, token, "", "", "application/json")
+	rawSum, _ := io.ReadAll(sumResp.Body)
+	sumResp.Body.Close()
+	if sumResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /wallets/balances/summary status=%d body=%s", sumResp.StatusCode, rawSum)
+	}
+	var out struct {
+		Balances map[string]custody.BalanceResult `json:"balances"`
+	}
+	if err := json.Unmarshal(rawSum, &out); err != nil {
+		t.Fatalf("decode summary response: %v", err)
+	}
+	if len(out.Balances) != 2 {
+		t.Fatalf("expected 2 wallet balances in summary, got %d (%s)", len(out.Balances), rawSum)
+	}
+	_ = onchain.SOL
 }

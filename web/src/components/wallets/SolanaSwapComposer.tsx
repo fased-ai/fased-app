@@ -23,6 +23,7 @@ import {
 } from "../../wallets";
 import { TokenAvatar } from "./TokenAvatar";
 import {
+  formatCompactUsd,
   formatReadableAmount,
   formatUsdValue,
   shortAddress,
@@ -53,14 +54,6 @@ export interface SwapTokenChoice {
   mintAuthorityDisabled?: boolean | null;
   freezeAuthorityDisabled?: boolean | null;
   isSus?: boolean;
-}
-
-function formatCompactUsd(v?: number): string {
-  if (!v || !Number.isFinite(v) || v <= 0) return "";
-  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
-  return `$${v.toFixed(0)}`;
 }
 
 function defaultChoices(): SwapTokenChoice[] {

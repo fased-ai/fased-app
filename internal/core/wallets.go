@@ -600,6 +600,129 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeError(w, 405, "method not allowed")
 		}
 
+	case rel == "balances/summary":
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		force := strings.TrimSpace(r.URL.Query().Get("force")) == "1"
+		wallets, err := svc.ListWallets(ctx)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		out := make(map[string]custody.BalanceResult, len(wallets))
+		batchedCalls := 0
+
+		// Resolve SOL USD price & 24h delta from universal token engine cache (0 RPC credits).
+		var solPriceUSD float64
+		var solChgPct *float64
+		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
+			if p, ok := eng.FetchPrices(ctx, []string{onchain.SOL})[onchain.SOL]; ok && p.USDPrice > 0 {
+				solPriceUSD = p.USDPrice
+				solChgPct = p.Change24hPct
+			}
+		}
+
+		type groupBatch struct {
+			repID   string
+			host    string
+			cluster string
+			items   []custody.WalletPublic
+		}
+		groups := map[string]*groupBatch{}
+		var groupOrder []string
+		for _, wal := range wallets {
+			if !wal.RPC.Configured {
+				continue
+			}
+			if !force {
+				if cached, ok := h.store.getCachedWalletBalance(wal.ID); ok {
+					out[wal.ID] = cached
+					continue
+				}
+			}
+			if h.store.providerFixture {
+				if bal, bErr := svc.FetchBalance(ctx, wal.ID); bErr == nil {
+					if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
+						bal = eng.EnrichBalance(ctx, bal, h.store.walletAccountReader(svc, wal.ID))
+					}
+					out[wal.ID] = bal
+					continue
+				}
+			}
+			gKey := wal.RPC.Cluster + "|" + wal.RPC.Host
+			g, exists := groups[gKey]
+			if !exists {
+				g = &groupBatch{repID: wal.ID, host: wal.RPC.Host, cluster: wal.RPC.Cluster}
+				groups[gKey] = g
+				groupOrder = append(groupOrder, gKey)
+			}
+			g.items = append(g.items, wal)
+		}
+
+		for _, gKey := range groupOrder {
+			g := groups[gKey]
+			for i := 0; i < len(g.items); i += 100 {
+				end := i + 100
+				if end > len(g.items) {
+					end = len(g.items)
+				}
+				chunk := g.items[i:end]
+				if strings.Contains(strings.ToLower(g.host), "helius") {
+					if qDec, qErr := h.store.CheckServiceQuotaForSource(ctx, "helius", "balance"); qErr == nil && !qDec.Allowed && (qDec.FailClosed || strings.Contains(strings.ToLower(qDec.Reason), "engine")) {
+						continue
+					}
+				}
+				addrs := make([]string, len(chunk))
+				for idx, wal := range chunk {
+					addrs[idx] = wal.PublicKey
+				}
+				tStart := time.Now()
+				res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, chunk[0].ID, addrs, 0, 1)
+				if rErr != nil || len(res.Lamports) != len(chunk) {
+					continue
+				}
+				batchedCalls++
+				if strings.Contains(strings.ToLower(g.host), "helius") {
+					_, _ = h.store.RecordServiceUsageWithSource(ctx, "helius", "balance", 0, 1)
+				}
+				latMs := time.Since(tStart).Milliseconds()
+				for idx, wal := range chunk {
+					lamps := res.Lamports[idx]
+					solVal := (float64(lamps) / 1e9) * solPriceUSD
+					totalUSD := solVal
+					var prevTokens []custody.TokenBalance
+					h.store.walletBalanceCacheMu.Lock()
+					if h.store.walletBalanceCache != nil {
+						if prevEnt, ok := h.store.walletBalanceCache[wal.ID]; ok && len(prevEnt.bal.Tokens) > 0 {
+							prevTokens = prevEnt.bal.Tokens
+							for _, tok := range prevTokens {
+								totalUSD += tok.ValueUSD
+							}
+						}
+					}
+					h.store.walletBalanceCacheMu.Unlock()
+					out[wal.ID] = custody.BalanceResult{
+						WalletID:        wal.ID,
+						PublicKey:       wal.PublicKey,
+						Cluster:         nonEmpty(res.Cluster, g.cluster),
+						RPCHost:         nonEmpty(res.RPCHost, g.host),
+						Lamports:        lamps,
+						SOL:             custody.FormatLamportsToSOL(lamps),
+						SOLPriceUSD:     solPriceUSD,
+						SOLValueUSD:     solVal,
+						SOLChange24hPct: solChgPct,
+						TotalUSD:        totalUSD,
+						DASUsed:         false,
+						Tokens:          prevTokens,
+						LatencyMs:       latMs,
+					}
+				}
+			}
+		}
+		writeJSON(w, 200, map[string]any{"balances": out, "batchedCalls": batchedCalls})
+
 	case rel == "rpc/default":
 		switch r.Method {
 		case http.MethodGet:

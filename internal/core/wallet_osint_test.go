@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -150,5 +153,96 @@ func TestWave6OSINTSleuthBubbleMapAndQuotas(t *testing.T) {
 
 	if _, bErr := stNoFix.BuildTokenBubbleMap(ctx, TokenBubbleMapRequest{Mint: onchain.USDC}); bErr == nil {
 		t.Fatalf("expected paused osint engine to block BuildTokenBubbleMap")
+	}
+}
+
+type roundTripFuncCore func(*http.Request) (*http.Response, error)
+
+func (f roundTripFuncCore) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestHeliusParsedEventsHistoryAndWatchlistTokenMeta(t *testing.T) {
+	t.Parallel()
+	st := fixtureStore(t)
+	st.providerFixture = false
+	ctx := context.Background()
+
+	targetWallet := "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp"
+	counterpartyA := "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+	var sawParsedReq bool
+	var sawLegacyTransfers bool
+	st.marketDataTransport = roundTripFuncCore(func(r *http.Request) (*http.Response, error) {
+		u := r.URL.String()
+		if strings.Contains(u, "/v1/parsed-events/transaction-history") {
+			sawParsedReq = true
+			rawBody, _ := io.ReadAll(r.Body)
+			var reqBody map[string]any
+			_ = json.Unmarshal(rawBody, &reqBody)
+			if reqBody["address"] != targetWallet || reqBody["rawTransaction"] != "none" || reqBody["status"] != "succeeded" {
+				t.Fatalf("unexpected Parsed Events request body: %s", rawBody)
+			}
+			body, _ := json.Marshal(map[string]any{
+				"data": []map[string]any{
+					{
+						"signature":    "sigParsed1",
+						"parserStatus": "OK",
+						"parsed": map[string]any{
+							"slot":              100,
+							"blockTime":         1700000100,
+							"transactionStatus": "OK",
+							"nativeTransfers": []map[string]any{
+								{
+									"fromUserAccount": counterpartyA,
+									"toUserAccount":   targetWallet,
+									"amount":          uint64(2_500_000_000),
+								},
+							},
+							"tokenTransfers": []map[string]any{
+								{
+									"fromUserAccount": targetWallet,
+									"toUserAccount":   counterpartyA,
+									"rawTokenAmount":  "15000000",
+									"decimals":        6,
+									"mint":            onchain.USDC,
+								},
+							},
+						},
+					},
+				},
+			})
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
+		if strings.Contains(u, "/transfers") {
+			sawLegacyTransfers = true
+		}
+		return &http.Response{StatusCode: 404, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+
+	items, status, err := st.callHeliusParsedHistory(ctx, "https://mainnet.helius-rpc.com/?api-key=test-helius", targetWallet, 40)
+	if err != nil || status != http.StatusOK || len(items) != 1 || !sawParsedReq || sawLegacyTransfers {
+		t.Fatalf("callHeliusParsedHistory failed: items=%d status=%d err=%v parsed=%v legacy=%v", len(items), status, err, sawParsedReq, sawLegacyTransfers)
+	}
+	if parseHeliusRawTokenAmount(items[0].Parsed.TokenTransfers[0].RawTokenAmount, items[0].Parsed.TokenTransfers[0].Decimals) != 15.0 {
+		t.Fatalf("expected token transfer 15.0, got %+v", items[0].Parsed.TokenTransfers[0])
+	}
+
+	// Verify Watchlist Solana token auto-enrichment from pinned/cached Jupiter metadata (0 RPC credits)
+	stFix := fixtureStore(t)
+	stFix.providerFixture = true
+	added, aErr := stFix.AddWatchedWallet(ctx, WatchedWalletInput{
+		Chain:   "solana",
+		Kind:    "token",
+		Address: onchain.USDC,
+	})
+	if aErr != nil {
+		t.Fatalf("AddWatchedWallet(USDC): %v", aErr)
+	}
+	if added.Symbol != "USDC" || added.Verified == nil || !*added.Verified || added.Label == shortWatchAddr(onchain.USDC) {
+		t.Fatalf("expected USDC metadata auto-enriched on watchlist add, got %+v", added)
+	}
+	listed, lErr := stFix.ListWatchedWallets(ctx)
+	if lErr != nil || len(listed) != 1 || listed[0].Symbol != "USDC" || listed[0].PriceUSD <= 0 {
+		t.Fatalf("expected enriched USDC on ListWatchedWallets, got %+v err=%v", listed, lErr)
 	}
 }
