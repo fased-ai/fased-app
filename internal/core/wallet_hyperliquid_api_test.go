@@ -1,9 +1,16 @@
 package core
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
@@ -192,5 +199,134 @@ func TestP3HyperliquidPolicySyncToSignerDaemon(t *testing.T) {
 	accts, _ := st.ListVenueAccounts(ctx)
 	if accts[0].Policy.MaxOrderUSD == 900 {
 		t.Fatal("venue-accounts.json mutated despite failed signer sync!")
+	}
+}
+
+func TestP4HyperliquidBridgeRejectsLiFiAndBindsAmountProvider(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := fixtureStore(t)
+	svc, err := st.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	devTrader, err := svc.CreateNativeWallet(ctx, "P4 Bridge Trader", custody.RoleTrading, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := devTrader.Policy
+	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram}
+	pol.Operations = []string{"solana.nativeTransfer", "solana.splTransferChecked"}
+	pol.MaxDailyUSD = 10_000
+	pol.SOLCap.MaxPerTxRaw = 5_000_000_000
+	pol.SOLCap.MaxDailyRaw = 10_000_000_000
+	if _, err := svc.UpdatePolicy(ctx, devTrader.ID, pol, true, devTrader.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	st.providerFixture = false
+	destEVM := "0x2222222222222222222222222222222222222222"
+	qPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	quotedAddr := custody.Base58Encode(qPub)
+
+	// 1. NaN, Inf, and LI.FI must all be rejected.
+	for _, tc := range []struct {
+		amt      string
+		provider string
+	}{
+		{"NaN", "relay"},
+		{"+Inf", "relay"},
+		{"25", "lifi"},
+	} {
+		if _, qErr := st.QuoteHyperliquidBridge(ctx, HyperliquidBridgeQuoteRequest{
+			SourceWalletID:     devTrader.ID,
+			SourceAsset:        "USDC",
+			AmountHuman:        tc.amt,
+			Destination:        "hypercore",
+			DestinationAddress: destEVM,
+			Provider:           tc.provider,
+		}); qErr == nil {
+			t.Fatalf("expected QuoteHyperliquidBridge failure for amt=%q provider=%q", tc.amt, tc.provider)
+		}
+	}
+
+	// 2. Relay quote binds (amount, provider, destination) and is single-use.
+	st.marketDataTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := `{"steps":[{"items":[{"data":{"depositAddress":"` + quotedAddr + `"}}]}],"details":{"currencyOut":{"amountFormatted":"24.92"},"timeEstimate":18},"fees":{"relayer":{"amountUsd":"0.05"},"gas":{"amountUsd":"0.03"}}}`
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	qRes, err := st.QuoteHyperliquidBridge(ctx, HyperliquidBridgeQuoteRequest{
+		SourceWalletID:     devTrader.ID,
+		SourceAsset:        "USDC",
+		AmountHuman:        "25",
+		Destination:        "hypercore",
+		DestinationAddress: destEVM,
+		Provider:           "relay",
+	})
+	if err != nil || !qRes.DepositReady || qRes.DepositAddress != quotedAddr {
+		t.Fatalf("expected valid Relay quote, got %+v err=%v", qRes, err)
+	}
+	// Wrong amount ("26" != "25") MUST be rejected without consuming the "25" quote!
+	if _, mErr := st.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+		SourceWalletID:     devTrader.ID,
+		SourceAsset:        "USDC",
+		AmountHuman:        "26",
+		Destination:        "hypercore",
+		DestinationAddress: destEVM,
+		DepositAddress:     quotedAddr,
+		Provider:           "relay",
+	}); !errors.Is(mErr, custody.ErrPolicyDenied) {
+		t.Fatalf("expected mismatched amount rejected with ErrPolicyDenied, got %v", mErr)
+	}
+	if _, okErr := st.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+		SourceWalletID:     devTrader.ID,
+		SourceAsset:        "USDC",
+		AmountHuman:        "25",
+		Destination:        "hypercore",
+		DestinationAddress: destEVM,
+		DepositAddress:     quotedAddr,
+		Provider:           "relay",
+	}); okErr != nil {
+		t.Fatalf("expected bound amount prepare to succeed, got %v", okErr)
+	}
+	// Replay must fail closed.
+	if _, repErr := st.PrepareHyperliquidBridgeDeposit(ctx, HyperliquidBridgePrepareRequest{
+		SourceWalletID:     devTrader.ID,
+		SourceAsset:        "USDC",
+		AmountHuman:        "25",
+		Destination:        "hypercore",
+		DestinationAddress: destEVM,
+		DepositAddress:     quotedAddr,
+		Provider:           "relay",
+	}); !errors.Is(repErr, custody.ErrPolicyDenied) {
+		t.Fatalf("expected bridge quote replay rejected with ErrPolicyDenied, got %v", repErr)
+	}
+}
+
+func TestP4DeleteVenueAccountFailsClosedOnSignerError(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := fixtureStore(t)
+	created, err := st.CreateVenueAccount(ctx, CreateVenueAccountRequest{
+		Name:            "HL Delete Guard",
+		AccountType:     "hyperliquid_api",
+		Venue:           "hyperliquid",
+		Network:         "testnet",
+		MainAddress:     "0x4444444444444444444444444444444444444444",
+		AgentPrivateKey: "0x2222222222222222222222222222222222222222222222222222222222222222",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close signer so DeleteHyperliquidAgentKey fails; DeleteVenueAccount must fail closed and retain venue-accounts.json.
+	cs, _ := st.custodyBackend()
+	if svc, ok := cs.(*custody.Service); ok {
+		_ = svc.Close()
+	}
+	if dErr := st.DeleteVenueAccount(ctx, created.ID); dErr == nil {
+		t.Fatal("expected DeleteVenueAccount to fail closed when signer store is closed")
+	}
+	accts, err := st.ListVenueAccounts(ctx)
+	if err != nil || len(accts) != 1 || accts[0].ID != created.ID {
+		t.Fatalf("expected venue-accounts.json untouched on signer failure, got %+v err=%v", accts, err)
 	}
 }

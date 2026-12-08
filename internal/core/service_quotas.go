@@ -61,6 +61,7 @@ type ServiceQuotaDecision struct {
 
 var (
 	serviceQuotasMu  sync.Mutex
+	heliusAdminMu    sync.Mutex
 	serviceRPMWindow = map[string][]int64{}
 )
 
@@ -190,8 +191,11 @@ func (s *Store) checkSolanaRPCQuota(host, method string) error {
 	}
 	src := solanaRPCSourceForMethod(method)
 	dec, err := s.CheckServiceQuotaForSource(context.Background(), "helius", src)
-	if err == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "engine")) {
-		return errors.New("Solana RPC quota exceeded: " + dec.Reason)
+	if err == nil && !dec.Allowed {
+		reasonLower := strings.ToLower(dec.Reason)
+		if dec.FailClosed || strings.Contains(reasonLower, "engine") || strings.Contains(reasonLower, "paused") {
+			return errors.New("Solana RPC quota exceeded: " + dec.Reason)
+		}
 	}
 	return nil
 }
@@ -674,6 +678,8 @@ func (s *Store) SaveHeliusAdminCredentials(projectID, apiKey string) error {
 
 // ClearHeliusProjects removes all saved Helius project credentials.
 func (s *Store) ClearHeliusProjects() error {
+	heliusAdminMu.Lock()
+	defer heliusAdminMu.Unlock()
 	return s.saveHeliusProjectsLocked(nil)
 }
 
@@ -683,6 +689,8 @@ func (s *Store) DeleteHeliusProject(id string) error {
 	if target == "" {
 		return errors.New("project entry id required")
 	}
+	heliusAdminMu.Lock()
+	defer heliusAdminMu.Unlock()
 	projects := s.loadHeliusProjectsLocked()
 	filtered := make([]heliusProjectStored, 0, len(projects))
 	for _, p := range projects {
@@ -711,6 +719,8 @@ func (s *Store) UpsertHeliusProject(id, label, projectID, apiKey string, lowCred
 	if err != nil {
 		return err
 	}
+	heliusAdminMu.Lock()
+	defer heliusAdminMu.Unlock()
 	projects := s.loadHeliusProjectsLocked()
 	cleanID := strings.TrimSpace(id)
 	if cleanID == "" {
@@ -735,7 +745,11 @@ func (s *Store) UpsertHeliusProject(id, label, projectID, apiKey string, lowCred
 	}
 	replaced := false
 	for i := range projects {
-		if projects[i].ID == cleanID || projects[i].ProjectIDMasked == rec.ProjectIDMasked {
+		samePID := false
+		if existingPID, uErr := s.unsealPluginValue("helius-admin", "projectId", projects[i].SealedProjectID); uErr == nil && existingPID == pid {
+			samePID = true
+		}
+		if projects[i].ID == cleanID || samePID {
 			rec.ID = projects[i].ID
 			projects[i] = rec
 			replaced = true
@@ -844,7 +858,9 @@ func (s *Store) fetchOneHeliusProjectUsage(ctx context.Context, client *http.Cli
 
 // FetchHeliusAdminUsage queries Helius RPC usage across all connected Helius projects and emits low-credit notifications.
 func (s *Store) FetchHeliusAdminUsage(ctx context.Context) HeliusUsageReport {
-	projects := s.loadHeliusProjectsLocked()
+	heliusAdminMu.Lock()
+	projects := append([]heliusProjectStored(nil), s.loadHeliusProjectsLocked()...)
+	heliusAdminMu.Unlock()
 	if len(projects) == 0 {
 		return HeliusUsageReport{Configured: false}
 	}

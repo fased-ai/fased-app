@@ -15,7 +15,7 @@ interface AggAsset {
 }
 
 interface NetworkGroup {
-  cluster: "solana";
+  cluster: "mainnet-beta" | "devnet";
   label: string;
   wallets: SolanaWallet[];
   totalUsd: number;
@@ -40,55 +40,78 @@ export function AllWalletsOverview({
 }) {
   const groups = useMemo<NetworkGroup[]>(() => {
     if (wallets.length === 0) return [];
-    let totalUsd = 0;
-    let totalSol = 0;
-    const assetMap = new Map<string, AggAsset>();
-    for (const w of wallets) {
-      const b = balances[w.id];
-      if (!b) continue;
-      totalUsd += b.totalUsd || 0;
-      const solN = Number(b.sol || "0");
-      if (Number.isFinite(solN)) totalSol += solN;
-      const solCur = assetMap.get(NATIVE_SOL_MINT) ?? {
-        mint: NATIVE_SOL_MINT,
-        symbol: "SOL",
-        name: "Solana",
-        logoUri: "/wen/sol-icon.svg",
-        amount: 0,
-        valueUsd: 0,
-      };
-      solCur.amount += Number.isFinite(solN) ? solN : 0;
-      solCur.valueUsd += b.solValueUsd || 0;
-      assetMap.set(NATIVE_SOL_MINT, solCur);
-
-      for (const tok of b.tokens ?? []) {
-        const n = Number(tok.amountHuman || "0");
-        const cur = assetMap.get(tok.mint) ?? {
-          mint: tok.mint,
-          symbol: tok.symbol || tok.mint.slice(0, 4),
-          name: tok.name || tok.mint.slice(0, 8),
-          logoUri: tok.logoUri || "",
+    const buildGroup = (
+      cluster: "mainnet-beta" | "devnet",
+      label: string,
+      bucket: SolanaWallet[],
+    ): NetworkGroup => {
+      const isDev = cluster === "devnet";
+      let totalUsd = 0;
+      let totalSol = 0;
+      const assetMap = new Map<string, AggAsset>();
+      for (const w of bucket) {
+        const b = balances[w.id];
+        if (!b) continue;
+        if (!isDev) totalUsd += b.totalUsd || 0;
+        const solN = Number(b.sol || "0");
+        if (Number.isFinite(solN)) totalSol += solN;
+        const solCur = assetMap.get(NATIVE_SOL_MINT) ?? {
+          mint: NATIVE_SOL_MINT,
+          symbol: "SOL",
+          name: "Solana",
+          logoUri: "/wen/sol-icon.svg",
           amount: 0,
           valueUsd: 0,
         };
-        cur.amount += Number.isFinite(n) ? n : 0;
-        cur.valueUsd += tok.valueUsd || 0;
-        assetMap.set(tok.mint, cur);
+        solCur.amount += Number.isFinite(solN) ? solN : 0;
+        if (!isDev) solCur.valueUsd += b.solValueUsd || 0;
+        assetMap.set(NATIVE_SOL_MINT, solCur);
+
+        for (const tok of b.tokens ?? []) {
+          const n = Number(tok.amountHuman || "0");
+          const cur = assetMap.get(tok.mint) ?? {
+            mint: tok.mint,
+            symbol: tok.symbol || tok.mint.slice(0, 4),
+            name: tok.name || tok.mint.slice(0, 8),
+            logoUri: tok.logoUri || "",
+            amount: 0,
+            valueUsd: 0,
+          };
+          cur.amount += Number.isFinite(n) ? n : 0;
+          if (!isDev) cur.valueUsd += tok.valueUsd || 0;
+          assetMap.set(tok.mint, cur);
+        }
       }
-    }
-    const assets = Array.from(assetMap.values()).sort(
-      (a, b) => b.valueUsd - a.valueUsd,
-    );
-    return [
-      {
-        cluster: "solana",
-        label: "Portfolio",
-        wallets,
+      const assets = Array.from(assetMap.values()).sort(
+        (a, b) => b.valueUsd - a.valueUsd || b.amount - a.amount,
+      );
+      return {
+        cluster,
+        label,
+        wallets: bucket,
         totalUsd,
         totalSol,
         assets,
-      },
-    ];
+      };
+    };
+
+    const mainnetBucket: SolanaWallet[] = [];
+    const devnetBucket: SolanaWallet[] = [];
+    for (const w of wallets) {
+      if (w.rpc.cluster === "devnet") {
+        devnetBucket.push(w);
+      } else {
+        mainnetBucket.push(w);
+      }
+    }
+    const out: NetworkGroup[] = [];
+    if (mainnetBucket.length > 0) {
+      out.push(buildGroup("mainnet-beta", "Portfolio", mainnetBucket));
+    }
+    if (devnetBucket.length > 0) {
+      out.push(buildGroup("devnet", "Test Network", devnetBucket));
+    }
+    return out;
   }, [wallets, balances]);
 
   const mixed = groups.length > 1;

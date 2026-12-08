@@ -8,6 +8,7 @@ import {
   quotePrivateSend,
   quoteSolanaBridge,
   quoteWalletJupiterSwap,
+  savePrivateSendConfig,
   scanReclaimRent,
   type AddressBookEntry,
   type ApprovalMode,
@@ -15,6 +16,7 @@ import {
   type BatchDisperseResponse,
   type CoreRequestOnly,
   type PanicEvacuateResponse,
+  type PrivateSendConfig,
   type RawKeyExport,
   type RentReclaimResponse,
   type SolanaWallet,
@@ -422,6 +424,17 @@ export function WalletModals({
             } finally {
               setBusy(false);
             }
+          }}
+          onSaveRocketXKey={async (apiKey) => {
+            let saved: PrivateSendConfig | null = null;
+            await stepUp.runWithStepUp(
+              "rpc",
+              "private-send-config",
+              async (tok) => {
+                saved = await savePrivateSendConfig(core, apiKey, tok);
+              },
+            );
+            return saved;
           }}
           onPrepareSwap={async (req) => {
             setBusy(true);

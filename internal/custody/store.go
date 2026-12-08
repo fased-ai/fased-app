@@ -199,6 +199,7 @@ CREATE TABLE IF NOT EXISTS hyperliquid_keys (
 	allowed_assets_json TEXT NOT NULL DEFAULT '[]',
 	max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
 	auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
+	frozen INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
@@ -406,6 +407,7 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			allowed_assets_json TEXT NOT NULL DEFAULT '[]',
 			max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
 			auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
+			frozen INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`)
@@ -419,6 +421,7 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			{"auto_approve_max_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0`},
 			{"vault_address", `ALTER TABLE hyperliquid_keys ADD COLUMN vault_address TEXT NOT NULL DEFAULT ''`},
 			{"allowed_asset_indices_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_asset_indices_json TEXT NOT NULL DEFAULT '{}'`},
+			{"frozen", `ALTER TABLE hyperliquid_keys ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0`},
 		} {
 			if hasCol, cErr := s.tableHasColumnLocked(ctx, "hyperliquid_keys", col.name); cErr == nil && !hasCol {
 				_, _ = s.db.ExecContext(ctx, col.ddl)

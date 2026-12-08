@@ -487,7 +487,7 @@ func (s *Store) RenameWalletCluster(_ context.Context, clusterID, name string) (
 	for i := range list {
 		if list[i].ID == cleanID {
 			list[i].Name = cleanName
-			list[i].UpdatedAt = time.Now().UnixMilli()
+			list[i].UpdatedAt = time.Now().UTC().Unix()
 			if err := s.saveWalletClustersLocked(list); err != nil {
 				return WalletCluster{}, err
 			}
@@ -547,12 +547,16 @@ func (s *Store) resolveTargetWallets(ctx context.Context, clusterID string, expl
 		}
 	}
 	out := make([]custody.WalletPublic, 0, len(allWallets))
-	implicitAll := len(wanted) == 0 && strings.TrimSpace(clusterID) == "" && len(explicitIDs) == 0
+	implicitAll := strings.TrimSpace(clusterID) == "" && len(explicitIDs) == 0
 	for _, w := range allWallets {
-		if implicitAll && w.Role == custody.RoleVault {
+		if implicitAll {
+			if w.Role == custody.RoleVault {
+				continue
+			}
+			out = append(out, w)
 			continue
 		}
-		if len(wanted) == 0 || wanted[w.ID] {
+		if wanted[w.ID] {
 			out = append(out, w)
 		}
 	}

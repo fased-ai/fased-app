@@ -2065,8 +2065,15 @@ export async function fetchPrivateSendConfig(
 export async function savePrivateSendConfig(
   core: CoreRequestOnly,
   apiKey: string,
+  stepUpToken?: string,
 ): Promise<PrivateSendConfig> {
-  return core.request("wallets/private-send/config", "PUT", { apiKey });
+  return core.request(
+    "wallets/private-send/config",
+    "PUT",
+    { apiKey },
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
 }
 
 export interface JupiterConfig {

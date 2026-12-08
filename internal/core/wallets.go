@@ -381,18 +381,21 @@ func (s *Store) hasNativeSigningWallet(ctx context.Context) bool {
 		}
 	}
 	evmWallets, eErr := cs.ListEVMWallets(ctx)
-	if eErr == nil {
-		for _, ew := range evmWallets {
-			if ew.Custody == custody.EVMCustodyNativeSigner {
-				return true
-			}
+	if eErr != nil {
+		return true
+	}
+	for _, ew := range evmWallets {
+		if ew.Custody == custody.EVMCustodyNativeSigner {
+			return true
 		}
 	}
-	if venues, vErr := s.ListVenueAccounts(ctx); vErr == nil {
-		for _, v := range venues {
-			if v.HasCredentials || v.CustodyV2Managed {
-				return true
-			}
+	venues, vErr := s.ListVenueAccounts(ctx)
+	if vErr != nil {
+		return true
+	}
+	for _, v := range venues {
+		if v.HasCredentials || v.CustodyV2Managed {
+			return true
 		}
 	}
 	return false

@@ -631,6 +631,54 @@ func (s *Store) enrichSleuthWithUserLabels(ctx context.Context, out *WalletSleut
 	}
 }
 
+func cloneOsintNodes(src []OsintNode) []OsintNode {
+	if src == nil {
+		return nil
+	}
+	out := make([]OsintNode, len(src))
+	for i, n := range src {
+		if len(n.Tags) > 0 {
+			n.Tags = append([]string(nil), n.Tags...)
+		}
+		out[i] = n
+	}
+	return out
+}
+
+func cloneSleuthResponse(src WalletSleuthResponse) WalletSleuthResponse {
+	out := src
+	if src.Funder != nil {
+		fCopy := *src.Funder
+		out.Funder = &fCopy
+	}
+	out.Nodes = cloneOsintNodes(src.Nodes)
+	if src.Edges != nil {
+		out.Edges = append([]OsintEdge(nil), src.Edges...)
+	}
+	if src.Activities != nil {
+		out.Activities = append([]OsintActivityItem(nil), src.Activities...)
+	}
+	return out
+}
+
+func cloneTokenBubbleMapResponse(src TokenBubbleMapResponse) TokenBubbleMapResponse {
+	out := src
+	out.Nodes = cloneOsintNodes(src.Nodes)
+	if src.Edges != nil {
+		out.Edges = append([]OsintEdge(nil), src.Edges...)
+	}
+	if src.Clusters != nil {
+		out.Clusters = make([]TokenClusterGroup, len(src.Clusters))
+		for i, c := range src.Clusters {
+			if len(c.Members) > 0 {
+				c.Members = append([]string(nil), c.Members...)
+			}
+			out.Clusters[i] = c
+		}
+	}
+	return out
+}
+
 func (s *Store) enrichTokenMapWithUserLabels(ctx context.Context, out *TokenBubbleMapResponse) {
 	if out == nil {
 		return
@@ -695,7 +743,7 @@ func (s *Store) SleuthWallet(ctx context.Context, req WalletSleuthRequest) (Wall
 		ent, ok := osintSleuthCache[cacheKey]
 		osintCacheMu.Unlock()
 		if ok && time.Since(ent.fetchedAt) < osintCacheTTL {
-			out := ent.resp
+			out := cloneSleuthResponse(ent.resp)
 			out.Cached = true
 			s.enrichSleuthWithUserLabels(ctx, &out)
 			return out, nil
@@ -1559,7 +1607,7 @@ func (s *Store) BuildTokenBubbleMap(ctx context.Context, req TokenBubbleMapReque
 		ent, ok := osintTokenMapCache[cacheKey]
 		osintCacheMu.Unlock()
 		if ok && time.Since(ent.fetchedAt) < osintCacheTTL {
-			out := ent.resp
+			out := cloneTokenBubbleMapResponse(ent.resp)
 			out.Cached = true
 			s.enrichTokenMapWithUserLabels(ctx, &out)
 			return out, nil

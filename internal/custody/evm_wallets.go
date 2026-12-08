@@ -423,7 +423,7 @@ func evmChainName(chainID uint64) string {
 
 func isEVMTestnetChainID(chainID uint64) bool {
 	switch chainID {
-	case 11155111, 421614, 84532, 17000, 31337, 1337:
+	case 11155111, 421614, 84532, 17000, 31337:
 		return true
 	default:
 		return false
@@ -1399,32 +1399,51 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		if err != nil {
 			return EVMLedgerEntry{}, fmt.Errorf("invalid tokenContract: %w", err)
 		}
+		if req.Decimals < 0 || req.Decimals > 18 {
+			return EVMLedgerEntry{}, errors.New("token decimals must be between 1 and 18")
+		}
+		if w.Role == EVMRoleVault && len(w.Policy.AllowedRecipients) == 0 {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: vault EVM wallets require explicit allowedRecipients for ERC-20 transfers", ErrPolicyDenied)
+		}
 	}
 	decimals := 18
-	if isERC20 && req.Decimals > 0 && req.Decimals <= 18 {
+	if isERC20 {
 		decimals = req.Decimals
 	}
 	var amountUnits *big.Int
-	if strings.TrimSpace(req.AmountWei) != "" {
-		amountUnits, err = parseBigUintOrZero(req.AmountWei)
-	} else {
-		amountUnits, err = ParseDecimalToBaseUnits(req.AmountEth, decimals)
-	}
-	if err != nil {
-		return EVMLedgerEntry{}, err
-	}
-	if amountUnits.Sign() <= 0 {
-		return EVMLedgerEntry{}, errors.New("transfer amount must be positive")
-	}
-
 	var calldata []byte
 	toHex := destAddr
-	if isERC20 {
-		calldata, err = EncodeERC20Transfer(destAddr, amountUnits)
+	if !isERC20 {
+		if strings.TrimSpace(req.AmountWei) != "" {
+			amountUnits, err = parseBigUintOrZero(req.AmountWei)
+		} else {
+			amountUnits, err = ParseDecimalToBaseUnits(req.AmountEth, 18)
+		}
 		if err != nil {
 			return EVMLedgerEntry{}, err
 		}
+		if amountUnits.Sign() <= 0 {
+			return EVMLedgerEntry{}, errors.New("transfer amount must be positive")
+		}
+	} else {
 		toHex = tokenContract
+		if decimals > 0 {
+			if strings.TrimSpace(req.AmountWei) != "" {
+				amountUnits, err = parseBigUintOrZero(req.AmountWei)
+			} else {
+				amountUnits, err = ParseDecimalToBaseUnits(req.AmountEth, decimals)
+			}
+			if err != nil {
+				return EVMLedgerEntry{}, err
+			}
+			if amountUnits.Sign() <= 0 {
+				return EVMLedgerEntry{}, errors.New("transfer amount must be positive")
+			}
+			calldata, err = EncodeERC20Transfer(destAddr, amountUnits)
+			if err != nil {
+				return EVMLedgerEntry{}, err
+			}
+		}
 	}
 	toBytes, _, err := DecodeEVMAddressBytes(toHex)
 	if err != nil {
@@ -1481,6 +1500,36 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 	})
 	if err != nil {
 		return EVMLedgerEntry{}, err
+	}
+
+	if isERC20 && decimals == 0 {
+		var decHex string
+		if dErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{
+			map[string]string{"to": tokenContract, "data": "0x313ce567"},
+			"latest",
+		}, &decHex); dErr != nil {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: unable to verify ERC-20 token decimals on-chain (%v); specify decimals explicitly", ErrPolicyDenied, dErr)
+		}
+		parsedDec, ok := DecodeABIUint8(decHex)
+		if !ok || parsedDec <= 0 || parsedDec > 18 {
+			return EVMLedgerEntry{}, fmt.Errorf("%w: unable to decode ERC-20 token decimals on-chain; specify decimals explicitly", ErrPolicyDenied)
+		}
+		decimals = parsedDec
+		if strings.TrimSpace(req.AmountWei) != "" {
+			amountUnits, err = parseBigUintOrZero(req.AmountWei)
+		} else {
+			amountUnits, err = ParseDecimalToBaseUnits(req.AmountEth, decimals)
+		}
+		if err != nil {
+			return EVMLedgerEntry{}, err
+		}
+		if amountUnits.Sign() <= 0 {
+			return EVMLedgerEntry{}, errors.New("transfer amount must be positive")
+		}
+		calldata, err = EncodeERC20Transfer(destAddr, amountUnits)
+		if err != nil {
+			return EVMLedgerEntry{}, err
+		}
 	}
 
 	if strings.TrimSpace(req.MaxPriorityWei) != "" {
@@ -1567,14 +1616,24 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		}
 	}
 	if isERC20 {
-		if balCallBytes, eErr := EncodeERC20BalanceOf(w.Address); eErr == nil {
-			balCallData := "0x" + hex.EncodeToString(balCallBytes)
-			var tokBalHex string
-			if tbErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{map[string]any{"to": tokenContract, "data": balCallData}, "latest"}, &tokBalHex); tbErr == nil {
-				if tokBal, pErr := parseHexBigInt(tokBalHex); pErr == nil && tokBal.Cmp(amountUnits) < 0 {
-					return EVMLedgerEntry{}, fmt.Errorf("%w: insufficient ERC-20 balance (%s available, %s requested)", ErrPolicyDenied,
-						FormatBaseUnitsToDecimal(tokBal, decimals), FormatBaseUnitsToDecimal(amountUnits, decimals))
-				}
+		balCallBytes, eErr := EncodeERC20BalanceOf(w.Address)
+		if eErr != nil {
+			return EVMLedgerEntry{}, eErr
+		}
+		balCallData := "0x" + hex.EncodeToString(balCallBytes)
+		var tokBalHex string
+		if tbErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{map[string]any{"to": tokenContract, "data": balCallData}, "latest"}, &tokBalHex); tbErr != nil {
+			if !strings.Contains(tbErr.Error(), "-32601") {
+				return EVMLedgerEntry{}, fmt.Errorf("ERC-20 balanceOf verification failed: %w", tbErr)
+			}
+		} else {
+			tokBal, pErr := parseHexBigInt(tokBalHex)
+			if pErr != nil {
+				return EVMLedgerEntry{}, fmt.Errorf("invalid ERC-20 balanceOf response: %w", pErr)
+			}
+			if tokBal.Cmp(amountUnits) < 0 {
+				return EVMLedgerEntry{}, fmt.Errorf("%w: insufficient ERC-20 balance (%s available, %s requested)", ErrPolicyDenied,
+					FormatBaseUnitsToDecimal(tokBal, decimals), FormatBaseUnitsToDecimal(amountUnits, decimals))
 			}
 		}
 	}
@@ -1590,6 +1649,10 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		s.mu.Unlock()
 		return EVMLedgerEntry{}, errors.New("custody store closed")
 	}
+	if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: global freeze active (%s)", ErrPolicyDenied, reason)
+	}
 	w, err = s.getEVMWalletLocked(ctx, walletID)
 	if err != nil {
 		s.mu.Unlock()
@@ -1602,6 +1665,24 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 	if w.Policy.Archived {
 		s.mu.Unlock()
 		return EVMLedgerEntry{}, fmt.Errorf("%w: archived EVM wallet cannot sign transactions", ErrPolicyDenied)
+	}
+	if len(w.Policy.AllowedRecipients) > 0 {
+		matched := false
+		for _, allowed := range w.Policy.AllowedRecipients {
+			resolvedAllowed, rErr := s.resolveEVMDestinationLocked(ctx, allowed)
+			if rErr == nil && strings.EqualFold(resolvedAllowed, destAddr) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			s.mu.Unlock()
+			return EVMLedgerEntry{}, fmt.Errorf("%w: recipient %s is not in allowedRecipients", ErrPolicyDenied, destAddr)
+		}
+	}
+	if isERC20 && w.Role == EVMRoleVault && len(w.Policy.AllowedRecipients) == 0 {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: vault EVM wallets require explicit allowedRecipients for ERC-20 transfers", ErrPolicyDenied)
 	}
 	minReserveWei, _ := parseBigUintOrZero(w.Policy.MinReserveWei)
 	requiredETH := new(big.Int).Add(new(big.Int).Add(txValueWei, maxGasCost), minReserveWei)
@@ -1997,10 +2078,10 @@ func (s *Service) ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []b
 	defer clear(key)
 
 	privKey, err := vault.OpenAESGCM(key, pkg.Nonce, pkg.Ciphertext, evmRecoveryAAD(pkg))
+	defer clear(privKey)
 	if err != nil || venuecrypto.ValidateSecp256k1PrivateKey(privKey) != nil {
 		return EVMWalletPublic{}, ErrWrongPassword
 	}
-	defer clear(privKey)
 	uncomp65, _, err := venuecrypto.Secp256k1PublicKey(privKey)
 	if err != nil {
 		return EVMWalletPublic{}, err

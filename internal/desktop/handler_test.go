@@ -1208,4 +1208,18 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 	if lim := responseLimit("/api/v1/evm/wallets"); lim < 1024*1024 {
 		t.Fatalf("expected /api/v1/evm/wallets response limit >= 1 MiB, got %d", lim)
 	}
+	for _, slowPath := range []string{
+		"/api/v1/wallets/osint/sleuth",
+		"/api/v1/wallets/export/tax-csv",
+		"/api/v1/wallets/watch/check",
+		"/api/v1/wallets/batch/consolidate",
+		"/api/v1/wallets/panic-evacuate",
+	} {
+		if !needsExtendedTimeout(slowPath) {
+			t.Fatalf("expected needsExtendedTimeout(%q) = true", slowPath)
+		}
+	}
+	if needsExtendedTimeout("/api/v1/health") {
+		t.Fatal("expected needsExtendedTimeout(\"/api/v1/health\") = false")
+	}
 }

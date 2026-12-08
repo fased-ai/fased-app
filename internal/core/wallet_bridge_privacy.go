@@ -738,56 +738,79 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 					} `json:"quotes"`
 				}
 				if json.Unmarshal(raw, &parsed) == nil && len(parsed.Quotes) > 0 {
-					best := parsed.Quotes[0]
-					swapBody, _ := json.Marshal(map[string]any{
-						"fromToken":          fromToken,
-						"toToken":            toToken,
-						"fromNetwork":        "solana",
-						"toNetwork":          "solana",
-						"amount":             canonAmt,
-						"slippage":           1,
-						"userAddress":        solanaUser,
-						"destinationAddress": recipient,
-						"exchangeId":         best.ExchangeInfo.ID,
-					})
-					sReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, rocketxSwapURL, bytes.NewReader(swapBody))
-					sReq.Header.Set("Accept", "application/json")
-					sReq.Header.Set("Content-Type", "application/json")
-					sReq.Header.Set("x-api-key", apiKey)
-					if sResp, sErr := client.Do(sReq); sErr == nil {
-						sRaw, _ := io.ReadAll(io.LimitReader(sResp.Body, 128*1024))
-						_ = sResp.Body.Close()
-						if sResp.StatusCode == http.StatusOK {
-							var swapOut struct {
-								Swap struct {
-									DepositAddress string `json:"depositAddress"`
-								} `json:"swap"`
-								DepositAddress string `json:"depositAddress"`
+					type rocketQuote = struct {
+						ToAmount       float64 `json:"toAmount"`
+						EstTimeSeconds int     `json:"estTimeInSeconds"`
+						ExchangeInfo   struct {
+							ID    int64  `json:"id"`
+							Title string `json:"title"`
+						} `json:"exchangeInfo"`
+					}
+					var best *rocketQuote
+					for i := range parsed.Quotes {
+						q := &parsed.Quotes[i]
+						if math.IsNaN(q.ToAmount) || math.IsInf(q.ToAmount, 0) || q.ToAmount <= 0 || q.ExchangeInfo.ID <= 0 {
+							continue
+						}
+						titleLower := strings.ToLower(strings.TrimSpace(q.ExchangeInfo.Title))
+						if best == nil || strings.Contains(titleLower, "pal") || strings.Contains(titleLower, "priv") || strings.Contains(titleLower, "rocket") || strings.Contains(titleLower, "change") || strings.Contains(titleLower, "simple") {
+							best = q
+							if strings.Contains(titleLower, "pal") || strings.Contains(titleLower, "priv") || strings.Contains(titleLower, "rocket") || strings.Contains(titleLower, "change") || strings.Contains(titleLower, "simple") {
+								break
 							}
-							if json.Unmarshal(sRaw, &swapOut) == nil {
-								depCandidate := nonEmpty(strings.TrimSpace(swapOut.Swap.DepositAddress), strings.TrimSpace(swapOut.DepositAddress))
-								if clean, _, vErr := custody.ValidateSolanaPublicAddress(depCandidate); vErr == nil && !isDisallowedDepositProgram(clean) {
-									recordVerifiedPrivateSendDeposit(solanaUser, asset+"|"+canonAmt, recipient, clean)
-									eta := best.EstTimeSeconds
-									if eta <= 0 {
-										eta = 150
+						}
+					}
+					if best != nil {
+						swapBody, _ := json.Marshal(map[string]any{
+							"fromToken":          fromToken,
+							"toToken":            toToken,
+							"fromNetwork":        "solana",
+							"toNetwork":          "solana",
+							"amount":             canonAmt,
+							"slippage":           1,
+							"userAddress":        solanaUser,
+							"destinationAddress": recipient,
+							"exchangeId":         best.ExchangeInfo.ID,
+						})
+						sReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, rocketxSwapURL, bytes.NewReader(swapBody))
+						sReq.Header.Set("Accept", "application/json")
+						sReq.Header.Set("Content-Type", "application/json")
+						sReq.Header.Set("x-api-key", apiKey)
+						if sResp, sErr := client.Do(sReq); sErr == nil {
+							sRaw, _ := io.ReadAll(io.LimitReader(sResp.Body, 128*1024))
+							_ = sResp.Body.Close()
+							if sResp.StatusCode == http.StatusOK {
+								var swapOut struct {
+									Swap struct {
+										DepositAddress string `json:"depositAddress"`
+									} `json:"swap"`
+									DepositAddress string `json:"depositAddress"`
+								}
+								if json.Unmarshal(sRaw, &swapOut) == nil {
+									depCandidate := nonEmpty(strings.TrimSpace(swapOut.Swap.DepositAddress), strings.TrimSpace(swapOut.DepositAddress))
+									if clean, _, vErr := custody.ValidateSolanaPublicAddress(depCandidate); vErr == nil && !isDisallowedDepositProgram(clean) {
+										recordVerifiedPrivateSendDeposit(solanaUser, asset+"|"+canonAmt, recipient, clean)
+										eta := best.EstTimeSeconds
+										if eta <= 0 {
+											eta = 150
+										}
+										return PrivateSendQuoteResponse{
+											Provider:          "rocketx",
+											Layer:             "PAL",
+											Asset:             asset,
+											AmountHuman:       strings.TrimSpace(req.AmountHuman),
+											RecipientAddress:  recipient,
+											DepositAddress:    clean,
+											DepositReady:      true,
+											ReceiveAmount:     fmt.Sprintf("%.6g", best.ToAmount),
+											ProviderFeeUSD:    providerFee,
+											NetworkFeeUSD:     netFee,
+											PlatformFeeBps:    palFeeBps,
+											ETASeconds:        eta,
+											RouteSummary:      fmt.Sprintf("Solana %s -> RocketX PAL -> Solana %s", asset, asset),
+											PrivacyDisclosure: disclosure,
+										}, nil
 									}
-									return PrivateSendQuoteResponse{
-										Provider:          "rocketx",
-										Layer:             "PAL",
-										Asset:             asset,
-										AmountHuman:       strings.TrimSpace(req.AmountHuman),
-										RecipientAddress:  recipient,
-										DepositAddress:    clean,
-										DepositReady:      true,
-										ReceiveAmount:     fmt.Sprintf("%.6g", best.ToAmount),
-										ProviderFeeUSD:    providerFee,
-										NetworkFeeUSD:     netFee,
-										PlatformFeeBps:    palFeeBps,
-										ETASeconds:        eta,
-										RouteSummary:      fmt.Sprintf("Solana %s -> RocketX PAL -> Solana %s", asset, asset),
-										PrivacyDisclosure: disclosure,
-									}, nil
 								}
 							}
 						}
@@ -991,6 +1014,11 @@ func (h *HTTPHandler) handleWalletBridgeAndPrivacyAPI(w http.ResponseWriter, r *
 		case http.MethodPut:
 			if !h.v2Mutation(w, r, token, true) {
 				return
+			}
+			if h.hasAnyOwnerAuth(ctx) {
+				if _, ok := h.requireStepUpCtx(w, r, token, "rpc", "private-send-config"); !ok {
+					return
+				}
 			}
 			var req struct {
 				APIKey string `json:"apiKey"`
