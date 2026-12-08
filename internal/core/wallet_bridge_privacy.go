@@ -753,11 +753,9 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 							continue
 						}
 						titleLower := strings.ToLower(strings.TrimSpace(q.ExchangeInfo.Title))
-						if best == nil || strings.Contains(titleLower, "pal") || strings.Contains(titleLower, "priv") || strings.Contains(titleLower, "rocket") || strings.Contains(titleLower, "change") || strings.Contains(titleLower, "simple") {
+						if strings.Contains(titleLower, "pal") || strings.Contains(titleLower, "priv") || strings.Contains(titleLower, "rocket") || strings.Contains(titleLower, "change") || strings.Contains(titleLower, "simple") {
 							best = q
-							if strings.Contains(titleLower, "pal") || strings.Contains(titleLower, "priv") || strings.Contains(titleLower, "rocket") || strings.Contains(titleLower, "change") || strings.Contains(titleLower, "simple") {
-								break
-							}
+							break
 						}
 					}
 					if best != nil {

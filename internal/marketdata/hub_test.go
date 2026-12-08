@@ -313,7 +313,7 @@ func TestSingleFlightCoalescingAndSolanaPoolCache(t *testing.T) {
 		t.Fatalf("expected 1 coalesced Hyperliquid candle request across 10 callers, got %d", n)
 	}
 
-	// 5 sequential Solana candle calls across advancing 3s steps (past 2s candle TTL)
+	// 5 sequential Solana candle calls across advancing 25s steps (past 20s GeckoTerminal candle TTL)
 	// must hit DexScreener only once thanks to 15m Solana pool cache.
 	mint := "So11111111111111111111111111111111111111112"
 	for i := 0; i < 5; i++ {
@@ -321,7 +321,7 @@ func TestSingleFlightCoalescingAndSolanaPoolCache(t *testing.T) {
 			t.Fatalf("Solana GetCandles step %d failed: %v", i, err)
 		}
 		mu.Lock()
-		curTime = curTime.Add(3 * time.Second)
+		curTime = curTime.Add(25 * time.Second)
 		mu.Unlock()
 	}
 	if d := dexCalls.Load(); d != 1 {

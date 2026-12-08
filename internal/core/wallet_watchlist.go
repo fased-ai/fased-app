@@ -911,7 +911,10 @@ func (s *Store) probeSolanaWatchState(ctx context.Context, addr string) (nativeB
 	return nativeBal, usdEst, sig, nil
 }
 
-const wormholeWETHMint = "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs"
+const (
+	wormholeWETHMint = "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs"
+	wormholePOLMint  = "Gz7VkD4MacbEB6yC5XD3HcumEiYx2EtDYYrfikGsvopG"
+)
 
 func publicEVMRPCForWatchChain(chainID int) string {
 	switch chainID {
@@ -937,6 +940,20 @@ func (s *Store) estimateETHPriceUSD(ctx context.Context) float64 {
 		}
 	}
 	return 3000.0
+}
+
+func (s *Store) estimateNativeEVMPriceUSD(ctx context.Context, chainID int) float64 {
+	if chainID == 137 {
+		if s != nil && !s.providerFixture {
+			if eng, err := s.solTokens(); err == nil && eng != nil {
+				if pm := eng.FetchPrices(ctx, []string{wormholePOLMint}); pm[wormholePOLMint].USDPrice > 0 {
+					return pm[wormholePOLMint].USDPrice
+				}
+			}
+		}
+		return 0
+	}
+	return s.estimateETHPriceUSD(ctx)
 }
 
 func (s *Store) probeEVMWatchState(ctx context.Context, addr string) (nativeBal string, usdEst float64, err error) {
@@ -994,8 +1011,8 @@ func (s *Store) probeEVMWatchStateForChain(ctx context.Context, addr string, cha
 	if math.IsNaN(eth) || math.IsInf(eth, 0) || eth < 0 {
 		eth = 0
 	}
-	ethPrice := s.estimateETHPriceUSD(ctx)
-	return fmt.Sprintf("%.4f", eth), eth * ethPrice, nil
+	nativePrice := s.estimateNativeEVMPriceUSD(ctx, chainID)
+	return fmt.Sprintf("%.4f", eth), eth * nativePrice, nil
 }
 
 const hyperliquidPublicInfoURL = "https://api.hyperliquid.xyz/info"

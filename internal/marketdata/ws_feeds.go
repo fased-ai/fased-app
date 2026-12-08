@@ -66,6 +66,11 @@ func (h *FeedHub) runVenueLoop(ctx context.Context, vr *venueRunner, seq uint64)
 		h.mu.Unlock()
 	}()
 
+	if vr.venue == VenueSolana {
+		h.runSolanaPriceLoop(ctx, vr)
+		return
+	}
+
 	backoffs := []time.Duration{
 		time.Second,
 		2 * time.Second,
@@ -112,6 +117,66 @@ func (h *FeedHub) runVenueLoop(ctx context.Context, vr *venueRunner, seq uint64)
 			timer.Stop()
 			return
 		case <-timer.C:
+		}
+	}
+}
+
+func (h *FeedHub) runSolanaPriceLoop(ctx context.Context, vr *venueRunner) {
+	pollOnce := func() {
+		if h.solanaPriceFn == nil || h.cache == nil {
+			return
+		}
+		desired := h.snapshotDesiredSymbols(vr)
+		if len(desired) == 0 {
+			return
+		}
+		for _, mint := range desired {
+			if ctx.Err() != nil {
+				return
+			}
+			pCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			px, ok := h.solanaPriceFn(pCtx, mint)
+			cancel()
+			if !ok || !isFinitePositive(px) {
+				continue
+			}
+			nowMs := h.now().UTC().UnixMilli()
+			updated, rolled := h.cache.AppendPriceTick(VenueSolana, mint, px, nowMs)
+			if !rolled || h.bus == nil {
+				continue
+			}
+			for iv, bar := range updated {
+				evt := Event{
+					Type:      "candle",
+					Venue:     VenueSolana,
+					Symbol:    mint,
+					Interval:  iv,
+					Style:     StyleStandard,
+					Timestamp: nowMs,
+					Payload:   bar,
+				}
+				if h.bus.HasSubscribers(evt) {
+					h.bus.Publish(evt)
+				}
+			}
+		}
+	}
+
+	pollOnce()
+	iv := h.solanaPollFreq
+	if iv <= 0 {
+		iv = defaultSolanaPricePollFreq
+	}
+	ticker := time.NewTicker(iv)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-vr.pokeCh:
+			pollOnce()
+		case <-ticker.C:
+			pollOnce()
 		}
 	}
 }

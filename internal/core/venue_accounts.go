@@ -22,6 +22,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -1050,15 +1051,16 @@ func (s *Store) FetchVenueAccountPositions(ctx context.Context, id string) ([]ce
 	}
 	if s.providerFixture {
 		return []cex.VenuePosition{{
-			Venue:         rec.Venue,
-			Symbol:        "BTC-USD",
-			Side:          "long",
-			Quantity:      0.02,
-			EntryPrice:    60100,
-			MarkPrice:     60450,
-			UnrealizedPnL: 7.0,
-			Leverage:      3,
-			MarginMode:    "isolated",
+			Venue:            rec.Venue,
+			Symbol:           "BTC-USD",
+			Side:             "long",
+			Quantity:         0.02,
+			EntryPrice:       60100,
+			MarkPrice:        60450,
+			LiquidationPrice: 41250,
+			UnrealizedPnL:    7.0,
+			Leverage:         3,
+			MarginMode:       "isolated",
 		}}, nil
 	}
 	if rec.AccountType == "hyperliquid_api" {
@@ -1087,15 +1089,23 @@ func (s *Store) FetchVenueAccountPositions(ctx context.Context, id string) ([]ce
 			}
 			entryPx, _ := strconv.ParseFloat(strings.TrimSpace(p.EntryPrice), 64)
 			upnl, _ := strconv.ParseFloat(strings.TrimSpace(p.UnrealizedPnL), 64)
+			liqPx, _ := strconv.ParseFloat(strings.TrimSpace(p.LiquidationPrice), 64)
+			posVal, _ := strconv.ParseFloat(strings.TrimSpace(p.PositionValue), 64)
+			markPx := 0.0
+			if posVal > 0 && sz > 0 {
+				markPx = posVal / sz
+			}
 			out = append(out, cex.VenuePosition{
-				Venue:         "hyperliquid",
-				Symbol:        p.Symbol,
-				Side:          side,
-				Quantity:      sz,
-				EntryPrice:    entryPx,
-				UnrealizedPnL: upnl,
-				Leverage:      float64(p.Leverage),
-				MarginMode:    p.MarginMode,
+				Venue:            "hyperliquid",
+				Symbol:           p.Symbol,
+				Side:             side,
+				Quantity:         sz,
+				EntryPrice:       entryPx,
+				MarkPrice:        markPx,
+				LiquidationPrice: liqPx,
+				UnrealizedPnL:    upnl,
+				Leverage:         float64(p.Leverage),
+				MarginMode:       p.MarginMode,
 			})
 		}
 		return out, nil
@@ -1265,7 +1275,7 @@ func (s *Store) FetchVenueAccountPortfolio(ctx context.Context, id string) ([]hy
 	return cli.FetchPortfolio(ctx, queryAddr)
 }
 
-// CancelVenueAccountOrder cancels one resting live exchange order on a CEX venue account.
+// CancelVenueAccountOrder cancels one resting live exchange order on a Hyperliquid or CEX venue account.
 func (s *Store) CancelVenueAccountOrder(ctx context.Context, id, symbol, orderID string) error {
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
@@ -1273,6 +1283,21 @@ func (s *Store) CancelVenueAccountOrder(ctx context.Context, id, symbol, orderID
 	}
 	if s.providerFixture {
 		return nil
+	}
+	if rec.AccountType == "hyperliquid_api" {
+		oidStr := strings.TrimSpace(orderID)
+		oid, pErr := strconv.ParseUint(oidStr, 10, 64)
+		if pErr != nil || oid == 0 {
+			return errors.New("valid numeric Hyperliquid orderId required")
+		}
+		if strings.TrimSpace(symbol) == "" {
+			return errors.New("symbol required to cancel Hyperliquid order")
+		}
+		return s.cancelLiveHyperliquidOrder(ctx, trade.OrderPlan{
+			AccountID:    "venue:" + rec.ID,
+			Symbol:       strings.TrimSpace(symbol),
+			VenueOrderID: oidStr,
+		})
 	}
 	if rec.AccountType != "cex_api" || !cex.ValidVenue(rec.Venue) {
 		return fmt.Errorf("direct order cancel unsupported for venue %q", rec.Venue)
@@ -1282,6 +1307,216 @@ func (s *Store) CancelVenueAccountOrder(ctx context.Context, id, symbol, orderID
 		return cErr
 	}
 	return s.venueCEXClient().CancelLiveOrder(ctx, rec.Venue, rec.Network, creds, symbol, orderID)
+}
+
+// HyperliquidPositionActionRequest parameterizes closing or reversing an open Hyperliquid perpetual position.
+type HyperliquidPositionActionRequest struct {
+	Symbol      string  `json:"symbol"`
+	Quantity    float64 `json:"quantity,omitempty"`
+	SlippageBps int     `json:"slippageBps,omitempty"`
+}
+
+func (s *Store) computeHyperliquidIOCPrice(ctx context.Context, rec venueAccountRecord, sym string, isBuy bool, fallbackPx float64, slippageBps int) float64 {
+	if slippageBps < 10 {
+		slippageBps = 150
+	}
+	if slippageBps > 450 {
+		slippageBps = 450
+	}
+	ref := fallbackPx
+	if md := s.loadedMarketDataService(); md != nil {
+		if series, err := md.GetCandles(ctx, marketdata.VenueHyperliquid, sym, "1m", marketdata.TransformOptions{Style: marketdata.StyleStandard}, 2); err == nil && len(series.Candles) > 0 {
+			if c := series.Candles[len(series.Candles)-1].Close; c > 0 {
+				ref = c
+			}
+		}
+	}
+	if rec.AccountType == "hyperliquid_api" && !s.providerFixture {
+		if cli, err := s.hyperliquidInfoClient(rec.Network); err == nil {
+			if snap, mErr := cli.FetchMarkets(ctx); mErr == nil {
+				base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(sym), "-PERP"), "-perp")
+				for _, m := range snap.Markets {
+					if strings.EqualFold(m.Symbol, base) {
+						if px, pErr := strconv.ParseFloat(strings.TrimSpace(m.MarkPrice), 64); pErr == nil && px > 0 {
+							ref = px
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	if ref <= 0 {
+		return 0
+	}
+	mult := float64(slippageBps) / 10000.0
+	if isBuy {
+		return ref * (1.0 + mult)
+	}
+	return ref * (1.0 - mult)
+}
+
+func (s *Store) findOpenVenuePosition(ctx context.Context, id, symbol string) (venueAccountRecord, cex.VenuePosition, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return venueAccountRecord{}, cex.VenuePosition{}, err
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return venueAccountRecord{}, cex.VenuePosition{}, fmt.Errorf("position action unsupported for venue %q", rec.Venue)
+	}
+	if rec.Policy.Frozen {
+		return venueAccountRecord{}, cex.VenuePosition{}, fmt.Errorf("%w: venue account %q is frozen", custody.ErrPolicyDenied, rec.Name)
+	}
+	if s.isGlobalKillActive(ctx) || s.isCustodyGlobalFrozen(ctx) {
+		return venueAccountRecord{}, cex.VenuePosition{}, errGlobalKillSwitchActive
+	}
+	wantSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(symbol), "-PERP"), "-perp"), "-USD")
+	if wantSym == "" {
+		return venueAccountRecord{}, cex.VenuePosition{}, errors.New("symbol required")
+	}
+	positions, err := s.FetchVenueAccountPositions(ctx, rec.ID)
+	if err != nil {
+		return venueAccountRecord{}, cex.VenuePosition{}, err
+	}
+	for _, p := range positions {
+		pSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(p.Symbol), "-PERP"), "-perp"), "-USD")
+		if strings.EqualFold(pSym, wantSym) && p.Quantity > 0 {
+			return rec, p, nil
+		}
+	}
+	return venueAccountRecord{}, cex.VenuePosition{}, fmt.Errorf("no open Hyperliquid position found for %s", wantSym)
+}
+
+// CloseHyperliquidPosition submits a reduce-only IOC market exit for an open Hyperliquid position.
+// Note: mainnet/manual bound "hyperliquid-sign" step-up arrives in PR 1C.
+func (s *Store) CloseHyperliquidPosition(ctx context.Context, id string, req HyperliquidPositionActionRequest) (trade.LiveExecReceipt, error) {
+	rec, pos, err := s.findOpenVenuePosition(ctx, id, req.Symbol)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	qty := pos.Quantity
+	if req.Quantity > 0 && req.Quantity < qty {
+		qty = req.Quantity
+	}
+	if math.IsNaN(qty) || math.IsInf(qty, 0) || qty <= 0 {
+		return trade.LiveExecReceipt{}, errors.New("close quantity must be positive")
+	}
+	closeSide := trade.SideSell
+	if strings.EqualFold(pos.Side, "short") || strings.EqualFold(pos.Side, "sell") {
+		closeSide = trade.SideBuy
+	}
+	fallbackPx := pos.MarkPrice
+	if fallbackPx <= 0 {
+		fallbackPx = pos.EntryPrice
+	}
+	if s.providerFixture {
+		return trade.LiveExecReceipt{
+			VenueOrderID: fmt.Sprintf("hl-close-%d", s.now().UnixMilli()),
+			FilledPrice:  fallbackPx,
+			Immediate:    true,
+		}, nil
+	}
+	baseSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(pos.Symbol), "-PERP"), "-perp"), "-USD")
+	effPx := s.computeHyperliquidIOCPrice(ctx, rec, baseSym, closeSide == trade.SideBuy, fallbackPx, req.SlippageBps)
+	if effPx <= 0 {
+		return trade.LiveExecReceipt{}, errors.New("unable to determine Hyperliquid reference mark price")
+	}
+	lev := uint32(pos.Leverage)
+	if lev == 0 {
+		lev = 1
+	}
+	ordReq := trade.OrderRequest{
+		Venue:         marketdata.VenueHyperliquid,
+		Symbol:        baseSym,
+		Interval:      "1m",
+		Mode:          trade.ModeManual,
+		Strategy:      trade.StrategyMarket,
+		Side:          closeSide,
+		Quantity:      qty,
+		AccountID:     "venue:" + rec.ID,
+		ExecutionMode: trade.ExecutionModeLive,
+		EntryPrice:    effPx,
+		Leverage:      lev,
+		MarginMode:    strings.ToLower(strings.TrimSpace(pos.MarginMode)),
+		ReduceOnly:    true,
+		TimeInForce:   "ioc",
+	}
+	if pErr := validateVenueAccountOrderPolicy(rec, ordReq, qty*effPx); pErr != nil {
+		return trade.LiveExecReceipt{}, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
+	}
+	return s.executeLiveHyperliquidOrder(ctx, ordReq, effPx)
+}
+
+// ReverseHyperliquidPosition closes an existing open position first and only submits
+// the opposite-direction IOC open leg if the close succeeds.
+func (s *Store) ReverseHyperliquidPosition(ctx context.Context, id string, req HyperliquidPositionActionRequest) (closeReceipt, openReceipt trade.LiveExecReceipt, err error) {
+	rec, pos, err := s.findOpenVenuePosition(ctx, id, req.Symbol)
+	if err != nil {
+		return trade.LiveExecReceipt{}, trade.LiveExecReceipt{}, err
+	}
+	openQty := pos.Quantity
+	if req.Quantity > 0 {
+		openQty = req.Quantity
+	}
+	if math.IsNaN(openQty) || math.IsInf(openQty, 0) || openQty <= 0 {
+		return trade.LiveExecReceipt{}, trade.LiveExecReceipt{}, errors.New("reverse quantity must be positive")
+	}
+	closeRes, err := s.CloseHyperliquidPosition(ctx, id, HyperliquidPositionActionRequest{
+		Symbol:      pos.Symbol,
+		Quantity:    pos.Quantity,
+		SlippageBps: req.SlippageBps,
+	})
+	if err != nil {
+		return trade.LiveExecReceipt{}, trade.LiveExecReceipt{}, err
+	}
+	oppSide := trade.SideSell
+	if strings.EqualFold(pos.Side, "short") || strings.EqualFold(pos.Side, "sell") {
+		oppSide = trade.SideBuy
+	}
+	fallbackPx := pos.MarkPrice
+	if fallbackPx <= 0 {
+		fallbackPx = pos.EntryPrice
+	}
+	if s.providerFixture {
+		return closeRes, trade.LiveExecReceipt{
+			VenueOrderID: fmt.Sprintf("hl-reverse-%d", s.now().UnixMilli()),
+			FilledPrice:  fallbackPx,
+			Immediate:    true,
+		}, nil
+	}
+	baseSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(pos.Symbol), "-PERP"), "-perp"), "-USD")
+	effPx := s.computeHyperliquidIOCPrice(ctx, rec, baseSym, oppSide == trade.SideBuy, fallbackPx, req.SlippageBps)
+	if effPx <= 0 {
+		return closeRes, trade.LiveExecReceipt{}, errors.New("close succeeded, but open leg failed: unable to determine mark price")
+	}
+	lev := uint32(pos.Leverage)
+	if lev == 0 {
+		lev = 1
+	}
+	ordReq := trade.OrderRequest{
+		Venue:         marketdata.VenueHyperliquid,
+		Symbol:        baseSym,
+		Interval:      "1m",
+		Mode:          trade.ModeManual,
+		Strategy:      trade.StrategyMarket,
+		Side:          oppSide,
+		Quantity:      openQty,
+		AccountID:     "venue:" + rec.ID,
+		ExecutionMode: trade.ExecutionModeLive,
+		EntryPrice:    effPx,
+		Leverage:      lev,
+		MarginMode:    strings.ToLower(strings.TrimSpace(pos.MarginMode)),
+		ReduceOnly:    false,
+		TimeInForce:   "ioc",
+	}
+	if pErr := validateVenueAccountOrderPolicy(rec, ordReq, openQty*effPx); pErr != nil {
+		return closeRes, trade.LiveExecReceipt{}, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
+	}
+	openRes, oErr := s.executeLiveHyperliquidOrder(ctx, ordReq, effPx)
+	if oErr != nil {
+		return closeRes, trade.LiveExecReceipt{}, oErr
+	}
+	return closeRes, openRes, nil
 }
 
 // ApproveVenueBuilderFee handles the real Hyperliquid L1 EIP-712 approveBuilderFee lifecycle:
@@ -1879,6 +2114,76 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, map[string]any{"account": acct, "probe": probe})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/positions/close"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/positions/close")
+		var req HyperliquidPositionActionRequest
+		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
+			return
+		}
+		callCtx := ctx
+		if h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute", "trade:hyperliquid")
+			if !ok {
+				return
+			}
+			callCtx = authCtx
+		}
+		receipt, err := h.store.CloseHyperliquidPosition(callCtx, id, req)
+		if err != nil {
+			if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+				writeCustodyError(w, err)
+				return
+			}
+			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
+				writeError(w, 403, err.Error())
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"closed": true, "receipt": receipt})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/positions/reverse"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/positions/reverse")
+		var req HyperliquidPositionActionRequest
+		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
+			return
+		}
+		callCtx := ctx
+		if h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute", "trade:hyperliquid")
+			if !ok {
+				return
+			}
+			callCtx = authCtx
+		}
+		closeRec, openRec, err := h.store.ReverseHyperliquidPosition(callCtx, id, req)
+		if err != nil {
+			if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+				writeCustodyError(w, err)
+				return
+			}
+			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
+				writeError(w, 403, err.Error())
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"reversed": true, "closeReceipt": closeRec, "openReceipt": openRec})
 	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/positions"):
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")

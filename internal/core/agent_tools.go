@@ -1194,7 +1194,7 @@ func agentV2ToolRegistry() []agentToolEntry {
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"venue":           map[string]any{"type": "string", "description": "hyperliquid, binance, bybit, kraken, solana, lighter, or custom."},
+						"venue":           map[string]any{"type": "string", "description": "hyperliquid, binance, bybit, kraken, solana, or custom."},
 						"symbol":          map[string]any{"type": "string", "description": "Instrument ticker symbol."},
 						"strategy":        map[string]any{"type": "string", "description": "market, limit, bracket, trailing_atr, grid, dca, or twap."},
 						"side":            map[string]any{"type": "string", "description": "buy or sell."},

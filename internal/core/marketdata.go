@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 func (s *Store) loadedMarketDataService() *marketdata.Service {
@@ -21,6 +25,40 @@ func (s *Store) loadedMarketDataService() *marketdata.Service {
 	s.marketDataMu.Lock()
 	defer s.marketDataMu.Unlock()
 	return s.marketData
+}
+
+func (s *Store) marketDataProviderKey(providerID string) (string, bool) {
+	id := strings.ToLower(strings.TrimSpace(providerID))
+	if id == "" {
+		return "", false
+	}
+	s.pluginsMu.Lock()
+	doc, err := s.loadDataPluginsLocked()
+	var (
+		enabled bool
+		sealed  *sealedPluginSecret
+	)
+	if err == nil && doc != nil {
+		for _, p := range doc.Plugins {
+			if p.ID == id {
+				enabled = p.Enabled
+				if p.SealedAPIKey != nil {
+					cp := *p.SealedAPIKey
+					sealed = &cp
+				}
+				break
+			}
+		}
+	}
+	s.pluginsMu.Unlock()
+	if !enabled || sealed == nil {
+		return "", false
+	}
+	key, uErr := s.unsealPluginValue(id, "apiKey", sealed)
+	if uErr != nil || strings.TrimSpace(key) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(key), true
 }
 
 func (s *Store) marketDataService() (*marketdata.Service, error) {
@@ -33,10 +71,46 @@ func (s *Store) marketDataService() (*marketdata.Service, error) {
 		return s.marketData, nil
 	}
 	svc, err := marketdata.NewService(marketdata.Config{
-		DataDir:       s.dir,
-		FixtureMode:   s.providerFixture,
-		Now:           s.now,
-		HTTPTransport: s.marketDataTransport,
+		DataDir:         s.dir,
+		FixtureMode:     s.providerFixture,
+		Now:             s.now,
+		HTTPTransport:   s.marketDataTransport,
+		ProviderKeyFunc: s.marketDataProviderKey,
+		QuotaCheckFunc: func(serviceID, source string) error {
+			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), serviceID, source)
+			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
+				return fmt.Errorf("%s API quota exceeded: %s", serviceID, dec.Reason)
+			}
+			return nil
+		},
+		QuotaRecordFunc: func(serviceID, source, host string, count int) {
+			s.RecordServiceUsageWithSourceAndHost(context.Background(), serviceID, source, host, float64(count), 0)
+		},
+		SolanaSupplyFunc: func(ctx context.Context, mint string) (float64, float64, bool) {
+			eng, tErr := s.solTokens()
+			if tErr != nil || eng == nil {
+				return 0, 0, false
+			}
+			metas := eng.LookupMints(ctx, []string{mint}, nil)
+			meta, ok := metas[mint]
+			if !ok {
+				return 0, 0, false
+			}
+			supply := meta.CirculatingSupply
+			if supply <= 0 {
+				supply = meta.TotalSupply
+			}
+			return supply, meta.MarketCapUSD, supply > 0 || meta.MarketCapUSD > 0
+		},
+		SolanaPriceFunc: func(ctx context.Context, mint string) (float64, bool) {
+			eng, tErr := s.solTokens()
+			if tErr != nil || eng == nil {
+				return 0, false
+			}
+			pm := eng.FetchPrices(ctx, []string{mint})
+			p, ok := pm[mint]
+			return p.USDPrice, ok && p.USDPrice > 0
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -162,16 +236,48 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		series, err := svc.GetCandles(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval"), marketdata.TransformOptions{
-			Style:           q.Get("style"),
-			BrickSize:       brickSize,
-			RangeSize:       rangeSize,
-			Reversal:        reversal,
-			BoxSize:         boxSize,
-			LineBreakCount:  lineBreakCount,
-			TickCount:       tickCount,
-			VolumeThreshold: volThresh,
-		}, limit)
+		var fromSec, toSec int64
+		if rawFrom := strings.TrimSpace(q.Get("from")); rawFrom != "" {
+			v, pErr := strconv.ParseInt(rawFrom, 10, 64)
+			if pErr != nil || v < 0 {
+				writeError(w, 400, "from must be a non-negative unix timestamp")
+				return
+			}
+			fromSec = v
+		}
+		if rawTo := strings.TrimSpace(q.Get("to")); rawTo != "" {
+			v, pErr := strconv.ParseInt(rawTo, 10, 64)
+			if pErr != nil || v < 0 {
+				writeError(w, 400, "to must be a non-negative unix timestamp")
+				return
+			}
+			toSec = v
+		}
+		if fromSec > 0 && toSec > 0 && fromSec >= toSec {
+			writeError(w, 400, "from must be strictly less than to")
+			return
+		}
+		series, err := svc.GetCandlesWithOptions(ctx, marketdata.CandleQuery{
+			Venue:    q.Get("venue"),
+			Symbol:   q.Get("symbol"),
+			Interval: q.Get("interval"),
+			Options: marketdata.TransformOptions{
+				Style:           q.Get("style"),
+				BrickSize:       brickSize,
+				RangeSize:       rangeSize,
+				Reversal:        reversal,
+				BoxSize:         boxSize,
+				LineBreakCount:  lineBreakCount,
+				TickCount:       tickCount,
+				VolumeThreshold: volThresh,
+			},
+			Limit:    limit,
+			FromSec:  fromSec,
+			ToSec:    toSec,
+			Pool:     q.Get("pool"),
+			Mode:     q.Get("mode"),
+			Provider: q.Get("provider"),
+		})
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -432,6 +538,44 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, summary)
 
+	case rel == "solana/pools":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.store.isMarketVenueEnabled(marketdata.VenueSolana) {
+			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
+			return
+		}
+		mintQuery := strings.TrimSpace(q.Get("mint"))
+		if mintQuery == "" {
+			writeError(w, 400, "mint query parameter required")
+			return
+		}
+		pools, pErr := svc.ListSolanaPools(ctx, mintQuery)
+		if pErr != nil {
+			writeError(w, 400, pErr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"pools": pools, "count": len(pools)})
+
+	case rel == "solana/markers":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		limit, lErr := queryPositiveInt(q.Get("limit"), 200, 500)
+		if lErr != nil {
+			writeError(w, 400, lErr.Error())
+			return
+		}
+		res, mErr := h.store.buildSolanaSwapMarkers(ctx, q.Get("walletId"), q.Get("mint"), limit)
+		if mErr != nil {
+			writeError(w, 400, mErr.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
 	case rel == "stream":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -442,6 +586,213 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 	default:
 		h.marketRecorderAPI(w, r, token, svc, rel, q, ctx)
 	}
+}
+
+// SolanaSwapMarker represents one historical buy/sell swap event for a chart mint derived
+// strictly from local Custody V2 SQLite ledger records (zero Solana RPC credits).
+type SolanaSwapMarker struct {
+	Time        int64   `json:"time"`
+	Side        string  `json:"side"` // buy | sell
+	PriceUSD    float64 `json:"priceUsd"`
+	AmountToken float64 `json:"amountToken"`
+	ValueUSD    float64 `json:"valueUsd"`
+	TxSignature string  `json:"txSignature,omitempty"`
+	WalletID    string  `json:"walletId,omitempty"`
+	Source      string  `json:"source,omitempty"`
+}
+
+// SolanaSwapMarkersResponse returns chronological buy/sell markers plus moving-average cost basis.
+type SolanaSwapMarkersResponse struct {
+	Mint           string             `json:"mint"`
+	WalletID       string             `json:"walletId,omitempty"`
+	Markers        []SolanaSwapMarker `json:"markers"`
+	Count          int                `json:"count"`
+	CostBasisUSD   float64            `json:"costBasisUsd"`
+	TotalBought    float64            `json:"totalBought"`
+	TotalSold      float64            `json:"totalSold"`
+	NetPosition    float64            `json:"netPosition"`
+	RealizedPnLUSD float64            `json:"realizedPnlUsd"`
+}
+
+func (s *Store) buildSolanaSwapMarkers(ctx context.Context, walletID, mintRaw string, limit int) (SolanaSwapMarkersResponse, error) {
+	canonMint, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(mintRaw))
+	if err != nil {
+		return SolanaSwapMarkersResponse{}, errors.New("valid Solana token mint required")
+	}
+	wid := strings.TrimSpace(walletID)
+	out := SolanaSwapMarkersResponse{
+		Mint:     canonMint,
+		WalletID: wid,
+		Markers:  []SolanaSwapMarker{},
+	}
+	if s.providerFixture {
+		nowSec := s.now().UTC().Unix()
+		markers := []SolanaSwapMarker{
+			{Time: nowSec - 7200, Side: "buy", PriceUSD: 1.20, AmountToken: 100, ValueUSD: 120.0, TxSignature: "fixture-buy-1", WalletID: wid, Source: "custody-v2"},
+			{Time: nowSec - 1800, Side: "sell", PriceUSD: 1.50, AmountToken: 40, ValueUSD: 60.0, TxSignature: "fixture-sell-1", WalletID: wid, Source: "custody-v2"},
+		}
+		out.Markers = markers
+		out.Count = len(markers)
+		out.TotalBought = 100
+		out.TotalSold = 40
+		out.NetPosition = 60
+		out.CostBasisUSD = 1.20
+		out.RealizedPnLUSD = 12.0
+		return out, nil
+	}
+	if wid == "" {
+		return out, nil
+	}
+	cs, csErr := s.custodyBackend()
+	if csErr != nil || cs == nil {
+		return out, nil
+	}
+	var walletIDs []string
+	if strings.EqualFold(wid, "all") {
+		wallets, wErr := cs.ListWallets(ctx)
+		if wErr != nil {
+			return SolanaSwapMarkersResponse{}, wErr
+		}
+		for _, w := range wallets {
+			if w.Custody == custody.CustodyNativeSigner && w.Role != custody.RoleWatch && !w.Policy.Archived {
+				walletIDs = append(walletIDs, w.ID)
+			}
+		}
+	} else {
+		walletIDs = []string{wid}
+	}
+	if len(walletIDs) == 0 {
+		return out, nil
+	}
+
+	var decimals uint8 = 6
+	if canonMint == onchain.SOL {
+		decimals = 9
+	}
+	if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+		if metas := eng.LookupMints(ctx, []string{canonMint}, nil); metas[canonMint].Decimals > 0 {
+			decimals = metas[canonMint].Decimals
+		}
+	}
+	ledger := make([]custody.LedgerEntry, 0, 32)
+	for _, targetID := range walletIDs {
+		entries, lErr := cs.ListLedgerEntries(ctx, targetID, 500, 0, "")
+		if lErr != nil {
+			continue
+		}
+		ledger = append(ledger, entries...)
+	}
+	res := computeSolanaMarkersFromLedger(canonMint, wid, decimals, ledger, limit)
+	return res, nil
+}
+
+func computeSolanaMarkersFromLedger(canonMint, walletID string, decimals uint8, ledger []custody.LedgerEntry, limit int) SolanaSwapMarkersResponse {
+	out := SolanaSwapMarkersResponse{
+		Mint:     canonMint,
+		WalletID: walletID,
+		Markers:  []SolanaSwapMarker{},
+	}
+	scale := math.Pow10(int(decimals))
+	if scale <= 0 {
+		scale = 1e6
+	}
+	markers := make([]SolanaSwapMarker, 0, len(ledger))
+	for _, e := range ledger {
+		if e.State != custody.LedgerConfirmed && e.State != custody.LedgerBroadcast {
+			continue
+		}
+		opLower := strings.ToLower(strings.TrimSpace(e.Operation))
+		if !strings.Contains(opLower, "swap") && e.Operation != "jupiter.triggerV1" {
+			continue
+		}
+		var side string
+		var qty float64
+		if strings.EqualFold(strings.TrimSpace(e.OutputMint), canonMint) {
+			side = "buy"
+			if e.QuotedOutRaw > 0 {
+				qty = float64(e.QuotedOutRaw) / scale
+			}
+		} else if strings.EqualFold(strings.TrimSpace(e.Mint), canonMint) {
+			side = "sell"
+			if hQty, pErr := strconv.ParseFloat(strings.TrimSpace(e.AmountHuman), 64); pErr == nil && !math.IsNaN(hQty) && !math.IsInf(hQty, 0) && hQty > 0 {
+				qty = hQty
+			} else if e.AmountRaw > 0 {
+				qty = float64(e.AmountRaw) / scale
+			}
+		}
+		if side == "" || qty <= 0 {
+			continue
+		}
+		px := 0.0
+		if e.EstimatedUSD > 0 {
+			px = e.EstimatedUSD / qty
+		}
+		ts := e.CreatedAt
+		if ts > 1e12 {
+			ts /= 1000
+		}
+		markers = append(markers, SolanaSwapMarker{
+			Time:        ts,
+			Side:        side,
+			PriceUSD:    px,
+			AmountToken: qty,
+			ValueUSD:    e.EstimatedUSD,
+			TxSignature: e.TxSignature,
+			WalletID:    e.WalletID,
+			Source:      e.Operation,
+		})
+	}
+
+	sort.SliceStable(markers, func(i, j int) bool {
+		return markers[i].Time < markers[j].Time
+	})
+
+	var (
+		netQty      float64
+		costPoolUSD float64
+		realizedPnL float64
+		totalBought float64
+		totalSold   float64
+	)
+	for _, m := range markers {
+		if m.Side == "buy" {
+			totalBought += m.AmountToken
+			netQty += m.AmountToken
+			if m.ValueUSD > 0 {
+				costPoolUSD += m.ValueUSD
+			}
+		} else {
+			totalSold += m.AmountToken
+			if netQty > 0 {
+				avgCost := costPoolUSD / netQty
+				soldUsed := math.Min(m.AmountToken, netQty)
+				if m.ValueUSD > 0 && avgCost > 0 {
+					realizedPnL += (m.ValueUSD * (soldUsed / m.AmountToken)) - avgCost*soldUsed
+				}
+				costPoolUSD -= avgCost * soldUsed
+				netQty -= soldUsed
+				if netQty <= 1e-12 {
+					netQty = 0
+					costPoolUSD = 0
+				}
+			}
+		}
+	}
+	costBasis := 0.0
+	if netQty > 0 && costPoolUSD > 0 {
+		costBasis = costPoolUSD / netQty
+	}
+	if limit > 0 && len(markers) > limit {
+		markers = markers[len(markers)-limit:]
+	}
+	out.Markers = markers
+	out.Count = len(markers)
+	out.CostBasisUSD = costBasis
+	out.TotalBought = totalBought
+	out.TotalSold = totalSold
+	out.NetPosition = netQty
+	out.RealizedPnLUSD = realizedPnL
+	return out
 }
 
 func parseStreamSubsParam(raw string) ([]marketdata.Filter, error) {

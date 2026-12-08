@@ -285,6 +285,17 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	if source == "" {
 		source = SourceTrade
 	}
+	tif := strings.ToLower(strings.TrimSpace(req.TimeInForce))
+	if tif != "" && tif != "gtc" && tif != "ioc" && tif != "alo" {
+		return OrderRequest{}, fmt.Errorf("unsupported timeInForce %q (want gtc, ioc, or alo)", req.TimeInForce)
+	}
+	marginMode := strings.ToLower(strings.TrimSpace(req.MarginMode))
+	if marginMode != "" && marginMode != "isolated" && marginMode != "cross" {
+		return OrderRequest{}, fmt.Errorf("unsupported marginMode %q (want isolated or cross)", req.MarginMode)
+	}
+	if req.Leverage > 100 {
+		return OrderRequest{}, fmt.Errorf("leverage %dx exceeds ceiling (1..100)", req.Leverage)
+	}
 
 	out := OrderRequest{
 		Venue:         venue,
@@ -302,6 +313,10 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		EntryPrice:    req.EntryPrice,
 		StopPrice:     req.StopPrice,
 		TargetPrice:   req.TargetPrice,
+		Leverage:      req.Leverage,
+		TimeInForce:   tif,
+		ReduceOnly:    req.ReduceOnly,
+		MarginMode:    marginMode,
 		AgentNote:     strings.TrimSpace(req.AgentNote),
 	}
 	if len(out.AgentNote) > 240 {

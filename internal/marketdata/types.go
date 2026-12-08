@@ -22,7 +22,6 @@ const (
 	VenueGemini      = "gemini"
 	VenueDeribit     = "deribit"
 	VenueSolana      = "solana"
-	VenueLighter     = "lighter"
 	VenueAlpaca      = "alpaca"
 	VenueFRED        = "fred"
 	VenueSEC         = "sec"
@@ -59,12 +58,18 @@ var (
 	validIntervals = map[string]int64{
 		"10s": 10,
 		"1m":  60,
+		"3m":  180,
 		"5m":  300,
 		"10m": 600,
 		"15m": 900,
+		"30m": 1800,
 		"1h":  3600,
+		"2h":  7200,
 		"4h":  14400,
+		"8h":  28800,
+		"12h": 43200,
 		"1d":  86400,
+		"1w":  604800,
 	}
 
 	validStyles = map[string]bool{
@@ -90,30 +95,41 @@ var (
 		VenueGemini:      true,
 		VenueDeribit:     true,
 		VenueSolana:      true,
-		VenueLighter:     true,
 		VenueAlpaca:      true,
 		VenueFRED:        true,
 		VenueSEC:         true,
 		VenueCustom:      true,
 	}
 
-	symbolPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$`)
+	symbolPattern   = regexp.MustCompile(`^@?[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$`)
 	seriesIDPattern = regexp.MustCompile(`^[A-Z0-9_]{1,32}$`)
 	digitsPattern   = regexp.MustCompile(`^[0-9]{1,10}$`)
 	idPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
-// Instrument describes a tradeable asset or tracked feed on a read-only venue.
+// Instrument describes a tradeable asset or tracked feed on a venue.
 type Instrument struct {
-	Venue       string  `json:"venue"`
-	Symbol      string  `json:"symbol"`
-	Base        string  `json:"base"`
-	Quote       string  `json:"quote"`
-	AssetClass  string  `json:"assetClass"`
-	TickSize    float64 `json:"tickSize,omitempty"`
-	LotSize     float64 `json:"lotSize,omitempty"`
-	MaxLeverage float64 `json:"maxLeverage,omitempty"`
-	UpdatedAt   int64   `json:"updatedAt"`
+	Venue           string  `json:"venue"`
+	Symbol          string  `json:"symbol"`
+	CoinID          string  `json:"coinId,omitempty"`
+	Base            string  `json:"base"`
+	Quote           string  `json:"quote"`
+	AssetClass      string  `json:"assetClass"`
+	TickSize        float64 `json:"tickSize,omitempty"`
+	LotSize         float64 `json:"lotSize,omitempty"`
+	MaxLeverage     float64 `json:"maxLeverage,omitempty"`
+	MarkPrice       float64 `json:"markPrice,omitempty"`
+	OraclePrice     float64 `json:"oraclePrice,omitempty"`
+	PrevDayPrice    float64 `json:"prevDayPrice,omitempty"`
+	Change24hPct    float64 `json:"change24hPct,omitempty"`
+	Volume24hUSD    float64 `json:"volume24hUsd,omitempty"`
+	FundingRate     float64 `json:"fundingRate,omitempty"`
+	OpenInterestUSD float64 `json:"openInterestUsd,omitempty"`
+	SzDecimals      int     `json:"szDecimals,omitempty"`
+	AssetIndex      int     `json:"assetIndex,omitempty"`
+	IsSpot          bool    `json:"isSpot,omitempty"`
+	OnlyIsolated    bool    `json:"onlyIsolated,omitempty"`
+	UpdatedAt       int64   `json:"updatedAt"`
 }
 
 // Candle represents a single OHLCV or transformed price bar.
@@ -141,16 +157,40 @@ type TransformOptions struct {
 	VolumeThreshold float64 `json:"volumeThreshold,omitempty"`
 }
 
+// CandleQuery parameterizes extended candle queries including pagination, Solana pool selection,
+// market-cap scaling, and OHLCV provider override.
+type CandleQuery struct {
+	Venue    string
+	Symbol   string
+	Interval string
+	Options  TransformOptions
+	Limit    int
+	FromSec  int64
+	ToSec    int64
+	Pool     string
+	Mode     string // "" | "price" | "mcap"
+	Provider string // "" | "auto" | "geckoterminal" | "birdeye" | "coingecko_pro" | "mobula"
+}
+
 // CandleSeries is returned by candle query endpoints and MCP tools.
 type CandleSeries struct {
-	Venue     string   `json:"venue"`
-	Symbol    string   `json:"symbol"`
-	Interval  string   `json:"interval"`
-	Style     string   `json:"style"`
-	Candles   []Candle `json:"candles"`
-	Source    string   `json:"source"`
-	Fixture   bool     `json:"fixture,omitempty"`
-	UpdatedAt int64    `json:"updatedAt"`
+	Venue            string   `json:"venue"`
+	Symbol           string   `json:"symbol"`
+	Interval         string   `json:"interval"`
+	Style            string   `json:"style"`
+	Candles          []Candle `json:"candles"`
+	Source           string   `json:"source"`
+	Pool             string   `json:"pool,omitempty"`
+	PoolDEX          string   `json:"poolDex,omitempty"`
+	PoolLiquidityUSD float64  `json:"poolLiquidityUsd,omitempty"`
+	Mode             string   `json:"mode,omitempty"`
+	Supply           float64  `json:"supply,omitempty"`
+	MarketCapUSD     float64  `json:"marketCapUsd,omitempty"`
+	Provider         string   `json:"provider,omitempty"`
+	RateLimited      bool     `json:"rateLimited,omitempty"`
+	Warning          string   `json:"warning,omitempty"`
+	Fixture          bool     `json:"fixture,omitempty"`
+	UpdatedAt        int64    `json:"updatedAt"`
 }
 
 // TradeTick represents an individual public market trade.

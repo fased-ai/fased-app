@@ -1189,6 +1189,13 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/evm/wallets/evm_1/sign-typed-data"},
 		{http.MethodPost, "/api/v1/evm/wallets/evm_1/backup"},
 		{http.MethodPost, "/api/v1/evm/wallets/evm_1/export-key"},
+		{http.MethodGet, "/api/v1/market/solana/pools?mint=So11111111111111111111111111111111111111112"},
+		{http.MethodGet, "/api/v1/market/solana/markers?walletId=all&mint=So11111111111111111111111111111111111111112&limit=50"},
+		{http.MethodGet, "/api/v1/market/candles?venue=solana&symbol=So11111111111111111111111111111111111111112&interval=15m&from=1760000000&to=1760003600&pool=58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2&mode=mcap&provider=birdeye"},
+		{http.MethodPost, "/api/v1/wallets/venues/v1/positions/close"},
+		{http.MethodPost, "/api/v1/wallets/venues/v1/positions/reverse"},
+		{http.MethodGet, "/api/v1/solana/prices?mints=" + strings.Repeat("So11111111111111111111111111111111111111112,", 45)},
+		{http.MethodGet, "/api/v1/solana/tokens/meta?mints=" + strings.Repeat("So11111111111111111111111111111111111111112,", 45)},
 	}
 	for _, tc := range allowedCases {
 		req := httptest.NewRequest(tc.method, "http://wails.localhost"+tc.target, nil)
@@ -1207,6 +1214,9 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 	}
 	if lim := responseLimit("/api/v1/evm/wallets"); lim < 1024*1024 {
 		t.Fatalf("expected /api/v1/evm/wallets response limit >= 1 MiB, got %d", lim)
+	}
+	if lim := responseLimit("/api/v1/data-plugins"); lim < 1024*1024 {
+		t.Fatalf("expected /api/v1/data-plugins response limit >= 1 MiB, got %d", lim)
 	}
 	for _, slowPath := range []string{
 		"/api/v1/wallets/osint/sleuth",

@@ -149,7 +149,14 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 		attach := func() {
 			if mdCh == nil {
 				if md := s.loadedMarketDataService(); md != nil {
-					mdCh, mdUnsub = md.Subscribe(marketdata.Filter{})
+					mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
+						{Type: "candle"},
+						{Type: "trade"},
+						{Type: "drawing"},
+						{Type: "liquidation"},
+						{Type: "funding_spike"},
+						{Type: "composite"},
+					})
 				}
 			}
 			if wiCh == nil {

@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	defaultFeedIdleGrace    = 10 * time.Second
-	defaultFeedEmitInterval = 100 * time.Millisecond
+	defaultFeedIdleGrace       = 10 * time.Second
+	defaultFeedEmitInterval    = 100 * time.Millisecond
+	defaultSolanaPricePollFreq = 15 * time.Second
 )
 
 type venueRunner struct {
@@ -35,14 +36,17 @@ func (vr *venueRunner) poke() {
 // FeedHub manages strictly lazy, reference-counted upstream exchange WebSocket
 // connections and feeds real-time ticks/depth into FeedCache and Bus.
 type FeedHub struct {
-	fixtureMode  bool
-	cache        *FeedCache
-	bus          *Bus
-	now          func() time.Time
-	wsEndpoints  map[string]string
-	idleGrace    time.Duration
-	emitInterval time.Duration
-	wsHTTP       *http.Client
+	fixtureMode    bool
+	cache          *FeedCache
+	bus            *Bus
+	now            func() time.Time
+	wsEndpoints    map[string]string
+	idleGrace      time.Duration
+	emitInterval   time.Duration
+	solanaPollFreq time.Duration
+	solanaPriceFn  func(context.Context, string) (float64, bool)
+	hlCoinFn       func(context.Context, string) string
+	wsHTTP         *http.Client
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -55,13 +59,16 @@ type FeedHub struct {
 }
 
 type hubOptions struct {
-	fixtureMode  bool
-	cache        *FeedCache
-	bus          *Bus
-	now          func() time.Time
-	wsEndpoints  map[string]string
-	idleGrace    time.Duration
-	emitInterval time.Duration
+	fixtureMode    bool
+	cache          *FeedCache
+	bus            *Bus
+	now            func() time.Time
+	wsEndpoints    map[string]string
+	idleGrace      time.Duration
+	emitInterval   time.Duration
+	solanaPollFreq time.Duration
+	solanaPriceFn  func(context.Context, string) (float64, bool)
+	hlCoinFn       func(context.Context, string) string
 }
 
 func newFeedHub(opts hubOptions) *FeedHub {
@@ -79,6 +86,10 @@ func newFeedHub(opts hubOptions) *FeedHub {
 	if opts.emitInterval == 0 && len(opts.wsEndpoints) == 0 {
 		emitIv = defaultFeedEmitInterval
 	}
+	solPoll := opts.solanaPollFreq
+	if solPoll <= 0 {
+		solPoll = defaultSolanaPricePollFreq
+	}
 	var copiedOverrides map[string]string
 	if len(opts.wsEndpoints) > 0 {
 		copiedOverrides = make(map[string]string, len(opts.wsEndpoints))
@@ -88,31 +99,34 @@ func newFeedHub(opts hubOptions) *FeedHub {
 	}
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	return &FeedHub{
-		fixtureMode:  opts.fixtureMode,
-		cache:        opts.cache,
-		bus:          opts.bus,
-		now:          opts.now,
-		wsEndpoints:  copiedOverrides,
-		idleGrace:    idle,
-		emitInterval: emitIv,
-		wsHTTP:       newUpstreamWSHttpClient(),
-		rootCtx:      rootCtx,
-		rootCancel:   rootCancel,
-		venues:       make(map[string]*venueRunner),
-		lastEmit:     make(map[string]time.Time),
+		fixtureMode:    opts.fixtureMode,
+		cache:          opts.cache,
+		bus:            opts.bus,
+		now:            opts.now,
+		wsEndpoints:    copiedOverrides,
+		idleGrace:      idle,
+		emitInterval:   emitIv,
+		solanaPollFreq: solPoll,
+		solanaPriceFn:  opts.solanaPriceFn,
+		hlCoinFn:       opts.hlCoinFn,
+		wsHTTP:         newUpstreamWSHttpClient(),
+		rootCtx:        rootCtx,
+		rootCancel:     rootCancel,
+		venues:         make(map[string]*venueRunner),
+		lastEmit:       make(map[string]time.Time),
 	}
 }
 
 func supportsWSFeed(venue string) bool {
 	switch venue {
-	case VenueHyperliquid, VenueBinance, VenueBybit, VenueKraken, VenueCoinbase:
+	case VenueHyperliquid, VenueBinance, VenueBybit, VenueKraken, VenueCoinbase, VenueSolana:
 		return true
 	default:
 		return false
 	}
 }
 
-// Acquire reference-counts a live WebSocket subscription for (venue, symbol).
+// Acquire reference-counts a live WebSocket or price-tick subscription for (venue, symbol).
 // It never dials anything in FixtureMode or when idle before the first caller acquires.
 func (h *FeedHub) Acquire(venue, symbol string) func() {
 	if h == nil || h.fixtureMode {
@@ -122,11 +136,19 @@ func (h *FeedHub) Acquire(venue, symbol string) func() {
 	if err != nil || !supportsWSFeed(v) {
 		return func() {}
 	}
+	if v == VenueSolana && h.solanaPriceFn == nil {
+		return func() {}
+	}
 	sym, err := NormalizeSymbol(symbol)
 	if err != nil {
 		return func() {}
 	}
 	canon := venueQuerySymbol(v, sym)
+	if v == VenueHyperliquid && h.hlCoinFn != nil {
+		if resolved := h.hlCoinFn(h.rootCtx, sym); resolved != "" {
+			canon = resolved
+		}
+	}
 
 	h.mu.Lock()
 	if h.closed {
@@ -330,7 +352,7 @@ func (h *FeedHub) ingestTrade(venue, canonSym string, t TradeTick) {
 			Payload:   bar,
 		})
 	}
-	for _, iv := range []string{"1m", "5m", "15m", "1h", "4h", "1d"} {
+	for _, iv := range []string{"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d", "1w"} {
 		if !h.bus.HasSubscribers(Event{Type: "footprint", Venue: venue, Symbol: canonSym, Interval: iv}) {
 			continue
 		}

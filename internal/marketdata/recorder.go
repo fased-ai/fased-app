@@ -117,6 +117,8 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		targetSet := make(map[string]RecorderTarget, len(cfg.Symbols))
 		baseSet := make(map[string]bool)
 		for _, t := range cfg.Symbols {
+			canon := venueQuerySymbol(t.Venue, t.Symbol)
+			targetSet[t.Venue+":"+canon] = t
 			targetSet[t.Venue+":"+t.Symbol] = t
 			baseSet[NormalizeBaseAsset(firstNonEmptyStr(t.Base, t.Symbol))] = true
 			releases = append(releases, s.AcquireFeed(t.Venue, t.Symbol))
@@ -127,8 +129,19 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			}
 		}()
 
-		evCh, unsub := s.Subscribe(Filter{})
-		defer unsub()
+		var recFilters []Filter
+		if cfg.RecordTrades {
+			recFilters = append(recFilters, Filter{Type: "trade"})
+		}
+		if cfg.RecordLiquidations {
+			recFilters = append(recFilters, Filter{Type: "liquidation"})
+		}
+		var evCh <-chan Event
+		var unsub func()
+		if len(recFilters) > 0 {
+			evCh, unsub = s.SubscribeMulti(recFilters)
+			defer unsub()
+		}
 
 		snapInterval := time.Duration(max(1, cfg.SnapshotIntervalSec)) * time.Second
 		flushTicker := time.NewTicker(2 * time.Second)
@@ -190,7 +203,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		}
 
 		captureDerivatives := func() {
-			if !cfg.RecordDerivatives && !cfg.RecordLiquidations {
+			if !cfg.RecordDerivatives {
 				return
 			}
 			dCtx, dCancel := context.WithTimeout(ctx, 8*time.Second)
@@ -247,8 +260,11 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					if !cfg.RecordTrades {
 						continue
 					}
-					if _, matched := targetSet[ev.Venue+":"+ev.Symbol]; !matched {
-						continue
+					canonKey := ev.Venue + ":" + venueQuerySymbol(ev.Venue, ev.Symbol)
+					if _, matched := targetSet[canonKey]; !matched {
+						if _, rawMatched := targetSet[ev.Venue+":"+ev.Symbol]; !rawMatched {
+							continue
+						}
 					}
 					if tr, ok := ev.Payload.(TradeTick); ok {
 						pendingTrades = append(pendingTrades, RecordedTrade{

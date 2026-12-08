@@ -149,6 +149,51 @@ func applyTradeToCandleSlice(bars []Candle, stepSec int64, t TradeTick) ([]Candl
 	return bars, c
 }
 
+// AppendPriceTick rolls a price-only forming quote (e.g. Solana live Jupiter Price v3)
+// into in-memory interval candles without synthesizing fake trades or volume.
+func (fc *FeedCache) AppendPriceTick(venue, symbol string, priceUSD float64, nowMs int64) (map[string]Candle, bool) {
+	if !isFinitePositive(priceUSD) {
+		return nil, false
+	}
+	sb := fc.shard(venue, symbol, true)
+	if nowMs <= 0 {
+		nowMs = fc.now().UTC().UnixMilli()
+	}
+	tick := TradeTick{
+		Time:  nowMs,
+		Price: priceUSD,
+		Size:  0,
+		Side:  "buy",
+	}
+
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	updated := make(map[string]Candle, len(validIntervals))
+	for iv, stepSec := range validIntervals {
+		prevBars := sb.candles[iv]
+		prevN := len(prevBars)
+		var prevTrades int64
+		hadBucket := false
+		if prevN > 0 && prevBars[prevN-1].Time == (tick.Time/1000/stepSec)*stepSec {
+			prevTrades = prevBars[prevN-1].Trades
+			hadBucket = true
+		}
+		bars, bar := applyTradeToCandleSlice(prevBars, stepSec, tick)
+		if len(bars) > 0 && bars[len(bars)-1].Time == bar.Time {
+			if hadBucket {
+				bar.Trades = prevTrades
+			} else {
+				bar.Trades = 0
+			}
+			bars[len(bars)-1] = bar
+		}
+		sb.candles[iv] = bars
+		sb.candlesUpdatedMs[iv] = nowMs
+		updated[iv] = bar
+	}
+	return updated, true
+}
+
 // AppendTrade ingests a live trade tick, updates the trade ring buffer, and rolls
 // current interval candles, returning the updated candles keyed by interval.
 func (fc *FeedCache) AppendTrade(venue, symbol string, t TradeTick) (map[string]Candle, bool) {
@@ -325,7 +370,7 @@ func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle
 		byTime[c.Time] = c
 	}
 	for _, c := range bars {
-		if prev, ok := byTime[c.Time]; ok && prev.Volume > c.Volume && c.Time == existing[len(existing)-1].Time {
+		if prev, ok := byTime[c.Time]; ok && len(existing) > 0 && prev.Volume > c.Volume && c.Time == existing[len(existing)-1].Time {
 			// Preserve live tip volume/close when WS has already advanced beyond REST snapshot.
 			merged := c
 			merged.High = math.Max(c.High, prev.High)

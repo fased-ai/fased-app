@@ -24,11 +24,62 @@ func sanitizeCandles(in []Candle) ([]Candle, error) {
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].Time < out[j].Time
 	})
-	return out, nil
+	if len(out) <= 1 {
+		return out, nil
+	}
+	deduped := out[:0]
+	for _, c := range out {
+		n := len(deduped)
+		if n > 0 && deduped[n-1].Time == c.Time {
+			c.High = math.Max(deduped[n-1].High, c.High)
+			c.Low = math.Min(deduped[n-1].Low, c.Low)
+			deduped[n-1] = c
+			continue
+		}
+		deduped = append(deduped, c)
+	}
+	return deduped, nil
 }
 
 func errorsInvalidCandle(c Candle) error {
 	return fmt.Errorf("non-finite or non-positive OHLC values at time %d", c.Time)
+}
+
+func resampleCandles(bars []Candle, stepSec int64) []Candle {
+	if len(bars) == 0 || stepSec <= 0 {
+		return bars
+	}
+	out := make([]Candle, 0, len(bars))
+	var cur *Candle
+	var curBucket int64
+	for _, b := range bars {
+		bucket := (b.Time / stepSec) * stepSec
+		if cur == nil || bucket != curBucket {
+			if cur != nil {
+				out = append(out, *cur)
+			}
+			cp := b
+			cp.Time = bucket
+			cur = &cp
+			curBucket = bucket
+			continue
+		}
+		if b.High > cur.High {
+			cur.High = b.High
+		}
+		if b.Low < cur.Low {
+			cur.Low = b.Low
+		}
+		cur.Close = b.Close
+		cur.Volume += b.Volume
+		cur.BuyVolume += b.BuyVolume
+		cur.SellVolume += b.SellVolume
+		cur.Trades += b.Trades
+	}
+	if cur != nil {
+		out = append(out, *cur)
+	}
+	return out
 }
 
 func appendMonotonicBar(out []Candle, c Candle) []Candle {

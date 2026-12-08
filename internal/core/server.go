@@ -255,7 +255,10 @@ func (s *Server) startAgentTasks() {
 				}
 				if mdUnsub == nil {
 					if md := s.Store.loadedMarketDataService(); md != nil {
-						mdCh, mdUnsub = md.Subscribe(marketdata.Filter{})
+						mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
+							{Type: "candle"},
+							{Type: "drawing"},
+						})
 					}
 				}
 				if wiUnsub == nil && activeService() != nil {
