@@ -630,6 +630,9 @@ export type ChartTileConfig = {
   paperOrders: PaperOrderPreview[];
 };
 
+export type FreeformPaneId =
+  "chart" | "ticket" | "positions" | "orderflow" | "watchlist";
+
 export type TradeWorkspaceConfig = {
   version: 1;
   layout: TradeLayoutMode;
@@ -641,6 +644,8 @@ export type TradeWorkspaceConfig = {
   showWatchlist: boolean;
   showOrderflow: boolean;
   orderflowTab: OrderflowTab;
+  freeform?: boolean;
+  freeformLayout?: Record<string, unknown> | null;
   tiles: ChartTileConfig[];
   drawingsBySymbol?: Record<string, ChartDrawing[]>;
   paperOrdersBySymbol?: Record<string, PaperOrderPreview[]>;
@@ -1096,6 +1101,20 @@ export function parseTradeWorkspaceConfig(
     ).includes(v.linkGroup as TradeLinkGroup)
       ? (v.linkGroup as TradeLinkGroup)
       : "none";
+    let freeformLayout: Record<string, unknown> | undefined;
+    if (
+      v.freeformLayout &&
+      typeof v.freeformLayout === "object" &&
+      !Array.isArray(v.freeformLayout)
+    ) {
+      try {
+        if (JSON.stringify(v.freeformLayout).length <= 65536) {
+          freeformLayout = v.freeformLayout as Record<string, unknown>;
+        }
+      } catch {
+        /* ignore oversized or non-serializable layout */
+      }
+    }
     return {
       version: 1,
       layout,
@@ -1107,6 +1126,8 @@ export function parseTradeWorkspaceConfig(
       showWatchlist: v.showWatchlist !== false,
       showOrderflow: v.showOrderflow !== false,
       orderflowTab,
+      ...(v.freeform ? { freeform: true } : {}),
+      ...(freeformLayout ? { freeformLayout } : {}),
       tiles: padded,
       drawingsBySymbol,
       paperOrdersBySymbol,

@@ -3839,3 +3839,24 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.trd-ws-freeform-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wt-border);
+}
+
+.trd-ws-freeform-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-ws-freeform-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
