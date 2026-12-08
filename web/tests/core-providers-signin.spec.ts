@@ -251,10 +251,13 @@ test("passwordless OS-protected providers work without a vault passphrase", asyn
     .toBe(true);
 
   // Switch to adding a passwordless API key account with catalog refresh in Models header and 1-click Remove.
+  const addAccountBtn = editor.getByRole("button", {
+    name: "Add account",
+    exact: true,
+  });
+  await expect(addAccountBtn).toBeVisible();
+  await addAccountBtn.click();
   savedAccount = undefined;
-  await editor
-    .getByRole("button", { name: "Add account", exact: true })
-    .click();
   await editor.getByRole("button", { name: "API key", exact: true }).click();
   await expect(editor.getByLabel("Vault passphrase")).toHaveCount(0);
   await editor
