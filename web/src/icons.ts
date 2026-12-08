@@ -41,6 +41,7 @@ export {
   Grid2x2,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
   Link2,
   List,
   LockKeyhole,

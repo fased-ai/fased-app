@@ -124,14 +124,15 @@ func venueQuerySymbol(venue, symbol string) string {
 // ParseHyperliquidCandles parses Hyperliquid info candleSnapshot JSON arrays.
 func ParseHyperliquidCandles(raw []byte) ([]Candle, error) {
 	var rows []struct {
-		T int64   `json:"t"`
-		O string  `json:"o"`
-		H string  `json:"h"`
-		L string  `json:"l"`
-		C string  `json:"c"`
-		V string  `json:"v"`
-		N int64   `json:"n"`
-		X float64 `json:"-"`
+		T      int64   `json:"t"`
+		CloseT int64   `json:"T"`
+		O      string  `json:"o"`
+		H      string  `json:"h"`
+		L      string  `json:"l"`
+		C      string  `json:"c"`
+		V      string  `json:"v"`
+		N      int64   `json:"n"`
+		X      float64 `json:"-"`
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, fmt.Errorf("decode hyperliquid candles: %w", err)

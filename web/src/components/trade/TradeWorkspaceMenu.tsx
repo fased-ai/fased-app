@@ -8,12 +8,14 @@ import {
   Download,
   ExternalLink,
   Layers,
+  LayoutGrid,
   Pencil,
   Plus,
   Trash2,
   Upload,
   X,
 } from "../../icons";
+import type { TradeLayoutMode } from "../../market-data";
 import {
   buildWorkspaceHash,
   exportWorkspaceStoreJson,
@@ -24,8 +26,31 @@ import {
 
 type InlinePanel = "none" | "rename" | "saveTemplate" | "manageTemplates";
 
+const GRID_LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
+  { id: "1x1", label: "1×1" },
+  { id: "1x2", label: "1×2" },
+  { id: "2x1", label: "2×1" },
+  { id: "2x2", label: "2×2" },
+];
+
+const PANE_PRESETS: { id: "default" | "flipped" | "pro"; label: string }[] = [
+  { id: "default", label: "Default" },
+  { id: "flipped", label: "Flipped" },
+  { id: "pro", label: "Pro" },
+];
+
 export function TradeWorkspaceMenu({
   store,
+  layout,
+  layoutPreset,
+  syncCrosshair,
+  syncSymbol,
+  syncInterval,
+  onSetLayout,
+  onSetLayoutPreset,
+  onToggleCrosshair,
+  onToggleSyncSymbol,
+  onToggleSyncInterval,
   onSelect,
   onCreate,
   onDuplicate,
@@ -38,6 +63,16 @@ export function TradeWorkspaceMenu({
   onImportBackup,
 }: {
   store: TradeWorkspaceStore;
+  layout: TradeLayoutMode;
+  layoutPreset: "default" | "flipped" | "pro";
+  syncCrosshair: boolean;
+  syncSymbol: boolean;
+  syncInterval: boolean;
+  onSetLayout: (layout: TradeLayoutMode) => void;
+  onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
+  onToggleCrosshair: () => void;
+  onToggleSyncSymbol: () => void;
+  onToggleSyncInterval: () => void;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onDuplicate: () => void;
@@ -126,8 +161,11 @@ export function TradeWorkspaceMenu({
     <div className="trd-ws-anchor" ref={rootRef}>
       <button
         type="button"
-        className={`wt-btn-ghost trd-ws-trigger ${open ? "is-open" : ""}`}
+        className={`f-icon-btn trd-ws-trigger ${open ? "is-open is-selected" : ""}`}
         data-testid="trade-ws-trigger"
+        data-workspace-name={active.name}
+        aria-label={`${t("Workspace")}: ${active.name}`}
+        title={`${t("Workspace")}: ${active.name}`}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
@@ -136,9 +174,7 @@ export function TradeWorkspaceMenu({
           setImportError("");
         }}
       >
-        <Layers size={13} aria-hidden="true" />
-        <span className="trd-ws-trigger-name">{active.name}</span>
-        <ChevronDown size={13} aria-hidden="true" />
+        <LayoutGrid size={14} aria-hidden="true" />
       </button>
 
       <input
@@ -222,6 +258,82 @@ export function TradeWorkspaceMenu({
               })}
             </div>
           )}
+
+          <div className="trd-ws-divider" />
+
+          <div className="trd-ws-section-label">{t("Grid layout")}</div>
+          <div className="trd-ws-controls-block">
+            <div
+              className="trd-layout-seg trd-ws-seg-full"
+              role="group"
+              aria-label={t("Grid layout")}
+            >
+              {GRID_LAYOUTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={layout === item.id ? "is-selected" : ""}
+                  aria-pressed={layout === item.id}
+                  onClick={() => onSetLayout(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="trd-ws-subrow-label">{t("Layout")}</div>
+            <div
+              className="trd-layout-seg trd-ws-seg-full"
+              role="group"
+              aria-label={t("Layout")}
+            >
+              {PANE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={layoutPreset === preset.id ? "is-selected" : ""}
+                  aria-pressed={layoutPreset === preset.id}
+                  onClick={() => onSetLayoutPreset(preset.id)}
+                >
+                  {t(preset.label)}
+                </button>
+              ))}
+            </div>
+
+            <div
+              className="trd-ws-sync-row"
+              role="group"
+              aria-label={t("Sync crosshairs")}
+            >
+              <button
+                type="button"
+                className={`trade-mini-btn ${syncCrosshair ? "is-selected" : ""}`}
+                aria-label={t("Sync crosshairs")}
+                aria-pressed={syncCrosshair}
+                onClick={onToggleCrosshair}
+              >
+                {t("Sync crosshairs")}
+              </button>
+              <button
+                type="button"
+                className={`trade-mini-btn ${syncSymbol ? "is-selected" : ""}`}
+                aria-label={t("Sync symbol")}
+                aria-pressed={syncSymbol}
+                onClick={onToggleSyncSymbol}
+              >
+                {t("Sym")}
+              </button>
+              <button
+                type="button"
+                className={`trade-mini-btn ${syncInterval ? "is-selected" : ""}`}
+                aria-label={t("Sync interval")}
+                aria-pressed={syncInterval}
+                onClick={onToggleSyncInterval}
+              >
+                {t("TF")}
+              </button>
+            </div>
+          </div>
 
           <div className="trd-ws-divider" />
 

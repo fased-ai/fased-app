@@ -53,20 +53,27 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
   await expect(page.getByTestId("trade-market-strip")).toBeVisible();
   await expect(page.locator("aside.trd-rail")).toHaveCount(0);
-  await expect(page.getByTestId("trade-feeds-toggle-btn")).toContainText(
+  await expect(page.getByTestId("trade-feeds-toggle-btn")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByTestId("trade-feeds-toggle-btn")).toHaveAttribute(
+    "aria-label",
     "Stop Feeds",
   );
 
   // Verify Lightweight Charts v5 canvas mounted inside tile-1.
   const tile1 = page.getByTestId("chart-tile-tile-1");
   await expect(tile1.locator("canvas").first()).toBeVisible();
+  await expect(tile1.locator("button.trade-symbol-pill")).toHaveCount(0);
 
   // Multi-workspace switcher: duplicate, compact tabs, switch symbol independently, switch back.
   await page.getByTestId("trade-ws-trigger").click();
   const wsPopover = page.getByTestId("trade-ws-popover");
   await expect(wsPopover).toBeVisible();
   await page.getByTestId("trade-ws-duplicate").click();
-  await expect(page.getByTestId("trade-ws-trigger")).toContainText(
+  await expect(page.getByTestId("trade-ws-trigger")).toHaveAttribute(
+    "data-workspace-name",
     "Workspace 1 (Copy)",
   );
   await page.getByTestId("trade-ws-trigger").click();
@@ -74,34 +81,38 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(wsPopover).toHaveCount(0);
-  await tile1.locator("button.trade-symbol-pill").click();
-  await tile1
+  await page.getByTestId("trade-market-picker-btn").click();
+  await page
     .getByTestId("market-picker-popover")
     .locator('button[data-symbol="ETH"]')
     .click();
-  await expect(tile1.locator("button.trade-symbol-pill")).toHaveAttribute(
+  await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
     "data-symbol",
     "ETH",
   );
   await page.getByTestId("trade-ws-tab-ws-1").getByRole("tab").click();
-  await expect(page.getByTestId("trade-ws-trigger")).toContainText(
+  await expect(page.getByTestId("trade-ws-trigger")).toHaveAttribute(
+    "data-workspace-name",
     "Workspace 1",
   );
-  await expect(tile1.locator("button.trade-symbol-pill")).toHaveAttribute(
+  await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
     "data-symbol",
     "BTC",
   );
 
-  // Switch grid 1x1 -> 1x2 (2 tiles) -> 2x1 (2 stacked tiles) -> 2x2 (4 tiles) -> 1x1 (1 tile).
-  await page.getByRole("button", { name: "1×2", exact: true }).click();
+  // Switch grid via Workspace/Grid icon popover: 1x1 -> 1x2 (per-tile picker visible) -> 2x1 -> 2x2 -> 1x1.
+  await page.getByTestId("trade-ws-trigger").click();
+  await wsPopover.getByRole("button", { name: "1×2", exact: true }).click();
   await expect(grid.locator("article.trade-tile")).toHaveCount(2);
-  await page.getByRole("button", { name: "2×1", exact: true }).click();
+  await expect(tile1.locator("button.trade-symbol-pill")).toBeVisible();
+  await wsPopover.getByRole("button", { name: "2×1", exact: true }).click();
   await expect(grid).toHaveClass(/layout-2x1/);
   await expect(grid.locator("article.trade-tile")).toHaveCount(2);
-  await page.getByRole("button", { name: "2×2", exact: true }).click();
+  await wsPopover.getByRole("button", { name: "2×2", exact: true }).click();
   await expect(grid.locator("article.trade-tile")).toHaveCount(4);
-  await page.getByRole("button", { name: "1×1", exact: true }).click();
+  await wsPopover.getByRole("button", { name: "1×1", exact: true }).click();
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
+  await page.keyboard.press("Escape");
 
   // Switch chart style to Renko on tile-1 via Style popover (never shows raw "fixture" badge).
   await tile1.getByRole("button", { name: "Style", exact: true }).click();
@@ -109,13 +120,13 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("fixture");
 
   // Searchable Hyperliquid catalog picker: verify Spot HYPE/USDC & kPEPE exact case, select kPEPE + 30m overflow interval.
-  await tile1.locator("button.trade-symbol-pill").click();
-  const marketPicker = tile1.getByTestId("market-picker-popover");
+  await page.getByTestId("trade-market-picker-btn").click();
+  const marketPicker = page.getByTestId("market-picker-popover");
   await expect(marketPicker).toBeVisible();
   await expect(marketPicker).toContainText("HYPE/USDC");
   await expect(marketPicker).toContainText("kPEPE");
   await marketPicker.locator('button[data-symbol="kPEPE"]').click();
-  await expect(tile1.locator("button.trade-symbol-pill")).toHaveAttribute(
+  await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
     "data-symbol",
     "kPEPE",
   );
@@ -131,8 +142,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   ).toContainText("30m");
 
   // Solana chart mode: switch to Solana via picker, toggle Price <-> MCap, verify pool picker lists Raydium/Orca.
-  await tile1.locator("button.trade-symbol-pill").click();
-  const solPicker = tile1.getByTestId("market-picker-popover");
+  await page.getByTestId("trade-market-picker-btn").click();
+  const solPicker = page.getByTestId("market-picker-popover");
   await solPicker.getByRole("button", { name: "Solana", exact: true }).click();
   await solPicker
     .locator(
@@ -157,8 +168,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   );
   await poolBtn.click();
   await tile1.getByRole("button", { name: "Price", exact: true }).click();
-  await tile1.locator("button.trade-symbol-pill").click();
-  const backHl = tile1.getByTestId("market-picker-popover");
+  await page.getByTestId("trade-market-picker-btn").click();
+  const backHl = page.getByTestId("market-picker-popover");
   await backHl
     .getByRole("button", { name: "Hyperliquid", exact: true })
     .click();
@@ -172,7 +183,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByRole("button", { name: "H-Line", exact: true }).click();
   const chartHost = tile1.locator(".trade-chart-host");
   await chartHost.scrollIntoViewIfNeeded();
-  await chartHost.click({ position: { x: 90, y: 70 } });
+  await chartHost.click({ position: { x: 90, y: 130 } });
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText("1 overlay");
 
   await tile1
@@ -181,15 +192,15 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1
     .getByRole("button", { name: "Anchored VWAP", exact: true })
     .click();
-  await chartHost.click({ position: { x: 110, y: 80 } });
+  await chartHost.click({ position: { x: 110, y: 140 } });
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText("2 overlays");
 
   await tile1
     .getByRole("button", { name: "Drawing tool", exact: true })
     .click();
   await tile1.getByRole("button", { name: "Long R:R", exact: true }).click();
-  await chartHost.click({ position: { x: 130, y: 75 } });
-  await chartHost.click({ position: { x: 160, y: 115 } });
+  await chartHost.click({ position: { x: 130, y: 135 } });
+  await chartHost.click({ position: { x: 160, y: 175 } });
   const rrBar = tile1.getByTestId("chart-rr-bar-tile-1");
   await expect(rrBar).toBeVisible();
   await rrBar.getByTestId("chart-rr-apply-tile-1").click();
@@ -208,7 +219,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .getByRole("button", { name: "Drawing tool", exact: true })
     .click();
   await tile1.getByRole("button", { name: "Price Alert", exact: true }).click();
-  await chartHost.click({ position: { x: 140, y: 60 } });
+  await chartHost.click({ position: { x: 140, y: 125 } });
   await expect(page.locator(".trd-banner-notice")).toContainText("Alert armed");
 
   await tile1
@@ -299,6 +310,10 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await layersMenu
     .getByRole("button", { name: "OI & Funding", exact: true })
     .click();
+  await expect(tile1.getByTestId("chart-layers-events-tile-1")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   await tile1.getByTestId("chart-layers-btn-tile-1").click();
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText(
     "OI & Funding",
@@ -316,26 +331,28 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await comparePill.click();
   await expect(comparePill).toBeHidden();
 
-  await tile1.locator("button.trade-symbol-pill").click();
-  const refPicker = tile1.getByTestId("market-picker-popover");
+  await page.getByTestId("trade-market-picker-btn").click();
+  const refPicker = page.getByTestId("market-picker-popover");
   await refPicker.getByRole("button", { name: "FRED", exact: true }).click();
   await refPicker.locator('button[data-symbol="DGS10"]').click();
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeVisible();
   await expect(page.getByTestId("trade-readonly-badge")).toBeVisible();
-  await tile1.locator("button.trade-symbol-pill").click();
-  const restoreHl = tile1.getByTestId("market-picker-popover");
+  await page.getByTestId("trade-market-picker-btn").click();
+  const restoreHl = page.getByTestId("market-picker-popover");
   await restoreHl
     .getByRole("button", { name: "Hyperliquid", exact: true })
     .click();
   await restoreHl.locator('button[data-symbol="BTC"]').click();
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeHidden();
   await tile1.getByTestId("chart-record-toggle-tile-1").click();
-  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toContainText(
-    "Recording",
+  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toHaveAttribute(
+    "aria-pressed",
+    "true",
   );
   await tile1.getByTestId("chart-record-toggle-tile-1").click();
-  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toContainText(
-    "Rec 24/7",
+  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toHaveAttribute(
+    "aria-pressed",
+    "false",
   );
 
   // Unified Execution Ticket (right panel): submit paper Bracket order and verify Orders tab.
@@ -489,7 +506,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .getByRole("complementary", { name: "Watchlist", exact: true })
     .locator("button.trade-watchlist-pick", { hasText: "DOGE" })
     .click();
-  await expect(tile1.locator("button.trade-symbol-pill")).toHaveAttribute(
+  await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
     "data-symbol",
     "DOGE",
   );

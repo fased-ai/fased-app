@@ -424,6 +424,8 @@ export function FasedChartAdapter({
     const vSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: "vol",
       priceFormat: { type: "volume" },
+      priceLineVisible: false,
+      lastValueVisible: false,
     });
     vSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.82, bottom: 0 },
@@ -1002,6 +1004,7 @@ export function FasedChartAdapter({
     const isPrependForSameSeries = Boolean(
       prevMeta &&
       prevMeta.seriesKey === seriesKey &&
+      prevMeta.length >= 3 &&
       deduped.length > prevMeta.length &&
       deduped[0].time < prevMeta.firstTime &&
       deduped[deduped.length - 1].time >= prevMeta.lastTime,
@@ -1069,7 +1072,9 @@ export function FasedChartAdapter({
       } else if (fittedSeriesKeyRef.current !== seriesKey) {
         userInteractedRef.current = false;
         chart.timeScale().fitContent();
-        fittedSeriesKeyRef.current = seriesKey;
+        if (deduped.length >= 3) {
+          fittedSeriesKeyRef.current = seriesKey;
+        }
         lastHistoryLoadTimeRef.current = null;
       }
     } finally {

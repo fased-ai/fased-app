@@ -2342,4 +2342,6 @@ export const trCopy: Record<string, string> = {
   "Read-only · Paper": "Salt okunur · Sanal",
   "Reference overlay": "Referans katmanı",
   Reference: "Referans",
+  Pools: "Havuzlar",
+  Terminal: "Terminal",
 };

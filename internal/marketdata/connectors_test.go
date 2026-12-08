@@ -454,3 +454,25 @@ func TestBybitNonZeroRetCodeRejectedAndLimitTrim(t *testing.T) {
 		t.Fatalf("expected 5 trimmed candles, got %d", len(series.Candles))
 	}
 }
+
+func TestParseHyperliquidCandlesUsesOpenTimeNotCloseTime(t *testing.T) {
+	// Hyperliquid returns both "t" (open ms) and "T" (close ms).
+	// Go's case-insensitive json decoder would overwrite T with "T" unless CloseT consumes "T".
+	raw := []byte(`[
+		{"t":1796176800000,"T":1796180399999,"s":"BTC","i":"1h","o":"46411","h":"46500","l":"46325","c":"46400","v":"592.91","n":1200},
+		{"t":1796180400000,"T":1796183999999,"s":"BTC","i":"1h","o":"46400","h":"46600","l":"46350","c":"46520","v":"410.20","n":980}
+	]`)
+	got, err := ParseHyperliquidCandles(raw)
+	if err != nil {
+		t.Fatalf("ParseHyperliquidCandles: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 candles, got %d", len(got))
+	}
+	if got[0].Time != 1796176800 || got[0].Time%3600 != 0 {
+		t.Fatalf("expected bar 0 open time 1796176800 (hour aligned), got %d", got[0].Time)
+	}
+	if got[1].Time != 1796180400 || got[1].Time%3600 != 0 {
+		t.Fatalf("expected bar 1 open time 1796180400 (hour aligned), got %d", got[1].Time)
+	}
+}
