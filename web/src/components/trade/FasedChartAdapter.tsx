@@ -68,6 +68,7 @@ import {
 
 export type ChartAdapterHandle = {
   updateCandle: (c: Candle) => void;
+  resetView: () => void;
 };
 
 export interface ChartLineModifyRequest {
@@ -244,6 +245,7 @@ export function FasedChartAdapter({
   onRequestModifyLine,
   onAddPaperOrder,
   onSelectEventPin,
+  onCanvasContextMenu,
 }: {
   tileId: string;
   seriesKey?: string;
@@ -302,6 +304,12 @@ export function FasedChartAdapter({
   onRequestModifyLine?: (req: ChartLineModifyRequest) => void;
   onAddPaperOrder: (o: PaperOrderPreview) => void;
   onSelectEventPin?: (pin: ChartEventPin) => void;
+  onCanvasContextMenu?: (ctx: {
+    clientX: number;
+    clientY: number;
+    price: number | null;
+    time: number | null;
+  }) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -413,6 +421,7 @@ export function FasedChartAdapter({
     onRequestModifyLine,
     onAddPaperOrder,
     onSelectEventPin,
+    onCanvasContextMenu,
   });
   callbacksRef.current = {
     onReadyHandle,
@@ -427,6 +436,7 @@ export function FasedChartAdapter({
     onRequestModifyLine,
     onAddPaperOrder,
     onSelectEventPin,
+    onCanvasContextMenu,
   };
 
   useEffect(() => {
@@ -1146,6 +1156,25 @@ export function FasedChartAdapter({
         userInteractedRef.current = true;
       }
     };
+    const onContextMenu = (e: MouseEvent) => {
+      if (!callbacksRef.current.onCanvasContextMenu) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
+      const rawPx = cSeries.coordinateToPrice(localY);
+      const price =
+        typeof rawPx === "number" && Number.isFinite(rawPx) && rawPx > 0
+          ? rawPx
+          : null;
+      const time = resolveTimeAtX(localX);
+      callbacksRef.current.onCanvasContextMenu({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        price,
+        time,
+      });
+    };
     el.addEventListener("pointerdown", onPointerDown);
     el.addEventListener("pointermove", onPointerMove);
     el.addEventListener("pointerup", onPointerUp);
@@ -1153,8 +1182,16 @@ export function FasedChartAdapter({
     el.addEventListener("click", onChartClick);
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("contextmenu", onContextMenu);
 
     callbacksRef.current.onReadyHandle?.({
+      resetView: () => {
+        userInteractedRef.current = false;
+        try {
+          chart.priceScale("right").applyOptions({ autoScale: true });
+        } catch {}
+        chart.timeScale().fitContent();
+      },
       updateCandle: (c: Candle) => {
         const list = candlesRef.current;
         const pal = paletteRef.current;
@@ -1243,6 +1280,7 @@ export function FasedChartAdapter({
       el.removeEventListener("click", onChartClick);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("contextmenu", onContextMenu);
       activeDragRef.current = null;
       activeHandleDragRef.current = null;
       pointerDownPosRef.current = null;
@@ -1568,8 +1606,9 @@ export function FasedChartAdapter({
         ? scriptTimes
         : candles.map((c) => c.time);
 
+    const configuredOscScales = new Set<string>();
     for (const plot of scriptPlots) {
-      if (plot.pane && plot.pane !== "overlay") continue;
+      const isOsc = Boolean(plot.pane && plot.pane !== "overlay");
       const pts: { time: number; value: number }[] = [];
       const n = Math.min(plot.values?.length ?? 0, times.length);
       for (let i = 0; i < n; i++) {
@@ -1599,12 +1638,22 @@ export function FasedChartAdapter({
         }
       }
       if (deduped.length === 0) continue;
+      const scaleId = isOsc ? `osc:${plot.pane}` : "right";
       const line = chart.addSeries(LineSeries, {
-        color: toneToColor(plot.tone, p),
+        color: plot.color || toneToColor(plot.tone, p),
         lineWidth: 2,
+        priceScaleId: scaleId,
         priceLineVisible: false,
         lastValueVisible: false,
       });
+      if (isOsc && !configuredOscScales.has(scaleId)) {
+        configuredOscScales.add(scaleId);
+        try {
+          line.priceScale().applyOptions({
+            scaleMargins: { top: 0.74, bottom: 0.02 },
+          });
+        } catch {}
+      }
       line.setData(deduped);
       scriptSeriesRef.current.push(line);
     }

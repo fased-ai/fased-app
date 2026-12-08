@@ -1,6 +1,7 @@
 package marketdata
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -132,5 +133,15 @@ func (c *ttlCache[V]) set(key string, value V, ttl time.Duration) {
 	c.items[key] = cacheEntry[V]{
 		value:     value,
 		expiresAt: now.Add(ttl),
+	}
+}
+
+func (c *ttlCache[V]) deletePrefix(prefix string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.items {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.items, k)
+		}
 	}
 }

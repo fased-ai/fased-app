@@ -61,12 +61,14 @@ import {
   ALL_CHART_VENUES,
   ALL_FEED_TOGGLE_VENUES,
   ACTIVE_TRADE_VENUES,
+  backfillMarketCandles,
   candleSeriesCache,
   clearInstrumentsCache,
   deleteDrawing,
   ensureTilesForLayout,
   fetchDrawings,
   fetchInstruments,
+  fetchWatchlists,
   isActiveTradeVenue,
   isReferenceOnlyVenue,
   layoutTileCount,
@@ -139,6 +141,7 @@ import {
   TradeWorkspaceCompactTabs,
   TradeWorkspaceMenu,
 } from "../components/trade/TradeWorkspaceMenu";
+import { HistoricalUploadModal } from "../components/trade/HistoricalUploadModal";
 import {
   applyTemplateAsWorkspace,
   createTradeWorkspace,
@@ -261,6 +264,11 @@ export function TradeWorkspace() {
     open: boolean;
     retry: (() => Promise<void>) | null;
   }>({ open: false, retry: null });
+  const [uploadModalTarget, setUploadModalTarget] = useState<{
+    venue: string;
+    symbol: string;
+    interval: string;
+  } | null>(null);
   const stepUp = useWalletStepUp({
     core,
     setBusy: setTradeBusy,
@@ -2038,6 +2046,42 @@ export function TradeWorkspace() {
       window.dispatchEvent(new Event(DATA_PLUGINS_CHANGED_EVENT));
       await refreshPlugins();
       setTradeNotice(enable ? t("Feeds started") : t("Feeds stopped"));
+      if (enable) {
+        void (async () => {
+          const seen = new Set<string>();
+          const targets: { venue: string; symbol: string }[] = [];
+          const pushTarget = (venue?: string, symbol?: string) => {
+            const v = (venue ?? "").trim().toLowerCase();
+            const s = (symbol ?? "").trim();
+            if (!v || !s) return;
+            const k = `${v}|${s}`;
+            if (seen.has(k) || targets.length >= 10) return;
+            seen.add(k);
+            targets.push({ venue: v, symbol: s });
+          };
+          if (activeTile) pushTarget(activeTile.venue, activeTile.symbol);
+          for (const tile of visibleTiles) {
+            pushTarget(tile.venue, tile.symbol);
+          }
+          try {
+            const lists = await fetchWatchlists(core);
+            for (const wl of lists) {
+              for (const item of wl.items) {
+                pushTarget(item.venue, item.symbol);
+              }
+            }
+          } catch {
+            // Best-effort watchlist lookup for historical warmup.
+          }
+          if (targets.length > 0) {
+            await backfillMarketCandles(core, {
+              targets,
+              intervals: ["15m", "1h", "4h", "1d"],
+              barsPerInterval: 300,
+            }).catch(() => {});
+          }
+        })();
+      }
     } catch (err) {
       setTradeError(
         err instanceof Error ? err.message : t("Failed to update feeds"),
@@ -2571,6 +2615,7 @@ export function TradeWorkspace() {
             onChangeComposerTab={setComposerTab}
             onOpenIndicators={() => navigate("trade/indicators")}
             onOpenWorkflowGrid={() => navigate("trade/strategies")}
+            onOpenUploadData={(tgt) => setUploadModalTarget(tgt)}
             onOpenCopilotChat={(title, prompt) =>
               launchChatPrompt({
                 profileId: agents.profileId || "trading-analyst",
@@ -2810,6 +2855,22 @@ export function TradeWorkspace() {
             if (retry) {
               await retry();
             }
+          }}
+        />
+      )}
+      {uploadModalTarget && (
+        <HistoricalUploadModal
+          initialVenue={uploadModalTarget.venue}
+          initialSymbol={uploadModalTarget.symbol}
+          initialInterval={uploadModalTarget.interval}
+          onClose={() => setUploadModalTarget(null)}
+          onUploaded={(res) => {
+            candleSeriesCache.invalidatePrefix(`${res.venue}|`);
+            setRefreshNonce((n) => n + 1);
+            setUploadModalTarget(null);
+            setTradeNotice(
+              `${t("Imported")} ${res.barCount} ${res.venue.toUpperCase()} ${res.symbol} (${res.interval})`,
+            );
           }}
         />
       )}

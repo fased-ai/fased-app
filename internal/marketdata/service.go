@@ -782,40 +782,60 @@ func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (Can
 			fetchEnd = q.ToSec
 		}
 		cacheKey := fmt.Sprintf("candles:%s:%s:%s:%d:%d:%d", v, venueQuerySymbol(v, fetchSym), iv, limit, q.FromSec, q.ToSec)
-		if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
-			base = hit
-			source = v
-		} else {
-			res, fetchErr := s.flight.Do(cacheKey, func() (any, error) {
-				if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
-					return hit, nil
-				}
-				fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
-				defer cancel()
-				fetched, err := s.client.fetchCandles(fetchCtx, v, fetchSym, iv, startSec, fetchEnd, limit)
-				if err != nil || len(fetched) == 0 {
-					return nil, err
-				}
-				merged := fetched
-				if q.ToSec == 0 && s.cache != nil {
-					merged = s.cache.UpsertCandles(v, fetchSym, iv, fetched)
-				}
-				_ = s.store.UpsertCandles(fetchCtx, v, fetchSym, iv, merged)
-				s.candleCache.set(cacheKey, merged, 2*time.Second)
-				return merged, nil
-			})
-			if fetchErr == nil {
-				if fetched, ok := res.([]Candle); ok && len(fetched) > 0 {
-					base = fetched
-					source = v
-				}
+		if q.ToSec > 0 {
+			if cachedHist, cErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit); cErr == nil && len(cachedHist) >= limit {
+				base = cachedHist
+				source = "sqlite"
 			}
-			if len(base) == 0 {
-				cached, cacheErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit)
-				if cacheErr == nil && len(cached) > 0 {
-					base = cached
-				} else if fetchErr != nil {
-					return CandleSeries{}, fetchErr
+		}
+		if len(base) == 0 {
+			if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
+				base = hit
+				source = v
+			} else {
+				res, fetchErr := s.flight.Do(cacheKey, func() (any, error) {
+					if hit, ok := s.candleCache.get(cacheKey); ok && len(hit) > 0 {
+						return hit, nil
+					}
+					fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+					defer cancel()
+					fetched, err := s.client.fetchCandles(fetchCtx, v, fetchSym, iv, startSec, fetchEnd, limit)
+					if err != nil || len(fetched) == 0 {
+						return nil, err
+					}
+					merged := fetched
+					if q.ToSec == 0 && s.cache != nil {
+						merged = s.cache.UpsertCandles(v, fetchSym, iv, fetched)
+					}
+					_ = s.store.UpsertCandles(fetchCtx, v, fetchSym, iv, merged)
+					s.candleCache.set(cacheKey, merged, 2*time.Second)
+					return merged, nil
+				})
+				if fetchErr == nil {
+					if fetched, ok := res.([]Candle); ok && len(fetched) > 0 {
+						base = fetched
+						source = v
+					}
+				}
+				if q.ToSec > 0 && len(base) < limit {
+					if cachedHist, cErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit); cErr == nil && len(cachedHist) > len(base) {
+						base = cachedHist
+						if source == "cache" {
+							source = "sqlite"
+						}
+					}
+				} else if q.ToSec == 0 && len(base) > 0 && len(base) < limit {
+					if cachedAll, cErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit); cErr == nil && len(cachedAll) > len(base) {
+						base = cachedAll
+					}
+				}
+				if len(base) == 0 {
+					cached, cacheErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, fetchEnd, limit)
+					if cacheErr == nil && len(cached) > 0 {
+						base = cached
+					} else if fetchErr != nil {
+						return CandleSeries{}, fetchErr
+					}
 				}
 			}
 		}
@@ -1316,12 +1336,25 @@ func (s *Service) ListCustomFeeds(ctx context.Context) ([]CustomFeedSummary, err
 	return s.store.ListCustomFeeds(ctx)
 }
 
-// IngestCustomCandles parses CSV or validates JSON OHLCV candles, stores them under the "custom"
-// venue, and publishes a candle event on the bus for reactive charts and automation triggers.
+// IngestCustomCandles parses CSV, JSON, or NDJSON OHLCV candles, stores them under the requested
+// venue (defaulting to "custom"), and publishes a candle event on the bus for reactive charts.
 func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequest) (CustomFeedSummary, error) {
+	targetVenue := VenueCustom
+	if strings.TrimSpace(req.Venue) != "" {
+		v, vErr := NormalizeVenue(req.Venue)
+		if vErr != nil {
+			return CustomFeedSummary{}, vErr
+		}
+		targetVenue = v
+	}
 	sym, err := NormalizeSymbol(req.Symbol)
 	if err != nil {
 		return CustomFeedSummary{}, err
+	}
+	if targetVenue == VenueHyperliquid {
+		sym = s.resolveHyperliquidCoin(ctx, sym)
+	} else if targetVenue != VenueCustom && targetVenue != VenueSolana {
+		sym = venueQuerySymbol(targetVenue, sym)
 	}
 	iv, err := NormalizeInterval(req.Interval)
 	if err != nil {
@@ -1331,6 +1364,8 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 	if format == "" {
 		if strings.TrimSpace(req.CSV) != "" {
 			format = "csv"
+		} else if strings.TrimSpace(req.NDJSON) != "" {
+			format = "ndjson"
 		} else {
 			format = "json"
 		}
@@ -1340,21 +1375,35 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 	case "csv":
 		candles, err = ParseCSVOHLCV(req.CSV)
 	case "json":
-		candles, err = normalizeCandleSlice(req.Candles)
+		if len(req.Candles) > 0 {
+			candles, err = normalizeCandleSlice(req.Candles)
+		} else {
+			candles, err = ParseFlexibleJSONCandles(req.CSV)
+		}
+	case "ndjson", "jsonl":
+		raw := req.NDJSON
+		if strings.TrimSpace(raw) == "" {
+			raw = req.CSV
+		}
+		candles, err = ParseFlexibleJSONCandles(raw)
 	default:
 		return CustomFeedSummary{}, fmt.Errorf("unsupported ingest format %q", req.Format)
 	}
 	if err != nil {
 		return CustomFeedSummary{}, err
 	}
-	if err := s.store.UpsertCandles(ctx, VenueCustom, sym, iv, candles); err != nil {
+	if err := s.store.UpsertCandles(ctx, targetVenue, sym, iv, candles); err != nil {
 		return CustomFeedSummary{}, err
 	}
 	if s.cache != nil {
-		s.cache.UpsertCandles(VenueCustom, sym, iv, candles)
+		s.cache.UpsertCandles(targetVenue, sym, iv, candles)
+	}
+	if s.candleCache != nil {
+		s.candleCache.deletePrefix(fmt.Sprintf("candles:%s:", targetVenue))
 	}
 	latest := candles[len(candles)-1]
 	summary := CustomFeedSummary{
+		Venue:     targetVenue,
 		Symbol:    sym,
 		Interval:  iv,
 		BarCount:  len(candles),
@@ -1366,7 +1415,7 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 	}
 	s.Publish(Event{
 		Type:      "candle",
-		Venue:     VenueCustom,
+		Venue:     targetVenue,
 		Symbol:    sym,
 		Interval:  iv,
 		Style:     StyleStandard,
@@ -1374,6 +1423,92 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 		Payload:   latest,
 	})
 	return summary, nil
+}
+
+// BackfillCandles performs bounded, rate-limited SQLite historical candle warmup across target pairs.
+func (s *Service) BackfillCandles(ctx context.Context, req BackfillRequest) (BackfillResult, error) {
+	if len(req.Targets) == 0 {
+		return BackfillResult{}, nil
+	}
+	targets := req.Targets
+	if len(targets) > 10 {
+		targets = targets[:10]
+	}
+	ivs := req.Intervals
+	if len(ivs) == 0 {
+		ivs = []string{"15m", "1h", "4h", "1d"}
+	}
+	if len(ivs) > 4 {
+		ivs = ivs[:4]
+	}
+	barsPer := req.BarsPerInterval
+	if barsPer <= 0 {
+		barsPer = 300
+	}
+	if barsPer < 100 {
+		barsPer = 100
+	}
+	if barsPer > 500 {
+		barsPer = 500
+	}
+	skipThreshold := min(barsPer, 200)
+	nowSec := s.now().UTC().Unix()
+	var res BackfillResult
+	firstCall := true
+	var paceTicker *time.Ticker
+	if !s.fixtureMode {
+		paceTicker = time.NewTicker(450 * time.Millisecond)
+		defer paceTicker.Stop()
+	}
+
+	for _, tgt := range targets {
+		v, vErr := NormalizeVenue(tgt.Venue)
+		if vErr != nil || v == VenueCustom {
+			res.Skipped++
+			continue
+		}
+		sym, sErr := NormalizeSymbol(tgt.Symbol)
+		if sErr != nil {
+			res.Skipped++
+			continue
+		}
+		fetchSym := sym
+		if v == VenueHyperliquid && !s.fixtureMode {
+			fetchSym = s.resolveHyperliquidCoin(ctx, sym)
+		}
+		for _, rawIv := range ivs {
+			iv, ivErr := NormalizeInterval(rawIv)
+			if ivErr != nil {
+				res.Skipped++
+				continue
+			}
+			stepSec, _ := IntervalSeconds(iv)
+			startSec := nowSec - int64(barsPer)*stepSec
+			if startSec < 0 {
+				startSec = 0
+			}
+			existing, qErr := s.store.QueryCandles(ctx, v, fetchSym, iv, startSec, nowSec, barsPer)
+			if qErr == nil && len(existing) >= skipThreshold {
+				res.Skipped++
+				continue
+			}
+			if !firstCall && paceTicker != nil {
+				select {
+				case <-ctx.Done():
+					res.Errors = append(res.Errors, ctx.Err().Error())
+					return res, nil
+				case <-paceTicker.C:
+				}
+			}
+			firstCall = false
+			if _, gErr := s.GetCandles(ctx, v, sym, iv, TransformOptions{Style: StyleStandard}, barsPer); gErr != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s %s %s: %v", v, sym, iv, gErr))
+			} else {
+				res.Warmed++
+			}
+		}
+	}
+	return res, nil
 }
 
 func defaultInstrumentsCatalog(nowSec int64) []Instrument {

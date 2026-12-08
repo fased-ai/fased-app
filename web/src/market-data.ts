@@ -617,6 +617,12 @@ export type ChartCompareOverlay = {
   label: string;
 };
 
+export type ChartIndicatorEntry = {
+  scriptId: string;
+  visible: boolean;
+  color?: string;
+};
+
 export type ChartTileConfig = {
   id: string;
   venue: Venue | string;
@@ -630,6 +636,7 @@ export type ChartTileConfig = {
   interval: Interval;
   style: CandleStyle;
   scriptId?: string;
+  indicators?: ChartIndicatorEntry[];
   compareOverlay?: ChartCompareOverlay | null;
   overlays?: ChartTileOverlays;
   drawings: ChartDrawing[];
@@ -1095,6 +1102,29 @@ export function parseTradeWorkspaceConfig(
         ...(typeof item?.scriptId === "string" && item.scriptId.trim()
           ? { scriptId: item.scriptId.trim() }
           : {}),
+        ...(Array.isArray(item?.indicators) && item.indicators.length > 0
+          ? {
+              indicators: item.indicators
+                .filter(
+                  (ind): ind is ChartIndicatorEntry =>
+                    Boolean(ind) &&
+                    typeof ind.scriptId === "string" &&
+                    ind.scriptId.trim().length > 0,
+                )
+                .slice(0, 6)
+                .map((ind) => ({
+                  scriptId: ind.scriptId.trim(),
+                  visible: ind.visible !== false,
+                  ...(typeof ind.color === "string" && ind.color.trim()
+                    ? { color: ind.color.trim() }
+                    : {}),
+                })),
+            }
+          : typeof item?.scriptId === "string" && item.scriptId.trim()
+            ? {
+                indicators: [{ scriptId: item.scriptId.trim(), visible: true }],
+              }
+            : {}),
         ...(item?.compareOverlay &&
         typeof item.compareOverlay === "object" &&
         typeof item.compareOverlay.venue === "string" &&
@@ -1711,6 +1741,7 @@ export async function deleteDrawing(
 }
 
 export type CustomFeedSummary = {
+  venue?: string;
   symbol: string;
   interval: string;
   barCount: number;
@@ -1735,17 +1766,39 @@ export async function fetchCustomFeeds(
 export async function ingestCustomCandles(
   client: MarketRequestClient,
   req: {
+    venue?: string;
     symbol: string;
     interval?: string;
-    format?: "csv" | "json";
+    format?: "csv" | "json" | "ndjson";
     csv?: string;
+    ndjson?: string;
     candles?: Candle[];
   },
 ): Promise<CustomFeedSummary> {
   if (client.mode !== "ready") {
-    throw new Error("Connect Core before importing custom feeds.");
+    throw new Error("Connect Core before importing historical data.");
   }
   return client.request<CustomFeedSummary>("market/ingest", "POST", req);
+}
+
+export const ingestMarketCandles = ingestCustomCandles;
+
+export async function backfillMarketCandles(
+  client: MarketRequestClient,
+  req: {
+    targets: { venue: string; symbol: string }[];
+    intervals?: string[];
+    barsPerInterval?: number;
+  },
+): Promise<{ warmed: number; skipped: number; errors?: string[] }> {
+  if (client.mode !== "ready" || req.targets.length === 0) {
+    return { warmed: 0, skipped: 0 };
+  }
+  return client.request<{ warmed: number; skipped: number; errors?: string[] }>(
+    "market/backfill",
+    "POST",
+    req,
+  );
 }
 
 export async function fetchCohorts(
@@ -2232,6 +2285,11 @@ export async function fetchMarketPoints(
   );
 }
 
+let recorderStatusCache: { value: RecorderStatus; expiresAt: number } | null =
+  null;
+let recorderStatusInflight: Promise<RecorderStatus> | null = null;
+const RECORDER_STATUS_TTL_MS = 10_000;
+
 export async function fetchRecorderStatus(
   client: MarketRequestClient,
   signal?: AbortSignal,
@@ -2260,29 +2318,61 @@ export async function fetchRecorderStatus(
       },
     };
   }
-  return client.request<RecorderStatus>(
-    "market/recorder/status",
-    "GET",
-    undefined,
-    signal,
-  );
+  if (signal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+  const now = Date.now();
+  if (recorderStatusCache && now < recorderStatusCache.expiresAt) {
+    return recorderStatusCache.value;
+  }
+  if (!recorderStatusInflight) {
+    recorderStatusInflight = client
+      .request<RecorderStatus>("market/recorder/status", "GET")
+      .then((res) => {
+        recorderStatusCache = {
+          value: res,
+          expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
+        };
+        return res;
+      })
+      .finally(() => {
+        recorderStatusInflight = null;
+      });
+  }
+  return recorderStatusInflight;
 }
 
 export async function updateRecorderConfig(
   client: MarketRequestClient,
   cfg: RecorderConfig,
 ): Promise<RecorderStatus> {
-  return client.request<RecorderStatus>("market/recorder/config", "PUT", cfg);
+  const res = await client.request<RecorderStatus>(
+    "market/recorder/config",
+    "PUT",
+    cfg,
+  );
+  recorderStatusCache = {
+    value: res,
+    expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
+  };
+  return res;
 }
 
 export async function pruneRecorder(
   client: MarketRequestClient,
 ): Promise<{ removed: number; status: RecorderStatus }> {
-  return client.request<{ removed: number; status: RecorderStatus }>(
+  const res = await client.request<{ removed: number; status: RecorderStatus }>(
     "market/recorder/prune",
     "POST",
     {},
   );
+  if (res.status) {
+    recorderStatusCache = {
+      value: res.status,
+      expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
+    };
+  }
+  return res;
 }
 
 export async function fetchHyperliquidIntel(

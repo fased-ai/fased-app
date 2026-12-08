@@ -1,6 +1,7 @@
 package marketdata
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -664,8 +665,9 @@ func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 	}
 }
 
-// CustomFeedSummary describes a user-ingested custom OHLCV symbol+interval feed.
+// CustomFeedSummary describes a user-ingested OHLCV venue+symbol+interval feed.
 type CustomFeedSummary struct {
+	Venue     string `json:"venue,omitempty"`
 	Symbol    string `json:"symbol"`
 	Interval  string `json:"interval"`
 	BarCount  int    `json:"barCount"`
@@ -673,13 +675,35 @@ type CustomFeedSummary struct {
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
-// IngestCandlesRequest imports CSV or JSON OHLCV bars into the local "custom" venue.
+// IngestCandlesRequest imports CSV, JSON, or NDJSON OHLCV bars into SQLite for any venue (defaults to "custom").
 type IngestCandlesRequest struct {
+	Venue    string   `json:"venue,omitempty"`
 	Symbol   string   `json:"symbol"`
 	Interval string   `json:"interval,omitempty"`
 	Format   string   `json:"format,omitempty"`
 	CSV      string   `json:"csv,omitempty"`
+	NDJSON   string   `json:"ndjson,omitempty"`
 	Candles  []Candle `json:"candles,omitempty"`
+}
+
+// BackfillTarget identifies a venue+symbol pair to warm into SQLite.
+type BackfillTarget struct {
+	Venue  string `json:"venue"`
+	Symbol string `json:"symbol"`
+}
+
+// BackfillRequest triggers rate-limited historical candle warmup into SQLite.
+type BackfillRequest struct {
+	Targets         []BackfillTarget `json:"targets"`
+	Intervals       []string         `json:"intervals,omitempty"`
+	BarsPerInterval int              `json:"barsPerInterval,omitempty"`
+}
+
+// BackfillResult summarizes completed SQLite historical warmup work.
+type BackfillResult struct {
+	Warmed  int      `json:"warmed"`
+	Skipped int      `json:"skipped"`
+	Errors  []string `json:"errors,omitempty"`
 }
 
 func parseCSVTimestamp(raw string) (int64, error) {
@@ -688,7 +712,9 @@ func parseCSVTimestamp(raw string) (int64, error) {
 		return 0, errors.New("empty timestamp")
 	}
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		if n >= 1_000_000_000_000 {
+		if n >= 1_000_000_000_000_000 {
+			n /= 1_000_000
+		} else if n >= 1_000_000_000_000 {
 			n /= 1000
 		}
 		if n <= 0 {
@@ -696,7 +722,18 @@ func parseCSVTimestamp(raw string) (int64, error) {
 		}
 		return n, nil
 	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
+	if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		n := int64(f)
+		if n >= 1_000_000_000_000_000 {
+			n /= 1_000_000
+		} else if n >= 1_000_000_000_000 {
+			n /= 1000
+		}
+		if n > 0 {
+			return n, nil
+		}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
 		if t, err := time.Parse(layout, s); err == nil {
 			if t.Unix() <= 0 {
 				return 0, errors.New("timestamp out of range")
@@ -707,7 +744,52 @@ func parseCSVTimestamp(raw string) (int64, error) {
 	return 0, fmt.Errorf("invalid timestamp %q", s)
 }
 
-// ParseCSVOHLCV parses CSV OHLCV lines ("time,open,high,low,close[,volume]") into sorted, validated candles.
+type csvColMap struct {
+	timeCol, openCol, highCol, lowCol, closeCol int
+	volCol, buyVolCol, sellVolCol, tradesCol    int
+}
+
+func defaultCSVColMap() csvColMap {
+	return csvColMap{
+		timeCol: 0, openCol: 1, highCol: 2, lowCol: 3, closeCol: 4, volCol: 5,
+		buyVolCol: -1, sellVolCol: -1, tradesCol: -1,
+	}
+}
+
+func detectCSVColMap(parts []string) (csvColMap, bool) {
+	m := csvColMap{-1, -1, -1, -1, -1, -1, -1, -1, -1}
+	for idx, raw := range parts {
+		k := strings.ToLower(strings.TrimSpace(strings.Trim(raw, `"'`)))
+		k = strings.ReplaceAll(k, " ", "_")
+		switch k {
+		case "time", "timestamp", "ts", "ts_sec", "date", "datetime", "open_time", "t":
+			if m.timeCol < 0 {
+				m.timeCol = idx
+			}
+		case "open", "o":
+			m.openCol = idx
+		case "high", "h":
+			m.highCol = idx
+		case "low", "l":
+			m.lowCol = idx
+		case "close", "c":
+			m.closeCol = idx
+		case "volume", "vol", "v":
+			m.volCol = idx
+		case "buy_volume", "buyvolume":
+			m.buyVolCol = idx
+		case "sell_volume", "sellvolume":
+			m.sellVolCol = idx
+		case "trades", "count", "number_of_trades":
+			m.tradesCol = idx
+		}
+	}
+	ok := m.timeCol >= 0 && m.openCol >= 0 && m.highCol >= 0 && m.lowCol >= 0 && m.closeCol >= 0
+	return m, ok
+}
+
+// ParseCSVOHLCV parses CSV OHLCV lines (standard, TradingView, Yahoo Finance, Binance 12-col klines,
+// with optional buy_volume/sell_volume/trades) into sorted, validated candles.
 func ParseCSVOHLCV(raw string) ([]Candle, error) {
 	if len(raw) > maxCSVBytes {
 		return nil, fmt.Errorf("csv payload exceeds %d bytes", maxCSVBytes)
@@ -715,16 +797,23 @@ func ParseCSVOHLCV(raw string) ([]Candle, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	out := make([]Candle, 0, min(len(lines), maxCandlesLimit))
 	sawData := false
+	cols := defaultCSVColMap()
 	for idx, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		parts := strings.Split(trimmed, ",")
-		if len(parts) < 5 || len(parts) > 8 {
-			return nil, fmt.Errorf("line %d: expected 5..6 comma-separated columns", idx+1)
+		if len(parts) < 5 || len(parts) > 16 {
+			return nil, fmt.Errorf("line %d: expected 5..16 comma-separated columns", idx+1)
 		}
-		col0 := strings.TrimSpace(strings.Trim(parts[0], `"'`))
+		if !sawData {
+			if detected, ok := detectCSVColMap(parts); ok {
+				cols = detected
+				continue
+			}
+		}
+		col0 := strings.TrimSpace(strings.Trim(parts[cols.timeCol], `"'`))
 		ts, tsErr := parseCSVTimestamp(col0)
 		if tsErr != nil {
 			low := strings.ToLower(col0)
@@ -734,49 +823,229 @@ func ParseCSVOHLCV(raw string) ([]Candle, error) {
 			return nil, fmt.Errorf("line %d: %w", idx+1, tsErr)
 		}
 		parseF := func(col int, name string) (float64, error) {
+			if col < 0 || col >= len(parts) {
+				return 0, fmt.Errorf("line %d: missing %s column", idx+1, name)
+			}
 			v, err := strconv.ParseFloat(strings.TrimSpace(strings.Trim(parts[col], `"'`)), 64)
 			if err != nil {
 				return 0, fmt.Errorf("line %d: invalid %s", idx+1, name)
 			}
 			return v, nil
 		}
-		o, err := parseF(1, "open")
+		o, err := parseF(cols.openCol, "open")
 		if err != nil {
 			return nil, err
 		}
-		h, err := parseF(2, "high")
+		h, err := parseF(cols.highCol, "high")
 		if err != nil {
 			return nil, err
 		}
-		l, err := parseF(3, "low")
+		l, err := parseF(cols.lowCol, "low")
 		if err != nil {
 			return nil, err
 		}
-		c, err := parseF(4, "close")
+		c, err := parseF(cols.closeCol, "close")
 		if err != nil {
 			return nil, err
 		}
-		var vol float64
-		if len(parts) >= 6 && strings.TrimSpace(parts[5]) != "" {
-			vol, err = parseF(5, "volume")
+		var vol, buyVol, sellVol float64
+		var trades int64
+		if cols.volCol >= 0 && cols.volCol < len(parts) && strings.TrimSpace(parts[cols.volCol]) != "" {
+			vol, err = parseF(cols.volCol, "volume")
 			if err != nil {
 				return nil, err
 			}
 		}
-		if !isFinitePositive(o) || !isFinitePositive(h) || !isFinitePositive(l) || !isFinitePositive(c) || !isFiniteNonNeg(vol) {
+		if cols.buyVolCol >= 0 && cols.buyVolCol < len(parts) && strings.TrimSpace(parts[cols.buyVolCol]) != "" {
+			buyVol, err = parseF(cols.buyVolCol, "buy_volume")
+			if err != nil {
+				return nil, err
+			}
+		}
+		if cols.sellVolCol >= 0 && cols.sellVolCol < len(parts) && strings.TrimSpace(parts[cols.sellVolCol]) != "" {
+			sellVol, err = parseF(cols.sellVolCol, "sell_volume")
+			if err != nil {
+				return nil, err
+			}
+		}
+		if cols.tradesCol >= 0 && cols.tradesCol < len(parts) && strings.TrimSpace(parts[cols.tradesCol]) != "" {
+			if tv, tErr := strconv.ParseInt(strings.TrimSpace(strings.Trim(parts[cols.tradesCol], `"'`)), 10, 64); tErr == nil && tv >= 0 {
+				trades = tv
+			}
+		}
+		if !isFinitePositive(o) || !isFinitePositive(h) || !isFinitePositive(l) || !isFinitePositive(c) || !isFiniteNonNeg(vol) || !isFiniteNonNeg(buyVol) || !isFiniteNonNeg(sellVol) {
 			return nil, fmt.Errorf("line %d: non-positive OHLC or invalid volume", idx+1)
 		}
 		if l > o || l > c || h < o || h < c || l > h {
 			return nil, fmt.Errorf("line %d: inconsistent high/low bounds", idx+1)
 		}
 		sawData = true
-		out = append(out, Candle{Time: ts, Open: o, High: h, Low: l, Close: c, Volume: vol})
+		out = append(out, Candle{
+			Time: ts, Open: o, High: h, Low: l, Close: c,
+			Volume: vol, BuyVolume: buyVol, SellVolume: sellVol, Trades: trades,
+		})
 		if len(out) > maxCandlesLimit {
 			return nil, fmt.Errorf("csv exceeds %d candle limit", maxCandlesLimit)
 		}
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no valid OHLCV rows found")
+	}
+	return normalizeCandleSlice(out)
+}
+
+func flexJSONFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		return x, true
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
+	}
+}
+
+func flexJSONTime(v any) (int64, error) {
+	switch x := v.(type) {
+	case float64:
+		return parseCSVTimestamp(strconv.FormatInt(int64(x), 10))
+	case json.Number:
+		return parseCSVTimestamp(x.String())
+	case string:
+		return parseCSVTimestamp(x)
+	default:
+		return 0, errors.New("invalid timestamp value")
+	}
+}
+
+func decodeFlexibleCandleItem(raw json.RawMessage) (Candle, error) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	var item any
+	if err := dec.Decode(&item); err != nil {
+		return Candle{}, err
+	}
+	switch row := item.(type) {
+	case []any:
+		if len(row) < 5 {
+			return Candle{}, errors.New("tuple requires >= 5 elements [time,o,h,l,c[,v]]")
+		}
+		ts, err := flexJSONTime(row[0])
+		if err != nil {
+			return Candle{}, err
+		}
+		o, ok1 := flexJSONFloat(row[1])
+		h, ok2 := flexJSONFloat(row[2])
+		l, ok3 := flexJSONFloat(row[3])
+		c, ok4 := flexJSONFloat(row[4])
+		if !ok1 || !ok2 || !ok3 || !ok4 {
+			return Candle{}, errors.New("invalid tuple OHLC numbers")
+		}
+		var v float64
+		if len(row) >= 6 {
+			v, _ = flexJSONFloat(row[5])
+		}
+		return Candle{Time: ts, Open: o, High: h, Low: l, Close: c, Volume: v}, nil
+	case map[string]any:
+		pick := func(keys ...string) (any, bool) {
+			for _, k := range keys {
+				if val, ok := row[k]; ok && val != nil {
+					return val, true
+				}
+			}
+			return nil, false
+		}
+		tv, ok := pick("time", "t", "timestamp", "ts", "date")
+		if !ok {
+			return Candle{}, errors.New("missing timestamp field")
+		}
+		ts, err := flexJSONTime(tv)
+		if err != nil {
+			return Candle{}, err
+		}
+		ov, _ := pick("open", "o")
+		hv, _ := pick("high", "h")
+		lv, _ := pick("low", "l")
+		cv, _ := pick("close", "c")
+		o, ok1 := flexJSONFloat(ov)
+		h, ok2 := flexJSONFloat(hv)
+		l, ok3 := flexJSONFloat(lv)
+		c, ok4 := flexJSONFloat(cv)
+		if !ok1 || !ok2 || !ok3 || !ok4 {
+			return Candle{}, errors.New("invalid object OHLC numbers")
+		}
+		vv, _ := pick("volume", "vol", "v")
+		vol, _ := flexJSONFloat(vv)
+		bv, _ := pick("buyVolume", "buy_volume")
+		buyVol, _ := flexJSONFloat(bv)
+		sv, _ := pick("sellVolume", "sell_volume")
+		sellVol, _ := flexJSONFloat(sv)
+		trv, _ := pick("trades", "count")
+		trFloat, _ := flexJSONFloat(trv)
+		return Candle{
+			Time: ts, Open: o, High: h, Low: l, Close: c,
+			Volume: vol, BuyVolume: buyVol, SellVolume: sellVol, Trades: int64(trFloat),
+		}, nil
+	default:
+		return Candle{}, errors.New("unsupported candle row shape")
+	}
+}
+
+// ParseFlexibleJSONCandles parses JSON object/tuple arrays, {candles:[...]}, or NDJSON/JSONL lines.
+func ParseFlexibleJSONCandles(raw string) ([]Candle, error) {
+	if len(raw) > maxCSVBytes {
+		return nil, fmt.Errorf("json/ndjson payload exceeds %d bytes", maxCSVBytes)
+	}
+	trim := strings.TrimSpace(raw)
+	if trim == "" {
+		return nil, errors.New("empty candle payload")
+	}
+	var rawItems []json.RawMessage
+	if strings.HasPrefix(trim, "[") {
+		if err := json.Unmarshal([]byte(trim), &rawItems); err != nil {
+			return nil, fmt.Errorf("decode candle array: %w", err)
+		}
+	} else if strings.HasPrefix(trim, "{") && !strings.Contains(trim, "\n") {
+		var env struct {
+			Candles []json.RawMessage `json:"candles"`
+		}
+		if err := json.Unmarshal([]byte(trim), &env); err == nil && len(env.Candles) > 0 {
+			rawItems = env.Candles
+		} else {
+			rawItems = []json.RawMessage{json.RawMessage(trim)}
+		}
+	} else {
+		for _, line := range strings.Split(strings.ReplaceAll(trim, "\r\n", "\n"), "\n") {
+			tline := strings.TrimSpace(line)
+			if tline == "" || strings.HasPrefix(tline, "#") {
+				continue
+			}
+			rawItems = append(rawItems, json.RawMessage(tline))
+		}
+	}
+	out := make([]Candle, 0, min(len(rawItems), maxCandlesLimit))
+	for _, r := range rawItems {
+		c, err := decodeFlexibleCandleItem(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+		if len(out) > maxCandlesLimit {
+			return nil, fmt.Errorf("payload exceeds %d candle limit", maxCandlesLimit)
+		}
 	}
 	return normalizeCandleSlice(out)
 }
