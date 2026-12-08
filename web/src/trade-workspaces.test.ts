@@ -1,0 +1,167 @@
+import { describe, expect, it } from "vitest";
+import { defaultTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "./market-data";
+import {
+  applyTemplateAsWorkspace,
+  buildWorkspaceHash,
+  createTradeWorkspace,
+  defaultTradeWorkspaceStore,
+  deleteTemplate,
+  deleteTradeWorkspace,
+  duplicateTradeWorkspace,
+  exportWorkspaceStoreJson,
+  getActiveWorkspace,
+  importWorkspaceStoreJson,
+  loadTradeWorkspaceStore,
+  renameTradeWorkspace,
+  resolveWorkspaceFromHash,
+  saveTradeWorkspaceStore,
+  saveWorkspaceAsTemplate,
+  selectTradeWorkspace,
+  toggleCompactTabs,
+  TRADE_WORKSPACES_STORAGE_KEY,
+  updateActiveWorkspaceConfig,
+  workspaceLabelSummary,
+} from "./trade-workspaces";
+
+function makeMemoryStorage(initial: Record<string, string> = {}) {
+  const map = new Map<string, string>(Object.entries(initial));
+  return {
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    raw: map,
+  };
+}
+
+describe("trade-workspaces", () => {
+  it("migrates legacy single-workspace config on first load", () => {
+    const legacy = defaultTradeWorkspaceConfig();
+    legacy.tiles[0].symbol = "SOL";
+    legacy.tiles[0].venue = "solana";
+    const storage = makeMemoryStorage({
+      [TRADE_STORAGE_KEY]: JSON.stringify(legacy),
+    });
+
+    const store = loadTradeWorkspaceStore(storage, "#trade");
+    expect(store.version).toBe(2);
+    expect(store.workspaces).toHaveLength(1);
+    expect(store.workspaces[0].name).toBe("Workspace 1");
+    expect(getActiveWorkspace(store).config.tiles[0].symbol).toBe("SOL");
+  });
+
+  it("deep-clones workspace config on duplicate without shared mutation", () => {
+    let store = defaultTradeWorkspaceStore();
+    const cfg = getActiveWorkspace(store).config;
+    cfg.tiles[0].symbol = "ETH";
+    cfg.drawingsBySymbol = {
+      "hyperliquid:ETH": [
+        {
+          id: "d1",
+          kind: "hline",
+          p1: { time: 1000, price: 3000 },
+        },
+      ],
+    };
+    store = updateActiveWorkspaceConfig(store, cfg);
+    store = duplicateTradeWorkspace(store);
+
+    expect(store.workspaces).toHaveLength(2);
+    const cloned = getActiveWorkspace(store);
+    expect(cloned.name).toBe("Workspace 1 (Copy)");
+    expect(cloned.config.tiles[0].symbol).toBe("ETH");
+
+    // Mutate cloned config and verify original stays untouched
+    const mutated = {
+      ...cloned.config,
+      tiles: cloned.config.tiles.map((t, i) =>
+        i === 0 ? { ...t, symbol: "SOL" } : t,
+      ),
+    };
+    store = updateActiveWorkspaceConfig(store, mutated);
+    expect(store.workspaces[0].config.tiles[0].symbol).toBe("ETH");
+    expect(store.workspaces[1].config.tiles[0].symbol).toBe("SOL");
+  });
+
+  it("supports create, rename, select, compactTabs, and delete safety", () => {
+    let store = defaultTradeWorkspaceStore();
+    store = createTradeWorkspace(store, "Scalp SOL");
+    expect(store.workspaces).toHaveLength(2);
+    expect(getActiveWorkspace(store).name).toBe("Scalp SOL");
+
+    const scalpId = getActiveWorkspace(store).id;
+    store = renameTradeWorkspace(store, scalpId, "Solana Scalp Desk");
+    expect(getActiveWorkspace(store).name).toBe("Solana Scalp Desk");
+
+    store = toggleCompactTabs(store);
+    expect(store.compactTabs).toBe(true);
+
+    store = selectTradeWorkspace(store, "ws-1");
+    expect(store.activeWorkspaceId).toBe("ws-1");
+
+    store = deleteTradeWorkspace(store, scalpId);
+    expect(store.workspaces).toHaveLength(1);
+    // Cannot delete last workspace
+    store = deleteTradeWorkspace(store, "ws-1");
+    expect(store.workspaces).toHaveLength(1);
+  });
+
+  it("saves templates, spawns new workspaces from templates, and deletes templates", () => {
+    let store = defaultTradeWorkspaceStore();
+    const cfg = getActiveWorkspace(store).config;
+    cfg.layout = "1x2";
+    cfg.tiles[0].symbol = "WEN";
+    cfg.tiles[0].venue = "solana";
+    store = updateActiveWorkspaceConfig(store, cfg);
+
+    store = saveWorkspaceAsTemplate(store, "WEN Dual");
+    expect(store.templates).toHaveLength(1);
+    const tplId = store.templates[0].id;
+
+    store = applyTemplateAsWorkspace(store, tplId);
+    expect(store.workspaces).toHaveLength(2);
+    expect(getActiveWorkspace(store).config.layout).toBe("1x2");
+    expect(getActiveWorkspace(store).config.tiles[0].symbol).toBe("WEN");
+    expect(workspaceLabelSummary(getActiveWorkspace(store).config)).toBe(
+      "WEN +1",
+    );
+
+    store = deleteTemplate(store, tplId);
+    expect(store.templates).toHaveLength(0);
+  });
+
+  it("resolves ?ws=<id> hash parameter and persists v2 + v1 keys", () => {
+    let store = defaultTradeWorkspaceStore();
+    store = createTradeWorkspace(store, "Tab 2");
+    const tab2Id = getActiveWorkspace(store).id;
+    const storage = makeMemoryStorage();
+    saveTradeWorkspaceStore(store, storage);
+
+    expect(storage.raw.has(TRADE_WORKSPACES_STORAGE_KEY)).toBe(true);
+    expect(storage.raw.has(TRADE_STORAGE_KEY)).toBe(true);
+
+    const hash = buildWorkspaceHash(tab2Id);
+    expect(resolveWorkspaceFromHash(hash)).toBe(tab2Id);
+    const loaded = loadTradeWorkspaceStore(storage, hash);
+    expect(loaded.activeWorkspaceId).toBe(tab2Id);
+  });
+
+  it("exports and imports workspace backup JSON safely", () => {
+    let store = defaultTradeWorkspaceStore();
+    store = createTradeWorkspace(store, "Macro Desk");
+    const json = exportWorkspaceStoreJson(store);
+    const imported = importWorkspaceStoreJson(
+      json,
+      defaultTradeWorkspaceStore(),
+    );
+    expect(imported.ok).toBe(true);
+    if (imported.ok) {
+      expect(imported.store.workspaces).toHaveLength(2);
+    }
+
+    const bad = importWorkspaceStoreJson('{"version":1}', store);
+    expect(bad.ok).toBe(false);
+  });
+});

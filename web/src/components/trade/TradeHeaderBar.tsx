@@ -1,4 +1,5 @@
-import { Crosshair, Newspaper, Settings, Shield } from "../../icons";
+import type { ReactNode } from "react";
+import { Crosshair, Newspaper, Pause, Play, Shield } from "../../icons";
 import type { TradeLayoutMode } from "../../market-data";
 
 export type TradeSubTab =
@@ -44,6 +45,9 @@ export function TradeHeaderBar({
   layout,
   syncCrosshair,
   showEvents,
+  feedsActive,
+  feedsBusy,
+  workspaceMenu,
   killSwitchActive,
   tradeBusy,
   coreReady,
@@ -51,7 +55,7 @@ export function TradeHeaderBar({
   onSetLayout,
   onToggleCrosshair,
   onToggleEvents,
-  onOpenDataSettings,
+  onToggleFeeds,
   onToggleKill,
 }: {
   t: (key: string) => string;
@@ -59,6 +63,9 @@ export function TradeHeaderBar({
   layout: TradeLayoutMode;
   syncCrosshair: boolean;
   showEvents: boolean;
+  feedsActive: boolean;
+  feedsBusy: boolean;
+  workspaceMenu?: ReactNode;
   killSwitchActive: boolean;
   tradeBusy: boolean;
   coreReady: boolean;
@@ -66,7 +73,7 @@ export function TradeHeaderBar({
   onSetLayout: (layout: TradeLayoutMode) => void;
   onToggleCrosshair: () => void;
   onToggleEvents: () => void;
-  onOpenDataSettings: () => void;
+  onToggleFeeds: (enable: boolean) => void;
   onToggleKill: (active: boolean) => void;
 }) {
   return (
@@ -93,6 +100,8 @@ export function TradeHeaderBar({
             </button>
           ))}
         </div>
+
+        {subTab === "terminal" && workspaceMenu}
       </div>
 
       <div className="wt-subbar-actions trd-subbar-right">
@@ -142,12 +151,17 @@ export function TradeHeaderBar({
 
         <button
           type="button"
-          className="f-icon-btn"
-          aria-label={t("Data & Feeds")}
-          title={t("Data & Feeds")}
-          onClick={onOpenDataSettings}
+          className={feedsActive ? "trade-mini-btn" : "wt-btn-rose-sm"}
+          data-testid="trade-feeds-toggle-btn"
+          disabled={feedsBusy || !coreReady}
+          onClick={() => onToggleFeeds(!feedsActive)}
         >
-          <Settings size={14} aria-hidden="true" />
+          {feedsActive ? (
+            <Pause size={13} aria-hidden="true" />
+          ) : (
+            <Play size={13} aria-hidden="true" />
+          )}
+          <span>{t(feedsActive ? "Stop Feeds" : "Start Feeds")}</span>
         </button>
 
         {killSwitchActive ? (

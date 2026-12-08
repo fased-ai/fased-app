@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { CandlestickChart, ChevronDown } from "../../icons";
+import { CandlestickChart, ChevronDown, Play } from "../../icons";
 import {
+  formatCompactVolume,
+  formatMarketPrice,
   symbolOverlayKey,
   venueDisplayName,
   type ChartDrawing,
@@ -42,6 +44,7 @@ import { ChartTile } from "./ChartTile";
 import type { ChartLineModifyRequest } from "./FasedChartAdapter";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 import { OrderExecutionWidget } from "./OrderExecutionWidget";
+import { OrderflowPane } from "./OrderflowPane";
 import { PositionsWidget } from "./PositionsWidget";
 import { WatchlistPanel } from "./WatchlistPanel";
 
@@ -50,6 +53,7 @@ export type ComposerTab = "manual" | "semi_auto" | "bot";
 export function TradeTerminalGrid({
   t,
   config,
+  layoutPreset,
   activeTile,
   visibleTiles,
   enabledExchanges,
@@ -64,6 +68,7 @@ export function TradeTerminalGrid({
   qtyInputRef,
   isZeroState,
   feedsChecking,
+  feedsBusy,
   streamClient,
   crosshairBus,
   labScripts,
@@ -101,7 +106,7 @@ export function TradeTerminalGrid({
   onLoadWatchlistItem,
   onOpenNewsEvent,
   onCreateTaskFromEvent,
-  onOpenDataSettings,
+  onToggleFeeds,
   onChangeOrderflowTab,
   onEvaluateTrades,
   onCancelTrade,
@@ -133,6 +138,7 @@ export function TradeTerminalGrid({
 }: {
   t: (key: string) => string;
   config: TradeWorkspaceConfig;
+  layoutPreset: "default" | "flipped" | "pro";
   activeTile: ChartTileConfig | undefined;
   visibleTiles: ChartTileConfig[];
   enabledExchanges: string[] | null;
@@ -147,6 +153,7 @@ export function TradeTerminalGrid({
   qtyInputRef?: React.RefObject<HTMLInputElement | null>;
   isZeroState: boolean;
   feedsChecking: boolean;
+  feedsBusy: boolean;
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
   labScripts: LabScript[];
@@ -188,7 +195,7 @@ export function TradeTerminalGrid({
   onLoadWatchlistItem: (item: WatchlistItem) => void;
   onOpenNewsEvent: (eventId: string) => void;
   onCreateTaskFromEvent: (ev: IntelEvent) => void;
-  onOpenDataSettings: () => void;
+  onToggleFeeds: (enable: boolean) => void;
   onChangeOrderflowTab: (tab: OrderflowTab) => void;
   onEvaluateTrades: () => void;
   onCancelTrade: (plId: string) => void;
@@ -235,6 +242,9 @@ export function TradeTerminalGrid({
   }) => Promise<void>;
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
+  const [proRailTab, setProRailTab] = useState<"orderflow" | "watchlist">(
+    "orderflow",
+  );
   const marketPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -255,15 +265,19 @@ export function TradeTerminalGrid({
     };
   }, [marketPickerOpen]);
 
+  const changePct = activeInstrument?.change24hPct;
+  const vol24h = activeInstrument?.volume24hUsd;
+  const funding = activeInstrument?.fundingRate;
+
   return (
-    <div className="trd-grid">
-      <aside className="trd-rail">
-        {activeTile && (
-          <div className="trd-rail-card">
+    <div className="trd-workspace-frame">
+      {activeTile && (
+        <div className="trd-market-strip" data-testid="trade-market-strip">
+          <div className="trd-ms-left">
             <div className="trade-tile-menu-anchor" ref={marketPickerRef}>
               <button
                 type="button"
-                className="wt-market-trigger"
+                className="wt-market-trigger trd-ms-picker-btn"
                 aria-expanded={marketPickerOpen}
                 onClick={() => setMarketPickerOpen((o) => !o)}
               >
@@ -306,239 +320,320 @@ export function TradeTerminalGrid({
               )}
             </div>
 
-            <div className="trd-account-kpis">
-              <div className="trd-account-row">
-                <span>{t("Equity")}</span>
-                <strong className="mono">
-                  {selectedVenueAccount
-                    ? formatCurrencyUSD(
-                        selectedVenueAccount.accountValueUsd || 0,
-                      )
-                    : desk
-                      ? formatCurrencyUSD(desk.account.equityUsd)
-                      : "—"}
-                </strong>
-              </div>
-              <div className="trd-account-row">
-                <span>{t("Open positions")}</span>
-                <strong className="mono">
-                  {selectedVenueAccount
-                    ? venuePositions.length
-                    : openDeskPositions.length}
-                </strong>
-              </div>
-              <div className="trd-account-row">
-                <span>{t("Orders")}</span>
-                <strong className="mono">
-                  {selectedVenueAccount
-                    ? venueOrders.length + activeOrdersCount
-                    : activeOrdersCount}
-                </strong>
+            {activeInstrument?.markPrice ? (
+              <strong className="trd-ms-price mono">
+                {formatMarketPrice(activeInstrument.markPrice)}
+              </strong>
+            ) : null}
+            {typeof changePct === "number" && Number.isFinite(changePct) && (
+              <span
+                className={`trd-ms-chg mono ${changePct >= 0 ? "wt-pos" : "wt-neg"}`}
+              >
+                {changePct >= 0 ? "+" : ""}
+                {changePct.toFixed(2)}%
+              </span>
+            )}
+            {typeof vol24h === "number" && vol24h > 0 && (
+              <span className="trd-ms-stat mono">
+                <span className="trd-ms-stat-lbl">{t("Vol")}</span>{" "}
+                <b>{formatCompactVolume(vol24h)}</b>
+              </span>
+            )}
+            {typeof funding === "number" &&
+              Number.isFinite(funding) &&
+              !activeInstrument?.isSpot && (
+                <span className="trd-ms-stat mono">
+                  <span className="trd-ms-stat-lbl">{t("Funding")}</span>{" "}
+                  <b>{(funding * 100).toFixed(4)}%</b>
+                </span>
+              )}
+          </div>
+
+          <div className="trd-ms-right">
+            <span className="trd-ms-stat mono">
+              <span className="trd-ms-stat-lbl">{t("Equity")}</span>{" "}
+              <b>
+                {selectedVenueAccount
+                  ? formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)
+                  : desk
+                    ? formatCurrencyUSD(desk.account.equityUsd)
+                    : "—"}
+              </b>
+            </span>
+            <span className="trd-ms-stat mono">
+              <span className="trd-ms-stat-lbl">{t("Positions")}</span>{" "}
+              <b>
+                {selectedVenueAccount
+                  ? venuePositions.length
+                  : openDeskPositions.length}
+              </b>
+            </span>
+            <span className="trd-ms-stat mono">
+              <span className="trd-ms-stat-lbl">{t("Orders")}</span>{" "}
+              <b>
+                {selectedVenueAccount
+                  ? venueOrders.length + activeOrdersCount
+                  : activeOrdersCount}
+              </b>
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="trd-grid">
+        <div className="trd-center">
+          {isZeroState ? (
+            <div className="trd-zero-state" data-testid="trade-zero-feeds">
+              <CandlestickChart size={28} aria-hidden="true" />
+              <h2>{t("No market data feeds enabled")}</h2>
+              <button
+                type="button"
+                className="wt-btn-rose trd-zero-cta"
+                data-testid="trade-zero-start-feeds"
+                disabled={feedsBusy}
+                onClick={() => onToggleFeeds(true)}
+              >
+                <Play size={14} aria-hidden="true" />
+                <span>{t("Start Feeds")}</span>
+              </button>
+            </div>
+          ) : feedsChecking ? (
+            <div className="trd-zero-state">
+              <span className="subtle">{t("Loading")}</span>
+            </div>
+          ) : (
+            <div
+              className={`trade-grid layout-${config.layout}`}
+              data-testid="trade-chart-grid"
+            >
+              {visibleTiles.map((tile) => {
+                const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+                const tileDrawings =
+                  config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+                const tileOrders =
+                  config.paperOrdersBySymbol?.[ovKey] ?? tile.paperOrders;
+                return (
+                  <ChartTile
+                    key={tile.id}
+                    tile={tile}
+                    active={tile.id === activeTile?.id}
+                    enabledVenues={enabledExchanges ?? undefined}
+                    hlInstruments={hlInstruments}
+                    solanaBalance={solanaBalance}
+                    customFeeds={customFeeds}
+                    activeByokProviders={activeByokProviders}
+                    activeSolanaWalletId={activeSolanaWalletId}
+                    drawings={tileDrawings}
+                    paperOrders={tileOrders}
+                    streamClient={streamClient}
+                    crosshairBus={crosshairBus}
+                    syncCrosshair={config.syncCrosshair}
+                    labScripts={labScripts}
+                    deskPositions={openDeskPositions}
+                    tradePlans={trade?.plans ?? []}
+                    venuePositions={venuePositions}
+                    venueOrders={venueOrders}
+                    solanaTriggers={solanaTriggers}
+                    intelEvents={intelEvents}
+                    showEvents={showEvents}
+                    swapMarkerRefreshNonce={swapMarkerRefreshNonce}
+                    refreshNonce={refreshNonce}
+                    onSelect={() => onSelectActiveTile(tile.id)}
+                    onChangeTile={onUpdateTile}
+                    onAddDrawing={(d) => onAddDrawing(tile, d)}
+                    onUpdateDrawing={(dId, newPrice) =>
+                      onUpdateDrawing?.(tile, dId, newPrice)
+                    }
+                    onApplyModifyLine={onApplyModifyLine}
+                    onAddPaperOrder={(o) => onAddPaperOrder(tile, o)}
+                    onPickPrice={(p) => onPickPrice(p)}
+                    onQuickSide={onQuickSide}
+                    onCloseVenuePosition={onCloseVenuePosition}
+                    onReverseVenuePosition={onReverseVenuePosition}
+                    onCloseDeskPosition={onClosePosition}
+                    onClearOverlays={() => onClearOverlays(tile)}
+                    onOpenNewsEvent={onOpenNewsEvent}
+                    onCreateTaskFromEvent={onCreateTaskFromEvent}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          <div className="trd-dock-card">
+            <PositionsWidget
+              venue={activeTile?.venue}
+              symbol={activeTile?.symbol}
+              interval={activeTile?.interval}
+              trade={trade}
+              desk={desk}
+              bots={bots}
+              solanaTriggers={solanaTriggers}
+              solanaBalance={solanaBalance}
+              selectedVenueAccount={selectedVenueAccount ?? undefined}
+              venuePositions={venuePositions}
+              venueOrders={venueOrders}
+              orderflowTab={config.orderflowTab}
+              enabledVenues={enabledExchanges ?? undefined}
+              hlInstruments={hlInstruments}
+              streamClient={streamClient}
+              crosshairBus={crosshairBus}
+              syncCrosshair={config.syncCrosshair}
+              tradeBusy={tradeBusy}
+              deskBusy={deskBusy}
+              onChangeOrderflowTab={onChangeOrderflowTab}
+              onSelectWatchlistItem={onLoadWatchlistItem}
+              onEvaluateTrades={onEvaluateTrades}
+              onCancelTrade={onCancelTrade}
+              onCancelVenueOrder={onCancelVenueOrder}
+              onPickPrice={onPickPrice}
+              onToggleSolanaTrigger={onToggleSolanaTrigger}
+              onCancelSolanaTrigger={onCancelSolanaTrigger}
+              onDeleteSolanaTrigger={onDeleteSolanaTrigger}
+              onApproveTicket={onApproveTicket}
+              onRejectTicket={onRejectTicket}
+              onClosePosition={onClosePosition}
+              onCloseVenuePosition={onCloseVenuePosition}
+              onReverseVenuePosition={onReverseVenuePosition}
+              onBotAction={onBotAction}
+              onDeleteBot={onDeleteBot}
+              onOpenBotComposer={() => onChangeComposerTab("bot")}
+              onOpenStrategies={onOpenStrategies}
+            />
+          </div>
+        </div>
+
+        {layoutPreset === "pro" && activeTile && (
+          <aside
+            className="trd-pro-rail"
+            data-testid="trade-pro-rail"
+            aria-label={t("Orderflow & Watchlist")}
+          >
+            <div className="trd-pro-rail-head">
+              <div className="wt-tabs-underline trd-tabs-flush" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={proRailTab === "orderflow"}
+                  className={proRailTab === "orderflow" ? "is-selected" : ""}
+                  onClick={() => setProRailTab("orderflow")}
+                >
+                  {t("Book & Tape")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={proRailTab === "watchlist"}
+                  className={proRailTab === "watchlist" ? "is-selected" : ""}
+                  onClick={() => setProRailTab("watchlist")}
+                >
+                  {t("Watchlist")}
+                </button>
               </div>
             </div>
-          </div>
-        )}
-
-        <div className="trd-rail-card trd-watchlist-wrap">
-          <WatchlistPanel
-            activeVenue={activeTile?.venue ?? "hyperliquid"}
-            activeSymbol={activeTile?.symbol ?? "BTC"}
-            enabledVenues={enabledExchanges ?? undefined}
-            hlInstruments={hlInstruments}
-            onSelectItem={onLoadWatchlistItem}
-          />
-        </div>
-      </aside>
-
-      <div className="trd-center">
-        {isZeroState ? (
-          <div className="trd-zero-state" data-testid="trade-zero-feeds">
-            <CandlestickChart size={28} aria-hidden="true" />
-            <h2>{t("No market data feeds enabled")}</h2>
-            <button
-              type="button"
-              className="wt-btn-rose trd-zero-cta"
-              onClick={onOpenDataSettings}
-            >
-              {t("Enable Data Feeds in Settings")}
-            </button>
-          </div>
-        ) : feedsChecking ? (
-          <div className="trd-zero-state">
-            <span className="subtle">{t("Loading")}</span>
-          </div>
-        ) : (
-          <div
-            className={`trade-grid layout-${config.layout}`}
-            data-testid="trade-chart-grid"
-          >
-            {visibleTiles.map((tile) => {
-              const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
-              const tileDrawings =
-                config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
-              const tileOrders =
-                config.paperOrdersBySymbol?.[ovKey] ?? tile.paperOrders;
-              return (
-                <ChartTile
-                  key={tile.id}
-                  tile={tile}
-                  active={tile.id === activeTile?.id}
-                  enabledVenues={enabledExchanges ?? undefined}
-                  hlInstruments={hlInstruments}
-                  solanaBalance={solanaBalance}
-                  customFeeds={customFeeds}
-                  activeByokProviders={activeByokProviders}
-                  activeSolanaWalletId={activeSolanaWalletId}
-                  drawings={tileDrawings}
-                  paperOrders={tileOrders}
+            <div className="trd-pro-rail-body">
+              {proRailTab === "orderflow" ? (
+                <OrderflowPane
+                  venue={activeTile.venue}
+                  symbol={activeTile.symbol}
+                  interval={activeTile.interval}
+                  tab={config.orderflowTab}
                   streamClient={streamClient}
                   crosshairBus={crosshairBus}
                   syncCrosshair={config.syncCrosshair}
-                  labScripts={labScripts}
-                  deskPositions={openDeskPositions}
-                  tradePlans={trade?.plans ?? []}
-                  venuePositions={venuePositions}
-                  venueOrders={venueOrders}
-                  solanaTriggers={solanaTriggers}
-                  intelEvents={intelEvents}
-                  showEvents={showEvents}
-                  swapMarkerRefreshNonce={swapMarkerRefreshNonce}
-                  refreshNonce={refreshNonce}
-                  onSelect={() => onSelectActiveTile(tile.id)}
-                  onChangeTile={onUpdateTile}
-                  onAddDrawing={(d) => onAddDrawing(tile, d)}
-                  onUpdateDrawing={(dId, newPrice) =>
-                    onUpdateDrawing?.(tile, dId, newPrice)
-                  }
-                  onApplyModifyLine={onApplyModifyLine}
-                  onAddPaperOrder={(o) => onAddPaperOrder(tile, o)}
-                  onPickPrice={(p) => onPickPrice(p)}
-                  onQuickSide={onQuickSide}
-                  onCloseVenuePosition={onCloseVenuePosition}
-                  onReverseVenuePosition={onReverseVenuePosition}
-                  onCloseDeskPosition={onClosePosition}
-                  onClearOverlays={() => onClearOverlays(tile)}
-                  onOpenNewsEvent={onOpenNewsEvent}
-                  onCreateTaskFromEvent={onCreateTaskFromEvent}
+                  onChangeTab={onChangeOrderflowTab}
+                  onPickPrice={onPickPrice}
                 />
-              );
-            })}
-          </div>
-        )}
-
-        <div className="trd-dock-card">
-          <PositionsWidget
-            venue={activeTile?.venue}
-            symbol={activeTile?.symbol}
-            interval={activeTile?.interval}
-            trade={trade}
-            desk={desk}
-            bots={bots}
-            solanaTriggers={solanaTriggers}
-            solanaBalance={solanaBalance}
-            selectedVenueAccount={selectedVenueAccount ?? undefined}
-            venuePositions={venuePositions}
-            venueOrders={venueOrders}
-            orderflowTab={config.orderflowTab}
-            streamClient={streamClient}
-            crosshairBus={crosshairBus}
-            syncCrosshair={config.syncCrosshair}
-            tradeBusy={tradeBusy}
-            deskBusy={deskBusy}
-            onChangeOrderflowTab={onChangeOrderflowTab}
-            onEvaluateTrades={onEvaluateTrades}
-            onCancelTrade={onCancelTrade}
-            onCancelVenueOrder={onCancelVenueOrder}
-            onPickPrice={onPickPrice}
-            onToggleSolanaTrigger={onToggleSolanaTrigger}
-            onCancelSolanaTrigger={onCancelSolanaTrigger}
-            onDeleteSolanaTrigger={onDeleteSolanaTrigger}
-            onApproveTicket={onApproveTicket}
-            onRejectTicket={onRejectTicket}
-            onClosePosition={onClosePosition}
-            onCloseVenuePosition={onCloseVenuePosition}
-            onReverseVenuePosition={onReverseVenuePosition}
-            onBotAction={onBotAction}
-            onDeleteBot={onDeleteBot}
-            onOpenBotComposer={() => onChangeComposerTab("bot")}
-            onOpenStrategies={onOpenStrategies}
-          />
-        </div>
-      </div>
-
-      <aside className="trd-composer">
-        {activeTile && (
-          <div className="trd-composer-shell">
-            <div className="trd-composer-tabs">
-              <div className="wt-tabs-underline trd-tabs-flush" role="tablist">
-                {(
-                  [
-                    { id: "manual", label: "Manual" },
-                    { id: "semi_auto", label: "Semi-Auto" },
-                    { id: "bot", label: "Bot" },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={composerTab === tab.id}
-                    className={composerTab === tab.id ? "is-selected" : ""}
-                    onClick={() => onChangeComposerTab(tab.id)}
-                  >
-                    {t(tab.label)}
-                  </button>
-                ))}
-              </div>
+              ) : (
+                <WatchlistPanel
+                  activeVenue={activeTile.venue}
+                  activeSymbol={activeTile.symbol}
+                  enabledVenues={enabledExchanges ?? undefined}
+                  hlInstruments={hlInstruments}
+                  onSelectItem={onLoadWatchlistItem}
+                />
+              )}
             </div>
-
-            {composerTab === "bot" ? (
-              <BotAgentWidget
-                venue={activeTile.venue}
-                symbol={activeTile.symbol}
-                interval={activeTile.interval}
-                scripts={labScripts}
-                bots={bots}
-                accounts={accounts}
-                agentProfiles={agentProfiles}
-                busy={tradeBusy}
-                compactComposer={true}
-                onCreateBot={onCreateBot}
-              />
-            ) : (
-              <OrderExecutionWidget
-                venue={activeTile.venue}
-                symbol={activeTile.symbol}
-                interval={activeTile.interval}
-                activeInstrument={activeInstrument}
-                trade={trade}
-                accounts={accounts}
-                selectedAccountId={selectedAccountId}
-                selectedVenueAccount={selectedVenueAccount ?? undefined}
-                venueAccounts={venueAccounts}
-                solanaBalance={solanaBalance}
-                initialSolanaMint={initialSolanaMint}
-                prefillPrice={prefillPrice}
-                prefillSide={prefillSide}
-                qtyInputRef={qtyInputRef}
-                onAccountChange={onAccountChange}
-                onManageWallets={onManageWallets}
-                onSelectSolanaChartToken={onSelectSolanaChartToken}
-                busy={tradeBusy}
-                error={tradeError}
-                notice={tradeNotice}
-                initialMode={composerTab}
-                onClearJupiterQuote={onClearJupiterQuote}
-                onSubmitTrade={onSubmitTrade}
-                onQuoteJupiterSwap={onQuoteJupiterSwap}
-                onExecuteJupiterSwap={onExecuteJupiterSwap}
-                onCreateSolanaTrigger={onCreateSolanaTrigger}
-                onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
-              />
-            )}
-          </div>
+          </aside>
         )}
-      </aside>
+
+        <aside className="trd-composer">
+          {activeTile && (
+            <div className="trd-composer-shell">
+              <div className="trd-composer-tabs">
+                <div
+                  className="wt-tabs-underline trd-tabs-flush"
+                  role="tablist"
+                >
+                  {(
+                    [
+                      { id: "manual", label: "Manual" },
+                      { id: "semi_auto", label: "Semi-Auto" },
+                      { id: "bot", label: "Bot" },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={composerTab === tab.id}
+                      className={composerTab === tab.id ? "is-selected" : ""}
+                      onClick={() => onChangeComposerTab(tab.id)}
+                    >
+                      {t(tab.label)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {composerTab === "bot" ? (
+                <BotAgentWidget
+                  venue={activeTile.venue}
+                  symbol={activeTile.symbol}
+                  interval={activeTile.interval}
+                  scripts={labScripts}
+                  bots={bots}
+                  accounts={accounts}
+                  agentProfiles={agentProfiles}
+                  busy={tradeBusy}
+                  compactComposer={true}
+                  onCreateBot={onCreateBot}
+                />
+              ) : (
+                <OrderExecutionWidget
+                  venue={activeTile.venue}
+                  symbol={activeTile.symbol}
+                  interval={activeTile.interval}
+                  activeInstrument={activeInstrument}
+                  trade={trade}
+                  accounts={accounts}
+                  selectedAccountId={selectedAccountId}
+                  selectedVenueAccount={selectedVenueAccount ?? undefined}
+                  venueAccounts={venueAccounts}
+                  solanaBalance={solanaBalance}
+                  initialSolanaMint={initialSolanaMint}
+                  prefillPrice={prefillPrice}
+                  prefillSide={prefillSide}
+                  qtyInputRef={qtyInputRef}
+                  onAccountChange={onAccountChange}
+                  onManageWallets={onManageWallets}
+                  onSelectSolanaChartToken={onSelectSolanaChartToken}
+                  busy={tradeBusy}
+                  error={tradeError}
+                  notice={tradeNotice}
+                  initialMode={composerTab}
+                  onClearJupiterQuote={onClearJupiterQuote}
+                  onSubmitTrade={onSubmitTrade}
+                  onQuoteJupiterSwap={onQuoteJupiterSwap}
+                  onExecuteJupiterSwap={onExecuteJupiterSwap}
+                  onCreateSolanaTrigger={onCreateSolanaTrigger}
+                  onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
+                />
+              )}
+            </div>
+          )}
+        </aside>
+      </div>
     </div>
   );
 }

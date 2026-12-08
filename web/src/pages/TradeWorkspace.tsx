@@ -37,7 +37,11 @@ import {
   setNewsFocusEvent,
   type IntelEvent,
 } from "../news";
-import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
+import {
+  DATA_PLUGINS_CHANGED_EVENT,
+  fetchDataPlugins,
+  updateDataPlugin,
+} from "../data-plugins";
 import {
   approveDeskTicket,
   closeDeskPosition,
@@ -52,7 +56,6 @@ import {
   ACTIVE_TRADE_VENUES,
   candleSeriesCache,
   clearInstrumentsCache,
-  defaultTradeWorkspaceConfig,
   deleteDrawing,
   ensureTilesForLayout,
   fetchDrawings,
@@ -60,12 +63,10 @@ import {
   isActiveTradeVenue,
   layoutTileCount,
   matchInstrumentSymbol,
-  parseTradeWorkspaceConfig,
   PRIMARY_CHART_INTERVALS,
   saveDrawing,
   SOL_NATIVE_MINT,
   symbolOverlayKey,
-  TRADE_STORAGE_KEY,
   venueDisplayName,
   type ChartDrawing,
   type ChartTileConfig,
@@ -118,6 +119,29 @@ import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
 import { SolanaDeFiPanel } from "../components/trade/SolanaDeFiPanel";
 import { TradeDeskTab } from "../components/trade/TradeDeskTab";
 import { TradeJournalTab } from "../components/trade/TradeJournalTab";
+import {
+  TradeWorkspaceCompactTabs,
+  TradeWorkspaceMenu,
+} from "../components/trade/TradeWorkspaceMenu";
+import {
+  applyTemplateAsWorkspace,
+  createTradeWorkspace,
+  deleteTemplate,
+  deleteTradeWorkspace,
+  duplicateTradeWorkspace,
+  getActiveWorkspace,
+  importWorkspaceStoreJson,
+  loadTradeWorkspaceStore,
+  renameTradeWorkspace,
+  resolveWorkspaceFromHash,
+  saveTradeWorkspaceStore,
+  saveWorkspaceAsTemplate,
+  selectTradeWorkspace,
+  toggleCompactTabs,
+  TRADE_WORKSPACES_STORAGE_KEY,
+  updateActiveWorkspaceConfig,
+  type TradeWorkspaceStore,
+} from "../trade-workspaces";
 import "./TradeWorkspace.css";
 
 export function TradeWorkspace() {
@@ -128,13 +152,32 @@ export function TradeWorkspace() {
 
   const subTab = subTabFromRoute(route);
 
-  const [config, setConfig] = useState<TradeWorkspaceConfig>(() => {
-    try {
-      return parseTradeWorkspaceConfig(localStorage.getItem(TRADE_STORAGE_KEY));
-    } catch {
-      return defaultTradeWorkspaceConfig();
-    }
-  });
+  const [wsStore, setWsStore] = useState<TradeWorkspaceStore>(() =>
+    loadTradeWorkspaceStore(
+      typeof window !== "undefined" ? window.localStorage : null,
+      typeof window !== "undefined" ? window.location.hash : "",
+    ),
+  );
+  const activeWorkspace = getActiveWorkspace(wsStore);
+  const config = activeWorkspace.config;
+  const setConfig = useCallback(
+    (
+      updater:
+        | TradeWorkspaceConfig
+        | ((prev: TradeWorkspaceConfig) => TradeWorkspaceConfig),
+    ) => {
+      setWsStore((prev) => {
+        const currentCfg = getActiveWorkspace(prev).config;
+        const nextCfg =
+          typeof updater === "function" ? updater(currentCfg) : updater;
+        return updateActiveWorkspaceConfig(prev, nextCfg);
+      });
+    },
+    [],
+  );
+  const [feedsBusy, setFeedsBusy] = useState(false);
+  const [userToggledFeeds, setUserToggledFeeds] = useState(false);
+  const skipNextWsSaveRef = useRef(false);
   const [showEvents, setShowEvents] = useState(true);
   const [composerTab, setComposerTab] = useState<ComposerTab>("manual");
   const [enabledExchanges, setEnabledExchanges] = useState<string[] | null>(
@@ -666,10 +709,45 @@ export function TradeWorkspace() {
   }, [core.mode, core.request, subTab, showEvents, streamClient]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(TRADE_STORAGE_KEY, JSON.stringify(config));
-    } catch {}
-  }, [config]);
+    if (skipNextWsSaveRef.current) {
+      skipNextWsSaveRef.current = false;
+      return;
+    }
+    saveTradeWorkspaceStore(wsStore);
+  }, [wsStore]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onHash = () => {
+      const wsId = resolveWorkspaceFromHash(window.location.hash);
+      if (wsId) {
+        setWsStore((prev) => selectTradeWorkspace(prev, wsId));
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TRADE_WORKSPACES_STORAGE_KEY && e.newValue) {
+        skipNextWsSaveRef.current = true;
+        setWsStore((prev) => {
+          const loaded = loadTradeWorkspaceStore(
+            window.localStorage,
+            window.location.hash,
+          );
+          const preserveActive = loaded.workspaces.some(
+            (w) => w.id === prev.activeWorkspaceId,
+          );
+          return preserveActive
+            ? { ...loaded, activeWorkspaceId: prev.activeWorkspaceId }
+            : loaded;
+        });
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
 
   const visibleCount = layoutTileCount(config.layout);
   const visibleTiles = useMemo(
@@ -1550,10 +1628,40 @@ export function TradeWorkspace() {
   }
 
   const isFixtureDemo = Boolean(core.aiFixture);
+  const showFixtureDefault = isFixtureDemo && !userToggledFeeds;
   const feedsChecking =
-    core.mode === "ready" && !isFixtureDemo && enabledExchanges === null;
+    core.mode === "ready" && !showFixtureDefault && enabledExchanges === null;
   const isZeroState =
-    core.mode === "ready" && !isFixtureDemo && enabledExchanges?.length === 0;
+    core.mode === "ready" &&
+    !showFixtureDefault &&
+    enabledExchanges?.length === 0;
+  const feedsActive = showFixtureDefault || (enabledExchanges?.length ?? 0) > 0;
+
+  async function handleToggleFeeds(enable: boolean) {
+    if (core.mode !== "ready") return;
+    setFeedsBusy(true);
+    setTradeError("");
+    try {
+      await Promise.all(
+        ACTIVE_TRADE_VENUES.map((venueId) =>
+          updateDataPlugin(core, venueId, {
+            enabled: enable,
+            dataFeedEnabled: enable,
+          }),
+        ),
+      );
+      setUserToggledFeeds(true);
+      window.dispatchEvent(new Event(DATA_PLUGINS_CHANGED_EVENT));
+      await refreshPlugins();
+      setTradeNotice(enable ? t("Feeds started") : t("Feeds stopped"));
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Failed to update feeds"),
+      );
+    } finally {
+      setFeedsBusy(false);
+    }
+  }
   const activeExchangeChoices = (enabledExchanges ?? []).filter((v) =>
     isActiveTradeVenue(v),
   );
@@ -1701,6 +1809,44 @@ export function TradeWorkspace() {
         layout={config.layout}
         syncCrosshair={config.syncCrosshair}
         showEvents={showEvents}
+        feedsActive={feedsActive}
+        feedsBusy={feedsBusy}
+        workspaceMenu={
+          <TradeWorkspaceMenu
+            store={wsStore}
+            onSelect={(id) =>
+              setWsStore((prev) => selectTradeWorkspace(prev, id))
+            }
+            onCreate={() => setWsStore((prev) => createTradeWorkspace(prev))}
+            onDuplicate={() =>
+              setWsStore((prev) => duplicateTradeWorkspace(prev))
+            }
+            onRename={(id, name) =>
+              setWsStore((prev) => renameTradeWorkspace(prev, id, name))
+            }
+            onDelete={(id) =>
+              setWsStore((prev) => deleteTradeWorkspace(prev, id))
+            }
+            onToggleCompactTabs={() =>
+              setWsStore((prev) => toggleCompactTabs(prev))
+            }
+            onSaveTemplate={(name) =>
+              setWsStore((prev) => saveWorkspaceAsTemplate(prev, name))
+            }
+            onApplyTemplate={(tplId) =>
+              setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
+            }
+            onDeleteTemplate={(tplId) =>
+              setWsStore((prev) => deleteTemplate(prev, tplId))
+            }
+            onImportBackup={(raw) => {
+              const res = importWorkspaceStoreJson(raw, wsStore);
+              if (!res.ok) return { ok: false, error: res.error };
+              setWsStore(res.store);
+              return { ok: true };
+            }}
+          />
+        }
         killSwitchActive={killActive}
         tradeBusy={tradeBusy}
         coreReady={core.mode === "ready"}
@@ -1713,9 +1859,25 @@ export function TradeWorkspace() {
           }))
         }
         onToggleEvents={() => setShowEvents((v) => !v)}
-        onOpenDataSettings={() => openSettingsModal("data")}
+        onToggleFeeds={(enable) => void handleToggleFeeds(enable)}
         onToggleKill={(active) => void handleToggleKill(active)}
       />
+
+      {subTab === "terminal" && (
+        <TradeWorkspaceCompactTabs
+          store={wsStore}
+          onSelect={(id) =>
+            setWsStore((prev) => selectTradeWorkspace(prev, id))
+          }
+          onCreate={() => setWsStore((prev) => createTradeWorkspace(prev))}
+          onDuplicate={(id) =>
+            setWsStore((prev) => duplicateTradeWorkspace(prev, id))
+          }
+          onDelete={(id) =>
+            setWsStore((prev) => deleteTradeWorkspace(prev, id))
+          }
+        />
+      )}
 
       <div className="trd-body">
         {killActive && (
@@ -1736,6 +1898,7 @@ export function TradeWorkspace() {
           <TradeTerminalGrid
             t={t}
             config={config}
+            layoutPreset={preferences.layoutPreset}
             activeTile={activeTile}
             visibleTiles={visibleTiles}
             enabledExchanges={enabledExchanges}
@@ -1749,6 +1912,7 @@ export function TradeWorkspace() {
             qtyInputRef={qtyInputRef}
             isZeroState={isZeroState}
             feedsChecking={feedsChecking}
+            feedsBusy={feedsBusy}
             streamClient={streamClient}
             crosshairBus={crosshairBusRef.current ?? undefined}
             labScripts={labScripts}
@@ -1795,7 +1959,7 @@ export function TradeWorkspace() {
             onLoadWatchlistItem={loadWatchlistItem}
             onOpenNewsEvent={handleOpenNewsEvent}
             onCreateTaskFromEvent={handleCreateTaskFromEvent}
-            onOpenDataSettings={() => openSettingsModal("data")}
+            onToggleFeeds={(enable) => void handleToggleFeeds(enable)}
             onChangeOrderflowTab={(nextTab: OrderflowTab) =>
               setConfig((prev) => ({ ...prev, orderflowTab: nextTab }))
             }

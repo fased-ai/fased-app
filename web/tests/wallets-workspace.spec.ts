@@ -883,7 +883,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(signerDot).toHaveAttribute("data-status-tone", "ok");
     await expect(signerDot).toHaveAttribute("aria-label", /Ready/);
 
-    // Settings -> Data & Feeds excludes moved Chain RPCs & Data Quotas and hides deferred CEX feeds.
+    // Settings -> Data & Feeds excludes moved Chain RPCs, Exchanges setup, Perp Data Archiver, and deferred CEX feeds.
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settingsDlg = page.getByRole("dialog", { name: /Settings/ });
     await expect(settingsDlg).toBeVisible();
@@ -891,6 +891,12 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(
       settingsDlg.getByRole("tab", { name: /Chain RPCs/ }),
     ).toHaveCount(0);
+    await expect(
+      settingsDlg.getByRole("tab", { name: /Exchanges/ }),
+    ).toHaveCount(0);
+    await expect(settingsDlg.getByTestId("market-recorder-card")).toHaveCount(
+      0,
+    );
     await expect(settingsDlg).not.toContainText("API Quotas & Spend Limits");
     await expect(settingsDlg).not.toContainText("Binance");
     await expect(settingsDlg).not.toContainText("Bybit");
