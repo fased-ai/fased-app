@@ -1238,14 +1238,14 @@ func ParseGeckoTerminalTrades(raw []byte, limit int) ([]TradeTick, error) {
 		Data []struct {
 			ID         string `json:"id"`
 			Attributes struct {
-				BlockTimestamp    string `json:"block_timestamp"`
-				TxHash            string `json:"tx_hash"`
-				Kind              string `json:"kind"`
-				VolumeInUSD       string `json:"volume_in_usd"`
-				FromTokenAmount   string `json:"from_token_amount"`
-				ToTokenAmount     string `json:"to_token_amount"`
-				PriceFromInUSD    string `json:"price_from_in_usd"`
-				PriceToInUSD      string `json:"price_to_in_usd"`
+				BlockTimestamp  string `json:"block_timestamp"`
+				TxHash          string `json:"tx_hash"`
+				Kind            string `json:"kind"`
+				VolumeInUSD     string `json:"volume_in_usd"`
+				FromTokenAmount string `json:"from_token_amount"`
+				ToTokenAmount   string `json:"to_token_amount"`
+				PriceFromInUSD  string `json:"price_from_in_usd"`
+				PriceToInUSD    string `json:"price_to_in_usd"`
 			} `json:"attributes"`
 		} `json:"data"`
 	}

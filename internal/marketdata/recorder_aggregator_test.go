@@ -130,7 +130,7 @@ func TestCrossExchangeAggregatorGeoBlockAndOverlays(t *testing.T) {
 	}
 	var binanceStatus string
 	for _, v := range comp.Venues {
-		if v.Venue == VenueBinance {
+		if v.Venue == VenueBinance && v.MarketType != "spot" {
 			binanceStatus = v.Status
 		}
 	}
