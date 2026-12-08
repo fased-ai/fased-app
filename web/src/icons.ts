@@ -79,6 +79,7 @@ export {
   TerminalSquare,
   Trash2,
   TrendingUp,
+  Upload,
   Volume2,
   VolumeX,
   Wallet,

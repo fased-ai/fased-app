@@ -51,11 +51,46 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
 
   const grid = page.getByTestId("trade-chart-grid");
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
+  await expect(page.getByTestId("trade-market-strip")).toBeVisible();
+  await expect(page.locator("aside.trd-rail")).toHaveCount(0);
+  await expect(page.getByTestId("trade-feeds-toggle-btn")).toContainText(
+    "Stop Feeds",
+  );
 
   // Verify Lightweight Charts v5 canvas mounted inside tile-1.
-  await expect(
-    page.getByTestId("chart-tile-tile-1").locator("canvas").first(),
-  ).toBeVisible();
+  const tile1 = page.getByTestId("chart-tile-tile-1");
+  await expect(tile1.locator("canvas").first()).toBeVisible();
+
+  // Multi-workspace switcher: duplicate, compact tabs, switch symbol independently, switch back.
+  await page.getByTestId("trade-ws-trigger").click();
+  const wsPopover = page.getByTestId("trade-ws-popover");
+  await expect(wsPopover).toBeVisible();
+  await page.getByTestId("trade-ws-duplicate").click();
+  await expect(page.getByTestId("trade-ws-trigger")).toContainText(
+    "Workspace 1 (Copy)",
+  );
+  await page.getByTestId("trade-ws-trigger").click();
+  await page.getByTestId("trade-ws-compact-tabs").click();
+  await expect(page.getByTestId("trade-ws-compact-bar")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(wsPopover).toHaveCount(0);
+  await tile1.locator("button.trade-symbol-pill").click();
+  await tile1
+    .getByTestId("market-picker-popover")
+    .locator('button[data-symbol="ETH"]')
+    .click();
+  await expect(tile1.locator("button.trade-symbol-pill")).toHaveAttribute(
+    "data-symbol",
+    "ETH",
+  );
+  await page.getByTestId("trade-ws-tab-ws-1").getByRole("tab").click();
+  await expect(page.getByTestId("trade-ws-trigger")).toContainText(
+    "Workspace 1",
+  );
+  await expect(tile1.locator("button.trade-symbol-pill")).toHaveAttribute(
+    "data-symbol",
+    "BTC",
+  );
 
   // Switch grid 1x1 -> 1x2 (2 tiles) -> 2x2 (4 tiles) -> 1x1 (1 tile).
   await page.getByRole("button", { name: "1×2", exact: true }).click();
@@ -66,7 +101,6 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
 
   // Switch chart style to Renko on tile-1 via Style popover (never shows raw "fixture" badge).
-  const tile1 = page.getByTestId("chart-tile-tile-1");
   await tile1.getByRole("button", { name: "Style", exact: true }).click();
   await tile1.getByRole("button", { name: "Renko", exact: true }).click();
   await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("fixture");
@@ -248,8 +282,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     page.getByRole("button", { name: "Emergency stop", exact: true }),
   ).toBeVisible();
 
-  // Persistent Watchlist modal add (only Hyperliquid / Solana active; CEX & Lighter hidden) -> reload -> click picks symbol into active tile.
-  const watchlist = page.getByRole("complementary", {
+  // Persistent Watchlist modal add inside bottom dock (only Hyperliquid / Solana active; CEX & Lighter hidden) -> reload -> click picks symbol into active tile.
+  await dockAfter.getByRole("tab", { name: "Watchlist", exact: true }).click();
+  const watchlist = dockAfter.getByRole("complementary", {
     name: "Watchlist",
     exact: true,
   });
@@ -306,10 +341,17 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(watchlist).toContainText("DOGE");
 
   await page.reload();
+  await page
+    .getByTestId("trade-bottom-dock")
+    .getByRole("tab", { name: "Watchlist", exact: true })
+    .click();
   await expect(
-    page.getByRole("complementary", { name: "Watchlist", exact: true }),
+    page
+      .getByTestId("trade-bottom-dock")
+      .getByRole("complementary", { name: "Watchlist", exact: true }),
   ).toContainText("DOGE");
   await page
+    .getByTestId("trade-bottom-dock")
     .getByRole("complementary", { name: "Watchlist", exact: true })
     .locator("button.trade-watchlist-pick", { hasText: "DOGE" })
     .click();
@@ -317,6 +359,30 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "data-symbol",
     "DOGE",
   );
+
+  // Stop Feeds -> 1-click Start Feeds CTA -> chart grid recovers (desktop check).
+  if (!isMobile) {
+    await page.getByTestId("trade-feeds-toggle-btn").click();
+    await expect(page.getByTestId("trade-zero-feeds")).toBeVisible();
+    await page.getByTestId("trade-zero-start-feeds").click();
+    await expect(page.getByTestId("trade-chart-grid")).toBeVisible();
+
+    // Pro layout enables 3rd Orderflow/Watchlist column on >= 1180px desktop.
+    await page.evaluate(() => {
+      localStorage.setItem(
+        "fased.ui-preferences.v1",
+        JSON.stringify({
+          theme: "dark",
+          language: "en",
+          rail: true,
+          layoutPreset: "pro",
+        }),
+      );
+    });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-layout", "pro");
+    await expect(page.getByTestId("trade-pro-rail")).toBeVisible();
+  }
 
   // Dark + Light + Flipped layout parity & WCAG AA contrast + zero horizontal overflow.
   for (const theme of ["dark", "light"] as const) {

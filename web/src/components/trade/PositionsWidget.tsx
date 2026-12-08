@@ -8,8 +8,10 @@ import {
 } from "../../quantlab-desk";
 import {
   venueDisplayName,
+  type Instrument,
   type Interval,
   type OrderflowTab,
+  type WatchlistItem,
 } from "../../market-data";
 import {
   orderStatusDisplayName,
@@ -30,9 +32,16 @@ import { TokenAvatar } from "../wallets/TokenAvatar";
 import { formatUsdValue } from "../wallets/wallet-helpers";
 import { BotAgentWidget } from "./BotAgentWidget";
 import { OrderflowPane } from "./OrderflowPane";
+import { WatchlistPanel } from "./WatchlistPanel";
 
 type DockTab =
-  "positions" | "plans" | "triggers" | "bots" | "orderflow" | "history";
+  | "positions"
+  | "plans"
+  | "triggers"
+  | "bots"
+  | "orderflow"
+  | "watchlist"
+  | "history";
 
 export function PositionsWidget({
   venue = "hyperliquid",
@@ -47,12 +56,15 @@ export function PositionsWidget({
   venuePositions = [],
   venueOrders = [],
   orderflowTab = "dom",
+  enabledVenues,
+  hlInstruments = [],
   streamClient,
   crosshairBus,
   syncCrosshair = true,
   tradeBusy,
   deskBusy,
   onChangeOrderflowTab,
+  onSelectWatchlistItem,
   onEvaluateTrades,
   onCancelTrade,
   onCancelVenueOrder,
@@ -82,12 +94,15 @@ export function PositionsWidget({
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
   orderflowTab?: OrderflowTab;
+  enabledVenues?: string[];
+  hlInstruments?: Instrument[];
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
   tradeBusy: boolean;
   deskBusy: boolean;
   onChangeOrderflowTab?: (tab: OrderflowTab) => void;
+  onSelectWatchlistItem?: (item: WatchlistItem) => void;
   onEvaluateTrades: () => void;
   onCancelTrade: (id: string) => void;
   onCancelVenueOrder?: (
@@ -167,6 +182,9 @@ export function PositionsWidget({
               },
               { id: "bots", label: "Bots", count: bots.length },
               { id: "orderflow", label: "Book & Tape" },
+              ...(onSelectWatchlistItem
+                ? [{ id: "watchlist", label: "Watchlist" } as const]
+                : []),
               { id: "history", label: "History", count: historyPlans.length },
             ] as const
           ).map((item) => (
@@ -541,6 +559,16 @@ export function PositionsWidget({
           syncCrosshair={syncCrosshair}
           onChangeTab={(nextTab) => onChangeOrderflowTab?.(nextTab)}
           onPickPrice={onPickPrice}
+        />
+      )}
+
+      {tab === "watchlist" && onSelectWatchlistItem && (
+        <WatchlistPanel
+          activeVenue={venue}
+          activeSymbol={symbol}
+          enabledVenues={enabledVenues}
+          hlInstruments={hlInstruments}
+          onSelectItem={onSelectWatchlistItem}
         />
       )}
 

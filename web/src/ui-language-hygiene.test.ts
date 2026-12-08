@@ -151,6 +151,7 @@ describe("UI translation catalog hygiene", () => {
       "components/trade/TradeJournalTab.tsx",
       "components/trade/TradeStrategiesTab.tsx",
       "components/trade/TradeTerminalGrid.tsx",
+      "components/trade/TradeWorkspaceMenu.tsx",
       "components/trade/WatchlistPanel.tsx",
       "pages/MineWorkspace.tsx",
       "pages/MineAllocationCurve.tsx",
