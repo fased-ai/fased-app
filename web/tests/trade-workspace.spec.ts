@@ -189,7 +189,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     tile1.getByRole("button", { name: "Indicator script", exact: true }),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
-  // Bottom dock tabs: Book & Tape (DOM -> Tape -> Macro).
+  // Bottom dock tabs: Book & Tape (DOM -> Tape -> Footprint + 5x + Rec 24/7 -> Composite Spot/Perp -> Macro).
   const bottomDock = page.getByTestId("trade-bottom-dock");
   await bottomDock.getByRole("tab", { name: "Book & Tape" }).click();
   const orderflow = bottomDock.getByRole("complementary", {
@@ -201,9 +201,49 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(orderflow).toContainText("Spread:");
   await orderflow.getByRole("tab", { name: "Tape", exact: true }).click();
   await expect(orderflow.locator(".trade-tape-row").first()).toBeVisible();
+  await orderflow.getByRole("tab", { name: "Footprint", exact: true }).click();
+  await expect(
+    orderflow.getByRole("img", { name: "Orderflow footprint canvas" }),
+  ).toBeVisible();
+  await orderflow.getByRole("button", { name: "5x", exact: true }).click();
+  await expect(orderflow).toContainText("Max Δ");
+  await expect(orderflow).toContainText("Min Δ");
+  await orderflow.getByTestId("orderflow-record-toggle").click();
+  await expect(orderflow.getByTestId("orderflow-record-toggle")).toContainText(
+    "Recording 24/7",
+  );
+  await orderflow.getByTestId("orderflow-record-toggle").click();
+  await expect(orderflow.getByTestId("orderflow-record-toggle")).toContainText(
+    "Rec 24/7",
+  );
+  await orderflow.getByRole("tab", { name: "Composite", exact: true }).click();
+  await expect(orderflow).toContainText("Spot CVD");
+  await expect(orderflow).toContainText("Perp CVD");
   await expect(
     orderflow.getByRole("tab", { name: "Macro", exact: true }),
   ).toBeVisible();
+
+  // ChartTile Orderflow Layers: Visible Volume Profile & OI & Funding sub-pane + 1-click Rec 24/7.
+  await tile1.getByTestId("chart-layers-btn-tile-1").click();
+  const layersMenu = tile1.getByTestId("chart-layers-menu-tile-1");
+  await layersMenu
+    .getByRole("button", { name: "Visible Volume Profile", exact: true })
+    .click();
+  await layersMenu
+    .getByRole("button", { name: "OI & Funding", exact: true })
+    .click();
+  await tile1.getByTestId("chart-layers-btn-tile-1").click();
+  await expect(tile1.locator(".trade-ohlc-strip")).toContainText(
+    "OI & Funding",
+  );
+  await tile1.getByTestId("chart-record-toggle-tile-1").click();
+  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toContainText(
+    "Recording",
+  );
+  await tile1.getByTestId("chart-record-toggle-tile-1").click();
+  await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toContainText(
+    "Rec 24/7",
+  );
 
   // Unified Execution Ticket (right panel): submit paper Bracket order and verify Orders tab.
   const ticketPane = page.getByTestId("trade-ticket-pane");

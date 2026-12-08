@@ -757,12 +757,25 @@ func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize fl
 		buckets := make(map[int64]*FootprintLevel)
 		var barMatchedTicks bool
 		var matchedVol float64
+		var intraDelta, maxDelta, minDelta float64
 		for tickIdx < len(sortedTicks) && sortedTicks[tickIdx].Time < endMs {
 			t := sortedTicks[tickIdx]
 			tickIdx++
 			barMatchedTicks = true
 			matchedVol += t.Size
-			addFootprintBucket(buckets, stepSize, t.Price, t.Size, t.Side == "buy")
+			isBuy := t.Side == "buy"
+			if isBuy {
+				intraDelta += t.Size
+			} else {
+				intraDelta -= t.Size
+			}
+			if intraDelta > maxDelta {
+				maxDelta = intraDelta
+			}
+			if intraDelta < minDelta {
+				minDelta = intraDelta
+			}
+			addFootprintBucket(buckets, stepSize, t.Price, t.Size, isBuy)
 		}
 
 		if !barMatchedTicks {
@@ -781,6 +794,35 @@ func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize fl
 		sort.Slice(levels, func(a, b int) bool {
 			return levels[a].Price < levels[b].Price
 		})
+		if !barMatchedTicks {
+			maxDelta = math.Max(0, barDelta)
+			minDelta = math.Min(0, barDelta)
+		}
+
+		// Compute 300%+ diagonal imbalances and >= 3 stacked imbalance zones.
+		minImbVol := math.Max(barVol*0.01, 1e-8)
+		for idx := range levels {
+			if idx >= 1 {
+				diagBid := levels[idx-1].BidVol
+				if levels[idx].AskVol >= minImbVol && ((diagBid == 0 && levels[idx].AskVol >= minImbVol*3) || (diagBid > 0 && levels[idx].AskVol >= 3.0*diagBid)) {
+					levels[idx].BuyImbalance = true
+				}
+			}
+			if idx+1 < len(levels) {
+				diagAsk := levels[idx+1].AskVol
+				if levels[idx].BidVol >= minImbVol && ((diagAsk == 0 && levels[idx].BidVol >= minImbVol*3) || (diagAsk > 0 && levels[idx].BidVol >= 3.0*diagAsk)) {
+					levels[idx].SellImbalance = true
+				}
+			}
+		}
+		stacked := detectStackedImbalanceZones(levels)
+		unfinishedLow := false
+		unfinishedHigh := false
+		if len(levels) >= 2 {
+			unfinishedLow = levels[0].BidVol > 0 && levels[0].AskVol > 0
+			lastLv := levels[len(levels)-1]
+			unfinishedHigh = lastLv.BidVol > 0 && lastLv.AskVol > 0
+		}
 
 		cvd += barDelta
 		vpoc, vah, val := computeValueArea(levels, c.Close)
@@ -801,24 +843,59 @@ func ComputeFootprintAndProfile(candles []Candle, ticks []TradeTick, stepSize fl
 			}
 		}
 		out = append(out, FootprintBar{
-			Time:         c.Time,
-			Open:         c.Open,
-			High:         c.High,
-			Low:          c.Low,
-			Close:        c.Close,
-			Volume:       barVol,
-			CandleVolume: c.Volume,
-			Delta:        barDelta,
-			CVD:          cvd,
-			VPOC:         vpoc,
-			VAH:          vah,
-			VAL:          val,
-			SourceKind:   sourceKind,
-			TickCoverage: tickCoverage,
-			Levels:       levels,
+			Time:              c.Time,
+			Open:              c.Open,
+			High:              c.High,
+			Low:               c.Low,
+			Close:             c.Close,
+			Volume:            barVol,
+			CandleVolume:      c.Volume,
+			Delta:             barDelta,
+			MaxDelta:          maxDelta,
+			MinDelta:          minDelta,
+			CVD:               cvd,
+			VPOC:              vpoc,
+			VAH:               vah,
+			VAL:               val,
+			UnfinishedHigh:    unfinishedHigh,
+			UnfinishedLow:     unfinishedLow,
+			StackedImbalances: stacked,
+			SourceKind:        sourceKind,
+			TickCoverage:      tickCoverage,
+			Levels:            levels,
 		})
 	}
 	return out, nil
+}
+
+func detectStackedImbalanceZones(levels []FootprintLevel) []StackedImbalanceZone {
+	if len(levels) < 3 {
+		return nil
+	}
+	var zones []StackedImbalanceZone
+	collect := func(side string, pred func(FootprintLevel) bool) {
+		runStart := -1
+		for i := 0; i <= len(levels); i++ {
+			if i < len(levels) && pred(levels[i]) {
+				if runStart < 0 {
+					runStart = i
+				}
+				continue
+			}
+			if runStart >= 0 && i-runStart >= 3 {
+				zones = append(zones, StackedImbalanceZone{
+					Side:       side,
+					StartPrice: levels[runStart].Price,
+					EndPrice:   levels[i-1].Price,
+					Count:      i - runStart,
+				})
+			}
+			runStart = -1
+		}
+	}
+	collect("buy", func(lv FootprintLevel) bool { return lv.BuyImbalance })
+	collect("sell", func(lv FootprintLevel) bool { return lv.SellImbalance })
+	return zones
 }
 
 func addFootprintBucket(buckets map[int64]*FootprintLevel, step, price, size float64, isBuy bool) {

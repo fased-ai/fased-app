@@ -196,3 +196,59 @@ func TestFootprintProvenanceAndCoverage(t *testing.T) {
 		t.Fatalf("unexpected bar 2 provenance: %+v", bars[2])
 	}
 }
+
+func TestFootprintImbalancesMaxMinDeltaAndUnfinishedAuction(t *testing.T) {
+	candles := []Candle{
+		{Time: 1000, Open: 100, High: 105, Low: 100, Close: 104, Volume: 100},
+	}
+	// Construct 4 ascending price levels (101..104) with diagonal >=300% buy imbalances
+	// and bid+ask at bottom & top extremes to trigger unfinishedHigh + unfinishedLow.
+	ticks := []TradeTick{
+		{Time: 1000*1000 + 100, Price: 101, Size: 5, Side: "sell"},
+		{Time: 1000*1000 + 150, Price: 101, Size: 2, Side: "buy"},
+		{Time: 1000*1000 + 200, Price: 102, Size: 20, Side: "buy"},
+		{Time: 1000*1000 + 250, Price: 102, Size: 3, Side: "sell"},
+		{Time: 1000*1000 + 300, Price: 103, Size: 18, Side: "buy"},
+		{Time: 1000*1000 + 350, Price: 103, Size: 2, Side: "sell"},
+		{Time: 1000*1000 + 400, Price: 104, Size: 15, Side: "buy"},
+		{Time: 1000*1000 + 450, Price: 104, Size: 1, Side: "sell"},
+	}
+
+	bars, err := ComputeFootprintAndProfile(candles, ticks, 1.0)
+	if err != nil {
+		t.Fatalf("ComputeFootprintAndProfile failed: %v", err)
+	}
+	if len(bars) != 1 {
+		t.Fatalf("expected 1 bar, got %d", len(bars))
+	}
+	b := bars[0]
+	if b.MinDelta >= 0 || b.MaxDelta <= 0 {
+		t.Fatalf("expected negative minDelta and positive maxDelta, got min=%.2f max=%.2f", b.MinDelta, b.MaxDelta)
+	}
+	if !b.UnfinishedLow || !b.UnfinishedHigh {
+		t.Fatalf("expected unfinishedLow & unfinishedHigh=true, got low=%v high=%v", b.UnfinishedLow, b.UnfinishedHigh)
+	}
+	if len(b.StackedImbalances) == 0 || b.StackedImbalances[0].Side != "buy" || b.StackedImbalances[0].Count < 3 {
+		t.Fatalf("expected stacked buy imbalance zone (>=3), got %+v (levels=%+v)", b.StackedImbalances, b.Levels)
+	}
+}
+
+func TestParseGeckoTerminalTrades(t *testing.T) {
+	payload := []byte(`{"data":[
+		{"id":"tx2","attributes":{"block_timestamp":"2026-12-08T10:01:00Z","tx_hash":"sig2","kind":"sell","from_token_amount":"12.5","price_from_in_usd":"182.4"}},
+		{"id":"tx1","attributes":{"block_timestamp":"2026-12-08T10:00:00Z","tx_hash":"sig1","kind":"buy","to_token_amount":"8.0","price_to_in_usd":"181.2"}}
+	]}`)
+	ticks, err := ParseGeckoTerminalTrades(payload, 10)
+	if err != nil {
+		t.Fatalf("ParseGeckoTerminalTrades failed: %v", err)
+	}
+	if len(ticks) != 2 {
+		t.Fatalf("expected 2 sorted ticks, got %d", len(ticks))
+	}
+	if ticks[0].ID != "sig1" || ticks[0].Side != "buy" || math.Abs(ticks[0].Price-181.2) > 1e-6 {
+		t.Fatalf("unexpected first tick: %+v", ticks[0])
+	}
+	if ticks[1].ID != "sig2" || ticks[1].Side != "sell" || math.Abs(ticks[1].Size-12.5) > 1e-6 {
+		t.Fatalf("unexpected second tick: %+v", ticks[1])
+	}
+}

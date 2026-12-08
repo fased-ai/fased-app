@@ -158,7 +158,7 @@ func TestSolanaMarketsPoolsMarkersAndNoWildcardFootprintStorm(t *testing.T) {
 	var mOut SolanaSwapMarkersResponse
 	_ = json.NewDecoder(markersResp.Body).Decode(&mOut)
 	markersResp.Body.Close()
-	if markersResp.StatusCode != 200 || mOut.Count != 2 || mOut.CostBasisUSD != 1.20 || mOut.RealizedPnLUSD != 12.0 {
+	if markersResp.StatusCode != 200 || mOut.Count != 4 || mOut.CostBasisUSD != 1.20 || mOut.RealizedPnLUSD != 12.0 {
 		t.Fatalf("GET solana/markers fixture failed: status=%d out=%+v", markersResp.StatusCode, mOut)
 	}
 

@@ -46,7 +46,9 @@ import {
   LiquidationOverlayPrimitive,
   OptionsGexPrimitive,
   TPOProfilePrimitive,
+  VolumeProfilePrimitive,
 } from "./orderflow-primitives";
+import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 
 export type ChartAdapterHandle = {
   updateCandle: (c: Candle) => void;
@@ -198,6 +200,8 @@ export function FasedChartAdapter({
   showTPO = false,
   showLiquidations = false,
   showCompositePane = false,
+  showOiFundingPane = false,
+  volumeProfileMode = "off",
   showOptionsGex = false,
   syncedCrosshair = null,
   crosshairBus,
@@ -243,6 +247,8 @@ export function FasedChartAdapter({
   showTPO?: boolean;
   showLiquidations?: boolean;
   showCompositePane?: boolean;
+  showOiFundingPane?: boolean;
+  volumeProfileMode?: VolumeProfileMode;
   showOptionsGex?: boolean;
   syncedCrosshair?: CrosshairSyncPoint | null;
   crosshairBus?: CrosshairBus;
@@ -317,8 +323,13 @@ export function FasedChartAdapter({
   const tpoPrimitiveRef = useRef<TPOProfilePrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidationOverlayPrimitive | null>(null);
   const gexPrimitiveRef = useRef<OptionsGexPrimitive | null>(null);
+  const volumeProfilePrimitiveRef = useRef<VolumeProfilePrimitive | null>(null);
   const compositeCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const compositeSpotCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const compositeDeltaSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const oiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const fundingSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const subPanesMaskRef = useRef<number>(0);
   const paletteRef = useRef<ChartPalette>(resolveThemePalette());
   const pendingAnchorRef = useRef<{ time: number; price: number } | null>(null);
   const suppressEmitRef = useRef(false);
@@ -834,8 +845,20 @@ export function FasedChartAdapter({
         }
         gexPrimitiveRef.current = null;
       }
+      if (volumeProfilePrimitiveRef.current) {
+        try {
+          cSeries.detachPrimitive(volumeProfilePrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        volumeProfilePrimitiveRef.current = null;
+      }
       compositeCvdSeriesRef.current = null;
+      compositeSpotCvdSeriesRef.current = null;
       compositeDeltaSeriesRef.current = null;
+      oiSeriesRef.current = null;
+      fundingSeriesRef.current = null;
+      subPanesMaskRef.current = 0;
       ro.disconnect();
       mo.disconnect();
       markersPluginRef.current?.detach();
@@ -1025,14 +1048,41 @@ export function FasedChartAdapter({
           continue;
         const nearest = findNearestBarForTime(sortedBars, mk.time);
         if (!nearest) continue;
+        const cat = (mk.category || "user").toLowerCase();
         const isBuy = mk.side.toLowerCase() === "buy";
-        markers.push({
-          time: nearest.time as UTCTimestamp,
-          position: isBuy ? "belowBar" : "aboveBar",
-          shape: isBuy ? "arrowUp" : "arrowDown",
-          color: isBuy ? p.ok : p.danger,
-          text: isBuy ? "B" : "S",
-        });
+        if (cat === "whale") {
+          markers.push({
+            time: nearest.time as UTCTimestamp,
+            position: isBuy ? "belowBar" : "aboveBar",
+            shape: "circle",
+            color: p.violet,
+            text: mk.label?.slice(0, 8) || "W",
+          });
+        } else if (cat === "dev") {
+          markers.push({
+            time: nearest.time as UTCTimestamp,
+            position: "aboveBar",
+            shape: "square",
+            color: p.danger,
+            text: mk.label?.slice(0, 8) || "D",
+          });
+        } else if (cat === "watchlist") {
+          markers.push({
+            time: nearest.time as UTCTimestamp,
+            position: isBuy ? "belowBar" : "aboveBar",
+            shape: "circle",
+            color: p.cyan,
+            text: mk.label?.slice(0, 8) || "WL",
+          });
+        } else {
+          markers.push({
+            time: nearest.time as UTCTimestamp,
+            position: isBuy ? "belowBar" : "aboveBar",
+            shape: isBuy ? "arrowUp" : "arrowDown",
+            color: isBuy ? p.ok : p.danger,
+            text: isBuy ? "B" : "S",
+          });
+        }
       }
     }
     markers.sort((a, b) => Number(a.time) - Number(b.time));
@@ -1647,25 +1697,91 @@ export function FasedChartAdapter({
   }, [showOptionsGex, optionsGex]);
 
   useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    const chart = chartRef.current;
+    if (!cSeries || !chart) return;
+
+    if (volumeProfileMode === "off" || candles.length === 0) {
+      if (volumeProfilePrimitiveRef.current) {
+        try {
+          cSeries.detachPrimitive(volumeProfilePrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        volumeProfilePrimitiveRef.current = null;
+      }
+      return;
+    }
+
+    if (!volumeProfilePrimitiveRef.current) {
+      const prim = new VolumeProfilePrimitive();
+      cSeries.attachPrimitive(prim);
+      volumeProfilePrimitiveRef.current = prim;
+    }
+
+    const updateProfile = () => {
+      const prim = volumeProfilePrimitiveRef.current;
+      if (!prim) return;
+      if (volumeProfileMode === "session") {
+        prim.setProfile(computeVolumeProfile(candles, "session", 36));
+        return;
+      }
+      const range = chart.timeScale().getVisibleLogicalRange();
+      const sliced =
+        range && Number.isFinite(range.from) && Number.isFinite(range.to)
+          ? candles.slice(
+              Math.max(0, Math.floor(range.from)),
+              Math.min(candles.length, Math.ceil(range.to) + 1),
+            )
+          : candles;
+      prim.setProfile(
+        computeVolumeProfile(
+          sliced.length > 0 ? sliced : candles,
+          "visible",
+          36,
+        ),
+      );
+    };
+
+    updateProfile();
+    if (volumeProfileMode !== "visible") return;
+
+    let rafId: number | null = null;
+    const onRange = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updateProfile();
+      });
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [volumeProfileMode, candles]);
+
+  useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
     const p = paletteRef.current;
-    const clearSubPane = () => {
-      if (compositeCvdSeriesRef.current) {
-        try {
-          chart.removeSeries(compositeCvdSeriesRef.current);
-        } catch {
-          /* ignore */
+
+    const clearSubPanes = () => {
+      for (const sRef of [
+        compositeCvdSeriesRef,
+        compositeSpotCvdSeriesRef,
+        compositeDeltaSeriesRef,
+        oiSeriesRef,
+        fundingSeriesRef,
+      ]) {
+        if (sRef.current) {
+          try {
+            chart.removeSeries(sRef.current);
+          } catch {
+            /* ignore */
+          }
+          sRef.current = null;
         }
-        compositeCvdSeriesRef.current = null;
-      }
-      if (compositeDeltaSeriesRef.current) {
-        try {
-          chart.removeSeries(compositeDeltaSeriesRef.current);
-        } catch {
-          /* ignore */
-        }
-        compositeDeltaSeriesRef.current = null;
       }
       try {
         while (chart.panes().length > 1) {
@@ -1674,30 +1790,73 @@ export function FasedChartAdapter({
       } catch {
         /* ignore */
       }
+      subPanesMaskRef.current = 0;
     };
 
-    if (!showCompositePane || compositeHistory.length === 0) {
-      clearSubPane();
+    const hasFlow = showCompositePane && compositeHistory.length > 0;
+    const hasOi = showOiFundingPane && compositeHistory.length > 0;
+    const nextMask = (hasFlow ? 1 : 0) | (hasOi ? 2 : 0);
+
+    if (nextMask === 0) {
+      clearSubPanes();
       return;
     }
 
-    if (!compositeCvdSeriesRef.current || chart.panes().length < 2) {
-      clearSubPane();
-      const pane = chart.addPane();
-      pane.setStretchFactor(0.28);
-      compositeDeltaSeriesRef.current = pane.addSeries(HistogramSeries, {
-        priceFormat: { type: "volume" },
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      compositeCvdSeriesRef.current = pane.addSeries(LineSeries, {
-        color: p.violet,
-        lineWidth: 2,
-        priceFormat: { type: "volume" },
-        priceLineVisible: false,
-        lastValueVisible: true,
-        title: "CVD",
-      });
+    if (subPanesMaskRef.current !== nextMask || chart.panes().length < 2) {
+      clearSubPanes();
+      if (hasFlow) {
+        const flowPane = chart.addPane();
+        flowPane.setStretchFactor(0.24);
+        compositeDeltaSeriesRef.current = flowPane.addSeries(HistogramSeries, {
+          priceFormat: { type: "volume" },
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        compositeCvdSeriesRef.current = flowPane.addSeries(LineSeries, {
+          color: p.violet,
+          lineWidth: 2,
+          priceFormat: { type: "volume" },
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: "Perp CVD",
+        });
+        compositeSpotCvdSeriesRef.current = flowPane.addSeries(LineSeries, {
+          color: p.cyan,
+          lineWidth: 1.5 as unknown as 1 | 2 | 3 | 4,
+          lineStyle: LineStyle.Dashed,
+          priceFormat: { type: "volume" },
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: "Spot CVD",
+        });
+      }
+      if (hasOi) {
+        const oiPane = chart.addPane();
+        oiPane.setStretchFactor(0.22);
+        oiSeriesRef.current = oiPane.addSeries(LineSeries, {
+          color: p.cyan,
+          lineWidth: 2,
+          priceFormat: { type: "volume" },
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: "OI",
+        });
+        fundingSeriesRef.current = oiPane.addSeries(HistogramSeries, {
+          priceScaleId: "funding",
+          priceFormat: { type: "price", precision: 4, minMove: 0.0001 },
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: "Funding %",
+        });
+        try {
+          oiPane.priceScale("funding").applyOptions({
+            scaleMargins: { top: 0.2, bottom: 0 },
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+      subPanesMaskRef.current = nextMask;
     }
 
     const sorted = [...compositeHistory].sort((a, b) => a.time - b.time);
@@ -1709,20 +1868,46 @@ export function FasedChartAdapter({
         deduped.push(pt);
       }
     }
-    compositeDeltaSeriesRef.current?.setData(
-      deduped.map((pt) => ({
-        time: pt.time as UTCTimestamp,
-        value: pt.deltaUsd,
-        color: pt.deltaUsd >= 0 ? p.cyan : p.coral,
-      })),
-    );
-    compositeCvdSeriesRef.current?.setData(
-      deduped.map((pt) => ({
-        time: pt.time as UTCTimestamp,
-        value: pt.cvdUsd,
-      })),
-    );
-  }, [showCompositePane, compositeHistory]);
+    if (hasFlow) {
+      compositeDeltaSeriesRef.current?.setData(
+        deduped.map((pt) => ({
+          time: pt.time as UTCTimestamp,
+          value: pt.deltaUsd,
+          color: pt.deltaUsd >= 0 ? p.cyan : p.coral,
+        })),
+      );
+      compositeCvdSeriesRef.current?.setData(
+        deduped.map((pt) => ({
+          time: pt.time as UTCTimestamp,
+          value: typeof pt.perpCvdUsd === "number" ? pt.perpCvdUsd : pt.cvdUsd,
+        })),
+      );
+      compositeSpotCvdSeriesRef.current?.setData(
+        deduped.map((pt) => ({
+          time: pt.time as UTCTimestamp,
+          value: typeof pt.spotCvdUsd === "number" ? pt.spotCvdUsd : 0,
+        })),
+      );
+    }
+    if (hasOi) {
+      oiSeriesRef.current?.setData(
+        deduped.map((pt) => ({
+          time: pt.time as UTCTimestamp,
+          value: pt.openInterestUsd,
+        })),
+      );
+      fundingSeriesRef.current?.setData(
+        deduped.map((pt) => {
+          const pct = pt.fundingRate * 100;
+          return {
+            time: pt.time as UTCTimestamp,
+            value: pct,
+            color: pct >= 0 ? p.cyan : p.coral,
+          };
+        }),
+      );
+    }
+  }, [showCompositePane, showOiFundingPane, compositeHistory]);
 
   return <div ref={hostRef} className="trade-chart-host" />;
 }

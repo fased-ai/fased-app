@@ -2749,3 +2749,76 @@
   height: 24px;
   background: var(--wt-surface);
 }
+
+/* PR 2B: Footprint Toolbars, 1-Click Rec Toggle & Spot/Perp Composite Badges */
+.trd-fp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trd-fp-inline-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.trd-fp-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--wt-bg);
+  border-radius: var(--radius-xs);
+}
+
+.trd-fp-seg button {
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wt-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.trd-fp-seg button:hover {
+  color: var(--wt-text);
+  background: var(--wt-raised);
+}
+
+.trd-fp-seg button.is-selected {
+  color: var(--wt-text);
+  background: var(--wt-raised-2);
+}
+
+.trd-rec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.trd-rec-btn.is-recording {
+  color: var(--wt-ok);
+  background: var(--wt-raised-2);
+}
+
+.trade-composite-type-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 1px 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--wt-muted);
+  background: var(--wt-raised);
+  border-radius: 3px;
+}

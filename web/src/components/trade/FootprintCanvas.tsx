@@ -1,10 +1,16 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useUI } from "../../ui-preferences";
-import type { FootprintBar } from "../../market-data";
+import { formatCompactVolume, type FootprintBar } from "../../market-data";
+import {
+  aggregateFootprintBars,
+  type FootprintDisplayMode,
+  type FootprintTickMult,
+} from "./footprint-analytics";
 
 export type CanvasPalette = {
   surface: string;
   raised: string;
+  raised2: string;
   border: string;
   text: string;
   muted: string;
@@ -19,6 +25,7 @@ export function getCanvasPalette(): CanvasPalette {
   return {
     surface: g("--wt-surface", "#0F1218"),
     raised: g("--wt-raised", "#161A22"),
+    raised2: g("--wt-raised-2", "#1D222C"),
     border: g("--wt-border", "rgba(255, 255, 255, 0.06)"),
     text: g("--wt-text", "#E6E9F0"),
     muted: g("--wt-muted", "#868FA2"),
@@ -28,17 +35,35 @@ export function getCanvasPalette(): CanvasPalette {
   };
 }
 
+function fmtCell(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return "0";
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+  if (v >= 10) return Math.round(v).toString();
+  return v.toFixed(1);
+}
+
 export function FootprintCanvas({
   bars,
   stepSize = 0,
+  tickMult = 1,
+  displayMode = "bid_ask",
+  showStackedZones = true,
   focusedTime,
 }: {
   bars: FootprintBar[];
   stepSize?: number;
+  tickMult?: FootprintTickMult;
+  displayMode?: FootprintDisplayMode;
+  showStackedZones?: boolean;
   focusedTime: number | null;
 }) {
   const { t } = useUI();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const processedBars = useMemo(
+    () => aggregateFootprintBars(bars, stepSize, tickMult, 3),
+    [bars, stepSize, tickMult],
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -62,14 +87,15 @@ export function FootprintCanvas({
       ctx.fillStyle = p.surface;
       ctx.fillRect(0, 0, w, h);
 
-      if (bars.length === 0) {
+      if (processedBars.length === 0) {
         ctx.fillStyle = p.muted;
         ctx.font = "12px sans-serif";
         ctx.fillText(t("No footprint data"), 12, 24);
         return;
       }
 
-      const visible = bars.slice(-14);
+      const maxCols = w >= 620 ? 12 : w >= 420 ? 10 : 8;
+      const visible = processedBars.slice(-maxCols);
       let minP = Infinity;
       let maxP = -Infinity;
       let maxLvVol = 1;
@@ -82,51 +108,64 @@ export function FootprintCanvas({
         for (const lv of b.levels) {
           minP = Math.min(minP, lv.price);
           maxP = Math.max(maxP, lv.price);
-          maxLvVol = Math.max(maxLvVol, lv.bidVol, lv.askVol);
+          maxLvVol = Math.max(
+            maxLvVol,
+            lv.bidVol,
+            lv.askVol,
+            Math.abs(lv.delta),
+          );
         }
       }
       if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
         maxP = minP + Math.max(minP * 0.01, 1e-6);
       }
 
-      const bucketStep =
-        stepSize > 0 ? stepSize : Math.max((maxP - minP) / 40, 1e-8);
+      const effectiveStep =
+        stepSize > 0 ? stepSize * tickMult : Math.max((maxP - minP) / 40, 1e-8);
       const vpMap = new Map<number, number>();
       for (const b of visible) {
         for (const lv of b.levels) {
-          const key = Math.round(lv.price / bucketStep);
+          const key = Math.round(lv.price / effectiveStep);
           vpMap.set(key, (vpMap.get(key) ?? 0) + lv.totalVol);
         }
       }
 
-      const vpWidth = 42;
-      const deltaHeight = 36;
+      const showStatsTable = h >= 240 && w >= 420;
+      const statsHeight = showStatsTable ? 76 : 40;
+      const vpWidth = 44;
       const plotW = w - vpWidth - 10;
-      const plotH = h - deltaHeight - 16;
+      const plotH = h - statsHeight - 12;
       const priceToY = (px: number) =>
-        8 + ((maxP - px) / (maxP - minP)) * Math.max(plotH - 16, 40);
+        10 + ((maxP - px) / (maxP - minP)) * Math.max(plotH - 18, 44);
 
-      // Value area band for latest bar.
+      // Composite Value Area band across visible footprint bars
       const last = visible[visible.length - 1];
       const yVAH = priceToY(last.vah);
       const yVAL = priceToY(last.val);
       ctx.fillStyle = p.raised;
-      ctx.fillRect(4, yVAH, plotW, Math.max(yVAL - yVAH, 2));
+      ctx.fillRect(
+        4,
+        Math.min(yVAH, yVAL),
+        plotW,
+        Math.max(Math.abs(yVAL - yVAH), 2),
+      );
 
-      // VPOC line across footprint.
+      // Composite VPOC line
       ctx.strokeStyle = p.violet;
       ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
       ctx.beginPath();
       const yPoc = priceToY(last.vpoc);
       ctx.moveTo(4, yPoc);
       ctx.lineTo(w - 4, yPoc);
       ctx.stroke();
+      ctx.setLineDash([]);
 
-      // Right-edge Volume Profile bars using sub-cent aware bucket step.
+      // Right-edge Volume Profile bars
       let maxVP = 1;
       for (const v of vpMap.values()) maxVP = Math.max(maxVP, v);
       for (const [key, vol] of vpMap.entries()) {
-        const y = priceToY(key * bucketStep);
+        const y = priceToY(key * effectiveStep);
         const bw = (vol / maxVP) * (vpWidth - 6);
         ctx.fillStyle = p.violet;
         ctx.globalAlpha = 0.55;
@@ -134,13 +173,15 @@ export function FootprintCanvas({
       }
       ctx.globalAlpha = 1;
 
-      // Per-bar clusters + Delta bottom strip.
-      const colW = Math.max(plotW / visible.length, 10);
-      const deltaBaseY = h - 18;
+      const colW = Math.max(plotW / visible.length, 14);
+      const showNumericCells = colW >= 54;
+      const deltaBaseY = h - (showStatsTable ? 56 : 18);
+
+      // Horizontal separator above Delta/Stats dock
       ctx.strokeStyle = p.border;
       ctx.beginPath();
-      ctx.moveTo(4, h - deltaHeight);
-      ctx.lineTo(w - 4, h - deltaHeight);
+      ctx.moveTo(4, plotH);
+      ctx.lineTo(w - 4, plotH);
       ctx.stroke();
 
       visible.forEach((b, i) => {
@@ -149,35 +190,140 @@ export function FootprintCanvas({
 
         if (focusedTime !== null && b.time === focusedTime) {
           ctx.strokeStyle = p.violet;
-          ctx.strokeRect(x0 + 1, 4, colW - 2, plotH - 2);
+          ctx.strokeRect(x0 + 1, 4, colW - 2, plotH - 6);
         }
 
-        // Candle body spine.
+        // Stacked imbalance support/resistance zones extended across the rest of plot
+        if (showStackedZones && b.stackedImbalances?.length) {
+          for (const zone of b.stackedImbalances) {
+            const yTop = priceToY(Math.max(zone.startPrice, zone.endPrice));
+            const yBot = priceToY(Math.min(zone.startPrice, zone.endPrice));
+            const zoneH = Math.max(Math.abs(yBot - yTop) + 6, 8);
+            ctx.fillStyle = zone.side === "buy" ? p.cyan : p.coral;
+            ctx.globalAlpha = 0.14;
+            ctx.fillRect(x0 + 2, Math.min(yTop, yBot) - 3, plotW - x0, zoneH);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        // Candle body spine (subtle center wick + body)
         const yO = priceToY(b.open);
         const yC = priceToY(b.close);
         ctx.fillStyle = b.close >= b.open ? p.cyan : p.coral;
+        ctx.globalAlpha = 0.85;
         ctx.fillRect(
           cx - 1.5,
           Math.min(yO, yC),
           3,
           Math.max(Math.abs(yC - yO), 2),
         );
-
-        // Footprint bid (left) / ask (right) clusters.
-        for (const lv of b.levels.slice(-16)) {
-          const y = priceToY(lv.price);
-          const half = Math.max(colW * 0.42, 4);
-          const askW = (lv.askVol / maxLvVol) * half;
-          const bidW = (lv.bidVol / maxLvVol) * half;
-          ctx.fillStyle = p.cyan;
-          ctx.globalAlpha = 0.72;
-          ctx.fillRect(cx + 2, y - 2, askW, 4);
-          ctx.fillStyle = p.coral;
-          ctx.fillRect(cx - 2 - bidW, y - 2, bidW, 4);
-        }
         ctx.globalAlpha = 1;
 
-        // Delta bar bottom strip.
+        const barLevels = b.levels.slice(-18);
+        const cellH = Math.min(
+          13,
+          Math.max(5, Math.floor((plotH - 22) / Math.max(barLevels.length, 6))),
+        );
+
+        for (const lv of barLevels) {
+          const y = priceToY(lv.price);
+          const half = Math.max(colW * 0.43, 5);
+          const isPocRow = Math.abs(lv.price - b.vpoc) <= effectiveStep * 0.35;
+
+          if (displayMode === "delta") {
+            const magW = (Math.abs(lv.delta) / maxLvVol) * (half * 1.7);
+            ctx.fillStyle = lv.delta >= 0 ? p.cyan : p.coral;
+            ctx.globalAlpha = lv.buyImbalance || lv.sellImbalance ? 0.92 : 0.65;
+            ctx.fillRect(
+              cx - magW * 0.5,
+              y - cellH * 0.45,
+              Math.max(magW, 3),
+              cellH * 0.9,
+            );
+          } else {
+            const askW = (lv.askVol / maxLvVol) * half;
+            const bidW = (lv.bidVol / maxLvVol) * half;
+
+            const showBuy =
+              displayMode !== "imbalance" || lv.buyImbalance || isPocRow;
+            const showSell =
+              displayMode !== "imbalance" || lv.sellImbalance || isPocRow;
+
+            if (showBuy && askW > 0) {
+              ctx.fillStyle = p.cyan;
+              ctx.globalAlpha = lv.buyImbalance ? 0.95 : 0.48;
+              ctx.fillRect(
+                cx + 2,
+                y - cellH * 0.42,
+                Math.max(askW, 2),
+                cellH * 0.84,
+              );
+            }
+            if (showSell && bidW > 0) {
+              ctx.fillStyle = p.coral;
+              ctx.globalAlpha = lv.sellImbalance ? 0.95 : 0.48;
+              ctx.fillRect(
+                cx - 2 - Math.max(bidW, 2),
+                y - cellH * 0.42,
+                Math.max(bidW, 2),
+                cellH * 0.84,
+              );
+            }
+          }
+
+          // Per-bar VPOC highlight box
+          if (isPocRow) {
+            ctx.globalAlpha = 0.95;
+            ctx.strokeStyle = p.text;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(
+              cx - half - 1,
+              y - cellH * 0.48,
+              half * 2 + 2,
+              cellH * 0.96,
+            );
+          }
+
+          // Bid x Ask cell text when column is wide enough
+          if (showNumericCells && cellH >= 8) {
+            ctx.globalAlpha = 0.94;
+            ctx.font = "9px ui-monospace, SFMono-Regular, monospace";
+            ctx.textBaseline = "middle";
+            if (displayMode === "delta") {
+              ctx.fillStyle = p.text;
+              ctx.textAlign = "center";
+              const sign = lv.delta > 0 ? "+" : "";
+              ctx.fillText(`${sign}${fmtCell(lv.delta)}`, cx, y);
+            } else {
+              ctx.fillStyle = lv.sellImbalance ? p.text : p.muted;
+              ctx.textAlign = "right";
+              ctx.fillText(fmtCell(lv.bidVol), cx - 3, y);
+              ctx.fillStyle = lv.buyImbalance ? p.text : p.muted;
+              ctx.textAlign = "left";
+              ctx.fillText(fmtCell(lv.askVol), cx + 3, y);
+            }
+          }
+        }
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.globalAlpha = 1;
+
+        // Unfinished auction markers at top/bottom bar extremes
+        if (b.unfinishedHigh) {
+          ctx.fillStyle = p.violet;
+          ctx.fillRect(cx - 5, Math.max(4, priceToY(b.high) - 4), 10, 2.5);
+        }
+        if (b.unfinishedLow) {
+          ctx.fillStyle = p.violet;
+          ctx.fillRect(
+            cx - 5,
+            Math.min(plotH - 4, priceToY(b.low) + 2),
+            10,
+            2.5,
+          );
+        }
+
+        // Delta bar bottom strip
         const dh = (Math.abs(b.delta) / maxDelta) * 14;
         ctx.fillStyle = b.delta >= 0 ? p.cyan : p.coral;
         if (b.delta >= 0) {
@@ -195,9 +341,26 @@ export function FootprintCanvas({
             Math.max(dh, 2),
           );
         }
-      });
 
-      // CVD overlay line across delta strip.
+        // Compact Delta / MaxΔ / MinΔ / Vol stats table
+        if (showStatsTable) {
+          ctx.font = "9px ui-monospace, SFMono-Regular, monospace";
+          ctx.textAlign = "center";
+          ctx.fillStyle = b.delta >= 0 ? p.cyan : p.coral;
+          const dLabel = `${b.delta >= 0 ? "+" : ""}${formatCompactVolume(b.delta)}`;
+          ctx.fillText(dLabel, cx, h - 28);
+          ctx.fillStyle = p.muted;
+          ctx.fillText(
+            `${formatCompactVolume(b.maxDelta ?? Math.max(0, b.delta))}/${formatCompactVolume(b.minDelta ?? Math.min(0, b.delta))}`,
+            cx,
+            h - 16,
+          );
+          ctx.fillText(formatCompactVolume(b.volume), cx, h - 5);
+        }
+      });
+      ctx.textAlign = "left";
+
+      // CVD overlay line across delta strip
       let minCvd = Infinity;
       let maxCvd = -Infinity;
       for (const b of visible) {
@@ -211,7 +374,7 @@ export function FootprintCanvas({
         visible.forEach((b, i) => {
           const x = 4 + (i + 0.5) * colW;
           const y =
-            deltaBaseY - ((b.cvd - minCvd) / (maxCvd - minCvd) - 0.5) * 24;
+            deltaBaseY - ((b.cvd - minCvd) / (maxCvd - minCvd) - 0.5) * 22;
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         });
@@ -231,7 +394,15 @@ export function FootprintCanvas({
       ro.disconnect();
       mo.disconnect();
     };
-  }, [bars, stepSize, focusedTime, t]);
+  }, [
+    processedBars,
+    stepSize,
+    tickMult,
+    displayMode,
+    showStackedZones,
+    focusedTime,
+    t,
+  ]);
 
   return (
     <div className="trade-canvas-box">

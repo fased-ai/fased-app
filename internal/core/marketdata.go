@@ -350,7 +350,16 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		fp, err := svc.GetFootprint(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval"), stepSize, limit)
+		tickMult := 1
+		if rawMult := strings.TrimSpace(q.Get("tickMult")); rawMult != "" {
+			if m, mErr := queryPositiveInt(rawMult, 1, 10); mErr != nil {
+				writeError(w, 400, mErr.Error())
+				return
+			} else {
+				tickMult = m
+			}
+		}
+		fp, err := svc.GetFootprintWithTickMult(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -589,10 +598,12 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 }
 
 // SolanaSwapMarker represents one historical buy/sell swap event for a chart mint derived
-// strictly from local Custody V2 SQLite ledger records (zero Solana RPC credits).
+// strictly from local Custody V2 SQLite ledger records and cached Watchlist alerts (zero Solana RPC credits).
 type SolanaSwapMarker struct {
 	Time        int64   `json:"time"`
-	Side        string  `json:"side"` // buy | sell
+	Side        string  `json:"side"`               // buy | sell
+	Category    string  `json:"category,omitempty"` // user | watchlist | whale | dev
+	Label       string  `json:"label,omitempty"`
 	PriceUSD    float64 `json:"priceUsd"`
 	AmountToken float64 `json:"amountToken"`
 	ValueUSD    float64 `json:"valueUsd"`
@@ -628,8 +639,10 @@ func (s *Store) buildSolanaSwapMarkers(ctx context.Context, walletID, mintRaw st
 	if s.providerFixture {
 		nowSec := s.now().UTC().Unix()
 		markers := []SolanaSwapMarker{
-			{Time: nowSec - 7200, Side: "buy", PriceUSD: 1.20, AmountToken: 100, ValueUSD: 120.0, TxSignature: "fixture-buy-1", WalletID: wid, Source: "custody-v2"},
-			{Time: nowSec - 1800, Side: "sell", PriceUSD: 1.50, AmountToken: 40, ValueUSD: 60.0, TxSignature: "fixture-sell-1", WalletID: wid, Source: "custody-v2"},
+			{Time: nowSec - 7200, Side: "buy", Category: "user", Label: "You", PriceUSD: 1.20, AmountToken: 100, ValueUSD: 120.0, TxSignature: "fixture-buy-1", WalletID: wid, Source: "custody-v2"},
+			{Time: nowSec - 4500, Side: "buy", Category: "whale", Label: "Whale", PriceUSD: 1.32, AmountToken: 5000, ValueUSD: 6600.0, TxSignature: "fixture-whale-1", Source: "watchlist"},
+			{Time: nowSec - 2700, Side: "sell", Category: "dev", Label: "Dev", PriceUSD: 1.48, AmountToken: 2200, ValueUSD: 3256.0, TxSignature: "fixture-dev-1", Source: "watchlist"},
+			{Time: nowSec - 1800, Side: "sell", Category: "user", Label: "You", PriceUSD: 1.50, AmountToken: 40, ValueUSD: 60.0, TxSignature: "fixture-sell-1", WalletID: wid, Source: "custody-v2"},
 		}
 		out.Markers = markers
 		out.Count = len(markers)
@@ -640,50 +653,114 @@ func (s *Store) buildSolanaSwapMarkers(ctx context.Context, walletID, mintRaw st
 		out.RealizedPnLUSD = 12.0
 		return out, nil
 	}
-	if wid == "" {
-		return out, nil
+	res := SolanaSwapMarkersResponse{
+		Mint:     canonMint,
+		WalletID: wid,
+		Markers:  []SolanaSwapMarker{},
 	}
-	cs, csErr := s.custodyBackend()
-	if csErr != nil || cs == nil {
-		return out, nil
-	}
-	var walletIDs []string
-	if strings.EqualFold(wid, "all") {
-		wallets, wErr := cs.ListWallets(ctx)
-		if wErr != nil {
-			return SolanaSwapMarkersResponse{}, wErr
-		}
-		for _, w := range wallets {
-			if w.Custody == custody.CustodyNativeSigner && w.Role != custody.RoleWatch && !w.Policy.Archived {
-				walletIDs = append(walletIDs, w.ID)
+	if wid != "" {
+		if cs, csErr := s.custodyBackend(); csErr == nil && cs != nil {
+			var walletIDs []string
+			if strings.EqualFold(wid, "all") {
+				if wallets, wErr := cs.ListWallets(ctx); wErr == nil {
+					for _, w := range wallets {
+						if w.Custody == custody.CustodyNativeSigner && w.Role != custody.RoleWatch && !w.Policy.Archived {
+							walletIDs = append(walletIDs, w.ID)
+						}
+					}
+				}
+			} else {
+				walletIDs = []string{wid}
+			}
+			if len(walletIDs) > 0 {
+				var decimals uint8 = 6
+				if canonMint == onchain.SOL {
+					decimals = 9
+				}
+				if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+					if metas := eng.LookupMints(ctx, []string{canonMint}, nil); metas[canonMint].Decimals > 0 {
+						decimals = metas[canonMint].Decimals
+					}
+				}
+				ledger := make([]custody.LedgerEntry, 0, 32)
+				for _, targetID := range walletIDs {
+					entries, lErr := cs.ListLedgerEntries(ctx, targetID, 500, 0, "")
+					if lErr != nil {
+						continue
+					}
+					ledger = append(ledger, entries...)
+				}
+				res = computeSolanaMarkersFromLedger(canonMint, wid, decimals, ledger, limit)
 			}
 		}
-	} else {
-		walletIDs = []string{wid}
-	}
-	if len(walletIDs) == 0 {
-		return out, nil
 	}
 
-	var decimals uint8 = 6
-	if canonMint == onchain.SOL {
-		decimals = 9
-	}
-	if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
-		if metas := eng.LookupMints(ctx, []string{canonMint}, nil); metas[canonMint].Decimals > 0 {
-			decimals = metas[canonMint].Decimals
+	// Enrich with zero-RPC local watchlist / whale / dev cached activity markers.
+	s.watchMu.Lock()
+	watched, wErr := s.loadWatchedWalletsLocked()
+	s.watchMu.Unlock()
+	if wErr == nil {
+		for _, ww := range watched {
+			if !strings.EqualFold(strings.TrimSpace(ww.Chain), "solana") || ww.LastCheckedAt <= 0 {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(ww.Address), canonMint) &&
+				!strings.Contains(strings.ToLower(ww.LastEventSummary), strings.ToLower(canonMint)) {
+				continue
+			}
+			cat := classifyWatchedMarkerCategory(ww)
+			side := "buy"
+			lowerSum := strings.ToLower(ww.LastEventSummary)
+			if strings.Contains(lowerSum, "sell") || strings.Contains(lowerSum, "out") || strings.Contains(lowerSum, "dump") {
+				side = "sell"
+			}
+			lbl := strings.TrimSpace(ww.Label)
+			if lbl == "" {
+				lbl = cat
+			}
+			ts := ww.LastCheckedAt
+			if ts > 1e12 {
+				ts /= 1000
+			}
+			res.Markers = append(res.Markers, SolanaSwapMarker{
+				Time:        ts,
+				Side:        side,
+				Category:    cat,
+				Label:       lbl,
+				PriceUSD:    ww.PriceUSD,
+				TxSignature: ww.LastTxHash,
+				Source:      "watchlist",
+			})
 		}
-	}
-	ledger := make([]custody.LedgerEntry, 0, 32)
-	for _, targetID := range walletIDs {
-		entries, lErr := cs.ListLedgerEntries(ctx, targetID, 500, 0, "")
-		if lErr != nil {
-			continue
+		sort.SliceStable(res.Markers, func(i, j int) bool {
+			return res.Markers[i].Time < res.Markers[j].Time
+		})
+		if limit > 0 && len(res.Markers) > limit {
+			res.Markers = res.Markers[len(res.Markers)-limit:]
 		}
-		ledger = append(ledger, entries...)
+		res.Count = len(res.Markers)
 	}
-	res := computeSolanaMarkersFromLedger(canonMint, wid, decimals, ledger, limit)
 	return res, nil
+}
+
+func classifyWatchedMarkerCategory(w WatchedWallet) string {
+	for _, tg := range w.Tags {
+		low := strings.ToLower(strings.TrimSpace(tg))
+		if strings.Contains(low, "dev") || strings.Contains(low, "deployer") || strings.Contains(low, "team") {
+			return "dev"
+		}
+		if strings.Contains(low, "whale") || strings.Contains(low, "smart") {
+			return "whale"
+		}
+	}
+	lowLbl := strings.ToLower(strings.TrimSpace(w.Label))
+	if strings.Contains(lowLbl, "dev") || strings.Contains(lowLbl, "deployer") {
+		return "dev"
+	}
+	if strings.Contains(lowLbl, "whale") {
+		return "whale"
+	}
+	return "watchlist"
 }
 
 func computeSolanaMarkersFromLedger(canonMint, walletID string, decimals uint8, ledger []custody.LedgerEntry, limit int) SolanaSwapMarkersResponse {
@@ -734,6 +811,8 @@ func computeSolanaMarkersFromLedger(canonMint, walletID string, decimals uint8, 
 		markers = append(markers, SolanaSwapMarker{
 			Time:        ts,
 			Side:        side,
+			Category:    "user",
+			Label:       "You",
 			PriceUSD:    px,
 			AmountToken: qty,
 			ValueUSD:    e.EstimatedUSD,

@@ -169,4 +169,14 @@ func TestCrossExchangeAggregatorGeoBlockAndOverlays(t *testing.T) {
 			t.Fatalf("QueryMarketPoints(%s) failed: count=%d err=%v", ds, pts.Count, pErr)
 		}
 	}
+
+	// Verify Spot vs Perp CVD fields on fixture composite and recorded trade merge inside GetFootprintWithTickMult.
+	fixComp, err := fixSvc.GetCrossExchangeComposite(ctx, "BTC", 3600)
+	if err != nil || fixComp.SpotCVDUSD == 0 || fixComp.PerpCVDUSD == 0 || len(fixComp.History) == 0 || fixComp.History[0].SpotCVDUSD == 0 {
+		t.Fatalf("expected populated Spot/Perp CVD in fixture composite: %+v err=%v", fixComp, err)
+	}
+	fpSeries, err := fixSvc.GetFootprintWithTickMult(ctx, VenueHyperliquid, "BTC", "15m", 0, 2, 12)
+	if err != nil || len(fpSeries.Bars) == 0 || fpSeries.StepSize <= 0 {
+		t.Fatalf("GetFootprintWithTickMult failed: %v", err)
+	}
 }
