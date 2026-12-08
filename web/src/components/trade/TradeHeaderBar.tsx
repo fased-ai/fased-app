@@ -2,23 +2,35 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   CandlestickChart,
+  Check,
   ChevronDown,
+  Copy,
   Droplets,
   Radio,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Zap,
 } from "../../icons";
 import {
+  formatCompactMarketCap,
   formatCompactVolume,
+  formatHyperliquidDisplayPair,
+  formatHyperliquidFunding8h,
   formatMarketPrice,
+  isReferenceOnlyVenue,
   venueDisplayName,
   type ChartTileConfig,
   type CustomFeedSummary,
   type Instrument,
 } from "../../market-data";
-import { BASE58_MINT_RE, type WalletBalanceResult } from "../../wallets";
+import {
+  BASE58_MINT_RE,
+  type SolanaTokenMeta,
+  type WalletBalanceResult,
+} from "../../wallets";
+import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 
@@ -96,10 +108,13 @@ export function TradeHeaderBar({
   subTab,
   activeTile,
   activeInstrument = null,
+  activeSolanaMeta = null,
   enabledExchanges = [],
   hlInstruments = [],
   solanaBalance = null,
   customFeeds = [],
+  showReferenceFeeds = false,
+  onToggleReferenceFeeds,
   feedsActive,
   feedsBusy,
   workspaceMenu,
@@ -115,10 +130,13 @@ export function TradeHeaderBar({
   subTab: TradeSubTab;
   activeTile?: ChartTileConfig;
   activeInstrument?: Instrument | null;
+  activeSolanaMeta?: SolanaTokenMeta | null;
   enabledExchanges?: string[];
   hlInstruments?: Instrument[];
   solanaBalance?: WalletBalanceResult | null;
   customFeeds?: CustomFeedSummary[];
+  showReferenceFeeds?: boolean;
+  onToggleReferenceFeeds?: (show: boolean) => void;
   feedsActive: boolean;
   feedsBusy: boolean;
   workspaceMenu?: ReactNode;
@@ -136,6 +154,7 @@ export function TradeHeaderBar({
   onToggleKill: (active: boolean) => void;
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
+  const [mintCopied, setMintCopied] = useState(false);
   const marketPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -156,9 +175,20 @@ export function TradeHeaderBar({
     };
   }, [marketPickerOpen]);
 
-  const changePct = activeInstrument?.change24hPct;
+  const normVenue = activeTile?.venue.trim().toLowerCase() || "";
+  const isHl = normVenue === "hyperliquid";
+  const isSol = normVenue === "solana";
+  const changePct = isSol
+    ? (activeSolanaMeta?.change24hPct ?? undefined)
+    : activeInstrument?.change24hPct;
   const vol24h = activeInstrument?.volume24hUsd;
-  const funding = activeInstrument?.fundingRate;
+  const funding8hText = isHl
+    ? formatHyperliquidFunding8h(activeInstrument)
+    : "—";
+  const oiUsd = activeInstrument?.openInterestUsd;
+  const displayPrice = isSol
+    ? activeSolanaMeta?.priceUsd
+    : activeInstrument?.markPrice;
   const activeTabTitle =
     subTab === "indicators"
       ? t("Indicators")
@@ -193,15 +223,51 @@ export function TradeHeaderBar({
                   className={feedsActive ? "wt-dot-ok" : "wt-dot-muted"}
                   aria-hidden="true"
                 />
+                {isSol && activeTile && (
+                  <TokenAvatar
+                    mint={activeTile.symbol}
+                    symbol={
+                      activeSolanaMeta?.symbol ||
+                      activeTile.label ||
+                      activeTile.symbol
+                    }
+                    logoUri={activeSolanaMeta?.logoUri}
+                    size={20}
+                  />
+                )}
                 <strong>
-                  {activeTile.label ||
-                    (activeTile.venue.trim().toLowerCase() === "solana" &&
-                    BASE58_MINT_RE.test(activeTile.symbol)
-                      ? shortAddress(activeTile.symbol)
-                      : activeTile.symbol)}
+                  {isHl
+                    ? formatHyperliquidDisplayPair(
+                        activeInstrument ||
+                          activeTile.label ||
+                          activeTile.symbol,
+                      )
+                    : isSol
+                      ? activeSolanaMeta?.symbol ||
+                        activeTile.label ||
+                        (BASE58_MINT_RE.test(activeTile.symbol)
+                          ? shortAddress(activeTile.symbol)
+                          : activeTile.symbol)
+                      : activeTile.label || activeTile.symbol}
                 </strong>
+                {isHl &&
+                  activeInstrument?.dex &&
+                  !activeInstrument.isOutcome && (
+                    <span className="trd-hl-dex-pill mono">
+                      {activeInstrument.dex}
+                    </span>
+                  )}
+                {isSol && activeSolanaMeta?.verified && (
+                  <ShieldCheck
+                    size={13}
+                    className="wt-pos"
+                    aria-label={t("Verified")}
+                  />
+                )}
                 <span className="wt-venue-tag">
-                  {venueDisplayName(activeTile.venue)}
+                  {isReferenceOnlyVenue(activeTile.venue)
+                    ? `${venueDisplayName(activeTile.venue)} · ${t("Ref")}`
+                    : venueDisplayName(activeTile.venue)}
                 </span>
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
@@ -213,6 +279,8 @@ export function TradeHeaderBar({
                   hlInstruments={hlInstruments}
                   solanaBalance={solanaBalance}
                   customFeeds={customFeeds}
+                  showReferenceFeeds={showReferenceFeeds}
+                  onToggleReferenceFeeds={onToggleReferenceFeeds}
                   onSelect={(sel) => {
                     void onSelectMarket?.(sel);
                   }}
@@ -221,9 +289,11 @@ export function TradeHeaderBar({
               )}
             </div>
 
-            {activeInstrument?.markPrice ? (
+            {displayPrice ? (
               <strong className="trd-ms-price mono">
-                {formatMarketPrice(activeInstrument.markPrice)}
+                {isSol
+                  ? `$${formatMarketPrice(displayPrice)}`
+                  : formatMarketPrice(displayPrice)}
               </strong>
             ) : null}
             {typeof changePct === "number" && Number.isFinite(changePct) && (
@@ -234,20 +304,79 @@ export function TradeHeaderBar({
                 {changePct.toFixed(2)}%
               </span>
             )}
-            {typeof vol24h === "number" && vol24h > 0 && (
+            {isHl && typeof vol24h === "number" && vol24h > 0 && (
               <span className="trd-ms-stat mono">
                 <span className="trd-ms-stat-lbl">{t("Vol")}</span>{" "}
-                <b>{formatCompactVolume(vol24h)}</b>
+                <b>${formatCompactVolume(vol24h)}</b>
               </span>
             )}
-            {typeof funding === "number" &&
-              Number.isFinite(funding) &&
-              !activeInstrument?.isSpot && (
-                <span className="trd-ms-stat mono">
-                  <span className="trd-ms-stat-lbl">{t("Funding")}</span>{" "}
-                  <b>{(funding * 100).toFixed(4)}%</b>
-                </span>
+            {isHl &&
+              activeInstrument &&
+              !activeInstrument.isSpot &&
+              !activeInstrument.isOutcome && (
+                <>
+                  <span
+                    className="trd-ms-stat mono"
+                    data-testid="trade-hl-funding-stat"
+                  >
+                    <span className="trd-ms-stat-lbl">{t("8h Funding")}</span>{" "}
+                    <b>{funding8hText}</b>
+                  </span>
+                  {typeof oiUsd === "number" && oiUsd > 0 && (
+                    <span
+                      className="trd-ms-stat mono"
+                      data-testid="trade-hl-oi-stat"
+                    >
+                      <span className="trd-ms-stat-lbl">{t("OI")}</span>{" "}
+                      <b>${formatCompactVolume(oiUsd)}</b>
+                    </span>
+                  )}
+                </>
               )}
+            {isSol && (
+              <>
+                {typeof activeSolanaMeta?.marketCapUsd === "number" &&
+                  activeSolanaMeta.marketCapUsd > 0 && (
+                    <span className="trd-ms-stat mono">
+                      <span className="trd-ms-stat-lbl">{t("MCap")}</span>{" "}
+                      <b>
+                        {formatCompactMarketCap(activeSolanaMeta.marketCapUsd)}
+                      </b>
+                    </span>
+                  )}
+                {typeof activeSolanaMeta?.liquidityUsd === "number" &&
+                  activeSolanaMeta.liquidityUsd > 0 && (
+                    <span className="trd-ms-stat mono">
+                      <span className="trd-ms-stat-lbl">{t("Liq")}</span>{" "}
+                      <b>
+                        {formatCompactMarketCap(activeSolanaMeta.liquidityUsd)}
+                      </b>
+                    </span>
+                  )}
+                {BASE58_MINT_RE.test(activeTile.symbol) && (
+                  <button
+                    type="button"
+                    className="trd-sol-mint-copy mono"
+                    data-testid="trade-sol-mint-copy"
+                    aria-label={t("Copy mint address")}
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(activeTile.symbol)
+                        .catch(() => {});
+                      setMintCopied(true);
+                      window.setTimeout(() => setMintCopied(false), 1200);
+                    }}
+                  >
+                    <span>{shortAddress(activeTile.symbol)}</span>
+                    {mintCopied ? (
+                      <Check size={11} aria-hidden="true" />
+                    ) : (
+                      <Copy size={11} aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+              </>
+            )}
           </div>
         ) : (
           <span className="trd-subview-heading">{activeTabTitle}</span>

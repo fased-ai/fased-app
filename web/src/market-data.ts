@@ -66,6 +66,12 @@ export type Instrument = {
   assetIndex?: number;
   isSpot?: boolean;
   onlyIsolated?: boolean;
+  dex?: string;
+  category?: string;
+  isHip3?: boolean;
+  isOutcome?: boolean;
+  strict?: boolean;
+  funding8hRate?: number;
   updatedAt: number;
 };
 
@@ -644,6 +650,7 @@ export type TradeWorkspaceConfig = {
   showWatchlist: boolean;
   showOrderflow: boolean;
   orderflowTab: OrderflowTab;
+  showReferenceFeeds?: boolean;
   freeform?: boolean;
   freeformLayout?: Record<string, unknown> | null;
   tiles: ChartTileConfig[];
@@ -906,6 +913,50 @@ export function venueDisplayName(venue: string): string {
   }
 }
 
+export function formatHyperliquidDisplayPair(
+  instOrSymbol: Instrument | string,
+): string {
+  if (typeof instOrSymbol !== "string") {
+    if (instOrSymbol.isOutcome) return instOrSymbol.symbol;
+    if (instOrSymbol.isSpot) {
+      return instOrSymbol.symbol.includes("/")
+        ? instOrSymbol.symbol
+        : `${instOrSymbol.base}/${instOrSymbol.quote || "USDC"}`;
+    }
+    const rawBase =
+      instOrSymbol.base ||
+      (instOrSymbol.symbol.includes(":")
+        ? instOrSymbol.symbol.split(":", 2)[1]
+        : instOrSymbol.symbol);
+    return `${rawBase}-${instOrSymbol.quote || "USDC"}`;
+  }
+  const clean = instOrSymbol.trim();
+  if (!clean) return "BTC-USDC";
+  if (clean.includes("/") || clean.startsWith("#") || clean.endsWith("-USDC")) {
+    return clean;
+  }
+  const base = clean.includes(":")
+    ? clean.split(":", 2)[1]
+    : clean.replace(/-PERP$/i, "");
+  return `${base}-USDC`;
+}
+
+export function formatHyperliquidFunding8h(
+  inst: Instrument | null | undefined,
+): string {
+  if (!inst || inst.isSpot || inst.isOutcome) return "—";
+  const rate8h =
+    typeof inst.funding8hRate === "number" &&
+    Number.isFinite(inst.funding8hRate)
+      ? inst.funding8hRate
+      : typeof inst.fundingRate === "number" &&
+          Number.isFinite(inst.fundingRate)
+        ? inst.fundingRate * 8
+        : null;
+  if (rate8h === null) return "—";
+  return `${(rate8h * 100).toFixed(4)}%`;
+}
+
 export function defaultTradeWorkspaceConfig(): TradeWorkspaceConfig {
   return {
     version: 1,
@@ -916,6 +967,7 @@ export function defaultTradeWorkspaceConfig(): TradeWorkspaceConfig {
     showWatchlist: true,
     showOrderflow: true,
     orderflowTab: "footprint",
+    showReferenceFeeds: false,
     tiles: [0, 1, 2, 3].map(createTile),
     drawingsBySymbol: {},
     paperOrdersBySymbol: {},
@@ -1126,6 +1178,7 @@ export function parseTradeWorkspaceConfig(
       showWatchlist: v.showWatchlist !== false,
       showOrderflow: v.showOrderflow !== false,
       orderflowTab,
+      showReferenceFeeds: Boolean(v.showReferenceFeeds),
       ...(v.freeform ? { freeform: true } : {}),
       ...(freeformLayout ? { freeformLayout } : {}),
       tiles: padded,

@@ -112,7 +112,7 @@ export function VenueAccountsPanel({
   const [adding, setAdding] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [name, setName] = useState("");
-  const network = "mainnet";
+  const [network, setNetwork] = useState<"mainnet" | "testnet">("mainnet");
   const [mainAddress, setMainAddress] = useState("");
   const [agentAddress, setAgentAddress] = useState("");
   const [agentPrivateKey, setAgentPrivateKey] = useState("");
@@ -1768,10 +1768,46 @@ export function VenueAccountsPanel({
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Hyperliquid Perps"
+                placeholder={
+                  network === "testnet"
+                    ? "Hyperliquid Testnet"
+                    : "Hyperliquid Perps"
+                }
                 required
               />
             </label>
+            <div className="wt-field">
+              <span>{t("Network")}</span>
+              <div className="wt-seg" role="group" aria-label={t("Network")}>
+                <button
+                  type="button"
+                  data-testid="hl-network-mainnet"
+                  aria-pressed={network === "mainnet"}
+                  onClick={() => setNetwork("mainnet")}
+                >
+                  {t("Mainnet")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="hl-network-testnet"
+                  aria-pressed={network === "testnet"}
+                  onClick={() => setNetwork("testnet")}
+                >
+                  {t("Testnet")}
+                </button>
+              </div>
+              {network === "testnet" && (
+                <a
+                  href="https://app.hyperliquid-testnet.xyz/drip"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="f-muted"
+                  data-testid="hl-testnet-faucet-link"
+                >
+                  {t("Testnet faucet (claim free USDC)")}
+                </a>
+              )}
+            </div>
             <div className="wt-wform-row2">
               <label className="wt-field">
                 <span>{t("Main 0x address")}</span>

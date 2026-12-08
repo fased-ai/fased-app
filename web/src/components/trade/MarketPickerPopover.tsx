@@ -4,6 +4,8 @@ import { ShieldCheck } from "../../icons";
 import {
   formatCompactMarketCap,
   formatCompactVolume,
+  formatHyperliquidDisplayPair,
+  formatHyperliquidFunding8h,
   formatMarketPrice,
   isReferenceOnlyVenue,
   venueDisplayName,
@@ -60,19 +62,52 @@ export function resolveHyperliquidSymbolInput(
       venue: "hyperliquid",
       symbol: matched.symbol,
       coinId: matched.coinId || matched.symbol,
-      label: matched.symbol,
+      label: formatHyperliquidDisplayPair(matched),
     };
   }
   const sym = /^k[A-Za-z0-9]+$/.test(clean)
     ? `k${clean.slice(1).toUpperCase()}`
-    : clean.toUpperCase();
+    : clean.includes(":") || clean.startsWith("#")
+      ? clean
+      : clean.toUpperCase().replace(/-USDC$/i, "");
   return {
     venue: "hyperliquid",
     symbol: sym,
     coinId: sym,
-    label: sym,
+    label: formatHyperliquidDisplayPair(sym),
   };
 }
+
+type HlTab =
+  | "all"
+  | "perp"
+  | "spot"
+  | "outcome"
+  | "crypto"
+  | "tradfi"
+  | "hip3"
+  | "hip4"
+  | "trending";
+
+type HlSortCol =
+  | "symbol"
+  | "markPrice"
+  | "change24hPct"
+  | "funding8h"
+  | "volume24hUsd"
+  | "openInterestUsd";
+
+const HL_TABS: ReadonlyArray<{ id: HlTab; label: string; testId: string }> = [
+  { id: "all", label: "All", testId: "hl-tab-all" },
+  { id: "perp", label: "Perps", testId: "hl-tab-perp" },
+  { id: "spot", label: "Spot", testId: "hl-tab-spot" },
+  { id: "outcome", label: "Outcome", testId: "hl-tab-outcome" },
+  { id: "crypto", label: "Crypto", testId: "hl-tab-crypto" },
+  { id: "tradfi", label: "Tradfi", testId: "hl-tab-tradfi" },
+  { id: "hip3", label: "HIP-3", testId: "hl-tab-hip3" },
+  { id: "hip4", label: "HIP-4", testId: "hl-tab-hip4" },
+  { id: "trending", label: "Trending", testId: "hl-tab-trending" },
+];
 
 export function MarketPickerPopover({
   venues,
@@ -81,6 +116,8 @@ export function MarketPickerPopover({
   hlInstruments = [],
   solanaBalance,
   customFeeds = [],
+  showReferenceFeeds = false,
+  onToggleReferenceFeeds,
   onSelect,
   onClose,
 }: {
@@ -90,19 +127,41 @@ export function MarketPickerPopover({
   hlInstruments?: Instrument[];
   solanaBalance?: WalletBalanceResult | null;
   customFeeds?: CustomFeedSummary[];
+  showReferenceFeeds?: boolean;
+  onToggleReferenceFeeds?: (show: boolean) => void;
   onSelect: (sel: MarketSelection) => void;
   onClose: () => void;
 }) {
   const { t } = useUI();
   const core = useCore();
   const normActiveVenue = activeVenue.trim().toLowerCase();
+  const [localRefVisible, setLocalRefVisible] = useState(
+    Boolean(showReferenceFeeds || isReferenceOnlyVenue(normActiveVenue)),
+  );
+  const refVisible = Boolean(showReferenceFeeds || localRefVisible);
+  const visibleVenues = useMemo(() => {
+    const primary = venues.filter((v) => !isReferenceOnlyVenue(v));
+    const refs = venues.filter((v) => isReferenceOnlyVenue(v));
+    if (refVisible) return [...primary, ...refs];
+    if (
+      isReferenceOnlyVenue(normActiveVenue) &&
+      refs.includes(normActiveVenue)
+    ) {
+      return [...primary, normActiveVenue];
+    }
+    return primary;
+  }, [normActiveVenue, refVisible, venues]);
   const [draftVenue, setDraftVenue] = useState<string>(() =>
     venues.includes(normActiveVenue)
       ? normActiveVenue
       : (venues[0] ?? "hyperliquid"),
   );
   const [query, setQuery] = useState("");
-  const [hlFilter, setHlFilter] = useState<"all" | "perp" | "spot">("all");
+  const [hlTab, setHlTab] = useState<HlTab>("all");
+  const [hlStrict, setHlStrict] = useState<"strict" | "all">("strict");
+  const [hlSort, setHlSort] = useState<{ col: HlSortCol; dir: "asc" | "desc" }>(
+    { col: "volume24hUsd", dir: "desc" },
+  );
   const [solanaResults, setSolanaResults] = useState<SolanaTokenMeta[]>([]);
   const [solanaLookupMeta, setSolanaLookupMeta] =
     useState<SolanaTokenMeta | null>(null);
@@ -169,19 +228,92 @@ export function MarketPickerPopover({
 
   const filteredHl = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return hlInstruments
-      .filter((it) => {
-        if (hlFilter === "perp" && it.isSpot) return false;
-        if (hlFilter === "spot" && !it.isSpot) return false;
-        if (!q) return true;
-        return (
-          it.symbol.toLowerCase().includes(q) ||
-          it.base.toLowerCase().includes(q) ||
-          (it.coinId ? it.coinId.toLowerCase().includes(q) : false)
+    const list = hlInstruments.filter((it) => {
+      const isStrict = it.strict ?? !it.isOutcome;
+      if (
+        hlStrict === "strict" &&
+        !isStrict &&
+        hlTab !== "outcome" &&
+        hlTab !== "hip4" &&
+        !q
+      ) {
+        return false;
+      }
+      switch (hlTab) {
+        case "perp":
+          if (it.isSpot || it.isOutcome) return false;
+          break;
+        case "spot":
+          if (!it.isSpot) return false;
+          break;
+        case "outcome":
+        case "hip4":
+          if (!it.isOutcome) return false;
+          break;
+        case "crypto":
+          if (it.isOutcome || (it.category ?? "crypto") !== "crypto") {
+            return false;
+          }
+          break;
+        case "tradfi":
+          if (it.category !== "tradfi") return false;
+          break;
+        case "hip3":
+          if (!it.isHip3) return false;
+          break;
+        case "trending":
+          if (it.isOutcome) return false;
+          break;
+        case "all":
+        default:
+          break;
+      }
+      if (!q) return true;
+      const disp = formatHyperliquidDisplayPair(it).toLowerCase();
+      return (
+        it.symbol.toLowerCase().includes(q) ||
+        disp.includes(q) ||
+        it.base.toLowerCase().includes(q) ||
+        (it.dex ? it.dex.toLowerCase().includes(q) : false) ||
+        (it.coinId ? it.coinId.toLowerCase().includes(q) : false)
+      );
+    });
+    const sorted = [...list].sort((a, b) => {
+      if (hlTab === "trending" && hlSort.col === "volume24hUsd") {
+        const av =
+          Math.abs(a.change24hPct ?? 0) *
+          Math.log10((a.volume24hUsd ?? 1) + 10);
+        const bv =
+          Math.abs(b.change24hPct ?? 0) *
+          Math.log10((b.volume24hUsd ?? 1) + 10);
+        return bv - av;
+      }
+      let cmp = 0;
+      if (hlSort.col === "symbol") {
+        cmp = formatHyperliquidDisplayPair(a).localeCompare(
+          formatHyperliquidDisplayPair(b),
         );
-      })
-      .slice(0, 60);
-  }, [hlFilter, hlInstruments, query]);
+      } else if (hlSort.col === "funding8h") {
+        const af = a.funding8hRate ?? (a.fundingRate ?? 0) * 8;
+        const bf = b.funding8hRate ?? (b.fundingRate ?? 0) * 8;
+        cmp = af - bf;
+      } else {
+        const av = Number(a[hlSort.col] ?? 0);
+        const bv = Number(b[hlSort.col] ?? 0);
+        cmp = av - bv;
+      }
+      return hlSort.dir === "asc" ? cmp : -cmp;
+    });
+    return sorted.slice(0, 120);
+  }, [hlInstruments, hlSort, hlStrict, hlTab, query]);
+
+  function toggleHlSort(col: HlSortCol) {
+    setHlSort((prev) =>
+      prev.col === col
+        ? { col, dir: prev.dir === "desc" ? "asc" : "desc" }
+        : { col, dir: col === "symbol" ? "asc" : "desc" },
+    );
+  }
 
   const solRows: SolanaListRow[] = useMemo(() => {
     const q = query.trim();
@@ -267,7 +399,7 @@ export function MarketPickerPopover({
           venue: "hyperliquid",
           symbol: first.symbol,
           coinId: first.coinId || first.symbol,
-          label: first.symbol,
+          label: formatHyperliquidDisplayPair(first),
         });
         onClose();
       }
@@ -305,13 +437,19 @@ export function MarketPickerPopover({
 
   return (
     <form
-      className="trade-tile-popover trd-market-popover trd-market-picker"
+      className={`trade-tile-popover trd-market-popover trd-market-picker ${
+        draftVenue === "hyperliquid" ? "is-hl-wide" : ""
+      }`}
       data-testid="market-picker-popover"
       onSubmit={handleSubmit}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="trd-chip-row" role="group" aria-label={t("Venue")}>
-        {venues.map((v) => (
+      <div
+        className="trd-chip-row trd-venue-chip-row"
+        role="group"
+        aria-label={t("Venue")}
+      >
+        {visibleVenues.map((v) => (
           <button
             key={v}
             type="button"
@@ -325,31 +463,20 @@ export function MarketPickerPopover({
             {venueDisplayName(v)}
           </button>
         ))}
-      </div>
-
-      {draftVenue === "hyperliquid" && (
-        <div
-          className="trd-chip-row"
-          role="group"
-          aria-label={t("Market type")}
+        <button
+          type="button"
+          className={`trd-chip trd-ref-feeds-toggle ${refVisible ? "is-selected" : ""}`}
+          data-testid="market-picker-ref-toggle"
+          aria-pressed={refVisible}
+          onClick={() => {
+            const next = !refVisible;
+            setLocalRefVisible(next);
+            onToggleReferenceFeeds?.(next);
+          }}
         >
-          {(["all", "perp", "spot"] as const).map((kind) => (
-            <button
-              key={kind}
-              type="button"
-              className={`trd-chip ${hlFilter === kind ? "is-selected" : ""}`}
-              aria-pressed={hlFilter === kind}
-              onClick={() => setHlFilter(kind)}
-            >
-              {kind === "all"
-                ? t("All")
-                : kind === "perp"
-                  ? t("Perps")
-                  : t("Spot")}
-            </button>
-          ))}
-        </div>
-      )}
+          {t("Reference Feeds")}
+        </button>
+      </div>
 
       <div className="trd-market-search-row">
         <input
@@ -366,6 +493,25 @@ export function MarketPickerPopover({
           onChange={(e) => setQuery(e.target.value)}
           autoFocus
         />
+        {draftVenue === "hyperliquid" && (
+          <button
+            type="button"
+            className="trd-hl-strict-toggle"
+            data-testid="hl-strict-toggle"
+            aria-label={t("Strict market filter")}
+            aria-pressed={hlStrict === "strict"}
+            onClick={() =>
+              setHlStrict((s) => (s === "strict" ? "all" : "strict"))
+            }
+          >
+            <span className={hlStrict === "strict" ? "is-active" : ""}>
+              {t("Strict")}
+            </span>
+            <span className={hlStrict === "all" ? "is-active" : ""}>
+              {t("All")}
+            </span>
+          </button>
+        )}
         <button
           type="submit"
           className="wt-btn-rose-sm"
@@ -379,66 +525,148 @@ export function MarketPickerPopover({
 
       {draftVenue === "hyperliquid" && (
         <div
-          className="trd-market-picker-list"
+          className="trd-hl-tabs-strip"
+          role="tablist"
+          aria-label={t("Market type")}
+        >
+          {HL_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              data-testid={tab.testId}
+              aria-selected={hlTab === tab.id}
+              className={`trd-hl-tab ${hlTab === tab.id ? "is-active" : ""}`}
+              onClick={() => setHlTab(tab.id)}
+            >
+              {t(tab.label)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {draftVenue === "hyperliquid" && (
+        <div
+          className="trd-market-picker-list trd-hl-table-wrap"
           role="listbox"
           aria-label={t("Hyperliquid")}
         >
-          {filteredHl.map((inst) => {
-            const selected = Boolean(
-              normActiveVenue === "hyperliquid" &&
-              (activeSymbol.toLowerCase() === inst.symbol.toLowerCase() ||
-                (inst.coinId &&
-                  activeSymbol.toLowerCase() === inst.coinId.toLowerCase())),
-            );
-            const chg = inst.change24hPct ?? 0;
-            return (
-              <button
-                key={`${inst.symbol}:${inst.coinId ?? ""}`}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                className={`trd-market-row ${selected ? "is-selected" : ""}`}
-                data-symbol={inst.symbol}
-                onClick={() => {
-                  onSelect({
-                    venue: "hyperliquid",
-                    symbol: inst.symbol,
-                    coinId: inst.coinId || inst.symbol,
-                    label: inst.symbol,
-                  });
-                  onClose();
-                }}
-              >
-                <span className="trd-market-row-main">
-                  <strong>{inst.symbol}</strong>
-                  {inst.isSpot ? (
-                    <span className="trd-market-badge">{t("Spot")}</span>
-                  ) : inst.maxLeverage ? (
-                    <span className="trd-market-badge mono">
-                      {inst.maxLeverage}x
-                    </span>
-                  ) : null}
-                </span>
-                <span className="trd-market-row-metrics mono">
-                  <span>
-                    {(inst.markPrice ?? 0) > 0
-                      ? formatMarketPrice(inst.markPrice!)
-                      : "—"}
-                  </span>
-                  <span className={chg >= 0 ? "wt-pos" : "wt-neg"}>
-                    {(inst.markPrice ?? 0) > 0
-                      ? `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`
-                      : "—"}
-                  </span>
-                  <span className="subtle">
-                    {(inst.volume24hUsd ?? 0) > 0
-                      ? `$${formatCompactVolume(inst.volume24hUsd!)}`
-                      : "—"}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
+          <table className="trd-hl-table">
+            <thead>
+              <tr>
+                {(
+                  [
+                    ["symbol", "Market"],
+                    ["markPrice", "Last Price"],
+                    ["change24hPct", "24h Change"],
+                    ["funding8h", "8h Funding"],
+                    ["volume24hUsd", "Volume"],
+                    ["openInterestUsd", "Open Interest"],
+                  ] as const
+                ).map(([col, label]) => (
+                  <th key={col}>
+                    <button
+                      type="button"
+                      className={`trd-hl-sort-btn ${hlSort.col === col ? "is-sorted" : ""}`}
+                      onClick={() => toggleHlSort(col)}
+                    >
+                      <span>{t(label)}</span>
+                      {hlSort.col === col && (
+                        <span aria-hidden="true">
+                          {hlSort.dir === "desc" ? "▾" : "▴"}
+                        </span>
+                      )}
+                    </button>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {filteredHl.map((inst) => {
+                const selected = Boolean(
+                  normActiveVenue === "hyperliquid" &&
+                  (activeSymbol.toLowerCase() === inst.symbol.toLowerCase() ||
+                    (inst.coinId &&
+                      activeSymbol.toLowerCase() ===
+                        inst.coinId.toLowerCase())),
+                );
+                const chg = inst.change24hPct ?? 0;
+                const price = inst.markPrice ?? 0;
+                const prev = inst.prevDayPrice ?? 0;
+                const absDelta = prev > 0 && price > 0 ? price - prev : null;
+                const displayPair = formatHyperliquidDisplayPair(inst);
+                const fund8h = formatHyperliquidFunding8h(inst);
+                return (
+                  <tr
+                    key={`${inst.symbol}:${inst.coinId ?? ""}`}
+                    role="option"
+                    aria-selected={selected}
+                    tabIndex={0}
+                    className={`trd-hl-row ${selected ? "is-selected" : ""}`}
+                    data-symbol={inst.symbol}
+                    onClick={() => {
+                      onSelect({
+                        venue: "hyperliquid",
+                        symbol: inst.symbol,
+                        coinId: inst.coinId || inst.symbol,
+                        label: displayPair,
+                      });
+                      onClose();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect({
+                          venue: "hyperliquid",
+                          symbol: inst.symbol,
+                          coinId: inst.coinId || inst.symbol,
+                          label: displayPair,
+                        });
+                        onClose();
+                      }
+                    }}
+                  >
+                    <td className="trd-hl-cell-mkt">
+                      <strong>{displayPair}</strong>
+                      {!inst.isSpot && !inst.isOutcome && inst.maxLeverage ? (
+                        <span className="trd-market-badge mono">
+                          {inst.maxLeverage}x
+                        </span>
+                      ) : inst.isSpot ? (
+                        <span className="trd-market-badge">{t("Spot")}</span>
+                      ) : inst.isOutcome ? (
+                        <span className="trd-market-badge">{t("HIP-4")}</span>
+                      ) : null}
+                      {inst.dex && !inst.isOutcome && (
+                        <span className="trd-hl-dex-pill mono">{inst.dex}</span>
+                      )}
+                    </td>
+                    <td className="mono">
+                      {price > 0 ? formatMarketPrice(price) : "—"}
+                    </td>
+                    <td className={`mono ${chg >= 0 ? "wt-pos" : "wt-neg"}`}>
+                      {price > 0
+                        ? absDelta !== null
+                          ? `${absDelta >= 0 ? "+" : "-"}${formatMarketPrice(Math.abs(absDelta))} / ${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`
+                          : `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`
+                        : "—"}
+                    </td>
+                    <td className="mono subtle">{fund8h}</td>
+                    <td className="mono">
+                      {(inst.volume24hUsd ?? 0) > 0
+                        ? `$${formatCompactVolume(inst.volume24hUsd!)}`
+                        : "—"}
+                    </td>
+                    <td className="mono">
+                      {!inst.isSpot && (inst.openInterestUsd ?? 0) > 0
+                        ? `$${formatCompactVolume(inst.openInterestUsd!)}`
+                        : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
           {filteredHl.length === 0 && (
             <div className="trd-market-picker-empty">
               <span className="subtle">

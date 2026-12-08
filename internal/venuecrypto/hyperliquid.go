@@ -20,15 +20,21 @@ const (
 	// HyperliquidSpotAssetIndexOffset is Hyperliquid L1's asset-index base for spot pairs (10000 + spotIndex).
 	HyperliquidSpotAssetIndexOffset uint32 = 10000
 
-	// HyperliquidMaxAssetIndex bounds perp (0..9999) and spot (10000..99999) asset indices.
-	HyperliquidMaxAssetIndex uint32 = 99999
+	// HyperliquidSpotMaxAssetIndex bounds Hyperliquid spot pairs (10000..99999).
+	HyperliquidSpotMaxAssetIndex uint32 = 99999
+
+	// HyperliquidHip3AssetIndexOffset is the base index for builder-deployed HIP-3 perps (100000 + dexIndex*10000 + asset).
+	HyperliquidHip3AssetIndexOffset uint32 = 100000
+
+	// HyperliquidMaxAssetIndex bounds perp, spot, and builder-deployed HIP-3 asset indices.
+	HyperliquidMaxAssetIndex uint32 = 9_999_999
 
 	hyperliquidMainnetCappedMaxOrderHardCap uint64 = 250_000_000
 )
 
-// IsHyperliquidSpotAssetIndex reports whether idx addresses a Hyperliquid L1 spot market (10000 + spotIndex).
+// IsHyperliquidSpotAssetIndex reports whether idx addresses a Hyperliquid L1 spot market (10000..99999).
 func IsHyperliquidSpotAssetIndex(idx uint32) bool {
-	return idx >= HyperliquidSpotAssetIndexOffset && idx <= HyperliquidMaxAssetIndex
+	return idx >= HyperliquidSpotAssetIndexOffset && idx <= HyperliquidSpotMaxAssetIndex
 }
 
 // HyperliquidPolicy bounds controlled Hyperliquid L1 order signing.
@@ -466,7 +472,7 @@ func ValidateHyperliquidUpdateLeverageIntentForProfile(intent HyperliquidUpdateL
 	if !assetSliceContains(policy.AllowedAssets, intent.Asset) {
 		return errors.New("Hyperliquid updateLeverage asset not allowlisted")
 	}
-	if intent.AssetIndex >= HyperliquidSpotAssetIndexOffset {
+	if IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > HyperliquidMaxAssetIndex {
 		return errors.New("Hyperliquid updateLeverage is only valid for perpetual markets")
 	}
 	if intent.Leverage == 0 || intent.Leverage > policy.MaxLeverage {

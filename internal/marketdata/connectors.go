@@ -62,7 +62,7 @@ func normalizeCoinBase(symbol string) string {
 	}
 	upper := strings.ToUpper(raw)
 	trim := raw
-	for _, suf := range []string{"-PERP", "-USD", "/USDT", "/USD", "USDT", "USDC"} {
+	for _, suf := range []string{"-PERP", "-USDC", "/USDC", "-USD", "/USDT", "/USD", "USDT", "USDC"} {
 		if strings.HasSuffix(upper, suf) && len(raw) > len(suf) {
 			trim = raw[:len(raw)-len(suf)]
 			upper = upper[:len(upper)-len(suf)]
@@ -84,8 +84,19 @@ func venueQuerySymbol(venue, symbol string) string {
 	s := strings.TrimSpace(symbol)
 	switch venue {
 	case VenueHyperliquid:
-		if strings.HasPrefix(s, "@") || strings.Contains(s, "/") {
+		if strings.HasPrefix(s, "@") || strings.Contains(s, "/") || strings.HasPrefix(s, "#") {
 			return s
+		}
+		if colon := strings.IndexByte(s, ':'); colon > 0 {
+			dex := strings.ToLower(strings.TrimSpace(s[:colon]))
+			coin := strings.TrimSpace(s[colon+1:])
+			for _, suf := range []string{"-USDC", "-PERP", "-USD"} {
+				if len(coin) > len(suf) && strings.EqualFold(coin[len(coin)-len(suf):], suf) {
+					coin = coin[:len(coin)-len(suf)]
+					break
+				}
+			}
+			return dex + ":" + coin
 		}
 		return normalizeCoinBase(s)
 	case VenueBinance, VenueBybit:
