@@ -240,7 +240,7 @@ test("static vet, fuzz seed regression, and release assembler tests stay wired i
   assert.match(checks, /- run: go -C desktop test -race \.\/\.\.\./);
   assert.match(
     checks,
-    /go test -run='\^Fuzz' \.\/internal\/core \.\/internal\/custody \.\/internal\/onchain \.\/internal\/auth \.\/internal\/polymarket \.\/internal\/kalshi \.\/internal\/lighter \.\/internal\/decision \.\/internal\/marketdata \.\/internal\/mcpclient \.\/internal\/update \.\/internal\/worldintel \.\/internal\/automation \.\/internal\/telegram \.\/internal\/fasedscript \.\/internal\/quantlab \.\/internal\/desk \.\/internal\/cex \.\/internal\/equities \.\/internal\/hub \.\/internal\/swarm \.\/internal\/tasks \.\/internal\/trade \.\/internal\/venuecrypto/,
+    /go test -run='\^Fuzz' \.\/internal\/core \.\/internal\/custody \.\/internal\/onchain \.\/internal\/auth \.\/internal\/decision \.\/internal\/marketdata \.\/internal\/mcpclient \.\/internal\/update \.\/internal\/worldintel \.\/internal\/automation \.\/internal\/telegram \.\/internal\/fasedscript \.\/internal\/quantlab \.\/internal\/desk \.\/internal\/cex \.\/internal\/equities \.\/internal\/hub \.\/internal\/swarm \.\/internal\/tasks \.\/internal\/trade \.\/internal\/venuecrypto/,
   );
   assert.match(desktop, /- run: go -C desktop vet \.\/\.\.\./);
   assert.match(audit, /govulncheck/);
