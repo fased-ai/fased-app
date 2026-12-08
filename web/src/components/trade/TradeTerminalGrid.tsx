@@ -27,6 +27,7 @@ import type {
 import type {
   JupiterSwapQuoteRequest,
   JupiterSwapQuoteResponse,
+  SolanaTokenMeta,
   VenueAccountPublic,
   VenueOpenOrder,
   VenuePosition,
@@ -57,6 +58,7 @@ export function TradeTerminalGrid({
   enabledExchanges,
   hlInstruments = [],
   activeInstrument = null,
+  activeSolanaMeta = null,
   customFeeds = [],
   activeByokProviders = [],
   activeSolanaWalletId = "all",
@@ -154,6 +156,7 @@ export function TradeTerminalGrid({
   enabledExchanges: string[] | null;
   hlInstruments?: Instrument[];
   activeInstrument?: Instrument | null;
+  activeSolanaMeta?: SolanaTokenMeta | null;
   customFeeds?: CustomFeedSummary[];
   activeByokProviders?: ("birdeye" | "coingecko_pro" | "mobula")[];
   activeSolanaWalletId?: string;
@@ -527,6 +530,7 @@ export function TradeTerminalGrid({
           symbol={activeTile.symbol}
           interval={activeTile.interval}
           activeInstrument={activeInstrument}
+          activeSolanaMeta={activeSolanaMeta}
           hlInstruments={hlInstruments}
           trade={trade}
           accounts={accounts}

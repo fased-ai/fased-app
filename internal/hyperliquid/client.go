@@ -200,9 +200,71 @@ func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 	if err != nil {
 		return MarketSnapshot{}, err
 	}
+	markets, err := parsePerpMarketsResponse(raw, "", 0)
+	if err != nil {
+		return MarketSnapshot{}, err
+	}
+	if len(markets) == 0 {
+		return MarketSnapshot{}, errors.New("no active Hyperliquid markets returned")
+	}
+	return MarketSnapshot{
+		Network: c.network,
+		Markets: markets,
+	}, nil
+}
+
+// FetchHip3Markets calls POST /info {"type":"perpDexs"} and fetches active builder-deployed HIP-3 perp DEX markets.
+func (c *Client) FetchHip3Markets(ctx context.Context) ([]MarketMeta, error) {
+	rawDexs, err := c.postJSON(ctx, "/info", map[string]any{"type": "perpDexs"})
+	if err != nil {
+		return nil, err
+	}
+	var rawList []json.RawMessage
+	if err := json.Unmarshal(rawDexs, &rawList); err != nil {
+		return nil, err
+	}
+	type dexItem struct {
+		index uint32
+		name  string
+	}
+	var dexs []dexItem
+	for i, rawEntry := range rawList {
+		trimmed := strings.TrimSpace(string(rawEntry))
+		if trimmed == "" || trimmed == "null" || i == 0 {
+			continue
+		}
+		var entry struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(rawEntry, &entry); err != nil {
+			continue
+		}
+		name := strings.TrimSpace(entry.Name)
+		if name != "" {
+			dexs = append(dexs, dexItem{index: uint32(i), name: name})
+		}
+	}
+	if len(dexs) == 0 {
+		return nil, nil
+	}
+	var out []MarketMeta
+	for _, d := range dexs {
+		raw, dErr := c.postJSON(ctx, "/info", map[string]any{"type": "metaAndAssetCtxs", "dex": d.name})
+		if dErr != nil {
+			continue
+		}
+		parsed, pErr := parsePerpMarketsResponse(raw, d.name, d.index)
+		if pErr == nil && len(parsed) > 0 {
+			out = append(out, parsed...)
+		}
+	}
+	return out, nil
+}
+
+func parsePerpMarketsResponse(raw []byte, dex string, dexIndex uint32) ([]MarketMeta, error) {
 	var tuple []json.RawMessage
 	if err := json.Unmarshal(raw, &tuple); err != nil || len(tuple) != 2 {
-		return MarketSnapshot{}, errors.New("malformed metaAndAssetCtxs response")
+		return nil, errors.New("malformed metaAndAssetCtxs response")
 	}
 	var meta struct {
 		Universe []struct {
@@ -210,10 +272,11 @@ func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 			SzDecimals   int    `json:"szDecimals"`
 			MaxLeverage  uint32 `json:"maxLeverage"`
 			OnlyIsolated bool   `json:"onlyIsolated"`
+			IsDelisted   bool   `json:"isDelisted"`
 		} `json:"universe"`
 	}
 	if err := json.Unmarshal(tuple[0], &meta); err != nil || len(meta.Universe) == 0 {
-		return MarketSnapshot{}, errors.New("malformed Hyperliquid universe metadata")
+		return nil, errors.New("malformed Hyperliquid universe metadata")
 	}
 	var ctxs []struct {
 		Funding      string `json:"funding"`
@@ -225,17 +288,31 @@ func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 		MidPx        string `json:"midPx"`
 	}
 	if err := json.Unmarshal(tuple[1], &ctxs); err != nil || len(ctxs) != len(meta.Universe) {
-		return MarketSnapshot{}, errors.New("mismatched Hyperliquid asset contexts")
+		return nil, errors.New("mismatched Hyperliquid asset contexts")
 	}
+	isHip3 := dex != "" && dexIndex > 0
 	markets := make([]MarketMeta, 0, len(meta.Universe))
 	for i, u := range meta.Universe {
 		ac := ctxs[i]
-		if u.Name == "" || ac.MarkPx == "" {
+		if u.Name == "" || ac.MarkPx == "" || u.IsDelisted {
 			continue
 		}
+		symbol := strings.TrimSpace(u.Name)
+		coinID := symbol
+		assetIdx := uint32(i)
+		if isHip3 {
+			if !strings.Contains(symbol, ":") {
+				symbol = strings.ToLower(dex) + ":" + symbol
+			}
+			coinID = symbol
+			assetIdx = 100000 + dexIndex*10000 + uint32(i)
+		}
 		markets = append(markets, MarketMeta{
-			AssetIndex:   uint32(i),
-			Symbol:       u.Name,
+			AssetIndex:   assetIdx,
+			Symbol:       symbol,
+			CoinID:       coinID,
+			Dex:          strings.ToLower(dex),
+			IsHip3:       isHip3,
 			SzDecimals:   u.SzDecimals,
 			MaxLeverage:  u.MaxLeverage,
 			OnlyIsolated: u.OnlyIsolated,
@@ -248,13 +325,7 @@ func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 			OpenInterest: ac.OpenInterest,
 		})
 	}
-	if len(markets) == 0 {
-		return MarketSnapshot{}, errors.New("no active Hyperliquid markets returned")
-	}
-	return MarketSnapshot{
-		Network: c.network,
-		Markets: markets,
-	}, nil
+	return markets, nil
 }
 
 // FetchSpotMarkets calls POST /info {"type":"spotMetaAndAssetCtxs"} and normalizes spot market metadata (10000 + spotIndex).
@@ -359,7 +430,7 @@ func (c *Client) FetchSpotMarkets(ctx context.Context) ([]MarketMeta, error) {
 	return out, nil
 }
 
-// FetchAllMarkets retrieves both perpetual and spot markets (gracefully keeping perps if spotMeta is unavailable).
+// FetchAllMarkets retrieves perpetual, spot, and HIP-3 builder DEX markets (gracefully keeping core perps if optional feeds are unavailable).
 func (c *Client) FetchAllMarkets(ctx context.Context) (MarketSnapshot, error) {
 	snap, err := c.FetchMarkets(ctx)
 	if err != nil {
@@ -367,6 +438,9 @@ func (c *Client) FetchAllMarkets(ctx context.Context) (MarketSnapshot, error) {
 	}
 	if spots, sErr := c.FetchSpotMarkets(ctx); sErr == nil && len(spots) > 0 {
 		snap.Markets = append(snap.Markets, spots...)
+	}
+	if hip3, hErr := c.FetchHip3Markets(ctx); hErr == nil && len(hip3) > 0 {
+		snap.Markets = append(snap.Markets, hip3...)
 	}
 	return snap, nil
 }
@@ -872,7 +946,7 @@ func (c *Client) SubmitApproveBuilderFee(ctx context.Context, network, builderAd
 
 // BuildUpdateLeverageWirePayload constructs the JSON body for POST /exchange updateLeverage.
 func BuildUpdateLeverageWirePayload(intent venuecrypto.HyperliquidUpdateLeverageIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
-	if signed == nil || intent.Leverage == 0 || intent.AssetIndex >= venuecrypto.HyperliquidSpotAssetIndexOffset {
+	if signed == nil || intent.Leverage == 0 || venuecrypto.IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex >= 100_000_000 {
 		return nil, errors.New("signed updateLeverage action, leverage, and valid perp assetIndex required")
 	}
 	body := map[string]any{

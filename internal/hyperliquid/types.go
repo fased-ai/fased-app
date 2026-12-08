@@ -23,6 +23,9 @@ type MarketMeta struct {
 	AssetIndex   uint32 `json:"assetIndex"`
 	Symbol       string `json:"symbol"`
 	CoinID       string `json:"coinId,omitempty"`
+	Dex          string `json:"dex,omitempty"`
+	Category     string `json:"category,omitempty"`
+	IsHip3       bool   `json:"isHip3,omitempty"`
 	IsSpot       bool   `json:"isSpot,omitempty"`
 	SzDecimals   int    `json:"szDecimals"`
 	MaxLeverage  uint32 `json:"maxLeverage"`

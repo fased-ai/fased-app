@@ -84,7 +84,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await page.getByTestId("trade-market-picker-btn").click();
   await page
     .getByTestId("market-picker-popover")
-    .locator('button[data-symbol="ETH"]')
+    .locator('[data-symbol="ETH"]')
     .click();
   await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
     "data-symbol",
@@ -137,17 +137,39 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByRole("button", { name: "Renko", exact: true }).click();
   await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("fixture");
 
-  // Searchable Hyperliquid catalog picker: verify Spot HYPE/USDC & kPEPE exact case, select kPEPE + 30m overflow interval.
+  // Searchable Hyperliquid catalog picker: verify BTC-USDC, HIP-3 XYZ100-USDC, tabs, Strict toggle, Spot HYPE/USDC & kPEPE exact case.
   await page.getByTestId("trade-market-picker-btn").click();
   const marketPicker = page.getByTestId("market-picker-popover");
   await expect(marketPicker).toBeVisible();
+  await expect(marketPicker).toContainText("BTC-USDC");
+  await expect(marketPicker).toContainText("XYZ100-USDC");
+  await expect(marketPicker).toContainText("xyz");
   await expect(marketPicker).toContainText("HYPE/USDC");
   await expect(marketPicker).toContainText("kPEPE");
-  await marketPicker.locator('button[data-symbol="kPEPE"]').click();
+
+  await marketPicker.getByTestId("hl-tab-spot").click();
+  await expect(marketPicker).toContainText("HYPE/USDC");
+  await marketPicker.getByTestId("hl-tab-hip3").click();
+  await expect(marketPicker).toContainText("XYZ100-USDC");
+  await marketPicker.getByTestId("hl-tab-tradfi").click();
+  await expect(marketPicker).toContainText("XYZ100-USDC");
+  await marketPicker.getByTestId("hl-tab-outcome").click();
+  await expect(marketPicker).toContainText("BTC > 100000");
+  await marketPicker.getByTestId("hl-strict-toggle").click();
+  await marketPicker.getByTestId("hl-strict-toggle").click();
+  await marketPicker.getByTestId("hl-tab-perp").click();
+  await expect(marketPicker).toContainText("kPEPE");
+
+  await marketPicker.locator('[data-symbol="kPEPE"]').click();
   await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
     "data-symbol",
     "kPEPE",
   );
+  await expect(page.getByTestId("trade-qty-unit-toggle")).toBeVisible();
+  await page.getByTestId("trade-qty-unit-toggle").click();
+  await expect(page.getByTestId("trade-qty-unit-toggle")).toContainText("USDC");
+  await page.getByTestId("trade-qty-unit-toggle").click();
+  await expect(page.getByTestId("trade-leverage-slider")).toBeVisible();
   await tile1
     .getByRole("button", { name: "More intervals", exact: true })
     .click();
@@ -191,7 +213,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await backHl
     .getByRole("button", { name: "Hyperliquid", exact: true })
     .click();
-  await backHl.locator('button[data-symbol="BTC"]').click();
+  await backHl.locator('[data-symbol="BTC"]').click();
   await tile1.getByRole("button", { name: "1h", exact: true }).click();
 
   // Left Drawing Rail: Magnet toggle, H-Line, Anchored VWAP, Long R:R, Text note + per-drawing delete, Measure, Price Alert, Clear.
@@ -396,11 +418,13 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   // Cross-venue Exec via HL toggle (Binance BTCUSDT -> HL BTC) + Fail-closed FRED macro feed check.
   await page.getByTestId("trade-market-picker-btn").click();
   const binancePicker = page.getByTestId("market-picker-popover");
+  await binancePicker.getByTestId("market-picker-ref-toggle").click();
   await binancePicker
     .getByRole("button", { name: "Binance", exact: true })
     .click();
   await binancePicker.locator('button[data-symbol="BTCUSDT"]').click();
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeVisible();
+  await expect(page.getByTestId("trade-ref-collapsed-card")).toBeVisible();
   await expect(page.getByTestId("trade-exec-via-hl-btn")).toBeVisible();
   await page.getByTestId("trade-exec-via-hl-btn").click();
   await expect(
@@ -412,6 +436,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await refPicker.getByRole("button", { name: "FRED", exact: true }).click();
   await refPicker.locator('button[data-symbol="DGS10"]').click();
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeVisible();
+  await expect(page.getByTestId("trade-ref-collapsed-card")).toBeVisible();
   await expect(page.getByTestId("trade-exec-via-hl-btn")).toHaveCount(0);
   await expect(page.getByTestId("trade-readonly-badge")).toBeVisible();
   await page.getByTestId("trade-market-picker-btn").click();
@@ -419,7 +444,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await restoreHl
     .getByRole("button", { name: "Hyperliquid", exact: true })
     .click();
-  await restoreHl.locator('button[data-symbol="BTC"]').click();
+  await restoreHl.locator('[data-symbol="BTC"]').click();
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeHidden();
   await tile1.getByTestId("chart-record-toggle-tile-1").click();
   await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toHaveAttribute(

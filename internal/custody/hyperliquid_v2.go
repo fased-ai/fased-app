@@ -1184,7 +1184,7 @@ func (s *Service) SignHyperliquidUpdateLeverage(ctx context.Context, accountID s
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid leverage intent expired", ErrPolicyDenied)
 	}
-	if intent.AssetIndex >= venuecrypto.HyperliquidSpotAssetIndexOffset {
+	if venuecrypto.IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: spot assets do not support leverage", ErrPolicyDenied)
 	}
 	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)

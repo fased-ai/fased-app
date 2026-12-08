@@ -135,6 +135,12 @@ type Instrument struct {
 	AssetIndex      int     `json:"assetIndex,omitempty"`
 	IsSpot          bool    `json:"isSpot,omitempty"`
 	OnlyIsolated    bool    `json:"onlyIsolated,omitempty"`
+	Dex             string  `json:"dex,omitempty"`
+	Category        string  `json:"category,omitempty"`
+	IsHip3          bool    `json:"isHip3,omitempty"`
+	IsOutcome       bool    `json:"isOutcome,omitempty"`
+	Strict          bool    `json:"strict,omitempty"`
+	Funding8hRate   float64 `json:"funding8hRate,omitempty"`
 	UpdatedAt       int64   `json:"updatedAt"`
 }
 

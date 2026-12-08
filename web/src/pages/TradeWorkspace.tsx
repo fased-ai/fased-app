@@ -20,12 +20,15 @@ import {
   fetchWalletBalance,
   listVenueAccounts,
   listWallets,
+  lookupSolanaTokenMeta,
   modifyHyperliquidOrder,
   quoteTradeJupiterSwap,
   reverseHyperliquidPosition,
+  SOLANA_COMMON_TOKENS,
   updateHyperliquidLeverage,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
+  type SolanaTokenMeta,
   type SolanaWallet,
   type VenueAccountPublic,
   type VenueOpenOrder,
@@ -229,6 +232,9 @@ export function TradeWorkspace() {
   const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
   const [venueOrders, setVenueOrders] = useState<VenueOpenOrder[]>([]);
   const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
+  const [solanaMetaByMint, setSolanaMetaByMint] = useState<
+    Record<string, SolanaTokenMeta>
+  >({});
   const [activeByokProviders, setActiveByokProviders] = useState<
     ("birdeye" | "coingecko_pro" | "mobula")[]
   >([]);
@@ -2089,6 +2095,77 @@ export function TradeWorkspace() {
     );
   }, [activeTile, hlInstruments]);
 
+  const activeSolanaMint = useMemo(() => {
+    if (!activeTile || activeTile.venue.trim().toLowerCase() !== "solana") {
+      return "";
+    }
+    const clean = activeTile.symbol.trim();
+    if (BASE58_MINT_RE.test(clean)) return clean;
+    const base = clean.toUpperCase().replace(/[-/]?USD[TC]?$|[-/]?PERP$/i, "");
+    return SOLANA_COMMON_TOKENS.find((tk) => tk.symbol === base)?.mint || "";
+  }, [activeTile]);
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !activeSolanaMint ||
+      solanaMetaByMint[activeSolanaMint]
+    ) {
+      return;
+    }
+    let alive = true;
+    void lookupSolanaTokenMeta(core, [activeSolanaMint])
+      .then((res) => {
+        if (!alive) return;
+        const hit = res.tokens?.[activeSolanaMint];
+        if (hit) {
+          setSolanaMetaByMint((prev) => ({
+            ...prev,
+            [activeSolanaMint]: hit,
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeSolanaMint, core, solanaMetaByMint]);
+
+  const activeSolanaMeta: SolanaTokenMeta | null = useMemo(() => {
+    if (!activeSolanaMint) return null;
+    const cached = solanaMetaByMint[activeSolanaMint];
+    const held = solanaBalance?.tokens?.find(
+      (tk) => tk.mint === activeSolanaMint,
+    );
+    if (cached && held) {
+      return {
+        ...cached,
+        logoUri: cached.logoUri || held.logoUri || "",
+        priceUsd: cached.priceUsd ?? held.priceUsd,
+        verified: cached.verified ?? held.verified,
+        change24hPct: cached.change24hPct ?? held.change24hPct,
+        freezeAuthorityDisabled:
+          cached.freezeAuthorityDisabled ?? held.freezeAuthorityDisabled,
+      };
+    }
+    if (cached) return cached;
+    if (held) {
+      return {
+        mint: held.mint,
+        symbol: held.symbol || "",
+        name: held.name || held.symbol || "",
+        decimals: held.decimals ?? 9,
+        tokenProgram: "spl",
+        logoUri: held.logoUri || "",
+        priceUsd: held.priceUsd,
+        change24hPct: held.change24hPct,
+        verified: held.verified,
+        freezeAuthorityDisabled: held.freezeAuthorityDisabled,
+      };
+    }
+    return null;
+  }, [activeSolanaMint, solanaBalance?.tokens, solanaMetaByMint]);
+
   const activeSolanaWalletId = selectedAccountId.startsWith("@wallet:")
     ? selectedAccountId.slice("@wallet:".length)
     : "all";
@@ -2195,9 +2272,14 @@ export function TradeWorkspace() {
         subTab={subTab}
         activeTile={activeTile}
         activeInstrument={activeInstrument}
+        activeSolanaMeta={activeSolanaMeta}
         enabledExchanges={chartVenueChoices}
         hlInstruments={hlInstruments}
         solanaBalance={solanaBalance}
+        showReferenceFeeds={Boolean(config.showReferenceFeeds)}
+        onToggleReferenceFeeds={(show) =>
+          setConfig((prev) => ({ ...prev, showReferenceFeeds: show }))
+        }
         feedsActive={feedsActive}
         feedsBusy={feedsBusy}
         workspaceMenu={
@@ -2381,6 +2463,7 @@ export function TradeWorkspace() {
             enabledExchanges={chartVenueChoices}
             hlInstruments={hlInstruments}
             activeInstrument={activeInstrument}
+            activeSolanaMeta={activeSolanaMeta}
             activeByokProviders={activeByokProviders}
             activeSolanaWalletId={activeSolanaWalletId}
             swapMarkerRefreshNonce={swapMarkerRefreshNonce}

@@ -322,7 +322,7 @@ func EncodeHyperliquidModifyAction(intent HyperliquidModifyIntent) ([]byte, erro
 // EncodeHyperliquidUpdateLeverageAction serializes an updateLeverage L1 action
 // in canonical Hyperliquid msgpack key order (type, asset, isCross, leverage).
 func EncodeHyperliquidUpdateLeverageAction(intent HyperliquidUpdateLeverageIntent) ([]byte, error) {
-	if intent.AssetIndex >= HyperliquidSpotAssetIndexOffset || intent.Leverage == 0 {
+	if IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > HyperliquidMaxAssetIndex || intent.Leverage == 0 {
 		return nil, errors.New("updateLeverage requires valid perp asset index and non-zero leverage")
 	}
 	return encodeHyperliquidMsgpack([]msgpackKV{
