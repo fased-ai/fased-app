@@ -112,13 +112,41 @@ func TestSprint4BTokenIncineratorCatchesUnpricedSpamDustAndProtectsVerified(t *t
 		t.Fatal(err)
 	}
 
-	res, err := srv.Store.ScanReclaimRent(t.Context(), RentReclaimRequest{
+	// Without ConfirmBurnMints, unpriced tokens (even unverified) must NEVER be auto-targeted as dust_token.
+	resFailClosed, err := srv.Store.ScanReclaimRent(t.Context(), RentReclaimRequest{
 		WalletIDs:   []string{w.ID},
 		IncludeDust: true,
 		Execute:     false,
 	})
 	if err != nil {
 		t.Fatalf("ScanReclaimRent failed: %v", err)
+	}
+	failClosedByMint := map[string]string{}
+	for _, it := range resFailClosed.Items {
+		failClosedByMint[it.Mint] = it.Kind
+	}
+	if failClosedByMint[emptyMint] != "empty_ata" {
+		t.Fatalf("expected empty ATA to be planned, got items=%+v", resFailClosed.Items)
+	}
+	if _, hasSpam := failClosedByMint[spamMint]; hasSpam {
+		t.Fatalf("unpriced mint %s must NOT be auto-targeted without ConfirmBurnMints: %+v", spamMint, resFailClosed.Items)
+	}
+	if _, hasJUP := failClosedByMint[verifiedUnpricedMint]; hasJUP {
+		t.Fatalf("verified token JUP must NEVER be targeted as unpriced spam dust: %+v", resFailClosed.Items)
+	}
+	if _, hasUSDC := failClosedByMint[usdcMint]; hasUSDC {
+		t.Fatalf("protected mint USDC must NEVER be targeted by dust incinerator: %+v", resFailClosed.Items)
+	}
+
+	// With explicit ConfirmBurnMints, the confirmed spam mint is planned while USDC and unconfirmed JUP remain protected.
+	res, err := srv.Store.ScanReclaimRent(t.Context(), RentReclaimRequest{
+		WalletIDs:        []string{w.ID},
+		IncludeDust:      true,
+		ConfirmBurnMints: []string{spamMint, usdcMint},
+		Execute:          false,
+	})
+	if err != nil {
+		t.Fatalf("ScanReclaimRent with ConfirmBurnMints failed: %v", err)
 	}
 	foundByMint := map[string]string{}
 	for _, it := range res.Items {
@@ -128,13 +156,13 @@ func TestSprint4BTokenIncineratorCatchesUnpricedSpamDustAndProtectsVerified(t *t
 		t.Fatalf("expected empty ATA to be planned, got items=%+v", res.Items)
 	}
 	if foundByMint[spamMint] != "dust_token" {
-		t.Fatalf("expected unpriced unverified spam mint %s to be planned as dust_token, got items=%+v", spamMint, res.Items)
+		t.Fatalf("expected explicitly confirmed spam mint %s to be planned as dust_token, got items=%+v", spamMint, res.Items)
 	}
 	if _, hasJUP := foundByMint[verifiedUnpricedMint]; hasJUP {
-		t.Fatalf("verified token JUP must NEVER be targeted as unpriced spam dust: %+v", res.Items)
+		t.Fatalf("verified token JUP must NEVER be targeted as dust without confirmation: %+v", res.Items)
 	}
 	if _, hasUSDC := foundByMint[usdcMint]; hasUSDC {
-		t.Fatalf("protected mint USDC must NEVER be targeted by dust incinerator: %+v", res.Items)
+		t.Fatalf("protected mint USDC must NEVER be targeted even if listed in ConfirmBurnMints: %+v", res.Items)
 	}
 }
 
