@@ -13,6 +13,7 @@ import {
 } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import {
+  BASE58_MINT_RE,
   SOLANA_COMMON_TOKENS,
   lookupSolanaTokenMeta,
   searchSolanaTokens,
@@ -32,7 +33,6 @@ import {
 
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-const BASE58_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export interface SwapTokenChoice {
   mint: string;
@@ -383,6 +383,7 @@ export function SolanaSwapComposer({
   busy = false,
   compact = false,
   submitLabel,
+  onOutputMintChange,
   onFetchQuote,
   onSubmitSwap,
 }: {
@@ -395,6 +396,7 @@ export function SolanaSwapComposer({
   busy?: boolean;
   compact?: boolean;
   submitLabel?: string;
+  onOutputMintChange?: (mint: string, symbol?: string) => void;
   onFetchQuote: (
     req: JupiterSwapQuoteRequest,
   ) => Promise<JupiterSwapQuoteResponse | null>;
@@ -635,12 +637,23 @@ export function SolanaSwapComposer({
     ],
   );
 
-  // 400ms debounced auto-quote.
+  // 400ms debounced auto-quote (skip while hidden; re-quote on tab return).
   useEffect(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
     const timer = window.setTimeout(() => {
       void runQuote(amount);
     }, 400);
     return () => window.clearTimeout(timer);
+  }, [amount, runQuote]);
+
+  useEffect(() => {
+    const onVis = () => {
+      if (!document.hidden && amount.trim()) {
+        void runQuote(amount);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
   }, [amount, runQuote]);
 
   function applyPercent(pct: number) {
@@ -662,6 +675,9 @@ export function SolanaSwapComposer({
     setPayToken(prevRec);
     setReceiveToken(prevPay);
     setQuote(null);
+    if (prevPay.mint !== USDC_MINT) {
+      onOutputMintChange?.(prevPay.mint, prevPay.symbol);
+    }
   }
 
   const impactNum = Number(quote?.priceImpactPct || "0");
@@ -849,6 +865,7 @@ export function SolanaSwapComposer({
               }
               setReceiveToken(tok);
               setQuote(null);
+              onOutputMintChange?.(tok.mint, tok.symbol);
             }}
           />
           <div className="wt-swap-out-val f-mono">

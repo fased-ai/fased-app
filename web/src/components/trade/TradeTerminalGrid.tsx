@@ -5,6 +5,8 @@ import {
   venueDisplayName,
   type ChartDrawing,
   type ChartTileConfig,
+  type CustomFeedSummary,
+  type Instrument,
   type OrderflowTab,
   type PaperOrderPreview,
   type TradeWorkspaceConfig,
@@ -25,16 +27,20 @@ import type {
   TradeOrderRequest,
   TradeSnapshot,
 } from "../../trade-engine";
-import type {
-  JupiterSwapQuoteRequest,
-  JupiterSwapQuoteResponse,
-  VenueAccountPublic,
-  VenueOpenOrder,
-  VenuePosition,
-  WalletBalanceResult,
+import {
+  BASE58_MINT_RE,
+  type JupiterSwapQuoteRequest,
+  type JupiterSwapQuoteResponse,
+  type VenueAccountPublic,
+  type VenueOpenOrder,
+  type VenuePosition,
+  type WalletBalanceResult,
 } from "../../wallets";
+import { shortAddress } from "../wallets/wallet-helpers";
 import { BotAgentWidget } from "./BotAgentWidget";
 import { ChartTile } from "./ChartTile";
+import type { ChartLineModifyRequest } from "./FasedChartAdapter";
+import { MarketPickerPopover } from "./MarketPickerPopover";
 import { OrderExecutionWidget } from "./OrderExecutionWidget";
 import { PositionsWidget } from "./PositionsWidget";
 import { WatchlistPanel } from "./WatchlistPanel";
@@ -48,6 +54,14 @@ export function TradeTerminalGrid({
   visibleTiles,
   enabledExchanges,
   venueChoices,
+  hlInstruments = [],
+  activeInstrument = null,
+  customFeeds = [],
+  activeByokProviders = [],
+  activeSolanaWalletId = "all",
+  swapMarkerRefreshNonce = 0,
+  refreshNonce = 0,
+  qtyInputRef,
   isZeroState,
   feedsChecking,
   streamClient,
@@ -76,11 +90,12 @@ export function TradeTerminalGrid({
   deskBusy,
   tradeError,
   tradeNotice,
-  jupiterQuote,
   agentProfiles,
   onSelectActiveTile,
   onUpdateTile,
   onAddDrawing,
+  onUpdateDrawing,
+  onApplyModifyLine,
   onAddPaperOrder,
   onClearOverlays,
   onLoadWatchlistItem,
@@ -91,7 +106,11 @@ export function TradeTerminalGrid({
   onEvaluateTrades,
   onCancelTrade,
   onCancelVenueOrder,
+  onCloseVenuePosition,
+  onReverseVenuePosition,
   onPickPrice,
+  onQuickSide,
+  onSelectSolanaChartToken,
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
@@ -117,6 +136,14 @@ export function TradeTerminalGrid({
   visibleTiles: ChartTileConfig[];
   enabledExchanges: string[] | null;
   venueChoices: string[];
+  hlInstruments?: Instrument[];
+  activeInstrument?: Instrument | null;
+  customFeeds?: CustomFeedSummary[];
+  activeByokProviders?: ("birdeye" | "coingecko_pro" | "mobula")[];
+  activeSolanaWalletId?: string;
+  swapMarkerRefreshNonce?: number;
+  refreshNonce?: number;
+  qtyInputRef?: React.RefObject<HTMLInputElement | null>;
   isZeroState: boolean;
   feedsChecking: boolean;
   streamClient?: FasedStreamClient;
@@ -145,11 +172,16 @@ export function TradeTerminalGrid({
   deskBusy: boolean;
   tradeError: string;
   tradeNotice: string;
-  jupiterQuote: JupiterSwapQuoteResponse | null;
   agentProfiles: { id: string; name: string }[];
   onSelectActiveTile: (tileId: string) => void;
   onUpdateTile: (next: ChartTileConfig) => void;
   onAddDrawing: (tile: ChartTileConfig, d: ChartDrawing) => void;
+  onUpdateDrawing?: (
+    tile: ChartTileConfig,
+    drawingId: string,
+    newPrice: number,
+  ) => void;
+  onApplyModifyLine?: (req: ChartLineModifyRequest) => Promise<void> | void;
   onAddPaperOrder: (tile: ChartTileConfig, o: PaperOrderPreview) => void;
   onClearOverlays: (tile: ChartTileConfig) => void;
   onLoadWatchlistItem: (item: WatchlistItem) => void;
@@ -160,7 +192,11 @@ export function TradeTerminalGrid({
   onEvaluateTrades: () => void;
   onCancelTrade: (plId: string) => void;
   onCancelVenueOrder: (acctId: string, ordId: string, sym: string) => void;
-  onPickPrice: (price: number, side: "buy" | "sell") => void;
+  onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onPickPrice: (price: number, side?: "buy" | "sell") => void;
+  onQuickSide?: (side: "buy" | "sell", price?: number) => void;
+  onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onToggleSolanaTrigger: (id: string, status: "active" | "paused") => void;
   onCancelSolanaTrigger: (id: string) => void;
   onDeleteSolanaTrigger: (id: string) => void;
@@ -193,7 +229,6 @@ export function TradeTerminalGrid({
   onCreateSolanaTrigger: (req: CreateSolanaTriggerRequest) => Promise<void>;
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
-  const [symbolDraft, setSymbolDraft] = useState("");
   const marketPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -224,58 +259,44 @@ export function TradeTerminalGrid({
                 type="button"
                 className="wt-market-trigger"
                 aria-expanded={marketPickerOpen}
-                onClick={() => {
-                  setSymbolDraft(activeTile.symbol);
-                  setMarketPickerOpen((o) => !o);
-                }}
+                onClick={() => setMarketPickerOpen((o) => !o)}
               >
                 <span className="wt-dot-ok" aria-hidden="true" />
-                <strong>{activeTile.symbol}</strong>
+                <strong>
+                  {activeTile.label ||
+                    (activeTile.venue.trim().toLowerCase() === "solana" &&
+                    BASE58_MINT_RE.test(activeTile.symbol)
+                      ? shortAddress(activeTile.symbol)
+                      : activeTile.symbol)}
+                </strong>
                 <span className="wt-venue-tag">
                   {venueDisplayName(activeTile.venue)}
                 </span>
                 <ChevronDown size={13} aria-hidden="true" />
               </button>
               {marketPickerOpen && (
-                <form
-                  className="trade-tile-popover trd-market-popover"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const clean = symbolDraft.trim().toUpperCase();
-                    if (clean) {
-                      onUpdateTile({ ...activeTile, symbol: clean });
-                    }
-                    setMarketPickerOpen(false);
+                <MarketPickerPopover
+                  venues={venueChoices}
+                  activeVenue={activeTile.venue}
+                  activeSymbol={activeTile.symbol}
+                  hlInstruments={hlInstruments}
+                  solanaBalance={solanaBalance}
+                  customFeeds={customFeeds}
+                  onSelect={(sel) => {
+                    onUpdateTile({
+                      ...activeTile,
+                      venue: sel.venue,
+                      symbol: sel.symbol,
+                      coinId: sel.coinId,
+                      label: sel.label,
+                      pool: undefined,
+                      ...(sel.venue !== "solana"
+                        ? { priceMode: undefined }
+                        : {}),
+                    });
                   }}
-                >
-                  <div
-                    className="trd-chip-row"
-                    role="group"
-                    aria-label={t("Venue")}
-                  >
-                    {venueChoices.map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        className={`trd-chip ${activeTile.venue === v ? "is-selected" : ""}`}
-                        onClick={() =>
-                          onUpdateTile({ ...activeTile, venue: v })
-                        }
-                      >
-                        {venueDisplayName(v)}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    aria-label={t("Symbol")}
-                    value={symbolDraft}
-                    onChange={(e) => setSymbolDraft(e.target.value)}
-                    autoFocus
-                  />
-                  <button type="submit" className="wt-btn-rose-sm">
-                    {t("Open")}
-                  </button>
-                </form>
+                  onClose={() => setMarketPickerOpen(false)}
+                />
               )}
             </div>
 
@@ -317,6 +338,7 @@ export function TradeTerminalGrid({
             activeVenue={activeTile?.venue ?? "hyperliquid"}
             activeSymbol={activeTile?.symbol ?? "BTC"}
             enabledVenues={enabledExchanges ?? undefined}
+            hlInstruments={hlInstruments}
             onSelectItem={onLoadWatchlistItem}
           />
         </div>
@@ -356,6 +378,11 @@ export function TradeTerminalGrid({
                   tile={tile}
                   active={tile.id === activeTile?.id}
                   enabledVenues={enabledExchanges ?? undefined}
+                  hlInstruments={hlInstruments}
+                  solanaBalance={solanaBalance}
+                  customFeeds={customFeeds}
+                  activeByokProviders={activeByokProviders}
+                  activeSolanaWalletId={activeSolanaWalletId}
                   drawings={tileDrawings}
                   paperOrders={tileOrders}
                   streamClient={streamClient}
@@ -364,12 +391,26 @@ export function TradeTerminalGrid({
                   labScripts={labScripts}
                   deskPositions={openDeskPositions}
                   tradePlans={trade?.plans ?? []}
+                  venuePositions={venuePositions}
+                  venueOrders={venueOrders}
+                  solanaTriggers={solanaTriggers}
                   intelEvents={intelEvents}
                   showEvents={showEvents}
+                  swapMarkerRefreshNonce={swapMarkerRefreshNonce}
+                  refreshNonce={refreshNonce}
                   onSelect={() => onSelectActiveTile(tile.id)}
                   onChangeTile={onUpdateTile}
                   onAddDrawing={(d) => onAddDrawing(tile, d)}
+                  onUpdateDrawing={(dId, newPrice) =>
+                    onUpdateDrawing?.(tile, dId, newPrice)
+                  }
+                  onApplyModifyLine={onApplyModifyLine}
                   onAddPaperOrder={(o) => onAddPaperOrder(tile, o)}
+                  onPickPrice={(p) => onPickPrice(p)}
+                  onQuickSide={onQuickSide}
+                  onCloseVenuePosition={onCloseVenuePosition}
+                  onReverseVenuePosition={onReverseVenuePosition}
+                  onCloseDeskPosition={onClosePosition}
                   onClearOverlays={() => onClearOverlays(tile)}
                   onOpenNewsEvent={onOpenNewsEvent}
                   onCreateTaskFromEvent={onCreateTaskFromEvent}
@@ -409,6 +450,8 @@ export function TradeTerminalGrid({
             onApproveTicket={onApproveTicket}
             onRejectTicket={onRejectTicket}
             onClosePosition={onClosePosition}
+            onCloseVenuePosition={onCloseVenuePosition}
+            onReverseVenuePosition={onReverseVenuePosition}
             onBotAction={onBotAction}
             onDeleteBot={onDeleteBot}
             onOpenBotComposer={() => onChangeComposerTab("bot")}
@@ -461,6 +504,7 @@ export function TradeTerminalGrid({
                 venue={activeTile.venue}
                 symbol={activeTile.symbol}
                 interval={activeTile.interval}
+                activeInstrument={activeInstrument}
                 trade={trade}
                 accounts={accounts}
                 selectedAccountId={selectedAccountId}
@@ -470,13 +514,14 @@ export function TradeTerminalGrid({
                 initialSolanaMint={initialSolanaMint}
                 prefillPrice={prefillPrice}
                 prefillSide={prefillSide}
+                qtyInputRef={qtyInputRef}
                 onAccountChange={onAccountChange}
                 onManageWallets={onManageWallets}
+                onSelectSolanaChartToken={onSelectSolanaChartToken}
                 busy={tradeBusy}
                 error={tradeError}
                 notice={tradeNotice}
                 initialMode={composerTab}
-                jupiterQuote={jupiterQuote}
                 onClearJupiterQuote={onClearJupiterQuote}
                 onSubmitTrade={onSubmitTrade}
                 onQuoteJupiterSwap={onQuoteJupiterSwap}

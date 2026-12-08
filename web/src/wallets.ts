@@ -27,6 +27,8 @@ export type {
   PasskeyRegisterOptions,
 };
 
+export const BASE58_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
 export type CustodyMode = "native_signer" | "hardware_standard" | "watch_only";
 export type WalletRole = "vault" | "trading" | "agent" | "mining" | "watch";
 export type ApprovalMode = "manual_review" | "semi_auto" | "bounded_auto";
@@ -1072,9 +1074,17 @@ export interface VenuePosition {
   quantity: number;
   entryPrice: number;
   markPrice?: number;
+  liquidationPrice?: number;
   unrealizedPnl: number;
   leverage?: number;
   marginMode?: string;
+}
+
+export interface LiveExecReceipt {
+  VenueOrderID: string;
+  TxSignature?: string;
+  FilledPrice?: number;
+  Immediate?: boolean;
 }
 
 export interface VenueOpenOrder {
@@ -1403,11 +1413,45 @@ export async function cancelVenueAccountOrder(
   id: string,
   orderId: string,
   symbol: string,
-): Promise<{ canceled: boolean; id: string; orderId: string }> {
+): Promise<{ cancelled?: boolean; canceled?: boolean; orderId: string }> {
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/orders/${encodeURIComponent(orderId)}/cancel`,
     "POST",
     { symbol },
+  );
+}
+
+export async function closeHyperliquidPosition(
+  core: CoreRequestOnly,
+  id: string,
+  req: { symbol: string; quantity?: number; slippageBps?: number },
+  stepUpToken?: string,
+): Promise<{ closed: boolean; receipt: LiveExecReceipt }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/positions/close`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function reverseHyperliquidPosition(
+  core: CoreRequestOnly,
+  id: string,
+  req: { symbol: string; quantity?: number; slippageBps?: number },
+  stepUpToken?: string,
+): Promise<{
+  reversed: boolean;
+  closeReceipt: LiveExecReceipt;
+  openReceipt: LiveExecReceipt;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/positions/reverse`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
   );
 }
 

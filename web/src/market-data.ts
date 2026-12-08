@@ -1,4 +1,5 @@
 import type { SSEFrame } from "./lib/sse";
+import { BASE58_MINT_RE } from "./wallets";
 
 export type Venue =
   | "hyperliquid"
@@ -8,7 +9,6 @@ export type Venue =
   | "coinbase"
   | "kraken"
   | "deribit"
-  | "lighter"
   | "solana"
   | "bitstamp"
   | "gemini"
@@ -17,7 +17,21 @@ export type Venue =
   | "sec"
   | "custom";
 
-export type Interval = "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
+export type Interval =
+  | "10s"
+  | "1m"
+  | "3m"
+  | "5m"
+  | "10m"
+  | "15m"
+  | "30m"
+  | "1h"
+  | "2h"
+  | "4h"
+  | "8h"
+  | "12h"
+  | "1d"
+  | "1w";
 
 export type CandleStyle =
   | "standard"
@@ -32,14 +46,26 @@ export type CandleStyle =
   | "volume";
 
 export type Instrument = {
-  venue: Venue;
+  venue: Venue | string;
   symbol: string;
+  coinId?: string;
   base: string;
   quote: string;
   assetClass: string;
   tickSize?: number;
   lotSize?: number;
   maxLeverage?: number;
+  markPrice?: number;
+  oraclePrice?: number;
+  prevDayPrice?: number;
+  change24hPct?: number;
+  volume24hUsd?: number;
+  fundingRate?: number;
+  openInterestUsd?: number;
+  szDecimals?: number;
+  assetIndex?: number;
+  isSpot?: boolean;
+  onlyIsolated?: boolean;
   updatedAt: number;
 };
 
@@ -62,8 +88,67 @@ export type CandleSeries = {
   style: CandleStyle | string;
   candles: Candle[];
   source: string;
+  pool?: string;
+  poolDex?: string;
+  poolLiquidityUsd?: number;
+  mode?: "price" | "mcap" | string;
+  supply?: number;
+  marketCapUsd?: number;
+  provider?: string;
+  rateLimited?: boolean;
+  warning?: string;
   fixture?: boolean;
   updatedAt: number;
+};
+
+export type SolanaPoolInfo = {
+  address: string;
+  dex: string;
+  baseMint?: string;
+  baseSymbol?: string;
+  quoteMint?: string;
+  quoteSymbol?: string;
+  priceUsd?: number;
+  liquidityUsd?: number;
+  volume24hUsd?: number;
+  fdvUsd?: number;
+  marketCapUsd?: number;
+  pairCreatedAt?: number;
+  tokenSide?: "base" | "quote" | string;
+};
+
+export type SolanaSwapMarker = {
+  time: number;
+  side: "buy" | "sell" | string;
+  priceUsd: number;
+  amountToken: number;
+  valueUsd: number;
+  txSignature?: string;
+  walletId?: string;
+  source?: string;
+};
+
+export type SolanaSwapMarkersResponse = {
+  mint: string;
+  walletId?: string;
+  markers: SolanaSwapMarker[];
+  count: number;
+  costBasisUsd: number;
+  totalBought: number;
+  totalSold: number;
+  netPosition: number;
+  realizedPnlUsd: number;
+};
+
+export type SolanaOHLCVProviderId =
+  "auto" | "geckoterminal" | "birdeye" | "coingecko_pro" | "mobula";
+
+export type CandleFetchOptions = {
+  from?: number;
+  to?: number;
+  pool?: string;
+  mode?: "price" | "mcap";
+  provider?: SolanaOHLCVProviderId | string;
 };
 
 export type TradeTick = {
@@ -287,6 +372,12 @@ export type ChartTileConfig = {
   id: string;
   venue: Venue | string;
   symbol: string;
+  label?: string;
+  coinId?: string;
+  pool?: string;
+  priceMode?: "price" | "mcap";
+  provider?: SolanaOHLCVProviderId;
+  showSwapMarkers?: boolean;
   interval: Interval;
   style: CandleStyle;
   scriptId?: string;
@@ -324,7 +415,6 @@ export const CHART_VENUES: readonly Venue[] = [
   "coinbase",
   "kraken",
   "deribit",
-  "lighter",
   "solana",
   "bitstamp",
   "gemini",
@@ -348,7 +438,6 @@ export const DOM_SUPPORTED_VENUES = new Set([
   "hyperliquid",
   "binance",
   "bybit",
-  "lighter",
   "okx",
   "coinbase",
   "deribit",
@@ -357,7 +446,6 @@ export const TAPE_SUPPORTED_VENUES = new Set([
   "hyperliquid",
   "binance",
   "bybit",
-  "lighter",
   "okx",
   "coinbase",
   "deribit",
@@ -365,16 +453,49 @@ export const TAPE_SUPPORTED_VENUES = new Set([
 ]);
 
 export function symbolOverlayKey(venue: string, symbol: string): string {
-  return `${venue.trim().toLowerCase()}:${symbol.trim().toUpperCase()}`;
+  const v = venue.trim().toLowerCase();
+  const raw = symbol.trim();
+  if (v === "solana" && (BASE58_MINT_RE.test(raw) || raw.length >= 32)) {
+    return `${v}:${raw}`;
+  }
+  return `${v}:${raw.toUpperCase()}`;
 }
 
-export const CHART_INTERVALS: readonly Interval[] = [
+export const PRIMARY_CHART_INTERVALS: readonly Interval[] = [
   "1m",
   "5m",
   "15m",
   "1h",
   "4h",
   "1d",
+];
+
+export const EXTRA_CHART_INTERVALS: readonly Interval[] = [
+  "10s",
+  "3m",
+  "10m",
+  "30m",
+  "2h",
+  "8h",
+  "12h",
+  "1w",
+];
+
+export const CHART_INTERVALS: readonly Interval[] = [
+  "10s",
+  "1m",
+  "3m",
+  "5m",
+  "10m",
+  "15m",
+  "30m",
+  "1h",
+  "2h",
+  "4h",
+  "8h",
+  "12h",
+  "1d",
+  "1w",
 ];
 
 export const CANDLE_STYLES: readonly { id: CandleStyle; label: string }[] = [
@@ -421,11 +542,11 @@ const DEFAULT_SEEDS: {
     interval: "15m",
     style: "heikin_ashi",
   },
-  { venue: "binance", symbol: "BTCUSDT", interval: "15m", style: "standard" },
-  { venue: "kraken", symbol: "ETHUSD", interval: "1h", style: "standard" },
-  { venue: "kraken", symbol: "XBTUSD", interval: "1h", style: "standard" },
-  { venue: "hyperliquid", symbol: "HYPE", interval: "15m", style: "renko" },
-  { venue: "binance", symbol: "ETHUSDT", interval: "5m", style: "standard" },
+  { venue: "hyperliquid", symbol: "HYPE", interval: "15m", style: "standard" },
+  { venue: "hyperliquid", symbol: "kPEPE", interval: "15m", style: "standard" },
+  { venue: "hyperliquid", symbol: "DOGE", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "SUI", interval: "15m", style: "renko" },
+  { venue: "hyperliquid", symbol: "ARB", interval: "5m", style: "standard" },
 ];
 
 export function createTile(index: number): ChartTileConfig {
@@ -469,8 +590,6 @@ export function venueDisplayName(venue: string): string {
       return "OKX";
     case "deribit":
       return "Deribit";
-    case "lighter":
-      return "Lighter";
     case "bitstamp":
       return "Bitstamp";
     case "gemini":
@@ -578,6 +697,22 @@ export function parseTradeWorkspaceConfig(
       if (legacyOrders.length > 0 && !paperOrdersBySymbol[ovKey]?.length) {
         paperOrdersBySymbol[ovKey] = legacyOrders;
       }
+      const priceMode =
+        item?.priceMode === "mcap" || item?.priceMode === "price"
+          ? item.priceMode
+          : undefined;
+      const validProviders = new Set<SolanaOHLCVProviderId>([
+        "auto",
+        "geckoterminal",
+        "birdeye",
+        "coingecko_pro",
+        "mobula",
+      ]);
+      const provider =
+        typeof item?.provider === "string" &&
+        validProviders.has(item.provider as SolanaOHLCVProviderId)
+          ? (item.provider as SolanaOHLCVProviderId)
+          : undefined;
       return {
         id:
           typeof item?.id === "string" && item.id.trim()
@@ -585,6 +720,20 @@ export function parseTradeWorkspaceConfig(
             : `tile-${idx + 1}`,
         venue,
         symbol,
+        ...(typeof item?.label === "string" && item.label.trim()
+          ? { label: item.label.trim() }
+          : {}),
+        ...(typeof item?.coinId === "string" && item.coinId.trim()
+          ? { coinId: item.coinId.trim() }
+          : {}),
+        ...(typeof item?.pool === "string" && item.pool.trim()
+          ? { pool: item.pool.trim() }
+          : {}),
+        ...(priceMode ? { priceMode } : {}),
+        ...(provider ? { provider } : {}),
+        ...(typeof item?.showSwapMarkers === "boolean"
+          ? { showSwapMarkers: item.showSwapMarkers }
+          : {}),
         interval: CHART_INTERVALS.includes(item?.interval as Interval)
           ? (item.interval as Interval)
           : "1h",
@@ -693,6 +842,7 @@ export async function fetchCandles(
   style: CandleStyle,
   limit = 160,
   signal?: AbortSignal,
+  opts?: CandleFetchOptions,
 ): Promise<CandleSeries> {
   if (client.mode !== "ready") {
     return {
@@ -712,6 +862,21 @@ export async function fetchCandles(
     style,
     limit: String(limit),
   });
+  if (typeof opts?.from === "number" && opts.from > 0) {
+    q.set("from", String(Math.floor(opts.from)));
+  }
+  if (typeof opts?.to === "number" && opts.to > 0) {
+    q.set("to", String(Math.floor(opts.to)));
+  }
+  if (opts?.pool?.trim()) {
+    q.set("pool", opts.pool.trim());
+  }
+  if (opts?.mode && opts.mode !== "price") {
+    q.set("mode", opts.mode);
+  }
+  if (opts?.provider && opts.provider !== "auto") {
+    q.set("provider", opts.provider);
+  }
   return client.request<CandleSeries>(
     `market/candles?${q.toString()}`,
     "GET",
@@ -719,6 +884,268 @@ export async function fetchCandles(
     signal,
   );
 }
+
+const INSTRUMENTS_CACHE_TTL_MS = 15_000;
+const instrumentsCache = new Map<
+  string,
+  { items: Instrument[]; fetchedAt: number }
+>();
+const instrumentsInflight = new Map<string, Promise<Instrument[]>>();
+
+export function clearInstrumentsCache() {
+  instrumentsCache.clear();
+}
+
+export async function fetchInstruments(
+  client: MarketRequestClient,
+  venue?: string,
+  signal?: AbortSignal,
+  opts?: { force?: boolean },
+): Promise<Instrument[]> {
+  if (client.mode !== "ready") return [];
+  const key = (venue ?? "").trim().toLowerCase() || "__all__";
+  if (!opts?.force) {
+    const cached = instrumentsCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < INSTRUMENTS_CACHE_TTL_MS) {
+      return cached.items;
+    }
+    const pending = instrumentsInflight.get(key);
+    if (pending) return pending;
+  }
+  const route =
+    key === "__all__"
+      ? "market/instruments"
+      : `market/instruments?venue=${encodeURIComponent(key)}`;
+  const p = client
+    .request<{ instruments?: Instrument[] }>(route, "GET", undefined, signal)
+    .then((res) => {
+      const items = res.instruments ?? [];
+      instrumentsCache.set(key, { items, fetchedAt: Date.now() });
+      return items;
+    })
+    .finally(() => {
+      instrumentsInflight.delete(key);
+    });
+  instrumentsInflight.set(key, p);
+  return p;
+}
+
+const SOLANA_POOLS_CACHE_TTL_MS = 5 * 60_000;
+const SOLANA_POOLS_CACHE_MAX = 64;
+const solanaPoolsCache = new Map<
+  string,
+  { pools: SolanaPoolInfo[]; fetchedAt: number }
+>();
+
+export function clearSolanaPoolsCache() {
+  solanaPoolsCache.clear();
+}
+
+export async function fetchSolanaPools(
+  client: MarketRequestClient,
+  mint: string,
+  signal?: AbortSignal,
+  opts?: { force?: boolean },
+): Promise<SolanaPoolInfo[]> {
+  const clean = mint.trim();
+  if (client.mode !== "ready" || !clean) return [];
+  if (!opts?.force) {
+    const cached = solanaPoolsCache.get(clean);
+    if (cached && Date.now() - cached.fetchedAt < SOLANA_POOLS_CACHE_TTL_MS) {
+      return cached.pools;
+    }
+  }
+  const res = await client.request<{ pools?: SolanaPoolInfo[] }>(
+    `market/solana/pools?mint=${encodeURIComponent(clean)}`,
+    "GET",
+    undefined,
+    signal,
+  );
+  const pools = res.pools ?? [];
+  if (solanaPoolsCache.size >= SOLANA_POOLS_CACHE_MAX) {
+    const oldest = solanaPoolsCache.keys().next().value;
+    if (oldest !== undefined) solanaPoolsCache.delete(oldest);
+  }
+  solanaPoolsCache.set(clean, { pools, fetchedAt: Date.now() });
+  return pools;
+}
+
+export async function fetchSolanaSwapMarkers(
+  client: MarketRequestClient,
+  walletId: string,
+  mint: string,
+  limit = 200,
+  signal?: AbortSignal,
+): Promise<SolanaSwapMarkersResponse> {
+  const cleanMint = mint.trim();
+  const empty: SolanaSwapMarkersResponse = {
+    mint: cleanMint,
+    walletId,
+    markers: [],
+    count: 0,
+    costBasisUsd: 0,
+    totalBought: 0,
+    totalSold: 0,
+    netPosition: 0,
+    realizedPnlUsd: 0,
+  };
+  if (client.mode !== "ready" || !cleanMint) return empty;
+  const q = new URLSearchParams({
+    mint: cleanMint,
+    limit: String(limit),
+  });
+  if (walletId.trim()) q.set("walletId", walletId.trim());
+  return client.request<SolanaSwapMarkersResponse>(
+    `market/solana/markers?${q.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export const SOL_NATIVE_MINT = "So11111111111111111111111111111111111111112";
+
+function stripHyperliquidSuffix(raw: string): string {
+  const trimmed = raw.trim();
+  for (const suf of ["-PERP", "-perp", "-USD", "-usd"]) {
+    if (trimmed.length > suf.length && trimmed.endsWith(suf)) {
+      return trimmed.slice(0, -suf.length);
+    }
+  }
+  return trimmed;
+}
+
+export function matchInstrumentSymbol(
+  venue: string,
+  tileSymbol: string,
+  targetSymbol: string,
+  tileCoinId?: string,
+): boolean {
+  const v = venue.trim().toLowerCase();
+  const a = tileSymbol.trim();
+  const b = targetSymbol.trim();
+  if (!a || !b) return false;
+  if (v === "solana") {
+    const normSol = (s: string) =>
+      s.toUpperCase() === "SOL" ? SOL_NATIVE_MINT : s;
+    return normSol(a) === normSol(b);
+  }
+  const aBase = stripHyperliquidSuffix(a).toUpperCase();
+  const bBase = stripHyperliquidSuffix(b).toUpperCase();
+  if (aBase === bBase) return true;
+  if (tileCoinId) {
+    const cid = stripHyperliquidSuffix(tileCoinId).toUpperCase();
+    if (cid === bBase) return true;
+  }
+  return false;
+}
+
+export function scaleCandleByFactor(c: Candle, factor: number): Candle {
+  if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return c;
+  return {
+    ...c,
+    open: c.open * factor,
+    high: c.high * factor,
+    low: c.low * factor,
+    close: c.close * factor,
+  };
+}
+
+export function formatCompactMarketCap(val: number): string {
+  if (!Number.isFinite(val)) return "—";
+  const abs = Math.abs(val);
+  const sign = val < 0 ? "-" : "";
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  if (abs >= 1) return `${sign}$${abs.toFixed(0)}`;
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+export function mergeCandlesAscending(
+  older: Candle[],
+  newer: Candle[],
+  maxBars = 2000,
+): Candle[] {
+  const byTime = new Map<number, Candle>();
+  for (const bar of older) {
+    if (Number.isFinite(bar.time)) byTime.set(bar.time, bar);
+  }
+  for (const bar of newer) {
+    if (Number.isFinite(bar.time)) byTime.set(bar.time, bar);
+  }
+  const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  return merged.length > maxBars ? merged.slice(-maxBars) : merged;
+}
+
+export function candleCacheKey(
+  venue: string,
+  symbol: string,
+  interval: string,
+  style: string,
+  opts?: CandleFetchOptions,
+): string {
+  const v = venue.trim().toLowerCase();
+  const s = v === "solana" ? symbol.trim() : symbol.trim().toUpperCase();
+  return [
+    v,
+    s,
+    interval,
+    style,
+    opts?.pool?.trim() || "",
+    opts?.mode || "price",
+    opts?.provider || "auto",
+  ].join("|");
+}
+
+export class CandleSeriesCache {
+  private entries = new Map<
+    string,
+    { series: CandleSeries; cachedAt: number }
+  >();
+  constructor(
+    private maxEntries = 32,
+    private softTtlMs = 15_000,
+    private staleTtlMs = 300_000,
+  ) {}
+
+  get(
+    key: string,
+    nowMs = Date.now(),
+  ): { series: CandleSeries; fresh: boolean } | null {
+    const entry = this.entries.get(key);
+    if (!entry) return null;
+    const age = nowMs - entry.cachedAt;
+    if (age > this.staleTtlMs) {
+      this.entries.delete(key);
+      return null;
+    }
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return { series: entry.series, fresh: age < this.softTtlMs };
+  }
+
+  set(key: string, series: CandleSeries, nowMs = Date.now()): void {
+    this.entries.delete(key);
+    if (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest !== undefined) this.entries.delete(oldest);
+    }
+    this.entries.set(key, { series, cachedAt: nowMs });
+  }
+
+  invalidatePrefix(prefix: string): void {
+    for (const k of this.entries.keys()) {
+      if (k.startsWith(prefix)) this.entries.delete(k);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}
+
+export const candleSeriesCache = new CandleSeriesCache();
 
 export async function fetchOrderBook(
   client: MarketRequestClient,

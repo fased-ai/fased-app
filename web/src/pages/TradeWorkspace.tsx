@@ -9,7 +9,9 @@ import {
 } from "../components/wallets/StepUpModal";
 import { useWalletStepUp } from "../components/wallets/useWalletStepUp";
 import {
+  BASE58_MINT_RE,
   cancelVenueAccountOrder,
+  closeHyperliquidPosition,
   executeNativeWalletReview,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPositions,
@@ -17,6 +19,7 @@ import {
   listVenueAccounts,
   listWallets,
   quoteTradeJupiterSwap,
+  reverseHyperliquidPosition,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaWallet,
@@ -45,19 +48,26 @@ import {
 } from "../quantlab-desk";
 import {
   ACTIVE_TRADE_VENUES,
+  candleSeriesCache,
+  clearInstrumentsCache,
   defaultTradeWorkspaceConfig,
   deleteDrawing,
   ensureTilesForLayout,
   fetchDrawings,
+  fetchInstruments,
   isActiveTradeVenue,
   layoutTileCount,
+  matchInstrumentSymbol,
   parseTradeWorkspaceConfig,
+  PRIMARY_CHART_INTERVALS,
   saveDrawing,
+  SOL_NATIVE_MINT,
   symbolOverlayKey,
   TRADE_STORAGE_KEY,
   venueDisplayName,
   type ChartDrawing,
   type ChartTileConfig,
+  type Instrument,
   type Interval,
   type OrderflowTab,
   type PaperOrderPreview,
@@ -101,6 +111,7 @@ import {
   TradeTerminalGrid,
   type ComposerTab,
 } from "../components/trade/TradeTerminalGrid";
+import type { ChartLineModifyRequest } from "../components/trade/FasedChartAdapter";
 import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
 import { SolanaDeFiPanel } from "../components/trade/SolanaDeFiPanel";
 import { TradeDeskTab } from "../components/trade/TradeDeskTab";
@@ -108,7 +119,7 @@ import { TradeJournalTab } from "../components/trade/TradeJournalTab";
 import "./TradeWorkspace.css";
 
 export function TradeWorkspace() {
-  const { t } = useUI();
+  const { t, preferences } = useUI();
   const core = useCore();
   const { route, streamClient, agents, navigate, openSettingsModal } =
     useWorkspace();
@@ -142,13 +153,17 @@ export function TradeWorkspace() {
   const [tradeBusy, setTradeBusy] = useState(false);
   const [tradeError, setTradeError] = useState("");
   const [tradeNotice, setTradeNotice] = useState("");
-  const [jupiterQuote, setJupiterQuote] =
-    useState<JupiterSwapQuoteResponse | null>(null);
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
   const [solanaWallets, setSolanaWallets] = useState<SolanaWallet[]>([]);
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
   const [venueOrders, setVenueOrders] = useState<VenueOpenOrder[]>([]);
+  const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
+  const [activeByokProviders, setActiveByokProviders] = useState<
+    ("birdeye" | "coingecko_pro" | "mobula")[]
+  >([]);
+  const [swapMarkerRefreshNonce, setSwapMarkerRefreshNonce] = useState(0);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [prefillPrice, setPrefillPrice] = useState<{
     price: number;
     side?: "buy" | "sell";
@@ -176,6 +191,10 @@ export function TradeWorkspace() {
   const tradeReqRef = useRef(0);
   const venueAcctReqRef = useRef(0);
   const quoteReqRef = useRef(0);
+  const qtyInputRef = useRef<HTMLInputElement | null>(null);
+  const deskDirtyRef = useRef(false);
+  const intelDirtyRef = useRef(false);
+  const hiddenAtRef = useRef<number | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -183,16 +202,40 @@ export function TradeWorkspace() {
     };
   }, []);
 
+  const refreshHlCatalog = useCallback(
+    async (force = false) => {
+      if (core.mode !== "ready") {
+        setHlInstruments([]);
+        return;
+      }
+      try {
+        const items = await fetchInstruments(
+          core,
+          "hyperliquid",
+          undefined,
+          force ? { force: true } : undefined,
+        );
+        if (mountedRef.current) setHlInstruments(items);
+      } catch {
+        /* keep cached catalog if temporarily unreachable */
+      }
+    },
+    [core],
+  );
+
   const refreshPlugins = useCallback(async () => {
     const epoch = ++pluginsReqRef.current;
     if (core.mode !== "ready") {
       setEnabledExchanges(null);
+      setActiveByokProviders([]);
+      setHlInstruments([]);
       return;
     }
     try {
       const res = await fetchDataPlugins(core);
       if (!mountedRef.current || epoch !== pluginsReqRef.current) return;
-      const active = (res.plugins ?? [])
+      const plugins = res.plugins ?? [];
+      const active = plugins
         .filter(
           (p) =>
             p.category === "exchanges" &&
@@ -201,26 +244,59 @@ export function TradeWorkspace() {
             isActiveTradeVenue(p.id),
         )
         .map((p) => p.id);
+      const byok = plugins
+        .filter(
+          (p) =>
+            (p.id === "birdeye" ||
+              p.id === "coingecko_pro" ||
+              p.id === "mobula") &&
+            p.enabled &&
+            p.hasApiKey,
+        )
+        .map((p) => p.id as "birdeye" | "coingecko_pro" | "mobula");
       setEnabledExchanges(active);
+      setActiveByokProviders(byok);
+      if (active.includes("hyperliquid") || Boolean(core.aiFixture)) {
+        void refreshHlCatalog();
+      }
       if (active.length > 0) {
+        const targetVenue = active[0];
         setConfig((prev) => ({
           ...prev,
-          tiles: prev.tiles.map((tile) =>
-            active.includes(tile.venue)
-              ? tile
-              : {
-                  ...tile,
-                  venue: active[0],
-                  symbol: tile.symbol,
-                },
-          ),
+          tiles: prev.tiles.map((tile) => {
+            if (active.includes(tile.venue)) return tile;
+            const upper = tile.symbol.trim().toUpperCase();
+            const isStaleCex =
+              upper === "BTCUSDT" ||
+              upper === "ETHUSDT" ||
+              upper === "XBTUSD" ||
+              upper === "ETHUSD";
+            if (targetVenue === "solana") {
+              return {
+                ...tile,
+                venue: "solana",
+                symbol: SOL_NATIVE_MINT,
+                label: "SOL",
+                coinId: undefined,
+                pool: undefined,
+              };
+            }
+            return {
+              ...tile,
+              venue: targetVenue,
+              symbol: isStaleCex ? "BTC" : tile.symbol,
+              coinId: isStaleCex ? "BTC" : tile.coinId,
+              priceMode: undefined,
+              pool: undefined,
+            };
+          }),
         }));
       }
     } catch {
       if (!mountedRef.current || epoch !== pluginsReqRef.current) return;
       setEnabledExchanges([]);
     }
-  }, [core.mode, core.request]);
+  }, [core, refreshHlCatalog]);
 
   const refreshDesk = useCallback(async () => {
     if (core.mode !== "ready") return;
@@ -364,11 +440,22 @@ export function TradeWorkspace() {
       setVenueOrders([]);
       setConfig((prev) => ({
         ...prev,
-        tiles: prev.tiles.map((tile) =>
-          tile.id === prev.activeTileId && tile.venue !== "solana"
-            ? { ...tile, venue: "solana" }
-            : tile,
-        ),
+        tiles: prev.tiles.map((tile) => {
+          if (tile.id !== prev.activeTileId || tile.venue === "solana") {
+            return tile;
+          }
+          const isValidSol =
+            tile.symbol.trim().toUpperCase() === "SOL" ||
+            BASE58_MINT_RE.test(tile.symbol.trim());
+          return {
+            ...tile,
+            venue: "solana",
+            symbol: isValidSol ? tile.symbol : SOL_NATIVE_MINT,
+            label: isValidSol ? tile.label || tile.symbol : "SOL",
+            coinId: undefined,
+            pool: undefined,
+          };
+        }),
       }));
       return;
     }
@@ -380,11 +467,18 @@ export function TradeWorkspace() {
     const v = selectedVenueAccount.venue.toLowerCase();
     setConfig((prev) => ({
       ...prev,
-      tiles: prev.tiles.map((tile) =>
-        tile.id === prev.activeTileId && tile.venue !== v
-          ? { ...tile, venue: v }
-          : tile,
-      ),
+      tiles: prev.tiles.map((tile) => {
+        if (tile.id !== prev.activeTileId || tile.venue === v) return tile;
+        const isBase58 = BASE58_MINT_RE.test(tile.symbol.trim());
+        return {
+          ...tile,
+          venue: v,
+          symbol: isBase58 ? "BTC" : tile.symbol,
+          label: isBase58 ? "BTC" : tile.label,
+          priceMode: undefined,
+          pool: undefined,
+        };
+      }),
     }));
     void refreshVenueAccountState(selectedVenueAccount.id);
   }, [
@@ -474,20 +568,52 @@ export function TradeWorkspace() {
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
     let timer: number | undefined;
-    const unsub = streamClient.subscribe("desk", () => {
-      if (typeof document !== "undefined" && document.hidden) return;
+    const triggerDeskRefresh = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;
         void refreshDesk();
         void refreshTrade();
+        if (selectedVenueAccount?.id) {
+          void refreshVenueAccountState(selectedVenueAccount.id);
+        }
       }, 150);
+    };
+    const unsub = streamClient.subscribe("desk", () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        deskDirtyRef.current = true;
+        return;
+      }
+      triggerDeskRefresh();
     });
+    const onVis = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      const wasHiddenLong =
+        hiddenAtRef.current !== null &&
+        Date.now() - hiddenAtRef.current > 30_000;
+      hiddenAtRef.current = null;
+      if (deskDirtyRef.current || wasHiddenLong) {
+        deskDirtyRef.current = false;
+        triggerDeskRefresh();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
       unsub();
     };
-  }, [streamClient, core.mode, refreshDesk, refreshTrade]);
+  }, [
+    streamClient,
+    core.mode,
+    refreshDesk,
+    refreshTrade,
+    refreshVenueAccountState,
+    selectedVenueAccount?.id,
+  ]);
 
   useEffect(() => {
     if (core.mode !== "ready" || subTab !== "terminal" || !showEvents) return;
@@ -506,7 +632,10 @@ export function TradeWorkspace() {
     loadIntel();
     let timer: number | undefined;
     const unsub = streamClient?.subscribe("intel", (frame) => {
-      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        intelDirtyRef.current = true;
+        return;
+      }
       if (
         frame.event === "event" ||
         frame.event === "sync_complete" ||
@@ -519,9 +648,17 @@ export function TradeWorkspace() {
         }, 400);
       }
     });
+    const onVis = () => {
+      if (!document.hidden && intelDirtyRef.current) {
+        intelDirtyRef.current = false;
+        loadIntel();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVis);
       unsub?.();
     };
   }, [core.mode, core.request, subTab, showEvents, streamClient]);
@@ -584,6 +721,221 @@ export function TradeWorkspace() {
     });
     if (core.mode === "ready") {
       void saveDrawing(core, enriched).catch(() => {});
+    }
+  }
+
+  function updateDrawingPrice(
+    tile: ChartTileConfig,
+    drawingId: string,
+    newPrice: number,
+  ) {
+    const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    let updatedDrawing: ChartDrawing | null = null;
+    setConfig((prev) => {
+      const curMap = prev.drawingsBySymbol ?? {};
+      const list = curMap[ovKey] ?? [];
+      const nextList = list.map((d) => {
+        if (d.id !== drawingId) return d;
+        updatedDrawing = { ...d, p1: { ...d.p1, price: newPrice } };
+        return updatedDrawing;
+      });
+      return { ...prev, drawingsBySymbol: { ...curMap, [ovKey]: nextList } };
+    });
+    if (core.mode === "ready" && updatedDrawing) {
+      void saveDrawing(core, updatedDrawing).catch(() => {});
+    }
+  }
+
+  function handleSelectSolanaChartToken(mint: string, sym?: string) {
+    if (!activeTile || !mint) return;
+    if (
+      activeTile.venue.trim().toLowerCase() === "solana" &&
+      activeTile.symbol === mint
+    ) {
+      return;
+    }
+    updateTile({
+      ...activeTile,
+      venue: "solana",
+      symbol: mint,
+      label: sym || activeTile.label,
+      coinId: undefined,
+      pool: undefined,
+    });
+  }
+
+  async function handleCloseVenuePosition(pos: VenuePosition) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    const summary: SummaryRow[] = [
+      { label: t("Account"), value: selectedVenueAccount.name },
+      { label: t("Symbol"), value: pos.symbol, mono: true },
+      {
+        label: t("Action"),
+        value: `${t("Close")} ${pos.side.toUpperCase()} ${pos.quantity}`,
+        mono: true,
+      },
+    ];
+    try {
+      await stepUp.runWithStepUp(
+        "execute",
+        "trade:hyperliquid",
+        async (stepUpToken) => {
+          const out = await closeHyperliquidPosition(
+            core,
+            acctId,
+            { symbol: pos.symbol },
+            stepUpToken,
+          );
+          setTradeNotice(
+            `${t("Closed")} ${pos.symbol}${out.receipt?.VenueOrderID ? ` (${out.receipt.VenueOrderID})` : ""}`,
+          );
+          await refreshVenueAccountState(acctId);
+          await refreshTrade();
+        },
+        undefined,
+        undefined,
+        summary,
+      );
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Close position failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleReverseVenuePosition(pos: VenuePosition) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    const summary: SummaryRow[] = [
+      { label: t("Account"), value: selectedVenueAccount.name },
+      { label: t("Symbol"), value: pos.symbol, mono: true },
+      {
+        label: t("Action"),
+        value: `${t("Reverse")} ${pos.side.toUpperCase()} ${pos.quantity}`,
+        mono: true,
+      },
+    ];
+    try {
+      await stepUp.runWithStepUp(
+        "execute",
+        "trade:hyperliquid",
+        async (stepUpToken) => {
+          await reverseHyperliquidPosition(
+            core,
+            acctId,
+            { symbol: pos.symbol },
+            stepUpToken,
+          );
+          setTradeNotice(`${t("Reversed")} ${pos.symbol}`);
+          await refreshVenueAccountState(acctId);
+          await refreshTrade();
+        },
+        undefined,
+        undefined,
+        summary,
+      );
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Reverse position failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleApplyModifyLine(req: ChartLineModifyRequest) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      if (req.kind === "trade_plan") {
+        const orig = trade?.plans.find((p) => p.id === req.id);
+        if (!orig) throw new Error(t("Order plan not found"));
+        await cancelTradeOrder(core, req.id);
+        const nextReq: TradeOrderRequest = {
+          venue: orig.venue,
+          symbol: orig.symbol,
+          interval: orig.interval,
+          mode: orig.mode,
+          strategy: orig.strategy,
+          side: orig.side,
+          quantity: orig.quantity,
+          accountId: orig.accountId,
+          executionMode: orig.executionMode === "live" ? "live" : "paper",
+          entryPrice: req.field === "entry" ? req.newPrice : orig.entryPrice,
+          stopPrice: req.field === "stop" ? req.newPrice : orig.stopPrice,
+          targetPrice: req.field === "target" ? req.newPrice : orig.targetPrice,
+        };
+        await submitTradeOrder(core, nextReq);
+        await refreshTrade();
+        return;
+      }
+      if (req.kind === "venue_order" && selectedVenueAccount && req.orderId) {
+        const acctId = selectedVenueAccount.id;
+        const orderId = req.orderId;
+        const summary: SummaryRow[] = [
+          { label: t("Account"), value: selectedVenueAccount.name },
+          { label: t("Symbol"), value: req.symbol, mono: true },
+          {
+            label: t("Move"),
+            value: `${req.oldPrice} → ${req.newPrice}`,
+            mono: true,
+          },
+        ];
+        await stepUp.runWithStepUp(
+          "execute",
+          "trade:hyperliquid",
+          async (stepUpToken) => {
+            await cancelVenueAccountOrder(core, acctId, orderId, req.symbol);
+            try {
+              await submitTradeOrder(
+                core,
+                {
+                  venue: "hyperliquid",
+                  symbol: req.symbol,
+                  side: req.side || "buy",
+                  quantity: req.quantity,
+                  strategy: "limit",
+                  entryPrice: req.newPrice,
+                  accountId: selectedAccountId,
+                  executionMode: "live",
+                  timeInForce: "Gtc",
+                },
+                stepUpToken,
+              );
+            } catch (placeErr) {
+              const msg =
+                placeErr instanceof Error ? placeErr.message : String(placeErr);
+              throw new Error(
+                `${t("Cancelled")} #${orderId}, ${t("replacement failed")}: ${msg}`,
+              );
+            }
+          },
+          undefined,
+          undefined,
+          summary,
+        );
+        await refreshVenueAccountState(acctId);
+        await refreshTrade();
+      }
+    } catch (err) {
+      if (selectedVenueAccount) {
+        void refreshVenueAccountState(selectedVenueAccount.id);
+      }
+      setTradeError(err instanceof Error ? err.message : t("Modify failed"));
+      throw err;
+    } finally {
+      setTradeBusy(false);
     }
   }
 
@@ -783,12 +1135,8 @@ export function TradeWorkspace() {
         prepareReview: false,
       });
       if (!mountedRef.current || epoch !== quoteReqRef.current) return null;
-      setJupiterQuote(res);
       return res;
     } catch (err) {
-      if (mountedRef.current && epoch === quoteReqRef.current) {
-        setJupiterQuote(null);
-      }
       throw err;
     }
   }
@@ -910,7 +1258,6 @@ export function TradeWorkspace() {
         ...req,
         prepareReview: true,
       });
-      setJupiterQuote(res);
       const rev = res.review;
       if (!rev) {
         throw new Error(t("Signer review unavailable for swap"));
@@ -960,6 +1307,7 @@ export function TradeWorkspace() {
             stepUpToken,
           );
           setTradeNotice(`${t("Swap submitted")} (${out.entry.state})`);
+          setSwapMarkerRefreshNonce((n) => n + 1);
           await refreshTrade();
         },
         undefined,
@@ -1152,6 +1500,106 @@ export function TradeWorkspace() {
       ? formatCurrencyUSD(desk.account.equityUsd)
       : "—";
   const killActive = Boolean(trade?.killSwitchActive);
+  const activeInstrument = useMemo(() => {
+    if (
+      !activeTile ||
+      activeTile.venue.trim().toLowerCase() !== "hyperliquid"
+    ) {
+      return null;
+    }
+    return (
+      hlInstruments.find((it) =>
+        matchInstrumentSymbol(
+          "hyperliquid",
+          activeTile.symbol,
+          it.symbol,
+          activeTile.coinId || it.coinId,
+        ),
+      ) ?? null
+    );
+  }, [activeTile, hlInstruments]);
+
+  const activeSolanaWalletId = selectedAccountId.startsWith("@wallet:")
+    ? selectedAccountId.slice("@wallet:".length)
+    : "all";
+
+  useEffect(() => {
+    const onWorkspaceRefresh = () => {
+      clearInstrumentsCache();
+      if (activeTile) {
+        candleSeriesCache.invalidatePrefix(
+          `${activeTile.venue.trim().toLowerCase()}|`,
+        );
+      }
+      setRefreshNonce((n) => n + 1);
+      void refreshHlCatalog(true);
+      void refreshDesk();
+      void refreshTrade();
+      if (selectedVenueAccount?.id) {
+        void refreshVenueAccountState(selectedVenueAccount.id);
+      }
+    };
+    window.addEventListener("fased:workspace-refresh", onWorkspaceRefresh);
+    return () =>
+      window.removeEventListener("fased:workspace-refresh", onWorkspaceRefresh);
+  }, [
+    activeTile,
+    refreshDesk,
+    refreshHlCatalog,
+    refreshTrade,
+    refreshVenueAccountState,
+    selectedVenueAccount?.id,
+  ]);
+
+  useEffect(() => {
+    if (subTab !== "terminal" || preferences.shortcuts.trade === false) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      const lower = e.key.toLowerCase();
+      if (lower === "b" || lower === "s") {
+        e.preventDefault();
+        setComposerTab("manual");
+        setPrefillSide({
+          side: lower === "b" ? "buy" : "sell",
+          nonce: Date.now(),
+        });
+        qtyInputRef.current?.focus();
+        return;
+      }
+      if (
+        lower === "m" &&
+        activeTile &&
+        activeTile.venue.trim().toLowerCase() === "solana"
+      ) {
+        e.preventDefault();
+        updateTile({
+          ...activeTile,
+          priceMode: activeTile.priceMode === "mcap" ? "price" : "mcap",
+        });
+        return;
+      }
+      if (/^[1-6]$/.test(e.key) && activeTile) {
+        const iv = PRIMARY_CHART_INTERVALS[Number(e.key) - 1];
+        if (iv) {
+          e.preventDefault();
+          updateTile({ ...activeTile, interval: iv });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeTile, preferences.shortcuts.trade, subTab]);
 
   if (core.mode !== "ready") {
     return (
@@ -1217,6 +1665,13 @@ export function TradeWorkspace() {
             visibleTiles={visibleTiles}
             enabledExchanges={enabledExchanges}
             venueChoices={venueChoices}
+            hlInstruments={hlInstruments}
+            activeInstrument={activeInstrument}
+            activeByokProviders={activeByokProviders}
+            activeSolanaWalletId={activeSolanaWalletId}
+            swapMarkerRefreshNonce={swapMarkerRefreshNonce}
+            refreshNonce={refreshNonce}
+            qtyInputRef={qtyInputRef}
             isZeroState={isZeroState}
             feedsChecking={feedsChecking}
             streamClient={streamClient}
@@ -1245,7 +1700,6 @@ export function TradeWorkspace() {
             deskBusy={deskBusy}
             tradeError={tradeError}
             tradeNotice={tradeNotice}
-            jupiterQuote={jupiterQuote}
             agentProfiles={agents.profiles.map((p) => ({
               id: p.id,
               name: p.name,
@@ -1259,6 +1713,8 @@ export function TradeWorkspace() {
             }
             onUpdateTile={updateTile}
             onAddDrawing={addDrawing}
+            onUpdateDrawing={updateDrawingPrice}
+            onApplyModifyLine={handleApplyModifyLine}
             onAddPaperOrder={addPaperOrder}
             onClearOverlays={clearOverlays}
             onLoadWatchlistItem={loadWatchlistItem}
@@ -1273,10 +1729,22 @@ export function TradeWorkspace() {
             onCancelVenueOrder={(acctId, ordId, sym) =>
               void handleCancelVenueOrder(acctId, ordId, sym)
             }
+            onCloseVenuePosition={handleCloseVenuePosition}
+            onReverseVenuePosition={handleReverseVenuePosition}
             onPickPrice={(price, side) => {
               setComposerTab("manual");
               setPrefillPrice({ price, side, nonce: Date.now() });
             }}
+            onQuickSide={(side, price) => {
+              setComposerTab("manual");
+              if (price && price > 0) {
+                setPrefillPrice({ price, side, nonce: Date.now() });
+              } else {
+                setPrefillSide({ side, nonce: Date.now() });
+              }
+              qtyInputRef.current?.focus();
+            }}
+            onSelectSolanaChartToken={handleSelectSolanaChartToken}
             onToggleSolanaTrigger={(id, st) =>
               void handleToggleSolanaTrigger(id, st)
             }
@@ -1300,7 +1768,7 @@ export function TradeWorkspace() {
                   : "wallets/solana",
               )
             }
-            onClearJupiterQuote={() => setJupiterQuote(null)}
+            onClearJupiterQuote={() => {}}
             onSubmitTrade={(req) => void handleSubmitTrade(req)}
             onQuoteJupiterSwap={(req) => handleQuoteJupiterSwap(req)}
             onExecuteJupiterSwap={(req) => void handleExecuteJupiterSwap(req)}

@@ -24,6 +24,9 @@ import type {
 } from "../../quantlab-desk";
 import {
   computeFibLevels,
+  formatCompactMarketCap,
+  formatMarketPrice,
+  matchInstrumentSymbol,
   type Candle,
   type ChartDrawing,
   type CompositePoint,
@@ -33,8 +36,11 @@ import {
   type OptionsGEXSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
+  type SolanaSwapMarkersResponse,
   type TPOSessionProfile,
 } from "../../market-data";
+import type { SolanaTrigger } from "../../trade-engine";
+import type { VenueOpenOrder, VenuePosition } from "../../wallets";
 import {
   HeatmapPrimitive,
   LiquidationOverlayPrimitive,
@@ -45,6 +51,20 @@ import {
 export type ChartAdapterHandle = {
   updateCandle: (c: Candle) => void;
 };
+
+export interface ChartLineModifyRequest {
+  kind: "venue_order" | "trade_plan";
+  id: string;
+  orderId?: string;
+  field?: "entry" | "stop" | "target";
+  side?: "buy" | "sell";
+  quantity: number;
+  symbol: string;
+  oldPrice: number;
+  newPrice: number;
+  isLive: boolean;
+  revert: () => void;
+}
 
 function pricePrecisionFor(price: number): {
   precision: number;
@@ -149,6 +169,11 @@ function toneToColor(tone: string, p: ChartPalette): string {
 export function FasedChartAdapter({
   tileId,
   seriesKey = tileId,
+  venue = "hyperliquid",
+  symbol = "",
+  coinId,
+  priceMode = "price",
+  supply = 0,
   candles,
   tool,
   drawings,
@@ -158,6 +183,11 @@ export function FasedChartAdapter({
   scriptSignals,
   deskPositions,
   tradePlans,
+  venuePositions,
+  venueOrders,
+  solanaTriggers,
+  solanaMarkers = null,
+  showSwapMarkers = true,
   eventPins = [],
   heatmap = null,
   tpoProfile = null,
@@ -174,12 +204,21 @@ export function FasedChartAdapter({
   syncCrosshair = true,
   onReadyHandle,
   onCrosshairMove,
+  onClickPrice,
+  onLoadMoreHistory,
   onAddDrawing,
+  onUpdateDrawing,
+  onRequestModifyLine,
   onAddPaperOrder,
   onSelectEventPin,
 }: {
   tileId: string;
   seriesKey?: string;
+  venue?: string;
+  symbol?: string;
+  coinId?: string;
+  priceMode?: "price" | "mcap";
+  supply?: number;
   candles: Candle[];
   tool: DrawingToolMode;
   drawings: ChartDrawing[];
@@ -189,6 +228,11 @@ export function FasedChartAdapter({
   scriptSignals?: ScriptSignalMarker[];
   deskPositions?: PaperPosition[];
   tradePlans?: TradeOrderPlan[];
+  venuePositions?: VenuePosition[];
+  venueOrders?: VenueOpenOrder[];
+  solanaTriggers?: SolanaTrigger[];
+  solanaMarkers?: SolanaSwapMarkersResponse | null;
+  showSwapMarkers?: boolean;
   eventPins?: ChartEventPin[];
   heatmap?: OrderbookHeatmap | null;
   tpoProfile?: TPOSessionProfile | null;
@@ -205,7 +249,11 @@ export function FasedChartAdapter({
   syncCrosshair?: boolean;
   onReadyHandle?: (handle: ChartAdapterHandle | null) => void;
   onCrosshairMove?: (pt: CrosshairSyncPoint) => void;
+  onClickPrice?: (price: number) => void;
+  onLoadMoreHistory?: (earliestTimeSec: number) => void;
   onAddDrawing: (d: ChartDrawing) => void;
+  onUpdateDrawing?: (id: string, newPrice: number) => void;
+  onRequestModifyLine?: (req: ChartLineModifyRequest) => void;
   onAddPaperOrder: (o: PaperOrderPreview) => void;
   onSelectEventPin?: (pin: ChartEventPin) => void;
 }) {
@@ -215,11 +263,53 @@ export function FasedChartAdapter({
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const candlesRef = useRef<Candle[]>([]);
   const fittedSeriesKeyRef = useRef<string>("");
+  const prevCandlesMetaRef = useRef<{
+    seriesKey: string;
+    firstTime: number;
+    lastTime: number;
+    length: number;
+  } | null>(null);
+  const lastHistoryLoadTimeRef = useRef<number | null>(null);
+  const suppressHistoryLoadRef = useRef(false);
+  const userInteractedRef = useRef(false);
+  const lastHistoryRequestAtRef = useRef(0);
   const seriesKeyRef = useRef(seriesKey);
   seriesKeyRef.current = seriesKey;
+  const priceModeRef = useRef(priceMode);
+  priceModeRef.current = priceMode;
+  const supplyRef = useRef(supply);
+  supplyRef.current = supply;
   const syncEnabledRef = useRef(syncCrosshair);
   syncEnabledRef.current = syncCrosshair;
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  const hlPosLineRefs = useRef<
+    {
+      line: IPriceLine;
+      side: "long" | "short";
+      quantity: number;
+      entryPrice: number;
+    }[]
+  >([]);
+  const draggableLinesRef = useRef<
+    {
+      line: IPriceLine;
+      origPrice: number;
+      currentPrice: number;
+      title: string;
+      kind: "drawing" | "venue_order" | "trade_plan";
+      id: string;
+      orderId?: string;
+      field?: "entry" | "stop" | "target";
+      side?: "buy" | "sell";
+      quantity: number;
+      symbol: string;
+      isLive: boolean;
+    }[]
+  >([]);
+  const activeDragRef = useRef<{
+    item: (typeof draggableLinesRef.current)[number];
+    pointerId: number;
+  } | null>(null);
   const trendSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const scriptSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
@@ -240,14 +330,22 @@ export function FasedChartAdapter({
   const callbacksRef = useRef({
     onReadyHandle,
     onCrosshairMove,
+    onClickPrice,
+    onLoadMoreHistory,
     onAddDrawing,
+    onUpdateDrawing,
+    onRequestModifyLine,
     onAddPaperOrder,
     onSelectEventPin,
   });
   callbacksRef.current = {
     onReadyHandle,
     onCrosshairMove,
+    onClickPrice,
+    onLoadMoreHistory,
     onAddDrawing,
+    onUpdateDrawing,
+    onRequestModifyLine,
     onAddPaperOrder,
     onSelectEventPin,
   };
@@ -350,7 +448,12 @@ export function FasedChartAdapter({
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width <= 0 || rect.height <= 0) return;
-      chart.resize(Math.floor(rect.width), Math.floor(rect.height));
+      suppressHistoryLoadRef.current = true;
+      try {
+        chart.resize(Math.floor(rect.width), Math.floor(rect.height));
+      } finally {
+        suppressHistoryLoadRef.current = false;
+      }
     });
     ro.observe(el);
 
@@ -374,6 +477,29 @@ export function FasedChartAdapter({
     chart.subscribeClick((param) => {
       const activeTool = toolRef.current;
       if (activeTool === "none") {
+        if (
+          param.point &&
+          param.sourceEvent?.shiftKey &&
+          callbacksRef.current.onClickPrice
+        ) {
+          const rawPrice = cSeries.coordinateToPrice(param.point.y);
+          if (
+            typeof rawPrice === "number" &&
+            Number.isFinite(rawPrice) &&
+            rawPrice > 0
+          ) {
+            const divisor =
+              priceModeRef.current === "mcap" && supplyRef.current > 0
+                ? supplyRef.current
+                : 1;
+            const unitPrice = rawPrice / divisor;
+            const { precision } = pricePrecisionFor(unitPrice);
+            callbacksRef.current.onClickPrice(
+              Number(unitPrice.toFixed(precision)),
+            );
+            return;
+          }
+        }
         const pins = eventPinsRef.current;
         if (
           typeof param.time === "number" &&
@@ -447,35 +573,187 @@ export function FasedChartAdapter({
       }
     });
 
+    const handleVisibleRange = (range: { from: number; to: number } | null) => {
+      if (
+        suppressHistoryLoadRef.current ||
+        !userInteractedRef.current ||
+        !range ||
+        range.from >= 5
+      ) {
+        return;
+      }
+      const list = candlesRef.current;
+      if (list.length === 0) return;
+      const now = Date.now();
+      if (now - lastHistoryRequestAtRef.current < 400) return;
+      const earliest = list[0].time;
+      if (lastHistoryLoadTimeRef.current === earliest) return;
+      lastHistoryLoadTimeRef.current = earliest;
+      lastHistoryRequestAtRef.current = now;
+      callbacksRef.current.onLoadMoreHistory?.(earliest);
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleVisibleRange);
+
+    const findHitDraggableLine = (y: number) => {
+      const candidates = draggableLinesRef.current;
+      if (!candidates.length) return null;
+      let best: (typeof candidates)[number] | null = null;
+      let bestDist = Infinity;
+      for (const item of candidates) {
+        const coord = cSeries.priceToCoordinate(item.currentPrice);
+        if (typeof coord !== "number" || !Number.isFinite(coord)) continue;
+        const dist = Math.abs(coord - y);
+        if (dist <= 7 && dist < bestDist) {
+          bestDist = dist;
+          best = item;
+        }
+      }
+      return best;
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 || toolRef.current !== "none") return;
+      const rect = el.getBoundingClientRect();
+      const hit = findHitDraggableLine(e.clientY - rect.top);
+      if (!hit) return;
+      activeDragRef.current = { item: hit, pointerId: e.pointerId };
+      chart.applyOptions({ handleScroll: false, handleScale: false });
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore synthetic pointer events */
+      }
+      e.preventDefault();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      const localY = e.clientY - rect.top;
+      const activeDrag = activeDragRef.current;
+      if (!activeDrag) {
+        if (toolRef.current === "none" && (e.buttons & 1) !== 0) {
+          userInteractedRef.current = true;
+        }
+        if (toolRef.current === "none" && findHitDraggableLine(localY)) {
+          el.style.cursor = "ns-resize";
+        } else if (el.style.cursor === "ns-resize") {
+          el.style.cursor = "";
+        }
+        return;
+      }
+      const raw = cSeries.coordinateToPrice(localY);
+      if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return;
+      const { precision } = pricePrecisionFor(raw);
+      const snapped = Number(raw.toFixed(precision));
+      activeDrag.item.currentPrice = snapped;
+      activeDrag.item.line.applyOptions({ price: snapped });
+    };
+
+    const finishDrag = (commit: boolean) => {
+      const activeDrag = activeDragRef.current;
+      if (!activeDrag) return;
+      activeDragRef.current = null;
+      chart.applyOptions({ handleScroll: true, handleScale: true });
+      el.style.cursor = "";
+      try {
+        if (el.hasPointerCapture(activeDrag.pointerId)) {
+          el.releasePointerCapture(activeDrag.pointerId);
+        }
+      } catch {
+        /* ignore */
+      }
+      const { item } = activeDrag;
+      if (!commit || Math.abs(item.currentPrice - item.origPrice) <= 1e-12) {
+        item.currentPrice = item.origPrice;
+        item.line.applyOptions({ price: item.origPrice });
+        return;
+      }
+      if (item.kind === "drawing") {
+        item.origPrice = item.currentPrice;
+        callbacksRef.current.onUpdateDrawing?.(item.id, item.currentPrice);
+        return;
+      }
+      if (callbacksRef.current.onRequestModifyLine) {
+        const lineRef = item.line;
+        const origPrice = item.origPrice;
+        callbacksRef.current.onRequestModifyLine({
+          kind: item.kind,
+          id: item.id,
+          orderId: item.orderId,
+          field: item.field,
+          side: item.side,
+          quantity: item.quantity,
+          symbol: item.symbol,
+          oldPrice: origPrice,
+          newPrice: item.currentPrice,
+          isLive: item.isLive,
+          revert: () => {
+            item.currentPrice = origPrice;
+            lineRef.applyOptions({ price: origPrice });
+          },
+        });
+      }
+    };
+
+    const onPointerUp = () => finishDrag(true);
+    const onPointerCancel = () => finishDrag(false);
+    const onWheel = () => {
+      userInteractedRef.current = true;
+    };
+    const onTouchMove = () => {
+      if (!activeDragRef.current && toolRef.current === "none") {
+        userInteractedRef.current = true;
+      }
+    };
+    el.addEventListener("pointerdown", onPointerDown);
+    el.addEventListener("pointermove", onPointerMove);
+    el.addEventListener("pointerup", onPointerUp);
+    el.addEventListener("pointercancel", onPointerCancel);
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+
     callbacksRef.current.onReadyHandle?.({
       updateCandle: (c: Candle) => {
         const list = candlesRef.current;
         const pal = paletteRef.current;
         if (list.length === 0) {
           candlesRef.current = [c];
+          const isMcap = priceModeRef.current === "mcap";
           const fmt = pricePrecisionFor(c.close);
           cSeries.applyOptions({
-            priceFormat: { type: "price", ...fmt },
+            priceFormat: isMcap
+              ? {
+                  type: "custom",
+                  formatter: formatCompactMarketCap,
+                  minMove: 1,
+                }
+              : { type: "price", ...fmt },
           });
-          cSeries.setData([
-            {
-              time: c.time as UTCTimestamp,
-              open: c.open,
-              high: c.high,
-              low: c.low,
-              close: c.close,
-            },
-          ]);
-          vSeries.setData([
-            {
-              time: c.time as UTCTimestamp,
-              value: c.volume,
-              color: c.close >= c.open ? pal.cyan : pal.coral,
-            },
-          ]);
-          if (fittedSeriesKeyRef.current !== seriesKeyRef.current) {
-            chart.timeScale().fitContent();
-            fittedSeriesKeyRef.current = seriesKeyRef.current;
+          suppressHistoryLoadRef.current = true;
+          try {
+            cSeries.setData([
+              {
+                time: c.time as UTCTimestamp,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close,
+              },
+            ]);
+            vSeries.setData([
+              {
+                time: c.time as UTCTimestamp,
+                value: c.volume,
+                color: c.close >= c.open ? pal.cyan : pal.coral,
+              },
+            ]);
+            if (fittedSeriesKeyRef.current !== seriesKeyRef.current) {
+              userInteractedRef.current = false;
+              chart.timeScale().fitContent();
+              fittedSeriesKeyRef.current = seriesKeyRef.current;
+            }
+          } finally {
+            suppressHistoryLoadRef.current = false;
           }
           return;
         }
@@ -485,7 +763,7 @@ export function FasedChartAdapter({
           list[list.length - 1] = c;
         } else {
           list.push(c);
-          if (list.length > 200) list.shift();
+          if (list.length > 2000) list.shift();
         }
         cSeries.update({
           time: c.time as UTCTimestamp,
@@ -499,10 +777,30 @@ export function FasedChartAdapter({
           value: c.volume,
           color: c.close >= c.open ? pal.cyan : pal.coral,
         });
+        for (const hl of hlPosLineRefs.current) {
+          const pnl =
+            (hl.side === "long"
+              ? c.close - hl.entryPrice
+              : hl.entryPrice - c.close) * hl.quantity;
+          const sign = pnl >= 0 ? "+" : "-";
+          hl.line.applyOptions({
+            title: `${hl.side.toUpperCase()} ${hl.quantity} · ${sign}$${Math.abs(pnl).toFixed(2)}`,
+          });
+        }
       },
     });
 
     return () => {
+      chart
+        .timeScale()
+        .unsubscribeVisibleLogicalRangeChange(handleVisibleRange);
+      el.removeEventListener("pointerdown", onPointerDown);
+      el.removeEventListener("pointermove", onPointerMove);
+      el.removeEventListener("pointerup", onPointerUp);
+      el.removeEventListener("pointercancel", onPointerCancel);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchmove", onTouchMove);
+      activeDragRef.current = null;
       callbacksRef.current.onReadyHandle?.(null);
       if (heatmapPrimitiveRef.current) {
         try {
@@ -528,6 +826,14 @@ export function FasedChartAdapter({
         }
         liqPrimitiveRef.current = null;
       }
+      if (gexPrimitiveRef.current) {
+        try {
+          cSeries.detachPrimitive(gexPrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        gexPrimitiveRef.current = null;
+      }
       compositeCvdSeriesRef.current = null;
       compositeDeltaSeriesRef.current = null;
       ro.disconnect();
@@ -535,6 +841,8 @@ export function FasedChartAdapter({
       markersPluginRef.current?.detach();
       markersPluginRef.current = null;
       priceLinesRef.current = [];
+      hlPosLineRefs.current = [];
+      draggableLinesRef.current = [];
       trendSeriesRef.current = [];
       scriptSeriesRef.current = [];
       candleSeriesRef.current = null;
@@ -542,6 +850,10 @@ export function FasedChartAdapter({
       chartRef.current = null;
       candlesRef.current = [];
       fittedSeriesKeyRef.current = "";
+      prevCandlesMetaRef.current = null;
+      userInteractedRef.current = false;
+      lastHistoryLoadTimeRef.current = null;
+      lastHistoryRequestAtRef.current = 0;
       chart.remove();
     };
   }, [tileId, crosshairBus]);
@@ -564,46 +876,100 @@ export function FasedChartAdapter({
     }
     candlesRef.current = deduped;
 
+    const prevMeta = prevCandlesMetaRef.current;
+    const isPrependForSameSeries = Boolean(
+      prevMeta &&
+      prevMeta.seriesKey === seriesKey &&
+      deduped.length > prevMeta.length &&
+      deduped[0].time < prevMeta.firstTime &&
+      deduped[deduped.length - 1].time >= prevMeta.lastTime,
+    );
+    const savedLogicalRange = isPrependForSameSeries
+      ? chart.timeScale().getVisibleLogicalRange()
+      : null;
+    const prependedCount =
+      isPrependForSameSeries && prevMeta
+        ? deduped.filter((b) => b.time < prevMeta.firstTime).length
+        : 0;
+
     if (deduped.length === 0) {
       fittedSeriesKeyRef.current = "";
-      cSeries.setData([]);
-      vSeries.setData([]);
+      prevCandlesMetaRef.current = null;
+      userInteractedRef.current = false;
+      lastHistoryLoadTimeRef.current = null;
+      suppressHistoryLoadRef.current = true;
+      try {
+        cSeries.setData([]);
+        vSeries.setData([]);
+      } finally {
+        suppressHistoryLoadRef.current = false;
+      }
       return;
     }
 
     const refPrice = deduped[deduped.length - 1].close;
     const fmt = pricePrecisionFor(refPrice);
     cSeries.applyOptions({
-      priceFormat: { type: "price", ...fmt },
+      priceFormat:
+        priceMode === "mcap"
+          ? {
+              type: "custom",
+              formatter: formatCompactMarketCap,
+              minMove: 1,
+            }
+          : { type: "price", ...fmt },
     });
 
-    cSeries.setData(
-      deduped.map((c) => ({
-        time: c.time as UTCTimestamp,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      })),
-    );
-    vSeries.setData(
-      deduped.map((c) => ({
-        time: c.time as UTCTimestamp,
-        value: c.volume,
-        color: c.close >= c.open ? p.cyan : p.coral,
-      })),
-    );
-    if (fittedSeriesKeyRef.current !== seriesKey) {
-      chart.timeScale().fitContent();
-      fittedSeriesKeyRef.current = seriesKey;
+    suppressHistoryLoadRef.current = true;
+    try {
+      cSeries.setData(
+        deduped.map((c) => ({
+          time: c.time as UTCTimestamp,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        })),
+      );
+      vSeries.setData(
+        deduped.map((c) => ({
+          time: c.time as UTCTimestamp,
+          value: c.volume,
+          color: c.close >= c.open ? p.cyan : p.coral,
+        })),
+      );
+      if (isPrependForSameSeries && savedLogicalRange && prependedCount > 0) {
+        userInteractedRef.current = false;
+        chart.timeScale().setVisibleLogicalRange({
+          from: savedLogicalRange.from + prependedCount,
+          to: savedLogicalRange.to + prependedCount,
+        });
+      } else if (fittedSeriesKeyRef.current !== seriesKey) {
+        userInteractedRef.current = false;
+        chart.timeScale().fitContent();
+        fittedSeriesKeyRef.current = seriesKey;
+        lastHistoryLoadTimeRef.current = null;
+      }
+    } finally {
+      suppressHistoryLoadRef.current = false;
     }
-  }, [candles, seriesKey]);
+    prevCandlesMetaRef.current = {
+      seriesKey,
+      firstTime: deduped[0].time,
+      lastTime: deduped[deduped.length - 1].time,
+      length: deduped.length,
+    };
+  }, [candles, priceMode, seriesKey]);
 
   useEffect(() => {
     const markersPlugin = markersPluginRef.current;
     if (!markersPlugin) return;
     const hasSignals = (scriptSignals ?? []).length > 0;
-    if (!candles.length || (!eventPins.length && !hasSignals)) {
+    const swapList = showSwapMarkers ? (solanaMarkers?.markers ?? []) : [];
+    if (
+      !candles.length ||
+      (!eventPins.length && !hasSignals && !swapList.length)
+    ) {
       markersPlugin.setMarkers([]);
       return;
     }
@@ -650,9 +1016,35 @@ export function FasedChartAdapter({
         });
       }
     }
+    const sortedBars = candlesRef.current;
+    if (swapList.length > 0 && sortedBars.length > 0) {
+      const minBarTime = sortedBars[0].time;
+      const maxBarTime = sortedBars[sortedBars.length - 1].time;
+      for (const mk of swapList) {
+        if (mk.time < minBarTime - 86400 || mk.time > maxBarTime + 86400)
+          continue;
+        const nearest = findNearestBarForTime(sortedBars, mk.time);
+        if (!nearest) continue;
+        const isBuy = mk.side.toLowerCase() === "buy";
+        markers.push({
+          time: nearest.time as UTCTimestamp,
+          position: isBuy ? "belowBar" : "aboveBar",
+          shape: isBuy ? "arrowUp" : "arrowDown",
+          color: isBuy ? p.ok : p.danger,
+          text: isBuy ? "B" : "S",
+        });
+      }
+    }
     markers.sort((a, b) => Number(a.time) - Number(b.time));
     markersPlugin.setMarkers(markers);
-  }, [candles, eventPins, scriptSignals, scriptTimes]);
+  }, [
+    candles,
+    eventPins,
+    scriptSignals,
+    scriptTimes,
+    showSwapMarkers,
+    solanaMarkers,
+  ]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -724,6 +1116,8 @@ export function FasedChartAdapter({
       } catch {}
     }
     priceLinesRef.current = [];
+    hlPosLineRefs.current = [];
+    draggableLinesRef.current = [];
 
     for (const ts of trendSeriesRef.current) {
       try {
@@ -733,19 +1127,40 @@ export function FasedChartAdapter({
     trendSeriesRef.current = [];
 
     const p = paletteRef.current;
+    const symMatch = (targetSym?: string, targetVenue?: string) => {
+      if (
+        targetVenue &&
+        targetVenue.trim().toLowerCase() !== venue.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      if (!targetSym || !symbol) return true;
+      return matchInstrumentSymbol(venue, symbol, targetSym, coinId);
+    };
 
     for (const d of drawings) {
       if (d.kind === "hline") {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: d.p1.price,
-            color: p.violet,
-            lineWidth: 1,
-            lineStyle: LineStyle.Solid,
-            axisLabelVisible: true,
-            title: d.label || "H-LINE",
-          }),
-        );
+        const title = d.label || "H-LINE";
+        const line = cSeries.createPriceLine({
+          price: d.p1.price,
+          color: p.violet,
+          lineWidth: 1,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title,
+        });
+        priceLinesRef.current.push(line);
+        draggableLinesRef.current.push({
+          line,
+          origPrice: d.p1.price,
+          currentPrice: d.p1.price,
+          title,
+          kind: "drawing",
+          id: d.id,
+          quantity: 0,
+          symbol,
+          isLive: false,
+        });
       } else if (d.kind === "fib" && d.p2) {
         for (const lv of computeFibLevels(d.p1.price, d.p2.price)) {
           priceLinesRef.current.push(
@@ -791,7 +1206,7 @@ export function FasedChartAdapter({
     }
 
     for (const pos of deskPositions ?? []) {
-      if (pos.status !== "OPEN") continue;
+      if (pos.status !== "OPEN" || !symMatch(pos.symbol, pos.venue)) continue;
       const isBuy = pos.side === "buy" || pos.side === "long";
       priceLinesRef.current.push(
         cSeries.createPriceLine({
@@ -829,44 +1244,156 @@ export function FasedChartAdapter({
       }
     }
 
+    for (const vPos of venuePositions ?? []) {
+      if (vPos.quantity <= 0 || !symMatch(vPos.symbol, "hyperliquid")) continue;
+      const isLong = vPos.side.toLowerCase() === "long";
+      const upnl = vPos.unrealizedPnl ?? 0;
+      const sign = upnl >= 0 ? "+" : "-";
+      const entryLine = cSeries.createPriceLine({
+        price: vPos.entryPrice,
+        color: isLong ? p.ok : p.danger,
+        lineWidth: 2,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: `${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`,
+      });
+      priceLinesRef.current.push(entryLine);
+      hlPosLineRefs.current.push({
+        line: entryLine,
+        side: isLong ? "long" : "short",
+        quantity: vPos.quantity,
+        entryPrice: vPos.entryPrice,
+      });
+      if ((vPos.liquidationPrice ?? 0) > 0) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: vPos.liquidationPrice!,
+            color: p.violet,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: `LIQ ${formatMarketPrice(vPos.liquidationPrice!)}`,
+          }),
+        );
+      }
+    }
+
+    for (const vOrd of venueOrders ?? []) {
+      if (vOrd.price <= 0 || !symMatch(vOrd.symbol, "hyperliquid")) continue;
+      const isBuy = vOrd.side.toLowerCase() === "buy";
+      const title = `${isBuy ? "BUY" : "SELL"} LMT ${vOrd.quantity}`;
+      const line = cSeries.createPriceLine({
+        price: vOrd.price,
+        color: isBuy ? p.ok : p.danger,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title,
+      });
+      priceLinesRef.current.push(line);
+      draggableLinesRef.current.push({
+        line,
+        origPrice: vOrd.price,
+        currentPrice: vOrd.price,
+        title,
+        kind: "venue_order",
+        id: vOrd.orderId,
+        orderId: vOrd.orderId,
+        side: isBuy ? "buy" : "sell",
+        quantity: vOrd.quantity,
+        symbol: vOrd.symbol,
+        isLive: true,
+      });
+    }
+
     for (const pl of tradePlans ?? []) {
-      if (pl.status !== "active" && pl.status !== "filled") continue;
+      if (
+        (pl.status !== "active" && pl.status !== "filled") ||
+        !symMatch(pl.symbol, pl.venue)
+      ) {
+        continue;
+      }
       const isBuy = pl.side === "buy";
       if ((pl.entryPrice ?? 0) > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: pl.entryPrice!,
-            color: isBuy ? p.cyan : p.coral,
-            lineWidth: 2,
-            lineStyle: LineStyle.Solid,
-            axisLabelVisible: true,
-            title: `ENTRY ${pl.strategy.toUpperCase()} (${pl.quantity})`,
-          }),
-        );
+        const title = `ENTRY ${pl.strategy.toUpperCase()} (${pl.quantity})`;
+        const line = cSeries.createPriceLine({
+          price: pl.entryPrice!,
+          color: isBuy ? p.cyan : p.coral,
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title,
+        });
+        priceLinesRef.current.push(line);
+        if (pl.simulated && pl.status === "active") {
+          draggableLinesRef.current.push({
+            line,
+            origPrice: pl.entryPrice!,
+            currentPrice: pl.entryPrice!,
+            title,
+            kind: "trade_plan",
+            id: pl.id,
+            field: "entry",
+            side: isBuy ? "buy" : "sell",
+            quantity: pl.quantity,
+            symbol: pl.symbol,
+            isLive: false,
+          });
+        }
       }
       if ((pl.stopPrice ?? 0) > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: pl.stopPrice!,
-            color: p.coral,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: `SL ${pl.symbol}`,
-          }),
-        );
+        const title = `SL ${pl.symbol}`;
+        const line = cSeries.createPriceLine({
+          price: pl.stopPrice!,
+          color: p.coral,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title,
+        });
+        priceLinesRef.current.push(line);
+        if (pl.simulated && pl.status === "active") {
+          draggableLinesRef.current.push({
+            line,
+            origPrice: pl.stopPrice!,
+            currentPrice: pl.stopPrice!,
+            title,
+            kind: "trade_plan",
+            id: pl.id,
+            field: "stop",
+            side: isBuy ? "buy" : "sell",
+            quantity: pl.quantity,
+            symbol: pl.symbol,
+            isLive: false,
+          });
+        }
       }
       if ((pl.targetPrice ?? 0) > 0) {
-        priceLinesRef.current.push(
-          cSeries.createPriceLine({
-            price: pl.targetPrice!,
-            color: p.cyan,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: `TP ${pl.symbol}`,
-          }),
-        );
+        const title = `TP ${pl.symbol}`;
+        const line = cSeries.createPriceLine({
+          price: pl.targetPrice!,
+          color: p.cyan,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title,
+        });
+        priceLinesRef.current.push(line);
+        if (pl.simulated && pl.status === "active") {
+          draggableLinesRef.current.push({
+            line,
+            origPrice: pl.targetPrice!,
+            currentPrice: pl.targetPrice!,
+            title,
+            kind: "trade_plan",
+            id: pl.id,
+            field: "target",
+            side: isBuy ? "buy" : "sell",
+            quantity: pl.quantity,
+            symbol: pl.symbol,
+            isLive: false,
+          });
+        }
       }
       if ((pl.trailingStopPrice ?? 0) > 0) {
         priceLinesRef.current.push(
@@ -901,7 +1428,99 @@ export function FasedChartAdapter({
         );
       }
     }
-  }, [drawings, paperOrders, deskPositions, tradePlans]);
+
+    if (venue.trim().toLowerCase() === "solana") {
+      const mcapMult = priceMode === "mcap" && supply > 0 ? supply : 1;
+      for (const trig of solanaTriggers ?? []) {
+        if (
+          trig.status !== "active" &&
+          trig.status !== "waiting_entry" &&
+          trig.status !== "armed_exit"
+        ) {
+          continue;
+        }
+        const matched =
+          matchInstrumentSymbol("solana", symbol, trig.trackMint) ||
+          matchInstrumentSymbol("solana", symbol, trig.outputMint) ||
+          matchInstrumentSymbol("solana", symbol, trig.inputMint);
+        if (!matched) continue;
+        const primaryTarget =
+          priceMode === "mcap" && (trig.targetMarketCapUsd ?? 0) > 0
+            ? trig.targetMarketCapUsd!
+            : (trig.targetPriceUsd ?? 0) > 0
+              ? trig.targetPriceUsd! * mcapMult
+              : 0;
+        if (primaryTarget > 0) {
+          priceLinesRef.current.push(
+            cSeries.createPriceLine({
+              price: primaryTarget,
+              color: p.cyan,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `${trig.kind.toUpperCase()}`,
+            }),
+          );
+        }
+        if ((trig.takeProfitPriceUsd ?? 0) > 0) {
+          priceLinesRef.current.push(
+            cSeries.createPriceLine({
+              price: trig.takeProfitPriceUsd! * mcapMult,
+              color: p.ok,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: "TP",
+            }),
+          );
+        }
+        if ((trig.stopLossPriceUsd ?? 0) > 0) {
+          priceLinesRef.current.push(
+            cSeries.createPriceLine({
+              price: trig.stopLossPriceUsd! * mcapMult,
+              color: p.danger,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: "SL",
+            }),
+          );
+        }
+      }
+
+      if (
+        solanaMarkers &&
+        solanaMarkers.netPosition > 0 &&
+        solanaMarkers.costBasisUsd > 0
+      ) {
+        const cb = solanaMarkers.costBasisUsd * mcapMult;
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: cb,
+            color: p.ok,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `AVG ${priceMode === "mcap" ? formatCompactMarketCap(cb) : formatMarketPrice(cb)}`,
+          }),
+        );
+      }
+    }
+  }, [
+    coinId,
+    deskPositions,
+    drawings,
+    paperOrders,
+    priceMode,
+    solanaMarkers,
+    solanaTriggers,
+    supply,
+    symbol,
+    tradePlans,
+    venue,
+    venueOrders,
+    venuePositions,
+  ]);
 
   useEffect(() => {
     const applySync = (pt: CrosshairSyncPoint | null) => {

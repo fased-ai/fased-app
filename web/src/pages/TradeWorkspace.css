@@ -2176,3 +2176,200 @@
   gap: 2px;
   margin-top: 2px;
 }
+
+/* PR 1B: Searchable HL/Solana Market Picker, Solana Chart Tools & On-Chart Execution */
+.trd-market-picker {
+  width: 316px;
+  max-width: min(340px, 92vw);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trd-market-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trd-market-search-row input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--wt-text);
+  background: var(--wt-raised);
+  border: 0;
+  border-radius: var(--radius-xs);
+}
+
+.trd-market-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 248px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.trd-market-picker-list::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.trd-market-picker-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.trd-market-picker-list::-webkit-scrollbar-thumb {
+  background: var(--wt-raised-2);
+  border-radius: 4px;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .trd-market-picker-list {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-raised-2) transparent;
+  }
+}
+
+.trd-market-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--wt-text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.trd-market-row:hover,
+.trd-market-row.is-selected {
+  background: var(--wt-raised-2);
+}
+
+.trd-market-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trd-market-row-main strong {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trd-market-row-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.trd-market-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--wt-muted);
+  background: var(--wt-raised);
+  border-radius: 4px;
+}
+
+.trd-market-picker-empty {
+  padding: 12px 6px;
+  text-align: center;
+  font-size: 11px;
+}
+
+.trd-iv-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.trade-solana-tools {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.trade-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--wt-bg);
+  border-radius: var(--radius-xs);
+}
+
+.trd-pool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 168px;
+  white-space: nowrap;
+}
+
+.trd-pool-popover {
+  min-width: 230px;
+}
+
+.trd-pool-popover button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.trade-ohlc-kv {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.trade-source-pill.is-warn {
+  color: var(--wt-warn);
+}
+
+.trade-source-pill.is-ok {
+  color: var(--wt-ok);
+}
+
+.trade-source-pill.is-danger {
+  color: var(--wt-danger);
+}
+
+.trade-pos-strip,
+.trade-drag-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--wt-raised);
+  border-bottom: 1px solid var(--wt-border);
+  font-size: 12px;
+}
+
+.trade-pos-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}

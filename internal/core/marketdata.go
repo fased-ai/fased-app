@@ -84,7 +84,7 @@ func (s *Store) marketDataService() (*marketdata.Service, error) {
 			return nil
 		},
 		QuotaRecordFunc: func(serviceID, source, host string, count int) {
-			s.RecordServiceUsageWithSourceAndHost(context.Background(), serviceID, source, host, float64(count), 0)
+			s.RecordServiceUsageWithSourceAndHost(context.Background(), serviceID, source, host, 0, int64(count))
 		},
 		SolanaSupplyFunc: func(ctx context.Context, mint string) (float64, float64, bool) {
 			eng, tErr := s.solTokens()

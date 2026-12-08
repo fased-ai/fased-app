@@ -4,8 +4,10 @@ import { useUI } from "../../ui-preferences";
 import {
   CandlestickChart,
   ChevronDown,
+  Droplets,
   ExternalLink,
   Layers,
+  MapPin,
   Pencil,
   SlidersHorizontal,
   Trash2,
@@ -23,29 +25,45 @@ import {
 import {
   baseAssetFromSymbol,
   CANDLE_STYLES,
-  CHART_INTERVALS,
+  candleCacheKey,
+  candleSeriesCache,
+  EXTRA_CHART_INTERVALS,
   fetchCandles,
   fetchCrossExchangeComposite,
   fetchFootprint,
   fetchLiquidations,
   fetchOptionsGEX,
   fetchOrderbookHeatmap,
+  fetchSolanaPools,
+  fetchSolanaSwapMarkers,
   fetchTPOProfile,
+  formatCompactMarketCap,
   formatCompactVolume,
   formatMarketPrice,
+  matchInstrumentSymbol,
+  mergeCandlesAscending,
+  PRIMARY_CHART_INTERVALS,
+  scaleCandleByFactor,
   venueDisplayName,
   type Candle,
+  type CandleSeries,
   type CandleStyle,
   type ChartDrawing,
   type ChartTileConfig,
   type CompositePoint,
+  type CrosshairSyncPoint,
+  type CustomFeedSummary,
   type DrawingToolMode,
   type FootprintBar,
   type FootprintSeries,
+  type Instrument,
   type LiquidationEvent,
   type OptionsGEXSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
+  type SolanaOHLCVProviderId,
+  type SolanaPoolInfo,
+  type SolanaSwapMarkersResponse,
   type TPOSessionProfile,
 } from "../../market-data";
 import {
@@ -55,19 +73,62 @@ import {
   type ChartEventPin,
   type IntelEvent,
 } from "../../news";
-import type { TradeOrderPlan } from "../../trade-engine";
+import type { SolanaTrigger, TradeOrderPlan } from "../../trade-engine";
+import {
+  BASE58_MINT_RE,
+  type VenueOpenOrder,
+  type VenuePosition,
+  type WalletBalanceResult,
+} from "../../wallets";
+import { shortAddress } from "../wallets/wallet-helpers";
 import {
   FasedChartAdapter,
   type ChartAdapterHandle,
+  type ChartLineModifyRequest,
 } from "./FasedChartAdapter";
+import { MarketPickerPopover } from "./MarketPickerPopover";
 import { FootprintCanvas } from "./OrderflowPane";
 
-type TileMenu = "symbol" | "style" | "tools" | "layers" | "indicators" | null;
+type TileMenu =
+  | "symbol"
+  | "intervals"
+  | "pools"
+  | "provider"
+  | "style"
+  | "tools"
+  | "layers"
+  | "indicators"
+  | null;
+
+const BYOK_PROVIDER_LABELS: Record<SolanaOHLCVProviderId, string> = {
+  auto: "Auto",
+  geckoterminal: "GeckoTerminal",
+  birdeye: "Birdeye",
+  coingecko_pro: "CoinGecko Pro",
+  mobula: "Mobula",
+};
+
+function setTextSafe(el: HTMLElement | null, value: string): void {
+  if (!el) return;
+  if (
+    el.childNodes.length === 1 &&
+    el.firstChild?.nodeType === Node.TEXT_NODE
+  ) {
+    el.firstChild.nodeValue = value;
+  } else {
+    el.textContent = value;
+  }
+}
 
 export function ChartTile({
   tile,
   active,
   enabledVenues,
+  hlInstruments = [],
+  solanaBalance,
+  customFeeds = [],
+  activeByokProviders = [],
+  activeSolanaWalletId = "all",
   drawings,
   paperOrders,
   streamClient,
@@ -76,12 +137,24 @@ export function ChartTile({
   labScripts = [],
   deskPositions = [],
   tradePlans = [],
+  venuePositions = [],
+  venueOrders = [],
+  solanaTriggers = [],
   intelEvents = [],
   showEvents = true,
+  swapMarkerRefreshNonce = 0,
+  refreshNonce = 0,
   onSelect,
   onChangeTile,
   onAddDrawing,
+  onUpdateDrawing,
+  onApplyModifyLine,
   onAddPaperOrder,
+  onPickPrice,
+  onQuickSide,
+  onCloseVenuePosition,
+  onReverseVenuePosition,
+  onCloseDeskPosition,
   onClearOverlays,
   onOpenNewsEvent,
   onCreateTaskFromEvent,
@@ -89,6 +162,11 @@ export function ChartTile({
   tile: ChartTileConfig;
   active: boolean;
   enabledVenues?: string[];
+  hlInstruments?: Instrument[];
+  solanaBalance?: WalletBalanceResult | null;
+  customFeeds?: CustomFeedSummary[];
+  activeByokProviders?: ("birdeye" | "coingecko_pro" | "mobula")[];
+  activeSolanaWalletId?: string;
   drawings?: ChartDrawing[];
   paperOrders?: PaperOrderPreview[];
   streamClient?: FasedStreamClient;
@@ -97,21 +175,35 @@ export function ChartTile({
   labScripts?: LabScript[];
   deskPositions?: PaperPosition[];
   tradePlans?: TradeOrderPlan[];
+  venuePositions?: VenuePosition[];
+  venueOrders?: VenueOpenOrder[];
+  solanaTriggers?: SolanaTrigger[];
   intelEvents?: IntelEvent[];
   showEvents?: boolean;
+  swapMarkerRefreshNonce?: number;
+  refreshNonce?: number;
   onSelect: () => void;
   onChangeTile: (next: ChartTileConfig) => void;
   onAddDrawing?: (d: ChartDrawing) => void;
+  onUpdateDrawing?: (drawingId: string, newPrice: number) => void;
+  onApplyModifyLine?: (req: ChartLineModifyRequest) => Promise<void> | void;
   onAddPaperOrder?: (o: PaperOrderPreview) => void;
+  onPickPrice?: (price: number) => void;
+  onQuickSide?: (side: "buy" | "sell", price?: number) => void;
+  onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onCloseDeskPosition?: (id: string) => void;
   onClearOverlays?: () => void;
   onOpenNewsEvent?: (eventId: string) => void;
   onCreateTaskFromEvent?: (ev: IntelEvent) => void;
 }) {
   const { t } = useUI();
   const core = useCore();
-  const [symbolDraft, setSymbolDraft] = useState(tile.symbol);
-  const [venueDraft, setVenueDraft] = useState(tile.venue);
   const [candles, setCandles] = useState<Candle[]>([]);
+  const [seriesMeta, setSeriesMeta] = useState<Omit<
+    CandleSeries,
+    "candles"
+  > | null>(null);
   const [footprint, setFootprint] = useState<FootprintSeries | null>(null);
   const [sourceLabel, setSourceLabel] = useState("loading");
   const [loading, setLoading] = useState(false);
@@ -129,6 +221,16 @@ export function ChartTile({
     [],
   );
   const [optionsGex, setOptionsGex] = useState<OptionsGEXSnapshot | null>(null);
+  const [solanaPools, setSolanaPools] = useState<SolanaPoolInfo[]>([]);
+  const [solanaMarkers, setSolanaMarkers] =
+    useState<SolanaSwapMarkersResponse | null>(null);
+  const [visibilityNonce, setVisibilityNonce] = useState(0);
+  const [pendingModify, setPendingModify] =
+    useState<ChartLineModifyRequest | null>(null);
+  const [modifyBusy, setModifyBusy] = useState(false);
+  const [reverseConfirmKey, setReverseConfirmKey] = useState<string | null>(
+    null,
+  );
 
   const showHeatmap = Boolean(tile.overlays?.heatmap);
   const showTPO = Boolean(tile.overlays?.tpo);
@@ -145,11 +247,35 @@ export function ChartTile({
     () => baseAssetFromSymbol(tile.symbol),
     [tile.symbol],
   );
+  const isSolanaVenue = tile.venue.trim().toLowerCase() === "solana";
+  const priceMode: "price" | "mcap" = isSolanaVenue
+    ? (tile.priceMode ?? "price")
+    : "price";
+  const showSwapMarkers = tile.showSwapMarkers !== false;
+  const activeProvider: SolanaOHLCVProviderId = tile.provider ?? "auto";
 
   const headerRef = useRef<HTMLElement | null>(null);
   const chartHandleRef = useRef<ChartAdapterHandle | null>(null);
+  const openTextRef = useRef<HTMLElement | null>(null);
+  const highTextRef = useRef<HTMLElement | null>(null);
+  const lowTextRef = useRef<HTMLElement | null>(null);
   const priceTextRef = useRef<HTMLElement | null>(null);
+  const pctTextRef = useRef<HTMLElement | null>(null);
   const volTextRef = useRef<HTMLSpanElement | null>(null);
+  const posPnlRef = useRef<HTMLElement | null>(null);
+  const candlesRef = useRef<Candle[]>([]);
+  candlesRef.current = candles;
+  const seriesMetaRef = useRef(seriesMeta);
+  seriesMetaRef.current = seriesMeta;
+  const volLabelRef = useRef(t("Vol"));
+  volLabelRef.current = t("Vol");
+  const historyLoadingRef = useRef(false);
+  const hasMoreHistoryRef = useRef(true);
+  const historyEpochRef = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
+  const lastRefreshNonceRef = useRef(refreshNonce);
+  const lastVisNonceRef = useRef(visibilityNonce);
 
   const filteredEnabled = (enabledVenues ?? []).filter(
     (v) => v === "hyperliquid" || v === "solana" || v === "custom",
@@ -164,13 +290,111 @@ export function ChartTile({
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
   const overlayCount = activeDrawings.length + activeOrders.length;
-  const seriesKey = `${tile.venue}:${tile.symbol}:${tile.interval}:${tile.style}`;
+  const seriesKey = `${tile.venue}:${tile.symbol}:${tile.interval}:${tile.style}:${tile.pool ?? ""}:${priceMode}:${activeProvider}`;
   const isFootprint = tile.style === "footprint";
 
+  const matchedHlInstrument = useMemo(() => {
+    if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
+    return (
+      hlInstruments.find((it) =>
+        matchInstrumentSymbol(
+          "hyperliquid",
+          tile.symbol,
+          it.symbol,
+          tile.coinId || it.coinId,
+        ),
+      ) ?? null
+    );
+  }, [hlInstruments, tile.coinId, tile.symbol, tile.venue]);
+
+  const tileLivePos = useMemo(() => {
+    if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
+    return (
+      venuePositions.find(
+        (p) =>
+          p.quantity > 0 &&
+          matchInstrumentSymbol(
+            "hyperliquid",
+            tile.symbol,
+            p.symbol,
+            tile.coinId,
+          ),
+      ) ?? null
+    );
+  }, [tile.coinId, tile.symbol, tile.venue, venuePositions]);
+
+  const tileDeskPos = useMemo(() => {
+    if (tileLivePos) return null;
+    return (
+      deskPositions.find(
+        (p) =>
+          p.status === "OPEN" &&
+          p.venue.trim().toLowerCase() === tile.venue.trim().toLowerCase() &&
+          matchInstrumentSymbol(tile.venue, tile.symbol, p.symbol, tile.coinId),
+      ) ?? null
+    );
+  }, [deskPositions, tile.coinId, tile.symbol, tile.venue, tileLivePos]);
+
+  const formatTileAxisVal = (val: number) =>
+    priceMode === "mcap" ? formatCompactMarketCap(val) : formatMarketPrice(val);
+
+  const activePool = useMemo(() => {
+    if (!solanaPools.length) return null;
+    if (tile.pool) {
+      const hit = solanaPools.find((p) => p.address === tile.pool);
+      if (hit) return hit;
+    }
+    return solanaPools[0];
+  }, [solanaPools, tile.pool]);
+
   useEffect(() => {
-    setSymbolDraft(tile.symbol);
-    setVenueDraft(tile.venue);
-  }, [tile.symbol, tile.venue]);
+    historyEpochRef.current += 1;
+    historyAbortRef.current?.abort();
+    historyAbortRef.current = null;
+    setPendingModify((prev) => {
+      prev?.revert();
+      return null;
+    });
+    setReverseConfirmKey(null);
+    hasMoreHistoryRef.current = true;
+    historyLoadingRef.current = false;
+  }, [seriesKey]);
+
+  useEffect(
+    () => () => {
+      historyEpochRef.current += 1;
+      historyAbortRef.current?.abort();
+      historyAbortRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 45_000) {
+        setVisibilityNonce((n) => n + 1);
+      }
+      hiddenAtRef.current = null;
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingModify) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        pendingModify.revert();
+        setPendingModify(null);
+      }
+    };
+    document.addEventListener("keydown", onEsc);
+    return () => document.removeEventListener("keydown", onEsc);
+  }, [pendingModify]);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -189,20 +413,82 @@ export function ChartTile({
   }, [openMenu]);
 
   useEffect(() => {
-    setCandles([]);
+    if (core.mode !== "ready" || !isSolanaVenue || !tile.symbol.trim()) {
+      setSolanaPools([]);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchSolanaPools(core, tile.symbol, controller.signal)
+      .then((pools) => {
+        if (mounted) setSolanaPools(pools);
+      })
+      .catch(() => {
+        if (mounted) setSolanaPools([]);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [core, core.mode, isSolanaVenue, tile.symbol]);
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !isSolanaVenue ||
+      !showSwapMarkers ||
+      !BASE58_MINT_RE.test(tile.symbol.trim())
+    ) {
+      setSolanaMarkers(null);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchSolanaSwapMarkers(
+      core,
+      activeSolanaWalletId || "all",
+      tile.symbol,
+      200,
+      controller.signal,
+    )
+      .then((res) => {
+        if (mounted) setSolanaMarkers(res);
+      })
+      .catch(() => {
+        if (mounted) setSolanaMarkers(null);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [
+    activeSolanaWalletId,
+    core,
+    core.mode,
+    isSolanaVenue,
+    showSwapMarkers,
+    swapMarkerRefreshNonce,
+    tile.symbol,
+  ]);
+
+  useEffect(() => {
     setFootprint(null);
     setError("");
     if (core.mode !== "ready") {
+      setCandles([]);
+      setSeriesMeta(null);
       setLoading(false);
       setSourceLabel("offline");
       return;
     }
     const controller = new AbortController();
     let mounted = true;
-    setLoading(true);
-    setSourceLabel("loading");
 
     if (isFootprint) {
+      setCandles([]);
+      setSeriesMeta(null);
+      setLoading(true);
+      setSourceLabel("loading");
       fetchFootprint(
         core,
         tile.venue,
@@ -227,29 +513,91 @@ export function ChartTile({
           );
         });
     } else {
-      fetchCandles(
-        core,
+      const cOpts = {
+        pool: isSolanaVenue ? tile.pool : undefined,
+        mode: isSolanaVenue ? priceMode : undefined,
+        provider: isSolanaVenue ? activeProvider : undefined,
+      };
+      const cKey = candleCacheKey(
         tile.venue,
         tile.symbol,
         tile.interval,
         tile.style,
+        cOpts,
+      );
+      const forceRefresh = refreshNonce !== lastRefreshNonceRef.current;
+      lastRefreshNonceRef.current = refreshNonce;
+      const visCatchup = visibilityNonce !== lastVisNonceRef.current;
+      lastVisNonceRef.current = visibilityNonce;
+      const cached =
+        !forceRefresh && !visCatchup ? candleSeriesCache.get(cKey) : null;
+      if (cached && cached.series.candles.length > 0) {
+        const { candles: cachedBars, ...restMeta } = cached.series;
+        setCandles(cachedBars);
+        setSeriesMeta(restMeta);
+        setLoading(false);
+        setSourceLabel(
+          restMeta.fixture || restMeta.provider === "fixture"
+            ? t("Preview")
+            : restMeta.provider
+              ? BYOK_PROVIDER_LABELS[
+                  restMeta.provider as SolanaOHLCVProviderId
+                ] || restMeta.provider
+              : venueDisplayName(tile.venue),
+        );
+        if (cached.fresh) {
+          return () => {
+            mounted = false;
+            controller.abort();
+          };
+        }
+      } else {
+        setCandles([]);
+        setSeriesMeta(null);
+        setLoading(true);
+        setSourceLabel("loading");
+      }
+
+      const targetSymbol =
+        tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
+          ? tile.coinId
+          : tile.symbol;
+
+      fetchCandles(
+        core,
+        tile.venue,
+        targetSymbol,
+        tile.interval,
+        tile.style,
         160,
         controller.signal,
+        cOpts,
       )
         .then((res) => {
           if (!mounted) return;
-          setCandles(res.candles);
+          const { candles: nextBars, ...restMeta } = res;
+          candleSeriesCache.set(cKey, res);
+          setCandles(nextBars);
+          setSeriesMeta(restMeta);
           setLoading(false);
           setSourceLabel(
-            res.fixture ? t("Preview") : venueDisplayName(tile.venue),
+            restMeta.fixture || restMeta.provider === "fixture"
+              ? t("Preview")
+              : restMeta.provider
+                ? BYOK_PROVIDER_LABELS[
+                    restMeta.provider as SolanaOHLCVProviderId
+                  ] || restMeta.provider
+                : venueDisplayName(tile.venue),
           );
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
           setLoading(false);
-          setError(
-            err instanceof Error ? err.message : "Failed to load candles",
-          );
+          if (!cached) {
+            setError(
+              err instanceof Error ? err.message : "Failed to load candles",
+            );
+          }
         });
     }
 
@@ -258,20 +606,32 @@ export function ChartTile({
       controller.abort();
     };
   }, [
+    activeProvider,
+    core,
     core.mode,
     core.request,
-    tile.venue,
-    tile.symbol,
-    tile.interval,
-    tile.style,
     isFootprint,
+    isSolanaVenue,
+    priceMode,
+    refreshNonce,
+    tile.coinId,
+    tile.interval,
+    tile.pool,
+    tile.style,
+    tile.symbol,
+    tile.venue,
+    visibilityNonce,
   ]);
 
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
+    const streamSymbol =
+      tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
+        ? tile.coinId
+        : tile.symbol;
     if (isFootprint) {
       return streamClient.subscribe(
-        `footprint:${tile.venue}:${tile.symbol}:${tile.interval}`,
+        `footprint:${tile.venue}:${streamSymbol}:${tile.interval}`,
         (msg) => {
           const bar = msg.payload as FootprintBar | undefined;
           if (!bar || typeof bar.time !== "number") return;
@@ -286,34 +646,77 @@ export function ChartTile({
         },
       );
     }
-    const topic = `candle:${tile.venue}:${tile.symbol}:${tile.interval}:${tile.style}`;
+    const topic = `candle:${tile.venue}:${streamSymbol}:${tile.interval}:${tile.style}`;
     return streamClient.subscribe(topic, (msg) => {
       const payload = msg.payload as
         Candle | { candles?: Candle[] } | undefined;
       if (!payload) return;
+      const sup = seriesMetaRef.current?.supply ?? 0;
+      const scaleTick = (c: Candle): Candle =>
+        isSolanaVenue && priceMode === "mcap" && sup > 0
+          ? scaleCandleByFactor(c, sup)
+          : c;
       if ("candles" in payload && Array.isArray(payload.candles)) {
-        if (payload.candles.length > 0) setCandles(payload.candles);
+        if (payload.candles.length > 0) {
+          setCandles(payload.candles.map(scaleTick));
+        }
         return;
       }
       if ("close" in payload && typeof payload.close === "number") {
-        chartHandleRef.current?.updateCandle(payload);
-        if (priceTextRef.current) {
-          priceTextRef.current.textContent = formatMarketPrice(payload.close);
+        const scaled = scaleTick(payload);
+        if (candlesRef.current.length === 0) {
+          setCandles([scaled]);
+        } else {
+          chartHandleRef.current?.updateCandle(scaled);
         }
-        if (volTextRef.current) {
-          volTextRef.current.textContent = `${t("Vol")} ${formatCompactVolume(payload.volume)}`;
+        const fmtVal = (v: number) =>
+          priceMode === "mcap"
+            ? formatCompactMarketCap(v)
+            : formatMarketPrice(v);
+        setTextSafe(openTextRef.current, fmtVal(scaled.open));
+        setTextSafe(highTextRef.current, fmtVal(scaled.high));
+        setTextSafe(lowTextRef.current, fmtVal(scaled.low));
+        setTextSafe(priceTextRef.current, fmtVal(scaled.close));
+        if (pctTextRef.current) {
+          const tickPct =
+            scaled.open > 0
+              ? ((scaled.close - scaled.open) / scaled.open) * 100
+              : 0;
+          setTextSafe(
+            pctTextRef.current,
+            `${tickPct >= 0 ? "+" : ""}${tickPct.toFixed(2)}%`,
+          );
+          pctTextRef.current.className = `mono ${tickPct >= 0 ? "wt-pos" : "wt-neg"}`;
+        }
+        setTextSafe(
+          volTextRef.current,
+          `${volLabelRef.current} ${formatCompactVolume(scaled.volume)}`,
+        );
+        if (posPnlRef.current && tileLivePos) {
+          const pnl =
+            (tileLivePos.side.toLowerCase() === "long"
+              ? scaled.close - tileLivePos.entryPrice
+              : tileLivePos.entryPrice - scaled.close) * tileLivePos.quantity;
+          setTextSafe(
+            posPnlRef.current,
+            `${pnl >= 0 ? "+" : "-"}$${Math.abs(pnl).toFixed(2)}`,
+          );
+          posPnlRef.current.className = `mono ${pnl >= 0 ? "wt-pos" : "wt-neg"}`;
         }
       }
     });
   }, [
     streamClient,
     core.mode,
+    isSolanaVenue,
+    priceMode,
+    tile.coinId,
     tile.venue,
     tile.symbol,
     tile.interval,
     tile.style,
     isFootprint,
-    t,
+    tileLivePos,
   ]);
 
   useEffect(() => {
@@ -512,7 +915,15 @@ export function ChartTile({
   const latest = useMemo(() => {
     if (isFootprint) {
       const bar = footprint?.bars?.[footprint.bars.length - 1];
-      return bar ? { close: bar.close, volume: bar.volume } : null;
+      return bar
+        ? {
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume,
+          }
+        : null;
     }
     return candles[candles.length - 1] ?? null;
   }, [candles, footprint, isFootprint]);
@@ -528,14 +939,113 @@ export function ChartTile({
     [candles, intelEvents, showEvents, tile.symbol],
   );
 
-  function applySymbolForm(e: React.FormEvent) {
-    e.preventDefault();
-    const clean = symbolDraft.trim();
-    if (clean) {
-      onChangeTile({ ...tile, venue: venueDraft, symbol: clean });
+  function handleLoadMoreHistory(earliestTimeSec: number) {
+    if (
+      core.mode !== "ready" ||
+      isFootprint ||
+      historyLoadingRef.current ||
+      !hasMoreHistoryRef.current
+    ) {
+      return;
     }
-    setOpenMenu(null);
+    if (candlesRef.current.length >= 2000) {
+      hasMoreHistoryRef.current = false;
+      return;
+    }
+    historyLoadingRef.current = true;
+    const reqEpoch = historyEpochRef.current;
+    historyAbortRef.current?.abort();
+    const ac = new AbortController();
+    historyAbortRef.current = ac;
+    const targetSymbol =
+      tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
+        ? tile.coinId
+        : tile.symbol;
+    void fetchCandles(
+      core,
+      tile.venue,
+      targetSymbol,
+      tile.interval,
+      tile.style,
+      160,
+      ac.signal,
+      {
+        to: earliestTimeSec - 1,
+        pool: isSolanaVenue ? tile.pool : undefined,
+        mode: isSolanaVenue ? priceMode : undefined,
+        provider: isSolanaVenue ? activeProvider : undefined,
+      },
+    )
+      .then((res) => {
+        if (historyEpochRef.current !== reqEpoch || ac.signal.aborted) {
+          return;
+        }
+        if (res.rateLimited) {
+          return;
+        }
+        if (!res.candles.length) {
+          hasMoreHistoryRef.current = false;
+          return;
+        }
+        const older = res.candles.filter((b) => b.time < earliestTimeSec);
+        if (older.length === 0) {
+          hasMoreHistoryRef.current = false;
+          return;
+        }
+        setCandles((prev) => mergeCandlesAscending(older, prev, 2000));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (historyEpochRef.current === reqEpoch) {
+          historyLoadingRef.current = false;
+          historyAbortRef.current = null;
+        }
+      });
   }
+
+  function handleHoverCrosshair(pt: CrosshairSyncPoint) {
+    if (!latest || !priceTextRef.current || !volTextRef.current) return;
+    let bar: {
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    } = latest;
+    if (pt.time !== null && candlesRef.current.length > 0) {
+      const found = candlesRef.current.find((b) => b.time === pt.time);
+      if (found) bar = found;
+    }
+    const chgPct = bar.open > 0 ? ((bar.close - bar.open) / bar.open) * 100 : 0;
+    setTextSafe(openTextRef.current, formatTileAxisVal(bar.open));
+    setTextSafe(highTextRef.current, formatTileAxisVal(bar.high));
+    setTextSafe(lowTextRef.current, formatTileAxisVal(bar.low));
+    setTextSafe(priceTextRef.current, formatTileAxisVal(bar.close));
+    if (pctTextRef.current) {
+      setTextSafe(
+        pctTextRef.current,
+        `${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%`,
+      );
+      pctTextRef.current.className = `mono ${chgPct >= 0 ? "wt-pos" : "wt-neg"}`;
+    }
+    setTextSafe(
+      volTextRef.current,
+      `${t("Vol")} ${formatCompactVolume(bar.volume)}`,
+    );
+  }
+
+  const symbolDisplay =
+    tile.label ||
+    (isSolanaVenue && BASE58_MINT_RE.test(tile.symbol)
+      ? shortAddress(tile.symbol)
+      : tile.symbol);
+  const isExtraInterval = (EXTRA_CHART_INTERVALS as readonly string[]).includes(
+    tile.interval,
+  );
+  const latestMovePct =
+    latest && latest.open > 0
+      ? ((latest.close - latest.open) / latest.open) * 100
+      : 0;
 
   return (
     <article
@@ -554,38 +1064,34 @@ export function ChartTile({
               setOpenMenu((m) => (m === "symbol" ? null : "symbol"))
             }
           >
-            <strong>{tile.symbol}</strong>
+            <strong>{symbolDisplay}</strong>
+            {matchedHlInstrument?.isSpot && (
+              <span className="trd-market-badge">{t("Spot")}</span>
+            )}
             <span>{venueDisplayName(tile.venue)}</span>
             <ChevronDown size={12} aria-hidden="true" />
           </button>
           {openMenu === "symbol" && (
-            <form className="trade-tile-popover" onSubmit={applySymbolForm}>
-              <div
-                className="wt-venue-chips"
-                role="group"
-                aria-label={t("Venue")}
-              >
-                {venueList.map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`trade-mini-btn ${venueDraft === v ? "is-selected" : ""}`}
-                    onClick={() => setVenueDraft(v)}
-                  >
-                    {venueDisplayName(v)}
-                  </button>
-                ))}
-              </div>
-              <input
-                aria-label={t("Symbol")}
-                value={symbolDraft}
-                onChange={(e) => setSymbolDraft(e.target.value)}
-                autoFocus
-              />
-              <button type="submit" className="wt-btn-rose-sm">
-                {t("Open")}
-              </button>
-            </form>
+            <MarketPickerPopover
+              venues={venueList}
+              activeVenue={tile.venue}
+              activeSymbol={tile.symbol}
+              hlInstruments={hlInstruments}
+              solanaBalance={solanaBalance}
+              customFeeds={customFeeds}
+              onSelect={(sel) => {
+                onChangeTile({
+                  ...tile,
+                  venue: sel.venue,
+                  symbol: sel.symbol,
+                  coinId: sel.coinId,
+                  label: sel.label,
+                  pool: undefined,
+                  ...(sel.venue !== "solana" ? { priceMode: undefined } : {}),
+                });
+              }}
+              onClose={() => setOpenMenu(null)}
+            />
           )}
         </div>
 
@@ -594,7 +1100,7 @@ export function ChartTile({
           role="group"
           aria-label={t("Interval")}
         >
-          {CHART_INTERVALS.map((iv) => (
+          {PRIMARY_CHART_INTERVALS.map((iv) => (
             <button
               key={iv}
               type="button"
@@ -605,7 +1111,169 @@ export function ChartTile({
               {iv}
             </button>
           ))}
+          <div className="trade-tile-menu-anchor">
+            <button
+              type="button"
+              className={`trade-mini-btn trd-iv-more ${isExtraInterval ? "is-selected" : ""}`}
+              aria-label={t("More intervals")}
+              aria-expanded={openMenu === "intervals"}
+              onClick={() =>
+                setOpenMenu((m) => (m === "intervals" ? null : "intervals"))
+              }
+            >
+              {isExtraInterval ? tile.interval : ""}
+              <ChevronDown size={11} aria-hidden="true" />
+            </button>
+            {openMenu === "intervals" && (
+              <div
+                className="trade-tile-popover is-list"
+                data-testid={`chart-intervals-menu-${tile.id}`}
+              >
+                {EXTRA_CHART_INTERVALS.map((iv) => (
+                  <button
+                    key={iv}
+                    type="button"
+                    className={tile.interval === iv ? "is-selected" : ""}
+                    onClick={() => {
+                      onChangeTile({ ...tile, interval: iv });
+                      setOpenMenu(null);
+                    }}
+                  >
+                    {iv}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
+
+        {isSolanaVenue && (
+          <div className="trade-solana-tools">
+            <div
+              className="trade-mode-seg"
+              role="group"
+              aria-label={t("Chart price scale")}
+            >
+              <button
+                type="button"
+                className={`trade-mini-btn ${priceMode === "price" ? "is-selected" : ""}`}
+                aria-pressed={priceMode === "price"}
+                onClick={() => onChangeTile({ ...tile, priceMode: "price" })}
+              >
+                {t("Price")}
+              </button>
+              <button
+                type="button"
+                className={`trade-mini-btn ${priceMode === "mcap" ? "is-selected" : ""}`}
+                aria-pressed={priceMode === "mcap"}
+                onClick={() => onChangeTile({ ...tile, priceMode: "mcap" })}
+              >
+                {t("MCap")}
+              </button>
+            </div>
+
+            {solanaPools.length > 0 && activePool && (
+              <div className="trade-tile-menu-anchor">
+                <button
+                  type="button"
+                  className="trade-mini-btn trd-pool-btn"
+                  data-testid={`chart-pool-btn-${tile.id}`}
+                  aria-expanded={openMenu === "pools"}
+                  onClick={() =>
+                    setOpenMenu((m) => (m === "pools" ? null : "pools"))
+                  }
+                >
+                  <Droplets size={11} aria-hidden="true" />
+                  <span>
+                    {activePool.dex} ·{" "}
+                    {formatCompactMarketCap(activePool.liquidityUsd ?? 0)}
+                  </span>
+                  <ChevronDown size={11} aria-hidden="true" />
+                </button>
+                {openMenu === "pools" && (
+                  <div
+                    className="trade-tile-popover is-list trd-pool-popover"
+                    data-testid={`chart-pool-menu-${tile.id}`}
+                  >
+                    {solanaPools.map((pl) => (
+                      <button
+                        key={pl.address}
+                        type="button"
+                        className={
+                          pl.address === activePool.address ? "is-selected" : ""
+                        }
+                        onClick={() => {
+                          onChangeTile({ ...tile, pool: pl.address });
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span>
+                          {pl.dex} ({pl.baseSymbol || "?"}/
+                          {pl.quoteSymbol || "USD"})
+                        </span>
+                        <span className="mono subtle">
+                          {formatCompactMarketCap(pl.liquidityUsd ?? 0)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              className={`icon-button ${showSwapMarkers ? "is-selected" : ""}`}
+              aria-label={t("Swap markers")}
+              aria-pressed={showSwapMarkers}
+              title={t("Swap markers")}
+              onClick={() =>
+                onChangeTile({ ...tile, showSwapMarkers: !showSwapMarkers })
+              }
+            >
+              <MapPin size={13} aria-hidden="true" />
+            </button>
+
+            {activeByokProviders.length > 0 && (
+              <div className="trade-tile-menu-anchor">
+                <button
+                  type="button"
+                  className={`trade-mini-btn ${activeProvider !== "auto" ? "is-selected" : ""}`}
+                  aria-label={t("Chart provider")}
+                  aria-expanded={openMenu === "provider"}
+                  onClick={() =>
+                    setOpenMenu((m) => (m === "provider" ? null : "provider"))
+                  }
+                >
+                  {BYOK_PROVIDER_LABELS[activeProvider]}
+                </button>
+                {openMenu === "provider" && (
+                  <div className="trade-tile-popover is-list">
+                    {(
+                      [
+                        "auto",
+                        "geckoterminal",
+                        ...activeByokProviders,
+                      ] as SolanaOHLCVProviderId[]
+                    ).map((pid) => (
+                      <button
+                        key={pid}
+                        type="button"
+                        className={activeProvider === pid ? "is-selected" : ""}
+                        onClick={() => {
+                          onChangeTile({ ...tile, provider: pid });
+                          setOpenMenu(null);
+                        }}
+                      >
+                        {BYOK_PROVIDER_LABELS[pid]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="trade-tile-icon-group">
           <div className="trade-tile-menu-anchor">
@@ -795,16 +1463,51 @@ export function ChartTile({
       <div className="trade-ohlc-strip">
         {latest ? (
           <>
-            <span>
-              <strong ref={priceTextRef}>
-                {formatMarketPrice(latest.close)}
+            <span className="trade-ohlc-kv">
+              <span className="subtle">O</span>{" "}
+              <span ref={openTextRef} className="mono">
+                {formatTileAxisVal(latest.open)}
+              </span>
+            </span>
+            <span className="trade-ohlc-kv">
+              <span className="subtle">H</span>{" "}
+              <span ref={highTextRef} className="mono">
+                {formatTileAxisVal(latest.high)}
+              </span>
+            </span>
+            <span className="trade-ohlc-kv">
+              <span className="subtle">L</span>{" "}
+              <span ref={lowTextRef} className="mono">
+                {formatTileAxisVal(latest.low)}
+              </span>
+            </span>
+            <span className="trade-ohlc-kv">
+              <span className="subtle">C</span>{" "}
+              <strong ref={priceTextRef} className="mono">
+                {formatTileAxisVal(latest.close)}
               </strong>
             </span>
-            <span ref={volTextRef}>
-              {t("Vol")} {formatCompactVolume(latest.volume)}
+            <span
+              ref={pctTextRef}
+              className={`mono ${latestMovePct >= 0 ? "wt-pos" : "wt-neg"}`}
+            >
+              {`${latestMovePct >= 0 ? "+" : ""}${latestMovePct.toFixed(2)}%`}
+            </span>
+            <span ref={volTextRef} className="mono">
+              {`${t("Vol")} ${formatCompactVolume(latest.volume)}`}
             </span>
             {sourceLabel && (
               <span className="trade-source-pill">{sourceLabel}</span>
+            )}
+            {seriesMeta?.rateLimited && (
+              <span className="trade-source-pill is-warn">
+                {t("Rate limited")}
+              </span>
+            )}
+            {!seriesMeta?.rateLimited && seriesMeta?.warning && (
+              <span className="trade-source-pill is-warn">
+                {seriesMeta.warning}
+              </span>
             )}
             {isFootprint && (
               <span className="trade-source-pill">{t("Footprint")}</span>
@@ -860,6 +1563,195 @@ export function ChartTile({
           </span>
         )}
       </div>
+
+      {!isFootprint && (tileLivePos || tileDeskPos) && (
+        <div
+          className="trade-pos-strip"
+          data-testid={`chart-pos-strip-${tile.id}`}
+        >
+          {tileLivePos ? (
+            <>
+              <span
+                className={`trade-source-pill ${
+                  tileLivePos.side.toLowerCase() === "long"
+                    ? "is-ok"
+                    : "is-danger"
+                }`}
+              >
+                {tileLivePos.side.toUpperCase()} {tileLivePos.quantity}
+              </span>
+              <span className="mono subtle">
+                {t("Entry")} {formatMarketPrice(tileLivePos.entryPrice)}
+              </span>
+              {(tileLivePos.liquidationPrice ?? 0) > 0 && (
+                <span className="mono subtle">
+                  {t("Liq")} {formatMarketPrice(tileLivePos.liquidationPrice!)}
+                </span>
+              )}
+              <strong
+                ref={posPnlRef}
+                className={`mono ${tileLivePos.unrealizedPnl >= 0 ? "wt-pos" : "wt-neg"}`}
+              >
+                {`${tileLivePos.unrealizedPnl >= 0 ? "+" : "-"}$${Math.abs(tileLivePos.unrealizedPnl).toFixed(2)}`}
+              </strong>
+              <div className="trade-pos-strip-actions">
+                {onQuickSide && (
+                  <>
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      onClick={() => onQuickSide("buy", latest?.close)}
+                    >
+                      {t("Buy")}
+                    </button>
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      onClick={() => onQuickSide("sell", latest?.close)}
+                    >
+                      {t("Sell")}
+                    </button>
+                  </>
+                )}
+                {onReverseVenuePosition && (
+                  <button
+                    type="button"
+                    className={`trade-mini-btn ${
+                      reverseConfirmKey === tileLivePos.symbol
+                        ? "is-selected"
+                        : ""
+                    }`}
+                    onClick={() => {
+                      if (reverseConfirmKey === tileLivePos.symbol) {
+                        setReverseConfirmKey(null);
+                        void onReverseVenuePosition(tileLivePos);
+                      } else {
+                        setReverseConfirmKey(tileLivePos.symbol);
+                      }
+                    }}
+                  >
+                    {reverseConfirmKey === tileLivePos.symbol
+                      ? t("Confirm")
+                      : t("Reverse")}
+                  </button>
+                )}
+                {onCloseVenuePosition && (
+                  <button
+                    type="button"
+                    className="trade-danger-btn"
+                    onClick={() => {
+                      setReverseConfirmKey(null);
+                      void onCloseVenuePosition(tileLivePos);
+                    }}
+                  >
+                    {t("Close")}
+                  </button>
+                )}
+              </div>
+            </>
+          ) : tileDeskPos ? (
+            <>
+              <span
+                className={`trade-source-pill ${
+                  tileDeskPos.side === "buy" || tileDeskPos.side === "long"
+                    ? "is-ok"
+                    : "is-danger"
+                }`}
+              >
+                {tileDeskPos.side.toUpperCase()} {tileDeskPos.quantity}
+              </span>
+              <span className="mono subtle">
+                {t("Entry")} {formatMarketPrice(tileDeskPos.entryPrice)}
+              </span>
+              <strong
+                className={`mono ${tileDeskPos.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+              >
+                {tileDeskPos.unrealizedPnlUsd >= 0 ? "+" : "-"}$
+                {Math.abs(tileDeskPos.unrealizedPnlUsd).toFixed(2)}
+              </strong>
+              <div className="trade-pos-strip-actions">
+                {onQuickSide && (
+                  <>
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      onClick={() => onQuickSide("buy", latest?.close)}
+                    >
+                      {t("Buy")}
+                    </button>
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      onClick={() => onQuickSide("sell", latest?.close)}
+                    >
+                      {t("Sell")}
+                    </button>
+                  </>
+                )}
+                {onCloseDeskPosition && (
+                  <button
+                    type="button"
+                    className="trade-danger-btn"
+                    onClick={() => onCloseDeskPosition(tileDeskPos.id)}
+                  >
+                    {t("Close")}
+                  </button>
+                )}
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {pendingModify && (
+        <div
+          className="trade-drag-confirm"
+          data-testid={`chart-drag-confirm-${tile.id}`}
+        >
+          <span className="mono">
+            {t("Move")} {pendingModify.symbol}{" "}
+            {formatMarketPrice(pendingModify.oldPrice)} →{" "}
+            {formatMarketPrice(pendingModify.newPrice)}
+          </span>
+          <div className="trade-pos-strip-actions">
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              disabled={modifyBusy}
+              onClick={() => {
+                if (!onApplyModifyLine) {
+                  pendingModify.revert();
+                  setPendingModify(null);
+                  return;
+                }
+                setModifyBusy(true);
+                void Promise.resolve(onApplyModifyLine(pendingModify))
+                  .then(() => {
+                    setPendingModify(null);
+                  })
+                  .catch(() => {
+                    pendingModify.revert();
+                    setPendingModify(null);
+                  })
+                  .finally(() => setModifyBusy(false));
+              }}
+            >
+              {modifyBusy ? t("Working") : t("Apply")}
+            </button>
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={modifyBusy}
+              onClick={() => {
+                pendingModify.revert();
+                setPendingModify(null);
+              }}
+            >
+              {t("Cancel")}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="trade-tile-canvas">
         {selectedPin && (
@@ -981,6 +1873,11 @@ export function ChartTile({
           <FasedChartAdapter
             tileId={tile.id}
             seriesKey={seriesKey}
+            venue={tile.venue}
+            symbol={tile.symbol}
+            coinId={tile.coinId}
+            priceMode={priceMode}
+            supply={seriesMeta?.supply ?? 0}
             candles={candles}
             tool={tool}
             drawings={activeDrawings}
@@ -990,6 +1887,11 @@ export function ChartTile({
             scriptSignals={scriptSignals}
             deskPositions={deskPositions}
             tradePlans={tradePlans}
+            venuePositions={venuePositions}
+            venueOrders={venueOrders}
+            solanaTriggers={solanaTriggers}
+            solanaMarkers={solanaMarkers}
+            showSwapMarkers={showSwapMarkers}
             eventPins={matchedPins}
             heatmap={heatmap}
             tpoProfile={tpoProfile}
@@ -1004,6 +1906,16 @@ export function ChartTile({
             crosshairBus={crosshairBus}
             syncCrosshair={syncCrosshair}
             onSelectEventPin={(pin) => setSelectedPin(pin)}
+            onCrosshairMove={handleHoverCrosshair}
+            onClickPrice={onPickPrice}
+            onLoadMoreHistory={handleLoadMoreHistory}
+            onUpdateDrawing={onUpdateDrawing}
+            onRequestModifyLine={(req) => {
+              setPendingModify((prev) => {
+                prev?.revert();
+                return req;
+              });
+            }}
             onReadyHandle={(handle) => {
               chartHandleRef.current = handle;
             }}

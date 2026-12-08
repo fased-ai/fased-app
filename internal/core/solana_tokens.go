@@ -29,7 +29,7 @@ func (s *Store) solTokens() (*soltokens.Engine, error) {
 			return nil
 		},
 		QuotaRecord: func(source, host string, count int) {
-			s.RecordServiceUsageWithSourceAndHost(context.Background(), "jupiter", source, host, float64(count), 0)
+			s.RecordServiceUsageWithSourceAndHost(context.Background(), "jupiter", source, host, 0, int64(count))
 		},
 		FixtureMode: s.providerFixture,
 		Now:         s.now,

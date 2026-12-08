@@ -20,6 +20,8 @@ import {
   type RecorderStatus,
 } from "../market-data";
 import { ToggleSwitch } from "./shared";
+import { StepUpModal } from "./wallets/StepUpModal";
+import { useWalletStepUp } from "./wallets/useWalletStepUp";
 
 const RECORDER_SYMBOL_PRESETS = [
   { venue: "hyperliquid", symbol: "BTC", base: "BTC", label: "HL BTC" },
@@ -78,6 +80,13 @@ export function DataPluginsPanel() {
   const [customEndpoint, setCustomEndpoint] = useState("");
   const [recorder, setRecorder] = useState<RecorderStatus | null>(null);
   const [recorderBusy, setRecorderBusy] = useState(false);
+
+  const stepUp = useWalletStepUp({
+    core,
+    setBusy,
+    setError,
+    t,
+  });
 
   const load = useCallback(async () => {
     if (core.mode !== "ready") return;
@@ -205,14 +214,21 @@ export function DataPluginsPanel() {
       };
       if (editApiKey.trim()) patch.apiKey = editApiKey.trim();
       if (editApiSecret.trim()) patch.apiSecret = editApiSecret.trim();
-      const updated = await updateDataPlugin(core, activePlugin.id, patch);
-      setPlugins((cur) =>
-        cur.map((x) => (x.id === activePlugin.id ? updated : x)),
-      );
-      setEditApiKey("");
-      setEditApiSecret("");
-      setNotice(t("Saved"));
-      await load();
+      await stepUp.runWithStepUp("data-plugin", "*", async (stepUpToken) => {
+        const updated = await updateDataPlugin(
+          core,
+          activePlugin.id,
+          patch,
+          stepUpToken,
+        );
+        setPlugins((cur) =>
+          cur.map((x) => (x.id === activePlugin.id ? updated : x)),
+        );
+        setEditApiKey("");
+        setEditApiSecret("");
+        setNotice(t("Saved"));
+        await load();
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Save failed");
     } finally {
@@ -470,11 +486,32 @@ export function DataPluginsPanel() {
                     disabled={busy}
                     hideLabel
                     label={`${t("Trading API")} ${activePlugin.name}`}
-                    onChange={(v) =>
-                      void updateDataPlugin(core, activePlugin.id, {
-                        tradingEnabled: v,
-                      }).then(() => load())
-                    }
+                    onChange={(v) => {
+                      setBusy(true);
+                      setError("");
+                      void stepUp
+                        .runWithStepUp(
+                          "data-plugin",
+                          "*",
+                          async (stepUpToken) => {
+                            await updateDataPlugin(
+                              core,
+                              activePlugin.id,
+                              { tradingEnabled: v },
+                              stepUpToken,
+                            );
+                            await load();
+                          },
+                        )
+                        .catch((err) =>
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : "Update failed",
+                          ),
+                        )
+                        .finally(() => setBusy(false));
+                    }}
                   />
                 </div>
               )}
@@ -779,6 +816,23 @@ export function DataPluginsPanel() {
           </div>
         </section>
       )}
+      <StepUpModal
+        mode={stepUp.stepUpMode}
+        busy={busy}
+        passkeyEnabled={false}
+        securityPosture={null}
+        password={stepUp.stepUpPassword}
+        confirmPassword={stepUp.stepUpPasswordConfirm}
+        error={stepUp.stepUpError}
+        summary={stepUp.stepUpSummary}
+        technicalDetails={stepUp.stepUpTechDetails}
+        onPasswordChange={stepUp.setStepUpPassword}
+        onConfirmPasswordChange={stepUp.setStepUpPasswordConfirm}
+        onSubmit={stepUp.handleSubmitStepUp}
+        onSubmitPasskey={() => void stepUp.handleSubmitPasskeyStepUp()}
+        onClose={stepUp.closeStepUpModal}
+        t={t}
+      />
     </div>
   );
 }

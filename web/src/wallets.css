@@ -3033,3 +3033,21 @@
 .wt-wusage-fill.is-low {
   background: var(--wt-danger);
 }
+
+.wt-byok-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.wt-byok-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wt-byok-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
