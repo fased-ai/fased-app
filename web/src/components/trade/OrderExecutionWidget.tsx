@@ -27,13 +27,19 @@ import type {
 import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
 import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
 
-const STRATEGY_TILES: readonly {
+const PRIMARY_STRATEGIES: readonly {
   id: TradeStrategy;
   label: string;
 }[] = [
   { id: "market", label: "Market" },
   { id: "limit", label: "Limit" },
   { id: "bracket", label: "Bracket" },
+];
+
+const ADVANCED_STRATEGIES: readonly {
+  id: TradeStrategy;
+  label: string;
+}[] = [
   { id: "trailing_atr", label: "Trailing ATR" },
   { id: "grid", label: "Grid" },
   { id: "dca", label: "DCA" },
@@ -41,83 +47,6 @@ const STRATEGY_TILES: readonly {
 ];
 
 const LEVERAGE_PRESETS = [1, 2, 5, 10] as const;
-
-function StrategyGlyph({ id }: { id: TradeStrategy }) {
-  if (id === "market") {
-    return (
-      <svg viewBox="0 0 28 16" className="wt-strat-svg" aria-hidden="true">
-        <rect x="3" y="4" width="3" height="10" rx="1" />
-        <rect x="9" y="2" width="3" height="12" rx="1" />
-        <rect x="15" y="5" width="3" height="9" rx="1" />
-        <rect x="21" y="1" width="3" height="13" rx="1" />
-      </svg>
-    );
-  }
-  if (id === "limit") {
-    return (
-      <svg viewBox="0 0 28 16" className="wt-strat-svg" aria-hidden="true">
-        <line
-          x1="2"
-          y1="8"
-          x2="26"
-          y2="8"
-          strokeWidth="1.8"
-          strokeDasharray="3 2"
-        />
-        <circle cx="14" cy="8" r="2.8" />
-      </svg>
-    );
-  }
-  if (id === "bracket") {
-    return (
-      <svg viewBox="0 0 28 16" className="wt-strat-svg" aria-hidden="true">
-        <line x1="4" y1="3" x2="24" y2="3" strokeWidth="1.5" />
-        <line x1="4" y1="8" x2="24" y2="8" strokeWidth="2" />
-        <line x1="4" y1="13" x2="24" y2="13" strokeWidth="1.5" />
-      </svg>
-    );
-  }
-  if (id === "trailing_atr") {
-    return (
-      <svg viewBox="0 0 28 16" className="wt-strat-svg" aria-hidden="true">
-        <polyline points="2,13 10,9 18,5 26,3" fill="none" strokeWidth="1.8" />
-        <polyline
-          points="2,15 10,12 18,9 26,8"
-          fill="none"
-          strokeWidth="1.2"
-          opacity="0.6"
-        />
-      </svg>
-    );
-  }
-  if (id === "grid") {
-    return (
-      <svg viewBox="0 0 28 16" className="wt-strat-svg" aria-hidden="true">
-        <rect x="3" y="10" width="4" height="4" rx="1" />
-        <rect x="12" y="6" width="4" height="8" rx="1" />
-        <rect x="21" y="2" width="4" height="12" rx="1" />
-      </svg>
-    );
-  }
-  if (id === "twap") {
-    return (
-      <svg viewBox="0 0 28 16" className="wt-strat-svg" aria-hidden="true">
-        <rect x="2" y="8" width="4" height="6" rx="1" />
-        <rect x="8" y="6" width="4" height="8" rx="1" />
-        <rect x="14" y="4" width="4" height="10" rx="1" />
-        <rect x="20" y="6" width="4" height="8" rx="1" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 28 16" className="wt-strat-svg" aria-hidden="true">
-      <rect x="3" y="6" width="3" height="8" rx="1" />
-      <rect x="9" y="6" width="3" height="8" rx="1" />
-      <rect x="15" y="6" width="3" height="8" rx="1" />
-      <rect x="21" y="6" width="3" height="8" rx="1" />
-    </svg>
-  );
-}
 
 export function OrderExecutionWidget({
   venue,
@@ -230,8 +159,10 @@ export function OrderExecutionWidget({
   const [leverage, setLeverage] = useState("1");
   const [timeInForce, setTimeInForce] = useState<"Gtc" | "Ioc" | "Alo">("Gtc");
   const [reduceOnly, setReduceOnly] = useState(false);
+  const [stratMenuOpen, setStratMenuOpen] = useState(false);
 
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const stratMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setMode(initialMode);
@@ -275,14 +206,23 @@ export function OrderExecutionWidget({
   }, [prefillBracket?.nonce]);
 
   useEffect(() => {
-    if (!accountMenuOpen) return;
+    if (!accountMenuOpen && !stratMenuOpen) return;
     const onDown = (e: Event) => {
-      if (!accountMenuRef.current?.contains(e.target as Node)) {
+      if (
+        accountMenuOpen &&
+        !accountMenuRef.current?.contains(e.target as Node)
+      ) {
         setAccountMenuOpen(false);
+      }
+      if (stratMenuOpen && !stratMenuRef.current?.contains(e.target as Node)) {
+        setStratMenuOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAccountMenuOpen(false);
+      if (e.key === "Escape") {
+        setAccountMenuOpen(false);
+        setStratMenuOpen(false);
+      }
     };
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
@@ -290,7 +230,7 @@ export function OrderExecutionWidget({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [accountMenuOpen]);
+  }, [accountMenuOpen, stratMenuOpen]);
 
   const accountOptions: TradeAccountOption[] =
     accounts.length > 0
@@ -672,22 +612,67 @@ export function OrderExecutionWidget({
             </div>
 
             <div
-              className="wt-strat-grid"
+              className="wt-strat-row"
               role="group"
               aria-label={t("Strategy")}
+              ref={stratMenuRef}
             >
-              {STRATEGY_TILES.map((st) => (
+              {PRIMARY_STRATEGIES.map((st) => (
                 <button
                   key={st.id}
                   type="button"
-                  className={`wt-strat-tile ${strategy === st.id ? "is-selected" : ""}`}
+                  className={`wt-strat-btn ${strategy === st.id ? "is-selected" : ""}`}
                   aria-pressed={strategy === st.id}
-                  onClick={() => setStrategy(st.id)}
+                  onClick={() => {
+                    setStrategy(st.id);
+                    setStratMenuOpen(false);
+                  }}
                 >
-                  <StrategyGlyph id={st.id} />
-                  <span>{t(st.label)}</span>
+                  {t(st.label)}
                 </button>
               ))}
+              <div className="trade-tile-menu-anchor wt-strat-more-anchor">
+                {(() => {
+                  const activeAdvanced = ADVANCED_STRATEGIES.find(
+                    (st) => st.id === strategy,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      className={`wt-strat-btn wt-strat-more-btn ${activeAdvanced ? "is-selected" : ""}`}
+                      aria-haspopup="menu"
+                      aria-expanded={stratMenuOpen}
+                      data-testid="order-type-more-btn"
+                      onClick={() => setStratMenuOpen((v) => !v)}
+                    >
+                      <span>{t(activeAdvanced?.label ?? "More")}</span>
+                      <ChevronDown size={11} aria-hidden="true" />
+                    </button>
+                  );
+                })()}
+                {stratMenuOpen && (
+                  <div
+                    className="trade-tile-popover is-list wt-strat-more-menu"
+                    role="menu"
+                    data-testid="order-type-more-menu"
+                  >
+                    {ADVANCED_STRATEGIES.map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        role="menuitem"
+                        className={strategy === st.id ? "is-selected" : ""}
+                        onClick={() => {
+                          setStrategy(st.id);
+                          setStratMenuOpen(false);
+                        }}
+                      >
+                        {t(st.label)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="wt-amount-card">

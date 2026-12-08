@@ -80,7 +80,6 @@ export function PositionsWidget({
   onBotAction,
   onDeleteBot,
   onOpenBotComposer,
-  onOpenStrategies,
 }: {
   venue?: string;
   symbol?: string;
@@ -122,7 +121,6 @@ export function PositionsWidget({
   onBotAction?: (id: string, action: "start" | "pause" | "stop") => void;
   onDeleteBot?: (id: string) => void;
   onOpenBotComposer?: () => void;
-  onOpenStrategies?: () => void;
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<DockTab>("positions");
@@ -226,15 +224,6 @@ export function PositionsWidget({
           >
             <RefreshCw size={14} aria-hidden="true" />
           </button>
-          {onOpenStrategies && (
-            <button
-              type="button"
-              className="trade-mini-btn"
-              onClick={onOpenStrategies}
-            >
-              {t("Strategies")}
-            </button>
-          )}
         </div>
       </div>
 

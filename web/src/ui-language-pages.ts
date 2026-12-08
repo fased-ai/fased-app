@@ -7844,4 +7844,6 @@ export const pageCopy = {
     "참조 오버레이",
   ],
   Reference: ["Справка", "Referencia", "参考", "참조"],
+  Pools: ["Пулы", "Pools", "资金池", "유동성 풀"],
+  Terminal: ["Терминал", "Terminal", "交易终端", "터미널"],
 } satisfies Record<string, [string, string, string, string]>;

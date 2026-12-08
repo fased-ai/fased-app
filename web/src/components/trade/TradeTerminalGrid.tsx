@@ -1,10 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { CandlestickChart, ChevronDown, Play } from "../../icons";
+import { useState } from "react";
+import { CandlestickChart, Play } from "../../icons";
 import {
-  formatCompactVolume,
-  formatMarketPrice,
   symbolOverlayKey,
-  venueDisplayName,
   type ChartDrawing,
   type ChartTileConfig,
   type CustomFeedSummary,
@@ -15,11 +12,7 @@ import {
   type WatchlistItem,
 } from "../../market-data";
 import type { IntelEvent } from "../../news";
-import {
-  formatCurrencyUSD,
-  type DeskSnapshot,
-  type LabScript,
-} from "../../quantlab-desk";
+import type { DeskSnapshot, LabScript } from "../../quantlab-desk";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import type {
   CreateSolanaTriggerRequest,
@@ -29,20 +22,17 @@ import type {
   TradeOrderRequest,
   TradeSnapshot,
 } from "../../trade-engine";
-import {
-  BASE58_MINT_RE,
-  type JupiterSwapQuoteRequest,
-  type JupiterSwapQuoteResponse,
-  type VenueAccountPublic,
-  type VenueOpenOrder,
-  type VenuePosition,
-  type WalletBalanceResult,
+import type {
+  JupiterSwapQuoteRequest,
+  JupiterSwapQuoteResponse,
+  VenueAccountPublic,
+  VenueOpenOrder,
+  VenuePosition,
+  WalletBalanceResult,
 } from "../../wallets";
-import { shortAddress } from "../wallets/wallet-helpers";
 import { BotAgentWidget } from "./BotAgentWidget";
 import { ChartTile } from "./ChartTile";
 import type { ChartLineModifyRequest } from "./FasedChartAdapter";
-import { MarketPickerPopover } from "./MarketPickerPopover";
 import { OrderExecutionWidget } from "./OrderExecutionWidget";
 import { OrderflowPane } from "./OrderflowPane";
 import { PositionsWidget } from "./PositionsWidget";
@@ -57,7 +47,6 @@ export function TradeTerminalGrid({
   activeTile,
   visibleTiles,
   enabledExchanges,
-  venueChoices,
   hlInstruments = [],
   activeInstrument = null,
   customFeeds = [],
@@ -84,9 +73,9 @@ export function TradeTerminalGrid({
   venueAccounts = [],
   venuePositions,
   venueOrders,
-  activeOrdersCount,
   intelEvents,
   showEvents,
+  onToggleEvents,
   initialSolanaMint,
   prefillPrice,
   prefillSide,
@@ -131,7 +120,6 @@ export function TradeTerminalGrid({
   onChangeComposerTab,
   onOpenIndicators,
   onOpenCopilotChat,
-  onOpenStrategies,
   onCreateBot,
   onAccountChange,
   onManageWallets,
@@ -148,7 +136,6 @@ export function TradeTerminalGrid({
   activeTile: ChartTileConfig | undefined;
   visibleTiles: ChartTileConfig[];
   enabledExchanges: string[] | null;
-  venueChoices: string[];
   hlInstruments?: Instrument[];
   activeInstrument?: Instrument | null;
   customFeeds?: CustomFeedSummary[];
@@ -175,9 +162,9 @@ export function TradeTerminalGrid({
   venueAccounts?: VenueAccountPublic[];
   venuePositions: VenuePosition[];
   venueOrders: VenueOpenOrder[];
-  activeOrdersCount: number;
   intelEvents: IntelEvent[];
   showEvents: boolean;
+  onToggleEvents?: () => void;
   initialSolanaMint: string;
   prefillPrice: { price: number; side?: "buy" | "sell"; nonce: number } | null;
   prefillSide: { side: "buy" | "sell"; nonce: number } | null;
@@ -239,7 +226,6 @@ export function TradeTerminalGrid({
   onChangeComposerTab: (tab: ComposerTab) => void;
   onOpenIndicators?: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
-  onOpenStrategies: () => void;
   onCreateBot: (req: {
     name: string;
     kind: "fasedscript" | "ai_agent";
@@ -266,145 +252,12 @@ export function TradeTerminalGrid({
     marginMode: "isolated" | "cross";
   }) => Promise<void>;
 }) {
-  const [marketPickerOpen, setMarketPickerOpen] = useState(false);
   const [proRailTab, setProRailTab] = useState<"orderflow" | "watchlist">(
     "orderflow",
   );
-  const marketPickerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!marketPickerOpen) return;
-    const onDown = (e: Event) => {
-      if (!marketPickerRef.current?.contains(e.target as Node)) {
-        setMarketPickerOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMarketPickerOpen(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [marketPickerOpen]);
-
-  const changePct = activeInstrument?.change24hPct;
-  const vol24h = activeInstrument?.volume24hUsd;
-  const funding = activeInstrument?.fundingRate;
 
   return (
     <div className="trd-workspace-frame">
-      {activeTile && (
-        <div className="trd-market-strip" data-testid="trade-market-strip">
-          <div className="trd-ms-left">
-            <div className="trade-tile-menu-anchor" ref={marketPickerRef}>
-              <button
-                type="button"
-                className="wt-market-trigger trd-ms-picker-btn"
-                aria-expanded={marketPickerOpen}
-                onClick={() => setMarketPickerOpen((o) => !o)}
-              >
-                <span className="wt-dot-ok" aria-hidden="true" />
-                <strong>
-                  {activeTile.label ||
-                    (activeTile.venue.trim().toLowerCase() === "solana" &&
-                    BASE58_MINT_RE.test(activeTile.symbol)
-                      ? shortAddress(activeTile.symbol)
-                      : activeTile.symbol)}
-                </strong>
-                <span className="wt-venue-tag">
-                  {venueDisplayName(activeTile.venue)}
-                </span>
-                <ChevronDown size={13} aria-hidden="true" />
-              </button>
-              {marketPickerOpen && (
-                <MarketPickerPopover
-                  venues={venueChoices}
-                  activeVenue={activeTile.venue}
-                  activeSymbol={activeTile.symbol}
-                  hlInstruments={hlInstruments}
-                  solanaBalance={solanaBalance}
-                  customFeeds={customFeeds}
-                  onSelect={(sel) => {
-                    onUpdateTile({
-                      ...activeTile,
-                      venue: sel.venue,
-                      symbol: sel.symbol,
-                      coinId: sel.coinId,
-                      label: sel.label,
-                      pool: undefined,
-                      ...(sel.venue !== "solana"
-                        ? { priceMode: undefined }
-                        : {}),
-                    });
-                  }}
-                  onClose={() => setMarketPickerOpen(false)}
-                />
-              )}
-            </div>
-
-            {activeInstrument?.markPrice ? (
-              <strong className="trd-ms-price mono">
-                {formatMarketPrice(activeInstrument.markPrice)}
-              </strong>
-            ) : null}
-            {typeof changePct === "number" && Number.isFinite(changePct) && (
-              <span
-                className={`trd-ms-chg mono ${changePct >= 0 ? "wt-pos" : "wt-neg"}`}
-              >
-                {changePct >= 0 ? "+" : ""}
-                {changePct.toFixed(2)}%
-              </span>
-            )}
-            {typeof vol24h === "number" && vol24h > 0 && (
-              <span className="trd-ms-stat mono">
-                <span className="trd-ms-stat-lbl">{t("Vol")}</span>{" "}
-                <b>{formatCompactVolume(vol24h)}</b>
-              </span>
-            )}
-            {typeof funding === "number" &&
-              Number.isFinite(funding) &&
-              !activeInstrument?.isSpot && (
-                <span className="trd-ms-stat mono">
-                  <span className="trd-ms-stat-lbl">{t("Funding")}</span>{" "}
-                  <b>{(funding * 100).toFixed(4)}%</b>
-                </span>
-              )}
-          </div>
-
-          <div className="trd-ms-right">
-            <span className="trd-ms-stat mono">
-              <span className="trd-ms-stat-lbl">{t("Equity")}</span>{" "}
-              <b>
-                {selectedVenueAccount
-                  ? formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)
-                  : desk
-                    ? formatCurrencyUSD(desk.account.equityUsd)
-                    : "—"}
-              </b>
-            </span>
-            <span className="trd-ms-stat mono">
-              <span className="trd-ms-stat-lbl">{t("Positions")}</span>{" "}
-              <b>
-                {selectedVenueAccount
-                  ? venuePositions.length
-                  : openDeskPositions.length}
-              </b>
-            </span>
-            <span className="trd-ms-stat mono">
-              <span className="trd-ms-stat-lbl">{t("Orders")}</span>{" "}
-              <b>
-                {selectedVenueAccount
-                  ? venueOrders.length + activeOrdersCount
-                  : activeOrdersCount}
-              </b>
-            </span>
-          </div>
-        </div>
-      )}
-
       <div className="trd-grid">
         <div className="trd-center">
           {isZeroState ? (
@@ -442,6 +295,7 @@ export function TradeTerminalGrid({
                     key={tile.id}
                     tile={tile}
                     active={tile.id === activeTile?.id}
+                    showSymbolPicker={config.layout !== "1x1"}
                     enabledVenues={enabledExchanges ?? undefined}
                     hlInstruments={hlInstruments}
                     solanaBalance={solanaBalance}
@@ -461,6 +315,7 @@ export function TradeTerminalGrid({
                     solanaTriggers={solanaTriggers}
                     intelEvents={intelEvents}
                     showEvents={showEvents}
+                    onToggleEvents={onToggleEvents}
                     swapMarkerRefreshNonce={swapMarkerRefreshNonce}
                     refreshNonce={refreshNonce}
                     onSelect={() => onSelectActiveTile(tile.id)}
@@ -528,7 +383,6 @@ export function TradeTerminalGrid({
               onBotAction={onBotAction}
               onDeleteBot={onDeleteBot}
               onOpenBotComposer={() => onChangeComposerTab("bot")}
-              onOpenStrategies={onOpenStrategies}
             />
           </div>
         </div>

@@ -151,7 +151,7 @@ import {
 import "./TradeWorkspace.css";
 
 export function TradeWorkspace() {
-  const { t, preferences } = useUI();
+  const { t, preferences, update } = useUI();
   const core = useCore();
   const {
     route,
@@ -1747,6 +1747,7 @@ export function TradeWorkspace() {
     activeExchangeChoices.length > 0
       ? activeExchangeChoices
       : [...ACTIVE_TRADE_VENUES];
+  void venueChoices;
   const chartVenueChoices = useMemo(() => {
     const enabled = (enabledExchanges ?? []).filter((v) =>
       (ALL_CHART_VENUES as readonly string[]).includes(v.trim().toLowerCase()),
@@ -1892,16 +1893,43 @@ export function TradeWorkspace() {
       <TradeHeaderBar
         t={t}
         subTab={subTab}
-        layout={config.layout}
-        syncCrosshair={config.syncCrosshair}
-        syncSymbol={Boolean(config.syncSymbol)}
-        syncInterval={Boolean(config.syncInterval)}
-        showEvents={showEvents}
+        activeTile={activeTile}
+        activeInstrument={activeInstrument}
+        enabledExchanges={chartVenueChoices}
+        hlInstruments={hlInstruments}
+        solanaBalance={solanaBalance}
         feedsActive={feedsActive}
         feedsBusy={feedsBusy}
         workspaceMenu={
           <TradeWorkspaceMenu
             store={wsStore}
+            layout={config.layout}
+            layoutPreset={preferences.layoutPreset}
+            syncCrosshair={config.syncCrosshair}
+            syncSymbol={Boolean(config.syncSymbol)}
+            syncInterval={Boolean(config.syncInterval)}
+            onSetLayout={setLayout}
+            onSetLayoutPreset={(nextPreset) =>
+              update({ layoutPreset: nextPreset })
+            }
+            onToggleCrosshair={() =>
+              setConfig((prev) => ({
+                ...prev,
+                syncCrosshair: !prev.syncCrosshair,
+              }))
+            }
+            onToggleSyncSymbol={() =>
+              setConfig((prev) => ({
+                ...prev,
+                syncSymbol: !prev.syncSymbol,
+              }))
+            }
+            onToggleSyncInterval={() =>
+              setConfig((prev) => ({
+                ...prev,
+                syncInterval: !prev.syncInterval,
+              }))
+            }
             onSelect={(id) =>
               setWsStore((prev) => selectTradeWorkspace(prev, id))
             }
@@ -1938,27 +1966,25 @@ export function TradeWorkspace() {
         killSwitchActive={killActive}
         tradeBusy={tradeBusy}
         coreReady={core.mode === "ready"}
+        onSelectMarket={async (sel) => {
+          if (!activeTile) return;
+          if (core.mode === "ready" && isReferenceOnlyVenue(sel.venue)) {
+            await updateDataPlugin(core, sel.venue, {
+              enabled: true,
+              dataFeedEnabled: true,
+            }).catch(() => {});
+          }
+          updateTile({
+            ...activeTile,
+            venue: sel.venue,
+            symbol: sel.symbol,
+            coinId: sel.coinId,
+            label: sel.label,
+            pool: undefined,
+            ...(sel.venue !== "solana" ? { priceMode: undefined } : {}),
+          });
+        }}
         onNavigateTab={(tab) => navigate(routeForSubTab(tab))}
-        onSetLayout={setLayout}
-        onToggleCrosshair={() =>
-          setConfig((prev) => ({
-            ...prev,
-            syncCrosshair: !prev.syncCrosshair,
-          }))
-        }
-        onToggleSyncSymbol={() =>
-          setConfig((prev) => ({
-            ...prev,
-            syncSymbol: !prev.syncSymbol,
-          }))
-        }
-        onToggleSyncInterval={() =>
-          setConfig((prev) => ({
-            ...prev,
-            syncInterval: !prev.syncInterval,
-          }))
-        }
-        onToggleEvents={() => setShowEvents((v) => !v)}
         onToggleFeeds={(enable) => void handleToggleFeeds(enable)}
         onToggleKill={(active) => void handleToggleKill(active)}
       />
@@ -2006,19 +2032,6 @@ export function TradeWorkspace() {
             </button>
           </div>
         )}
-        {killActive && (
-          <div className="trd-halt-banner" role="status">
-            <span>{t("Trading paused by emergency stop")}</span>
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              disabled={tradeBusy}
-              onClick={() => void handleToggleKill(false)}
-            >
-              {t("Resume trading")}
-            </button>
-          </div>
-        )}
 
         {subTab === "terminal" && (
           <TradeTerminalGrid
@@ -2028,7 +2041,6 @@ export function TradeWorkspace() {
             activeTile={activeTile}
             visibleTiles={visibleTiles}
             enabledExchanges={chartVenueChoices}
-            venueChoices={venueChoices}
             hlInstruments={hlInstruments}
             activeInstrument={activeInstrument}
             activeByokProviders={activeByokProviders}
@@ -2054,9 +2066,9 @@ export function TradeWorkspace() {
             venueAccounts={venueAccounts}
             venuePositions={venuePositions}
             venueOrders={venueOrders}
-            activeOrdersCount={activeOrdersCount}
             intelEvents={intelEvents}
             showEvents={showEvents}
+            onToggleEvents={() => setShowEvents((v) => !v)}
             initialSolanaMint={initialSolanaMint}
             prefillPrice={prefillPrice}
             prefillSide={prefillSide}
@@ -2141,7 +2153,6 @@ export function TradeWorkspace() {
                 prompt,
               })
             }
-            onOpenStrategies={() => navigate("trade/strategies")}
             onCreateBot={(req) => void handleCreateBot(req)}
             onAccountChange={(nextId) => setSelectedAccountId(nextId)}
             onManageWallets={() =>
@@ -2174,6 +2185,34 @@ export function TradeWorkspace() {
             onScriptsChanged={setLabScripts}
             onPlotOnChart={handlePlotStrategyOnChart}
           />
+        )}
+
+        {(subTab === "strategies" || subTab === "desk") && (
+          <div
+            className="trd-strat-subtabs"
+            role="tablist"
+            aria-label={t("Strategies")}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === "strategies"}
+              className={subTab === "strategies" ? "is-selected" : ""}
+              onClick={() => navigate("trade/strategies")}
+            >
+              {t("Strategies")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="lab-tab-desk"
+              aria-selected={subTab === "desk"}
+              className={subTab === "desk" ? "is-selected" : ""}
+              onClick={() => navigate("trade/desk")}
+            >
+              {t("Desk")}
+            </button>
+          </div>
         )}
 
         {subTab === "strategies" && (
