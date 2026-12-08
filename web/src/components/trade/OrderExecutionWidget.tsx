@@ -4,6 +4,7 @@ import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD } from "../../quantlab-desk";
 import {
   isReferenceOnlyVenue,
+  matchCrossVenueHyperliquidInstrument,
   type Instrument,
   type Interval,
 } from "../../market-data";
@@ -53,6 +54,7 @@ export function OrderExecutionWidget({
   symbol,
   interval,
   activeInstrument = null,
+  hlInstruments = [],
   trade,
   accounts = [],
   busy = false,
@@ -82,6 +84,7 @@ export function OrderExecutionWidget({
   symbol: string;
   interval: Interval;
   activeInstrument?: Instrument | null;
+  hlInstruments?: Instrument[];
   trade: TradeSnapshot | null;
   accounts?: TradeAccountOption[];
   busy?: boolean;
@@ -160,6 +163,7 @@ export function OrderExecutionWidget({
   const [timeInForce, setTimeInForce] = useState<"Gtc" | "Ioc" | "Alo">("Gtc");
   const [reduceOnly, setReduceOnly] = useState(false);
   const [stratMenuOpen, setStratMenuOpen] = useState(false);
+  const [routeViaHl, setRouteViaHl] = useState(false);
 
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const stratMenuRef = useRef<HTMLDivElement | null>(null);
@@ -262,19 +266,38 @@ export function OrderExecutionWidget({
     accountOptions.find((a) => a.id === accountId) ?? accountOptions[0];
   const normVenue = venue.toLowerCase();
   const isRefOnly = isReferenceOnlyVenue(normVenue);
+  const crossHlMatch = isRefOnly
+    ? matchCrossVenueHyperliquidInstrument(normVenue, symbol, hlInstruments)
+    : null;
+  const activeRouteHl = Boolean(isRefOnly && crossHlMatch && routeViaHl);
+  const effectiveVenue =
+    activeRouteHl && crossHlMatch ? "hyperliquid" : normVenue;
+  const effectiveSymbol =
+    activeRouteHl && crossHlMatch ? crossHlMatch.symbol : symbol;
+  const effectiveInstrument =
+    activeRouteHl && crossHlMatch ? crossHlMatch : activeInstrument;
+
+  useEffect(() => {
+    if (!isRefOnly || !crossHlMatch) {
+      setRouteViaHl(false);
+    }
+  }, [isRefOnly, crossHlMatch?.symbol]);
+
   const execMode =
-    !isRefOnly && selectedAccount?.executionMode === "live" ? "live" : "paper";
+    (!isRefOnly || activeRouteHl) && selectedAccount?.executionMode === "live"
+      ? "live"
+      : "paper";
   const isSolanaWallet =
-    !isRefOnly &&
+    (!isRefOnly || activeRouteHl) &&
     (selectedAccount?.id.startsWith("@wallet:") ||
       selectedAccount?.kind === "solana" ||
       selectedAccount?.kind === "hardware");
   const isHlSpot =
-    normVenue === "hyperliquid" && Boolean(activeInstrument?.isSpot);
-  const onlyIsolated = Boolean(activeInstrument?.onlyIsolated);
+    effectiveVenue === "hyperliquid" && Boolean(effectiveInstrument?.isSpot);
+  const onlyIsolated = Boolean(effectiveInstrument?.onlyIsolated);
   const effectiveMaxLeverage = (() => {
     const acctMax = selectedVenueAccount?.policy.maxLeverage || 0;
-    const instMax = activeInstrument?.maxLeverage || 0;
+    const instMax = effectiveInstrument?.maxLeverage || 0;
     if (acctMax > 0 && instMax > 0) return Math.min(acctMax, instMax);
     return acctMax || instMax || 50;
   })();
@@ -283,9 +306,9 @@ export function OrderExecutionWidget({
     execMode === "live" &&
     !selectedVenueAccount?.policy.spotOnly &&
     !isHlSpot &&
-    normVenue === "hyperliquid";
+    effectiveVenue === "hyperliquid";
   const isLiveVenue =
-    !isSolanaWallet && execMode === "live" && normVenue === "hyperliquid";
+    !isSolanaWallet && execMode === "live" && effectiveVenue === "hyperliquid";
 
   useEffect(() => {
     if (onlyIsolated && marginMode !== "isolated") {
@@ -346,8 +369,8 @@ export function OrderExecutionWidget({
     }
     const q = Number(qty);
     const req: TradeOrderRequest = {
-      venue,
-      symbol,
+      venue: activeRouteHl && crossHlMatch ? "hyperliquid" : venue,
+      symbol: effectiveSymbol,
       interval,
       mode,
       strategy,
@@ -473,11 +496,36 @@ export function OrderExecutionWidget({
               </div>
             )}
           </div>
-          {isRefOnly && (
+          {isRefOnly && crossHlMatch ? (
+            <div
+              className="trd-exec-route-seg"
+              role="group"
+              aria-label={t("Exec via HL")}
+              data-testid="trade-exec-route-toggle"
+            >
+              <button
+                type="button"
+                className={`trade-mini-btn ${!routeViaHl ? "is-selected" : ""}`}
+                aria-pressed={!routeViaHl}
+                onClick={() => setRouteViaHl(false)}
+              >
+                {t("Paper")}
+              </button>
+              <button
+                type="button"
+                className={`trade-mini-btn ${routeViaHl ? "is-selected" : ""}`}
+                data-testid="trade-exec-via-hl-btn"
+                aria-pressed={routeViaHl}
+                onClick={() => setRouteViaHl(true)}
+              >
+                {t("Exec via HL")}
+              </button>
+            </div>
+          ) : isRefOnly ? (
             <span className="wt-role-chip" data-testid="trade-readonly-badge">
               {t("Read-only · Paper")}
             </span>
-          )}
+          ) : null}
         </div>
 
         {selectedVenueAccount && (
@@ -886,7 +934,7 @@ export function OrderExecutionWidget({
                               const lev = Number.parseInt(leverage, 10);
                               if (!Number.isFinite(lev) || lev < 1) return;
                               void onUpdateHyperliquidLeverage({
-                                symbol,
+                                symbol: effectiveSymbol,
                                 leverage: Math.min(lev, effectiveMaxLeverage),
                                 marginMode: onlyIsolated
                                   ? "isolated"
@@ -1002,7 +1050,9 @@ export function OrderExecutionWidget({
               </>
             ) : (
               <span>
-                {`${t(side === "buy" ? "Buy" : "Sell")} ${symbol} · ${t("Submit order")}`}
+                {activeRouteHl && crossHlMatch
+                  ? `${t(side === "buy" ? "Buy" : "Sell")} ${crossHlMatch.symbol} (HL) · ${t("Submit order")}`
+                  : `${t(side === "buy" ? "Buy" : "Sell")} ${symbol} · ${t("Submit order")}`}
               </span>
             )}
           </button>

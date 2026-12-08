@@ -295,6 +295,7 @@ export type OrderflowTab =
   | "options"
   | "intel"
   | "desk";
+export type TradeLinkGroup = "none" | "red" | "blue" | "green";
 export type DrawingToolMode =
   | "none"
   | "hline"
@@ -305,6 +306,8 @@ export type DrawingToolMode =
   | "long_rr"
   | "short_rr"
   | "alert_line"
+  | "text"
+  | "measure"
   | "paper_buy"
   | "paper_sell";
 
@@ -318,7 +321,8 @@ export type ChartDrawing = {
     | "avwap"
     | "long_rr"
     | "short_rr"
-    | "alert_line";
+    | "alert_line"
+    | "text";
   p1: { time: number; price: number };
   p2?: { time: number; price: number };
   p3?: { time: number; price: number };
@@ -346,6 +350,7 @@ export type ChartTileOverlays = {
   optionsGex?: boolean;
   volumeProfile?: "off" | "visible" | "session";
   oiFundingPane?: boolean;
+  crossVenueOrders?: boolean;
 };
 
 export type OptionsGEXStrike = {
@@ -436,6 +441,7 @@ export type TradeWorkspaceConfig = {
   syncCrosshair: boolean;
   syncSymbol?: boolean;
   syncInterval?: boolean;
+  linkGroup?: TradeLinkGroup;
   activeTileId: string;
   showWatchlist: boolean;
   showOrderflow: boolean;
@@ -630,6 +636,14 @@ const DEFAULT_SEEDS: {
   { venue: "hyperliquid", symbol: "DOGE", interval: "1h", style: "standard" },
   { venue: "hyperliquid", symbol: "SUI", interval: "15m", style: "renko" },
   { venue: "hyperliquid", symbol: "ARB", interval: "5m", style: "standard" },
+  { venue: "hyperliquid", symbol: "AVAX", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "LINK", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "XRP", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "ADA", interval: "1h", style: "standard" },
+  { venue: "hyperliquid", symbol: "OP", interval: "15m", style: "standard" },
+  { venue: "hyperliquid", symbol: "TIA", interval: "15m", style: "standard" },
+  { venue: "hyperliquid", symbol: "WIF", interval: "15m", style: "standard" },
+  { venue: "hyperliquid", symbol: "AAVE", interval: "1h", style: "standard" },
 ];
 
 export function createTile(index: number): ChartTileConfig {
@@ -697,6 +711,7 @@ export function defaultTradeWorkspaceConfig(): TradeWorkspaceConfig {
     version: 1,
     layout: "1x1",
     syncCrosshair: true,
+    linkGroup: "none",
     activeTileId: "tile-1",
     showWatchlist: true,
     showOrderflow: true,
@@ -860,6 +875,9 @@ export function parseTradeWorkspaceConfig(
                   ? { volumeProfile: item.overlays.volumeProfile }
                   : {}),
                 oiFundingPane: Boolean(item.overlays.oiFundingPane),
+                ...(typeof item.overlays.crossVenueOrders === "boolean"
+                  ? { crossVenueOrders: item.overlays.crossVenueOrders }
+                  : {}),
               },
             }
           : {}),
@@ -873,12 +891,18 @@ export function parseTradeWorkspaceConfig(
       padded.some((t) => t.id === v.activeTileId)
         ? v.activeTileId
         : padded[0].id;
+    const linkGroup: TradeLinkGroup = (
+      ["none", "red", "blue", "green"] as const
+    ).includes(v.linkGroup as TradeLinkGroup)
+      ? (v.linkGroup as TradeLinkGroup)
+      : "none";
     return {
       version: 1,
       layout,
       syncCrosshair: v.syncCrosshair !== false,
       syncSymbol: Boolean(v.syncSymbol),
       syncInterval: Boolean(v.syncInterval),
+      linkGroup,
       activeTileId,
       showWatchlist: v.showWatchlist !== false,
       showOrderflow: v.showOrderflow !== false,
@@ -1703,6 +1727,42 @@ export function baseAssetFromSymbol(raw: string): string {
   }
   if (s === "XBT") return "BTC";
   return s.slice(0, 12);
+}
+
+const HL_SCALE_ALIAS: Record<string, string> = {
+  "1000PEPE": "KPEPE",
+  "1000BONK": "KBONK",
+  "1000SHIB": "KSHIB",
+  "1000FLOKI": "KFLOKI",
+  "1000LUNC": "KLUNC",
+};
+
+export function normalizeCrossVenueBase(raw: string): string {
+  const clean = baseAssetFromSymbol(raw).toUpperCase();
+  if (HL_SCALE_ALIAS[clean]) return HL_SCALE_ALIAS[clean];
+  return clean;
+}
+
+/**
+ * Matches a reference-only CEX/external chart symbol against a tradeable Hyperliquid instrument.
+ * Non-crypto macro feeds (e.g. FRED DGS10) return null so execution remains fail-closed paper-only.
+ */
+export function matchCrossVenueHyperliquidInstrument(
+  venue: string,
+  symbol: string,
+  hlInstruments: Instrument[],
+): Instrument | null {
+  if (!isReferenceOnlyVenue(venue)) return null;
+  const vNorm = venue.trim().toLowerCase();
+  if (vNorm === "fred" || vNorm === "sec") return null;
+  const targetBase = normalizeCrossVenueBase(symbol);
+  if (!targetBase) return null;
+  const matches = hlInstruments.filter((it) => {
+    const itBase = normalizeCrossVenueBase(it.base || it.symbol);
+    return itBase === targetBase;
+  });
+  if (matches.length === 0) return null;
+  return matches.find((it) => !it.isSpot) ?? matches[0];
 }
 
 export async function fetchCrossExchangeComposite(

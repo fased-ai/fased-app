@@ -57,6 +57,7 @@ const (
 	DrawingKindLongRR    = "long_rr"
 	DrawingKindShortRR   = "short_rr"
 	DrawingKindAlertLine = "alert_line"
+	DrawingKindText      = "text"
 )
 
 var (
@@ -564,7 +565,7 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(d.Kind))
 	switch kind {
-	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP, DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine:
+	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP, DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText:
 	default:
 		return ChartDrawing{}, fmt.Errorf("unsupported drawing kind %q", d.Kind)
 	}
@@ -617,7 +618,7 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 // for fib drawings it returns the golden 61.8% retracement level matching computeFibLevels.
 func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 	switch strings.ToLower(strings.TrimSpace(d.Kind)) {
-	case DrawingKindHLine, DrawingKindAVWAP, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine:
+	case DrawingKindHLine, DrawingKindAVWAP, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText:
 		if !isFinitePositive(d.P1.Price) {
 			return 0, false
 		}

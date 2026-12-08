@@ -80,6 +80,7 @@ import {
   type OrderflowTab,
   type PaperOrderPreview,
   type TradeLayoutMode,
+  type TradeLinkGroup,
   type TradeWorkspaceConfig,
   type WatchlistItem,
 } from "../market-data";
@@ -120,6 +121,10 @@ import {
   type ComposerTab,
 } from "../components/trade/TradeTerminalGrid";
 import type { ChartLineModifyRequest } from "../components/trade/FasedChartAdapter";
+import {
+  createTradeBroadcastBus,
+  type TradeBroadcastBus,
+} from "../components/trade/trade-broadcast";
 import { TradeIndicatorsTab } from "../components/trade/TradeIndicatorsTab";
 import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
 import { SolanaDeFiPanel } from "../components/trade/SolanaDeFiPanel";
@@ -257,6 +262,10 @@ export function TradeWorkspace() {
   }
 
   const mountedRef = useRef(true);
+  const broadcastBusRef = useRef<TradeBroadcastBus | null>(null);
+  const suppressBroadcastRef = useRef(false);
+  const configRef = useRef(config);
+  configRef.current = config;
   const pluginsReqRef = useRef(0);
   const deskReqRef = useRef(0);
   const tradeReqRef = useRef(0);
@@ -775,6 +784,58 @@ export function TradeWorkspace() {
     };
   }, []);
 
+  useEffect(() => {
+    const bus = createTradeBroadcastBus((msg) => {
+      if (msg.type === "link_symbol") {
+        const curGroup = configRef.current.linkGroup ?? "none";
+        if (curGroup === "none" || curGroup !== msg.group) return;
+        suppressBroadcastRef.current = true;
+        setConfig((prev) => ({
+          ...prev,
+          tiles: prev.tiles.map((tile) => {
+            const shouldUpdate =
+              tile.id === prev.activeTileId || Boolean(prev.syncSymbol);
+            if (!shouldUpdate) return tile;
+            return {
+              ...tile,
+              venue: msg.venue,
+              symbol: msg.symbol,
+              coinId: msg.coinId,
+              label: msg.label,
+              ...(msg.interval &&
+              (tile.id === prev.activeTileId || prev.syncInterval)
+                ? { interval: msg.interval }
+                : {}),
+              ...(msg.venue !== "solana" ? { priceMode: undefined } : {}),
+            };
+          }),
+        }));
+        queueMicrotask(() => {
+          suppressBroadcastRef.current = false;
+        });
+        return;
+      }
+      if (msg.type === "refresh_orders") {
+        void refreshTrade();
+        void refreshDesk();
+        if (selectedVenueAccount?.id) {
+          void refreshVenueAccountState(selectedVenueAccount.id);
+        }
+      }
+    });
+    broadcastBusRef.current = bus;
+    return () => {
+      broadcastBusRef.current = null;
+      bus.close();
+    };
+  }, [
+    refreshDesk,
+    refreshTrade,
+    refreshVenueAccountState,
+    selectedVenueAccount?.id,
+    setConfig,
+  ]);
+
   const visibleCount = layoutTileCount(config.layout);
   const visibleTiles = useMemo(
     () => config.tiles.slice(0, visibleCount),
@@ -804,6 +865,28 @@ export function TradeWorkspace() {
   }
 
   function updateTile(updated: ChartTileConfig) {
+    const cur = configRef.current;
+    const prevTile = cur.tiles.find((item) => item.id === updated.id);
+    if (
+      !suppressBroadcastRef.current &&
+      cur.linkGroup &&
+      cur.linkGroup !== "none" &&
+      updated.id === cur.activeTileId &&
+      prevTile &&
+      (updated.venue !== prevTile.venue ||
+        updated.symbol !== prevTile.symbol ||
+        updated.interval !== prevTile.interval)
+    ) {
+      broadcastBusRef.current?.post({
+        type: "link_symbol",
+        group: cur.linkGroup,
+        venue: updated.venue,
+        symbol: updated.symbol,
+        coinId: updated.coinId,
+        label: updated.label,
+        interval: updated.interval,
+      });
+    }
     setConfig((prev) => {
       const oldTile = prev.tiles.find((item) => item.id === updated.id);
       const symChanged = Boolean(
@@ -878,6 +961,53 @@ export function TradeWorkspace() {
     }
   }
 
+  function updateDrawingFull(tile: ChartTileConfig, nextDrawing: ChartDrawing) {
+    const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    const enriched: ChartDrawing = {
+      ...nextDrawing,
+      venue: tile.venue,
+      symbol: tile.symbol,
+      interval: tile.interval,
+    };
+    setConfig((prev) => {
+      const curMap = prev.drawingsBySymbol ?? {};
+      const list = curMap[ovKey] ?? [];
+      const nextList = list.some((d) => d.id === enriched.id)
+        ? list.map((d) => (d.id === enriched.id ? enriched : d))
+        : [...list, enriched].slice(-32);
+      return { ...prev, drawingsBySymbol: { ...curMap, [ovKey]: nextList } };
+    });
+    if (core.mode === "ready") {
+      void saveDrawing(core, enriched).catch(() => {});
+    }
+  }
+
+  function deleteSingleDrawing(tile: ChartTileConfig, drawingId: string) {
+    const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    setConfig((prev) => {
+      const curMap = prev.drawingsBySymbol ?? {};
+      const nextList = (curMap[ovKey] ?? []).filter((d) => d.id !== drawingId);
+      const nextMap = { ...curMap };
+      if (nextList.length > 0) nextMap[ovKey] = nextList;
+      else delete nextMap[ovKey];
+      return {
+        ...prev,
+        drawingsBySymbol: nextMap,
+        tiles: prev.tiles.map((item) =>
+          item.id === tile.id
+            ? {
+                ...item,
+                drawings: item.drawings.filter((d) => d.id !== drawingId),
+              }
+            : item,
+        ),
+      };
+    });
+    if (core.mode === "ready") {
+      void deleteDrawing(core, drawingId).catch(() => {});
+    }
+  }
+
   function handleSelectSolanaChartToken(mint: string, sym?: string) {
     if (!activeTile || !mint) return;
     if (
@@ -927,6 +1057,10 @@ export function TradeWorkspace() {
           );
           await refreshVenueAccountState(acctId);
           await refreshTrade();
+          broadcastBusRef.current?.post({
+            type: "refresh_orders",
+            reason: "order",
+          });
         },
         undefined,
         undefined,
@@ -1002,6 +1136,10 @@ export function TradeWorkspace() {
           setTradeNotice(`${t("Reversed")} ${pos.symbol}`);
           await refreshVenueAccountState(acctId);
           await refreshTrade();
+          broadcastBusRef.current?.post({
+            type: "refresh_orders",
+            reason: "order",
+          });
         },
         undefined,
         undefined,
@@ -1279,6 +1417,10 @@ export function TradeWorkspace() {
           if (selectedVenueAccount) {
             await refreshVenueAccountState(selectedVenueAccount.id);
           }
+          broadcastBusRef.current?.post({
+            type: "refresh_orders",
+            reason: "order",
+          });
         },
         undefined,
         undefined,
@@ -1304,6 +1446,10 @@ export function TradeWorkspace() {
     try {
       await cancelVenueAccountOrder(core, acctId, orderId, sym);
       await refreshVenueAccountState(acctId);
+      broadcastBusRef.current?.post({
+        type: "refresh_orders",
+        reason: "order",
+      });
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
     } finally {
@@ -1541,6 +1687,10 @@ export function TradeWorkspace() {
     try {
       await cancelTradeOrder(core, id);
       await refreshTrade();
+      broadcastBusRef.current?.post({
+        type: "refresh_orders",
+        reason: "order",
+      });
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
     } finally {
@@ -1576,6 +1726,10 @@ export function TradeWorkspace() {
       if (active) {
         await setGlobalKillSwitch(core, true, "Owner halted trading in #trade");
         await Promise.all([refreshTrade(), refreshDesk()]);
+        broadcastBusRef.current?.post({
+          type: "refresh_orders",
+          reason: "kill_switch",
+        });
         setTradeNotice(t("Trading paused"));
         return;
       }
@@ -1590,6 +1744,10 @@ export function TradeWorkspace() {
             stepUpToken,
           );
           await Promise.all([refreshTrade(), refreshDesk()]);
+          broadcastBusRef.current?.post({
+            type: "refresh_orders",
+            reason: "kill_switch",
+          });
           setTradeNotice(t("Trading resumed"));
         },
         undefined,
@@ -1908,6 +2066,7 @@ export function TradeWorkspace() {
             syncCrosshair={config.syncCrosshair}
             syncSymbol={Boolean(config.syncSymbol)}
             syncInterval={Boolean(config.syncInterval)}
+            linkGroup={(config.linkGroup as TradeLinkGroup) ?? "none"}
             onSetLayout={setLayout}
             onSetLayoutPreset={(nextPreset) =>
               update({ layoutPreset: nextPreset })
@@ -1928,6 +2087,12 @@ export function TradeWorkspace() {
               setConfig((prev) => ({
                 ...prev,
                 syncInterval: !prev.syncInterval,
+              }))
+            }
+            onSetLinkGroup={(group) =>
+              setConfig((prev) => ({
+                ...prev,
+                linkGroup: group,
               }))
             }
             onSelect={(id) =>
@@ -2097,6 +2262,8 @@ export function TradeWorkspace() {
             onUpdateTile={updateTile}
             onAddDrawing={addDrawing}
             onUpdateDrawing={updateDrawingPrice}
+            onUpdateDrawingFull={updateDrawingFull}
+            onDeleteDrawing={deleteSingleDrawing}
             onApplyModifyLine={handleApplyModifyLine}
             onAddPaperOrder={addPaperOrder}
             onClearOverlays={clearOverlays}

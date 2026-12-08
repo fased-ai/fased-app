@@ -1,0 +1,269 @@
+import type {
+  IPrimitivePaneRenderer,
+  IPrimitivePaneView,
+  ISeriesPrimitive,
+  PrimitivePaneViewZOrder,
+  SeriesAttachedParameter,
+  Time,
+  UTCTimestamp,
+} from "lightweight-charts";
+import type { Candle, ChartDrawing } from "../../market-data";
+import {
+  computeMeasureDelta,
+  formatMeasureDuration,
+  type DrawingTimePoint,
+} from "./drawing-tools";
+
+export interface ChartDrawingsOverlayState {
+  drawings: ChartDrawing[];
+  selectedId: string | null;
+  measureBox: { p1: DrawingTimePoint; p2: DrawingTimePoint } | null;
+  candles: Candle[];
+  formatPrice: (price: number) => string;
+}
+
+type OverlayTheme = {
+  text: string;
+  surface: string;
+  raised: string;
+  coral: string;
+  cyan: string;
+  ok: string;
+  danger: string;
+  warn: string;
+  border: string;
+};
+
+function readOverlayTheme(): OverlayTheme {
+  const s = getComputedStyle(document.documentElement);
+  const g = (k: string, fb: string) => s.getPropertyValue(k).trim() || fb;
+  return {
+    text: g("--wt-text", "#E6E9F0"),
+    surface: g("--wt-surface", "#0F1218"),
+    raised: g("--wt-raised-2", g("--wt-raised", "#1D222C")),
+    coral: g("--wt-coral", "#E5476A"),
+    cyan: g("--wt-cyan", "#33A9B8"),
+    ok: g("--wt-ok-fill", g("--wt-ok", "#2FB88C")),
+    danger: g("--wt-danger-fill", g("--wt-danger", "#E0566F")),
+    warn: g("--wt-warn", "#E2BD74"),
+    border: g("--wt-border-strong", "rgba(255, 255, 255, 0.12)"),
+  };
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+/**
+ * Renders persistent text annotations, active ruler/measure boxes, and selected drawing handles on canvas.
+ */
+export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
+  private _attached: SeriesAttachedParameter<Time> | null = null;
+  private state: ChartDrawingsOverlayState = {
+    drawings: [],
+    selectedId: null,
+    measureBox: null,
+    candles: [],
+    formatPrice: (p) => p.toFixed(2),
+  };
+  private readonly view: IPrimitivePaneView;
+
+  constructor() {
+    const self = this;
+    const renderer: IPrimitivePaneRenderer = {
+      draw(target) {
+        const param = self._attached;
+        if (!param) return;
+        const st = self.state;
+        const ts = param.chart.timeScale();
+        const series = param.series;
+        const colors = readOverlayTheme();
+
+        target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+          const w = mediaSize.width;
+          const h = mediaSize.height;
+          if (w <= 0 || h <= 0) return;
+
+          context.save();
+
+          // 1. Render text note annotations.
+          for (const d of st.drawings) {
+            if (d.kind !== "text") continue;
+            const x = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+            const y = series.priceToCoordinate(d.p1.price);
+            if (x === null || y === null) continue;
+            if (x < -120 || x > w + 120 || y < -40 || y > h + 40) continue;
+
+            const isSel = d.id === st.selectedId;
+            const text = (d.label || "Note").trim() || "Note";
+            context.font =
+              "600 11px Inter, ui-sans-serif, system-ui, sans-serif";
+            const metrics = context.measureText(text);
+            const padX = 7;
+            const boxW = Math.min(200, metrics.width + padX * 2);
+            const boxH = 22;
+            const boxX = Math.max(4, Math.min(w - boxW - 4, Number(x) + 6));
+            const boxY = Math.max(4, Math.min(h - boxH - 4, Number(y) - 11));
+
+            drawRoundedRect(context, boxX, boxY, boxW, boxH, 5);
+            context.fillStyle = colors.raised;
+            context.globalAlpha = 0.94;
+            context.fill();
+            context.lineWidth = isSel ? 1.5 : 1;
+            context.strokeStyle = isSel ? colors.coral : colors.border;
+            context.stroke();
+
+            // Anchor dot
+            context.beginPath();
+            context.arc(
+              Number(x),
+              Number(y),
+              isSel ? 4.5 : 3.5,
+              0,
+              Math.PI * 2,
+            );
+            context.fillStyle = isSel ? colors.coral : colors.warn;
+            context.fill();
+
+            // Text
+            context.fillStyle = colors.text;
+            context.textBaseline = "middle";
+            context.fillText(
+              text,
+              boxX + padX,
+              boxY + boxH / 2,
+              boxW - padX * 2,
+            );
+          }
+
+          // 2. Render active Measure / Ruler overlay.
+          if (st.measureBox) {
+            const { p1, p2 } = st.measureBox;
+            const x1 = ts.timeToCoordinate(p1.time as UTCTimestamp);
+            const y1 = series.priceToCoordinate(p1.price);
+            const x2 = ts.timeToCoordinate(p2.time as UTCTimestamp);
+            const y2 = series.priceToCoordinate(p2.price);
+            if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+              const rx = Math.min(Number(x1), Number(x2));
+              const ry = Math.min(Number(y1), Number(y2));
+              const rw = Math.max(1, Math.abs(Number(x2) - Number(x1)));
+              const rh = Math.max(1, Math.abs(Number(y2) - Number(y1)));
+              const delta = computeMeasureDelta(st.candles, p1, p2);
+              const isPos = delta.priceDelta >= 0;
+              const accent = isPos ? colors.ok : colors.danger;
+
+              context.save();
+              context.fillStyle = accent;
+              context.globalAlpha = 0.12;
+              context.fillRect(rx, ry, rw, rh);
+              context.globalAlpha = 0.85;
+              context.strokeStyle = accent;
+              context.lineWidth = 1;
+              context.setLineDash([4, 3]);
+              context.strokeRect(rx, ry, rw, rh);
+              context.setLineDash([]);
+
+              const sign = delta.priceDelta >= 0 ? "+" : "-";
+              const pctSign = delta.pctDelta >= 0 ? "+" : "";
+              const summary = `${sign}${st.formatPrice(Math.abs(delta.priceDelta))} (${pctSign}${delta.pctDelta.toFixed(2)}%) · ${delta.barCount}b · ${formatMeasureDuration(delta.durationSec)}`;
+              context.font =
+                "600 10.5px ui-monospace, SFMono-Regular, monospace";
+              const tw = context.measureText(summary).width;
+              const pillW = tw + 14;
+              const pillH = 20;
+              const pillX = Math.max(
+                4,
+                Math.min(w - pillW - 4, rx + rw / 2 - pillW / 2),
+              );
+              const pillY =
+                ry > pillH + 6
+                  ? ry - pillH - 4
+                  : Math.min(h - pillH - 4, ry + rh + 4);
+
+              drawRoundedRect(context, pillX, pillY, pillW, pillH, 5);
+              context.fillStyle = colors.surface;
+              context.globalAlpha = 0.94;
+              context.fill();
+              context.strokeStyle = accent;
+              context.lineWidth = 1;
+              context.stroke();
+              context.fillStyle = colors.text;
+              context.textBaseline = "middle";
+              context.fillText(summary, pillX + 7, pillY + pillH / 2);
+              context.restore();
+            }
+          }
+
+          // 3. Render drag anchor handles on currently selected drawing.
+          if (st.selectedId) {
+            const sel = st.drawings.find((d) => d.id === st.selectedId);
+            if (sel) {
+              const pts: DrawingTimePoint[] = [sel.p1];
+              if (sel.p2) pts.push(sel.p2);
+              if (sel.p3) pts.push(sel.p3);
+              for (const pt of pts) {
+                const hx = ts.timeToCoordinate(pt.time as UTCTimestamp);
+                const hy = series.priceToCoordinate(pt.price);
+                if (hx === null || hy === null) continue;
+                if (hx < -12 || hx > w + 12 || hy < -12 || hy > h + 12)
+                  continue;
+                context.beginPath();
+                context.arc(Number(hx), Number(hy), 5.5, 0, Math.PI * 2);
+                context.fillStyle = colors.surface;
+                context.globalAlpha = 1;
+                context.fill();
+                context.lineWidth = 2;
+                context.strokeStyle = colors.coral;
+                context.stroke();
+              }
+            }
+          }
+
+          context.restore();
+        });
+      },
+    };
+
+    this.view = {
+      zOrder(): PrimitivePaneViewZOrder {
+        return "top";
+      },
+      renderer() {
+        return renderer;
+      },
+    };
+  }
+
+  attached(param: SeriesAttachedParameter<Time>) {
+    this._attached = param;
+  }
+
+  detached() {
+    this._attached = null;
+  }
+
+  setState(next: ChartDrawingsOverlayState) {
+    this.state = next;
+    this._attached?.requestUpdate();
+  }
+
+  updateAllViews() {}
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.view];
+  }
+}

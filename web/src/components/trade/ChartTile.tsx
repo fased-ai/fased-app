@@ -10,8 +10,9 @@ import {
   History,
   Layers,
   MapPin,
+  Maximize2,
+  Minimize2,
   Pause,
-  Pencil,
   Play,
   Radio,
   RotateCcw,
@@ -29,6 +30,7 @@ import {
 import { saveEventTrigger } from "../../automation";
 import { updateDataPlugin } from "../../data-plugins";
 import { ChartCopilotPanel } from "./ChartCopilotPanel";
+import { ChartDrawingRail } from "./ChartDrawingRail";
 import {
   computeReplayStats,
   createReplaySimState,
@@ -43,7 +45,9 @@ import {
 } from "./chart-replay";
 import {
   computeRiskRewardPlan,
+  formatMeasureDuration,
   normalizeRiskRewardPoints,
+  type MeasureDelta,
 } from "./drawing-tools";
 import {
   evaluateLabIndicator,
@@ -74,6 +78,7 @@ import {
   formatCompactVolume,
   formatMarketPrice,
   isReferenceOnlyVenue,
+  matchCrossVenueHyperliquidInstrument,
   matchInstrumentSymbol,
   mergeCandlesAscending,
   PRIMARY_CHART_INTERVALS,
@@ -137,9 +142,9 @@ type TileMenu =
   | "pools"
   | "provider"
   | "style"
-  | "tools"
   | "layers"
   | "indicators"
+  | "overlays"
   | null;
 
 const BYOK_PROVIDER_LABELS: Record<SolanaOHLCVProviderId, string> = {
@@ -165,6 +170,9 @@ function setTextSafe(el: HTMLElement | null, value: string): void {
 export function ChartTile({
   tile,
   active,
+  isExpanded = false,
+  isMini = false,
+  isSoloHidden = false,
   showSymbolPicker = true,
   enabledVenues,
   hlInstruments = [],
@@ -189,9 +197,12 @@ export function ChartTile({
   swapMarkerRefreshNonce = 0,
   refreshNonce = 0,
   onSelect,
+  onToggleExpand,
   onChangeTile,
   onAddDrawing,
   onUpdateDrawing,
+  onUpdateDrawingFull,
+  onDeleteDrawing,
   onApplyModifyLine,
   onAddPaperOrder,
   onPickPrice,
@@ -210,6 +221,9 @@ export function ChartTile({
 }: {
   tile: ChartTileConfig;
   active: boolean;
+  isExpanded?: boolean;
+  isMini?: boolean;
+  isSoloHidden?: boolean;
   showSymbolPicker?: boolean;
   enabledVenues?: string[];
   hlInstruments?: Instrument[];
@@ -234,9 +248,12 @@ export function ChartTile({
   swapMarkerRefreshNonce?: number;
   refreshNonce?: number;
   onSelect: () => void;
+  onToggleExpand?: () => void;
   onChangeTile: (next: ChartTileConfig) => void;
   onAddDrawing?: (d: ChartDrawing) => void;
   onUpdateDrawing?: (drawingId: string, newPrice: number) => void;
+  onUpdateDrawingFull?: (d: ChartDrawing) => void;
+  onDeleteDrawing?: (drawingId: string) => void;
   onApplyModifyLine?: (req: ChartLineModifyRequest) => Promise<void> | void;
   onAddPaperOrder?: (o: PaperOrderPreview) => void;
   onPickPrice?: (price: number) => void;
@@ -271,6 +288,15 @@ export function ChartTile({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [tool, setTool] = useState<DrawingToolMode>("none");
+  const [magnet, setMagnet] = useState(false);
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(
+    null,
+  );
+  const [drawingLabelDraft, setDrawingLabelDraft] = useState("");
+  const [measureReadout, setMeasureReadout] = useState<MeasureDelta | null>(
+    null,
+  );
+  const [inViewport, setInViewport] = useState(true);
   const [openMenu, setOpenMenu] = useState<TileMenu>(null);
   const [selectedPin, setSelectedPin] = useState<ChartEventPin | null>(null);
   const [scriptTimes, setScriptTimes] = useState<number[]>([]);
@@ -315,6 +341,7 @@ export function ChartTile({
   const showLiquidations = Boolean(tile.overlays?.liquidations);
   const showCompositePane = Boolean(tile.overlays?.compositePane);
   const showOiFundingPane = Boolean(tile.overlays?.oiFundingPane);
+  const showCrossVenueOrders = tile.overlays?.crossVenueOrders !== false;
   const volumeProfileMode: VolumeProfileMode =
     tile.overlays?.volumeProfile === "visible" ||
     tile.overlays?.volumeProfile === "session"
@@ -341,6 +368,7 @@ export function ChartTile({
   const showSwapMarkers = tile.showSwapMarkers !== false;
   const activeProvider: SolanaOHLCVProviderId = tile.provider ?? "auto";
 
+  const tileRef = useRef<HTMLElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const chartHandleRef = useRef<ChartAdapterHandle | null>(null);
   const openTextRef = useRef<HTMLElement | null>(null);
@@ -424,6 +452,92 @@ export function ChartTile({
     return [...activeOrders, replayPreview];
   }, [activeOrders, replayActive, replaySim.position, tile.id]);
   const overlayCount = activeDrawings.length + activeOrders.length;
+  const selectedDrawing = useMemo(
+    () =>
+      selectedDrawingId
+        ? (activeDrawings.find((d) => d.id === selectedDrawingId) ?? null)
+        : null,
+    [activeDrawings, selectedDrawingId],
+  );
+  useEffect(() => {
+    setDrawingLabelDraft(selectedDrawing?.label ?? "");
+  }, [selectedDrawing?.id, selectedDrawing?.label]);
+  useEffect(() => {
+    if (selectedDrawingId && !selectedDrawing) {
+      setSelectedDrawingId(null);
+    }
+  }, [selectedDrawingId, selectedDrawing]);
+
+  useEffect(() => {
+    const el = tileRef.current;
+    if (
+      !isMini ||
+      isExpanded ||
+      typeof IntersectionObserver === "undefined" ||
+      !el
+    ) {
+      setInViewport(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]) {
+          setInViewport(entries[0].isIntersecting);
+        }
+      },
+      { rootMargin: "120px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [isMini, isExpanded]);
+
+  const effectiveActive =
+    !isSoloHidden && (!isMini || inViewport || isExpanded);
+
+  const handleDeleteSingleDrawing = (drawingId: string) => {
+    if (onDeleteDrawing) {
+      onDeleteDrawing(drawingId);
+    } else {
+      onChangeTile({
+        ...tile,
+        drawings: tile.drawings.filter((d) => d.id !== drawingId),
+      });
+    }
+    if (selectedDrawingId === drawingId) {
+      setSelectedDrawingId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedDrawingId) {
+        e.preventDefault();
+        handleDeleteSingleDrawing(selectedDrawingId);
+        return;
+      }
+      if (e.key === "Escape") {
+        if (selectedDrawingId || measureReadout || tool !== "none") {
+          setSelectedDrawingId(null);
+          setMeasureReadout(null);
+          setTool("none");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, selectedDrawingId, measureReadout, tool]);
+
   const latestRR = useMemo(() => {
     for (let i = activeDrawings.length - 1; i >= 0; i--) {
       const d = activeDrawings[i];
@@ -458,6 +572,16 @@ export function ChartTile({
       ) ?? null
     );
   }, [hlInstruments, tile.coinId, tile.symbol, tile.venue]);
+
+  const crossVenueHlMatch = useMemo(
+    () =>
+      matchCrossVenueHyperliquidInstrument(
+        tile.venue,
+        tile.symbol,
+        hlInstruments,
+      ),
+    [hlInstruments, tile.symbol, tile.venue],
+  );
 
   const tileLivePos = useMemo(() => {
     if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
@@ -551,7 +675,16 @@ export function ChartTile({
   useEffect(() => {
     if (!openMenu) return;
     const onDocDown = (e: Event) => {
-      if (!headerRef.current?.contains(e.target as Node)) setOpenMenu(null);
+      if (headerRef.current?.contains(e.target as Node)) return;
+      if (
+        e.target instanceof Element &&
+        e.target.closest(
+          ".trd-overlays-popover, [data-testid^='chart-overlays-btn-']",
+        )
+      ) {
+        return;
+      }
+      setOpenMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpenMenu(null);
@@ -721,7 +854,7 @@ export function ChartTile({
         targetSymbol,
         tile.interval,
         tile.style,
-        160,
+        isMini && !isExpanded ? 80 : 160,
         controller.signal,
         cOpts,
       )
@@ -776,7 +909,7 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (!streamClient || core.mode !== "ready") return;
+    if (!streamClient || core.mode !== "ready" || !effectiveActive) return;
     const streamSymbol =
       tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
         ? tile.coinId
@@ -869,6 +1002,7 @@ export function ChartTile({
     tile.style,
     isFootprint,
     tileLivePos,
+    effectiveActive,
   ]);
 
   useEffect(() => {
@@ -917,7 +1051,12 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !showHeatmap || isFootprint) {
+    if (
+      core.mode !== "ready" ||
+      !showHeatmap ||
+      isFootprint ||
+      !effectiveActive
+    ) {
       setHeatmap(null);
       return;
     }
@@ -944,7 +1083,7 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !showTPO || isFootprint) {
+    if (core.mode !== "ready" || !showTPO || isFootprint || !effectiveActive) {
       setTpoProfile(null);
       return;
     }
@@ -964,7 +1103,12 @@ export function ChartTile({
   }, [core.mode, core.request, showTPO, isFootprint, tile.venue, tile.symbol]);
 
   useEffect(() => {
-    if (!showLiquidations || isFootprint || core.mode !== "ready") {
+    if (
+      !showLiquidations ||
+      isFootprint ||
+      core.mode !== "ready" ||
+      !effectiveActive
+    ) {
       setLiquidations([]);
       return;
     }
@@ -1064,7 +1208,8 @@ export function ChartTile({
     if (
       core.mode !== "ready" ||
       (!showCompositePane && !showOiFundingPane) ||
-      isFootprint
+      isFootprint ||
+      !effectiveActive
     ) {
       setCompositeHistory([]);
       return;
@@ -1434,13 +1579,35 @@ export function ChartTile({
       ? ((latest.close - latest.open) / latest.open) * 100
       : 0;
 
+  const crossBasisBps =
+    isReadOnlyVenue &&
+    crossVenueHlMatch &&
+    (crossVenueHlMatch.markPrice ?? 0) > 0 &&
+    latest &&
+    latest.close > 0
+      ? ((crossVenueHlMatch.markPrice! - latest.close) / latest.close) * 10000
+      : null;
+
   return (
     <article
-      className={`trade-tile ${active ? "is-active" : ""}`}
+      ref={tileRef}
+      className={`trade-tile ${active ? "is-active" : ""} ${isMini ? "is-mini" : ""} ${isExpanded ? "is-expanded" : ""} ${isSoloHidden ? "is-solo-hidden" : ""}`}
       data-testid={`chart-tile-${tile.id}`}
       onMouseDown={onSelect}
     >
-      <header className="trade-tile-bar" ref={headerRef}>
+      <header
+        className="trade-tile-bar"
+        ref={headerRef}
+        onDoubleClick={(e) => {
+          if (
+            e.target instanceof Element &&
+            e.target.closest("button, input, select")
+          ) {
+            return;
+          }
+          onToggleExpand?.();
+        }}
+      >
         {showSymbolPicker && (
           <div className="trade-tile-menu-anchor">
             <button
@@ -1674,338 +1841,329 @@ export function ChartTile({
         )}
 
         <div className="trade-tile-icon-group">
-          <div className="trade-tile-menu-anchor">
-            <button
-              type="button"
-              className={`icon-button ${openMenu === "style" || isFootprint ? "is-selected" : ""}`}
-              aria-label={t("Style")}
-              title={t("Style")}
-              onClick={() =>
-                setOpenMenu((m) => (m === "style" ? null : "style"))
-              }
-            >
-              <CandlestickChart size={14} aria-hidden="true" />
-            </button>
-            {openMenu === "style" && (
-              <div className="trade-tile-popover is-list">
-                {CANDLE_STYLES.map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    className={tile.style === st.id ? "is-selected" : ""}
-                    onClick={() => {
-                      onChangeTile({ ...tile, style: st.id as CandleStyle });
-                      setOpenMenu(null);
-                    }}
-                  >
-                    {t(st.label)}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="trade-tile-menu-anchor">
-            <button
-              type="button"
-              className={`icon-button ${tool !== "none" ? "is-selected" : ""}`}
-              aria-label={t("Drawing tool")}
-              title={t("Drawing tool")}
-              onClick={() =>
-                setOpenMenu((m) => (m === "tools" ? null : "tools"))
-              }
-            >
-              <Pencil size={14} aria-hidden="true" />
-            </button>
-            {openMenu === "tools" && (
-              <div className="trade-tile-popover is-list">
-                {(
-                  [
-                    { id: "none", label: "Cursor" },
-                    { id: "hline", label: "H-Line" },
-                    { id: "trendline", label: "Trendline" },
-                    { id: "channel", label: "Channel" },
-                    { id: "fib", label: "Fibonacci" },
-                    { id: "avwap", label: "Anchored VWAP" },
-                    { id: "long_rr", label: "Long R:R" },
-                    { id: "short_rr", label: "Short R:R" },
-                    { id: "alert_line", label: "Price Alert" },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={tool === item.id ? "is-selected" : ""}
-                    onClick={() => {
-                      setTool(item.id);
-                      setOpenMenu(null);
-                    }}
-                  >
-                    {t(item.label)}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            className={`icon-button trd-rec-btn ${isTileRecorded ? "is-recording" : ""}`}
-            data-testid={`chart-record-toggle-${tile.id}`}
-            title={t(isTileRecorded ? "Recording" : "Record Footprint 24/7")}
-            aria-label={t(
-              isTileRecorded ? "Recording" : "Record Footprint 24/7",
-            )}
-            aria-pressed={isTileRecorded}
-            disabled={recorderBusy}
-            onClick={() => void toggleTileRecording()}
-          >
-            <Radio size={14} aria-hidden="true" />
-          </button>
-
-          {!isFootprint && (
+          <div className="trade-tile-extra-tools">
             <div className="trade-tile-menu-anchor">
               <button
                 type="button"
-                className={`icon-button ${activeLayerCount > 0 ? "is-selected" : ""}`}
-                aria-label={t("Orderflow layers")}
-                title={t("Orderflow layers")}
-                data-testid={`chart-layers-btn-${tile.id}`}
+                className={`icon-button ${openMenu === "style" || isFootprint ? "is-selected" : ""}`}
+                aria-label={t("Style")}
+                title={t("Style")}
                 onClick={() =>
-                  setOpenMenu((m) => (m === "layers" ? null : "layers"))
+                  setOpenMenu((m) => (m === "style" ? null : "style"))
                 }
               >
-                <Layers size={14} aria-hidden="true" />
+                <CandlestickChart size={14} aria-hidden="true" />
               </button>
-              {openMenu === "layers" && (
-                <div
-                  className="trade-tile-popover is-list"
-                  data-testid={`chart-layers-menu-${tile.id}`}
-                >
-                  <button
-                    type="button"
-                    className={
-                      volumeProfileMode === "visible" ? "is-selected" : ""
-                    }
-                    onClick={() => setVolumeProfileMode("visible")}
-                  >
-                    {t("Visible Volume Profile")}
-                  </button>
-                  <button
-                    type="button"
-                    className={
-                      volumeProfileMode === "session" ? "is-selected" : ""
-                    }
-                    onClick={() => setVolumeProfileMode("session")}
-                  >
-                    {t("Session Volume Profile")}
-                  </button>
-                  {(
-                    [
-                      { key: "heatmap", label: "Heatmap", active: showHeatmap },
-                      { key: "tpo", label: "TPO Profile", active: showTPO },
-                      {
-                        key: "liquidations",
-                        label: "Liquidations",
-                        active: showLiquidations,
-                      },
-                      {
-                        key: "compositePane",
-                        label: "Composite Flow",
-                        active: showCompositePane,
-                      },
-                      {
-                        key: "oiFundingPane",
-                        label: "OI & Funding",
-                        active: showOiFundingPane,
-                      },
-                      {
-                        key: "optionsGex",
-                        label: "Options GEX",
-                        active: showOptionsGex,
-                      },
-                    ] as const
-                  ).map((item) => (
+              {openMenu === "style" && (
+                <div className="trade-tile-popover is-list">
+                  {CANDLE_STYLES.map((st) => (
                     <button
-                      key={item.key}
+                      key={st.id}
                       type="button"
-                      className={item.active ? "is-selected" : ""}
-                      onClick={() => toggleOverlay(item.key)}
+                      className={tile.style === st.id ? "is-selected" : ""}
+                      onClick={() => {
+                        onChangeTile({ ...tile, style: st.id as CandleStyle });
+                        setOpenMenu(null);
+                      }}
                     >
-                      {t(item.label)}
+                      {t(st.label)}
                     </button>
                   ))}
-                  {onToggleEvents && (
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className={`icon-button trd-rec-btn ${isTileRecorded ? "is-recording" : ""}`}
+              data-testid={`chart-record-toggle-${tile.id}`}
+              title={t(isTileRecorded ? "Recording" : "Record Footprint 24/7")}
+              aria-label={t(
+                isTileRecorded ? "Recording" : "Record Footprint 24/7",
+              )}
+              aria-pressed={isTileRecorded}
+              disabled={recorderBusy}
+              onClick={() => void toggleTileRecording()}
+            >
+              <Radio size={14} aria-hidden="true" />
+            </button>
+
+            {!isFootprint && (
+              <div className="trade-tile-menu-anchor">
+                <button
+                  type="button"
+                  className={`icon-button ${activeLayerCount > 0 ? "is-selected" : ""}`}
+                  aria-label={t("Orderflow layers")}
+                  title={t("Orderflow layers")}
+                  data-testid={`chart-layers-btn-${tile.id}`}
+                  onClick={() =>
+                    setOpenMenu((m) => (m === "layers" ? null : "layers"))
+                  }
+                >
+                  <Layers size={14} aria-hidden="true" />
+                </button>
+                {openMenu === "layers" && (
+                  <div
+                    className="trade-tile-popover is-list"
+                    data-testid={`chart-layers-menu-${tile.id}`}
+                  >
                     <button
                       type="button"
-                      className={showEvents ? "is-selected" : ""}
-                      aria-pressed={showEvents}
-                      data-testid={`chart-layers-events-${tile.id}`}
-                      onClick={() => onToggleEvents()}
+                      className={
+                        volumeProfileMode === "visible" ? "is-selected" : ""
+                      }
+                      onClick={() => setVolumeProfileMode("visible")}
                     >
-                      {t("Events")}
+                      {t("Visible Volume Profile")}
                     </button>
-                  )}
-                  <span className="trade-menu-section-label">
-                    {t("Reference overlay")}
-                  </span>
-                  <div data-testid={`chart-compare-section-${tile.id}`}>
                     <button
                       type="button"
-                      className={!tile.compareOverlay ? "is-selected" : ""}
-                      onClick={() => selectCompareOverlay(null)}
+                      className={
+                        volumeProfileMode === "session" ? "is-selected" : ""
+                      }
+                      onClick={() => setVolumeProfileMode("session")}
+                    >
+                      {t("Session Volume Profile")}
+                    </button>
+                    {(
+                      [
+                        {
+                          key: "heatmap",
+                          label: "Heatmap",
+                          active: showHeatmap,
+                        },
+                        { key: "tpo", label: "TPO Profile", active: showTPO },
+                        {
+                          key: "liquidations",
+                          label: "Liquidations",
+                          active: showLiquidations,
+                        },
+                        {
+                          key: "compositePane",
+                          label: "Composite Flow",
+                          active: showCompositePane,
+                        },
+                        {
+                          key: "oiFundingPane",
+                          label: "OI & Funding",
+                          active: showOiFundingPane,
+                        },
+                        {
+                          key: "optionsGex",
+                          label: "Options GEX",
+                          active: showOptionsGex,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className={item.active ? "is-selected" : ""}
+                        onClick={() => toggleOverlay(item.key)}
+                      >
+                        {t(item.label)}
+                      </button>
+                    ))}
+                    {onToggleEvents && (
+                      <button
+                        type="button"
+                        className={showEvents ? "is-selected" : ""}
+                        aria-pressed={showEvents}
+                        data-testid={`chart-layers-events-${tile.id}`}
+                        onClick={() => onToggleEvents()}
+                      >
+                        {t("Events")}
+                      </button>
+                    )}
+                    {isReadOnlyVenue && crossVenueHlMatch && (
+                      <button
+                        type="button"
+                        className={showCrossVenueOrders ? "is-selected" : ""}
+                        aria-pressed={showCrossVenueOrders}
+                        data-testid={`chart-layers-cross-orders-${tile.id}`}
+                        onClick={() =>
+                          onChangeTile({
+                            ...tile,
+                            overlays: {
+                              ...(tile.overlays ?? {}),
+                              crossVenueOrders: !showCrossVenueOrders,
+                            },
+                          })
+                        }
+                      >
+                        {t("Cross-venue HL orders")}
+                      </button>
+                    )}
+                    <span className="trade-menu-section-label">
+                      {t("Reference overlay")}
+                    </span>
+                    <div data-testid={`chart-compare-section-${tile.id}`}>
+                      <button
+                        type="button"
+                        className={!tile.compareOverlay ? "is-selected" : ""}
+                        onClick={() => selectCompareOverlay(null)}
+                      >
+                        {t("None")}
+                      </button>
+                      {comparePresets.map((preset) => {
+                        const activeRef =
+                          tile.compareOverlay?.venue === preset.venue &&
+                          tile.compareOverlay?.symbol === preset.symbol;
+                        return (
+                          <button
+                            key={`${preset.venue}:${preset.symbol}`}
+                            type="button"
+                            className={activeRef ? "is-selected" : ""}
+                            onClick={() =>
+                              selectCompareOverlay(activeRef ? null : preset)
+                            }
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {labScripts.length > 0 && (
+              <div className="trade-tile-menu-anchor">
+                <button
+                  type="button"
+                  className={`icon-button ${tile.scriptId ? "is-selected" : ""}`}
+                  aria-label={t("Indicator script")}
+                  title={t("Indicator script")}
+                  data-script-id={tile.scriptId ?? ""}
+                  onClick={() =>
+                    setOpenMenu((m) =>
+                      m === "indicators" ? null : "indicators",
+                    )
+                  }
+                >
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                </button>
+                {openMenu === "indicators" && (
+                  <div className="trade-tile-popover is-list">
+                    <button
+                      type="button"
+                      className={!tile.scriptId ? "is-selected" : ""}
+                      onClick={() => {
+                        onChangeTile({ ...tile, scriptId: undefined });
+                        setOpenMenu(null);
+                      }}
                     >
                       {t("None")}
                     </button>
-                    {comparePresets.map((preset) => {
-                      const activeRef =
-                        tile.compareOverlay?.venue === preset.venue &&
-                        tile.compareOverlay?.symbol === preset.symbol;
-                      return (
+                    {labScripts.some((sc) => !isIndicatorScript(sc)) && (
+                      <span className="trade-menu-section-label">
+                        {t("Strategies")}
+                      </span>
+                    )}
+                    {labScripts
+                      .filter((sc) => !isIndicatorScript(sc))
+                      .map((sc) => (
                         <button
-                          key={`${preset.venue}:${preset.symbol}`}
+                          key={sc.id}
                           type="button"
-                          className={activeRef ? "is-selected" : ""}
-                          onClick={() =>
-                            selectCompareOverlay(activeRef ? null : preset)
+                          className={
+                            tile.scriptId === sc.id ? "is-selected" : ""
                           }
+                          onClick={() => {
+                            onChangeTile({ ...tile, scriptId: sc.id });
+                            setOpenMenu(null);
+                          }}
                         >
-                          {preset.label}
+                          {sc.name}
                         </button>
-                      );
-                    })}
+                      ))}
+                    {labScripts.some((sc) => isIndicatorScript(sc)) && (
+                      <span className="trade-menu-section-label">
+                        {t("Indicators")}
+                      </span>
+                    )}
+                    {labScripts
+                      .filter((sc) => isIndicatorScript(sc))
+                      .map((sc) => (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          className={
+                            tile.scriptId === sc.id ? "is-selected" : ""
+                          }
+                          onClick={() => {
+                            onChangeTile({ ...tile, scriptId: sc.id });
+                            setOpenMenu(null);
+                          }}
+                        >
+                          {sc.name}
+                        </button>
+                      ))}
+                    {onOpenIndicators && (
+                      <button
+                        type="button"
+                        className="trade-menu-footer-link"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onOpenIndicators();
+                        }}
+                      >
+                        {t("Indicators")}
+                      </button>
+                    )}
                   </div>
-                </div>
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
 
-          {labScripts.length > 0 && (
-            <div className="trade-tile-menu-anchor">
-              <button
-                type="button"
-                className={`icon-button ${tile.scriptId ? "is-selected" : ""}`}
-                aria-label={t("Indicator script")}
-                title={t("Indicator script")}
-                data-script-id={tile.scriptId ?? ""}
-                onClick={() =>
-                  setOpenMenu((m) => (m === "indicators" ? null : "indicators"))
-                }
-              >
-                <SlidersHorizontal size={14} aria-hidden="true" />
-              </button>
-              {openMenu === "indicators" && (
-                <div className="trade-tile-popover is-list">
-                  <button
-                    type="button"
-                    className={!tile.scriptId ? "is-selected" : ""}
-                    onClick={() => {
-                      onChangeTile({ ...tile, scriptId: undefined });
-                      setOpenMenu(null);
-                    }}
-                  >
-                    {t("None")}
-                  </button>
-                  {labScripts.some((sc) => !isIndicatorScript(sc)) && (
-                    <span className="trade-menu-section-label">
-                      {t("Strategies")}
-                    </span>
-                  )}
-                  {labScripts
-                    .filter((sc) => !isIndicatorScript(sc))
-                    .map((sc) => (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        className={tile.scriptId === sc.id ? "is-selected" : ""}
-                        onClick={() => {
-                          onChangeTile({ ...tile, scriptId: sc.id });
-                          setOpenMenu(null);
-                        }}
-                      >
-                        {sc.name}
-                      </button>
-                    ))}
-                  {labScripts.some((sc) => isIndicatorScript(sc)) && (
-                    <span className="trade-menu-section-label">
-                      {t("Indicators")}
-                    </span>
-                  )}
-                  {labScripts
-                    .filter((sc) => isIndicatorScript(sc))
-                    .map((sc) => (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        className={tile.scriptId === sc.id ? "is-selected" : ""}
-                        onClick={() => {
-                          onChangeTile({ ...tile, scriptId: sc.id });
-                          setOpenMenu(null);
-                        }}
-                      >
-                        {sc.name}
-                      </button>
-                    ))}
-                  {onOpenIndicators && (
-                    <button
-                      type="button"
-                      className="trade-menu-footer-link"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenIndicators();
-                      }}
-                    >
-                      {t("Indicators")}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+            {!isFootprint && (
+              <>
+                <button
+                  type="button"
+                  className={`icon-button ${replayActive ? "is-selected" : ""}`}
+                  data-testid={`chart-replay-btn-${tile.id}`}
+                  aria-label={t("Bar Replay")}
+                  aria-pressed={replayActive}
+                  title={t("Bar Replay")}
+                  disabled={candles.length < 2}
+                  onClick={toggleReplayMode}
+                >
+                  <History size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={`icon-button ${copilotOpen ? "is-selected" : ""}`}
+                  data-testid={`chart-copilot-btn-${tile.id}`}
+                  aria-label={t("AI Copilot")}
+                  aria-pressed={copilotOpen}
+                  title={t("AI Copilot")}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    setCopilotOpen((v) => !v);
+                  }}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                </button>
+              </>
+            )}
+          </div>
 
-          {!isFootprint && (
-            <>
-              <button
-                type="button"
-                className={`icon-button ${replayActive ? "is-selected" : ""}`}
-                data-testid={`chart-replay-btn-${tile.id}`}
-                aria-label={t("Bar Replay")}
-                aria-pressed={replayActive}
-                title={t("Bar Replay")}
-                disabled={candles.length < 2}
-                onClick={toggleReplayMode}
-              >
-                <History size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={`icon-button ${copilotOpen ? "is-selected" : ""}`}
-                data-testid={`chart-copilot-btn-${tile.id}`}
-                aria-label={t("AI Copilot")}
-                aria-pressed={copilotOpen}
-                title={t("AI Copilot")}
-                onClick={() => {
-                  setOpenMenu(null);
-                  setCopilotOpen((v) => !v);
-                }}
-              >
-                <Sparkles size={14} aria-hidden="true" />
-              </button>
-            </>
-          )}
-
-          {overlayCount > 0 && (
+          {onToggleExpand && (
             <button
               type="button"
-              className="icon-button"
-              aria-label={t("Clear drawings")}
-              title={t("Clear drawings")}
-              onClick={() => {
-                if (onClearOverlays) onClearOverlays();
-                else onChangeTile({ ...tile, drawings: [], paperOrders: [] });
-              }}
+              className={`icon-button ${isExpanded ? "is-selected" : ""}`}
+              data-testid={`chart-expand-btn-${tile.id}`}
+              aria-label={isExpanded ? t("Restore chart") : t("Expand chart")}
+              title={isExpanded ? t("Restore chart") : t("Expand chart")}
+              aria-pressed={isExpanded}
+              onClick={() => onToggleExpand()}
             >
-              <Trash2 size={14} aria-hidden="true" />
+              {isExpanded ? (
+                <Minimize2 size={14} aria-hidden="true" />
+              ) : (
+                <Maximize2 size={14} aria-hidden="true" />
+              )}
             </button>
           )}
         </div>
@@ -2369,447 +2527,610 @@ export function ChartTile({
         </div>
       )}
 
-      <div className="trade-tile-canvas">
-        <div className="trade-ohlc-strip">
-          {latest ? (
-            <>
-              <span className="trade-ohlc-kv">
-                <span className="subtle">O</span>{" "}
-                <span ref={openTextRef} className="mono">
-                  {formatTileAxisVal(latest.open)}
+      {!isFootprint && selectedDrawing && !isMini && (
+        <div
+          className="trd-selected-draw-bar"
+          data-testid={`chart-selected-drawing-bar-${tile.id}`}
+        >
+          <span className="trade-source-pill mono">
+            {selectedDrawing.kind.toUpperCase()}
+          </span>
+          <span className="mono subtle">
+            {formatTileAxisVal(selectedDrawing.p1.price)}
+          </span>
+          <input
+            type="text"
+            className="trd-selected-draw-input"
+            aria-label={t("Label")}
+            maxLength={80}
+            value={drawingLabelDraft}
+            placeholder={t("Note")}
+            onChange={(e) => setDrawingLabelDraft(e.target.value)}
+            onBlur={() => {
+              const trimmed = drawingLabelDraft.trim();
+              if (trimmed !== (selectedDrawing.label ?? "")) {
+                onUpdateDrawingFull?.({
+                  ...selectedDrawing,
+                  label: trimmed || undefined,
+                });
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                (e.currentTarget as HTMLInputElement).blur();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="trade-danger-btn"
+            data-testid={`chart-drawing-delete-${tile.id}`}
+            aria-label={t("Delete drawing")}
+            onClick={() => handleDeleteSingleDrawing(selectedDrawing.id)}
+          >
+            <Trash2 size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={t("Close")}
+            onClick={() => setSelectedDrawingId(null)}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <div className="trade-tile-stage">
+        {!isFootprint && (!isMini || isExpanded) && (
+          <ChartDrawingRail
+            tileId={tile.id}
+            tool={tool}
+            magnet={magnet}
+            overlayCount={overlayCount}
+            t={t}
+            onSelectTool={(nextTool) => {
+              setTool(nextTool);
+              if (nextTool !== "measure") setMeasureReadout(null);
+            }}
+            onToggleMagnet={() => setMagnet((v) => !v)}
+            onClearAll={() => {
+              setSelectedDrawingId(null);
+              if (onClearOverlays) onClearOverlays();
+              else onChangeTile({ ...tile, drawings: [], paperOrders: [] });
+            }}
+          />
+        )}
+
+        <div className="trade-tile-canvas">
+          <div className="trade-ohlc-strip">
+            {latest ? (
+              <>
+                <span className="trade-ohlc-kv">
+                  <span className="subtle">O</span>{" "}
+                  <span ref={openTextRef} className="mono">
+                    {formatTileAxisVal(latest.open)}
+                  </span>
                 </span>
-              </span>
-              <span className="trade-ohlc-kv">
-                <span className="subtle">H</span>{" "}
-                <span ref={highTextRef} className="mono">
-                  {formatTileAxisVal(latest.high)}
+                <span className="trade-ohlc-kv">
+                  <span className="subtle">H</span>{" "}
+                  <span ref={highTextRef} className="mono">
+                    {formatTileAxisVal(latest.high)}
+                  </span>
                 </span>
-              </span>
-              <span className="trade-ohlc-kv">
-                <span className="subtle">L</span>{" "}
-                <span ref={lowTextRef} className="mono">
-                  {formatTileAxisVal(latest.low)}
+                <span className="trade-ohlc-kv">
+                  <span className="subtle">L</span>{" "}
+                  <span ref={lowTextRef} className="mono">
+                    {formatTileAxisVal(latest.low)}
+                  </span>
                 </span>
-              </span>
-              <span className="trade-ohlc-kv">
-                <span className="subtle">C</span>{" "}
-                <strong ref={priceTextRef} className="mono">
-                  {formatTileAxisVal(latest.close)}
-                </strong>
-              </span>
-              <span
-                ref={pctTextRef}
-                className={`mono ${latestMovePct >= 0 ? "wt-pos" : "wt-neg"}`}
-              >
-                {`${latestMovePct >= 0 ? "+" : ""}${latestMovePct.toFixed(2)}%`}
-              </span>
-              <span ref={volTextRef} className="mono">
-                {`${t("Vol")} ${formatCompactVolume(latest.volume)}`}
-              </span>
-              {sourceLabel && (
-                <span className="trade-source-pill">{sourceLabel}</span>
-              )}
-              {isReadOnlyVenue && (
+                <span className="trade-ohlc-kv">
+                  <span className="subtle">C</span>{" "}
+                  <strong ref={priceTextRef} className="mono">
+                    {formatTileAxisVal(latest.close)}
+                  </strong>
+                </span>
                 <span
-                  className="trade-source-pill is-readonly"
-                  data-testid={`chart-readonly-pill-${tile.id}`}
+                  ref={pctTextRef}
+                  className={`mono ${latestMovePct >= 0 ? "wt-pos" : "wt-neg"}`}
                 >
-                  {t("Read-only")}
+                  {`${latestMovePct >= 0 ? "+" : ""}${latestMovePct.toFixed(2)}%`}
                 </span>
-              )}
-              {tile.compareOverlay && (
+                <span ref={volTextRef} className="mono">
+                  {`${t("Vol")} ${formatCompactVolume(latest.volume)}`}
+                </span>
+                {sourceLabel && (
+                  <span className="trade-source-pill">{sourceLabel}</span>
+                )}
+                {isReadOnlyVenue && (
+                  <span
+                    className="trade-source-pill is-readonly"
+                    data-testid={`chart-readonly-pill-${tile.id}`}
+                  >
+                    {t("Read-only")}
+                  </span>
+                )}
+                {crossBasisBps !== null && (
+                  <span
+                    className="trade-source-pill mono"
+                    data-testid={`chart-hl-basis-${tile.id}`}
+                  >
+                    {`HL Δ ${crossBasisBps >= 0 ? "+" : ""}${crossBasisBps.toFixed(1)} bps`}
+                  </span>
+                )}
+                {measureReadout && (
+                  <span
+                    className="trade-source-pill mono is-selected"
+                    data-testid={`chart-measure-pill-${tile.id}`}
+                  >
+                    {`${measureReadout.priceDelta >= 0 ? "+" : ""}${measureReadout.pctDelta.toFixed(2)}% · ${measureReadout.barCount}b · ${formatMeasureDuration(measureReadout.durationSec)}`}
+                  </span>
+                )}
+                {tile.compareOverlay && (
+                  <button
+                    type="button"
+                    className="trade-source-pill is-clickable is-selected mono"
+                    data-testid={`chart-compare-pill-${tile.id}`}
+                    title={t("Clear")}
+                    onClick={() => selectCompareOverlay(null)}
+                  >
+                    {`${t("Reference")} ${tile.compareOverlay.label}${
+                      alignedCompare
+                        ? alignedCompare.spreadPct !== null
+                          ? ` · Δ ${alignedCompare.spreadPct >= 0 ? "+" : ""}${alignedCompare.spreadPct.toFixed(2)}%`
+                          : ` · ${formatMarketPrice(alignedCompare.lastRefValue)}`
+                        : ""
+                    }${
+                      alignedCompare?.correlation !== null &&
+                      alignedCompare?.correlation !== undefined
+                        ? ` · r ${alignedCompare.correlation.toFixed(2)}`
+                        : ""
+                    }`}
+                  </button>
+                )}
+                {seriesMeta?.rateLimited && (
+                  <span className="trade-source-pill is-warn">
+                    {t("Rate limited")}
+                  </span>
+                )}
+                {!seriesMeta?.rateLimited && seriesMeta?.warning && (
+                  <span className="trade-source-pill is-warn">
+                    {seriesMeta.warning}
+                  </span>
+                )}
+                {isFootprint && (
+                  <div className="trd-fp-inline-tools">
+                    <span className="trade-source-pill">{t("Footprint")}</span>
+                    <div
+                      className="trd-fp-seg"
+                      role="group"
+                      aria-label={t("Tick aggregation")}
+                    >
+                      {([1, 2, 5, 10] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={fpTickMult === m ? "is-selected" : ""}
+                          onClick={() => setFpTickMult(m)}
+                        >
+                          {m}x
+                        </button>
+                      ))}
+                    </div>
+                    <div
+                      className="trd-fp-seg"
+                      role="group"
+                      aria-label={t("Footprint mode")}
+                    >
+                      {(
+                        [
+                          { id: "bid_ask", label: "Bid×Ask" },
+                          { id: "delta", label: "Delta" },
+                          { id: "imbalance", label: "Imb" },
+                        ] as const
+                      ).map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          className={
+                            fpDisplayMode === mode.id ? "is-selected" : ""
+                          }
+                          onClick={() => setFpDisplayMode(mode.id)}
+                        >
+                          {t(mode.label)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {volumeProfileMode !== "off" && (
+                  <span className="trade-source-pill mono">
+                    {volumeProfileMode === "session"
+                      ? t("Session VP")
+                      : t("VP")}
+                  </span>
+                )}
+                {showOiFundingPane && (
+                  <span className="trade-source-pill mono">
+                    {t("OI & Funding")}
+                  </span>
+                )}
+                {showTPO && tpoProfile && tpoProfile.poc > 0 && (
+                  <span className="trade-source-pill mono">
+                    POC {formatMarketPrice(tpoProfile.poc)}
+                  </span>
+                )}
+                {showLiquidations && liquidations.length > 0 && (
+                  <span className="trade-source-pill mono">
+                    {t("Liquidations")} {liquidations.length}
+                  </span>
+                )}
+                {showOptionsGex && optionsGex?.supported && (
+                  <span className="trade-source-pill mono">
+                    GEX {formatMarketPrice(optionsGex.gammaFlip)} · IV{" "}
+                    {optionsGex.atmIv.toFixed(1)}%
+                  </span>
+                )}
+                {overlayCount > 0 && (
+                  <button
+                    type="button"
+                    className={`trade-source-pill is-clickable ${openMenu === "overlays" ? "is-selected" : ""}`}
+                    data-testid={`chart-overlays-btn-${tile.id}`}
+                    aria-expanded={openMenu === "overlays"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenMenu((m) =>
+                        m === "overlays" ? null : "overlays",
+                      );
+                    }}
+                  >
+                    {overlayCount === 1
+                      ? t("1 overlay")
+                      : `${overlayCount} ${t("overlays")}`}
+                  </button>
+                )}
+                {matchedPins.length > 0 && (
+                  <button
+                    type="button"
+                    className={`trade-source-pill is-clickable ${selectedPin ? "is-selected" : ""}`}
+                    data-testid={`chart-pins-${tile.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedPin((prev) =>
+                        prev
+                          ? null
+                          : (matchedPins[matchedPins.length - 1] ?? null),
+                      );
+                    }}
+                  >
+                    {matchedPins.length} {t("pins")}
+                  </button>
+                )}
+              </>
+            ) : (
+              <span>
+                {error
+                  ? error
+                  : loading
+                    ? t("Loading")
+                    : core.mode !== "ready"
+                      ? t("Offline")
+                      : t("Unavailable")}
+              </span>
+            )}
+          </div>
+          {!isFootprint && copilotOpen && (
+            <ChartCopilotPanel
+              tileId={tile.id}
+              venue={tile.venue}
+              symbol={tile.symbol}
+              interval={tile.interval}
+              candles={displayCandles}
+              drawings={activeDrawings}
+              scriptName={labScripts.find((s) => s.id === tile.scriptId)?.name}
+              scriptSignals={displayScript.signals}
+              replayActive={replayActive}
+              accountEquityUsd={accountEquityUsd}
+              livePositionSummary={
+                tileLivePos
+                  ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
+                  : tileDeskPos
+                    ? `${tileDeskPos.side.toUpperCase()} ${tileDeskPos.quantity} @ ${tileDeskPos.entryPrice}`
+                    : undefined
+              }
+              onClose={() => setCopilotOpen(false)}
+              onPickPrice={onPickPrice}
+              onPrefillBracketOrder={onPrefillBracketOrder}
+              onOpenInChat={onOpenCopilotChat}
+            />
+          )}
+          {selectedPin && (
+            <div
+              className="trade-catalyst-popover"
+              data-testid={`chart-catalyst-popover-${tile.id}`}
+              role="dialog"
+              aria-label={t("Catalyst details")}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="trade-catalyst-head">
+                <div className="trade-catalyst-badges">
+                  <span
+                    className={`trade-source-pill ${
+                      selectedPin.sentiment === "bullish"
+                        ? "is-ok"
+                        : selectedPin.sentiment === "bearish"
+                          ? "is-danger"
+                          : ""
+                    }`}
+                  >
+                    {t(
+                      selectedPin.sentiment === "bullish"
+                        ? "Bullish"
+                        : selectedPin.sentiment === "bearish"
+                          ? "Bearish"
+                          : "Neutral",
+                    )}
+                  </span>
+                  <span className="trade-source-pill mono">
+                    {`${Math.round(selectedPin.urgency * 100)}%`}
+                  </span>
+                  {typeof selectedPin.confidence === "number" &&
+                    selectedPin.confidence > 0 && (
+                      <span className="trade-source-pill mono">
+                        {`${t("Confidence")} ${Math.round(selectedPin.confidence * 100)}%`}
+                      </span>
+                    )}
+                  {selectedPin.sourceName && (
+                    <span className="subtle">{selectedPin.sourceName}</span>
+                  )}
+                  {selectedPin.publishedAt ? (
+                    <span className="subtle mono">
+                      {formatRelativeTime(selectedPin.publishedAt)}
+                    </span>
+                  ) : null}
+                </div>
                 <button
                   type="button"
-                  className="trade-source-pill is-clickable is-selected mono"
-                  data-testid={`chart-compare-pill-${tile.id}`}
-                  title={t("Clear")}
-                  onClick={() => selectCompareOverlay(null)}
+                  className="icon-button"
+                  aria-label={t("Close")}
+                  onClick={() => setSelectedPin(null)}
                 >
-                  {`${t("Reference")} ${tile.compareOverlay.label}${
-                    alignedCompare
-                      ? alignedCompare.spreadPct !== null
-                        ? ` · Δ ${alignedCompare.spreadPct >= 0 ? "+" : ""}${alignedCompare.spreadPct.toFixed(2)}%`
-                        : ` · ${formatMarketPrice(alignedCompare.lastRefValue)}`
-                      : ""
-                  }${
-                    alignedCompare?.correlation !== null &&
-                    alignedCompare?.correlation !== undefined
-                      ? ` · r ${alignedCompare.correlation.toFixed(2)}`
-                      : ""
-                  }`}
+                  <X size={13} aria-hidden="true" />
                 </button>
+              </div>
+              <strong className="trade-catalyst-title">
+                {selectedPin.title}
+              </strong>
+              {selectedPin.summary && (
+                <p className="trade-catalyst-summary">{selectedPin.summary}</p>
               )}
-              {seriesMeta?.rateLimited && (
-                <span className="trade-source-pill is-warn">
-                  {t("Rate limited")}
-                </span>
-              )}
-              {!seriesMeta?.rateLimited && seriesMeta?.warning && (
-                <span className="trade-source-pill is-warn">
-                  {seriesMeta.warning}
-                </span>
-              )}
-              {isFootprint && (
-                <div className="trd-fp-inline-tools">
-                  <span className="trade-source-pill">{t("Footprint")}</span>
-                  <div
-                    className="trd-fp-seg"
-                    role="group"
-                    aria-label={t("Tick aggregation")}
-                  >
-                    {([1, 2, 5, 10] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className={fpTickMult === m ? "is-selected" : ""}
-                        onClick={() => setFpTickMult(m)}
-                      >
-                        {m}x
-                      </button>
-                    ))}
-                  </div>
-                  <div
-                    className="trd-fp-seg"
-                    role="group"
-                    aria-label={t("Footprint mode")}
-                  >
-                    {(
-                      [
-                        { id: "bid_ask", label: "Bid×Ask" },
-                        { id: "delta", label: "Delta" },
-                        { id: "imbalance", label: "Imb" },
-                      ] as const
-                    ).map((mode) => (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        className={
-                          fpDisplayMode === mode.id ? "is-selected" : ""
-                        }
-                        onClick={() => setFpDisplayMode(mode.id)}
-                      >
-                        {t(mode.label)}
-                      </button>
-                    ))}
-                  </div>
+              {matchedPins.length > 1 && (
+                <div className="trade-catalyst-pills">
+                  {matchedPins.slice(-5).map((p) => (
+                    <button
+                      key={p.eventId}
+                      type="button"
+                      className={`trade-mini-btn ${p.eventId === selectedPin.eventId ? "is-selected" : ""}`}
+                      onClick={() => setSelectedPin(p)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
                 </div>
               )}
-              {volumeProfileMode !== "off" && (
-                <span className="trade-source-pill mono">
-                  {volumeProfileMode === "session" ? t("Session VP") : t("VP")}
-                </span>
-              )}
-              {showOiFundingPane && (
-                <span className="trade-source-pill mono">
-                  {t("OI & Funding")}
-                </span>
-              )}
-              {showTPO && tpoProfile && tpoProfile.poc > 0 && (
-                <span className="trade-source-pill mono">
-                  POC {formatMarketPrice(tpoProfile.poc)}
-                </span>
-              )}
-              {showLiquidations && liquidations.length > 0 && (
-                <span className="trade-source-pill mono">
-                  {t("Liquidations")} {liquidations.length}
-                </span>
-              )}
-              {showOptionsGex && optionsGex?.supported && (
-                <span className="trade-source-pill mono">
-                  GEX {formatMarketPrice(optionsGex.gammaFlip)} · IV{" "}
-                  {optionsGex.atmIv.toFixed(1)}%
-                </span>
-              )}
-              {overlayCount > 0 && (
-                <span className="trade-source-pill">
-                  {overlayCount === 1
-                    ? t("1 overlay")
-                    : `${overlayCount} ${t("overlays")}`}
-                </span>
-              )}
-              {matchedPins.length > 0 && (
+              <div className="trade-catalyst-actions">
+                {onOpenNewsEvent && (
+                  <button
+                    type="button"
+                    className="trade-mini-btn is-selected"
+                    onClick={() => {
+                      onOpenNewsEvent(selectedPin.eventId);
+                      setSelectedPin(null);
+                    }}
+                  >
+                    <ExternalLink size={12} aria-hidden="true" />
+                    <span>{t("Open in News")}</span>
+                  </button>
+                )}
+                {onCreateTaskFromEvent && (
+                  <button
+                    type="button"
+                    className="trade-mini-btn"
+                    onClick={() => {
+                      const matchedEvt = intelEvents.find(
+                        (ev) => ev.id === selectedPin.eventId,
+                      );
+                      if (matchedEvt) {
+                        onCreateTaskFromEvent(matchedEvt);
+                        setSelectedPin(null);
+                      }
+                    }}
+                  >
+                    <Zap size={12} aria-hidden="true" />
+                    <span>{t("Create Task")}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {openMenu === "overlays" && activeDrawings.length > 0 && (
+            <div
+              className="trade-catalyst-popover trd-overlays-popover"
+              data-testid={`chart-overlays-popover-${tile.id}`}
+              role="dialog"
+              aria-label={t("Drawings")}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="trade-catalyst-head">
+                <strong>{t("Drawings")}</strong>
                 <button
                   type="button"
-                  className={`trade-source-pill is-clickable ${selectedPin ? "is-selected" : ""}`}
-                  data-testid={`chart-pins-${tile.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedPin((prev) =>
-                      prev
-                        ? null
-                        : (matchedPins[matchedPins.length - 1] ?? null),
-                    );
-                  }}
+                  className="icon-button"
+                  aria-label={t("Close")}
+                  onClick={() => setOpenMenu(null)}
                 >
-                  {matchedPins.length} {t("pins")}
+                  <X size={13} aria-hidden="true" />
                 </button>
-              )}
-            </>
-          ) : (
-            <span>
-              {error
-                ? error
-                : loading
-                  ? t("Loading")
-                  : core.mode !== "ready"
-                    ? t("Offline")
-                    : t("Unavailable")}
-            </span>
-          )}
-        </div>
-        {!isFootprint && copilotOpen && (
-          <ChartCopilotPanel
-            tileId={tile.id}
-            venue={tile.venue}
-            symbol={tile.symbol}
-            interval={tile.interval}
-            candles={displayCandles}
-            drawings={activeDrawings}
-            scriptName={labScripts.find((s) => s.id === tile.scriptId)?.name}
-            scriptSignals={displayScript.signals}
-            replayActive={replayActive}
-            accountEquityUsd={accountEquityUsd}
-            livePositionSummary={
-              tileLivePos
-                ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
-                : tileDeskPos
-                  ? `${tileDeskPos.side.toUpperCase()} ${tileDeskPos.quantity} @ ${tileDeskPos.entryPrice}`
-                  : undefined
-            }
-            onClose={() => setCopilotOpen(false)}
-            onPickPrice={onPickPrice}
-            onPrefillBracketOrder={onPrefillBracketOrder}
-            onOpenInChat={onOpenCopilotChat}
-          />
-        )}
-        {selectedPin && (
-          <div
-            className="trade-catalyst-popover"
-            data-testid={`chart-catalyst-popover-${tile.id}`}
-            role="dialog"
-            aria-label={t("Catalyst details")}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="trade-catalyst-head">
-              <div className="trade-catalyst-badges">
-                <span
-                  className={`trade-source-pill ${
-                    selectedPin.sentiment === "bullish"
-                      ? "is-ok"
-                      : selectedPin.sentiment === "bearish"
-                        ? "is-danger"
-                        : ""
-                  }`}
-                >
-                  {t(
-                    selectedPin.sentiment === "bullish"
-                      ? "Bullish"
-                      : selectedPin.sentiment === "bearish"
-                        ? "Bearish"
-                        : "Neutral",
-                  )}
-                </span>
-                <span className="trade-source-pill mono">
-                  {`${Math.round(selectedPin.urgency * 100)}%`}
-                </span>
-                {typeof selectedPin.confidence === "number" &&
-                  selectedPin.confidence > 0 && (
-                    <span className="trade-source-pill mono">
-                      {`${t("Confidence")} ${Math.round(selectedPin.confidence * 100)}%`}
-                    </span>
-                  )}
-                {selectedPin.sourceName && (
-                  <span className="subtle">{selectedPin.sourceName}</span>
-                )}
-                {selectedPin.publishedAt ? (
-                  <span className="subtle mono">
-                    {formatRelativeTime(selectedPin.publishedAt)}
-                  </span>
-                ) : null}
               </div>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={t("Close")}
-                onClick={() => setSelectedPin(null)}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-            <strong className="trade-catalyst-title">
-              {selectedPin.title}
-            </strong>
-            {selectedPin.summary && (
-              <p className="trade-catalyst-summary">{selectedPin.summary}</p>
-            )}
-            {matchedPins.length > 1 && (
-              <div className="trade-catalyst-pills">
-                {matchedPins.slice(-5).map((p) => (
-                  <button
-                    key={p.eventId}
-                    type="button"
-                    className={`trade-mini-btn ${p.eventId === selectedPin.eventId ? "is-selected" : ""}`}
-                    onClick={() => setSelectedPin(p)}
+              <div className="trd-overlays-list">
+                {activeDrawings.map((d) => (
+                  <div
+                    key={d.id}
+                    className={`trd-overlay-row ${d.id === selectedDrawingId ? "is-selected" : ""}`}
                   >
-                    {p.label}
-                  </button>
+                    <button
+                      type="button"
+                      className="trd-overlay-pick mono"
+                      onClick={() => {
+                        setSelectedDrawingId(d.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{d.kind.toUpperCase()}</span>
+                      <span>{d.label || formatTileAxisVal(d.p1.price)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      data-testid={`chart-overlay-delete-${d.id}`}
+                      aria-label={t("Delete drawing")}
+                      onClick={() => handleDeleteSingleDrawing(d.id)}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  </div>
                 ))}
               </div>
-            )}
-            <div className="trade-catalyst-actions">
-              {onOpenNewsEvent && (
-                <button
-                  type="button"
-                  className="trade-mini-btn is-selected"
-                  onClick={() => {
-                    onOpenNewsEvent(selectedPin.eventId);
-                    setSelectedPin(null);
-                  }}
-                >
-                  <ExternalLink size={12} aria-hidden="true" />
-                  <span>{t("Open in News")}</span>
-                </button>
-              )}
-              {onCreateTaskFromEvent && (
-                <button
-                  type="button"
-                  className="trade-mini-btn"
-                  onClick={() => {
-                    const matchedEvt = intelEvents.find(
-                      (ev) => ev.id === selectedPin.eventId,
-                    );
-                    if (matchedEvt) {
-                      onCreateTaskFromEvent(matchedEvt);
-                      setSelectedPin(null);
-                    }
-                  }}
-                >
-                  <Zap size={12} aria-hidden="true" />
-                  <span>{t("Create Task")}</span>
-                </button>
-              )}
             </div>
-          </div>
-        )}
-        {isFootprint ? (
-          <FootprintCanvas
-            bars={footprint?.bars ?? []}
-            stepSize={footprint?.stepSize}
-            tickMult={fpTickMult}
-            displayMode={fpDisplayMode}
-            focusedTime={null}
-          />
-        ) : (
-          <FasedChartAdapter
-            tileId={tile.id}
-            seriesKey={seriesKey}
-            venue={tile.venue}
-            symbol={tile.symbol}
-            coinId={tile.coinId}
-            priceMode={priceMode}
-            supply={seriesMeta?.supply ?? 0}
-            candles={displayCandles}
-            tool={tool}
-            drawings={activeDrawings}
-            paperOrders={displayOrders}
-            scriptTimes={displayScript.times}
-            scriptPlots={displayScript.plots}
-            scriptSignals={displayScript.signals}
-            comparePoints={alignedCompare?.points}
-            compareLabel={tile.compareOverlay?.label}
-            deskPositions={deskPositions}
-            tradePlans={tradePlans}
-            venuePositions={venuePositions}
-            venueOrders={venueOrders}
-            solanaTriggers={solanaTriggers}
-            solanaMarkers={solanaMarkers}
-            showSwapMarkers={showSwapMarkers}
-            eventPins={matchedPins}
-            heatmap={heatmap}
-            tpoProfile={tpoProfile}
-            liquidations={liquidations}
-            compositeHistory={compositeHistory}
-            optionsGex={optionsGex}
-            showHeatmap={showHeatmap}
-            showTPO={showTPO}
-            showLiquidations={showLiquidations}
-            showCompositePane={showCompositePane}
-            showOiFundingPane={showOiFundingPane}
-            volumeProfileMode={volumeProfileMode}
-            showOptionsGex={showOptionsGex}
-            crosshairBus={crosshairBus}
-            syncCrosshair={syncCrosshair}
-            onSelectEventPin={(pin) => setSelectedPin(pin)}
-            onCrosshairMove={handleHoverCrosshair}
-            onClickPrice={onPickPrice}
-            onLoadMoreHistory={handleLoadMoreHistory}
-            onUpdateDrawing={onUpdateDrawing}
-            onRequestModifyLine={(req) => {
-              setPendingModify((prev) => {
-                prev?.revert();
-                return req;
-              });
-            }}
-            onReadyHandle={(handle) => {
-              chartHandleRef.current = handle;
-            }}
-            onAddDrawing={(d: ChartDrawing) => {
-              if (onAddDrawing) onAddDrawing(d);
-              else {
-                onChangeTile({
-                  ...tile,
-                  drawings: [...tile.drawings, d].slice(-32),
-                });
+          )}
+          {isFootprint ? (
+            <FootprintCanvas
+              bars={footprint?.bars ?? []}
+              stepSize={footprint?.stepSize}
+              tickMult={fpTickMult}
+              displayMode={fpDisplayMode}
+              focusedTime={null}
+            />
+          ) : (
+            <FasedChartAdapter
+              tileId={tile.id}
+              seriesKey={seriesKey}
+              venue={tile.venue}
+              symbol={tile.symbol}
+              coinId={tile.coinId}
+              priceMode={priceMode}
+              supply={seriesMeta?.supply ?? 0}
+              candles={displayCandles}
+              tool={tool}
+              magnet={magnet}
+              selectedDrawingId={selectedDrawingId}
+              showCrossVenueOrders={
+                showCrossVenueOrders && Boolean(crossVenueHlMatch)
               }
-              if (d.kind === "alert_line") {
-                const isAbove =
-                  latest && Number.isFinite(latest.close)
-                    ? d.p1.price >= latest.close
-                    : true;
-                if (core.mode === "ready") {
-                  void saveEventTrigger(core, {
-                    id: `alert-${d.id}`.slice(0, 64),
-                    name: `${tile.symbol} @ ${d.p1.price}`.slice(0, 64),
-                    kind: "price",
-                    enabled: true,
-                    cooldownSeconds: 300,
-                    condition: {
-                      venue: tile.venue,
-                      symbol: tile.symbol,
-                      interval: tile.interval,
-                      comparator: isAbove ? "cross_above" : "cross_below",
-                      threshold: d.p1.price,
-                    },
-                    action: {
-                      type: "notify",
-                      sendTelegram: true,
-                      severity: "warn",
-                    },
-                  })
-                    .then(() => {
-                      onNotifyBanner?.(
-                        `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
-                      );
-                    })
-                    .catch(() => {});
-                } else {
-                  onNotifyBanner?.(
-                    `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
-                  );
+              drawings={activeDrawings}
+              paperOrders={displayOrders}
+              scriptTimes={displayScript.times}
+              scriptPlots={displayScript.plots}
+              scriptSignals={displayScript.signals}
+              comparePoints={alignedCompare?.points}
+              compareLabel={tile.compareOverlay?.label}
+              deskPositions={deskPositions}
+              tradePlans={tradePlans}
+              venuePositions={venuePositions}
+              venueOrders={venueOrders}
+              solanaTriggers={solanaTriggers}
+              solanaMarkers={solanaMarkers}
+              showSwapMarkers={showSwapMarkers}
+              eventPins={matchedPins}
+              heatmap={heatmap}
+              tpoProfile={tpoProfile}
+              liquidations={liquidations}
+              compositeHistory={compositeHistory}
+              optionsGex={optionsGex}
+              showHeatmap={showHeatmap}
+              showTPO={showTPO}
+              showLiquidations={showLiquidations}
+              showCompositePane={showCompositePane}
+              showOiFundingPane={showOiFundingPane}
+              volumeProfileMode={volumeProfileMode}
+              showOptionsGex={showOptionsGex}
+              crosshairBus={crosshairBus}
+              syncCrosshair={syncCrosshair}
+              onSelectEventPin={(pin) => setSelectedPin(pin)}
+              onCrosshairMove={handleHoverCrosshair}
+              onClickPrice={onPickPrice}
+              onLoadMoreHistory={handleLoadMoreHistory}
+              onUpdateDrawing={onUpdateDrawing}
+              onUpdateDrawingFull={onUpdateDrawingFull}
+              onSelectDrawing={setSelectedDrawingId}
+              onMeasureChange={setMeasureReadout}
+              onRequestModifyLine={(req) => {
+                setPendingModify((prev) => {
+                  prev?.revert();
+                  return req;
+                });
+              }}
+              onReadyHandle={(handle) => {
+                chartHandleRef.current = handle;
+              }}
+              onAddDrawing={(d: ChartDrawing) => {
+                if (onAddDrawing) onAddDrawing(d);
+                else {
+                  onChangeTile({
+                    ...tile,
+                    drawings: [...tile.drawings, d].slice(-32),
+                  });
                 }
-              }
-            }}
-            onAddPaperOrder={(o: PaperOrderPreview) => {
-              if (onAddPaperOrder) onAddPaperOrder(o);
-              else {
-                onChangeTile({
-                  ...tile,
-                  paperOrders: [...tile.paperOrders, o].slice(-16),
-                });
-              }
-            }}
-          />
-        )}
+                if (d.kind === "alert_line") {
+                  const isAbove =
+                    latest && Number.isFinite(latest.close)
+                      ? d.p1.price >= latest.close
+                      : true;
+                  if (core.mode === "ready") {
+                    void saveEventTrigger(core, {
+                      id: `alert-${d.id}`.slice(0, 64),
+                      name: `${tile.symbol} @ ${d.p1.price}`.slice(0, 64),
+                      kind: "price",
+                      enabled: true,
+                      cooldownSeconds: 300,
+                      condition: {
+                        venue: tile.venue,
+                        symbol: tile.symbol,
+                        interval: tile.interval,
+                        comparator: isAbove ? "cross_above" : "cross_below",
+                        threshold: d.p1.price,
+                      },
+                      action: {
+                        type: "notify",
+                        sendTelegram: true,
+                        severity: "warn",
+                      },
+                    })
+                      .then(() => {
+                        onNotifyBanner?.(
+                          `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
+                        );
+                      })
+                      .catch(() => {});
+                  } else {
+                    onNotifyBanner?.(
+                      `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
+                    );
+                  }
+                }
+              }}
+              onAddPaperOrder={(o: PaperOrderPreview) => {
+                if (onAddPaperOrder) onAddPaperOrder(o);
+                else {
+                  onChangeTile({
+                    ...tile,
+                    paperOrders: [...tile.paperOrders, o].slice(-16),
+                  });
+                }
+              }}
+            />
+          )}
+        </div>
       </div>
     </article>
   );
