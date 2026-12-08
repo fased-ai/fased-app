@@ -15,7 +15,11 @@ import {
   Upload,
   X,
 } from "../../icons";
-import type { TradeLayoutMode, TradeLinkGroup } from "../../market-data";
+import type {
+  FreeformPaneId,
+  TradeLayoutMode,
+  TradeLinkGroup,
+} from "../../market-data";
 import {
   buildWorkspaceHash,
   exportWorkspaceStoreJson,
@@ -48,16 +52,28 @@ const PANE_PRESETS: { id: "default" | "flipped" | "pro"; label: string }[] = [
   { id: "pro", label: "Pro" },
 ];
 
+const FREEFORM_PANES: { id: FreeformPaneId; label: string }[] = [
+  { id: "chart", label: "Chart" },
+  { id: "ticket", label: "Order Ticket" },
+  { id: "positions", label: "Positions" },
+  { id: "orderflow", label: "Book & Tape" },
+  { id: "watchlist", label: "Watchlist" },
+];
+
 export function TradeWorkspaceMenu({
   store,
   layout,
   layoutPreset,
+  freeform = false,
   syncCrosshair,
   syncSymbol,
   syncInterval,
   linkGroup,
   onSetLayout,
   onSetLayoutPreset,
+  onSetFreeform,
+  onResetFreeform,
+  onFocusFreeformPane,
   onToggleCrosshair,
   onToggleSyncSymbol,
   onToggleSyncInterval,
@@ -76,12 +92,16 @@ export function TradeWorkspaceMenu({
   store: TradeWorkspaceStore;
   layout: TradeLayoutMode;
   layoutPreset: "default" | "flipped" | "pro";
+  freeform?: boolean;
   syncCrosshair: boolean;
   syncSymbol: boolean;
   syncInterval: boolean;
   linkGroup: TradeLinkGroup;
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
+  onSetFreeform?: (enabled: boolean) => void;
+  onResetFreeform?: () => void;
+  onFocusFreeformPane?: (paneId: FreeformPaneId) => void;
   onToggleCrosshair: () => void;
   onToggleSyncSymbol: () => void;
   onToggleSyncInterval: () => void;
@@ -304,18 +324,73 @@ export function TradeWorkspaceMenu({
               role="group"
               aria-label={t("Layout")}
             >
-              {PANE_PRESETS.map((preset) => (
+              {PANE_PRESETS.map((preset) => {
+                const activePreset = !freeform && layoutPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={activePreset ? "is-selected" : ""}
+                    aria-pressed={activePreset}
+                    onClick={() => onSetLayoutPreset(preset.id)}
+                  >
+                    {t(preset.label)}
+                  </button>
+                );
+              })}
+              {onSetFreeform && (
                 <button
-                  key={preset.id}
                   type="button"
-                  className={layoutPreset === preset.id ? "is-selected" : ""}
-                  aria-pressed={layoutPreset === preset.id}
-                  onClick={() => onSetLayoutPreset(preset.id)}
+                  className={freeform ? "is-selected" : ""}
+                  data-testid="trade-preset-freeform"
+                  aria-pressed={freeform}
+                  onClick={() => onSetFreeform(true)}
                 >
-                  {t(preset.label)}
+                  {t("Freeform")}
                 </button>
-              ))}
+              )}
             </div>
+
+            {freeform && (
+              <div
+                className="trd-ws-freeform-bar"
+                data-testid="trade-freeform-controls"
+              >
+                <div className="trd-ws-freeform-head">
+                  <span className="trd-ws-subrow-label">
+                    {t("Freeform panes")}
+                  </span>
+                  {onResetFreeform && (
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      data-testid="trade-freeform-reset"
+                      onClick={() => {
+                        onResetFreeform();
+                        setOpen(false);
+                      }}
+                    >
+                      {t("Reset layout")}
+                    </button>
+                  )}
+                </div>
+                {onFocusFreeformPane && (
+                  <div className="trd-ws-freeform-pills">
+                    {FREEFORM_PANES.map((pane) => (
+                      <button
+                        key={pane.id}
+                        type="button"
+                        className="trade-mini-btn"
+                        data-testid={`trade-freeform-pane-${pane.id}`}
+                        onClick={() => onFocusFreeformPane(pane.id)}
+                      >
+                        {t(pane.label)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div
               className="trd-ws-sync-row"

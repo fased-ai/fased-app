@@ -7999,4 +7999,13 @@ export const pageCopy = {
   ],
   "Total USD": ["Всего USD", "Total USD", "总额 USD", "총 USD"],
   "Upper price": ["Верхняя цена", "Precio superior", "上限价格", "상한가"],
+  Chart: ["График", "Gráfico", "图表", "차트"],
+  Freeform: ["Свободная", "Libre", "自由布局", "자유 배치"],
+  "Freeform panes": [
+    "Панели свободной сетки",
+    "Paneles libres",
+    "自由布局面板",
+    "자유 배치 패널",
+  ],
+  "Order Ticket": ["Заявка", "Orden", "下单面板", "주문 티켓"],
 } satisfies Record<string, [string, string, string, string]>;

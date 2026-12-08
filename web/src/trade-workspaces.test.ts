@@ -164,4 +164,38 @@ describe("trade-workspaces", () => {
     const bad = importWorkspaceStoreJson('{"version":1}', store);
     expect(bad.ok).toBe(false);
   });
+
+  it("preserves freeform and serialized freeformLayout across save, load, and duplicate", () => {
+    let store = defaultTradeWorkspaceStore();
+    const cfg = getActiveWorkspace(store).config;
+    const sampleLayout = {
+      grid: {
+        root: { type: "leaf", data: { id: "1", views: ["chart"] } },
+        width: 1200,
+        height: 700,
+        orientation: "HORIZONTAL",
+      },
+      panels: {
+        chart: { id: "chart", contentComponent: "chart", title: "Chart" },
+      },
+      activeGroup: "1",
+    };
+    store = updateActiveWorkspaceConfig(store, {
+      ...cfg,
+      freeform: true,
+      freeformLayout: sampleLayout,
+    });
+    const storage = makeMemoryStorage();
+    saveTradeWorkspaceStore(store, storage);
+
+    const reloaded = loadTradeWorkspaceStore(storage);
+    expect(getActiveWorkspace(reloaded).config.freeform).toBe(true);
+    expect(getActiveWorkspace(reloaded).config.freeformLayout).toEqual(
+      sampleLayout,
+    );
+
+    const dup = duplicateTradeWorkspace(reloaded);
+    expect(getActiveWorkspace(dup).config.freeform).toBe(true);
+    expect(getActiveWorkspace(dup).config.freeformLayout).toEqual(sampleLayout);
+  });
 });

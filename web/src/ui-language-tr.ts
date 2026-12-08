@@ -2398,4 +2398,9 @@ export const trCopy: Record<string, string> = {
   "Task pins & grids": "Görev pinleri ve ızgaralar",
   "Total USD": "Toplam USD",
   "Upper price": "Üst fiyat",
+  Chart: "Grafik",
+  Freeform: "Serbest",
+  "Freeform panes": "Serbest paneller",
+  Layout: "Düzen",
+  "Order Ticket": "Emir Bileti",
 };

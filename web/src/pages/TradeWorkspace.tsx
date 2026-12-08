@@ -75,6 +75,7 @@ import {
   venueDisplayName,
   type ChartDrawing,
   type ChartTileConfig,
+  type FreeformPaneId,
   type Instrument,
   type Interval,
   type OrderflowTab,
@@ -214,6 +215,11 @@ export function TradeWorkspace() {
   const [solanaTriggers, setSolanaTriggers] = useState<SolanaTrigger[]>([]);
   const [bots, setBots] = useState<TradeBot[]>([]);
   const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
+  const [freeformResetNonce, setFreeformResetNonce] = useState(0);
+  const [freeformFocusPane, setFreeformFocusPane] = useState<{
+    id: FreeformPaneId;
+    nonce: number;
+  } | null>(null);
   const [tradeBusy, setTradeBusy] = useState(false);
   const [tradeError, setTradeError] = useState("");
   const [tradeNotice, setTradeNotice] = useState("");
@@ -2199,13 +2205,35 @@ export function TradeWorkspace() {
             store={wsStore}
             layout={config.layout}
             layoutPreset={preferences.layoutPreset}
+            freeform={Boolean(config.freeform)}
             syncCrosshair={config.syncCrosshair}
             syncSymbol={Boolean(config.syncSymbol)}
             syncInterval={Boolean(config.syncInterval)}
             linkGroup={(config.linkGroup as TradeLinkGroup) ?? "none"}
             onSetLayout={setLayout}
-            onSetLayoutPreset={(nextPreset) =>
-              update({ layoutPreset: nextPreset })
+            onSetLayoutPreset={(nextPreset) => {
+              update({ layoutPreset: nextPreset });
+              setConfig((prev) =>
+                prev.freeform ? { ...prev, freeform: false } : prev,
+              );
+            }}
+            onSetFreeform={(enabled) =>
+              setConfig((prev) =>
+                Boolean(prev.freeform) === enabled
+                  ? prev
+                  : { ...prev, freeform: enabled },
+              )
+            }
+            onResetFreeform={() => {
+              setConfig((prev) => ({
+                ...prev,
+                freeform: true,
+                freeformLayout: undefined,
+              }));
+              setFreeformResetNonce((n) => n + 1);
+            }}
+            onFocusFreeformPane={(paneId) =>
+              setFreeformFocusPane({ id: paneId, nonce: Date.now() })
             }
             onToggleCrosshair={() =>
               setConfig((prev) => ({
@@ -2339,6 +2367,15 @@ export function TradeWorkspace() {
             t={t}
             config={config}
             layoutPreset={preferences.layoutPreset}
+            freeform={Boolean(config.freeform)}
+            freeformResetNonce={freeformResetNonce}
+            freeformFocusPane={freeformFocusPane}
+            onSaveFreeformLayout={(nextLayout) =>
+              setConfig((prev) => ({
+                ...prev,
+                freeformLayout: nextLayout,
+              }))
+            }
             activeTile={activeTile}
             visibleTiles={visibleTiles}
             enabledExchanges={chartVenueChoices}

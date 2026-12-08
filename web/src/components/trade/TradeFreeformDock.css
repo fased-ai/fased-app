@@ -1,0 +1,130 @@
+.wt .trd-freeform-host {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 520px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--wt-bg);
+}
+
+.wt .dockview-theme-fased {
+  width: 100%;
+  height: 100%;
+  --dv-paneview-active-outline-color: var(--wt-coral);
+  --dv-tabs-and-actions-container-font-size: 11.5px;
+  --dv-tabs-and-actions-container-height: 30px;
+  --dv-drag-over-background-color: var(--wt-raised-2);
+  --dv-drag-over-border-color: var(--wt-coral);
+  --dv-drag-over-border: 1px solid var(--wt-coral);
+  --dv-edge-dock-indicator-color: var(--wt-coral);
+  --dv-edge-drop-strip-size: 6px;
+  --dv-icon-hover-background-color: var(--wt-raised-2);
+  --dv-floating-box-shadow: var(--shell-shadow);
+  --dv-floating-border: 1px solid var(--wt-border);
+  --dv-overlay-z-index: 60;
+  --dv-tab-font-size: 11.5px;
+  --dv-border-radius: var(--radius-sm);
+  --dv-tab-margin: 0;
+  --dv-sash-color: var(--wt-border);
+  --dv-active-sash-color: var(--wt-coral);
+  --dv-active-sash-transition-duration: 0.1s;
+  --dv-active-sash-transition-delay: 0.15s;
+  --dv-spacing-padding: 4px;
+  --dv-tab-border-radius: 0px;
+  --dv-sash-border-radius: 0px;
+  --dv-dropdown-border-radius: var(--radius-xs);
+  --dv-floating-group-border: 1px solid var(--wt-border);
+  --dv-floating-group-dragging-opacity: 0.55;
+  --dv-floating-titlebar-height: 24px;
+  --dv-floating-titlebar-background-color: var(--wt-raised);
+  --dv-floating-titlebar-border-bottom: 1px solid var(--wt-border);
+  --dv-group-view-background-color: var(--wt-surface);
+  --dv-tabs-and-actions-container-background-color: var(--wt-raised);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--wt-surface);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--wt-raised);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--wt-surface);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--wt-raised);
+  --dv-tab-divider-color: var(--wt-border);
+  --dv-activegroup-visiblepanel-tab-color: var(--wt-text);
+  --dv-activegroup-hiddenpanel-tab-color: var(--wt-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--wt-text);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--wt-muted);
+  --dv-separator-border: var(--wt-border);
+  --dv-paneview-header-border-color: var(--wt-border);
+  --dv-context-menu-background-color: var(--wt-raised);
+  --dv-context-menu-color: var(--wt-text);
+}
+
+.wt .dockview-theme-fased .dv-groupview {
+  background: var(--wt-surface);
+  border-radius: var(--radius-sm);
+}
+
+.wt .dockview-theme-fased .dv-tab.dv-active-tab {
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--wt-coral);
+}
+
+.wt .trd-ff-pane-body {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px;
+  background: var(--wt-surface);
+}
+
+.wt .trd-ff-pane-body.is-chart {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.wt .trd-ff-pane-body.is-chart > .trade-grid {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.wt .trd-ff-pane-body > .trd-dock-card,
+.wt .trd-ff-pane-body > .trd-composer-shell {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.wt .trd-ff-pane-body::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt .trd-ff-pane-body::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt .trd-ff-pane-body::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.wt .trd-ff-pane-body::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .trd-ff-pane-body {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+
+@media (max-width: 768px) {
+  .wt .trd-freeform-host {
+    height: 620px;
+    min-height: 520px;
+  }
+}

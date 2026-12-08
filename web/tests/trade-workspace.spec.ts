@@ -612,6 +612,32 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     await expect(page.getByTestId("trade-pro-rail")).toBeVisible();
   }
 
+  // Opt-in Insilico Freeform layout (dockview-react lazy chunk) + reset + restore Default.
+  await page.getByTestId("trade-ws-trigger").click();
+  await page.getByTestId("trade-preset-freeform").click();
+  await expect(page.getByTestId("trade-freeform-dock")).toBeVisible({
+    timeout: 12000,
+  });
+  await expect(page.getByTestId("trade-freeform-controls")).toBeVisible();
+  const freeformOverflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+  expect(freeformOverflow).toBeLessThanOrEqual(0);
+  await page.getByTestId("trade-freeform-reset").click();
+  await expect(page.getByTestId("trade-freeform-dock")).toBeVisible();
+
+  await page.getByTestId("trade-ws-trigger").click();
+  await page
+    .getByTestId("trade-ws-popover")
+    .getByRole("button", { name: "Default", exact: true })
+    .click();
+  await page.getByTestId("trade-ws-trigger").click();
+  await expect(page.getByTestId("trade-freeform-dock")).toBeHidden();
+  await expect(page.getByTestId("trade-chart-grid")).toBeVisible();
+  await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
+
   // Dark + Light + Flipped layout parity & WCAG AA contrast + zero horizontal overflow.
   for (const theme of ["dark", "light"] as const) {
     await page.evaluate((chosenTheme) => {
