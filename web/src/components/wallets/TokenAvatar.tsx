@@ -49,6 +49,9 @@ export function TokenAvatar({
   });
   const [failed, setFailed] = useState(false);
 
+  const coreMode = core.mode;
+  const coreRequest = core.request;
+
   useEffect(() => {
     setFailed(false);
     if (isStaticLocal && logoUri) {
@@ -65,15 +68,14 @@ export function TokenAvatar({
       return;
     }
     setResolvedSrc("");
-    if (core.mode !== "ready") return;
+    if (coreMode !== "ready") return;
     let active = true;
     let pending = inflightMap.get(mint);
     if (!pending) {
-      pending = core
-        .request<{ dataUri?: string }>(
-          `solana/token-icon?mint=${encodeURIComponent(mint)}&format=datauri`,
-          "GET",
-        )
+      pending = coreRequest<{ dataUri?: string }>(
+        `solana/token-icon?mint=${encodeURIComponent(mint)}&format=datauri`,
+        "GET",
+      )
         .then((res) => {
           const uri = res?.dataUri || null;
           if (uri && !uri.startsWith("data:image/svg+xml")) {
@@ -98,7 +100,7 @@ export function TokenAvatar({
     return () => {
       active = false;
     };
-  }, [core, isStaticLocal, logoUri, mint]);
+  }, [coreMode, coreRequest, isStaticLocal, logoUri, mint]);
 
   const cls = `wt-tok-avatar is-s${size}`;
   if (resolvedSrc && !failed) {

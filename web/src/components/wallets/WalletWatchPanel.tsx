@@ -307,7 +307,11 @@ export function WalletWatchPanel({
     }
   }
 
+  const checkingRef = useRef(false);
+
   async function handleCheckNow(ids?: string[]) {
+    if (checkingRef.current) return;
+    checkingRef.current = true;
     onError("");
     setChecking(true);
     try {
@@ -323,6 +327,7 @@ export function WalletWatchPanel({
     } catch (err) {
       onError(err instanceof Error ? err.message : t("Watchlist check failed"));
     } finally {
+      checkingRef.current = false;
       setChecking(false);
     }
   }
@@ -333,6 +338,8 @@ export function WalletWatchPanel({
   useEffect(() => {
     if (autoPollSec <= 0 || items.length === 0) return;
     const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (checkingRef.current) return;
       void checkNowRef.current();
     }, autoPollSec * 1000);
     return () => window.clearInterval(timer);

@@ -57,11 +57,12 @@ export function GlobalRpcModal({
   const [projectId, setProjectId] = useState("");
   const [adminKey, setAdminKey] = useState("");
 
+  const coreRequest = core?.request;
   useEffect(() => {
-    if (!core) return;
+    if (!coreRequest) return;
     let cancelled = false;
     setHeliusLoading(true);
-    void fetchHeliusAdminUsage(core)
+    void fetchHeliusAdminUsage({ request: coreRequest })
       .then((res) => {
         if (!cancelled) setHeliusUsage(res);
       })
@@ -72,7 +73,7 @@ export function GlobalRpcModal({
     return () => {
       cancelled = true;
     };
-  }, [core]);
+  }, [coreRequest]);
 
   function handleClose() {
     setRpcState((prev) => clearRpcSecrets(prev));

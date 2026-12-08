@@ -71,6 +71,7 @@ type Service struct {
 	now               func() time.Time
 	rpcRT             *rpcRuntime
 	rpcCacheBlocked   atomic.Bool
+	txCacheWrites     atomic.Uint64
 	mu                sync.Mutex
 	evmSendMu         sync.Mutex
 	evmSendLocks      map[string]*sync.Mutex
@@ -299,6 +300,15 @@ CREATE TABLE IF NOT EXISTS audit_log (
 	timestamp INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS tx_cache (
+	owner_pubkey TEXT NOT NULL,
+	signature TEXT NOT NULL,
+	record_json TEXT NOT NULL,
+	cached_at INTEGER NOT NULL,
+	PRIMARY KEY (owner_pubkey, signature)
+);
+CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 `
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = db.Close()
@@ -340,12 +350,16 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 		_ = svc.Close()
 		return nil, err
 	}
+	if svc.rpcRT != nil {
+		svc.rpcRT.loadCachedTx = svc.loadPersistedTxCache
+		svc.rpcRT.saveCachedTx = svc.savePersistedTxCache
+	}
 	svc.lastActivityAt = svc.now().UTC()
 	svc.startIdleLockWatcher()
 	return svc, nil
 }
 
-const custodySchemaVersion = 3
+const custodySchemaVersion = 4
 
 func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	var userVersion int
@@ -483,7 +497,15 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			error_msg TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL
 		)`)
-		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 3`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS tx_cache (
+			owner_pubkey TEXT NOT NULL,
+			signature TEXT NOT NULL,
+			record_json TEXT NOT NULL,
+			cached_at INTEGER NOT NULL,
+			PRIMARY KEY (owner_pubkey, signature)
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at)`)
+		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 4`)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO signer_meta (id) VALUES (1)`); err != nil {
 		return err
@@ -915,6 +937,60 @@ func (s *Service) openBytes(aadLabel string, nonce, ct []byte) ([]byte, error) {
 
 func (s *Service) dayUTC() string {
 	return s.now().UTC().Format("2006-01-02")
+}
+
+func (s *Service) loadPersistedTxCache(ownerPubkey, sig string) (OnchainTxRecord, bool) {
+	if s == nil || s.rpcCacheBlocked.Load() || strings.TrimSpace(ownerPubkey) == "" || strings.TrimSpace(sig) == "" {
+		return OnchainTxRecord{}, false
+	}
+	s.mu.Lock()
+	closed := s.closed
+	db := s.db
+	s.mu.Unlock()
+	if closed || db == nil {
+		return OnchainTxRecord{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT record_json FROM tx_cache WHERE owner_pubkey = ? AND signature = ?`, strings.TrimSpace(ownerPubkey), strings.TrimSpace(sig)).Scan(&raw); err != nil {
+		return OnchainTxRecord{}, false
+	}
+	var rec OnchainTxRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil || rec.Signature == "" {
+		return OnchainTxRecord{}, false
+	}
+	return rec, true
+}
+
+func (s *Service) savePersistedTxCache(ownerPubkey string, rec OnchainTxRecord) {
+	if s == nil || s.rpcCacheBlocked.Load() || strings.TrimSpace(ownerPubkey) == "" || strings.TrimSpace(rec.Signature) == "" {
+		return
+	}
+	if rec.Status != "confirmed" && rec.Status != "failed" {
+		return
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	closed := s.closed
+	db := s.db
+	s.mu.Unlock()
+	if closed || db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	nowSec := s.now().UTC().Unix()
+	if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO tx_cache (owner_pubkey, signature, record_json, cached_at) VALUES (?, ?, ?, ?)`, strings.TrimSpace(ownerPubkey), strings.TrimSpace(rec.Signature), string(raw), nowSec); err != nil {
+		return
+	}
+	if s.txCacheWrites.Add(1)%200 == 0 {
+		const maxPersistedTxCacheRows = 10_000
+		_, _ = db.ExecContext(ctx, `DELETE FROM tx_cache WHERE rowid IN (SELECT rowid FROM tx_cache ORDER BY cached_at DESC, rowid DESC LIMIT -1 OFFSET ?)`, maxPersistedTxCacheRows)
+	}
 }
 
 // Sanity helper for tests / static checks so bytes.Equal stays imported cleanly.

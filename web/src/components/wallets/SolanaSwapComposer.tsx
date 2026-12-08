@@ -475,8 +475,10 @@ export function SolanaSwapComposer({
   );
   const metaFetchedRef = useRef<Set<string>>(new Set());
 
+  const coreMode = core.mode;
+  const coreRequest = core.request;
   useEffect(() => {
-    if (core.mode !== "ready" || !receiveToken.mint) return;
+    if (coreMode !== "ready" || !receiveToken.mint) return;
     if (
       (receiveToken.marketCapUsd && receiveToken.marketCapUsd > 0) ||
       metaFetchedRef.current.has(receiveToken.mint)
@@ -485,7 +487,11 @@ export function SolanaSwapComposer({
     }
     metaFetchedRef.current.add(receiveToken.mint);
     let cancelled = false;
-    void lookupSolanaTokenMeta(core, [receiveToken.mint], walletId)
+    void lookupSolanaTokenMeta(
+      { request: coreRequest },
+      [receiveToken.mint],
+      walletId,
+    )
       .then((res) => {
         const m = res.tokens?.[receiveToken.mint];
         if (!m || cancelled) return;
@@ -514,7 +520,13 @@ export function SolanaSwapComposer({
     return () => {
       cancelled = true;
     };
-  }, [core, receiveToken.mint, receiveToken.marketCapUsd, walletId]);
+  }, [
+    coreMode,
+    coreRequest,
+    receiveToken.mint,
+    receiveToken.marketCapUsd,
+    walletId,
+  ]);
   const [amount, setAmount] = useState("0.1");
   const [slippageBps, setSlippageBps] = useState(50);
   const [mevProtectMode, setMevProtectMode] = useState<

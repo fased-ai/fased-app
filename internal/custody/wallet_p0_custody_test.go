@@ -3,8 +3,11 @@ package custody
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -440,5 +443,143 @@ func TestCustodyRPCBudgetCachesBatchReconcileFeeAnd429(t *testing.T) {
 	mu.Unlock()
 	if total429Attempts > 3 {
 		t.Fatalf("expected <= 3 upstream RPC attempts on 429 (anti-amplification), got %d (%+v)", total429Attempts, counts)
+	}
+}
+
+func TestSocketClientQuotaEnforcementAndSQLiteTxCache(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	var getTxCalls atomic.Int32
+	var getSigCalls atomic.Int32
+	const sharedSig = "5SharedTxSig111111111111111111111111111111111111111111111111111111111111111111111"
+	var pkA, pkB string
+
+	jsonResp := func(status int, body string) *http.Response {
+		return &http.Response{
+			StatusCode: status,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		switch req.Method {
+		case "getGenesisHash":
+			return jsonResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"`+SolanaDevnetGenesis+`"}`), nil
+		case "getSlot":
+			return jsonResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":200}`), nil
+		case "getSignaturesForAddress":
+			getSigCalls.Add(1)
+			return jsonResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":[{"signature":"`+sharedSig+`","slot":199,"blockTime":1700001000,"err":null}]}`), nil
+		case "getTransaction":
+			getTxCalls.Add(1)
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"slot":199,"blockTime":1700001000,"meta":{"err":null,"fee":5000,"preBalances":[1000000000,500000000],"postBalances":[899995000,600000000],"preTokenBalances":[],"postTokenBalances":[]},"transaction":{"message":{"accountKeys":[%q,%q]}}}}`, pkA, pkB)
+			return jsonResp(http.StatusOK, body), nil
+		default:
+			return jsonResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{}}`), nil
+		}
+	})
+
+	dataDir := t.TempDir()
+	sockPath := filepath.Join(t.TempDir(), "signer.sock")
+	svc, err := NewService(Config{
+		DataDir:             dataDir,
+		FixtureMode:         true,
+		FastKDF:             true,
+		AllowInsecureDevKEK: true,
+		RPCTransport:        tr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wA, err := svc.CreateNativeWallet(ctx, "Wallet A", RoleTrading, "https://devnet.helius-rpc.com/?api-key=test-p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wB, err := svc.CreateNativeWallet(ctx, "Wallet B", RoleTrading, "https://devnet.helius-rpc.com/?api-key=test-p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkA, pkB = wA.PublicKey, wB.PublicKey
+
+	sockSrv, err := StartSocketServerAt(svc, sockPath, -1, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewSocketClient(sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var quotaDeny atomic.Bool
+	client.SetRPCQuotaChecker(func(host, method string) error {
+		if quotaDeny.Load() {
+			return errors.New("Solana RPC quota exceeded")
+		}
+		return nil
+	})
+
+	// Quota deny blocks RPC IPC before touching daemon/RPC while local ListWallets still works.
+	quotaDeny.Store(true)
+	if _, err := client.FetchBalance(ctx, wA.ID); err == nil || !strings.Contains(err.Error(), "quota exceeded") {
+		t.Fatalf("expected SocketClient quota error on FetchBalance, got %v", err)
+	}
+	if _, err := client.FetchWalletHistory(ctx, wA.ID, 5); err == nil || !strings.Contains(err.Error(), "quota exceeded") {
+		t.Fatalf("expected SocketClient quota error on FetchWalletHistory, got %v", err)
+	}
+	if listed, err := client.ListWallets(ctx); err != nil || len(listed) != 2 {
+		t.Fatalf("expected local ListWallets to bypass RPC quota guard, got len=%d err=%v", len(listed), err)
+	}
+	if getSigCalls.Load() != 0 {
+		t.Fatalf("expected 0 RPC calls while quota denied, got %d", getSigCalls.Load())
+	}
+
+	// Same tx signature decoded independently for owner A ("out") and owner B ("in").
+	quotaDeny.Store(false)
+	histA, err := client.FetchWalletHistory(ctx, wA.ID, 5)
+	if err != nil || len(histA) != 1 || histA[0].Direction != "out" {
+		t.Fatalf("expected Wallet A direction=out, got %+v err=%v", histA, err)
+	}
+	histB, err := client.FetchWalletHistory(ctx, wB.ID, 5)
+	if err != nil || len(histB) != 1 || histB[0].Direction != "in" {
+		t.Fatalf("expected Wallet B direction=in without cache collision, got %+v err=%v", histB, err)
+	}
+	if getTxCalls.Load() != 2 {
+		t.Fatalf("expected 2 per-owner getTransaction calls on cold SQLite tx_cache, got %d", getTxCalls.Load())
+	}
+
+	_ = client.Close()
+	_ = sockSrv.Close(ctx)
+	_ = svc.Close()
+
+	// Reopen custody Service on same DataDir -> SQLite tx_cache must satisfy both owners with 0 getTransaction calls.
+	getTxCalls.Store(0)
+	svc2, err := NewService(Config{
+		DataDir:             dataDir,
+		FixtureMode:         true,
+		FastKDF:             true,
+		AllowInsecureDevKEK: true,
+		RPCTransport:        tr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc2.Close()
+
+	histA2, err := svc2.FetchWalletHistory(ctx, wA.ID, 5)
+	if err != nil || len(histA2) != 1 || histA2[0].Direction != "out" {
+		t.Fatalf("reopened Wallet A expected cached direction=out, got %+v err=%v", histA2, err)
+	}
+	histB2, err := svc2.FetchWalletHistory(ctx, wB.ID, 5)
+	if err != nil || len(histB2) != 1 || histB2[0].Direction != "in" {
+		t.Fatalf("reopened Wallet B expected cached direction=in, got %+v err=%v", histB2, err)
+	}
+	if getTxCalls.Load() != 0 {
+		t.Fatalf("expected 0 getTransaction calls after restart via SQLite tx_cache, got %d", getTxCalls.Load())
 	}
 }

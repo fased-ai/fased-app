@@ -167,6 +167,8 @@ type rpcRuntime struct {
 	historyCache   map[string]cachedHistoryEntry
 	txBySig        map[string]OnchainTxRecord
 	txBySigOrder   []string
+	loadCachedTx   func(ownerPubkey, sig string) (OnchainTxRecord, bool)
+	saveCachedTx   func(ownerPubkey string, rec OnchainTxRecord)
 	blockhashCache map[string]cachedBlockhashEntry
 	altCache       map[string]cachedALTEntry
 	rentCache      map[string]cachedRentEntry
@@ -361,31 +363,58 @@ func (rt *rpcRuntime) getOrFetchRentExemption(ctx context.Context, rpcURL string
 	})
 }
 
-func (rt *rpcRuntime) getCachedTx(sig string) (OnchainTxRecord, bool) {
-	if rt == nil || sig == "" {
-		return OnchainTxRecord{}, false
-	}
-	rt.mu.Lock()
-	rec, ok := rt.txBySig[sig]
-	rt.mu.Unlock()
-	return rec, ok
+func txCacheKey(ownerPubkey, sig string) string {
+	return strings.TrimSpace(ownerPubkey) + "|" + strings.TrimSpace(sig)
 }
 
-func (rt *rpcRuntime) putCachedTx(rec OnchainTxRecord) {
-	if rt == nil || rec.Signature == "" || (rec.Status != "confirmed" && rec.Status != "failed") {
-		return
-	}
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if _, exists := rt.txBySig[rec.Signature]; !exists {
+func (rt *rpcRuntime) insertCachedTxLocked(key string, rec OnchainTxRecord) {
+	if _, exists := rt.txBySig[key]; !exists {
 		if len(rt.txBySigOrder) >= maxTxBySigCacheEntries {
 			evict := rt.txBySigOrder[0]
 			rt.txBySigOrder = rt.txBySigOrder[1:]
 			delete(rt.txBySig, evict)
 		}
-		rt.txBySigOrder = append(rt.txBySigOrder, rec.Signature)
+		rt.txBySigOrder = append(rt.txBySigOrder, key)
 	}
-	rt.txBySig[rec.Signature] = rec
+	rt.txBySig[key] = rec
+}
+
+func (rt *rpcRuntime) getCachedTx(ownerPubkey, sig string) (OnchainTxRecord, bool) {
+	if rt == nil || strings.TrimSpace(ownerPubkey) == "" || strings.TrimSpace(sig) == "" {
+		return OnchainTxRecord{}, false
+	}
+	key := txCacheKey(ownerPubkey, sig)
+	rt.mu.Lock()
+	rec, ok := rt.txBySig[key]
+	loadFn := rt.loadCachedTx
+	rt.mu.Unlock()
+	if ok {
+		return rec, true
+	}
+	if loadFn != nil {
+		if rec, ok := loadFn(strings.TrimSpace(ownerPubkey), strings.TrimSpace(sig)); ok {
+			rt.mu.Lock()
+			rt.insertCachedTxLocked(key, rec)
+			rt.mu.Unlock()
+			return rec, true
+		}
+	}
+	return OnchainTxRecord{}, false
+}
+
+func (rt *rpcRuntime) putCachedTx(ownerPubkey string, rec OnchainTxRecord) {
+	if rt == nil || strings.TrimSpace(ownerPubkey) == "" || strings.TrimSpace(rec.Signature) == "" || (rec.Status != "confirmed" && rec.Status != "failed") {
+		return
+	}
+	owner := strings.TrimSpace(ownerPubkey)
+	key := txCacheKey(owner, rec.Signature)
+	rt.mu.Lock()
+	rt.insertCachedTxLocked(key, rec)
+	saveFn := rt.saveCachedTx
+	rt.mu.Unlock()
+	if saveFn != nil {
+		saveFn(owner, rec)
+	}
 }
 
 func (rt *rpcRuntime) getCachedALT(key string) ([]string, bool) {

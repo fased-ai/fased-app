@@ -21,10 +21,11 @@ import (
 
 // SocketClient implements Backend against an isolated out-of-process fased-signer daemon over Unix socket.
 type SocketClient struct {
-	sockPath string
-	client   *http.Client
-	obsMu    sync.RWMutex
-	onUsage  RPCUsageFunc
+	sockPath   string
+	client     *http.Client
+	obsMu      sync.RWMutex
+	onUsage    RPCUsageFunc
+	checkQuota RPCQuotaCheckFunc
 }
 
 // SetRPCUsageObserver attaches a callback receiving exact upstream RPC credits reported by fased-signer.
@@ -35,6 +36,44 @@ func (c *SocketClient) SetRPCUsageObserver(fn RPCUsageFunc) {
 	c.obsMu.Lock()
 	c.onUsage = fn
 	c.obsMu.Unlock()
+}
+
+// SetRPCQuotaChecker attaches a pre-flight fail-closed quota guard evaluated before RPC-calling daemon IPC requests.
+func (c *SocketClient) SetRPCQuotaChecker(fn RPCQuotaCheckFunc) {
+	if c == nil {
+		return
+	}
+	c.obsMu.Lock()
+	c.checkQuota = fn
+	c.obsMu.Unlock()
+}
+
+func socketPathRPCQuotaMethod(method, path string) (string, bool) {
+	clean := strings.TrimSpace(path)
+	if i := strings.IndexByte(clean, '?'); i >= 0 {
+		clean = clean[:i]
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	switch {
+	case (m == http.MethodGet || m == http.MethodPost) && strings.HasSuffix(clean, "/balance"):
+		return "getAssetsByOwner", true
+	case (m == http.MethodGet || m == http.MethodPost) && strings.HasSuffix(clean, "/history"):
+		return "getSignaturesForAddress", true
+	case m == http.MethodGet && strings.HasSuffix(clean, "/closable-tokens"):
+		return "getAssetsByOwner", true
+	case m == http.MethodPost && (strings.HasSuffix(clean, "/rpc-accounts") || clean == "/v1/rpc/default/accounts"):
+		return "getMultipleAccounts", true
+	case m == http.MethodPost && (strings.HasSuffix(clean, "/rpc-blockhash") || clean == "/v1/rpc/signatures" || clean == "/v1/rpc/tx-deltas"):
+		return "rpc", true
+	case m == http.MethodPost && (strings.HasSuffix(clean, "/reconcile") || strings.HasSuffix(clean, "/reconcile-pending")):
+		return "getSignatureStatuses", true
+	case m == http.MethodPost && strings.Contains(clean, "/mining/"):
+		return "mining", true
+	case m == http.MethodPost && (strings.HasSuffix(clean, "/sweep/plan") || strings.HasSuffix(clean, "/reviews/prepare") || strings.HasSuffix(clean, "/execute") || strings.HasSuffix(clean, "/submit-signed")):
+		return "rpc", true
+	default:
+		return "", false
+	}
 }
 
 // NewSocketClient connects to a running fased-signer daemon over Unix domain socket or Windows Named Pipe.
@@ -107,6 +146,16 @@ func mapSentinelCode(code, msg string) error {
 }
 
 func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out any) error {
+	if rpcMethod, gated := socketPathRPCQuotaMethod(method, path); gated {
+		c.obsMu.RLock()
+		qFn := c.checkQuota
+		c.obsMu.RUnlock()
+		if qFn != nil {
+			if err := qFn("https://helius-rpc.com", rpcMethod); err != nil {
+				return err
+			}
+		}
+	}
 	var bodyReader io.Reader
 	var reqBytes []byte
 	if reqBody != nil {
@@ -476,22 +525,38 @@ func (c *SocketClient) FetchWalletHistory(ctx context.Context, walletID string, 
 }
 
 func (c *SocketClient) FetchWalletHistoryPage(ctx context.Context, walletID string, limit int, beforeSig string) ([]OnchainTxRecord, error) {
+	return c.FetchWalletHistoryPageFiltered(ctx, walletID, limit, beforeSig, nil)
+}
+
+func (c *SocketClient) FetchWalletHistoryPageFiltered(ctx context.Context, walletID string, limit int, beforeSig string, skipSigs []string) ([]OnchainTxRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	if limit > 100 {
 		limit = 100
 	}
-	q := url.Values{}
-	q.Set("limit", strconv.Itoa(limit))
-	q.Set("page", "1")
-	if b := strings.TrimSpace(beforeSig); b != "" {
-		q.Set("before", b)
-	}
 	var resp struct {
 		Transactions []OnchainTxRecord `json:"transactions"`
 	}
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/wallets/%s/history?%s", url.PathEscape(walletID), q.Encode()), nil, &resp)
+	var err error
+	if len(skipSigs) > 0 {
+		if len(skipSigs) > 10_000 {
+			skipSigs = skipSigs[:10_000]
+		}
+		err = c.do(ctx, http.MethodPost, fmt.Sprintf("/v1/wallets/%s/history", url.PathEscape(walletID)), map[string]any{
+			"limit":    limit,
+			"before":   strings.TrimSpace(beforeSig),
+			"skipSigs": skipSigs,
+		}, &resp)
+	} else {
+		q := url.Values{}
+		q.Set("limit", strconv.Itoa(limit))
+		q.Set("page", "1")
+		if b := strings.TrimSpace(beforeSig); b != "" {
+			q.Set("before", b)
+		}
+		err = c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/wallets/%s/history?%s", url.PathEscape(walletID), q.Encode()), nil, &resp)
+	}
 	if err != nil {
 		return nil, err
 	}

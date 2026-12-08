@@ -132,6 +132,7 @@ type Store struct {
 	inFlightMiningExec            atomic.Int32
 	walletBalanceCacheMu          sync.Mutex
 	walletBalanceCache            map[string]walletBalanceCacheEntry
+	walletSummaryCache            map[string]walletBalanceCacheEntry
 }
 
 func (s *Store) trackMiningExecution() func() {
