@@ -4,6 +4,7 @@ import {
   CircleHelp,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Settings2,
   Shield,
@@ -247,11 +248,7 @@ export function WalletUsageApisPanel({
             <div className="wt-helius-sync-left">
               <Activity size={14} aria-hidden="true" />
               <h3>{t("Helius RPC")}</h3>
-              {heliusUsage?.configured ? (
-                <span className="f-pill f-mono">
-                  {`${(heliusUsage.creditsRemaining ?? 0).toLocaleString()} ${t("left")}${heliusUsage.creditsLimit ? ` (${heliusRemainingPct}%)` : ""}${heliusProjects.length > 1 ? ` · ${heliusProjects.length} ${t("projects")}` : ""}`}
-                </span>
-              ) : (
+              {!heliusUsage?.configured && (
                 <span className="f-pill">{t("Not connected")}</span>
               )}
               {heliusLowWarn && (
@@ -279,11 +276,19 @@ export function WalletUsageApisPanel({
                 className="wt-btn-soft"
                 onClick={() => setHeliusModalOpen(true)}
               >
-                <Settings2 size={13} aria-hidden="true" />
-                <span>
-                  {heliusUsage?.configured ? t("Manage") : t("Connect")}
-                </span>
+                <Plus size={13} aria-hidden="true" />
+                <span>{t("Add Project")}</span>
               </button>
+              {heliusUsage?.configured && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  onClick={() => setHeliusModalOpen(true)}
+                >
+                  <Settings2 size={13} aria-hidden="true" />
+                  <span>{t("Manage")}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -297,36 +302,36 @@ export function WalletUsageApisPanel({
                       10
                     : 0);
                 return (
-                  <div key={p.id} className="wt-helius-project-row">
-                    <div className="wt-helius-project-head">
-                      <div className="wt-helius-project-title">
-                        <strong>{p.label}</strong>
-                        <span className="f-pill f-mono">
-                          {p.projectIdMasked || p.id}
+                  <div key={p.id} className="wt-helius-project-line">
+                    <div className="wt-helius-project-title">
+                      <strong>{p.label}</strong>
+                      <span className="f-pill f-mono">
+                        {p.projectIdMasked || p.id}
+                      </span>
+                      {p.plan && <span className="f-pill">{p.plan}</span>}
+                      {p.lowAlert && (
+                        <span className="wt-notice-warn">
+                          {`${t("Low credits")} <= ${p.lowCreditPct ?? 20}%`}
                         </span>
-                        {p.plan && <span className="f-pill">{p.plan}</span>}
-                        {p.lowAlert && (
-                          <span className="wt-notice-warn">
-                            {`${t("Low credits")} <= ${p.lowCreditPct ?? 20}%`}
-                          </span>
-                        )}
-                      </div>
+                      )}
+                    </div>
+                    <div className="wt-helius-project-stats">
                       <span className="f-mono wt-helius-credits-left">
                         {p.error
                           ? p.error
-                          : `${p.creditsRemaining.toLocaleString()} ${t("credits left")}${p.creditsLimit ? ` · ${remPct}% (${p.creditsUsed.toLocaleString()} / ${p.creditsLimit.toLocaleString()} ${t("used")})` : ""}`}
+                          : `${p.creditsRemaining.toLocaleString()} ${t("credits left")}${p.creditsLimit ? ` · ${remPct}% (${p.creditsUsed.toLocaleString()} / ${p.creditsLimit.toLocaleString()})` : ""}`}
                       </span>
+                      {!p.error && (p.creditsLimit ?? 0) > 0 && (
+                        <div className="wt-wusage-bar wt-helius-bar-inline">
+                          <div
+                            className={`wt-wusage-fill${p.lowAlert ? " is-low" : ""}`}
+                            style={{
+                              width: `${Math.max(2, Math.min(100, remPct))}%`,
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
-                    {!p.error && (p.creditsLimit ?? 0) > 0 && (
-                      <div className="wt-wusage-bar">
-                        <div
-                          className={`wt-wusage-fill${p.lowAlert ? " is-low" : ""}`}
-                          style={{
-                            width: `${Math.max(2, Math.min(100, remPct))}%`,
-                          }}
-                        />
-                      </div>
-                    )}
                   </div>
                 );
               })}
