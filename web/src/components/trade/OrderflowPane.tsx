@@ -36,11 +36,8 @@ import {
 } from "../../market-data";
 import type { FootprintTickMult } from "./footprint-analytics";
 import { FootprintCanvas } from "./FootprintCanvas";
-import {
-  CompositeTabView,
-  MacroIntelTabView,
-  OptionsGexTabView,
-} from "./OrderflowAnalyticsTabs";
+import { MarketIntelPanel } from "./MarketIntelPanel";
+import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
 
 export { FootprintCanvas };
 
@@ -55,6 +52,7 @@ export function OrderflowPane({
   syncCrosshair = true,
   onChangeTab,
   onPickPrice,
+  onSelectSymbol,
 }: {
   venue: string;
   symbol: string;
@@ -66,6 +64,7 @@ export function OrderflowPane({
   syncCrosshair?: boolean;
   onChangeTab: (tab: OrderflowTab) => void;
   onPickPrice?: (price: number, side: "buy" | "sell") => void;
+  onSelectSymbol?: (venue: string, symbol: string) => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -757,8 +756,10 @@ export function OrderflowPane({
       )}
 
       {effectiveTab === "intel" && (
-        <MacroIntelTabView
-          t={t}
+        <MarketIntelPanel
+          venue={candleVenue}
+          symbol={symbol}
+          reloadNonce={reloadNonce}
           cohorts={cohorts}
           macro={macro}
           seriesId={seriesId}
@@ -767,6 +768,7 @@ export function OrderflowPane({
           onCikDraftChange={setCikDraft}
           onCommitCIK={commitCIK}
           secFilings={secFilings}
+          onSelectSymbol={onSelectSymbol}
         />
       )}
     </aside>

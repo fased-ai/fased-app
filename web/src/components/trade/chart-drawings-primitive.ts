@@ -7,7 +7,12 @@ import type {
   Time,
   UTCTimestamp,
 } from "lightweight-charts";
-import type { Candle, ChartDrawing } from "../../market-data";
+import type {
+  Candle,
+  ChartDrawing,
+  EconomicCalendarEvent,
+  EstimatedLiqMapSnapshot,
+} from "../../market-data";
 import {
   computeMeasureDelta,
   formatMeasureDuration,
@@ -20,6 +25,8 @@ export interface ChartDrawingsOverlayState {
   measureBox: { p1: DrawingTimePoint; p2: DrawingTimePoint } | null;
   candles: Candle[];
   formatPrice: (price: number) => string;
+  calendarEvents?: EconomicCalendarEvent[];
+  estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
 }
 
 type OverlayTheme = {
@@ -230,6 +237,94 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 context.strokeStyle = colors.coral;
                 context.stroke();
               }
+            }
+          }
+
+          // 4. Render Economic Calendar vertical catalyst lines (including future events projected past last candle).
+          if (
+            st.calendarEvents &&
+            st.calendarEvents.length > 0 &&
+            st.candles.length >= 2
+          ) {
+            const lastCandle = st.candles[st.candles.length - 1];
+            const prevCandle = st.candles[st.candles.length - 2];
+            const barStepSec = Math.max(10, lastCandle.time - prevCandle.time);
+            const xLast = ts.timeToCoordinate(lastCandle.time as UTCTimestamp);
+            const xPrev = ts.timeToCoordinate(prevCandle.time as UTCTimestamp);
+            const pxPerBar =
+              xLast !== null && xPrev !== null && Number(xLast) > Number(xPrev)
+                ? Number(xLast) - Number(xPrev)
+                : 8;
+
+            for (const ev of st.calendarEvents) {
+              let xCoord: number | null = ts.timeToCoordinate(
+                ev.time as UTCTimestamp,
+              );
+              if (
+                xCoord === null &&
+                xLast !== null &&
+                ev.time > lastCandle.time
+              ) {
+                const barsAhead = (ev.time - lastCandle.time) / barStepSec;
+                xCoord = Number(xLast) + barsAhead * pxPerBar;
+              }
+              if (xCoord === null || xCoord < -40 || xCoord > w + 40) continue;
+
+              const color = ev.impact === "high" ? colors.danger : colors.warn;
+              context.save();
+              context.strokeStyle = color;
+              context.globalAlpha = 0.55;
+              context.lineWidth = 1;
+              context.setLineDash([3, 3]);
+              context.beginPath();
+              context.moveTo(xCoord, 20);
+              context.lineTo(xCoord, h);
+              context.stroke();
+              context.setLineDash([]);
+
+              const pillText = ev.shortLabel || "MACRO";
+              context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+              const tw = context.measureText(pillText).width;
+              const pillW = tw + 10;
+              const pillH = 16;
+              const pillX = Math.max(
+                4,
+                Math.min(w - pillW - 4, xCoord - pillW / 2),
+              );
+              drawRoundedRect(context, pillX, 4, pillW, pillH, 4);
+              context.fillStyle = colors.surface;
+              context.globalAlpha = 0.92;
+              context.fill();
+              context.strokeStyle = color;
+              context.lineWidth = 1;
+              context.stroke();
+              context.fillStyle = color;
+              context.textBaseline = "middle";
+              context.fillText(pillText, pillX + 5, 4 + pillH / 2);
+              context.restore();
+            }
+          }
+
+          // 5. Render Estimated Liquidation Map horizontal cluster bars on right edge.
+          if (
+            st.estimatedLiqMap &&
+            st.estimatedLiqMap.buckets.length > 0 &&
+            st.estimatedLiqMap.maxBucketUsd > 0
+          ) {
+            const maxBarW = Math.min(72, w * 0.16);
+            const maxUsd = st.estimatedLiqMap.maxBucketUsd;
+            for (const b of st.estimatedLiqMap.buckets) {
+              const total = b.longLiqUsd + b.shortLiqUsd;
+              if (total <= 0) continue;
+              const yCoord = series.priceToCoordinate(b.price);
+              if (yCoord === null || yCoord < 0 || yCoord > h) continue;
+              const barW = Math.max(3, (total / maxUsd) * maxBarW);
+              const isLong = b.longLiqUsd >= b.shortLiqUsd;
+              context.save();
+              context.fillStyle = isLong ? colors.ok : colors.danger;
+              context.globalAlpha = 0.28;
+              context.fillRect(w - barW - 2, Number(yCoord) - 2.5, barW, 5);
+              context.restore();
             }
           }
 

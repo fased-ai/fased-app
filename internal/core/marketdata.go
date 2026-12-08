@@ -420,6 +420,100 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, snap)
 
+	case rel == "intel/hyperliquid":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetHyperliquidIntel(ctx, q.Get("window"))
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/defillama":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetDeFiLlamaIntel(ctx)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/calendar":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		days, err := queryPositiveInt(q.Get("days"), 14, 30)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		snap, err := svc.GetEconomicCalendar(ctx, days)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/perps-matrix":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		limit, err := queryPositiveInt(q.Get("limit"), 25, 50)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		snap, err := svc.GetPerpsMatrix(ctx, limit)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/screener":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetScreenerHeatmap(ctx)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/liqmap":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetEstimatedLiqMap(ctx, q.Get("venue"), q.Get("symbol"))
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
+	case rel == "intel/seasonality":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		snap, err := svc.GetSeasonality(ctx, q.Get("venue"), q.Get("symbol"))
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
 	case rel == "watchlists":
 		if r.Method == http.MethodGet {
 			items, err := svc.ListWatchlists(ctx)

@@ -32,26 +32,32 @@ type Config struct {
 // Service unifies multi-venue market data connectors, deterministic chart transforms,
 // monthly SQLite candle persistence, watchlists, lazy upstream WebSockets, and in-process pub/sub.
 type Service struct {
-	cfg             Config
-	store           *Store
-	bus             *Bus
-	client          *upstreamClient
-	cache           *FeedCache
-	hub             *FeedHub
-	flight          *callGroup
-	candleCache     *ttlCache[[]Candle]
-	hlCatalogCache  *ttlCache[[]Instrument]
-	poolListCache   *ttlCache[[]SolanaPoolInfo]
-	bookCache       *ttlCache[OrderBookSnapshot]
-	tradeCache      *ttlCache[[]TradeTick]
-	cohortCache     *ttlCache[CohortSnapshot]
-	macroCache      *ttlCache[[]MacroPoint]
-	secCache        *ttlCache[[]SECFiling]
-	compositeCache  *ttlCache[CompositeSnapshot]
-	optionsGexCache *ttlCache[OptionsGEXSnapshot]
-	rec             recorderRuntime
-	fixtureMode     bool
-	now             func() time.Time
+	cfg              Config
+	store            *Store
+	bus              *Bus
+	client           *upstreamClient
+	cache            *FeedCache
+	hub              *FeedHub
+	flight           *callGroup
+	candleCache      *ttlCache[[]Candle]
+	hlCatalogCache   *ttlCache[[]Instrument]
+	poolListCache    *ttlCache[[]SolanaPoolInfo]
+	bookCache        *ttlCache[OrderBookSnapshot]
+	tradeCache       *ttlCache[[]TradeTick]
+	cohortCache      *ttlCache[CohortSnapshot]
+	macroCache       *ttlCache[[]MacroPoint]
+	secCache         *ttlCache[[]SECFiling]
+	compositeCache   *ttlCache[CompositeSnapshot]
+	optionsGexCache  *ttlCache[OptionsGEXSnapshot]
+	hlIntelCache     *ttlCache[HyperliquidIntelSnapshot]
+	defiLlamaCache   *ttlCache[DeFiLlamaIntelSnapshot]
+	perpsMatrixCache *ttlCache[PerpsMatrixSnapshot]
+	screenerCache    *ttlCache[ScreenerHeatmapSnapshot]
+	liqMapCache      *ttlCache[EstimatedLiqMapSnapshot]
+	seasonalityCache *ttlCache[SeasonalitySnapshot]
+	rec              recorderRuntime
+	fixtureMode      bool
+	now              func() time.Time
 }
 
 // NewService opens the marketdata partition store, initializes the pub/sub bus,
@@ -71,24 +77,30 @@ func NewService(cfg Config) (*Service, error) {
 	client.now = nowFn
 	client.poolCache = newTTLCache[string](256, nowFn)
 	svc := &Service{
-		cfg:             cfg,
-		store:           store,
-		bus:             bus,
-		client:          client,
-		cache:           cache,
-		flight:          newCallGroup(),
-		candleCache:     newTTLCache[[]Candle](128, nowFn),
-		hlCatalogCache:  newTTLCache[[]Instrument](16, nowFn),
-		poolListCache:   newTTLCache[[]SolanaPoolInfo](256, nowFn),
-		bookCache:       newTTLCache[OrderBookSnapshot](128, nowFn),
-		tradeCache:      newTTLCache[[]TradeTick](128, nowFn),
-		cohortCache:     newTTLCache[CohortSnapshot](16, nowFn),
-		macroCache:      newTTLCache[[]MacroPoint](64, nowFn),
-		secCache:        newTTLCache[[]SECFiling](64, nowFn),
-		compositeCache:  newTTLCache[CompositeSnapshot](32, nowFn),
-		optionsGexCache: newTTLCache[OptionsGEXSnapshot](32, nowFn),
-		fixtureMode:     cfg.FixtureMode,
-		now:             nowFn,
+		cfg:              cfg,
+		store:            store,
+		bus:              bus,
+		client:           client,
+		cache:            cache,
+		flight:           newCallGroup(),
+		candleCache:      newTTLCache[[]Candle](128, nowFn),
+		hlCatalogCache:   newTTLCache[[]Instrument](16, nowFn),
+		poolListCache:    newTTLCache[[]SolanaPoolInfo](256, nowFn),
+		bookCache:        newTTLCache[OrderBookSnapshot](128, nowFn),
+		tradeCache:       newTTLCache[[]TradeTick](128, nowFn),
+		cohortCache:      newTTLCache[CohortSnapshot](16, nowFn),
+		macroCache:       newTTLCache[[]MacroPoint](64, nowFn),
+		secCache:         newTTLCache[[]SECFiling](64, nowFn),
+		compositeCache:   newTTLCache[CompositeSnapshot](32, nowFn),
+		optionsGexCache:  newTTLCache[OptionsGEXSnapshot](32, nowFn),
+		hlIntelCache:     newTTLCache[HyperliquidIntelSnapshot](16, nowFn),
+		defiLlamaCache:   newTTLCache[DeFiLlamaIntelSnapshot](8, nowFn),
+		perpsMatrixCache: newTTLCache[PerpsMatrixSnapshot](16, nowFn),
+		screenerCache:    newTTLCache[ScreenerHeatmapSnapshot](8, nowFn),
+		liqMapCache:      newTTLCache[EstimatedLiqMapSnapshot](64, nowFn),
+		seasonalityCache: newTTLCache[SeasonalitySnapshot](64, nowFn),
+		fixtureMode:      cfg.FixtureMode,
+		now:              nowFn,
 	}
 	svc.hub = newFeedHub(hubOptions{
 		fixtureMode:    cfg.FixtureMode,

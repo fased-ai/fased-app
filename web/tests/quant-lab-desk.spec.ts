@@ -191,11 +191,19 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
       .getByRole("button", { name: "Indicator script", exact: true }),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
-  // 4. PR 2C: Indicators Library (#trade/indicators) -> AST evaluate -> Save -> Publish to Hub -> Install -> Plot on chart.
+  // 4. PR 2C: Indicators Library (#trade/indicators) -> 20 built-in indicators -> AST evaluate -> Save -> Publish to Hub -> Install -> Plot on chart.
   await page.getByTestId("trade-tab-indicators").click();
   await expect(
     page.getByRole("button", { name: "Moving Average Ribbon", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Supertrend (10, 3)", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Orderflow Delta & CVD", exact: true }),
+  ).toBeVisible();
+  const indRowsCount = await page.locator(".trd-list-row").count();
+  expect(indRowsCount).toBeGreaterThanOrEqual(20);
   await page.getByTestId("ind-evaluate-btn").click();
   await expect(page.getByTestId("ind-preview-svg").first()).toBeVisible();
 

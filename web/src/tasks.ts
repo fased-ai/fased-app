@@ -57,6 +57,7 @@ export type TaskConstraints = {
   dailyLossCapUsd?: number;
   stopOnReversal?: boolean;
   cooldownSec?: number;
+  macroBlackoutMin?: number;
 };
 
 export type WorkflowNodeKind =

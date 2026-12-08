@@ -508,3 +508,425 @@ func minInt(a, b int) int {
 	}
 	return b
 }
+
+// DEMA computes Double Exponential Moving Average: 2*EMA(src, p) - EMA(EMA(src, p), p).
+func DEMA(src []float64, period int) []float64 {
+	e1 := EMA(src, period)
+	e2 := EMA(e1, period)
+	out := nanSlice(len(src))
+	for i := range out {
+		if isFinite(e1[i]) && isFinite(e2[i]) {
+			out[i] = 2*e1[i] - e2[i]
+		}
+	}
+	return out
+}
+
+// TEMA computes Triple Exponential Moving Average: 3*e1 - 3*e2 + e3.
+func TEMA(src []float64, period int) []float64 {
+	e1 := EMA(src, period)
+	e2 := EMA(e1, period)
+	e3 := EMA(e2, period)
+	out := nanSlice(len(src))
+	for i := range out {
+		if isFinite(e1[i]) && isFinite(e2[i]) && isFinite(e3[i]) {
+			out[i] = 3*e1[i] - 3*e2[i] + e3[i]
+		}
+	}
+	return out
+}
+
+// HMA computes Hull Moving Average: WMA(2*WMA(src, p/2) - WMA(src, p), round(sqrt(p))).
+func HMA(src []float64, period int) []float64 {
+	n := len(src)
+	out := nanSlice(n)
+	if period < 2 || n < period {
+		return out
+	}
+	halfPeriod := period / 2
+	if halfPeriod < 1 {
+		halfPeriod = 1
+	}
+	sqrtPeriod := int(math.Round(math.Sqrt(float64(period))))
+	if sqrtPeriod < 1 {
+		sqrtPeriod = 1
+	}
+	wHalf := WMA(src, halfPeriod)
+	wFull := WMA(src, period)
+	raw := nanSlice(n)
+	for i := 0; i < n; i++ {
+		if isFinite(wHalf[i]) && isFinite(wFull[i]) {
+			raw[i] = 2*wHalf[i] - wFull[i]
+		}
+	}
+	return WMA(raw, sqrtPeriod)
+}
+
+// VWMA computes causal Volume-Weighted Moving Average over period bars.
+func VWMA(src []float64, candles []marketdata.Candle, period int) []float64 {
+	n := minInt(len(src), len(candles))
+	out := nanSlice(n)
+	if period < 1 || n < period {
+		return out
+	}
+	for i := period - 1; i < n; i++ {
+		var pv, vSum float64
+		valid := true
+		for j := i - period + 1; j <= i; j++ {
+			if !isFinite(src[j]) {
+				valid = false
+				break
+			}
+			v := math.Max(0, candles[j].Volume)
+			pv += src[j] * v
+			vSum += v
+		}
+		if valid && vSum > 0 {
+			out[i] = pv / vSum
+		} else if valid {
+			// Fallback to equal weight when volume is zero across window.
+			var sum float64
+			for j := i - period + 1; j <= i; j++ {
+				sum += src[j]
+			}
+			out[i] = sum / float64(period)
+		}
+	}
+	return out
+}
+
+// Supertrend computes strictly causal ATR-based Supertrend trailing line.
+func Supertrend(candles []marketdata.Candle, period int, mult float64) []float64 {
+	n := len(candles)
+	out := nanSlice(n)
+	if period < 1 || n < period || mult <= 0 {
+		return out
+	}
+	atr := ATR(candles, period)
+	finalUpper := make([]float64, n)
+	finalLower := make([]float64, n)
+	dir := 1 // 1 = uptrend (lower band active), -1 = downtrend (upper band active)
+	seeded := false
+	for i := 0; i < n; i++ {
+		if !isFinite(atr[i]) {
+			continue
+		}
+		hl2 := (candles[i].High + candles[i].Low) / 2.0
+		basicUpper := hl2 + mult*atr[i]
+		basicLower := hl2 - mult*atr[i]
+		if !seeded {
+			finalUpper[i] = basicUpper
+			finalLower[i] = basicLower
+			if candles[i].Close < hl2 {
+				dir = -1
+			} else {
+				dir = 1
+			}
+			seeded = true
+		} else {
+			prevUpper := finalUpper[i-1]
+			prevLower := finalLower[i-1]
+			if basicUpper < prevUpper || candles[i-1].Close > prevUpper {
+				finalUpper[i] = basicUpper
+			} else {
+				finalUpper[i] = prevUpper
+			}
+			if basicLower > prevLower || candles[i-1].Close < prevLower {
+				finalLower[i] = basicLower
+			} else {
+				finalLower[i] = prevLower
+			}
+			if dir == 1 && candles[i].Close < finalLower[i] {
+				dir = -1
+			} else if dir == -1 && candles[i].Close > finalUpper[i] {
+				dir = 1
+			}
+		}
+		if dir == 1 {
+			out[i] = finalLower[i]
+		} else {
+			out[i] = finalUpper[i]
+		}
+	}
+	return out
+}
+
+// ADX computes strictly causal Wilder Average Directional Index (0..100).
+func ADX(candles []marketdata.Candle, period int) []float64 {
+	n := len(candles)
+	out := nanSlice(n)
+	if period < 1 || n < period*2 {
+		return out
+	}
+	plusDM := nanSlice(n)
+	minusDM := nanSlice(n)
+	tr := TrueRange(candles)
+	for i := 1; i < n; i++ {
+		upMove := candles[i].High - candles[i-1].High
+		downMove := candles[i-1].Low - candles[i].Low
+		if upMove > downMove && upMove > 0 {
+			plusDM[i] = upMove
+		} else {
+			plusDM[i] = 0
+		}
+		if downMove > upMove && downMove > 0 {
+			minusDM[i] = downMove
+		} else {
+			minusDM[i] = 0
+		}
+	}
+	smoothTR := RMA(tr, period)
+	smoothPlus := RMA(plusDM[1:], period)
+	smoothMinus := RMA(minusDM[1:], period)
+	dx := nanSlice(n)
+	for i := 1; i < n; i++ {
+		t := smoothTR[i]
+		p := smoothPlus[i-1]
+		m := smoothMinus[i-1]
+		if !isFinite(t) || !isFinite(p) || !isFinite(m) || t <= 0 {
+			continue
+		}
+		pDI := 100.0 * (p / t)
+		mDI := 100.0 * (m / t)
+		sum := pDI + mDI
+		if sum == 0 {
+			dx[i] = 0
+		} else {
+			dx[i] = 100.0 * (math.Abs(pDI-mDI) / sum)
+		}
+	}
+	return RMA(dx, period)
+}
+
+// StochK computes causal Fast Stochastic %K (0..100).
+func StochK(candles []marketdata.Candle, period int) []float64 {
+	n := len(candles)
+	if period < 1 || n < period {
+		return nanSlice(n)
+	}
+	highs := make([]float64, n)
+	lows := make([]float64, n)
+	for i, c := range candles {
+		highs[i] = c.High
+		lows[i] = c.Low
+	}
+	hh := Highest(highs, period)
+	ll := Lowest(lows, period)
+	out := nanSlice(n)
+	for i := 0; i < n; i++ {
+		if !isFinite(hh[i]) || !isFinite(ll[i]) {
+			continue
+		}
+		span := hh[i] - ll[i]
+		if span <= 0 {
+			out[i] = 50.0
+		} else {
+			pct := ((candles[i].Close - ll[i]) / span) * 100.0
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+			out[i] = pct
+		}
+	}
+	return out
+}
+
+// StochD computes smoothed Stochastic %D = SMA(StochK(kPeriod), dPeriod).
+func StochD(candles []marketdata.Candle, kPeriod, dPeriod int) []float64 {
+	return SMA(StochK(candles, kPeriod), dPeriod)
+}
+
+// CCI computes Commodity Channel Index using typical price (H+L+C)/3 and mean deviation.
+func CCI(candles []marketdata.Candle, period int) []float64 {
+	n := len(candles)
+	out := nanSlice(n)
+	if period < 1 || n < period {
+		return out
+	}
+	tp := make([]float64, n)
+	for i, c := range candles {
+		tp[i] = (c.High + c.Low + c.Close) / 3.0
+	}
+	smaTP := SMA(tp, period)
+	for i := period - 1; i < n; i++ {
+		mean := smaTP[i]
+		if !isFinite(mean) {
+			continue
+		}
+		var devSum float64
+		for j := i - period + 1; j <= i; j++ {
+			devSum += math.Abs(tp[j] - mean)
+		}
+		meanDev := devSum / float64(period)
+		if meanDev == 0 {
+			out[i] = 0
+		} else {
+			out[i] = (tp[i] - mean) / (0.015 * meanDev)
+		}
+	}
+	return out
+}
+
+// MFI computes Money Flow Index (volume-weighted RSI, 0..100).
+func MFI(candles []marketdata.Candle, period int) []float64 {
+	n := len(candles)
+	out := nanSlice(n)
+	if period < 1 || n <= period {
+		return out
+	}
+	tp := make([]float64, n)
+	rmf := make([]float64, n)
+	for i, c := range candles {
+		tp[i] = (c.High + c.Low + c.Close) / 3.0
+		rmf[i] = tp[i] * math.Max(0, c.Volume)
+	}
+	for i := period; i < n; i++ {
+		var pos, neg float64
+		for j := i - period + 1; j <= i; j++ {
+			if tp[j] > tp[j-1] {
+				pos += rmf[j]
+			} else if tp[j] < tp[j-1] {
+				neg += rmf[j]
+			}
+		}
+		if pos == 0 && neg == 0 {
+			out[i] = 50.0
+		} else if neg == 0 {
+			out[i] = 100.0
+		} else {
+			mfr := pos / neg
+			out[i] = 100.0 - (100.0 / (1.0 + mfr))
+		}
+	}
+	return out
+}
+
+// OBV computes cumulative causal On-Balance Volume.
+func OBV(candles []marketdata.Candle) []float64 {
+	n := len(candles)
+	out := nanSlice(n)
+	if n == 0 {
+		return out
+	}
+	var cur float64
+	out[0] = 0
+	for i := 1; i < n; i++ {
+		v := math.Max(0, candles[i].Volume)
+		if candles[i].Close > candles[i-1].Close {
+			cur += v
+		} else if candles[i].Close < candles[i-1].Close {
+			cur -= v
+		}
+		out[i] = cur
+	}
+	return out
+}
+
+// KeltnerBand computes EMA(close, period) +/- mult*ATR(period).
+func KeltnerBand(candles []marketdata.Candle, period int, mult float64, upper bool) []float64 {
+	n := len(candles)
+	closes := make([]float64, n)
+	for i, c := range candles {
+		closes[i] = c.Close
+	}
+	basis := EMA(closes, period)
+	atr := ATR(candles, period)
+	out := nanSlice(n)
+	sign := 1.0
+	if !upper {
+		sign = -1.0
+	}
+	for i := 0; i < n; i++ {
+		if isFinite(basis[i]) && isFinite(atr[i]) {
+			out[i] = basis[i] + sign*mult*atr[i]
+		}
+	}
+	return out
+}
+
+// CMF computes Chaikin Money Flow (-1..+1) over period bars.
+func CMF(candles []marketdata.Candle, period int) []float64 {
+	n := len(candles)
+	out := nanSlice(n)
+	if period < 1 || n < period {
+		return out
+	}
+	mfv := make([]float64, n)
+	vol := make([]float64, n)
+	for i, c := range candles {
+		v := math.Max(0, c.Volume)
+		vol[i] = v
+		span := c.High - c.Low
+		if span > 0 {
+			mult := ((c.Close - c.Low) - (c.High - c.Close)) / span
+			mfv[i] = mult * v
+		}
+	}
+	for i := period - 1; i < n; i++ {
+		var num, den float64
+		for j := i - period + 1; j <= i; j++ {
+			num += mfv[j]
+			den += vol[j]
+		}
+		if den > 0 {
+			out[i] = num / den
+		} else {
+			out[i] = 0
+		}
+	}
+	return out
+}
+
+// WilliamsR computes Williams %R (-100..0).
+func WilliamsR(candles []marketdata.Candle, period int) []float64 {
+	n := len(candles)
+	if period < 1 || n < period {
+		return nanSlice(n)
+	}
+	highs := make([]float64, n)
+	lows := make([]float64, n)
+	for i, c := range candles {
+		highs[i] = c.High
+		lows[i] = c.Low
+	}
+	hh := Highest(highs, period)
+	ll := Lowest(lows, period)
+	out := nanSlice(n)
+	for i := 0; i < n; i++ {
+		if !isFinite(hh[i]) || !isFinite(ll[i]) {
+			continue
+		}
+		span := hh[i] - ll[i]
+		if span <= 0 {
+			out[i] = -50.0
+		} else {
+			out[i] = -100.0 * ((hh[i] - candles[i].Close) / span)
+		}
+	}
+	return out
+}
+
+// IchimokuMid computes (Highest(high, period) + Lowest(low, period)) / 2.
+func IchimokuMid(candles []marketdata.Candle, period int) []float64 {
+	n := len(candles)
+	if period < 1 || n < period {
+		return nanSlice(n)
+	}
+	highs := make([]float64, n)
+	lows := make([]float64, n)
+	for i, c := range candles {
+		highs[i] = c.High
+		lows[i] = c.Low
+	}
+	hh := Highest(highs, period)
+	ll := Lowest(lows, period)
+	out := nanSlice(n)
+	for i := 0; i < n; i++ {
+		if isFinite(hh[i]) && isFinite(ll[i]) {
+			out[i] = (hh[i] + ll[i]) / 2.0
+		}
+	}
+	return out
+}

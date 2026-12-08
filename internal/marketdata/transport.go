@@ -46,6 +46,8 @@ var allowedUpstreamHosts = map[string]bool{
 	"fred.stlouisfed.org":        true,
 	"data.sec.gov":               true,
 	"www.sec.gov":                true,
+	"api.llama.fi":               true,
+	"stablecoins.llama.fi":       true,
 }
 
 var allowedUpstreamWSHosts = map[string]bool{

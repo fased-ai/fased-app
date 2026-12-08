@@ -184,3 +184,126 @@ func TestVMEdgeCasesSeriesIfNullUnaryAndUTCVWAP(t *testing.T) {
 		t.Fatalf("expected VWAP to reset on UTC midnight boundary to 200.0, got %+v", vw)
 	}
 }
+
+func TestBuiltIn20IndicatorsOrderflowAndCausality(t *testing.T) {
+	indicatorCount := 0
+	for _, tpl := range Templates() {
+		if tpl.Category == "indicator" {
+			indicatorCount++
+		}
+	}
+	if indicatorCount != 20 {
+		t.Fatalf("expected exactly 20 built-in indicator templates, got %d", indicatorCount)
+	}
+
+	// Build candles with explicit BuyVolume/SellVolume and OHLC variation.
+	candles := syntheticTrendCandles(120)
+	for i := range candles {
+		candles[i].BuyVolume = candles[i].Volume * 0.65
+		candles[i].SellVolume = candles[i].Volume * 0.35
+		candles[i].Trades = int64(42 + i)
+	}
+
+	prog1, err := Compile(`
+const d = delta;
+const c = cvd;
+const tr = trades;
+const st = supertrend(10, 2.5);
+const a = adx(14);
+const sk = stochK(14);
+const sd = stochD(14, 3);
+const cc = cci(20);
+plot("d", d);
+plot("cvd", c);
+plot("tr", tr);
+plot("st", st);
+plot("adx", a);
+plot("sk", sk);
+plot("sd", sd);
+plot("cci", cc);
+`)
+	if err != nil {
+		t.Fatalf("Compile extended builtins 1: %v", err)
+	}
+	res1, err := prog1.Eval(candles, nil)
+	if err != nil {
+		t.Fatalf("Eval extended builtins 1: %v", err)
+	}
+	if len(res1.Plots) != 8 {
+		t.Fatalf("expected 8 plots in batch 1, got %d", len(res1.Plots))
+	}
+	dPlot := res1.Plots[0].Values
+	cvdPlot := res1.Plots[1].Values
+	if dPlot[0] <= 0 || float64(cvdPlot[119]) <= float64(cvdPlot[0]) {
+		t.Fatalf("expected positive delta and growing cvd: d[0]=%v cvd[0]=%v cvd[119]=%v", dPlot[0], cvdPlot[0], cvdPlot[119])
+	}
+
+	prog2, err := Compile(`
+const mf = mfi(14);
+const ob = obv();
+const ku = keltnerUpper(20, 2.0);
+const kl = keltnerLower(20, 2.0);
+const hm = hma(close, 16);
+const vw = vwma(close, 20);
+const cm = cmf(20);
+const wr = williamsR(14);
+plot("mfi", mf);
+plot("obv", ob);
+plot("ku", ku);
+plot("kl", kl);
+plot("hma", hm);
+plot("vwma", vw);
+plot("cmf", cm);
+plot("wr", wr);
+`)
+	if err != nil {
+		t.Fatalf("Compile extended builtins 2: %v", err)
+	}
+	res2a, err := prog2.Eval(candles, nil)
+	if err != nil || len(res2a.Plots) != 8 {
+		t.Fatalf("Eval extended builtins 2: plots=%d err=%v", len(res2a.Plots), err)
+	}
+
+	prog3, err := Compile(`
+plot("bv", buyVolume);
+plot("sv", sellVolume);
+plot("dema", dema(close, 12));
+plot("tema", tema(close, 12));
+plot("tenkan", ichimokuTenkan(9));
+plot("kijun", ichimokuKijun(26));
+`)
+	if err != nil {
+		t.Fatalf("Compile extended builtins 3: %v", err)
+	}
+	res3a, err := prog3.Eval(candles, nil)
+	if err != nil || len(res3a.Plots) != 6 {
+		t.Fatalf("Eval extended builtins 3: plots=%d err=%v", len(res3a.Plots), err)
+	}
+
+	// Strictly causal check: mutating tail bars 100..119 must not alter any plot value at bar 60.
+	candlesMut := append([]marketdata.Candle(nil), candles...)
+	for i := 100; i < len(candlesMut); i++ {
+		candlesMut[i].Close *= 3.0
+		candlesMut[i].High *= 3.1
+		candlesMut[i].Low *= 2.9
+		candlesMut[i].BuyVolume *= 10.0
+	}
+	res1Mut, err := prog1.Eval(candlesMut, nil)
+	if err != nil {
+		t.Fatalf("Eval mutated tail 1: %v", err)
+	}
+	for pIdx := range res1.Plots {
+		if res1.Plots[pIdx].Values[60] != res1Mut.Plots[pIdx].Values[60] {
+			t.Fatalf("causality violation on plot %s bar 60: %v vs %v", res1.Plots[pIdx].Name, res1.Plots[pIdx].Values[60], res1Mut.Plots[pIdx].Values[60])
+		}
+	}
+	res2Mut, err := prog2.Eval(candlesMut, nil)
+	if err != nil {
+		t.Fatalf("Eval mutated tail 2: %v", err)
+	}
+	for pIdx := range res2a.Plots {
+		if res2a.Plots[pIdx].Values[60] != res2Mut.Plots[pIdx].Values[60] {
+			t.Fatalf("causality violation on plot %s bar 60: %v vs %v", res2a.Plots[pIdx].Name, res2a.Plots[pIdx].Values[60], res2Mut.Plots[pIdx].Values[60])
+		}
+	}
+}

@@ -34,6 +34,8 @@ import {
   type CompositePoint,
   type CrosshairSyncPoint,
   type DrawingToolMode,
+  type EconomicCalendarEvent,
+  type EstimatedLiqMapSnapshot,
   type LiquidationEvent,
   type OptionsGEXSnapshot,
   type OrderbookHeatmap,
@@ -223,6 +225,8 @@ export function FasedChartAdapter({
   showOiFundingPane = false,
   volumeProfileMode = "off",
   showOptionsGex = false,
+  calendarEvents = [],
+  estimatedLiqMap = null,
   syncedCrosshair = null,
   crosshairBus,
   syncCrosshair = true,
@@ -278,6 +282,8 @@ export function FasedChartAdapter({
   showOiFundingPane?: boolean;
   volumeProfileMode?: VolumeProfileMode;
   showOptionsGex?: boolean;
+  calendarEvents?: EconomicCalendarEvent[];
+  estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
   syncedCrosshair?: CrosshairSyncPoint | null;
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
@@ -2164,12 +2170,16 @@ export function FasedChartAdapter({
         priceMode === "mcap"
           ? formatCompactMarketCap(pr)
           : formatMarketPrice(pr),
+      calendarEvents,
+      estimatedLiqMap,
     });
   }, [
+    calendarEvents,
     candles,
     coinId,
     deskPositions,
     drawings,
+    estimatedLiqMap,
     paperOrders,
     priceMode,
     selectedDrawingId,

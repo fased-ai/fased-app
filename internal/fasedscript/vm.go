@@ -139,17 +139,46 @@ func (p *Program) EvalContext(ctx context.Context, candles []marketdata.Candle, 
 	lowS := make([]float64, n)
 	closeS := make([]float64, n)
 	volS := make([]float64, n)
+	buyVolS := make([]float64, n)
+	sellVolS := make([]float64, n)
+	deltaS := make([]float64, n)
+	cvdS := make([]float64, n)
+	tradesS := make([]float64, n)
 	timeS := make([]float64, n)
 	hl2S := make([]float64, n)
 	hlc3S := make([]float64, n)
 	ohlc4S := make([]float64, n)
 
+	var runningCVD float64
 	for i, c := range candles {
 		openS[i] = c.Open
 		highS[i] = c.High
 		lowS[i] = c.Low
 		closeS[i] = c.Close
 		volS[i] = c.Volume
+		bv := c.BuyVolume
+		sv := c.SellVolume
+		if bv == 0 && sv == 0 && c.Volume > 0 {
+			span := c.High - c.Low
+			ratio := 0.5
+			if span > 1e-12 {
+				ratio = (c.Close - c.Low) / span
+				if ratio < 0 {
+					ratio = 0
+				} else if ratio > 1 {
+					ratio = 1
+				}
+			}
+			bv = c.Volume * ratio
+			sv = c.Volume - bv
+		}
+		buyVolS[i] = bv
+		sellVolS[i] = sv
+		d := bv - sv
+		deltaS[i] = d
+		runningCVD += d
+		cvdS[i] = runningCVD
+		tradesS[i] = float64(c.Trades)
 		timeS[i] = float64(c.Time)
 		hl2S[i] = (c.High + c.Low) / 2.0
 		hlc3S[i] = (c.High + c.Low + c.Close) / 3.0
@@ -162,6 +191,11 @@ func (p *Program) EvalContext(ctx context.Context, candles []marketdata.Candle, 
 	root.define("low", val{kind: valSeriesFloat, sf: lowS}, true)
 	root.define("close", val{kind: valSeriesFloat, sf: closeS}, true)
 	root.define("volume", val{kind: valSeriesFloat, sf: volS}, true)
+	root.define("buyVolume", val{kind: valSeriesFloat, sf: buyVolS}, true)
+	root.define("sellVolume", val{kind: valSeriesFloat, sf: sellVolS}, true)
+	root.define("delta", val{kind: valSeriesFloat, sf: deltaS}, true)
+	root.define("cvd", val{kind: valSeriesFloat, sf: cvdS}, true)
+	root.define("trades", val{kind: valSeriesFloat, sf: tradesS}, true)
 	root.define("time", val{kind: valSeriesFloat, sf: timeS}, true)
 	root.define("hl2", val{kind: valSeriesFloat, sf: hl2S}, true)
 	root.define("hlc3", val{kind: valSeriesFloat, sf: hlc3S}, true)
@@ -780,7 +814,10 @@ func arithScalar(op tokenKind, a, b float64) float64 {
 
 var builtinNames = []string{
 	"input", "plot", "signal", "strategy",
-	"sma", "ema", "rma", "wma", "rsi", "atr", "vwap",
+	"sma", "ema", "rma", "wma", "dema", "tema", "hma", "vwma",
+	"rsi", "atr", "vwap",
+	"supertrend", "adx", "stochK", "stochD", "cci", "mfi", "obv", "cmf", "williamsR",
+	"keltnerUpper", "keltnerLower", "ichimokuTenkan", "ichimokuKijun",
 	"stddev", "stdDev", "bbBasis", "bbUpper", "bbLower",
 	"macdLine", "macdSignal", "macdHist",
 	"highest", "lowest", "roc", "shift", "zscore", "zScore",
@@ -943,7 +980,7 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		}
 		return val{kind: valNull}, nil
 
-	case "sma", "ema", "rma", "wma", "rsi", "stddev", "stdDev", "bbBasis", "highest", "lowest", "roc", "zscore", "zScore":
+	case "sma", "ema", "rma", "wma", "dema", "tema", "hma", "vwma", "rsi", "stddev", "stdDev", "bbBasis", "highest", "lowest", "roc", "zscore", "zScore":
 		if len(args) < 2 {
 			return val{}, fmt.Errorf("%s(src, period) requires 2 arguments", name)
 		}
@@ -959,7 +996,7 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			return val{}, err
 		}
 		switch name {
-		case "wma", "highest", "lowest", "stddev", "stdDev", "zscore", "zScore":
+		case "wma", "hma", "vwma", "highest", "lowest", "stddev", "stdDev", "zscore", "zScore":
 			extraCost := (m.barCount * period) / 64
 			if extraCost < 1 {
 				extraCost = 1
@@ -978,6 +1015,14 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			res = RMA(src, period)
 		case "wma":
 			res = WMA(src, period)
+		case "dema":
+			res = DEMA(src, period)
+		case "tema":
+			res = TEMA(src, period)
+		case "hma":
+			res = HMA(src, period)
+		case "vwma":
+			res = VWMA(src, m.candles, period)
 		case "rsi":
 			res = RSI(src, period)
 		case "stddev", "stdDev":
@@ -992,6 +1037,117 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			res = ZScore(src, period)
 		}
 		return val{kind: valSeriesFloat, sf: res}, nil
+
+	case "supertrend":
+		period := 10
+		mult := 3.0
+		if len(args) >= 1 {
+			p, err := asScalarInt(args[0], 1, 500)
+			if err != nil {
+				return val{}, err
+			}
+			period = p
+		}
+		if len(args) >= 2 {
+			mv, err := asScalarFloat(args[1])
+			if err != nil || !isFinite(mv) || mv <= 0 {
+				return val{}, errors.New("supertrend multiplier must be positive")
+			}
+			mult = mv
+		}
+		if err := m.chargeAlloc(m.barCount * 16); err != nil {
+			return val{}, err
+		}
+		return val{kind: valSeriesFloat, sf: Supertrend(m.candles, period, mult)}, nil
+
+	case "adx", "stochK", "cci", "mfi", "cmf", "williamsR", "ichimokuTenkan", "ichimokuKijun":
+		defaultPeriod := 14
+		switch name {
+		case "cci", "cmf":
+			defaultPeriod = 20
+		case "ichimokuTenkan":
+			defaultPeriod = 9
+		case "ichimokuKijun":
+			defaultPeriod = 26
+		}
+		period := defaultPeriod
+		if len(args) >= 1 {
+			p, err := asScalarInt(args[0], 1, 500)
+			if err != nil {
+				return val{}, err
+			}
+			period = p
+		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		var res []float64
+		switch name {
+		case "adx":
+			res = ADX(m.candles, period)
+		case "stochK":
+			res = StochK(m.candles, period)
+		case "cci":
+			res = CCI(m.candles, period)
+		case "mfi":
+			res = MFI(m.candles, period)
+		case "cmf":
+			res = CMF(m.candles, period)
+		case "williamsR":
+			res = WilliamsR(m.candles, period)
+		case "ichimokuTenkan", "ichimokuKijun":
+			res = IchimokuMid(m.candles, period)
+		}
+		return val{kind: valSeriesFloat, sf: res}, nil
+
+	case "stochD":
+		kPeriod, dPeriod := 14, 3
+		if len(args) >= 1 {
+			p, err := asScalarInt(args[0], 1, 500)
+			if err != nil {
+				return val{}, err
+			}
+			kPeriod = p
+		}
+		if len(args) >= 2 {
+			p, err := asScalarInt(args[1], 1, 200)
+			if err != nil {
+				return val{}, err
+			}
+			dPeriod = p
+		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		return val{kind: valSeriesFloat, sf: StochD(m.candles, kPeriod, dPeriod)}, nil
+
+	case "obv":
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		return val{kind: valSeriesFloat, sf: OBV(m.candles)}, nil
+
+	case "keltnerUpper", "keltnerLower":
+		period := 20
+		mult := 2.0
+		if len(args) >= 1 {
+			p, err := asScalarInt(args[0], 1, 500)
+			if err != nil {
+				return val{}, err
+			}
+			period = p
+		}
+		if len(args) >= 2 {
+			mv, err := asScalarFloat(args[1])
+			if err != nil || !isFinite(mv) || mv <= 0 {
+				return val{}, errors.New("keltner multiplier must be positive")
+			}
+			mult = mv
+		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		return val{kind: valSeriesFloat, sf: KeltnerBand(m.candles, period, mult, name == "keltnerUpper")}, nil
 
 	case "atr":
 		period := 14

@@ -120,6 +120,7 @@ type TaskConstraints struct {
 	DailyLossCapUSD  float64 `json:"dailyLossCapUsd,omitempty"`
 	StopOnReversal   bool    `json:"stopOnReversal,omitempty"`
 	CooldownSec      int64   `json:"cooldownSec,omitempty"`
+	MacroBlackoutMin int     `json:"macroBlackoutMin,omitempty"`
 }
 
 // Task is the authoritative universal task unit across Mining, Trading, News, and Ops.

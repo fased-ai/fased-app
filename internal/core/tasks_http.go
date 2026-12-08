@@ -76,6 +76,13 @@ func (s *Store) tasksEngine() (*tasks.Engine, error) {
 		DataDir:      s.dir,
 		Now:          s.now,
 		IsKillActive: s.isGlobalKillActive,
+		IsMacroBlackout: func(_ context.Context, windowMin int) (bool, string) {
+			blocked, ev := marketdata.ActiveMacroBlackout(s.now().UTC(), windowMin)
+			if !blocked {
+				return false, ""
+			}
+			return true, fmt.Sprintf("%s (%s) at %s", ev.Title, ev.ShortLabel, time.Unix(ev.Time, 0).UTC().Format("15:04 UTC"))
+		},
 		DomainRunner: s.runTaskDomain,
 		AIGovernor:   s.runTaskAIGovernor,
 		NotifyHook:   s.dispatchTaskNotifications,

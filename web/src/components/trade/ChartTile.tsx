@@ -66,6 +66,8 @@ import {
   EXTRA_CHART_INTERVALS,
   fetchCandles,
   fetchCrossExchangeComposite,
+  fetchEconomicCalendar,
+  fetchEstimatedLiqMap,
   fetchFootprint,
   fetchLiquidations,
   fetchOptionsGEX,
@@ -95,6 +97,8 @@ import {
   type CrosshairSyncPoint,
   type CustomFeedSummary,
   type DrawingToolMode,
+  type EconomicCalendarEvent,
+  type EstimatedLiqMapSnapshot,
   type FootprintBar,
   type FootprintSeries,
   type Instrument,
@@ -335,6 +339,11 @@ export function ChartTile({
   );
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [compareCandles, setCompareCandles] = useState<Candle[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<EconomicCalendarEvent[]>(
+    [],
+  );
+  const [estimatedLiqMap, setEstimatedLiqMap] =
+    useState<EstimatedLiqMapSnapshot | null>(null);
 
   const showHeatmap = Boolean(tile.overlays?.heatmap);
   const showTPO = Boolean(tile.overlays?.tpo);
@@ -342,6 +351,8 @@ export function ChartTile({
   const showCompositePane = Boolean(tile.overlays?.compositePane);
   const showOiFundingPane = Boolean(tile.overlays?.oiFundingPane);
   const showCrossVenueOrders = tile.overlays?.crossVenueOrders !== false;
+  const showEconomicCalendar = Boolean(tile.overlays?.economicCalendar);
+  const showEstimatedLiqMap = Boolean(tile.overlays?.estimatedLiqMap);
   const volumeProfileMode: VolumeProfileMode =
     tile.overlays?.volumeProfile === "visible" ||
     tile.overlays?.volumeProfile === "session"
@@ -356,6 +367,8 @@ export function ChartTile({
     (showOiFundingPane ? 1 : 0) +
     (volumeProfileMode !== "off" ? 1 : 0) +
     (showOptionsGex ? 1 : 0) +
+    (showEconomicCalendar ? 1 : 0) +
+    (showEstimatedLiqMap ? 1 : 0) +
     (showEvents ? 1 : 0);
   const baseAsset = useMemo(
     () => baseAssetFromSymbol(tile.symbol),
@@ -1144,6 +1157,70 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !showEconomicCalendar ||
+      isFootprint ||
+      !effectiveActive
+    ) {
+      setCalendarEvents([]);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchEconomicCalendar(core, 14, controller.signal)
+      .then((snap) => {
+        if (mounted) setCalendarEvents(snap.events ?? []);
+      })
+      .catch(() => {
+        if (mounted) setCalendarEvents([]);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [
+    core.mode,
+    core.request,
+    showEconomicCalendar,
+    isFootprint,
+    effectiveActive,
+  ]);
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !showEstimatedLiqMap ||
+      isFootprint ||
+      !effectiveActive
+    ) {
+      setEstimatedLiqMap(null);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchEstimatedLiqMap(core, tile.venue, tile.symbol, controller.signal)
+      .then((snap) => {
+        if (mounted) setEstimatedLiqMap(snap);
+      })
+      .catch(() => {
+        if (mounted) setEstimatedLiqMap(null);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [
+    core.mode,
+    core.request,
+    showEstimatedLiqMap,
+    isFootprint,
+    effectiveActive,
+    tile.venue,
+    tile.symbol,
+  ]);
+
+  useEffect(() => {
     if (core.mode !== "ready") {
       setRecorder(null);
       return;
@@ -1345,7 +1422,9 @@ export function ChartTile({
       | "liquidations"
       | "compositePane"
       | "oiFundingPane"
-      | "optionsGex",
+      | "optionsGex"
+      | "economicCalendar"
+      | "estimatedLiqMap",
   ) {
     const cur = tile.overlays ?? {};
     onChangeTile({
@@ -1952,6 +2031,16 @@ export function ChartTile({
                           key: "optionsGex",
                           label: "Options GEX",
                           active: showOptionsGex,
+                        },
+                        {
+                          key: "economicCalendar",
+                          label: "Economic calendar",
+                          active: showEconomicCalendar,
+                        },
+                        {
+                          key: "estimatedLiqMap",
+                          label: "Est. Liq Map",
+                          active: showEstimatedLiqMap,
                         },
                       ] as const
                     ).map((item) => (
@@ -3054,6 +3143,8 @@ export function ChartTile({
               showOiFundingPane={showOiFundingPane}
               volumeProfileMode={volumeProfileMode}
               showOptionsGex={showOptionsGex}
+              calendarEvents={showEconomicCalendar ? calendarEvents : []}
+              estimatedLiqMap={showEstimatedLiqMap ? estimatedLiqMap : null}
               crosshairBus={crosshairBus}
               syncCrosshair={syncCrosshair}
               onSelectEventPin={(pin) => setSelectedPin(pin)}

@@ -55,24 +55,26 @@ type ReflectHook func(ctx context.Context, task Task, run TaskRun)
 
 // Config configures an authoritative Universal Task Engine instance.
 type Config struct {
-	DataDir      string
-	Now          func() time.Time
-	DomainRunner DomainRunner
-	AIGovernor   AIGovernor
-	NotifyHook   NotifyHook
-	ReflectHook  ReflectHook
-	IsKillActive func(ctx context.Context) bool
+	DataDir         string
+	Now             func() time.Time
+	DomainRunner    DomainRunner
+	AIGovernor      AIGovernor
+	NotifyHook      NotifyHook
+	ReflectHook     ReflectHook
+	IsKillActive    func(ctx context.Context) bool
+	IsMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
 }
 
 // Engine schedules, executes, chains, and monitors tasks across all Fased domains.
 type Engine struct {
-	store        *Store
-	now          func() time.Time
-	domainRunner DomainRunner
-	aiGovernor   AIGovernor
-	notifyHook   NotifyHook
-	reflectHook  ReflectHook
-	isKillActive func(ctx context.Context) bool
+	store           *Store
+	now             func() time.Time
+	domainRunner    DomainRunner
+	aiGovernor      AIGovernor
+	notifyHook      NotifyHook
+	reflectHook     ReflectHook
+	isKillActive    func(ctx context.Context) bool
+	isMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
 
 	killed atomic.Bool
 
@@ -140,20 +142,21 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	eng := &Engine{
-		store:        store,
-		now:          cfg.Now,
-		domainRunner: cfg.DomainRunner,
-		aiGovernor:   cfg.AIGovernor,
-		notifyHook:   cfg.NotifyHook,
-		reflectHook:  cfg.ReflectHook,
-		isKillActive: cfg.IsKillActive,
-		subs:         make(map[uint64]chan TaskEvent),
-		inFlight:     make(map[string]context.CancelFunc),
-		lastEmit:     make(map[string]time.Time),
-		reflecting:   make(map[string]bool),
-		baseCtx:      baseCtx,
-		baseCancel:   baseCancel,
-		wakeCh:       make(chan struct{}, 1),
+		store:           store,
+		now:             cfg.Now,
+		domainRunner:    cfg.DomainRunner,
+		aiGovernor:      cfg.AIGovernor,
+		notifyHook:      cfg.NotifyHook,
+		reflectHook:     cfg.ReflectHook,
+		isKillActive:    cfg.IsKillActive,
+		isMacroBlackout: cfg.IsMacroBlackout,
+		subs:            make(map[uint64]chan TaskEvent),
+		inFlight:        make(map[string]context.CancelFunc),
+		lastEmit:        make(map[string]time.Time),
+		reflecting:      make(map[string]bool),
+		baseCtx:         baseCtx,
+		baseCancel:      baseCancel,
+		wakeCh:          make(chan struct{}, 1),
 	}
 	eng.activeCacheDirty.Store(true)
 	store.SetMutationHook(func(deletedTaskID string) {
@@ -690,6 +693,47 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 
 	if input.TriggerSource == "" {
 		input.TriggerSource = "manual"
+	}
+
+	if t.GoalDomain == GoalTrading && t.Constraints.MacroBlackoutMin > 0 && e.isMacroBlackout != nil {
+		if blocked, detail := e.isMacroBlackout(ctx, t.Constraints.MacroBlackoutMin); blocked {
+			runID := randomHexID("run_")
+			nowSec := nowTime.Unix()
+			summary := "Macro risk gate skipped execution"
+			if strings.TrimSpace(detail) != "" {
+				summary = "Macro blackout active: " + strings.TrimSpace(detail)
+			}
+			run := TaskRun{
+				ID:              runID,
+				TaskID:          t.ID,
+				ParentRunID:     input.ParentRunID,
+				TriggerSource:   input.TriggerSource,
+				ExecMode:        t.ExecMode,
+				Status:          "skipped",
+				Tainted:         t.Tainted,
+				StartedAt:       nowSec,
+				FinishedAt:      nowSec,
+				DurationMs:      0,
+				OutcomeKind:     "neutral",
+				RevisionVersion: t.ActiveRevision,
+				ActionTaken:     "macro_risk_gate",
+				DecisionSummary: summary,
+			}
+			updatedTask, recErr := e.store.RecordRun(context.Background(), run, 0)
+			if recErr == nil {
+				e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
+			}
+			logEntry, _ := e.store.AppendLog(context.Background(), TaskLog{
+				TaskID:  t.ID,
+				RunID:   runID,
+				Seq:     1,
+				Level:   "warn",
+				Stage:   "risk_gate",
+				Message: summary,
+			})
+			e.publish(TaskEvent{Event: "task.log", TaskID: t.ID, Log: &logEntry})
+			return run, nil
+		}
 	}
 
 	runID := randomHexID("run_")

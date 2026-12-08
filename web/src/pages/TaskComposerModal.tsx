@@ -41,6 +41,7 @@ export type TaskComposerDraftSeed = {
   strategyId?: string;
   execMode?: ExecMode;
   approvalPolicy?: ApprovalPolicy;
+  macroBlackoutMin?: number;
 };
 
 type IntervalUnit = "sec" | "min" | "hr";
@@ -198,6 +199,13 @@ export function TaskComposerModal({
   const [stopOnReversal, setStopOnReversal] = useState(
     initialTask?.constraints?.stopOnReversal ?? true,
   );
+  const [macroBlackoutMin, setMacroBlackoutMin] = useState(
+    initialTask?.constraints?.macroBlackoutMin
+      ? String(initialTask.constraints.macroBlackoutMin)
+      : initialDraft?.macroBlackoutMin
+        ? String(initialDraft.macroBlackoutMin)
+        : "",
+  );
   const [activateNow, setActivateNow] = useState(false);
 
   const [children, setChildren] = useState<SwarmChildSpec[]>([
@@ -218,6 +226,7 @@ export function TaskComposerModal({
     initialDraft?.venue ||
     initialDraft?.symbol ||
     initialDraft?.scriptId ||
+    initialDraft?.macroBlackoutMin ||
     (initialTask &&
       (initialTask.executionBinding?.walletHandle ||
         initialTask.executionBinding?.venue ||
@@ -342,6 +351,14 @@ export function TaskComposerModal({
         ...(Number(maxRuns) > 0 ? { maxRuns: Number(maxRuns) } : {}),
         ...(Number(maxSpendUsd) > 0
           ? { maxSpendUsd: Number(maxSpendUsd) }
+          : {}),
+        ...(goalDomain === "trading" && Number(macroBlackoutMin) > 0
+          ? {
+              macroBlackoutMin: Math.min(
+                180,
+                Math.round(Number(macroBlackoutMin)),
+              ),
+            }
           : {}),
         stopOnReversal,
       };
@@ -816,6 +833,21 @@ export function TaskComposerModal({
                   />
                 </div>
               </label>
+
+              {goalDomain === "trading" && (
+                <label className="tsk-field">
+                  <span>{t("Macro blackout (min)")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    aria-label={t("Macro blackout (min)")}
+                    value={macroBlackoutMin}
+                    onChange={(e) => setMacroBlackoutMin(e.target.value)}
+                    placeholder="30"
+                  />
+                </label>
+              )}
             </div>
 
             {availableSkills.length > 0 && composerMode === "single" && (
