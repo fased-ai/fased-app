@@ -130,6 +130,38 @@ signal("long", bull);`,
 			SATBond:       SATBondMetadata{AmountSAT: 300, Status: StatusDeferredWEN},
 			CreatedAt:     nowUnix - 240,
 		},
+		{
+			ID:            "hub-vwap-sigma-bands",
+			Name:          "VWAP Sigma Volatility Bands",
+			Kind:          KindFasedScript,
+			Version:       "1.0.0",
+			AuthorName:    "Fased Indicators",
+			Description:   "Session VWAP with +/-1.5 sigma volatility envelopes verified by FasedScript AST.",
+			Category:      "indicator",
+			Verified4Gate: true,
+			Payload: `const period = input("period", 20, 10, 40, 5);
+const mult = input("mult", 1.5, 1.0, 2.5, 0.5);
+const basis = vwap();
+const dev = stddev(close, period);
+plot("VWAP Basis", basis, "accent", "overlay");
+plot("Upper Band", basis + mult * dev, "ok", "overlay");
+plot("Lower Band", basis - mult * dev, "danger", "overlay");`,
+			SATBond:   SATBondMetadata{AmountSAT: 150, Status: StatusDeferredWEN},
+			CreatedAt: nowUnix - 300,
+		},
+		{
+			ID:            "hub-hl-breakout-flow",
+			Name:          "Hyperliquid Breakout Workflow",
+			Kind:          KindTaskFlow,
+			Version:       "1.0.0",
+			AuthorName:    "Fased Quant",
+			Description:   "Hyperliquid breakout automation flow with market feed, condition gate, AI Governor, and 4-Gate reflection.",
+			Category:      "trading",
+			Verified4Gate: true,
+			Payload:       `{"name":"Hyperliquid Breakout Workflow","goalDomain":"trading","goalObjective":"Track Hyperliquid BTC 15m breakout triggers, run AI Governor risk review, and validate revisions via 4-Gate.","scheduleKind":"interval","intervalSec":300,"execMode":"hybrid","venue":"hyperliquid","symbol":"BTC","workflowGraph":{"version":1,"nodes":[{"id":"trigger","kind":"trigger","subtype":"interval","label":"5m Trigger","x":40,"y":60},{"id":"data","kind":"data","subtype":"market_candles","label":"HL BTC 15m","x":360,"y":60},{"id":"cond","kind":"condition","subtype":"threshold","label":"Breakout Signal","x":680,"y":60},{"id":"gov","kind":"ai_governor","subtype":"llm_eval","label":"AI Governor","x":1000,"y":60},{"id":"reflect","kind":"reflect","subtype":"reflect_4gate","label":"4-Gate Reflect","x":1320,"y":60}],"edges":[{"id":"e1","source":"trigger","target":"data","condition":"always"},{"id":"e2","source":"data","target":"cond","condition":"on_success"},{"id":"e3","source":"cond","target":"gov","condition":"on_signal"},{"id":"e4","source":"gov","target":"reflect","condition":"on_success"}],"viewport":{"x":0,"y":0,"zoom":1}}}`,
+			SATBond:       SATBondMetadata{AmountSAT: 400, Status: StatusDeferredWEN},
+			CreatedAt:     nowUnix - 360,
+		},
 	}
 	for i := range samples {
 		if existingIDs[samples[i].ID] {

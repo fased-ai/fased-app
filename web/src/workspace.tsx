@@ -156,6 +156,8 @@ function getRoute() {
     predictions: "news",
     lab: "trade/strategies",
     "lab/scripts": "trade/strategies",
+    indicators: "trade/indicators",
+    "lab/indicators": "trade/indicators",
     "lab/desk": "trade/desk",
     "lab/journal": "trade/journal",
     strategies: "trade/strategies",
@@ -176,7 +178,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(indicators|strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route

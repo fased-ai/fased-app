@@ -37,6 +37,10 @@ export type TaskComposerDraftSeed = {
   walletHandle?: string;
   venue?: string;
   symbol?: string;
+  scriptId?: string;
+  strategyId?: string;
+  execMode?: ExecMode;
+  approvalPolicy?: ApprovalPolicy;
 };
 
 type IntervalUnit = "sec" | "min" | "hr";
@@ -147,10 +151,10 @@ export function TaskComposerModal({
     ),
   );
   const [execMode, setExecMode] = useState<ExecMode>(
-    initialTask?.execMode ?? "hybrid",
+    initialTask?.execMode ?? initialDraft?.execMode ?? "hybrid",
   );
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>(
-    initialTask?.approvalPolicy ?? "semi_auto",
+    initialTask?.approvalPolicy ?? initialDraft?.approvalPolicy ?? "semi_auto",
   );
   const [personaId, setPersonaId] = useState(
     initialTask?.attachments?.personaId ?? initialDefaults.personaId,
@@ -161,9 +165,15 @@ export function TaskComposerModal({
   );
   const [strategyId, setStrategyId] = useState(
     initialTask?.attachments?.strategyId ??
+      initialDraft?.strategyId ??
       (initialTask ? "" : initialDefaults.strategyId),
   );
-  const [strategyTouched, setStrategyTouched] = useState(Boolean(initialTask));
+  const [scriptId, setScriptId] = useState(
+    initialTask?.attachments?.scriptId ?? initialDraft?.scriptId ?? "",
+  );
+  const [strategyTouched, setStrategyTouched] = useState(
+    Boolean(initialTask || initialDraft?.strategyId),
+  );
   const [walletHandle, setWalletHandle] = useState(
     initialTask?.executionBinding?.walletHandle ??
       initialDraft?.walletHandle ??
@@ -205,13 +215,17 @@ export function TaskComposerModal({
   const [error, setError] = useState("");
 
   const hasAdvancedValues = Boolean(
-    initialTask &&
-    (initialTask.executionBinding?.walletHandle ||
-      initialTask.executionBinding?.venue ||
-      initialTask.executionBinding?.symbol ||
-      initialTask.constraints?.maxRuns ||
-      initialTask.constraints?.maxSpendUsd ||
-      (initialTask.attachments?.skillIds?.length ?? 0) > 0),
+    initialDraft?.venue ||
+    initialDraft?.symbol ||
+    initialDraft?.scriptId ||
+    (initialTask &&
+      (initialTask.executionBinding?.walletHandle ||
+        initialTask.executionBinding?.venue ||
+        initialTask.executionBinding?.symbol ||
+        initialTask.attachments?.scriptId ||
+        initialTask.constraints?.maxRuns ||
+        initialTask.constraints?.maxSpendUsd ||
+        (initialTask.attachments?.skillIds?.length ?? 0) > 0)),
   );
 
   const availableSkills = (libraries?.skills ?? []).filter(
@@ -335,6 +349,7 @@ export function TaskComposerModal({
         ...(personaId ? { personaId } : {}),
         ...(skillIds.length ? { skillIds } : {}),
         ...(strategyId.trim() ? { strategyId: strategyId.trim() } : {}),
+        ...(scriptId.trim() ? { scriptId: scriptId.trim() } : {}),
       };
 
       if (isEdit && initialTask && onUpdateTask) {
@@ -766,6 +781,17 @@ export function TaskComposerModal({
                   value={symbol}
                   onChange={(e) => setSymbol(e.target.value)}
                   placeholder="BTC / SOL"
+                />
+              </label>
+
+              <label className="tsk-field">
+                <span>{t("Script ID")}</span>
+                <input
+                  type="text"
+                  aria-label={t("Script ID")}
+                  value={scriptId}
+                  onChange={(e) => setScriptId(e.target.value)}
+                  placeholder="ema-rsi-trend"
                 />
               </label>
 

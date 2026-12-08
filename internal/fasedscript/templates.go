@@ -94,7 +94,7 @@ const hist = macdHist(close, 12, 26, 9);
 
 plot("BB Upper", upper, "warn", "overlay");
 plot("BB Basis", basis, "muted", "overlay");
-plot("BB Lower", lower, "ok", "overlay");
+  plot("BB Lower", lower, "ok", "overlay");
 
 strategy({
   long: crossover(close, lower) && hist > shift(hist, 1),
@@ -103,6 +103,73 @@ strategy({
   takeProfitPct: 5.0,
   sizePct: 20
 });`,
+		},
+		{
+			ID:          "ind-ma-ribbon",
+			Name:        "Moving Average Ribbon",
+			Category:    "indicator",
+			Description: "Triple exponential ribbon (8 / 21 / 55) overlay for multi-timeframe trend structure.",
+			Source: `const fastLen = input("fastLen", 8, 4, 20, 4);
+const midLen = input("midLen", 21, 13, 34, 7);
+const slowLen = input("slowLen", 55, 34, 89, 13);
+
+const fastLine = ema(close, fastLen);
+const midLine = ema(close, midLen);
+const slowLine = ema(close, slowLen);
+
+plot("Fast Line", fastLine, "accent", "overlay");
+plot("Mid Line", midLine, "warn", "overlay");
+plot("Slow Line", slowLine, "muted", "overlay");`,
+		},
+		{
+			ID:          "ind-vwap-bands",
+			Name:        "VWAP Volatility Bands",
+			Category:    "indicator",
+			Description: "Session VWAP anchored with +/- rolling standard deviation volatility envelopes.",
+			Source: `const period = input("period", 20, 10, 40, 5);
+const mult = input("mult", 1.5, 1.0, 2.5, 0.5);
+
+const basis = vwap();
+const dev = stddev(close, period);
+const upper = basis + mult * dev;
+const lower = basis - mult * dev;
+
+plot("VWAP Basis", basis, "accent", "overlay");
+plot("Upper Band", upper, "ok", "overlay");
+plot("Lower Band", lower, "danger", "overlay");`,
+		},
+		{
+			ID:          "ind-rsi-regime",
+			Name:        "RSI Regime Oscillator",
+			Category:    "indicator",
+			Description: "Wilder RSI with smoothed signal line and extreme momentum shift markers.",
+			Source: `const rsiLen = input("rsiLen", 14, 7, 21, 7);
+const smoothLen = input("smoothLen", 6, 3, 12, 3);
+
+const r = rsi(close, rsiLen);
+const sig = ema(r, smoothLen);
+
+plot("RSI", r, "accent", "oscillator");
+plot("RSI Signal", sig, "warn", "oscillator");
+signal("long", crossover(r, 30));
+signal("short", crossunder(r, 70));`,
+		},
+		{
+			ID:          "ind-macd-momentum",
+			Name:        "MACD Momentum",
+			Category:    "indicator",
+			Description: "12/26/9 MACD line, signal line, and histogram momentum oscillator.",
+			Source: `const fast = input("fast", 12, 8, 16, 4);
+const slow = input("slow", 26, 20, 34, 4);
+const sig = input("sig", 9, 5, 13, 4);
+
+const line = macdLine(close, fast, slow, sig);
+const signalLine = macdSignal(close, fast, slow, sig);
+const hist = macdHist(close, fast, slow, sig);
+
+plot("MACD Line", line, "accent", "oscillator");
+plot("Signal Line", signalLine, "warn", "oscillator");
+plot("Histogram", hist, "ok", "oscillator");`,
 		},
 	}
 }

@@ -294,8 +294,8 @@ func (s *Store) runTaskTradingCore(ctx context.Context, task tasks.Task) (tasks.
 					ScriptID: rec.ID,
 					Source:   rec.Source,
 					Config: quantlab.BacktestConfig{
-						Venue:    nonEmpty(task.ExecutionBinding.Venue, "kraken"),
-						Symbol:   nonEmpty(task.ExecutionBinding.Symbol, "SOL/USD"),
+						Venue:    nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"),
+						Symbol:   nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
 						Interval: "15m",
 					},
 				})

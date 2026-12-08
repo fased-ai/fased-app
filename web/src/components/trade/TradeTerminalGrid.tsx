@@ -125,6 +125,7 @@ export function TradeTerminalGrid({
   onBotAction,
   onDeleteBot,
   onChangeComposerTab,
+  onOpenIndicators,
   onOpenStrategies,
   onCreateBot,
   onAccountChange,
@@ -214,6 +215,7 @@ export function TradeTerminalGrid({
   onBotAction: (id: string, action: "start" | "pause" | "stop") => void;
   onDeleteBot: (id: string) => void;
   onChangeComposerTab: (tab: ComposerTab) => void;
+  onOpenIndicators?: () => void;
   onOpenStrategies: () => void;
   onCreateBot: (req: {
     name: string;
@@ -452,6 +454,7 @@ export function TradeTerminalGrid({
                     onReverseVenuePosition={onReverseVenuePosition}
                     onCloseDeskPosition={onClosePosition}
                     onClearOverlays={() => onClearOverlays(tile)}
+                    onOpenIndicators={onOpenIndicators}
                     onOpenNewsEvent={onOpenNewsEvent}
                     onCreateTaskFromEvent={onCreateTaskFromEvent}
                   />
