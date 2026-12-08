@@ -64,6 +64,63 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByRole("button", { name: "Renko", exact: true }).click();
   await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("fixture");
 
+  // Searchable Hyperliquid catalog picker: verify Spot HYPE/USDC & kPEPE exact case, select kPEPE + 30m overflow interval.
+  await tile1.locator("button.trade-symbol-pill").click();
+  const marketPicker = tile1.getByTestId("market-picker-popover");
+  await expect(marketPicker).toBeVisible();
+  await expect(marketPicker).toContainText("HYPE/USDC");
+  await expect(marketPicker).toContainText("kPEPE");
+  await marketPicker.locator('button[data-symbol="kPEPE"]').click();
+  await expect(tile1.locator("button.trade-symbol-pill")).toHaveAttribute(
+    "data-symbol",
+    "kPEPE",
+  );
+  await tile1
+    .getByRole("button", { name: "More intervals", exact: true })
+    .click();
+  await tile1
+    .getByTestId("chart-intervals-menu-tile-1")
+    .getByRole("button", { name: "30m", exact: true })
+    .click();
+  await expect(
+    tile1.getByRole("button", { name: "More intervals", exact: true }),
+  ).toContainText("30m");
+
+  // Solana chart mode: switch to Solana via picker, toggle Price <-> MCap, verify pool picker lists Raydium/Orca.
+  await tile1.locator("button.trade-symbol-pill").click();
+  const solPicker = tile1.getByTestId("market-picker-popover");
+  await solPicker.getByRole("button", { name: "Solana", exact: true }).click();
+  await solPicker
+    .locator(
+      'button[data-symbol="So11111111111111111111111111111111111111112"]',
+    )
+    .click();
+  await expect(
+    tile1.getByRole("button", { name: "MCap", exact: true }),
+  ).toBeVisible();
+  await tile1.getByRole("button", { name: "MCap", exact: true }).click();
+  await expect(
+    tile1.getByRole("button", { name: "MCap", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  const poolBtn = tile1.getByTestId("chart-pool-btn-tile-1");
+  await expect(poolBtn).toBeVisible();
+  await poolBtn.click();
+  await expect(tile1.getByTestId("chart-pool-menu-tile-1")).toContainText(
+    "raydium",
+  );
+  await expect(tile1.getByTestId("chart-pool-menu-tile-1")).toContainText(
+    "orca",
+  );
+  await poolBtn.click();
+  await tile1.getByRole("button", { name: "Price", exact: true }).click();
+  await tile1.locator("button.trade-symbol-pill").click();
+  const backHl = tile1.getByTestId("market-picker-popover");
+  await backHl
+    .getByRole("button", { name: "Hyperliquid", exact: true })
+    .click();
+  await backHl.locator('button[data-symbol="BTC"]').click();
+  await tile1.getByRole("button", { name: "1h", exact: true }).click();
+
   // Place a horizontal line & clear drawings via Drawing tool popover.
   await tile1
     .getByRole("button", { name: "Drawing tool", exact: true })

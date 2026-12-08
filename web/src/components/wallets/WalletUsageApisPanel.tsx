@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
   CircleHelp,
+  Database,
+  KeyRound,
   Pause,
   Play,
   Plus,
@@ -10,6 +12,13 @@ import {
   Shield,
   Trash2,
 } from "../../icons";
+import {
+  DATA_PLUGINS_CHANGED_EVENT,
+  fetchDataPlugins,
+  testDataPlugin,
+  updateDataPlugin,
+  type DataPluginView,
+} from "../../data-plugins";
 import { Dialog } from "../shared";
 import {
   fetchHeliusAdminUsage,
@@ -28,6 +37,12 @@ const ENGINE_DEFS = [
   { key: "trade", label: "Trading" },
   { key: "watch", label: "Watchlist" },
   { key: "osint", label: "Investigate" },
+] as const;
+
+const BYOK_SOLANA_PROVIDER_IDS = [
+  "birdeye",
+  "coingecko_pro",
+  "mobula",
 ] as const;
 
 export function WalletUsageApisPanel({
@@ -57,6 +72,11 @@ export function WalletUsageApisPanel({
 
   const [busy, setBusy] = useState(false);
   const [heliusModalOpen, setHeliusModalOpen] = useState(false);
+  const [byokPlugins, setByokPlugins] = useState<DataPluginView[]>([]);
+  const [byokEditTarget, setByokEditTarget] = useState<DataPluginView | null>(
+    null,
+  );
+  const [byokKeyInput, setByokKeyInput] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -65,9 +85,10 @@ export function WalletUsageApisPanel({
     setHeliusLoading(true);
     try {
       const reqCore: CoreRequestOnly = { request: coreRequest };
-      const [hRes, qRes] = await Promise.allSettled([
+      const [hRes, qRes, pRes] = await Promise.allSettled([
         fetchHeliusAdminUsage(reqCore),
         listServiceQuotas(reqCore),
+        fetchDataPlugins(reqCore),
       ]);
       if (hRes.status === "fulfilled") setHeliusUsage(hRes.value);
       if (qRes.status === "fulfilled") {
@@ -82,6 +103,14 @@ export function WalletUsageApisPanel({
         }
         setEngineCaps(caps);
       }
+      if (pRes.status === "fulfilled") {
+        const list = pRes.value.plugins ?? [];
+        setByokPlugins(
+          BYOK_SOLANA_PROVIDER_IDS.map((id) =>
+            list.find((p) => p.id === id),
+          ).filter((p): p is DataPluginView => Boolean(p)),
+        );
+      }
     } finally {
       setHeliusLoading(false);
     }
@@ -89,7 +118,121 @@ export function WalletUsageApisPanel({
 
   useEffect(() => {
     void loadAll();
+    const onPluginsChanged = () => void loadAll();
+    window.addEventListener(DATA_PLUGINS_CHANGED_EVENT, onPluginsChanged);
+    return () =>
+      window.removeEventListener(DATA_PLUGINS_CHANGED_EVENT, onPluginsChanged);
   }, [loadAll]);
+
+  async function handleToggleByokProvider(p: DataPluginView) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = !p.enabled;
+      await updateDataPlugin(core, p.id, {
+        enabled: next,
+        dataFeedEnabled: next,
+      });
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Could not update provider"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestByokProvider(p: DataPluginView) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await testDataPlugin(core, p.id);
+      setByokPlugins((cur) => cur.map((x) => (x.id === p.id ? res : x)));
+      if (res.lastStatus === "ready") {
+        setNotice(`${p.name}: ${t("Ready")} (${res.lastLatencyMs ?? 0}ms)`);
+      } else {
+        setError(res.lastError || `${p.name}: ${t("Probe failed")}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Probe failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveByokKey(e: FormEvent) {
+    e.preventDefault();
+    if (!byokEditTarget) return;
+    const trimmed = byokKeyInput.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const targetId = byokEditTarget.id;
+    const targetName = byokEditTarget.name;
+    const run = async (stepUpToken?: string) => {
+      await updateDataPlugin(
+        core,
+        targetId,
+        { apiKey: trimmed, enabled: true, dataFeedEnabled: true },
+        stepUpToken,
+      );
+      setByokKeyInput("");
+      setByokEditTarget(null);
+      setNotice(`${targetName}: ${t("API key saved")}`);
+      await loadAll();
+    };
+    try {
+      if (runWithStepUp) {
+        await runWithStepUp("data-plugin", "*", run);
+      } else {
+        await run();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Could not save provider key"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClearByokKey() {
+    if (!byokEditTarget) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const targetId = byokEditTarget.id;
+    const targetName = byokEditTarget.name;
+    const run = async (stepUpToken?: string) => {
+      await updateDataPlugin(
+        core,
+        targetId,
+        { apiKey: "", enabled: false, dataFeedEnabled: false },
+        stepUpToken,
+      );
+      setByokKeyInput("");
+      setByokEditTarget(null);
+      setNotice(`${targetName}: ${t("API key cleared")}`);
+      await loadAll();
+    };
+    try {
+      if (runWithStepUp) {
+        await runWithStepUp("data-plugin", "*", run);
+      } else {
+        await run();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Could not clear provider key"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleSaveHeliusProject(e: FormEvent) {
     e.preventDefault();
@@ -575,6 +718,123 @@ export function WalletUsageApisPanel({
         </div>
       </div>
 
+      <div className="wt-wcard" data-testid="usage-byok-providers-card">
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <Database size={14} aria-hidden="true" />
+            <h3>{t("Chart Data Providers (BYOK)")}</h3>
+          </div>
+        </div>
+        <div className="wt-engine-quota-list">
+          <div className="wt-engine-quota-row wt-byok-row">
+            <strong>GeckoTerminal</strong>
+            <span className="f-mono wt-wmeta-note">{t("Default · Free")}</span>
+          </div>
+          {byokPlugins.map((p) => {
+            const statusText =
+              p.enabled && p.hasApiKey
+                ? t("Active")
+                : p.hasApiKey
+                  ? t("Configured")
+                  : t("Off");
+            return (
+              <div
+                key={p.id}
+                className="wt-engine-quota-row wt-byok-row"
+                data-testid={`byok-provider-${p.id}`}
+              >
+                <div className="wt-byok-meta">
+                  <strong>{p.name}</strong>
+                  <span className="f-mono wt-wmeta-note">
+                    {statusText}
+                    {p.maskedApiKey ? ` · ${p.maskedApiKey}` : ""}
+                    {p.lastStatus === "ready" && (p.lastLatencyMs ?? 0) > 0
+                      ? ` · ${p.lastLatencyMs}ms`
+                      : p.lastError
+                        ? ` · ${p.lastError}`
+                        : ""}
+                  </span>
+                </div>
+                <div className="wt-byok-actions">
+                  <button
+                    type="button"
+                    className={`trade-mini-btn ${p.enabled ? "is-selected" : ""}`}
+                    disabled={busy}
+                    onClick={() => void handleToggleByokProvider(p)}
+                  >
+                    {p.enabled ? t("Disable") : t("Enable")}
+                  </button>
+                  <button
+                    type="button"
+                    className="trade-mini-btn"
+                    disabled={busy || !p.hasApiKey}
+                    onClick={() => void handleTestByokProvider(p)}
+                  >
+                    {t("Test")}
+                  </button>
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={`${t("Configure")} ${p.name}`}
+                    data-tooltip={`${t("Configure")} ${p.name}`}
+                    onClick={() => {
+                      setByokEditTarget(p);
+                      setByokKeyInput("");
+                    }}
+                  >
+                    <KeyRound size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {byokEditTarget && (
+        <Dialog
+          title={byokEditTarget.name}
+          onClose={() => {
+            setByokEditTarget(null);
+            setByokKeyInput("");
+          }}
+        >
+          <form className="wt-wmodal-stack" onSubmit={handleSaveByokKey}>
+            <label className="wt-wfield">
+              <span>{t("API Key")}</span>
+              <input
+                type="password"
+                value={byokKeyInput}
+                onChange={(e) => setByokKeyInput(e.target.value)}
+                placeholder={byokEditTarget.maskedApiKey || t("Enter API key")}
+                autoComplete="off"
+                autoFocus
+                required
+              />
+            </label>
+            <div className="wt-wform-actions">
+              <button
+                type="submit"
+                className="wt-btn-rose-sm"
+                disabled={busy || !byokKeyInput.trim()}
+              >
+                {t("Save")}
+              </button>
+              {byokEditTarget.hasApiKey && (
+                <button
+                  type="button"
+                  className="trade-danger-btn"
+                  disabled={busy}
+                  onClick={() => void handleClearByokKey()}
+                >
+                  {t("Clear Key")}
+                </button>
+              )}
+            </div>
+          </form>
+        </Dialog>
+      )}
+
       <div className="wt-wcard">
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
@@ -586,6 +846,29 @@ export function WalletUsageApisPanel({
           core={core}
           category="data_api"
           serviceIds={["helius", "evm_rpc"]}
+          compact
+          t={t}
+        />
+      </div>
+
+      <div className="wt-wcard">
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <Activity size={14} aria-hidden="true" />
+            <h3>{t("Chart & Market API Quotas")}</h3>
+          </div>
+        </div>
+        <ServiceQuotasSection
+          core={core}
+          category="data_api"
+          serviceIds={[
+            "geckoterminal",
+            "dexscreener",
+            "birdeye",
+            "coingecko_pro",
+            "mobula",
+            "jupiter",
+          ]}
           compact
           t={t}
         />

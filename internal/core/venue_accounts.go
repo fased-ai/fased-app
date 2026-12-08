@@ -2141,7 +2141,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				writeCustodyError(w, err)
 				return
 			}
-			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
+			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, errGlobalKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
 				writeError(w, 403, err.Error())
 				return
 			}
@@ -2176,7 +2176,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				writeCustodyError(w, err)
 				return
 			}
-			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
+			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, errGlobalKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
 				writeError(w, 403, err.Error())
 				return
 			}

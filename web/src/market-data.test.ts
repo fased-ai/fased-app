@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHART_INTERVALS,
   computeFibLevels,
   defaultTradeWorkspaceConfig,
   DOM_SUPPORTED_VENUES,
   ensureTilesForLayout,
   formatCompactVolume,
   formatMarketPrice,
+  isActiveTradeVenue,
   layoutTileCount,
   parseTradeWorkspaceConfig,
   symbolOverlayKey,
@@ -90,5 +92,73 @@ describe("market-data workspace config and helpers", () => {
     expect(DOM_SUPPORTED_VENUES.has("solana")).toBe(false);
     expect(DOM_SUPPORTED_VENUES.has("kraken")).toBe(false);
     expect(TAPE_SUPPORTED_VENUES.has("kraken")).toBe(true);
+  });
+
+  it("seeds only active venues, exposes all 14 intervals, preserves base58 mint case, and round-trips Phase 1B tile fields", () => {
+    const def = defaultTradeWorkspaceConfig();
+    const expanded = ensureTilesForLayout(def.tiles, "2x2");
+    for (const tile of expanded) {
+      expect(isActiveTradeVenue(tile.venue)).toBe(true);
+    }
+    expect(CHART_INTERVALS).toEqual([
+      "10s",
+      "1m",
+      "3m",
+      "5m",
+      "10m",
+      "15m",
+      "30m",
+      "1h",
+      "2h",
+      "4h",
+      "8h",
+      "12h",
+      "1d",
+      "1w",
+    ]);
+
+    const mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+    expect(symbolOverlayKey("solana", mint)).toBe(`solana:${mint}`);
+    expect(symbolOverlayKey("hyperliquid", "kPEPE")).toBe("hyperliquid:KPEPE");
+
+    const roundTrip = parseTradeWorkspaceConfig(
+      JSON.stringify({
+        version: 1,
+        layout: "1x2",
+        tiles: [
+          {
+            id: "tile-1",
+            venue: "hyperliquid",
+            symbol: "HYPE/USDC",
+            coinId: "@107",
+            label: "HYPE/USDC",
+            interval: "30m",
+            style: "standard",
+          },
+          {
+            id: "tile-2",
+            venue: "solana",
+            symbol: mint,
+            label: "BONK",
+            pool: "8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj",
+            priceMode: "mcap",
+            provider: "birdeye",
+            showSwapMarkers: false,
+            interval: "1w",
+            style: "standard",
+          },
+        ],
+      }),
+    );
+    expect(roundTrip.tiles[0].coinId).toBe("@107");
+    expect(roundTrip.tiles[0].interval).toBe("30m");
+    expect(roundTrip.tiles[1].symbol).toBe(mint);
+    expect(roundTrip.tiles[1].pool).toBe(
+      "8sLbNZoA1cfnvMJLPfp98ZLAnFSYCFApfJKMbiXNLwxj",
+    );
+    expect(roundTrip.tiles[1].priceMode).toBe("mcap");
+    expect(roundTrip.tiles[1].provider).toBe("birdeye");
+    expect(roundTrip.tiles[1].showSwapMarkers).toBe(false);
+    expect(roundTrip.tiles[1].interval).toBe("1w");
   });
 });

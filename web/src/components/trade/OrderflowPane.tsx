@@ -5,7 +5,6 @@ import { RefreshCw } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
   baseAssetFromSymbol,
-  CHART_VENUES,
   DOM_SUPPORTED_VENUES,
   fetchCohorts,
   fetchCrossExchangeComposite,
@@ -17,6 +16,7 @@ import {
   fetchTrades,
   formatCompactVolume,
   formatMarketPrice,
+  isActiveTradeVenue,
   TAPE_SUPPORTED_VENUES,
   venueDisplayName,
   type CohortSnapshot,
@@ -96,11 +96,7 @@ export function OrderflowPane({
     return () => window.clearTimeout(timer);
   }, [cikDraft, cik]);
 
-  const candleVenue = CHART_VENUES.includes(
-    venue as (typeof CHART_VENUES)[number],
-  )
-    ? venue
-    : "hyperliquid";
+  const candleVenue = isActiveTradeVenue(venue) ? venue : "hyperliquid";
 
   const baseAsset = useMemo(() => baseAssetFromSymbol(symbol), [symbol]);
   const tabs: { id: OrderflowTab; label: string }[] = [

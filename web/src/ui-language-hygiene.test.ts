@@ -140,6 +140,7 @@ describe("UI translation catalog hygiene", () => {
       "components/news/NewsReaderPane.tsx",
       "components/trade/BotAgentWidget.tsx",
       "components/trade/ChartTile.tsx",
+      "components/trade/MarketPickerPopover.tsx",
       "components/trade/OrderExecutionWidget.tsx",
       "components/trade/OrderflowPane.tsx",
       "components/trade/FootprintCanvas.tsx",

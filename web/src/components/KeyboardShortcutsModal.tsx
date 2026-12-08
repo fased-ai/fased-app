@@ -48,6 +48,11 @@ const WORKSPACE_SHORTCUTS: Record<
     { label: "Focus market search", keys: ["/"] },
     { label: "Flip layout", keys: ["F"] },
     { label: "Refresh market", keys: ["R"] },
+    { label: "Select Buy side", keys: ["B"] },
+    { label: "Select Sell side", keys: ["S"] },
+    { label: "Toggle Price / MCap (Solana)", keys: ["M"] },
+    { label: "Switch chart interval", keys: ["1–6"] },
+    { label: "Close dialog or popover", keys: ["Esc"] },
   ],
   news: [
     { label: "Focus news search", keys: ["/"] },

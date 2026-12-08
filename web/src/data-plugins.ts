@@ -1,6 +1,4 @@
-import type { AgentV2CoreClient } from "./agents-v2";
-
-type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
+import { stepUpHeaders, type CoreRequestOnly } from "./auth-passkeys";
 
 export type PluginCategory = "exchanges" | "news" | "predictions" | "rpcs";
 
@@ -84,11 +82,14 @@ export async function updateDataPlugin(
   core: CoreRequestOnly,
   id: string,
   patch: DataPluginPatch,
+  stepUpToken?: string,
 ): Promise<DataPluginView> {
   const updated = await core.request<DataPluginView>(
     `data-plugins/${encodeURIComponent(id)}`,
     "PUT",
     patch,
+    undefined,
+    stepUpHeaders(stepUpToken),
   );
   notifyDataPluginsChanged();
   return updated;

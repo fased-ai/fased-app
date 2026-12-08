@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Shield } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD } from "../../quantlab-desk";
-import type { Interval } from "../../market-data";
+import type { Instrument, Interval } from "../../market-data";
 import {
+  BASE58_MINT_RE,
   SOLANA_COMMON_TOKENS,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
@@ -118,6 +119,7 @@ export function OrderExecutionWidget({
   venue,
   symbol,
   interval,
+  activeInstrument = null,
   trade,
   accounts = [],
   busy = false,
@@ -131,8 +133,10 @@ export function OrderExecutionWidget({
   initialSolanaMint = "",
   prefillPrice = null,
   prefillSide = null,
+  qtyInputRef,
   onAccountChange,
   onManageWallets,
+  onSelectSolanaChartToken,
   onClearJupiterQuote,
   onSubmitTrade,
   onQuoteJupiterSwap,
@@ -142,6 +146,7 @@ export function OrderExecutionWidget({
   venue: string;
   symbol: string;
   interval: Interval;
+  activeInstrument?: Instrument | null;
   trade: TradeSnapshot | null;
   accounts?: TradeAccountOption[];
   busy?: boolean;
@@ -155,9 +160,10 @@ export function OrderExecutionWidget({
   initialSolanaMint?: string;
   prefillPrice?: { price: number; side?: TradeSide; nonce: number } | null;
   prefillSide?: { side: TradeSide; nonce: number } | null;
+  qtyInputRef?: React.RefObject<HTMLInputElement | null>;
   onAccountChange?: (id: string) => void;
   onManageWallets?: () => void;
-  jupiterQuote?: JupiterSwapQuoteResponse | null;
+  onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onClearJupiterQuote?: () => void;
   onSubmitTrade: (req: TradeOrderRequest) => void;
   onQuoteJupiterSwap?: (
@@ -276,13 +282,37 @@ export function OrderExecutionWidget({
     selectedAccount?.kind === "solana" ||
     selectedAccount?.kind === "hardware";
   const normVenue = venue.toLowerCase();
+  const isHlSpot =
+    normVenue === "hyperliquid" && Boolean(activeInstrument?.isSpot);
+  const onlyIsolated = Boolean(activeInstrument?.onlyIsolated);
+  const effectiveMaxLeverage = (() => {
+    const acctMax = selectedVenueAccount?.policy.maxLeverage || 0;
+    const instMax = activeInstrument?.maxLeverage || 0;
+    if (acctMax > 0 && instMax > 0) return Math.min(acctMax, instMax);
+    return acctMax || instMax || 50;
+  })();
   const isPerpVenue =
     !isSolanaWallet &&
     execMode === "live" &&
     !selectedVenueAccount?.policy.spotOnly &&
+    !isHlSpot &&
     normVenue === "hyperliquid";
   const isLiveVenue =
     !isSolanaWallet && execMode === "live" && normVenue === "hyperliquid";
+  const spotLiveBlocked = isLiveVenue && isHlSpot;
+
+  useEffect(() => {
+    if (onlyIsolated && marginMode !== "isolated") {
+      setMarginMode("isolated");
+    }
+  }, [marginMode, onlyIsolated]);
+
+  useEffect(() => {
+    const curLev = Number.parseInt(leverage, 10);
+    if (Number.isFinite(curLev) && curLev > effectiveMaxLeverage) {
+      setLeverage(String(effectiveMaxLeverage));
+    }
+  }, [effectiveMaxLeverage, leverage]);
 
   useEffect(() => {
     if (initialSolanaMint && initialSolanaMint.length >= 32) {
@@ -294,7 +324,20 @@ export function OrderExecutionWidget({
       setSwapOutMint(initialSolanaMint);
       return;
     }
-    const base = symbol.toUpperCase().replace(/[-/]?USD[TC]?$|[-/]?PERP$/i, "");
+    const cleanSym = symbol.trim();
+    if (BASE58_MINT_RE.test(cleanSym)) {
+      const quoteMint =
+        cleanSym === SOLANA_COMMON_TOKENS[1].mint
+          ? SOLANA_COMMON_TOKENS[0].mint
+          : SOLANA_COMMON_TOKENS[1].mint;
+      setSwapInMint(quoteMint);
+      setSwapOutMint(cleanSym);
+      onClearJupiterQuote?.();
+      return;
+    }
+    const base = cleanSym
+      .toUpperCase()
+      .replace(/[-/]?USD[TC]?$|[-/]?PERP$/i, "");
     const matched = SOLANA_COMMON_TOKENS.find((tok) => tok.symbol === base);
     if (!matched) {
       onClearJupiterQuote?.();
@@ -525,6 +568,7 @@ export function OrderExecutionWidget({
                 initialOutputMint={swapOutMint}
                 busy={busy || Boolean(trade?.killSwitchActive)}
                 compact
+                onOutputMintChange={onSelectSolanaChartToken}
                 onFetchQuote={async (req) => {
                   if (!onQuoteJupiterSwap) return null;
                   const r = await onQuoteJupiterSwap(req);
@@ -610,6 +654,7 @@ export function OrderExecutionWidget({
               </div>
               <div className="wt-amount-input-row">
                 <input
+                  ref={qtyInputRef}
                   aria-label={t("Quantity")}
                   type="number"
                   step="any"
@@ -771,6 +816,7 @@ export function OrderExecutionWidget({
                         type="button"
                         className={`trade-mini-btn ${marginMode === "cross" ? "is-selected" : ""}`}
                         aria-pressed={marginMode === "cross"}
+                        disabled={onlyIsolated}
                         onClick={() => setMarginMode("cross")}
                       >
                         {t("Cross")}
@@ -786,7 +832,7 @@ export function OrderExecutionWidget({
                         aria-label={t("Leverage")}
                         type="number"
                         min="1"
-                        max={selectedVenueAccount?.policy.maxLeverage || 50}
+                        max={effectiveMaxLeverage}
                         value={leverage}
                         onChange={(e) => setLeverage(e.target.value)}
                       />
@@ -811,7 +857,9 @@ export function OrderExecutionWidget({
                 {isPerpVenue && (
                   <div className="wt-amount-top">
                     <div className="wt-chip-group">
-                      {LEVERAGE_PRESETS.map((lv) => (
+                      {LEVERAGE_PRESETS.filter(
+                        (lv) => lv <= effectiveMaxLeverage,
+                      ).map((lv) => (
                         <button
                           key={lv}
                           type="button"
@@ -873,6 +921,11 @@ export function OrderExecutionWidget({
       </div>
 
       <div className="trd-composer-foot">
+        {spotLiveBlocked && (
+          <p className="subtle">
+            {t("Spot signing coming next; use Paper mode")}
+          </p>
+        )}
         {error && <p className="trade-pane-error">{error}</p>}
         {notice && <p className="wt-notice-ok">{notice}</p>}
         {!isSolanaWallet && (
@@ -881,6 +934,7 @@ export function OrderExecutionWidget({
             className="wt-btn-rose"
             disabled={
               busy ||
+              spotLiveBlocked ||
               Boolean(trade?.killSwitchActive) ||
               Boolean(selectedVenueAccount?.policy.frozen)
             }

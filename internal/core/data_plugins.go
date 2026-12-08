@@ -1304,7 +1304,55 @@ func (s *Store) TestDataPlugin(ctx context.Context, id string) (DataPluginView, 
 				req.Header.Set("Content-Type", "application/json")
 			}
 		} else {
-			req, reqErr = http.NewRequestWithContext(probeCtx, http.MethodGet, rec.Endpoint, nil)
+			ep := rec.Endpoint
+			var extraHeaders map[string]string
+			if apiKey != "" {
+				if parsed, pErr := url.Parse(ep); pErr == nil {
+					host := strings.ToLower(parsed.Hostname())
+					pathEmpty := parsed.Path == "" || parsed.Path == "/"
+					switch rec.ID {
+					case "birdeye":
+						if host == "public-api.birdeye.so" {
+							if pathEmpty {
+								parsed.Path = "/defi/price"
+								parsed.RawQuery = "address=So11111111111111111111111111111111111111112"
+								ep = parsed.String()
+							}
+							extraHeaders = map[string]string{
+								"X-API-KEY": apiKey,
+								"x-chain":   "solana",
+							}
+						}
+					case "coingecko_pro":
+						if host == "pro-api.coingecko.com" {
+							if pathEmpty {
+								parsed.Path = "/api/v3/ping"
+								ep = parsed.String()
+							}
+							extraHeaders = map[string]string{
+								"x-cg-pro-api-key": apiKey,
+							}
+						}
+					case "mobula":
+						if host == "api.mobula.io" {
+							if pathEmpty {
+								parsed.Path = "/api/1/market/data"
+								parsed.RawQuery = "blockchain=solana&asset=So11111111111111111111111111111111111111112"
+								ep = parsed.String()
+							}
+							extraHeaders = map[string]string{
+								"Authorization": apiKey,
+							}
+						}
+					}
+				}
+			}
+			req, reqErr = http.NewRequestWithContext(probeCtx, http.MethodGet, ep, nil)
+			if reqErr == nil {
+				for hk, hv := range extraHeaders {
+					req.Header.Set(hk, hv)
+				}
+			}
 		}
 		if reqErr != nil {
 			status = "error"

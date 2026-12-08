@@ -8,16 +8,21 @@ import {
   CHART_INTERVALS,
   fetchCustomFeeds,
   fetchWatchlists,
+  formatMarketPrice,
   ingestCustomCandles,
   isActiveTradeVenue,
+  matchInstrumentSymbol,
   saveWatchlist,
   venueDisplayName,
   type CustomFeedSummary,
+  type Instrument,
   type Interval,
   type Venue,
   type Watchlist,
   type WatchlistItem,
 } from "../../market-data";
+import { BASE58_MINT_RE } from "../../wallets";
+import { shortAddress } from "../wallets/wallet-helpers";
 
 const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
   { id: "all", label: "All" },
@@ -29,11 +34,13 @@ export function WatchlistPanel({
   activeVenue,
   activeSymbol,
   enabledVenues,
+  hlInstruments = [],
   onSelectItem,
 }: {
   activeVenue: string;
   activeSymbol: string;
   enabledVenues?: string[];
+  hlInstruments?: Instrument[];
   onSelectItem: (item: WatchlistItem) => void;
 }) {
   const filteredEnabled = (enabledVenues ?? []).filter(
@@ -104,8 +111,25 @@ export function WatchlistPanel({
 
   async function addItem(e: React.FormEvent) {
     e.preventDefault();
-    const sym = symbol.trim().toUpperCase();
-    if (!sym || saving) return;
+    const rawSym = symbol.trim();
+    if (!rawSym || saving) return;
+    let sym = rawSym;
+    if (venue === "solana") {
+      sym = rawSym;
+    } else if (venue === "hyperliquid") {
+      const matched = hlInstruments.find(
+        (it) =>
+          it.symbol.toLowerCase() === rawSym.toLowerCase() ||
+          (it.coinId && it.coinId.toLowerCase() === rawSym.toLowerCase()),
+      );
+      sym = matched
+        ? matched.symbol
+        : /^k[A-Za-z0-9]+$/.test(rawSym)
+          ? `k${rawSym.slice(1).toUpperCase()}`
+          : rawSym.toUpperCase();
+    } else {
+      sym = rawSym.toUpperCase();
+    }
     setSaving(true);
     setError("");
     try {
@@ -249,7 +273,24 @@ export function WatchlistPanel({
       <ul className="trd-watchlist-items">
         {visibleItems.map((item) => {
           const isActive =
-            item.venue === activeVenue && item.symbol === activeSymbol;
+            item.venue === activeVenue &&
+            matchInstrumentSymbol(item.venue, item.symbol, activeSymbol);
+          const hlMatch =
+            item.venue === "hyperliquid"
+              ? hlInstruments.find((it) =>
+                  matchInstrumentSymbol(
+                    "hyperliquid",
+                    it.symbol,
+                    item.symbol,
+                    it.coinId,
+                  ),
+                )
+              : undefined;
+          const displayLabel =
+            item.label ||
+            (item.venue === "solana" && BASE58_MINT_RE.test(item.symbol)
+              ? shortAddress(item.symbol)
+              : item.symbol);
           return (
             <li
               key={`${item.venue}:${item.symbol}`}
@@ -258,17 +299,32 @@ export function WatchlistPanel({
               <button
                 type="button"
                 className="trade-watchlist-pick"
+                data-symbol={item.symbol}
                 onClick={() => onSelectItem(item)}
               >
-                <strong>{item.symbol}</strong>
+                <strong>{displayLabel}</strong>
                 <span>
                   {venueDisplayName(item.venue)} · {item.interval || "1h"}
+                  {hlMatch && (hlMatch.markPrice ?? 0) > 0 ? (
+                    <>
+                      {" · "}
+                      <span className="mono">
+                        {formatMarketPrice(hlMatch.markPrice!)}
+                      </span>{" "}
+                      <span
+                        className={`mono ${(hlMatch.change24hPct ?? 0) >= 0 ? "wt-pos" : "wt-neg"}`}
+                      >
+                        {(hlMatch.change24hPct ?? 0) >= 0 ? "+" : ""}
+                        {(hlMatch.change24hPct ?? 0).toFixed(1)}%
+                      </span>
+                    </>
+                  ) : null}
                 </span>
               </button>
               <button
                 type="button"
                 className="icon-button trd-watch-del"
-                aria-label={`${t("Remove")} ${item.symbol}`}
+                aria-label={`${t("Remove")} ${displayLabel}`}
                 onClick={() => void removeItem(item)}
               >
                 <Trash2 size={13} aria-hidden="true" />

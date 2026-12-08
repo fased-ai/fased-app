@@ -63,6 +63,8 @@ export function PositionsWidget({
   onApproveTicket,
   onRejectTicket,
   onClosePosition,
+  onCloseVenuePosition,
+  onReverseVenuePosition,
   onBotAction,
   onDeleteBot,
   onOpenBotComposer,
@@ -100,6 +102,8 @@ export function PositionsWidget({
   onApproveTicket: (id: string) => void;
   onRejectTicket: (id: string) => void;
   onClosePosition: (id: string) => void;
+  onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onBotAction?: (id: string, action: "start" | "pause" | "stop") => void;
   onDeleteBot?: (id: string) => void;
   onOpenBotComposer?: () => void;
@@ -107,6 +111,9 @@ export function PositionsWidget({
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<DockTab>("positions");
+  const [reverseConfirmSym, setReverseConfirmSym] = useState<string | null>(
+    null,
+  );
 
   const pendingTickets = (desk?.tickets ?? []).filter(
     (tk) => tk.status === "PENDING_PM",
@@ -272,15 +279,61 @@ export function PositionsWidget({
                 <span className="trade-source-pill">
                   {venueDisplayName(vp.venue)}
                 </span>{" "}
-                {`${vp.symbol} ${t(vp.side === "long" ? "Buy" : "Sell")} · ${vp.quantity} @ ${formatPrice(vp.entryPrice)}${vp.leverage ? ` · ${vp.leverage}x` : ""}`}
+                {`${vp.symbol} ${t(vp.side === "long" ? "Buy" : "Sell")} · ${vp.quantity} @ ${formatPrice(vp.entryPrice)}`}
+                {(vp.markPrice ?? 0) > 0
+                  ? ` · ${t("Mark")} ${formatPrice(vp.markPrice!)}`
+                  : ""}
+                {(vp.liquidationPrice ?? 0) > 0
+                  ? ` · ${t("Liq")} ${formatPrice(vp.liquidationPrice!)}`
+                  : ""}
+                {vp.leverage ? ` · ${vp.leverage}x` : ""}
+                {vp.marginMode
+                  ? ` ${vp.marginMode === "isolated" ? t("iso") : t("cross")}`
+                  : ""}
               </span>
-              <span
-                className={
-                  vp.unrealizedPnl >= 0 ? "wt-pos mono" : "wt-neg mono"
-                }
-              >
-                {formatCurrencyUSD(vp.unrealizedPnl)}
-              </span>
+              <div className="trade-desk-actions">
+                <span
+                  className={
+                    vp.unrealizedPnl >= 0 ? "wt-pos mono" : "wt-neg mono"
+                  }
+                >
+                  {formatCurrencyUSD(vp.unrealizedPnl)}
+                </span>
+                {onReverseVenuePosition && (
+                  <button
+                    type="button"
+                    className={`trade-mini-btn ${
+                      reverseConfirmSym === vp.symbol ? "is-selected" : ""
+                    }`}
+                    disabled={tradeBusy}
+                    onClick={() => {
+                      if (reverseConfirmSym === vp.symbol) {
+                        setReverseConfirmSym(null);
+                        void onReverseVenuePosition(vp);
+                      } else {
+                        setReverseConfirmSym(vp.symbol);
+                      }
+                    }}
+                  >
+                    {reverseConfirmSym === vp.symbol
+                      ? t("Confirm")
+                      : t("Reverse")}
+                  </button>
+                )}
+                {onCloseVenuePosition && (
+                  <button
+                    type="button"
+                    className="trade-danger-btn"
+                    disabled={tradeBusy}
+                    onClick={() => {
+                      setReverseConfirmSym(null);
+                      void onCloseVenuePosition(vp);
+                    }}
+                  >
+                    {t("Close")}
+                  </button>
+                )}
+              </div>
             </div>
           ))}
           {openPositions.length === 0 &&
