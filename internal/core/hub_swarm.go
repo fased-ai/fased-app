@@ -18,6 +18,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/cloud"
 	"github.com/fased-ai/fased-app/internal/desk"
+	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
@@ -225,6 +226,43 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		pkg, expErr := h.store.exportTaskAsHubPackage(r.Context(), req.TaskID, req.AuthorName, req.Description, req.Version, req.PriceMonthlyUSD, req.PriceMonthlyFCOD)
 		if expErr != nil {
 			writeError(w, 400, expErr.Error())
+			return true
+		}
+		if req.PublishRemote {
+			if err := h.store.publishHubPackageRemote(r.Context(), pkg); err != nil {
+				writeError(w, 502, fmt.Sprintf("saved locally but remote publish failed: %v", err))
+				return true
+			}
+		}
+		writeJSON(w, 200, pkg)
+		return true
+
+	case "/api/v1/hub/export-script":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			return true
+		}
+		var req struct {
+			ScriptID      string `json:"scriptId"`
+			AuthorName    string `json:"authorName,omitempty"`
+			Description   string `json:"description,omitempty"`
+			Version       string `json:"version,omitempty"`
+			Category      string `json:"category,omitempty"`
+			PublishRemote bool   `json:"publishRemote,omitempty"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return true
+		}
+		pkg, expErr := h.store.exportScriptAsHubPackage(r.Context(), req.ScriptID, req.AuthorName, req.Description, req.Version, req.Category)
+		if expErr != nil {
+			code := 400
+			if errors.Is(expErr, os.ErrNotExist) {
+				code = 404
+			}
+			writeError(w, code, expErr.Error())
 			return true
 		}
 		if req.PublishRemote {
@@ -584,7 +622,8 @@ func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, 
 		if _, err := ql.SaveScript(ctx, quantlab.ScriptInput{
 			ID:          pkg.ID,
 			Name:        pkg.Name,
-			Description: fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version),
+			Category:    pkg.Category,
+			Description: nonEmpty(pkg.Description, fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version)),
 			Source:      pkg.Payload,
 		}); err != nil {
 			return "", "", err
@@ -936,6 +975,105 @@ func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, 
 		Verified4Gate:    pkg.Verified4Gate,
 		Payload:          pkg.Payload,
 		SignatureHex:     pkg.SignatureHex,
+	})
+}
+
+func (s *Store) exportScriptAsHubPackage(ctx context.Context, scriptID, authorName, description, version, category string) (hub.Package, error) {
+	scriptID = strings.TrimSpace(scriptID)
+	if scriptID == "" {
+		return hub.Package{}, errors.New("scriptId required")
+	}
+	ql, err := s.quantLabService()
+	if err != nil {
+		return hub.Package{}, err
+	}
+	rec, found, err := ql.GetScript(ctx, scriptID)
+	if err != nil {
+		return hub.Package{}, err
+	}
+	if !found {
+		return hub.Package{}, os.ErrNotExist
+	}
+	if _, err := fasedscript.Compile(rec.Source); err != nil {
+		return hub.Package{}, fmt.Errorf("invalid FasedScript source: %w", err)
+	}
+	verified4Gate := false
+	if runs, rErr := ql.ListRuns(ctx, 25); rErr == nil {
+		for _, r := range runs {
+			if r.ScriptID == rec.ID && r.PromotionReady {
+				verified4Gate = true
+				break
+			}
+		}
+	}
+	cat := nonEmpty(strings.ToLower(strings.TrimSpace(category)), strings.ToLower(strings.TrimSpace(rec.Category)))
+	if cat == "" {
+		cat = "trend"
+	}
+	var cleanSlug strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(rec.ID) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			cleanSlug.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && cleanSlug.Len() > 0 {
+			cleanSlug.WriteByte('-')
+			lastDash = true
+		}
+		if cleanSlug.Len() >= 56 {
+			break
+		}
+	}
+	slug := strings.Trim(cleanSlug.String(), "-")
+	prefix := "strat-"
+	if cat == "indicator" {
+		prefix = "ind-"
+	}
+	pkgID := slug
+	if !strings.HasPrefix(pkgID, "ind-") && !strings.HasPrefix(pkgID, "strat-") {
+		pkgID = prefix + pkgID
+	}
+	if len(pkgID) > 64 {
+		pkgID = strings.TrimRight(pkgID[:64], "-")
+	}
+	if len(pkgID) < 3 {
+		pkgID = prefix + "script"
+	}
+	ver := nonEmpty(strings.TrimSpace(version), "1.0.0")
+	priv, err := s.localHubAuthorKey()
+	if err != nil {
+		return hub.Package{}, err
+	}
+	pkg := hub.Package{
+		ID:            pkgID,
+		Name:          rec.Name,
+		Kind:          hub.KindFasedScript,
+		Version:       ver,
+		AuthorName:    nonEmpty(strings.TrimSpace(authorName), "Local Creator"),
+		Description:   nonEmpty(strings.TrimSpace(description), rec.Description),
+		Category:      cat,
+		Verified4Gate: verified4Gate,
+		Payload:       rec.Source,
+	}
+	if err := hub.SignPackage(priv, &pkg); err != nil {
+		return hub.Package{}, err
+	}
+	rt, err := s.ensureStage6Runtime()
+	if err != nil {
+		return hub.Package{}, err
+	}
+	return rt.hub.Publish(ctx, hub.PublishRequest{
+		ID:              pkg.ID,
+		Name:            pkg.Name,
+		Kind:            pkg.Kind,
+		Version:         pkg.Version,
+		AuthorPubKeyHex: pkg.AuthorPubKeyHex,
+		AuthorName:      pkg.AuthorName,
+		Description:     pkg.Description,
+		Category:        pkg.Category,
+		Verified4Gate:   pkg.Verified4Gate,
+		Payload:         pkg.Payload,
+		SignatureHex:    pkg.SignatureHex,
 	})
 }
 

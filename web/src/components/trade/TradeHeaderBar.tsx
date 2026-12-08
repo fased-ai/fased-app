@@ -3,7 +3,7 @@ import { Crosshair, Newspaper, Pause, Play, Shield } from "../../icons";
 import type { TradeLayoutMode } from "../../market-data";
 
 export type TradeSubTab =
-  "terminal" | "strategies" | "pools" | "desk" | "journal";
+  "terminal" | "indicators" | "strategies" | "pools" | "desk" | "journal";
 
 const LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
   { id: "1x1", label: "1×1" },
@@ -17,6 +17,7 @@ const SUB_TABS: readonly {
   testId: string;
 }[] = [
   { id: "terminal", label: "Terminal", testId: "trade-tab-terminal" },
+  { id: "indicators", label: "Indicators", testId: "trade-tab-indicators" },
   { id: "strategies", label: "Strategies", testId: "lab-tab-scripts" },
   { id: "pools", label: "Pools", testId: "trade-tab-pools" },
   { id: "desk", label: "Desk", testId: "lab-tab-desk" },
@@ -24,6 +25,7 @@ const SUB_TABS: readonly {
 ];
 
 export function subTabFromRoute(route: string): TradeSubTab {
+  if (route === "trade/indicators") return "indicators";
   if (route === "trade/strategies") return "strategies";
   if (route === "trade/pools") return "pools";
   if (route === "trade/desk") return "desk";
@@ -32,6 +34,7 @@ export function subTabFromRoute(route: string): TradeSubTab {
 }
 
 export function routeForSubTab(tab: TradeSubTab): string {
+  if (tab === "indicators") return "trade/indicators";
   if (tab === "strategies") return "trade/strategies";
   if (tab === "pools") return "trade/pools";
   if (tab === "desk") return "trade/desk";

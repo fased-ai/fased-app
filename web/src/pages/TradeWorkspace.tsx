@@ -115,6 +115,7 @@ import {
   type ComposerTab,
 } from "../components/trade/TradeTerminalGrid";
 import type { ChartLineModifyRequest } from "../components/trade/FasedChartAdapter";
+import { TradeIndicatorsTab } from "../components/trade/TradeIndicatorsTab";
 import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
 import { SolanaDeFiPanel } from "../components/trade/SolanaDeFiPanel";
 import { TradeDeskTab } from "../components/trade/TradeDeskTab";
@@ -1995,6 +1996,7 @@ export function TradeWorkspace() {
             onBotAction={(bId, act) => void handleBotAction(bId, act)}
             onDeleteBot={(bId) => void handleDeleteBot(bId)}
             onChangeComposerTab={setComposerTab}
+            onOpenIndicators={() => navigate("trade/indicators")}
             onOpenStrategies={() => navigate("trade/strategies")}
             onCreateBot={(req) => void handleCreateBot(req)}
             onAccountChange={(nextId) => setSelectedAccountId(nextId)}
@@ -2020,6 +2022,16 @@ export function TradeWorkspace() {
           />
         )}
 
+        {subTab === "indicators" && (
+          <TradeIndicatorsTab
+            defaultVenue={activeTile?.venue ?? "hyperliquid"}
+            defaultSymbol={activeTile?.symbol ?? "BTC"}
+            defaultInterval={activeTile?.interval ?? "1h"}
+            onScriptsChanged={setLabScripts}
+            onPlotOnChart={handlePlotStrategyOnChart}
+          />
+        )}
+
         {subTab === "strategies" && (
           <TradeStrategiesTab
             defaultVenue={activeTile?.venue ?? "hyperliquid"}
@@ -2028,6 +2040,7 @@ export function TradeWorkspace() {
             onScriptsChanged={setLabScripts}
             onPlotOnChart={handlePlotStrategyOnChart}
             onOpenTasksTrigger={() => navigate("tasks")}
+            onOpenTasks={() => navigate("tasks")}
           />
         )}
 

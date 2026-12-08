@@ -23,6 +23,7 @@ import {
   type ScriptPlotSeries,
   type ScriptSignalMarker,
 } from "../../quantlab-desk";
+import { isIndicatorScript } from "../../hub-library";
 import {
   baseAssetFromSymbol,
   CANDLE_STYLES,
@@ -165,6 +166,7 @@ export function ChartTile({
   onReverseVenuePosition,
   onCloseDeskPosition,
   onClearOverlays,
+  onOpenIndicators,
   onOpenNewsEvent,
   onCreateTaskFromEvent,
 }: {
@@ -203,6 +205,7 @@ export function ChartTile({
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onCloseDeskPosition?: (id: string) => void;
   onClearOverlays?: () => void;
+  onOpenIndicators?: () => void;
   onOpenNewsEvent?: (eventId: string) => void;
   onCreateTaskFromEvent?: (ev: IntelEvent) => void;
 }) {
@@ -1566,19 +1569,58 @@ export function ChartTile({
                   >
                     {t("None")}
                   </button>
-                  {labScripts.map((sc) => (
+                  {labScripts.some((sc) => !isIndicatorScript(sc)) && (
+                    <span className="trade-menu-section-label">
+                      {t("Strategies")}
+                    </span>
+                  )}
+                  {labScripts
+                    .filter((sc) => !isIndicatorScript(sc))
+                    .map((sc) => (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        className={tile.scriptId === sc.id ? "is-selected" : ""}
+                        onClick={() => {
+                          onChangeTile({ ...tile, scriptId: sc.id });
+                          setOpenMenu(null);
+                        }}
+                      >
+                        {sc.name}
+                      </button>
+                    ))}
+                  {labScripts.some((sc) => isIndicatorScript(sc)) && (
+                    <span className="trade-menu-section-label">
+                      {t("Indicators")}
+                    </span>
+                  )}
+                  {labScripts
+                    .filter((sc) => isIndicatorScript(sc))
+                    .map((sc) => (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        className={tile.scriptId === sc.id ? "is-selected" : ""}
+                        onClick={() => {
+                          onChangeTile({ ...tile, scriptId: sc.id });
+                          setOpenMenu(null);
+                        }}
+                      >
+                        {sc.name}
+                      </button>
+                    ))}
+                  {onOpenIndicators && (
                     <button
-                      key={sc.id}
                       type="button"
-                      className={tile.scriptId === sc.id ? "is-selected" : ""}
+                      className="trade-menu-footer-link"
                       onClick={() => {
-                        onChangeTile({ ...tile, scriptId: sc.id });
                         setOpenMenu(null);
+                        onOpenIndicators();
                       }}
                     >
-                      {sc.name}
+                      {t("Indicators")}
                     </button>
-                  ))}
+                  )}
                 </div>
               )}
             </div>

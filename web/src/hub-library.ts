@@ -1,0 +1,300 @@
+import type { LabScript } from "./quantlab-desk";
+import { slugifyScriptId } from "./quantlab-desk";
+import type { TaskComposerDraftSeed } from "./pages/TaskComposerModal";
+
+export type CoreRequester = {
+  request: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+};
+
+export type HubSATBond = {
+  amountSat: number;
+  status: string;
+};
+
+export type HubPackage = {
+  id: string;
+  name: string;
+  kind:
+    | "fasedscript"
+    | "task_flow"
+    | "watchlist_pack"
+    | "desk_blueprint"
+    | "skill"
+    | "wen_curve"
+    | string;
+  version: string;
+  authorPubKeyHex: string;
+  authorName?: string;
+  description?: string;
+  category?: string;
+  priceMonthlyUsd?: number;
+  priceMonthlyFcod?: number;
+  platformFeePct?: number;
+  verified4Gate?: boolean;
+  payload: string;
+  payloadSha256: string;
+  signatureHex: string;
+  satBond?: HubSATBond;
+  verified: boolean;
+  installed: boolean;
+  deployedTarget?: string;
+  deployedSummary?: string;
+  createdAt: number;
+};
+
+export type HubListView = {
+  wenHeld: boolean;
+  satStatus: string;
+  packages: HubPackage[];
+  fixtureMode: boolean;
+};
+
+export type HubSyncResult = {
+  endpoint: string;
+  mode: string;
+  total: number;
+  synced: number;
+  skipped: number;
+  rejected: number;
+  packages: HubPackage[];
+};
+
+export type ScriptBundleV1 = {
+  schema: "fased-script/1";
+  id: string;
+  name: string;
+  category: string;
+  description?: string;
+  source: string;
+};
+
+export function listHubPackages(core: CoreRequester): Promise<HubListView> {
+  return core.request<HubListView>("hub/packages");
+}
+
+export function syncHubCatalog(core: CoreRequester): Promise<HubSyncResult> {
+  return core.request<HubSyncResult>("hub/sync", "POST", {});
+}
+
+export function installHubPackage(
+  core: CoreRequester,
+  id: string,
+): Promise<HubPackage> {
+  return core.request<HubPackage>("hub/install", "POST", { id });
+}
+
+export function exportScriptToHub(
+  core: CoreRequester,
+  input: {
+    scriptId: string;
+    authorName?: string;
+    description?: string;
+    version?: string;
+    category?: string;
+    publishRemote?: boolean;
+  },
+): Promise<HubPackage> {
+  return core.request<HubPackage>("hub/export-script", "POST", input);
+}
+
+export function exportTaskToHub(
+  core: CoreRequester,
+  input: {
+    taskId: string;
+    authorName?: string;
+    description?: string;
+    version?: string;
+    publishRemote?: boolean;
+  },
+): Promise<HubPackage> {
+  return core.request<HubPackage>("hub/export-task", "POST", input);
+}
+
+export function isIndicatorScript(
+  script: Pick<LabScript, "category">,
+): boolean {
+  return (script.category || "").trim().toLowerCase() === "indicator";
+}
+
+export function isIndicatorHubPackage(
+  pkg: Pick<HubPackage, "kind" | "category" | "payload">,
+): boolean {
+  if (pkg.kind !== "fasedscript") return false;
+  if ((pkg.category || "").trim().toLowerCase() === "indicator") return true;
+  return (
+    /\bplot\s*\(/.test(pkg.payload) && !/\bstrategy\s*\(/.test(pkg.payload)
+  );
+}
+
+export function isStrategyHubPackage(
+  pkg: Pick<HubPackage, "kind" | "category" | "payload">,
+): boolean {
+  if (pkg.kind === "task_flow") return true;
+  if (pkg.kind === "fasedscript") {
+    return !isIndicatorHubPackage(pkg);
+  }
+  return false;
+}
+
+export function serializeScriptBundle(script: {
+  id: string;
+  name: string;
+  category: string;
+  description?: string;
+  source: string;
+}): string {
+  const bundle: ScriptBundleV1 = {
+    schema: "fased-script/1",
+    id: slugifyScriptId(script.id || script.name),
+    name: script.name.trim() || "Custom Script",
+    category: (script.category || "indicator").trim().toLowerCase(),
+    ...(script.description?.trim()
+      ? { description: script.description.trim() }
+      : {}),
+    source: script.source,
+  };
+  return JSON.stringify(bundle, null, 2);
+}
+
+export function parseScriptBundle(raw: string): {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  source: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error("Script JSON bundle is empty");
+  }
+  if (trimmed.length > 64 * 1024) {
+    throw new Error("Script JSON bundle exceeds 64 KiB limit");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error("Invalid JSON bundle format");
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Script JSON bundle must be an object");
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (
+    obj.schema !== undefined &&
+    typeof obj.schema === "string" &&
+    obj.schema !== "fased-script/1"
+  ) {
+    throw new Error(`Unsupported script bundle schema: ${obj.schema}`);
+  }
+  const source = typeof obj.source === "string" ? obj.source.trim() : "";
+  if (!source) {
+    throw new Error("Script JSON bundle requires non-empty source");
+  }
+  const name =
+    typeof obj.name === "string" && obj.name.trim()
+      ? obj.name.trim().slice(0, 120)
+      : "Imported Script";
+  const rawId =
+    typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : name;
+  const category =
+    typeof obj.category === "string" && obj.category.trim()
+      ? obj.category.trim().toLowerCase().slice(0, 32)
+      : /\bstrategy\s*\(/.test(source)
+        ? "trend"
+        : "indicator";
+  const description =
+    typeof obj.description === "string"
+      ? obj.description.trim().slice(0, 240)
+      : "";
+  return {
+    id: slugifyScriptId(rawId),
+    name,
+    category,
+    description,
+    source,
+  };
+}
+
+export function buildPlotPolyline(
+  values: (number | null)[],
+  width: number,
+  height: number,
+): string {
+  const valid: { idx: number; val: number }[] = [];
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    valid.push({ idx: i, val: v });
+    if (v < minVal) minVal = v;
+    if (v > maxVal) maxVal = v;
+  }
+  if (valid.length === 0 || values.length === 0) return "";
+  if (valid.length === 1) {
+    const y = height / 2;
+    return `0,${y.toFixed(1)} ${width.toFixed(1)},${y.toFixed(1)}`;
+  }
+  const spanX = Math.max(1, values.length - 1);
+  const spanY = maxVal - minVal;
+  const padY = 4;
+  const usableH = Math.max(2, height - padY * 2);
+  return valid
+    .map(({ idx, val }) => {
+      const x = (idx / spanX) * width;
+      const y =
+        spanY === 0 ? height / 2 : padY + ((maxVal - val) / spanY) * usableH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+}
+
+export function intervalToSeconds(interval: string): number {
+  switch (interval.trim().toLowerCase()) {
+    case "1m":
+      return 60;
+    case "5m":
+      return 300;
+    case "15m":
+      return 900;
+    case "30m":
+      return 1800;
+    case "1h":
+      return 3600;
+    case "4h":
+      return 14400;
+    case "1d":
+      return 86400;
+    default:
+      return 900;
+  }
+}
+
+export function buildStrategyTaskDraft(args: {
+  scriptId: string;
+  scriptName: string;
+  venue: string;
+  symbol: string;
+  interval: string;
+  description?: string;
+}): TaskComposerDraftSeed {
+  const cleanName = args.scriptName.trim() || args.scriptId;
+  const cleanSym = args.symbol.trim().toUpperCase() || "BTC";
+  const cleanVenue = args.venue.trim().toLowerCase() || "hyperliquid";
+  return {
+    name: `${cleanName} · ${cleanSym}`.slice(0, 64),
+    goalDomain: "trading",
+    goalObjective:
+      args.description?.trim() ||
+      `Run ${cleanName} (${args.scriptId}) on ${cleanVenue} ${cleanSym} ${args.interval} with bounded risk checks.`,
+    scheduleKind: "interval",
+    intervalSec: intervalToSeconds(args.interval),
+    venue: cleanVenue,
+    symbol: cleanSym,
+    scriptId: args.scriptId,
+    strategyId: args.scriptId,
+    execMode: "hybrid",
+    approvalPolicy: "semi_auto",
+  };
+}

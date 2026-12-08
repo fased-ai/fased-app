@@ -109,3 +109,59 @@ func TestStage6HubSwarmCoreRoutesWSAndMCP(t *testing.T) {
 		t.Fatalf("readMCPResource(fased://swarm/status) failed: %v", err)
 	}
 }
+
+func TestHubExportScriptAndInstallIndicatorAndTaskFlow(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t)
+	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	srv.Store.providerFixture = true
+	token := claimFixture(t, srv.Store)
+	h := srv.HTTP.Handler.(*HTTPHandler)
+
+	// 1. Export built-in indicator ind-ma-ribbon to Community Hub (signed + AST verified).
+	expResp := stage4Req(h, "POST", srv.URL, "/api/v1/hub/export-script", `{"scriptId":"ind-ma-ribbon","authorName":"Chart Quant","version":"1.0.0"}`, token, srv.URL, csrfToken(token))
+	if expResp.Code != 200 {
+		t.Fatalf("POST /api/v1/hub/export-script failed (%d): %s", expResp.Code, expResp.Body.String())
+	}
+	var exported hub.Package
+	if err := json.Unmarshal(expResp.Body.Bytes(), &exported); err != nil {
+		t.Fatalf("decode exported pkg: %v", err)
+	}
+	if !exported.Verified || exported.Category != "indicator" || exported.ID != "ind-ma-ribbon" || exported.SignatureHex == "" {
+		t.Fatalf("unexpected exported package: %+v", exported)
+	}
+
+	// Nonexistent script returns 404.
+	missingResp := stage4Req(h, "POST", srv.URL, "/api/v1/hub/export-script", `{"scriptId":"does-not-exist"}`, token, srv.URL, csrfToken(token))
+	if missingResp.Code != 404 {
+		t.Fatalf("expected 404 for nonexistent scriptId, got %d: %s", missingResp.Code, missingResp.Body.String())
+	}
+
+	// 2. Install seeded indicator hub-vwap-sigma-bands and verify category == "indicator" in quantlab.
+	instInd := stage4Req(h, "POST", srv.URL, "/api/v1/hub/install", `{"id":"hub-vwap-sigma-bands"}`, token, srv.URL, csrfToken(token))
+	if instInd.Code != 200 {
+		t.Fatalf("POST /api/v1/hub/install hub-vwap-sigma-bands failed (%d): %s", instInd.Code, instInd.Body.String())
+	}
+	ql, err := srv.Store.quantLabService()
+	if err != nil {
+		t.Fatalf("quantLabService: %v", err)
+	}
+	rec, found, err := ql.GetScript(t.Context(), "hub-vwap-sigma-bands")
+	if err != nil || !found || rec.Category != "indicator" {
+		t.Fatalf("expected installed indicator with category=indicator: found=%v rec=%+v err=%v", found, rec, err)
+	}
+
+	// 3. Install seeded strategy task flow hub-hl-breakout-flow and verify draft task created in Tasks engine.
+	instFlow := stage4Req(h, "POST", srv.URL, "/api/v1/hub/install", `{"id":"hub-hl-breakout-flow"}`, token, srv.URL, csrfToken(token))
+	if instFlow.Code != 200 || !strings.Contains(instFlow.Body.String(), `"deployedTarget":"tasks"`) {
+		t.Fatalf("POST /api/v1/hub/install hub-hl-breakout-flow failed (%d): %s", instFlow.Code, instFlow.Body.String())
+	}
+	tasksResp := stage4Req(h, "GET", srv.URL, "/api/v1/tasks", "", token, "", "")
+	if tasksResp.Code != 200 || !strings.Contains(tasksResp.Body.String(), "Hyperliquid Breakout Workflow") {
+		t.Fatalf("expected Hyperliquid Breakout Workflow in GET /api/v1/tasks (%d): %s", tasksResp.Code, tasksResp.Body.String())
+	}
+}

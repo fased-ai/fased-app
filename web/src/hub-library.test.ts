@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildPlotPolyline,
+  buildStrategyTaskDraft,
+  intervalToSeconds,
+  isIndicatorHubPackage,
+  isIndicatorScript,
+  isStrategyHubPackage,
+  parseScriptBundle,
+  serializeScriptBundle,
+} from "./hub-library";
+
+describe("hub-library helpers", () => {
+  it("classifies indicator vs strategy scripts and Hub packages cleanly", () => {
+    expect(isIndicatorScript({ category: "indicator" })).toBe(true);
+    expect(isIndicatorScript({ category: "trend" })).toBe(false);
+
+    const indPkg = {
+      kind: "fasedscript",
+      category: "indicator",
+      payload: 'plot("Basis", vwap(), "accent", "overlay");',
+    };
+    const plotOnlyPkg = {
+      kind: "fasedscript",
+      category: "custom",
+      payload: 'const a = ema(close, 8); plot("A", a, "accent", "overlay");',
+    };
+    const stratPkg = {
+      kind: "fasedscript",
+      category: "trend",
+      payload:
+        "const f = ema(close, 8); strategy({ long: crossover(f, close) });",
+    };
+    const flowPkg = {
+      kind: "task_flow",
+      category: "trading",
+      payload: '{"name":"Flow"}',
+    };
+
+    expect(isIndicatorHubPackage(indPkg)).toBe(true);
+    expect(isStrategyHubPackage(indPkg)).toBe(false);
+
+    expect(isIndicatorHubPackage(plotOnlyPkg)).toBe(true);
+    expect(isStrategyHubPackage(plotOnlyPkg)).toBe(false);
+
+    expect(isIndicatorHubPackage(stratPkg)).toBe(false);
+    expect(isStrategyHubPackage(stratPkg)).toBe(true);
+
+    expect(isIndicatorHubPackage(flowPkg)).toBe(false);
+    expect(isStrategyHubPackage(flowPkg)).toBe(true);
+  });
+
+  it("round-trips serialized script JSON bundles and rejects malformed inputs", () => {
+    const raw = serializeScriptBundle({
+      id: "My Custom Indicator",
+      name: "VWAP Ribbon",
+      category: "indicator",
+      description: "Band check",
+      source: 'plot("V", vwap(), "accent", "overlay");',
+    });
+    const parsed = parseScriptBundle(raw);
+    expect(parsed).toEqual({
+      id: "my-custom-indicator",
+      name: "VWAP Ribbon",
+      category: "indicator",
+      description: "Band check",
+      source: 'plot("V", vwap(), "accent", "overlay");',
+    });
+
+    expect(() => parseScriptBundle("")).toThrow(/empty/i);
+    expect(() => parseScriptBundle("not-json")).toThrow(/Invalid JSON/i);
+    expect(() =>
+      parseScriptBundle(JSON.stringify({ schema: "unknown/2", source: "x" })),
+    ).toThrow(/Unsupported/);
+    expect(() =>
+      parseScriptBundle(JSON.stringify({ name: "No source", source: "   " })),
+    ).toThrow(/non-empty source/i);
+    expect(() => parseScriptBundle("a".repeat(65 * 1024))).toThrow(/64 KiB/i);
+  });
+
+  it("renders SVG polylines across nulls and flat series", () => {
+    expect(buildPlotPolyline([], 200, 60)).toBe("");
+    expect(buildPlotPolyline([null, null], 200, 60)).toBe("");
+    expect(buildPlotPolyline([null, 42], 200, 60)).toBe("0,30.0 200.0,30.0");
+    expect(buildPlotPolyline([10, 10, 10], 200, 60)).toBe(
+      "0.0,30.0 100.0,30.0 200.0,30.0",
+    );
+    const poly = buildPlotPolyline([null, 10, 20], 200, 60);
+    expect(poly.split(" ").length).toBe(2);
+    expect(poly).toContain("100.0,56.0");
+    expect(poly).toContain("200.0,4.0");
+  });
+
+  it("builds Tasks workflow drafts bound to FasedScript IDs", () => {
+    expect(intervalToSeconds("15m")).toBe(900);
+    expect(intervalToSeconds("4h")).toBe(14400);
+    const draft = buildStrategyTaskDraft({
+      scriptId: "ema-rsi-trend",
+      scriptName: "EMA + RSI Momentum",
+      venue: "hyperliquid",
+      symbol: "btc",
+      interval: "1h",
+    });
+    expect(draft).toMatchObject({
+      name: "EMA + RSI Momentum · BTC",
+      goalDomain: "trading",
+      scheduleKind: "interval",
+      intervalSec: 3600,
+      venue: "hyperliquid",
+      symbol: "BTC",
+      scriptId: "ema-rsi-trend",
+      strategyId: "ema-rsi-trend",
+      execMode: "hybrid",
+      approvalPolicy: "semi_auto",
+    });
+  });
+});

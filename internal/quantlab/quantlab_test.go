@@ -91,8 +91,8 @@ func TestServiceScriptCRUDValidationReproducibilityAndPersistence(t *testing.T) 
 	}
 
 	scripts, err := svc.ListScripts(t.Context())
-	if err != nil || len(scripts) != 4 {
-		t.Fatalf("expected 4 seeded built-in scripts, got %d err=%v", len(scripts), err)
+	if err != nil || len(scripts) != len(fasedscript.Templates()) {
+		t.Fatalf("expected %d seeded built-in scripts, got %d err=%v", len(fasedscript.Templates()), len(scripts), err)
 	}
 
 	// Refuse overwriting or deleting built-in template.

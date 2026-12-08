@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview widget & Dark/Light WCAG AA", async ({
   page,
@@ -191,6 +191,77 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
       .getByRole("button", { name: "Indicator script", exact: true }),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
+  // 4. PR 2C: Indicators Library (#trade/indicators) -> AST evaluate -> Save -> Publish to Hub -> Install -> Plot on chart.
+  await page.getByTestId("trade-tab-indicators").click();
+  await expect(
+    page.getByRole("button", { name: "Moving Average Ribbon", exact: true }),
+  ).toBeVisible();
+  await page.getByTestId("ind-evaluate-btn").click();
+  await expect(page.getByTestId("ind-preview-svg").first()).toBeVisible();
+
+  await page.getByLabel("Script ID", { exact: true }).fill("ui-custom-vwap");
+  await page.getByLabel("Name", { exact: true }).fill("UI Custom VWAP");
+  await page
+    .getByRole("button", { name: "Save indicator", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "UI Custom VWAP", exact: true }),
+  ).toBeVisible();
+
+  await page.getByTestId("ind-publish-hub-btn").click();
+  await expect(page.getByRole("status")).toContainText("Published to Hub");
+
+  await page.getByTestId("ind-mode-hub").click();
+  await expect(
+    page.getByRole("button", {
+      name: "VWAP Sigma Volatility Bands",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "UI Custom VWAP", exact: true }),
+  ).toBeVisible();
+  await page
+    .locator(".trd-list-row", { hasText: "VWAP Sigma Volatility Bands" })
+    .getByRole("button", { name: "Install", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", {
+      name: "VWAP Sigma Volatility Bands",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.getByTestId("ind-plot-chart-btn").click();
+  await expect(page).toHaveURL(/#trade$/);
+  await expect(
+    page
+      .getByTestId("chart-tile-tile-1")
+      .getByRole("button", { name: "Indicator script", exact: true }),
+  ).toHaveAttribute("data-script-id", "hub-vwap-sigma-bands");
+
+  // 5. PR 2C: Strategies Hub & Tasks workflow bridge (#trade/strategies -> Hub -> Automate in Tasks -> #tasks composer prefill).
+  await page.getByTestId("lab-tab-scripts").click();
+  await page.getByTestId("strat-mode-hub").click();
+  await expect(
+    page.getByRole("button", { name: "Momentum RSI Filter", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Hyperliquid Breakout Workflow",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await page.getByTestId("strat-mode-library").click();
+  await page
+    .getByRole("button", { name: "EMA + RSI Momentum", exact: true })
+    .click();
+  await page.getByTestId("strat-automate-task-btn").click();
+  await expect(page).toHaveURL(/#tasks$/);
+  await expect(
+    page.getByRole("dialog").getByLabel("Script ID", { exact: true }),
+  ).toHaveValue("ema-rsi-trend");
+  await page.keyboard.press("Escape");
+
   await page.goto(`${url}/#overview`);
   await expect(page.getByTestId("overview-desk-widget")).toContainText("paper");
 
@@ -207,6 +278,7 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     await page.goto(`${url}/#lab`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     for (const tabTestId of [
+      "trade-tab-indicators",
       "lab-tab-scripts",
       "lab-tab-desk",
       "lab-tab-journal",

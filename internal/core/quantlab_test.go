@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/fasedscript"
 )
 
 func TestQuantLabHTTPAndMCPIntegration(t *testing.T) {
@@ -22,7 +24,7 @@ func TestQuantLabHTTPAndMCPIntegration(t *testing.T) {
 		t.Fatalf("expected 401 unauthenticated /api/v1/lab/scripts, got %d", unauth.StatusCode)
 	}
 
-	// List 4 seeded templates cleanly.
+	// List seeded templates cleanly.
 	listResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/lab/scripts", "", token, "", "", "application/json")
 	if listResp.StatusCode != http.StatusOK {
 		listResp.Body.Close()
@@ -33,8 +35,8 @@ func TestQuantLabHTTPAndMCPIntegration(t *testing.T) {
 	}
 	_ = json.NewDecoder(listResp.Body).Decode(&scriptsBody)
 	listResp.Body.Close()
-	if scriptsBody.Count != 4 {
-		t.Fatalf("expected 4 seeded scripts, got %d", scriptsBody.Count)
+	if want := len(fasedscript.Templates()); scriptsBody.Count != want {
+		t.Fatalf("expected %d seeded scripts, got %d", want, scriptsBody.Count)
 	}
 
 	// CSRF enforced on PUT /api/v1/lab/scripts and built-in delete refused.
