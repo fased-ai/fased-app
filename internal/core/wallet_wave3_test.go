@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/automation"
@@ -578,7 +579,10 @@ func TestP2WatchlistBigIntEthQuotaNoAmplifyAndConcurrentSave(t *testing.T) {
 
 	var individualFallbacks int
 	st.marketDataTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		raw, _ := io.ReadAll(r.Body)
+		var raw []byte
+		if r.Body != nil {
+			raw, _ = io.ReadAll(r.Body)
+		}
 		var req struct {
 			Method string `json:"method"`
 		}
@@ -615,5 +619,91 @@ func TestP2WatchlistBigIntEthQuotaNoAmplifyAndConcurrentSave(t *testing.T) {
 	}
 	if individualFallbacks != 0 {
 		t.Fatalf("expected 0 individual getBalance/getSignaturesForAddress fallbacks on 429 batch failure, got %d", individualFallbacks)
+	}
+}
+
+func TestP4ResolveTargetWalletsEmptyFilterNeverSelectsVaults(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := fixtureStore(t)
+	svc, err := st.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trader, err := svc.CreateNativeWallet(ctx, "P4 Trader", custody.RoleTrading, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := svc.CreateNativeWallet(ctx, "P4 Vault", custody.RoleVault, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = vault
+	emptyCluster := WalletCluster{
+		ID:        "cl-empty",
+		Name:      "Empty Cluster",
+		Role:      custody.RoleTrading,
+		WalletIDs: []string{},
+		CreatedAt: 1,
+		UpdatedAt: 1,
+	}
+	walletClustersMu.Lock()
+	_ = st.saveWalletClustersLocked([]WalletCluster{emptyCluster})
+	walletClustersMu.Unlock()
+
+	allW, err := svc.ListWallets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := st.resolveTargetWallets(ctx, "", []string{""}, allW); err != nil || len(res) != 0 {
+		t.Fatalf("expected 0 wallets for explicitIDs=[\"\"], got %d (err=%v)", len(res), err)
+	}
+	if res, err := st.resolveTargetWallets(ctx, emptyCluster.ID, nil, allW); err != nil || len(res) != 0 {
+		t.Fatalf("expected 0 wallets for empty cluster, got %d (err=%v)", len(res), err)
+	}
+	if res, err := st.resolveTargetWallets(ctx, "", nil, allW); err != nil || len(res) != 1 || res[0].ID != trader.ID {
+		t.Fatalf("expected implicitAll to select only non-vault trader %q, got %+v (err=%v)", trader.ID, res, err)
+	}
+}
+
+func TestP4HeliusAdminProjectsConcurrentAndPausedQuotaBlocks(t *testing.T) {
+	ctx := context.Background()
+	st := fixtureStore(t)
+	st.providerFixture = true
+
+	// 1. Two projects sharing identical masked prefix/suffix MUST both persist concurrently without collision.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := st.UpsertHeliusProject("proj-a", "Node A", "abcd-1111-wxyz", "helius-key-aaaa1111", 20); err != nil {
+				t.Errorf("UpsertHeliusProject A: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := st.UpsertHeliusProject("proj-b", "Node B", "abcd-2222-wxyz", "helius-key-bbbb2222", 20); err != nil {
+				t.Errorf("UpsertHeliusProject B: %v", err)
+			}
+		}()
+		_ = st.FetchHeliusAdminUsage(ctx)
+	}
+	wg.Wait()
+	rep := st.FetchHeliusAdminUsage(ctx)
+	if len(rep.Projects) != 2 {
+		t.Fatalf("expected 2 distinct Helius projects sharing mask, got %+v", rep.Projects)
+	}
+
+	// 2. Paused=true with FailClosed=false MUST block checkSolanaRPCQuota.
+	if _, err := st.UpsertServiceQuota(ctx, ServiceQuotaRule{
+		ServiceID:  "helius",
+		Paused:     true,
+		FailClosed: false,
+	}); err != nil {
+		t.Fatalf("UpsertServiceQuota: %v", err)
+	}
+	if qErr := st.checkSolanaRPCQuota("https://mainnet.helius-rpc.com", "getAssetsByOwner"); qErr == nil || !strings.Contains(strings.ToLower(qErr.Error()), "paused") {
+		t.Fatalf("expected paused Helius quota to block even with FailClosed=false, got %v", qErr)
 	}
 }

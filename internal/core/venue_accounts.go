@@ -9,8 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -563,31 +563,47 @@ func (s *Store) DeleteVenueAccount(ctx context.Context, id string) error {
 		venueAccountsMu.Unlock()
 		return err
 	}
-	next := make([]venueAccountRecord, 0, len(list))
 	var deletedRec *venueAccountRecord
 	for _, r := range list {
 		if r.ID == clean {
 			cp := r
 			deletedRec = &cp
+			break
+		}
+	}
+	venueAccountsMu.Unlock()
+	if deletedRec == nil {
+		return errors.New("venue account not found")
+	}
+	if deletedRec.AccountType == "hyperliquid_api" && deletedRec.CustodyV2Managed {
+		cs, csErr := s.custodyBackend()
+		if csErr != nil || cs == nil {
+			return errors.New("custody signer unavailable for Hyperliquid key removal")
+		}
+		if _, dErr := cs.DeleteHyperliquidAgentKey(ctx, deletedRec.ID); dErr != nil && !errors.Is(dErr, custody.ErrWalletNotFound) {
+			return dErr
+		}
+	}
+
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	list2, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		return err
+	}
+	next := make([]venueAccountRecord, 0, len(list2))
+	found := false
+	for _, r := range list2 {
+		if r.ID == clean {
+			found = true
 			continue
 		}
 		next = append(next, r)
 	}
-	if deletedRec == nil {
-		venueAccountsMu.Unlock()
+	if !found {
 		return errors.New("venue account not found")
 	}
-	if err := s.saveVenueAccountsLocked(next); err != nil {
-		venueAccountsMu.Unlock()
-		return err
-	}
-	venueAccountsMu.Unlock()
-	if deletedRec.AccountType == "hyperliquid_api" && deletedRec.CustodyV2Managed {
-		if cs, csErr := s.custodyBackend(); csErr == nil && cs != nil {
-			_, _ = cs.DeleteHyperliquidAgentKey(ctx, deletedRec.ID)
-		}
-	}
-	return nil
+	return s.saveVenueAccountsLocked(next)
 }
 
 // MigrateLegacyHyperliquidAgentKeys moves any legacy SealedAgentKey entries out of venue-accounts.json
@@ -1436,20 +1452,31 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		return HyperliquidBridgeQuoteResponse{}, errors.New("sourceAsset must be USDC or SOL")
 	}
 	amt, err := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
-	if err != nil || amt <= 0 {
+	if err != nil || math.IsNaN(amt) || math.IsInf(amt, 0) || amt <= 0 {
 		return HyperliquidBridgeQuoteResponse{}, errors.New("amountHuman must be positive")
 	}
+	canonAmt := strconv.FormatFloat(amt, 'g', -1, 64)
 	dest := strings.ToLower(strings.TrimSpace(req.Destination))
 	if dest != "hyperevm" {
 		dest = "hypercore"
+	}
+	recvSym := "USDC"
+	if dest == "hyperevm" {
+		recvSym = "HYPE"
 	}
 	destAddr, err := venuecrypto.ValidateEthereumAddress(req.DestinationAddress)
 	if err != nil {
 		return HyperliquidBridgeQuoteResponse{}, errors.New("valid Hyperliquid 0x destinationAddress required")
 	}
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	if provider != "lifi" {
+	if provider == "" {
 		provider = "relay"
+	}
+	if provider == "lifi" {
+		return HyperliquidBridgeQuoteResponse{}, errors.New("LI.FI does not support direct Hyperliquid routing; use Relay")
+	}
+	if provider != "relay" {
+		return HyperliquidBridgeQuoteResponse{}, errors.New("unsupported Hyperliquid bridge provider")
 	}
 
 	usdEstimate := amt
@@ -1491,7 +1518,7 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 			GasFeeUSD:          gasFee,
 			MinDepositUSDC:     5.0,
 			ETASeconds:         18,
-			RouteSummary:       fmt.Sprintf("Solana %s -> %s Intent Solver -> Hyperliquid %s USDC", asset, strings.ToUpper(provider), strings.ToUpper(dest)),
+			RouteSummary:       fmt.Sprintf("Solana %s -> %s Intent Solver -> Hyperliquid %s %s", asset, strings.ToUpper(provider), strings.ToUpper(dest), recvSym),
 			BuilderFeeRatePct:  "0.03%",
 			Fixture:            true,
 		}, nil
@@ -1514,7 +1541,7 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		}
 	}
 
-	// Live Relay or LI.FI quote probe (gracefully degrades to deterministic estimate if upstream is unreachable).
+	// Live Relay quote probe (gracefully degrades to unverified estimate if upstream is unreachable).
 	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
 	inCurrency := onchain.USDC
 	inAmountRaw := strconv.FormatInt(int64(amt*1_000_000), 10)
@@ -1522,166 +1549,93 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		inCurrency = onchain.SOL
 		inAmountRaw = strconv.FormatInt(int64(amt*1_000_000_000), 10)
 	}
-	if provider == "lifi" {
-		q := url.Values{}
-		q.Set("fromChain", "SOL")
-		q.Set("toChain", "ARB")
-		q.Set("fromToken", inCurrency)
-		q.Set("toToken", arbitrumUSDCAddress)
-		q.Set("fromAmount", inAmountRaw)
-		q.Set("fromAddress", solanaUser)
-		q.Set("toAddress", destAddr)
-		lReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, lifiBridgeQuoteURL+"?"+q.Encode(), nil)
-		lReq.Header.Set("Accept", "application/json")
-		if resp, err := client.Do(lReq); err == nil {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var parsed struct {
-					Estimate struct {
-						ToAmount          string `json:"toAmount"`
-						ExecutionDuration int    `json:"executionDuration"`
-						FeeCosts          []struct {
-							AmountUSD string `json:"amountUSD"`
-						} `json:"feeCosts"`
-						GasCosts []struct {
-							AmountUSD string `json:"amountUSD"`
-						} `json:"gasCosts"`
-					} `json:"estimate"`
-					TransactionRequest struct {
-						To string `json:"to"`
-					} `json:"transactionRequest"`
-				}
-				if json.Unmarshal(raw, &parsed) == nil && strings.TrimSpace(parsed.Estimate.ToAmount) != "" {
-					toRaw, _ := strconv.ParseFloat(strings.TrimSpace(parsed.Estimate.ToAmount), 64)
-					receiveUSDC := toRaw / 1_000_000.0
-					var bf, gf float64
-					for _, fc := range parsed.Estimate.FeeCosts {
-						v, _ := strconv.ParseFloat(fc.AmountUSD, 64)
-						bf += v
-					}
-					for _, gc := range parsed.Estimate.GasCosts {
-						v, _ := strconv.ParseFloat(gc.AmountUSD, 64)
-						gf += v
-					}
-					eta := parsed.Estimate.ExecutionDuration
-					if eta <= 0 {
-						eta = 35
-					}
-					depAddr := ""
-					if clean, _, vErr := custody.ValidateSolanaPublicAddress(strings.TrimSpace(parsed.TransactionRequest.To)); vErr == nil {
-						depAddr = clean
-						recordVerifiedBridgeDeposit(solanaUser, asset, destAddr, depAddr)
-					}
-					return HyperliquidBridgeQuoteResponse{
-						Provider:           "lifi",
-						SourceChain:        "solana",
-						SourceAsset:        asset,
-						AmountHuman:        strings.TrimSpace(req.AmountHuman),
-						Destination:        dest,
-						DestinationAddress: destAddr,
-						DepositAddress:     depAddr,
-						DepositReady:       depAddr != "",
-						ReceiveUSDC:        fmt.Sprintf("%.2f", receiveUSDC),
-						BridgeFeeUSD:       bf,
-						GasFeeUSD:          gf,
-						MinDepositUSDC:     5.0,
-						ETASeconds:         eta,
-						RouteSummary:       fmt.Sprintf("Solana %s -> LI.FI Solver -> Hyperliquid %s USDC", asset, strings.ToUpper(dest)),
-						BuilderFeeRatePct:  "0.03%",
-					}, nil
-				}
+	destChainID := 1337 // Hyperliquid Core intent chain ID on Relay
+	destCurrency := evmNativeZeroAddr
+	if dest == "hyperevm" {
+		destChainID = 999
+		destCurrency = evmNativeZeroAddr
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"user":                solanaUser,
+		"recipient":           destAddr,
+		"originChainId":       792703809, // Relay Solana chain ID
+		"destinationChainId":  destChainID,
+		"originCurrency":      inCurrency,
+		"destinationCurrency": destCurrency,
+		"amount":              inAmountRaw,
+		"tradeType":           "EXACT_INPUT",
+	})
+	hReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, relayBridgeQuoteURL, bytes.NewReader(payload))
+	hReq.Header.Set("Content-Type", "application/json")
+	hReq.Header.Set("Accept", "application/json")
+	if resp, err := client.Do(hReq); err == nil {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var parsed struct {
+				Steps []struct {
+					Items []struct {
+						Data struct {
+							To             string `json:"to"`
+							DepositAddress string `json:"depositAddress"`
+						} `json:"data"`
+					} `json:"items"`
+				} `json:"steps"`
+				Details struct {
+					CurrencyOut struct {
+						AmountFormatted string `json:"amountFormatted"`
+					} `json:"currencyOut"`
+					TimeEstimate int `json:"timeEstimate"`
+				} `json:"details"`
+				Fees struct {
+					Relayer struct {
+						AmountUsd string `json:"amountUsd"`
+					} `json:"relayer"`
+					Gas struct {
+						AmountUsd string `json:"amountUsd"`
+					} `json:"gas"`
+				} `json:"fees"`
 			}
-		}
-	} else {
-		destChainID := 1337 // Hyperliquid Core intent chain ID on Relay
-		destCurrency := evmNativeZeroAddr
-		if dest == "hyperevm" {
-			destChainID = 999
-			destCurrency = evmNativeZeroAddr
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"user":                solanaUser,
-			"recipient":           destAddr,
-			"originChainId":       792703809, // Relay Solana chain ID
-			"destinationChainId":  destChainID,
-			"originCurrency":      inCurrency,
-			"destinationCurrency": destCurrency,
-			"amount":              inAmountRaw,
-			"tradeType":           "EXACT_INPUT",
-		})
-		hReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, relayBridgeQuoteURL, bytes.NewReader(payload))
-		hReq.Header.Set("Content-Type", "application/json")
-		hReq.Header.Set("Accept", "application/json")
-		if resp, err := client.Do(hReq); err == nil {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var parsed struct {
-					Steps []struct {
-						Items []struct {
-							Data struct {
-								To             string `json:"to"`
-								DepositAddress string `json:"depositAddress"`
-							} `json:"data"`
-						} `json:"items"`
-					} `json:"steps"`
-					Details struct {
-						CurrencyOut struct {
-							AmountFormatted string `json:"amountFormatted"`
-						} `json:"currencyOut"`
-						TimeEstimate int `json:"timeEstimate"`
-					} `json:"details"`
-					Fees struct {
-						Relayer struct {
-							AmountUsd string `json:"amountUsd"`
-						} `json:"relayer"`
-						Gas struct {
-							AmountUsd string `json:"amountUsd"`
-						} `json:"gas"`
-					} `json:"fees"`
+			if json.Unmarshal(raw, &parsed) == nil && strings.TrimSpace(parsed.Details.CurrencyOut.AmountFormatted) != "" {
+				bf, _ := strconv.ParseFloat(parsed.Fees.Relayer.AmountUsd, 64)
+				gf, _ := strconv.ParseFloat(parsed.Fees.Gas.AmountUsd, 64)
+				eta := parsed.Details.TimeEstimate
+				if eta <= 0 {
+					eta = 20
 				}
-				if json.Unmarshal(raw, &parsed) == nil && strings.TrimSpace(parsed.Details.CurrencyOut.AmountFormatted) != "" {
-					bf, _ := strconv.ParseFloat(parsed.Fees.Relayer.AmountUsd, 64)
-					gf, _ := strconv.ParseFloat(parsed.Fees.Gas.AmountUsd, 64)
-					eta := parsed.Details.TimeEstimate
-					if eta <= 0 {
-						eta = 20
-					}
-					depAddr := ""
-					for _, st := range parsed.Steps {
-						for _, it := range st.Items {
-							cand := nonEmpty(strings.TrimSpace(it.Data.DepositAddress), strings.TrimSpace(it.Data.To))
-							if clean, _, vErr := custody.ValidateSolanaPublicAddress(cand); vErr == nil {
-								depAddr = clean
-								break
-							}
-						}
-						if depAddr != "" {
+				depAddr := ""
+				for _, st := range parsed.Steps {
+					for _, it := range st.Items {
+						cand := nonEmpty(strings.TrimSpace(it.Data.DepositAddress), strings.TrimSpace(it.Data.To))
+						if clean, _, vErr := custody.ValidateSolanaPublicAddress(cand); vErr == nil && !isDisallowedDepositProgram(clean) {
+							depAddr = clean
 							break
 						}
 					}
 					if depAddr != "" {
-						recordVerifiedBridgeDeposit(solanaUser, asset, destAddr, depAddr)
+						break
 					}
-					return HyperliquidBridgeQuoteResponse{
-						Provider:           "relay",
-						SourceChain:        "solana",
-						SourceAsset:        asset,
-						AmountHuman:        strings.TrimSpace(req.AmountHuman),
-						Destination:        dest,
-						DestinationAddress: destAddr,
-						DepositAddress:     depAddr,
-						DepositReady:       depAddr != "",
-						ReceiveUSDC:        strings.TrimSpace(parsed.Details.CurrencyOut.AmountFormatted),
-						BridgeFeeUSD:       bf,
-						GasFeeUSD:          gf,
-						MinDepositUSDC:     5.0,
-						ETASeconds:         eta,
-						RouteSummary:       fmt.Sprintf("Solana %s -> Relay Intent -> Hyperliquid %s USDC", asset, strings.ToUpper(dest)),
-						BuilderFeeRatePct:  "0.03%",
-					}, nil
 				}
+				if depAddr != "" {
+					recordVerifiedBridgeDeposit(solanaUser, asset+"|"+provider+"|"+canonAmt, dest+":"+destAddr, depAddr)
+				}
+				return HyperliquidBridgeQuoteResponse{
+					Provider:           "relay",
+					SourceChain:        "solana",
+					SourceAsset:        asset,
+					AmountHuman:        strings.TrimSpace(req.AmountHuman),
+					Destination:        dest,
+					DestinationAddress: destAddr,
+					DepositAddress:     depAddr,
+					DepositReady:       depAddr != "",
+					ReceiveUSDC:        strings.TrimSpace(parsed.Details.CurrencyOut.AmountFormatted),
+					BridgeFeeUSD:       bf,
+					GasFeeUSD:          gf,
+					MinDepositUSDC:     5.0,
+					ETASeconds:         eta,
+					RouteSummary:       fmt.Sprintf("Solana %s -> Relay Intent -> Hyperliquid %s %s", asset, strings.ToUpper(dest), recvSym),
+					BuilderFeeRatePct:  "0.03%",
+				}, nil
 			}
 		}
 	}
@@ -1703,7 +1657,7 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		GasFeeUSD:          0.02,
 		MinDepositUSDC:     5.0,
 		ETASeconds:         22,
-		RouteSummary:       fmt.Sprintf("Solana %s -> %s Intent -> Hyperliquid %s USDC (estimated)", asset, strings.ToUpper(provider), strings.ToUpper(dest)),
+		RouteSummary:       fmt.Sprintf("Solana %s -> %s Intent -> Hyperliquid %s %s (estimated)", asset, strings.ToUpper(provider), strings.ToUpper(dest), recvSym),
 		BuilderFeeRatePct:  "0.03%",
 		Estimated:          true,
 		Warning:            fmt.Sprintf("Live %s bridge quote unavailable; showing unverified estimate only (deposit address not issued)", strings.ToUpper(provider)),
@@ -1782,12 +1736,22 @@ func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyperli
 	}
 	asset := strings.ToUpper(strings.TrimSpace(req.SourceAsset))
 	amtStr := strings.TrimSpace(req.AmountHuman)
-	if amtStr == "" {
-		return custody.WalletReview{}, errors.New("amountHuman required")
+	amtVal, aErr := strconv.ParseFloat(amtStr, 64)
+	if aErr != nil || math.IsNaN(amtVal) || math.IsInf(amtVal, 0) || amtVal <= 0 {
+		return custody.WalletReview{}, errors.New("positive amountHuman required")
+	}
+	canonAmt := strconv.FormatFloat(amtVal, 'g', -1, 64)
+	dest := strings.ToLower(strings.TrimSpace(req.Destination))
+	if dest != "hyperevm" {
+		dest = "hypercore"
+	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "" {
+		provider = "relay"
 	}
 	if !s.providerFixture {
-		if !consumeVerifiedBridgeDeposit(w.PublicKey, asset, destEVM, depAddr) {
-			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server bridge quote for this wallet and destination", custody.ErrPolicyDenied)
+		if !consumeVerifiedBridgeDeposit(w.PublicKey, asset+"|"+provider+"|"+canonAmt, dest+":"+destEVM, depAddr) {
+			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server bridge quote for this wallet, amount, provider, and destination", custody.ErrPolicyDenied)
 		}
 	}
 

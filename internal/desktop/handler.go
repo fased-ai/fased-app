@@ -1094,12 +1094,27 @@ func forward(ctx context.Context, client *core.Client, original *http.Request, b
 	httpClient := *client.HTTP
 	if StreamingRoute(original.URL.Path) {
 		httpClient.Timeout = 0
-	} else if strings.HasPrefix(original.URL.Path, "/api/v1/agents/v2/") || original.URL.Path == "/api/v1/mcp" || original.URL.Path == "/api/v1/ai/connection" || strings.HasPrefix(original.URL.Path, "/api/v1/lab/") || strings.HasPrefix(original.URL.Path, "/api/v1/desk/") || strings.HasPrefix(original.URL.Path, "/api/v1/intel/") || strings.HasPrefix(original.URL.Path, "/api/v1/tasks/") {
+	} else if needsExtendedTimeout(original.URL.Path) {
 		if httpClient.Timeout > 0 && httpClient.Timeout < 2*time.Minute {
 			httpClient.Timeout = 2 * time.Minute
 		}
 	}
 	return httpClient.Do(r)
+}
+
+func needsExtendedTimeout(path string) bool {
+	return strings.HasPrefix(path, "/api/v1/agents/v2/") ||
+		path == "/api/v1/mcp" ||
+		path == "/api/v1/ai/connection" ||
+		strings.HasPrefix(path, "/api/v1/lab/") ||
+		strings.HasPrefix(path, "/api/v1/desk/") ||
+		strings.HasPrefix(path, "/api/v1/intel/") ||
+		strings.HasPrefix(path, "/api/v1/tasks/") ||
+		strings.HasPrefix(path, "/api/v1/wallets/watch") ||
+		strings.HasPrefix(path, "/api/v1/wallets/osint/") ||
+		strings.HasPrefix(path, "/api/v1/wallets/batch/") ||
+		path == "/api/v1/wallets/panic-evacuate" ||
+		path == "/api/v1/wallets/export/tax-csv"
 }
 func fail(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

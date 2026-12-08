@@ -521,3 +521,173 @@ func TestEVMMainnetGateAndFailClosedZeroCaps(t *testing.T) {
 		t.Fatalf("expected Vault 0 cap to fail-closed deny ERC-20 send, got %v", ercErr)
 	}
 }
+
+func TestP4EVMChainID1337BlockedWithoutMainnetFlag(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		FastKDF: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	trader, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "HL Check", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zeroStruct [32]byte
+	if _, err := svc.SignEVMTypedData(ctx, trader.ID, EVMSignTypedDataRequest{
+		Domain:        venuecrypto.EIP712Domain{Name: "Exchange", Version: "1", ChainID: big.NewInt(1337)},
+		StructHashHex: "0x" + hex.EncodeToString(zeroStruct[:]),
+	}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected EIP-712 chainId 1337 blocked when AllowMainnetCustody=false, got %v", err)
+	}
+}
+
+func TestP4EVMERC20DecimalsOnChainAndFailClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	usdcAddr := "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+	revertDecAddr := "0x0000000000000000000000000000000000009999"
+	failBalAddr := "0x0000000000000000000000000000000000008888"
+
+	var broadcasts int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "eth_chainId":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x1"})
+		case "eth_getTransactionCount":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x0"})
+		case "eth_getBalance":
+			twoETH, _ := ParseDecimalToBaseUnits("2", 18)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x" + twoETH.Text(16)})
+		case "eth_maxPriorityFeePerGas":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x3b9aca00"})
+		case "eth_getBlockByNumber":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"baseFeePerGas": "0x3b9aca00"}})
+		case "eth_estimateGas":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0xea60"})
+		case "eth_sendRawTransaction":
+			mu.Lock()
+			broadcasts++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x1111111111111111111111111111111111111111111111111111111111111111"})
+		case "eth_getTransactionReceipt":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": nil})
+		case "eth_call":
+			var callObj struct {
+				To   string `json:"to"`
+				Data string `json:"data"`
+			}
+			_ = json.Unmarshal(req.Params[0], &callObj)
+			toLower := strings.ToLower(callObj.To)
+			dataLower := strings.ToLower(callObj.Data)
+			switch {
+			case dataLower == "0x313ce567":
+				if toLower == strings.ToLower(usdcAddr) || toLower == strings.ToLower(failBalAddr) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": abiEncodeUint256(big.NewInt(6))})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "decimals reverted"}})
+				return
+			case strings.HasPrefix(dataLower, "0x70a08231"):
+				if toLower == strings.ToLower(failBalAddr) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "balanceOf failed"}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": abiEncodeUint256(big.NewInt(500_000_000))})
+				return
+			}
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "not found"}})
+		}
+	}))
+	defer srv.Close()
+
+	svc, err := NewService(Config{
+		DataDir:             t.TempDir(),
+		FastKDF:             true,
+		AllowLoopbackRPC:    true,
+		AllowMainnetCustody: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	_, _ = svc.SetDefaultEVMRPC(ctx, srv.URL, "", "owner")
+	trader, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "ERC20 Trader", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. Omitted decimals (Decimals: 0) MUST resolve on-chain decimals()=6 -> 1_500_000 base units for "1.5" USDC.
+	entry, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
+		To:            "0x000000000000000000000000000000000000dEaD",
+		TokenContract: usdcAddr,
+		TokenSymbol:   "USDC",
+		Decimals:      0,
+		AmountEth:     "1.5",
+	}, "owner")
+	if err != nil {
+		t.Fatalf("expected on-chain decimals()=6 ERC-20 send to succeed, got %v", err)
+	}
+	if entry.AmountRaw != "1500000" {
+		t.Fatalf("expected 6-decimal AmountRaw=1500000 (not 18 decimals!), got %q", entry.AmountRaw)
+	}
+
+	// 2. Omitted decimals when decimals() reverts MUST fail closed (never silently scale 10^18).
+	if _, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
+		To:            "0x000000000000000000000000000000000000dEaD",
+		TokenContract: revertDecAddr,
+		AmountEth:     "1.5",
+	}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected fail-closed ErrPolicyDenied when decimals() fails, got %v", err)
+	}
+
+	// 3. balanceOf RPC error (non--32601) MUST fail closed.
+	if _, err := svc.SendEVMTransfer(ctx, trader.ID, EVMSendRequest{
+		To:            "0x000000000000000000000000000000000000dEaD",
+		TokenContract: failBalAddr,
+		Decimals:      6,
+		AmountEth:     "1",
+	}, "owner"); err == nil || !strings.Contains(err.Error(), "balanceOf verification failed") {
+		t.Fatalf("expected balanceOf verification failure, got %v", err)
+	}
+
+	// 4. Vault wallet with non-zero cap but empty AllowedRecipients denies ERC-20 transfers.
+	vaultW, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "ERC20 Vault", Role: EVMRoleVault})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateEVMPolicy(ctx, vaultW.ID, EVMPolicy{
+		MaxPerTxWei: "100000000000000000",
+		MaxDailyWei: "1000000000000000000",
+	}, true, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SendEVMTransfer(ctx, vaultW.ID, EVMSendRequest{
+		To:            "0x000000000000000000000000000000000000dEaD",
+		TokenContract: usdcAddr,
+		Decimals:      6,
+		AmountEth:     "1",
+	}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected Vault ERC-20 without AllowedRecipients denied with ErrPolicyDenied, got %v", err)
+	}
+	if broadcasts != 1 {
+		t.Fatalf("expected exactly 1 broadcast (the valid 6-decimal USDC tx), got %d", broadcasts)
+	}
+}

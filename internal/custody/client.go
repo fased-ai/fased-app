@@ -53,6 +53,9 @@ func socketPathRPCQuotaMethod(method, path string) (string, bool) {
 	if i := strings.IndexByte(clean, '?'); i >= 0 {
 		clean = clean[:i]
 	}
+	if strings.HasPrefix(clean, "/v1/evm/") {
+		return "", false
+	}
 	m := strings.ToUpper(strings.TrimSpace(method))
 	switch {
 	case (m == http.MethodGet || m == http.MethodPost) && strings.HasSuffix(clean, "/balance"):

@@ -911,14 +911,50 @@ func (s *Store) probeSolanaWatchState(ctx context.Context, addr string) (nativeB
 	return nativeBal, usdEst, sig, nil
 }
 
+const wormholeWETHMint = "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs"
+
+func publicEVMRPCForWatchChain(chainID int) string {
+	switch chainID {
+	case 42161:
+		return "https://arb1.arbitrum.io/rpc"
+	case 8453:
+		return "https://mainnet.base.org"
+	case 10:
+		return "https://mainnet.optimism.io"
+	case 137:
+		return "https://polygon-bor-rpc.publicnode.com"
+	default:
+		return "https://ethereum-rpc.publicnode.com"
+	}
+}
+
+func (s *Store) estimateETHPriceUSD(ctx context.Context) float64 {
+	if s != nil && !s.providerFixture {
+		if eng, err := s.solTokens(); err == nil && eng != nil {
+			if pm := eng.FetchPrices(ctx, []string{wormholeWETHMint}); pm[wormholeWETHMint].USDPrice > 0 {
+				return pm[wormholeWETHMint].USDPrice
+			}
+		}
+	}
+	return 3000.0
+}
+
 func (s *Store) probeEVMWatchState(ctx context.Context, addr string) (nativeBal string, usdEst float64, err error) {
+	return s.probeEVMWatchStateForChain(ctx, addr, 1)
+}
+
+func (s *Store) probeEVMWatchStateForChain(ctx context.Context, addr string, chainID int) (nativeBal string, usdEst float64, err error) {
 	if s.providerFixture {
 		return "1.2500", 3750.0, nil
 	}
 	if qErr := s.checkEVMRPCQuota(); qErr != nil {
 		return "", 0, qErr
 	}
-	endpoint := s.resolveWatchRPCEndpoint("evm-mainnet", "https://ethereum-rpc.publicnode.com")
+	fallbackEP := publicEVMRPCForWatchChain(chainID)
+	endpoint := fallbackEP
+	if chainID <= 0 || chainID == 1 {
+		endpoint = s.resolveWatchRPCEndpoint("evm-mainnet", fallbackEP)
+	}
 	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
 	payload, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -958,7 +994,8 @@ func (s *Store) probeEVMWatchState(ctx context.Context, addr string) (nativeBal 
 	if math.IsNaN(eth) || math.IsInf(eth, 0) || eth < 0 {
 		eth = 0
 	}
-	return fmt.Sprintf("%.4f", eth), eth * 3000.0, nil
+	ethPrice := s.estimateETHPriceUSD(ctx)
+	return fmt.Sprintf("%.4f", eth), eth * ethPrice, nil
 }
 
 const hyperliquidPublicInfoURL = "https://api.hyperliquid.xyz/info"
@@ -1118,7 +1155,7 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 		} else {
 			switch w.Chain {
 			case "evm":
-				nativeBal, usdEst, pErr = s.probeEVMWatchState(ctx, w.Address)
+				nativeBal, usdEst, pErr = s.probeEVMWatchStateForChain(ctx, w.Address, w.ChainID)
 			case "hyperliquid":
 				nativeBal, usdEst, sig, posSummary, pErr = s.probeHyperliquidWatchState(ctx, w.Address)
 			default:

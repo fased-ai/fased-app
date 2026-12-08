@@ -54,6 +54,7 @@ type HyperliquidKeyPublic struct {
 	AllowedAssetIndices      map[string]uint32 `json:"allowedAssetIndices,omitempty"`
 	MaxPriceBpsDeviation     uint32            `json:"maxPriceBpsDeviation"`
 	AutoApproveMaxMicroUSD   uint64            `json:"autoApproveMaxMicroUsd,omitempty"`
+	Frozen                   bool              `json:"frozen,omitempty"`
 	CreatedAt                int64             `json:"createdAt"`
 	UpdatedAt                int64             `json:"updatedAt"`
 }
@@ -315,13 +316,6 @@ func (s *Service) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID
 	if maxDailyNotional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
 		maxDailyNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
 	}
-	maxPriceBps := req.MaxPriceBpsDeviation
-	if maxPriceBps == 0 {
-		maxPriceBps = defaultHyperliquidMaxPriceBpsDeviation
-	}
-	if maxPriceBps > maxAllowedHyperliquidPriceBpsDeviation {
-		maxPriceBps = maxAllowedHyperliquidPriceBpsDeviation
-	}
 	autoApprove := req.AutoApproveMaxMicroUSD
 	if autoApprove > maxNotional {
 		autoApprove = maxNotional
@@ -334,19 +328,37 @@ func (s *Service) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID
 		allowedAssets = []string{}
 	}
 	allowedAssetsJSON, _ := json.Marshal(allowedAssets)
-	allowedIndices := normalizeHyperliquidAssetIndices(req.AllowedAssetIndices)
-	if allowedIndices == nil {
-		allowedIndices = map[string]uint32{}
-	}
-	allowedIndicesJSON, _ := json.Marshal(allowedIndices)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return HyperliquidKeyPublic{}, errors.New("custody store closed")
 	}
-	if _, err := s.getHyperliquidKeyLocked(ctx, acctID); err != nil {
+	existing, err := s.getHyperliquidKeyLocked(ctx, acctID)
+	if err != nil {
 		return HyperliquidKeyPublic{}, err
+	}
+	maxPriceBps := req.MaxPriceBpsDeviation
+	if maxPriceBps == 0 {
+		maxPriceBps = existing.MaxPriceBpsDeviation
+	}
+	if maxPriceBps == 0 {
+		maxPriceBps = defaultHyperliquidMaxPriceBpsDeviation
+	}
+	if maxPriceBps > maxAllowedHyperliquidPriceBpsDeviation {
+		maxPriceBps = maxAllowedHyperliquidPriceBpsDeviation
+	}
+	allowedIndices := existing.AllowedAssetIndices
+	if req.AllowedAssetIndices != nil {
+		allowedIndices = normalizeHyperliquidAssetIndices(req.AllowedAssetIndices)
+	}
+	if allowedIndices == nil {
+		allowedIndices = map[string]uint32{}
+	}
+	allowedIndicesJSON, _ := json.Marshal(allowedIndices)
+	var frozenInt int64
+	if req.Frozen {
+		frozenInt = 1
 	}
 	nowSec := s.now().UTC().Unix()
 	if _, err := s.db.ExecContext(ctx, `
@@ -358,10 +370,11 @@ UPDATE hyperliquid_keys SET
 	max_price_bps_deviation = ?,
 	auto_approve_max_micro_usd = ?,
 	allowed_asset_indices_json = ?,
+	frozen = ?,
 	updated_at = ?
 WHERE account_id = ?`,
 		int64(maxNotional), int64(maxDailyNotional), int64(maxLev), string(allowedAssetsJSON),
-		int64(maxPriceBps), int64(autoApprove), string(allowedIndicesJSON), nowSec, acctID,
+		int64(maxPriceBps), int64(autoApprove), string(allowedIndicesJSON), frozenInt, nowSec, acctID,
 	); err != nil {
 		return HyperliquidKeyPublic{}, err
 	}
@@ -435,23 +448,23 @@ func hydrateHyperliquidKeyPublic(
 
 func (s *Service) getHyperliquidKeyLocked(ctx context.Context, accountID string) (HyperliquidKeyPublic, error) {
 	var (
-		out                                                                               HyperliquidKeyPublic
-		lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent int64
-		allowedAssetsJSON, allowedIndicesJSON                                             string
+		out                                                                                          HyperliquidKeyPublic
+		lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, frozenInt, spent int64
+		allowedAssetsJSON, allowedIndicesJSON                                                        string
 	)
 	day := s.dayUTC()
 	err := s.db.QueryRowContext(ctx, `
 SELECT k.account_id, k.main_address, k.agent_address, k.vault_address, k.network, k.last_nonce,
        k.max_notional_micro_usd, k.max_daily_notional_micro_usd, k.max_leverage,
        k.allowed_assets_json, k.allowed_asset_indices_json, k.max_price_bps_deviation, k.auto_approve_max_micro_usd,
-       k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
+       k.frozen, k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
 FROM hyperliquid_keys k
 LEFT JOIN hyperliquid_daily_usage d ON d.account_id = k.account_id AND d.day_utc = ?
 WHERE k.account_id = ?`, day, accountID).Scan(
 		&out.AccountID, &out.MainAddress, &out.AgentAddress, &out.VaultAddress, &out.Network,
 		&lastNonce, &maxNotional, &maxDailyNotional, &maxLev,
 		&allowedAssetsJSON, &allowedIndicesJSON, &maxPriceBps, &autoApprove,
-		&out.CreatedAt, &out.UpdatedAt, &spent,
+		&frozenInt, &out.CreatedAt, &out.UpdatedAt, &spent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HyperliquidKeyPublic{}, fmt.Errorf("%w: hyperliquid account %q not registered", ErrWalletNotFound, accountID)
@@ -459,6 +472,7 @@ WHERE k.account_id = ?`, day, accountID).Scan(
 	if err != nil {
 		return HyperliquidKeyPublic{}, err
 	}
+	out.Frozen = frozenInt != 0
 	hydrateHyperliquidKeyPublic(&out, lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent, allowedAssetsJSON, allowedIndicesJSON)
 	return out, nil
 }
@@ -475,7 +489,7 @@ func (s *Service) ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKe
 SELECT k.account_id, k.main_address, k.agent_address, k.vault_address, k.network, k.last_nonce,
        k.max_notional_micro_usd, k.max_daily_notional_micro_usd, k.max_leverage,
        k.allowed_assets_json, k.allowed_asset_indices_json, k.max_price_bps_deviation, k.auto_approve_max_micro_usd,
-       k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
+       k.frozen, k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
 FROM hyperliquid_keys k
 LEFT JOIN hyperliquid_daily_usage d ON d.account_id = k.account_id AND d.day_utc = ?
 ORDER BY k.created_at ASC`, day)
@@ -486,18 +500,19 @@ ORDER BY k.created_at ASC`, day)
 	out := make([]HyperliquidKeyPublic, 0)
 	for rows.Next() {
 		var (
-			item                                                                              HyperliquidKeyPublic
-			lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent int64
-			allowedAssetsJSON, allowedIndicesJSON                                             string
+			item                                                                                         HyperliquidKeyPublic
+			lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, frozenInt, spent int64
+			allowedAssetsJSON, allowedIndicesJSON                                                        string
 		)
 		if err := rows.Scan(
 			&item.AccountID, &item.MainAddress, &item.AgentAddress, &item.VaultAddress, &item.Network,
 			&lastNonce, &maxNotional, &maxDailyNotional, &maxLev,
 			&allowedAssetsJSON, &allowedIndicesJSON, &maxPriceBps, &autoApprove,
-			&item.CreatedAt, &item.UpdatedAt, &spent,
+			&frozenInt, &item.CreatedAt, &item.UpdatedAt, &spent,
 		); err != nil {
 			return nil, err
 		}
+		item.Frozen = frozenInt != 0
 		hydrateHyperliquidKeyPublic(&item, lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent, allowedAssetsJSON, allowedIndicesJSON)
 		out = append(out, item)
 	}
@@ -579,23 +594,23 @@ func (s *Service) loadAndGuardHyperliquidKeyLocked(ctx context.Context, accountI
 		return HyperliquidKeyPublic{}, nil, err
 	}
 	var (
-		kn, kc                                                                            []byte
-		lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent int64
-		allowedAssetsJSON, allowedIndicesJSON                                             string
+		kn, kc                                                                                       []byte
+		lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, frozenInt, spent int64
+		allowedAssetsJSON, allowedIndicesJSON                                                        string
 	)
 	day := s.dayUTC()
 	err = s.db.QueryRowContext(ctx, `
 SELECT k.account_id, k.main_address, k.agent_address, k.vault_address, k.network, k.key_nonce, k.key_ciphertext,
        k.last_nonce, k.max_notional_micro_usd, k.max_daily_notional_micro_usd, k.max_leverage,
        k.allowed_assets_json, k.allowed_asset_indices_json, k.max_price_bps_deviation, k.auto_approve_max_micro_usd,
-       k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
+       k.frozen, k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
 FROM hyperliquid_keys k
 LEFT JOIN hyperliquid_daily_usage d ON d.account_id = k.account_id AND d.day_utc = ?
 WHERE k.account_id = ?`, day, acctID).Scan(
 		&pub.AccountID, &pub.MainAddress, &pub.AgentAddress, &pub.VaultAddress, &pub.Network,
 		&kn, &kc, &lastNonce, &maxNotional, &maxDailyNotional, &maxLev,
 		&allowedAssetsJSON, &allowedIndicesJSON, &maxPriceBps, &autoApprove,
-		&pub.CreatedAt, &pub.UpdatedAt, &spent,
+		&frozenInt, &pub.CreatedAt, &pub.UpdatedAt, &spent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid account %q not registered", ErrWalletNotFound, acctID)
@@ -603,7 +618,11 @@ WHERE k.account_id = ?`, day, acctID).Scan(
 	if err != nil {
 		return HyperliquidKeyPublic{}, nil, err
 	}
+	pub.Frozen = frozenInt != 0
 	hydrateHyperliquidKeyPublic(&pub, lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent, allowedAssetsJSON, allowedIndicesJSON)
+	if pub.Frozen {
+		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid account %q is frozen", ErrPolicyDenied, acctID)
+	}
 
 	wantNet := strings.ToLower(strings.TrimSpace(reqNetwork))
 	if wantNet != "" && wantNet != pub.Network {

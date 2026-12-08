@@ -206,3 +206,84 @@ func TestSprint6BHDRootsAndHyperliquidCustodyV2OverIPC(t *testing.T) {
 		t.Fatalf("VerifyAuditChain failed: %v", err)
 	}
 }
+
+func TestP4HyperliquidPolicyPreservesIndicesAndEnforcesFrozenAndSocketEVMQuota(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, err := NewService(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+		FastKDF:     true,
+		Now:         func() time.Time { return time.Unix(1_800_000_000, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	_, err = svc.RegisterHyperliquidAgentKey(ctx, HyperliquidKeyRegisterRequest{
+		AccountID:            "ven_hl_preserve",
+		Network:              "testnet",
+		AgentPrivateKey:      "0x1111111111111111111111111111111111111111111111111111111111111111",
+		MaxNotionalMicroUSD:  500_000_000,
+		MaxLeverage:          10,
+		AllowedAssets:        []string{"BTC"},
+		AllowedAssetIndices:  map[string]uint32{"BTC": 0},
+		MaxPriceBpsDeviation: 750,
+	})
+	if err != nil {
+		t.Fatalf("RegisterHyperliquidAgentKey: %v", err)
+	}
+
+	// Update omitting AllowedAssetIndices and MaxPriceBpsDeviation must preserve prior values.
+	upd, err := svc.UpdateHyperliquidAgentKeyPolicy(ctx, "ven_hl_preserve", HyperliquidKeyPolicyUpdateRequest{
+		MaxNotionalMicroUSD:      600_000_000,
+		MaxDailyNotionalMicroUSD: 2_000_000_000,
+		MaxLeverage:              8,
+		AllowedAssets:            []string{"BTC"},
+		AutoApproveMaxMicroUSD:   250_000_000,
+		Frozen:                   false,
+	})
+	if err != nil {
+		t.Fatalf("UpdateHyperliquidAgentKeyPolicy: %v", err)
+	}
+	if upd.MaxPriceBpsDeviation != 750 || upd.AllowedAssetIndices["BTC"] != 0 || upd.Frozen {
+		t.Fatalf("expected MaxPriceBpsDeviation=750, AllowedAssetIndices[BTC]=0, Frozen=false; got %+v", upd)
+	}
+
+	// Freezing must persist Frozen=true and block SignHyperliquidOrder at signer level.
+	frz, err := svc.UpdateHyperliquidAgentKeyPolicy(ctx, "ven_hl_preserve", HyperliquidKeyPolicyUpdateRequest{
+		MaxNotionalMicroUSD:      600_000_000,
+		MaxDailyNotionalMicroUSD: 2_000_000_000,
+		MaxLeverage:              8,
+		AllowedAssets:            []string{"BTC"},
+		Frozen:                   true,
+	})
+	if err != nil || !frz.Frozen || frz.AutoApproveMaxMicroUSD != 0 {
+		t.Fatalf("expected Frozen=true and AutoApproveMaxMicroUSD=0, got %+v err=%v", frz, err)
+	}
+	if _, sErr := svc.SignHyperliquidOrder(ctx, "ven_hl_preserve", venuecrypto.HyperliquidOrderIntent{
+		Network:            "testnet",
+		Asset:              "BTC",
+		AssetIndex:         0,
+		IsBuy:              true,
+		LimitPrice:         "50000",
+		Size:               "0.01",
+		ReferenceMarkPrice: "50000",
+		Leverage:           2,
+		TimeInForce:        "Gtc",
+		Grouping:           "na",
+		Nonce:              1001,
+		ExpiresAt:          1_800_000_120,
+	}, venuecrypto.HyperliquidPolicy{Version: 1, Network: "testnet"}); sErr == nil || !strings.Contains(sErr.Error(), "is frozen") {
+		t.Fatalf("expected frozen Hyperliquid order rejected with 'is frozen', got %v", sErr)
+	}
+
+	// Regression check #3: /v1/evm/* balance paths must NOT hit Solana Helius quota tagging.
+	if m, ok := socketPathRPCQuotaMethod("GET", "/v1/evm/wallets/evm-1/balance"); ok || m != "" {
+		t.Fatalf("expected /v1/evm/.../balance to skip Solana quota check, got (%q, %v)", m, ok)
+	}
+	if m, ok := socketPathRPCQuotaMethod("GET", "/v1/wallets/sol-1/balance"); !ok || m != "getAssetsByOwner" {
+		t.Fatalf("expected /v1/wallets/.../balance to still tag getAssetsByOwner, got (%q, %v)", m, ok)
+	}
+}

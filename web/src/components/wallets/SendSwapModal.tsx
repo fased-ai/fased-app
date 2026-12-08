@@ -84,6 +84,7 @@ export function SendSwapModal({
   onPrepareBridge,
   onFetchSwapQuote,
   onPrepareSwap,
+  onSaveRocketXKey,
   onExecuteReview,
 }: {
   wallet: SolanaWallet;
@@ -153,6 +154,7 @@ export function SendSwapModal({
     inputDecimals?: number;
     outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
+  onSaveRocketXKey?: (apiKey: string) => Promise<PrivateSendConfig | null>;
   onExecuteReview: (rev: WalletReview) => Promise<boolean>;
 }) {
   const mode = initialMode;
@@ -337,7 +339,10 @@ export function SendSwapModal({
     setRkSaving(true);
     setLocalError("");
     try {
-      const res = await savePrivateSendConfig(core, rkKeyInput.trim());
+      const res = onSaveRocketXKey
+        ? await onSaveRocketXKey(rkKeyInput.trim())
+        : await savePrivateSendConfig(core, rkKeyInput.trim());
+      if (!res) return;
       setRkCfg(res);
       setRkKeyInput("");
       setRkKeyOpen(false);
