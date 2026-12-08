@@ -1015,8 +1015,10 @@ func (h *HTTPHandler) handleWalletBridgeAndPrivacyAPI(w http.ResponseWriter, r *
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
-			if _, ok := h.requireStepUpCtx(w, r, token, "rpc", "private-send-config"); !ok {
-				return
+			if h.hasAnyOwnerAuth(ctx) {
+				if _, ok := h.requireStepUpCtx(w, r, token, "rpc", "private-send-config"); !ok {
+					return
+				}
 			}
 			var req struct {
 				APIKey string `json:"apiKey"`
