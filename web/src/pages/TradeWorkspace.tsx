@@ -344,7 +344,13 @@ export function TradeWorkspace() {
         setConfig((prev) => ({
           ...prev,
           tiles: prev.tiles.map((tile) => {
-            if (active.includes(tile.venue)) return tile;
+            if (
+              active.includes(tile.venue) ||
+              isReferenceOnlyVenue(tile.venue) ||
+              tile.venue === "custom"
+            ) {
+              return tile;
+            }
             const upper = tile.symbol.trim().toUpperCase();
             const isStaleCex =
               upper === "BTCUSDT" ||
