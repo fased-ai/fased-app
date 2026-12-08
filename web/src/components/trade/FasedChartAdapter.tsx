@@ -49,6 +49,11 @@ import {
   VolumeProfilePrimitive,
 } from "./orderflow-primitives";
 import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
+import {
+  computeAnchoredVWAP,
+  computeChannelLines,
+  normalizeRiskRewardPoints,
+} from "./drawing-tools";
 
 export type ChartAdapterHandle = {
   updateCandle: (c: Candle) => void;
@@ -129,6 +134,7 @@ type ChartPalette = {
   cyan: string;
   coral: string;
   violet: string;
+  warn: string;
 };
 
 function resolveThemePalette(): ChartPalette {
@@ -150,6 +156,7 @@ function resolveThemePalette(): ChartPalette {
     cyan: read("--wt-ok-fill", read("--wt-cyan", "#2FB88C")),
     coral: read("--wt-danger-fill", read("--wt-coral", "#E0566F")),
     violet: read("--wt-warn-fill", read("--wt-coral", "#E5476A")),
+    warn: read("--wt-warn", "#E2BD74"),
   };
 }
 
@@ -316,6 +323,7 @@ export function FasedChartAdapter({
     item: (typeof draggableLinesRef.current)[number];
     pointerId: number;
   } | null>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const trendSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const scriptSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
@@ -538,50 +546,6 @@ export function FasedChartAdapter({
         }
         return;
       }
-      if (!param.point) return;
-      const price = cSeries.coordinateToPrice(param.point.y);
-      if (typeof price !== "number" || !Number.isFinite(price)) return;
-      const { precision } = pricePrecisionFor(price);
-      const snappedPrice = Number(price.toFixed(precision));
-      const clickTime =
-        typeof param.time === "number"
-          ? param.time
-          : Math.floor(Date.now() / 1000);
-
-      if (activeTool === "hline") {
-        callbacksRef.current.onAddDrawing({
-          id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          kind: "hline",
-          p1: { time: clickTime, price: snappedPrice },
-        });
-        return;
-      }
-
-      if (activeTool === "paper_buy" || activeTool === "paper_sell") {
-        callbacksRef.current.onAddPaperOrder({
-          id: `paper-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          side: activeTool === "paper_buy" ? "buy" : "sell",
-          price: snappedPrice,
-          size: 1,
-          label: activeTool === "paper_buy" ? "PAPER BUY" : "PAPER SELL",
-        });
-        return;
-      }
-
-      if (activeTool === "trendline" || activeTool === "fib") {
-        if (!pendingAnchorRef.current) {
-          pendingAnchorRef.current = { time: clickTime, price: snappedPrice };
-          return;
-        }
-        const p1 = pendingAnchorRef.current;
-        pendingAnchorRef.current = null;
-        callbacksRef.current.onAddDrawing({
-          id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          kind: activeTool,
-          p1,
-          p2: { time: clickTime, price: snappedPrice },
-        });
-      }
     });
 
     const handleVisibleRange = (range: { from: number; to: number } | null) => {
@@ -623,6 +587,9 @@ export function FasedChartAdapter({
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 0) {
+        pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+      }
       if (e.button !== 0 || toolRef.current !== "none") return;
       const rect = el.getBoundingClientRect();
       const hit = findHitDraggableLine(e.clientY - rect.top);
@@ -706,6 +673,122 @@ export function FasedChartAdapter({
       }
     };
 
+    const onChartClick = (e: MouseEvent) => {
+      const activeTool = toolRef.current;
+      if (activeTool === "none" || e.button !== 0) {
+        pointerDownPosRef.current = null;
+        return;
+      }
+      if (e.target instanceof Element && e.target.closest("button, input")) {
+        pointerDownPosRef.current = null;
+        return;
+      }
+      const down = pointerDownPosRef.current;
+      pointerDownPosRef.current = null;
+      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) {
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const localX = e.clientX - rect.left;
+      const localY = e.clientY - rect.top;
+      const price = cSeries.coordinateToPrice(localY);
+      if (typeof price !== "number" || !Number.isFinite(price)) return;
+      const { precision } = pricePrecisionFor(price);
+      const snappedPrice = Number(price.toFixed(precision));
+
+      // Resolve bar timestamp natively so rapid consecutive clicks bypass Lightweight Charts' double-click filter.
+      const rawTime = chart.timeScale().coordinateToTime(localX);
+      let clickTime: number;
+      if (typeof rawTime === "number" && Number.isFinite(rawTime)) {
+        clickTime = rawTime;
+      } else if (candlesRef.current.length > 0) {
+        const logical = chart.timeScale().coordinateToLogical(localX);
+        clickTime =
+          typeof logical === "number" && logical < 0
+            ? candlesRef.current[0].time
+            : candlesRef.current[candlesRef.current.length - 1].time;
+      } else {
+        clickTime = Math.floor(Date.now() / 1000);
+      }
+
+      if (activeTool === "hline") {
+        callbacksRef.current.onAddDrawing({
+          id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: "hline",
+          p1: { time: clickTime, price: snappedPrice },
+        });
+        return;
+      }
+
+      if (activeTool === "avwap") {
+        callbacksRef.current.onAddDrawing({
+          id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: "avwap",
+          p1: { time: clickTime, price: snappedPrice },
+          label: "AVWAP",
+        });
+        return;
+      }
+
+      if (activeTool === "alert_line") {
+        callbacksRef.current.onAddDrawing({
+          id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: "alert_line",
+          p1: { time: clickTime, price: snappedPrice },
+          label: `ALERT ${snappedPrice}`,
+        });
+        return;
+      }
+
+      if (activeTool === "paper_buy" || activeTool === "paper_sell") {
+        callbacksRef.current.onAddPaperOrder({
+          id: `paper-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          side: activeTool === "paper_buy" ? "buy" : "sell",
+          price: snappedPrice,
+          size: 1,
+          label: activeTool === "paper_buy" ? "PAPER BUY" : "PAPER SELL",
+        });
+        return;
+      }
+
+      if (
+        activeTool === "trendline" ||
+        activeTool === "channel" ||
+        activeTool === "fib" ||
+        activeTool === "long_rr" ||
+        activeTool === "short_rr"
+      ) {
+        if (!pendingAnchorRef.current) {
+          pendingAnchorRef.current = { time: clickTime, price: snappedPrice };
+          return;
+        }
+        const p1 = pendingAnchorRef.current;
+        pendingAnchorRef.current = null;
+        if (activeTool === "long_rr" || activeTool === "short_rr") {
+          const rr = normalizeRiskRewardPoints(
+            activeTool === "long_rr" ? "buy" : "sell",
+            p1,
+            { time: clickTime, price: snappedPrice },
+          );
+          callbacksRef.current.onAddDrawing({
+            id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            kind: activeTool,
+            p1: { time: p1.time, price: rr.entry },
+            p2: { time: clickTime, price: rr.stop },
+            p3: { time: clickTime, price: rr.target },
+            label: activeTool === "long_rr" ? "LONG R:R" : "SHORT R:R",
+          });
+          return;
+        }
+        callbacksRef.current.onAddDrawing({
+          id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: activeTool,
+          p1,
+          p2: { time: clickTime, price: snappedPrice },
+        });
+      }
+    };
+
     const onPointerUp = () => finishDrag(true);
     const onPointerCancel = () => finishDrag(false);
     const onWheel = () => {
@@ -720,6 +803,7 @@ export function FasedChartAdapter({
     el.addEventListener("pointermove", onPointerMove);
     el.addEventListener("pointerup", onPointerUp);
     el.addEventListener("pointercancel", onPointerCancel);
+    el.addEventListener("click", onChartClick);
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("touchmove", onTouchMove, { passive: true });
 
@@ -809,9 +893,11 @@ export function FasedChartAdapter({
       el.removeEventListener("pointermove", onPointerMove);
       el.removeEventListener("pointerup", onPointerUp);
       el.removeEventListener("pointercancel", onPointerCancel);
+      el.removeEventListener("click", onChartClick);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchmove", onTouchMove);
       activeDragRef.current = null;
+      pointerDownPosRef.current = null;
       callbacksRef.current.onReadyHandle?.(null);
       if (heatmapPrimitiveRef.current) {
         try {
@@ -1211,6 +1297,28 @@ export function FasedChartAdapter({
           symbol,
           isLive: false,
         });
+      } else if (d.kind === "alert_line") {
+        const title = d.label || "ALERT";
+        const line = cSeries.createPriceLine({
+          price: d.p1.price,
+          color: p.warn,
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title,
+        });
+        priceLinesRef.current.push(line);
+        draggableLinesRef.current.push({
+          line,
+          origPrice: d.p1.price,
+          currentPrice: d.p1.price,
+          title,
+          kind: "drawing",
+          id: d.id,
+          quantity: 0,
+          symbol,
+          isLive: false,
+        });
       } else if (d.kind === "fib" && d.p2) {
         for (const lv of computeFibLevels(d.p1.price, d.p2.price)) {
           priceLinesRef.current.push(
@@ -1239,6 +1347,90 @@ export function FasedChartAdapter({
           })),
         );
         trendSeriesRef.current.push(line);
+      } else if (d.kind === "channel" && d.p2) {
+        const geom = computeChannelLines(candlesRef.current, d.p1, d.p2, d.p3);
+        if (geom.main.length >= 2) {
+          const mainLine = chart.addSeries(LineSeries, {
+            color: p.violet,
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          mainLine.setData(
+            geom.main.map((pt) => ({
+              time: pt.time as UTCTimestamp,
+              value: pt.value,
+            })),
+          );
+          const parallelLine = chart.addSeries(LineSeries, {
+            color: p.cyan,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          parallelLine.setData(
+            geom.parallel.map((pt) => ({
+              time: pt.time as UTCTimestamp,
+              value: pt.value,
+            })),
+          );
+          trendSeriesRef.current.push(mainLine, parallelLine);
+        }
+      } else if (d.kind === "avwap") {
+        const pts = computeAnchoredVWAP(candlesRef.current, d.p1.time);
+        if (pts.length > 0) {
+          const line = chart.addSeries(LineSeries, {
+            color: p.cyan,
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: true,
+            title: "AVWAP",
+          });
+          line.setData(
+            pts.map((pt) => ({
+              time: pt.time as UTCTimestamp,
+              value: pt.value,
+            })),
+          );
+          trendSeriesRef.current.push(line);
+        }
+      } else if ((d.kind === "long_rr" || d.kind === "short_rr") && d.p2) {
+        const rrPts = normalizeRiskRewardPoints(
+          d.kind === "long_rr" ? "buy" : "sell",
+          d.p1,
+          d.p2,
+          d.p3,
+        );
+        const unitRisk = Math.abs(rrPts.entry - rrPts.stop);
+        const rrRatio =
+          unitRisk > 0 ? Math.abs(rrPts.target - rrPts.entry) / unitRisk : 0;
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: rrPts.entry,
+            color: p.text,
+            lineWidth: 1,
+            lineStyle: LineStyle.Solid,
+            axisLabelVisible: true,
+            title: d.kind === "long_rr" ? "RR LONG" : "RR SHORT",
+          }),
+          cSeries.createPriceLine({
+            price: rrPts.stop,
+            color: p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "RR SL (-1R)",
+          }),
+          cSeries.createPriceLine({
+            price: rrPts.target,
+            color: p.ok,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `RR TP (+${rrRatio.toFixed(1)}R)`,
+          }),
+        );
       }
     }
 

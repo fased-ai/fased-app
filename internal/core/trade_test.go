@@ -163,3 +163,83 @@ func TestUnifiedTradeEngineHTTPKillPropagationAndMCP(t *testing.T) {
 		t.Fatalf("executeDraftTradeOrder after unkill failed: %v", err)
 	}
 }
+
+func TestTradeKillSwitchResumeRequiresStepUpAndClearsGlobalFreeze(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	s.providerFixture = true
+
+	// Enable custody + owner password so unfreeze requires real step-up authorization.
+	if _, err := s.custodyBackend(); err != nil {
+		t.Fatalf("custodyBackend: %v", err)
+	}
+	if err := s.SetLocalOwnerPassword(t.Context(), "strong-owner-pass-123"); err != nil {
+		t.Fatalf("SetLocalOwnerPassword: %v", err)
+	}
+
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	// Activate emergency stop without step-up (halting trading is always immediate).
+	killResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/kill", ts.URL, token, csrf, `{"active":true,"reason":"panic stop"}`, "application/json")
+	killResp.Body.Close()
+	if killResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on kill activation, got %d", killResp.StatusCode)
+	}
+
+	// GET /api/v1/trade/state reports killSwitchActive=true.
+	stResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/trade/state", "", token, "", "", "application/json")
+	var snap trade.Snapshot
+	_ = json.NewDecoder(stResp.Body).Decode(&snap)
+	stResp.Body.Close()
+	if !snap.KillSwitchActive {
+		t.Fatal("expected killSwitchActive=true after kill")
+	}
+
+	// Resuming without X-Fased-Step-Up must return 403 step_up_required.
+	noStep := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/kill", ts.URL, token, csrf, `{"active":false,"reason":"resume"}`, "application/json")
+	if noStep.StatusCode != http.StatusForbidden {
+		noStep.Body.Close()
+		t.Fatalf("expected 403 step_up_required without step-up token, got %d", noStep.StatusCode)
+	}
+	var errBody map[string]any
+	_ = json.NewDecoder(noStep.Body).Decode(&errBody)
+	noStep.Body.Close()
+	if code, _ := errBody["code"].(string); code != "step_up_required" {
+		t.Fatalf("expected code=step_up_required, got %+v", errBody)
+	}
+
+	// Obtain scoped step-up token ("unfreeze", "global") and resume trading -> 200 OK + KillSwitchActive=false.
+	stepReq := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/step-up", ts.URL, token, csrf, `{"action":"unfreeze","walletId":"global","password":"strong-owner-pass-123"}`, "application/json")
+	if stepReq.StatusCode != http.StatusOK {
+		stepReq.Body.Close()
+		t.Fatalf("step-up request failed: %d", stepReq.StatusCode)
+	}
+	var stepRes struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	_ = json.NewDecoder(stepReq.Body).Decode(&stepRes)
+	stepReq.Body.Close()
+	if stepRes.StepUpToken == "" {
+		t.Fatal("expected non-empty stepUpToken")
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/trade/kill", strings.NewReader(`{"active":false,"reason":"resume"}`))
+	req.Header.Set("Origin", ts.URL)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-CSRF-Token", csrf)
+	req.Header.Set("X-Fased-Step-Up", stepRes.StepUpToken)
+	req.Header.Set("Content-Type", "application/json")
+	resumeResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("resume request: %v", err)
+	}
+	defer resumeResp.Body.Close()
+	if resumeResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 resuming with step-up token, got %d", resumeResp.StatusCode)
+	}
+	var ks trade.KillState
+	_ = json.NewDecoder(resumeResp.Body).Decode(&ks)
+	if ks.Active {
+		t.Fatalf("expected active=false after step-up resume, got %+v", ks)
+	}
+}

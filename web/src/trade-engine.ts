@@ -227,11 +227,18 @@ export async function setGlobalKillSwitch(
   core: CoreRequestOnly,
   active: boolean,
   reason = "",
+  stepUpToken?: string,
 ): Promise<TradeKillState> {
-  return core.request<TradeKillState>("trade/kill", "POST", {
-    active,
-    reason,
-  });
+  return core.request<TradeKillState>(
+    "trade/kill",
+    "POST",
+    {
+      active,
+      reason,
+    },
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
 }
 
 export interface TradeAccountOption {

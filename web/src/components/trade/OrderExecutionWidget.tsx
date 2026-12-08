@@ -133,6 +133,7 @@ export function OrderExecutionWidget({
   initialSolanaMint = "",
   prefillPrice = null,
   prefillSide = null,
+  prefillBracket = null,
   qtyInputRef,
   onAccountChange,
   onManageWallets,
@@ -161,6 +162,14 @@ export function OrderExecutionWidget({
   initialSolanaMint?: string;
   prefillPrice?: { price: number; side?: TradeSide; nonce: number } | null;
   prefillSide?: { side: TradeSide; nonce: number } | null;
+  prefillBracket?: {
+    side: TradeSide;
+    entry: number;
+    stop: number;
+    target: number;
+    quantity: number;
+    nonce: number;
+  } | null;
   qtyInputRef?: React.RefObject<HTMLInputElement | null>;
   onAccountChange?: (id: string) => void;
   onManageWallets?: () => void;
@@ -235,6 +244,31 @@ export function OrderExecutionWidget({
     if (!prefillSide?.side) return;
     setSide(prefillSide.side);
   }, [prefillSide?.nonce]);
+
+  useEffect(() => {
+    if (!prefillBracket) return;
+    setStrategy("bracket");
+    setSide(prefillBracket.side);
+    if (Number.isFinite(prefillBracket.entry) && prefillBracket.entry > 0) {
+      setEntryPrice(String(prefillBracket.entry));
+    }
+    if (Number.isFinite(prefillBracket.stop) && prefillBracket.stop > 0) {
+      setStopPrice(String(prefillBracket.stop));
+    }
+    if (Number.isFinite(prefillBracket.target) && prefillBracket.target > 0) {
+      setTargetPrice(String(prefillBracket.target));
+    }
+    if (
+      Number.isFinite(prefillBracket.quantity) &&
+      prefillBracket.quantity > 0
+    ) {
+      const q =
+        prefillBracket.quantity >= 1
+          ? prefillBracket.quantity.toFixed(4).replace(/\.?0+$/, "")
+          : prefillBracket.quantity.toPrecision(4);
+      setQty(q);
+    }
+  }, [prefillBracket?.nonce]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;

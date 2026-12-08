@@ -299,6 +299,16 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 			writeError(w, 500, "trade state unavailable")
 			return
 		}
+		h.store.custodyMu.Lock()
+		custodyActive := h.store.custodySvc != nil || h.store.custodyClient != nil || strings.TrimSpace(h.store.custodySocketPath) != ""
+		h.store.custodyMu.Unlock()
+		if custodyActive {
+			if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+				if gf, gErr := cs.GetGlobalFreeze(ctx); gErr == nil && gf.Active {
+					snap.KillSwitchActive = true
+				}
+			}
+		}
 		writeJSON(w, 200, snap)
 
 	case rel == "orders":
@@ -481,7 +491,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		killCtx := ctx
 		if !in.Active {
 			// Clearing global emergency freeze/kill switch requires owner step-up when owner auth is configured.
-			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
+			if h.hasAnyOwnerAuth(ctx) {
 				var ok bool
 				killCtx, ok = h.requireStepUpCtx(w, r, token, "unfreeze", "global")
 				if !ok {
@@ -491,7 +501,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 		}
 		ks, err := h.store.syncGlobalKill(killCtx, in.Active, in.Reason, "owner")
 		if err != nil {
-			writeError(w, 400, err.Error())
+			writeCustodyError(w, err)
 			return
 		}
 		writeJSON(w, 200, ks)

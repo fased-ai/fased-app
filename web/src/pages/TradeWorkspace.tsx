@@ -7,7 +7,9 @@ import {
   StepUpModal,
   type SummaryRow,
 } from "../components/wallets/StepUpModal";
+import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import { useWalletStepUp } from "../components/wallets/useWalletStepUp";
+import { X } from "../icons";
 import {
   BASE58_MINT_RE,
   cancelVenueAccountOrder,
@@ -219,10 +221,24 @@ export function TradeWorkspace() {
     side: "buy" | "sell";
     nonce: number;
   } | null>(null);
+  const [prefillBracket, setPrefillBracket] = useState<{
+    side: "buy" | "sell";
+    entry: number;
+    stop: number;
+    target: number;
+    quantity: number;
+    nonce: number;
+  } | null>(null);
+  const [vaultUnlockModal, setVaultUnlockModal] = useState<{
+    open: boolean;
+    retry: (() => Promise<void>) | null;
+  }>({ open: false, retry: null });
   const stepUp = useWalletStepUp({
     core,
     setBusy: setTradeBusy,
     setError: setTradeError,
+    setNotice: setTradeNotice,
+    onVaultLocked: (retry) => setVaultUnlockModal({ open: true, retry }),
     t,
   });
 
@@ -779,12 +795,38 @@ export function TradeWorkspace() {
   }
 
   function updateTile(updated: ChartTileConfig) {
-    setConfig((prev) => ({
-      ...prev,
-      tiles: prev.tiles.map((item) =>
-        item.id === updated.id ? updated : item,
-      ),
-    }));
+    setConfig((prev) => {
+      const oldTile = prev.tiles.find((item) => item.id === updated.id);
+      const symChanged = Boolean(
+        prev.syncSymbol &&
+        oldTile &&
+        (updated.symbol !== oldTile.symbol || updated.venue !== oldTile.venue),
+      );
+      const ivChanged = Boolean(
+        prev.syncInterval && oldTile && updated.interval !== oldTile.interval,
+      );
+      return {
+        ...prev,
+        tiles: prev.tiles.map((item) => {
+          if (item.id === updated.id) return updated;
+          if (!symChanged && !ivChanged) return item;
+          return {
+            ...item,
+            ...(symChanged
+              ? {
+                  venue: updated.venue,
+                  symbol: updated.symbol,
+                  coinId: updated.coinId,
+                  label: updated.label,
+                  pool: updated.pool,
+                  priceMode: updated.priceMode,
+                }
+              : {}),
+            ...(ivChanged ? { interval: updated.interval } : {}),
+          };
+        }),
+      };
+    });
   }
 
   function addDrawing(tile: ChartTileConfig, d: ChartDrawing) {
@@ -1513,13 +1555,32 @@ export function TradeWorkspace() {
     if (core.mode !== "ready" || tradeBusy) return;
     setTradeBusy(true);
     setTradeError("");
+    setTradeNotice("");
     try {
-      await setGlobalKillSwitch(
-        core,
-        active,
-        active ? "Owner halted trading in #trade" : "Owner resumed trading",
+      if (active) {
+        await setGlobalKillSwitch(core, true, "Owner halted trading in #trade");
+        await Promise.all([refreshTrade(), refreshDesk()]);
+        setTradeNotice(t("Trading paused"));
+        return;
+      }
+      const completed = await stepUp.runWithStepUp(
+        "unfreeze",
+        "global",
+        async (stepUpToken) => {
+          await setGlobalKillSwitch(
+            core,
+            false,
+            "Owner resumed trading",
+            stepUpToken,
+          );
+          await Promise.all([refreshTrade(), refreshDesk()]);
+          setTradeNotice(t("Trading resumed"));
+        },
+        undefined,
+        undefined,
+        [{ label: t("Action"), value: t("Resume trading") }],
       );
-      await Promise.all([refreshTrade(), refreshDesk()]);
+      if (!completed) return;
     } catch (err) {
       setTradeError(
         err instanceof Error ? err.message : t("Emergency stop failed"),
@@ -1809,6 +1870,8 @@ export function TradeWorkspace() {
         subTab={subTab}
         layout={config.layout}
         syncCrosshair={config.syncCrosshair}
+        syncSymbol={Boolean(config.syncSymbol)}
+        syncInterval={Boolean(config.syncInterval)}
         showEvents={showEvents}
         feedsActive={feedsActive}
         feedsBusy={feedsBusy}
@@ -1859,6 +1922,18 @@ export function TradeWorkspace() {
             syncCrosshair: !prev.syncCrosshair,
           }))
         }
+        onToggleSyncSymbol={() =>
+          setConfig((prev) => ({
+            ...prev,
+            syncSymbol: !prev.syncSymbol,
+          }))
+        }
+        onToggleSyncInterval={() =>
+          setConfig((prev) => ({
+            ...prev,
+            syncInterval: !prev.syncInterval,
+          }))
+        }
         onToggleEvents={() => setShowEvents((v) => !v)}
         onToggleFeeds={(enable) => void handleToggleFeeds(enable)}
         onToggleKill={(active) => void handleToggleKill(active)}
@@ -1881,6 +1956,32 @@ export function TradeWorkspace() {
       )}
 
       <div className="trd-body">
+        {tradeError && (
+          <div className="trd-banner-error trd-banner-row" role="alert">
+            <span>{tradeError}</span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("Dismiss")}
+              onClick={() => setTradeError("")}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+        {tradeNotice && !tradeError && (
+          <div className="trd-banner-notice trd-banner-row" role="status">
+            <span>{tradeNotice}</span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("Dismiss")}
+              onClick={() => setTradeNotice("")}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {killActive && (
           <div className="trd-halt-banner" role="status">
             <span>{t("Trading paused by emergency stop")}</span>
@@ -1935,6 +2036,12 @@ export function TradeWorkspace() {
             initialSolanaMint={initialSolanaMint}
             prefillPrice={prefillPrice}
             prefillSide={prefillSide}
+            prefillBracket={prefillBracket}
+            accountEquityUsd={
+              selectedVenueAccount?.accountValueUsd ||
+              desk?.account.equityUsd ||
+              10000
+            }
             composerTab={composerTab}
             tradeBusy={tradeBusy}
             deskBusy={deskBusy}
@@ -1984,6 +2091,12 @@ export function TradeWorkspace() {
               }
               qtyInputRef.current?.focus();
             }}
+            onPrefillBracketOrder={(plan) => {
+              setComposerTab("manual");
+              setPrefillBracket({ ...plan, nonce: Date.now() });
+              qtyInputRef.current?.focus();
+            }}
+            onNotifyBanner={(msg) => setTradeNotice(msg)}
             onSelectSolanaChartToken={handleSelectSolanaChartToken}
             onToggleSolanaTrigger={(id, st) =>
               void handleToggleSolanaTrigger(id, st)
@@ -2187,6 +2300,24 @@ export function TradeWorkspace() {
         onSubmitPasskey={() => void stepUp.handleSubmitPasskeyStepUp()}
         onClose={stepUp.closeStepUpModal}
       />
+
+      {vaultUnlockModal.open && (
+        <VaultUnlockModal
+          core={core}
+          passkeyEnabled={passkeyEnabled}
+          t={t}
+          onClose={() => setVaultUnlockModal({ open: false, retry: null })}
+          onUnlocked={async () => {
+            const retry = vaultUnlockModal.retry;
+            setVaultUnlockModal({ open: false, retry: null });
+            setTradeError("");
+            setTradeNotice(t("Signer vault unlocked."));
+            if (retry) {
+              await retry();
+            }
+          }}
+        />
+      )}
     </section>
   );
 }

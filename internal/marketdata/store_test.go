@@ -231,6 +231,46 @@ func TestStoreChartDrawingsCRUDAndLimits(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected per-symbol drawings limit error")
 	}
+
+	// Phase 3A drawing kinds (avwap, channel with p3, long_rr, short_rr, alert_line) round-trip cleanly.
+	solDrawings := []ChartDrawing{
+		{
+			ID: "draw-avwap-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindAVWAP,
+			P1: DrawingPoint{Time: 1764000000, Price: 185}, Label: "AVWAP",
+		},
+		{
+			ID: "draw-channel-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindChannel,
+			P1: DrawingPoint{Time: 1764000000, Price: 180}, P2: &DrawingPoint{Time: 1764003600, Price: 190}, P3: &DrawingPoint{Time: 1764001800, Price: 195},
+		},
+		{
+			ID: "draw-longrr-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindLongRR,
+			P1: DrawingPoint{Time: 1764000000, Price: 185}, P2: &DrawingPoint{Time: 1764003600, Price: 180}, P3: &DrawingPoint{Time: 1764003600, Price: 195},
+		},
+		{
+			ID: "draw-shortrr-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindShortRR,
+			P1: DrawingPoint{Time: 1764000000, Price: 200}, P2: &DrawingPoint{Time: 1764003600, Price: 205}, P3: &DrawingPoint{Time: 1764003600, Price: 190},
+		},
+		{
+			ID: "draw-alert-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindAlertLine,
+			P1: DrawingPoint{Time: 1764000000, Price: 210}, Label: "ALERT",
+		},
+	}
+	for _, sd := range solDrawings {
+		saved, sErr := store.SaveDrawing(ctx, sd)
+		if sErr != nil {
+			t.Fatalf("SaveDrawing(%s): %v", sd.ID, sErr)
+		}
+		got, found, gErr := store.GetDrawing(ctx, saved.ID)
+		if gErr != nil || !found || got.Kind != sd.Kind {
+			t.Fatalf("GetDrawing(%s) = (%+v, %v, %v)", sd.ID, got, found, gErr)
+		}
+		if sd.P3 != nil && (got.P3 == nil || got.P3.Price != sd.P3.Price) {
+			t.Fatalf("expected P3 preserved on %s, got %+v", sd.ID, got.P3)
+		}
+		if lvl, ok := EvaluateDrawingPrice(got, 1764001800); !ok || lvl <= 0 {
+			t.Fatalf("EvaluateDrawingPrice(%s) = (%v, %v)", sd.ID, lvl, ok)
+		}
+	}
 }
 
 func TestParseCSVOHLCVAndCustomFeeds(t *testing.T) {

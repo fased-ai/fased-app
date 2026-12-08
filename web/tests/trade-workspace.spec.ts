@@ -92,8 +92,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "BTC",
   );
 
-  // Switch grid 1x1 -> 1x2 (2 tiles) -> 2x2 (4 tiles) -> 1x1 (1 tile).
+  // Switch grid 1x1 -> 1x2 (2 tiles) -> 2x1 (2 stacked tiles) -> 2x2 (4 tiles) -> 1x1 (1 tile).
   await page.getByRole("button", { name: "1×2", exact: true }).click();
+  await expect(grid.locator("article.trade-tile")).toHaveCount(2);
+  await page.getByRole("button", { name: "2×1", exact: true }).click();
+  await expect(grid).toHaveClass(/layout-2x1/);
   await expect(grid.locator("article.trade-tile")).toHaveCount(2);
   await page.getByRole("button", { name: "2×2", exact: true }).click();
   await expect(grid.locator("article.trade-tile")).toHaveCount(4);
@@ -162,7 +165,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await backHl.locator('button[data-symbol="BTC"]').click();
   await tile1.getByRole("button", { name: "1h", exact: true }).click();
 
-  // Place a horizontal line & clear drawings via Drawing tool popover.
+  // Place H-Line, Anchored VWAP, Long R:R (with Size to ticket), and Price Alert, then Clear drawings.
   await tile1
     .getByRole("button", { name: "Drawing tool", exact: true })
     .click();
@@ -171,6 +174,43 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await chartHost.scrollIntoViewIfNeeded();
   await chartHost.click({ position: { x: 90, y: 70 } });
   await expect(tile1.locator(".trade-ohlc-strip")).toContainText("1 overlay");
+
+  await tile1
+    .getByRole("button", { name: "Drawing tool", exact: true })
+    .click();
+  await tile1
+    .getByRole("button", { name: "Anchored VWAP", exact: true })
+    .click();
+  await chartHost.click({ position: { x: 110, y: 80 } });
+  await expect(tile1.locator(".trade-ohlc-strip")).toContainText("2 overlays");
+
+  await tile1
+    .getByRole("button", { name: "Drawing tool", exact: true })
+    .click();
+  await tile1.getByRole("button", { name: "Long R:R", exact: true }).click();
+  await chartHost.click({ position: { x: 130, y: 75 } });
+  await chartHost.click({ position: { x: 160, y: 115 } });
+  const rrBar = tile1.getByTestId("chart-rr-bar-tile-1");
+  await expect(rrBar).toBeVisible();
+  await rrBar.getByTestId("chart-rr-apply-tile-1").click();
+  const ticketCheck = page.getByTestId("trade-ticket-pane");
+  await expect(
+    ticketCheck.getByLabel("Entry price", { exact: true }),
+  ).not.toHaveValue("");
+  await expect(
+    ticketCheck.getByLabel("Stop price", { exact: true }),
+  ).not.toHaveValue("");
+  await expect(
+    ticketCheck.getByLabel("Target price", { exact: true }),
+  ).not.toHaveValue("");
+
+  await tile1
+    .getByRole("button", { name: "Drawing tool", exact: true })
+    .click();
+  await tile1.getByRole("button", { name: "Price Alert", exact: true }).click();
+  await chartHost.click({ position: { x: 140, y: 60 } });
+  await expect(page.locator(".trd-banner-notice")).toContainText("Alert armed");
+
   await tile1
     .getByRole("button", { name: "Clear drawings", exact: true })
     .click();

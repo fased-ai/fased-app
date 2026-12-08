@@ -90,6 +90,8 @@ export function TradeTerminalGrid({
   initialSolanaMint,
   prefillPrice,
   prefillSide,
+  prefillBracket,
+  accountEquityUsd,
   composerTab,
   tradeBusy,
   deskBusy,
@@ -115,6 +117,8 @@ export function TradeTerminalGrid({
   onReverseVenuePosition,
   onPickPrice,
   onQuickSide,
+  onPrefillBracketOrder,
+  onNotifyBanner,
   onSelectSolanaChartToken,
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
@@ -176,6 +180,15 @@ export function TradeTerminalGrid({
   initialSolanaMint: string;
   prefillPrice: { price: number; side?: "buy" | "sell"; nonce: number } | null;
   prefillSide: { side: "buy" | "sell"; nonce: number } | null;
+  prefillBracket?: {
+    side: "buy" | "sell";
+    entry: number;
+    stop: number;
+    target: number;
+    quantity: number;
+    nonce: number;
+  } | null;
+  accountEquityUsd?: number;
   composerTab: ComposerTab;
   tradeBusy: boolean;
   deskBusy: boolean;
@@ -205,6 +218,14 @@ export function TradeTerminalGrid({
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onPickPrice: (price: number, side?: "buy" | "sell") => void;
   onQuickSide?: (side: "buy" | "sell", price?: number) => void;
+  onPrefillBracketOrder?: (req: {
+    side: "buy" | "sell";
+    entry: number;
+    stop: number;
+    target: number;
+    quantity: number;
+  }) => void;
+  onNotifyBanner?: (msg: string) => void;
   onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onToggleSolanaTrigger: (id: string, status: "active" | "paused") => void;
   onCancelSolanaTrigger: (id: string) => void;
@@ -450,6 +471,9 @@ export function TradeTerminalGrid({
                     onAddPaperOrder={(o) => onAddPaperOrder(tile, o)}
                     onPickPrice={(p) => onPickPrice(p)}
                     onQuickSide={onQuickSide}
+                    onPrefillBracketOrder={onPrefillBracketOrder}
+                    onNotifyBanner={onNotifyBanner}
+                    accountEquityUsd={accountEquityUsd}
                     onCloseVenuePosition={onCloseVenuePosition}
                     onReverseVenuePosition={onReverseVenuePosition}
                     onCloseDeskPosition={onClosePosition}
@@ -617,6 +641,7 @@ export function TradeTerminalGrid({
                   initialSolanaMint={initialSolanaMint}
                   prefillPrice={prefillPrice}
                   prefillSide={prefillSide}
+                  prefillBracket={prefillBracket}
                   qtyInputRef={qtyInputRef}
                   onAccountChange={onAccountChange}
                   onManageWallets={onManageWallets}
