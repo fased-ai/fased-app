@@ -1192,6 +1192,17 @@ func TestPhase5ComposableCapabilitiesAndMiningAutoSweep(t *testing.T) {
 	if err != nil || !revSweep.SimulationOK {
 		t.Fatalf("expected mining autonomous sweep to configured vault to pass, got rev=%+v err=%v", revSweep, err)
 	}
+	if !svc.AllowAutoSweepExecution(ctx, wMine, revSweep, "self-keeper:auto-sweep") {
+		t.Fatalf("expected AllowAutoSweepExecution=true for pinned sweep destination")
+	}
+	if svc.AllowAutoSweepExecution(ctx, wMine, revSweep, "wrong-actor") {
+		t.Fatalf("expected AllowAutoSweepExecution=false for non-sweep actor")
+	}
+	badDestRev := revSweep
+	badDestRev.Destination = wMine.PublicKey
+	if svc.AllowAutoSweepExecution(ctx, wMine, badDestRev, "self-keeper:auto-sweep") {
+		t.Fatalf("expected AllowAutoSweepExecution=false when review destination != Policy.Sweep.Destination")
+	}
 	if _, err := svc.ExecuteNativeReview(ctx, wMine.ID, revSweep.ID, "self-keeper:auto-sweep"); err != nil {
 		t.Fatalf("ExecuteNativeReview(mining sweep): %v", err)
 	}

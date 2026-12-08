@@ -38,6 +38,7 @@ import {
   type VenueUserFunding,
 } from "../../wallets";
 import { Dialog } from "../shared";
+import type { RunWithStepUpFn } from "./useWalletActions";
 import { DONUT_PALETTE, WalletDonutChart } from "./WalletDonutChart";
 import {
   formatReadableAmount,
@@ -80,12 +81,14 @@ export function VenueAccountsPanel({
   core,
   accounts,
   t,
+  runWithStepUp,
   onChanged,
   onOpenBridge,
 }: {
   core: CoreRequestOnly;
   accounts: VenueAccountPublic[];
   t: (key: string) => string;
+  runWithStepUp?: RunWithStepUpFn;
   onChanged: (next: VenueAccountPublic[]) => void;
   onOpenBridge: (acct?: VenueAccountPublic) => void;
 }) {
@@ -269,36 +272,50 @@ export function VenueAccountsPanel({
     setError("");
     setNotice("");
     try {
-      const res = await createVenueAccount(core, {
+      const payload = {
         name: name.trim(),
-        accountType: "hyperliquid_api",
-        venue: "hyperliquid",
+        accountType: "hyperliquid_api" as const,
+        venue: "hyperliquid" as const,
         network,
         mainAddress: mainAddress.trim(),
         agentAddress: agentAddress.trim() || undefined,
         agentPrivateKey: agentPrivateKey.trim() || undefined,
         withdrawalsEnabled: false,
         policy: {
-          approvalMode: "semi_auto",
+          approvalMode: "semi_auto" as const,
           maxOrderUsd: Number(maxOrderUsd) || 500,
           maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
           maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
           maxLeverage: Number(maxLeverage) || 5,
-          marginMode: "isolated",
+          marginMode: "isolated" as const,
           spotOnly: false,
           allowTasks,
           allowAgents: false,
           frozen: false,
         },
-      });
-      onChanged([...accounts, res.account]);
-      setSelectedId(res.account.id);
+      };
+      let createdAcct: VenueAccountPublic | null = null;
+      if (runWithStepUp) {
+        const ok = await runWithStepUp("hyperliquid-key", "*", async (tok) => {
+          const res = await createVenueAccount(core, payload, tok);
+          createdAcct = res.account;
+        });
+        if (!ok || !createdAcct) {
+          return;
+        }
+      } else {
+        const res = await createVenueAccount(core, payload);
+        createdAcct = res.account;
+      }
+      const createdFinal = createdAcct;
+      onChanged([...accounts, createdFinal]);
+      setSelectedId(createdFinal.id);
       setAdding(false);
       setName("");
       setMainAddress("");
       setAgentAddress("");
       setAgentPrivateKey("");
-      setNotice(`${t("Connected")}: ${res.account.name}`);
+      setNotice(`${t("Connected")}: ${createdFinal.name}`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Could not add API wallet"),
@@ -501,7 +518,16 @@ export function VenueAccountsPanel({
     setBusy(true);
     setError("");
     try {
-      await deleteVenueAccount(core, id);
+      if (runWithStepUp) {
+        const ok = await runWithStepUp("hyperliquid-key", "*", async (tok) => {
+          await deleteVenueAccount(core, id, tok);
+        });
+        if (!ok) {
+          return;
+        }
+      } else {
+        await deleteVenueAccount(core, id);
+      }
       onChanged(accounts.filter((a) => a.id !== id));
       setConfirmRemove(false);
       setSelectedId("");

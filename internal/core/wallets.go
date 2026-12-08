@@ -342,6 +342,21 @@ func (s *Store) hasNativeSigningWallet(ctx context.Context) bool {
 			return true
 		}
 	}
+	evmWallets, eErr := cs.ListEVMWallets(ctx)
+	if eErr == nil {
+		for _, ew := range evmWallets {
+			if ew.Custody == custody.EVMCustodyNativeSigner {
+				return true
+			}
+		}
+	}
+	if venues, vErr := s.ListVenueAccounts(ctx); vErr == nil {
+		for _, v := range venues {
+			if v.HasCredentials || v.CustodyV2Managed {
+				return true
+			}
+		}
+	}
 	return false
 }
 

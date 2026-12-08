@@ -560,9 +560,9 @@ func RequestBodyLimit(route string) int64 {
 		return 640 * 1024
 	case route == "/api/v1/market/ingest":
 		return 512 * 1024
-	case strings.HasPrefix(route, "/api/v1/agents/v2/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining"):
+	case route == "/api/v1/wallets/watch/batch" || strings.HasPrefix(route, "/api/v1/agents/v2/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining"):
 		return 256 * 1024
-	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/"):
+	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/"):
 		return 64 * 1024
 	default:
 		return 16 * 1024
@@ -800,21 +800,50 @@ func allowed(method, route string) bool {
 			return false
 		}
 	}
+	if strings.HasPrefix(route, "/api/v1/evm/") {
+		rel := strings.TrimPrefix(route, "/api/v1/evm/")
+		switch rel {
+		case "rpc/default":
+			return method == http.MethodGet || method == http.MethodPut
+		case "wallets":
+			return method == http.MethodGet || method == http.MethodPost
+		}
+		if strings.HasPrefix(rel, "wallets/") {
+			parts := strings.Split(strings.TrimPrefix(rel, "wallets/"), "/")
+			if len(parts) == 1 {
+				return (method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(parts[0])
+			}
+			if len(parts) == 2 && validPathSegment(parts[0]) {
+				switch parts[1] {
+				case "balance", "ledger":
+					return method == http.MethodGet
+				case "policy", "rpc":
+					return method == http.MethodPut
+				case "freeze", "send", "sign-typed-data", "backup", "export-key":
+					return method == http.MethodPost
+				}
+			}
+		}
+		return false
+	}
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "vault/unlock":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "bridge/quote", "bridge/prepare", "private-send/quote", "private-send/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "vault/unlock", "watch/batch", "watch/check", "osint/detect", "osint/sleuth", "osint/token-map":
 			return method == http.MethodPost
-		case "vault/lock":
+		case "vault/lock", "balances/summary", "watch":
 			return method == http.MethodGet || method == http.MethodPost
 		case "vault/idle-lock":
 			return method == http.MethodPut
-		case "rpc/default":
+		case "rpc/default", "rpc/helius-usage", "jupiter/config", "private-send/config":
 			return method == http.MethodGet || method == http.MethodPut
 		case "address-book", "venues":
 			return method == http.MethodGet || method == http.MethodPost
 		case "export/tax-csv", "clusters", "audit/verify":
 			return method == http.MethodGet
+		}
+		if strings.HasPrefix(rel, "watch/") {
+			return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(strings.TrimPrefix(rel, "watch/"))
 		}
 		if strings.HasPrefix(rel, "clusters/") {
 			tail := strings.TrimPrefix(rel, "clusters/")
@@ -827,7 +856,7 @@ func allowed(method, route string) bool {
 			if strings.HasSuffix(tail, "/export-recovery") {
 				return method == http.MethodPost && validPathSegment(strings.TrimSuffix(tail, "/export-recovery"))
 			}
-			return method == http.MethodDelete && validPathSegment(tail)
+			return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(tail)
 		}
 		if strings.HasPrefix(rel, "address-book/") {
 			return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(rel, "address-book/"))
@@ -844,7 +873,7 @@ func allowed(method, route string) bool {
 				switch vParts[1] {
 				case "balance":
 					return method == http.MethodGet || method == http.MethodPost
-				case "positions", "orders":
+				case "positions", "orders", "fills", "funding", "portfolio":
 					return method == http.MethodGet
 				case "approve-builder-fee", "test":
 					return method == http.MethodPost
@@ -860,7 +889,7 @@ func allowed(method, route string) bool {
 		parts := strings.Split(rel, "/")
 		switch len(parts) {
 		case 1:
-			return method == http.MethodDelete && validPathSegment(parts[0])
+			return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(parts[0])
 		case 2:
 			if !validPathSegment(parts[0]) {
 				return false
@@ -1102,7 +1131,7 @@ func responseLimit(route string) int64 {
 	if strings.HasPrefix(route, "/api/v1/lab/") {
 		return 2 * 1024 * 1024
 	}
-	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
+	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
 		return 1 * 1024 * 1024
 	}
 	if route == "/api/v1/updates/desktop-release" || route == "/llms.txt" {
@@ -1454,7 +1483,29 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
+	case (r.Method == http.MethodGet || r.Method == http.MethodPost) && r.URL.Path == "/api/v1/wallets/balances/summary":
+		for key := range q {
+			if key != "force" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") && strings.HasSuffix(r.URL.Path, "/balance"):
+		for key := range q {
+			if key != "force" {
+				return false
+			}
+		}
+		return true
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") && strings.HasSuffix(r.URL.Path, "/history"):
+		for key := range q {
+			if key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/venues/") &&
+		(strings.HasSuffix(r.URL.Path, "/fills") || strings.HasSuffix(r.URL.Path, "/funding") || strings.HasSuffix(r.URL.Path, "/portfolio")):
 		for key := range q {
 			if key != "limit" {
 				return false
@@ -1464,6 +1515,20 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/"):
 		for key := range q {
 			if key != "ackFundedDelete" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/evm/wallets/") && strings.HasSuffix(r.URL.Path, "/balance"):
+		for key := range q {
+			if key != "tokens" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/evm/wallets/") && strings.HasSuffix(r.URL.Path, "/ledger"):
+		for key := range q {
+			if key != "limit" {
 				return false
 			}
 		}

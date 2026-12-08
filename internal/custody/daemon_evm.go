@@ -106,6 +106,9 @@ func (s *SocketServer) handleEVMRestoreWallet(w http.ResponseWriter, r *http.Req
 		writeSockErr(w, err)
 		return
 	}
+	if !s.requireOwnerProof(w, r, "restore", "*") {
+		return
+	}
 	wallet, err := s.svc.ImportEVMEncryptedRecovery(r.Context(), req.Archive, req.Passphrase, req.Name, req.Role, req.PrimaryRPCURL)
 	if err != nil {
 		writeSockErr(w, err)

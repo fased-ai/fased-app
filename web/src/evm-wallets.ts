@@ -125,8 +125,15 @@ export async function createEVMWallet(
     archive?: unknown;
     passphrase?: string;
   },
+  stepUpToken?: string,
 ): Promise<{ wallet: EVMWallet }> {
-  return core.request("evm/wallets", "POST", req);
+  return core.request(
+    "evm/wallets",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }
 
 export async function fetchEVMBalance(

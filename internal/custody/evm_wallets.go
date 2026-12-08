@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/vault"
@@ -420,12 +421,47 @@ func evmChainName(chainID uint64) string {
 	}
 }
 
+func isEVMTestnetChainID(chainID uint64) bool {
+	switch chainID {
+	case 11155111, 421614, 84532, 17000, 31337, 1337:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) lockEVMSend(walletID string, chainID uint64) func() {
+	key := walletID + ":" + strconv.FormatUint(chainID, 10)
+	s.evmSendMu.Lock()
+	if s.evmSendLocks == nil {
+		s.evmSendLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := s.evmSendLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.evmSendLocks[key] = mu
+	}
+	s.evmSendMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
 func (s *Service) evmHTTPClient() *http.Client {
 	tr := s.cfg.RPCTransport
 	if tr == nil {
-		tr = NewSafeTransport(s.allowLoopbackRPC())
+		if s.allowLoopbackRPC() {
+			tr = getPooledRPCTransport("http://127.0.0.1")
+		} else {
+			tr = getPooledRPCTransport("https://ethereum-rpc.publicnode.com")
+		}
 	}
-	return &http.Client{Transport: tr, Timeout: 12 * time.Second}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   12 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func (s *Service) checkEVMRPCURLsAllowed(primaryURL, fallbackURL string) (canonPrimary, hostPrimary, canonFallback string, err error) {
@@ -1314,6 +1350,16 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		s.mu.Unlock()
 		return EVMLedgerEntry{}, fmt.Errorf("%w: EVM wallet is frozen", ErrPolicyDenied)
 	}
+	if w.Policy.Archived {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: archived EVM wallet cannot sign transactions", ErrPolicyDenied)
+	}
+	maxPerTxWei, _ := parseBigUintOrZero(w.Policy.MaxPerTxWei)
+	maxDailyWei, _ := parseBigUintOrZero(w.Policy.MaxDailyWei)
+	if !req.DryRun && (maxPerTxWei.Sign() <= 0 || maxDailyWei.Sign() <= 0) {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: EVM transfer limit is 0 (raise per-tx and daily limits to send)", ErrPolicyDenied)
+	}
 	destAddr, err := s.resolveEVMDestinationLocked(ctx, req.To)
 	if err != nil {
 		s.mu.Unlock()
@@ -1385,6 +1431,13 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		return EVMLedgerEntry{}, err
 	}
 
+	lockChain := req.ChainID
+	if lockChain == 0 {
+		lockChain = w.RPC.ChainID
+	}
+	unlockSend := s.lockEVMSend(w.ID, lockChain)
+	defer unlockSend()
+
 	client := s.evmHTTPClient()
 	var (
 		chainID    uint64
@@ -1402,6 +1455,9 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		}
 		if req.ChainID > 0 && cid != req.ChainID {
 			return fmt.Errorf("EVM RPC chainId %d does not match requested chainId %d", cid, req.ChainID)
+		}
+		if !req.DryRun && !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody && !isEVMTestnetChainID(cid) {
+			return fmt.Errorf("%w: Mainnet EVM signing is disabled (restart signer with --allow-mainnet-custody)", ErrPolicyDenied)
 		}
 		var nonceHex, balHex string
 		if nErr := evmJSONRPCCall(ctx, client, ep, "eth_getTransactionCount", []any{w.Address, "pending"}, &nonceHex); nErr != nil {
@@ -1476,10 +1532,50 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 
 	gasLimit := req.GasLimit
 	if gasLimit == 0 {
-		if isERC20 {
-			gasLimit = 65_000
-		} else {
-			gasLimit = 21_000
+		valHex := "0x0"
+		if !isERC20 && amountUnits.Sign() > 0 {
+			valHex = "0x" + amountUnits.Text(16)
+		}
+		callObj := map[string]any{
+			"from":  w.Address,
+			"to":    toHex,
+			"value": valHex,
+		}
+		if len(calldata) > 0 {
+			callObj["data"] = "0x" + hex.EncodeToString(calldata)
+		}
+		var estHex string
+		if gErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_estimateGas", []any{callObj}, &estHex); gErr == nil {
+			if estGas, pErr := parseHexUint64(estHex); pErr == nil && estGas > 0 {
+				buffered := (estGas*120 + 99) / 100
+				if buffered < 21_000 {
+					buffered = 21_000
+				} else if buffered > 1_500_000 {
+					buffered = 1_500_000
+				}
+				gasLimit = buffered
+			}
+		} else if !strings.Contains(gErr.Error(), "-32601") {
+			return EVMLedgerEntry{}, fmt.Errorf("EVM gas simulation failed: %w", gErr)
+		}
+		if gasLimit == 0 {
+			if isERC20 {
+				gasLimit = 100_000
+			} else {
+				gasLimit = 21_000
+			}
+		}
+	}
+	if isERC20 {
+		if balCallBytes, eErr := EncodeERC20BalanceOf(w.Address); eErr == nil {
+			balCallData := "0x" + hex.EncodeToString(balCallBytes)
+			var tokBalHex string
+			if tbErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_call", []any{map[string]any{"to": tokenContract, "data": balCallData}, "latest"}, &tokBalHex); tbErr == nil {
+				if tokBal, pErr := parseHexBigInt(tokBalHex); pErr == nil && tokBal.Cmp(amountUnits) < 0 {
+					return EVMLedgerEntry{}, fmt.Errorf("%w: insufficient ERC-20 balance (%s available, %s requested)", ErrPolicyDenied,
+						FormatBaseUnitsToDecimal(tokBal, decimals), FormatBaseUnitsToDecimal(amountUnits, decimals))
+				}
+			}
 		}
 	}
 	maxGasCost := new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(gasLimit))
@@ -1503,6 +1599,10 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		s.mu.Unlock()
 		return EVMLedgerEntry{}, fmt.Errorf("%w: EVM wallet is frozen", ErrPolicyDenied)
 	}
+	if w.Policy.Archived {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: archived EVM wallet cannot sign transactions", ErrPolicyDenied)
+	}
 	minReserveWei, _ := parseBigUintOrZero(w.Policy.MinReserveWei)
 	requiredETH := new(big.Int).Add(new(big.Int).Add(txValueWei, maxGasCost), minReserveWei)
 	if balanceWei.Cmp(requiredETH) < 0 {
@@ -1517,16 +1617,20 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		w.ID, chainID, day).Scan(&prevSpentStr, &prevCount)
 	prevSpent, _ := parseBigUintOrZero(prevSpentStr)
 
+	maxPerTxWei, _ = parseBigUintOrZero(w.Policy.MaxPerTxWei)
+	maxDailyWei, _ = parseBigUintOrZero(w.Policy.MaxDailyWei)
+	if maxPerTxWei.Sign() <= 0 || maxDailyWei.Sign() <= 0 {
+		s.mu.Unlock()
+		return EVMLedgerEntry{}, fmt.Errorf("%w: EVM transfer limit is 0 (raise per-tx and daily limits to send)", ErrPolicyDenied)
+	}
 	if !isERC20 {
-		maxPerTxWei, _ := parseBigUintOrZero(w.Policy.MaxPerTxWei)
-		if maxPerTxWei.Sign() > 0 && txValueWei.Cmp(maxPerTxWei) > 0 {
+		if txValueWei.Cmp(maxPerTxWei) > 0 {
 			s.mu.Unlock()
 			return EVMLedgerEntry{}, fmt.Errorf("%w: amount %s ETH exceeds maxPerTx (%s ETH)", ErrPolicyDenied,
 				FormatBaseUnitsToDecimal(txValueWei, 18), FormatBaseUnitsToDecimal(maxPerTxWei, 18))
 		}
-		maxDailyWei, _ := parseBigUintOrZero(w.Policy.MaxDailyWei)
 		newDaily := new(big.Int).Add(prevSpent, txValueWei)
-		if maxDailyWei.Sign() > 0 && newDaily.Cmp(maxDailyWei) > 0 {
+		if newDaily.Cmp(maxDailyWei) > 0 {
 			s.mu.Unlock()
 			return EVMLedgerEntry{}, fmt.Errorf("%w: daily limit (%s ETH) exceeded", ErrPolicyDenied, FormatBaseUnitsToDecimal(maxDailyWei, 18))
 		}
@@ -1584,6 +1688,19 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 	if bErr != nil {
 		state = "failed"
 		errMsg = bErr.Error()
+	} else if txHash != "" {
+		var rcpt struct {
+			Status string `json:"status"`
+		}
+		if rErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_getTransactionReceipt", []any{txHash}, &rcpt); rErr == nil {
+			switch strings.ToLower(strings.TrimSpace(rcpt.Status)) {
+			case "0x1":
+				state = "confirmed"
+			case "0x0":
+				state = "failed"
+				errMsg = "EVM transaction reverted on-chain"
+			}
+		}
 	}
 
 	kind := "native_transfer"
@@ -1618,9 +1735,15 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			entry.AmountRaw, entry.Kind, entry.State, entry.ErrorMsg, entry.CreatedAt,
 		)
 		if bErr == nil {
-			updatedSpent := prevSpent
+			// Re-read current daily spend inside the lock so sequential/serialized sends accumulate atomically.
+			var latestSpentStr string
+			var latestCount int
+			_ = s.db.QueryRowContext(ctx, `SELECT spent_wei, tx_count FROM evm_daily_usage WHERE wallet_id = ? AND chain_id = ? AND day_utc = ?`,
+				w.ID, chainID, day).Scan(&latestSpentStr, &latestCount)
+			latestSpent, _ := parseBigUintOrZero(latestSpentStr)
+			updatedSpent := latestSpent
 			if !isERC20 {
-				updatedSpent = new(big.Int).Add(prevSpent, txValueWei)
+				updatedSpent = new(big.Int).Add(latestSpent, txValueWei)
 			}
 			_, _ = s.db.ExecContext(ctx, `
 INSERT INTO evm_daily_usage (wallet_id, chain_id, day_utc, spent_wei, tx_count)
@@ -1628,7 +1751,7 @@ VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(wallet_id, chain_id, day_utc) DO UPDATE SET
 	spent_wei = excluded.spent_wei,
 	tx_count = excluded.tx_count`,
-				w.ID, chainID, day, updatedSpent.String(), prevCount+1,
+				w.ID, chainID, day, updatedSpent.String(), latestCount+1,
 			)
 		}
 		_ = s.appendAuditLocked(ctx, w.ID, "evm_tx_"+state, firstStr(actor, "owner"),
@@ -1652,6 +1775,13 @@ func (s *Service) SignEVMTypedData(ctx context.Context, walletID string, req EVM
 	if err != nil {
 		return EVMSignedTypedData{}, err
 	}
+	var domainChainID uint64
+	if req.Domain.ChainID != nil && req.Domain.ChainID.IsUint64() {
+		domainChainID = req.Domain.ChainID.Uint64()
+	}
+	if !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody && (domainChainID == 0 || !isEVMTestnetChainID(domainChainID)) {
+		return EVMSignedTypedData{}, fmt.Errorf("%w: Mainnet EVM signing is disabled (restart signer with --allow-mainnet-custody)", ErrPolicyDenied)
+	}
 	digest := venuecrypto.EIP712Digest(domSep, structHash)
 
 	s.mu.Lock()
@@ -1663,6 +1793,11 @@ func (s *Service) SignEVMTypedData(ctx context.Context, walletID string, req EVM
 		s.mu.Unlock()
 		return EVMSignedTypedData{}, fmt.Errorf("%w: global freeze active (%s)", ErrPolicyDenied, reason)
 	}
+	s.checkIdleLockLocked(ctx)
+	if s.vaultLocked || len(s.masterKey) != masterKeyBytes {
+		s.mu.Unlock()
+		return EVMSignedTypedData{}, ErrVaultLocked
+	}
 	w, err := s.getEVMWalletLocked(ctx, walletID)
 	if err != nil {
 		s.mu.Unlock()
@@ -1672,9 +1807,17 @@ func (s *Service) SignEVMTypedData(ctx context.Context, walletID string, req EVM
 		s.mu.Unlock()
 		return EVMSignedTypedData{}, fmt.Errorf("%w: watch-only EVM wallets cannot sign messages", ErrRoleDenied)
 	}
+	if w.Role == EVMRoleVault {
+		s.mu.Unlock()
+		return EVMSignedTypedData{}, fmt.Errorf("%w: EVM vault wallets cannot sign typed data", ErrRoleDenied)
+	}
 	if w.Policy.Frozen {
 		s.mu.Unlock()
 		return EVMSignedTypedData{}, fmt.Errorf("%w: EVM wallet is frozen", ErrPolicyDenied)
+	}
+	if w.Policy.Archived {
+		s.mu.Unlock()
+		return EVMSignedTypedData{}, fmt.Errorf("%w: archived EVM wallet cannot sign messages", ErrPolicyDenied)
 	}
 	var kn, kc []byte
 	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM evm_wallets WHERE id = ?`, w.ID).Scan(&kn, &kc); err != nil {

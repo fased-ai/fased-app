@@ -106,6 +106,7 @@ type RentReclaimRequest struct {
 	ClusterID        string   `json:"clusterId,omitempty"`
 	WalletIDs        []string `json:"walletIds,omitempty"`
 	IncludeDust      bool     `json:"includeDust,omitempty"`
+	ConfirmBurnMints []string `json:"confirmBurnMints,omitempty"`
 	DestinationVault string   `json:"destinationVault,omitempty"`
 	Execute          bool     `json:"execute,omitempty"`
 }
@@ -546,7 +547,11 @@ func (s *Store) resolveTargetWallets(ctx context.Context, clusterID string, expl
 		}
 	}
 	out := make([]custody.WalletPublic, 0, len(allWallets))
+	implicitAll := len(wanted) == 0 && strings.TrimSpace(clusterID) == "" && len(explicitIDs) == 0
 	for _, w := range allWallets {
+		if implicitAll && w.Role == custody.RoleVault {
+			continue
+		}
 		if len(wanted) == 0 || wanted[w.ID] {
 			out = append(out, w)
 		}
@@ -731,13 +736,21 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 				}
 			} else {
 				tb, bErr := svc.FetchBalance(ctx, tw.ID)
-				if bErr == nil {
-					curStr = custody.FormatLamportsToSOL(tb.Lamports)
-					if tb.Lamports < targetBalLam {
-						amt = targetBalLam - tb.Lamports
-					}
-				} else {
-					amt = targetBalLam
+				if bErr != nil {
+					out.Items = append(out.Items, BatchTransferItem{
+						WalletID:       tw.ID,
+						WalletName:     tw.Name,
+						Address:        tw.PublicKey,
+						AmountLamports: "0",
+						AmountSol:      "0",
+						Status:         "failed",
+						Message:        "Could not read balance: " + bErr.Error(),
+					})
+					continue
+				}
+				curStr = custody.FormatLamportsToSOL(tb.Lamports)
+				if tb.Lamports < targetBalLam {
+					amt = targetBalLam - tb.Lamports
 				}
 			}
 		}
@@ -998,7 +1011,22 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 			lastSig = nonEmpty(tLed.TxSignature, tRev.ID)
 			waitCustodyLedgerTerminal(ctx, svc, w.ID, tLed, 20*time.Second)
 		}
-		// 2. Consolidate SOL above keepReserveSol.
+		// 2. Consolidate SOL above keepReserveSol, re-fetching balance after any SPL sweeps paid ATA rent/fees.
+		if len(tokensToSweep) > 0 {
+			if fresh, fErr := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, []string{w.PublicKey}, 0, 1); fErr == nil && len(fresh.Lamports) == 1 && !s.providerFixture {
+				if fresh.Lamports[0] > reserve {
+					sweep = fresh.Lamports[0] - reserve
+				} else {
+					sweep = 0
+				}
+			} else if tb, bErr := svc.FetchBalance(ctx, w.ID); bErr == nil {
+				if tb.Lamports > reserve {
+					sweep = tb.Lamports - reserve
+				} else {
+					sweep = 0
+				}
+			}
+		}
 		if sweep > 0 {
 			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
 				WalletID:    w.ID,
@@ -1120,19 +1148,28 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 		}
 		emptyForWallet := make([]emptyCloseTarget, 0)
 		dustForWallet := make([]dustBurnTarget, 0)
+		confirmBurnSet := make(map[string]bool, len(req.ConfirmBurnMints))
+		for _, m := range req.ConfirmBurnMints {
+			if clean := strings.TrimSpace(m); clean != "" {
+				confirmBurnSet[clean] = true
+			}
+		}
 		for _, tok := range closableToks {
 			isEmpty := tok.AmountRaw == 0
 			isProtectedMint := tok.Mint == onchain.SOL ||
 				tok.Mint == onchain.USDC ||
 				tok.Mint == "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" ||
+				tok.Mint == onchain.JitoSOLMainnetMint ||
+				tok.Mint == onchain.MarinadeMSOLMainnetMint ||
+				tok.Mint == onchain.FcodStakingDevnetMint ||
 				tok.Mint == onchain.WENMiningMainnetBTCMint ||
 				tok.Mint == onchain.WENMiningDevnetBTCMint ||
 				tok.Mint == onchain.WENMiningDevnetQABTCMint ||
 				tok.Mint == onchain.WENMiningDevnetQAMint
-			isVerified := tok.Verified != nil && *tok.Verified
 			isPricedDust := tok.ValueUSD > 0 && tok.ValueUSD < 0.01
-			isUnpricedSpam := tok.ValueUSD == 0 && !isVerified && !isProtectedMint
-			isDust := !isEmpty && req.IncludeDust && !isProtectedMint && (isPricedDust || isUnpricedSpam)
+			isExplicitBurn := confirmBurnSet[tok.Mint]
+			// Fail-closed: never auto-burn an unpriced token (ValueUSD == 0) unless explicitly listed in ConfirmBurnMints.
+			isDust := !isEmpty && req.IncludeDust && !isProtectedMint && (isPricedDust || isExplicitBurn)
 			if !isEmpty && !isDust {
 				continue
 			}

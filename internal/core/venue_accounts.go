@@ -1679,7 +1679,7 @@ func recordVerifiedBridgeDeposit(sourcePubkey, asset, destEVM, depositSol string
 	verifiedBridgeQuotes[bridgeQuoteKey(sourcePubkey, asset, destEVM, depositSol)] = now.Add(5 * time.Minute)
 }
 
-func hasVerifiedBridgeDeposit(sourcePubkey, asset, destEVM, depositSol string) bool {
+func consumeVerifiedBridgeDeposit(sourcePubkey, asset, destEVM, depositSol string) bool {
 	now := time.Now().UTC()
 	key := bridgeQuoteKey(sourcePubkey, asset, destEVM, depositSol)
 	verifiedBridgeQuoteMu.Lock()
@@ -1688,11 +1688,8 @@ func hasVerifiedBridgeDeposit(sourcePubkey, asset, destEVM, depositSol string) b
 	if !ok {
 		return false
 	}
-	if now.After(exp) {
-		delete(verifiedBridgeQuotes, key)
-		return false
-	}
-	return true
+	delete(verifiedBridgeQuotes, key)
+	return !now.After(exp)
 }
 
 // PrepareHyperliquidBridgeDeposit builds a signer-simulated WalletReview depositing SOL or USDC
@@ -1725,7 +1722,7 @@ func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyperli
 		return custody.WalletReview{}, errors.New("valid Hyperliquid 0x destinationAddress required")
 	}
 	depAddr, _, err := custody.ValidateSolanaPublicAddress(req.DepositAddress)
-	if err != nil {
+	if err != nil || isDisallowedDepositProgram(depAddr) {
 		return custody.WalletReview{}, errors.New("valid Solana solver depositAddress required from bridge quote")
 	}
 	asset := strings.ToUpper(strings.TrimSpace(req.SourceAsset))
@@ -1734,7 +1731,7 @@ func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyperli
 		return custody.WalletReview{}, errors.New("amountHuman required")
 	}
 	if !s.providerFixture {
-		if !hasVerifiedBridgeDeposit(w.PublicKey, asset, destEVM, depAddr) {
+		if !consumeVerifiedBridgeDeposit(w.PublicKey, asset, destEVM, depAddr) {
 			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server bridge quote for this wallet and destination", custody.ErrPolicyDenied)
 		}
 	}

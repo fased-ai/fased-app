@@ -1249,11 +1249,18 @@ export async function listVenueAccounts(
 export async function createVenueAccount(
   core: CoreRequestOnly,
   req: CreateVenueAccountRequest,
+  stepUpToken?: string,
 ): Promise<{
   account: VenueAccountPublic;
   approveBuilderFeePayload?: Record<string, unknown> | null;
 }> {
-  return core.request("wallets/venues", "POST", req);
+  return core.request(
+    "wallets/venues",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }
 
 export async function updateVenueAccountPolicy(
@@ -1261,18 +1268,32 @@ export async function updateVenueAccountPolicy(
   id: string,
   policy: VenueAccountPolicy,
   builderFeeApproved?: boolean,
+  stepUpToken?: string,
 ): Promise<{ account: VenueAccountPublic }> {
-  return core.request(`wallets/venues/${encodeURIComponent(id)}`, "PATCH", {
-    policy,
-    ...(builderFeeApproved !== undefined ? { builderFeeApproved } : {}),
-  });
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}`,
+    "PATCH",
+    {
+      policy,
+      ...(builderFeeApproved !== undefined ? { builderFeeApproved } : {}),
+    },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }
 
 export async function deleteVenueAccount(
   core: CoreRequestOnly,
   id: string,
+  stepUpToken?: string,
 ): Promise<{ deleted: boolean; id: string }> {
-  return core.request(`wallets/venues/${encodeURIComponent(id)}`, "DELETE");
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}`,
+    "DELETE",
+    undefined,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }
 
 export async function fetchVenueAccountBalance(

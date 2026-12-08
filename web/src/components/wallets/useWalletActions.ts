@@ -132,7 +132,11 @@ export function useWalletActions({
   >;
   loadWallets: () => Promise<SolanaWallet[]>;
   loadActivity: (walletId: string) => Promise<void>;
-  refreshWalletBalance: (w: SolanaWallet, silent?: boolean) => Promise<void>;
+  refreshWalletBalance: (
+    w: SolanaWallet,
+    silent?: boolean,
+    force?: boolean,
+  ) => Promise<void>;
   refreshAllBalances: () => Promise<void>;
   runWithStepUp: RunWithStepUpFn;
   t: (key: string) => string;
@@ -821,7 +825,11 @@ export function useWalletActions({
         async (stepUp) => {
           await executeNativeWalletReview(core, target.id, rev.id, stepUp);
           setNotice("Transaction submitted");
-          await Promise.all([loadWallets(), loadActivity(target.id)]);
+          await Promise.all([
+            loadWallets(),
+            loadActivity(target.id),
+            refreshWalletBalance(target, true, true),
+          ]);
         },
         undefined,
         rev.txDigest,

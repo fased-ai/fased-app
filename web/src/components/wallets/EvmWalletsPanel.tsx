@@ -660,14 +660,26 @@ export function EvmWalletsPanel({
           setBusy(false);
           return;
         }
-        const res = await createEVMWallet(core, {
-          mode: "restore",
-          name: restoreName.trim() || undefined,
-          archive: parsed,
-          passphrase: restorePass,
-          primaryRpcUrl: createRpcUrl.trim() || undefined,
+        let restored: EVMWallet | null = null;
+        const ok = await runWithStepUp("restore", "*", async (tok) => {
+          const res = await createEVMWallet(
+            core,
+            {
+              mode: "restore",
+              name: restoreName.trim() || undefined,
+              archive: parsed,
+              passphrase: restorePass,
+              primaryRpcUrl: createRpcUrl.trim() || undefined,
+            },
+            tok,
+          );
+          restored = res.wallet;
         });
-        created = res.wallet;
+        if (!ok || !restored) {
+          setBusy(false);
+          return;
+        }
+        created = restored;
       } else {
         const res = await createEVMWallet(core, {
           mode: "create",

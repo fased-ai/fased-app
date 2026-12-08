@@ -140,12 +140,18 @@ export function SendSwapModal({
     outputMint: string;
     amountHuman: string;
     slippageBps: number;
+    mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+    inputDecimals?: number;
+    outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
   onPrepareSwap: (req: {
     inputMint: string;
     outputMint: string;
     amountHuman: string;
     slippageBps: number;
+    mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+    inputDecimals?: number;
+    outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
   onExecuteReview: (rev: WalletReview) => Promise<boolean>;
 }) {
@@ -290,6 +296,7 @@ export function SendSwapModal({
   function applyPercent(pct: number) {
     setLocalError("");
     setReview(null);
+    setPrivateQuote(null);
     if (selectedAsset.balanceNum <= 0) {
       setAmount("0");
       return;
@@ -529,6 +536,9 @@ export function SendSwapModal({
                 outputMint: req.outputMint,
                 amountHuman: req.amountHuman || "",
                 slippageBps: req.slippageBps || 50,
+                mevProtectMode: req.mevProtectMode,
+                inputDecimals: req.inputDecimals,
+                outputDecimals: req.outputDecimals,
               })
             }
             onSubmitSwap={async (req) => {
@@ -539,6 +549,9 @@ export function SendSwapModal({
                   outputMint: req.outputMint,
                   amountHuman: req.amountHuman || "",
                   slippageBps: req.slippageBps || 50,
+                  mevProtectMode: req.mevProtectMode,
+                  inputDecimals: req.inputDecimals,
+                  outputDecimals: req.outputDecimals,
                 });
                 if (res?.review) {
                   if (oneClickSwap && res.review.simulationOk) {
@@ -685,6 +698,7 @@ export function SendSwapModal({
                     onChange={(e) => {
                       setAmount(e.target.value);
                       setReview(null);
+                      setPrivateQuote(null);
                     }}
                     placeholder="0.00"
                     inputMode="decimal"
@@ -722,6 +736,7 @@ export function SendSwapModal({
                   onChange={(e) => {
                     setDestination(e.target.value);
                     setReview(null);
+                    setPrivateQuote(null);
                   }}
                   placeholder={t("Paste Solana address or choose a wallet")}
                   required

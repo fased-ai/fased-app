@@ -138,9 +138,10 @@ func TestEVMWalletsCustodyLifecycleCapsAndSocket(t *testing.T) {
 
 	dir := t.TempDir()
 	svc, err := NewService(Config{
-		DataDir:          dir,
-		FastKDF:          true,
-		AllowLoopbackRPC: true,
+		DataDir:             dir,
+		FastKDF:             true,
+		AllowLoopbackRPC:    true,
+		AllowMainnetCustody: true,
 	})
 	if err != nil {
 		t.Fatalf("OpenService: %v", err)
@@ -449,5 +450,74 @@ func TestEVMBalanceAutoDecodesERC20Metadata(t *testing.T) {
 	}
 	if bal.Tokens[2].Decimals != 18 || !strings.Contains(bal.Tokens[2].Symbol, "7777") || bal.Tokens[2].UI != "2" {
 		t.Fatalf("fallback token mismatch: %+v", bal.Tokens[2])
+	}
+}
+
+func TestEVMMainnetGateAndFailClosedZeroCaps(t *testing.T) {
+	ctx := context.Background()
+	balances := make(map[string]*big.Int)
+	rpcSrv, _ := mockEVMJSONRPCServer(t, balances)
+
+	// 1. Default daemon mode (AllowMainnetCustody=false, FixtureMode=false) MUST block Mainnet EVM signing & EIP-712.
+	svcBlocked, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		FastKDF:          true,
+		AllowLoopbackRPC: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService blocked: %v", err)
+	}
+	defer func() { _ = svcBlocked.Close() }()
+	_, _ = svcBlocked.SetDefaultEVMRPC(ctx, rpcSrv.URL, "", "owner")
+	trBlocked, err := svcBlocked.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "Blocked Trader", Role: EVMRoleTrading})
+	if err != nil {
+		t.Fatal(err)
+	}
+	twoETH, _ := ParseDecimalToBaseUnits("2", 18)
+	balances[strings.ToLower(trBlocked.Address)] = twoETH
+	if _, sErr := svcBlocked.SendEVMTransfer(ctx, trBlocked.ID, EVMSendRequest{
+		To:        "0x000000000000000000000000000000000000dEaD",
+		AmountEth: "0.01",
+	}, "owner"); !errors.Is(sErr, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied on Mainnet EVM send when AllowMainnetCustody=false, got %v", sErr)
+	}
+	var zeroStruct [32]byte
+	if _, eErr := svcBlocked.SignEVMTypedData(ctx, trBlocked.ID, EVMSignTypedDataRequest{
+		Domain:        venuecrypto.EIP712Domain{Name: "Test", Version: "1", ChainID: big.NewInt(42161)},
+		StructHashHex: "0x" + hex.EncodeToString(zeroStruct[:]),
+	}, "owner"); !errors.Is(eErr, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied on Mainnet EIP-712 when AllowMainnetCustody=false, got %v", eErr)
+	}
+
+	// 2. Vault default "0" caps MUST fail-closed deny both ETH and ERC-20 transfers.
+	svcAllowed, err := NewService(Config{
+		DataDir:             t.TempDir(),
+		FastKDF:             true,
+		AllowLoopbackRPC:    true,
+		AllowMainnetCustody: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svcAllowed.Close() }()
+	_, _ = svcAllowed.SetDefaultEVMRPC(ctx, rpcSrv.URL, "", "owner")
+	vaultW, err := svcAllowed.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{Name: "Safe Vault", Role: EVMRoleVault})
+	if err != nil {
+		t.Fatal(err)
+	}
+	balances[strings.ToLower(vaultW.Address)] = twoETH
+	if _, vErr := svcAllowed.SendEVMTransfer(ctx, vaultW.ID, EVMSendRequest{
+		To:        "0x000000000000000000000000000000000000dEaD",
+		AmountEth: "0.01",
+	}, "owner"); !errors.Is(vErr, ErrPolicyDenied) {
+		t.Fatalf("expected Vault 0 cap to fail-closed deny ETH send, got %v", vErr)
+	}
+	if _, ercErr := svcAllowed.SendEVMTransfer(ctx, vaultW.ID, EVMSendRequest{
+		To:            "0x000000000000000000000000000000000000dEaD",
+		TokenContract: "0x0000000000000000000000000000000000001234",
+		Decimals:      18,
+		AmountEth:     "1",
+	}, "owner"); !errors.Is(ercErr, ErrPolicyDenied) {
+		t.Fatalf("expected Vault 0 cap to fail-closed deny ERC-20 send, got %v", ercErr)
 	}
 }

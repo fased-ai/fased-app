@@ -72,6 +72,8 @@ type Service struct {
 	rpcRT             *rpcRuntime
 	rpcCacheBlocked   atomic.Bool
 	mu                sync.Mutex
+	evmSendMu         sync.Mutex
+	evmSendLocks      map[string]*sync.Mutex
 	proofMu           sync.Mutex
 	ownerProofs       map[string]ownerProofEntry
 	passkeyChallenges map[string]passkeyChallengeEntry
