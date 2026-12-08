@@ -936,8 +936,16 @@ func (s *Service) GetTrades(ctx context.Context, venue, symbol string, limit int
 
 // GetFootprint computes orderflow footprint bars, delta, CVD, VPOC, VAH, and VAL.
 func (s *Service) GetFootprint(ctx context.Context, venue, symbol, interval string, stepSize float64, limit int) (FootprintSeries, error) {
+	return s.GetFootprintWithTickMult(ctx, venue, symbol, interval, stepSize, 1, limit)
+}
+
+// GetFootprintWithTickMult computes footprint bars with an optional integer tick aggregation multiplier (1..10).
+func (s *Service) GetFootprintWithTickMult(ctx context.Context, venue, symbol, interval string, stepSize float64, tickMult, limit int) (FootprintSeries, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 48
+	}
+	if tickMult < 1 || tickMult > 10 {
+		tickMult = 1
 	}
 	candles, err := s.GetCandles(ctx, venue, symbol, interval, TransformOptions{Style: StyleStandard}, limit)
 	if err != nil {
@@ -949,15 +957,31 @@ func (s *Service) GetFootprint(ctx context.Context, venue, symbol, interval stri
 	} else {
 		restTicks, _ := s.GetTrades(ctx, venue, symbol, 200)
 		var ringTicks []TradeTick
-		if s.cache != nil && len(candles.Candles) > 0 {
+		var recTicks []TradeTick
+		if len(candles.Candles) > 0 {
 			startMs := candles.Candles[0].Time * 1000
 			endMs := s.now().UTC().UnixMilli() + 1000
-			ringTicks = s.cache.TradesInRange(candles.Venue, candles.Symbol, startMs, endMs)
+			if s.cache != nil {
+				ringTicks = s.cache.TradesInRange(candles.Venue, candles.Symbol, startMs, endMs)
+			}
+			if s.store != nil {
+				if rec, rErr := s.store.QueryRecordedTrades(ctx, candles.Venue, candles.Symbol, "", startMs, endMs, 4000); rErr == nil {
+					for _, rt := range rec {
+						recTicks = append(recTicks, TradeTick{
+							ID:    rt.TradeID,
+							Time:  rt.TimeMs,
+							Price: rt.Price,
+							Size:  rt.Size,
+							Side:  rt.Side,
+						})
+					}
+				}
+			}
 		}
-		ticks = mergeUniqueTrades(ringTicks, restTicks)
+		ticks = mergeUniqueTrades(mergeUniqueTrades(recTicks, ringTicks), restTicks)
 	}
 	if stepSize <= 0 && len(candles.Candles) > 0 {
-		stepSize = autoPriceStep(candles.Candles, 4.0)
+		stepSize = autoPriceStep(candles.Candles, 4.0) * float64(tickMult)
 	}
 	bars, err := ComputeFootprintAndProfile(candles.Candles, ticks, stepSize)
 	if err != nil {

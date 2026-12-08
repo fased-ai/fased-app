@@ -13,6 +13,7 @@ import type {
   OrderbookHeatmap,
   TPOSessionProfile,
 } from "../../market-data";
+import type { VolumeProfileResult } from "./volume-profile";
 
 type ThemeColors = {
   ok: string;
@@ -527,6 +528,154 @@ export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
 
   setSnapshot(snapshot: OptionsGEXSnapshot | null) {
     this.snapshot = snapshot;
+    this._attached?.requestUpdate();
+  }
+
+  updateAllViews() {}
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.view];
+  }
+}
+
+/**
+ * Renders Visible-Range or Session Volume Profile (POC, 70% VAH/VAL, Buy/Sell split bars, HVN/LVN markers).
+ */
+export class VolumeProfilePrimitive implements ISeriesPrimitive<Time> {
+  private _attached: SeriesAttachedParameter<Time> | null = null;
+  private profile: VolumeProfileResult | null = null;
+  private readonly view: IPrimitivePaneView;
+
+  constructor() {
+    const self = this;
+    const renderer: IPrimitivePaneRenderer = {
+      draw(target) {
+        const param = self._attached;
+        const prof = self.profile;
+        if (!param || !prof || prof.rows.length === 0 || prof.poc <= 0) return;
+
+        const colors = readPrimitiveTheme();
+        const series = param.series;
+
+        target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+          const w = mediaSize.width;
+          const h = mediaSize.height;
+          if (w <= 90 || h <= 40) return;
+
+          const maxVol = Math.max(1e-9, prof.maxRowVolume);
+          const profileMaxWidth = Math.min(126, w * 0.25);
+          const rightPad = 6;
+
+          context.save();
+
+          // 70% Value Area band
+          const yVah = series.priceToCoordinate(prof.vah);
+          const yVal = series.priceToCoordinate(prof.val);
+          if (yVah !== null && yVal !== null) {
+            const top = Math.min(yVah, yVal);
+            const bandH = Math.max(2, Math.abs(yVal - yVah));
+            context.fillStyle = colors.violet;
+            context.globalAlpha = 0.05;
+            context.fillRect(0, top, w, bandH);
+          }
+
+          // Right-anchored split buy/sell volume rows + HVN/LVN ticks
+          for (const row of prof.rows) {
+            const y = series.priceToCoordinate(row.price);
+            if (y === null || y < 0 || y > h) continue;
+            const yStep = series.priceToCoordinate(
+              row.price + Math.max(prof.stepSize, row.price * 0.0005),
+            );
+            const rowH = Math.max(
+              2,
+              Math.min(10, yStep !== null ? Math.abs(y - yStep) - 1 : 4),
+            );
+            const totalW = Math.max(
+              2,
+              (row.totalVol / maxVol) * profileMaxWidth,
+            );
+            const buyW =
+              row.totalVol > 0 ? totalW * (row.buyVol / row.totalVol) : 0;
+            const sellW = Math.max(0, totalW - buyW);
+            const alpha = row.isPoc ? 0.85 : row.inValueArea ? 0.52 : 0.24;
+
+            if (sellW > 0) {
+              context.fillStyle = colors.danger;
+              context.globalAlpha = alpha;
+              context.fillRect(
+                w - rightPad - sellW,
+                y - rowH * 0.5,
+                sellW,
+                rowH,
+              );
+            }
+            if (buyW > 0) {
+              context.fillStyle = colors.ok;
+              context.globalAlpha = alpha;
+              context.fillRect(
+                w - rightPad - sellW - buyW,
+                y - rowH * 0.5,
+                buyW,
+                rowH,
+              );
+            }
+            if (row.isHvn || row.isLvn) {
+              context.fillStyle = row.isHvn ? colors.text : colors.muted;
+              context.globalAlpha = 0.9;
+              context.fillRect(
+                w - rightPad + 1,
+                y - Math.max(1, rowH * 0.3),
+                3,
+                Math.max(2, rowH * 0.6),
+              );
+            }
+          }
+
+          // POC dashed reference line + tag
+          const yPoc = series.priceToCoordinate(prof.poc);
+          if (yPoc !== null && yPoc >= 0 && yPoc <= h) {
+            context.strokeStyle = colors.violet;
+            context.globalAlpha = 0.82;
+            context.lineWidth = 1;
+            context.setLineDash([4, 3]);
+            context.beginPath();
+            context.moveTo(0, yPoc);
+            context.lineTo(w - rightPad, yPoc);
+            context.stroke();
+            context.setLineDash([]);
+
+            const lbl = prof.mode === "session" ? "SES POC" : "VP POC";
+            context.fillStyle = colors.text;
+            context.globalAlpha = 0.88;
+            context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+            context.fillText(lbl, 8, Math.max(12, yPoc - 4));
+          }
+
+          context.restore();
+        });
+      },
+    };
+
+    this.view = {
+      zOrder(): PrimitivePaneViewZOrder {
+        return "bottom";
+      },
+      renderer() {
+        return renderer;
+      },
+    };
+  }
+
+  attached(param: SeriesAttachedParameter<Time>) {
+    this._attached = param;
+  }
+
+  detached() {
+    this._attached = null;
+  }
+
+  setProfile(profile: VolumeProfileResult | null) {
+    this.profile = profile;
     this._attached?.requestUpdate();
   }
 

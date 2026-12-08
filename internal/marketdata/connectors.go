@@ -1216,9 +1216,94 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 			return nil, err
 		}
 		return ParseDeribitTrades(raw)
+	case VenueSolana:
+		poolAddr, err := c.resolveSolanaPool(ctx, symbol)
+		if err != nil {
+			return nil, err
+		}
+		u := fmt.Sprintf("https://api.geckoterminal.com/api/v2/networks/solana/pools/%s/trades?trade_volume_in_usd_greater_than=0", url.PathEscape(poolAddr))
+		raw, err := c.get(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		return ParseGeckoTerminalTrades(raw, limit)
 	default:
 		return []TradeTick{}, nil
 	}
+}
+
+// ParseGeckoTerminalTrades parses GeckoTerminal v2 DEX swap trades into canonical TradeTick values.
+func ParseGeckoTerminalTrades(raw []byte, limit int) ([]TradeTick, error) {
+	var resp struct {
+		Data []struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				BlockTimestamp  string `json:"block_timestamp"`
+				TxHash          string `json:"tx_hash"`
+				Kind            string `json:"kind"`
+				VolumeInUSD     string `json:"volume_in_usd"`
+				FromTokenAmount string `json:"from_token_amount"`
+				ToTokenAmount   string `json:"to_token_amount"`
+				PriceFromInUSD  string `json:"price_from_in_usd"`
+				PriceToInUSD    string `json:"price_to_in_usd"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode geckoterminal trades: %w", err)
+	}
+	out := make([]TradeTick, 0, len(resp.Data))
+	for i, row := range resp.Data {
+		a := row.Attributes
+		kind := strings.ToLower(strings.TrimSpace(a.Kind))
+		side := "sell"
+		px := parseF64(a.PriceFromInUSD)
+		sz := parseF64(a.FromTokenAmount)
+		if kind == "buy" {
+			side = "buy"
+			if pTo := parseF64(a.PriceToInUSD); pTo > 0 {
+				px = pTo
+			}
+			if sTo := parseF64(a.ToTokenAmount); sTo > 0 {
+				sz = sTo
+			}
+		}
+		if px <= 0 {
+			continue
+		}
+		if sz <= 0 {
+			usdVol := parseF64(a.VolumeInUSD)
+			if usdVol <= 0 {
+				continue
+			}
+			sz = usdVol / px
+		}
+		tsMs := time.Now().UTC().UnixMilli() - int64(i)*1000
+		if tParsed, pErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(a.BlockTimestamp)); pErr == nil {
+			tsMs = tParsed.UTC().UnixMilli()
+		}
+		id := strings.TrimSpace(a.TxHash)
+		if id == "" {
+			id = strings.TrimSpace(row.ID)
+		}
+		if id == "" {
+			id = fmt.Sprintf("sol-%d-%d", tsMs, i)
+		}
+		out = append(out, TradeTick{
+			ID:    id,
+			Time:  tsMs,
+			Price: px,
+			Size:  sz,
+			Side:  side,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Time < out[j].Time
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
 }
 
 func (c *upstreamClient) fetchCohorts(ctx context.Context, window string, nowSec int64) (CohortSnapshot, error) {

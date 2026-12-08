@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
-import { RefreshCw } from "../../icons";
+import { Radio, RefreshCw } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
   baseAssetFromSymbol,
@@ -12,12 +12,14 @@ import {
   fetchMacroSeries,
   fetchOptionsGEX,
   fetchOrderBook,
+  fetchRecorderStatus,
   fetchSECFilings,
   fetchTrades,
   formatCompactVolume,
   formatMarketPrice,
   isActiveTradeVenue,
   TAPE_SUPPORTED_VENUES,
+  updateRecorderConfig,
   venueDisplayName,
   type CohortSnapshot,
   type CompositeSnapshot,
@@ -28,9 +30,11 @@ import {
   type OptionsGEXSnapshot,
   type OrderBookSnapshot,
   type OrderflowTab,
+  type RecorderStatus,
   type SECFiling,
   type TradeTick,
 } from "../../market-data";
+import type { FootprintTickMult } from "./footprint-analytics";
 import { FootprintCanvas } from "./FootprintCanvas";
 import {
   CompositeTabView,
@@ -81,6 +85,9 @@ export function OrderflowPane({
   const [paneLoading, setPaneLoading] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [busFocusedTime, setBusFocusedTime] = useState<number | null>(null);
+  const [tickMult, setTickMult] = useState<FootprintTickMult>(1);
+  const [recorder, setRecorder] = useState<RecorderStatus | null>(null);
+  const [recorderBusy, setRecorderBusy] = useState(false);
 
   const domSupported = DOM_SUPPORTED_VENUES.has(venue);
   const tapeSupported = TAPE_SUPPORTED_VENUES.has(venue);
@@ -179,6 +186,11 @@ export function OrderflowPane({
           setPaneError(err instanceof Error ? err.message : t("Error"));
           setPaneLoading(false);
         });
+      fetchRecorderStatus(core)
+        .then((st) => {
+          if (mounted) setRecorder(st);
+        })
+        .catch(() => {});
     } else if (effectiveTab === "dom") {
       if (!domSupported) {
         setBook(null);
@@ -437,6 +449,52 @@ export function OrderflowPane({
     return Math.max(bidMax, askMax, 1);
   }, [book]);
 
+  const isSymbolRecorded = Boolean(
+    recorder?.config.enabled &&
+    recorder.config.symbols.some(
+      (s) =>
+        s.venue.toLowerCase() === candleVenue.toLowerCase() &&
+        s.symbol.toLowerCase() === symbol.toLowerCase(),
+    ),
+  );
+
+  async function toggleSymbolRecording() {
+    if (core.mode !== "ready" || recorderBusy) return;
+    setRecorderBusy(true);
+    try {
+      const current = recorder ?? (await fetchRecorderStatus(core));
+      const existing = current.config.symbols;
+      const target = { venue: candleVenue, symbol, base: baseAsset };
+      const exists = existing.some(
+        (s) =>
+          s.venue.toLowerCase() === candleVenue.toLowerCase() &&
+          s.symbol.toLowerCase() === symbol.toLowerCase(),
+      );
+      const nextSymbols = isSymbolRecorded
+        ? existing.filter(
+            (s) =>
+              !(
+                s.venue.toLowerCase() === candleVenue.toLowerCase() &&
+                s.symbol.toLowerCase() === symbol.toLowerCase()
+              ),
+          )
+        : exists
+          ? existing
+          : [...existing, target];
+      const nextEnabled = nextSymbols.length > 0;
+      const updated = await updateRecorderConfig(core, {
+        ...current.config,
+        enabled: nextEnabled,
+        symbols: nextSymbols,
+      });
+      setRecorder(updated);
+    } catch (err) {
+      setPaneError(err instanceof Error ? err.message : t("Error"));
+    } finally {
+      setRecorderBusy(false);
+    }
+  }
+
   function commitCIK() {
     const clean = cikDraft.trim();
     if (/^\d{1,10}$/.test(clean)) {
@@ -489,15 +547,55 @@ export function OrderflowPane({
 
       {effectiveTab === "footprint" && (
         <div className="trade-pane-body">
+          <div className="trd-fp-toolbar">
+            <div
+              className="trd-fp-seg"
+              role="group"
+              aria-label={t("Tick aggregation")}
+            >
+              {([1, 2, 5, 10] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={tickMult === m ? "is-selected" : ""}
+                  onClick={() => setTickMult(m)}
+                >
+                  {m}x
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`trade-mini-btn trd-rec-btn ${isSymbolRecorded ? "is-recording" : ""}`}
+              data-testid="orderflow-record-toggle"
+              disabled={recorderBusy}
+              onClick={() => void toggleSymbolRecording()}
+            >
+              <Radio size={12} aria-hidden="true" />
+              <span>{t(isSymbolRecorded ? "Recording 24/7" : "Rec 24/7")}</span>
+            </button>
+          </div>
+
           <FootprintCanvas
             bars={footprint?.bars ?? []}
             stepSize={footprint?.stepSize ?? 0}
+            tickMult={tickMult}
             focusedTime={effectiveFocusedTime}
           />
           {activeBar && (
             <>
               <div className="trade-provenance-row">
                 <span className="trade-source-pill">{provenanceLabel}</span>
+                {(activeBar.unfinishedHigh || activeBar.unfinishedLow) && (
+                  <span className="trade-source-pill">
+                    {t("Unfinished Auction")}
+                  </span>
+                )}
+                {(activeBar.stackedImbalances?.length ?? 0) > 0 && (
+                  <span className="trade-source-pill">
+                    {activeBar.stackedImbalances!.length} {t("Stacked")}
+                  </span>
+                )}
               </div>
               <dl className="trade-metric-grid">
                 <div>
@@ -515,6 +613,22 @@ export function OrderflowPane({
                 <div>
                   <dt>{t("Delta")}</dt>
                   <dd>{formatCompactVolume(activeBar.delta)}</dd>
+                </div>
+                <div>
+                  <dt>{t("Max Δ")}</dt>
+                  <dd>
+                    {formatCompactVolume(
+                      activeBar.maxDelta ?? Math.max(0, activeBar.delta),
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{t("Min Δ")}</dt>
+                  <dd>
+                    {formatCompactVolume(
+                      activeBar.minDelta ?? Math.min(0, activeBar.delta),
+                    )}
+                  </dd>
                 </div>
                 <div>
                   <dt>{t("CVD")}</dt>

@@ -197,7 +197,8 @@ type LiquidationEvent struct {
 type VenueCompositeLeg struct {
 	Venue           string  `json:"venue"`
 	Symbol          string  `json:"symbol"`
-	Status          string  `json:"status"` // ok | geoblocked | unavailable
+	MarketType      string  `json:"marketType,omitempty"` // "perp" | "spot"
+	Status          string  `json:"status"`               // ok | geoblocked | unavailable
 	MarkPrice       float64 `json:"markPrice"`
 	FundingRate     float64 `json:"fundingRate"`
 	OpenInterestUSD float64 `json:"openInterestUsd"`
@@ -214,6 +215,8 @@ type VenueCompositeLeg struct {
 type CompositePoint struct {
 	Time            int64   `json:"time"` // Unix seconds
 	CVDUSD          float64 `json:"cvdUsd"`
+	SpotCVDUSD      float64 `json:"spotCvdUsd,omitempty"`
+	PerpCVDUSD      float64 `json:"perpCvdUsd,omitempty"`
 	DeltaUSD        float64 `json:"deltaUsd"`
 	OpenInterestUSD float64 `json:"openInterestUsd"`
 	FundingRate     float64 `json:"fundingRate"`
@@ -221,24 +224,27 @@ type CompositePoint struct {
 	ShortLiqUSD     float64 `json:"shortLiqUsd"`
 }
 
-// CompositeSnapshot sums USD-normalized CVD, OI-weighted funding, OI, and liquidations across venues.
+// CompositeSnapshot sums USD-normalized CVD, Spot vs Perp CVD, OI-weighted funding, OI, and liquidations across venues.
 type CompositeSnapshot struct {
-	Base            string              `json:"base"`
-	WindowSec       int64               `json:"windowSec"`
-	UpdatedAt       int64               `json:"updatedAt"`
-	Venues          []VenueCompositeLeg `json:"venues"`
-	ActiveVenues    int                 `json:"activeVenues"`
-	TotalBuyUSD     float64             `json:"totalBuyUsd"`
-	TotalSellUSD    float64             `json:"totalSellUsd"`
-	CompositeCVDUSD float64             `json:"compositeCvdUsd"`
-	FundingWeighted float64             `json:"fundingWeighted"`
-	TotalOIUSD      float64             `json:"totalOiUsd"`
-	LongLiqUSD      float64             `json:"longLiqUsd"`
-	ShortLiqUSD     float64             `json:"shortLiqUsd"`
-	TotalLiqUSD     float64             `json:"totalLiqUsd"`
-	History         []CompositePoint    `json:"history"`
-	Source          string              `json:"source"`
-	Fixture         bool                `json:"fixture,omitempty"`
+	Base                  string              `json:"base"`
+	WindowSec             int64               `json:"windowSec"`
+	UpdatedAt             int64               `json:"updatedAt"`
+	Venues                []VenueCompositeLeg `json:"venues"`
+	ActiveVenues          int                 `json:"activeVenues"`
+	TotalBuyUSD           float64             `json:"totalBuyUsd"`
+	TotalSellUSD          float64             `json:"totalSellUsd"`
+	CompositeCVDUSD       float64             `json:"compositeCvdUsd"`
+	SpotCVDUSD            float64             `json:"spotCvdUsd"`
+	PerpCVDUSD            float64             `json:"perpCvdUsd"`
+	SpotPerpDivergenceUSD float64             `json:"spotPerpDivergenceUsd"`
+	FundingWeighted       float64             `json:"fundingWeighted"`
+	TotalOIUSD            float64             `json:"totalOiUsd"`
+	LongLiqUSD            float64             `json:"longLiqUsd"`
+	ShortLiqUSD           float64             `json:"shortLiqUsd"`
+	TotalLiqUSD           float64             `json:"totalLiqUsd"`
+	History               []CompositePoint    `json:"history"`
+	Source                string              `json:"source"`
+	Fixture               bool                `json:"fixture,omitempty"`
 }
 
 // HeatmapLevel is one price-bin liquidity cell inside a time slice.

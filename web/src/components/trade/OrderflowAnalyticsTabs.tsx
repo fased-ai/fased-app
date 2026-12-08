@@ -46,12 +46,21 @@ export function CompositeTabView({
               </strong>
             </div>
             <div className="trade-composite-kpi">
-              <small>{t("Composite CVD")}</small>
+              <small>{t("Spot CVD")}</small>
               <strong
-                className={`mono ${composite.compositeCvdUsd >= 0 ? "is-ok" : "is-danger"}`}
+                className={`mono ${composite.spotCvdUsd >= 0 ? "is-ok" : "is-danger"}`}
               >
-                {composite.compositeCvdUsd >= 0 ? "+" : "-"}$
-                {formatCompactVolume(Math.abs(composite.compositeCvdUsd))}
+                {composite.spotCvdUsd >= 0 ? "+" : "-"}$
+                {formatCompactVolume(Math.abs(composite.spotCvdUsd))}
+              </strong>
+            </div>
+            <div className="trade-composite-kpi">
+              <small>{t("Perp CVD")}</small>
+              <strong
+                className={`mono ${composite.perpCvdUsd >= 0 ? "is-ok" : "is-danger"}`}
+              >
+                {composite.perpCvdUsd >= 0 ? "+" : "-"}$
+                {formatCompactVolume(Math.abs(composite.perpCvdUsd))}
               </strong>
             </div>
             <div className="trade-composite-kpi">
@@ -74,11 +83,16 @@ export function CompositeTabView({
           <div className="trade-composite-table">
             {composite.venues.map((leg) => (
               <div
-                key={`${leg.venue}:${leg.symbol}`}
+                key={`${leg.venue}:${leg.symbol}:${leg.marketType ?? "perp"}`}
                 className={`trade-composite-row ${leg.status !== "ok" ? "is-muted" : ""}`}
               >
                 <div className="trade-composite-venue">
-                  <strong>{venueDisplayName(leg.venue)}</strong>
+                  <strong>
+                    {venueDisplayName(leg.venue)}
+                    <span className="trade-composite-type-tag">
+                      {leg.marketType === "spot" ? t("Spot") : t("Perp")}
+                    </span>
+                  </strong>
                   {leg.status === "geoblocked" ? (
                     <span className="trade-source-pill">
                       {t("Geo-blocked")}
@@ -90,11 +104,17 @@ export function CompositeTabView({
                   )}
                 </div>
                 <div className="trade-composite-metrics mono">
-                  <span>${formatCompactVolume(leg.openInterestUsd)}</span>
+                  <span>
+                    {leg.marketType === "spot"
+                      ? "—"
+                      : `$${formatCompactVolume(leg.openInterestUsd)}`}
+                  </span>
                   <span
                     className={leg.fundingRate >= 0 ? "is-ok" : "is-danger"}
                   >
-                    {(leg.fundingRate * 100).toFixed(3)}%
+                    {leg.marketType === "spot"
+                      ? "—"
+                      : `${(leg.fundingRate * 100).toFixed(3)}%`}
                   </span>
                   <span className={leg.cvdUsd >= 0 ? "is-ok" : "is-danger"}>
                     {leg.cvdUsd >= 0 ? "+" : "-"}$

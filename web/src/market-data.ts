@@ -120,6 +120,8 @@ export type SolanaPoolInfo = {
 export type SolanaSwapMarker = {
   time: number;
   side: "buy" | "sell" | string;
+  category?: "user" | "watchlist" | "whale" | "dev" | string;
+  label?: string;
   priceUsd: number;
   amountToken: number;
   valueUsd: number;
@@ -183,6 +185,15 @@ export type FootprintLevel = {
   askVol: number;
   delta: number;
   totalVol: number;
+  buyImbalance?: boolean;
+  sellImbalance?: boolean;
+};
+
+export type StackedImbalanceZone = {
+  side: "buy" | "sell" | string;
+  startPrice: number;
+  endPrice: number;
+  count: number;
 };
 
 export type FootprintBar = {
@@ -194,10 +205,15 @@ export type FootprintBar = {
   volume: number;
   candleVolume?: number;
   delta: number;
+  maxDelta?: number;
+  minDelta?: number;
   cvd: number;
   vpoc: number;
   vah: number;
   val: number;
+  unfinishedHigh?: boolean;
+  unfinishedLow?: boolean;
+  stackedImbalances?: StackedImbalanceZone[];
   sourceKind?: "ticks" | "partial_ticks" | "ohlcv_estimated";
   tickCoverage?: number;
   levels: FootprintLevel[];
@@ -309,6 +325,8 @@ export type ChartTileOverlays = {
   liquidations?: boolean;
   compositePane?: boolean;
   optionsGex?: boolean;
+  volumeProfile?: "off" | "visible" | "session";
+  oiFundingPane?: boolean;
 };
 
 export type OptionsGEXStrike = {
@@ -444,6 +462,7 @@ export const DOM_SUPPORTED_VENUES = new Set([
 ]);
 export const TAPE_SUPPORTED_VENUES = new Set([
   "hyperliquid",
+  "solana",
   "binance",
   "bybit",
   "okx",
@@ -751,6 +770,12 @@ export function parseTradeWorkspaceConfig(
                 liquidations: Boolean(item.overlays.liquidations),
                 compositePane: Boolean(item.overlays.compositePane),
                 optionsGex: Boolean(item.overlays.optionsGex),
+                ...(item.overlays.volumeProfile === "visible" ||
+                item.overlays.volumeProfile === "session" ||
+                item.overlays.volumeProfile === "off"
+                  ? { volumeProfile: item.overlays.volumeProfile }
+                  : {}),
+                oiFundingPane: Boolean(item.overlays.oiFundingPane),
               },
             }
           : {}),
@@ -1200,6 +1225,7 @@ export async function fetchFootprint(
   interval: Interval,
   limit = 24,
   signal?: AbortSignal,
+  opts?: { stepSize?: number; tickMult?: number },
 ): Promise<FootprintSeries> {
   if (client.mode !== "ready") {
     return {
@@ -1218,6 +1244,12 @@ export async function fetchFootprint(
     interval,
     limit: String(limit),
   });
+  if (opts?.stepSize && opts.stepSize > 0) {
+    q.set("stepSize", String(opts.stepSize));
+  }
+  if (opts?.tickMult && opts.tickMult > 1) {
+    q.set("tickMult", String(Math.round(opts.tickMult)));
+  }
   return client.request<FootprintSeries>(
     `market/footprint?${q.toString()}`,
     "GET",
@@ -1424,6 +1456,7 @@ export type RecorderStatus = {
 export type VenueCompositeLeg = {
   venue: string;
   symbol: string;
+  marketType?: "perp" | "spot" | string;
   status: "ok" | "geoblocked" | "unavailable" | string;
   markPrice: number;
   fundingRate: number;
@@ -1440,6 +1473,8 @@ export type VenueCompositeLeg = {
 export type CompositePoint = {
   time: number;
   cvdUsd: number;
+  spotCvdUsd?: number;
+  perpCvdUsd?: number;
   deltaUsd: number;
   openInterestUsd: number;
   fundingRate: number;
@@ -1456,6 +1491,9 @@ export type CompositeSnapshot = {
   totalBuyUsd: number;
   totalSellUsd: number;
   compositeCvdUsd: number;
+  spotCvdUsd: number;
+  perpCvdUsd: number;
+  spotPerpDivergenceUsd: number;
   fundingWeighted: number;
   totalOiUsd: number;
   longLiqUsd: number;
@@ -1597,6 +1635,9 @@ export async function fetchCrossExchangeComposite(
       totalBuyUsd: 0,
       totalSellUsd: 0,
       compositeCvdUsd: 0,
+      spotCvdUsd: 0,
+      perpCvdUsd: 0,
+      spotPerpDivergenceUsd: 0,
       fundingWeighted: 0,
       totalOiUsd: 0,
       longLiqUsd: 0,

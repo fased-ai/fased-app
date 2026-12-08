@@ -380,3 +380,35 @@ func TestParseStreamSubsParamCompositeAndLiquidation(t *testing.T) {
 		t.Fatalf("unexpected venue candle filter: %+v", filters[2])
 	}
 }
+
+func TestSolanaSwapMarkersCategoriesAndFootprintTickMult(t *testing.T) {
+	t.Parallel()
+	store := fixtureStore(t)
+	store.providerFixture = true
+	ts, token, _ := startV2HTTPTestServer(t, store)
+
+	markersResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/market/solana/markers?mint=So11111111111111111111111111111111111111112&walletId=all", "", token, "", "", "application/json")
+	if markersResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET solana/markers = %d", markersResp.StatusCode)
+	}
+	var parsed SolanaSwapMarkersResponse
+	if err := json.NewDecoder(markersResp.Body).Decode(&parsed); err != nil {
+		markersResp.Body.Close()
+		t.Fatalf("decode solana markers: %v", err)
+	}
+	markersResp.Body.Close()
+	cats := map[string]bool{}
+	for _, m := range parsed.Markers {
+		cats[m.Category] = true
+	}
+	if !cats["user"] || !cats["whale"] || !cats["dev"] {
+		t.Fatalf("expected user, whale, dev marker categories, got %+v", parsed.Markers)
+	}
+
+	fpResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/market/footprint?venue=hyperliquid&symbol=BTC&interval=1h&tickMult=5&limit=10", "", token, "", "", "application/json")
+	if fpResp.StatusCode != http.StatusOK {
+		fpResp.Body.Close()
+		t.Fatalf("GET footprint tickMult=5 failed: %d", fpResp.StatusCode)
+	}
+	fpResp.Body.Close()
+}

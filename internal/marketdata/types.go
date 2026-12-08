@@ -224,30 +224,45 @@ type OrderBookSnapshot struct {
 
 // FootprintLevel aggregates bid/ask volume at a discrete price step within a bar.
 type FootprintLevel struct {
-	Price    float64 `json:"price"`
-	BidVol   float64 `json:"bidVol"`
-	AskVol   float64 `json:"askVol"`
-	Delta    float64 `json:"delta"`
-	TotalVol float64 `json:"totalVol"`
+	Price         float64 `json:"price"`
+	BidVol        float64 `json:"bidVol"`
+	AskVol        float64 `json:"askVol"`
+	Delta         float64 `json:"delta"`
+	TotalVol      float64 `json:"totalVol"`
+	BuyImbalance  bool    `json:"buyImbalance,omitempty"`
+	SellImbalance bool    `json:"sellImbalance,omitempty"`
 }
 
-// FootprintBar holds orderflow footprint levels, CVD, VPOC, and 70% Value Area bounds.
+// StackedImbalanceZone marks >= 3 consecutive diagonal buy or sell imbalances inside a footprint bar.
+type StackedImbalanceZone struct {
+	Side       string  `json:"side"` // "buy" | "sell"
+	StartPrice float64 `json:"startPrice"`
+	EndPrice   float64 `json:"endPrice"`
+	Count      int     `json:"count"`
+}
+
+// FootprintBar holds orderflow footprint levels, delta/max/min delta, CVD, VPOC, Value Area, and imbalances.
 type FootprintBar struct {
-	Time         int64            `json:"time"`
-	Open         float64          `json:"open"`
-	High         float64          `json:"high"`
-	Low          float64          `json:"low"`
-	Close        float64          `json:"close"`
-	Volume       float64          `json:"volume"`
-	CandleVolume float64          `json:"candleVolume,omitempty"`
-	Delta        float64          `json:"delta"`
-	CVD          float64          `json:"cvd"`
-	VPOC         float64          `json:"vpoc"`
-	VAH          float64          `json:"vah"`
-	VAL          float64          `json:"val"`
-	SourceKind   string           `json:"sourceKind,omitempty"`
-	TickCoverage float64          `json:"tickCoverage,omitempty"`
-	Levels       []FootprintLevel `json:"levels"`
+	Time              int64                  `json:"time"`
+	Open              float64                `json:"open"`
+	High              float64                `json:"high"`
+	Low               float64                `json:"low"`
+	Close             float64                `json:"close"`
+	Volume            float64                `json:"volume"`
+	CandleVolume      float64                `json:"candleVolume,omitempty"`
+	Delta             float64                `json:"delta"`
+	MaxDelta          float64                `json:"maxDelta"`
+	MinDelta          float64                `json:"minDelta"`
+	CVD               float64                `json:"cvd"`
+	VPOC              float64                `json:"vpoc"`
+	VAH               float64                `json:"vah"`
+	VAL               float64                `json:"val"`
+	UnfinishedHigh    bool                   `json:"unfinishedHigh,omitempty"`
+	UnfinishedLow     bool                   `json:"unfinishedLow,omitempty"`
+	StackedImbalances []StackedImbalanceZone `json:"stackedImbalances,omitempty"`
+	SourceKind        string                 `json:"sourceKind,omitempty"`
+	TickCoverage      float64                `json:"tickCoverage,omitempty"`
+	Levels            []FootprintLevel       `json:"levels"`
 }
 
 // FootprintSeries wraps calculated footprint bars for a venue/symbol/interval.

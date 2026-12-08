@@ -9,6 +9,7 @@ import {
   Layers,
   MapPin,
   Pencil,
+  Radio,
   SlidersHorizontal,
   Trash2,
   X,
@@ -34,6 +35,7 @@ import {
   fetchLiquidations,
   fetchOptionsGEX,
   fetchOrderbookHeatmap,
+  fetchRecorderStatus,
   fetchSolanaPools,
   fetchSolanaSwapMarkers,
   fetchTPOProfile,
@@ -44,6 +46,7 @@ import {
   mergeCandlesAscending,
   PRIMARY_CHART_INTERVALS,
   scaleCandleByFactor,
+  updateRecorderConfig,
   venueDisplayName,
   type Candle,
   type CandleSeries,
@@ -61,11 +64,17 @@ import {
   type OptionsGEXSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
+  type RecorderStatus,
   type SolanaOHLCVProviderId,
   type SolanaPoolInfo,
   type SolanaSwapMarkersResponse,
   type TPOSessionProfile,
 } from "../../market-data";
+import type {
+  FootprintDisplayMode,
+  FootprintTickMult,
+} from "./footprint-analytics";
+import type { VolumeProfileMode } from "./volume-profile";
 import {
   buildChartEventPins,
   formatRelativeTime,
@@ -231,17 +240,30 @@ export function ChartTile({
   const [reverseConfirmKey, setReverseConfirmKey] = useState<string | null>(
     null,
   );
+  const [fpTickMult, setFpTickMult] = useState<FootprintTickMult>(1);
+  const [fpDisplayMode, setFpDisplayMode] =
+    useState<FootprintDisplayMode>("bid_ask");
+  const [recorder, setRecorder] = useState<RecorderStatus | null>(null);
+  const [recorderBusy, setRecorderBusy] = useState(false);
 
   const showHeatmap = Boolean(tile.overlays?.heatmap);
   const showTPO = Boolean(tile.overlays?.tpo);
   const showLiquidations = Boolean(tile.overlays?.liquidations);
   const showCompositePane = Boolean(tile.overlays?.compositePane);
+  const showOiFundingPane = Boolean(tile.overlays?.oiFundingPane);
+  const volumeProfileMode: VolumeProfileMode =
+    tile.overlays?.volumeProfile === "visible" ||
+    tile.overlays?.volumeProfile === "session"
+      ? tile.overlays.volumeProfile
+      : "off";
   const showOptionsGex = Boolean(tile.overlays?.optionsGex);
   const activeLayerCount =
     (showHeatmap ? 1 : 0) +
     (showTPO ? 1 : 0) +
     (showLiquidations ? 1 : 0) +
     (showCompositePane ? 1 : 0) +
+    (showOiFundingPane ? 1 : 0) +
+    (volumeProfileMode !== "off" ? 1 : 0) +
     (showOptionsGex ? 1 : 0);
   const baseAsset = useMemo(
     () => baseAssetFromSymbol(tile.symbol),
@@ -843,7 +865,72 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !showCompositePane || isFootprint) {
+    if (core.mode !== "ready") {
+      setRecorder(null);
+      return;
+    }
+    let mounted = true;
+    fetchRecorderStatus(core)
+      .then((st) => {
+        if (mounted) setRecorder(st);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [core.mode, core.request, tile.venue, tile.symbol]);
+
+  const isTileRecorded = Boolean(
+    recorder?.config.enabled &&
+    recorder.config.symbols.some(
+      (s) =>
+        s.venue.toLowerCase() === tile.venue.trim().toLowerCase() &&
+        s.symbol.toLowerCase() === tile.symbol.trim().toLowerCase(),
+    ),
+  );
+
+  async function toggleTileRecording() {
+    if (core.mode !== "ready" || recorderBusy) return;
+    setRecorderBusy(true);
+    try {
+      const current = recorder ?? (await fetchRecorderStatus(core));
+      const v = tile.venue.trim().toLowerCase();
+      const sym = tile.symbol.trim();
+      const existing = current.config.symbols;
+      const nextSymbols = isTileRecorded
+        ? existing.filter(
+            (s) =>
+              !(
+                s.venue.toLowerCase() === v &&
+                s.symbol.toLowerCase() === sym.toLowerCase()
+              ),
+          )
+        : existing.some(
+              (s) =>
+                s.venue.toLowerCase() === v &&
+                s.symbol.toLowerCase() === sym.toLowerCase(),
+            )
+          ? existing
+          : [...existing, { venue: v, symbol: sym, base: baseAsset }];
+      const updated = await updateRecorderConfig(core, {
+        ...current.config,
+        enabled: nextSymbols.length > 0,
+        symbols: nextSymbols,
+      });
+      setRecorder(updated);
+    } catch {
+      /* ignore transient recorder update failure */
+    } finally {
+      setRecorderBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      (!showCompositePane && !showOiFundingPane) ||
+      isFootprint
+    ) {
       setCompositeHistory([]);
       return;
     }
@@ -875,6 +962,7 @@ export function ChartTile({
     core.request,
     streamClient,
     showCompositePane,
+    showOiFundingPane,
     isFootprint,
     baseAsset,
   ]);
@@ -900,7 +988,13 @@ export function ChartTile({
   }, [core.mode, core.request, showOptionsGex, isFootprint, baseAsset]);
 
   function toggleOverlay(
-    key: "heatmap" | "tpo" | "liquidations" | "compositePane" | "optionsGex",
+    key:
+      | "heatmap"
+      | "tpo"
+      | "liquidations"
+      | "compositePane"
+      | "oiFundingPane"
+      | "optionsGex",
   ) {
     const cur = tile.overlays ?? {};
     onChangeTile({
@@ -908,6 +1002,17 @@ export function ChartTile({
       overlays: {
         ...cur,
         [key]: !cur[key],
+      },
+    });
+  }
+
+  function setVolumeProfileMode(mode: VolumeProfileMode) {
+    const cur = tile.overlays ?? {};
+    onChangeTile({
+      ...tile,
+      overlays: {
+        ...cur,
+        volumeProfile: volumeProfileMode === mode ? "off" : mode,
       },
     });
   }
@@ -1345,6 +1450,19 @@ export function ChartTile({
             )}
           </div>
 
+          <button
+            type="button"
+            className={`trade-mini-btn trd-rec-btn ${isTileRecorded ? "is-recording" : ""}`}
+            data-testid={`chart-record-toggle-${tile.id}`}
+            title={t("Record Footprint 24/7")}
+            aria-pressed={isTileRecorded}
+            disabled={recorderBusy}
+            onClick={() => void toggleTileRecording()}
+          >
+            <Radio size={12} aria-hidden="true" />
+            <span>{t(isTileRecorded ? "Recording" : "Rec 24/7")}</span>
+          </button>
+
           {!isFootprint && (
             <div className="trade-tile-menu-anchor">
               <button
@@ -1364,6 +1482,24 @@ export function ChartTile({
                   className="trade-tile-popover is-list"
                   data-testid={`chart-layers-menu-${tile.id}`}
                 >
+                  <button
+                    type="button"
+                    className={
+                      volumeProfileMode === "visible" ? "is-selected" : ""
+                    }
+                    onClick={() => setVolumeProfileMode("visible")}
+                  >
+                    {t("Visible Volume Profile")}
+                  </button>
+                  <button
+                    type="button"
+                    className={
+                      volumeProfileMode === "session" ? "is-selected" : ""
+                    }
+                    onClick={() => setVolumeProfileMode("session")}
+                  >
+                    {t("Session Volume Profile")}
+                  </button>
                   {(
                     [
                       { key: "heatmap", label: "Heatmap", active: showHeatmap },
@@ -1377,6 +1513,11 @@ export function ChartTile({
                         key: "compositePane",
                         label: "Composite Flow",
                         active: showCompositePane,
+                      },
+                      {
+                        key: "oiFundingPane",
+                        label: "OI & Funding",
+                        active: showOiFundingPane,
                       },
                       {
                         key: "optionsGex",
@@ -1510,7 +1651,57 @@ export function ChartTile({
               </span>
             )}
             {isFootprint && (
-              <span className="trade-source-pill">{t("Footprint")}</span>
+              <div className="trd-fp-inline-tools">
+                <span className="trade-source-pill">{t("Footprint")}</span>
+                <div
+                  className="trd-fp-seg"
+                  role="group"
+                  aria-label={t("Tick aggregation")}
+                >
+                  {([1, 2, 5, 10] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={fpTickMult === m ? "is-selected" : ""}
+                      onClick={() => setFpTickMult(m)}
+                    >
+                      {m}x
+                    </button>
+                  ))}
+                </div>
+                <div
+                  className="trd-fp-seg"
+                  role="group"
+                  aria-label={t("Footprint mode")}
+                >
+                  {(
+                    [
+                      { id: "bid_ask", label: "Bid×Ask" },
+                      { id: "delta", label: "Delta" },
+                      { id: "imbalance", label: "Imb" },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      className={fpDisplayMode === mode.id ? "is-selected" : ""}
+                      onClick={() => setFpDisplayMode(mode.id)}
+                    >
+                      {t(mode.label)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {volumeProfileMode !== "off" && (
+              <span className="trade-source-pill mono">
+                {volumeProfileMode === "session" ? t("Session VP") : t("VP")}
+              </span>
+            )}
+            {showOiFundingPane && (
+              <span className="trade-source-pill mono">
+                {t("OI & Funding")}
+              </span>
             )}
             {showTPO && tpoProfile && tpoProfile.poc > 0 && (
               <span className="trade-source-pill mono">
@@ -1867,6 +2058,8 @@ export function ChartTile({
           <FootprintCanvas
             bars={footprint?.bars ?? []}
             stepSize={footprint?.stepSize}
+            tickMult={fpTickMult}
+            displayMode={fpDisplayMode}
             focusedTime={null}
           />
         ) : (
@@ -1902,6 +2095,8 @@ export function ChartTile({
             showTPO={showTPO}
             showLiquidations={showLiquidations}
             showCompositePane={showCompositePane}
+            showOiFundingPane={showOiFundingPane}
+            volumeProfileMode={volumeProfileMode}
             showOptionsGex={showOptionsGex}
             crosshairBus={crosshairBus}
             syncCrosshair={syncCrosshair}
