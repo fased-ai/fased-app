@@ -3807,3 +3807,35 @@
   background: var(--wt-surface);
   font-size: 10.5px;
 }
+
+.trd-subview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-workflow-studio {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 10px;
+  min-height: 540px;
+}
+
+.trd-workflow-canvas-host {
+  display: flex;
+  flex-direction: column;
+  min-height: 540px;
+  overflow: hidden;
+}
+
+.trd-workflow-canvas-host > .tsk-canvas-wrap {
+  flex: 1 1 auto;
+  min-height: 520px;
+}
+
+@media (max-width: 960px) {
+  .trd-workflow-studio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

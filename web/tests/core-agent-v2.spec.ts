@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, and FTS5 memory work end-to-end", async ({
   page,

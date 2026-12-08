@@ -57,6 +57,8 @@ import {
   type ScriptSignalMarker,
 } from "../../quantlab-desk";
 import { isIndicatorScript } from "../../hub-library";
+import type { UniversalTask } from "../../tasks";
+import { buildChartTaskOverlays } from "./task-chart-overlays";
 import {
   ALL_CHART_VENUES,
   baseAssetFromSymbol,
@@ -195,6 +197,7 @@ export function ChartTile({
   venuePositions = [],
   venueOrders = [],
   solanaTriggers = [],
+  tradingTasks = [],
   intelEvents = [],
   showEvents = true,
   onToggleEvents,
@@ -222,6 +225,7 @@ export function ChartTile({
   onOpenCopilotChat,
   onOpenNewsEvent,
   onCreateTaskFromEvent,
+  onOpenWorkflowGrid,
 }: {
   tile: ChartTileConfig;
   active: boolean;
@@ -246,6 +250,7 @@ export function ChartTile({
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
   solanaTriggers?: SolanaTrigger[];
+  tradingTasks?: UniversalTask[];
   intelEvents?: IntelEvent[];
   showEvents?: boolean;
   onToggleEvents?: () => void;
@@ -279,6 +284,7 @@ export function ChartTile({
   onOpenCopilotChat?: (title: string, prompt: string) => void;
   onOpenNewsEvent?: (eventId: string) => void;
   onCreateTaskFromEvent?: (ev: IntelEvent) => void;
+  onOpenWorkflowGrid?: () => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -353,6 +359,7 @@ export function ChartTile({
   const showCrossVenueOrders = tile.overlays?.crossVenueOrders !== false;
   const showEconomicCalendar = Boolean(tile.overlays?.economicCalendar);
   const showEstimatedLiqMap = Boolean(tile.overlays?.estimatedLiqMap);
+  const showTaskOverlays = tile.overlays?.taskOverlays !== false;
   const volumeProfileMode: VolumeProfileMode =
     tile.overlays?.volumeProfile === "visible" ||
     tile.overlays?.volumeProfile === "session"
@@ -1478,6 +1485,18 @@ export function ChartTile({
   }, [displayCandles, footprint, isFootprint]);
 
   const replayMarkPrice = latest?.close ?? 0;
+  const taskOverlays = useMemo(
+    () =>
+      showTaskOverlays
+        ? buildChartTaskOverlays(
+            tradingTasks,
+            tile.venue,
+            tile.symbol,
+            replayMarkPrice,
+          )
+        : [],
+    [replayMarkPrice, showTaskOverlays, tile.symbol, tile.venue, tradingTasks],
+  );
   const replayStats = useMemo(
     () => computeReplayStats(replaySim, replayMarkPrice),
     [replayMarkPrice, replaySim],
@@ -2064,6 +2083,23 @@ export function ChartTile({
                         {t("Events")}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className={showTaskOverlays ? "is-selected" : ""}
+                      aria-pressed={showTaskOverlays}
+                      data-testid={`chart-layers-tasks-${tile.id}`}
+                      onClick={() =>
+                        onChangeTile({
+                          ...tile,
+                          overlays: {
+                            ...(tile.overlays ?? {}),
+                            taskOverlays: !showTaskOverlays,
+                          },
+                        })
+                      }
+                    >
+                      {t("Task pins & grids")}
+                    </button>
                     {isReadOnlyVenue && crossVenueHlMatch && (
                       <button
                         type="button"
@@ -2931,6 +2967,7 @@ export function ChartTile({
               onPickPrice={onPickPrice}
               onPrefillBracketOrder={onPrefillBracketOrder}
               onOpenInChat={onOpenCopilotChat}
+              onOpenWorkflowGrid={onOpenWorkflowGrid}
             />
           )}
           {selectedPin && (
@@ -3145,6 +3182,7 @@ export function ChartTile({
               showOptionsGex={showOptionsGex}
               calendarEvents={showEconomicCalendar ? calendarEvents : []}
               estimatedLiqMap={showEstimatedLiqMap ? estimatedLiqMap : null}
+              taskOverlays={taskOverlays}
               crosshairBus={crosshairBus}
               syncCrosshair={syncCrosshair}
               onSelectEventPin={(pin) => setSelectedPin(pin)}

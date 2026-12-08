@@ -342,6 +342,21 @@ export type PaperOrderPreview = {
   label: string;
 };
 
+export type ChartTaskGridLevel = {
+  price: number;
+  side: "buy" | "sell";
+};
+
+export type ChartTaskOverlay = {
+  taskId: string;
+  name: string;
+  status: string;
+  symbol: string;
+  lastRunAt?: number;
+  decisionSummary?: string;
+  gridLevels?: ChartTaskGridLevel[];
+};
+
 export type ChartTileOverlays = {
   heatmap?: boolean;
   tpo?: boolean;
@@ -353,6 +368,7 @@ export type ChartTileOverlays = {
   crossVenueOrders?: boolean;
   economicCalendar?: boolean;
   estimatedLiqMap?: boolean;
+  taskOverlays?: boolean;
 };
 
 export type HyperliquidVaultEntry = {
@@ -1059,6 +1075,9 @@ export function parseTradeWorkspaceConfig(
                   : {}),
                 economicCalendar: Boolean(item.overlays.economicCalendar),
                 estimatedLiqMap: Boolean(item.overlays.estimatedLiqMap),
+                ...(typeof item.overlays.taskOverlays === "boolean"
+                  ? { taskOverlays: item.overlays.taskOverlays }
+                  : {}),
               },
             }
           : {}),

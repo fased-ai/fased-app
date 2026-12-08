@@ -1467,3 +1467,29 @@
     padding: 8px 10px 10px;
   }
 }
+
+.wt .cht-visual-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wt .cht-visual-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wt .cht-visual-action-btn:hover {
+  background: var(--wt-coral);
+  color: var(--shell-primary-text);
+}

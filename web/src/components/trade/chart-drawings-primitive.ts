@@ -10,6 +10,7 @@ import type {
 import type {
   Candle,
   ChartDrawing,
+  ChartTaskOverlay,
   EconomicCalendarEvent,
   EstimatedLiqMapSnapshot,
 } from "../../market-data";
@@ -27,6 +28,7 @@ export interface ChartDrawingsOverlayState {
   formatPrice: (price: number) => string;
   calendarEvents?: EconomicCalendarEvent[];
   estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
+  taskOverlays?: ChartTaskOverlay[];
 }
 
 type OverlayTheme = {
@@ -324,6 +326,108 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               context.fillStyle = isLong ? colors.ok : colors.danger;
               context.globalAlpha = 0.28;
               context.fillRect(w - barW - 2, Number(yCoord) - 2.5, barW, 5);
+              context.restore();
+            }
+          }
+
+          // 6. Render Active Trading Task decision pins & grid ladders.
+          if (st.taskOverlays && st.taskOverlays.length > 0) {
+            let stackXOffset = 0;
+            for (const tk of st.taskOverlays) {
+              if (tk.gridLevels && tk.gridLevels.length > 0) {
+                for (let gi = 0; gi < tk.gridLevels.length; gi += 1) {
+                  const lvl = tk.gridLevels[gi];
+                  const gy = series.priceToCoordinate(lvl.price);
+                  if (gy === null || Number(gy) < 0 || Number(gy) > h) continue;
+                  const yNum = Number(gy);
+                  const strokeCol =
+                    lvl.side === "buy" ? colors.ok : colors.danger;
+                  context.save();
+                  context.strokeStyle = strokeCol;
+                  context.globalAlpha = 0.55;
+                  context.lineWidth = 1;
+                  context.setLineDash([4, 4]);
+                  context.beginPath();
+                  context.moveTo(0, yNum);
+                  context.lineTo(w, yNum);
+                  context.stroke();
+                  context.setLineDash([]);
+                  if (
+                    gi === 0 ||
+                    gi === tk.gridLevels.length - 1 ||
+                    gi % 2 === 0
+                  ) {
+                    const tag = `${lvl.side === "buy" ? "GRID B" : "GRID S"} ${st.formatPrice(lvl.price)}`;
+                    context.font =
+                      "600 9.5px ui-monospace, SFMono-Regular, monospace";
+                    const tagW = context.measureText(tag).width + 8;
+                    const tagX = Math.max(4, w - tagW - 6);
+                    drawRoundedRect(context, tagX, yNum - 8, tagW, 14, 3);
+                    context.fillStyle = colors.surface;
+                    context.globalAlpha = 0.9;
+                    context.fill();
+                    context.strokeStyle = strokeCol;
+                    context.lineWidth = 0.8;
+                    context.stroke();
+                    context.fillStyle = strokeCol;
+                    context.textBaseline = "middle";
+                    context.fillText(tag, tagX + 4, yNum - 1);
+                  }
+                  context.restore();
+                }
+              }
+
+              const runX =
+                tk.lastRunAt && tk.lastRunAt > 0
+                  ? ts.timeToCoordinate(tk.lastRunAt as UTCTimestamp)
+                  : null;
+              const pillLabel = tk.decisionSummary
+                ? `BOT · ${tk.name} (${tk.decisionSummary})`
+                : `BOT · ${tk.name}`;
+              context.save();
+              context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+              const pillW = Math.min(
+                210,
+                context.measureText(pillLabel).width + 12,
+              );
+              const pillH = 16;
+              let pillX = 8 + stackXOffset;
+              if (
+                runX !== null &&
+                Number(runX) >= 8 &&
+                Number(runX) <= w - 40
+              ) {
+                const vx = Number(runX);
+                context.strokeStyle = colors.coral;
+                context.globalAlpha = 0.42;
+                context.lineWidth = 1;
+                context.setLineDash([2, 3]);
+                context.beginPath();
+                context.moveTo(vx, 24);
+                context.lineTo(vx, h);
+                context.stroke();
+                context.setLineDash([]);
+                pillX = Math.max(6, Math.min(w - pillW - 6, vx - pillW / 2));
+              } else {
+                stackXOffset = Math.min(w * 0.55, stackXOffset + pillW + 6);
+              }
+              const pillY = 24;
+              drawRoundedRect(context, pillX, pillY, pillW, pillH, 4);
+              context.fillStyle = colors.surface;
+              context.globalAlpha = 0.92;
+              context.fill();
+              context.strokeStyle =
+                tk.status === "active" ? colors.coral : colors.warn;
+              context.lineWidth = 1;
+              context.stroke();
+              context.fillStyle = colors.text;
+              context.textBaseline = "middle";
+              context.fillText(
+                pillLabel,
+                pillX + 6,
+                pillY + pillH / 2,
+                pillW - 12,
+              );
               context.restore();
             }
           }

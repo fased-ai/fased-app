@@ -4,7 +4,9 @@ import {
   parseSafeVisualHTML,
   type FasedVisualSpec,
   type SafeVisualNode,
+  type VisualActionItem,
 } from "../agent-visuals";
+import { TRADE_WORKFLOW_SEED_KEY } from "./trade/strategy-workflow-templates";
 import { Check, Copy } from "../icons";
 import { useUI } from "../ui-preferences";
 
@@ -19,6 +21,79 @@ function renderSafeNode(node: SafeVisualNode, key: string): ReactNode {
     return createElement(node.tag, { key, ...node.attrs });
   }
   return createElement(node.tag, { key, ...node.attrs }, ...children);
+}
+
+function runVisualAction(action: VisualActionItem) {
+  try {
+    if (action.kind === "open_chart") {
+      sessionStorage.setItem(
+        "fased.trade.focus.v1",
+        JSON.stringify({
+          venue: action.venue,
+          symbol: action.symbol,
+          interval: action.interval,
+        }),
+      );
+      window.location.hash = "#trade";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      return;
+    }
+    if (action.kind === "prefill_order") {
+      sessionStorage.setItem(
+        "fased.trade.order.draft.v1",
+        JSON.stringify({
+          venue: action.venue,
+          symbol: action.symbol,
+          side: action.side,
+          price: action.price,
+          entry: action.entry,
+          stop: action.stop,
+          target: action.target,
+          quantity: action.quantity,
+        }),
+      );
+      window.location.hash = "#trade";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      return;
+    }
+    if (action.kind === "create_task") {
+      sessionStorage.setItem(
+        "fased.task.draft.v1",
+        JSON.stringify({
+          name: action.taskName || action.label,
+          goalDomain: "trading",
+          goalObjective: action.goalObjective || action.label,
+          scheduleKind: action.cronExpr ? "cron" : "interval",
+          cronExpr: action.cronExpr,
+          venue: action.venue || "hyperliquid",
+          symbol: action.symbol || "BTC",
+        }),
+      );
+      window.location.hash = "#tasks";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      return;
+    }
+    if (action.kind === "open_strategy") {
+      sessionStorage.setItem(
+        TRADE_WORKFLOW_SEED_KEY,
+        JSON.stringify({
+          templateId: action.templateId || "wf-grid-mm",
+          venue: action.venue || "hyperliquid",
+          symbol: action.symbol || "BTC",
+          interval: action.interval || "1h",
+        }),
+      );
+      window.location.hash = "#trade/strategies";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      return;
+    }
+    if (action.kind === "navigate" && action.route) {
+      window.location.hash = `#${action.route}`;
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+  } catch {
+    /* ignore storage failures */
+  }
 }
 
 function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
@@ -97,6 +172,24 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
             ))}
           </tbody>
         </table>
+      </div>
+    );
+  }
+
+  if (spec.type === "actions") {
+    return (
+      <div className="cht-visual-actions-row" data-testid="agent-action-card">
+        {spec.actions.map((act, idx) => (
+          <button
+            key={`${act.kind}-${idx}`}
+            type="button"
+            className="cht-visual-action-btn"
+            data-testid={`agent-action-btn-${act.kind}`}
+            onClick={() => runVisualAction(act)}
+          >
+            {act.label}
+          </button>
+        ))}
       </div>
     );
   }

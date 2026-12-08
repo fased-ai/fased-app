@@ -44,7 +44,22 @@ import {
 } from "../../quantlab-desk";
 import { venueDisplayName } from "../../market-data";
 import { TRIGGER_DRAFT_KEY, type TriggerDraftSeed } from "../../automation";
-import { listUniversalTasks, type UniversalTask } from "../../tasks";
+import {
+  createUniversalTask,
+  getTaskDetail,
+  listUniversalTasks,
+  runUniversalTaskNow,
+  saveTaskGraph,
+  type TaskRun,
+  type UniversalTask,
+  type WorkflowGraph,
+} from "../../tasks";
+import { VisualFlowCanvas } from "../tasks/VisualFlowCanvas";
+import {
+  buildStrategyWorkflowGraph,
+  STRATEGY_WORKFLOW_TEMPLATES,
+  TRADE_WORKFLOW_SEED_KEY,
+} from "./strategy-workflow-templates";
 import {
   buildStrategyTaskDraft,
   exportScriptToHub,
@@ -98,6 +113,11 @@ export function TradeStrategiesTab({
   const { t } = useUI();
 
   const [railMode, setRailMode] = useState<"library" | "hub">("library");
+  const [studioMode, setStudioMode] = useState<"script" | "workflow">("script");
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState("");
+  const [workflowLatestRun, setWorkflowLatestRun] = useState<TaskRun | null>(
+    null,
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [scripts, setScripts] = useState<LabScript[]>([]);
   const [hubPackages, setHubPackages] = useState<HubPackage[]>([]);
@@ -180,6 +200,148 @@ export function TradeStrategiesTab({
   useEffect(() => {
     void loadLab();
   }, [loadLab]);
+
+  const deployWorkflowTemplate = useCallback(
+    async (
+      templateId: string,
+      opts?: {
+        venue?: string;
+        symbol?: string;
+        lowerPrice?: number;
+        upperPrice?: number;
+        levels?: number;
+      },
+    ) => {
+      if (coreRef.current.mode !== "ready") return;
+      const tpl =
+        STRATEGY_WORKFLOW_TEMPLATES.find((t) => t.id === templateId) ??
+        STRATEGY_WORKFLOW_TEMPLATES[0];
+      const useVenue = opts?.venue || venue || "hyperliquid";
+      const useSymbol = (opts?.symbol || symbol || "BTC").toUpperCase();
+      setBusy(true);
+      setError("");
+      setNotice("");
+      try {
+        const created = await createUniversalTask(coreRef.current, {
+          name: `${useSymbol} ${tpl.name}`,
+          goalDomain: "trading",
+          goalObjective: tpl.description,
+          scheduleKind: tpl.scheduleKind,
+          scheduleSpec:
+            tpl.scheduleKind === "interval"
+              ? { intervalSec: tpl.intervalSec }
+              : { eventFilter: "world.urgent" },
+          execMode: tpl.execMode,
+          approvalPolicy: "semi_auto",
+          executionBinding: { venue: useVenue, symbol: useSymbol },
+          constraints: tpl.macroBlackoutMin
+            ? { macroBlackoutMin: tpl.macroBlackoutMin, stopOnReversal: true }
+            : { stopOnReversal: true },
+          status: "draft",
+          createdVia: "ui",
+        });
+        const graph = buildStrategyWorkflowGraph(tpl.id, {
+          venue: useVenue,
+          symbol: useSymbol,
+          lowerPrice: opts?.lowerPrice,
+          upperPrice: opts?.upperPrice,
+          levels: opts?.levels,
+        });
+        const withGraph = await saveTaskGraph(
+          coreRef.current,
+          created.id,
+          graph,
+        );
+        await loadLab();
+        setStudioMode("workflow");
+        setSelectedWorkflowId(withGraph.task.id);
+        setNotice(`${tpl.name} (${useSymbol})`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t("Error"));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [venue, symbol, loadLab, t],
+  );
+
+  // Pick up Copilot "Grid workflow" handoff if present.
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    try {
+      const raw = sessionStorage.getItem(TRADE_WORKFLOW_SEED_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(TRADE_WORKFLOW_SEED_KEY);
+      const parsed = JSON.parse(raw) as {
+        templateId?: string;
+        venue?: string;
+        symbol?: string;
+        lowerPrice?: number;
+        upperPrice?: number;
+        levels?: number;
+      };
+      setStudioMode("workflow");
+      if (parsed.templateId) {
+        void deployWorkflowTemplate(parsed.templateId, parsed);
+      }
+    } catch {
+      /* ignore malformed seed */
+    }
+  }, [core.mode, deployWorkflowTemplate]);
+
+  useEffect(() => {
+    if (studioMode !== "workflow" || tradingTasks.length === 0) return;
+    if (
+      !selectedWorkflowId ||
+      !tradingTasks.some((tk) => tk.id === selectedWorkflowId)
+    ) {
+      setSelectedWorkflowId(tradingTasks[0].id);
+    }
+  }, [studioMode, tradingTasks, selectedWorkflowId]);
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      studioMode !== "workflow" ||
+      !selectedWorkflowId
+    ) {
+      setWorkflowLatestRun(null);
+      return;
+    }
+    let mounted = true;
+    getTaskDetail(core, selectedWorkflowId)
+      .then((det) => {
+        if (mounted) setWorkflowLatestRun(det.runs[0] ?? null);
+      })
+      .catch(() => {
+        if (mounted) setWorkflowLatestRun(null);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [core, core.mode, studioMode, selectedWorkflowId]);
+
+  const handleSaveWorkflowGraph = async (
+    taskId: string,
+    graph: WorkflowGraph,
+  ) => {
+    await saveTaskGraph(core, taskId, graph);
+    await loadLab();
+  };
+
+  const handleRunWorkflowNow = async (task: UniversalTask) => {
+    setBusy(true);
+    try {
+      const run = await runUniversalTaskNow(core, task.id);
+      setWorkflowLatestRun(run);
+      await loadLab();
+      setNotice(run.decisionSummary || t("Run completed"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Error"));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const strategyScripts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -548,591 +710,689 @@ export function TradeStrategiesTab({
         </div>
       )}
 
-      <div className="trd-strat-shell">
-        <aside className="trd-pane-card trd-strat-rail">
-          <div className="trd-pane-head">
-            <div className="trd-pane-title-row">
-              <h2>{t("Strategies")}</h2>
-              <span className="f-tab-count mono">
-                {railMode === "library"
-                  ? strategyScripts.length
-                  : strategyHubPackages.length}
-              </span>
-            </div>
-            <div className="trd-inline-actions">
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={t("Import JSON")}
-                title={t("Import JSON")}
-                onClick={() => setImportOpen(true)}
-              >
-                <Upload size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={t("New script")}
-                title={t("New script")}
-                disabled={busy}
-                onClick={() => {
-                  setRailMode("library");
-                  setSelectedScriptId("");
-                  setScriptIdInput("custom-script");
-                  setScriptNameInput("Custom Strategy");
-                  setScriptCatInput("trend");
-                  setScriptSourceInput(DEFAULT_SCRIPT_SOURCE);
-                }}
-              >
-                <Plus size={14} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <div
-            className="trd-seg-tabs"
-            role="group"
-            aria-label={t("Strategies")}
+      <div className="trd-subview-bar">
+        <div
+          className="trd-seg-tabs"
+          role="tablist"
+          aria-label={t("Strategies")}
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="strat-mode-script"
+            aria-selected={studioMode === "script"}
+            className={studioMode === "script" ? "is-selected" : ""}
+            onClick={() => setStudioMode("script")}
           >
-            <button
-              type="button"
-              data-testid="strat-mode-library"
-              aria-pressed={railMode === "library"}
-              className={railMode === "library" ? "is-selected" : ""}
-              onClick={() => setRailMode("library")}
-            >
-              {t("Library")}
-            </button>
-            <button
-              type="button"
-              data-testid="strat-mode-hub"
-              aria-pressed={railMode === "hub"}
-              className={railMode === "hub" ? "is-selected" : ""}
-              onClick={() => setRailMode("hub")}
-            >
-              {t("Hub")}
-            </button>
-          </div>
+            {t("Script")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="strat-mode-workflow"
+            aria-selected={studioMode === "workflow"}
+            className={studioMode === "workflow" ? "is-selected" : ""}
+            onClick={() => setStudioMode("workflow")}
+          >
+            {t("Workflow")}
+          </button>
+        </div>
+      </div>
 
-          <div className="trd-search-row">
-            <Search size={13} aria-hidden="true" className="subtle" />
-            <input
-              type="search"
-              aria-label={t("Search strategies")}
-              placeholder={t("Search strategies")}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </div>
-
-          {railMode === "library" ? (
-            <div className="trd-scroll-list">
-              {strategyScripts.map((s) => (
-                <div
-                  key={s.id}
-                  className={`trd-list-row ${selectedScriptId === s.id ? "is-selected" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className="trd-row-title lab-row-title"
-                    title={s.description || s.name}
-                    onClick={() => selectScriptRecord(s)}
-                  >
-                    {s.name}
-                  </button>
-                  <div className="trd-row-meta">
-                    <span className="trade-source-pill">
-                      {s.builtIn
-                        ? t("Built-in")
-                        : t(formatScriptCategory(s.category))}
-                    </span>
-                    {!s.builtIn && (
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-label={`${t("Delete")} ${s.name}`}
-                        disabled={busy}
-                        onClick={() => void onDeleteScript(s.id)}
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+      {studioMode === "workflow" ? (
+        <div
+          className="trd-workflow-studio"
+          data-testid="strat-workflow-studio"
+        >
+          <aside className="trd-pane-card trd-strat-rail">
+            <div className="trd-pane-head">
+              <h2>{t("Templates")}</h2>
             </div>
-          ) : (
             <div className="trd-scroll-list">
-              <div className="trd-hub-bar">
-                <span className="subtle mono">{`${strategyHubPackages.length} ${t("Verified")}`}</span>
-                <button
-                  type="button"
-                  className="trade-mini-btn"
-                  disabled={busy || core.mode !== "ready"}
-                  onClick={() => void onSyncHub()}
-                >
-                  <RefreshCw size={12} aria-hidden="true" />
-                  <span>{t("Sync Hub")}</span>
-                </button>
-              </div>
-              {installedTaskNotice && (
-                <div className="trd-list-row is-selected">
-                  <span className="subtle">{installedTaskNotice}</span>
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    onClick={() => (onOpenTasks ?? onOpenTasksTrigger)()}
-                  >
-                    <ExternalLink size={12} aria-hidden="true" />
-                    <span>{t("Open in Tasks")}</span>
-                  </button>
-                </div>
-              )}
-              {strategyHubPackages.map((pkg) => (
-                <div key={pkg.id} className="trd-list-row">
-                  <button
-                    type="button"
-                    className="trd-row-title"
-                    title={pkg.description || pkg.name}
-                    onClick={() => {
-                      if (pkg.kind === "fasedscript") {
-                        setSelectedScriptId("");
-                        setScriptIdInput(pkg.id);
-                        setScriptNameInput(pkg.name);
-                        setScriptCatInput(pkg.category || "trend");
-                        setScriptSourceInput(pkg.payload);
-                      }
-                    }}
-                  >
-                    {pkg.name}
-                  </button>
-                  <div className="subtle mono trd-pkg-sub">
-                    {`${pkg.authorName || pkg.id} · v${pkg.version}`}
-                  </div>
+              {STRATEGY_WORKFLOW_TEMPLATES.map((tpl) => (
+                <div key={tpl.id} className="trd-list-row">
+                  <strong className="trd-row-title">{t(tpl.name)}</strong>
+                  <div className="subtle">{tpl.description}</div>
                   <div className="trd-row-meta">
-                    <span className="trade-source-pill">
-                      <ShieldCheck size={11} aria-hidden="true" />
-                      {pkg.kind === "task_flow"
-                        ? t("Workflow")
-                        : pkg.verified4Gate
-                          ? t("4-Gate")
-                          : t("Verified")}
-                    </span>
+                    <span className="trade-source-pill">{tpl.execMode}</span>
                     <button
                       type="button"
-                      className={
-                        pkg.installed ? "trade-mini-btn" : "wt-btn-rose-sm"
-                      }
+                      className="wt-btn-rose-sm"
+                      data-testid={`deploy-wf-${tpl.id}`}
                       disabled={busy || core.mode !== "ready"}
-                      onClick={() => void onInstallHub(pkg.id)}
+                      onClick={() => void deployWorkflowTemplate(tpl.id)}
                     >
-                      {pkg.installed ? (
-                        <>
-                          <Check size={12} aria-hidden="true" />
-                          <span>{t("Installed")}</span>
-                        </>
-                      ) : (
-                        <span>{t("Install")}</span>
-                      )}
+                      <Play size={11} aria-hidden="true" />
+                      <span>{t("Deploy")}</span>
                     </button>
                   </div>
                 </div>
               ))}
             </div>
-          )}
-        </aside>
-
-        <section className="trd-pane-card trd-strat-editor">
-          <div className="trd-pane-head">
-            <h2>{t("Script editor")}</h2>
-            <div className="trd-inline-actions">
-              <button
-                type="button"
-                className="trade-mini-btn"
-                onClick={handleExportJson}
-              >
-                <Download size={13} aria-hidden="true" />
-                <span>{t("Export JSON")}</span>
-              </button>
-              <button
-                type="button"
-                className="trade-mini-btn"
-                data-testid="strat-publish-hub-btn"
-                disabled={busy || core.mode !== "ready"}
-                onClick={() => void onPublishHub()}
-              >
-                <Upload size={13} aria-hidden="true" />
-                <span>{t("Publish to Hub")}</span>
-              </button>
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={busy || core.mode !== "ready"}
-                onClick={() => void onSaveScript()}
-              >
-                {t("Save script")}
-              </button>
+            <div className="trd-pane-head">
+              <h2>{t("Workflows")}</h2>
+              <span className="f-tab-count mono">{tradingTasks.length}</span>
             </div>
-          </div>
-
-          <div className="trd-field-grid">
-            <label className="wt-field">
-              <span>{t("Script ID")}</span>
-              <input
-                aria-label={t("Script ID")}
-                value={scriptIdInput}
-                onChange={(e) => setScriptIdInput(e.target.value)}
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Name")}</span>
-              <input
-                aria-label={t("Name")}
-                value={scriptNameInput}
-                onChange={(e) => setScriptNameInput(e.target.value)}
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Category")}</span>
-              <select
-                aria-label={t("Category")}
-                value={scriptCatInput}
-                onChange={(e) => setScriptCatInput(e.target.value)}
-              >
-                {SCRIPT_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {t(formatScriptCategory(cat))}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <label className="wt-field trd-code-field">
-            <span>{t("Source code")}</span>
-            <textarea
-              aria-label={t("Source code")}
-              className="trd-code-editor"
-              value={scriptSourceInput}
-              onChange={(e) => setScriptSourceInput(e.target.value)}
-            />
-          </label>
-        </section>
-
-        <section className="trd-pane-card trd-strat-validation">
-          <div className="trd-pane-head">
-            <h2>{t("Validation")}</h2>
-            <div className="trd-inline-actions">
-              <button
-                type="button"
-                className="trade-mini-btn"
-                disabled={busy || core.mode !== "ready"}
-                onClick={() => void onRunBacktest()}
-              >
-                <Play size={13} aria-hidden="true" />
-                <span>{t("Run backtest")}</span>
-              </button>
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                disabled={busy || core.mode !== "ready"}
-                onClick={() => void onRunValidation()}
-              >
-                <Shield size={13} aria-hidden="true" />
-                <span>{t("Validate strategy")}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="trd-field-grid">
-            <label className="wt-field">
-              <span>{t("Venue")}</span>
-              <select
-                aria-label={t("Venue")}
-                value={venue}
-                onChange={(e) => setVenue(e.target.value)}
-              >
-                {STRATEGY_VENUES.map((v) => (
-                  <option key={v} value={v}>
-                    {venueDisplayName(v)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="wt-field">
-              <span>{t("Symbol")}</span>
-              <input
-                aria-label={t("Symbol")}
-                value={symbol}
-                onChange={(e) => setSymbol(e.target.value.toUpperCase())}
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Interval")}</span>
-              <select
-                aria-label={t("Interval")}
-                value={interval}
-                onChange={(e) => setInterval(e.target.value)}
-              >
-                {["1m", "5m", "15m", "1h", "4h", "1d"].map((iv) => (
-                  <option key={iv} value={iv}>
-                    {iv}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="trd-inline-actions">
-            <button
-              type="button"
-              className="trade-mini-btn"
-              onClick={handlePlot}
-            >
-              <CandlestickChart size={13} aria-hidden="true" />
-              <span>{t("Plot on chart")}</span>
-            </button>
-            <button
-              type="button"
-              className="trade-mini-btn"
-              onClick={handleCreateTrigger}
-            >
-              <Zap size={13} aria-hidden="true" />
-              <span>{t("Create trigger")}</span>
-            </button>
-            <button
-              type="button"
-              className="trade-mini-btn"
-              data-testid="strat-automate-task-btn"
-              onClick={handleAutomateInTasks}
-            >
-              <ExternalLink size={13} aria-hidden="true" />
-              <span>{t("Automate in Tasks")}</span>
-            </button>
-          </div>
-
-          {backtest && (
-            <div
-              className="trd-results-block"
-              data-testid="lab-backtest-metrics"
-            >
-              <div className="trd-kpi-grid">
-                <div className="trd-kpi-tile">
-                  <span>{t("Return")}</span>
-                  <strong
-                    className={`mono ${backtest.metrics.totalReturnPct >= 0 ? "wt-pos" : "wt-neg"}`}
-                  >
-                    {formatSignedPct(backtest.metrics.totalReturnPct)}
-                  </strong>
-                </div>
-                <div className="trd-kpi-tile">
-                  <span>{t("Sharpe")}</span>
-                  <strong className="mono">
-                    {backtest.metrics.annualizedSharpe.toFixed(2)}
-                  </strong>
-                </div>
-                <div className="trd-kpi-tile">
-                  <span>{t("Max DD")}</span>
-                  <strong className="mono">
-                    {backtest.metrics.maxDrawdownPct.toFixed(2)}%
-                  </strong>
-                </div>
-                <div className="trd-kpi-tile">
-                  <span>{t("Win rate")}</span>
-                  <strong className="mono">
-                    {backtest.metrics.winRatePct.toFixed(1)}%
-                  </strong>
-                </div>
-                <div className="trd-kpi-tile">
-                  <span>{t("Trades")}</span>
-                  <strong className="mono">
-                    {backtest.metrics.tradeCount}
-                  </strong>
-                </div>
-                <div className="trd-kpi-tile">
-                  <span>{t("Profit factor")}</span>
-                  <strong className="mono">
-                    {backtest.metrics.profitFactor.toFixed(2)}
-                  </strong>
-                </div>
-              </div>
-              {equityPolyline && (
-                <div className="trd-chart-frame">
-                  <svg
-                    className="trd-equity-svg"
-                    viewBox="0 0 360 84"
-                    role="img"
-                    aria-label={t("Equity curve")}
-                  >
-                    <polyline
-                      className="lab-equity-line trd-equity-line"
-                      points={equityPolyline}
-                    />
-                  </svg>
-                </div>
-              )}
-            </div>
-          )}
-
-          {validationRun && (
-            <div className="trd-results-block" data-testid="lab-four-gate">
-              <div className="trd-pane-head">
-                <strong>
-                  {`${t("Grade")} ${validationRun.report.grade} (${validationRun.report.gatesPassed}/4)`}
-                </strong>
-                <span
-                  className={`trd-status-text ${validationRun.report.promotionReady ? "wt-pos" : "subtle"}`}
+            <div className="trd-scroll-list">
+              {tradingTasks.map((tk) => (
+                <button
+                  key={tk.id}
+                  type="button"
+                  data-testid={`strat-wf-task-${tk.id}`}
+                  className={`trd-list-row ${selectedWorkflowId === tk.id ? "is-selected" : ""}`}
+                  onClick={() => setSelectedWorkflowId(tk.id)}
                 >
-                  {validationRun.report.promotionReady
-                    ? t("Paper ready")
-                    : t("Needs review")}
+                  <strong className="trd-row-title">{tk.name}</strong>
+                  <span className="subtle mono">{`${tk.status} · ${tk.executionBinding?.symbol || "BTC"}`}</span>
+                </button>
+              ))}
+            </div>
+          </aside>
+          <section className="trd-pane-card trd-workflow-canvas-host">
+            {tradingTasks.find((tk) => tk.id === selectedWorkflowId) ? (
+              <VisualFlowCanvas
+                task={tradingTasks.find((tk) => tk.id === selectedWorkflowId)!}
+                latestRun={workflowLatestRun}
+                busy={busy}
+                onSaveGraph={handleSaveWorkflowGraph}
+                onRunNow={handleRunWorkflowNow}
+              />
+            ) : (
+              <div className="trade-pane-empty">
+                {t("Deploy a workflow template to start building.")}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        <div className="trd-strat-shell">
+          <aside className="trd-pane-card trd-strat-rail">
+            <div className="trd-pane-head">
+              <div className="trd-pane-title-row">
+                <h2>{t("Strategies")}</h2>
+                <span className="f-tab-count mono">
+                  {railMode === "library"
+                    ? strategyScripts.length
+                    : strategyHubPackages.length}
                 </span>
               </div>
-
-              <div className="trd-gates-grid">
-                <div className="trd-gate-card">
-                  <div className="trd-pane-head">
-                    <strong>{t("Gate 1: Plateau")}</strong>
-                    <span
-                      className={`mono ${validationRun.report.gate1.passed ? "wt-pos" : "wt-neg"}`}
-                    >
-                      {`${validationRun.report.gate1.passingCells}/${validationRun.report.gate1.testedCells}`}
-                    </span>
-                  </div>
-                  <div className="trd-plateau-grid">
-                    {validationRun.report.gate1.cells
-                      .slice(0, 12)
-                      .map((cell, i) => (
-                        <span
-                          key={i}
-                          className={`trd-plateau-cell mono ${cell.passed ? "is-pass" : "is-fail"}`}
-                        >
-                          {cell.sharpe.toFixed(1)}
-                        </span>
-                      ))}
-                  </div>
-                </div>
-
-                <div className="trd-gate-card">
-                  <div className="trd-pane-head">
-                    <strong>{t("Gate 2: Permutation")}</strong>
-                    <span
-                      className={`mono ${validationRun.report.gate2.passed ? "wt-pos" : "wt-neg"}`}
-                    >
-                      {`p=${validationRun.report.gate2.pValue.toFixed(3)}`}
-                    </span>
-                  </div>
-                  <div className="subtle mono">
-                    {`${validationRun.report.gate2.iterations}x · beat=${validationRun.report.gate2.beatCount}`}
-                  </div>
-                  <div className="lab-histogram trd-histogram">
-                    {g2Heights.map((h, i) => (
-                      <div
-                        key={i}
-                        className="trd-hist-bar"
-                        style={{ height: `${Math.max(4, h)}%` }}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <div className="trd-gate-card">
-                  <div className="trd-pane-head">
-                    <strong>{t("Gate 3: Walk-Forward")}</strong>
-                    <span
-                      className={`mono ${validationRun.report.gate3.passed ? "wt-pos" : "wt-neg"}`}
-                    >
-                      {`OOS ${validationRun.report.gate3.oosSharpe.toFixed(2)}`}
-                    </span>
-                  </div>
-                  <div className="subtle mono">
-                    {`Holdout ${validationRun.report.gate3.holdoutSharpe.toFixed(2)} · ${validationRun.report.gate3.holdoutTrades} ${t("Trades")}`}
-                  </div>
-                </div>
-
-                <div className="trd-gate-card">
-                  <div className="trd-pane-head">
-                    <strong>{t("Gate 4: WF Permutation")}</strong>
-                    <span
-                      className={`mono ${validationRun.report.gate4.passed ? "wt-pos" : "wt-neg"}`}
-                    >
-                      {`p=${validationRun.report.gate4.pValue.toFixed(3)}`}
-                    </span>
-                  </div>
-                  <div className="subtle mono">
-                    {`${validationRun.report.gate4.iterations}x · beat=${validationRun.report.gate4.beatCount}`}
-                  </div>
-                  <div className="lab-histogram trd-histogram">
-                    {g4Heights.map((h, i) => (
-                      <div
-                        key={i}
-                        className="trd-hist-bar"
-                        style={{ height: `${Math.max(4, h)}%` }}
-                      />
-                    ))}
-                  </div>
-                </div>
+              <div className="trd-inline-actions">
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={t("Import JSON")}
+                  title={t("Import JSON")}
+                  onClick={() => setImportOpen(true)}
+                >
+                  <Upload size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={t("New script")}
+                  title={t("New script")}
+                  disabled={busy}
+                  onClick={() => {
+                    setRailMode("library");
+                    setSelectedScriptId("");
+                    setScriptIdInput("custom-script");
+                    setScriptNameInput("Custom Strategy");
+                    setScriptCatInput("trend");
+                    setScriptSourceInput(DEFAULT_SCRIPT_SOURCE);
+                  }}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
               </div>
             </div>
-          )}
 
-          {orderedTasks.length > 0 && (
-            <div className="trd-results-block">
-              <span className="trd-section-label">{t("Automated tasks")}</span>
-              <div className="wt-hairline-table">
-                {orderedTasks.slice(0, 4).map((task) => (
-                  <div key={task.id} className="wt-hairline-row trd-task-row">
-                    <div className="trd-task-meta">
-                      <strong>{task.name}</strong>
-                      <span className="subtle mono">
-                        {`${task.status} · ${task.executionBinding?.symbol || "BTC"}`}
+            <div
+              className="trd-seg-tabs"
+              role="group"
+              aria-label={t("Strategies")}
+            >
+              <button
+                type="button"
+                data-testid="strat-mode-library"
+                aria-pressed={railMode === "library"}
+                className={railMode === "library" ? "is-selected" : ""}
+                onClick={() => setRailMode("library")}
+              >
+                {t("Library")}
+              </button>
+              <button
+                type="button"
+                data-testid="strat-mode-hub"
+                aria-pressed={railMode === "hub"}
+                className={railMode === "hub" ? "is-selected" : ""}
+                onClick={() => setRailMode("hub")}
+              >
+                {t("Hub")}
+              </button>
+            </div>
+
+            <div className="trd-search-row">
+              <Search size={13} aria-hidden="true" className="subtle" />
+              <input
+                type="search"
+                aria-label={t("Search strategies")}
+                placeholder={t("Search strategies")}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+
+            {railMode === "library" ? (
+              <div className="trd-scroll-list">
+                {strategyScripts.map((s) => (
+                  <div
+                    key={s.id}
+                    className={`trd-list-row ${selectedScriptId === s.id ? "is-selected" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="trd-row-title lab-row-title"
+                      title={s.description || s.name}
+                      onClick={() => selectScriptRecord(s)}
+                    >
+                      {s.name}
+                    </button>
+                    <div className="trd-row-meta">
+                      <span className="trade-source-pill">
+                        {s.builtIn
+                          ? t("Built-in")
+                          : t(formatScriptCategory(s.category))}
+                      </span>
+                      {!s.builtIn && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`${t("Delete")} ${s.name}`}
+                          disabled={busy}
+                          onClick={() => void onDeleteScript(s.id)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="trd-scroll-list">
+                <div className="trd-hub-bar">
+                  <span className="subtle mono">{`${strategyHubPackages.length} ${t("Verified")}`}</span>
+                  <button
+                    type="button"
+                    className="trade-mini-btn"
+                    disabled={busy || core.mode !== "ready"}
+                    onClick={() => void onSyncHub()}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    <span>{t("Sync Hub")}</span>
+                  </button>
+                </div>
+                {installedTaskNotice && (
+                  <div className="trd-list-row is-selected">
+                    <span className="subtle">{installedTaskNotice}</span>
+                    <button
+                      type="button"
+                      className="wt-btn-rose-sm"
+                      onClick={() => (onOpenTasks ?? onOpenTasksTrigger)()}
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                      <span>{t("Open in Tasks")}</span>
+                    </button>
+                  </div>
+                )}
+                {strategyHubPackages.map((pkg) => (
+                  <div key={pkg.id} className="trd-list-row">
+                    <button
+                      type="button"
+                      className="trd-row-title"
+                      title={pkg.description || pkg.name}
+                      onClick={() => {
+                        if (pkg.kind === "fasedscript") {
+                          setSelectedScriptId("");
+                          setScriptIdInput(pkg.id);
+                          setScriptNameInput(pkg.name);
+                          setScriptCatInput(pkg.category || "trend");
+                          setScriptSourceInput(pkg.payload);
+                        }
+                      }}
+                    >
+                      {pkg.name}
+                    </button>
+                    <div className="subtle mono trd-pkg-sub">
+                      {`${pkg.authorName || pkg.id} · v${pkg.version}`}
+                    </div>
+                    <div className="trd-row-meta">
+                      <span className="trade-source-pill">
+                        <ShieldCheck size={11} aria-hidden="true" />
+                        {pkg.kind === "task_flow"
+                          ? t("Workflow")
+                          : pkg.verified4Gate
+                            ? t("4-Gate")
+                            : t("Verified")}
+                      </span>
+                      <button
+                        type="button"
+                        className={
+                          pkg.installed ? "trade-mini-btn" : "wt-btn-rose-sm"
+                        }
+                        disabled={busy || core.mode !== "ready"}
+                        onClick={() => void onInstallHub(pkg.id)}
+                      >
+                        {pkg.installed ? (
+                          <>
+                            <Check size={12} aria-hidden="true" />
+                            <span>{t("Installed")}</span>
+                          </>
+                        ) : (
+                          <span>{t("Install")}</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </aside>
+
+          <section className="trd-pane-card trd-strat-editor">
+            <div className="trd-pane-head">
+              <h2>{t("Script editor")}</h2>
+              <div className="trd-inline-actions">
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  onClick={handleExportJson}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>{t("Export JSON")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  data-testid="strat-publish-hub-btn"
+                  disabled={busy || core.mode !== "ready"}
+                  onClick={() => void onPublishHub()}
+                >
+                  <Upload size={13} aria-hidden="true" />
+                  <span>{t("Publish to Hub")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  disabled={busy || core.mode !== "ready"}
+                  onClick={() => void onSaveScript()}
+                >
+                  {t("Save script")}
+                </button>
+              </div>
+            </div>
+
+            <div className="trd-field-grid">
+              <label className="wt-field">
+                <span>{t("Script ID")}</span>
+                <input
+                  aria-label={t("Script ID")}
+                  value={scriptIdInput}
+                  onChange={(e) => setScriptIdInput(e.target.value)}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Name")}</span>
+                <input
+                  aria-label={t("Name")}
+                  value={scriptNameInput}
+                  onChange={(e) => setScriptNameInput(e.target.value)}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Category")}</span>
+                <select
+                  aria-label={t("Category")}
+                  value={scriptCatInput}
+                  onChange={(e) => setScriptCatInput(e.target.value)}
+                >
+                  {SCRIPT_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {t(formatScriptCategory(cat))}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <label className="wt-field trd-code-field">
+              <span>{t("Source code")}</span>
+              <textarea
+                aria-label={t("Source code")}
+                className="trd-code-editor"
+                value={scriptSourceInput}
+                onChange={(e) => setScriptSourceInput(e.target.value)}
+              />
+            </label>
+          </section>
+
+          <section className="trd-pane-card trd-strat-validation">
+            <div className="trd-pane-head">
+              <h2>{t("Validation")}</h2>
+              <div className="trd-inline-actions">
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  disabled={busy || core.mode !== "ready"}
+                  onClick={() => void onRunBacktest()}
+                >
+                  <Play size={13} aria-hidden="true" />
+                  <span>{t("Run backtest")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wt-btn-rose-sm"
+                  disabled={busy || core.mode !== "ready"}
+                  onClick={() => void onRunValidation()}
+                >
+                  <Shield size={13} aria-hidden="true" />
+                  <span>{t("Validate strategy")}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="trd-field-grid">
+              <label className="wt-field">
+                <span>{t("Venue")}</span>
+                <select
+                  aria-label={t("Venue")}
+                  value={venue}
+                  onChange={(e) => setVenue(e.target.value)}
+                >
+                  {STRATEGY_VENUES.map((v) => (
+                    <option key={v} value={v}>
+                      {venueDisplayName(v)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="wt-field">
+                <span>{t("Symbol")}</span>
+                <input
+                  aria-label={t("Symbol")}
+                  value={symbol}
+                  onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Interval")}</span>
+                <select
+                  aria-label={t("Interval")}
+                  value={interval}
+                  onChange={(e) => setInterval(e.target.value)}
+                >
+                  {["1m", "5m", "15m", "1h", "4h", "1d"].map((iv) => (
+                    <option key={iv} value={iv}>
+                      {iv}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="trd-inline-actions">
+              <button
+                type="button"
+                className="trade-mini-btn"
+                onClick={handlePlot}
+              >
+                <CandlestickChart size={13} aria-hidden="true" />
+                <span>{t("Plot on chart")}</span>
+              </button>
+              <button
+                type="button"
+                className="trade-mini-btn"
+                onClick={handleCreateTrigger}
+              >
+                <Zap size={13} aria-hidden="true" />
+                <span>{t("Create trigger")}</span>
+              </button>
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid="strat-automate-task-btn"
+                onClick={handleAutomateInTasks}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                <span>{t("Automate in Tasks")}</span>
+              </button>
+            </div>
+
+            {backtest && (
+              <div
+                className="trd-results-block"
+                data-testid="lab-backtest-metrics"
+              >
+                <div className="trd-kpi-grid">
+                  <div className="trd-kpi-tile">
+                    <span>{t("Return")}</span>
+                    <strong
+                      className={`mono ${backtest.metrics.totalReturnPct >= 0 ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {formatSignedPct(backtest.metrics.totalReturnPct)}
+                    </strong>
+                  </div>
+                  <div className="trd-kpi-tile">
+                    <span>{t("Sharpe")}</span>
+                    <strong className="mono">
+                      {backtest.metrics.annualizedSharpe.toFixed(2)}
+                    </strong>
+                  </div>
+                  <div className="trd-kpi-tile">
+                    <span>{t("Max DD")}</span>
+                    <strong className="mono">
+                      {backtest.metrics.maxDrawdownPct.toFixed(2)}%
+                    </strong>
+                  </div>
+                  <div className="trd-kpi-tile">
+                    <span>{t("Win rate")}</span>
+                    <strong className="mono">
+                      {backtest.metrics.winRatePct.toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div className="trd-kpi-tile">
+                    <span>{t("Trades")}</span>
+                    <strong className="mono">
+                      {backtest.metrics.tradeCount}
+                    </strong>
+                  </div>
+                  <div className="trd-kpi-tile">
+                    <span>{t("Profit factor")}</span>
+                    <strong className="mono">
+                      {backtest.metrics.profitFactor.toFixed(2)}
+                    </strong>
+                  </div>
+                </div>
+                {equityPolyline && (
+                  <div className="trd-chart-frame">
+                    <svg
+                      className="trd-equity-svg"
+                      viewBox="0 0 360 84"
+                      role="img"
+                      aria-label={t("Equity curve")}
+                    >
+                      <polyline
+                        className="lab-equity-line trd-equity-line"
+                        points={equityPolyline}
+                      />
+                    </svg>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {validationRun && (
+              <div className="trd-results-block" data-testid="lab-four-gate">
+                <div className="trd-pane-head">
+                  <strong>
+                    {`${t("Grade")} ${validationRun.report.grade} (${validationRun.report.gatesPassed}/4)`}
+                  </strong>
+                  <span
+                    className={`trd-status-text ${validationRun.report.promotionReady ? "wt-pos" : "subtle"}`}
+                  >
+                    {validationRun.report.promotionReady
+                      ? t("Paper ready")
+                      : t("Needs review")}
+                  </span>
+                </div>
+
+                <div className="trd-gates-grid">
+                  <div className="trd-gate-card">
+                    <div className="trd-pane-head">
+                      <strong>{t("Gate 1: Plateau")}</strong>
+                      <span
+                        className={`mono ${validationRun.report.gate1.passed ? "wt-pos" : "wt-neg"}`}
+                      >
+                        {`${validationRun.report.gate1.passingCells}/${validationRun.report.gate1.testedCells}`}
                       </span>
                     </div>
-                    <div className="trd-inline-actions">
-                      <button
-                        type="button"
-                        className="trade-mini-btn"
-                        disabled={busy || core.mode !== "ready"}
-                        onClick={() => void onShareTaskToHub(task.id)}
-                      >
-                        <span>{t("Share")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="trade-mini-btn"
-                        onClick={() => (onOpenTasks ?? onOpenTasksTrigger)()}
-                      >
-                        <span>{t("Open")}</span>
-                      </button>
+                    <div className="trd-plateau-grid">
+                      {validationRun.report.gate1.cells
+                        .slice(0, 12)
+                        .map((cell, i) => (
+                          <span
+                            key={i}
+                            className={`trd-plateau-cell mono ${cell.passed ? "is-pass" : "is-fail"}`}
+                          >
+                            {cell.sharpe.toFixed(1)}
+                          </span>
+                        ))}
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
 
-          {recentRuns.length > 0 && (
-            <div className="trd-results-block">
-              <span className="trd-section-label">{t("Recent runs")}</span>
-              <div className="wt-hairline-table">
-                {recentRuns.slice(0, 5).map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className="wt-hairline-row trd-run-btn"
-                    onClick={() => void onOpenRun(r.id)}
-                  >
-                    <strong>{`${r.scriptName} · ${r.symbol} ${r.interval}`}</strong>
-                    <span className="trade-source-pill mono">
-                      {`${r.grade} (${r.gatesPassed}/4)`}
-                    </span>
-                  </button>
-                ))}
+                  <div className="trd-gate-card">
+                    <div className="trd-pane-head">
+                      <strong>{t("Gate 2: Permutation")}</strong>
+                      <span
+                        className={`mono ${validationRun.report.gate2.passed ? "wt-pos" : "wt-neg"}`}
+                      >
+                        {`p=${validationRun.report.gate2.pValue.toFixed(3)}`}
+                      </span>
+                    </div>
+                    <div className="subtle mono">
+                      {`${validationRun.report.gate2.iterations}x · beat=${validationRun.report.gate2.beatCount}`}
+                    </div>
+                    <div className="lab-histogram trd-histogram">
+                      {g2Heights.map((h, i) => (
+                        <div
+                          key={i}
+                          className="trd-hist-bar"
+                          style={{ height: `${Math.max(4, h)}%` }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="trd-gate-card">
+                    <div className="trd-pane-head">
+                      <strong>{t("Gate 3: Walk-Forward")}</strong>
+                      <span
+                        className={`mono ${validationRun.report.gate3.passed ? "wt-pos" : "wt-neg"}`}
+                      >
+                        {`OOS ${validationRun.report.gate3.oosSharpe.toFixed(2)}`}
+                      </span>
+                    </div>
+                    <div className="subtle mono">
+                      {`Holdout ${validationRun.report.gate3.holdoutSharpe.toFixed(2)} · ${validationRun.report.gate3.holdoutTrades} ${t("Trades")}`}
+                    </div>
+                  </div>
+
+                  <div className="trd-gate-card">
+                    <div className="trd-pane-head">
+                      <strong>{t("Gate 4: WF Permutation")}</strong>
+                      <span
+                        className={`mono ${validationRun.report.gate4.passed ? "wt-pos" : "wt-neg"}`}
+                      >
+                        {`p=${validationRun.report.gate4.pValue.toFixed(3)}`}
+                      </span>
+                    </div>
+                    <div className="subtle mono">
+                      {`${validationRun.report.gate4.iterations}x · beat=${validationRun.report.gate4.beatCount}`}
+                    </div>
+                    <div className="lab-histogram trd-histogram">
+                      {g4Heights.map((h, i) => (
+                        <div
+                          key={i}
+                          className="trd-hist-bar"
+                          style={{ height: `${Math.max(4, h)}%` }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
-        </section>
-      </div>
+            )}
+
+            {orderedTasks.length > 0 && (
+              <div className="trd-results-block">
+                <span className="trd-section-label">
+                  {t("Automated tasks")}
+                </span>
+                <div className="wt-hairline-table">
+                  {orderedTasks.slice(0, 4).map((task) => (
+                    <div key={task.id} className="wt-hairline-row trd-task-row">
+                      <div className="trd-task-meta">
+                        <strong>{task.name}</strong>
+                        <span className="subtle mono">
+                          {`${task.status} · ${task.executionBinding?.symbol || "BTC"}`}
+                        </span>
+                      </div>
+                      <div className="trd-inline-actions">
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          disabled={busy || core.mode !== "ready"}
+                          onClick={() => void onShareTaskToHub(task.id)}
+                        >
+                          <span>{t("Share")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          onClick={() => (onOpenTasks ?? onOpenTasksTrigger)()}
+                        >
+                          <span>{t("Open")}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {recentRuns.length > 0 && (
+              <div className="trd-results-block">
+                <span className="trd-section-label">{t("Recent runs")}</span>
+                <div className="wt-hairline-table">
+                  {recentRuns.slice(0, 5).map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className="wt-hairline-row trd-run-btn"
+                      onClick={() => void onOpenRun(r.id)}
+                    >
+                      <strong>{`${r.scriptName} · ${r.symbol} ${r.interval}`}</strong>
+                      <span className="trade-source-pill mono">
+                        {`${r.grade} (${r.gatesPassed}/4)`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
       {importOpen && (
         <Dialog title={t("Import JSON")} onClose={() => setImportOpen(false)}>

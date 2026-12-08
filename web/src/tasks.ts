@@ -856,9 +856,33 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     category: "AI",
   },
   {
+    kind: "ai_governor",
+    subtype: "grok_sentiment",
+    label: "Grok / LLM Signal",
+    category: "AI",
+  },
+  {
     kind: "action",
     subtype: "trade_order",
     label: "Trade Order",
+    category: "Actions",
+  },
+  {
+    kind: "action",
+    subtype: "grid_ladder",
+    label: "Grid Ladder",
+    category: "Actions",
+  },
+  {
+    kind: "action",
+    subtype: "dca_buy",
+    label: "DCA Accumulate",
+    category: "Actions",
+  },
+  {
+    kind: "action",
+    subtype: "twap_order",
+    label: "TWAP Slice",
     category: "Actions",
   },
   {
