@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from "../../icons";
-import type { TradeLayoutMode } from "../../market-data";
+import type { TradeLayoutMode, TradeLinkGroup } from "../../market-data";
 import {
   buildWorkspaceHash,
   exportWorkspaceStoreJson,
@@ -31,6 +31,15 @@ const GRID_LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
   { id: "1x2", label: "1×2" },
   { id: "2x1", label: "2×1" },
   { id: "2x2", label: "2×2" },
+  { id: "3x3", label: "3×3" },
+  { id: "4x4", label: "4×4" },
+];
+
+const LINK_GROUPS: { id: TradeLinkGroup; label: string }[] = [
+  { id: "none", label: "None" },
+  { id: "red", label: "Red" },
+  { id: "blue", label: "Blue" },
+  { id: "green", label: "Green" },
 ];
 
 const PANE_PRESETS: { id: "default" | "flipped" | "pro"; label: string }[] = [
@@ -46,11 +55,13 @@ export function TradeWorkspaceMenu({
   syncCrosshair,
   syncSymbol,
   syncInterval,
+  linkGroup,
   onSetLayout,
   onSetLayoutPreset,
   onToggleCrosshair,
   onToggleSyncSymbol,
   onToggleSyncInterval,
+  onSetLinkGroup,
   onSelect,
   onCreate,
   onDuplicate,
@@ -68,11 +79,13 @@ export function TradeWorkspaceMenu({
   syncCrosshair: boolean;
   syncSymbol: boolean;
   syncInterval: boolean;
+  linkGroup: TradeLinkGroup;
   onSetLayout: (layout: TradeLayoutMode) => void;
   onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
   onToggleCrosshair: () => void;
   onToggleSyncSymbol: () => void;
   onToggleSyncInterval: () => void;
+  onSetLinkGroup: (group: TradeLinkGroup) => void;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onDuplicate: () => void;
@@ -164,6 +177,7 @@ export function TradeWorkspaceMenu({
         className={`f-icon-btn trd-ws-trigger ${open ? "is-open is-selected" : ""}`}
         data-testid="trade-ws-trigger"
         data-workspace-name={active.name}
+        data-link-group={linkGroup}
         aria-label={`${t("Workspace")}: ${active.name}`}
         title={`${t("Workspace")}: ${active.name}`}
         aria-haspopup="menu"
@@ -175,6 +189,9 @@ export function TradeWorkspaceMenu({
         }}
       >
         <LayoutGrid size={14} aria-hidden="true" />
+        {linkGroup !== "none" && (
+          <span className={`trd-link-dot is-${linkGroup}`} aria-hidden="true" />
+        )}
       </button>
 
       <input
@@ -264,7 +281,7 @@ export function TradeWorkspaceMenu({
           <div className="trd-ws-section-label">{t("Grid layout")}</div>
           <div className="trd-ws-controls-block">
             <div
-              className="trd-layout-seg trd-ws-seg-full"
+              className="trd-layout-seg trd-ws-seg-full trd-ws-grid-6"
               role="group"
               aria-label={t("Grid layout")}
             >
@@ -332,6 +349,31 @@ export function TradeWorkspaceMenu({
               >
                 {t("TF")}
               </button>
+            </div>
+
+            <div className="trd-ws-subrow-label">{t("Link group")}</div>
+            <div
+              className="trd-link-group-row"
+              role="group"
+              aria-label={t("Link group")}
+              data-testid="trade-link-group-row"
+            >
+              {LINK_GROUPS.map((lg) => (
+                <button
+                  key={lg.id}
+                  type="button"
+                  className={`trade-mini-btn ${linkGroup === lg.id ? "is-selected" : ""}`}
+                  data-testid={`trade-link-group-${lg.id}`}
+                  aria-pressed={linkGroup === lg.id}
+                  onClick={() => onSetLinkGroup(lg.id)}
+                >
+                  <span
+                    className={`trd-link-dot is-${lg.id}`}
+                    aria-hidden="true"
+                  />
+                  <span>{t(lg.label)}</span>
+                </button>
+              ))}
             </div>
           </div>
 

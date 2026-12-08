@@ -1,8 +1,15 @@
-import type { Candle } from "../../market-data";
+import type { Candle, ChartDrawing } from "../../market-data";
 
 export interface DrawingTimePoint {
   time: number;
   price: number;
+}
+
+export interface MeasureDelta {
+  priceDelta: number;
+  pctDelta: number;
+  barCount: number;
+  durationSec: number;
 }
 
 export interface LineSeriesPoint {
@@ -218,4 +225,126 @@ export function computeRiskRewardPlan(args: {
     quantity,
     notionalUsd: quantity * entry,
   };
+}
+
+/**
+ * Snaps a raw cursor price to the closest OHLC value on the nearest candle to `time`.
+ */
+export function snapPriceToCandleOHLC(
+  candles: readonly Candle[],
+  time: number,
+  rawPrice: number,
+): number {
+  if (!Number.isFinite(rawPrice) || candles.length === 0) return rawPrice;
+  let nearest = candles[0];
+  let bestDt = Math.abs(nearest.time - time);
+  for (let i = 1; i < candles.length; i++) {
+    const dt = Math.abs(candles[i].time - time);
+    if (dt < bestDt) {
+      bestDt = dt;
+      nearest = candles[i];
+    }
+  }
+  const candidates = [
+    nearest.open,
+    nearest.high,
+    nearest.low,
+    nearest.close,
+  ].filter((v) => Number.isFinite(v) && v > 0);
+  if (candidates.length === 0) return rawPrice;
+  let bestPrice = candidates[0];
+  let bestDiff = Math.abs(bestPrice - rawPrice);
+  for (let i = 1; i < candidates.length; i++) {
+    const diff = Math.abs(candidates[i] - rawPrice);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestPrice = candidates[i];
+    }
+  }
+  return bestPrice;
+}
+
+/**
+ * Computes price delta, percentage change, bar span, and elapsed duration between two anchor points.
+ */
+export function computeMeasureDelta(
+  candles: readonly Candle[],
+  p1: DrawingTimePoint,
+  p2: DrawingTimePoint,
+): MeasureDelta {
+  const priceDelta = p2.price - p1.price;
+  const pctDelta = p1.price > 0 ? (priceDelta / p1.price) * 100 : 0;
+  const minT = Math.min(p1.time, p2.time);
+  const maxT = Math.max(p1.time, p2.time);
+  const durationSec = Math.max(0, Math.round(maxT - minT));
+  let barCount = 0;
+  for (const c of candles) {
+    if (c.time >= minT && c.time <= maxT) barCount += 1;
+  }
+  return { priceDelta, pctDelta, barCount, durationSec };
+}
+
+/**
+ * Formats a measurement elapsed duration in compact human-readable notation.
+ */
+export function formatMeasureDuration(durationSec: number): string {
+  const sec = Math.max(0, Math.round(durationSec));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+/**
+ * Immutably updates one anchor point of a ChartDrawing, keeping Risk-Reward levels consistent.
+ */
+export function updateDrawingPoint(
+  drawing: ChartDrawing,
+  handle: "p1" | "p2" | "p3",
+  next: DrawingTimePoint,
+): ChartDrawing {
+  const safeNext: DrawingTimePoint = {
+    time: Number.isFinite(next.time) ? Math.max(0, Math.round(next.time)) : 0,
+    price: next.price,
+  };
+  if (handle === "p1") {
+    return { ...drawing, p1: safeNext };
+  }
+  if (handle === "p2") {
+    if (drawing.kind === "long_rr" || drawing.kind === "short_rr") {
+      const side = drawing.kind === "long_rr" ? "buy" : "sell";
+      const targetPt = drawing.p3;
+      const rr = normalizeRiskRewardPoints(
+        side,
+        drawing.p1,
+        safeNext,
+        targetPt,
+      );
+      return {
+        ...drawing,
+        p2: { time: safeNext.time, price: rr.stop },
+        p3: {
+          time: targetPt?.time ?? safeNext.time,
+          price: rr.target,
+        },
+      };
+    }
+    return { ...drawing, p2: safeNext };
+  }
+  if (drawing.kind === "long_rr" || drawing.kind === "short_rr") {
+    const side = drawing.kind === "long_rr" ? "buy" : "sell";
+    const stopPt = drawing.p2 ?? safeNext;
+    const rr = normalizeRiskRewardPoints(side, drawing.p1, stopPt, safeNext);
+    return {
+      ...drawing,
+      p2: { time: stopPt.time, price: rr.stop },
+      p3: { time: safeNext.time, price: rr.target },
+    };
+  }
+  return { ...drawing, p3: safeNext };
 }

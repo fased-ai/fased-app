@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { CandlestickChart, Play } from "../../icons";
+import { useEffect, useRef, useState } from "react";
+import { CandlestickChart, GripHorizontal, Play } from "../../icons";
 import {
   symbolOverlayKey,
   type ChartDrawing,
@@ -91,6 +91,8 @@ export function TradeTerminalGrid({
   onUpdateTile,
   onAddDrawing,
   onUpdateDrawing,
+  onUpdateDrawingFull,
+  onDeleteDrawing,
   onApplyModifyLine,
   onAddPaperOrder,
   onClearOverlays,
@@ -191,6 +193,8 @@ export function TradeTerminalGrid({
     drawingId: string,
     newPrice: number,
   ) => void;
+  onUpdateDrawingFull?: (tile: ChartTileConfig, drawing: ChartDrawing) => void;
+  onDeleteDrawing?: (tile: ChartTileConfig, drawingId: string) => void;
   onApplyModifyLine?: (req: ChartLineModifyRequest) => Promise<void> | void;
   onAddPaperOrder: (tile: ChartTileConfig, o: PaperOrderPreview) => void;
   onClearOverlays: (tile: ChartTileConfig) => void;
@@ -252,14 +256,106 @@ export function TradeTerminalGrid({
     marginMode: "isolated" | "cross";
   }) => Promise<void>;
 }) {
+  const CHART_HEIGHT_STORAGE_KEY = "fased.trade.chartHeightPx.v1";
+
+  function loadInitialChartHeight(): number | null {
+    if (typeof window === "undefined") return null;
+    try {
+      const raw = window.localStorage.getItem(CHART_HEIGHT_STORAGE_KEY);
+      if (!raw) return null;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 220 && n <= 1200 ? n : null;
+    } catch {
+      return null;
+    }
+  }
+
   const [proRailTab, setProRailTab] = useState<"orderflow" | "watchlist">(
     "orderflow",
   );
+  const [expandedTileId, setExpandedTileId] = useState<string | null>(null);
+  const [chartHeightPx, setChartHeightPx] = useState<number | null>(() =>
+    loadInitialChartHeight(),
+  );
+  const splitterRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (
+      expandedTileId &&
+      !visibleTiles.some((tItem) => tItem.id === expandedTileId)
+    ) {
+      setExpandedTileId(null);
+    }
+  }, [expandedTileId, visibleTiles]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.altKey && e.key === "Enter" && activeTile) {
+        e.preventDefault();
+        setExpandedTileId((cur) =>
+          cur === activeTile.id ? null : activeTile.id,
+        );
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeTile]);
+
+  function startSplitterDrag(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 || typeof window === "undefined") return;
+    const el = splitterRef.current;
+    const gridEl = el?.previousElementSibling as HTMLElement | null;
+    const startH =
+      chartHeightPx ?? (gridEl ? gridEl.getBoundingClientRect().height : 360);
+    const startY = e.clientY;
+    const maxH = Math.max(760, window.innerHeight - 180);
+    let latestH = startH;
+
+    const onMove = (mv: PointerEvent) => {
+      latestH = Math.round(
+        Math.max(240, Math.min(maxH, startH + (mv.clientY - startY))),
+      );
+      setChartHeightPx(latestH);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      try {
+        window.localStorage.setItem(CHART_HEIGHT_STORAGE_KEY, String(latestH));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    e.preventDefault();
+  }
+
+  const isMiniGrid = visibleTiles.length > 4;
 
   return (
     <div className="trd-workspace-frame">
       <div className="trd-grid">
-        <div className="trd-center">
+        <div
+          className={`trd-center ${expandedTileId ? "is-chart-expanded" : ""}`}
+          style={
+            chartHeightPx && !expandedTileId
+              ? { ["--trd-chart-height" as string]: `${chartHeightPx}px` }
+              : undefined
+          }
+        >
           {isZeroState ? (
             <div className="trd-zero-state" data-testid="trade-zero-feeds">
               <CandlestickChart size={28} aria-hidden="true" />
@@ -281,7 +377,7 @@ export function TradeTerminalGrid({
             </div>
           ) : (
             <div
-              className={`trade-grid layout-${config.layout}`}
+              className={`trade-grid layout-${config.layout} ${expandedTileId ? "is-solo" : ""}`}
               data-testid="trade-chart-grid"
             >
               {visibleTiles.map((tile) => {
@@ -290,11 +386,18 @@ export function TradeTerminalGrid({
                   config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
                 const tileOrders =
                   config.paperOrdersBySymbol?.[ovKey] ?? tile.paperOrders;
+                const tileExpanded = expandedTileId === tile.id;
+                const tileSoloHidden = Boolean(
+                  expandedTileId && expandedTileId !== tile.id,
+                );
                 return (
                   <ChartTile
                     key={tile.id}
                     tile={tile}
                     active={tile.id === activeTile?.id}
+                    isExpanded={tileExpanded}
+                    isMini={isMiniGrid && !tileExpanded}
+                    isSoloHidden={tileSoloHidden}
                     showSymbolPicker={config.layout !== "1x1"}
                     enabledVenues={enabledExchanges ?? undefined}
                     hlInstruments={hlInstruments}
@@ -319,11 +422,18 @@ export function TradeTerminalGrid({
                     swapMarkerRefreshNonce={swapMarkerRefreshNonce}
                     refreshNonce={refreshNonce}
                     onSelect={() => onSelectActiveTile(tile.id)}
+                    onToggleExpand={() =>
+                      setExpandedTileId((cur) =>
+                        cur === tile.id ? null : tile.id,
+                      )
+                    }
                     onChangeTile={onUpdateTile}
                     onAddDrawing={(d) => onAddDrawing(tile, d)}
                     onUpdateDrawing={(dId, newPrice) =>
                       onUpdateDrawing?.(tile, dId, newPrice)
                     }
+                    onUpdateDrawingFull={(d) => onUpdateDrawingFull?.(tile, d)}
+                    onDeleteDrawing={(dId) => onDeleteDrawing?.(tile, dId)}
                     onApplyModifyLine={onApplyModifyLine}
                     onAddPaperOrder={(o) => onAddPaperOrder(tile, o)}
                     onPickPrice={(p) => onPickPrice(p)}
@@ -345,46 +455,70 @@ export function TradeTerminalGrid({
             </div>
           )}
 
-          <div className="trd-dock-card">
-            <PositionsWidget
-              venue={activeTile?.venue}
-              symbol={activeTile?.symbol}
-              interval={activeTile?.interval}
-              trade={trade}
-              desk={desk}
-              bots={bots}
-              solanaTriggers={solanaTriggers}
-              solanaBalance={solanaBalance}
-              selectedVenueAccount={selectedVenueAccount ?? undefined}
-              venuePositions={venuePositions}
-              venueOrders={venueOrders}
-              orderflowTab={config.orderflowTab}
-              enabledVenues={enabledExchanges ?? undefined}
-              hlInstruments={hlInstruments}
-              streamClient={streamClient}
-              crosshairBus={crosshairBus}
-              syncCrosshair={config.syncCrosshair}
-              tradeBusy={tradeBusy}
-              deskBusy={deskBusy}
-              onChangeOrderflowTab={onChangeOrderflowTab}
-              onSelectWatchlistItem={onLoadWatchlistItem}
-              onEvaluateTrades={onEvaluateTrades}
-              onCancelTrade={onCancelTrade}
-              onCancelVenueOrder={onCancelVenueOrder}
-              onPickPrice={onPickPrice}
-              onToggleSolanaTrigger={onToggleSolanaTrigger}
-              onCancelSolanaTrigger={onCancelSolanaTrigger}
-              onDeleteSolanaTrigger={onDeleteSolanaTrigger}
-              onApproveTicket={onApproveTicket}
-              onRejectTicket={onRejectTicket}
-              onClosePosition={onClosePosition}
-              onCloseVenuePosition={onCloseVenuePosition}
-              onReverseVenuePosition={onReverseVenuePosition}
-              onBotAction={onBotAction}
-              onDeleteBot={onDeleteBot}
-              onOpenBotComposer={() => onChangeComposerTab("bot")}
-            />
-          </div>
+          {!isZeroState && !feedsChecking && !expandedTileId && (
+            <div
+              ref={splitterRef}
+              className="trd-chart-splitter"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label={t("Resize chart")}
+              data-testid="trade-chart-splitter"
+              onPointerDown={startSplitterDrag}
+              onDoubleClick={() => {
+                setChartHeightPx(null);
+                try {
+                  window.localStorage.removeItem(CHART_HEIGHT_STORAGE_KEY);
+                } catch {
+                  /* ignore */
+                }
+              }}
+            >
+              <GripHorizontal size={12} aria-hidden="true" />
+            </div>
+          )}
+
+          {!expandedTileId && (
+            <div className="trd-dock-card">
+              <PositionsWidget
+                venue={activeTile?.venue}
+                symbol={activeTile?.symbol}
+                interval={activeTile?.interval}
+                trade={trade}
+                desk={desk}
+                bots={bots}
+                solanaTriggers={solanaTriggers}
+                solanaBalance={solanaBalance}
+                selectedVenueAccount={selectedVenueAccount ?? undefined}
+                venuePositions={venuePositions}
+                venueOrders={venueOrders}
+                orderflowTab={config.orderflowTab}
+                enabledVenues={enabledExchanges ?? undefined}
+                hlInstruments={hlInstruments}
+                streamClient={streamClient}
+                crosshairBus={crosshairBus}
+                syncCrosshair={config.syncCrosshair}
+                tradeBusy={tradeBusy}
+                deskBusy={deskBusy}
+                onChangeOrderflowTab={onChangeOrderflowTab}
+                onSelectWatchlistItem={onLoadWatchlistItem}
+                onEvaluateTrades={onEvaluateTrades}
+                onCancelTrade={onCancelTrade}
+                onCancelVenueOrder={onCancelVenueOrder}
+                onPickPrice={onPickPrice}
+                onToggleSolanaTrigger={onToggleSolanaTrigger}
+                onCancelSolanaTrigger={onCancelSolanaTrigger}
+                onDeleteSolanaTrigger={onDeleteSolanaTrigger}
+                onApproveTicket={onApproveTicket}
+                onRejectTicket={onRejectTicket}
+                onClosePosition={onClosePosition}
+                onCloseVenuePosition={onCloseVenuePosition}
+                onReverseVenuePosition={onReverseVenuePosition}
+                onBotAction={onBotAction}
+                onDeleteBot={onDeleteBot}
+                onOpenBotComposer={() => onChangeComposerTab("bot")}
+              />
+            </div>
+          )}
         </div>
 
         {layoutPreset === "pro" && activeTile && (
@@ -489,6 +623,7 @@ export function TradeTerminalGrid({
                   symbol={activeTile.symbol}
                   interval={activeTile.interval}
                   activeInstrument={activeInstrument}
+                  hlInstruments={hlInstruments}
                   trade={trade}
                   accounts={accounts}
                   selectedAccountId={selectedAccountId}

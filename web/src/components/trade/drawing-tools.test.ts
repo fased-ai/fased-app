@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { Candle } from "../../market-data";
+import {
+  matchCrossVenueHyperliquidInstrument,
+  type Candle,
+  type Instrument,
+} from "../../market-data";
 import {
   computeAnchoredVWAP,
   computeChannelLines,
+  computeMeasureDelta,
   computeRiskRewardPlan,
+  formatMeasureDuration,
   normalizeRiskRewardPoints,
+  snapPriceToCandleOHLC,
+  updateDrawingPoint,
 } from "./drawing-tools";
 
 const SAMPLE_CANDLES: Candle[] = [
@@ -103,5 +111,88 @@ describe("drawing-tools pure geometry & sizing", () => {
       riskPct: 1,
     });
     expect(degenerate.quantity).toBe(0);
+  });
+
+  it("snaps to nearest candle OHLC, computes measure delta, updates anchor points, and matches HL instruments", () => {
+    // Near bar 200 (O:11 H:15 L:10 C:14): rawPrice 14.8 snaps to high=15
+    expect(snapPriceToCandleOHLC(SAMPLE_CANDLES, 205, 14.8)).toBe(15);
+    expect(snapPriceToCandleOHLC(SAMPLE_CANDLES, 205, 10.2)).toBe(10);
+
+    const delta = computeMeasureDelta(
+      SAMPLE_CANDLES,
+      { time: 100, price: 10 },
+      { time: 400, price: 15 },
+    );
+    expect(delta).toEqual({
+      priceDelta: 5,
+      pctDelta: 50,
+      barCount: 4,
+      durationSec: 300,
+    });
+    expect(formatMeasureDuration(45)).toBe("45s");
+    expect(formatMeasureDuration(2700)).toBe("45m");
+    expect(formatMeasureDuration(21600)).toBe("6h");
+    expect(formatMeasureDuration(90000)).toBe("1d 1h");
+
+    const updated = updateDrawingPoint(
+      {
+        id: "d1",
+        kind: "trendline",
+        p1: { time: 100, price: 10 },
+        p2: { time: 200, price: 14 },
+      },
+      "p2",
+      { time: 300, price: 16 },
+    );
+    expect(updated.p1).toEqual({ time: 100, price: 10 });
+    expect(updated.p2).toEqual({ time: 300, price: 16 });
+
+    const hlInstruments: Instrument[] = [
+      {
+        venue: "hyperliquid",
+        symbol: "BTC",
+        base: "BTC",
+        quote: "USDC",
+        assetClass: "perp",
+        updatedAt: 1,
+      },
+      {
+        venue: "hyperliquid",
+        symbol: "ETH",
+        base: "ETH",
+        quote: "USDC",
+        assetClass: "perp",
+        updatedAt: 1,
+      },
+      {
+        venue: "hyperliquid",
+        symbol: "kPEPE",
+        base: "kPEPE",
+        quote: "USDC",
+        assetClass: "perp",
+        updatedAt: 1,
+      },
+    ];
+    expect(
+      matchCrossVenueHyperliquidInstrument("binance", "BTCUSDT", hlInstruments)
+        ?.symbol,
+    ).toBe("BTC");
+    expect(
+      matchCrossVenueHyperliquidInstrument("bybit", "ETH-PERP", hlInstruments)
+        ?.symbol,
+    ).toBe("ETH");
+    expect(
+      matchCrossVenueHyperliquidInstrument(
+        "binance",
+        "1000PEPEUSDT",
+        hlInstruments,
+      )?.symbol,
+    ).toBe("kPEPE");
+    expect(
+      matchCrossVenueHyperliquidInstrument("fred", "DGS10", hlInstruments),
+    ).toBeNull();
+    expect(
+      matchCrossVenueHyperliquidInstrument("hyperliquid", "BTC", hlInstruments),
+    ).toBeNull();
   });
 });
