@@ -4,19 +4,38 @@ import { useUI } from "../../ui-preferences";
 import {
   CandlestickChart,
   ChevronDown,
+  ChevronRight,
   Droplets,
   ExternalLink,
+  History,
   Layers,
   MapPin,
+  Pause,
   Pencil,
+  Play,
   Radio,
+  RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   X,
   Zap,
 } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import { saveEventTrigger } from "../../automation";
+import { ChartCopilotPanel } from "./ChartCopilotPanel";
+import {
+  computeReplayStats,
+  createReplaySimState,
+  defaultReplayStartIndex,
+  executeReplayTrade,
+  flattenReplayPosition,
+  replayIntervalMs,
+  sliceReplayCandles,
+  sliceReplayScriptData,
+  type ReplaySimState,
+  type ReplaySpeed,
+} from "./chart-replay";
 import {
   computeRiskRewardPlan,
   normalizeRiskRewardPoints,
@@ -175,6 +194,7 @@ export function ChartTile({
   onCloseDeskPosition,
   onClearOverlays,
   onOpenIndicators,
+  onOpenCopilotChat,
   onOpenNewsEvent,
   onCreateTaskFromEvent,
 }: {
@@ -223,6 +243,7 @@ export function ChartTile({
   onCloseDeskPosition?: (id: string) => void;
   onClearOverlays?: () => void;
   onOpenIndicators?: () => void;
+  onOpenCopilotChat?: (title: string, prompt: string) => void;
   onOpenNewsEvent?: (eventId: string) => void;
   onCreateTaskFromEvent?: (ev: IntelEvent) => void;
 }) {
@@ -266,6 +287,15 @@ export function ChartTile({
     useState<FootprintDisplayMode>("bid_ask");
   const [recorder, setRecorder] = useState<RecorderStatus | null>(null);
   const [recorderBusy, setRecorderBusy] = useState(false);
+  const [replayActive, setReplayActive] = useState(false);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState<ReplaySpeed>(1);
+  const [replayQty, setReplayQty] = useState("1");
+  const [replaySim, setReplaySim] = useState<ReplaySimState>(() =>
+    createReplaySimState(accountEquityUsd),
+  );
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   const showHeatmap = Boolean(tile.overlays?.heatmap);
   const showTPO = Boolean(tile.overlays?.tpo);
@@ -308,6 +338,8 @@ export function ChartTile({
   const posPnlRef = useRef<HTMLElement | null>(null);
   const candlesRef = useRef<Candle[]>([]);
   candlesRef.current = candles;
+  const replayActiveRef = useRef(replayActive);
+  replayActiveRef.current = replayActive;
   const seriesMetaRef = useRef(seriesMeta);
   seriesMetaRef.current = seriesMeta;
   const volLabelRef = useRef(t("Vol"));
@@ -330,8 +362,50 @@ export function ChartTile({
   const venueList = baseVenues.includes(tile.venue)
     ? baseVenues
     : [tile.venue, ...baseVenues];
+  const isFootprint = tile.style === "footprint";
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
+  const displayCandles = useMemo(
+    () =>
+      replayActive && !isFootprint
+        ? sliceReplayCandles(candles, replayIndex)
+        : candles,
+    [candles, isFootprint, replayActive, replayIndex],
+  );
+  const displayScript = useMemo(() => {
+    if (!replayActive || isFootprint || displayCandles.length === 0) {
+      return {
+        times: scriptTimes,
+        plots: scriptPlots,
+        signals: scriptSignals,
+      };
+    }
+    const cutoff = displayCandles[displayCandles.length - 1].time;
+    return sliceReplayScriptData(
+      scriptTimes,
+      scriptPlots,
+      scriptSignals,
+      cutoff,
+    );
+  }, [
+    displayCandles,
+    isFootprint,
+    replayActive,
+    scriptPlots,
+    scriptSignals,
+    scriptTimes,
+  ]);
+  const displayOrders = useMemo(() => {
+    if (!replayActive || !replaySim.position) return activeOrders;
+    const replayPreview: PaperOrderPreview = {
+      id: `replay-pos-${tile.id}`,
+      side: replaySim.position.side === "long" ? "buy" : "sell",
+      price: replaySim.position.entryPrice,
+      size: replaySim.position.qty,
+      label: `REPLAY ${replaySim.position.side.toUpperCase()}`,
+    };
+    return [...activeOrders, replayPreview];
+  }, [activeOrders, replayActive, replaySim.position, tile.id]);
   const overlayCount = activeDrawings.length + activeOrders.length;
   const latestRR = useMemo(() => {
     for (let i = activeDrawings.length - 1; i >= 0; i--) {
@@ -353,7 +427,6 @@ export function ChartTile({
     return null;
   }, [activeDrawings, accountEquityUsd, rrRiskPct]);
   const seriesKey = `${tile.venue}:${tile.symbol}:${tile.interval}:${tile.style}:${tile.pool ?? ""}:${priceMode}:${activeProvider}`;
-  const isFootprint = tile.style === "footprint";
 
   const matchedHlInstrument = useMemo(() => {
     if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
@@ -725,6 +798,7 @@ export function ChartTile({
         return;
       }
       if ("close" in payload && typeof payload.close === "number") {
+        if (replayActiveRef.current) return;
         const scaled = scaleTick(payload);
         if (candlesRef.current.length === 0) {
           setCandles([scaled]);
@@ -1027,6 +1101,34 @@ export function ChartTile({
     };
   }, [core.mode, core.request, showOptionsGex, isFootprint, baseAsset]);
 
+  useEffect(() => {
+    setReplayActive(false);
+    setReplayPlaying(false);
+    setReplayIndex(0);
+    setReplaySim(createReplaySimState(accountEquityUsd));
+  }, [tile.venue, tile.symbol, tile.interval, isFootprint, accountEquityUsd]);
+
+  useEffect(() => {
+    if (
+      !replayActive ||
+      !replayPlaying ||
+      isFootprint ||
+      candles.length === 0
+    ) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      setReplayIndex((idx) => {
+        if (idx >= candles.length - 1) {
+          setReplayPlaying(false);
+          return idx;
+        }
+        return idx + 1;
+      });
+    }, replayIntervalMs(replaySpeed));
+    return () => window.clearInterval(id);
+  }, [replayActive, replayPlaying, replaySpeed, isFootprint, candles.length]);
+
   function toggleOverlay(
     key:
       | "heatmap"
@@ -1070,18 +1172,65 @@ export function ChartTile({
           }
         : null;
     }
-    return candles[candles.length - 1] ?? null;
-  }, [candles, footprint, isFootprint]);
+    return displayCandles[displayCandles.length - 1] ?? null;
+  }, [displayCandles, footprint, isFootprint]);
+
+  const replayMarkPrice = latest?.close ?? 0;
+  const replayStats = useMemo(
+    () => computeReplayStats(replaySim, replayMarkPrice),
+    [replayMarkPrice, replaySim],
+  );
+
+  function toggleReplayMode() {
+    if (isFootprint || candles.length === 0) return;
+    setOpenMenu(null);
+    if (replayActive) {
+      setReplayPlaying(false);
+      setReplayActive(false);
+      return;
+    }
+    setReplayPlaying(false);
+    setReplayIndex(defaultReplayStartIndex(candles.length));
+    setReplaySim(createReplaySimState(accountEquityUsd));
+    setReplayActive(true);
+  }
+
+  function stepReplayForward() {
+    if (candles.length === 0) return;
+    setReplayPlaying(false);
+    setReplayIndex((idx) => Math.min(candles.length - 1, idx + 1));
+  }
+
+  function resetReplayMode() {
+    setReplayPlaying(false);
+    setReplayIndex(defaultReplayStartIndex(candles.length));
+    setReplaySim(createReplaySimState(accountEquityUsd));
+  }
+
+  function placeReplayOrder(side: "buy" | "sell") {
+    const bar = displayCandles[displayCandles.length - 1];
+    const qty = Number(replayQty) > 0 ? Number(replayQty) : 1;
+    if (!bar) return;
+    setReplaySim((prev) =>
+      executeReplayTrade(prev, side, qty, bar.close, bar.time),
+    );
+  }
+
+  function flattenReplay() {
+    const bar = displayCandles[displayCandles.length - 1];
+    if (!bar) return;
+    setReplaySim((prev) => flattenReplayPosition(prev, bar.close, bar.time));
+  }
 
   const matchedPins = useMemo(
     () =>
       showEvents && intelEvents.length > 0
         ? buildChartEventPins(
-            candles,
+            displayCandles,
             matchEventsForSymbol(intelEvents, tile.symbol),
           )
         : [],
-    [candles, intelEvents, showEvents, tile.symbol],
+    [displayCandles, intelEvents, showEvents, tile.symbol],
   );
 
   function handleLoadMoreHistory(earliestTimeSec: number) {
@@ -1157,8 +1306,8 @@ export function ChartTile({
       close: number;
       volume: number;
     } = latest;
-    if (pt.time !== null && candlesRef.current.length > 0) {
-      const found = candlesRef.current.find((b) => b.time === pt.time);
+    if (pt.time !== null && displayCandles.length > 0) {
+      const found = displayCandles.find((b) => b.time === pt.time);
       if (found) bar = found;
     }
     const chgPct = bar.open > 0 ? ((bar.close - bar.open) / bar.open) * 100 : 0;
@@ -1668,6 +1817,37 @@ export function ChartTile({
             </div>
           )}
 
+          {!isFootprint && (
+            <>
+              <button
+                type="button"
+                className={`icon-button ${replayActive ? "is-selected" : ""}`}
+                data-testid={`chart-replay-btn-${tile.id}`}
+                aria-label={t("Bar Replay")}
+                aria-pressed={replayActive}
+                title={t("Bar Replay")}
+                disabled={candles.length < 2}
+                onClick={toggleReplayMode}
+              >
+                <History size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`icon-button ${copilotOpen ? "is-selected" : ""}`}
+                data-testid={`chart-copilot-btn-${tile.id}`}
+                aria-label={t("AI Copilot")}
+                aria-pressed={copilotOpen}
+                title={t("AI Copilot")}
+                onClick={() => {
+                  setOpenMenu(null);
+                  setCopilotOpen((v) => !v);
+                }}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+              </button>
+            </>
+          )}
+
           {overlayCount > 0 && (
             <button
               type="button"
@@ -1838,6 +2018,132 @@ export function ChartTile({
           </span>
         )}
       </div>
+
+      {!isFootprint && replayActive && candles.length > 0 && (
+        <div
+          className="trd-replay-bar"
+          data-testid={`chart-replay-bar-${tile.id}`}
+        >
+          <div className="trd-replay-transport">
+            <button
+              type="button"
+              className={`icon-button ${replayPlaying ? "is-selected" : ""}`}
+              data-testid={`chart-replay-play-${tile.id}`}
+              aria-label={replayPlaying ? t("Pause") : t("Play")}
+              title={replayPlaying ? t("Pause") : t("Play")}
+              onClick={() => setReplayPlaying((v) => !v)}
+            >
+              {replayPlaying ? (
+                <Pause size={13} aria-hidden="true" />
+              ) : (
+                <Play size={13} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              className="trade-mini-btn"
+              data-testid={`chart-replay-step-${tile.id}`}
+              aria-label={t("Step")}
+              disabled={replayIndex >= candles.length - 1}
+              onClick={stepReplayForward}
+            >
+              <ChevronRight size={12} aria-hidden="true" />
+              <span>+1</span>
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("Reset")}
+              title={t("Reset")}
+              onClick={resetReplayMode}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+            </button>
+            <div className="trd-fp-seg" role="group" aria-label={t("Speed")}>
+              {([1, 2, 5] as const).map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  className={replaySpeed === spd ? "is-selected" : ""}
+                  onClick={() => setReplaySpeed(spd)}
+                >
+                  {spd}x
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="trd-replay-scrub-wrap">
+            <input
+              type="range"
+              className="trd-replay-scrubber"
+              aria-label={t("Replay bar")}
+              min={0}
+              max={Math.max(0, candles.length - 1)}
+              value={Math.min(replayIndex, Math.max(0, candles.length - 1))}
+              onChange={(e) => {
+                setReplayPlaying(false);
+                setReplayIndex(Number(e.target.value) || 0);
+              }}
+            />
+            <span className="subtle mono">{`${replayIndex + 1}/${candles.length}`}</span>
+          </div>
+
+          <div className="trd-replay-sim">
+            <input
+              type="number"
+              className="trd-replay-qty mono"
+              aria-label={t("Quantity")}
+              min="0.01"
+              step="0.25"
+              value={replayQty}
+              onChange={(e) => setReplayQty(e.target.value)}
+            />
+            <button
+              type="button"
+              className="trade-mini-btn"
+              data-testid={`chart-replay-buy-${tile.id}`}
+              onClick={() => placeReplayOrder("buy")}
+            >
+              {t("Buy")}
+            </button>
+            <button
+              type="button"
+              className="trade-mini-btn"
+              data-testid={`chart-replay-sell-${tile.id}`}
+              onClick={() => placeReplayOrder("sell")}
+            >
+              {t("Sell")}
+            </button>
+            {replaySim.position && (
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid={`chart-replay-flat-${tile.id}`}
+                onClick={flattenReplay}
+              >
+                {t("Flat")}
+              </button>
+            )}
+            <span
+              className={`mono trd-replay-stats ${replayStats.totalPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+              data-testid={`chart-replay-stats-${tile.id}`}
+            >
+              {`${replayStats.totalPnlUsd >= 0 ? "+" : "-"}$${Math.abs(replayStats.totalPnlUsd).toFixed(2)} · ${replayStats.tradeCount}T`}
+            </span>
+            <button
+              type="button"
+              className="icon-button"
+              data-testid={`chart-replay-exit-${tile.id}`}
+              aria-label={t("Exit")}
+              title={t("Exit")}
+              onClick={toggleReplayMode}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {!isFootprint && latestRR && (
         <div className="trd-rr-bar" data-testid={`chart-rr-bar-${tile.id}`}>
@@ -2072,6 +2378,31 @@ export function ChartTile({
       )}
 
       <div className="trade-tile-canvas">
+        {!isFootprint && copilotOpen && (
+          <ChartCopilotPanel
+            tileId={tile.id}
+            venue={tile.venue}
+            symbol={tile.symbol}
+            interval={tile.interval}
+            candles={displayCandles}
+            drawings={activeDrawings}
+            scriptName={labScripts.find((s) => s.id === tile.scriptId)?.name}
+            scriptSignals={displayScript.signals}
+            replayActive={replayActive}
+            accountEquityUsd={accountEquityUsd}
+            livePositionSummary={
+              tileLivePos
+                ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
+                : tileDeskPos
+                  ? `${tileDeskPos.side.toUpperCase()} ${tileDeskPos.quantity} @ ${tileDeskPos.entryPrice}`
+                  : undefined
+            }
+            onClose={() => setCopilotOpen(false)}
+            onPickPrice={onPickPrice}
+            onPrefillBracketOrder={onPrefillBracketOrder}
+            onOpenInChat={onOpenCopilotChat}
+          />
+        )}
         {selectedPin && (
           <div
             className="trade-catalyst-popover"
@@ -2198,13 +2529,13 @@ export function ChartTile({
             coinId={tile.coinId}
             priceMode={priceMode}
             supply={seriesMeta?.supply ?? 0}
-            candles={candles}
+            candles={displayCandles}
             tool={tool}
             drawings={activeDrawings}
-            paperOrders={activeOrders}
-            scriptTimes={scriptTimes}
-            scriptPlots={scriptPlots}
-            scriptSignals={scriptSignals}
+            paperOrders={displayOrders}
+            scriptTimes={displayScript.times}
+            scriptPlots={displayScript.plots}
+            scriptSignals={displayScript.signals}
             deskPositions={deskPositions}
             tradePlans={tradePlans}
             venuePositions={venuePositions}

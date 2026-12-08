@@ -216,6 +216,33 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .click();
   await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("overlay");
 
+  // Bar Replay & AI Chart Copilot on tile-1.
+  await tile1.getByTestId("chart-replay-btn-tile-1").click();
+  const replayBar = tile1.getByTestId("chart-replay-bar-tile-1");
+  await expect(replayBar).toBeVisible();
+  await tile1.getByTestId("chart-replay-buy-tile-1").click();
+  await tile1.getByTestId("chart-replay-step-tile-1").click();
+  await tile1.getByTestId("chart-replay-flat-tile-1").click();
+  await expect(tile1.getByTestId("chart-replay-stats-tile-1")).toContainText(
+    "1T",
+  );
+  await tile1.getByTestId("chart-replay-exit-tile-1").click();
+  await expect(replayBar).toBeHidden();
+
+  await tile1.getByTestId("chart-copilot-btn-tile-1").click();
+  const copilotPanel = tile1.getByTestId("chart-copilot-panel-tile-1");
+  await expect(copilotPanel).toBeVisible();
+  await expect(copilotPanel).toContainText("RSI 14");
+  await expect(copilotPanel).toContainText("ATR");
+  await copilotPanel.getByTestId("chart-copilot-apply-tile-1").click();
+  await expect(
+    ticketCheck.getByLabel("Entry price", { exact: true }),
+  ).not.toHaveValue("");
+  await copilotPanel
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+  await expect(copilotPanel).toBeHidden();
+
   // Select FasedScript overlay on tile-1 via Indicator script popover.
   await tile1
     .getByRole("button", { name: "Indicator script", exact: true })
@@ -288,6 +315,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   // Unified Execution Ticket (right panel): submit paper Bracket order and verify Orders tab.
   const ticketPane = page.getByTestId("trade-ticket-pane");
   await expect(ticketPane).toBeVisible();
+  await ticketPane.getByRole("button", { name: "Buy", exact: true }).click();
   await ticketPane.getByRole("button", { name: "Bracket" }).click();
   await ticketPane.getByLabel("Entry price", { exact: true }).fill("100");
   await ticketPane.getByLabel("Stop price", { exact: true }).fill("95");

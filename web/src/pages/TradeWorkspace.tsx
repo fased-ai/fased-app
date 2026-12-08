@@ -150,8 +150,14 @@ import "./TradeWorkspace.css";
 export function TradeWorkspace() {
   const { t, preferences } = useUI();
   const core = useCore();
-  const { route, streamClient, agents, navigate, openSettingsModal } =
-    useWorkspace();
+  const {
+    route,
+    streamClient,
+    agents,
+    navigate,
+    openSettingsModal,
+    launchChatPrompt,
+  } = useWorkspace();
 
   const subTab = subTabFromRoute(route);
 
@@ -2110,6 +2116,13 @@ export function TradeWorkspace() {
             onDeleteBot={(bId) => void handleDeleteBot(bId)}
             onChangeComposerTab={setComposerTab}
             onOpenIndicators={() => navigate("trade/indicators")}
+            onOpenCopilotChat={(title, prompt) =>
+              launchChatPrompt({
+                profileId: agents.profileId || "trading-analyst",
+                title,
+                prompt,
+              })
+            }
             onOpenStrategies={() => navigate("trade/strategies")}
             onCreateBot={(req) => void handleCreateBot(req)}
             onAccountChange={(nextId) => setSelectedAccountId(nextId)}

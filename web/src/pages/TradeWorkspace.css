@@ -3015,3 +3015,180 @@
   background: var(--wt-raised);
   border-radius: 3px;
 }
+
+/* PR 3B: Bar Replay & AI Chart Copilot */
+.trd-replay-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  background: var(--wt-raised);
+  border-bottom: 1px solid var(--wt-border);
+  font-size: 11px;
+}
+
+.trd-replay-transport,
+.trd-replay-sim {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.trd-replay-scrub-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 140px;
+  min-width: 120px;
+}
+
+.trd-replay-scrubber {
+  flex: 1 1 auto;
+  min-width: 72px;
+  accent-color: var(--wt-coral);
+  cursor: pointer;
+}
+
+.trd-replay-qty {
+  width: 56px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--wt-text);
+  background: var(--wt-bg);
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
+}
+
+.trd-replay-stats {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.trd-copilot-panel {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 22;
+  width: min(320px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  box-shadow: var(--wt-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.trd-copilot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-copilot-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--wt-text);
+}
+
+.trd-copilot-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trd-copilot-bias {
+  font-size: 11px;
+  font-weight: 600;
+  background: transparent;
+  padding: 0;
+}
+
+.trd-copilot-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--wt-raised);
+  border-radius: var(--radius-xs);
+}
+
+.trd-copilot-kpis > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.trd-copilot-levels,
+.trd-copilot-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.trd-copilot-plan {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--wt-raised);
+  border-radius: var(--radius-xs);
+  flex-wrap: wrap;
+}
+
+.trd-copilot-plan-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+
+.trd-copilot-ask {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trd-copilot-ask input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--wt-text);
+  background: var(--wt-bg);
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
+}
+
+.trd-copilot-error {
+  font-size: 11px;
+  color: var(--wt-warn);
+}
+
+.trd-copilot-reply {
+  padding: 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--wt-text);
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
+}
