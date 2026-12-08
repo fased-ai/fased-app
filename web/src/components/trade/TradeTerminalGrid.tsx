@@ -129,6 +129,7 @@ export function TradeTerminalGrid({
   onQuoteJupiterSwap,
   onExecuteJupiterSwap,
   onCreateSolanaTrigger,
+  onUpdateHyperliquidLeverage,
 }: {
   t: (key: string) => string;
   config: TradeWorkspaceConfig;
@@ -227,6 +228,11 @@ export function TradeTerminalGrid({
   ) => Promise<JupiterSwapQuoteResponse | null>;
   onExecuteJupiterSwap: (req: JupiterSwapQuoteRequest) => void;
   onCreateSolanaTrigger: (req: CreateSolanaTriggerRequest) => Promise<void>;
+  onUpdateHyperliquidLeverage?: (req: {
+    symbol: string;
+    leverage: number;
+    marginMode: "isolated" | "cross";
+  }) => Promise<void>;
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
   const marketPickerRef = useRef<HTMLDivElement | null>(null);
@@ -527,6 +533,7 @@ export function TradeTerminalGrid({
                 onQuoteJupiterSwap={onQuoteJupiterSwap}
                 onExecuteJupiterSwap={onExecuteJupiterSwap}
                 onCreateSolanaTrigger={onCreateSolanaTrigger}
+                onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
               />
             )}
           </div>

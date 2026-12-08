@@ -1421,10 +1421,137 @@ export async function cancelVenueAccountOrder(
   );
 }
 
+export interface HyperliquidStepUpPrompt {
+  action: string;
+  walletId: string;
+  bindingDigest: string;
+  prepareId: string;
+  expiresAt: number;
+}
+
+export async function updateHyperliquidLeverage(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    symbol: string;
+    leverage: number;
+    marginMode: "isolated" | "cross";
+    prepare?: boolean;
+    prepareId?: string;
+  },
+  stepUpToken?: string,
+): Promise<{
+  updated?: boolean;
+  prepareId?: string;
+  bindingDigest?: string;
+  requiresStepUp?: boolean;
+  expiresAt?: number;
+  symbol?: string;
+  leverage?: number;
+  isCross?: boolean;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/leverage`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function prepareHyperliquidOrder(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    price?: number;
+    orderType?: "limit" | "market" | "trigger";
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+    reduceOnly?: boolean;
+    timeInForce?: "Gtc" | "Ioc" | "Alo";
+    triggerPrice?: number;
+    triggerIsMarket?: boolean;
+    tpsl?: "tp" | "sl";
+    grouping?: "na" | "normalTpsl" | "positionTpsl";
+  },
+): Promise<{
+  prepareId: string;
+  bindingDigest: string;
+  requiresStepUp: boolean;
+  expiresAt: number;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders/prepare`,
+    "POST",
+    req,
+  );
+}
+
+export async function confirmHyperliquidOrder(
+  core: CoreRequestOnly,
+  id: string,
+  prepareId: string,
+  stepUpToken?: string,
+): Promise<{ submitted: boolean; receipt: LiveExecReceipt }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders/confirm`,
+    "POST",
+    { prepareId },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function modifyHyperliquidOrder(
+  core: CoreRequestOnly,
+  id: string,
+  orderId: string,
+  req: {
+    symbol: string;
+    side: "buy" | "sell";
+    price: number;
+    size: number;
+    reduceOnly?: boolean;
+    timeInForce?: "Gtc" | "Ioc" | "Alo";
+    leverage?: number;
+    triggerPrice?: number;
+    triggerIsMarket?: boolean;
+    tpsl?: "tp" | "sl";
+    clientOrderId?: string;
+    prepare?: boolean;
+    prepareId?: string;
+  },
+  stepUpToken?: string,
+): Promise<{
+  modified?: boolean;
+  orderId?: string;
+  prepareId?: string;
+  bindingDigest?: string;
+  requiresStepUp?: boolean;
+  expiresAt?: number;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders/${encodeURIComponent(orderId)}/modify`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
 export async function closeHyperliquidPosition(
   core: CoreRequestOnly,
   id: string,
-  req: { symbol: string; quantity?: number; slippageBps?: number },
+  req: {
+    symbol: string;
+    quantity?: number;
+    slippageBps?: number;
+    prepare?: boolean;
+    prepareId?: string;
+  },
   stepUpToken?: string,
 ): Promise<{ closed: boolean; receipt: LiveExecReceipt }> {
   return core.request(
@@ -1439,12 +1566,20 @@ export async function closeHyperliquidPosition(
 export async function reverseHyperliquidPosition(
   core: CoreRequestOnly,
   id: string,
-  req: { symbol: string; quantity?: number; slippageBps?: number },
+  req: {
+    symbol: string;
+    quantity?: number;
+    slippageBps?: number;
+    prepare?: boolean;
+    prepareId?: string;
+  },
   stepUpToken?: string,
 ): Promise<{
   reversed: boolean;
-  closeReceipt: LiveExecReceipt;
-  openReceipt: LiveExecReceipt;
+  closed?: boolean;
+  closeReceipt?: LiveExecReceipt;
+  openReceipt?: LiveExecReceipt;
+  nextStepUp?: HyperliquidStepUpPrompt;
 }> {
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/positions/reverse`,

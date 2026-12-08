@@ -13,8 +13,17 @@ import (
 const takerFeeMilliBps uint64 = 35 // 3.5 bps base taker estimate (35 / 100,000)
 
 func findMarket(snapshot MarketSnapshot, symbol string) (MarketMeta, bool) {
+	clean := strings.TrimSpace(symbol)
+	if clean == "" {
+		return MarketMeta{}, false
+	}
 	for _, m := range snapshot.Markets {
-		if m.Symbol == symbol {
+		if m.Symbol == clean || (m.CoinID != "" && m.CoinID == clean) {
+			return m, true
+		}
+	}
+	for _, m := range snapshot.Markets {
+		if strings.EqualFold(m.Symbol, clean) || (m.CoinID != "" && strings.EqualFold(m.CoinID, clean)) {
 			return m, true
 		}
 	}
@@ -29,20 +38,26 @@ func fracDigitsCount(normalizedDecimal string) int {
 	return len(normalizedDecimal) - dot - 1
 }
 
-// validatePerpPricePrecision enforces Hyperliquid perpetual price precision:
+// validatePricePrecision enforces Hyperliquid price precision:
 // integer prices are always accepted, while non-integer prices are limited to
-// <= 5 significant figures and <= max(0, 6-szDecimals) decimal places.
-func validatePerpPricePrecision(normPrice string, szDecimals int) error {
+// <= 5 significant figures and <= max(0, (8 if spot else 6) - szDecimals) decimal places.
+func validatePricePrecision(normPrice string, szDecimals int, isSpot bool) error {
 	dot := strings.IndexByte(normPrice, '.')
 	if dot < 0 {
 		return nil
 	}
-	maxDecimals := 6 - szDecimals
+	baseDec := 6
+	kind := "perp"
+	if isSpot {
+		baseDec = 8
+		kind = "spot"
+	}
+	maxDecimals := baseDec - szDecimals
 	if maxDecimals < 0 {
 		maxDecimals = 0
 	}
 	if fracDigitsCount(normPrice) > maxDecimals {
-		return fmt.Errorf("limit price exceeds maximum %d decimal places for perp szDecimals=%d", maxDecimals, szDecimals)
+		return fmt.Errorf("limit price exceeds maximum %d decimal places for %s szDecimals=%d", maxDecimals, kind, szDecimals)
 	}
 	sig := strings.ReplaceAll(normPrice, ".", "")
 	sig = strings.TrimLeft(sig, "0")
@@ -65,21 +80,37 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy venuecrypto.Hyperliq
 	if !ok {
 		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("unknown Hyperliquid perpetual market")
 	}
-	if market.MaxLeverage > 0 && req.Leverage > market.MaxLeverage {
-		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("leverage exceeds market maximum")
-	}
+	isSpot := market.IsSpot || venuecrypto.IsHyperliquidSpotAssetIndex(market.AssetIndex)
+	levVal := req.Leverage
 	isCross := false
 	if req.IsCross != nil {
 		isCross = *req.IsCross
 	}
-	if isCross && market.OnlyIsolated {
-		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("cross margin rejected on onlyIsolated market")
+	reduceOnly := req.ReduceOnly
+	if isSpot {
+		if levVal == 0 {
+			levVal = 1
+		}
+		if levVal > 1 {
+			return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("Hyperliquid spot orders only support 1x leverage")
+		}
+		if reduceOnly {
+			return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("Hyperliquid spot orders cannot set reduceOnly")
+		}
+		isCross = false
+	} else {
+		if market.MaxLeverage > 0 && levVal > market.MaxLeverage {
+			return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("leverage exceeds market maximum")
+		}
+		if isCross && market.OnlyIsolated {
+			return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("cross margin rejected on onlyIsolated market")
+		}
 	}
 	normPrice, err := venuecrypto.NormalizeHyperliquidDecimal(req.LimitPrice)
 	if err != nil {
 		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
-	if err := validatePerpPricePrecision(normPrice, market.SzDecimals); err != nil {
+	if err := validatePricePrecision(normPrice, market.SzDecimals, isSpot); err != nil {
 		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
 	normSize, err := venuecrypto.NormalizeHyperliquidDecimal(req.Size)
@@ -93,9 +124,32 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy venuecrypto.Hyperliq
 	if err != nil {
 		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("market mark price unavailable")
 	}
+	var normTrigger *venuecrypto.HyperliquidOrderTrigger
+	if req.Trigger != nil {
+		tpsl := strings.ToLower(strings.TrimSpace(req.Trigger.TPSL))
+		if tpsl != "tp" && tpsl != "sl" {
+			return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("trigger tpsl must be tp or sl")
+		}
+		trigNorm, tErr := venuecrypto.NormalizeHyperliquidDecimal(req.Trigger.TriggerPrice)
+		if tErr != nil {
+			return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, tErr
+		}
+		if pErr := validatePricePrecision(trigNorm, market.SzDecimals, isSpot); pErr != nil {
+			return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, pErr
+		}
+		normTrigger = &venuecrypto.HyperliquidOrderTrigger{
+			IsMarket:     req.Trigger.IsMarket,
+			TriggerPrice: trigNorm,
+			TPSL:         tpsl,
+		}
+	}
 	tif := req.TimeInForce
 	if tif == "" {
 		tif = "Gtc"
+	}
+	grouping := strings.TrimSpace(req.Grouping)
+	if grouping == "" {
+		grouping = "na"
 	}
 	expiresAt := now + 120
 	if policy.ExpiresAt > 0 && expiresAt > policy.ExpiresAt {
@@ -103,7 +157,7 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy venuecrypto.Hyperliq
 	}
 	builderAddr := strings.TrimSpace(req.BuilderAddress)
 	builderFeeTenthsBps := req.BuilderFeeTenthsBps
-	if builderAddr == "" && builderFeeTenthsBps == 0 {
+	if !req.SkipBuilderFee && builderAddr == "" && builderFeeTenthsBps == 0 {
 		if sched := onchain.EffectiveHyperliquidBuilderFee(policy.Network, req.FeeTier); sched.Enabled {
 			builderAddr = sched.BuilderAddress
 			builderFeeTenthsBps = sched.FeeTenthsBps
@@ -121,10 +175,11 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy venuecrypto.Hyperliq
 		LimitPrice:          normPrice,
 		Size:                normSize,
 		ReferenceMarkPrice:  normMark,
-		Leverage:            req.Leverage,
-		ReduceOnly:          req.ReduceOnly,
+		Leverage:            levVal,
+		ReduceOnly:          reduceOnly,
 		TimeInForce:         tif,
-		Grouping:            "na",
+		Grouping:            grouping,
+		Trigger:             normTrigger,
 		ClientOrderID:       req.ClientOrderID,
 		BuilderAddress:      builderAddr,
 		BuilderFeeTenthsBps: builderFeeTenthsBps,

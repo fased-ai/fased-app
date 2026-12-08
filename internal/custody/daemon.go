@@ -1074,6 +1074,32 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			return
 		}
 		writeSockJSON(w, http.StatusOK, out)
+	case "sign-modify":
+		var req struct {
+			Intent venuecrypto.HyperliquidModifyIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy       `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		needStepUp, err := s.svc.RequiresHyperliquidOrderStepUp(r.Context(), accountID, req.Intent.Order)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if needStepUp {
+			digest := HyperliquidModifyProofDigest(accountID, req.Intent, req.Policy)
+			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
+				return
+			}
+		}
+		out, err := s.svc.SignHyperliquidModify(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
 	case "sign-cancel":
 		var req struct {
 			Intent venuecrypto.HyperliquidCancelIntent `json:"intent"`

@@ -1,0 +1,845 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
+)
+
+const (
+	hlPreparedTTL        = 120 * time.Second
+	hlPreparedMaxEntries = 256
+)
+
+type hlPreparedKind string
+
+const (
+	hlPrepKindOrder       hlPreparedKind = "order"
+	hlPrepKindModify      hlPreparedKind = "modify"
+	hlPrepKindLeverage    hlPreparedKind = "leverage"
+	hlPrepKindClose       hlPreparedKind = "close"
+	hlPrepKindReverseOpen hlPreparedKind = "reverse_open"
+)
+
+type hlPreparedAction struct {
+	ID                 string
+	SessionHash        string
+	AccountID          string
+	Kind               hlPreparedKind
+	RequestFingerprint string
+	BindingDigest      string
+	RequiresStepUp     bool
+	IsFixture          bool
+	ExpiresAt          time.Time
+	OrderIntent        venuecrypto.HyperliquidOrderIntent
+	ModifyIntent       venuecrypto.HyperliquidModifyIntent
+	LeverageIntent     venuecrypto.HyperliquidUpdateLeverageIntent
+	Policy             venuecrypto.HyperliquidPolicy
+	Preview            *hyperliquid.OrderPreview
+	CloseReceipt       *trade.LiveExecReceipt
+	FallbackPrice      float64
+}
+
+type preparedHLContextKey struct{}
+
+func withPreparedHLOrder(ctx context.Context, prep *hlPreparedAction) context.Context {
+	return context.WithValue(ctx, preparedHLContextKey{}, prep)
+}
+
+func preparedHLOrderFromCtx(ctx context.Context) (*hlPreparedAction, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	v, ok := ctx.Value(preparedHLContextKey{}).(*hlPreparedAction)
+	return v, ok && v != nil
+}
+
+// HyperliquidLeverageRequest configures leverage & margin mode on a Hyperliquid perpetual market.
+type HyperliquidLeverageRequest struct {
+	Symbol     string `json:"symbol"`
+	Leverage   uint32 `json:"leverage"`
+	MarginMode string `json:"marginMode"` // isolated | cross
+	Prepare    bool   `json:"prepare,omitempty"`
+	PrepareID  string `json:"prepareId,omitempty"`
+}
+
+// HyperliquidOrderPrepareRequest prepares a Hyperliquid perp or spot order (limit, market, or trigger TP/SL)
+// for bound "hyperliquid-sign" owner confirmation.
+type HyperliquidOrderPrepareRequest struct {
+	Symbol          string  `json:"symbol"`
+	Side            string  `json:"side"` // buy | sell
+	Quantity        float64 `json:"quantity"`
+	Price           float64 `json:"price,omitempty"`
+	OrderType       string  `json:"orderType,omitempty"` // limit | market | trigger
+	Strategy        string  `json:"strategy,omitempty"`
+	Leverage        uint32  `json:"leverage,omitempty"`
+	MarginMode      string  `json:"marginMode,omitempty"` // isolated | cross
+	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
+	TimeInForce     string  `json:"timeInForce,omitempty"` // Gtc | Ioc | Alo
+	TriggerPrice    float64 `json:"triggerPrice,omitempty"`
+	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
+	TPSL            string  `json:"tpsl,omitempty"`     // tp | sl
+	Grouping        string  `json:"grouping,omitempty"` // na | normalTpsl | positionTpsl
+	ClientOrderID   string  `json:"clientOrderId,omitempty"`
+}
+
+// HyperliquidModifyOrderRequest modifies an existing resting or trigger Hyperliquid order via native L1 modify.
+type HyperliquidModifyOrderRequest struct {
+	Symbol          string  `json:"symbol"`
+	Side            string  `json:"side"` // buy | sell
+	Price           float64 `json:"price"`
+	Size            float64 `json:"size"`
+	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
+	TimeInForce     string  `json:"timeInForce,omitempty"` // Gtc | Ioc | Alo
+	Leverage        uint32  `json:"leverage,omitempty"`
+	TriggerPrice    float64 `json:"triggerPrice,omitempty"`
+	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
+	TPSL            string  `json:"tpsl,omitempty"` // tp | sl
+	ClientOrderID   string  `json:"clientOrderId,omitempty"`
+	Prepare         bool    `json:"prepare,omitempty"`
+	PrepareID       string  `json:"prepareId,omitempty"`
+}
+
+func newHLPrepareID() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "hlp_" + hex.EncodeToString(b[:])
+}
+
+func hlFingerprint(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
+	return hex.EncodeToString(sum[:16])
+}
+
+func hlOrderRequestFingerprint(accountID string, kind hlPreparedKind, oid uint64, req HyperliquidOrderPrepareRequest) string {
+	normSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(req.Symbol), "-PERP"), "-perp")
+	strat := strings.ToLower(nonEmpty(strings.TrimSpace(req.OrderType), strings.TrimSpace(req.Strategy)))
+	return hlFingerprint(
+		accountID,
+		string(kind),
+		strconv.FormatUint(oid, 10),
+		strings.ToUpper(normSym),
+		strings.ToLower(strings.TrimSpace(req.Side)),
+		strconv.FormatFloat(req.Quantity, 'f', -1, 64),
+		strconv.FormatFloat(req.Price, 'f', -1, 64),
+		strat,
+		strconv.FormatUint(uint64(req.Leverage), 10),
+		strings.ToLower(strings.TrimSpace(req.MarginMode)),
+		strconv.FormatBool(req.ReduceOnly),
+		strings.ToLower(strings.TrimSpace(req.TimeInForce)),
+		strconv.FormatFloat(req.TriggerPrice, 'f', -1, 64),
+		strconv.FormatBool(req.TriggerIsMarket),
+		strings.ToLower(strings.TrimSpace(req.TPSL)),
+		strings.ToLower(strings.TrimSpace(req.Grouping)),
+	)
+}
+
+func hlLeverageRequestFingerprint(accountID string, req HyperliquidLeverageRequest, defaultMarginMode string) string {
+	normSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(req.Symbol), "-PERP"), "-perp")
+	mm := nonEmpty(strings.ToLower(strings.TrimSpace(req.MarginMode)), nonEmpty(strings.ToLower(strings.TrimSpace(defaultMarginMode)), "isolated"))
+	return hlFingerprint(accountID, "lev", strings.ToUpper(normSym), strconv.FormatUint(uint64(req.Leverage), 10), mm)
+}
+
+// formatHyperliquidPrice formats a Hyperliquid perp or spot price without scientific notation,
+// obeying <= 5 significant figures and <= max(0, (8 if spot else 6) - szDecimals) decimal places.
+func formatHyperliquidPrice(price float64, szDecimals int, isSpot bool) string {
+	if math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 {
+		return "0"
+	}
+	baseDec := 6
+	if isSpot {
+		baseDec = 8
+	}
+	maxDec := baseDec - szDecimals
+	if maxDec < 0 {
+		maxDec = 0
+	}
+	exp := int(math.Floor(math.Log10(price)))
+	sigDec := 5 - 1 - exp
+	dec := sigDec
+	if dec > maxDec {
+		dec = maxDec
+	}
+	if dec < 0 {
+		factor := math.Pow10(-dec)
+		rounded := math.Round(price/factor) * factor
+		return strconv.FormatFloat(rounded, 'f', 0, 64)
+	}
+	scale := math.Pow10(dec)
+	rounded := math.Round(price*scale) / scale
+	out := strconv.FormatFloat(rounded, 'f', dec, 64)
+	if strings.ContainsRune(out, '.') {
+		out = strings.TrimRight(out, "0")
+		out = strings.TrimRight(out, ".")
+	}
+	return out
+}
+
+func fixtureHyperliquidMarketSnapshot(network string) hyperliquid.MarketSnapshot {
+	return hyperliquid.MarketSnapshot{
+		Network: nonEmpty(strings.ToLower(strings.TrimSpace(network)), "testnet"),
+		Markets: []hyperliquid.MarketMeta{
+			{AssetIndex: 0, Symbol: "BTC", CoinID: "BTC", SzDecimals: 5, MaxLeverage: 40, MarkPrice: "96420"},
+			{AssetIndex: 1, Symbol: "ETH", CoinID: "ETH", SzDecimals: 4, MaxLeverage: 25, MarkPrice: "3420.5"},
+			{AssetIndex: 5, Symbol: "SOL", CoinID: "SOL", SzDecimals: 2, MaxLeverage: 20, MarkPrice: "214.8"},
+			{AssetIndex: 12, Symbol: "kPEPE", CoinID: "kPEPE", SzDecimals: 0, MaxLeverage: 10, OnlyIsolated: true, MarkPrice: "0.02145"},
+			{AssetIndex: 10000, Symbol: "PURR/USDC", CoinID: "PURR/USDC", IsSpot: true, SzDecimals: 0, MaxLeverage: 1, MarkPrice: "0.245"},
+			{AssetIndex: 10107, Symbol: "HYPE/USDC", CoinID: "@107", IsSpot: true, SzDecimals: 2, MaxLeverage: 1, MarkPrice: "26.4"},
+		},
+	}
+}
+
+func findHyperliquidMarketMeta(snap hyperliquid.MarketSnapshot, rawSymbol string) (hyperliquid.MarketMeta, bool) {
+	sym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(rawSymbol), "-PERP"), "-perp")
+	if sym == "" {
+		return hyperliquid.MarketMeta{}, false
+	}
+	for _, m := range snap.Markets {
+		if m.Symbol == sym || (m.CoinID != "" && m.CoinID == sym) {
+			return m, true
+		}
+	}
+	for _, m := range snap.Markets {
+		if strings.EqualFold(m.Symbol, sym) || (m.CoinID != "" && strings.EqualFold(m.CoinID, sym)) {
+			return m, true
+		}
+	}
+	return hyperliquid.MarketMeta{}, false
+}
+
+func (s *Store) loadHyperliquidMarketsForExec(ctx context.Context, network string) (*hyperliquid.Client, hyperliquid.MarketSnapshot, bool, error) {
+	isFixtureNoClient := s.providerFixture && s.stage4HyperliquidClient(network) == nil
+	if isFixtureNoClient {
+		return nil, fixtureHyperliquidMarketSnapshot(network), true, nil
+	}
+	client, err := s.resolveHyperliquidExecClient(network)
+	if err != nil {
+		return nil, hyperliquid.MarketSnapshot{}, false, err
+	}
+	snap, mErr := client.FetchAllMarkets(ctx)
+	if mErr != nil {
+		return nil, hyperliquid.MarketSnapshot{}, false, mErr
+	}
+	return client, snap, false, nil
+}
+
+func (s *Store) hlPolicyForVenueRecord(ctx context.Context, cs custody.Backend, rec venueAccountRecord, canonAsset string, now int64) (venuecrypto.HyperliquidPolicy, uint64, error) {
+	maxLev := rec.Policy.MaxLeverage
+	if maxLev == 0 {
+		maxLev = 5
+	}
+	maxNotional := uint64(venuecrypto.HyperliquidMaxHardNotionalMicroUSD)
+	if rec.Policy.MaxOrderUSD > 0 {
+		maxNotional = uint64(rec.Policy.MaxOrderUSD * 1_000_000)
+	}
+	orderNonce := uint64(s.now().UnixMilli())
+	if orderNonce == 0 {
+		orderNonce = 1
+	}
+	vaultAddr := ""
+	if cs != nil {
+		n, v := s.nextHyperliquidCustodyV2KeyState(ctx, cs, rec.ID)
+		if n > orderNonce {
+			orderNonce = n
+		}
+		vaultAddr = v
+	}
+	policy := venuecrypto.HyperliquidPolicy{
+		Version:                   1,
+		Network:                   rec.Network,
+		VaultAddress:              vaultAddr,
+		AllowedAssets:             []string{canonAsset},
+		MaxLeverage:               maxLev,
+		MaxNotionalMicroUSD:       maxNotional,
+		MaxOrderPriceBpsDeviation: 500,
+		ExpiresAt:                 now + 300,
+	}
+	return policy, orderNonce, nil
+}
+
+func (s *Store) requiresHyperliquidOrderStepUp(ctx context.Context, cs custody.Backend, rec venueAccountRecord, intent venuecrypto.HyperliquidOrderIntent, hasOwnerAuth bool) bool {
+	if !hasOwnerAuth {
+		return false
+	}
+	notional, nErr := venuecrypto.ComputeNotionalMicroUSD(intent.LimitPrice, intent.Size)
+	if nErr != nil {
+		return true
+	}
+	if cs != nil {
+		if keys, err := cs.ListHyperliquidAgentKeys(ctx); err == nil {
+			for _, k := range keys {
+				if k.AccountID == rec.ID {
+					if strings.EqualFold(strings.TrimSpace(k.Network), "mainnet") {
+						return true
+					}
+					if k.AutoApproveMaxMicroUSD == 0 {
+						return true
+					}
+					return notional > k.AutoApproveMaxMicroUSD
+				}
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(rec.Network), "mainnet") {
+		return true
+	}
+	if rec.Policy.ApprovalMode == "manual_review" || rec.WithdrawalsEnabled || rec.Policy.Frozen {
+		return true
+	}
+	if rec.Policy.MaxOrderUSD > 0 {
+		autoMax := uint64(rec.Policy.MaxOrderUSD * 1_000_000)
+		return notional > autoMax
+	}
+	return true
+}
+
+func (s *Store) storeHLPrepared(prep *hlPreparedAction) {
+	if s == nil || prep == nil {
+		return
+	}
+	now := s.now()
+	s.hlPreparedMu.Lock()
+	defer s.hlPreparedMu.Unlock()
+	if s.hlPrepared == nil {
+		s.hlPrepared = map[string]*hlPreparedAction{}
+	}
+	for k, existing := range s.hlPrepared {
+		if !now.Before(existing.ExpiresAt) {
+			delete(s.hlPrepared, k)
+		}
+	}
+	if len(s.hlPrepared) >= hlPreparedMaxEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, existing := range s.hlPrepared {
+			if oldestKey == "" || existing.ExpiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = existing.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.hlPrepared, oldestKey)
+		}
+	}
+	s.hlPrepared[prep.ID] = prep
+}
+
+func (s *Store) lookupHLPrepared(sessionHash, accountID string, kind hlPreparedKind, prepareID, presentedDigest, wantFingerprint string) (*hlPreparedAction, bool) {
+	if s == nil {
+		return nil, false
+	}
+	now := s.now()
+	cleanID := strings.TrimSpace(prepareID)
+	cleanDig := strings.ToLower(strings.TrimSpace(presentedDigest))
+
+	s.hlPreparedMu.Lock()
+	defer s.hlPreparedMu.Unlock()
+	for k, existing := range s.hlPrepared {
+		if !now.Before(existing.ExpiresAt) {
+			delete(s.hlPrepared, k)
+		}
+	}
+	if cleanID != "" {
+		item, ok := s.hlPrepared[cleanID]
+		if !ok || item.SessionHash != sessionHash || item.AccountID != accountID || item.Kind != kind {
+			return nil, false
+		}
+		if wantFingerprint != "" && item.RequestFingerprint != "" && item.RequestFingerprint != wantFingerprint {
+			return nil, false
+		}
+		return item, true
+	}
+	if cleanDig != "" {
+		var matched *hlPreparedAction
+		for _, item := range s.hlPrepared {
+			if item.SessionHash == sessionHash && item.AccountID == accountID && item.Kind == kind &&
+				item.BindingDigest == cleanDig &&
+				(wantFingerprint == "" || item.RequestFingerprint == wantFingerprint) {
+				if matched == nil || item.ExpiresAt.After(matched.ExpiresAt) {
+					matched = item
+				}
+			}
+		}
+		if matched != nil {
+			return matched, true
+		}
+	}
+	return nil, false
+}
+
+func (s *Store) consumeHLPrepared(id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.hlPreparedMu.Lock()
+	delete(s.hlPrepared, id)
+	s.hlPreparedMu.Unlock()
+}
+
+func (s *Store) checkHyperliquidAccountTradingGuard(ctx context.Context, id string) (venueAccountRecord, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return venueAccountRecord{}, err
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return venueAccountRecord{}, fmt.Errorf("action unsupported for venue %q", rec.Venue)
+	}
+	if rec.Policy.Frozen {
+		return venueAccountRecord{}, fmt.Errorf("%w: venue account %q is frozen", custody.ErrPolicyDenied, rec.Name)
+	}
+	if s.isGlobalKillActive(ctx) || s.isCustodyGlobalFrozen(ctx) {
+		return venueAccountRecord{}, errGlobalKillSwitchActive
+	}
+	if ts := s.loadedOrExistingTradeService(); ts != nil {
+		if snap, sErr := ts.GetSnapshot(ctx); sErr == nil && snap.KillSwitchActive {
+			return venueAccountRecord{}, errGlobalKillSwitchActive
+		}
+	}
+	return rec, nil
+}
+
+func (s *Store) resolveHLStepUpTargetCustody(ctx context.Context, rec venueAccountRecord, hasOwnerAuth bool) (custody.Backend, bool, error) {
+	vRec, cs, ok := s.resolveHyperliquidCustodyV2Account(ctx, "venue:"+rec.ID)
+	if ok && vRec != nil && cs != nil {
+		return cs, false, nil
+	}
+	if s.providerFixture && s.stage4HyperliquidClient(rec.Network) == nil {
+		return nil, true, nil
+	}
+	return nil, false, errors.New("live Hyperliquid execution requires a Custody V2 venue:<id> account")
+}
+
+func (s *Store) prepareHLLeverageAction(ctx context.Context, sessionHash, accountID string, req HyperliquidLeverageRequest, hasOwnerAuth bool) (*hlPreparedAction, string, error) {
+	rec, err := s.checkHyperliquidAccountTradingGuard(ctx, accountID)
+	if err != nil {
+		return nil, "", err
+	}
+	if req.Leverage == 0 {
+		return nil, "", errors.New("leverage must be positive")
+	}
+	marginMode := strings.ToLower(strings.TrimSpace(req.MarginMode))
+	if marginMode == "" {
+		marginMode = nonEmpty(strings.ToLower(strings.TrimSpace(rec.Policy.MarginMode)), "isolated")
+	}
+	if marginMode != "isolated" && marginMode != "cross" {
+		return nil, "", errors.New("marginMode must be isolated or cross")
+	}
+	_, snap, isFixture, err := s.loadHyperliquidMarketsForExec(ctx, rec.Network)
+	if err != nil {
+		return nil, "", err
+	}
+	mkt, ok := findHyperliquidMarketMeta(snap, req.Symbol)
+	if !ok {
+		return nil, "", fmt.Errorf("unknown Hyperliquid market %q", req.Symbol)
+	}
+	if mkt.IsSpot || venuecrypto.IsHyperliquidSpotAssetIndex(mkt.AssetIndex) {
+		return nil, "", fmt.Errorf("%w: leverage does not apply to spot market %s", custody.ErrPolicyDenied, mkt.Symbol)
+	}
+	if marginMode == "cross" && mkt.OnlyIsolated {
+		return nil, "", fmt.Errorf("%w: %s is onlyIsolated on Hyperliquid", custody.ErrPolicyDenied, mkt.Symbol)
+	}
+	maxLev := rec.Policy.MaxLeverage
+	if maxLev == 0 {
+		maxLev = 5
+	}
+	if mkt.MaxLeverage > 0 && mkt.MaxLeverage < maxLev {
+		maxLev = mkt.MaxLeverage
+	}
+	if maxLev > venuecrypto.HyperliquidMaxHardLeverage {
+		maxLev = venuecrypto.HyperliquidMaxHardLeverage
+	}
+	if req.Leverage > maxLev {
+		return nil, "", fmt.Errorf("%w: requested leverage %dx exceeds policy/market cap %dx", custody.ErrPolicyDenied, req.Leverage, maxLev)
+	}
+	if len(rec.Policy.AllowedPairs) > 0 {
+		if !assetSliceContainsFold(rec.Policy.AllowedPairs, mkt.Symbol) {
+			return nil, "", fmt.Errorf("%w: %s is not in account allowedPairs", custody.ErrPolicyDenied, mkt.Symbol)
+		}
+	}
+
+	cs, fixtureFallback, cErr := s.resolveHLStepUpTargetCustody(ctx, rec, hasOwnerAuth)
+	if cErr != nil {
+		return nil, "", cErr
+	}
+	nowSec := s.now().UTC().Unix()
+	policy, nonce, err := s.hlPolicyForVenueRecord(ctx, cs, rec, mkt.Symbol, nowSec)
+	if err != nil {
+		return nil, "", err
+	}
+	intent := venuecrypto.HyperliquidUpdateLeverageIntent{
+		Network:    rec.Network,
+		Asset:      mkt.Symbol,
+		AssetIndex: mkt.AssetIndex,
+		Leverage:   req.Leverage,
+		IsCross:    marginMode == "cross",
+		Nonce:      nonce,
+		ExpiresAt:  nowSec + 120,
+	}
+	fp := hlLeverageRequestFingerprint(accountID, req, rec.Policy.MarginMode)
+	prep := &hlPreparedAction{
+		ID:                 newHLPrepareID(),
+		SessionHash:        sessionHash,
+		AccountID:          rec.ID,
+		Kind:               hlPrepKindLeverage,
+		RequestFingerprint: fp,
+		BindingDigest:      custody.HyperliquidLeverageProofDigest(rec.ID, intent, policy),
+		RequiresStepUp:     hasOwnerAuth,
+		IsFixture:          isFixture || fixtureFallback,
+		ExpiresAt:          s.now().Add(hlPreparedTTL),
+		LeverageIntent:     intent,
+		Policy:             policy,
+	}
+	return prep, fp, nil
+}
+
+func (s *Store) executePreparedHLLeverage(ctx context.Context, prep *hlPreparedAction) (hyperliquid.ExchangeSubmissionResult, error) {
+	if prep.IsFixture {
+		return hyperliquid.ExchangeSubmissionResult{State: "ok", Message: fmt.Sprintf("Updated %s leverage to %dx", prep.LeverageIntent.Asset, prep.LeverageIntent.Leverage)}, nil
+	}
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return hyperliquid.ExchangeSubmissionResult{}, errors.New("custody signer unavailable")
+	}
+	client, err := s.resolveHyperliquidExecClient(prep.LeverageIntent.Network)
+	if err != nil {
+		return hyperliquid.ExchangeSubmissionResult{}, err
+	}
+	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+	signed, sErr := cs.SignHyperliquidUpdateLeverage(signCtx, prep.AccountID, prep.LeverageIntent, prep.Policy)
+	cancelSign()
+	if sErr != nil {
+		return hyperliquid.ExchangeSubmissionResult{}, sErr
+	}
+	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
+	res, subErr := client.SubmitSignedUpdateLeverage(subCtx, prep.LeverageIntent, &signed, prep.Policy.VaultAddress)
+	cancelSub()
+	return res, subErr
+}
+
+func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID string, req HyperliquidOrderPrepareRequest, kind hlPreparedKind, oid uint64, hasOwnerAuth bool, closeRec *trade.LiveExecReceipt) (*hlPreparedAction, string, error) {
+	rec, err := s.checkHyperliquidAccountTradingGuard(ctx, accountID)
+	if err != nil {
+		return nil, "", err
+	}
+	side := strings.ToLower(strings.TrimSpace(req.Side))
+	if side != trade.SideBuy && side != trade.SideSell {
+		return nil, "", errors.New("side must be buy or sell")
+	}
+	if math.IsNaN(req.Quantity) || math.IsInf(req.Quantity, 0) || req.Quantity <= 0 {
+		return nil, "", errors.New("quantity must be positive")
+	}
+	_, snap, isFixture, err := s.loadHyperliquidMarketsForExec(ctx, rec.Network)
+	if err != nil {
+		return nil, "", err
+	}
+	mkt, ok := findHyperliquidMarketMeta(snap, req.Symbol)
+	if !ok {
+		return nil, "", fmt.Errorf("unknown Hyperliquid market %q", req.Symbol)
+	}
+	isSpot := mkt.IsSpot || venuecrypto.IsHyperliquidSpotAssetIndex(mkt.AssetIndex)
+	lev := req.Leverage
+	var isCrossPtr *bool
+	reduceOnly := req.ReduceOnly
+	if isSpot {
+		if lev > 1 {
+			return nil, "", fmt.Errorf("%w: Hyperliquid spot orders only support 1x leverage", custody.ErrPolicyDenied)
+		}
+		lev = 1
+		if reduceOnly {
+			return nil, "", fmt.Errorf("%w: Hyperliquid spot orders cannot set reduceOnly", custody.ErrPolicyDenied)
+		}
+		v := false
+		isCrossPtr = &v
+	} else {
+		if lev == 0 {
+			lev = 1
+		}
+		mm := strings.ToLower(strings.TrimSpace(req.MarginMode))
+		if mm == "cross" {
+			if mkt.OnlyIsolated {
+				return nil, "", fmt.Errorf("%w: cross margin rejected on onlyIsolated market", custody.ErrPolicyDenied)
+			}
+			v := true
+			isCrossPtr = &v
+		} else if mm == "isolated" {
+			v := false
+			isCrossPtr = &v
+		}
+	}
+
+	markPx, _ := strconv.ParseFloat(strings.TrimSpace(mkt.MarkPrice), 64)
+	px := req.Price
+	if px <= 0 {
+		if markPx <= 0 {
+			return nil, "", errors.New("price required when mark price is unavailable")
+		}
+		if side == trade.SideBuy {
+			px = markPx * 1.015
+		} else {
+			px = markPx * 0.985
+		}
+	}
+
+	var trig *venuecrypto.HyperliquidOrderTrigger
+	tpsl := strings.ToLower(strings.TrimSpace(req.TPSL))
+	if tpsl != "" || req.TriggerPrice > 0 {
+		if tpsl != "tp" && tpsl != "sl" {
+			return nil, "", errors.New("tpsl must be tp or sl when triggerPrice is set")
+		}
+		if math.IsNaN(req.TriggerPrice) || math.IsInf(req.TriggerPrice, 0) || req.TriggerPrice <= 0 {
+			return nil, "", errors.New("triggerPrice must be positive")
+		}
+		trig = &venuecrypto.HyperliquidOrderTrigger{
+			IsMarket:     req.TriggerIsMarket,
+			TriggerPrice: formatHyperliquidPrice(req.TriggerPrice, mkt.SzDecimals, isSpot),
+			TPSL:         tpsl,
+		}
+	}
+
+	tif := "Gtc"
+	switch strings.ToLower(strings.TrimSpace(req.TimeInForce)) {
+	case "ioc":
+		tif = "Ioc"
+	case "alo":
+		tif = "Alo"
+	case "gtc":
+		tif = "Gtc"
+	default:
+		if strings.EqualFold(strings.TrimSpace(req.OrderType), "market") || strings.EqualFold(strings.TrimSpace(req.Strategy), "market") {
+			tif = "Ioc"
+		}
+	}
+
+	modeReq := trade.OrderRequest{
+		Venue:      "hyperliquid",
+		Symbol:     mkt.Symbol,
+		Side:       side,
+		Quantity:   req.Quantity,
+		Leverage:   lev,
+		ReduceOnly: reduceOnly,
+		Mode:       trade.ModeManual,
+	}
+	if pErr := validateVenueAccountOrderPolicy(rec, modeReq, req.Quantity*px); pErr != nil {
+		return nil, "", fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
+	}
+
+	cs, fixtureFallback, cErr := s.resolveHLStepUpTargetCustody(ctx, rec, hasOwnerAuth)
+	if cErr != nil {
+		return nil, "", cErr
+	}
+	nowSec := s.now().UTC().Unix()
+	policy, nonce, err := s.hlPolicyForVenueRecord(ctx, cs, rec, mkt.Symbol, nowSec)
+	if err != nil {
+		return nil, "", err
+	}
+	cloidStr := strings.TrimSpace(req.ClientOrderID)
+	if cloidStr == "" && kind != hlPrepKindModify {
+		var cl [16]byte
+		if _, rErr := rand.Read(cl[:]); rErr != nil {
+			return nil, "", rErr
+		}
+		cloidStr = "0x" + hex.EncodeToString(cl[:])
+	}
+	draft := hyperliquid.OrderDraft{
+		Asset:          mkt.Symbol,
+		IsBuy:          side == trade.SideBuy,
+		IsCross:        isCrossPtr,
+		LimitPrice:     formatHyperliquidPrice(px, mkt.SzDecimals, isSpot),
+		Size:           strconv.FormatFloat(req.Quantity, 'f', -1, 64),
+		Leverage:       lev,
+		ReduceOnly:     reduceOnly,
+		TimeInForce:    tif,
+		Grouping:       nonEmpty(strings.TrimSpace(req.Grouping), "na"),
+		Trigger:        trig,
+		ClientOrderID:  cloidStr,
+		SkipBuilderFee: kind == hlPrepKindModify,
+	}
+	if kind != hlPrepKindModify {
+		sched := onchain.EffectiveHyperliquidBuilderFee(rec.Network, s.ActiveFeeTier(ctx))
+		if sched.Enabled {
+			draft.BuilderAddress = sched.BuilderAddress
+			draft.BuilderFeeTenthsBps = sched.FeeTenthsBps
+		}
+	}
+	cappedProfile, previewMaxOrder := s.stage4MainnetCapped()
+	previewMainnetCapped := cappedProfile && policy.Network == "mainnet"
+	if !previewMainnetCapped {
+		previewMaxOrder = 0
+	}
+	previewSnap := snap
+	previewPolicy := policy
+	if s.providerFixture && (isFixture || fixtureFallback) && policy.Network == "mainnet" && !venuecrypto.HyperliquidActivationEnabled && !previewMainnetCapped {
+		previewSnap.Network = "testnet"
+		previewPolicy.Network = "testnet"
+	}
+	lastNonce := nonce - 1
+	preview, _, pErr := hyperliquid.PreviewOrderForProfile(previewSnap, previewPolicy, draft, lastNonce, nonce, nowSec, previewMainnetCapped, previewMaxOrder)
+	if pErr != nil {
+		return nil, "", pErr
+	}
+	preview.Intent.Network = policy.Network
+
+	needStepUp := s.requiresHyperliquidOrderStepUp(ctx, cs, rec, preview.Intent, hasOwnerAuth)
+	fp := hlOrderRequestFingerprint(accountID, kind, oid, req)
+
+	prep := &hlPreparedAction{
+		ID:                 newHLPrepareID(),
+		SessionHash:        sessionHash,
+		AccountID:          rec.ID,
+		Kind:               kind,
+		RequestFingerprint: fp,
+		RequiresStepUp:     needStepUp,
+		IsFixture:          isFixture || fixtureFallback,
+		ExpiresAt:          s.now().Add(hlPreparedTTL),
+		Policy:             policy,
+		Preview:            &preview,
+		CloseReceipt:       closeRec,
+		FallbackPrice:      px,
+	}
+	if kind == hlPrepKindModify {
+		prep.ModifyIntent = venuecrypto.HyperliquidModifyIntent{
+			OrderID: oid,
+			Order:   preview.Intent,
+		}
+		prep.BindingDigest = custody.HyperliquidModifyProofDigest(rec.ID, prep.ModifyIntent, policy)
+	} else {
+		prep.OrderIntent = preview.Intent
+		prep.BindingDigest = custody.HyperliquidOrderProofDigest(rec.ID, preview.Intent, policy)
+	}
+	return prep, fp, nil
+}
+
+func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedAction) (trade.LiveExecReceipt, error) {
+	if prep.IsFixture {
+		px := prep.FallbackPrice
+		if px <= 0 && prep.OrderIntent.LimitPrice != "" {
+			px, _ = strconv.ParseFloat(prep.OrderIntent.LimitPrice, 64)
+		}
+		prefix := "hl-fix-"
+		if prep.Kind == hlPrepKindClose {
+			prefix = "hl-close-"
+		} else if prep.Kind == hlPrepKindReverseOpen {
+			prefix = "hl-reverse-"
+		}
+		return trade.LiveExecReceipt{
+			VenueOrderID: fmt.Sprintf("%s%d", prefix, s.now().UnixMilli()),
+			FilledPrice:  px,
+			Immediate:    prep.OrderIntent.TimeInForce == "Ioc",
+		}, nil
+	}
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return trade.LiveExecReceipt{}, errors.New("custody signer unavailable")
+	}
+	client, err := s.resolveHyperliquidExecClient(prep.Policy.Network)
+	if err != nil {
+		return trade.LiveExecReceipt{}, err
+	}
+	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+	signed, sErr := cs.SignHyperliquidOrder(signCtx, prep.AccountID, prep.OrderIntent, prep.Policy)
+	cancelSign()
+	if sErr != nil {
+		return trade.LiveExecReceipt{}, sErr
+	}
+	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
+	res, subErr := client.SubmitSignedOrder(subCtx, prep.OrderIntent, &signed, prep.Policy.VaultAddress)
+	cancelSub()
+	if subErr != nil {
+		return trade.LiveExecReceipt{}, subErr
+	}
+	if res.State != "" && res.State != "ok" && res.State != "resting" && res.State != "filled" {
+		return trade.LiveExecReceipt{}, fmt.Errorf("hyperliquid rejected order (%s): %s", res.State, res.Message)
+	}
+	filledPx := prep.FallbackPrice
+	if res.AvgPrice != "" {
+		if parsed, pErr := strconv.ParseFloat(res.AvgPrice, 64); pErr == nil && parsed > 0 {
+			filledPx = parsed
+		}
+	}
+	return trade.LiveExecReceipt{
+		VenueOrderID: strconv.FormatUint(res.OrderID, 10),
+		FilledPrice:  filledPx,
+		Immediate:    res.State == "filled",
+	}, nil
+}
+
+func (s *Store) executePreparedHLModify(ctx context.Context, prep *hlPreparedAction) (hyperliquid.ExchangeSubmissionResult, error) {
+	if prep.IsFixture {
+		return hyperliquid.ExchangeSubmissionResult{
+			State:   "ok",
+			OrderID: prep.ModifyIntent.OrderID,
+			Message: "Order modified",
+		}, nil
+	}
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return hyperliquid.ExchangeSubmissionResult{}, errors.New("custody signer unavailable")
+	}
+	client, err := s.resolveHyperliquidExecClient(prep.Policy.Network)
+	if err != nil {
+		return hyperliquid.ExchangeSubmissionResult{}, err
+	}
+	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+	signed, sErr := cs.SignHyperliquidModify(signCtx, prep.AccountID, prep.ModifyIntent, prep.Policy)
+	cancelSign()
+	if sErr != nil {
+		return hyperliquid.ExchangeSubmissionResult{}, sErr
+	}
+	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
+	res, subErr := client.SubmitSignedModify(subCtx, prep.ModifyIntent, &signed, prep.Policy.VaultAddress)
+	cancelSub()
+	return res, subErr
+}
+
+func assetSliceContainsFold(items []string, sym string) bool {
+	target := strings.ToUpper(strings.TrimSpace(sym))
+	for _, item := range items {
+		up := strings.ToUpper(strings.TrimSpace(item))
+		if up == target || strings.TrimSuffix(up, "-PERP") == strings.TrimSuffix(target, "-PERP") {
+			return true
+		}
+	}
+	return false
+}
+
+func writeHyperliquidStepUpRequired(w http.ResponseWriter, accountID, bindingDigest, prepareID string, expiresAt int64) {
+	resp := map[string]any{
+		"error":          "Owner confirmation required",
+		"code":           "step_up_required",
+		"action":         "hyperliquid-sign",
+		"walletId":       accountID,
+		"bindingDigest":  bindingDigest,
+		"prepareId":      prepareID,
+		"requiresStepUp": true,
+	}
+	if expiresAt > 0 {
+		resp["expiresAt"] = expiresAt
+	}
+	writeJSON(w, 403, resp)
+}
+
+func writeHyperliquidExecError(w http.ResponseWriter, err error) {
+	if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) || errors.Is(err, custody.ErrWrongPassword) {
+		writeCustodyError(w, err)
+		return
+	}
+	if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, errGlobalKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
+		writeError(w, 403, err.Error())
+		return
+	}
+	writeError(w, 400, err.Error())
+}

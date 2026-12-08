@@ -875,15 +875,17 @@ func allowed(method, route string) bool {
 					return method == http.MethodGet || method == http.MethodPost
 				case "positions", "orders", "fills", "funding", "portfolio":
 					return method == http.MethodGet
-				case "approve-builder-fee", "test":
+				case "approve-builder-fee", "test", "leverage":
 					return method == http.MethodPost
 				default:
 					return false
 				}
 			case 3:
-				return method == http.MethodPost && validPathSegment(vParts[0]) && vParts[1] == "positions" && (vParts[2] == "close" || vParts[2] == "reverse")
+				return method == http.MethodPost && validPathSegment(vParts[0]) &&
+					((vParts[1] == "positions" && (vParts[2] == "close" || vParts[2] == "reverse")) ||
+						(vParts[1] == "orders" && (vParts[2] == "prepare" || vParts[2] == "confirm")))
 			case 4:
-				return method == http.MethodPost && validPathSegment(vParts[0]) && vParts[1] == "orders" && validPathSegment(vParts[2]) && vParts[3] == "cancel"
+				return method == http.MethodPost && validPathSegment(vParts[0]) && vParts[1] == "orders" && validPathSegment(vParts[2]) && (vParts[3] == "cancel" || vParts[3] == "modify")
 			default:
 				return false
 			}

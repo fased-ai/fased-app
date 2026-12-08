@@ -256,18 +256,23 @@ func normalizeHyperliquidPairAssets(pairs []string) []string {
 	seen := make(map[string]struct{}, len(pairs))
 	out := make([]string, 0, len(pairs))
 	for _, p := range pairs {
-		clean := strings.ToUpper(strings.TrimSpace(p))
-		clean = strings.TrimSuffix(clean, "-PERP")
-		if idx := strings.IndexByte(clean, '/'); idx > 0 {
-			clean = clean[:idx]
+		clean := strings.TrimSpace(p)
+		if len(clean) > 5 && strings.EqualFold(clean[len(clean)-5:], "-PERP") {
+			clean = strings.TrimSpace(clean[:len(clean)-5])
 		}
 		if clean == "" {
 			continue
 		}
-		if _, ok := seen[clean]; ok {
+		// Canonicalize ordinary perp bases to uppercase while preserving k-prefixed perps (kPEPE),
+		// spot pairs (HYPE/USDC), and spot CoinIDs (@107).
+		if !strings.ContainsRune(clean, '/') && !strings.HasPrefix(clean, "@") && !strings.HasPrefix(clean, "k") {
+			clean = strings.ToUpper(clean)
+		}
+		key := strings.ToUpper(clean)
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		seen[clean] = struct{}{}
+		seen[key] = struct{}{}
 		out = append(out, clean)
 	}
 	return out
@@ -775,7 +780,7 @@ func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequ
 			if normP == "" {
 				continue
 			}
-			if normP == sym || strings.ReplaceAll(normP, "-", "") == strings.ReplaceAll(sym, "-", "") {
+			if normP == sym || strings.TrimSuffix(normP, "-PERP") == strings.TrimSuffix(sym, "-PERP") || strings.ReplaceAll(normP, "-", "") == strings.ReplaceAll(sym, "-", "") {
 				allowed = true
 				break
 			}
@@ -1314,6 +1319,8 @@ type HyperliquidPositionActionRequest struct {
 	Symbol      string  `json:"symbol"`
 	Quantity    float64 `json:"quantity,omitempty"`
 	SlippageBps int     `json:"slippageBps,omitempty"`
+	Prepare     bool    `json:"prepare,omitempty"`
+	PrepareID   string  `json:"prepareId,omitempty"`
 }
 
 func (s *Store) computeHyperliquidIOCPrice(ctx context.Context, rec venueAccountRecord, sym string, isBuy bool, fallbackPx float64, slippageBps int) float64 {
@@ -1331,7 +1338,7 @@ func (s *Store) computeHyperliquidIOCPrice(ctx context.Context, rec venueAccount
 			}
 		}
 	}
-	if rec.AccountType == "hyperliquid_api" && !s.providerFixture {
+	if rec.AccountType == "hyperliquid_api" && (!s.providerFixture || s.stage4HyperliquidClient(rec.Network) != nil) {
 		if cli, err := s.hyperliquidInfoClient(rec.Network); err == nil {
 			if snap, mErr := cli.FetchMarkets(ctx); mErr == nil {
 				base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(sym), "-PERP"), "-perp")
@@ -2114,6 +2121,166 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, map[string]any{"account": acct, "probe": probe})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/leverage"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/leverage")
+		if strings.TrimSpace(id) == "" || strings.Contains(id, "/") {
+			writeError(w, 400, "invalid leverage route")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req HyperliquidLeverageRequest
+		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
+			return
+		}
+		hasOwner := h.hasAnyOwnerAuth(ctx)
+		sessHash := tokenHash(token)
+		rec, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id)
+		if gErr != nil {
+			writeHyperliquidExecError(w, gErr)
+			return
+		}
+		wantFP := hlLeverageRequestFingerprint(id, req, rec.Policy.MarginMode)
+		if req.Prepare {
+			prep, _, err := h.store.prepareHLLeverageAction(ctx, sessHash, id, req, hasOwner)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return
+			}
+			h.store.storeHLPrepared(prep)
+			writeJSON(w, 200, map[string]any{
+				"prepareId":      prep.ID,
+				"bindingDigest":  prep.BindingDigest,
+				"requiresStepUp": prep.RequiresStepUp,
+				"expiresAt":      prep.ExpiresAt.Unix(),
+				"intent":         prep.LeverageIntent,
+			})
+			return
+		}
+		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", id)
+		prep, ok := h.store.lookupHLPrepared(sessHash, id, hlPrepKindLeverage, req.PrepareID, presented, wantFP)
+		if !ok {
+			if strings.TrimSpace(req.PrepareID) != "" {
+				writeError(w, 400, "prepared action missing or expired; prepare again")
+				return
+			}
+			var pErr error
+			prep, _, pErr = h.store.prepareHLLeverageAction(ctx, sessHash, id, req, hasOwner)
+			if pErr != nil {
+				writeHyperliquidExecError(w, pErr)
+				return
+			}
+			h.store.storeHLPrepared(prep)
+		}
+		execCtx := ctx
+		if prep.RequiresStepUp || hasOwner {
+			if presented == "" {
+				writeHyperliquidStepUpRequired(w, id, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+				return
+			}
+			var stepOK bool
+			execCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", id, prep.BindingDigest)
+			if !stepOK {
+				return
+			}
+		}
+		h.store.consumeHLPrepared(prep.ID)
+		res, err := h.store.executePreparedHLLeverage(execCtx, prep)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"updated":  true,
+			"symbol":   prep.LeverageIntent.Asset,
+			"leverage": prep.LeverageIntent.Leverage,
+			"isCross":  prep.LeverageIntent.IsCross,
+			"result":   res,
+		})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/orders/prepare"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/orders/prepare")
+		if strings.TrimSpace(id) == "" || strings.Contains(id, "/") {
+			writeError(w, 400, "invalid prepare route")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req HyperliquidOrderPrepareRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		prep, _, err := h.store.prepareHLOrderAction(ctx, tokenHash(token), id, req, hlPrepKindOrder, 0, h.hasAnyOwnerAuth(ctx), nil)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return
+		}
+		h.store.storeHLPrepared(prep)
+		writeJSON(w, 200, map[string]any{
+			"prepareId":      prep.ID,
+			"bindingDigest":  prep.BindingDigest,
+			"requiresStepUp": prep.RequiresStepUp,
+			"expiresAt":      prep.ExpiresAt.Unix(),
+			"preview":        prep.Preview,
+			"intent":         prep.OrderIntent,
+		})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/orders/confirm"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/orders/confirm")
+		if strings.TrimSpace(id) == "" || strings.Contains(id, "/") {
+			writeError(w, 400, "invalid confirm route")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req struct {
+			PrepareID string `json:"prepareId"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
+			return
+		}
+		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id); gErr != nil {
+			writeHyperliquidExecError(w, gErr)
+			return
+		}
+		sessHash := tokenHash(token)
+		prep, ok := h.store.lookupHLPrepared(sessHash, id, hlPrepKindOrder, req.PrepareID, "", "")
+		if !ok {
+			writeError(w, 400, "prepared order missing or expired; prepare again")
+			return
+		}
+		execCtx := ctx
+		if prep.RequiresStepUp || (h.hasAnyOwnerAuth(ctx) && strings.TrimSpace(r.Header.Get(stepUpHeaderName)) != "") {
+			if strings.TrimSpace(r.Header.Get(stepUpHeaderName)) == "" {
+				writeHyperliquidStepUpRequired(w, id, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+				return
+			}
+			var stepOK bool
+			execCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", id, prep.BindingDigest)
+			if !stepOK {
+				return
+			}
+		}
+		h.store.consumeHLPrepared(prep.ID)
+		receipt, err := h.store.executePreparedHLOrder(execCtx, prep)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"submitted": true, "receipt": receipt})
 	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/positions/close"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -2123,29 +2290,113 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/positions/close")
+		if strings.TrimSpace(id) == "" || strings.Contains(id, "/") {
+			writeError(w, 400, "invalid close route")
+			return
+		}
 		var req HyperliquidPositionActionRequest
 		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
 			return
 		}
-		callCtx := ctx
-		if h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute", "trade:hyperliquid")
-			if !ok {
-				return
-			}
-			callCtx = authCtx
+		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id); gErr != nil {
+			writeHyperliquidExecError(w, gErr)
+			return
 		}
-		receipt, err := h.store.CloseHyperliquidPosition(callCtx, id, req)
+		hasOwner := h.hasAnyOwnerAuth(ctx)
+		sessHash := tokenHash(token)
+		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", id)
+		wantSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(req.Symbol), "-PERP"), "-perp"), "-USD")
+		wantFP := hlFingerprint(id, "close", strings.ToUpper(wantSym), strconv.FormatFloat(req.Quantity, 'f', -1, 64))
+		prep, ok := h.store.lookupHLPrepared(sessHash, id, hlPrepKindClose, req.PrepareID, presented, wantFP)
+		if !ok {
+			if strings.TrimSpace(req.PrepareID) != "" {
+				writeError(w, 400, "prepared action missing or expired; prepare again")
+				return
+			}
+			rec, pos, fErr := h.store.findOpenVenuePosition(ctx, id, req.Symbol)
+			if fErr != nil {
+				writeHyperliquidExecError(w, fErr)
+				return
+			}
+			qty := pos.Quantity
+			if req.Quantity > 0 && req.Quantity < qty {
+				qty = req.Quantity
+			}
+			if math.IsNaN(qty) || math.IsInf(qty, 0) || qty <= 0 {
+				writeError(w, 400, "close quantity must be positive")
+				return
+			}
+			closeSide := trade.SideSell
+			if strings.EqualFold(pos.Side, "short") || strings.EqualFold(pos.Side, "sell") {
+				closeSide = trade.SideBuy
+			}
+			fallbackPx := pos.MarkPrice
+			if fallbackPx <= 0 {
+				fallbackPx = pos.EntryPrice
+			}
+			baseSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(pos.Symbol), "-PERP"), "-perp"), "-USD")
+			effPx := fallbackPx
+			if !(h.store.providerFixture && h.store.stage4HyperliquidClient(rec.Network) == nil) {
+				effPx = h.store.computeHyperliquidIOCPrice(ctx, rec, baseSym, closeSide == trade.SideBuy, fallbackPx, req.SlippageBps)
+			} else if fm, ok := findHyperliquidMarketMeta(fixtureHyperliquidMarketSnapshot(rec.Network), baseSym); ok {
+				if mp, err := strconv.ParseFloat(fm.MarkPrice, 64); err == nil && mp > 0 {
+					effPx = mp
+				}
+			}
+			if effPx <= 0 {
+				writeError(w, 400, "unable to determine Hyperliquid reference mark price")
+				return
+			}
+			lev := uint32(pos.Leverage)
+			if lev == 0 {
+				lev = 1
+			}
+			var pErr error
+			prep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, id, HyperliquidOrderPrepareRequest{
+				Symbol:      baseSym,
+				Side:        closeSide,
+				Quantity:    qty,
+				Price:       effPx,
+				OrderType:   "market",
+				Leverage:    lev,
+				MarginMode:  strings.ToLower(strings.TrimSpace(pos.MarginMode)),
+				ReduceOnly:  true,
+				TimeInForce: "Ioc",
+			}, hlPrepKindClose, 0, hasOwner, nil)
+			if pErr != nil {
+				writeHyperliquidExecError(w, pErr)
+				return
+			}
+			prep.RequestFingerprint = wantFP
+			h.store.storeHLPrepared(prep)
+		}
+		if req.Prepare {
+			writeJSON(w, 200, map[string]any{
+				"prepareId":      prep.ID,
+				"bindingDigest":  prep.BindingDigest,
+				"requiresStepUp": prep.RequiresStepUp,
+				"expiresAt":      prep.ExpiresAt.Unix(),
+				"preview":        prep.Preview,
+				"intent":         prep.OrderIntent,
+			})
+			return
+		}
+		execCtx := ctx
+		if prep.RequiresStepUp || (hasOwner && presented != "") {
+			if presented == "" {
+				writeHyperliquidStepUpRequired(w, id, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+				return
+			}
+			var stepOK bool
+			execCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", id, prep.BindingDigest)
+			if !stepOK {
+				return
+			}
+		}
+		h.store.consumeHLPrepared(prep.ID)
+		receipt, err := h.store.executePreparedHLOrder(execCtx, prep)
 		if err != nil {
-			if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
-				writeCustodyError(w, err)
-				return
-			}
-			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, errGlobalKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
-				writeError(w, 403, err.Error())
-				return
-			}
-			writeError(w, 400, err.Error())
+			writeHyperliquidExecError(w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"closed": true, "receipt": receipt})
@@ -2158,32 +2409,193 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/positions/reverse")
+		if strings.TrimSpace(id) == "" || strings.Contains(id, "/") {
+			writeError(w, 400, "invalid reverse route")
+			return
+		}
 		var req HyperliquidPositionActionRequest
 		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
 			return
 		}
-		callCtx := ctx
-		if h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute", "trade:hyperliquid")
-			if !ok {
-				return
-			}
-			callCtx = authCtx
-		}
-		closeRec, openRec, err := h.store.ReverseHyperliquidPosition(callCtx, id, req)
-		if err != nil {
-			if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
-				writeCustodyError(w, err)
-				return
-			}
-			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, errGlobalKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) || errors.Is(err, custody.ErrPolicyDenied) {
-				writeError(w, 403, err.Error())
-				return
-			}
-			writeError(w, 400, err.Error())
+		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id); gErr != nil {
+			writeHyperliquidExecError(w, gErr)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"reversed": true, "closeReceipt": closeRec, "openReceipt": openRec})
+		hasOwner := h.hasAnyOwnerAuth(ctx)
+		sessHash := tokenHash(token)
+		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", id)
+
+		// Leg 2 continuation (open leg after close leg already executed and returned 202 nextStepUp).
+		if openPrep, ok := h.store.lookupHLPrepared(sessHash, id, hlPrepKindReverseOpen, req.PrepareID, presented, ""); ok {
+			execCtx := ctx
+			if openPrep.RequiresStepUp || (hasOwner && presented != "") {
+				if presented == "" {
+					writeHyperliquidStepUpRequired(w, id, openPrep.BindingDigest, openPrep.ID, openPrep.ExpiresAt.Unix())
+					return
+				}
+				var stepOK bool
+				execCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", id, openPrep.BindingDigest)
+				if !stepOK {
+					return
+				}
+			}
+			h.store.consumeHLPrepared(openPrep.ID)
+			openRec, err := h.store.executePreparedHLOrder(execCtx, openPrep)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return
+			}
+			var closeRec trade.LiveExecReceipt
+			if openPrep.CloseReceipt != nil {
+				closeRec = *openPrep.CloseReceipt
+			}
+			writeJSON(w, 200, map[string]any{"reversed": true, "closed": true, "closeReceipt": closeRec, "openReceipt": openRec})
+			return
+		}
+		var closeByIDPrep *hlPreparedAction
+		var closeByIDOK bool
+		if strings.TrimSpace(req.PrepareID) != "" {
+			closeByIDPrep, closeByIDOK = h.store.lookupHLPrepared(sessHash, id, hlPrepKindClose, req.PrepareID, presented, "")
+			if !closeByIDOK {
+				writeError(w, 400, "prepared action missing or expired; prepare again")
+				return
+			}
+		}
+
+		// Leg 1: prepare or confirm reduce-only close of open position.
+		rec, pos, fErr := h.store.findOpenVenuePosition(ctx, id, req.Symbol)
+		if fErr != nil {
+			writeHyperliquidExecError(w, fErr)
+			return
+		}
+		openQty := pos.Quantity
+		if req.Quantity > 0 {
+			openQty = req.Quantity
+		}
+		if math.IsNaN(openQty) || math.IsInf(openQty, 0) || openQty <= 0 {
+			writeError(w, 400, "reverse quantity must be positive")
+			return
+		}
+		wantSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(req.Symbol), "-PERP"), "-perp"), "-USD")
+		closeFP := hlFingerprint(id, "reverse_close", strings.ToUpper(wantSym), strconv.FormatFloat(openQty, 'f', -1, 64))
+		closePrep, ok := closeByIDPrep, closeByIDOK
+		if !ok {
+			closePrep, ok = h.store.lookupHLPrepared(sessHash, id, hlPrepKindClose, req.PrepareID, presented, closeFP)
+		}
+		closeSide := trade.SideSell
+		if strings.EqualFold(pos.Side, "short") || strings.EqualFold(pos.Side, "sell") {
+			closeSide = trade.SideBuy
+		}
+		fallbackPx := pos.MarkPrice
+		if fallbackPx <= 0 {
+			fallbackPx = pos.EntryPrice
+		}
+		baseSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(pos.Symbol), "-PERP"), "-perp"), "-USD")
+		lev := uint32(pos.Leverage)
+		if lev == 0 {
+			lev = 1
+		}
+		effClosePx := fallbackPx
+		if !(h.store.providerFixture && h.store.stage4HyperliquidClient(rec.Network) == nil) {
+			effClosePx = h.store.computeHyperliquidIOCPrice(ctx, rec, baseSym, closeSide == trade.SideBuy, fallbackPx, req.SlippageBps)
+		} else if fm, ok := findHyperliquidMarketMeta(fixtureHyperliquidMarketSnapshot(rec.Network), baseSym); ok {
+			if mp, err := strconv.ParseFloat(fm.MarkPrice, 64); err == nil && mp > 0 {
+				effClosePx = mp
+			}
+		}
+		if effClosePx <= 0 {
+			writeError(w, 400, "unable to determine Hyperliquid reference mark price")
+			return
+		}
+		if !ok {
+			var pErr error
+			closePrep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, id, HyperliquidOrderPrepareRequest{
+				Symbol:      baseSym,
+				Side:        closeSide,
+				Quantity:    pos.Quantity,
+				Price:       effClosePx,
+				OrderType:   "market",
+				Leverage:    lev,
+				MarginMode:  strings.ToLower(strings.TrimSpace(pos.MarginMode)),
+				ReduceOnly:  true,
+				TimeInForce: "Ioc",
+			}, hlPrepKindClose, 0, hasOwner, nil)
+			if pErr != nil {
+				writeHyperliquidExecError(w, pErr)
+				return
+			}
+			closePrep.RequestFingerprint = closeFP
+			h.store.storeHLPrepared(closePrep)
+		}
+		if req.Prepare {
+			writeJSON(w, 200, map[string]any{
+				"prepareId":      closePrep.ID,
+				"bindingDigest":  closePrep.BindingDigest,
+				"requiresStepUp": closePrep.RequiresStepUp,
+				"expiresAt":      closePrep.ExpiresAt.Unix(),
+				"preview":        closePrep.Preview,
+				"intent":         closePrep.OrderIntent,
+			})
+			return
+		}
+		closeCtx := ctx
+		if closePrep.RequiresStepUp || (hasOwner && presented != "") {
+			if presented == "" {
+				writeHyperliquidStepUpRequired(w, id, closePrep.BindingDigest, closePrep.ID, closePrep.ExpiresAt.Unix())
+				return
+			}
+			var stepOK bool
+			closeCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", id, closePrep.BindingDigest)
+			if !stepOK {
+				return
+			}
+		}
+		h.store.consumeHLPrepared(closePrep.ID)
+		closeRec, err := h.store.executePreparedHLOrder(closeCtx, closePrep)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return
+		}
+
+		// Prepare Leg 2: opposite-direction IOC open (fresh monotonic nonce after leg 1).
+		effOpenPx := effClosePx
+		openPrep, _, err := h.store.prepareHLOrderAction(ctx, sessHash, id, HyperliquidOrderPrepareRequest{
+			Symbol:      baseSym,
+			Side:        closeSide,
+			Quantity:    openQty,
+			Price:       effOpenPx,
+			OrderType:   "market",
+			Leverage:    lev,
+			MarginMode:  strings.ToLower(strings.TrimSpace(pos.MarginMode)),
+			ReduceOnly:  false,
+			TimeInForce: "Ioc",
+		}, hlPrepKindReverseOpen, 0, hasOwner, &closeRec)
+		if err != nil {
+			writeError(w, 400, fmt.Sprintf("position closed (%s), but open leg failed: %v", closeRec.VenueOrderID, err))
+			return
+		}
+		if !openPrep.RequiresStepUp {
+			openRec, oErr := h.store.executePreparedHLOrder(ctx, openPrep)
+			if oErr != nil {
+				writeError(w, 400, fmt.Sprintf("position closed (%s), but open leg failed: %v", closeRec.VenueOrderID, oErr))
+				return
+			}
+			writeJSON(w, 200, map[string]any{"reversed": true, "closed": true, "closeReceipt": closeRec, "openReceipt": openRec})
+			return
+		}
+		h.store.storeHLPrepared(openPrep)
+		writeJSON(w, 202, map[string]any{
+			"reversed":     false,
+			"closed":       true,
+			"closeReceipt": closeRec,
+			"nextStepUp": map[string]any{
+				"action":        "hyperliquid-sign",
+				"walletId":      id,
+				"bindingDigest": openPrep.BindingDigest,
+				"prepareId":     openPrep.ID,
+				"expiresAt":     openPrep.ExpiresAt.Unix(),
+			},
+		})
 	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/positions"):
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -2244,6 +2656,96 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, map[string]any{"periods": periods, "count": len(periods)})
+	case strings.HasPrefix(rel, "venues/") && strings.Contains(rel, "/orders/") && strings.HasSuffix(rel, "/modify"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		rest := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/modify")
+		parts := strings.Split(rest, "/orders/")
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" || strings.Contains(parts[0], "/") || strings.Contains(parts[1], "/") {
+			writeError(w, 400, "invalid modify route")
+			return
+		}
+		acctID := parts[0]
+		oid, oidErr := strconv.ParseUint(strings.TrimSpace(parts[1]), 10, 64)
+		if oidErr != nil || oid == 0 {
+			writeError(w, 400, "valid numeric Hyperliquid orderId required")
+			return
+		}
+		var req HyperliquidModifyOrderRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, acctID); gErr != nil {
+			writeHyperliquidExecError(w, gErr)
+			return
+		}
+		hasOwner := h.hasAnyOwnerAuth(ctx)
+		sessHash := tokenHash(token)
+		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", acctID)
+		prepReq := HyperliquidOrderPrepareRequest{
+			Symbol:          req.Symbol,
+			Side:            req.Side,
+			Quantity:        req.Size,
+			Price:           req.Price,
+			OrderType:       "limit",
+			Leverage:        req.Leverage,
+			ReduceOnly:      req.ReduceOnly,
+			TimeInForce:     req.TimeInForce,
+			TriggerPrice:    req.TriggerPrice,
+			TriggerIsMarket: req.TriggerIsMarket,
+			TPSL:            req.TPSL,
+			ClientOrderID:   req.ClientOrderID,
+		}
+		wantFP := hlOrderRequestFingerprint(acctID, hlPrepKindModify, oid, prepReq)
+		prep, ok := h.store.lookupHLPrepared(sessHash, acctID, hlPrepKindModify, req.PrepareID, presented, wantFP)
+		if !ok {
+			if strings.TrimSpace(req.PrepareID) != "" {
+				writeError(w, 400, "prepared action missing or expired; prepare again")
+				return
+			}
+			var pErr error
+			prep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, acctID, prepReq, hlPrepKindModify, oid, hasOwner, nil)
+			if pErr != nil {
+				writeHyperliquidExecError(w, pErr)
+				return
+			}
+			h.store.storeHLPrepared(prep)
+		}
+		if req.Prepare {
+			writeJSON(w, 200, map[string]any{
+				"prepareId":      prep.ID,
+				"bindingDigest":  prep.BindingDigest,
+				"requiresStepUp": prep.RequiresStepUp,
+				"expiresAt":      prep.ExpiresAt.Unix(),
+				"preview":        prep.Preview,
+				"intent":         prep.ModifyIntent,
+			})
+			return
+		}
+		execCtx := ctx
+		if prep.RequiresStepUp || (hasOwner && presented != "") {
+			if presented == "" {
+				writeHyperliquidStepUpRequired(w, acctID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+				return
+			}
+			var stepOK bool
+			execCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", acctID, prep.BindingDigest)
+			if !stepOK {
+				return
+			}
+		}
+		h.store.consumeHLPrepared(prep.ID)
+		res, err := h.store.executePreparedHLModify(execCtx, prep)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"modified": true, "orderId": parts[1], "result": res})
 	case strings.HasPrefix(rel, "venues/") && strings.Contains(rel, "/orders/") && strings.HasSuffix(rel, "/cancel"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

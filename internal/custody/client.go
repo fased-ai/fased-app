@@ -847,6 +847,14 @@ func (c *SocketClient) SignHyperliquidOrder(ctx context.Context, accountID strin
 	return out, err
 }
 
+func (c *SocketClient) SignHyperliquidModify(ctx context.Context, accountID string, intent venuecrypto.HyperliquidModifyIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
+	var out venuecrypto.HyperliquidSignedAction
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-modify", map[string]any{
+		"intent": intent, "policy": policy,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) SignHyperliquidCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
 	var out venuecrypto.HyperliquidSignedAction
 	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{

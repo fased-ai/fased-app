@@ -326,23 +326,82 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 				return
 			}
 			req.Mode = trade.ModeManual
-			stepTarget := "trade:" + norm.Venue
-			if strings.HasPrefix(norm.AccountID, "@wallet:") || strings.HasPrefix(norm.AccountID, "wallet:") {
-				stepTarget = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@wallet:"), "wallet:")
-			}
-			var ok bool
-			orderCtx, ok = h.requireStepUpCtx(w, r, token, "execute", stepTarget)
-			if !ok {
-				return
+			if strings.EqualFold(norm.Venue, marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(norm.AccountID), "venue:") {
+				if vRec, _, ok := h.store.resolveHyperliquidCustodyV2Account(ctx, norm.AccountID); ok && vRec != nil {
+					if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, vRec.ID); gErr != nil {
+						writeHyperliquidExecError(w, gErr)
+						return
+					}
+					hasOwner := h.hasAnyOwnerAuth(ctx)
+					sessHash := tokenHash(token)
+					presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", vRec.ID)
+					prepReq := HyperliquidOrderPrepareRequest{
+						Symbol:          norm.Symbol,
+						Side:            norm.Side,
+						Quantity:        norm.Quantity,
+						Price:           norm.EntryPrice,
+						OrderType:       norm.Strategy,
+						Strategy:        norm.Strategy,
+						Leverage:        norm.Leverage,
+						MarginMode:      norm.MarginMode,
+						ReduceOnly:      norm.ReduceOnly,
+						TimeInForce:     norm.TimeInForce,
+						TriggerPrice:    norm.TriggerPrice,
+						TriggerIsMarket: norm.TriggerIsMarket,
+						TPSL:            norm.TPSL,
+						Grouping:        norm.Grouping,
+					}
+					wantFP := hlOrderRequestFingerprint(vRec.ID, hlPrepKindOrder, 0, prepReq)
+					prep, pOK := h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindOrder, norm.PrepareID, presented, wantFP)
+					if !pOK {
+						if strings.TrimSpace(norm.PrepareID) != "" {
+							writeError(w, 400, "prepared action missing or expired; prepare again")
+							return
+						}
+						var pErr error
+						prep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, vRec.ID, prepReq, hlPrepKindOrder, 0, hasOwner, nil)
+						if pErr != nil {
+							writeHyperliquidExecError(w, pErr)
+							return
+						}
+						h.store.storeHLPrepared(prep)
+					}
+					if prep.RequiresStepUp || (hasOwner && presented != "") {
+						if presented == "" {
+							writeHyperliquidStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+							return
+						}
+						var stepOK bool
+						orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", vRec.ID, prep.BindingDigest)
+						if !stepOK {
+							return
+						}
+					}
+					h.store.consumeHLPrepared(prep.ID)
+					orderCtx = withPreparedHLOrder(orderCtx, prep)
+				} else {
+					stepTarget := "trade:" + norm.Venue
+					var ok bool
+					orderCtx, ok = h.requireStepUpCtx(w, r, token, "execute", stepTarget)
+					if !ok {
+						return
+					}
+				}
+			} else {
+				stepTarget := "trade:" + norm.Venue
+				if strings.HasPrefix(norm.AccountID, "@wallet:") || strings.HasPrefix(norm.AccountID, "wallet:") {
+					stepTarget = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@wallet:"), "wallet:")
+				}
+				var ok bool
+				orderCtx, ok = h.requireStepUpCtx(w, r, token, "execute", stepTarget)
+				if !ok {
+					return
+				}
 			}
 		}
 		plan, err := svc.SubmitOrder(orderCtx, req)
 		if err != nil {
-			if errors.Is(err, trade.ErrKillSwitchActive) || errors.Is(err, trade.ErrRiskRejected) {
-				writeError(w, 403, err.Error())
-				return
-			}
-			writeError(w, 400, err.Error())
+			writeHyperliquidExecError(w, err)
 			return
 		}
 		writeJSON(w, 200, plan)

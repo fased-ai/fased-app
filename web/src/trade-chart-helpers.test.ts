@@ -11,7 +11,11 @@ import {
 } from "./market-data";
 import {
   closeHyperliquidPosition,
+  confirmHyperliquidOrder,
+  modifyHyperliquidOrder,
+  prepareHyperliquidOrder,
   reverseHyperliquidPosition,
+  updateHyperliquidLeverage,
   type CoreRequestOnly,
 } from "./wallets";
 
@@ -138,6 +142,89 @@ describe("trade chart helpers and Phase 1B client contracts", () => {
       { symbol: "ETH", slippageBps: 150 },
       undefined,
       { "X-Fased-Step-Up": "step-tok-3" },
+    );
+
+    await updateHyperliquidLeverage(
+      mockCore,
+      "hl-1",
+      {
+        symbol: "BTC",
+        leverage: 5,
+        marginMode: "isolated",
+        prepareId: "hlp_1",
+      },
+      "step-tok-4",
+    );
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      "wallets/venues/hl-1/leverage",
+      "POST",
+      {
+        symbol: "BTC",
+        leverage: 5,
+        marginMode: "isolated",
+        prepareId: "hlp_1",
+      },
+      undefined,
+      { "X-Fased-Step-Up": "step-tok-4" },
+    );
+
+    await prepareHyperliquidOrder(mockCore, "hl-1", {
+      symbol: "HYPE/USDC",
+      side: "buy",
+      quantity: 2,
+      price: 26.4,
+      orderType: "limit",
+      leverage: 1,
+    });
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      "wallets/venues/hl-1/orders/prepare",
+      "POST",
+      {
+        symbol: "HYPE/USDC",
+        side: "buy",
+        quantity: 2,
+        price: 26.4,
+        orderType: "limit",
+        leverage: 1,
+      },
+    );
+
+    await confirmHyperliquidOrder(mockCore, "hl-1", "hlp_ord_1", "step-tok-5");
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      "wallets/venues/hl-1/orders/confirm",
+      "POST",
+      { prepareId: "hlp_ord_1" },
+      undefined,
+      { "X-Fased-Step-Up": "step-tok-5" },
+    );
+
+    await modifyHyperliquidOrder(
+      mockCore,
+      "hl-1",
+      "88001",
+      {
+        symbol: "BTC",
+        side: "buy",
+        price: 95100,
+        size: 0.02,
+        leverage: 4,
+        prepareId: "hlp_mod_1",
+      },
+      "step-tok-6",
+    );
+    expect(reqSpy).toHaveBeenLastCalledWith(
+      "wallets/venues/hl-1/orders/88001/modify",
+      "POST",
+      {
+        symbol: "BTC",
+        side: "buy",
+        price: 95100,
+        size: 0.02,
+        leverage: 4,
+        prepareId: "hlp_mod_1",
+      },
+      undefined,
+      { "X-Fased-Step-Up": "step-tok-6" },
     );
   });
 });

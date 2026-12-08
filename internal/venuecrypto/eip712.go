@@ -211,9 +211,7 @@ func encodeHyperliquidMsgpack(kvs []msgpackKV) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// EncodeHyperliquidOrderAction serializes a single limit order action in canonical
-// Hyperliquid L1 msgpack key order.
-func EncodeHyperliquidOrderAction(intent HyperliquidOrderIntent) ([]byte, error) {
+func buildHyperliquidOrderWireKV(intent HyperliquidOrderIntent) ([]msgpackKV, error) {
 	pxNorm, err := NormalizeHyperliquidDecimal(intent.LimitPrice)
 	if err != nil {
 		return nil, err
@@ -222,8 +220,32 @@ func EncodeHyperliquidOrderAction(intent HyperliquidOrderIntent) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	if intent.TimeInForce != "Gtc" && intent.TimeInForce != "Ioc" && intent.TimeInForce != "Alo" {
-		return nil, errors.New("unsupported timeInForce")
+	var typeKV []msgpackKV
+	if intent.Trigger != nil {
+		tpsl := strings.ToLower(strings.TrimSpace(intent.Trigger.TPSL))
+		if tpsl != "tp" && tpsl != "sl" {
+			return nil, errors.New("unsupported trigger tpsl (expected tp or sl)")
+		}
+		trigNorm, tErr := NormalizeHyperliquidDecimal(intent.Trigger.TriggerPrice)
+		if tErr != nil {
+			return nil, tErr
+		}
+		typeKV = []msgpackKV{
+			{Key: "trigger", Val: []msgpackKV{
+				{Key: "isMarket", Val: intent.Trigger.IsMarket},
+				{Key: "triggerPx", Val: trigNorm},
+				{Key: "tpsl", Val: tpsl},
+			}},
+		}
+	} else {
+		if intent.TimeInForce != "Gtc" && intent.TimeInForce != "Ioc" && intent.TimeInForce != "Alo" {
+			return nil, errors.New("unsupported timeInForce")
+		}
+		typeKV = []msgpackKV{
+			{Key: "limit", Val: []msgpackKV{
+				{Key: "tif", Val: intent.TimeInForce},
+			}},
+		}
 	}
 	orderKV := []msgpackKV{
 		{Key: "a", Val: intent.AssetIndex},
@@ -231,18 +253,27 @@ func EncodeHyperliquidOrderAction(intent HyperliquidOrderIntent) ([]byte, error)
 		{Key: "p", Val: pxNorm},
 		{Key: "s", Val: szNorm},
 		{Key: "r", Val: intent.ReduceOnly},
-		{Key: "t", Val: []msgpackKV{
-			{Key: "limit", Val: []msgpackKV{
-				{Key: "tif", Val: intent.TimeInForce},
-			}},
-		}},
+		{Key: "t", Val: typeKV},
 	}
 	if intent.ClientOrderID != "" {
 		orderKV = append(orderKV, msgpackKV{Key: "c", Val: strings.ToLower(intent.ClientOrderID)})
 	}
+	return orderKV, nil
+}
+
+// EncodeHyperliquidOrderAction serializes a single limit or trigger order action in canonical
+// Hyperliquid L1 msgpack key order.
+func EncodeHyperliquidOrderAction(intent HyperliquidOrderIntent) ([]byte, error) {
+	orderKV, err := buildHyperliquidOrderWireKV(intent)
+	if err != nil {
+		return nil, err
+	}
 	grouping := intent.Grouping
 	if grouping == "" {
 		grouping = "na"
+	}
+	if grouping != "na" && grouping != "normalTpsl" && grouping != "positionTpsl" {
+		return nil, errors.New("unsupported Hyperliquid grouping")
 	}
 	actionKV := []msgpackKV{
 		{Key: "type", Val: "order"},
@@ -268,11 +299,31 @@ func EncodeHyperliquidOrderAction(intent HyperliquidOrderIntent) ([]byte, error)
 	return encodeHyperliquidMsgpack(actionKV)
 }
 
+// EncodeHyperliquidModifyAction serializes a native modify-by-oid L1 action in canonical
+// Hyperliquid msgpack key order (type, oid, order).
+func EncodeHyperliquidModifyAction(intent HyperliquidModifyIntent) ([]byte, error) {
+	if intent.OrderID == 0 {
+		return nil, errors.New("modify requires non-zero orderId")
+	}
+	if strings.TrimSpace(intent.Order.BuilderAddress) != "" || intent.Order.BuilderFeeTenthsBps > 0 {
+		return nil, errors.New("modify action cannot include builder fee fields")
+	}
+	orderKV, err := buildHyperliquidOrderWireKV(intent.Order)
+	if err != nil {
+		return nil, err
+	}
+	return encodeHyperliquidMsgpack([]msgpackKV{
+		{Key: "type", Val: "modify"},
+		{Key: "oid", Val: intent.OrderID},
+		{Key: "order", Val: orderKV},
+	})
+}
+
 // EncodeHyperliquidUpdateLeverageAction serializes an updateLeverage L1 action
 // in canonical Hyperliquid msgpack key order (type, asset, isCross, leverage).
 func EncodeHyperliquidUpdateLeverageAction(intent HyperliquidUpdateLeverageIntent) ([]byte, error) {
-	if intent.AssetIndex > 10000 || intent.Leverage == 0 {
-		return nil, errors.New("updateLeverage requires valid asset index and non-zero leverage")
+	if intent.AssetIndex >= HyperliquidSpotAssetIndexOffset || intent.Leverage == 0 {
+		return nil, errors.New("updateLeverage requires valid perp asset index and non-zero leverage")
 	}
 	return encodeHyperliquidMsgpack([]msgpackKV{
 		{Key: "type", Val: "updateLeverage"},

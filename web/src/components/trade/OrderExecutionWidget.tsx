@@ -142,6 +142,7 @@ export function OrderExecutionWidget({
   onQuoteJupiterSwap,
   onExecuteJupiterSwap,
   onCreateSolanaTrigger,
+  onUpdateHyperliquidLeverage,
 }: {
   venue: string;
   symbol: string;
@@ -173,6 +174,11 @@ export function OrderExecutionWidget({
   onCreateSolanaTrigger?: (
     req: CreateSolanaTriggerRequest,
   ) => Promise<void> | void;
+  onUpdateHyperliquidLeverage?: (req: {
+    symbol: string;
+    leverage: number;
+    marginMode: "isolated" | "cross";
+  }) => Promise<void> | void;
 }) {
   const { t } = useUI();
   const [accountId, setAccountId] = useState(selectedAccountId || "paper");
@@ -299,7 +305,6 @@ export function OrderExecutionWidget({
     normVenue === "hyperliquid";
   const isLiveVenue =
     !isSolanaWallet && execMode === "live" && normVenue === "hyperliquid";
-  const spotLiveBlocked = isLiveVenue && isHlSpot;
 
   useEffect(() => {
     if (onlyIsolated && marginMode !== "isolated") {
@@ -396,7 +401,10 @@ export function OrderExecutionWidget({
     if (isLiveVenue) {
       req.timeInForce = strategy === "market" ? "Ioc" : timeInForce;
     }
-    if (isPerpVenue) {
+    if (isHlSpot && isLiveVenue) {
+      req.leverage = 1;
+      req.reduceOnly = false;
+    } else if (isPerpVenue) {
       const lev = Number.parseInt(leverage, 10);
       if (Number.isFinite(lev) && lev > 0) req.leverage = lev;
       req.marginMode = marginMode;
@@ -828,14 +836,37 @@ export function OrderExecutionWidget({
                   {isPerpVenue && (
                     <label>
                       <span>{t("Leverage")}</span>
-                      <input
-                        aria-label={t("Leverage")}
-                        type="number"
-                        min="1"
-                        max={effectiveMaxLeverage}
-                        value={leverage}
-                        onChange={(e) => setLeverage(e.target.value)}
-                      />
+                      <div className="wt-chip-group">
+                        <input
+                          aria-label={t("Leverage")}
+                          type="number"
+                          min="1"
+                          max={effectiveMaxLeverage}
+                          value={leverage}
+                          onChange={(e) => setLeverage(e.target.value)}
+                        />
+                        {onUpdateHyperliquidLeverage && (
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            data-testid="trade-apply-leverage-btn"
+                            disabled={busy}
+                            onClick={() => {
+                              const lev = Number.parseInt(leverage, 10);
+                              if (!Number.isFinite(lev) || lev < 1) return;
+                              void onUpdateHyperliquidLeverage({
+                                symbol,
+                                leverage: Math.min(lev, effectiveMaxLeverage),
+                                marginMode: onlyIsolated
+                                  ? "isolated"
+                                  : marginMode,
+                              });
+                            }}
+                          >
+                            {t("Apply")}
+                          </button>
+                        )}
+                      </div>
                     </label>
                   )}
                   <label>
@@ -921,11 +952,6 @@ export function OrderExecutionWidget({
       </div>
 
       <div className="trd-composer-foot">
-        {spotLiveBlocked && (
-          <p className="subtle">
-            {t("Spot signing coming next; use Paper mode")}
-          </p>
-        )}
         {error && <p className="trade-pane-error">{error}</p>}
         {notice && <p className="wt-notice-ok">{notice}</p>}
         {!isSolanaWallet && (
@@ -934,7 +960,6 @@ export function OrderExecutionWidget({
             className="wt-btn-rose"
             disabled={
               busy ||
-              spotLiveBlocked ||
               Boolean(trade?.killSwitchActive) ||
               Boolean(selectedVenueAccount?.policy.frozen)
             }

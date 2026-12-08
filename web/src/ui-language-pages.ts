@@ -7442,4 +7442,28 @@ export const pageCopy = {
     "API 키 입력",
   ],
   "Clear Key": ["Очистить ключ", "Borrar clave", "清除密钥", "키 지우기"],
+  "Leverage updated": [
+    "Плечо обновлено",
+    "Apalancamiento actualizado",
+    "杠杆已更新",
+    "레버리지가 업데이트됨",
+  ],
+  "Leverage update failed": [
+    "Не удалось обновить плечо",
+    "Error al actualizar apalancamiento",
+    "杠杆更新失败",
+    "레버리지 업데이트 실패",
+  ],
+  "Order modified": [
+    "Ордер изменён",
+    "Orden modificada",
+    "订单已修改",
+    "주문이 수정됨",
+  ],
+  "Confirm opposite leg": [
+    "Подтвердить обратную позицию",
+    "Confirmar posición opuesta",
+    "确认反向开仓",
+    "반대 포지션 확인",
+  ],
 } satisfies Record<string, [string, string, string, string]>;
