@@ -47,11 +47,7 @@ export function SolanaRpcPicker({
               customUrl: url,
             });
           }}
-          placeholder={
-            isPublic
-              ? `${t("Public RPC")} (${state.cluster === "devnet" ? "devnet" : "mainnet"})`
-              : "https://..."
-          }
+          placeholder={isPublic ? t("Public RPC") : "https://..."}
           required={required && !isPublic}
         />
       </label>

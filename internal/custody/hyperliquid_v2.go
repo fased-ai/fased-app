@@ -272,6 +272,107 @@ ON CONFLICT(account_id) DO UPDATE SET
 	return s.getHyperliquidKeyLocked(ctx, acctID)
 }
 
+// HyperliquidKeyPolicyUpdateRequest updates signer-side guardrails for a registered Hyperliquid API key.
+type HyperliquidKeyPolicyUpdateRequest struct {
+	MaxNotionalMicroUSD      uint64            `json:"maxNotionalMicroUsd"`
+	MaxDailyNotionalMicroUSD uint64            `json:"maxDailyNotionalMicroUsd"`
+	MaxLeverage              uint32            `json:"maxLeverage"`
+	AllowedAssets            []string          `json:"allowedAssets,omitempty"`
+	MaxPriceBpsDeviation     uint32            `json:"maxPriceBpsDeviation,omitempty"`
+	AutoApproveMaxMicroUSD   uint64            `json:"autoApproveMaxMicroUsd"`
+	AllowedAssetIndices      map[string]uint32 `json:"allowedAssetIndices,omitempty"`
+	Frozen                   bool              `json:"frozen,omitempty"`
+}
+
+// UpdateHyperliquidAgentKeyPolicy atomically updates signer-enforced limits for an existing Hyperliquid API key.
+func (s *Service) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID string, req HyperliquidKeyPolicyUpdateRequest) (HyperliquidKeyPublic, error) {
+	acctID, err := validateHyperliquidAccountID(accountID)
+	if err != nil {
+		return HyperliquidKeyPublic{}, err
+	}
+	maxLev := req.MaxLeverage
+	if maxLev == 0 {
+		maxLev = 5
+	}
+	if maxLev > venuecrypto.HyperliquidMaxHardLeverage {
+		maxLev = venuecrypto.HyperliquidMaxHardLeverage
+	}
+	maxNotional := req.MaxNotionalMicroUSD
+	if maxNotional == 0 {
+		maxNotional = defaultHyperliquidMaxNotionalMicroUSD
+	}
+	if maxNotional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
+		maxNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+	}
+	maxDailyNotional := req.MaxDailyNotionalMicroUSD
+	if maxDailyNotional == 0 {
+		if maxNotional <= venuecrypto.HyperliquidMaxHardNotionalMicroUSD/5 {
+			maxDailyNotional = maxNotional * 5
+		} else {
+			maxDailyNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+		}
+	}
+	if maxDailyNotional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
+		maxDailyNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+	}
+	maxPriceBps := req.MaxPriceBpsDeviation
+	if maxPriceBps == 0 {
+		maxPriceBps = defaultHyperliquidMaxPriceBpsDeviation
+	}
+	if maxPriceBps > maxAllowedHyperliquidPriceBpsDeviation {
+		maxPriceBps = maxAllowedHyperliquidPriceBpsDeviation
+	}
+	autoApprove := req.AutoApproveMaxMicroUSD
+	if autoApprove > maxNotional {
+		autoApprove = maxNotional
+	}
+	if req.Frozen {
+		autoApprove = 0
+	}
+	allowedAssets := normalizeHyperliquidAllowedAssets(req.AllowedAssets)
+	if allowedAssets == nil {
+		allowedAssets = []string{}
+	}
+	allowedAssetsJSON, _ := json.Marshal(allowedAssets)
+	allowedIndices := normalizeHyperliquidAssetIndices(req.AllowedAssetIndices)
+	if allowedIndices == nil {
+		allowedIndices = map[string]uint32{}
+	}
+	allowedIndicesJSON, _ := json.Marshal(allowedIndices)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return HyperliquidKeyPublic{}, errors.New("custody store closed")
+	}
+	if _, err := s.getHyperliquidKeyLocked(ctx, acctID); err != nil {
+		return HyperliquidKeyPublic{}, err
+	}
+	nowSec := s.now().UTC().Unix()
+	if _, err := s.db.ExecContext(ctx, `
+UPDATE hyperliquid_keys SET
+	max_notional_micro_usd = ?,
+	max_daily_notional_micro_usd = ?,
+	max_leverage = ?,
+	allowed_assets_json = ?,
+	max_price_bps_deviation = ?,
+	auto_approve_max_micro_usd = ?,
+	allowed_asset_indices_json = ?,
+	updated_at = ?
+WHERE account_id = ?`,
+		int64(maxNotional), int64(maxDailyNotional), int64(maxLev), string(allowedAssetsJSON),
+		int64(maxPriceBps), int64(autoApprove), string(allowedIndicesJSON), nowSec, acctID,
+	); err != nil {
+		return HyperliquidKeyPublic{}, err
+	}
+	if err := s.appendAuditLocked(ctx, "hl:"+acctID, "hyperliquid_key_policy_updated", "owner",
+		fmt.Sprintf("Updated Hyperliquid key policy (maxNotional=%d, maxDaily=%d, maxLev=%dx, autoApprove=%d, frozen=%v)",
+			maxNotional, maxDailyNotional, maxLev, autoApprove, req.Frozen), ""); err != nil {
+		return HyperliquidKeyPublic{}, err
+	}
+	return s.getHyperliquidKeyLocked(ctx, acctID)
+}
+
 func normalizeHyperliquidAssetIndices(raw map[string]uint32) map[string]uint32 {
 	if len(raw) == 0 {
 		return nil

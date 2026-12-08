@@ -174,6 +174,29 @@ func TestSprint6BHDRootsAndHyperliquidCustodyV2OverIPC(t *testing.T) {
 		t.Fatalf("expected mainnet Hyperliquid fail-closed lock, got %v", err)
 	}
 
+	// UpdateHyperliquidAgentKeyPolicy syncs tightened limits & Frozen zeroes AutoApproveMaxMicroUSD.
+	updatedPol, err := cli.UpdateHyperliquidAgentKeyPolicy(ctx, "ven_hl_testnet", HyperliquidKeyPolicyUpdateRequest{
+		MaxNotionalMicroUSD:      300_000_000,
+		MaxDailyNotionalMicroUSD: 1_500_000_000,
+		MaxLeverage:              8,
+		AllowedAssets:            []string{"BTC", "SOL"},
+		AutoApproveMaxMicroUSD:   200_000_000,
+		Frozen:                   false,
+	})
+	if err != nil || updatedPol.MaxLeverage != 8 || updatedPol.MaxNotionalMicroUSD != 300_000_000 || updatedPol.AutoApproveMaxMicroUSD != 200_000_000 {
+		t.Fatalf("UpdateHyperliquidAgentKeyPolicy: got %+v err=%v", updatedPol, err)
+	}
+	frozenPol, err := cli.UpdateHyperliquidAgentKeyPolicy(ctx, "ven_hl_testnet", HyperliquidKeyPolicyUpdateRequest{
+		MaxNotionalMicroUSD:      300_000_000,
+		MaxDailyNotionalMicroUSD: 1_500_000_000,
+		MaxLeverage:              8,
+		AutoApproveMaxMicroUSD:   200_000_000,
+		Frozen:                   true,
+	})
+	if err != nil || frozenPol.AutoApproveMaxMicroUSD != 0 {
+		t.Fatalf("expected Frozen=true to zero AutoApproveMaxMicroUSD, got %+v err=%v", frozenPol, err)
+	}
+
 	// Delete removes the sealed key cleanly.
 	deleted, err := cli.DeleteHyperliquidAgentKey(ctx, "ven_hl_testnet")
 	if err != nil || !deleted {

@@ -10,10 +10,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
-	"github.com/fased-ai/fased-app/internal/kalshi"
-	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/polymarket"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -29,9 +26,6 @@ type TestnetExecutionConfig struct {
 	SolanaMainnetRPC   string
 	SolanaRoundTripper http.RoundTripper
 	HyperliquidClient  *hyperliquid.Client
-	PolymarketClient   *polymarket.Client
-	KalshiClient       *kalshi.Client
-	LighterClient      *lighter.Client
 }
 
 // ExecutionStatusView describes live Stage 4 execution readiness without leaking credentials.
@@ -51,13 +45,6 @@ type ExecutionStatusView struct {
 	SolanaMainnetHost       string `json:"solanaMainnetHost,omitempty"`
 	HyperliquidTestnet      bool   `json:"hyperliquidTestnet"`
 	HyperliquidMainnet      bool   `json:"hyperliquidMainnet,omitempty"`
-	PolymarketTestnetReady  bool   `json:"polymarketTestnetReady"`
-	PolymarketSignerAddress string `json:"polymarketSignerAddress,omitempty"`
-	KalshiDemoReady         bool   `json:"kalshiDemoReady"`
-	KalshiKeyConfigured     bool   `json:"kalshiKeyConfigured"`
-	KalshiKeyID             string `json:"kalshiKeyId,omitempty"`
-	LighterTestnetReady     bool   `json:"lighterTestnetReady"`
-	LighterPublicKey        string `json:"lighterPublicKey,omitempty"`
 	AgentVaultID            string `json:"agentVaultId,omitempty"`
 	SignerTestnetActive     bool   `json:"signerTestnetActive"`
 	SignerPublicKey         string `json:"signerPublicKey,omitempty"`
@@ -113,9 +100,6 @@ type stage4Runtime struct {
 	mainnetExecutor   *onchain.DevnetExecutor
 	mainnetHost       string
 	hyperliquidClient *hyperliquid.Client
-	polymarketClient  *polymarket.Client
-	kalshiClient      *kalshi.Client
-	lighterClient     *lighter.Client
 }
 
 var (
@@ -185,21 +169,9 @@ func (s *Store) clearStage4Runtime() {
 	if rt != nil {
 		rt.mu.Lock()
 		hl := rt.hyperliquidClient
-		pm := rt.polymarketClient
-		kl := rt.kalshiClient
-		lt := rt.lighterClient
 		rt.mu.Unlock()
 		if hl != nil {
 			hl.CloseIdleConnections()
-		}
-		if pm != nil {
-			pm.CloseIdleConnections()
-		}
-		if kl != nil {
-			kl.CloseIdleConnections()
-		}
-		if lt != nil {
-			lt.CloseIdleConnections()
 		}
 	}
 }
@@ -241,10 +213,6 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 			return err
 		}
 	}
-	pmClient := cfg.PolymarketClient
-	kClient := cfg.KalshiClient
-	lClient := cfg.LighterClient
-
 	stage4RuntimeMu.Lock()
 	stage4Runtimes[s] = &stage4Runtime{
 		profile:           venuecrypto.ExecutionProfileTestnet,
@@ -252,9 +220,6 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 		devnetExecutor:    devnetExec,
 		devnetHost:        devnetHost,
 		hyperliquidClient: hlClient,
-		polymarketClient:  pmClient,
-		kalshiClient:      kClient,
-		lighterClient:     lClient,
 	}
 	stage4RuntimeMu.Unlock()
 	return nil
@@ -346,7 +311,7 @@ func (s *Store) custodyHyperliquidReady(ctx context.Context, network string) boo
 func (s *Store) executionStatus(ctx context.Context) ExecutionStatusView {
 	view := ExecutionStatusView{
 		Profile:       venuecrypto.ExecutionProfileOff,
-		MainnetLocked: !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled && !venuecrypto.PolymarketActivationEnabled && !venuecrypto.KalshiActivationEnabled && !venuecrypto.LighterActivationEnabled,
+		MainnetLocked: !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled,
 		WENHeld:       !miningActivationEnabled,
 	}
 	rt := s.stage4Runtime()
@@ -433,19 +398,16 @@ func (h *HTTPHandler) signerStatusAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"available":              true,
-		"executionEnabled":       view.FinancialExecution,
-		"profile":                view.Profile,
-		"mainnetLocked":          view.MainnetLocked,
-		"mainnetCapped":          view.MainnetCapped,
-		"wenHeld":                view.WENHeld,
-		"solanaDevnetReady":      view.SolanaDevnetReady,
-		"solanaMainnetReady":     view.SolanaMainnetReady,
-		"hyperliquidTestnet":     view.HyperliquidTestnet,
-		"hyperliquidMainnet":     view.HyperliquidMainnet,
-		"polymarketTestnetReady": view.PolymarketTestnetReady,
-		"kalshiDemoReady":        view.KalshiDemoReady,
-		"lighterTestnetReady":    view.LighterTestnetReady,
+		"available":          true,
+		"executionEnabled":   view.FinancialExecution,
+		"profile":            view.Profile,
+		"mainnetLocked":      view.MainnetLocked,
+		"mainnetCapped":      view.MainnetCapped,
+		"wenHeld":            view.WENHeld,
+		"solanaDevnetReady":  view.SolanaDevnetReady,
+		"solanaMainnetReady": view.SolanaMainnetReady,
+		"hyperliquidTestnet": view.HyperliquidTestnet,
+		"hyperliquidMainnet": view.HyperliquidMainnet,
 	})
 }
 

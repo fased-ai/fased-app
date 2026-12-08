@@ -251,8 +251,7 @@ export function WalletsWorkspace() {
           open: true,
           tab: "create",
           role: preset,
-          cluster:
-            parsedCluster ?? (preset === "mining" ? "devnet" : undefined),
+          cluster: parsedCluster,
           createdWallet: null,
         };
       }

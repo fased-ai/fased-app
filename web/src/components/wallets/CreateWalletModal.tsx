@@ -101,8 +101,7 @@ export function CreateWalletModal({
     initialRole === "watch" ? "mining" : initialRole,
   );
   const [name, setName] = useState("");
-  const defaultCluster: RpcClusterChoice =
-    initialCluster ?? (initialRole === "mining" ? "devnet" : "mainnet-beta");
+  const defaultCluster: RpcClusterChoice = initialCluster ?? "mainnet-beta";
   const [clusterTouched, setClusterTouched] = useState(Boolean(initialCluster));
   const [useCustomCreateRpc, setUseCustomCreateRpc] = useState(!hasGlobalRpc);
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
@@ -399,8 +398,7 @@ export function CreateWalletModal({
                         if (!clusterTouched) {
                           setRpcState((prev) => ({
                             ...prev,
-                            cluster:
-                              card.id === "mining" ? "devnet" : "mainnet-beta",
+                            cluster: "mainnet-beta",
                           }));
                         }
                       }}

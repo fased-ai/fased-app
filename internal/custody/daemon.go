@@ -1026,6 +1026,23 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 		writeSockJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 		return
 	}
+	if len(parts) == 2 && parts[1] == "policy" && r.Method == http.MethodPatch {
+		var req HyperliquidKeyPolicyUpdateRequest
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+			return
+		}
+		pub, err := s.svc.UpdateHyperliquidAgentKeyPolicy(r.Context(), accountID, req)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, pub)
+		return
+	}
 	if len(parts) != 2 || r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusNotFound)
 		return

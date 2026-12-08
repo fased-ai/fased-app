@@ -15,7 +15,6 @@ import {
   defaultRpcState,
   formatEndpointUrl,
   isPublicSolanaRpc,
-  networkLabel,
   resolveRpcUrl,
   type RpcFieldState,
 } from "./wallet-helpers";
@@ -152,7 +151,7 @@ export function GlobalRpcModal({
               {defaultRpc.cluster ? (
                 <div className="wt-review-kv">
                   <span>{t("Network")}</span>
-                  <strong>{networkLabel(defaultRpc.cluster)}</strong>
+                  <strong>{t("Solana")}</strong>
                 </div>
               ) : null}
               {isPublicSolanaRpc(defaultRpc.host) && (

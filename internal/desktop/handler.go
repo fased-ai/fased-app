@@ -1039,9 +1039,9 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/desk/lessons":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/execution/status", "/api/v1/vaults", "/api/v1/execution/polymarket/status", "/api/v1/execution/kalshi/status", "/api/v1/execution/lighter/status":
+	case "/api/v1/execution/status", "/api/v1/vaults":
 		return method == http.MethodGet
-	case "/api/v1/execution/solana-devnet/rehearse", "/api/v1/execution/solana-mainnet/execute", "/api/v1/execution/polymarket/rehearse", "/api/v1/execution/kalshi/rehearse", "/api/v1/execution/lighter/rehearse":
+	case "/api/v1/execution/solana-devnet/rehearse", "/api/v1/execution/solana-mainnet/execute":
 		return method == http.MethodPost
 	case "/api/v1/cex/status", "/api/v1/cex/venues", "/api/v1/equities/status", "/api/v1/equities/quotes", "/api/v1/equities/options":
 		return method == http.MethodGet

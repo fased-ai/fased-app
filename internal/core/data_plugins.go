@@ -144,7 +144,6 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "kraken", Name: "Kraken", Category: PluginCatExchanges, Endpoint: "https://api.kraken.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "coinbase", Name: "Coinbase", Category: PluginCatExchanges, Endpoint: "https://api.exchange.coinbase.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "deribit", Name: "Deribit", Category: PluginCatExchanges, Endpoint: "https://www.deribit.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
-		{ID: "lighter", Name: "Lighter", Category: PluginCatExchanges, Endpoint: "https://mainnet.zklighter.elliott.ai", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "solana", Name: "Solana DEX (Jupiter / Gecko)", Category: PluginCatExchanges, Endpoint: "https://api.geckoterminal.com", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "alpaca", Name: "Alpaca Markets", Category: PluginCatExchanges, Endpoint: "https://data.alpaca.markets", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: true, AllowLocalhost: true, BuiltIn: true},
@@ -1045,8 +1044,6 @@ func pluginIDsForMarketVenue(venue string) []string {
 		return []string{"coinbase"}
 	case marketdata.VenueDeribit:
 		return []string{"deribit"}
-	case marketdata.VenueLighter:
-		return []string{"lighter"}
 	case marketdata.VenueSolana, "jupiter":
 		return []string{"solana"}
 	case marketdata.VenueAlpaca, "equities", "ibkr":

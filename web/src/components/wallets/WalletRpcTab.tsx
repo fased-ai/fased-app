@@ -10,7 +10,6 @@ import {
   clearRpcSecrets,
   defaultRpcState,
   formatEndpointUrl,
-  networkLabel,
   resolveRpcUrl,
   type RpcFieldState,
 } from "./wallet-helpers";
@@ -119,7 +118,7 @@ export function WalletRpcTab({
           {wallet.rpc.cluster ? (
             <div className="wt-hairline-row">
               <span className="wt-wmeta-note">{t("Network")}</span>
-              <strong>{networkLabel(wallet.rpc.cluster)}</strong>
+              <strong>{t("Solana")}</strong>
             </div>
           ) : null}
           {latency ? (

@@ -112,7 +112,7 @@ export function VenueAccountsPanel({
   const [adding, setAdding] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [name, setName] = useState("");
-  const [network, setNetwork] = useState("mainnet");
+  const network = "mainnet";
   const [mainAddress, setMainAddress] = useState("");
   const [agentAddress, setAgentAddress] = useState("");
   const [agentPrivateKey, setAgentPrivateKey] = useState("");
@@ -395,19 +395,33 @@ export function VenueAccountsPanel({
     setBusy(true);
     setError("");
     setNotice("");
-    try {
-      const res = await updateVenueAccountPolicy(core, selected.id, {
-        ...selected.policy,
-        approvalMode,
-        maxOrderUsd: Math.max(1, Number(draftMaxOrder) || 500),
-        maxDailyVolumeUsd: Math.max(1, Number(draftMaxDailyVol) || 2500),
-        maxDailyLossUsd: Math.max(1, Number(draftMaxDailyLoss) || 1000),
-        maxLeverage: Math.max(1, Math.min(50, Number(draftMaxLev) || 5)),
-        allowTasks: draftAllowTasks,
-        allowAgents: draftAllowAgents,
-      });
+    const nextPolicy = {
+      ...selected.policy,
+      approvalMode,
+      maxOrderUsd: Math.max(1, Number(draftMaxOrder) || 500),
+      maxDailyVolumeUsd: Math.max(1, Number(draftMaxDailyVol) || 2500),
+      maxDailyLossUsd: Math.max(1, Number(draftMaxDailyLoss) || 1000),
+      maxLeverage: Math.max(1, Math.min(50, Number(draftMaxLev) || 5)),
+      allowTasks: draftAllowTasks,
+      allowAgents: draftAllowAgents,
+    };
+    const run = async (stepUpToken?: string) => {
+      const res = await updateVenueAccountPolicy(
+        core,
+        selected.id,
+        nextPolicy,
+        undefined,
+        stepUpToken,
+      );
       onChanged(accounts.map((a) => (a.id === selected.id ? res.account : a)));
       setNotice(t("Limits saved"));
+    };
+    try {
+      if (runWithStepUp && selected.custodyV2Managed) {
+        await runWithStepUp("hyperliquid-key", "*", run);
+      } else {
+        await run();
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Could not update policy"),
@@ -420,15 +434,29 @@ export function VenueAccountsPanel({
   async function handleToggleFreeze(acct: VenueAccountPublic) {
     setBusy(true);
     setError("");
-    try {
-      const res = await updateVenueAccountPolicy(core, acct.id, {
-        ...acct.policy,
-        frozen: !acct.policy.frozen,
-      });
+    const nextPolicy = {
+      ...acct.policy,
+      frozen: !acct.policy.frozen,
+    };
+    const run = async (stepUpToken?: string) => {
+      const res = await updateVenueAccountPolicy(
+        core,
+        acct.id,
+        nextPolicy,
+        undefined,
+        stepUpToken,
+      );
       onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
       setNotice(
         res.account.policy.frozen ? t("Wallet frozen") : t("Wallet unfrozen"),
       );
+    };
+    try {
+      if (runWithStepUp && acct.custodyV2Managed) {
+        await runWithStepUp("hyperliquid-key", "*", run);
+      } else {
+        await run();
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Could not update policy"),
@@ -962,7 +990,7 @@ export function VenueAccountsPanel({
                       <span className="f-mono wt-wmeta-note">
                         {acct.mainAddress
                           ? shortAddress(acct.mainAddress, 6, 4)
-                          : acct.network || "mainnet"}
+                          : t("Hyperliquid")}
                       </span>
                       <span className="wt-wmeta-note f-mono">
                         {`${acct.openPositions ?? 0} pos · ${acct.openOrders ?? 0} ord`}
@@ -1091,7 +1119,7 @@ export function VenueAccountsPanel({
                 <div className="wt-whero-top">
                   <div className="wt-whero-id">
                     <h2>{selected.name}</h2>
-                    <span className="f-pill">{`Hyperliquid · ${selected.network || "mainnet"}`}</span>
+                    <span className="f-pill">Hyperliquid</span>
                     <span
                       className={`wt-wstatus-pill is-${selected.policy.frozen ? "danger" : "ok"}`}
                     >
@@ -1735,27 +1763,15 @@ export function VenueAccountsPanel({
             className="wt-form-stack"
             onSubmit={(e) => void handleCreate(e)}
           >
-            <div className="wt-wform-row2">
-              <label className="wt-field">
-                <span>{t("Account name")}</span>
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Hyperliquid Perps"
-                  required
-                />
-              </label>
-              <label className="wt-field">
-                <span>{t("Network")}</span>
-                <select
-                  value={network}
-                  onChange={(e) => setNetwork(e.target.value)}
-                >
-                  <option value="mainnet">Mainnet</option>
-                  <option value="testnet">Testnet</option>
-                </select>
-              </label>
-            </div>
+            <label className="wt-field">
+              <span>{t("Account name")}</span>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Hyperliquid Perps"
+                required
+              />
+            </label>
             <div className="wt-wform-row2">
               <label className="wt-field">
                 <span>{t("Main 0x address")}</span>
