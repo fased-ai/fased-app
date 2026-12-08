@@ -170,16 +170,14 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(page.getByTestId("trade-qty-unit-toggle")).toContainText("USDC");
   await page.getByTestId("trade-qty-unit-toggle").click();
   await expect(page.getByTestId("trade-leverage-slider")).toBeVisible();
-  await tile1
-    .getByRole("button", { name: "More intervals", exact: true })
-    .click();
+  await tile1.getByTestId("chart-interval-btn-tile-1").click();
   await tile1
     .getByTestId("chart-intervals-menu-tile-1")
-    .getByRole("button", { name: "30m", exact: true })
+    .getByRole("menuitemradio", { name: "30m", exact: true })
     .click();
-  await expect(
-    tile1.getByRole("button", { name: "More intervals", exact: true }),
-  ).toContainText("30m");
+  await expect(tile1.getByTestId("chart-interval-btn-tile-1")).toContainText(
+    "30m",
+  );
 
   // Solana chart mode: switch to Solana via picker, toggle Price <-> MCap, verify pool picker lists Raydium/Orca.
   await page.getByTestId("trade-market-picker-btn").click();
@@ -214,7 +212,14 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .getByRole("button", { name: "Hyperliquid", exact: true })
     .click();
   await backHl.locator('[data-symbol="BTC"]').click();
-  await tile1.getByRole("button", { name: "1h", exact: true }).click();
+  await tile1.getByTestId("chart-interval-btn-tile-1").click();
+  await tile1
+    .getByTestId("chart-intervals-menu-tile-1")
+    .getByRole("menuitemradio", { name: "1h", exact: true })
+    .click();
+  await expect(tile1.getByTestId("chart-interval-btn-tile-1")).toContainText(
+    "1h",
+  );
 
   // Left Drawing Rail: Magnet toggle, H-Line, Anchored VWAP, Long R:R, Text note + per-drawing delete, Measure, Price Alert, Clear.
   await tile1.getByTestId("draw-magnet-tile-1").click();
@@ -313,7 +318,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .click();
   await expect(copilotPanel).toBeHidden();
 
-  // Select FasedScript overlay on tile-1 via Indicator script popover.
+  // Select multi-indicator FasedScript overlays on tile-1, toggle canvas legend Eye/X, right-click menu & CSV upload modal.
   await tile1
     .getByRole("button", { name: "Indicator script", exact: true })
     .click();
@@ -325,6 +330,51 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(
     tile1.getByRole("button", { name: "Indicator script", exact: true }),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
+  const legend = tile1.getByTestId("chart-indicator-legend-tile-1");
+  await expect(legend).toBeVisible();
+  await legend.getByTestId("ind-toggle-ema-rsi-trend").click();
+  await expect(legend.getByTestId("ind-toggle-ema-rsi-trend")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await legend.getByTestId("ind-toggle-ema-rsi-trend").click();
+
+  await tile1
+    .getByRole("button", { name: "Indicator script", exact: true })
+    .click();
+  await tile1
+    .locator(".trade-tile-popover button:not(.is-selected)")
+    .filter({ hasNotText: /^None$/i })
+    .first()
+    .click();
+  await expect(legend.locator(".trd-ind-row")).toHaveCount(2);
+  await legend.getByTestId("ind-remove-ema-rsi-trend").click();
+  await expect(legend.locator(".trd-ind-row")).toHaveCount(1);
+
+  await chartHost.click({ button: "right", position: { x: 160, y: 120 } });
+  const ctxMenu = tile1.getByTestId("chart-context-menu-tile-1");
+  await expect(ctxMenu).toBeVisible();
+  await ctxMenu.getByTestId("ctx-reset-view-tile-1").click();
+  await expect(ctxMenu).toBeHidden();
+
+  await tile1.getByTestId("chart-upload-data-tile-1").click();
+  const uploadModal = page.getByTestId("historical-upload-modal");
+  await expect(uploadModal).toBeVisible();
+  await uploadModal
+    .getByTestId("upload-payload-input")
+    .fill(
+      [
+        "time,open,high,low,close,volume",
+        "2026-01-01T00:00:00Z,94000,94500,93800,94250,120",
+        "2026-01-01T01:00:00Z,94250,94800,94100,94600,145",
+        "2026-01-01T02:00:00Z,94600,95000,94400,94900,160",
+      ].join("\n"),
+    );
+  await expect(uploadModal.getByTestId("upload-preview-summary")).toContainText(
+    "3 bars (CSV)",
+  );
+  await uploadModal.getByTestId("upload-submit-btn").click();
+  await expect(uploadModal).toBeHidden();
 
   // Bottom dock tabs: Book & Tape (DOM -> Tape -> Footprint + 5x + Rec 24/7 -> Composite Spot/Perp -> Macro).
   const bottomDock = page.getByTestId("trade-bottom-dock");

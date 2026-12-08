@@ -136,12 +136,13 @@ CREATE TABLE IF NOT EXISTS chart_drawings (
 );
 CREATE INDEX IF NOT EXISTS idx_chart_drawings_venue_symbol ON chart_drawings (venue, symbol, updated_at DESC);
 CREATE TABLE IF NOT EXISTS custom_feeds (
+	venue TEXT NOT NULL DEFAULT 'custom',
 	symbol TEXT NOT NULL,
 	interval TEXT NOT NULL,
 	bar_count INTEGER NOT NULL,
 	last_time INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL,
-	PRIMARY KEY (symbol, interval)
+	PRIMARY KEY (venue, symbol, interval)
 );
 `
 	if _, err := s.metaDB.Exec(ddl); err != nil {
@@ -153,6 +154,36 @@ CREATE TABLE IF NOT EXISTS custom_feeds (
 	} {
 		if _, mErr := s.metaDB.Exec(stmt); mErr != nil && !strings.Contains(strings.ToLower(mErr.Error()), "duplicate column") {
 			return mErr
+		}
+	}
+	var cfSQL string
+	if s.metaDB.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='custom_feeds'`).Scan(&cfSQL) == nil {
+		if !strings.Contains(cfSQL, "PRIMARY KEY (venue, symbol, interval)") {
+			hasVenue := strings.Contains(strings.ToLower(cfSQL), "venue text")
+			selVenue := `'custom'`
+			if hasVenue {
+				selVenue = `COALESCE(NULLIF(venue, ''), 'custom')`
+			}
+			mig := fmt.Sprintf(`
+BEGIN IMMEDIATE;
+ALTER TABLE custom_feeds RENAME TO custom_feeds_old;
+CREATE TABLE custom_feeds (
+	venue TEXT NOT NULL DEFAULT 'custom',
+	symbol TEXT NOT NULL,
+	interval TEXT NOT NULL,
+	bar_count INTEGER NOT NULL,
+	last_time INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (venue, symbol, interval)
+);
+INSERT OR REPLACE INTO custom_feeds (venue, symbol, interval, bar_count, last_time, updated_at)
+SELECT %s, symbol, interval, bar_count, last_time, updated_at FROM custom_feeds_old;
+DROP TABLE custom_feeds_old;
+COMMIT;`, selVenue)
+			if _, migErr := s.metaDB.Exec(mig); migErr != nil {
+				_, _ = s.metaDB.Exec(`ROLLBACK;`)
+				return migErr
+			}
 		}
 	}
 	return nil
@@ -726,15 +757,19 @@ func (s *Store) LoadMacroCache(ctx context.Context, seriesID string) ([]MacroPoi
 	return pts, updated, true, nil
 }
 
-// UpsertCustomFeedMeta persists summary metadata for an imported custom OHLCV feed (capped at 64).
+// UpsertCustomFeedMeta persists summary metadata for an imported OHLCV venue+symbol+interval feed (capped at 64).
 func (s *Store) UpsertCustomFeedMeta(ctx context.Context, meta CustomFeedSummary) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.metaDB == nil {
 		return errors.New("marketdata store closed")
 	}
+	venue := strings.TrimSpace(meta.Venue)
+	if venue == "" {
+		venue = VenueCustom
+	}
 	var existing int
-	err := s.metaDB.QueryRowContext(ctx, `SELECT 1 FROM custom_feeds WHERE symbol = ? AND interval = ?`, meta.Symbol, meta.Interval).Scan(&existing)
+	err := s.metaDB.QueryRowContext(ctx, `SELECT 1 FROM custom_feeds WHERE venue = ? AND symbol = ? AND interval = ?`, venue, meta.Symbol, meta.Interval).Scan(&existing)
 	if errors.Is(err, sql.ErrNoRows) {
 		var count int
 		if err := s.metaDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM custom_feeds`).Scan(&count); err != nil {
@@ -747,13 +782,22 @@ func (s *Store) UpsertCustomFeedMeta(ctx context.Context, meta CustomFeedSummary
 		return err
 	}
 	_, err = s.metaDB.ExecContext(ctx, `
-INSERT INTO custom_feeds (symbol, interval, bar_count, last_time, updated_at)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(symbol, interval) DO UPDATE SET
+INSERT INTO custom_feeds (venue, symbol, interval, bar_count, last_time, updated_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(venue, symbol, interval) DO UPDATE SET
 	bar_count = excluded.bar_count,
 	last_time = excluded.last_time,
 	updated_at = excluded.updated_at
-`, meta.Symbol, meta.Interval, meta.BarCount, meta.LastTime, meta.UpdatedAt)
+`, venue, meta.Symbol, meta.Interval, meta.BarCount, meta.LastTime, meta.UpdatedAt)
+	if err != nil && strings.Contains(err.Error(), "ON CONFLICT clause does not match") {
+		_, delErr := s.metaDB.ExecContext(ctx, `DELETE FROM custom_feeds WHERE venue = ? AND symbol = ? AND interval = ?`, venue, meta.Symbol, meta.Interval)
+		if delErr == nil {
+			_, err = s.metaDB.ExecContext(ctx, `
+INSERT INTO custom_feeds (venue, symbol, interval, bar_count, last_time, updated_at)
+VALUES (?, ?, ?, ?, ?, ?)
+`, venue, meta.Symbol, meta.Interval, meta.BarCount, meta.LastTime, meta.UpdatedAt)
+		}
+	}
 	return err
 }
 
@@ -765,7 +809,7 @@ func (s *Store) ListCustomFeeds(ctx context.Context) ([]CustomFeedSummary, error
 		return nil, errors.New("marketdata store closed")
 	}
 	rows, err := s.metaDB.QueryContext(ctx, `
-SELECT symbol, interval, bar_count, last_time, updated_at
+SELECT venue, symbol, interval, bar_count, last_time, updated_at
 FROM custom_feeds
 ORDER BY updated_at DESC, symbol ASC, interval ASC
 `)
@@ -776,7 +820,7 @@ ORDER BY updated_at DESC, symbol ASC, interval ASC
 	out := make([]CustomFeedSummary, 0)
 	for rows.Next() {
 		var f CustomFeedSummary
-		if err := rows.Scan(&f.Symbol, &f.Interval, &f.BarCount, &f.LastTime, &f.UpdatedAt); err != nil {
+		if err := rows.Scan(&f.Venue, &f.Symbol, &f.Interval, &f.BarCount, &f.LastTime, &f.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

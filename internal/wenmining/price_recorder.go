@@ -19,6 +19,7 @@ import (
 const (
 	priceRetention10sSec     = int64(48 * 3600)
 	priceRetentionDefaultSec = int64(30 * 86400)
+	priceRetentionLongSec    = int64(365 * 86400)
 )
 
 // MiningPriceRecorder owns the isolated WEN mining free-USD BTC price feed
@@ -129,8 +130,11 @@ func (r *MiningPriceRecorder) pruneExpired(ctx context.Context) {
 	}
 	nowSec := r.now().UTC().Unix()
 	_ = r.PrunePersistedBars(ctx, "10s", nowSec-priceRetention10sSec)
-	for _, iv := range []string{"1m", "5m", "10m", "1h", "1d"} {
+	for _, iv := range []string{"1m", "5m", "10m"} {
 		_ = r.PrunePersistedBars(ctx, iv, nowSec-priceRetentionDefaultSec)
+	}
+	for _, iv := range []string{"1h", "1d"} {
+		_ = r.PrunePersistedBars(ctx, iv, nowSec-priceRetentionLongSec)
 	}
 }
 

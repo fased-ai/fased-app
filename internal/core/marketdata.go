@@ -145,7 +145,7 @@ func queryOptionalFloat(raw string) (float64, error) {
 }
 
 func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, token string) {
-	if !h.allowRate(r, "marketdata", 180) {
+	if !h.allowRate(r, "marketdata", 600) {
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
@@ -640,6 +640,25 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		writeJSON(w, 200, summary)
+
+	case rel == "backfill":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req marketdata.BackfillRequest
+		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &req) {
+			return
+		}
+		res, err := svc.BackfillCandles(ctx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
 
 	case rel == "solana/pools":
 		if r.Method != http.MethodGet {

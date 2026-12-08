@@ -32,6 +32,7 @@ export type ScriptPlotSeries = {
   name: string;
   tone: string;
   pane: string;
+  color?: string;
   values: (number | null)[];
 };
 

@@ -1004,7 +1004,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/market/recorder/config":
 		return method == http.MethodPut
-	case "/api/v1/market/ingest", "/api/v1/market/recorder/prune":
+	case "/api/v1/market/ingest", "/api/v1/market/backfill", "/api/v1/market/recorder/prune":
 		return method == http.MethodPost
 	case "/api/v1/market/watchlists", "/api/v1/market/drawings":
 		return method == http.MethodGet || method == http.MethodPut

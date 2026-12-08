@@ -32,6 +32,7 @@ export {
   Droplets,
   ExternalLink,
   Eye,
+  EyeOff,
   Globe2,
   Grid2x2,
   GripHorizontal,

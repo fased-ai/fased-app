@@ -134,6 +134,7 @@ export function TradeTerminalGrid({
   onOpenIndicators,
   onOpenCopilotChat,
   onOpenWorkflowGrid,
+  onOpenUploadData,
   onCreateBot,
   onAccountChange,
   onManageWallets,
@@ -249,6 +250,11 @@ export function TradeTerminalGrid({
   onOpenIndicators?: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
   onOpenWorkflowGrid?: () => void;
+  onOpenUploadData?: (target: {
+    venue: string;
+    symbol: string;
+    interval: string;
+  }) => void;
   onCreateBot: (req: {
     name: string;
     kind: "fasedscript" | "ai_agent";
@@ -437,6 +443,7 @@ export function TradeTerminalGrid({
             onOpenNewsEvent={onOpenNewsEvent}
             onCreateTaskFromEvent={onCreateTaskFromEvent}
             onOpenWorkflowGrid={onOpenWorkflowGrid}
+            onOpenUploadData={onOpenUploadData}
           />
         );
       })}
