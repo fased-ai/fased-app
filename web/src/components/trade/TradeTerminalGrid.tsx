@@ -130,6 +130,7 @@ export function TradeTerminalGrid({
   onDeleteBot,
   onChangeComposerTab,
   onOpenIndicators,
+  onOpenCopilotChat,
   onOpenStrategies,
   onCreateBot,
   onAccountChange,
@@ -237,6 +238,7 @@ export function TradeTerminalGrid({
   onDeleteBot: (id: string) => void;
   onChangeComposerTab: (tab: ComposerTab) => void;
   onOpenIndicators?: () => void;
+  onOpenCopilotChat?: (title: string, prompt: string) => void;
   onOpenStrategies: () => void;
   onCreateBot: (req: {
     name: string;
@@ -479,6 +481,7 @@ export function TradeTerminalGrid({
                     onCloseDeskPosition={onClosePosition}
                     onClearOverlays={() => onClearOverlays(tile)}
                     onOpenIndicators={onOpenIndicators}
+                    onOpenCopilotChat={onOpenCopilotChat}
                     onOpenNewsEvent={onOpenNewsEvent}
                     onCreateTaskFromEvent={onCreateTaskFromEvent}
                   />
