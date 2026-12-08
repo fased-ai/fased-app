@@ -203,4 +203,95 @@ describe("parseSafeVisualHTML", () => {
     expect(fullText).toContain("BadLink");
     expect(fullText).toContain("DataLink");
   });
+
+  it("parses interactive actions specs and drops invalid routes or kinds", () => {
+    const parsed = parseFasedVisualSpec(
+      JSON.stringify({
+        type: "actions",
+        title: "Trade Setup",
+        actions: [
+          {
+            kind: "open_chart",
+            label: "Open SOL Chart",
+            venue: "hyperliquid",
+            symbol: "SOL",
+            interval: "15m",
+          },
+          {
+            kind: "prefill_order",
+            label: "Size Short",
+            side: "sell",
+            entry: 185,
+            stop: 192,
+            target: 170,
+            quantity: 2,
+          },
+          {
+            kind: "create_task",
+            label: "Create Grid Task",
+            taskName: "SOL Grid",
+            symbol: "SOL",
+            venue: "hyperliquid",
+          },
+          {
+            kind: "open_strategy",
+            label: "Open Grid Workflow",
+            templateId: "wf-grid-mm",
+            symbol: "SOL",
+          },
+          {
+            kind: "navigate",
+            label: "Unsafe",
+            route: "javascript:alert(1)",
+          },
+          {
+            kind: "navigate",
+            label: "Go Tasks",
+            route: "#tasks",
+          },
+        ],
+      }),
+    );
+
+    expect(parsed).toEqual({
+      type: "actions",
+      title: "Trade Setup",
+      actions: [
+        {
+          kind: "open_chart",
+          label: "Open SOL Chart",
+          venue: "hyperliquid",
+          symbol: "SOL",
+          interval: "15m",
+        },
+        {
+          kind: "prefill_order",
+          label: "Size Short",
+          side: "sell",
+          entry: 185,
+          stop: 192,
+          target: 170,
+          quantity: 2,
+        },
+        {
+          kind: "create_task",
+          label: "Create Grid Task",
+          taskName: "SOL Grid",
+          symbol: "SOL",
+          venue: "hyperliquid",
+        },
+        {
+          kind: "open_strategy",
+          label: "Open Grid Workflow",
+          templateId: "wf-grid-mm",
+          symbol: "SOL",
+        },
+        {
+          kind: "navigate",
+          label: "Go Tasks",
+          route: "tasks",
+        },
+      ],
+    });
+  });
 });

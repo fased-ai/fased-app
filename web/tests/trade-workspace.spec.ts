@@ -271,6 +271,15 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByTestId("chart-copilot-btn-tile-1").click();
   const copilotPanel = tile1.getByTestId("chart-copilot-panel-tile-1");
   await expect(copilotPanel).toBeVisible();
+  await expect(
+    copilotPanel.getByTestId("chart-copilot-tools-tile-1"),
+  ).toContainText("73 tools");
+  await expect(
+    copilotPanel.getByTestId("chart-copilot-automate-tile-1"),
+  ).toBeVisible();
+  await expect(
+    copilotPanel.getByTestId("chart-copilot-grid-tile-1"),
+  ).toBeVisible();
   await expect(copilotPanel).toContainText("RSI 14");
   await expect(copilotPanel).toContainText("ATR");
   await copilotPanel.getByTestId("chart-copilot-apply-tile-1").click();
@@ -358,6 +367,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await layersMenu
     .getByRole("button", { name: "Economic calendar", exact: true })
     .click();
+  await layersMenu.getByTestId("chart-layers-tasks-tile-1").click();
+  await layersMenu.getByTestId("chart-layers-tasks-tile-1").click();
   await layersMenu
     .getByRole("button", { name: "Est. Liq Map", exact: true })
     .click();

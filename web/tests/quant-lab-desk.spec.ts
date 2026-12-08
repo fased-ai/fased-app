@@ -263,6 +263,11 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
   await page
     .getByRole("button", { name: "EMA + RSI Momentum", exact: true })
     .click();
+  await page.getByTestId("strat-mode-workflow").click();
+  await page.getByTestId("deploy-wf-wf-grid-mm").click();
+  await expect(page.locator(".tsk-canvas-viewport")).toBeVisible();
+  await page.getByTestId("strat-mode-script").click();
+
   await page.getByTestId("strat-automate-task-btn").click();
   await expect(page).toHaveURL(/#tasks$/);
   await expect(

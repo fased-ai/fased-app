@@ -38,6 +38,7 @@ import {
   type WorkflowNodeKind,
 } from "../../tasks";
 import { useUI } from "../../ui-preferences";
+import "../../pages/TasksWorkspace.css";
 
 const NODE_WIDTH = 200;
 const NODE_HEIGHT = 82;
@@ -339,7 +340,30 @@ export function VisualFlowCanvas({
             }
           : tpl.kind === "condition"
             ? { minUrgency: 0.7 }
-            : undefined,
+            : tpl.kind === "ai_governor"
+              ? {
+                  provider: tpl.subtype === "grok_sentiment" ? "xai" : "auto",
+                  model: tpl.subtype === "grok_sentiment" ? "grok-3" : "",
+                  prompt: "Evaluate market regime, orderflow, and risk.",
+                }
+              : tpl.kind === "action" && tpl.subtype === "grid_ladder"
+                ? {
+                    lowerPrice: 0,
+                    upperPrice: 0,
+                    levels: 6,
+                    totalUsd: 1000,
+                    side: "neutral",
+                  }
+                : tpl.kind === "action" && tpl.subtype === "dca_buy"
+                  ? { amountUsd: 100, dipPct: 2.0, maxOrders: 5 }
+                  : tpl.kind === "action" && tpl.subtype === "twap_order"
+                    ? {
+                        side: "buy",
+                        totalUsd: 500,
+                        slices: 6,
+                        durationMin: 30,
+                      }
+                    : undefined,
     };
 
     mutateGraph((prev) => {
@@ -927,6 +951,214 @@ export function VisualFlowCanvas({
                 />
               </label>
             )}
+
+            {selectedNode.kind === "ai_governor" && (
+              <>
+                <label className="tsk-insp-field">
+                  <span>{t("Provider")}</span>
+                  <select
+                    value={String(selectedNode.config?.provider ?? "auto")}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig("provider", e.target.value)
+                    }
+                  >
+                    <option value="auto">{t("Auto")}</option>
+                    <option value="xai">xAI (Grok)</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic</option>
+                    <option value="gemini">Gemini</option>
+                    <option value="openrouter">OpenRouter</option>
+                  </select>
+                </label>
+                <label className="tsk-insp-field">
+                  <span>{t("Model")}</span>
+                  <input
+                    type="text"
+                    placeholder="grok-3"
+                    value={String(selectedNode.config?.model ?? "")}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig("model", e.target.value)
+                    }
+                  />
+                </label>
+                <label className="tsk-insp-field">
+                  <span>{t("Prompt")}</span>
+                  <input
+                    type="text"
+                    value={String(selectedNode.config?.prompt ?? "")}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig("prompt", e.target.value)
+                    }
+                  />
+                </label>
+              </>
+            )}
+
+            {selectedNode.kind === "action" &&
+              selectedNode.subtype === "grid_ladder" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Lower price")}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={Number(selectedNode.config?.lowerPrice ?? 0)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "lowerPrice",
+                          Number(e.target.value) || 0,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Upper price")}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={Number(selectedNode.config?.upperPrice ?? 0)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "upperPrice",
+                          Number(e.target.value) || 0,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Levels")}</span>
+                    <input
+                      type="number"
+                      min="2"
+                      max="20"
+                      value={Number(selectedNode.config?.levels ?? 6)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "levels",
+                          Math.min(
+                            20,
+                            Math.max(2, Number(e.target.value) || 6),
+                          ),
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Total USD")}</span>
+                    <input
+                      type="number"
+                      min="10"
+                      value={Number(selectedNode.config?.totalUsd ?? 1000)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "totalUsd",
+                          Number(e.target.value) || 1000,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Bias")}</span>
+                    <select
+                      value={String(selectedNode.config?.side ?? "neutral")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("side", e.target.value)
+                      }
+                    >
+                      <option value="neutral">{t("Neutral")}</option>
+                      <option value="buy">{t("Long")}</option>
+                      <option value="short">{t("Short")}</option>
+                    </select>
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "action" &&
+              selectedNode.subtype === "dca_buy" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Amount USD")}</span>
+                    <input
+                      type="number"
+                      min="10"
+                      value={Number(selectedNode.config?.amountUsd ?? 100)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "amountUsd",
+                          Number(e.target.value) || 100,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Dip %")}</span>
+                    <input
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      value={Number(selectedNode.config?.dipPct ?? 2.0)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "dipPct",
+                          Number(e.target.value) || 2.0,
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "action" &&
+              selectedNode.subtype === "twap_order" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Side")}</span>
+                    <select
+                      value={String(selectedNode.config?.side ?? "buy")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("side", e.target.value)
+                      }
+                    >
+                      <option value="buy">{t("Buy")}</option>
+                      <option value="sell">{t("Sell")}</option>
+                    </select>
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Total USD")}</span>
+                    <input
+                      type="number"
+                      min="10"
+                      value={Number(selectedNode.config?.totalUsd ?? 500)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "totalUsd",
+                          Number(e.target.value) || 500,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Slices")}</span>
+                    <input
+                      type="number"
+                      min="2"
+                      max="24"
+                      value={Number(selectedNode.config?.slices ?? 6)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "slices",
+                          Math.min(
+                            24,
+                            Math.max(2, Number(e.target.value) || 6),
+                          ),
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              )}
 
             {connectableTargets.length > 0 && (
               <div className="tsk-insp-connect">

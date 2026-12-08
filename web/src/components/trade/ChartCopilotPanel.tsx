@@ -3,7 +3,9 @@ import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { useAIConnection } from "../../ai-connection";
 import { createThreadV2, type SSEFrame } from "../../agents-v2";
-import { MessageSquare, Send, Sparkles, X } from "../../icons";
+import { Grid2x2, MessageSquare, Send, Sparkles, X, Zap } from "../../icons";
+import { MarkdownMessage } from "../chat/ChatMessageList";
+import { TRADE_WORKFLOW_SEED_KEY } from "./strategy-workflow-templates";
 import {
   formatMarketPrice,
   type Candle,
@@ -47,6 +49,7 @@ export function ChartCopilotPanel({
   onPickPrice,
   onPrefillBracketOrder,
   onOpenInChat,
+  onOpenWorkflowGrid,
 }: {
   tileId: string;
   venue: string;
@@ -69,6 +72,7 @@ export function ChartCopilotPanel({
     quantity: number;
   }) => void;
   onOpenInChat?: (title: string, prompt: string) => void;
+  onOpenWorkflowGrid?: () => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -209,6 +213,59 @@ export function ChartCopilotPanel({
     });
   }
 
+  function handleAutomateTask() {
+    try {
+      const planDesc = ctx.suggestedPlan
+        ? `${ctx.suggestedPlan.side.toUpperCase()} entry ${formatMarketPrice(ctx.suggestedPlan.entry)} SL ${formatMarketPrice(ctx.suggestedPlan.stop)} TP ${formatMarketPrice(ctx.suggestedPlan.target)}`
+        : `${symbol} (${interval}) trend setup on ${venue}`;
+      sessionStorage.setItem(
+        "fased.task.draft.v1",
+        JSON.stringify({
+          name: `${symbol} ${interval} Agent`.slice(0, 48),
+          goalDomain: "trading",
+          goalObjective: `Monitor ${symbol} on ${venue} (${interval}): ${planDesc}`,
+          scheduleKind: "interval",
+          intervalSec: 300,
+          venue,
+          symbol,
+        }),
+      );
+      window.location.hash = "#tasks";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+
+  function handleOpenGridWorkflow() {
+    const lastPrice = candles[candles.length - 1]?.close ?? 0;
+    const lowerPrice =
+      lastPrice > 0 ? Number((lastPrice * 0.96).toPrecision(6)) : 0;
+    const upperPrice =
+      lastPrice > 0 ? Number((lastPrice * 1.04).toPrecision(6)) : 0;
+    try {
+      sessionStorage.setItem(
+        TRADE_WORKFLOW_SEED_KEY,
+        JSON.stringify({
+          templateId: "wf-grid-mm",
+          venue,
+          symbol,
+          interval,
+          lowerPrice,
+          upperPrice,
+        }),
+      );
+    } catch {
+      /* ignore */
+    }
+    if (onOpenWorkflowGrid) {
+      onOpenWorkflowGrid();
+    } else {
+      window.location.hash = "#trade/strategies";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+  }
+
   const biasLabel =
     ctx.bias === "bullish"
       ? t("Bullish")
@@ -232,6 +289,12 @@ export function ChartCopilotPanel({
         <div className="trd-copilot-title">
           <Sparkles size={13} aria-hidden="true" />
           <strong>{t("AI Copilot")}</strong>
+          <span
+            className="trade-source-pill mono"
+            data-testid={`chart-copilot-tools-${tileId}`}
+          >
+            {t("73 tools")}
+          </span>
           <span className="subtle mono">{`${symbol} · ${interval}`}</span>
         </div>
         <div className="trd-copilot-head-right">
@@ -334,6 +397,24 @@ export function ChartCopilotPanel({
             <span>{t("Open in Chat")}</span>
           </button>
         )}
+        <button
+          type="button"
+          className="trade-mini-btn"
+          data-testid={`chart-copilot-automate-${tileId}`}
+          onClick={handleAutomateTask}
+        >
+          <Zap size={11} aria-hidden="true" />
+          <span>{t("Automate task")}</span>
+        </button>
+        <button
+          type="button"
+          className="trade-mini-btn"
+          data-testid={`chart-copilot-grid-${tileId}`}
+          onClick={handleOpenGridWorkflow}
+        >
+          <Grid2x2 size={11} aria-hidden="true" />
+          <span>{t("Grid workflow")}</span>
+        </button>
       </div>
 
       <form
@@ -367,7 +448,9 @@ export function ChartCopilotPanel({
         </div>
       )}
       {(reply || streaming) && (
-        <div className="trd-copilot-reply">{reply || t("Thinking")}</div>
+        <div className="trd-copilot-reply">
+          {reply ? <MarkdownMessage text={reply} /> : t("Thinking")}
+        </div>
       )}
     </aside>
   );

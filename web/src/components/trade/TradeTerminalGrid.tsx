@@ -14,6 +14,7 @@ import {
 import type { IntelEvent } from "../../news";
 import type { DeskSnapshot, LabScript } from "../../quantlab-desk";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
+import type { UniversalTask } from "../../tasks";
 import type {
   CreateSolanaTriggerRequest,
   SolanaTrigger,
@@ -67,6 +68,7 @@ export function TradeTerminalGrid({
   accounts,
   bots,
   solanaTriggers,
+  tradingTasks = [],
   solanaBalance,
   selectedAccountId,
   selectedVenueAccount,
@@ -122,6 +124,7 @@ export function TradeTerminalGrid({
   onChangeComposerTab,
   onOpenIndicators,
   onOpenCopilotChat,
+  onOpenWorkflowGrid,
   onCreateBot,
   onAccountChange,
   onManageWallets,
@@ -158,6 +161,7 @@ export function TradeTerminalGrid({
   accounts: TradeAccountOption[];
   bots: TradeBot[];
   solanaTriggers: SolanaTrigger[];
+  tradingTasks?: UniversalTask[];
   solanaBalance: WalletBalanceResult | null;
   selectedAccountId: string;
   selectedVenueAccount: VenueAccountPublic | null | undefined;
@@ -230,6 +234,7 @@ export function TradeTerminalGrid({
   onChangeComposerTab: (tab: ComposerTab) => void;
   onOpenIndicators?: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
+  onOpenWorkflowGrid?: () => void;
   onCreateBot: (req: {
     name: string;
     kind: "fasedscript" | "ai_agent";
@@ -416,6 +421,7 @@ export function TradeTerminalGrid({
                     venuePositions={venuePositions}
                     venueOrders={venueOrders}
                     solanaTriggers={solanaTriggers}
+                    tradingTasks={tradingTasks}
                     intelEvents={intelEvents}
                     showEvents={showEvents}
                     onToggleEvents={onToggleEvents}
@@ -449,6 +455,7 @@ export function TradeTerminalGrid({
                     onOpenCopilotChat={onOpenCopilotChat}
                     onOpenNewsEvent={onOpenNewsEvent}
                     onCreateTaskFromEvent={onCreateTaskFromEvent}
+                    onOpenWorkflowGrid={onOpenWorkflowGrid}
                   />
                 );
               })}

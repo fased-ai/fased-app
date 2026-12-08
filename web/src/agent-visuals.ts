@@ -17,6 +17,28 @@ export type VisualBarItem = {
   displayValue?: string;
 };
 
+export type VisualActionKind =
+  "open_chart" | "prefill_order" | "create_task" | "open_strategy" | "navigate";
+
+export type VisualActionItem = {
+  kind: VisualActionKind;
+  label: string;
+  venue?: string;
+  symbol?: string;
+  interval?: string;
+  side?: "buy" | "sell";
+  price?: number;
+  entry?: number;
+  stop?: number;
+  target?: number;
+  quantity?: number;
+  taskName?: string;
+  goalObjective?: string;
+  cronExpr?: string;
+  templateId?: string;
+  route?: string;
+};
+
 export type FasedVisualSpec =
   | {
       type: "metrics";
@@ -41,6 +63,11 @@ export type FasedVisualSpec =
       unit?: string;
       values: number[];
       labels?: string[];
+    }
+  | {
+      type: "actions";
+      title?: string;
+      actions: VisualActionItem[];
     };
 
 export type SafeVisualNode =
@@ -144,6 +171,98 @@ export function parseFasedVisualSpec(raw: string): FasedVisualSpec | null {
       ? obj.labels.slice(0, values.length).map((l) => trimText(l, 40))
       : undefined;
     return { type: "sparkline", title, unit, values, labels };
+  }
+
+  if (type === "actions") {
+    if (!Array.isArray(obj.actions) || obj.actions.length === 0) return null;
+    const allowedKinds = new Set<VisualActionKind>([
+      "open_chart",
+      "prefill_order",
+      "create_task",
+      "open_strategy",
+      "navigate",
+    ]);
+    const allowedRoutes = new Set([
+      "trade",
+      "trade/strategies",
+      "tasks",
+      "news",
+      "mine",
+      "chat",
+      "overview",
+      "wallets",
+    ]);
+    const numOrUndef = (val: unknown): number | undefined => {
+      if (typeof val !== "number" && typeof val !== "string") return undefined;
+      const n = Number(val);
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    const actions: VisualActionItem[] = [];
+    for (const rawAct of obj.actions.slice(0, 8)) {
+      if (!rawAct || typeof rawAct !== "object") continue;
+      const act = rawAct as Record<string, unknown>;
+      const rawKind =
+        typeof act.kind === "string"
+          ? (act.kind.trim().toLowerCase() as VisualActionKind)
+          : "";
+      if (!allowedKinds.has(rawKind as VisualActionKind)) continue;
+      const kind = rawKind as VisualActionKind;
+      const label = trimText(act.label, 80);
+      if (!label) continue;
+      const rawSide =
+        typeof act.side === "string" ? act.side.trim().toLowerCase() : "";
+      const side =
+        rawSide === "buy" || rawSide === "sell" ? rawSide : undefined;
+      const rawRoute =
+        typeof act.route === "string"
+          ? act.route.trim().replace(/^#/, "").toLowerCase()
+          : "";
+      const route = allowedRoutes.has(rawRoute) ? rawRoute : undefined;
+      if (kind === "navigate" && !route) continue;
+      actions.push({
+        kind,
+        label,
+        ...(trimText(act.venue, 32)
+          ? { venue: trimText(act.venue, 32).toLowerCase() }
+          : {}),
+        ...(trimText(act.symbol, 40)
+          ? { symbol: trimText(act.symbol, 40) }
+          : {}),
+        ...(trimText(act.interval, 16)
+          ? { interval: trimText(act.interval, 16) }
+          : {}),
+        ...(side ? { side } : {}),
+        ...(numOrUndef(act.price) !== undefined
+          ? { price: numOrUndef(act.price) }
+          : {}),
+        ...(numOrUndef(act.entry) !== undefined
+          ? { entry: numOrUndef(act.entry) }
+          : {}),
+        ...(numOrUndef(act.stop) !== undefined
+          ? { stop: numOrUndef(act.stop) }
+          : {}),
+        ...(numOrUndef(act.target) !== undefined
+          ? { target: numOrUndef(act.target) }
+          : {}),
+        ...(numOrUndef(act.quantity) !== undefined
+          ? { quantity: numOrUndef(act.quantity) }
+          : {}),
+        ...(trimText(act.taskName, 80)
+          ? { taskName: trimText(act.taskName, 80) }
+          : {}),
+        ...(trimText(act.goalObjective, 240)
+          ? { goalObjective: trimText(act.goalObjective, 240) }
+          : {}),
+        ...(trimText(act.cronExpr, 64)
+          ? { cronExpr: trimText(act.cronExpr, 64) }
+          : {}),
+        ...(trimText(act.templateId, 48)
+          ? { templateId: trimText(act.templateId, 48) }
+          : {}),
+        ...(route ? { route } : {}),
+      });
+    }
+    return actions.length > 0 ? { type: "actions", title, actions } : null;
   }
 
   return null;

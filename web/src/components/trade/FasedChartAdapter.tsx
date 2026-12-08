@@ -31,6 +31,7 @@ import {
   normalizeCrossVenueBase,
   type Candle,
   type ChartDrawing,
+  type ChartTaskOverlay,
   type CompositePoint,
   type CrosshairSyncPoint,
   type DrawingToolMode,
@@ -227,6 +228,7 @@ export function FasedChartAdapter({
   showOptionsGex = false,
   calendarEvents = [],
   estimatedLiqMap = null,
+  taskOverlays = [],
   syncedCrosshair = null,
   crosshairBus,
   syncCrosshair = true,
@@ -284,6 +286,7 @@ export function FasedChartAdapter({
   showOptionsGex?: boolean;
   calendarEvents?: EconomicCalendarEvent[];
   estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
+  taskOverlays?: ChartTaskOverlay[];
   syncedCrosshair?: CrosshairSyncPoint | null;
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
@@ -323,6 +326,8 @@ export function FasedChartAdapter({
   const supplyRef = useRef(supply);
   supplyRef.current = supply;
   const syncEnabledRef = useRef(syncCrosshair);
+  const taskOverlaysRef = useRef<ChartTaskOverlay[]>(taskOverlays);
+  taskOverlaysRef.current = taskOverlays;
   syncEnabledRef.current = syncCrosshair;
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const hlPosLineRefs = useRef<
@@ -439,6 +444,7 @@ export function FasedChartAdapter({
           priceModeRef.current === "mcap"
             ? formatCompactMarketCap(p)
             : formatMarketPrice(p),
+        taskOverlays: taskOverlaysRef.current,
       });
     }
   }, [tool]);
@@ -520,6 +526,7 @@ export function FasedChartAdapter({
           priceModeRef.current === "mcap"
             ? formatCompactMarketCap(pr)
             : formatMarketPrice(pr),
+        taskOverlays: taskOverlaysRef.current,
       });
     };
 
@@ -2172,6 +2179,7 @@ export function FasedChartAdapter({
           : formatMarketPrice(pr),
       calendarEvents,
       estimatedLiqMap,
+      taskOverlays,
     });
   }, [
     calendarEvents,
@@ -2188,6 +2196,7 @@ export function FasedChartAdapter({
     solanaTriggers,
     supply,
     symbol,
+    taskOverlays,
     tradePlans,
     venue,
     venueOrders,

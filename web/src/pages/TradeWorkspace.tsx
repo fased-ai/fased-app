@@ -110,6 +110,7 @@ import {
   type TradeOrderRequest,
   type TradeSnapshot,
 } from "../trade-engine";
+import { listUniversalTasks, type UniversalTask } from "../tasks";
 import { StatusDotRail } from "../components/StatusDotRail";
 import {
   routeForSubTab,
@@ -212,6 +213,7 @@ export function TradeWorkspace() {
     useState<WalletBalanceResult | null>(null);
   const [solanaTriggers, setSolanaTriggers] = useState<SolanaTrigger[]>([]);
   const [bots, setBots] = useState<TradeBot[]>([]);
+  const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
   const [tradeBusy, setTradeBusy] = useState(false);
   const [tradeError, setTradeError] = useState("");
   const [tradeNotice, setTradeNotice] = useState("");
@@ -394,6 +396,20 @@ export function TradeWorkspace() {
     } catch {}
   }, [core.mode, core.request]);
 
+  const refreshTradingTasks = useCallback(async () => {
+    if (core.mode !== "ready") {
+      setTradingTasks([]);
+      return;
+    }
+    try {
+      const items = await listUniversalTasks(core, {
+        goal: "trading",
+        limit: 30,
+      });
+      if (mountedRef.current) setTradingTasks(items);
+    } catch {}
+  }, [core]);
+
   const refreshTrade = useCallback(async () => {
     if (core.mode !== "ready") return;
     const epoch = ++tradeReqRef.current;
@@ -421,50 +437,153 @@ export function TradeWorkspace() {
     } catch {}
   }, [core.mode, core.request]);
 
-  // Consume deep-link handoff from #wallets token rows (Trade icon), #trade/pools, or #news (Trade <TICKER>).
+  // Consume deep-link handoff from #wallets token rows (Trade icon), #trade/pools, #news, or Agent Action Cards.
   useEffect(() => {
     if (subTab !== "terminal") return;
-    const newsHandoff = consumeTradeNewsHandoff();
-    if (newsHandoff) {
-      setConfig((prev) => ({
-        ...prev,
-        tiles: prev.tiles.map((tile) =>
-          tile.id === prev.activeTileId
-            ? {
-                ...tile,
-                venue: newsHandoff.venue || tile.venue,
-                symbol: newsHandoff.symbol,
-              }
-            : tile,
-        ),
-      }));
-      if (newsHandoff.side) {
-        setPrefillSide({ side: newsHandoff.side, nonce: Date.now() });
+    const consumeHandoffs = () => {
+      try {
+        const focusRaw = sessionStorage.getItem("fased.trade.focus.v1");
+        if (focusRaw) {
+          sessionStorage.removeItem("fased.trade.focus.v1");
+          const parsed = JSON.parse(focusRaw) as {
+            venue?: string;
+            symbol?: string;
+            interval?: string;
+          };
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            (parsed.symbol || parsed.venue)
+          ) {
+            setConfig((prev) => ({
+              ...prev,
+              tiles: prev.tiles.map((tile) =>
+                tile.id === prev.activeTileId
+                  ? {
+                      ...tile,
+                      ...(parsed.venue ? { venue: parsed.venue } : {}),
+                      ...(parsed.symbol ? { symbol: parsed.symbol } : {}),
+                      ...(parsed.interval &&
+                      PRIMARY_CHART_INTERVALS.includes(
+                        parsed.interval as Interval,
+                      )
+                        ? { interval: parsed.interval as Interval }
+                        : {}),
+                    }
+                  : tile,
+              ),
+            }));
+          }
+        }
+      } catch {}
+      try {
+        const orderRaw = sessionStorage.getItem("fased.trade.order.draft.v1");
+        if (orderRaw) {
+          sessionStorage.removeItem("fased.trade.order.draft.v1");
+          const parsed = JSON.parse(orderRaw) as {
+            venue?: string;
+            symbol?: string;
+            side?: "buy" | "sell";
+            price?: number;
+            entry?: number;
+            stop?: number;
+            target?: number;
+            quantity?: number;
+          };
+          if (parsed && typeof parsed === "object") {
+            if (parsed.symbol || parsed.venue) {
+              setConfig((prev) => ({
+                ...prev,
+                tiles: prev.tiles.map((tile) =>
+                  tile.id === prev.activeTileId
+                    ? {
+                        ...tile,
+                        ...(parsed.venue ? { venue: parsed.venue } : {}),
+                        ...(parsed.symbol ? { symbol: parsed.symbol } : {}),
+                      }
+                    : tile,
+                ),
+              }));
+            }
+            const nonce = Date.now();
+            if (
+              typeof parsed.entry === "number" &&
+              parsed.entry > 0 &&
+              typeof parsed.stop === "number" &&
+              parsed.stop > 0 &&
+              typeof parsed.target === "number" &&
+              parsed.target > 0
+            ) {
+              setPrefillBracket({
+                side: parsed.side === "sell" ? "sell" : "buy",
+                entry: parsed.entry,
+                stop: parsed.stop,
+                target: parsed.target,
+                quantity:
+                  typeof parsed.quantity === "number" && parsed.quantity > 0
+                    ? parsed.quantity
+                    : 0.1,
+                nonce,
+              });
+            } else if (typeof parsed.price === "number" && parsed.price > 0) {
+              setPrefillPrice({
+                price: parsed.price,
+                ...(parsed.side === "buy" || parsed.side === "sell"
+                  ? { side: parsed.side }
+                  : {}),
+                nonce,
+              });
+            } else if (parsed.side === "buy" || parsed.side === "sell") {
+              setPrefillSide({ side: parsed.side, nonce });
+            }
+          }
+        }
+      } catch {}
+      const newsHandoff = consumeTradeNewsHandoff();
+      if (newsHandoff) {
+        setConfig((prev) => ({
+          ...prev,
+          tiles: prev.tiles.map((tile) =>
+            tile.id === prev.activeTileId
+              ? {
+                  ...tile,
+                  venue: newsHandoff.venue || tile.venue,
+                  symbol: newsHandoff.symbol,
+                }
+              : tile,
+          ),
+        }));
+        if (newsHandoff.side) {
+          setPrefillSide({ side: newsHandoff.side, nonce: Date.now() });
+        }
+        return;
       }
-      return;
-    }
-    const handoff = consumeTradeSolanaHandoff();
-    if (!handoff) return;
-    if (handoff.walletHandle) {
-      setSelectedAccountId(handoff.walletHandle);
-    }
-    if (handoff.mint) {
-      setInitialSolanaMint(handoff.mint);
-    }
-    if (handoff.symbol) {
-      setConfig((prev) => ({
-        ...prev,
-        tiles: prev.tiles.map((tile) =>
-          tile.id === prev.activeTileId
-            ? {
-                ...tile,
-                venue: "solana",
-                symbol: handoff.symbol || tile.symbol,
-              }
-            : tile,
-        ),
-      }));
-    }
+      const handoff = consumeTradeSolanaHandoff();
+      if (!handoff) return;
+      if (handoff.walletHandle) {
+        setSelectedAccountId(handoff.walletHandle);
+      }
+      if (handoff.mint) {
+        setInitialSolanaMint(handoff.mint);
+      }
+      if (handoff.symbol) {
+        setConfig((prev) => ({
+          ...prev,
+          tiles: prev.tiles.map((tile) =>
+            tile.id === prev.activeTileId
+              ? {
+                  ...tile,
+                  venue: "solana",
+                  symbol: handoff.symbol || tile.symbol,
+                }
+              : tile,
+          ),
+        }));
+      }
+    };
+    consumeHandoffs();
+    window.addEventListener("hashchange", consumeHandoffs);
+    return () => window.removeEventListener("hashchange", consumeHandoffs);
   }, [route, subTab]);
 
   // Load live balance when a Solana wallet is selected in #trade.
@@ -619,6 +738,7 @@ export function TradeWorkspace() {
       .catch(() => {});
     void refreshDesk();
     void refreshTrade();
+    void refreshTradingTasks();
     void fetchDrawings(core)
       .then((serverDrawings) => {
         if (cancelled) return;
@@ -660,6 +780,7 @@ export function TradeWorkspace() {
         timer = undefined;
         void refreshDesk();
         void refreshTrade();
+        void refreshTradingTasks();
         if (selectedVenueAccount?.id) {
           void refreshVenueAccountState(selectedVenueAccount.id);
         }
@@ -671,6 +792,12 @@ export function TradeWorkspace() {
         return;
       }
       triggerDeskRefresh();
+    });
+    const unsubTasks = streamClient.subscribe("tasks", () => {
+      void refreshTradingTasks();
+    });
+    const unsubAuto = streamClient.subscribe("automation", () => {
+      void refreshTradingTasks();
     });
     const onVis = () => {
       if (document.hidden) {
@@ -691,12 +818,15 @@ export function TradeWorkspace() {
       if (timer !== undefined) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVis);
       unsub();
+      unsubTasks();
+      unsubAuto();
     };
   }, [
     streamClient,
     core.mode,
     refreshDesk,
     refreshTrade,
+    refreshTradingTasks,
     refreshVenueAccountState,
     selectedVenueAccount?.id,
   ]);
@@ -2231,6 +2361,7 @@ export function TradeWorkspace() {
             accounts={accounts}
             bots={bots}
             solanaTriggers={solanaTriggers}
+            tradingTasks={tradingTasks}
             solanaBalance={solanaBalance}
             selectedAccountId={selectedAccountId}
             selectedVenueAccount={selectedVenueAccount}
@@ -2319,6 +2450,7 @@ export function TradeWorkspace() {
             onDeleteBot={(bId) => void handleDeleteBot(bId)}
             onChangeComposerTab={setComposerTab}
             onOpenIndicators={() => navigate("trade/indicators")}
+            onOpenWorkflowGrid={() => navigate("trade/strategies")}
             onOpenCopilotChat={(title, prompt) =>
               launchChatPrompt({
                 profileId: agents.profileId || "trading-analyst",

@@ -292,7 +292,17 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 						}
 					}
 				}
-				govOut, gErr := s.runTaskAIGovernor(ctx, task, personas, skills, finalOut, input)
+				govTask := task
+				if pOv := configString(node.Config, "provider"); pOv != "" {
+					govTask.Attachments.AIProvider = pOv
+				}
+				if mOv := configString(node.Config, "model"); mOv != "" {
+					govTask.Attachments.AIModel = mOv
+				}
+				if prOv := configString(node.Config, "prompt"); prOv != "" {
+					govTask.Attachments.PromptTemplate = prOv
+				}
+				govOut, gErr := s.runTaskAIGovernor(ctx, govTask, personas, skills, finalOut, input)
 				if gErr != nil {
 					trace.Status = "failed"
 					trace.Summary = gErr.Error()
@@ -303,6 +313,10 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					finalOut.RecommendPause = finalOut.RecommendPause || govOut.RecommendPause
 					if govOut.PauseReason != "" {
 						finalOut.PauseReason = govOut.PauseReason
+					}
+					if govTask.Attachments.AIProvider != "" || govTask.Attachments.AIModel != "" {
+						graphContext["aiProvider"] = nonEmpty(govTask.Attachments.AIProvider, "auto")
+						graphContext["aiModel"] = govTask.Attachments.AIModel
 					}
 					trace.Summary = govOut.DecisionSummary
 				}
@@ -319,27 +333,130 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				trace.Summary = nonEmpty(finalOut.PauseReason, "Skipped (AI governor vetoed action)")
 				break
 			}
-			// Strip workflow graph on cloned task so domain action executes the concrete strategy cleanly without recursion.
-			plainTask := task
-			plainTask.WorkflowGraph = nil
-			actOut, aErr := s.runTaskDomainCore(ctx, plainTask, input)
-			if aErr != nil {
-				trace.Status = "failed"
-				trace.Summary = aErr.Error()
-				traces = append(traces, trace)
-				b, _ := json.Marshal(map[string]any{"nodeTraces": traces, "context": graphContext})
-				finalOut.Status = "failed"
-				finalOut.ActionTaken = "workflow_graph_failed"
-				finalOut.DecisionSummary = fmt.Sprintf("Node %s failed: %v", node.Label, aErr)
-				finalOut.ResultJSON = string(b)
-				return finalOut, aErr
+			actionSub := strings.ToLower(strings.TrimSpace(node.Subtype))
+			switch actionSub {
+			case "grid_ladder":
+				lp, _ := graphContext["lastPrice"].(float64)
+				lower := configFloat(node.Config, "lowerPrice", 0)
+				upper := configFloat(node.Config, "upperPrice", 0)
+				if lower <= 0 && lp > 0 {
+					lower = lp * 0.95
+				}
+				if upper <= lower && lp > 0 {
+					upper = lp * 1.05
+				}
+				if lower <= 0 {
+					lower = 100
+				}
+				if upper <= lower {
+					upper = lower * 1.10
+				}
+				levels := int(math.Round(configFloat(node.Config, "levels", 6)))
+				if levels < 2 {
+					levels = 2
+				} else if levels > 20 {
+					levels = 20
+				}
+				totalUSD := configFloat(node.Config, "totalUsd", 1000)
+				if totalUSD <= 0 {
+					totalUSD = 1000
+				}
+				bias := strings.ToLower(nonEmpty(configString(node.Config, "side"), "neutral"))
+				mid := (lower + upper) / 2.0
+				if lp > 0 {
+					mid = lp
+				}
+				step := (upper - lower) / float64(levels-1)
+				perLevelUSD := totalUSD / float64(levels)
+				rungs := make([]map[string]any, 0, levels)
+				for i := 0; i < levels; i++ {
+					px := lower + float64(i)*step
+					side := "buy"
+					if bias == "short" || (bias == "neutral" && px > mid) {
+						side = "sell"
+					}
+					rungs = append(rungs, map[string]any{
+						"price":       px,
+						"side":        side,
+						"notionalUsd": perLevelUSD,
+					})
+				}
+				graphContext["gridLevels"] = rungs
+				finalOut.ActionTaken = "grid_ladder_plan"
+				finalOut.SignalEmitted = true
+				trace.Summary = fmt.Sprintf("Grid %d levels [%.2f..%.2f] ($%.0f)", levels, lower, upper, totalUSD)
+
+			case "dca_buy":
+				amtUSD := configFloat(node.Config, "amountUsd", 100)
+				if amtUSD <= 0 {
+					amtUSD = 100
+				}
+				dipPct := configFloat(node.Config, "dipPct", 2.0)
+				maxOrders := int(math.Round(configFloat(node.Config, "maxOrders", 5)))
+				if maxOrders < 1 {
+					maxOrders = 1
+				}
+				graphContext["dcaPlan"] = map[string]any{
+					"symbol":    nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
+					"amountUsd": amtUSD,
+					"dipPct":    dipPct,
+					"maxOrders": maxOrders,
+				}
+				finalOut.ActionTaken = "dca_order_plan"
+				finalOut.SignalEmitted = true
+				trace.Summary = fmt.Sprintf("DCA $%.0f on -%.1f%% dip (max %d)", amtUSD, dipPct, maxOrders)
+
+			case "twap_order":
+				side := strings.ToLower(nonEmpty(configString(node.Config, "side"), "buy"))
+				totalUSD := configFloat(node.Config, "totalUsd", 500)
+				if totalUSD <= 0 {
+					totalUSD = 500
+				}
+				slices := int(math.Round(configFloat(node.Config, "slices", 6)))
+				if slices < 2 {
+					slices = 2
+				} else if slices > 24 {
+					slices = 24
+				}
+				durationMin := int(math.Round(configFloat(node.Config, "durationMin", 30)))
+				if durationMin < 1 {
+					durationMin = 30
+				}
+				graphContext["twapPlan"] = map[string]any{
+					"symbol":      nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
+					"side":        side,
+					"totalUsd":    totalUSD,
+					"slices":      slices,
+					"sliceUsd":    totalUSD / float64(slices),
+					"durationMin": durationMin,
+				}
+				finalOut.ActionTaken = "twap_slice_plan"
+				finalOut.SignalEmitted = true
+				trace.Summary = fmt.Sprintf("TWAP %s $%.0f across %d slices / %dm", strings.ToUpper(side), totalUSD, slices, durationMin)
+
+			default:
+				// Strip workflow graph on cloned task so domain action executes the concrete strategy cleanly without recursion.
+				plainTask := task
+				plainTask.WorkflowGraph = nil
+				actOut, aErr := s.runTaskDomainCore(ctx, plainTask, input)
+				if aErr != nil {
+					trace.Status = "failed"
+					trace.Summary = aErr.Error()
+					traces = append(traces, trace)
+					b, _ := json.Marshal(map[string]any{"nodeTraces": traces, "context": graphContext})
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "workflow_graph_failed"
+					finalOut.DecisionSummary = fmt.Sprintf("Node %s failed: %v", node.Label, aErr)
+					finalOut.ResultJSON = string(b)
+					return finalOut, aErr
+				}
+				finalOut.ActionTaken = nonEmpty(actOut.ActionTaken, "workflow_action")
+				finalOut.SignalEmitted = finalOut.SignalEmitted || actOut.SignalEmitted
+				finalOut.ThresholdHit = finalOut.ThresholdHit || actOut.ThresholdHit
+				finalOut.PnLMicroUSD += actOut.PnLMicroUSD
+				finalOut.SatEarnedAtoms += actOut.SatEarnedAtoms
+				trace.Summary = nonEmpty(actOut.DecisionSummary, "Action executed")
 			}
-			finalOut.ActionTaken = nonEmpty(actOut.ActionTaken, "workflow_action")
-			finalOut.SignalEmitted = finalOut.SignalEmitted || actOut.SignalEmitted
-			finalOut.ThresholdHit = finalOut.ThresholdHit || actOut.ThresholdHit
-			finalOut.PnLMicroUSD += actOut.PnLMicroUSD
-			finalOut.SatEarnedAtoms += actOut.SatEarnedAtoms
-			trace.Summary = nonEmpty(actOut.DecisionSummary, "Action executed")
 
 		case tasks.NodeKindNotify:
 			finalOut.ThresholdHit = true
