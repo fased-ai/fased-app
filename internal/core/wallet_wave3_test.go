@@ -1,8 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -434,5 +436,136 @@ func TestWave5ClusterRenameEngineQuotasAndJupiterConfig(t *testing.T) {
 	jClr.Body.Close()
 	if jCfg.HasAPIKey {
 		t.Fatalf("expected HasAPIKey=false after Jupiter clear, got %+v", jCfg)
+	}
+}
+
+func TestP0BridgePALNaNAndSingleUseGuards(t *testing.T) {
+	t.Parallel()
+	st := fixtureStore(t)
+	st.providerFixture = true
+	ctx := context.Background()
+
+	svc, err := st.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trader, err := svc.CreateNativeWallet(ctx, "Bridge Trader", custody.RoleTrading, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. NaN/Inf amounts rejected across Bridge & Private Send.
+	for _, badAmt := range []string{"NaN", "Inf", "+Inf", "-1", "0"} {
+		if _, qErr := st.QuoteSolanaBridge(ctx, SolanaBridgeQuoteRequest{
+			SourceWalletID:     trader.ID,
+			SourceAsset:        "SOL",
+			AmountHuman:        badAmt,
+			DestinationChain:   "base",
+			DestinationAddress: "0x1111111111111111111111111111111111111111",
+		}); qErr == nil {
+			t.Fatalf("expected QuoteSolanaBridge to reject %q", badAmt)
+		}
+		if _, pErr := st.QuotePrivateSend(ctx, PrivateSendQuoteRequest{
+			SourceWalletID:   trader.ID,
+			Asset:            "SOL",
+			AmountHuman:      badAmt,
+			RecipientAddress: trader.PublicKey,
+		}); pErr == nil {
+			t.Fatalf("expected QuotePrivateSend to reject %q", badAmt)
+		}
+	}
+
+	// 2. HyperCore / HyperEVM reject LI.FI (no silent ARB fallback), and HyperEVM native symbol is HYPE.
+	for _, slug := range []string{"hypercore", "hyperevm"} {
+		if _, lErr := st.QuoteSolanaBridge(ctx, SolanaBridgeQuoteRequest{
+			SourceWalletID:     trader.ID,
+			SourceAsset:        "SOL",
+			AmountHuman:        "0.5",
+			DestinationChain:   slug,
+			DestinationAddress: "0x1111111111111111111111111111111111111111",
+			Provider:           "lifi",
+		}); lErr == nil {
+			t.Fatalf("expected LI.FI rejection on %s", slug)
+		}
+	}
+	hypeQuote, hErr := st.QuoteSolanaBridge(ctx, SolanaBridgeQuoteRequest{
+		SourceWalletID:     trader.ID,
+		SourceAsset:        "SOL",
+		AmountHuman:        "0.5",
+		DestinationChain:   "hyperevm",
+		DestinationAddress: "0x1111111111111111111111111111111111111111",
+		Provider:           "relay",
+	})
+	if hErr != nil || hypeQuote.ReceiveSymbol != "HYPE" {
+		t.Fatalf("expected hyperevm HYPE symbol, got %+v err=%v", hypeQuote, hErr)
+	}
+
+	// 3. Non-fixture RocketX PAL calls /v1/quotation THEN recipient-bound /v1/swap, and deposit is single-use.
+	stLive := fixtureStore(t)
+	stLive.providerFixture = false
+	if _, sErr := stLive.SavePrivateSendConfig("rx-test-key"); sErr != nil {
+		t.Fatalf("SavePrivateSendConfig: %v", sErr)
+	}
+	depWallet := "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+	var sawSwap bool
+	var expectedRecipient string
+	stLive.marketDataTransport = roundTripFuncCore(func(r *http.Request) (*http.Response, error) {
+		u := r.URL.String()
+		if strings.Contains(u, "mainnet-beta.solana.com") {
+			body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": custody.SolanaMainnetGenesis})
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
+		if strings.Contains(u, "/v1/quotation") {
+			body, _ := json.Marshal(map[string]any{
+				"quotes": []map[string]any{{
+					"toAmount":         0.49,
+					"estTimeInSeconds": 90,
+					"exchangeInfo":     map[string]any{"id": 42, "title": "PAL"},
+				}},
+			})
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
+		if strings.Contains(u, "/v1/swap") {
+			raw, _ := io.ReadAll(r.Body)
+			var reqBody map[string]any
+			_ = json.Unmarshal(raw, &reqBody)
+			if reqBody["destinationAddress"] != expectedRecipient {
+				t.Fatalf("expected /v1/swap destinationAddress=%s, got %s", expectedRecipient, raw)
+			}
+			sawSwap = true
+			body, _ := json.Marshal(map[string]any{"depositAddress": depWallet})
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
+		return &http.Response{StatusCode: 404, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	liveSvc, err := stLive.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveTrader, err := liveSvc.CreateNativeWallet(ctx, "Live PAL Trader", custody.RoleTrading, custody.OfficialMainnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedRecipient = liveTrader.PublicKey
+	pq, pqErr := stLive.QuotePrivateSend(ctx, PrivateSendQuoteRequest{
+		SourceWalletID:   liveTrader.ID,
+		Asset:            "SOL",
+		AmountHuman:      "0.5",
+		RecipientAddress: liveTrader.PublicKey,
+		Provider:         "rocketx",
+	})
+	if pqErr != nil || !pq.DepositReady || pq.DepositAddress != depWallet || !sawSwap {
+		t.Fatalf("expected recipient-bound /v1/swap quote, got %+v err=%v sawSwap=%v", pq, pqErr, sawSwap)
+	}
+	// Mismatched amount rejected:
+	if consumeVerifiedPrivateSendDeposit(liveTrader.PublicKey, "SOL|0.9", liveTrader.PublicKey, depWallet) {
+		t.Fatalf("expected mismatched amount deposit check to fail")
+	}
+	// Exact single-use succeeds once, replay fails:
+	if !consumeVerifiedPrivateSendDeposit(liveTrader.PublicKey, "SOL|0.5", liveTrader.PublicKey, depWallet) {
+		t.Fatalf("expected first single-use consumption to succeed")
+	}
+	if consumeVerifiedPrivateSendDeposit(liveTrader.PublicKey, "SOL|0.5", liveTrader.PublicKey, depWallet) {
+		t.Fatalf("expected replay consumption to fail")
 	}
 }

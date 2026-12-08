@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,7 +24,10 @@ import (
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
-const rocketxQuotationURL = "https://api.rocketx.exchange/v1/quotation"
+const (
+	rocketxQuotationURL = "https://api.rocketx.exchange/v1/quotation"
+	rocketxSwapURL      = "https://api.rocketx.exchange/v1/swap"
+)
 
 // SolanaBridgeQuoteRequest asks for a cross-chain bridge quote from a Solana wallet.
 type SolanaBridgeQuoteRequest struct {
@@ -75,7 +79,7 @@ type PrivateSendQuoteRequest struct {
 	Asset            string `json:"asset"` // SOL | USDC
 	AmountHuman      string `json:"amountHuman"`
 	RecipientAddress string `json:"recipientAddress"`
-	Provider         string `json:"provider,omitempty"` // rocketx | houdini
+	Provider         string `json:"provider,omitempty"` // rocketx
 }
 
 // PrivateSendQuoteResponse describes a PAL private-send route and solver deposit instruction.
@@ -170,8 +174,8 @@ var supportedSolanaBridgeChains = map[string]bridgeChainTarget{
 		Slug:          "hypercore",
 		Label:         "Hyperliquid Core",
 		RelayChainID:  1337,
-		LifiChainKey:  "ARB",
-		LifiToToken:   arbitrumUSDCAddress,
+		LifiChainKey:  "",
+		LifiToToken:   "",
 		RelayToToken:  evmNativeZeroAddr,
 		ReceiveSymbol: "USDC",
 	},
@@ -179,10 +183,10 @@ var supportedSolanaBridgeChains = map[string]bridgeChainTarget{
 		Slug:          "hyperevm",
 		Label:         "HyperEVM",
 		RelayChainID:  999,
-		LifiChainKey:  "ARB",
-		LifiToToken:   arbitrumUSDCAddress,
+		LifiChainKey:  "",
+		LifiToToken:   "",
 		RelayToToken:  evmNativeZeroAddr,
-		ReceiveSymbol: "USDC",
+		ReceiveSymbol: "HYPE",
 	},
 }
 
@@ -249,9 +253,10 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 		return SolanaBridgeQuoteResponse{}, errors.New("sourceAsset must be USDC or SOL")
 	}
 	amt, err := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
-	if err != nil || amt <= 0 {
+	if err != nil || math.IsNaN(amt) || math.IsInf(amt, 0) || amt <= 0 {
 		return SolanaBridgeQuoteResponse{}, errors.New("amountHuman must be positive")
 	}
+	canonAmt := strconv.FormatFloat(amt, 'g', -1, 64)
 	target, ok := resolveBridgeChainTarget(req.DestinationChain)
 	if !ok {
 		return SolanaBridgeQuoteResponse{}, errors.New("destinationChain must be arbitrum, base, ethereum, optimism, polygon, hypercore, or hyperevm")
@@ -263,6 +268,9 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 	provider := strings.ToLower(strings.TrimSpace(req.Provider))
 	if provider != "lifi" {
 		provider = "relay"
+	}
+	if provider == "lifi" && target.LifiChainKey == "" {
+		return SolanaBridgeQuoteResponse{}, fmt.Errorf("LI.FI does not support direct Solana bridging to %s; use Relay", target.Label)
 	}
 
 	usdEstimate := s.estimateSolanaBridgeInputUSD(ctx, asset, amt)
@@ -368,9 +376,9 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 						eta = 35
 					}
 					depAddr := ""
-					if clean, _, vErr := custody.ValidateSolanaPublicAddress(strings.TrimSpace(parsed.TransactionRequest.To)); vErr == nil {
+					if clean, _, vErr := custody.ValidateSolanaPublicAddress(strings.TrimSpace(parsed.TransactionRequest.To)); vErr == nil && !isDisallowedDepositProgram(clean) {
 						depAddr = clean
-						recordVerifiedBridgeDeposit(solanaUser, asset, target.Slug+":"+destAddr, depAddr)
+						recordVerifiedBridgeDeposit(solanaUser, asset+"|"+provider+"|"+canonAmt, target.Slug+":"+destAddr, depAddr)
 					}
 					return SolanaBridgeQuoteResponse{
 						Provider:           "lifi",
@@ -454,9 +462,9 @@ func (s *Store) QuoteSolanaBridge(ctx context.Context, req SolanaBridgeQuoteRequ
 							if candidate == "" && len(st.Items) > 0 {
 								candidate = strings.TrimSpace(st.Items[0].Data.To)
 							}
-							if clean, _, vErr := custody.ValidateSolanaPublicAddress(candidate); vErr == nil {
+							if clean, _, vErr := custody.ValidateSolanaPublicAddress(candidate); vErr == nil && !isDisallowedDepositProgram(clean) {
 								depAddr = clean
-								recordVerifiedBridgeDeposit(solanaUser, asset, target.Slug+":"+destAddr, depAddr)
+								recordVerifiedBridgeDeposit(solanaUser, asset+"|"+provider+"|"+canonAmt, target.Slug+":"+destAddr, depAddr)
 								break
 							}
 						}
@@ -540,17 +548,23 @@ func (s *Store) PrepareSolanaBridge(ctx context.Context, req SolanaBridgePrepare
 		return custody.WalletReview{}, errors.New("valid 0x destinationAddress required")
 	}
 	depAddr, _, err := custody.ValidateSolanaPublicAddress(req.DepositAddress)
-	if err != nil {
+	if err != nil || isDisallowedDepositProgram(depAddr) {
 		return custody.WalletReview{}, errors.New("valid Solana solver depositAddress required from bridge quote")
 	}
 	asset := strings.ToUpper(strings.TrimSpace(req.SourceAsset))
 	amtStr := strings.TrimSpace(req.AmountHuman)
-	if amtStr == "" {
-		return custody.WalletReview{}, errors.New("amountHuman required")
+	amtVal, aErr := strconv.ParseFloat(amtStr, 64)
+	if aErr != nil || math.IsNaN(amtVal) || math.IsInf(amtVal, 0) || amtVal <= 0 {
+		return custody.WalletReview{}, errors.New("positive amountHuman required")
+	}
+	canonAmt := strconv.FormatFloat(amtVal, 'g', -1, 64)
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider != "lifi" {
+		provider = "relay"
 	}
 	if !s.providerFixture {
-		if !hasVerifiedBridgeDeposit(w.PublicKey, asset, target.Slug+":"+destEVM, depAddr) {
-			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server quote for this wallet and destination", custody.ErrPolicyDenied)
+		if !consumeVerifiedBridgeDeposit(w.PublicKey, asset+"|"+provider+"|"+canonAmt, target.Slug+":"+destEVM, depAddr) {
+			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server quote for this wallet, amount, provider, and destination", custody.ErrPolicyDenied)
 		}
 	}
 
@@ -579,11 +593,27 @@ var (
 	verifiedPrivateSends  = map[string]time.Time{}
 )
 
-func privateSendKey(sourcePubkey, asset, recipient, deposit string) string {
-	return strings.TrimSpace(sourcePubkey) + "|" + strings.ToUpper(strings.TrimSpace(asset)) + "|" + strings.TrimSpace(recipient) + "|" + strings.TrimSpace(deposit)
+func isDisallowedDepositProgram(addr string) bool {
+	switch strings.TrimSpace(addr) {
+	case "",
+		"11111111111111111111111111111111",
+		"ComputeBudget111111111111111111111111111111",
+		"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+		"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+		"ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+		"BPFLoaderUpgradeab1e11111111111111111111111",
+		"BPFLoader2111111111111111111111111111111111":
+		return true
+	default:
+		return false
+	}
 }
 
-func recordVerifiedPrivateSendDeposit(sourcePubkey, asset, recipient, deposit string) {
+func privateSendKey(sourcePubkey, assetAndAmt, recipient, deposit string) string {
+	return strings.TrimSpace(sourcePubkey) + "|" + strings.ToUpper(strings.TrimSpace(assetAndAmt)) + "|" + strings.TrimSpace(recipient) + "|" + strings.TrimSpace(deposit)
+}
+
+func recordVerifiedPrivateSendDeposit(sourcePubkey, assetAndAmt, recipient, deposit string) {
 	if strings.TrimSpace(sourcePubkey) == "" || strings.TrimSpace(deposit) == "" {
 		return
 	}
@@ -595,23 +625,20 @@ func recordVerifiedPrivateSendDeposit(sourcePubkey, asset, recipient, deposit st
 			delete(verifiedPrivateSends, k)
 		}
 	}
-	verifiedPrivateSends[privateSendKey(sourcePubkey, asset, recipient, deposit)] = now.Add(5 * time.Minute)
+	verifiedPrivateSends[privateSendKey(sourcePubkey, assetAndAmt, recipient, deposit)] = now.Add(5 * time.Minute)
 }
 
-func hasVerifiedPrivateSendDeposit(sourcePubkey, asset, recipient, deposit string) bool {
+func consumeVerifiedPrivateSendDeposit(sourcePubkey, assetAndAmt, recipient, deposit string) bool {
 	now := time.Now().UTC()
-	key := privateSendKey(sourcePubkey, asset, recipient, deposit)
+	key := privateSendKey(sourcePubkey, assetAndAmt, recipient, deposit)
 	verifiedPrivateSendMu.Lock()
 	defer verifiedPrivateSendMu.Unlock()
 	exp, ok := verifiedPrivateSends[key]
 	if !ok {
 		return false
 	}
-	if now.After(exp) {
-		delete(verifiedPrivateSends, key)
-		return false
-	}
-	return true
+	delete(verifiedPrivateSends, key)
+	return !now.After(exp)
 }
 
 func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteRequest) (PrivateSendQuoteResponse, error) {
@@ -620,17 +647,15 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 		return PrivateSendQuoteResponse{}, errors.New("asset must be SOL or USDC")
 	}
 	amt, err := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
-	if err != nil || amt <= 0 {
+	if err != nil || math.IsNaN(amt) || math.IsInf(amt, 0) || amt <= 0 {
 		return PrivateSendQuoteResponse{}, errors.New("amountHuman must be positive")
 	}
+	canonAmt := strconv.FormatFloat(amt, 'g', -1, 64)
 	recipient, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.RecipientAddress))
 	if err != nil {
 		return PrivateSendQuoteResponse{}, errors.New("valid Solana recipientAddress required")
 	}
-	provider := strings.ToLower(strings.TrimSpace(req.Provider))
-	if provider != "houdini" {
-		provider = "rocketx"
-	}
+	provider := "rocketx"
 
 	if qDec, qErr := s.CheckServiceQuota(ctx, "rocketx"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
 		return PrivateSendQuoteResponse{}, errors.New("RocketX PAL quota exceeded: " + qDec.Reason)
@@ -686,12 +711,13 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 			fromToken = onchain.USDC
 			toToken = onchain.USDC
 		}
+		solanaUser, _ := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
 		q := url.Values{}
 		q.Set("fromToken", fromToken)
 		q.Set("toToken", toToken)
 		q.Set("fromNetwork", "solana")
 		q.Set("toNetwork", "solana")
-		q.Set("amount", strings.TrimSpace(req.AmountHuman))
+		q.Set("amount", canonAmt)
 		q.Set("slippage", "1")
 		client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
 		hReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rocketxQuotationURL+"?"+q.Encode(), nil)
@@ -704,38 +730,67 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 				var parsed struct {
 					Quotes []struct {
 						ToAmount       float64 `json:"toAmount"`
-						DepositAddress string  `json:"depositAddress"`
 						EstTimeSeconds int     `json:"estTimeInSeconds"`
 						ExchangeInfo   struct {
+							ID    int64  `json:"id"`
 							Title string `json:"title"`
 						} `json:"exchangeInfo"`
 					} `json:"quotes"`
 				}
 				if json.Unmarshal(raw, &parsed) == nil && len(parsed.Quotes) > 0 {
 					best := parsed.Quotes[0]
-					if clean, _, vErr := custody.ValidateSolanaPublicAddress(strings.TrimSpace(best.DepositAddress)); vErr == nil {
-						solanaUser, _ := s.resolveSolanaBridgeWalletAndCluster(ctx, req.SourceWalletID)
-						recordVerifiedPrivateSendDeposit(solanaUser, asset, recipient, clean)
-						eta := best.EstTimeSeconds
-						if eta <= 0 {
-							eta = 150
+					swapBody, _ := json.Marshal(map[string]any{
+						"fromToken":          fromToken,
+						"toToken":            toToken,
+						"fromNetwork":        "solana",
+						"toNetwork":          "solana",
+						"amount":             canonAmt,
+						"slippage":           1,
+						"userAddress":        solanaUser,
+						"destinationAddress": recipient,
+						"exchangeId":         best.ExchangeInfo.ID,
+					})
+					sReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, rocketxSwapURL, bytes.NewReader(swapBody))
+					sReq.Header.Set("Accept", "application/json")
+					sReq.Header.Set("Content-Type", "application/json")
+					sReq.Header.Set("x-api-key", apiKey)
+					if sResp, sErr := client.Do(sReq); sErr == nil {
+						sRaw, _ := io.ReadAll(io.LimitReader(sResp.Body, 128*1024))
+						_ = sResp.Body.Close()
+						if sResp.StatusCode == http.StatusOK {
+							var swapOut struct {
+								Swap struct {
+									DepositAddress string `json:"depositAddress"`
+								} `json:"swap"`
+								DepositAddress string `json:"depositAddress"`
+							}
+							if json.Unmarshal(sRaw, &swapOut) == nil {
+								depCandidate := nonEmpty(strings.TrimSpace(swapOut.Swap.DepositAddress), strings.TrimSpace(swapOut.DepositAddress))
+								if clean, _, vErr := custody.ValidateSolanaPublicAddress(depCandidate); vErr == nil && !isDisallowedDepositProgram(clean) {
+									recordVerifiedPrivateSendDeposit(solanaUser, asset+"|"+canonAmt, recipient, clean)
+									eta := best.EstTimeSeconds
+									if eta <= 0 {
+										eta = 150
+									}
+									return PrivateSendQuoteResponse{
+										Provider:          "rocketx",
+										Layer:             "PAL",
+										Asset:             asset,
+										AmountHuman:       strings.TrimSpace(req.AmountHuman),
+										RecipientAddress:  recipient,
+										DepositAddress:    clean,
+										DepositReady:      true,
+										ReceiveAmount:     fmt.Sprintf("%.6g", best.ToAmount),
+										ProviderFeeUSD:    providerFee,
+										NetworkFeeUSD:     netFee,
+										PlatformFeeBps:    palFeeBps,
+										ETASeconds:        eta,
+										RouteSummary:      fmt.Sprintf("Solana %s -> RocketX PAL -> Solana %s", asset, asset),
+										PrivacyDisclosure: disclosure,
+									}, nil
+								}
+							}
 						}
-						return PrivateSendQuoteResponse{
-							Provider:          "rocketx",
-							Layer:             "PAL",
-							Asset:             asset,
-							AmountHuman:       strings.TrimSpace(req.AmountHuman),
-							RecipientAddress:  recipient,
-							DepositAddress:    clean,
-							DepositReady:      true,
-							ReceiveAmount:     fmt.Sprintf("%.6g", best.ToAmount),
-							ProviderFeeUSD:    providerFee,
-							NetworkFeeUSD:     netFee,
-							PlatformFeeBps:    palFeeBps,
-							ETASeconds:        eta,
-							RouteSummary:      fmt.Sprintf("Solana %s -> RocketX PAL -> Solana %s", asset, asset),
-							PrivacyDisclosure: disclosure,
-						}, nil
 					}
 				}
 			}
@@ -743,6 +798,9 @@ func (s *Store) QuotePrivateSend(ctx context.Context, req PrivateSendQuoteReques
 	}
 
 	warn := "Private Send routing is temporarily unavailable; showing estimated privacy route only"
+	if apiKey != "" {
+		warn = "RocketX swap deposit address unavailable for recipient; showing estimate only"
+	}
 	return PrivateSendQuoteResponse{
 		Provider:          provider,
 		Layer:             "PAL",
@@ -790,17 +848,19 @@ func (s *Store) PreparePrivateSend(ctx context.Context, req PrivateSendPrepareRe
 		return custody.WalletReview{}, errors.New("valid Solana recipientAddress required")
 	}
 	depAddr, _, err := custody.ValidateSolanaPublicAddress(strings.TrimSpace(req.DepositAddress))
-	if err != nil {
+	if err != nil || isDisallowedDepositProgram(depAddr) {
 		return custody.WalletReview{}, errors.New("valid PAL depositAddress required from quote")
 	}
 	asset := strings.ToUpper(strings.TrimSpace(req.Asset))
 	amtStr := strings.TrimSpace(req.AmountHuman)
-	if amtStr == "" {
-		return custody.WalletReview{}, errors.New("amountHuman required")
+	amtVal, aErr := strconv.ParseFloat(amtStr, 64)
+	if aErr != nil || math.IsNaN(amtVal) || math.IsInf(amtVal, 0) || amtVal <= 0 {
+		return custody.WalletReview{}, errors.New("positive amountHuman required")
 	}
+	canonAmt := strconv.FormatFloat(amtVal, 'g', -1, 64)
 	if !s.providerFixture {
-		if !hasVerifiedPrivateSendDeposit(w.PublicKey, asset, recipient, depAddr) {
-			return custody.WalletReview{}, fmt.Errorf("%w: PAL depositAddress was not issued by a fresh server quote for this wallet and recipient", custody.ErrPolicyDenied)
+		if !consumeVerifiedPrivateSendDeposit(w.PublicKey, asset+"|"+canonAmt, recipient, depAddr) {
+			return custody.WalletReview{}, fmt.Errorf("%w: PAL depositAddress was not issued by a fresh recipient-bound swap quote for this wallet and amount", custody.ErrPolicyDenied)
 		}
 	}
 

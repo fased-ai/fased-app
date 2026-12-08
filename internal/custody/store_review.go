@@ -1096,7 +1096,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 
-	needMinReserve := w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0))
+	needMinReserve := w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || op == "solana.batchNativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0))
 	needPriorityFee := !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap"
 	needBlockhash := op == "solana.nativeTransfer" ||
 		op == "solana.batchNativeTransfer" ||
@@ -1132,6 +1132,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 
 	var (
 		minReserveErr        error
+		minReserveChecked    bool
+		minReserveCurBal     uint64
 		priorityFeeMicro     uint64
 		bhBytes              [32]byte
 		lastValidBlockHeight uint64
@@ -1142,32 +1144,28 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	)
 
 	if needMinReserve {
-		solDebit := amountRaw + estFeeLamports
+		minReserveChecked = true
 		preWG.Add(1)
 		go func() {
 			defer preWG.Done()
-			var curBal uint64
 			if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
-				curBal = 2_500_000_000
-			} else {
-				var balOut struct {
-					Value uint64 `json:"value"`
-				}
-				_, bErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &balOut)
-				if bErr != nil && !isRateLimitError(bErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-					if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &balOut); fbErr == nil {
-						bErr = nil
-					}
-				}
-				if bErr != nil {
-					minReserveErr = fmt.Errorf("%w: cannot verify minimum SOL reserve floor (balance RPC failed: %s)", ErrPolicyDenied, scrubRPCSecrets(bErr.Error()))
-					return
-				}
-				curBal = balOut.Value
+				minReserveCurBal = 2_500_000_000
+				return
 			}
-			if solDebit > curBal || curBal-solDebit < w.Policy.MinReserveLamports {
-				minReserveErr = fmt.Errorf("%w: transaction would breach minimum SOL reserve floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(w.Policy.MinReserveLamports))
+			var balOut struct {
+				Value uint64 `json:"value"`
 			}
+			_, bErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &balOut)
+			if bErr != nil && !isRateLimitError(bErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &balOut); fbErr == nil {
+					bErr = nil
+				}
+			}
+			if bErr != nil {
+				minReserveErr = fmt.Errorf("%w: cannot verify minimum SOL reserve floor (balance RPC failed: %s)", ErrPolicyDenied, scrubRPCSecrets(bErr.Error()))
+				return
+			}
+			minReserveCurBal = balOut.Value
 		}()
 	}
 
@@ -1318,6 +1316,19 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	}
 
 	preWG.Wait()
+	if priorityFeeMicro > 0 {
+		// Conservative CU budget of 200k CU to include priority fee in reserve/estimate checks.
+		prioFeeLamports := (200_000 * priorityFeeMicro) / 1_000_000
+		if estFeeLamports <= math.MaxUint64-prioFeeLamports {
+			estFeeLamports += prioFeeLamports
+		}
+	}
+	if minReserveChecked && minReserveErr == nil {
+		solDebit := amountRaw + estFeeLamports
+		if solDebit > minReserveCurBal || minReserveCurBal-solDebit < w.Policy.MinReserveLamports {
+			minReserveErr = fmt.Errorf("%w: transaction would breach minimum SOL reserve floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(w.Policy.MinReserveLamports))
+		}
+	}
 	if minReserveErr != nil {
 		return WalletReview{}, minReserveErr
 	}

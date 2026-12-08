@@ -620,6 +620,38 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	return true
 }
 
+// AllowAutoSweepExecution reports whether a prepared review may execute autonomously under actor
+// "self-keeper:auto-sweep" because its destination matches the owner-pinned Policy.Sweep.Destination.
+func (s *Service) AllowAutoSweepExecution(ctx context.Context, w WalletPublic, rev WalletReview, actor string) bool {
+	if s == nil || strings.TrimSpace(actor) != "self-keeper:auto-sweep" || !rev.IsBotOrAuto {
+		return false
+	}
+	if w.Custody != CustodyNativeSigner || w.Role == RoleVault || w.Policy.Frozen || w.Policy.Archived {
+		return false
+	}
+	if w.Policy.ApprovalMode == ApprovalManualReview || w.Policy.Sweep == nil || !w.Policy.Sweep.Enabled {
+		return false
+	}
+	if rev.Operation != "solana.nativeTransfer" && (rev.Operation != "solana.splTransferChecked" || !w.Policy.Sweep.SweepTokens) {
+		return false
+	}
+	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+		return false
+	}
+	rawDest := strings.TrimSpace(w.Policy.Sweep.Destination)
+	if rawDest == "" {
+		return false
+	}
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return false
+	}
+	swDest, _, _, err := s.resolveDestinationAddressLocked(ctx, rawDest)
+	s.mu.Unlock()
+	return err == nil && swDest != "" && swDest == strings.TrimSpace(rev.Destination)
+}
+
 func (s *Service) checkMiningRoundCapLocked(ctx context.Context, w WalletPublic, cluster string, roundSlot uint64, amountLamports uint64) error {
 	normM := NormalizeMiningPolicy(w.Policy.Mining)
 	if normM == nil {

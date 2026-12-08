@@ -1141,3 +1141,71 @@ func TestDesktopHandlerDecompressesGzippedAssets(t *testing.T) {
 		t.Fatalf("unexpected desktop asset response: ct=%q body=%q", rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }
+
+func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
+	allowedCases := []struct {
+		method string
+		target string
+	}{
+		{http.MethodGet, "/api/v1/wallets/balances/summary?force=1"},
+		{http.MethodPost, "/api/v1/wallets/w1/balance?force=1"},
+		{http.MethodPatch, "/api/v1/wallets/w1"},
+		{http.MethodPatch, "/api/v1/wallets/clusters/c1"},
+		{http.MethodGet, "/api/v1/wallets/watch"},
+		{http.MethodPost, "/api/v1/wallets/watch"},
+		{http.MethodPost, "/api/v1/wallets/watch/batch"},
+		{http.MethodPost, "/api/v1/wallets/watch/check"},
+		{http.MethodPatch, "/api/v1/wallets/watch/wch_1"},
+		{http.MethodDelete, "/api/v1/wallets/watch/wch_1"},
+		{http.MethodPost, "/api/v1/wallets/osint/detect"},
+		{http.MethodPost, "/api/v1/wallets/osint/sleuth"},
+		{http.MethodPost, "/api/v1/wallets/osint/token-map"},
+		{http.MethodPost, "/api/v1/wallets/bridge/quote"},
+		{http.MethodPost, "/api/v1/wallets/bridge/prepare"},
+		{http.MethodPost, "/api/v1/wallets/private-send/quote"},
+		{http.MethodPost, "/api/v1/wallets/private-send/prepare"},
+		{http.MethodGet, "/api/v1/wallets/private-send/config"},
+		{http.MethodPut, "/api/v1/wallets/private-send/config"},
+		{http.MethodGet, "/api/v1/wallets/rpc/helius-usage"},
+		{http.MethodPut, "/api/v1/wallets/rpc/helius-usage"},
+		{http.MethodGet, "/api/v1/wallets/jupiter/config"},
+		{http.MethodPut, "/api/v1/wallets/jupiter/config"},
+		{http.MethodGet, "/api/v1/wallets/venues/v1/fills?limit=25"},
+		{http.MethodGet, "/api/v1/wallets/venues/v1/funding"},
+		{http.MethodGet, "/api/v1/wallets/venues/v1/portfolio"},
+		{http.MethodGet, "/api/v1/evm/rpc/default"},
+		{http.MethodPut, "/api/v1/evm/rpc/default"},
+		{http.MethodGet, "/api/v1/evm/wallets"},
+		{http.MethodPost, "/api/v1/evm/wallets"},
+		{http.MethodGet, "/api/v1/evm/wallets/evm_1"},
+		{http.MethodPatch, "/api/v1/evm/wallets/evm_1"},
+		{http.MethodDelete, "/api/v1/evm/wallets/evm_1"},
+		{http.MethodGet, "/api/v1/evm/wallets/evm_1/balance?tokens=0x1111"},
+		{http.MethodGet, "/api/v1/evm/wallets/evm_1/ledger?limit=20"},
+		{http.MethodPut, "/api/v1/evm/wallets/evm_1/policy"},
+		{http.MethodPut, "/api/v1/evm/wallets/evm_1/rpc"},
+		{http.MethodPost, "/api/v1/evm/wallets/evm_1/freeze"},
+		{http.MethodPost, "/api/v1/evm/wallets/evm_1/send"},
+		{http.MethodPost, "/api/v1/evm/wallets/evm_1/sign-typed-data"},
+		{http.MethodPost, "/api/v1/evm/wallets/evm_1/backup"},
+		{http.MethodPost, "/api/v1/evm/wallets/evm_1/export-key"},
+	}
+	for _, tc := range allowedCases {
+		req := httptest.NewRequest(tc.method, "http://wails.localhost"+tc.target, nil)
+		if !allowed(tc.method, req.URL.Path) {
+			t.Fatalf("expected allowed(%s %s) = true", tc.method, req.URL.Path)
+		}
+		if !allowedQuery(req) {
+			t.Fatalf("expected allowedQuery(%s %s) = true", tc.method, tc.target)
+		}
+	}
+	if lim := RequestBodyLimit("/api/v1/wallets/watch/batch"); lim < 256*1024 {
+		t.Fatalf("expected watch/batch body limit >= 256 KiB, got %d", lim)
+	}
+	if lim := RequestBodyLimit("/api/v1/solana/defi/action/prepare"); lim < 64*1024 {
+		t.Fatalf("expected solana/defi/action/prepare limit >= 64 KiB, got %d", lim)
+	}
+	if lim := responseLimit("/api/v1/evm/wallets"); lim < 1024*1024 {
+		t.Fatalf("expected /api/v1/evm/wallets response limit >= 1 MiB, got %d", lim)
+	}
+}

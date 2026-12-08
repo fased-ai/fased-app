@@ -113,7 +113,11 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 					PrimaryRPCURL: in.PrimaryRPCURL,
 				})
 			case "restore":
-				created, cErr = svc.ImportEVMEncryptedRecovery(ctx, in.Archive, in.Passphrase, in.Name, in.Role, in.PrimaryRPCURL)
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "restore", "*")
+				if !ok {
+					return
+				}
+				created, cErr = svc.ImportEVMEncryptedRecovery(authCtx, in.Archive, in.Passphrase, in.Name, in.Role, in.PrimaryRPCURL)
 			case "", "create":
 				created, cErr = svc.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{
 					Name:          in.Name,
@@ -329,6 +333,10 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 			if !h.v2Mutation(w, r, token, true) {
 				return
 			}
+			if h.store.isGlobalKillActive(ctx) {
+				writeError(w, 403, "global kill switch is active")
+				return
+			}
 			var in custody.EVMSendRequest
 			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 				return
@@ -359,6 +367,10 @@ func (h *HTTPHandler) evmWalletsAPI(w http.ResponseWriter, r *http.Request, toke
 				return
 			}
 			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			if h.store.isGlobalKillActive(ctx) {
+				writeError(w, 403, "global kill switch is active")
 				return
 			}
 			var in custody.EVMSignTypedDataRequest

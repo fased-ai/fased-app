@@ -151,12 +151,18 @@ export function WalletDetailPanel({
     outputMint: string;
     amountHuman: string;
     slippageBps: number;
+    mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+    inputDecimals?: number;
+    outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
   onPrepareSwap?: (req: {
     inputMint: string;
     outputMint: string;
     amountHuman: string;
     slippageBps: number;
+    mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+    inputDecimals?: number;
+    outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
   onCheckStatus: (entry: LedgerEntry) => Promise<void>;
   onRenameWallet?: (id: string, name: string) => Promise<void>;
@@ -699,6 +705,9 @@ export function WalletDetailPanel({
                   outputMint: req.outputMint,
                   amountHuman: req.amountHuman || "",
                   slippageBps: req.slippageBps || 50,
+                  mevProtectMode: req.mevProtectMode,
+                  inputDecimals: req.inputDecimals,
+                  outputDecimals: req.outputDecimals,
                 })
               }
               onSubmitSwap={async (req) => {
@@ -713,6 +722,9 @@ export function WalletDetailPanel({
                     outputMint: req.outputMint,
                     amountHuman: req.amountHuman || "",
                     slippageBps: req.slippageBps || 50,
+                    mevProtectMode: req.mevProtectMode,
+                    inputDecimals: req.inputDecimals,
+                    outputDecimals: req.outputDecimals,
                   });
                   if (res?.review) {
                     if (oneClick && res.review.simulationOk) {

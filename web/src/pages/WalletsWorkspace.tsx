@@ -914,6 +914,7 @@ export function WalletsWorkspace() {
               core={core}
               accounts={venueAccounts}
               t={t}
+              runWithStepUp={stepUp.runWithStepUp}
               onChanged={setVenueAccounts}
               onOpenBridge={(acct) =>
                 setBridgeModal({ open: true, account: acct ?? null })
@@ -1101,7 +1102,7 @@ export function WalletsWorkspace() {
                   t={t}
                   onCopyAddress={actions.copyAddress}
                   onRefreshBalance={(w) => refreshWalletBalance(w, false, true)}
-                  onRefreshHistory={(id) => loadHistory(id)}
+                  onRefreshHistory={(id) => loadHistory(id, true)}
                   onToggleFreeze={actions.handleToggleFreeze}
                   onRenameWallet={async (id, nextName) => {
                     setBusy(true);
@@ -1221,8 +1222,8 @@ export function WalletsWorkspace() {
                         return;
                       }
                       await stepUp.runWithStepUp(
-                        "batch-reclaim",
-                        selected.id,
+                        "execute-batch",
+                        "*",
                         async (tok) => {
                           const execRes = await scanReclaimRent(
                             core,

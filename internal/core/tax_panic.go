@@ -478,7 +478,22 @@ func (s *Store) RunPanicEvacuate(ctx context.Context, req PanicEvacuateRequest) 
 			lastSig = nonEmpty(tLed.TxSignature, tRev.ID)
 			waitCustodyLedgerTerminal(ctx, svc, w.ID, tLed, 20*time.Second)
 		}
-		// 2. Evacuate remaining SOL (leaving 0.002 SOL rent/fee buffer).
+		// 2. Evacuate remaining SOL (leaving 0.002 SOL rent/fee buffer), re-fetching after any SPL sweeps paid ATA rent/fees.
+		if len(nonZeroTokens) > 0 {
+			if fresh, fErr := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, []string{w.PublicKey}, 0, 1); fErr == nil && len(fresh.Lamports) == 1 && !s.providerFixture {
+				if fresh.Lamports[0] > keepGasBuffer {
+					sweepLamports = fresh.Lamports[0] - keepGasBuffer
+				} else {
+					sweepLamports = 0
+				}
+			} else if tb, bErr := svc.FetchBalance(ctx, w.ID); bErr == nil {
+				if tb.Lamports > keepGasBuffer {
+					sweepLamports = tb.Lamports - keepGasBuffer
+				} else {
+					sweepLamports = 0
+				}
+			}
+		}
 		if sweepLamports > 0 {
 			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
 				WalletID:      w.ID,
