@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -670,6 +671,65 @@ func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (Can
 
 	if v == VenueSolana && style != StyleTick && style != StyleVolume {
 		return s.getSolanaCandles(ctx, q, sym, iv, opts, stepSec, startSec, endSec, nowSec, limit)
+	}
+
+	if v == VenueFRED {
+		pts, mErr := s.GetMacroSeries(ctx, sym, limit)
+		if mErr != nil {
+			return CandleSeries{}, mErr
+		}
+		type fredBar struct {
+			ts  int64
+			val float64
+		}
+		parsed := make([]fredBar, 0, len(pts))
+		for _, pt := range pts {
+			if math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
+				continue
+			}
+			tm, tErr := time.Parse("2006-01-02", strings.TrimSpace(pt.Date))
+			if tErr != nil {
+				continue
+			}
+			parsed = append(parsed, fredBar{ts: tm.UTC().Unix(), val: pt.Value})
+		}
+		sort.Slice(parsed, func(i, j int) bool { return parsed[i].ts < parsed[j].ts })
+		bars := make([]Candle, 0, len(parsed))
+		for i, item := range parsed {
+			open := item.val
+			if i > 0 {
+				open = parsed[i-1].val
+			}
+			if len(bars) > 0 && bars[len(bars)-1].Time == item.ts {
+				last := &bars[len(bars)-1]
+				last.Close = item.val
+				last.High = math.Max(last.High, item.val)
+				last.Low = math.Min(last.Low, item.val)
+				continue
+			}
+			bars = append(bars, Candle{
+				Time:   item.ts,
+				Open:   open,
+				High:   math.Max(open, item.val),
+				Low:    math.Min(open, item.val),
+				Close:  item.val,
+				Volume: 0,
+			})
+		}
+		src := VenueFRED
+		if s.fixtureMode {
+			src = "fixture"
+		}
+		return CandleSeries{
+			Venue:     VenueFRED,
+			Symbol:    strings.ToUpper(sym),
+			Interval:  "1d",
+			Style:     StyleStandard,
+			Candles:   bars,
+			Source:    src,
+			Fixture:   s.fixtureMode,
+			UpdatedAt: nowSec,
+		}, nil
 	}
 
 	fetchSym := sym

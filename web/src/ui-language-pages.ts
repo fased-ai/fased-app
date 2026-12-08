@@ -7825,4 +7825,23 @@ export const pageCopy = {
   Reset: ["Сбросить", "Restablecer", "重置", "초기화"],
   Speed: ["Скорость", "Velocidad", "倍速", "배속"],
   Flat: ["Закрыть", "Cerrar pos.", "平仓", "청산"],
+  "Read-only reference feed": [
+    "Справочный фид только для чтения",
+    "Fuente de referencia de solo lectura",
+    "只读参考行情源",
+    "읽기 전용 참조 피드",
+  ],
+  "Read-only · Paper": [
+    "Чтение · Симуляция",
+    "Solo lectura · Paper",
+    "只读 · 模拟盘",
+    "읽기 전용 · 모의투자",
+  ],
+  "Reference overlay": [
+    "Справочное наложение",
+    "Superposición de referencia",
+    "参考叠加",
+    "참조 오버레이",
+  ],
+  Reference: ["Справка", "Referencia", "参考", "참조"],
 } satisfies Record<string, [string, string, string, string]>;

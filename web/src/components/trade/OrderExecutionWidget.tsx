@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Shield } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD } from "../../quantlab-desk";
-import type { Instrument, Interval } from "../../market-data";
+import {
+  isReferenceOnlyVenue,
+  type Instrument,
+  type Interval,
+} from "../../market-data";
 import {
   BASE58_MINT_RE,
   SOLANA_COMMON_TOKENS,
@@ -316,12 +320,15 @@ export function OrderExecutionWidget({
 
   const selectedAccount =
     accountOptions.find((a) => a.id === accountId) ?? accountOptions[0];
-  const execMode = selectedAccount?.executionMode === "live" ? "live" : "paper";
-  const isSolanaWallet =
-    selectedAccount?.id.startsWith("@wallet:") ||
-    selectedAccount?.kind === "solana" ||
-    selectedAccount?.kind === "hardware";
   const normVenue = venue.toLowerCase();
+  const isRefOnly = isReferenceOnlyVenue(normVenue);
+  const execMode =
+    !isRefOnly && selectedAccount?.executionMode === "live" ? "live" : "paper";
+  const isSolanaWallet =
+    !isRefOnly &&
+    (selectedAccount?.id.startsWith("@wallet:") ||
+      selectedAccount?.kind === "solana" ||
+      selectedAccount?.kind === "hardware");
   const isHlSpot =
     normVenue === "hyperliquid" && Boolean(activeInstrument?.isSpot);
   const onlyIsolated = Boolean(activeInstrument?.onlyIsolated);
@@ -526,6 +533,11 @@ export function OrderExecutionWidget({
               </div>
             )}
           </div>
+          {isRefOnly && (
+            <span className="wt-role-chip" data-testid="trade-readonly-badge">
+              {t("Read-only · Paper")}
+            </span>
+          )}
         </div>
 
         {selectedVenueAccount && (

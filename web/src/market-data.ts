@@ -405,6 +405,12 @@ export type OptionsGEXSnapshot = {
   updatedAt: number;
 };
 
+export type ChartCompareOverlay = {
+  venue: string;
+  symbol: string;
+  label: string;
+};
+
 export type ChartTileConfig = {
   id: string;
   venue: Venue | string;
@@ -418,6 +424,7 @@ export type ChartTileConfig = {
   interval: Interval;
   style: CandleStyle;
   scriptId?: string;
+  compareOverlay?: ChartCompareOverlay | null;
   overlays?: ChartTileOverlays;
   drawings: ChartDrawing[];
   paperOrders: PaperOrderPreview[];
@@ -467,6 +474,41 @@ export const ACTIVE_CHART_VENUES: readonly Venue[] = [
   "solana",
   "custom",
 ];
+export const REFERENCE_FEED_VENUES: readonly Venue[] = [
+  "binance",
+  "coinbase",
+  "bybit",
+  "okx",
+  "deribit",
+  "fred",
+];
+export const ALL_FEED_TOGGLE_VENUES: readonly Venue[] = [
+  ...ACTIVE_TRADE_VENUES,
+  ...REFERENCE_FEED_VENUES,
+];
+export const ALL_CHART_VENUES: readonly Venue[] = [
+  ...ACTIVE_TRADE_VENUES,
+  ...REFERENCE_FEED_VENUES,
+  "custom",
+];
+
+const REFERENCE_ONLY_VENUE_SET = new Set<string>([
+  "binance",
+  "coinbase",
+  "bybit",
+  "okx",
+  "kraken",
+  "deribit",
+  "fred",
+  "bitstamp",
+  "gemini",
+  "alpaca",
+  "sec",
+]);
+
+export function isReferenceOnlyVenue(venue: string): boolean {
+  return REFERENCE_ONLY_VENUE_SET.has(venue.trim().toLowerCase());
+}
 
 export function isActiveTradeVenue(venue: string): boolean {
   const norm = venue.trim().toLowerCase();
@@ -639,6 +681,8 @@ export function venueDisplayName(venue: string): string {
       return "Alpaca";
     case "solana":
       return "Solana";
+    case "fred":
+      return "FRED";
     case "equities":
       return "Stocks";
     case "custom":
@@ -715,12 +759,12 @@ export function parseTradeWorkspaceConfig(
         typeof item?.venue === "string" && item.venue.trim()
           ? item.venue.trim().toLowerCase()
           : createTile(idx).venue;
-      const venue =
-        rawVenue === "hyperliquid" ||
-        rawVenue === "solana" ||
-        rawVenue === "custom"
-          ? rawVenue
-          : "hyperliquid";
+      const allowedVenues = new Set<string>([
+        ...ACTIVE_CHART_VENUES,
+        ...REFERENCE_FEED_VENUES,
+        "kraken",
+      ]);
+      const venue = allowedVenues.has(rawVenue) ? rawVenue : "hyperliquid";
       const symbol =
         typeof item?.symbol === "string" && item.symbol.trim()
           ? item.symbol
@@ -783,6 +827,24 @@ export function parseTradeWorkspaceConfig(
           : "standard",
         ...(typeof item?.scriptId === "string" && item.scriptId.trim()
           ? { scriptId: item.scriptId.trim() }
+          : {}),
+        ...(item?.compareOverlay &&
+        typeof item.compareOverlay === "object" &&
+        typeof item.compareOverlay.venue === "string" &&
+        typeof item.compareOverlay.symbol === "string" &&
+        item.compareOverlay.venue.trim() &&
+        item.compareOverlay.symbol.trim()
+          ? {
+              compareOverlay: {
+                venue: item.compareOverlay.venue.trim().toLowerCase(),
+                symbol: item.compareOverlay.symbol.trim(),
+                label:
+                  typeof item.compareOverlay.label === "string" &&
+                  item.compareOverlay.label.trim()
+                    ? item.compareOverlay.label.trim()
+                    : item.compareOverlay.symbol.trim(),
+              },
+            }
           : {}),
         ...(item?.overlays && typeof item.overlays === "object"
           ? {

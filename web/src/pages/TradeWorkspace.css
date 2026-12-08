@@ -3192,3 +3192,7 @@
   max-height: 160px;
   overflow-y: auto;
 }
+
+.trade-source-pill.is-readonly {
+  color: var(--wt-warn);
+}

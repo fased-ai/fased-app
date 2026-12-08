@@ -2338,4 +2338,8 @@ export const trCopy: Record<string, string> = {
   Reset: "Sıfırla",
   Speed: "Hız",
   Flat: "Kapat",
+  "Read-only reference feed": "Salt okunur referans akışı",
+  "Read-only · Paper": "Salt okunur · Sanal",
+  "Reference overlay": "Referans katmanı",
+  Reference: "Referans",
 };

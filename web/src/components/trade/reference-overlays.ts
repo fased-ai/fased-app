@@ -1,0 +1,219 @@
+import {
+  baseAssetFromSymbol,
+  type Candle,
+  type ChartCompareOverlay,
+} from "../../market-data";
+
+export type ReferencePreset = {
+  symbol: string;
+  label: string;
+  subtitle?: string;
+};
+
+export const REFERENCE_SYMBOL_PRESETS: Record<
+  string,
+  readonly ReferencePreset[]
+> = {
+  binance: [
+    { symbol: "BTCUSDT", label: "BTCUSDT", subtitle: "Spot / Perp" },
+    { symbol: "ETHUSDT", label: "ETHUSDT", subtitle: "Spot / Perp" },
+    { symbol: "SOLUSDT", label: "SOLUSDT", subtitle: "Spot / Perp" },
+  ],
+  coinbase: [
+    { symbol: "BTC-USD", label: "BTC-USD", subtitle: "USD Spot" },
+    { symbol: "ETH-USD", label: "ETH-USD", subtitle: "USD Spot" },
+    { symbol: "SOL-USD", label: "SOL-USD", subtitle: "USD Spot" },
+  ],
+  bybit: [
+    { symbol: "BTCUSDT", label: "BTCUSDT", subtitle: "Linear Perp" },
+    { symbol: "ETHUSDT", label: "ETHUSDT", subtitle: "Linear Perp" },
+    { symbol: "SOLUSDT", label: "SOLUSDT", subtitle: "Linear Perp" },
+  ],
+  okx: [
+    { symbol: "BTC-USDT", label: "BTC-USDT", subtitle: "Spot / Swap" },
+    { symbol: "ETH-USDT", label: "ETH-USDT", subtitle: "Spot / Swap" },
+    { symbol: "SOL-USDT", label: "SOL-USDT", subtitle: "Spot / Swap" },
+  ],
+  deribit: [
+    {
+      symbol: "BTC-PERPETUAL",
+      label: "BTC-PERPETUAL",
+      subtitle: "Deribit Perp",
+    },
+    {
+      symbol: "ETH-PERPETUAL",
+      label: "ETH-PERPETUAL",
+      subtitle: "Deribit Perp",
+    },
+  ],
+  fred: [
+    { symbol: "DGS10", label: "US 10Y", subtitle: "Treasury Yield" },
+    { symbol: "DTWEXBGS", label: "USD Index", subtitle: "Trade Weighted" },
+    { symbol: "FEDFUNDS", label: "Fed Funds", subtitle: "Policy Rate" },
+    { symbol: "CPIAUCSL", label: "US CPI", subtitle: "Headline" },
+    { symbol: "T10Y2Y", label: "10Y-2Y", subtitle: "Yield Curve" },
+    { symbol: "UNRATE", label: "Unemployment", subtitle: "Rate %" },
+  ],
+};
+
+export function referenceOverlayPresetsFor(
+  primaryVenue: string,
+  primarySymbol: string,
+): ChartCompareOverlay[] {
+  const normVenue = primaryVenue.trim().toLowerCase();
+  const base = baseAssetFromSymbol(primarySymbol) || "BTC";
+  const spotBase = base === "XBT" ? "BTC" : base;
+  const presets: ChartCompareOverlay[] = [];
+
+  if (normVenue !== "binance") {
+    presets.push({
+      venue: "binance",
+      symbol: `${spotBase}USDT`,
+      label: `Binance ${spotBase}`,
+    });
+  }
+  if (normVenue !== "coinbase") {
+    presets.push({
+      venue: "coinbase",
+      symbol: `${spotBase}-USD`,
+      label: `Coinbase ${spotBase}`,
+    });
+  }
+  if (normVenue !== "deribit" && (spotBase === "BTC" || spotBase === "ETH")) {
+    presets.push({
+      venue: "deribit",
+      symbol: `${spotBase}-PERPETUAL`,
+      label: `Deribit ${spotBase}`,
+    });
+  }
+  if (normVenue !== "fred") {
+    presets.push({
+      venue: "fred",
+      symbol: "DGS10",
+      label: "FRED US 10Y",
+    });
+    presets.push({
+      venue: "fred",
+      symbol: "DTWEXBGS",
+      label: "FRED USD Index",
+    });
+  }
+  return presets;
+}
+
+export type AlignedReferenceResult = {
+  points: { time: number; value: number }[];
+  lastRefValue: number;
+  refChangePct: number;
+  spreadPct: number | null;
+  correlation: number | null;
+};
+
+/**
+ * Aligns a causal carry-forward reference feed onto primary candles, rebased to the
+ * primary chart's starting close so macro & cross-exchange trends compare cleanly.
+ */
+export function alignReferenceSeries(
+  primary: readonly Candle[],
+  reference: readonly Candle[],
+  referenceVenue: string,
+): AlignedReferenceResult | null {
+  if (primary.length === 0 || reference.length === 0) return null;
+  const sortedRef = [...reference]
+    .filter(
+      (c) =>
+        Number.isFinite(c.time) && Number.isFinite(c.close) && c.close !== 0,
+    )
+    .sort((a, b) => a.time - b.time);
+  if (sortedRef.length === 0) return null;
+
+  const isFred = referenceVenue.trim().toLowerCase() === "fred";
+  const matched: { time: number; pClose: number; rClose: number }[] = [];
+  let j = 0;
+
+  for (const p of primary) {
+    if (!Number.isFinite(p.time) || !Number.isFinite(p.close) || p.close <= 0) {
+      continue;
+    }
+    while (j + 1 < sortedRef.length && sortedRef[j + 1].time <= p.time) {
+      j += 1;
+    }
+    let refBar: Candle | null = null;
+    if (sortedRef[j].time <= p.time) {
+      refBar = sortedRef[j];
+    } else if (isFred) {
+      refBar = sortedRef[0];
+    }
+    if (!refBar) continue;
+    matched.push({ time: p.time, pClose: p.close, rClose: refBar.close });
+  }
+
+  if (matched.length === 0) return null;
+  const firstPrimary = matched[0].pClose;
+  const firstRef = matched[0].rClose;
+  if (
+    !Number.isFinite(firstPrimary) ||
+    firstPrimary <= 0 ||
+    !Number.isFinite(firstRef) ||
+    firstRef === 0
+  ) {
+    return null;
+  }
+
+  const points = matched.map((m) => ({
+    time: m.time,
+    value: firstPrimary * (m.rClose / firstRef),
+  }));
+
+  const last = matched[matched.length - 1];
+  const refChangePct = ((last.rClose - firstRef) / Math.abs(firstRef)) * 100;
+
+  let spreadPct: number | null = null;
+  if (!isFred && last.rClose > 0) {
+    const ratio = last.pClose / last.rClose;
+    if (ratio > 0.75 && ratio < 1.25) {
+      spreadPct = ((last.pClose - last.rClose) / last.rClose) * 100;
+    }
+  }
+
+  let correlation: number | null = null;
+  if (matched.length >= 6) {
+    const pxRet: number[] = [];
+    const rxRet: number[] = [];
+    for (let i = 1; i < matched.length; i++) {
+      const prev = matched[i - 1];
+      const cur = matched[i];
+      if (prev.pClose > 0 && prev.rClose !== 0) {
+        pxRet.push((cur.pClose - prev.pClose) / prev.pClose);
+        rxRet.push((cur.rClose - prev.rClose) / Math.abs(prev.rClose));
+      }
+    }
+    if (pxRet.length >= 5) {
+      const n = pxRet.length;
+      const meanX = pxRet.reduce((a, b) => a + b, 0) / n;
+      const meanY = rxRet.reduce((a, b) => a + b, 0) / n;
+      let cov = 0;
+      let varX = 0;
+      let varY = 0;
+      for (let i = 0; i < n; i++) {
+        const dx = pxRet[i] - meanX;
+        const dy = rxRet[i] - meanY;
+        cov += dx * dy;
+        varX += dx * dx;
+        varY += dy * dy;
+      }
+      const denom = Math.sqrt(varX * varY);
+      if (denom > 1e-12) {
+        correlation = Math.max(-1, Math.min(1, cov / denom));
+      }
+    }
+  }
+
+  return {
+    points,
+    lastRefValue: last.rClose,
+    refChangePct,
+    spreadPct,
+    correlation,
+  };
+}

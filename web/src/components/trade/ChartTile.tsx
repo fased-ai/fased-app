@@ -22,7 +22,12 @@ import {
   Zap,
 } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
+import {
+  alignReferenceSeries,
+  referenceOverlayPresetsFor,
+} from "./reference-overlays";
 import { saveEventTrigger } from "../../automation";
+import { updateDataPlugin } from "../../data-plugins";
 import { ChartCopilotPanel } from "./ChartCopilotPanel";
 import {
   computeReplayStats,
@@ -49,6 +54,7 @@ import {
 } from "../../quantlab-desk";
 import { isIndicatorScript } from "../../hub-library";
 import {
+  ALL_CHART_VENUES,
   baseAssetFromSymbol,
   CANDLE_STYLES,
   candleCacheKey,
@@ -67,6 +73,7 @@ import {
   formatCompactMarketCap,
   formatCompactVolume,
   formatMarketPrice,
+  isReferenceOnlyVenue,
   matchInstrumentSymbol,
   mergeCandlesAscending,
   PRIMARY_CHART_INTERVALS,
@@ -76,6 +83,7 @@ import {
   type Candle,
   type CandleSeries,
   type CandleStyle,
+  type ChartCompareOverlay,
   type ChartDrawing,
   type ChartTileConfig,
   type CompositePoint,
@@ -296,6 +304,7 @@ export function ChartTile({
     createReplaySimState(accountEquityUsd),
   );
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [compareCandles, setCompareCandles] = useState<Candle[]>([]);
 
   const showHeatmap = Boolean(tile.overlays?.heatmap);
   const showTPO = Boolean(tile.overlays?.tpo);
@@ -352,16 +361,19 @@ export function ChartTile({
   const lastRefreshNonceRef = useRef(refreshNonce);
   const lastVisNonceRef = useRef(visibilityNonce);
 
-  const filteredEnabled = (enabledVenues ?? []).filter(
-    (v) => v === "hyperliquid" || v === "solana" || v === "custom",
+  const allVenueSet = useMemo(
+    () => new Set<string>([...ALL_CHART_VENUES, "kraken"]),
+    [],
+  );
+  const filteredEnabled = (enabledVenues ?? []).filter((v) =>
+    allVenueSet.has(v.trim().toLowerCase()),
   );
   const baseVenues =
-    filteredEnabled.length > 0
-      ? filteredEnabled
-      : ["hyperliquid", "solana", "custom"];
+    filteredEnabled.length > 0 ? filteredEnabled : [...ALL_CHART_VENUES];
   const venueList = baseVenues.includes(tile.venue)
     ? baseVenues
     : [tile.venue, ...baseVenues];
+  const isReadOnlyVenue = isReferenceOnlyVenue(tile.venue);
   const isFootprint = tile.style === "footprint";
   const activeDrawings = drawings ?? tile.drawings;
   const activeOrders = paperOrders ?? tile.paperOrders;
@@ -856,7 +868,12 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (!tile.scriptId || core.mode !== "ready" || isFootprint) {
+    if (
+      !tile.scriptId ||
+      core.mode !== "ready" ||
+      isFootprint ||
+      tile.venue.trim().toLowerCase() === "fred"
+    ) {
       setScriptTimes([]);
       setScriptPlots([]);
       setScriptSignals([]);
@@ -1102,6 +1119,49 @@ export function ChartTile({
   }, [core.mode, core.request, showOptionsGex, isFootprint, baseAsset]);
 
   useEffect(() => {
+    const overlay = tile.compareOverlay;
+    if (
+      !overlay ||
+      !overlay.venue ||
+      !overlay.symbol ||
+      isFootprint ||
+      core.mode !== "ready"
+    ) {
+      setCompareCandles([]);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    const refInterval = overlay.venue === "fred" ? "1d" : tile.interval;
+    fetchCandles(
+      core,
+      overlay.venue,
+      overlay.symbol,
+      refInterval,
+      "standard",
+      160,
+      controller.signal,
+    )
+      .then((res) => {
+        if (mounted) setCompareCandles(res.candles ?? []);
+      })
+      .catch(() => {
+        if (mounted) setCompareCandles([]);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [
+    core,
+    core.mode,
+    core.request,
+    isFootprint,
+    tile.compareOverlay,
+    tile.interval,
+  ]);
+
+  useEffect(() => {
     setReplayActive(false);
     setReplayPlaying(false);
     setReplayIndex(0);
@@ -1159,6 +1219,20 @@ export function ChartTile({
     });
   }
 
+  function selectCompareOverlay(next: ChartCompareOverlay | null) {
+    if (next && core.mode === "ready" && isReferenceOnlyVenue(next.venue)) {
+      void updateDataPlugin(core, next.venue, {
+        enabled: true,
+        dataFeedEnabled: true,
+      }).catch(() => {});
+    }
+    onChangeTile({
+      ...tile,
+      compareOverlay: next,
+    });
+    setOpenMenu(null);
+  }
+
   const latest = useMemo(() => {
     if (isFootprint) {
       const bar = footprint?.bars?.[footprint.bars.length - 1];
@@ -1179,6 +1253,21 @@ export function ChartTile({
   const replayStats = useMemo(
     () => computeReplayStats(replaySim, replayMarkPrice),
     [replayMarkPrice, replaySim],
+  );
+  const comparePresets = useMemo(
+    () => referenceOverlayPresetsFor(tile.venue, tile.symbol),
+    [tile.venue, tile.symbol],
+  );
+  const alignedCompare = useMemo(
+    () =>
+      tile.compareOverlay && !isFootprint
+        ? alignReferenceSeries(
+            displayCandles,
+            compareCandles,
+            tile.compareOverlay.venue,
+          )
+        : null,
+    [compareCandles, displayCandles, isFootprint, tile.compareOverlay],
   );
 
   function toggleReplayMode() {
@@ -1374,6 +1463,12 @@ export function ChartTile({
               solanaBalance={solanaBalance}
               customFeeds={customFeeds}
               onSelect={(sel) => {
+                if (core.mode === "ready" && isReferenceOnlyVenue(sel.venue)) {
+                  void updateDataPlugin(core, sel.venue, {
+                    enabled: true,
+                    dataFeedEnabled: true,
+                  }).catch(() => {});
+                }
                 onChangeTile({
                   ...tile,
                   venue: sel.venue,
@@ -1729,6 +1824,35 @@ export function ChartTile({
                       {t(item.label)}
                     </button>
                   ))}
+                  <span className="trade-menu-section-label">
+                    {t("Reference overlay")}
+                  </span>
+                  <div data-testid={`chart-compare-section-${tile.id}`}>
+                    <button
+                      type="button"
+                      className={!tile.compareOverlay ? "is-selected" : ""}
+                      onClick={() => selectCompareOverlay(null)}
+                    >
+                      {t("None")}
+                    </button>
+                    {comparePresets.map((preset) => {
+                      const activeRef =
+                        tile.compareOverlay?.venue === preset.venue &&
+                        tile.compareOverlay?.symbol === preset.symbol;
+                      return (
+                        <button
+                          key={`${preset.venue}:${preset.symbol}`}
+                          type="button"
+                          className={activeRef ? "is-selected" : ""}
+                          onClick={() =>
+                            selectCompareOverlay(activeRef ? null : preset)
+                          }
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -1903,6 +2027,36 @@ export function ChartTile({
             </span>
             {sourceLabel && (
               <span className="trade-source-pill">{sourceLabel}</span>
+            )}
+            {isReadOnlyVenue && (
+              <span
+                className="trade-source-pill is-readonly"
+                data-testid={`chart-readonly-pill-${tile.id}`}
+              >
+                {t("Read-only")}
+              </span>
+            )}
+            {tile.compareOverlay && (
+              <button
+                type="button"
+                className="trade-source-pill is-clickable is-selected mono"
+                data-testid={`chart-compare-pill-${tile.id}`}
+                title={t("Clear")}
+                onClick={() => selectCompareOverlay(null)}
+              >
+                {`${t("Reference")} ${tile.compareOverlay.label}${
+                  alignedCompare
+                    ? alignedCompare.spreadPct !== null
+                      ? ` · Δ ${alignedCompare.spreadPct >= 0 ? "+" : ""}${alignedCompare.spreadPct.toFixed(2)}%`
+                      : ` · ${formatMarketPrice(alignedCompare.lastRefValue)}`
+                    : ""
+                }${
+                  alignedCompare?.correlation !== null &&
+                  alignedCompare?.correlation !== undefined
+                    ? ` · r ${alignedCompare.correlation.toFixed(2)}`
+                    : ""
+                }`}
+              </button>
             )}
             {seriesMeta?.rateLimited && (
               <span className="trade-source-pill is-warn">
@@ -2536,6 +2690,8 @@ export function ChartTile({
             scriptTimes={displayScript.times}
             scriptPlots={displayScript.plots}
             scriptSignals={displayScript.signals}
+            comparePoints={alignedCompare?.points}
+            compareLabel={tile.compareOverlay?.label}
             deskPositions={deskPositions}
             tradePlans={tradePlans}
             venuePositions={venuePositions}

@@ -55,6 +55,8 @@ import {
   type LabScript,
 } from "../quantlab-desk";
 import {
+  ALL_CHART_VENUES,
+  ALL_FEED_TOGGLE_VENUES,
   ACTIVE_TRADE_VENUES,
   candleSeriesCache,
   clearInstrumentsCache,
@@ -63,6 +65,7 @@ import {
   fetchDrawings,
   fetchInstruments,
   isActiveTradeVenue,
+  isReferenceOnlyVenue,
   layoutTileCount,
   matchInstrumentSymbol,
   PRIMARY_CHART_INTERVALS,
@@ -1221,6 +1224,13 @@ export function TradeWorkspace() {
 
   async function handleSubmitTrade(req: TradeOrderRequest) {
     if (core.mode !== "ready" || tradeBusy) return;
+    if (
+      req.executionMode === "live" &&
+      isReferenceOnlyVenue(req.venue || activeTile?.venue || "")
+    ) {
+      setTradeError(t("Read-only reference feed"));
+      return;
+    }
     setTradeBusy(true);
     setTradeError("");
     setTradeNotice("");
@@ -1711,7 +1721,7 @@ export function TradeWorkspace() {
     setTradeError("");
     try {
       await Promise.all(
-        ACTIVE_TRADE_VENUES.map((venueId) =>
+        ALL_FEED_TOGGLE_VENUES.map((venueId) =>
           updateDataPlugin(core, venueId, {
             enabled: enable,
             dataFeedEnabled: enable,
@@ -1737,6 +1747,14 @@ export function TradeWorkspace() {
     activeExchangeChoices.length > 0
       ? activeExchangeChoices
       : [...ACTIVE_TRADE_VENUES];
+  const chartVenueChoices = useMemo(() => {
+    const enabled = (enabledExchanges ?? []).filter((v) =>
+      (ALL_CHART_VENUES as readonly string[]).includes(v.trim().toLowerCase()),
+    );
+    return enabled.length > 0
+      ? Array.from(new Set([...enabled, ...ALL_CHART_VENUES]))
+      : [...ALL_CHART_VENUES];
+  }, [enabledExchanges]);
   const hasLiveAccount = accounts.some((a) => a.executionMode === "live");
   const openPositionsTotal = selectedVenueAccount
     ? venuePositions.length
@@ -2009,7 +2027,7 @@ export function TradeWorkspace() {
             layoutPreset={preferences.layoutPreset}
             activeTile={activeTile}
             visibleTiles={visibleTiles}
-            enabledExchanges={enabledExchanges}
+            enabledExchanges={chartVenueChoices}
             venueChoices={venueChoices}
             hlInstruments={hlInstruments}
             activeInstrument={activeInstrument}
