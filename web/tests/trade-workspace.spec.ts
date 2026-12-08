@@ -20,6 +20,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await start(true, "127.0.0.1:0", "local", false);
 
   const external: string[] = [];
+  const backfillCandles: string[] = [];
   page.on("request", (r) => {
     const parsed = new URL(r.url());
     if (
@@ -27,6 +28,12 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
       !ownedFixtureOrigins.has(parsed.origin)
     ) {
       external.push(r.url());
+    }
+    if (
+      parsed.pathname === "/api/v1/market/candles" &&
+      parsed.searchParams.has("to")
+    ) {
+      backfillCandles.push(r.url());
     }
   });
   const errors: string[] = [];
@@ -347,5 +354,6 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   }
 
   expect(external).toEqual([]);
+  expect(backfillCandles).toEqual([]);
   expect(errors).toEqual([]);
 });

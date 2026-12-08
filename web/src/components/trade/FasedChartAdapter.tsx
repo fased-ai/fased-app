@@ -270,6 +270,9 @@ export function FasedChartAdapter({
     length: number;
   } | null>(null);
   const lastHistoryLoadTimeRef = useRef<number | null>(null);
+  const suppressHistoryLoadRef = useRef(false);
+  const userInteractedRef = useRef(false);
+  const lastHistoryRequestAtRef = useRef(0);
   const seriesKeyRef = useRef(seriesKey);
   seriesKeyRef.current = seriesKey;
   const priceModeRef = useRef(priceMode);
@@ -445,7 +448,12 @@ export function FasedChartAdapter({
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width <= 0 || rect.height <= 0) return;
-      chart.resize(Math.floor(rect.width), Math.floor(rect.height));
+      suppressHistoryLoadRef.current = true;
+      try {
+        chart.resize(Math.floor(rect.width), Math.floor(rect.height));
+      } finally {
+        suppressHistoryLoadRef.current = false;
+      }
     });
     ro.observe(el);
 
@@ -566,12 +574,22 @@ export function FasedChartAdapter({
     });
 
     const handleVisibleRange = (range: { from: number; to: number } | null) => {
-      if (!range || range.from >= 10) return;
+      if (
+        suppressHistoryLoadRef.current ||
+        !userInteractedRef.current ||
+        !range ||
+        range.from >= 5
+      ) {
+        return;
+      }
       const list = candlesRef.current;
       if (list.length === 0) return;
+      const now = Date.now();
+      if (now - lastHistoryRequestAtRef.current < 400) return;
       const earliest = list[0].time;
       if (lastHistoryLoadTimeRef.current === earliest) return;
       lastHistoryLoadTimeRef.current = earliest;
+      lastHistoryRequestAtRef.current = now;
       callbacksRef.current.onLoadMoreHistory?.(earliest);
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleVisibleRange);
@@ -613,6 +631,9 @@ export function FasedChartAdapter({
       const localY = e.clientY - rect.top;
       const activeDrag = activeDragRef.current;
       if (!activeDrag) {
+        if (toolRef.current === "none" && (e.buttons & 1) !== 0) {
+          userInteractedRef.current = true;
+        }
         if (toolRef.current === "none" && findHitDraggableLine(localY)) {
           el.style.cursor = "ns-resize";
         } else if (el.style.cursor === "ns-resize") {
@@ -676,10 +697,20 @@ export function FasedChartAdapter({
 
     const onPointerUp = () => finishDrag(true);
     const onPointerCancel = () => finishDrag(false);
+    const onWheel = () => {
+      userInteractedRef.current = true;
+    };
+    const onTouchMove = () => {
+      if (!activeDragRef.current && toolRef.current === "none") {
+        userInteractedRef.current = true;
+      }
+    };
     el.addEventListener("pointerdown", onPointerDown);
     el.addEventListener("pointermove", onPointerMove);
     el.addEventListener("pointerup", onPointerUp);
     el.addEventListener("pointercancel", onPointerCancel);
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
 
     callbacksRef.current.onReadyHandle?.({
       updateCandle: (c: Candle) => {
@@ -698,25 +729,31 @@ export function FasedChartAdapter({
                 }
               : { type: "price", ...fmt },
           });
-          cSeries.setData([
-            {
-              time: c.time as UTCTimestamp,
-              open: c.open,
-              high: c.high,
-              low: c.low,
-              close: c.close,
-            },
-          ]);
-          vSeries.setData([
-            {
-              time: c.time as UTCTimestamp,
-              value: c.volume,
-              color: c.close >= c.open ? pal.cyan : pal.coral,
-            },
-          ]);
-          if (fittedSeriesKeyRef.current !== seriesKeyRef.current) {
-            chart.timeScale().fitContent();
-            fittedSeriesKeyRef.current = seriesKeyRef.current;
+          suppressHistoryLoadRef.current = true;
+          try {
+            cSeries.setData([
+              {
+                time: c.time as UTCTimestamp,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close,
+              },
+            ]);
+            vSeries.setData([
+              {
+                time: c.time as UTCTimestamp,
+                value: c.volume,
+                color: c.close >= c.open ? pal.cyan : pal.coral,
+              },
+            ]);
+            if (fittedSeriesKeyRef.current !== seriesKeyRef.current) {
+              userInteractedRef.current = false;
+              chart.timeScale().fitContent();
+              fittedSeriesKeyRef.current = seriesKeyRef.current;
+            }
+          } finally {
+            suppressHistoryLoadRef.current = false;
           }
           return;
         }
@@ -761,6 +798,8 @@ export function FasedChartAdapter({
       el.removeEventListener("pointermove", onPointerMove);
       el.removeEventListener("pointerup", onPointerUp);
       el.removeEventListener("pointercancel", onPointerCancel);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchmove", onTouchMove);
       activeDragRef.current = null;
       callbacksRef.current.onReadyHandle?.(null);
       if (heatmapPrimitiveRef.current) {
@@ -812,6 +851,9 @@ export function FasedChartAdapter({
       candlesRef.current = [];
       fittedSeriesKeyRef.current = "";
       prevCandlesMetaRef.current = null;
+      userInteractedRef.current = false;
+      lastHistoryLoadTimeRef.current = null;
+      lastHistoryRequestAtRef.current = 0;
       chart.remove();
     };
   }, [tileId, crosshairBus]);
@@ -853,9 +895,15 @@ export function FasedChartAdapter({
     if (deduped.length === 0) {
       fittedSeriesKeyRef.current = "";
       prevCandlesMetaRef.current = null;
+      userInteractedRef.current = false;
       lastHistoryLoadTimeRef.current = null;
-      cSeries.setData([]);
-      vSeries.setData([]);
+      suppressHistoryLoadRef.current = true;
+      try {
+        cSeries.setData([]);
+        vSeries.setData([]);
+      } finally {
+        suppressHistoryLoadRef.current = false;
+      }
       return;
     }
 
@@ -872,31 +920,38 @@ export function FasedChartAdapter({
           : { type: "price", ...fmt },
     });
 
-    cSeries.setData(
-      deduped.map((c) => ({
-        time: c.time as UTCTimestamp,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      })),
-    );
-    vSeries.setData(
-      deduped.map((c) => ({
-        time: c.time as UTCTimestamp,
-        value: c.volume,
-        color: c.close >= c.open ? p.cyan : p.coral,
-      })),
-    );
-    if (isPrependForSameSeries && savedLogicalRange && prependedCount > 0) {
-      chart.timeScale().setVisibleLogicalRange({
-        from: savedLogicalRange.from + prependedCount,
-        to: savedLogicalRange.to + prependedCount,
-      });
-    } else if (fittedSeriesKeyRef.current !== seriesKey) {
-      chart.timeScale().fitContent();
-      fittedSeriesKeyRef.current = seriesKey;
-      lastHistoryLoadTimeRef.current = null;
+    suppressHistoryLoadRef.current = true;
+    try {
+      cSeries.setData(
+        deduped.map((c) => ({
+          time: c.time as UTCTimestamp,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        })),
+      );
+      vSeries.setData(
+        deduped.map((c) => ({
+          time: c.time as UTCTimestamp,
+          value: c.volume,
+          color: c.close >= c.open ? p.cyan : p.coral,
+        })),
+      );
+      if (isPrependForSameSeries && savedLogicalRange && prependedCount > 0) {
+        userInteractedRef.current = false;
+        chart.timeScale().setVisibleLogicalRange({
+          from: savedLogicalRange.from + prependedCount,
+          to: savedLogicalRange.to + prependedCount,
+        });
+      } else if (fittedSeriesKeyRef.current !== seriesKey) {
+        userInteractedRef.current = false;
+        chart.timeScale().fitContent();
+        fittedSeriesKeyRef.current = seriesKey;
+        lastHistoryLoadTimeRef.current = null;
+      }
+    } finally {
+      suppressHistoryLoadRef.current = false;
     }
     prevCandlesMetaRef.current = {
       seriesKey,

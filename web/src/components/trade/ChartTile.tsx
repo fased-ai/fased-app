@@ -271,6 +271,8 @@ export function ChartTile({
   volLabelRef.current = t("Vol");
   const historyLoadingRef = useRef(false);
   const hasMoreHistoryRef = useRef(true);
+  const historyEpochRef = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
   const hiddenAtRef = useRef<number | null>(null);
   const lastRefreshNonceRef = useRef(refreshNonce);
   const lastVisNonceRef = useRef(visibilityNonce);
@@ -346,6 +348,9 @@ export function ChartTile({
   }, [solanaPools, tile.pool]);
 
   useEffect(() => {
+    historyEpochRef.current += 1;
+    historyAbortRef.current?.abort();
+    historyAbortRef.current = null;
     setPendingModify((prev) => {
       prev?.revert();
       return null;
@@ -354,6 +359,15 @@ export function ChartTile({
     hasMoreHistoryRef.current = true;
     historyLoadingRef.current = false;
   }, [seriesKey]);
+
+  useEffect(
+    () => () => {
+      historyEpochRef.current += 1;
+      historyAbortRef.current?.abort();
+      historyAbortRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     const onVis = () => {
@@ -934,7 +948,15 @@ export function ChartTile({
     ) {
       return;
     }
+    if (candlesRef.current.length >= 2000) {
+      hasMoreHistoryRef.current = false;
+      return;
+    }
     historyLoadingRef.current = true;
+    const reqEpoch = historyEpochRef.current;
+    historyAbortRef.current?.abort();
+    const ac = new AbortController();
+    historyAbortRef.current = ac;
     const targetSymbol =
       tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
         ? tile.coinId
@@ -946,7 +968,7 @@ export function ChartTile({
       tile.interval,
       tile.style,
       160,
-      undefined,
+      ac.signal,
       {
         to: earliestTimeSec - 1,
         pool: isSolanaVenue ? tile.pool : undefined,
@@ -955,6 +977,12 @@ export function ChartTile({
       },
     )
       .then((res) => {
+        if (historyEpochRef.current !== reqEpoch || ac.signal.aborted) {
+          return;
+        }
+        if (res.rateLimited) {
+          return;
+        }
         if (!res.candles.length) {
           hasMoreHistoryRef.current = false;
           return;
@@ -968,7 +996,10 @@ export function ChartTile({
       })
       .catch(() => {})
       .finally(() => {
-        historyLoadingRef.current = false;
+        if (historyEpochRef.current === reqEpoch) {
+          historyLoadingRef.current = false;
+          historyAbortRef.current = null;
+        }
       });
   }
 
