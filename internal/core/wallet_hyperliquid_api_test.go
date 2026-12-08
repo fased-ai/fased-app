@@ -123,3 +123,74 @@ func TestHyperliquidMultiAccountsAndFillsFundingPortfolio(t *testing.T) {
 		t.Fatalf("expected 1 healthy Helius project after delete, got %+v", repAfter)
 	}
 }
+
+func TestP3HyperliquidPolicySyncToSignerDaemon(t *testing.T) {
+	t.Parallel()
+	st := fixtureStore(t)
+	st.providerFixture = true
+	ts, token, csrf := startV2HTTPTestServer(t, st)
+	ctx := t.Context()
+
+	created, err := st.CreateVenueAccount(ctx, CreateVenueAccountRequest{
+		Name:            "HL Sync Guard",
+		AccountType:     "hyperliquid_api",
+		Venue:           "hyperliquid",
+		Network:         "mainnet",
+		MainAddress:     "0x3333333333333333333333333333333333333333",
+		AgentPrivateKey: "0x2222222222222222222222222222222222222222222222222222222222222222",
+		Policy: VenueAccountPolicy{
+			ApprovalMode:      "manual_review",
+			MaxOrderUSD:       250,
+			MaxDailyVolumeUSD: 1000,
+			MaxLeverage:       5,
+		},
+	})
+	if err != nil || !created.CustodyV2Managed {
+		t.Fatalf("CreateVenueAccount: %+v err=%v", created, err)
+	}
+
+	// PATCH /api/v1/wallets/venues/{id} syncs bounded_auto limits to fased-signer's hyperliquid_keys table.
+	patchBody := `{"policy":{"approvalMode":"bounded_auto","maxOrderUsd":400,"maxDailyVolumeUsd":2000,"maxDailyLossUsd":500,"maxLeverage":12,"marginMode":"isolated","allowedPairs":["BTC","SOL"],"allowTasks":true,"allowAgents":false,"frozen":false}}`
+	resp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/wallets/venues/"+created.ID, ts.URL, token, csrf, patchBody, "application/json")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /venues/{id} status=%d", resp.StatusCode)
+	}
+	cs, err := st.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := cs.ListHyperliquidAgentKeys(ctx)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("ListHyperliquidAgentKeys: %+v err=%v", keys, err)
+	}
+	if keys[0].MaxLeverage != 12 || keys[0].MaxNotionalMicroUSD != 400_000_000 || keys[0].MaxDailyNotionalMicroUSD != 2_000_000_000 || keys[0].AutoApproveMaxMicroUSD != 400_000_000 {
+		t.Fatalf("expected signer hyperliquid_keys synced with PATCH policy, got %+v", keys[0])
+	}
+
+	// Freezing zeroes AutoApproveMaxMicroUSD in signer.
+	freezeBody := `{"policy":{"approvalMode":"bounded_auto","maxOrderUsd":400,"maxDailyVolumeUsd":2000,"maxDailyLossUsd":500,"maxLeverage":12,"marginMode":"isolated","allowedPairs":["BTC"],"allowTasks":true,"allowAgents":false,"frozen":true}}`
+	fResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/wallets/venues/"+created.ID, ts.URL, token, csrf, freezeBody, "application/json")
+	fResp.Body.Close()
+	if fResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH freeze status=%d", fResp.StatusCode)
+	}
+	keys2, err := cs.ListHyperliquidAgentKeys(ctx)
+	if err != nil || len(keys2) != 1 || keys2[0].AutoApproveMaxMicroUSD != 0 {
+		t.Fatalf("expected frozen account to zero signer AutoApproveMaxMicroUSD, got %+v err=%v", keys2, err)
+	}
+
+	// Fail-closed: if signer key is deleted behind the scenes, UpdateVenueAccountPolicy refuses to diverge venue-accounts.json.
+	if _, err := cs.DeleteHyperliquidAgentKey(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateVenueAccountPolicy(ctx, created.ID, VenueAccountPolicy{
+		ApprovalMode: "bounded_auto", MaxOrderUSD: 900, MaxDailyVolumeUSD: 5000, MaxLeverage: 15,
+	}, nil); err == nil {
+		t.Fatal("expected fail-closed error when signer Hyperliquid key is missing")
+	}
+	accts, _ := st.ListVenueAccounts(ctx)
+	if accts[0].Policy.MaxOrderUSD == 900 {
+		t.Fatal("venue-accounts.json mutated despite failed signer sync!")
+	}
+}

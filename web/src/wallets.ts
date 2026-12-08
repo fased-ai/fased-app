@@ -1043,6 +1043,7 @@ export interface VenueAccountPublic {
   agentAddress?: string;
   maskedKey?: string;
   hasCredentials: boolean;
+  custodyV2Managed?: boolean;
   withdrawalsEnabled: boolean;
   builderFeeApproved?: boolean;
   builderFeeRatePct?: string;

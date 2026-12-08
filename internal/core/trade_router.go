@@ -343,69 +343,6 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			}
 		}
 
-	case marketdata.VenueLighter:
-		lighterOrderType := "LIMIT"
-		if req.Strategy == trade.StrategyMarket {
-			lighterOrderType = "MARKET"
-		}
-		res, lErr := s.rehearseLighter(ctx, LighterRehearseRequest{
-			Symbol:    req.Symbol,
-			Side:      strings.ToUpper(req.Side),
-			Price:     strconv.FormatFloat(refPrice, 'f', -1, 64),
-			Size:      strconv.FormatFloat(req.Quantity, 'f', -1, 64),
-			OrderType: lighterOrderType,
-			Submit:    true,
-		})
-		if lErr != nil {
-			return trade.LiveExecReceipt{}, lErr
-		}
-		rec = trade.LiveExecReceipt{
-			VenueOrderID: res.OperationID,
-			FilledPrice:  refPrice,
-			Immediate:    res.Submission != nil && res.Submission.Submitted,
-		}
-
-	case "polymarket":
-		res, pErr := s.rehearsePolymarket(ctx, PolymarketRehearseRequest{
-			TokenID: req.Symbol,
-			Side:    strings.ToUpper(req.Side),
-			Price:   strconv.FormatFloat(refPrice, 'f', -1, 64),
-			Shares:  strconv.FormatFloat(req.Quantity, 'f', -1, 64),
-			Submit:  true,
-		})
-		if pErr != nil {
-			return trade.LiveExecReceipt{}, pErr
-		}
-		rec = trade.LiveExecReceipt{
-			VenueOrderID: res.OperationID,
-			FilledPrice:  refPrice,
-			Immediate:    res.Submission != nil && res.Submission.Submitted,
-		}
-
-	case "kalshi":
-		kalshiSide := strings.ToLower(strings.TrimSpace(req.Side))
-		switch kalshiSide {
-		case "buy":
-			kalshiSide = "bid"
-		case "sell":
-			kalshiSide = "ask"
-		}
-		res, kErr := s.rehearseKalshi(ctx, KalshiRehearseRequest{
-			Ticker: req.Symbol,
-			Side:   kalshiSide,
-			Count:  strconv.FormatFloat(math.Max(1, math.Round(req.Quantity)), 'f', 0, 64),
-			Price:  strconv.FormatFloat(refPrice, 'f', -1, 64),
-			Submit: true,
-		})
-		if kErr != nil {
-			return trade.LiveExecReceipt{}, kErr
-		}
-		rec = trade.LiveExecReceipt{
-			VenueOrderID: res.OperationID,
-			FilledPrice:  refPrice,
-			Immediate:    res.Submission != nil && res.Submission.Submitted,
-		}
-
 	case marketdata.VenueBinance, marketdata.VenueCoinbase, marketdata.VenueKraken, marketdata.VenueBybit, marketdata.VenueOKX:
 		st5, sErr := s.ensureStage5Runtime()
 		if sErr != nil {

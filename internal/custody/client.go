@@ -809,6 +809,12 @@ func (c *SocketClient) RegisterHyperliquidAgentKey(ctx context.Context, req Hype
 	return out, err
 }
 
+func (c *SocketClient) UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID string, req HyperliquidKeyPolicyUpdateRequest) (HyperliquidKeyPublic, error) {
+	var out HyperliquidKeyPublic
+	err := c.do(ctx, http.MethodPatch, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/policy", req, &out)
+	return out, err
+}
+
 func (c *SocketClient) ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKeyPublic, error) {
 	var resp struct {
 		Keys []HyperliquidKeyPublic `json:"keys"`

@@ -55,7 +55,7 @@ type VenueAccountPublic struct {
 	ID                          string             `json:"id"`
 	Name                        string             `json:"name"`
 	AccountType                 string             `json:"accountType"` // hyperliquid_api | cex_api
-	Venue                       string             `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit | lighter | polymarket
+	Venue                       string             `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit
 	Network                     string             `json:"network,omitempty"`
 	MainAddress                 string             `json:"mainAddress,omitempty"`
 	AgentAddress                string             `json:"agentAddress,omitempty"`
@@ -313,7 +313,7 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 		venue = "hyperliquid"
 	case "cex_api":
 		switch venue {
-		case "binance", "kraken", "coinbase", "okx", "bybit", "lighter", "polymarket":
+		case "binance", "kraken", "coinbase", "okx", "bybit":
 		default:
 			return VenueAccountPublic{}, fmt.Errorf("unsupported exchange venue %q", venue)
 		}
@@ -452,29 +452,84 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 	return rec.VenueAccountPublic, nil
 }
 
-func (s *Store) UpdateVenueAccountPolicy(_ context.Context, id string, pol VenueAccountPolicy, builderApproved *bool) (VenueAccountPublic, error) {
+func (s *Store) UpdateVenueAccountPolicy(ctx context.Context, id string, pol VenueAccountPolicy, builderApproved *bool) (VenueAccountPublic, error) {
 	clean := strings.TrimSpace(id)
 	venueAccountsMu.Lock()
-	defer venueAccountsMu.Unlock()
 	list, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		venueAccountsMu.Unlock()
+		return VenueAccountPublic{}, err
+	}
+	var target *venueAccountRecord
+	var norm VenueAccountPolicy
+	for i := range list {
+		if list[i].ID == clean {
+			n, nErr := normalizeVenuePolicy(pol, list[i].WithdrawalsEnabled)
+			if nErr != nil {
+				venueAccountsMu.Unlock()
+				return VenueAccountPublic{}, nErr
+			}
+			cp := list[i]
+			target = &cp
+			norm = n
+			break
+		}
+	}
+	venueAccountsMu.Unlock()
+	if target == nil {
+		return VenueAccountPublic{}, errors.New("venue account not found")
+	}
+
+	if target.AccountType == "hyperliquid_api" && target.CustodyV2Managed {
+		cs, csErr := s.custodyBackend()
+		if csErr != nil || cs == nil {
+			return VenueAccountPublic{}, errors.New("custody signer unavailable for Hyperliquid policy sync")
+		}
+		maxNotionalMicro := uint64(0)
+		if norm.MaxOrderUSD > 0 {
+			maxNotionalMicro = uint64(norm.MaxOrderUSD * 1_000_000)
+		}
+		maxDailyMicro := uint64(0)
+		if norm.MaxDailyVolumeUSD > 0 {
+			maxDailyMicro = uint64(norm.MaxDailyVolumeUSD * 1_000_000)
+		}
+		autoApproveMicro := uint64(0)
+		if !target.WithdrawalsEnabled && !norm.Frozen && (norm.ApprovalMode == "bounded_auto" || norm.ApprovalMode == "semi_auto") && maxNotionalMicro > 0 {
+			autoApproveMicro = maxNotionalMicro
+		}
+		if _, sErr := cs.UpdateHyperliquidAgentKeyPolicy(ctx, target.ID, custody.HyperliquidKeyPolicyUpdateRequest{
+			MaxNotionalMicroUSD:      maxNotionalMicro,
+			MaxDailyNotionalMicroUSD: maxDailyMicro,
+			MaxLeverage:              norm.MaxLeverage,
+			AllowedAssets:            normalizeHyperliquidPairAssets(norm.AllowedPairs),
+			AutoApproveMaxMicroUSD:   autoApproveMicro,
+			Frozen:                   norm.Frozen,
+		}); sErr != nil {
+			return VenueAccountPublic{}, sErr
+		}
+	}
+
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	list2, err := s.loadVenueAccountsLocked()
 	if err != nil {
 		return VenueAccountPublic{}, err
 	}
-	for i := range list {
-		if list[i].ID == clean {
-			norm, nErr := normalizeVenuePolicy(pol, list[i].WithdrawalsEnabled)
+	for i := range list2 {
+		if list2[i].ID == clean {
+			norm2, nErr := normalizeVenuePolicy(pol, list2[i].WithdrawalsEnabled)
 			if nErr != nil {
 				return VenueAccountPublic{}, nErr
 			}
-			list[i].Policy = norm
+			list2[i].Policy = norm2
 			if builderApproved != nil {
-				list[i].BuilderFeeApproved = *builderApproved
+				list2[i].BuilderFeeApproved = *builderApproved
 			}
-			list[i].UpdatedAt = time.Now().UTC().Unix()
-			if err := s.saveVenueAccountsLocked(list); err != nil {
+			list2[i].UpdatedAt = time.Now().UTC().Unix()
+			if err := s.saveVenueAccountsLocked(list2); err != nil {
 				return VenueAccountPublic{}, err
 			}
-			return list[i].VenueAccountPublic, nil
+			return list2[i].VenueAccountPublic, nil
 		}
 	}
 	return VenueAccountPublic{}, errors.New("venue account not found")
@@ -1982,8 +2037,20 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 				return
 			}
-			updated, err := h.store.UpdateVenueAccountPolicy(ctx, id, in.Policy, in.BuilderFeeApproved)
+			callCtx := ctx
+			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && rec.AccountType == "hyperliquid_api" && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+				if !ok {
+					return
+				}
+				callCtx = authCtx
+			}
+			updated, err := h.store.UpdateVenueAccountPolicy(callCtx, id, in.Policy, in.BuilderFeeApproved)
 			if err != nil {
+				if errors.Is(err, custody.ErrOwnerAuthRequired) || errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+					writeCustodyError(w, err)
+					return
+				}
 				writeError(w, 400, err.Error())
 				return
 			}

@@ -2,11 +2,7 @@ import { useMemo } from "react";
 import { Plus, Wallet } from "../../icons";
 import type { SolanaWallet, WalletBalanceResult } from "../../wallets";
 import { TokenAvatar } from "./TokenAvatar";
-import {
-  formatReadableAmount,
-  formatUsdValue,
-  normalizeClusterChoice,
-} from "./wallet-helpers";
+import { formatReadableAmount, formatUsdValue } from "./wallet-helpers";
 import { WalletRoleIcon } from "./WalletRoleIcon";
 
 interface AggAsset {
@@ -19,7 +15,7 @@ interface AggAsset {
 }
 
 interface NetworkGroup {
-  cluster: "mainnet-beta" | "devnet";
+  cluster: "solana";
   label: string;
   wallets: SolanaWallet[];
   totalUsd: number;
@@ -43,66 +39,56 @@ export function AllWalletsOverview({
   onOpenNew: () => void;
 }) {
   const groups = useMemo<NetworkGroup[]>(() => {
-    const byCluster = new Map<"mainnet-beta" | "devnet", SolanaWallet[]>();
+    if (wallets.length === 0) return [];
+    let totalUsd = 0;
+    let totalSol = 0;
+    const assetMap = new Map<string, AggAsset>();
     for (const w of wallets) {
-      const c = normalizeClusterChoice(w.rpc.cluster);
-      const list = byCluster.get(c) ?? [];
-      list.push(w);
-      byCluster.set(c, list);
-    }
-    const out: NetworkGroup[] = [];
-    for (const cluster of ["mainnet-beta", "devnet"] as const) {
-      const list = byCluster.get(cluster);
-      if (!list || list.length === 0) continue;
-      let totalUsd = 0;
-      let totalSol = 0;
-      const assetMap = new Map<string, AggAsset>();
-      for (const w of list) {
-        const b = balances[w.id];
-        if (!b) continue;
-        totalUsd += b.totalUsd || 0;
-        const solN = Number(b.sol || "0");
-        if (Number.isFinite(solN)) totalSol += solN;
-        const solCur = assetMap.get(NATIVE_SOL_MINT) ?? {
-          mint: NATIVE_SOL_MINT,
-          symbol: "SOL",
-          name: "Solana",
-          logoUri: "/wen/sol-icon.svg",
+      const b = balances[w.id];
+      if (!b) continue;
+      totalUsd += b.totalUsd || 0;
+      const solN = Number(b.sol || "0");
+      if (Number.isFinite(solN)) totalSol += solN;
+      const solCur = assetMap.get(NATIVE_SOL_MINT) ?? {
+        mint: NATIVE_SOL_MINT,
+        symbol: "SOL",
+        name: "Solana",
+        logoUri: "/wen/sol-icon.svg",
+        amount: 0,
+        valueUsd: 0,
+      };
+      solCur.amount += Number.isFinite(solN) ? solN : 0;
+      solCur.valueUsd += b.solValueUsd || 0;
+      assetMap.set(NATIVE_SOL_MINT, solCur);
+
+      for (const tok of b.tokens ?? []) {
+        const n = Number(tok.amountHuman || "0");
+        const cur = assetMap.get(tok.mint) ?? {
+          mint: tok.mint,
+          symbol: tok.symbol || tok.mint.slice(0, 4),
+          name: tok.name || tok.mint.slice(0, 8),
+          logoUri: tok.logoUri || "",
           amount: 0,
           valueUsd: 0,
         };
-        solCur.amount += Number.isFinite(solN) ? solN : 0;
-        solCur.valueUsd += b.solValueUsd || 0;
-        assetMap.set(NATIVE_SOL_MINT, solCur);
-
-        for (const tok of b.tokens ?? []) {
-          const n = Number(tok.amountHuman || "0");
-          const cur = assetMap.get(tok.mint) ?? {
-            mint: tok.mint,
-            symbol: tok.symbol || tok.mint.slice(0, 4),
-            name: tok.name || tok.mint.slice(0, 8),
-            logoUri: tok.logoUri || "",
-            amount: 0,
-            valueUsd: 0,
-          };
-          cur.amount += Number.isFinite(n) ? n : 0;
-          cur.valueUsd += tok.valueUsd || 0;
-          assetMap.set(tok.mint, cur);
-        }
+        cur.amount += Number.isFinite(n) ? n : 0;
+        cur.valueUsd += tok.valueUsd || 0;
+        assetMap.set(tok.mint, cur);
       }
-      const assets = Array.from(assetMap.values()).sort(
-        (a, b) => b.valueUsd - a.valueUsd,
-      );
-      out.push({
-        cluster,
-        label: cluster === "devnet" ? "Test network" : "Portfolio",
-        wallets: list,
+    }
+    const assets = Array.from(assetMap.values()).sort(
+      (a, b) => b.valueUsd - a.valueUsd,
+    );
+    return [
+      {
+        cluster: "solana",
+        label: "Portfolio",
+        wallets,
         totalUsd,
         totalSol,
         assets,
-      });
-    }
-    return out;
+      },
+    ];
   }, [wallets, balances]);
 
   const mixed = groups.length > 1;
