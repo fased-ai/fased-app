@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
-	"slices"
 	"strings"
 )
 
@@ -18,8 +17,19 @@ const (
 	// HyperliquidMaxHardNotionalMicroUSD bounds single-order notional to $100,000.00.
 	HyperliquidMaxHardNotionalMicroUSD uint64 = 100_000_000_000
 
+	// HyperliquidSpotAssetIndexOffset is Hyperliquid L1's asset-index base for spot pairs (10000 + spotIndex).
+	HyperliquidSpotAssetIndexOffset uint32 = 10000
+
+	// HyperliquidMaxAssetIndex bounds perp (0..9999) and spot (10000..99999) asset indices.
+	HyperliquidMaxAssetIndex uint32 = 99999
+
 	hyperliquidMainnetCappedMaxOrderHardCap uint64 = 250_000_000
 )
+
+// IsHyperliquidSpotAssetIndex reports whether idx addresses a Hyperliquid L1 spot market (10000 + spotIndex).
+func IsHyperliquidSpotAssetIndex(idx uint32) bool {
+	return idx >= HyperliquidSpotAssetIndexOffset && idx <= HyperliquidMaxAssetIndex
+}
 
 // HyperliquidPolicy bounds controlled Hyperliquid L1 order signing.
 type HyperliquidPolicy struct {
@@ -33,25 +43,39 @@ type HyperliquidPolicy struct {
 	ExpiresAt                 int64    `json:"expiresAt"`
 }
 
-// HyperliquidOrderIntent represents a single bounded limit order intent for EIP-712 signing.
+// HyperliquidOrderTrigger configures a Hyperliquid trigger (TP/SL) order type instead of limit TIF.
+type HyperliquidOrderTrigger struct {
+	IsMarket     bool   `json:"isMarket"`
+	TriggerPrice string `json:"triggerPx"`
+	TPSL         string `json:"tpsl"` // "tp" | "sl"
+}
+
+// HyperliquidOrderIntent represents a single bounded limit or trigger order intent for EIP-712 signing.
 type HyperliquidOrderIntent struct {
-	Network             string `json:"network"`
-	Asset               string `json:"asset"`
-	AssetIndex          uint32 `json:"assetIndex"`
-	IsBuy               bool   `json:"isBuy"`
-	LimitPrice          string `json:"limitPrice"`
-	Size                string `json:"size"`
-	ReferenceMarkPrice  string `json:"referenceMarkPrice"`
-	Leverage            uint32 `json:"leverage"`
-	IsCross             bool   `json:"isCross,omitempty"`
-	ReduceOnly          bool   `json:"reduceOnly"`
-	TimeInForce         string `json:"timeInForce"`
-	Grouping            string `json:"grouping"`
-	ClientOrderID       string `json:"clientOrderId,omitempty"`
-	BuilderAddress      string `json:"builderAddress,omitempty"`
-	BuilderFeeTenthsBps uint32 `json:"builderFeeTenthsBps,omitempty"`
-	Nonce               uint64 `json:"nonce"`
-	ExpiresAt           int64  `json:"expiresAt"`
+	Network             string                   `json:"network"`
+	Asset               string                   `json:"asset"`
+	AssetIndex          uint32                   `json:"assetIndex"`
+	IsBuy               bool                     `json:"isBuy"`
+	LimitPrice          string                   `json:"limitPrice"`
+	Size                string                   `json:"size"`
+	ReferenceMarkPrice  string                   `json:"referenceMarkPrice"`
+	Leverage            uint32                   `json:"leverage"`
+	IsCross             bool                     `json:"isCross,omitempty"`
+	ReduceOnly          bool                     `json:"reduceOnly"`
+	TimeInForce         string                   `json:"timeInForce"`
+	Grouping            string                   `json:"grouping"`
+	Trigger             *HyperliquidOrderTrigger `json:"trigger,omitempty"`
+	ClientOrderID       string                   `json:"clientOrderId,omitempty"`
+	BuilderAddress      string                   `json:"builderAddress,omitempty"`
+	BuilderFeeTenthsBps uint32                   `json:"builderFeeTenthsBps,omitempty"`
+	Nonce               uint64                   `json:"nonce"`
+	ExpiresAt           int64                    `json:"expiresAt"`
+}
+
+// HyperliquidModifyIntent represents a native Hyperliquid L1 modify-by-oid action.
+type HyperliquidModifyIntent struct {
+	OrderID uint64                 `json:"orderId"`
+	Order   HyperliquidOrderIntent `json:"order"`
 }
 
 // HyperliquidUpdateLeverageIntent represents an explicit leverage & margin-mode
@@ -196,16 +220,44 @@ func PriceDeviationBps(limitRaw, markRaw string) (uint64, bool, error) {
 }
 
 func validHyperliquidAssetSymbol(sym string) bool {
-	if len(sym) == 0 || len(sym) > 16 {
+	if len(sym) == 0 || len(sym) > 32 {
 		return false
 	}
+	if sym[0] == '@' {
+		if len(sym) < 2 {
+			return false
+		}
+		for i := 1; i < len(sym); i++ {
+			if sym[i] < '0' || sym[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	slashes := 0
 	for i := 0; i < len(sym); i++ {
 		c := sym[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+		if c == '/' {
+			slashes++
+			if slashes > 1 || i == 0 || i == len(sym)-1 {
+				return false
+			}
+			continue
+		}
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 			return false
 		}
 	}
 	return true
+}
+
+func assetSliceContains(allowed []string, target string) bool {
+	for _, a := range allowed {
+		if strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(target)) {
+			return true
+		}
+	}
+	return false
 }
 
 func validHyperliquidCloid(cloid string) bool {
@@ -242,10 +294,11 @@ func ValidateHyperliquidPolicyForProfile(p HyperliquidPolicy, now int64, mainnet
 	}
 	seen := map[string]bool{}
 	for _, a := range p.AllowedAssets {
-		if !validHyperliquidAssetSymbol(a) || seen[a] {
+		up := strings.ToUpper(a)
+		if !validHyperliquidAssetSymbol(a) || seen[up] {
 			return errors.New("invalid or duplicate asset in Hyperliquid policy")
 		}
-		seen[a] = true
+		seen[up] = true
 	}
 	if p.MaxLeverage == 0 || p.MaxLeverage > HyperliquidMaxHardLeverage {
 		return errors.New("Hyperliquid leverage exceeds signer cap")
@@ -289,20 +342,46 @@ func ValidateHyperliquidOrderIntentForProfile(intent HyperliquidOrderIntent, pol
 	if intent.Network != policy.Network {
 		return 0, errors.New("Hyperliquid order network mismatch")
 	}
-	if !slices.Contains(policy.AllowedAssets, intent.Asset) {
+	if !assetSliceContains(policy.AllowedAssets, intent.Asset) {
 		return 0, errors.New("Hyperliquid asset not allowlisted")
 	}
-	if intent.AssetIndex > 10000 {
+	if intent.AssetIndex > HyperliquidMaxAssetIndex {
 		return 0, errors.New("Hyperliquid asset index out of range")
+	}
+	if IsHyperliquidSpotAssetIndex(intent.AssetIndex) {
+		if intent.Leverage != 1 {
+			return 0, errors.New("Hyperliquid spot orders require 1x leverage")
+		}
+		if intent.ReduceOnly {
+			return 0, errors.New("Hyperliquid spot orders cannot set reduceOnly")
+		}
+		if intent.IsCross {
+			return 0, errors.New("Hyperliquid spot orders cannot set isCross")
+		}
 	}
 	if intent.Leverage == 0 || intent.Leverage > policy.MaxLeverage {
 		return 0, errors.New("Hyperliquid leverage exceeds policy")
 	}
-	if intent.TimeInForce != "Gtc" && intent.TimeInForce != "Ioc" && intent.TimeInForce != "Alo" {
-		return 0, errors.New("invalid Hyperliquid timeInForce")
-	}
-	if intent.Grouping != "" && intent.Grouping != "na" {
-		return 0, errors.New("unsupported Hyperliquid order grouping")
+	if intent.Trigger != nil {
+		if intent.Trigger.TPSL != "tp" && intent.Trigger.TPSL != "sl" {
+			return 0, errors.New("invalid Hyperliquid trigger tpsl")
+		}
+		if _, err := ParsePositiveDecimal(intent.Trigger.TriggerPrice); err != nil {
+			return 0, errors.New("invalid Hyperliquid triggerPx")
+		}
+		if intent.TimeInForce != "" && intent.TimeInForce != "Gtc" && intent.TimeInForce != "Ioc" && intent.TimeInForce != "Alo" {
+			return 0, errors.New("invalid Hyperliquid timeInForce")
+		}
+		if intent.Grouping != "" && intent.Grouping != "na" && intent.Grouping != "normalTpsl" && intent.Grouping != "positionTpsl" {
+			return 0, errors.New("unsupported Hyperliquid order grouping")
+		}
+	} else {
+		if intent.TimeInForce != "Gtc" && intent.TimeInForce != "Ioc" && intent.TimeInForce != "Alo" {
+			return 0, errors.New("invalid Hyperliquid timeInForce")
+		}
+		if intent.Grouping != "" && intent.Grouping != "na" {
+			return 0, errors.New("unsupported Hyperliquid order grouping")
+		}
 	}
 	if !validHyperliquidCloid(intent.ClientOrderID) {
 		return 0, errors.New("invalid Hyperliquid clientOrderId")
@@ -323,15 +402,52 @@ func ValidateHyperliquidOrderIntentForProfile(intent HyperliquidOrderIntent, pol
 	if intent.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled && maxOrderMicroUSD > 0 && notional > maxOrderMicroUSD {
 		return 0, errors.New("Hyperliquid order notional exceeds mainnet-capped limit")
 	}
+	limitBps := uint64(policy.MaxOrderPriceBpsDeviation)
+	if intent.Trigger != nil {
+		slipBps, slipRem, err := PriceDeviationBps(intent.LimitPrice, intent.Trigger.TriggerPrice)
+		if err != nil {
+			return 0, err
+		}
+		if slipBps > limitBps || (slipBps == limitBps && slipRem) {
+			return 0, errors.New("Hyperliquid limit price deviates beyond fat-finger collar")
+		}
+		trigBps, trigRem, err := PriceDeviationBps(intent.Trigger.TriggerPrice, intent.ReferenceMarkPrice)
+		if err != nil {
+			return 0, err
+		}
+		maxTrigBps := limitBps
+		if intent.ReduceOnly && maxTrigBps < 5000 {
+			maxTrigBps = 5000
+		}
+		if trigBps > maxTrigBps || (trigBps == maxTrigBps && trigRem) {
+			return 0, errors.New("Hyperliquid trigger price deviates beyond collar")
+		}
+		return notional, nil
+	}
 	bps, hasRem, err := PriceDeviationBps(intent.LimitPrice, intent.ReferenceMarkPrice)
 	if err != nil {
 		return 0, err
 	}
-	limitBps := uint64(policy.MaxOrderPriceBpsDeviation)
 	if bps > limitBps || (bps == limitBps && hasRem) {
 		return 0, errors.New("Hyperliquid limit price deviates beyond fat-finger collar")
 	}
 	return notional, nil
+}
+
+// ValidateHyperliquidModifyIntent validates a native order modification intent against policy bounds.
+func ValidateHyperliquidModifyIntent(intent HyperliquidModifyIntent, policy HyperliquidPolicy, lastNonce uint64, now int64) (uint64, error) {
+	return ValidateHyperliquidModifyIntentForProfile(intent, policy, lastNonce, now, false, 0)
+}
+
+// ValidateHyperliquidModifyIntentForProfile validates a native order modification intent with optional mainnet-capped allowance.
+func ValidateHyperliquidModifyIntentForProfile(intent HyperliquidModifyIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (uint64, error) {
+	if intent.OrderID == 0 {
+		return 0, errors.New("Hyperliquid modify requires non-zero orderId")
+	}
+	if intent.Order.BuilderFeeTenthsBps > 0 || strings.TrimSpace(intent.Order.BuilderAddress) != "" {
+		return 0, errors.New("Hyperliquid modify does not accept builder fee fields")
+	}
+	return ValidateHyperliquidOrderIntentForProfile(intent.Order, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
 }
 
 // ValidateHyperliquidUpdateLeverageIntent validates leverage/margin-mode configuration against policy and nonce.
@@ -347,11 +463,11 @@ func ValidateHyperliquidUpdateLeverageIntentForProfile(intent HyperliquidUpdateL
 	if intent.Network != policy.Network {
 		return errors.New("Hyperliquid updateLeverage network mismatch")
 	}
-	if !slices.Contains(policy.AllowedAssets, intent.Asset) {
+	if !assetSliceContains(policy.AllowedAssets, intent.Asset) {
 		return errors.New("Hyperliquid updateLeverage asset not allowlisted")
 	}
-	if intent.AssetIndex > 10000 {
-		return errors.New("Hyperliquid asset index out of range")
+	if intent.AssetIndex >= HyperliquidSpotAssetIndexOffset {
+		return errors.New("Hyperliquid updateLeverage is only valid for perpetual markets")
 	}
 	if intent.Leverage == 0 || intent.Leverage > policy.MaxLeverage {
 		return errors.New("Hyperliquid leverage exceeds policy")
@@ -378,10 +494,10 @@ func ValidateHyperliquidCancelIntentForProfile(intent HyperliquidCancelIntent, p
 	if intent.Network != policy.Network {
 		return errors.New("Hyperliquid cancel network mismatch")
 	}
-	if !slices.Contains(policy.AllowedAssets, intent.Asset) {
+	if !assetSliceContains(policy.AllowedAssets, intent.Asset) {
 		return errors.New("Hyperliquid cancel asset not allowlisted")
 	}
-	if intent.AssetIndex > 10000 || intent.OrderID == 0 {
+	if intent.AssetIndex > HyperliquidMaxAssetIndex || intent.OrderID == 0 {
 		return errors.New("Hyperliquid cancel requires valid asset index and orderId")
 	}
 	if intent.Nonce == 0 || intent.Nonce <= lastNonce {

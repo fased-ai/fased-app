@@ -663,6 +663,49 @@ func HyperliquidOrderProofDigest(accountID string, intent venuecrypto.Hyperliqui
 		cleanVault,
 		intent.BuilderFeeTenthsBps,
 	)
+	if intent.Trigger != nil {
+		canonical += fmt.Sprintf(
+			"|trig:%t|%s|%s",
+			intent.Trigger.IsMarket,
+			strings.TrimSpace(intent.Trigger.TriggerPrice),
+			strings.ToLower(strings.TrimSpace(intent.Trigger.TPSL)),
+		)
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
+}
+
+// HyperliquidModifyProofDigest returns the deterministic 64-hex SHA-256 owner step-up binding digest
+// for a native Hyperliquid modify-by-oid signing request.
+func HyperliquidModifyProofDigest(accountID string, intent venuecrypto.HyperliquidModifyIntent, policy venuecrypto.HyperliquidPolicy) string {
+	cleanVault := strings.ToLower(strings.TrimSpace(policy.VaultAddress))
+	var trigMarket bool
+	var trigPx, trigTPSL string
+	if intent.Order.Trigger != nil {
+		trigMarket = intent.Order.Trigger.IsMarket
+		trigPx = strings.TrimSpace(intent.Order.Trigger.TriggerPrice)
+		trigTPSL = strings.ToLower(strings.TrimSpace(intent.Order.Trigger.TPSL))
+	}
+	canonical := fmt.Sprintf(
+		"hl-modify-v1|%s|%s|%d|%s|%d|%t|%s|%s|%d|%t|%s|%s|%d|%s|%t|%s|%s",
+		strings.TrimSpace(accountID),
+		strings.ToLower(strings.TrimSpace(firstStr(intent.Order.Network, policy.Network))),
+		intent.OrderID,
+		strings.ToUpper(strings.TrimSpace(intent.Order.Asset)),
+		intent.Order.AssetIndex,
+		intent.Order.IsBuy,
+		strings.TrimSpace(intent.Order.LimitPrice),
+		strings.TrimSpace(intent.Order.Size),
+		intent.Order.Leverage,
+		intent.Order.ReduceOnly,
+		strings.TrimSpace(intent.Order.TimeInForce),
+		strings.TrimSpace(intent.Order.ClientOrderID),
+		intent.Order.Nonce,
+		cleanVault,
+		trigMarket,
+		trigPx,
+		trigTPSL,
+	)
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:])
 }
@@ -725,6 +768,111 @@ func guardHyperliquidIntentTarget(pub HyperliquidKeyPublic, asset string, assetI
 	return nil
 }
 
+func validateHyperliquidOrderBoundsLocked(pub HyperliquidKeyPublic, intent venuecrypto.HyperliquidOrderIntent, policy *venuecrypto.HyperliquidPolicy) (notional, effectiveDailyCap uint64, err error) {
+	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, true, policy); err != nil {
+		return 0, 0, err
+	}
+	if intent.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex {
+		return 0, 0, fmt.Errorf("%w: hyperliquid assetIndex %d out of range", ErrPolicyDenied, intent.AssetIndex)
+	}
+	if venuecrypto.IsHyperliquidSpotAssetIndex(intent.AssetIndex) {
+		if intent.Leverage != 1 {
+			return 0, 0, fmt.Errorf("%w: spot orders require 1x leverage", ErrPolicyDenied)
+		}
+		if intent.ReduceOnly {
+			return 0, 0, fmt.Errorf("%w: spot orders cannot set reduceOnly", ErrPolicyDenied)
+		}
+		if intent.IsCross {
+			return 0, 0, fmt.Errorf("%w: spot orders cannot set isCross", ErrPolicyDenied)
+		}
+	}
+	if intent.Trigger != nil {
+		tpsl := strings.ToLower(strings.TrimSpace(intent.Trigger.TPSL))
+		if tpsl != "tp" && tpsl != "sl" {
+			return 0, 0, fmt.Errorf("%w: invalid trigger tpsl %q", ErrPolicyDenied, intent.Trigger.TPSL)
+		}
+		if _, pErr := venuecrypto.ParsePositiveDecimal(intent.Trigger.TriggerPrice); pErr != nil {
+			return 0, 0, fmt.Errorf("%w: invalid triggerPx: %v", ErrPolicyDenied, pErr)
+		}
+	}
+
+	effectiveLev := uint32(venuecrypto.HyperliquidMaxHardLeverage)
+	if pub.MaxLeverage > 0 && pub.MaxLeverage < effectiveLev {
+		effectiveLev = pub.MaxLeverage
+	}
+	if policy.MaxLeverage > 0 && policy.MaxLeverage < effectiveLev {
+		effectiveLev = policy.MaxLeverage
+	}
+	if intent.Leverage == 0 || intent.Leverage > effectiveLev {
+		return 0, 0, fmt.Errorf("%w: leverage %dx exceeds effective cap %dx", ErrPolicyDenied, intent.Leverage, effectiveLev)
+	}
+
+	notional, err = venuecrypto.ComputeNotionalMicroUSD(intent.LimitPrice, intent.Size)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: %v", ErrPolicyDenied, err)
+	}
+	effectiveNotional := venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+	if pub.MaxNotionalMicroUSD > 0 && pub.MaxNotionalMicroUSD < effectiveNotional {
+		effectiveNotional = pub.MaxNotionalMicroUSD
+	}
+	if policy.MaxNotionalMicroUSD > 0 && policy.MaxNotionalMicroUSD < effectiveNotional {
+		effectiveNotional = policy.MaxNotionalMicroUSD
+	}
+	if notional > effectiveNotional {
+		return 0, 0, fmt.Errorf("%w: notional %d exceeds effective cap %d", ErrPolicyDenied, notional, effectiveNotional)
+	}
+
+	effectiveDailyCap = pub.MaxDailyNotionalMicroUSD
+	if effectiveDailyCap == 0 {
+		effectiveDailyCap = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+	}
+	if notional > effectiveDailyCap || pub.DailySpentMicroUSD > math.MaxUint64-notional || pub.DailySpentMicroUSD+notional > effectiveDailyCap {
+		return 0, 0, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, pub.DailySpentMicroUSD, effectiveDailyCap)
+	}
+
+	effectivePriceBps := pub.MaxPriceBpsDeviation
+	if effectivePriceBps == 0 {
+		effectivePriceBps = defaultHyperliquidMaxPriceBpsDeviation
+	}
+	if policy.MaxOrderPriceBpsDeviation > 0 && policy.MaxOrderPriceBpsDeviation < effectivePriceBps {
+		effectivePriceBps = policy.MaxOrderPriceBpsDeviation
+	}
+	if effectivePriceBps > 0 {
+		if strings.TrimSpace(intent.ReferenceMarkPrice) == "" {
+			return 0, 0, fmt.Errorf("%w: referenceMarkPrice is required for price deviation collar (%d bps)", ErrPolicyDenied, effectivePriceBps)
+		}
+		if intent.Trigger != nil {
+			slipBps, slipRem, sErr := venuecrypto.PriceDeviationBps(intent.LimitPrice, intent.Trigger.TriggerPrice)
+			if sErr != nil {
+				return 0, 0, fmt.Errorf("%w: %v", ErrPolicyDenied, sErr)
+			}
+			if slipBps > uint64(effectivePriceBps) || (slipBps == uint64(effectivePriceBps) && slipRem) {
+				return 0, 0, fmt.Errorf("%w: limit price deviation from trigger exceeds collar (%d bps)", ErrPolicyDenied, effectivePriceBps)
+			}
+			trigBps, trigRem, tErr := venuecrypto.PriceDeviationBps(intent.Trigger.TriggerPrice, intent.ReferenceMarkPrice)
+			if tErr != nil {
+				return 0, 0, fmt.Errorf("%w: %v", ErrPolicyDenied, tErr)
+			}
+			maxTrigBps := uint64(effectivePriceBps)
+			if intent.ReduceOnly && maxTrigBps < 5000 {
+				maxTrigBps = 5000
+			}
+			if trigBps > maxTrigBps || (trigBps == maxTrigBps && trigRem) {
+				return 0, 0, fmt.Errorf("%w: trigger price deviation exceeds collar (%d bps)", ErrPolicyDenied, maxTrigBps)
+			}
+		} else {
+			devBps, hasRem, dErr := venuecrypto.PriceDeviationBps(intent.LimitPrice, intent.ReferenceMarkPrice)
+			if dErr != nil {
+				return 0, 0, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
+			}
+			if devBps > uint64(effectivePriceBps) || (devBps == uint64(effectivePriceBps) && hasRem) {
+				return 0, 0, fmt.Errorf("%w: limit price deviation exceeds collar (%d bps)", ErrPolicyDenied, effectivePriceBps)
+			}
+		}
+	}
+	return notional, effectiveDailyCap, nil
+}
+
 // SignHyperliquidOrder validates signer-authoritative policy (caller can only tighten), enforces monotonic
 // SQLite nonce, atomic daily notional cap, price deviation collar, and Mainnet custody gate,
 // and computes a native secp256k1/EIP-712 Hyperliquid order signature inside fased-signer.
@@ -748,62 +896,9 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 	}
 	defer clear(privBytes)
 
-	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, true, &policy); err != nil {
-		return venuecrypto.HyperliquidSignedAction{}, err
-	}
-
-	effectiveLev := uint32(venuecrypto.HyperliquidMaxHardLeverage)
-	if pub.MaxLeverage > 0 && pub.MaxLeverage < effectiveLev {
-		effectiveLev = pub.MaxLeverage
-	}
-	if policy.MaxLeverage > 0 && policy.MaxLeverage < effectiveLev {
-		effectiveLev = policy.MaxLeverage
-	}
-	if intent.Leverage == 0 || intent.Leverage > effectiveLev {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds effective cap %dx", ErrPolicyDenied, intent.Leverage, effectiveLev)
-	}
-
-	notional, err := venuecrypto.ComputeNotionalMicroUSD(intent.LimitPrice, intent.Size)
+	notional, effectiveDailyCap, err := validateHyperliquidOrderBoundsLocked(pub, intent, &policy)
 	if err != nil {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, err)
-	}
-	effectiveNotional := venuecrypto.HyperliquidMaxHardNotionalMicroUSD
-	if pub.MaxNotionalMicroUSD > 0 && pub.MaxNotionalMicroUSD < effectiveNotional {
-		effectiveNotional = pub.MaxNotionalMicroUSD
-	}
-	if policy.MaxNotionalMicroUSD > 0 && policy.MaxNotionalMicroUSD < effectiveNotional {
-		effectiveNotional = policy.MaxNotionalMicroUSD
-	}
-	if notional > effectiveNotional {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds effective cap %d", ErrPolicyDenied, notional, effectiveNotional)
-	}
-
-	effectiveDailyCap := pub.MaxDailyNotionalMicroUSD
-	if effectiveDailyCap == 0 {
-		effectiveDailyCap = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
-	}
-	if notional > effectiveDailyCap || pub.DailySpentMicroUSD > math.MaxUint64-notional || pub.DailySpentMicroUSD+notional > effectiveDailyCap {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, pub.DailySpentMicroUSD, effectiveDailyCap)
-	}
-
-	effectivePriceBps := pub.MaxPriceBpsDeviation
-	if effectivePriceBps == 0 {
-		effectivePriceBps = defaultHyperliquidMaxPriceBpsDeviation
-	}
-	if policy.MaxOrderPriceBpsDeviation > 0 && policy.MaxOrderPriceBpsDeviation < effectivePriceBps {
-		effectivePriceBps = policy.MaxOrderPriceBpsDeviation
-	}
-	if effectivePriceBps > 0 {
-		if strings.TrimSpace(intent.ReferenceMarkPrice) == "" {
-			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: referenceMarkPrice is required for price deviation collar (%d bps)", ErrPolicyDenied, effectivePriceBps)
-		}
-		devBps, hasRem, dErr := venuecrypto.PriceDeviationBps(intent.LimitPrice, intent.ReferenceMarkPrice)
-		if dErr != nil {
-			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
-		}
-		if devBps > uint64(effectivePriceBps) || (devBps == uint64(effectivePriceBps) && hasRem) {
-			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: limit price deviation exceeds collar (%d bps)", ErrPolicyDenied, effectivePriceBps)
-		}
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 
 	actionMP, err := venuecrypto.EncodeHyperliquidOrderAction(intent)
@@ -866,8 +961,15 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 	if n, _ := res.RowsAffected(); n != 1 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
 	}
+	kindTag := "order"
+	if venuecrypto.IsHyperliquidSpotAssetIndex(intent.AssetIndex) {
+		kindTag = "spot_order"
+	}
+	if intent.Trigger != nil {
+		kindTag += ":trigger_" + strings.ToLower(strings.TrimSpace(intent.Trigger.TPSL))
+	}
 	if err := s.appendAuditExecLocked(ctx, tx, "hl:"+pub.AccountID, "hyperliquid_order_signed", "signer",
-		fmt.Sprintf("Signed HL %s order %s buy=%t sz=%s px=%s nonce=%d", pub.Network, intent.Asset, intent.IsBuy, intent.Size, intent.LimitPrice, intent.Nonce), ""); err != nil {
+		fmt.Sprintf("Signed HL %s %s %s buy=%t sz=%s px=%s nonce=%d", pub.Network, kindTag, intent.Asset, intent.IsBuy, intent.Size, intent.LimitPrice, intent.Nonce), ""); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -888,6 +990,121 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 	}, nil
 }
 
+// SignHyperliquidModify signs an EIP-712 native Hyperliquid modify-by-oid action inside fased-signer
+// under the same authoritative policy, notional, daily cap, price collar, and monotonic nonce enforcement.
+func (s *Service) SignHyperliquidModify(ctx context.Context, accountID string, intent venuecrypto.HyperliquidModifyIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return venuecrypto.HyperliquidSignedAction{}, errors.New("custody store closed")
+	}
+	if intent.OrderID == 0 {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid modify requires non-zero orderId", ErrPolicyDenied)
+	}
+	if strings.TrimSpace(intent.Order.BuilderAddress) != "" || intent.Order.BuilderFeeTenthsBps > 0 {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid modify cannot include builder fee fields", ErrPolicyDenied)
+	}
+	nowSec := s.now().UTC().Unix()
+	if intent.Order.ExpiresAt > 0 && nowSec > intent.Order.ExpiresAt {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid modify intent expired", ErrPolicyDenied)
+	}
+	if policy.ExpiresAt > 0 && nowSec > policy.ExpiresAt {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid policy expired", ErrPolicyDenied)
+	}
+
+	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Order.Network, policy.Network), intent.Order.Nonce)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	defer clear(privBytes)
+
+	notional, effectiveDailyCap, err := validateHyperliquidOrderBoundsLocked(pub, intent.Order, &policy)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+
+	actionMP, err := venuecrypto.EncodeHyperliquidModifyAction(intent)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	connID, err := venuecrypto.HyperliquidActionConnectionID(actionMP, intent.Order.Nonce, policy.VaultAddress)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	digest, err := venuecrypto.HyperliquidAgentDigest(pub.Network, connID)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	sig, err := venuecrypto.SignSecp256k1Digest(privBytes, digest)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+
+	day := s.dayUTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO hyperliquid_daily_usage(account_id, day_utc, spent_micro_usd) VALUES (?, ?, 0)`,
+		pub.AccountID, day,
+	); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	var spentRaw int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT spent_micro_usd FROM hyperliquid_daily_usage WHERE account_id = ? AND day_utc = ?`,
+		pub.AccountID, day,
+	).Scan(&spentRaw); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if spentRaw < 0 {
+		spentRaw = 0
+	}
+	curSpent := uint64(spentRaw)
+	if curSpent > math.MaxUint64-notional || curSpent+notional > effectiveDailyCap {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, curSpent, effectiveDailyCap)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE hyperliquid_daily_usage SET spent_micro_usd = spent_micro_usd + ? WHERE account_id = ? AND day_utc = ?`,
+		int64(notional), pub.AccountID, day,
+	); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE hyperliquid_keys SET last_nonce = ?, updated_at = ? WHERE account_id = ? AND last_nonce < ?`,
+		int64(intent.Order.Nonce), nowSec, pub.AccountID, int64(intent.Order.Nonce),
+	)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
+	}
+	if err := s.appendAuditExecLocked(ctx, tx, "hl:"+pub.AccountID, "hyperliquid_modify_signed", "signer",
+		fmt.Sprintf("Signed HL %s modify oid=%d %s buy=%t sz=%s px=%s nonce=%d", pub.Network, intent.OrderID, intent.Order.Asset, intent.Order.IsBuy, intent.Order.Size, intent.Order.LimitPrice, intent.Order.Nonce), ""); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+
+	return venuecrypto.HyperliquidSignedAction{
+		Network:          pub.Network,
+		SignerAddress:    pub.AgentAddress,
+		Nonce:            intent.Order.Nonce,
+		ConnectionID:     "0x" + hex.EncodeToString(connID[:]),
+		TypedDataDigest:  "0x" + hex.EncodeToString(digest[:]),
+		SignatureHex:     sig.Hex(),
+		SignatureR:       sig.RHex(),
+		SignatureS:       sig.SHex(),
+		SignatureV:       sig.V,
+		NotionalMicroUSD: notional,
+	}, nil
+}
+
 // SignHyperliquidCancel signs an EIP-712 Hyperliquid cancel-by-oid action inside fased-signer.
 func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
 	s.mu.Lock()
@@ -898,6 +1115,9 @@ func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, i
 	nowSec := s.now().UTC().Unix()
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid cancel intent expired", ErrPolicyDenied)
+	}
+	if intent.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex || intent.OrderID == 0 {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid cancel requires valid assetIndex and orderId", ErrPolicyDenied)
 	}
 	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
@@ -963,6 +1183,9 @@ func (s *Service) SignHyperliquidUpdateLeverage(ctx context.Context, accountID s
 	nowSec := s.now().UTC().Unix()
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid leverage intent expired", ErrPolicyDenied)
+	}
+	if intent.AssetIndex >= venuecrypto.HyperliquidSpotAssetIndexOffset {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: spot assets do not support leverage", ErrPolicyDenied)
 	}
 	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {

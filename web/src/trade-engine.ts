@@ -32,6 +32,11 @@ export interface TradeOrderRequest {
   timeInForce?: "Gtc" | "Ioc" | "Alo";
   reduceOnly?: boolean;
   marginMode?: "isolated" | "cross";
+  triggerPrice?: number;
+  triggerIsMarket?: boolean;
+  tpsl?: "tp" | "sl";
+  grouping?: "na" | "normalTpsl" | "positionTpsl";
+  prepareId?: string;
   agentNote?: string;
 }
 

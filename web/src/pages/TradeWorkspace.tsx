@@ -18,8 +18,10 @@ import {
   fetchWalletBalance,
   listVenueAccounts,
   listWallets,
+  modifyHyperliquidOrder,
   quoteTradeJupiterSwap,
   reverseHyperliquidPosition,
+  updateHyperliquidLeverage,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaWallet,
@@ -781,8 +783,8 @@ export function TradeWorkspace() {
     ];
     try {
       await stepUp.runWithStepUp(
-        "execute",
-        "trade:hyperliquid",
+        "hyperliquid-sign",
+        acctId,
         async (stepUpToken) => {
           const out = await closeHyperliquidPosition(
             core,
@@ -826,15 +828,47 @@ export function TradeWorkspace() {
     ];
     try {
       await stepUp.runWithStepUp(
-        "execute",
-        "trade:hyperliquid",
+        "hyperliquid-sign",
+        acctId,
         async (stepUpToken) => {
-          await reverseHyperliquidPosition(
+          const out = await reverseHyperliquidPosition(
             core,
             acctId,
             { symbol: pos.symbol },
             stepUpToken,
           );
+          if (!out.reversed && out.nextStepUp) {
+            const leg2 = out.nextStepUp;
+            await refreshVenueAccountState(acctId);
+            const openSummary: SummaryRow[] = [
+              { label: t("Account"), value: selectedVenueAccount.name },
+              { label: t("Symbol"), value: pos.symbol, mono: true },
+              {
+                label: t("Action"),
+                value: t("Confirm opposite leg"),
+                mono: true,
+              },
+            ];
+            await stepUp.runWithStepUp(
+              leg2.action || "hyperliquid-sign",
+              leg2.walletId || acctId,
+              async (openTok) => {
+                await reverseHyperliquidPosition(
+                  core,
+                  acctId,
+                  { symbol: pos.symbol, prepareId: leg2.prepareId },
+                  openTok,
+                );
+                setTradeNotice(`${t("Reversed")} ${pos.symbol}`);
+                await refreshVenueAccountState(acctId);
+                await refreshTrade();
+              },
+              undefined,
+              leg2.bindingDigest,
+              openSummary,
+            );
+            return;
+          }
           setTradeNotice(`${t("Reversed")} ${pos.symbol}`);
           await refreshVenueAccountState(acctId);
           await refreshTrade();
@@ -846,6 +880,49 @@ export function TradeWorkspace() {
     } catch (err) {
       setTradeError(
         err instanceof Error ? err.message : t("Reverse position failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleUpdateHyperliquidLeverage(req: {
+    symbol: string;
+    leverage: number;
+    marginMode: "isolated" | "cross";
+  }) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    const summary: SummaryRow[] = [
+      { label: t("Account"), value: selectedVenueAccount.name },
+      { label: t("Symbol"), value: req.symbol, mono: true },
+      {
+        label: t("Leverage"),
+        value: `${req.leverage}x · ${req.marginMode}`,
+        mono: true,
+      },
+    ];
+    try {
+      await stepUp.runWithStepUp(
+        "hyperliquid-sign",
+        acctId,
+        async (stepUpToken) => {
+          await updateHyperliquidLeverage(core, acctId, req, stepUpToken);
+          setTradeNotice(
+            `${t("Leverage updated")}: ${req.symbol} ${req.leverage}x (${req.marginMode})`,
+          );
+          await refreshVenueAccountState(acctId);
+        },
+        undefined,
+        undefined,
+        summary,
+      );
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Leverage update failed"),
       );
     } finally {
       setTradeBusy(false);
@@ -893,33 +970,23 @@ export function TradeWorkspace() {
           },
         ];
         await stepUp.runWithStepUp(
-          "execute",
-          "trade:hyperliquid",
+          "hyperliquid-sign",
+          acctId,
           async (stepUpToken) => {
-            await cancelVenueAccountOrder(core, acctId, orderId, req.symbol);
-            try {
-              await submitTradeOrder(
-                core,
-                {
-                  venue: "hyperliquid",
-                  symbol: req.symbol,
-                  side: req.side || "buy",
-                  quantity: req.quantity,
-                  strategy: "limit",
-                  entryPrice: req.newPrice,
-                  accountId: selectedAccountId,
-                  executionMode: "live",
-                  timeInForce: "Gtc",
-                },
-                stepUpToken,
-              );
-            } catch (placeErr) {
-              const msg =
-                placeErr instanceof Error ? placeErr.message : String(placeErr);
-              throw new Error(
-                `${t("Cancelled")} #${orderId}, ${t("replacement failed")}: ${msg}`,
-              );
-            }
+            await modifyHyperliquidOrder(
+              core,
+              acctId,
+              orderId,
+              {
+                symbol: req.symbol,
+                side: req.side || "buy",
+                price: req.newPrice,
+                size: req.quantity,
+                timeInForce: "Gtc",
+              },
+              stepUpToken,
+            );
+            setTradeNotice(`${t("Order modified")} #${orderId}`);
           },
           undefined,
           undefined,
@@ -1030,9 +1097,17 @@ export function TradeWorkspace() {
     setTradeBusy(true);
     setTradeError("");
     setTradeNotice("");
-    const stepTarget = req.accountId?.startsWith("@wallet:")
-      ? req.accountId.slice("@wallet:".length)
-      : `trade:${req.venue}`;
+    const acctLower = (req.accountId || "").trim().toLowerCase();
+    const isHlCustodyLive =
+      req.executionMode === "live" &&
+      req.venue.trim().toLowerCase() === "hyperliquid" &&
+      acctLower.startsWith("venue:");
+    const stepAction = isHlCustodyLive ? "hyperliquid-sign" : "execute";
+    const stepTarget = isHlCustodyLive
+      ? (req.accountId || "").trim().slice("venue:".length)
+      : req.accountId?.startsWith("@wallet:")
+        ? req.accountId.slice("@wallet:".length)
+        : `trade:${req.venue}`;
     const acctLabel =
       selectedVenueAccount?.name ||
       accounts.find((a) => a.id === req.accountId)?.label ||
@@ -1059,7 +1134,7 @@ export function TradeWorkspace() {
     ];
     try {
       await stepUp.runWithStepUp(
-        "execute",
+        stepAction,
         stepTarget,
         async (stepUpToken) => {
           await submitTradeOrder(core, req, stepUpToken);
@@ -1773,6 +1848,11 @@ export function TradeWorkspace() {
             onQuoteJupiterSwap={(req) => handleQuoteJupiterSwap(req)}
             onExecuteJupiterSwap={(req) => void handleExecuteJupiterSwap(req)}
             onCreateSolanaTrigger={(req) => handleCreateSolanaTrigger(req)}
+            onUpdateHyperliquidLeverage={
+              selectedVenueAccount?.accountType === "hyperliquid_api"
+                ? handleUpdateHyperliquidLeverage
+                : undefined
+            }
           />
         )}
 

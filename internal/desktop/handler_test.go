@@ -1192,6 +1192,10 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		{http.MethodGet, "/api/v1/market/solana/pools?mint=So11111111111111111111111111111111111111112"},
 		{http.MethodGet, "/api/v1/market/solana/markers?walletId=all&mint=So11111111111111111111111111111111111111112&limit=50"},
 		{http.MethodGet, "/api/v1/market/candles?venue=solana&symbol=So11111111111111111111111111111111111111112&interval=15m&from=1760000000&to=1760003600&pool=58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2&mode=mcap&provider=birdeye"},
+		{http.MethodPost, "/api/v1/wallets/venues/v1/leverage"},
+		{http.MethodPost, "/api/v1/wallets/venues/v1/orders/prepare"},
+		{http.MethodPost, "/api/v1/wallets/venues/v1/orders/confirm"},
+		{http.MethodPost, "/api/v1/wallets/venues/v1/orders/987654/modify"},
 		{http.MethodPost, "/api/v1/wallets/venues/v1/positions/close"},
 		{http.MethodPost, "/api/v1/wallets/venues/v1/positions/reverse"},
 		{http.MethodGet, "/api/v1/solana/prices?mints=" + strings.Repeat("So11111111111111111111111111111111111111112,", 45)},
@@ -1204,6 +1208,20 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		}
 		if !allowedQuery(req) {
 			t.Fatalf("expected allowedQuery(%s %s) = true", tc.method, tc.target)
+		}
+	}
+	for _, denied := range []struct {
+		method string
+		target string
+	}{
+		{http.MethodGet, "/api/v1/wallets/venues/v1/leverage"},
+		{http.MethodGet, "/api/v1/wallets/venues/v1/orders/prepare"},
+		{http.MethodGet, "/api/v1/wallets/venues/v1/orders/confirm"},
+		{http.MethodGet, "/api/v1/wallets/venues/v1/orders/987654/modify"},
+	} {
+		req := httptest.NewRequest(denied.method, "http://wails.localhost"+denied.target, nil)
+		if allowed(denied.method, req.URL.Path) {
+			t.Fatalf("expected allowed(%s %s) = false", denied.method, req.URL.Path)
 		}
 	}
 	if lim := RequestBodyLimit("/api/v1/wallets/watch/batch"); lim < 256*1024 {

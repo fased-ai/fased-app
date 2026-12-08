@@ -615,32 +615,7 @@ func (s *Store) nextHyperliquidCustodyV2KeyState(ctx context.Context, cs custody
 // formatHyperliquidPerpPrice formats a Hyperliquid perp order limit price cleanly
 // without scientific notation, obeying <= 5 significant figures and <= max(0, 6-szDecimals) decimals.
 func formatHyperliquidPerpPrice(price float64, szDecimals int) string {
-	if math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 {
-		return "0"
-	}
-	maxDec := 6 - szDecimals
-	if maxDec < 0 {
-		maxDec = 0
-	}
-	exp := int(math.Floor(math.Log10(price)))
-	sigDec := 5 - 1 - exp
-	dec := sigDec
-	if dec > maxDec {
-		dec = maxDec
-	}
-	if dec < 0 {
-		factor := math.Pow10(-dec)
-		rounded := math.Round(price/factor) * factor
-		return strconv.FormatFloat(rounded, 'f', 0, 64)
-	}
-	scale := math.Pow10(dec)
-	rounded := math.Round(price*scale) / scale
-	out := strconv.FormatFloat(rounded, 'f', dec, 64)
-	if strings.ContainsRune(out, '.') {
-		out = strings.TrimRight(out, "0")
-		out = strings.TrimRight(out, ".")
-	}
-	return out
+	return formatHyperliquidPrice(price, szDecimals, false)
 }
 
 func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.OrderPlan) error {
@@ -648,8 +623,7 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 	if err != nil || oid == 0 {
 		return nil
 	}
-	assetSym := strings.TrimSuffix(strings.TrimSpace(plan.Symbol), "-PERP")
-	assetSym = strings.TrimSuffix(assetSym, "-perp")
+	assetSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(plan.Symbol), "-PERP"), "-perp")
 
 	// Prefer unified Custody V2 secp256k1 signing inside fased-signer for venue:<id> accounts.
 	if vRec, cs, ok := s.resolveHyperliquidCustodyV2Account(ctx, plan.AccountID); ok {
@@ -657,21 +631,16 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 		if cErr != nil {
 			return cErr
 		}
-		markets, mErr := client.FetchMarkets(ctx)
+		markets, mErr := client.FetchAllMarkets(ctx)
 		if mErr != nil {
 			return mErr
 		}
-		var (
-			assetID    *uint32
-			canonAsset = strings.ToUpper(assetSym)
-		)
-		for _, m := range markets.Markets {
-			if strings.EqualFold(m.Symbol, assetSym) {
-				id := m.AssetIndex
-				assetID = &id
-				canonAsset = m.Symbol
-				break
-			}
+		var assetID *uint32
+		canonAsset := assetSym
+		if m, found := findHyperliquidMarketMeta(markets, assetSym); found {
+			id := m.AssetIndex
+			assetID = &id
+			canonAsset = m.Symbol
 		}
 		if assetID == nil {
 			return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
@@ -706,6 +675,9 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 }
 
 func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
+	if prep, ok := preparedHLOrderFromCtx(ctx); ok {
+		return s.executePreparedHLOrder(ctx, prep)
+	}
 	var cloid [16]byte
 	if _, err := rand.Read(cloid[:]); err != nil {
 		return trade.LiveExecReceipt{}, err
@@ -744,28 +716,49 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if cErr != nil {
 			return trade.LiveExecReceipt{}, cErr
 		}
-		markets, mErr := client.FetchMarkets(ctx)
+		markets, mErr := client.FetchAllMarkets(ctx)
 		if mErr != nil {
 			return trade.LiveExecReceipt{}, mErr
 		}
-		canonAsset := strings.ToUpper(baseSym)
+		canonAsset := baseSym
 		szDecimals := 2
-		for _, m := range markets.Markets {
-			if strings.EqualFold(m.Symbol, baseSym) {
-				canonAsset = m.Symbol // Preserve exact HL asset casing (e.g. kPEPE)
-				szDecimals = m.SzDecimals
-				break
+		isSpot := false
+		if m, found := findHyperliquidMarketMeta(markets, baseSym); found {
+			canonAsset = m.Symbol // Preserve exact HL asset casing (e.g. kPEPE, HYPE/USDC)
+			szDecimals = m.SzDecimals
+			isSpot = m.IsSpot || venuecrypto.IsHyperliquidSpotAssetIndex(m.AssetIndex)
+		}
+		reduceOnly := req.ReduceOnly
+		if isSpot {
+			if lev > 1 {
+				return trade.LiveExecReceipt{}, fmt.Errorf("%w: Hyperliquid spot orders only support 1x leverage", custody.ErrPolicyDenied)
+			}
+			lev = 1
+			if reduceOnly {
+				return trade.LiveExecReceipt{}, fmt.Errorf("%w: Hyperliquid spot orders cannot set reduceOnly", custody.ErrPolicyDenied)
+			}
+			v := false
+			isCross = &v
+		}
+		var trig *venuecrypto.HyperliquidOrderTrigger
+		if req.TriggerPrice > 0 && req.TPSL != "" {
+			trig = &venuecrypto.HyperliquidOrderTrigger{
+				IsMarket:     req.TriggerIsMarket,
+				TriggerPrice: formatHyperliquidPrice(req.TriggerPrice, szDecimals, isSpot),
+				TPSL:         strings.ToLower(strings.TrimSpace(req.TPSL)),
 			}
 		}
 		draft := hyperliquid.OrderDraft{
 			Asset:         canonAsset,
 			IsBuy:         req.Side == trade.SideBuy,
 			IsCross:       isCross,
-			LimitPrice:    formatHyperliquidPerpPrice(effPrice, szDecimals),
+			LimitPrice:    formatHyperliquidPrice(effPrice, szDecimals, isSpot),
 			Size:          strconv.FormatFloat(req.Quantity, 'f', -1, 64),
 			Leverage:      lev,
-			ReduceOnly:    req.ReduceOnly,
+			ReduceOnly:    reduceOnly,
 			TimeInForce:   tif,
+			Grouping:      nonEmpty(strings.TrimSpace(req.Grouping), "na"),
+			Trigger:       trig,
 			ClientOrderID: "0x" + hex.EncodeToString(cloid[:]),
 		}
 		maxLev := vRec.Policy.MaxLeverage
@@ -780,8 +773,6 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if orderNonce == 0 {
 			orderNonce = 1
 		}
-		// Dedicated UpdateLeverage signing requires bound "hyperliquid-sign" proof on fased-signer
-		// (deferred to PR 1C /leverage endpoint so order submit uses one monotonic orderNonce).
 		lastNonce := orderNonce - 1
 		policy := venuecrypto.HyperliquidPolicy{
 			Version:                   1,

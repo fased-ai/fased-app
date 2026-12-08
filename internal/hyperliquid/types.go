@@ -18,10 +18,12 @@ const (
 // outside an explicitly constructed controlled fixture transport.
 var ErrExecutionDisabled = errors.New("hyperliquid live execution is disabled")
 
-// MarketMeta describes a single Hyperliquid perpetual market joined with its asset context.
+// MarketMeta describes a single Hyperliquid perpetual or spot market joined with its asset context.
 type MarketMeta struct {
 	AssetIndex   uint32 `json:"assetIndex"`
 	Symbol       string `json:"symbol"`
+	CoinID       string `json:"coinId,omitempty"`
+	IsSpot       bool   `json:"isSpot,omitempty"`
 	SzDecimals   int    `json:"szDecimals"`
 	MaxLeverage  uint32 `json:"maxLeverage"`
 	OnlyIsolated bool   `json:"onlyIsolated,omitempty"`
@@ -116,18 +118,21 @@ type PortfolioPeriod struct {
 
 // OrderDraft contains operator input from UI/CLI prior to policy validation and EIP-712 digesting.
 type OrderDraft struct {
-	Asset               string `json:"asset"`
-	IsBuy               bool   `json:"isBuy"`
-	IsCross             *bool  `json:"isCross,omitempty"`
-	LimitPrice          string `json:"limitPrice"`
-	Size                string `json:"size"`
-	Leverage            uint32 `json:"leverage"`
-	ReduceOnly          bool   `json:"reduceOnly"`
-	TimeInForce         string `json:"timeInForce"`
-	ClientOrderID       string `json:"clientOrderId,omitempty"`
-	BuilderAddress      string `json:"builderAddress,omitempty"`
-	BuilderFeeTenthsBps uint32 `json:"builderFeeTenthsBps,omitempty"`
-	FeeTier             string `json:"feeTier,omitempty"`
+	Asset               string                               `json:"asset"`
+	IsBuy               bool                                 `json:"isBuy"`
+	IsCross             *bool                                `json:"isCross,omitempty"`
+	LimitPrice          string                               `json:"limitPrice"`
+	Size                string                               `json:"size"`
+	Leverage            uint32                               `json:"leverage"`
+	ReduceOnly          bool                                 `json:"reduceOnly"`
+	TimeInForce         string                               `json:"timeInForce"`
+	Grouping            string                               `json:"grouping,omitempty"`
+	Trigger             *venuecrypto.HyperliquidOrderTrigger `json:"trigger,omitempty"`
+	ClientOrderID       string                               `json:"clientOrderId,omitempty"`
+	BuilderAddress      string                               `json:"builderAddress,omitempty"`
+	BuilderFeeTenthsBps uint32                               `json:"builderFeeTenthsBps,omitempty"`
+	SkipBuilderFee      bool                                 `json:"skipBuilderFee,omitempty"`
+	FeeTier             string                               `json:"feeTier,omitempty"`
 }
 
 // OrderRecord persists signed, submitted, and reconciled controlled Hyperliquid orders.

@@ -101,6 +101,11 @@ type OrderRequest struct {
 	TimeInForce     string  `json:"timeInForce,omitempty"`
 	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
 	MarginMode      string  `json:"marginMode,omitempty"`
+	TriggerPrice    float64 `json:"triggerPrice,omitempty"`
+	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
+	TPSL            string  `json:"tpsl,omitempty"`
+	Grouping        string  `json:"grouping,omitempty"`
+	PrepareID       string  `json:"prepareId,omitempty"`
 	AgentNote       string  `json:"agentNote,omitempty"`
 }
 
@@ -296,28 +301,56 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	if req.Leverage > 100 {
 		return OrderRequest{}, fmt.Errorf("leverage %dx exceeds ceiling (1..100)", req.Leverage)
 	}
+	tpsl := strings.ToLower(strings.TrimSpace(req.TPSL))
+	if tpsl != "" && tpsl != "tp" && tpsl != "sl" {
+		return OrderRequest{}, fmt.Errorf("unsupported tpsl %q (want tp or sl)", req.TPSL)
+	}
+	if req.TriggerPrice != 0 && !isFinitePositive(req.TriggerPrice) {
+		return OrderRequest{}, errors.New("triggerPrice must be positive and finite")
+	}
+	if (tpsl != "") != (req.TriggerPrice > 0) {
+		return OrderRequest{}, errors.New("triggerPrice and tpsl must be specified together")
+	}
+	grouping := strings.TrimSpace(req.Grouping)
+	switch strings.ToLower(grouping) {
+	case "", "na":
+		if grouping != "" {
+			grouping = "na"
+		}
+	case "normaltpsl":
+		grouping = "normalTpsl"
+	case "positiontpsl":
+		grouping = "positionTpsl"
+	default:
+		return OrderRequest{}, fmt.Errorf("unsupported grouping %q", req.Grouping)
+	}
 
 	out := OrderRequest{
-		Venue:         venue,
-		Symbol:        symbol,
-		Interval:      iv,
-		Mode:          mode,
-		Strategy:      strategy,
-		Side:          side,
-		Quantity:      req.Quantity,
-		AccountID:     accountID,
-		ExecutionMode: execMode,
-		Source:        source,
-		BotID:         strings.TrimSpace(req.BotID),
-		AgentID:       strings.TrimSpace(req.AgentID),
-		EntryPrice:    req.EntryPrice,
-		StopPrice:     req.StopPrice,
-		TargetPrice:   req.TargetPrice,
-		Leverage:      req.Leverage,
-		TimeInForce:   tif,
-		ReduceOnly:    req.ReduceOnly,
-		MarginMode:    marginMode,
-		AgentNote:     strings.TrimSpace(req.AgentNote),
+		Venue:           venue,
+		Symbol:          symbol,
+		Interval:        iv,
+		Mode:            mode,
+		Strategy:        strategy,
+		Side:            side,
+		Quantity:        req.Quantity,
+		AccountID:       accountID,
+		ExecutionMode:   execMode,
+		Source:          source,
+		BotID:           strings.TrimSpace(req.BotID),
+		AgentID:         strings.TrimSpace(req.AgentID),
+		EntryPrice:      req.EntryPrice,
+		StopPrice:       req.StopPrice,
+		TargetPrice:     req.TargetPrice,
+		Leverage:        req.Leverage,
+		TimeInForce:     tif,
+		ReduceOnly:      req.ReduceOnly,
+		MarginMode:      marginMode,
+		TriggerPrice:    req.TriggerPrice,
+		TriggerIsMarket: req.TriggerIsMarket,
+		TPSL:            tpsl,
+		Grouping:        grouping,
+		PrepareID:       strings.TrimSpace(req.PrepareID),
+		AgentNote:       strings.TrimSpace(req.AgentNote),
 	}
 	if len(out.AgentNote) > 240 {
 		out.AgentNote = out.AgentNote[:240]

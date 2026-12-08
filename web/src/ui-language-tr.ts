@@ -2239,4 +2239,8 @@ export const trCopy: Record<string, string> = {
   "Could not update provider": "Sağlayıcı güncellenemedi",
   "Enter API key": "API anahtarı girin",
   "Clear Key": "Anahtarı Temizle",
+  "Leverage updated": "Kaldıraç güncellendi",
+  "Leverage update failed": "Kaldıraç güncellenemedi",
+  "Order modified": "Emir değiştirildi",
+  "Confirm opposite leg": "Karşı yönü onayla",
 };

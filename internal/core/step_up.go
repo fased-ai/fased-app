@@ -201,7 +201,7 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 		actLimit = 8
 	case "create":
 		actLimit = 10
-	case "rpc":
+	case "rpc", "hyperliquid-sign":
 		actLimit = 12
 	}
 	// Enforce global sensitive ceiling first using isolated authLimiter, and key per-action
@@ -254,7 +254,7 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 	} else if entry.bindingDigest != "" {
 		digestOK = false
 	}
-	walletScoped := act == "execute" || act == "policy" || act == "unfreeze" || act == "connections" || act == "rpc" || act == "backup" || act == "delete" || act == "bot" || act == "export-raw-key" || act == "trigger-order" || act == "mining-claim-all"
+	walletScoped := isWalletScopedStepUpAction(act)
 	walletOK := entry.walletID == wid || (!walletScoped && entry.walletID == "*")
 	valid := ok && subtle.ConstantTimeCompare([]byte(entry.sessionHash), []byte(sessHash)) == 1 && now.Before(entry.expiresAt) &&
 		entry.action == act && walletOK && digestOK
@@ -297,6 +297,15 @@ func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+func isWalletScopedStepUpAction(act string) bool {
+	switch act {
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign":
+		return true
+	default:
+		return false
+	}
 }
 
 func signerActionRequiresOwnerProof(act string) bool {
@@ -464,7 +473,7 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "step-up action scope required")
 		return
 	}
-	walletScoped := act == "execute" || act == "policy" || act == "unfreeze" || act == "connections" || act == "rpc" || act == "backup" || act == "delete" || act == "bot" || act == "export-raw-key" || act == "trigger-order" || act == "mining-claim-all"
+	walletScoped := isWalletScopedStepUpAction(act)
 	if walletScoped && wid == "*" {
 		writeError(w, 400, "explicit walletId required for "+act+" step-up")
 		return

@@ -257,6 +257,120 @@ func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 	}, nil
 }
 
+// FetchSpotMarkets calls POST /info {"type":"spotMetaAndAssetCtxs"} and normalizes spot market metadata (10000 + spotIndex).
+func (c *Client) FetchSpotMarkets(ctx context.Context) ([]MarketMeta, error) {
+	raw, err := c.postJSON(ctx, "/info", map[string]any{"type": "spotMetaAndAssetCtxs"})
+	if err != nil {
+		return nil, err
+	}
+	var tuple []json.RawMessage
+	if err := json.Unmarshal(raw, &tuple); err != nil || len(tuple) != 2 {
+		return nil, errors.New("malformed spotMetaAndAssetCtxs response")
+	}
+	var spotMeta struct {
+		Tokens []struct {
+			Name       string `json:"name"`
+			SzDecimals int    `json:"szDecimals"`
+			Index      int    `json:"index"`
+		} `json:"tokens"`
+		Universe []struct {
+			Name   string `json:"name"`
+			Tokens []int  `json:"tokens"`
+			Index  uint32 `json:"index"`
+		} `json:"universe"`
+	}
+	if err := json.Unmarshal(tuple[0], &spotMeta); err != nil {
+		return nil, errors.New("malformed Hyperliquid spot metadata")
+	}
+	var ctxs []struct {
+		PrevDayPx string `json:"prevDayPx"`
+		DayNtlVlm string `json:"dayNtlVlm"`
+		MarkPx    string `json:"markPx"`
+		MidPx     string `json:"midPx"`
+	}
+	if len(tuple[1]) > 0 {
+		_ = json.Unmarshal(tuple[1], &ctxs)
+	}
+	type tokenInfo struct {
+		name       string
+		szDecimals int
+	}
+	tokenByIdx := make(map[int]tokenInfo, len(spotMeta.Tokens))
+	for i, tk := range spotMeta.Tokens {
+		idx := tk.Index
+		if idx == 0 && i > 0 {
+			idx = i
+		}
+		tokenByIdx[idx] = tokenInfo{name: strings.TrimSpace(tk.Name), szDecimals: tk.SzDecimals}
+	}
+	out := make([]MarketMeta, 0, len(spotMeta.Universe))
+	for i, u := range spotMeta.Universe {
+		coinID := strings.TrimSpace(u.Name)
+		if coinID == "" {
+			continue
+		}
+		var markPx, midPx, prevPx, dayVol string
+		if i < len(ctxs) {
+			ac := ctxs[i]
+			markPx = strings.TrimSpace(ac.MarkPx)
+			midPx = strings.TrimSpace(ac.MidPx)
+			if markPx == "" {
+				markPx = midPx
+			}
+			prevPx = strings.TrimSpace(ac.PrevDayPx)
+			dayVol = strings.TrimSpace(ac.DayNtlVlm)
+		}
+		if markPx == "" {
+			continue
+		}
+		baseSym := coinID
+		quoteSym := "USDC"
+		szDec := 2
+		if len(u.Tokens) >= 2 {
+			if bt, ok := tokenByIdx[u.Tokens[0]]; ok && bt.name != "" {
+				baseSym = bt.name
+				szDec = bt.szDecimals
+			}
+			if qt, ok := tokenByIdx[u.Tokens[1]]; ok && qt.name != "" {
+				quoteSym = qt.name
+			}
+		}
+		displaySym := coinID
+		if !strings.Contains(baseSym, "/") && !strings.HasPrefix(baseSym, "@") && quoteSym != "" {
+			displaySym = baseSym + "/" + quoteSym
+		}
+		spotIdx := u.Index
+		if spotIdx == 0 && i > 0 {
+			spotIdx = uint32(i)
+		}
+		out = append(out, MarketMeta{
+			AssetIndex:   venuecrypto.HyperliquidSpotAssetIndexOffset + spotIdx,
+			Symbol:       displaySym,
+			CoinID:       coinID,
+			IsSpot:       true,
+			SzDecimals:   szDec,
+			MaxLeverage:  1,
+			MarkPrice:    markPx,
+			MidPrice:     midPx,
+			PrevDayPrice: prevPx,
+			DayNotional:  dayVol,
+		})
+	}
+	return out, nil
+}
+
+// FetchAllMarkets retrieves both perpetual and spot markets (gracefully keeping perps if spotMeta is unavailable).
+func (c *Client) FetchAllMarkets(ctx context.Context) (MarketSnapshot, error) {
+	snap, err := c.FetchMarkets(ctx)
+	if err != nil {
+		return MarketSnapshot{}, err
+	}
+	if spots, sErr := c.FetchSpotMarkets(ctx); sErr == nil && len(spots) > 0 {
+		snap.Markets = append(snap.Markets, spots...)
+	}
+	return snap, nil
+}
+
 // FetchAccountState retrieves clearinghouseState and openOrders for a valid EIP-55 address.
 func (c *Client) FetchAccountState(ctx context.Context, address string) (AccountState, error) {
 	canon, err := venuecrypto.ValidateEthereumAddress(address)
@@ -485,11 +599,7 @@ func (c *Client) FetchPortfolio(ctx context.Context, address string) ([]Portfoli
 	return out, nil
 }
 
-// BuildOrderWirePayload constructs the JSON body for POST /exchange limit orders.
-func BuildOrderWirePayload(intent venuecrypto.HyperliquidOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
-	if signed == nil {
-		return nil, errors.New("signed EIP-712 action required")
-	}
+func buildOrderWireObj(intent venuecrypto.HyperliquidOrderIntent) (map[string]any, error) {
 	px, err := venuecrypto.NormalizeHyperliquidDecimal(intent.LimitPrice)
 	if err != nil {
 		return nil, err
@@ -498,18 +608,50 @@ func BuildOrderWirePayload(intent venuecrypto.HyperliquidOrderIntent, signed *ve
 	if err != nil {
 		return nil, err
 	}
+	var orderType any
+	if intent.Trigger != nil {
+		tpsl := strings.ToLower(strings.TrimSpace(intent.Trigger.TPSL))
+		if tpsl != "tp" && tpsl != "sl" {
+			return nil, errors.New("unsupported trigger tpsl")
+		}
+		trigPx, tErr := venuecrypto.NormalizeHyperliquidDecimal(intent.Trigger.TriggerPrice)
+		if tErr != nil {
+			return nil, tErr
+		}
+		orderType = map[string]any{
+			"trigger": map[string]any{
+				"isMarket":  intent.Trigger.IsMarket,
+				"triggerPx": trigPx,
+				"tpsl":      tpsl,
+			},
+		}
+	} else {
+		orderType = map[string]any{
+			"limit": map[string]any{"tif": intent.TimeInForce},
+		}
+	}
 	orderObj := map[string]any{
 		"a": intent.AssetIndex,
 		"b": intent.IsBuy,
 		"p": px,
 		"s": sz,
 		"r": intent.ReduceOnly,
-		"t": map[string]any{
-			"limit": map[string]any{"tif": intent.TimeInForce},
-		},
+		"t": orderType,
 	}
 	if intent.ClientOrderID != "" {
 		orderObj["c"] = strings.ToLower(intent.ClientOrderID)
+	}
+	return orderObj, nil
+}
+
+// BuildOrderWirePayload constructs the JSON body for POST /exchange limit or trigger orders.
+func BuildOrderWirePayload(intent venuecrypto.HyperliquidOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	if signed == nil {
+		return nil, errors.New("signed EIP-712 action required")
+	}
+	orderObj, err := buildOrderWireObj(intent)
+	if err != nil {
+		return nil, err
 	}
 	grouping := intent.Grouping
 	if grouping == "" {
@@ -536,6 +678,41 @@ func BuildOrderWirePayload(intent venuecrypto.HyperliquidOrderIntent, signed *ve
 	body := map[string]any{
 		"action": actionObj,
 		"nonce":  signed.Nonce,
+		"signature": map[string]any{
+			"r": signed.SignatureR,
+			"s": signed.SignatureS,
+			"v": signed.SignatureV,
+		},
+	}
+	if vaultAddress != "" {
+		canonVault, err := venuecrypto.ValidateEthereumAddress(vaultAddress)
+		if err != nil {
+			return nil, err
+		}
+		body["vaultAddress"] = canonVault
+	}
+	return body, nil
+}
+
+// BuildModifyWirePayload constructs the JSON body for POST /exchange native modify-by-oid.
+func BuildModifyWirePayload(intent venuecrypto.HyperliquidModifyIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	if signed == nil || intent.OrderID == 0 {
+		return nil, errors.New("signed modify action and orderId required")
+	}
+	if strings.TrimSpace(intent.Order.BuilderAddress) != "" || intent.Order.BuilderFeeTenthsBps > 0 {
+		return nil, errors.New("modify payload cannot include builder fee fields")
+	}
+	orderObj, err := buildOrderWireObj(intent.Order)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{
+		"action": map[string]any{
+			"type":  "modify",
+			"oid":   intent.OrderID,
+			"order": orderObj,
+		},
+		"nonce": signed.Nonce,
 		"signature": map[string]any{
 			"r": signed.SignatureR,
 			"s": signed.SignatureS,
@@ -695,8 +872,8 @@ func (c *Client) SubmitApproveBuilderFee(ctx context.Context, network, builderAd
 
 // BuildUpdateLeverageWirePayload constructs the JSON body for POST /exchange updateLeverage.
 func BuildUpdateLeverageWirePayload(intent venuecrypto.HyperliquidUpdateLeverageIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
-	if signed == nil || intent.Leverage == 0 || intent.AssetIndex > 10000 {
-		return nil, errors.New("signed updateLeverage action, leverage, and valid assetIndex required")
+	if signed == nil || intent.Leverage == 0 || intent.AssetIndex >= venuecrypto.HyperliquidSpotAssetIndexOffset {
+		return nil, errors.New("signed updateLeverage action, leverage, and valid perp assetIndex required")
 	}
 	body := map[string]any{
 		"action": map[string]any{
@@ -853,6 +1030,42 @@ func (c *Client) SubmitSignedOrder(ctx context.Context, intent venuecrypto.Hyper
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
 	return parseExchangeStatuses(raw)
+}
+
+func parseModifyResponse(raw []byte, fallbackOID uint64) (ExchangeSubmissionResult, error) {
+	var env struct {
+		Status   string          `json:"status"`
+		Response json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &env); err == nil && env.Status == "ok" {
+		var def struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(env.Response, &def) == nil && def.Type == "default" {
+			return ExchangeSubmissionResult{State: "ok", OrderID: fallbackOID}, nil
+		}
+	}
+	res, err := parseExchangeStatuses(raw)
+	if err == nil && res.OrderID == 0 {
+		res.OrderID = fallbackOID
+	}
+	return res, err
+}
+
+// SubmitSignedModify submits a signed native modify-by-oid L1 action to POST /exchange.
+func (c *Client) SubmitSignedModify(ctx context.Context, intent venuecrypto.HyperliquidModifyIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+	if err := c.canSubmit(intent.Order.Network); err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	body, err := BuildModifyWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return ExchangeSubmissionResult{State: "unknown", OrderID: intent.OrderID, Message: err.Error()}, err
+	}
+	return parseModifyResponse(raw, intent.OrderID)
 }
 
 // SubmitSignedCancel fails closed unless this Client permits submission on intent.Network.

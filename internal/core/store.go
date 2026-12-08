@@ -133,6 +133,8 @@ type Store struct {
 	walletBalanceCacheMu          sync.Mutex
 	walletBalanceCache            map[string]walletBalanceCacheEntry
 	walletSummaryCache            map[string]walletBalanceCacheEntry
+	hlPreparedMu                  sync.Mutex
+	hlPrepared                    map[string]*hlPreparedAction
 }
 
 func (s *Store) trackMiningExecution() func() {
