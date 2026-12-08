@@ -328,6 +328,23 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(
     orderflow.getByRole("tab", { name: "Macro", exact: true }),
   ).toBeVisible();
+  await orderflow.getByRole("tab", { name: "Macro", exact: true }).click();
+  await expect(orderflow.getByTestId("market-intel-hub")).toBeVisible();
+  await expect(orderflow.getByTestId("intel-view-perps")).toBeVisible();
+  await orderflow.getByTestId("intel-subtab-calendar").click();
+  await expect(orderflow.getByTestId("intel-view-calendar")).toBeVisible();
+  await orderflow.getByTestId("intel-subtab-defi").click();
+  await expect(orderflow.getByTestId("intel-view-defi")).toBeVisible();
+  await orderflow.getByTestId("intel-subtab-screener").click();
+  await expect(orderflow.getByTestId("intel-view-screener")).toBeVisible();
+  await orderflow.getByTestId("intel-subtab-liqmap").click();
+  await expect(orderflow.getByTestId("intel-view-liqmap")).toBeVisible();
+  await orderflow.getByTestId("intel-subtab-seasonality").click();
+  await expect(orderflow.getByTestId("intel-view-seasonality")).toBeVisible();
+  await orderflow.getByTestId("intel-subtab-hl").click();
+  await expect(orderflow.getByTestId("intel-view-hl")).toBeVisible();
+  await orderflow.getByTestId("intel-subtab-macro").click();
+  await expect(orderflow).toContainText("CPIAUCSL");
 
   // ChartTile Orderflow Layers: Visible Volume Profile & OI & Funding sub-pane + 1-click Rec 24/7.
   await tile1.getByTestId("chart-layers-btn-tile-1").click();
@@ -337,6 +354,12 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .click();
   await layersMenu
     .getByRole("button", { name: "OI & Funding", exact: true })
+    .click();
+  await layersMenu
+    .getByRole("button", { name: "Economic calendar", exact: true })
+    .click();
+  await layersMenu
+    .getByRole("button", { name: "Est. Liq Map", exact: true })
     .click();
   await expect(tile1.getByTestId("chart-layers-events-tile-1")).toHaveAttribute(
     "aria-pressed",

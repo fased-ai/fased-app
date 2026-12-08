@@ -998,7 +998,9 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodHead
 	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/custom-feeds", "/api/v1/market/stream",
 		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/options/gex", "/api/v1/market/recorder/status",
-		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers":
+		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers",
+		"/api/v1/market/intel/hyperliquid", "/api/v1/market/intel/defillama", "/api/v1/market/intel/calendar",
+		"/api/v1/market/intel/perps-matrix", "/api/v1/market/intel/screener", "/api/v1/market/intel/liqmap", "/api/v1/market/intel/seasonality":
 		return method == http.MethodGet
 	case "/api/v1/market/recorder/config":
 		return method == http.MethodPut
@@ -1341,6 +1343,36 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/intel/hyperliquid":
+		for key := range q {
+			if key != "window" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/intel/calendar":
+		for key := range q {
+			if key != "days" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/intel/perps-matrix":
+		for key := range q {
+			if key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/intel/liqmap" || r.URL.Path == "/api/v1/market/intel/seasonality"):
+		for key := range q {
+			if key != "venue" && key != "symbol" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/intel/defillama" || r.URL.Path == "/api/v1/market/intel/screener"):
+		return len(q) == 0
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/events":
 		for key := range q {
 			switch key {

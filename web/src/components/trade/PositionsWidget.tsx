@@ -548,6 +548,11 @@ export function PositionsWidget({
           syncCrosshair={syncCrosshair}
           onChangeTab={(nextTab) => onChangeOrderflowTab?.(nextTab)}
           onPickPrice={onPickPrice}
+          onSelectSymbol={
+            onSelectWatchlistItem
+              ? (v, sym) => onSelectWatchlistItem({ venue: v, symbol: sym })
+              : undefined
+          }
         />
       )}
 

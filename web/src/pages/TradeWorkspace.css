@@ -3575,3 +3575,235 @@
     height: 24px;
   }
 }
+
+/* PR 3F: Market Intel Hub & Extended Overlays */
+.trd-intel-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trd-intel-subnav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.trd-intel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trd-intel-kpis {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.trd-intel-subhead {
+  margin: 4px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.trd-intel-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.trd-intel-thead,
+.trd-intel-trow {
+  display: grid;
+  grid-template-columns: minmax(64px, 1fr) repeat(5, minmax(56px, 0.85fr));
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  text-align: right;
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.trd-intel-thead span:first-child,
+.trd-intel-trow strong:first-child {
+  text-align: left;
+}
+
+.trd-intel-thead button {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--wt-muted);
+  text-align: right;
+  cursor: pointer;
+}
+
+.trd-intel-thead button.is-selected {
+  color: var(--wt-text);
+}
+
+.trd-intel-trow {
+  width: 100%;
+  background: transparent;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+  color: var(--wt-text);
+  cursor: pointer;
+}
+
+.trd-intel-trow:hover {
+  background: var(--wt-raised);
+}
+
+.trd-cal-list,
+.trd-liqmap-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trd-cal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  background: var(--wt-surface);
+  border-radius: var(--radius-xs);
+  font-size: 11.5px;
+}
+
+.trd-cal-time {
+  color: var(--wt-muted);
+  white-space: nowrap;
+}
+
+.trd-cal-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trd-screener-sectors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 6px;
+}
+
+.trd-sector-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-surface);
+  font-size: 11.5px;
+}
+
+.trd-sector-tile.is-pos,
+.trd-heatmap-cell.is-pos,
+.trd-season-cell.is-pos,
+.trd-season-blk.is-pos {
+  background: var(--wt-ok-bg);
+}
+
+.trd-sector-tile.is-neg,
+.trd-heatmap-cell.is-neg,
+.trd-season-cell.is-neg,
+.trd-season-blk.is-neg {
+  background: var(--wt-danger-bg);
+}
+
+.trd-screener-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 6px;
+}
+
+.trd-heatmap-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.trd-heatmap-cell:disabled {
+  cursor: default;
+  opacity: 0.9;
+}
+
+.trd-heatmap-sym {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.trd-liqmap-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 92px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.trd-season-months {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.trd-season-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-surface);
+  font-size: 11px;
+}
+
+.trd-season-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.trd-season-row {
+  display: grid;
+  grid-template-columns: 36px repeat(6, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+
+.trd-season-day {
+  font-size: 10.5px;
+}
+
+.trd-season-blk {
+  text-align: center;
+  padding: 3px 2px;
+  border-radius: 3px;
+  background: var(--wt-surface);
+  font-size: 10.5px;
+}

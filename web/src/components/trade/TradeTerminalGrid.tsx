@@ -561,6 +561,9 @@ export function TradeTerminalGrid({
                   syncCrosshair={config.syncCrosshair}
                   onChangeTab={onChangeOrderflowTab}
                   onPickPrice={onPickPrice}
+                  onSelectSymbol={(v, sym) =>
+                    onLoadWatchlistItem({ venue: v, symbol: sym })
+                  }
                 />
               ) : (
                 <WatchlistPanel

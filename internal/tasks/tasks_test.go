@@ -479,3 +479,59 @@ func TestEngineWakesImmediatelyFromIdleOnActiveTask(t *testing.T) {
 		t.Fatal("timed out waiting for idle Engine to wake immediately on active due task")
 	}
 }
+
+func TestMacroBlackoutRiskGateSkipsTradingTask(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	blackoutActive := true
+	var domainCalls int
+	eng, err := NewEngine(Config{
+		DataDir: t.TempDir(),
+		Now:     time.Now,
+		IsMacroBlackout: func(_ context.Context, windowMin int) (bool, string) {
+			if blackoutActive && windowMin >= 30 {
+				return true, "US CPI at 18:00 UTC"
+			}
+			return false, ""
+		},
+		DomainRunner: func(_ context.Context, _ Task, _ RunInput) (RunOutput, error) {
+			domainCalls++
+			return RunOutput{Status: "completed", ActionTaken: "executed"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	task, err := eng.CreateTask(ctx, Task{
+		Name:         "BTC Macro Gated",
+		GoalDomain:   GoalTrading,
+		ScheduleKind: ScheduleInterval,
+		ScheduleSpec: ScheduleSpec{IntervalSec: 60},
+		ExecMode:     ExecStandalone,
+		Constraints:  TaskConstraints{MacroBlackoutMin: 30},
+		Status:       StatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	run, err := eng.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "scheduler"})
+	if err != nil {
+		t.Fatalf("RunTaskNow during blackout returned err: %v", err)
+	}
+	if run.Status != "skipped" || run.ActionTaken != "macro_risk_gate" {
+		t.Fatalf("expected skipped/macro_risk_gate run, got %+v", run)
+	}
+	if domainCalls != 0 {
+		t.Fatalf("expected DomainRunner skipped during macro blackout, got %d calls", domainCalls)
+	}
+
+	blackoutActive = false
+	run2, err := eng.RunTaskNow(ctx, task.ID, RunInput{TriggerSource: "scheduler"})
+	if err != nil || run2.Status != "completed" || domainCalls != 1 {
+		t.Fatalf("expected normal execution after blackout cleared, got run=%+v domainCalls=%d err=%v", run2, domainCalls, err)
+	}
+}

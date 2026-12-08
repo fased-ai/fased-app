@@ -351,6 +351,185 @@ export type ChartTileOverlays = {
   volumeProfile?: "off" | "visible" | "session";
   oiFundingPane?: boolean;
   crossVenueOrders?: boolean;
+  economicCalendar?: boolean;
+  estimatedLiqMap?: boolean;
+};
+
+export type HyperliquidVaultEntry = {
+  name: string;
+  vaultAddress: string;
+  leader?: string;
+  tvlUsd: number;
+  aprPct: number;
+  pnl30dUsd: number;
+  followers?: number;
+  isHlp?: boolean;
+};
+
+export type HyperliquidIntelSnapshot = {
+  window: string;
+  cohorts: CohortSnapshot;
+  vaults: HyperliquidVaultEntry[];
+  totalTvlUsd: number;
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type DeFiChainEntry = {
+  name: string;
+  tokenSymbol?: string;
+  tvlUsd: number;
+  sharePct: number;
+};
+
+export type DeFiProtocolEntry = {
+  name: string;
+  symbol?: string;
+  category?: string;
+  chain?: string;
+  tvlUsd: number;
+  change1dPct: number;
+  change7dPct: number;
+};
+
+export type DeFiStablecoinEntry = {
+  name: string;
+  symbol: string;
+  pegType?: string;
+  supplyUsd: number;
+  change7dPct: number;
+};
+
+export type DeFiLlamaIntelSnapshot = {
+  totalTvlUsd: number;
+  totalStableUsd: number;
+  chains: DeFiChainEntry[];
+  protocols: DeFiProtocolEntry[];
+  stablecoins: DeFiStablecoinEntry[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type EconomicCalendarEvent = {
+  id: string;
+  time: number;
+  shortLabel: string;
+  title: string;
+  country: string;
+  category: string;
+  impact: "high" | "medium" | "low";
+  forecast?: string;
+  previous?: string;
+};
+
+export type EconomicCalendarSnapshot = {
+  events: EconomicCalendarEvent[];
+  days: number;
+  source: string;
+  updatedAt: number;
+};
+
+export type PerpsMatrixRow = {
+  venue: string;
+  symbol: string;
+  base: string;
+  markPrice: number;
+  oraclePrice: number;
+  change24hPct: number;
+  fundingRate8h: number;
+  fundingAprPct: number;
+  openInterestUsd: number;
+  volume24hUsd: number;
+  basisBps: number;
+  oiToVolRatio: number;
+};
+
+export type PerpsMatrixSnapshot = {
+  rows: PerpsMatrixRow[];
+  totalOiUsd: number;
+  totalVolumeUsd: number;
+  avgFundingApr: number;
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type ScreenerAsset = {
+  symbol: string;
+  name: string;
+  sector: string;
+  price: number;
+  change24hPct: number;
+  volumeUsd: number;
+  weight: number;
+  venue?: string;
+  chartSymbol?: string;
+};
+
+export type ScreenerSectorSummary = {
+  sector: string;
+  avgChangePct: number;
+  volumeUsd: number;
+  count: number;
+};
+
+export type ScreenerHeatmapSnapshot = {
+  sectors: ScreenerSectorSummary[];
+  assets: ScreenerAsset[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type LiqMapBucket = {
+  price: number;
+  longLiqUsd: number;
+  shortLiqUsd: number;
+  tierLabel?: string;
+};
+
+export type EstimatedLiqMapSnapshot = {
+  venue: string;
+  symbol: string;
+  markPrice: number;
+  openInterestUsd: number;
+  totalLongLiqUsd: number;
+  totalShortLiqUsd: number;
+  maxBucketUsd: number;
+  buckets: LiqMapBucket[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type SeasonalityHourCell = {
+  weekday: number;
+  dayLabel: string;
+  blockStart: number;
+  blockLabel: string;
+  avgRetBps: number;
+  winRatePct: number;
+  samples: number;
+};
+
+export type SeasonalityMonthCell = {
+  month: number;
+  label: string;
+  avgRetPct: number;
+  winRatePct: number;
+  samples: number;
+};
+
+export type SeasonalitySnapshot = {
+  venue: string;
+  symbol: string;
+  hourly: SeasonalityHourCell[];
+  monthly: SeasonalityMonthCell[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
 };
 
 export type OptionsGEXStrike = {
@@ -878,6 +1057,8 @@ export function parseTradeWorkspaceConfig(
                 ...(typeof item.overlays.crossVenueOrders === "boolean"
                   ? { crossVenueOrders: item.overlays.crossVenueOrders }
                   : {}),
+                economicCalendar: Boolean(item.overlays.economicCalendar),
+                estimatedLiqMap: Boolean(item.overlays.estimatedLiqMap),
               },
             }
           : {}),
@@ -2008,5 +2189,173 @@ export async function pruneRecorder(
     "market/recorder/prune",
     "POST",
     {},
+  );
+}
+
+export async function fetchHyperliquidIntel(
+  client: MarketRequestClient,
+  window: "day" | "week" | "month" | "allTime" = "week",
+  signal?: AbortSignal,
+): Promise<HyperliquidIntelSnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      window,
+      cohorts: {
+        venue: "hyperliquid",
+        window,
+        updatedAt: 0,
+        entries: [],
+        source: "offline",
+      },
+      vaults: [],
+      totalTvlUsd: 0,
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  const qs = new URLSearchParams({ window });
+  return client.request<HyperliquidIntelSnapshot>(
+    `market/intel/hyperliquid?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchDeFiLlamaIntel(
+  client: MarketRequestClient,
+  signal?: AbortSignal,
+): Promise<DeFiLlamaIntelSnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      totalTvlUsd: 0,
+      totalStableUsd: 0,
+      chains: [],
+      protocols: [],
+      stablecoins: [],
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  return client.request<DeFiLlamaIntelSnapshot>(
+    "market/intel/defillama",
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchEconomicCalendar(
+  client: MarketRequestClient,
+  days = 14,
+  signal?: AbortSignal,
+): Promise<EconomicCalendarSnapshot> {
+  if (client.mode !== "ready") {
+    return { events: [], days, source: "offline", updatedAt: 0 };
+  }
+  const qs = new URLSearchParams({ days: String(days) });
+  return client.request<EconomicCalendarSnapshot>(
+    `market/intel/calendar?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchPerpsMatrix(
+  client: MarketRequestClient,
+  limit = 25,
+  signal?: AbortSignal,
+): Promise<PerpsMatrixSnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      rows: [],
+      totalOiUsd: 0,
+      totalVolumeUsd: 0,
+      avgFundingApr: 0,
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  const qs = new URLSearchParams({ limit: String(limit) });
+  return client.request<PerpsMatrixSnapshot>(
+    `market/intel/perps-matrix?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchScreenerHeatmap(
+  client: MarketRequestClient,
+  signal?: AbortSignal,
+): Promise<ScreenerHeatmapSnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      sectors: [],
+      assets: [],
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  return client.request<ScreenerHeatmapSnapshot>(
+    "market/intel/screener",
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchEstimatedLiqMap(
+  client: MarketRequestClient,
+  venue: string,
+  symbol: string,
+  signal?: AbortSignal,
+): Promise<EstimatedLiqMapSnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      venue,
+      symbol,
+      markPrice: 0,
+      openInterestUsd: 0,
+      totalLongLiqUsd: 0,
+      totalShortLiqUsd: 0,
+      maxBucketUsd: 0,
+      buckets: [],
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  const qs = new URLSearchParams({ venue, symbol });
+  return client.request<EstimatedLiqMapSnapshot>(
+    `market/intel/liqmap?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchSeasonality(
+  client: MarketRequestClient,
+  venue: string,
+  symbol: string,
+  signal?: AbortSignal,
+): Promise<SeasonalitySnapshot> {
+  if (client.mode !== "ready") {
+    return {
+      venue,
+      symbol,
+      hourly: [],
+      monthly: [],
+      source: "offline",
+      updatedAt: 0,
+    };
+  }
+  const qs = new URLSearchParams({ venue, symbol });
+  return client.request<SeasonalitySnapshot>(
+    `market/intel/seasonality?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
   );
 }

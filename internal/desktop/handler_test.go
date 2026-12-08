@@ -271,6 +271,13 @@ func TestNativeAgentV2MCPAndAuthRoutesAllowlist(t *testing.T) {
 		{http.MethodPost, "/api/v1/trade/evaluate"},
 		{http.MethodPut, "/api/v1/trade/policy"},
 		{http.MethodPost, "/api/v1/trade/kill"},
+		{http.MethodGet, "/api/v1/market/intel/hyperliquid?window=week"},
+		{http.MethodGet, "/api/v1/market/intel/defillama"},
+		{http.MethodGet, "/api/v1/market/intel/calendar?days=14"},
+		{http.MethodGet, "/api/v1/market/intel/perps-matrix?limit=25"},
+		{http.MethodGet, "/api/v1/market/intel/screener"},
+		{http.MethodGet, "/api/v1/market/intel/liqmap?venue=hyperliquid&symbol=BTC"},
+		{http.MethodGet, "/api/v1/market/intel/seasonality?venue=hyperliquid&symbol=BTC"},
 	}
 	for _, tc := range allowedCases {
 		req := httptest.NewRequest(tc[0], "http://wails.localhost"+tc[1], nil)
@@ -299,6 +306,10 @@ func TestNativeAgentV2MCPAndAuthRoutesAllowlist(t *testing.T) {
 		{http.MethodPost, "/api/v1/trade/state"},
 		{http.MethodDelete, "/api/v1/trade/orders/ord_1"},
 		{http.MethodPost, "/api/v1/trade/orders/../kill/cancel"},
+		{http.MethodGet, "/api/v1/market/intel/defillama?foo=1"},
+		{http.MethodGet, "/api/v1/market/intel/screener?extra=1"},
+		{http.MethodGet, "/api/v1/market/intel/calendar?bad=1"},
+		{http.MethodPost, "/api/v1/market/intel/calendar"},
 	}
 	for _, tc := range deniedCases {
 		req := httptest.NewRequest(tc[0], "http://wails.localhost"+tc[1], nil)
