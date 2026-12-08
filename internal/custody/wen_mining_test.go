@@ -890,6 +890,47 @@ func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
 		t.Fatalf("expected congested cap 50_000, got %d err=%v", fee, fErr)
 	}
 
+	// 1b. Mainnet Helius uses getPriorityFeeEstimate (1 cr) clamped cleanly, with fallback on error.
+	makeHeliusFeeRT := func(est float64, failEst bool, fallback []uint64) roundTripFunc {
+		return func(req *http.Request) (*http.Response, error) {
+			var payload struct {
+				Method string `json:"method"`
+			}
+			raw, _ := io.ReadAll(req.Body)
+			_ = json.Unmarshal(raw, &payload)
+			if payload.Method == "getPriorityFeeEstimate" {
+				if failEst {
+					body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]any{"code": -32601, "message": "unsupported"}})
+					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+				}
+				body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"priorityFeeEstimate": est}})
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+			}
+			rows := make([]map[string]uint64, len(fallback))
+			for i, f := range fallback {
+				rows[i] = map[string]uint64{"prioritizationFee": f}
+			}
+			body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": rows})
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
+	}
+	const heliusMainnetTestURL = "https://mainnet.helius-rpc.com/?api-key=test"
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeHeliusFeeRT(0, false, nil), heliusMainnetTestURL); fErr != nil || fee != 0 {
+		t.Fatalf("expected Helius 0 uncongested fee, got %d err=%v", fee, fErr)
+	}
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeHeliusFeeRT(200, false, nil), heliusMainnetTestURL); fErr != nil || fee != 5_000 {
+		t.Fatalf("expected Helius congested floor 5_000, got %d err=%v", fee, fErr)
+	}
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeHeliusFeeRT(22_500, false, nil), heliusMainnetTestURL); fErr != nil || fee != 22_500 {
+		t.Fatalf("expected Helius 22_500, got %d err=%v", fee, fErr)
+	}
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeHeliusFeeRT(120_000, false, nil), heliusMainnetTestURL); fErr != nil || fee != 50_000 {
+		t.Fatalf("expected Helius cap 50_000, got %d err=%v", fee, fErr)
+	}
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeHeliusFeeRT(0, true, []uint64{10_000, 12_000, 18_000, 24_000}), heliusMainnetTestURL); fErr != nil || fee != 18_000 {
+		t.Fatalf("expected Helius fallback to getRecentPrioritizationFees P75=18_000, got %d err=%v", fee, fErr)
+	}
+
 	// 2. Decoupled Auto-Reveal (AutoClaim=false + ApprovalManualReview) & batched RevealPageBatch(37).
 	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
 	if err != nil {

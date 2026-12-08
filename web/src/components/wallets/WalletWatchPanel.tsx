@@ -18,6 +18,8 @@ import {
   Eye,
   Plus,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Tag,
   Trash2,
   Wallet,
@@ -37,6 +39,8 @@ import { Dialog } from "../shared";
 import { TokenAvatar } from "./TokenAvatar";
 import { WalletOsintPanel, type OsintInspectSeed } from "./WalletOsintPanel";
 import {
+  formatCompactUsd,
+  formatPctChange,
   formatUsdValue,
   shortAddress,
   solscanAddressUrl,
@@ -749,6 +753,36 @@ export function WalletWatchPanel({
                                     {item.symbol || t("Token")}
                                   </span>
                                 )}
+                                {isToken && item.verified === true && (
+                                  <span
+                                    className="wt-tok-status-ok"
+                                    data-tooltip={t("Verified token")}
+                                    aria-label={t("Verified token")}
+                                  >
+                                    <ShieldCheck size={12} aria-hidden="true" />
+                                  </span>
+                                )}
+                                {isToken &&
+                                  (item.isSus || item.verified === false) && (
+                                    <span
+                                      className="wt-tok-warn"
+                                      data-tooltip={
+                                        item.isSus
+                                          ? t("Flagged token")
+                                          : t("Unverified token")
+                                      }
+                                      aria-label={
+                                        item.isSus
+                                          ? t("Flagged token")
+                                          : t("Unverified token")
+                                      }
+                                    >
+                                      <ShieldAlert
+                                        size={12}
+                                        aria-hidden="true"
+                                      />
+                                    </span>
+                                  )}
                               </div>
                               <div className="wt-addr-actions-inline">
                                 <button
@@ -849,11 +883,42 @@ export function WalletWatchPanel({
                           </span>
                         </td>
                         <td className="f-mono">
-                          {isToken
-                            ? item.symbol || "SPL"
-                            : item.lastBalanceNative
-                              ? `${item.lastBalanceNative} ${item.chain === "evm" ? "ETH" : item.chain === "hyperliquid" ? "USDC" : "SOL"}${item.lastBalanceUsd && item.chain !== "hyperliquid" ? ` · ${formatUsdValue(item.lastBalanceUsd)}` : ""}`
-                              : "—"}
+                          {isToken ? (
+                            item.priceUsd && item.priceUsd > 0 ? (
+                              <div>
+                                <span>{formatUsdValue(item.priceUsd)}</span>
+                                {item.change24hPct !== undefined &&
+                                  item.change24hPct !== null && (
+                                    <span
+                                      className={`wt-tok-chg ${item.change24hPct >= 0 ? "is-up" : "is-down"}`}
+                                      style={{ marginLeft: 6 }}
+                                    >
+                                      {formatPctChange(item.change24hPct)}
+                                    </span>
+                                  )}
+                                {(item.marketCapUsd || item.liquidityUsd) && (
+                                  <div className="wt-tok-sub">
+                                    {[
+                                      item.marketCapUsd
+                                        ? `MCap ${formatCompactUsd(item.marketCapUsd)}`
+                                        : "",
+                                      item.liquidityUsd
+                                        ? `Liq ${formatCompactUsd(item.liquidityUsd)}`
+                                        : "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              item.symbol || "SPL"
+                            )
+                          ) : item.lastBalanceNative ? (
+                            `${item.lastBalanceNative} ${item.chain === "evm" ? "ETH" : item.chain === "hyperliquid" ? "USDC" : "SOL"}${item.lastBalanceUsd && item.chain !== "hyperliquid" ? ` · ${formatUsdValue(item.lastBalanceUsd)}` : ""}`
+                          ) : (
+                            "—"
+                          )}
                         </td>
                         <td>
                           <div className="wt-preset-chips">

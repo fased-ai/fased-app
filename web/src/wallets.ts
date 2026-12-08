@@ -722,6 +722,17 @@ export async function fetchWalletBalance(
   );
 }
 
+export async function fetchWalletBalancesSummary(
+  core: CoreRequestOnly,
+  force = false,
+): Promise<Record<string, WalletBalanceResult>> {
+  const qs = force ? "?force=1" : "";
+  const res = await core.request<{
+    balances?: Record<string, WalletBalanceResult>;
+  }>(`wallets/balances/summary${qs}`, "GET");
+  return res.balances ?? {};
+}
+
 export async function exportEncryptedBackup(
   core: CoreRequestOnly,
   walletId: string,
@@ -2061,10 +2072,17 @@ export interface WatchedWallet {
   chain: "solana" | "evm" | "hyperliquid";
   kind?: "wallet" | "token";
   symbol?: string;
+  name?: string;
   chainId?: number;
   address: string;
   label: string;
   tags?: string[];
+  verified?: boolean;
+  isSus?: boolean;
+  priceUsd?: number;
+  change24hPct?: number | null;
+  liquidityUsd?: number;
+  marketCapUsd?: number;
   watchAssets: boolean;
   watchActivity: boolean;
   watchSend: boolean;

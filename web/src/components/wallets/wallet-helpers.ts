@@ -166,6 +166,14 @@ export function formatUsdValue(v?: number | null): string {
   return `$${v.toFixed(4)}`;
 }
 
+export function formatCompactUsd(v?: number | null): string {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "";
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
 export function formatPctChange(v?: number | null): string {
   if (typeof v !== "number" || !Number.isFinite(v)) return "";
   const sign = v > 0 ? "+" : "";
