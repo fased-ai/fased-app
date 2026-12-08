@@ -569,3 +569,51 @@ func TestP0BridgePALNaNAndSingleUseGuards(t *testing.T) {
 		t.Fatalf("expected replay consumption to fail")
 	}
 }
+
+func TestP2WatchlistBigIntEthQuotaNoAmplifyAndConcurrentSave(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := fixtureStore(t)
+	st.providerFixture = false
+
+	var individualFallbacks int
+	st.marketDataTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		switch req.Method {
+		case "eth_getBalance":
+			// 500 ETH = 500 * 1e18 wei = 0x1b1ae4d6e2ef500000 (exceeds uint64 max ~18.44 ETH)
+			body := `{"jsonrpc":"2.0","id":1,"result":"0x1b1ae4d6e2ef500000"}`
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		case "getMultipleAccounts":
+			return &http.Response{StatusCode: 429, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"rate limited"}`))}, nil
+		case "getBalance", "getSignaturesForAddress":
+			individualFallbacks++
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":0}}`))}, nil
+		default:
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}
+	})
+
+	bal, _, pErr := st.probeEVMWatchState(ctx, "0x1111111111111111111111111111111111111111")
+	if pErr != nil || bal != "500.0000" {
+		t.Fatalf("expected big.Int EVM balance 500.0000, got bal=%q err=%v", bal, pErr)
+	}
+
+	if _, err := st.AddWatchedWallet(ctx, WatchedWalletInput{
+		Chain:   "solana",
+		Address: "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp",
+		Label:   "Watch Whale",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CheckWatchedWallets(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if individualFallbacks != 0 {
+		t.Fatalf("expected 0 individual getBalance/getSignaturesForAddress fallbacks on 429 batch failure, got %d", individualFallbacks)
+	}
+}

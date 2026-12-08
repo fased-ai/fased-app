@@ -21,7 +21,10 @@ import (
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
-const walletBalanceCacheTTL = 30 * time.Second
+const (
+	walletBalanceCacheTTL = 30 * time.Second
+	walletSummaryCacheTTL = 20 * time.Second
+)
 
 type walletBalanceCacheEntry struct {
 	bal       custody.BalanceResult
@@ -54,6 +57,32 @@ func (s *Store) setCachedWalletBalance(id string, bal custody.BalanceResult) {
 	s.walletBalanceCacheMu.Unlock()
 }
 
+func (s *Store) getCachedWalletSummary(id string) (custody.BalanceResult, bool) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return custody.BalanceResult{}, false
+	}
+	now := time.Now()
+	s.walletBalanceCacheMu.Lock()
+	defer s.walletBalanceCacheMu.Unlock()
+	ent, ok := s.walletSummaryCache[id]
+	if !ok || now.Sub(ent.fetchedAt) >= walletSummaryCacheTTL {
+		return custody.BalanceResult{}, false
+	}
+	return ent.bal, true
+}
+
+func (s *Store) setCachedWalletSummary(id string, bal custody.BalanceResult) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	s.walletBalanceCacheMu.Lock()
+	if s.walletSummaryCache == nil {
+		s.walletSummaryCache = make(map[string]walletBalanceCacheEntry)
+	}
+	s.walletSummaryCache[id] = walletBalanceCacheEntry{bal: bal, fetchedAt: time.Now()}
+	s.walletBalanceCacheMu.Unlock()
+}
+
 func (s *Store) invalidateWalletBalanceCache(id string) {
 	if s == nil {
 		return
@@ -61,8 +90,14 @@ func (s *Store) invalidateWalletBalanceCache(id string) {
 	s.walletBalanceCacheMu.Lock()
 	if strings.TrimSpace(id) == "" {
 		s.walletBalanceCache = nil
-	} else if s.walletBalanceCache != nil {
-		delete(s.walletBalanceCache, id)
+		s.walletSummaryCache = nil
+	} else {
+		if s.walletBalanceCache != nil {
+			delete(s.walletBalanceCache, id)
+		}
+		if s.walletSummaryCache != nil {
+			delete(s.walletSummaryCache, id)
+		}
 	}
 	s.walletBalanceCacheMu.Unlock()
 }
@@ -216,6 +251,7 @@ func (s *Store) custodyBackend() (custody.Backend, error) {
 			return nil, err
 		}
 		client.SetRPCUsageObserver(s.recordSolanaRPCUsage)
+		client.SetRPCQuotaChecker(s.checkSolanaRPCQuota)
 		s.custodyClient = client
 		s.custodyMu.Unlock()
 		return client, nil
@@ -244,6 +280,8 @@ func (s *Store) custodyOwnerBackend() (custody.Backend, error) {
 		s.custodyMu.Unlock()
 		return nil, err
 	}
+	client.SetRPCUsageObserver(s.recordSolanaRPCUsage)
+	client.SetRPCQuotaChecker(s.checkSolanaRPCQuota)
 	s.custodyOwnerClient = client
 	s.custodyMu.Unlock()
 	return client, nil
@@ -374,6 +412,8 @@ func writeCustodyError(w http.ResponseWriter, err error) {
 		writeError(w, 403, err.Error())
 	case errors.Is(err, custody.ErrPolicyConflict), errors.Is(err, custody.ErrAmbiguousState):
 		writeError(w, 409, err.Error())
+	case strings.Contains(strings.ToLower(err.Error()), "quota exceeded") || strings.Contains(strings.ToLower(err.Error()), "rate limit"):
+		writeError(w, 429, err.Error())
 	default:
 		writeError(w, 400, err.Error())
 	}
@@ -656,6 +696,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 					out[wal.ID] = cached
 					continue
 				}
+				if cached, ok := h.store.getCachedWalletSummary(wal.ID); ok {
+					out[wal.ID] = cached
+					continue
+				}
 			}
 			if h.store.providerFixture {
 				if bal, bErr := svc.FetchBalance(ctx, wal.ID); bErr == nil {
@@ -699,9 +743,6 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 					continue
 				}
 				batchedCalls++
-				if strings.Contains(strings.ToLower(g.host), "helius") {
-					_, _ = h.store.RecordServiceUsageWithSource(ctx, "helius", "balance", 0, 1)
-				}
 				latMs := time.Since(tStart).Milliseconds()
 				for idx, wal := range chunk {
 					lamps := res.Lamports[idx]
@@ -718,7 +759,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 						}
 					}
 					h.store.walletBalanceCacheMu.Unlock()
-					out[wal.ID] = custody.BalanceResult{
+					summaryEnt := custody.BalanceResult{
 						WalletID:        wal.ID,
 						PublicKey:       wal.PublicKey,
 						Cluster:         nonEmpty(res.Cluster, g.cluster),
@@ -733,6 +774,8 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 						Tokens:          prevTokens,
 						LatencyMs:       latMs,
 					}
+					h.store.setCachedWalletSummary(wal.ID, summaryEnt)
+					out[wal.ID] = summaryEnt
 				}
 			}
 		}

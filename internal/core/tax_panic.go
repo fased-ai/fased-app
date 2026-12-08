@@ -215,10 +215,14 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 					taxHistoryPageSize = 100
 					taxHistoryMaxRows  = 500
 				)
+				skipSigList := make([]string, 0, len(seenSigs))
+				for sig := range seenSigs {
+					skipSigList = append(skipSigList, sig)
+				}
 				var hist []custody.OnchainTxRecord
 				beforeSig := ""
 				for len(hist) < taxHistoryMaxRows {
-					page, hErr := svc.FetchWalletHistoryPage(ctx, w.ID, taxHistoryPageSize, beforeSig)
+					page, hErr := svc.FetchWalletHistoryPageFiltered(ctx, w.ID, taxHistoryPageSize, beforeSig, skipSigList)
 					if hErr != nil || len(page) == 0 {
 						break
 					}

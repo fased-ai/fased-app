@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -699,13 +700,14 @@ func (s *Store) resolveWatchRPCEndpoint(pluginID, fallback string) string {
 	return fallback
 }
 
-func (s *Store) batchProbeSolanaWatchBalances(ctx context.Context, addrs []string) map[string]float64 {
+func (s *Store) batchProbeSolanaWatchBalances(ctx context.Context, addrs []string) (map[string]float64, map[string]error, error) {
 	out := make(map[string]float64, len(addrs))
+	failed := make(map[string]error)
 	if s.providerFixture || len(addrs) == 0 {
-		return out
+		return out, failed, nil
 	}
 	if qDec, qErr := s.CheckServiceQuotaForSource(ctx, "helius", "watch"); qErr == nil && !qDec.Allowed && (qDec.FailClosed || strings.Contains(strings.ToLower(qDec.Reason), "engine")) {
-		return out
+		return out, failed, errors.New("Solana RPC quota exceeded: " + qDec.Reason)
 	}
 	dedup := make([]string, 0, len(addrs))
 	seen := make(map[string]bool, len(addrs))
@@ -722,28 +724,37 @@ func (s *Store) batchProbeSolanaWatchBalances(ctx context.Context, addrs []strin
 		}
 		chunk := dedup[i:end]
 		resolved := false
+		var chunkErr error
 		if svc, sErr := s.custodyBackend(); sErr == nil && svc != nil {
 			if res, rErr := svc.ReadDefaultSolanaAccountsSlicedRPC(ctx, chunk, 0, 1); rErr == nil && len(res.Lamports) == len(chunk) {
 				for j, a := range chunk {
 					out[a] = float64(res.Lamports[j]) / 1e9
 				}
 				resolved = true
-			} else if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
-				for _, w := range wallets {
-					if !w.RPC.Configured {
-						continue
-					}
-					if res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, chunk, 0, 1); rErr == nil && len(res.Lamports) == len(chunk) {
-						for j, a := range chunk {
-							out[a] = float64(res.Lamports[j]) / 1e9
+			} else {
+				if rErr != nil {
+					chunkErr = rErr
+				}
+				if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
+					for _, w := range wallets {
+						if !w.RPC.Configured {
+							continue
 						}
-						resolved = true
+						if res, rErr2 := svc.ReadWalletAccountsSlicedRPC(ctx, w.ID, chunk, 0, 1); rErr2 == nil && len(res.Lamports) == len(chunk) {
+							for j, a := range chunk {
+								out[a] = float64(res.Lamports[j]) / 1e9
+							}
+							resolved = true
+							chunkErr = nil
+						} else if rErr2 != nil {
+							chunkErr = rErr2
+						}
+						break
 					}
-					break
 				}
 			}
 		}
-		if !resolved {
+		if !resolved && (chunkErr == nil || !strings.Contains(strings.ToLower(chunkErr.Error()), "quota")) {
 			endpoint := s.resolveWatchRPCEndpoint("solana-mainnet", custody.OfficialMainnetRPC)
 			client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
 			payload, _ := json.Marshal(map[string]any{
@@ -757,7 +768,10 @@ func (s *Store) batchProbeSolanaWatchBalances(ctx context.Context, addrs []strin
 			})
 			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 			req.Header.Set("Content-Type", "application/json")
-			if resp, err := client.Do(req); err == nil {
+			resp, err := client.Do(req)
+			if err != nil {
+				chunkErr = err
+			} else {
 				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 				_ = resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
@@ -769,7 +783,7 @@ func (s *Store) batchProbeSolanaWatchBalances(ctx context.Context, addrs []strin
 							} `json:"value"`
 						} `json:"result"`
 					}
-					if json.Unmarshal(raw, &rpcResp) == nil && len(rpcResp.Result.Value) == len(chunk) {
+					if err := json.Unmarshal(raw, &rpcResp); err == nil && len(rpcResp.Result.Value) == len(chunk) {
 						for j, a := range chunk {
 							if rpcResp.Result.Value[j] != nil {
 								out[a] = float64(rpcResp.Result.Value[j].Lamports) / 1e9
@@ -777,12 +791,33 @@ func (s *Store) batchProbeSolanaWatchBalances(ctx context.Context, addrs []strin
 								out[a] = 0
 							}
 						}
+						resolved = true
+						chunkErr = nil
+					} else {
+						chunkErr = errors.New("solana watch getMultipleAccounts invalid response")
 					}
+				} else {
+					chunkErr = fmt.Errorf("solana watch rpc status %d", resp.StatusCode)
 				}
 			}
 		}
+		if !resolved {
+			if chunkErr == nil {
+				chunkErr = errors.New("solana watch batch probe failed")
+			}
+			for _, a := range chunk {
+				failed[a] = chunkErr
+			}
+			lowErr := strings.ToLower(chunkErr.Error())
+			if strings.Contains(lowErr, "429") || strings.Contains(lowErr, "rate limit") || strings.Contains(lowErr, "quota") {
+				for _, rem := range dedup[end:] {
+					failed[rem] = chunkErr
+				}
+				break
+			}
+		}
 	}
-	return out
+	return out, failed, nil
 }
 
 func (s *Store) probeSolanaWatchState(ctx context.Context, addr string) (nativeBal string, usdEst float64, sig string, err error) {
@@ -914,11 +949,15 @@ func (s *Store) probeEVMWatchState(ctx context.Context, addr string) (nativeBal 
 	if hexWei == "" {
 		return "0.0000", 0, nil
 	}
-	weiU, pErr := strconv.ParseUint(hexWei, 16, 64)
-	if pErr != nil {
+	weiBig, ok := new(big.Int).SetString(hexWei, 16)
+	if !ok || weiBig.Sign() < 0 {
 		return "0.0000", 0, nil
 	}
-	eth := float64(weiU) / 1e18
+	ethFloat := new(big.Float).Quo(new(big.Float).SetInt(weiBig), new(big.Float).SetFloat64(1e18))
+	eth, _ := ethFloat.Float64()
+	if math.IsNaN(eth) || math.IsInf(eth, 0) || eth < 0 {
+		eth = 0
+	}
 	return fmt.Sprintf("%.4f", eth), eth * 3000.0, nil
 }
 
@@ -1008,7 +1047,7 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 	}
 
 	type updatedState struct {
-		idx       int
+		id        string
 		nativeBal string
 		usdEst    float64
 		sig       string
@@ -1029,7 +1068,7 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 			solAddrs = append(solAddrs, w.Address)
 		}
 	}
-	solBatchBals := s.batchProbeSolanaWatchBalances(ctx, solAddrs)
+	solBatchBals, solBatchFailed, solQuotaErr := s.batchProbeSolanaWatchBalances(ctx, solAddrs)
 	var batchSolPrice float64
 	if len(solBatchBals) > 0 {
 		batchSolPrice = s.estimateSolanaBridgeInputUSD(ctx, "SOL", 1.0)
@@ -1042,7 +1081,7 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 		}
 	}
 
-	for i, w := range list {
+	for _, w := range list {
 		if len(filterSet) > 0 && !filterSet[w.ID] {
 			continue
 		}
@@ -1083,11 +1122,17 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 			case "hyperliquid":
 				nativeBal, usdEst, sig, posSummary, pErr = s.probeHyperliquidWatchState(ctx, w.Address)
 			default:
-				if solVal, batched := solBatchBals[w.Address]; batched {
+				if solQuotaErr != nil {
+					pErr = solQuotaErr
+				} else if solVal, batched := solBatchBals[w.Address]; batched {
 					nativeBal = fmt.Sprintf("%.4f", solVal)
 					usdEst = solVal * batchSolPrice
-				} else {
+				} else if fErr, didFail := solBatchFailed[w.Address]; didFail {
+					pErr = fErr
+				} else if s.providerFixture {
 					nativeBal, usdEst, sig, pErr = s.probeSolanaWatchState(ctx, w.Address)
+				} else {
+					pErr = errors.New("solana watch batch balance unavailable")
 				}
 			}
 		}
@@ -1150,7 +1195,7 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 		}
 
 		updates = append(updates, updatedState{
-			idx:       i,
+			id:        w.ID,
 			nativeBal: nativeBal,
 			usdEst:    usdEst,
 			sig:       sig,
@@ -1163,22 +1208,34 @@ func (s *Store) CheckWatchedWallets(ctx context.Context, ids []string) (WatchedW
 	var events []WatchedWalletCheckEvent
 	s.watchMu.Lock()
 	latestList, lErr := s.loadWatchedWalletsLocked()
-	if lErr == nil && len(latestList) == len(list) {
+	if lErr == nil {
+		idxByID := make(map[string]int, len(latestList))
+		for idx, item := range latestList {
+			idxByID[item.ID] = idx
+		}
+		changed := false
 		for _, up := range updates {
-			latestList[up.idx].LastBalanceNative = up.nativeBal
-			latestList[up.idx].LastBalanceUSD = up.usdEst
-			if up.sig != "" {
-				latestList[up.idx].LastTxHash = up.sig
+			targetIdx, exists := idxByID[up.id]
+			if !exists {
+				continue
 			}
-			latestList[up.idx].LastCheckedAt = up.checkedAt
+			latestList[targetIdx].LastBalanceNative = up.nativeBal
+			latestList[targetIdx].LastBalanceUSD = up.usdEst
+			if up.sig != "" {
+				latestList[targetIdx].LastTxHash = up.sig
+			}
+			latestList[targetIdx].LastCheckedAt = up.checkedAt
 			if up.summary != "" {
-				latestList[up.idx].LastEventSummary = up.summary
+				latestList[targetIdx].LastEventSummary = up.summary
 			}
 			if up.event != nil {
 				events = append(events, *up.event)
 			}
+			changed = true
 		}
-		_ = s.saveWatchedWalletsLocked(latestList)
+		if changed {
+			_ = s.saveWatchedWalletsLocked(latestList)
+		}
 		list = latestList
 	}
 	s.watchMu.Unlock()

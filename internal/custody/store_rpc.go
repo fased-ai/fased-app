@@ -688,6 +688,12 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 // FetchWalletHistoryPage fetches a paginated slice of decoded on-chain transactions (up to 100 per page)
 // using an optional `beforeSig` cursor while reusing the immutable per-signature rpcRuntime.txBySig cache.
 func (s *Service) FetchWalletHistoryPage(ctx context.Context, walletID string, limit int, beforeSig string) ([]OnchainTxRecord, error) {
+	return s.FetchWalletHistoryPageFiltered(ctx, walletID, limit, beforeSig, nil)
+}
+
+// FetchWalletHistoryPageFiltered fetches a paginated slice of decoded on-chain transactions while
+// skipping `getTransaction` RPC calls for any signature already present in skipSigs.
+func (s *Service) FetchWalletHistoryPageFiltered(ctx context.Context, walletID string, limit int, beforeSig string, skipSigs []string) ([]OnchainTxRecord, error) {
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
 	var rpcCreds sealedRPCPayload
@@ -722,10 +728,19 @@ func (s *Service) FetchWalletHistoryPage(ctx context.Context, walletID string, l
 			},
 		}, nil
 	}
+	var skipSet map[string]struct{}
+	if len(skipSigs) > 0 {
+		skipSet = make(map[string]struct{}, len(skipSigs))
+		for _, sig := range skipSigs {
+			if clean := strings.TrimSpace(sig); clean != "" {
+				skipSet[clean] = struct{}{}
+			}
+		}
+	}
 	rCtx, _ := withRPCRuntime(ctx, s.rpcRT)
-	txs, err := fetchWalletHistoryCursorRPC(rCtx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey, w.RPC.Cluster, limit, "", beforeSig, 100)
+	txs, err := fetchWalletHistoryCursorWithSkipRPC(rCtx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey, w.RPC.Cluster, limit, "", beforeSig, 100, skipSet)
 	if err != nil && !isRateLimitError(err) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-		if fbTxs, fbErr := fetchWalletHistoryCursorRPC(rCtx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey, w.RPC.Cluster, limit, "", beforeSig, 100); fbErr == nil {
+		if fbTxs, fbErr := fetchWalletHistoryCursorWithSkipRPC(rCtx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey, w.RPC.Cluster, limit, "", beforeSig, 100, skipSet); fbErr == nil {
 			return fbTxs, nil
 		}
 	}

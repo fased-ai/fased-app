@@ -1409,6 +1409,10 @@ func fetchWalletHistoryIncrementalRPC(ctx context.Context, transport http.RoundT
 // fetchWalletHistoryCursorRPC fetches a bounded page of decoded transactions supporting both
 // incremental ("until") and backward pagination ("before") cursors while reusing rpcRuntime.txBySig.
 func fetchWalletHistoryCursorRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, cluster string, limit int, untilSig, beforeSig string, maxLimit int) ([]OnchainTxRecord, error) {
+	return fetchWalletHistoryCursorWithSkipRPC(ctx, transport, rpcURL, ownerPubkey, cluster, limit, untilSig, beforeSig, maxLimit, nil)
+}
+
+func fetchWalletHistoryCursorWithSkipRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, cluster string, limit int, untilSig, beforeSig string, maxLimit int, skipSigs map[string]struct{}) ([]OnchainTxRecord, error) {
 	if maxLimit <= 0 {
 		maxLimit = 100
 	}
@@ -1450,8 +1454,24 @@ func fetchWalletHistoryCursorRPC(ctx context.Context, transport http.RoundTrippe
 	for i, s := range sigs {
 		idx := i
 		sigInfo := s
+		if len(skipSigs) > 0 {
+			if _, skip := skipSigs[sigInfo.Signature]; skip {
+				var bt int64
+				if sigInfo.BlockTime != nil {
+					bt = *sigInfo.BlockTime
+				}
+				records[idx] = OnchainTxRecord{
+					Signature: sigInfo.Signature,
+					Slot:      sigInfo.Slot,
+					BlockTime: bt,
+					Status:    "skipped",
+					Cluster:   cluster,
+				}
+				continue
+			}
+		}
 		if rt != nil {
-			if cachedRec, ok := rt.getCachedTx(sigInfo.Signature); ok {
+			if cachedRec, ok := rt.getCachedTx(ownerPubkey, sigInfo.Signature); ok {
 				records[idx] = cachedRec
 				continue
 			}
@@ -1664,7 +1684,7 @@ func fetchWalletHistoryCursorRPC(ctx context.Context, transport http.RoundTrippe
 			}
 			records[idx] = rec
 			if rt != nil {
-				rt.putCachedTx(rec)
+				rt.putCachedTx(ownerPubkey, rec)
 			}
 		}()
 	}

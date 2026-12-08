@@ -78,7 +78,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [core.mode, core.sessionAutoLockMinutes, core.sessionLastActivityMs]);
+  }, [core.mode, core.sessionAutoLockMinutes]);
 
   const autoLockMinutes = core.sessionAutoLockMinutes;
   const autoLockRemainingSec =
@@ -86,7 +86,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
       ? Math.max(
           0,
           autoLockMinutes * 60 -
-            Math.floor((nowMs - core.sessionLastActivityMs) / 1000),
+            Math.floor((nowMs - core.getSessionLastActivityMs()) / 1000),
         )
       : null;
 
@@ -102,7 +102,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
     if (now - autoLockCheckRef.current < 10_000) return;
     autoLockCheckRef.current = now;
     void core.refreshSession().catch(() => {});
-  }, [core, autoLockRemainingSec, autoLockMinutes]);
+  }, [core.mode, core.refreshSession, autoLockRemainingSec, autoLockMinutes]);
 
   useEffect(() => {
     setMobileMenuOpen(false);

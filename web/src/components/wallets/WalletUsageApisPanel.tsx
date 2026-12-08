@@ -60,12 +60,14 @@ export function WalletUsageApisPanel({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
+  const coreRequest = core.request;
   const loadAll = useCallback(async () => {
     setHeliusLoading(true);
     try {
+      const reqCore: CoreRequestOnly = { request: coreRequest };
       const [hRes, qRes] = await Promise.allSettled([
-        fetchHeliusAdminUsage(core),
-        listServiceQuotas(core),
+        fetchHeliusAdminUsage(reqCore),
+        listServiceQuotas(reqCore),
       ]);
       if (hRes.status === "fulfilled") setHeliusUsage(hRes.value);
       if (qRes.status === "fulfilled") {
@@ -83,7 +85,7 @@ export function WalletUsageApisPanel({
     } finally {
       setHeliusLoading(false);
     }
-  }, [core]);
+  }, [coreRequest]);
 
   useEffect(() => {
     void loadAll();

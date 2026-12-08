@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   formatAutoLockCountdown,
@@ -6,6 +8,21 @@ import {
 } from "./ShellNavigation";
 
 describe("ShellNavigation consolidated top bar", () => {
+  it("keeps CoreContext session activity non-reactive so API calls never trigger 5s re-fetches", () => {
+    const coreSrc = fs.readFileSync(
+      path.resolve(__dirname, "../core.tsx"),
+      "utf8",
+    );
+    const navSrc = fs.readFileSync(
+      path.resolve(__dirname, "./ShellNavigation.tsx"),
+      "utf8",
+    );
+    expect(coreSrc).toContain("getSessionLastActivityMs");
+    expect(coreSrc).not.toContain("setSessionLastActivityMs");
+    expect(navSrc).toContain("core.getSessionLastActivityMs()");
+    expect(navSrc).not.toContain("core.sessionLastActivityMs");
+  });
+
   it("exposes strictly the five canonical primary workspaces with zero legacy terminals or dev harnesses", () => {
     const visible = visibleShellPaths(
       "ready",

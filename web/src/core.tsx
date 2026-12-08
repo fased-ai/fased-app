@@ -83,11 +83,12 @@ function useCoreState() {
   const [signerPasswordConfigured, setSignerPasswordConfigured] =
     useState(false);
   const [sessionAutoLockMinutes, setSessionAutoLockMinutes] = useState(120);
-  const [sessionLastActivityMs, setSessionLastActivityMs] = useState(() =>
-    Date.now(),
-  );
   const lastApiActivityMsRef = useRef(Date.now());
   const lastUiActivityStateMsRef = useRef(Date.now());
+  const getSessionLastActivityMs = useCallback(
+    () => lastUiActivityStateMsRef.current,
+    [],
+  );
   const idleRefreshInFlightRef = useRef(false);
   const connectedID = useRef(
     new URL(location.href).searchParams.get("instance") ?? "",
@@ -188,7 +189,6 @@ function useCoreState() {
         lastApiActivityMsRef.current = nowMs;
         if (nowMs - lastUiActivityStateMsRef.current >= 5000) {
           lastUiActivityStateMsRef.current = nowMs;
-          setSessionLastActivityMs(nowMs);
         }
       }
       return result as T;
@@ -409,10 +409,8 @@ function useCoreState() {
           );
           const activityMs = nowMs - elapsedSec * 1000;
           lastUiActivityStateMsRef.current = activityMs;
-          setSessionLastActivityMs(activityMs);
         } else {
           lastUiActivityStateMsRef.current = nowMs;
-          setSessionLastActivityMs(nowMs);
         }
       }
       const current = await request<CoreSetup>("setup");
@@ -742,7 +740,6 @@ function useCoreState() {
       const nowMs = Date.now();
       if (nowMs - lastUiActivityStateMsRef.current >= 15_000) {
         lastUiActivityStateMsRef.current = nowMs;
-        setSessionLastActivityMs(nowMs);
       }
       if (
         !idleRefreshInFlightRef.current &&
@@ -764,7 +761,6 @@ function useCoreState() {
             const t = Date.now();
             lastApiActivityMsRef.current = t;
             lastUiActivityStateMsRef.current = t;
-            setSessionLastActivityMs(t);
           })
           .catch(() => {})
           .finally(() => {
@@ -789,7 +785,6 @@ function useCoreState() {
       setSessionAutoLockMinutes(res.idleMinutes);
       lastApiActivityMsRef.current = nowMs;
       lastUiActivityStateMsRef.current = nowMs;
-      setSessionLastActivityMs(nowMs);
     },
     [request],
   );
@@ -839,7 +834,7 @@ function useCoreState() {
       updateSessionAutoLock,
       refreshSession: refresh,
       sessionAutoLockMinutes,
-      sessionLastActivityMs,
+      getSessionLastActivityMs,
       logout,
       retry,
     }),
@@ -856,7 +851,7 @@ function useCoreState() {
       localPasswordRequired,
       signerPasswordConfigured,
       sessionAutoLockMinutes,
-      sessionLastActivityMs,
+      getSessionLastActivityMs,
       mode,
       request,
       stream,

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -244,5 +245,65 @@ func TestHeliusParsedEventsHistoryAndWatchlistTokenMeta(t *testing.T) {
 	listed, lErr := stFix.ListWatchedWallets(ctx)
 	if lErr != nil || len(listed) != 1 || listed[0].Symbol != "USDC" || listed[0].PriceUSD <= 0 {
 		t.Fatalf("expected enriched USDC on ListWatchedWallets, got %+v err=%v", listed, lErr)
+	}
+}
+
+func TestP2OSINT429AndQuotaNeverFallbackToTransfers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := fixtureStore(t)
+
+	const targetWallet = "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp"
+	const targetMint = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+	var legacyTransfersCalls atomic.Int32
+
+	st.syncSolanaRPCPluginFromCustody(ctx, "mainnet-beta", "https://mainnet.helius-rpc.com/?api-key=test-p2-429")
+	st.marketDataTransport = roundTripFuncCore(func(r *http.Request) (*http.Response, error) {
+		u := r.URL.String()
+		if strings.Contains(u, "/v1/parsed-events/transaction-history") {
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"rate limited"}`))}, nil
+		}
+		if strings.Contains(u, "/transfers") {
+			legacyTransfersCalls.Add(1)
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[]}`))}, nil
+		}
+		if strings.Contains(u, "/funded-by") {
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"rate limited"}`))}, nil
+		}
+		if strings.Contains(u, "/v1/wallet/batch-identity") {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`[]`))}, nil
+		}
+		if strings.Contains(u, "helius-rpc.com") {
+			raw, _ := io.ReadAll(r.Body)
+			var req struct {
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			switch req.Method {
+			case "getBalance":
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":1000000000}}`))}, nil
+			case "getTokenAccounts":
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"token_accounts":[]}}`))}, nil
+			case "getSignaturesForAddress":
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":[]}`))}, nil
+			case "getAccountInfo":
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":null}}`))}, nil
+			case "getTokenSupply":
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":{"uiAmount":1000,"decimals":6,"uiAmountString":"1000"}}}`))}, nil
+			case "getTokenLargestAccounts":
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":[]}}`))}, nil
+			}
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+
+	if _, err := st.SleuthWallet(ctx, WalletSleuthRequest{Address: targetWallet, Chain: "solana", Cluster: "mainnet-beta"}); err != nil {
+		t.Fatalf("SleuthWallet on 429 parsed-events: %v", err)
+	}
+	if _, err := st.BuildTokenBubbleMap(ctx, TokenBubbleMapRequest{Mint: targetMint, Cluster: "mainnet-beta", Depth: "fast"}); err != nil {
+		t.Fatalf("BuildTokenBubbleMap on 429 parsed-events: %v", err)
+	}
+	if got := legacyTransfersCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 /transfers fallback calls on HTTP 429, got %d", got)
 	}
 }

@@ -757,3 +757,80 @@ func TestWalletBalancesSummaryEndpoint(t *testing.T) {
 	}
 	_ = onchain.SOL
 }
+
+func TestWalletBalancesSummarySingleCreditAndNonClobberingCache(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	s.providerFixture = false
+	var batchCalls int
+	s.marketDataTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var raw []byte
+		if r.Body != nil {
+			raw, _ = io.ReadAll(r.Body)
+		}
+		var req struct {
+			Method string `json:"method"`
+			Params []any  `json:"params"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		switch req.Method {
+		case "getGenesisHash":
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`))}, nil
+		case "getSlot":
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":100}`))}, nil
+		case "getMultipleAccounts":
+			batchCalls++
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{"value":[{"lamports":2000000000}]}}`))}, nil
+		default:
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`))}, nil
+		}
+	})
+
+	svc, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := svc.CreateNativeWallet(t.Context(), "Summary Helius", custody.RoleTrading, "https://devnet.helius-rpc.com/?api-key=summary-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed full DAS cache for w.ID with a token so balances/summary must not clobber walletBalanceCache.
+	s.setCachedWalletBalance(w.ID, custody.BalanceResult{
+		WalletID: w.ID,
+		DASUsed:  true,
+		Tokens:   []custody.TokenBalance{{Mint: onchain.USDC, Symbol: "USDC", AmountHuman: "10"}},
+	})
+	ts, token, _ := startV2HTTPTestServer(t, s)
+
+	// Expire DAS cache? First test when DAS cache absent:
+	s.invalidateWalletBalanceCache(w.ID)
+	r1 := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/balances/summary", ts.URL, token, "", "", "application/json")
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusOK || batchCalls != 1 {
+		t.Fatalf("first balances/summary status=%d batchCalls=%d", r1.StatusCode, batchCalls)
+	}
+	// Second call within TTL must hit walletSummaryCache with 0 RPC calls.
+	r2 := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/balances/summary", ts.URL, token, "", "", "application/json")
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusOK || batchCalls != 1 {
+		t.Fatalf("cached balances/summary status=%d batchCalls=%d (want 1)", r2.StatusCode, batchCalls)
+	}
+	// Verify Helius credits recorded = 1 (not 2!).
+	qList, err := s.ListServiceQuotas(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heliusCr int64
+	for _, q := range qList {
+		if q.ServiceID == "helius" {
+			heliusCr = q.CreditsToday
+		}
+	}
+	if heliusCr != 1 {
+		t.Fatalf("expected exactly 1 Helius credit for single balances/summary batch (no double count), got %d", heliusCr)
+	}
+	// Full DAS cache remains separate from summary cache.
+	if _, ok := s.getCachedWalletBalance(w.ID); ok {
+		t.Fatal("expected balances/summary NOT to populate full DAS walletBalanceCache")
+	}
+}

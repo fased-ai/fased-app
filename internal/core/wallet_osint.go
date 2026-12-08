@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -350,6 +351,9 @@ func (s *Store) callHeliusWalletJSON(ctx context.Context, heliusKey, method, pat
 	if strings.TrimSpace(heliusKey) == "" {
 		return 0, errors.New("Helius API key missing")
 	}
+	if err := s.checkOSINTQuota(ctx); err != nil {
+		return http.StatusTooManyRequests, err
+	}
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"
@@ -431,6 +435,23 @@ func parseHeliusRawTokenAmount(raw string, decimals uint8) float64 {
 		return v
 	}
 	return v / math.Pow10(int(decimals))
+}
+
+func shouldFallbackToHeliusWalletTransfers(code int, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if code == http.StatusTooManyRequests || code == http.StatusForbidden || code == http.StatusUnauthorized || code == http.StatusBadRequest {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "quota") || strings.Contains(low, "rate limit") || strings.Contains(low, "429") {
+		return false
+	}
+	return code == http.StatusNotFound || code == http.StatusNotImplemented
 }
 
 func (s *Store) callHeliusParsedHistory(ctx context.Context, rpcURL, addr string, limit int) ([]heliusParsedTxItem, int, error) {
@@ -1007,61 +1028,63 @@ func (s *Store) liveSleuthSolana(ctx context.Context, addr, cluster string) (Wal
 			if pCode == http.StatusForbidden || pCode == http.StatusUnauthorized {
 				out.LimitedByPlan = true
 			}
-			var tfResp struct {
-				Data []struct {
-					Signature    string  `json:"signature"`
-					Timestamp    int64   `json:"timestamp"`
-					Direction    string  `json:"direction"`
-					Counterparty string  `json:"counterparty"`
-					Mint         string  `json:"mint"`
-					Symbol       string  `json:"symbol"`
-					Amount       float64 `json:"amount"`
-				} `json:"data"`
-			}
-			tCode, tErr := s.callHeliusWalletJSON(ctx, heliusKey, http.MethodGet, "/v1/wallet/"+url.PathEscape(addr)+"/transfers?limit=40", nil, &tfResp)
-			if tErr == nil {
-				credits += 100
-				usedHeliusTransfers = true
-				for _, tf := range tfResp.Data {
-					cp := strings.TrimSpace(tf.Counterparty)
-					if cp == "" || cp == addr {
-						continue
-					}
-					sym := nonEmpty(strings.TrimSpace(tf.Symbol), "SOL")
-					amt := math.Abs(tf.Amount)
-					agg := getCP(cp)
-					agg.txCount++
-					if agg.sampleSig == "" {
-						agg.sampleSig = tf.Signature
-					}
-					dir := strings.ToLower(strings.TrimSpace(tf.Direction))
-					kind := "transfer_out"
-					verb := "Sent"
-					if dir == "in" || dir == "receive" || dir == "received" {
-						kind = "transfer_in"
-						verb = "Received"
-						if sym == "SOL" {
-							agg.inSOL += amt
-							out.TotalInSOL += amt
-						}
-					} else if sym == "SOL" {
-						agg.outSOL += amt
-						out.TotalOutSOL += amt
-					}
-					out.Activities = append(out.Activities, OsintActivityItem{
-						Signature:    tf.Signature,
-						Timestamp:    tf.Timestamp,
-						Kind:         kind,
-						Summary:      fmt.Sprintf("%s %.4f %s", verb, amt, sym),
-						AmountHuman:  strconv.FormatFloat(amt, 'f', 4, 64),
-						Symbol:       sym,
-						Counterparty: cp,
-						Status:       "ok",
-					})
+			if shouldFallbackToHeliusWalletTransfers(pCode, pErr) {
+				var tfResp struct {
+					Data []struct {
+						Signature    string  `json:"signature"`
+						Timestamp    int64   `json:"timestamp"`
+						Direction    string  `json:"direction"`
+						Counterparty string  `json:"counterparty"`
+						Mint         string  `json:"mint"`
+						Symbol       string  `json:"symbol"`
+						Amount       float64 `json:"amount"`
+					} `json:"data"`
 				}
-				out.TxCount = len(tfResp.Data)
-			} else if tCode == http.StatusForbidden || tCode == http.StatusUnauthorized {
-				out.LimitedByPlan = true
+				tCode, tErr := s.callHeliusWalletJSON(ctx, heliusKey, http.MethodGet, "/v1/wallet/"+url.PathEscape(addr)+"/transfers?limit=40", nil, &tfResp)
+				if tErr == nil {
+					credits += 100
+					usedHeliusTransfers = true
+					for _, tf := range tfResp.Data {
+						cp := strings.TrimSpace(tf.Counterparty)
+						if cp == "" || cp == addr {
+							continue
+						}
+						sym := nonEmpty(strings.TrimSpace(tf.Symbol), "SOL")
+						amt := math.Abs(tf.Amount)
+						agg := getCP(cp)
+						agg.txCount++
+						if agg.sampleSig == "" {
+							agg.sampleSig = tf.Signature
+						}
+						dir := strings.ToLower(strings.TrimSpace(tf.Direction))
+						kind := "transfer_out"
+						verb := "Sent"
+						if dir == "in" || dir == "receive" || dir == "received" {
+							kind = "transfer_in"
+							verb = "Received"
+							if sym == "SOL" {
+								agg.inSOL += amt
+								out.TotalInSOL += amt
+							}
+						} else if sym == "SOL" {
+							agg.outSOL += amt
+							out.TotalOutSOL += amt
+						}
+						out.Activities = append(out.Activities, OsintActivityItem{
+							Signature:    tf.Signature,
+							Timestamp:    tf.Timestamp,
+							Kind:         kind,
+							Summary:      fmt.Sprintf("%s %.4f %s", verb, amt, sym),
+							AmountHuman:  strconv.FormatFloat(amt, 'f', 4, 64),
+							Symbol:       sym,
+							Counterparty: cp,
+							Status:       "ok",
+						})
+					}
+					out.TxCount = len(tfResp.Data)
+				} else if tCode == http.StatusForbidden || tCode == http.StatusUnauthorized {
+					out.LimitedByPlan = true
+				}
 			}
 		}
 	}
@@ -1920,6 +1943,7 @@ func (s *Store) liveBuildTokenBubbleMap(ctx context.Context, mint, cluster, dept
 			}
 
 			var traceMu sync.Mutex
+			var rateLimited atomic.Bool
 			var sem = make(chan struct{}, 4)
 			var wg sync.WaitGroup
 			for _, cand := range candidates {
@@ -1928,6 +1952,9 @@ func (s *Store) liveBuildTokenBubbleMap(ctx context.Context, mint, cluster, dept
 					defer wg.Done()
 					sem <- struct{}{}
 					defer func() { <-sem }()
+					if rateLimited.Load() || ctx.Err() != nil {
+						return
+					}
 
 					var funded struct {
 						Funder string `json:"funder"`
@@ -1942,6 +1969,12 @@ func (s *Store) liveBuildTokenBubbleMap(ctx context.Context, mint, cluster, dept
 						traceMu.Lock()
 						out.LimitedByPlan = true
 						traceMu.Unlock()
+						return
+					} else if fc == http.StatusTooManyRequests || (fe != nil && strings.Contains(strings.ToLower(fe.Error()), "quota")) {
+						rateLimited.Store(true)
+						return
+					}
+					if rateLimited.Load() || ctx.Err() != nil {
 						return
 					}
 
@@ -1974,7 +2007,7 @@ func (s *Store) liveBuildTokenBubbleMap(ctx context.Context, mint, cluster, dept
 						}
 					}
 
-					if parsedItems, _, pErr := s.callHeliusParsedHistory(ctx, rpcURL, h.owner, 15); pErr == nil {
+					if parsedItems, pCode, pErr := s.callHeliusParsedHistory(ctx, rpcURL, h.owner, 15); pErr == nil {
 						traceMu.Lock()
 						credits += 10
 						for _, it := range parsedItems {
@@ -1998,20 +2031,26 @@ func (s *Store) liveBuildTokenBubbleMap(ctx context.Context, mint, cluster, dept
 						}
 						traceMu.Unlock()
 					} else {
-						var tfResp struct {
-							Data []struct {
-								Signature    string `json:"signature"`
-								Counterparty string `json:"counterparty"`
-							} `json:"data"`
+						if pCode == http.StatusTooManyRequests || (pErr != nil && strings.Contains(strings.ToLower(pErr.Error()), "quota")) {
+							rateLimited.Store(true)
+							return
 						}
-						_, te := s.callHeliusWalletJSON(ctx, heliusKey, http.MethodGet, "/v1/wallet/"+url.PathEscape(h.owner)+"/transfers?limit=15", nil, &tfResp)
-						if te == nil {
-							traceMu.Lock()
-							credits += 100
-							for _, tf := range tfResp.Data {
-								addDirectClusterEdge(tf.Counterparty, tf.Signature)
+						if shouldFallbackToHeliusWalletTransfers(pCode, pErr) {
+							var tfResp struct {
+								Data []struct {
+									Signature    string `json:"signature"`
+									Counterparty string `json:"counterparty"`
+								} `json:"data"`
 							}
-							traceMu.Unlock()
+							_, te := s.callHeliusWalletJSON(ctx, heliusKey, http.MethodGet, "/v1/wallet/"+url.PathEscape(h.owner)+"/transfers?limit=15", nil, &tfResp)
+							if te == nil {
+								traceMu.Lock()
+								credits += 100
+								for _, tf := range tfResp.Data {
+									addDirectClusterEdge(tf.Counterparty, tf.Signature)
+								}
+								traceMu.Unlock()
+							}
 						}
 					}
 				}(cand)

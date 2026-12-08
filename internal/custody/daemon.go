@@ -1406,6 +1406,34 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 		}
 		writeSockJSON(w, http.StatusOK, map[string]any{"reviews": revs, "ledger": led, "audit": aud})
 	case "history":
+		if r.Method == http.MethodPost {
+			var req struct {
+				Limit     int      `json:"limit"`
+				BeforeSig string   `json:"before"`
+				SkipSigs  []string `json:"skipSigs"`
+			}
+			if err := decodeSockBody(r, &req); err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			limit := req.Limit
+			if limit <= 0 {
+				limit = 50
+			}
+			if limit > 100 {
+				limit = 100
+			}
+			if len(req.SkipSigs) > 10_000 {
+				req.SkipSigs = req.SkipSigs[:10_000]
+			}
+			txs, err := s.svc.FetchWalletHistoryPageFiltered(r.Context(), walletID, limit, req.BeforeSig, req.SkipSigs)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, map[string]any{"transactions": txs})
+			return
+		}
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return

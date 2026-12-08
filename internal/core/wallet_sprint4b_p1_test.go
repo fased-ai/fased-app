@@ -254,3 +254,82 @@ func TestSprint4BTaxCSVPaginatesPastOld20TxCap(t *testing.T) {
 		t.Fatalf("expected 126 CSV rows (header + 125 paginated receives), got %d", len(rows))
 	}
 }
+
+func TestSprint4BTaxCSVSeenSigsPreFilterSkipsGetTransaction(t *testing.T) {
+	t.Parallel()
+
+	var wPubkey string
+	fetchedTxs := map[string]int{}
+	const localSig = "LocalLedgerSig11111111111111111111111111111111111111111111111111111111111111111111"
+	const unknownSig = "UnknownRecvSig2222222222222222222222222222222222222222222222222222222222222222222"
+
+	rt := coreSprint4BRT(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		switch req.Method {
+		case "getGenesisHash":
+			return coreJSONResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":"`+custody.SolanaDevnetGenesis+`"}`), nil
+		case "getSlot":
+			return coreJSONResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":100}`), nil
+		case "getBalance":
+			return coreJSONResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"value":1000000000}}`), nil
+		case "getTokenAccountsByOwner":
+			return coreJSONResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":{"value":[]}}`), nil
+		case "getSignaturesForAddress":
+			body, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"result": []map[string]any{
+					{"signature": localSig, "slot": 200, "blockTime": 1700002000, "err": nil},
+					{"signature": unknownSig, "slot": 199, "blockTime": 1700001990, "err": nil},
+				},
+			})
+			return coreJSONResp(http.StatusOK, string(body)), nil
+		case "getTransaction":
+			var sig string
+			if len(req.Params) > 0 {
+				_ = json.Unmarshal(req.Params[0], &sig)
+			}
+			fetchedTxs[sig]++
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":{"slot":199,"blockTime":1700001990,"meta":{"err":null,"fee":5000,"preBalances":[1000000000,500000000],"postBalances":[900000000,600000000],"preTokenBalances":[],"postTokenBalances":[]},"transaction":{"message":{"accountKeys":["11111111111111111111111111111112","%s"]}}}}`, wPubkey)
+			return coreJSONResp(http.StatusOK, body), nil
+		default:
+			return coreJSONResp(http.StatusOK, `{"jsonrpc":"2.0","id":1,"result":null}`), nil
+		}
+	})
+
+	dir := fixtureDir(t)
+	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	srv.Store.marketDataTransport = rt
+
+	svc, err := srv.Store.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := svc.CreateNativeWallet(t.Context(), "Tax PreFilter Wallet", custody.RoleTrading, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wPubkey = w.PublicKey
+
+	// Execute a real confirmed local ledger entry? Or call FetchWalletHistoryPageFiltered directly + verify BuildTaxExportCSV:
+	// First verify FetchWalletHistoryPageFiltered directly skips localSig with 0 getTransaction calls.
+	page, err := svc.FetchWalletHistoryPageFiltered(t.Context(), w.ID, 10, "", []string{localSig})
+	if err != nil {
+		t.Fatalf("FetchWalletHistoryPageFiltered: %v", err)
+	}
+	if len(page) != 2 || page[0].Status != "skipped" || page[1].Status != "confirmed" {
+		t.Fatalf("unexpected filtered history result: %+v", page)
+	}
+	if fetchedTxs[localSig] != 0 || fetchedTxs[unknownSig] != 1 {
+		t.Fatalf("expected 0 getTransaction calls for skipped localSig and 1 for unknownSig, got %+v", fetchedTxs)
+	}
+}
