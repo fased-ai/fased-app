@@ -113,10 +113,13 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
   await page.keyboard.press("Escape");
   await expect(taskDlg).toHaveCount(0);
 
-  // 5. Verify Chart Event Pins in #trade, clickable Catalyst Popover, Open in News deep-link, and Events toggle.
+  // 5. Verify Chart Event Pins in #trade, clickable Catalyst Popover, Open in News deep-link, and Events toggle inside Chart Layers.
   await page.goto(`${url}/#trade`);
-  const eventsBtn = page.getByRole("button", { name: "Events", exact: true });
+  const layersBtn = page.getByTestId("chart-layers-btn-tile-1");
+  await layersBtn.click();
+  const eventsBtn = page.getByTestId("chart-layers-events-tile-1");
   await expect(eventsBtn).toHaveAttribute("aria-pressed", "true");
+  await layersBtn.click();
   await expect(page.getByTestId("chart-pins-tile-1")).toContainText("pins");
   await page.getByTestId("chart-pins-tile-1").click();
   const catalystPop = page.getByTestId("chart-catalyst-popover-tile-1");
@@ -126,9 +129,11 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
   await expect(page.getByTestId("intel-inspector")).toBeVisible();
   await page.goto(`${url}/#trade`);
   await expect(page.getByTestId("chart-pins-tile-1")).toContainText("pins");
+  await layersBtn.click();
   await eventsBtn.click();
   await expect(page.getByTestId("chart-pins-tile-1")).toHaveCount(0);
   await eventsBtn.click();
+  await layersBtn.click();
   await expect(page.getByTestId("chart-pins-tile-1")).toContainText("pins");
 
   // 6. Verify live News & Arbitrage highlights directly on #overview.
