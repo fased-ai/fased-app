@@ -3071,7 +3071,14 @@
   line-height: 1;
 }
 
-.wrx.fased-mine-root {
+.fased-mine-root,
+.wrx.fased-mine-root,
+dialog.mine-dialog {
+  --shell-primary: var(--mine-primary);
+  --shell-primary-text: var(--mine-primary-text);
+  --shell-primary-hover: var(--mine-primary-hover);
+  --shell-accent: var(--wt-coral);
+  --shell-accent-text: var(--wt-coral);
   --mine-range-b-text: var(--wt-range-b);
 }
 

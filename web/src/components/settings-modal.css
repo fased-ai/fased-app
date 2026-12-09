@@ -294,7 +294,7 @@
   height: 8px;
   border-radius: 50%;
   flex: 0 0 8px;
-  background: var(--wt-coral);
+  background: var(--shell-accent);
 }
 .wt .settings-modal .cli-status-dot,
 .wt .provider-wizard .cli-status-dot {
@@ -483,7 +483,7 @@
   border: 2px solid var(--wt-border);
   display: inline-grid;
   place-items: center;
-  color: var(--shell-primary-text);
+  color: var(--wt-on-accent);
 }
 .wt .wizard-swatch-btn[aria-pressed="true"] {
   border-color: var(--wt-text);

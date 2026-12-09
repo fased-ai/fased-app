@@ -5,8 +5,8 @@
   --panel: var(--wt-surface);
   --line: var(--wt-border);
   --muted: var(--wt-muted);
-  --lime: var(--wt-coral);
-  --lime-text: var(--wt-coral);
+  --lime: var(--shell-accent);
+  --lime-text: var(--shell-accent-text);
   --radius: 12px;
   container-type: normal;
   container-name: none;
@@ -78,7 +78,7 @@
   background: var(--wt-raised-2);
 }
 .wt :is(button, a, input, select, textarea, summary):focus-visible {
-  outline: 2px solid var(--wt-coral);
+  outline: 2px solid var(--shell-accent);
   outline-offset: 2px;
 }
 .wt :is(input, select, textarea) {
@@ -93,7 +93,8 @@
 }
 .wt :is(input, select, textarea):focus {
   outline: none;
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--wt-coral) 55%, transparent);
+  box-shadow: 0 0 0 1.5px
+    color-mix(in srgb, var(--shell-accent) 55%, transparent);
 }
 .wt label {
   font-size: 12px;
@@ -105,7 +106,11 @@
   min-height: 0;
   flex: 0 0 16px;
   margin: 0;
-  accent-color: var(--wt-coral);
+  accent-color: var(--shell-accent);
+}
+.wt input[type="range"],
+.wt input[type="radio"] {
+  accent-color: var(--shell-accent);
 }
 .wt label:has(> input[type="checkbox"]) {
   display: flex;
@@ -181,7 +186,7 @@
 }
 .wt .tabs > button.active,
 .wt .tabs > button[aria-pressed="true"] {
-  border-bottom-color: var(--wt-coral);
+  border-bottom-color: var(--shell-accent);
   background: transparent;
   color: var(--wt-text);
 }
@@ -238,8 +243,8 @@
 }
 .wt .badge.lime,
 .wt .badge.coral {
-  background: var(--wt-accent-soft);
-  color: var(--wt-coral);
+  background: color-mix(in srgb, var(--shell-accent) 14%, transparent);
+  color: var(--shell-accent-text);
 }
 .wt .agent-record-body {
   display: grid;
@@ -539,8 +544,8 @@
     background 140ms ease;
 }
 .wt input.wt-switch-input:checked + .wt-switch-track {
-  background: var(--wt-coral);
-  border-color: var(--wt-coral);
+  background: var(--shell-accent);
+  border-color: var(--shell-accent);
 }
 .wt input.wt-switch-input:checked + .wt-switch-track::after {
   transform: translateX(14px);

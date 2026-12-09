@@ -2,6 +2,7 @@ import { ownerHandoff } from "../owner-handoff";
 import { useUI } from "../ui-preferences";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import logo from "../assets/fased-logo.svg";
+import logoLight from "../assets/fased-logo-light.svg";
 import { captureOwnerSetup } from "../owner-setup";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, KeyRound, ShieldCheck } from "../icons";
@@ -510,7 +511,20 @@ export function CoreGate({ children }: { children: ReactNode }) {
     <main className="core-gate">
       <section className="core-auth panel">
         <div className="core-auth-brand">
-          <img src={logo} alt="" width="28" height="28" />
+          <img
+            src={logo}
+            alt=""
+            width="28"
+            height="28"
+            className="brand-mark-dark"
+          />
+          <img
+            src={logoLight}
+            alt=""
+            width="28"
+            height="28"
+            className="brand-mark-light"
+          />
           <strong>Fased</strong>
         </div>
         {!minimalLocalGate && <InstanceSummary compact />}

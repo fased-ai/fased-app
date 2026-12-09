@@ -143,7 +143,7 @@
 }
 
 .nws-search-wrap:has(.nws-search-input:focus-visible) {
-  outline: 2px solid var(--wt-coral);
+  outline: 2px solid var(--shell-accent);
   outline-offset: 2px;
 }
 
@@ -337,7 +337,7 @@
 }
 
 :root.wt button.nws-card-title:hover {
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
 }
 
 .nws-age {
@@ -639,7 +639,7 @@
 }
 
 .nws-mkt-link:hover {
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
 }
 
 .nws-mkt-meta {

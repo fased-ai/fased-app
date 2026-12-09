@@ -160,7 +160,7 @@
 }
 
 .tsk-search-wrap:has(.tsk-search-input:focus-visible) {
-  outline: 2px solid var(--wt-coral);
+  outline: 2px solid var(--shell-accent);
   outline-offset: 2px;
 }
 
@@ -544,7 +544,7 @@
   padding: 0;
   height: auto;
   min-height: 0;
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -600,7 +600,7 @@
 }
 
 :root.wt button.tsk-edge-jump:hover strong {
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
 }
 
 .tsk-edge-dir {
@@ -1107,13 +1107,13 @@
 }
 
 .tsk-wire-path.is-selected {
-  stroke: var(--wt-coral);
+  stroke: var(--shell-accent);
   stroke-width: 2.5;
   opacity: 1;
 }
 
 .tsk-wire-path.is-draft {
-  stroke: var(--wt-coral);
+  stroke: var(--shell-accent);
   stroke-dasharray: 4 4;
   opacity: 0.9;
 }
@@ -1200,7 +1200,7 @@
 }
 
 .tsk-cnode.is-kind-trigger .tsk-cnode-kind {
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
 }
 
 .tsk-cnode.is-kind-ai_governor .tsk-cnode-kind,
@@ -1261,7 +1261,7 @@
   margin-top: -6px;
   padding: 0;
   cursor: crosshair;
-  background: var(--wt-coral);
+  background: var(--shell-accent);
 }
 
 :root.wt button.tsk-port-out:hover {
