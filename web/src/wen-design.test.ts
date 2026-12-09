@@ -361,6 +361,15 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
     /\.settings-modal-nav\s*\{[^}]*background:\s*var\(--wt-surface\)[^}]*border-right:\s*0[^}]*overflow-y:\s*auto/s,
   );
   expect(settingsCss).toMatch(
+    /dialog\.dialog\.settings-modal\s*\{[^}]*height:\s*min\(760px,\s*88dvh\)[^}]*overflow:\s*hidden/s,
+  );
+  expect(settingsCss).toMatch(
+    /dialog\.dialog\.settings-modal\[open\]\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s,
+  );
+  expect(settingsCss).toMatch(
+    /\.settings-modal-pane\s*\{[^}]*overscroll-behavior:\s*contain[^}]*scrollbar-gutter:\s*stable/s,
+  );
+  expect(settingsCss).toMatch(
     /\.wizard-footer\s*\{[^}]*background:\s*var\(--wt-surface\)/s,
   );
   expect(settingsCss).toContain(".settings-modal-pane p.empty");

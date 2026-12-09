@@ -623,7 +623,7 @@ export function CoreGate({ children }: { children: ReactNode }) {
                 type="password"
                 autoComplete="new-password"
                 required
-                minLength={needsRemotePasswordOnboarding ? 12 : 6}
+                minLength={needsRemotePasswordOnboarding ? 8 : 6}
                 maxLength={1024}
                 value={confirmPassword}
                 onChange={(e) => {
