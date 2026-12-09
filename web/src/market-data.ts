@@ -69,7 +69,6 @@ export type Instrument = {
   dex?: string;
   category?: string;
   isHip3?: boolean;
-  isOutcome?: boolean;
   strict?: boolean;
   funding8hRate?: number;
   updatedAt: number;
@@ -157,7 +156,19 @@ export type CandleFetchOptions = {
   pool?: string;
   mode?: "price" | "mcap";
   provider?: SolanaOHLCVProviderId | string;
+  network?: "mainnet" | "testnet";
 };
+
+export function effectiveHyperliquidStreamVenue(
+  venue: string,
+  hlNetwork?: "mainnet" | "testnet",
+): string {
+  const v = venue.trim().toLowerCase();
+  if (v === "hyperliquid" && hlNetwork === "testnet") {
+    return "hyperliquid_testnet";
+  }
+  return v;
+}
 
 export type TradeTick = {
   id: string;
@@ -949,7 +960,6 @@ export function formatHyperliquidDisplayPair(
   instOrSymbol: Instrument | string,
 ): string {
   if (typeof instOrSymbol !== "string") {
-    if (instOrSymbol.isOutcome) return instOrSymbol.symbol;
     if (instOrSymbol.isSpot) {
       return instOrSymbol.symbol.includes("/")
         ? instOrSymbol.symbol
@@ -964,7 +974,7 @@ export function formatHyperliquidDisplayPair(
   }
   const clean = instOrSymbol.trim();
   if (!clean) return "BTC-USDC";
-  if (clean.includes("/") || clean.startsWith("#") || clean.endsWith("-USDC")) {
+  if (clean.includes("/") || clean.endsWith("-USDC")) {
     return clean;
   }
   const base = clean.includes(":")
@@ -976,7 +986,7 @@ export function formatHyperliquidDisplayPair(
 export function formatHyperliquidFunding8h(
   inst: Instrument | null | undefined,
 ): string {
-  if (!inst || inst.isSpot || inst.isOutcome) return "—";
+  if (!inst || inst.isSpot) return "—";
   const rate8h =
     typeof inst.funding8hRate === "number" &&
     Number.isFinite(inst.funding8hRate)
@@ -1341,6 +1351,9 @@ export async function fetchCandles(
   if (opts?.provider && opts.provider !== "auto") {
     q.set("provider", opts.provider);
   }
+  if (opts?.network === "testnet") {
+    q.set("network", "testnet");
+  }
   return client.request<CandleSeries>(
     `market/candles?${q.toString()}`,
     "GET",
@@ -1364,10 +1377,12 @@ export async function fetchInstruments(
   client: MarketRequestClient,
   venue?: string,
   signal?: AbortSignal,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; network?: "mainnet" | "testnet" },
 ): Promise<Instrument[]> {
   if (client.mode !== "ready") return [];
-  const key = (venue ?? "").trim().toLowerCase() || "__all__";
+  const baseKey = (venue ?? "").trim().toLowerCase() || "__all__";
+  const netKey = opts?.network === "testnet" ? "testnet" : "";
+  const key = netKey ? `${baseKey}:${netKey}` : baseKey;
   if (!opts?.force) {
     const cached = instrumentsCache.get(key);
     if (cached && Date.now() - cached.fetchedAt < INSTRUMENTS_CACHE_TTL_MS) {
@@ -1376,10 +1391,12 @@ export async function fetchInstruments(
     const pending = instrumentsInflight.get(key);
     if (pending) return pending;
   }
-  const route =
-    key === "__all__"
-      ? "market/instruments"
-      : `market/instruments?venue=${encodeURIComponent(key)}`;
+  const q = new URLSearchParams();
+  if (baseKey !== "__all__") q.set("venue", baseKey);
+  if (netKey) q.set("network", netKey);
+  const route = q.toString()
+    ? `market/instruments?${q.toString()}`
+    : "market/instruments";
   const p = client
     .request<{ instruments?: Instrument[] }>(route, "GET", undefined, signal)
     .then((res) => {
@@ -1559,6 +1576,7 @@ export function candleCacheKey(
     opts?.pool?.trim() || "",
     opts?.mode || "price",
     opts?.provider || "auto",
+    opts?.network || "mainnet",
   ].join("|");
 }
 
@@ -1617,6 +1635,7 @@ export async function fetchOrderBook(
   symbol: string,
   limit = 14,
   signal?: AbortSignal,
+  opts?: { network?: "mainnet" | "testnet" },
 ): Promise<OrderBookSnapshot> {
   if (client.mode !== "ready") {
     return {
@@ -1631,6 +1650,7 @@ export async function fetchOrderBook(
     };
   }
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
+  if (opts?.network === "testnet") q.set("network", "testnet");
   return client.request<OrderBookSnapshot>(
     `market/orderbook?${q.toString()}`,
     "GET",
@@ -1645,9 +1665,11 @@ export async function fetchTrades(
   symbol: string,
   limit = 40,
   signal?: AbortSignal,
+  opts?: { network?: "mainnet" | "testnet" },
 ): Promise<TradeTick[]> {
   if (client.mode !== "ready") return [];
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
+  if (opts?.network === "testnet") q.set("network", "testnet");
   const res = await client.request<{ trades: TradeTick[] }>(
     `market/trades?${q.toString()}`,
     "GET",
@@ -1664,7 +1686,11 @@ export async function fetchFootprint(
   interval: Interval,
   limit = 24,
   signal?: AbortSignal,
-  opts?: { stepSize?: number; tickMult?: number },
+  opts?: {
+    stepSize?: number;
+    tickMult?: number;
+    network?: "mainnet" | "testnet";
+  },
 ): Promise<FootprintSeries> {
   if (client.mode !== "ready") {
     return {
@@ -1688,6 +1714,9 @@ export async function fetchFootprint(
   }
   if (opts?.tickMult && opts.tickMult > 1) {
     q.set("tickMult", String(Math.round(opts.tickMult)));
+  }
+  if (opts?.network === "testnet") {
+    q.set("network", "testnet");
   }
   return client.request<FootprintSeries>(
     `market/footprint?${q.toString()}`,

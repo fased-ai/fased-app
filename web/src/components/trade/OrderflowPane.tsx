@@ -6,6 +6,7 @@ import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
   baseAssetFromSymbol,
   DOM_SUPPORTED_VENUES,
+  effectiveHyperliquidStreamVenue,
   fetchCohorts,
   fetchCrossExchangeComposite,
   fetchFootprint,
@@ -43,6 +44,7 @@ export { FootprintCanvas };
 
 export function OrderflowPane({
   venue,
+  hlNetwork = "mainnet",
   symbol,
   interval,
   tab,
@@ -55,6 +57,7 @@ export function OrderflowPane({
   onSelectSymbol,
 }: {
   venue: string;
+  hlNetwork?: "mainnet" | "testnet";
   symbol: string;
   interval: Interval;
   tab: OrderflowTab;
@@ -172,8 +175,22 @@ export function OrderflowPane({
     setPaneError("");
     setPaneLoading(true);
 
+    const isHlVenue = venue.trim().toLowerCase() === "hyperliquid";
     if (effectiveTab === "footprint") {
-      fetchFootprint(core, candleVenue, symbol, interval, 24, controller.signal)
+      fetchFootprint(
+        core,
+        candleVenue,
+        symbol,
+        interval,
+        24,
+        controller.signal,
+        {
+          network:
+            candleVenue.trim().toLowerCase() === "hyperliquid"
+              ? hlNetwork
+              : undefined,
+        },
+      )
         .then((res) => {
           if (mounted) {
             setFootprint(res);
@@ -195,7 +212,9 @@ export function OrderflowPane({
         setBook(null);
         setPaneLoading(false);
       } else {
-        fetchOrderBook(core, venue, symbol, 12, controller.signal)
+        fetchOrderBook(core, venue, symbol, 12, controller.signal, {
+          network: isHlVenue ? hlNetwork : undefined,
+        })
           .then((res) => {
             if (mounted) {
               setBook(res);
@@ -213,7 +232,9 @@ export function OrderflowPane({
         setTrades([]);
         setPaneLoading(false);
       } else {
-        fetchTrades(core, venue, symbol, 35, controller.signal)
+        fetchTrades(core, venue, symbol, 35, controller.signal, {
+          network: isHlVenue ? hlNetwork : undefined,
+        })
           .then((res) => {
             if (mounted) {
               setTrades(res);
@@ -347,9 +368,14 @@ export function OrderflowPane({
   // Live WS/SSE stream subscriptions for active Orderflow tab.
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
+    const streamVenue = effectiveHyperliquidStreamVenue(venue, hlNetwork);
+    const streamCandleVenue = effectiveHyperliquidStreamVenue(
+      candleVenue,
+      hlNetwork,
+    );
     if (effectiveTab === "footprint") {
       return streamClient.subscribe(
-        `footprint:${candleVenue}:${symbol}:${interval}`,
+        `footprint:${streamCandleVenue}:${symbol}:${interval}`,
         (msg) => {
           const bar = msg.payload as FootprintBar | undefined;
           if (!bar || typeof bar.time !== "number") return;
@@ -374,16 +400,19 @@ export function OrderflowPane({
       );
     }
     if (effectiveTab === "dom" && domSupported) {
-      return streamClient.subscribe(`orderbook:${venue}:${symbol}`, (msg) => {
-        const snap = msg.payload as OrderBookSnapshot | undefined;
-        if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks)) {
-          return;
-        }
-        setBook(snap);
-      });
+      return streamClient.subscribe(
+        `orderbook:${streamVenue}:${symbol}`,
+        (msg) => {
+          const snap = msg.payload as OrderBookSnapshot | undefined;
+          if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks)) {
+            return;
+          }
+          setBook(snap);
+        },
+      );
     }
     if (effectiveTab === "tape" && tapeSupported) {
-      return streamClient.subscribe(`trade:${venue}:${symbol}`, (msg) => {
+      return streamClient.subscribe(`trade:${streamVenue}:${symbol}`, (msg) => {
         const tick = msg.payload as TradeTick | undefined;
         if (!tick || typeof tick.price !== "number") return;
         setTrades((prev) => {

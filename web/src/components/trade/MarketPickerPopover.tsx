@@ -79,15 +79,7 @@ export function resolveHyperliquidSymbolInput(
 }
 
 type HlTab =
-  | "all"
-  | "perp"
-  | "spot"
-  | "outcome"
-  | "crypto"
-  | "tradfi"
-  | "hip3"
-  | "hip4"
-  | "trending";
+  "all" | "perp" | "spot" | "crypto" | "tradfi" | "hip3" | "trending";
 
 type HlSortCol =
   | "symbol"
@@ -101,11 +93,9 @@ const HL_TABS: ReadonlyArray<{ id: HlTab; label: string; testId: string }> = [
   { id: "all", label: "All", testId: "hl-tab-all" },
   { id: "perp", label: "Perps", testId: "hl-tab-perp" },
   { id: "spot", label: "Spot", testId: "hl-tab-spot" },
-  { id: "outcome", label: "Outcome", testId: "hl-tab-outcome" },
   { id: "crypto", label: "Crypto", testId: "hl-tab-crypto" },
   { id: "tradfi", label: "Tradfi", testId: "hl-tab-tradfi" },
   { id: "hip3", label: "HIP-3", testId: "hl-tab-hip3" },
-  { id: "hip4", label: "HIP-4", testId: "hl-tab-hip4" },
   { id: "trending", label: "Trending", testId: "hl-tab-trending" },
 ];
 
@@ -229,29 +219,19 @@ export function MarketPickerPopover({
   const filteredHl = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = hlInstruments.filter((it) => {
-      const isStrict = it.strict ?? !it.isOutcome;
-      if (
-        hlStrict === "strict" &&
-        !isStrict &&
-        hlTab !== "outcome" &&
-        hlTab !== "hip4" &&
-        !q
-      ) {
+      const isStrict = it.strict ?? true;
+      if (hlStrict === "strict" && !isStrict && !q) {
         return false;
       }
       switch (hlTab) {
         case "perp":
-          if (it.isSpot || it.isOutcome) return false;
+          if (it.isSpot) return false;
           break;
         case "spot":
           if (!it.isSpot) return false;
           break;
-        case "outcome":
-        case "hip4":
-          if (!it.isOutcome) return false;
-          break;
         case "crypto":
-          if (it.isOutcome || (it.category ?? "crypto") !== "crypto") {
+          if ((it.category ?? "crypto") !== "crypto") {
             return false;
           }
           break;
@@ -262,8 +242,6 @@ export function MarketPickerPopover({
           if (!it.isHip3) return false;
           break;
         case "trending":
-          if (it.isOutcome) return false;
-          break;
         case "all":
         default:
           break;
@@ -628,16 +606,14 @@ export function MarketPickerPopover({
                   >
                     <td className="trd-hl-cell-mkt">
                       <strong>{displayPair}</strong>
-                      {!inst.isSpot && !inst.isOutcome && inst.maxLeverage ? (
+                      {!inst.isSpot && inst.maxLeverage ? (
                         <span className="trd-market-badge mono">
                           {inst.maxLeverage}x
                         </span>
                       ) : inst.isSpot ? (
                         <span className="trd-market-badge">{t("Spot")}</span>
-                      ) : inst.isOutcome ? (
-                        <span className="trd-market-badge">{t("HIP-4")}</span>
                       ) : null}
-                      {inst.dex && !inst.isOutcome && (
+                      {inst.dex && (
                         <span className="trd-hl-dex-pill mono">{inst.dex}</span>
                       )}
                     </td>

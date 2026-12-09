@@ -45,7 +45,7 @@ type FeedHub struct {
 	emitInterval   time.Duration
 	solanaPollFreq time.Duration
 	solanaPriceFn  func(context.Context, string) (float64, bool)
-	hlCoinFn       func(context.Context, string) string
+	hlCoinFn       func(context.Context, string, string) string
 	wsHTTP         *http.Client
 
 	rootCtx    context.Context
@@ -68,7 +68,7 @@ type hubOptions struct {
 	emitInterval   time.Duration
 	solanaPollFreq time.Duration
 	solanaPriceFn  func(context.Context, string) (float64, bool)
-	hlCoinFn       func(context.Context, string) string
+	hlCoinFn       func(context.Context, string, string) string
 }
 
 func newFeedHub(opts hubOptions) *FeedHub {
@@ -119,7 +119,7 @@ func newFeedHub(opts hubOptions) *FeedHub {
 
 func supportsWSFeed(venue string) bool {
 	switch venue {
-	case VenueHyperliquid, VenueBinance, VenueBybit, VenueKraken, VenueCoinbase, VenueSolana:
+	case VenueHyperliquid, VenueHyperliquidTestnet, VenueBinance, VenueBybit, VenueKraken, VenueCoinbase, VenueSolana:
 		return true
 	default:
 		return false
@@ -144,8 +144,8 @@ func (h *FeedHub) Acquire(venue, symbol string) func() {
 		return func() {}
 	}
 	canon := venueQuerySymbol(v, sym)
-	if v == VenueHyperliquid && h.hlCoinFn != nil {
-		if resolved := h.hlCoinFn(h.rootCtx, sym); resolved != "" {
+	if (v == VenueHyperliquid || v == VenueHyperliquidTestnet) && h.hlCoinFn != nil {
+		if resolved := h.hlCoinFn(h.rootCtx, v, sym); resolved != "" {
 			canon = resolved
 		}
 	}

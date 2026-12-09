@@ -12,11 +12,14 @@ import { useWalletStepUp } from "../components/wallets/useWalletStepUp";
 import { X } from "../icons";
 import {
   BASE58_MINT_RE,
+  cancelHyperliquidOrdersBatch,
   cancelVenueAccountOrder,
   closeHyperliquidPosition,
   executeNativeWalletReview,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPositions,
+  fetchVenueAccountSpotBalances,
+  fetchVenueAccountSubAccounts,
   fetchWalletBalance,
   listVenueAccounts,
   listWallets,
@@ -24,8 +27,14 @@ import {
   modifyHyperliquidOrder,
   quoteTradeJupiterSwap,
   reverseHyperliquidPosition,
+  scheduleHyperliquidCancel,
   SOLANA_COMMON_TOKENS,
+  submitHyperliquidBatchOrder,
+  submitHyperliquidTwapOrder,
+  updateHyperliquidIsolatedMargin,
   updateHyperliquidLeverage,
+  type HyperliquidSpotBalance,
+  type HyperliquidSubAccountSummary,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
@@ -35,7 +44,7 @@ import {
   type VenuePosition,
   type WalletBalanceResult,
 } from "../wallets";
-import { CrosshairBus } from "../stream-store";
+import { buildHyperliquidUserTopic, CrosshairBus } from "../stream-store";
 import {
   consumeTradeNewsHandoff,
   fetchIntelEvents,
@@ -234,6 +243,13 @@ export function TradeWorkspace() {
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
   const [venueOrders, setVenueOrders] = useState<VenueOpenOrder[]>([]);
+  const [hlSpotBalances, setHlSpotBalances] = useState<
+    HyperliquidSpotBalance[]
+  >([]);
+  const [hlSubAccounts, setHlSubAccounts] = useState<
+    HyperliquidSubAccountSummary[]
+  >([]);
+  const [activeHlVault, setActiveHlVault] = useState("");
   const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
   const [solanaMetaByMint, setSolanaMetaByMint] = useState<
@@ -303,6 +319,21 @@ export function TradeWorkspace() {
     };
   }, []);
 
+  const selectedVenueAccount = useMemo(() => {
+    if (!selectedAccountId.startsWith("venue:")) return null;
+    const vid = selectedAccountId.slice("venue:".length);
+    return venueAccounts.find((a) => a.id === vid) ?? null;
+  }, [selectedAccountId, venueAccounts]);
+
+  const hlNetwork = useMemo<"mainnet" | "testnet">(
+    () =>
+      selectedVenueAccount?.venue?.toLowerCase() === "hyperliquid" &&
+      selectedVenueAccount.network?.toLowerCase() === "testnet"
+        ? "testnet"
+        : "mainnet",
+    [selectedVenueAccount?.network, selectedVenueAccount?.venue],
+  );
+
   const refreshHlCatalog = useCallback(
     async (force = false) => {
       if (core.mode !== "ready") {
@@ -310,18 +341,16 @@ export function TradeWorkspace() {
         return;
       }
       try {
-        const items = await fetchInstruments(
-          core,
-          "hyperliquid",
-          undefined,
-          force ? { force: true } : undefined,
-        );
+        const items = await fetchInstruments(core, "hyperliquid", undefined, {
+          ...(force ? { force: true } : {}),
+          network: hlNetwork,
+        });
         if (mountedRef.current) setHlInstruments(items);
       } catch {
         /* keep cached catalog if temporarily unreachable */
       }
     },
-    [core],
+    [core, hlNetwork],
   );
 
   const refreshPlugins = useCallback(async () => {
@@ -620,38 +649,62 @@ export function TradeWorkspace() {
     };
   }, [core.mode, core.request, selectedAccountId]);
 
-  const selectedVenueAccount = useMemo(() => {
-    if (!selectedAccountId.startsWith("venue:")) return null;
-    const vid = selectedAccountId.slice("venue:".length);
-    return venueAccounts.find((a) => a.id === vid) ?? null;
-  }, [selectedAccountId, venueAccounts]);
-
   const refreshVenueAccountState = useCallback(
-    async (acctId: string) => {
+    async (acctId: string, vaultOverride?: string) => {
       if (core.mode !== "ready" || !acctId) return;
       const epoch = ++venueAcctReqRef.current;
+      const vault = vaultOverride !== undefined ? vaultOverride : activeHlVault;
       try {
-        const [posRes, ordRes] = await Promise.all([
-          fetchVenueAccountPositions(core, acctId),
-          fetchVenueAccountOpenOrders(core, acctId),
+        const [posRes, ordRes, spotRes] = await Promise.all([
+          fetchVenueAccountPositions(core, acctId, vault || undefined),
+          fetchVenueAccountOpenOrders(core, acctId, vault || undefined),
+          fetchVenueAccountSpotBalances(core, acctId, vault || undefined).catch(
+            () => ({ balances: [], count: 0 }),
+          ),
         ]);
         if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
         setVenuePositions(posRes.positions ?? []);
         setVenueOrders(ordRes.orders ?? []);
+        setHlSpotBalances(spotRes.balances ?? []);
       } catch {
         if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
         setVenuePositions([]);
         setVenueOrders([]);
+        setHlSpotBalances([]);
       }
     },
-    [core.mode, core.request],
+    [core.mode, core.request, activeHlVault],
   );
+
+  useEffect(() => {
+    setActiveHlVault("");
+    setHlSubAccounts([]);
+    if (
+      core.mode !== "ready" ||
+      !selectedVenueAccount ||
+      selectedVenueAccount.accountType !== "hyperliquid_api"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void fetchVenueAccountSubAccounts(core, selectedVenueAccount.id)
+      .then((res) => {
+        if (!cancelled) setHlSubAccounts(res.subaccounts ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setHlSubAccounts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [core.mode, core.request, selectedVenueAccount?.id]);
 
   // Sync active chart venue and fetch live positions/orders when selecting a connected venue or Solana wallet.
   useEffect(() => {
     if (selectedAccountId.startsWith("@wallet:")) {
       setVenuePositions([]);
       setVenueOrders([]);
+      setHlSpotBalances([]);
       setConfig((prev) => ({
         ...prev,
         tiles: prev.tiles.map((tile) => {
@@ -676,6 +729,7 @@ export function TradeWorkspace() {
     if (!selectedVenueAccount) {
       setVenuePositions([]);
       setVenueOrders([]);
+      setHlSpotBalances([]);
       return;
     }
     const v = selectedVenueAccount.venue.toLowerCase();
@@ -694,11 +748,52 @@ export function TradeWorkspace() {
         };
       }),
     }));
-    void refreshVenueAccountState(selectedVenueAccount.id);
+    void refreshVenueAccountState(selectedVenueAccount.id, activeHlVault);
   }, [
     selectedAccountId,
     selectedVenueAccount?.id,
     selectedVenueAccount?.venue,
+    activeHlVault,
+    refreshVenueAccountState,
+  ]);
+
+  useEffect(() => {
+    if (core.mode === "ready") {
+      void refreshHlCatalog();
+    }
+  }, [core.mode, hlNetwork, refreshHlCatalog]);
+
+  useEffect(() => {
+    if (
+      !streamClient ||
+      core.mode !== "ready" ||
+      !selectedVenueAccount ||
+      selectedVenueAccount.accountType !== "hyperliquid_api"
+    ) {
+      return;
+    }
+    const topic = buildHyperliquidUserTopic(
+      selectedVenueAccount.id,
+      activeHlVault || undefined,
+    );
+    let timer: number | undefined;
+    const unsub = streamClient.subscribe(topic, () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void refreshVenueAccountState(selectedVenueAccount.id, activeHlVault);
+      }, 150);
+    });
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      unsub();
+    };
+  }, [
+    streamClient,
+    core.mode,
+    selectedVenueAccount?.id,
+    selectedVenueAccount?.accountType,
+    activeHlVault,
     refreshVenueAccountState,
   ]);
 
@@ -1337,6 +1432,179 @@ export function TradeWorkspace() {
       setTradeError(
         err instanceof Error ? err.message : t("Leverage update failed"),
       );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleSubmitHyperliquidBatch(req: {
+    grouping?: "na" | "normalTpsl" | "positionTpsl";
+    vaultAddress?: string;
+    orders: Array<{
+      symbol: string;
+      side: "buy" | "sell";
+      quantity: number;
+      price?: number;
+      orderType?: string;
+      leverage?: number;
+      marginMode?: "isolated" | "cross";
+      reduceOnly?: boolean;
+      timeInForce?: string;
+    }>;
+  }) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    try {
+      await stepUp.runWithStepUp(
+        "hyperliquid-sign",
+        acctId,
+        async (stepUpToken) => {
+          await submitHyperliquidBatchOrder(core, acctId, req, stepUpToken);
+          setTradeNotice(
+            `${t("Batch order submitted")} (${req.orders.length})`,
+          );
+          await refreshVenueAccountState(acctId, activeHlVault);
+        },
+      );
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Trade submission failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleSubmitHyperliquidTwap(req: {
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    minutes: number;
+    randomize?: boolean;
+    reduceOnly?: boolean;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+    vaultAddress?: string;
+  }) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    try {
+      await stepUp.runWithStepUp(
+        "hyperliquid-sign",
+        acctId,
+        async (stepUpToken) => {
+          await submitHyperliquidTwapOrder(core, acctId, req, stepUpToken);
+          setTradeNotice(
+            `${t("TWAP order submitted")}: ${req.symbol} (${req.minutes}m)`,
+          );
+          await refreshVenueAccountState(acctId, activeHlVault);
+        },
+      );
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Trade submission failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleCancelAllVenueOrders() {
+    if (
+      core.mode !== "ready" ||
+      !selectedVenueAccount ||
+      venueOrders.length === 0 ||
+      tradeBusy
+    ) {
+      return;
+    }
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      await cancelHyperliquidOrdersBatch(core, selectedVenueAccount.id, {
+        vaultAddress: activeHlVault || undefined,
+        cancels: venueOrders
+          .map((o) => ({
+            symbol: o.symbol,
+            orderId: Number.parseInt(o.orderId, 10) || 0,
+          }))
+          .filter((c) => c.orderId > 0),
+      });
+      setTradeNotice(t("Orders cancelled"));
+      await refreshVenueAccountState(selectedVenueAccount.id, activeHlVault);
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleUpdateIsolatedMargin(
+    pos: VenuePosition,
+    deltaUsd: number,
+  ) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    try {
+      await stepUp.runWithStepUp(
+        "hyperliquid-sign",
+        acctId,
+        async (stepUpToken) => {
+          await updateHyperliquidIsolatedMargin(
+            core,
+            acctId,
+            {
+              symbol: pos.symbol,
+              side: pos.side,
+              deltaUsd,
+              vaultAddress: activeHlVault || undefined,
+            },
+            stepUpToken,
+          );
+          setTradeNotice(
+            `${t("Isolated margin updated")}: ${pos.symbol} (${deltaUsd > 0 ? "+" : ""}${deltaUsd} USDC)`,
+          );
+          await refreshVenueAccountState(acctId, activeHlVault);
+        },
+      );
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Isolated margin update failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleScheduleHyperliquidCancel(delaySec: number) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      const timeMs = delaySec > 0 ? Date.now() + delaySec * 1000 : 0;
+      await scheduleHyperliquidCancel(
+        core,
+        selectedVenueAccount.id,
+        timeMs,
+        activeHlVault || undefined,
+      );
+      setTradeNotice(
+        timeMs > 0
+          ? t("Dead-man's switch updated")
+          : t("Dead-man's switch cleared"),
+      );
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Action failed"));
     } finally {
       setTradeBusy(false);
     }
@@ -2343,6 +2611,7 @@ export function TradeWorkspace() {
         activeInstrument={activeInstrument}
         activeSolanaMeta={activeSolanaMeta}
         enabledExchanges={chartVenueChoices}
+        hlNetwork={hlNetwork}
         hlInstruments={hlInstruments}
         customFeeds={customFeeds}
         solanaBalance={solanaBalance}
@@ -2532,6 +2801,7 @@ export function TradeWorkspace() {
             activeTile={activeTile}
             visibleTiles={visibleTiles}
             enabledExchanges={chartVenueChoices}
+            hlNetwork={hlNetwork}
             hlInstruments={hlInstruments}
             activeInstrument={activeInstrument}
             activeSolanaMeta={activeSolanaMeta}
@@ -2557,9 +2827,13 @@ export function TradeWorkspace() {
             solanaBalance={solanaBalance}
             selectedAccountId={selectedAccountId}
             selectedVenueAccount={selectedVenueAccount}
+            subAccounts={hlSubAccounts}
+            selectedVaultAddress={activeHlVault}
+            onChangeVaultAddress={setActiveHlVault}
             venueAccounts={venueAccounts}
             venuePositions={venuePositions}
             venueOrders={venueOrders}
+            spotBalances={hlSpotBalances}
             intelEvents={intelEvents}
             showEvents={showEvents}
             onToggleEvents={() => setShowEvents((v) => !v)}
@@ -2606,6 +2880,21 @@ export function TradeWorkspace() {
             onCancelTrade={(plId) => void handleCancelTrade(plId)}
             onCancelVenueOrder={(acctId, ordId, sym) =>
               void handleCancelVenueOrder(acctId, ordId, sym)
+            }
+            onCancelAllVenueOrders={
+              selectedVenueAccount?.accountType === "hyperliquid_api"
+                ? handleCancelAllVenueOrders
+                : undefined
+            }
+            onUpdateIsolatedMargin={
+              selectedVenueAccount?.accountType === "hyperliquid_api"
+                ? handleUpdateIsolatedMargin
+                : undefined
+            }
+            onScheduleHyperliquidCancel={
+              selectedVenueAccount?.accountType === "hyperliquid_api"
+                ? handleScheduleHyperliquidCancel
+                : undefined
             }
             onCloseVenuePosition={handleCloseVenuePosition}
             onReverseVenuePosition={handleReverseVenuePosition}
@@ -2674,6 +2963,16 @@ export function TradeWorkspace() {
             onUpdateHyperliquidLeverage={
               selectedVenueAccount?.accountType === "hyperliquid_api"
                 ? handleUpdateHyperliquidLeverage
+                : undefined
+            }
+            onSubmitHyperliquidBatch={
+              selectedVenueAccount?.accountType === "hyperliquid_api"
+                ? handleSubmitHyperliquidBatch
+                : undefined
+            }
+            onSubmitHyperliquidTwap={
+              selectedVenueAccount?.accountType === "hyperliquid_api"
+                ? handleSubmitHyperliquidTwap
                 : undefined
             }
           />

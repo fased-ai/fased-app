@@ -58,28 +58,62 @@ type Position struct {
 	MarginMode       string `json:"marginMode"`
 }
 
-// OpenOrder describes an open resting order returned by openOrders.
+// OpenOrder describes an open resting or trigger order returned by frontendOpenOrders / openOrders.
 type OpenOrder struct {
-	Symbol        string `json:"symbol"`
-	Side          string `json:"side"`
-	LimitPrice    string `json:"limitPrice"`
-	Size          string `json:"size"`
-	OrderID       uint64 `json:"orderId"`
-	Timestamp     int64  `json:"timestamp"`
-	ClientOrderID string `json:"clientOrderId,omitempty"`
-	OrderType     string `json:"orderType,omitempty"`
-	TimeInForce   string `json:"timeInForce,omitempty"`
-	ReduceOnly    bool   `json:"reduceOnly,omitempty"`
+	Symbol           string `json:"symbol"`
+	Side             string `json:"side"`
+	LimitPrice       string `json:"limitPrice"`
+	Size             string `json:"size"`
+	OrigSize         string `json:"origSize,omitempty"`
+	OrderID          uint64 `json:"orderId"`
+	Timestamp        int64  `json:"timestamp"`
+	ClientOrderID    string `json:"clientOrderId,omitempty"`
+	OrderType        string `json:"orderType,omitempty"`
+	TimeInForce      string `json:"timeInForce,omitempty"`
+	ReduceOnly       bool   `json:"reduceOnly,omitempty"`
+	IsTrigger        bool   `json:"isTrigger,omitempty"`
+	TriggerPrice     string `json:"triggerPrice,omitempty"`
+	TriggerCondition string `json:"triggerCondition,omitempty"`
+	IsPositionTPSL   bool   `json:"isPositionTpsl,omitempty"`
+	Dex              string `json:"dex,omitempty"`
 }
 
-// AccountState summarizes Hyperliquid clearinghouse margin state and open orders.
+// SpotBalance describes a single token balance returned by spotClearinghouseState.
+type SpotBalance struct {
+	Coin     string `json:"coin"`
+	Token    int    `json:"token"`
+	Total    string `json:"total"`
+	Hold     string `json:"hold"`
+	EntryNtl string `json:"entryNtl,omitempty"`
+}
+
+// SubAccountSummary describes a Hyperliquid subaccount returned by POST /info {"type":"subAccounts"}.
+type SubAccountSummary struct {
+	Name             string        `json:"name"`
+	SubAccountUser   string        `json:"subAccountUser"`
+	Master           string        `json:"master"`
+	AccountValue     string        `json:"accountValue,omitempty"`
+	TotalMargin      string        `json:"totalMarginUsed,omitempty"`
+	Withdrawable     string        `json:"withdrawable,omitempty"`
+	OpenPositionsCnt int           `json:"openPositionsCount,omitempty"`
+	SpotBalances     []SpotBalance `json:"spotBalances,omitempty"`
+}
+
+// TwapSliceFill describes a native Hyperliquid TWAP execution slice returned by userTwapSliceFills.
+type TwapSliceFill struct {
+	TwapID uint64   `json:"twapId"`
+	Fill   UserFill `json:"fill"`
+}
+
+// AccountState summarizes Hyperliquid clearinghouse margin state, open orders, and spot balances.
 type AccountState struct {
-	Address      string      `json:"address"`
-	AccountValue string      `json:"accountValue"`
-	TotalMargin  string      `json:"totalMarginUsed"`
-	Withdrawable string      `json:"withdrawable"`
-	Positions    []Position  `json:"positions"`
-	OpenOrders   []OpenOrder `json:"openOrders"`
+	Address      string        `json:"address"`
+	AccountValue string        `json:"accountValue"`
+	TotalMargin  string        `json:"totalMarginUsed"`
+	Withdrawable string        `json:"withdrawable"`
+	Positions    []Position    `json:"positions"`
+	OpenOrders   []OpenOrder   `json:"openOrders"`
+	SpotBalances []SpotBalance `json:"spotBalances,omitempty"`
 }
 
 // UserFill describes a historical execution fill returned by POST /info (type=userFills).
@@ -185,8 +219,16 @@ type OrderPreview struct {
 type ExchangeSubmissionResult struct {
 	State         string `json:"state"`
 	OrderID       uint64 `json:"orderId,omitempty"`
+	TwapID        uint64 `json:"twapId,omitempty"`
 	ClientOrderID string `json:"clientOrderId,omitempty"`
 	FilledSize    string `json:"filledSize,omitempty"`
 	AvgPrice      string `json:"avgPrice,omitempty"`
 	Message       string `json:"message,omitempty"`
+}
+
+// BatchOrderSubmissionResult captures multi-leg outcomes for POST /exchange batch orders and batchModify.
+type BatchOrderSubmissionResult struct {
+	State    string                     `json:"state"`
+	Statuses []ExchangeSubmissionResult `json:"statuses"`
+	Message  string                     `json:"message,omitempty"`
 }

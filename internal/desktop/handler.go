@@ -872,19 +872,27 @@ func allowed(method, route string) bool {
 				switch vParts[1] {
 				case "balance":
 					return method == http.MethodGet || method == http.MethodPost
-				case "positions", "orders", "fills", "funding", "portfolio":
+				case "positions", "orders", "fills", "funding", "portfolio", "spot-balances", "subaccounts":
 					return method == http.MethodGet
-				case "approve-builder-fee", "test", "leverage":
+				case "approve-builder-fee", "test", "leverage", "isolated-margin", "twap", "schedule-cancel", "usd-class-transfer", "approve-agent":
 					return method == http.MethodPost
 				default:
 					return false
 				}
 			case 3:
-				return method == http.MethodPost && validPathSegment(vParts[0]) &&
+				if !validPathSegment(vParts[0]) {
+					return false
+				}
+				if method == http.MethodGet && vParts[1] == "twap" && vParts[2] == "fills" {
+					return true
+				}
+				return method == http.MethodPost &&
 					((vParts[1] == "positions" && (vParts[2] == "close" || vParts[2] == "reverse")) ||
-						(vParts[1] == "orders" && (vParts[2] == "prepare" || vParts[2] == "confirm")))
+						(vParts[1] == "orders" && (vParts[2] == "prepare" || vParts[2] == "confirm" || vParts[2] == "batch" || vParts[2] == "batch-modify" || vParts[2] == "batch-cancel")))
 			case 4:
-				return method == http.MethodPost && validPathSegment(vParts[0]) && vParts[1] == "orders" && validPathSegment(vParts[2]) && (vParts[3] == "cancel" || vParts[3] == "modify")
+				return method == http.MethodPost && validPathSegment(vParts[0]) &&
+					((vParts[1] == "orders" && validPathSegment(vParts[2]) && (vParts[3] == "cancel" || vParts[3] == "modify")) ||
+						(vParts[1] == "twap" && validPathSegment(vParts[2]) && vParts[3] == "cancel"))
 			default:
 				return false
 			}
@@ -1219,7 +1227,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/instruments":
 		for key := range q {
-			if key != "venue" {
+			if key != "venue" && key != "network" {
 				return false
 			}
 		}
@@ -1227,7 +1235,7 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/candles":
 		for key := range q {
 			switch key {
-			case "venue", "symbol", "interval", "style", "limit", "from", "to", "pool", "mode", "provider", "brickSize", "rangeSize", "reversal", "boxSize", "lineBreakCount", "tickCount", "volumeThreshold":
+			case "venue", "network", "symbol", "interval", "style", "limit", "from", "to", "pool", "mode", "provider", "brickSize", "rangeSize", "reversal", "boxSize", "lineBreakCount", "tickCount", "volumeThreshold":
 			default:
 				return false
 			}
@@ -1249,14 +1257,14 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/orderbook" || r.URL.Path == "/api/v1/market/trades"):
 		for key := range q {
-			if key != "venue" && key != "symbol" && key != "limit" {
+			if key != "venue" && key != "network" && key != "symbol" && key != "limit" {
 				return false
 			}
 		}
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/footprint":
 		for key := range q {
-			if key != "venue" && key != "symbol" && key != "interval" && key != "stepSize" && key != "limit" {
+			if key != "venue" && key != "network" && key != "symbol" && key != "interval" && key != "stepSize" && key != "limit" {
 				return false
 			}
 		}
@@ -1291,7 +1299,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/stream":
 		for key := range q {
-			if key != "venue" && key != "symbol" && key != "interval" && key != "style" && key != "subs" && key != "noSnapshot" {
+			if key != "venue" && key != "network" && key != "symbol" && key != "interval" && key != "style" && key != "subs" && key != "noSnapshot" {
 				return false
 			}
 		}
@@ -1566,9 +1574,9 @@ func allowedQuery(r *http.Request) bool {
 		}
 		return true
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/venues/") &&
-		(strings.HasSuffix(r.URL.Path, "/fills") || strings.HasSuffix(r.URL.Path, "/funding") || strings.HasSuffix(r.URL.Path, "/portfolio")):
+		(strings.HasSuffix(r.URL.Path, "/balance") || strings.HasSuffix(r.URL.Path, "/positions") || strings.HasSuffix(r.URL.Path, "/orders") || strings.HasSuffix(r.URL.Path, "/fills") || strings.HasSuffix(r.URL.Path, "/funding") || strings.HasSuffix(r.URL.Path, "/portfolio") || strings.HasSuffix(r.URL.Path, "/spot-balances") || strings.HasSuffix(r.URL.Path, "/twap/fills")):
 		for key := range q {
-			if key != "limit" {
+			if key != "limit" && key != "vaultAddress" {
 				return false
 			}
 		}

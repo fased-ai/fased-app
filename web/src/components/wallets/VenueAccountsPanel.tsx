@@ -21,15 +21,19 @@ import {
   cancelVenueAccountOrder,
   createVenueAccount,
   deleteVenueAccount,
+  executeHyperliquidApproveAgent,
+  executeHyperliquidUsdClassTransfer,
   fetchVenueAccountBalance,
   fetchVenueAccountFills,
   fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPortfolio,
   fetchVenueAccountPositions,
+  fetchVenueAccountSubAccounts,
   testVenueAccountConnection,
   updateVenueAccountPolicy,
   type CoreRequestOnly,
+  type HyperliquidSubAccountSummary,
   type VenueAccountPublic,
   type VenueOpenOrder,
   type VenuePortfolioPeriod,
@@ -126,6 +130,14 @@ export function VenueAccountsPanel({
   const [notice, setNotice] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [subAccounts, setSubAccounts] = useState<
+    HyperliquidSubAccountSummary[]
+  >([]);
+  const [transferModalAcct, setTransferModalAcct] =
+    useState<VenueAccountPublic | null>(null);
+  const [transferAmount, setTransferAmount] = useState("100");
+  const [transferToPerp, setTransferToPerp] = useState(true);
+  const [transferUseLocalWallet, setTransferUseLocalWallet] = useState(true);
 
   // Per-account live HL analytics cache
   const [detailCache, setDetailCache] = useState<
@@ -539,6 +551,137 @@ export function VenueAccountsPanel({
       );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleSubmitUsdClassTransfer(e: FormEvent) {
+    e.preventDefault();
+    if (!transferModalAcct) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const run = async (stepUpToken?: string) => {
+        const res = await executeHyperliquidUsdClassTransfer(
+          core,
+          transferModalAcct.id,
+          {
+            amount: transferAmount.trim(),
+            toPerp: transferToPerp,
+            useLocalWallet: transferUseLocalWallet,
+          },
+          stepUpToken,
+        );
+        if (res.submitted) {
+          setNotice(
+            `${t("USDC transfer submitted")}: ${res.amount} (${res.toPerp ? "Spot → Perp" : "Perp → Spot"})`,
+          );
+          setTransferModalAcct(null);
+          const ref = await fetchVenueAccountBalance(
+            core,
+            transferModalAcct.id,
+          );
+          onChanged(
+            accounts.map((a) =>
+              a.id === transferModalAcct.id ? ref.account : a,
+            ),
+          );
+        } else if (res.typedData) {
+          const eth = (
+            window as unknown as {
+              ethereum?: {
+                request: (arg: {
+                  method: string;
+                  params?: unknown[];
+                }) => Promise<unknown>;
+              };
+            }
+          ).ethereum;
+          if (!eth || !transferModalAcct.mainAddress) {
+            throw new Error(
+              t("Enable Custody EVM signer or connect a browser wallet"),
+            );
+          }
+          const sigHex = (await eth.request({
+            method: "eth_signTypedData_v4",
+            params: [
+              transferModalAcct.mainAddress,
+              JSON.stringify(res.typedData),
+            ],
+          })) as string;
+          const clean = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
+          const r = `0x${clean.slice(0, 64)}`;
+          const s = `0x${clean.slice(64, 128)}`;
+          let v = Number.parseInt(clean.slice(128, 130), 16);
+          if (v < 27) v += 27;
+          const sub = await executeHyperliquidUsdClassTransfer(
+            core,
+            transferModalAcct.id,
+            {
+              amount: res.amount,
+              toPerp: res.toPerp,
+              nonce: res.nonce,
+              r,
+              s,
+              v,
+            },
+          );
+          if (sub.submitted) {
+            setNotice(`${t("USDC transfer submitted")}: ${sub.amount}`);
+            setTransferModalAcct(null);
+          }
+        }
+      };
+      if (runWithStepUp && transferUseLocalWallet) {
+        await runWithStepUp("hyperliquid-key", "*", run);
+      } else {
+        await run();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Transfer failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApproveAgent(acct: VenueAccountPublic) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const run = async (stepUpToken?: string) => {
+        const res = await executeHyperliquidApproveAgent(
+          core,
+          acct.id,
+          {
+            agentAddress: acct.agentAddress,
+            agentName: acct.name,
+            useLocalWallet: true,
+          },
+          stepUpToken,
+        );
+        if (res.submitted) {
+          setNotice(`${t("Agent approved on Hyperliquid")}: ${res.agentName}`);
+        }
+      };
+      if (runWithStepUp) {
+        await runWithStepUp("hyperliquid-key", "*", run);
+      } else {
+        await run();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Approve Agent failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLoadSubAccounts(acct: VenueAccountPublic) {
+    try {
+      const res = await fetchVenueAccountSubAccounts(core, acct.id);
+      setSubAccounts(res.subaccounts ?? []);
+    } catch {
+      setSubAccounts([]);
     }
   }
 
@@ -1261,12 +1404,64 @@ export function VenueAccountsPanel({
                     <button
                       type="button"
                       className="wt-btn-soft"
+                      data-testid="hl-perp-spot-btn"
+                      onClick={() => setTransferModalAcct(selected)}
+                    >
+                      <ArrowLeftRight size={14} aria-hidden="true" />
+                      <span>{t("Perp ↔ Spot")}</span>
+                    </button>
+                    {selected.agentAddress && (
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        data-testid="hl-approve-agent-btn"
+                        disabled={busy}
+                        onClick={() => void handleApproveAgent(selected)}
+                      >
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        <span>{t("Approve Agent")}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      data-testid="hl-subaccounts-btn"
+                      onClick={() => void handleLoadSubAccounts(selected)}
+                    >
+                      <Layers size={14} aria-hidden="true" />
+                      <span>{t("Subaccounts")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
                       onClick={() => onOpenBridge(selected)}
                     >
                       <ArrowLeftRight size={14} aria-hidden="true" />
                       <span>{t("Fund USDC")}</span>
                     </button>
                   </div>
+                  {subAccounts.length > 0 && (
+                    <div
+                      className="wt-hairline-table"
+                      data-testid="hl-subaccounts-list"
+                    >
+                      {subAccounts.map((sa) => (
+                        <div
+                          className="wt-hairline-row"
+                          key={sa.subAccountUser}
+                        >
+                          <span className="f-mono">
+                            {`${sa.name} · ${shortAddress(sa.subAccountUser, 6, 4)}`}
+                          </span>
+                          <span className="f-mono">
+                            {sa.accountValue
+                              ? formatUsdValue(Number(sa.accountValue) || 0)
+                              : "—"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="wt-tabs-underline wt-whero-tabs" role="tablist">
@@ -1879,6 +2074,57 @@ export function VenueAccountsPanel({
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               <Plus size={14} aria-hidden="true" />
               <span>{t("Connect API wallet")}</span>
+            </button>
+          </form>
+        </Dialog>
+      )}
+
+      {transferModalAcct && (
+        <Dialog
+          title={`${t("Perp ↔ Spot")} · ${transferModalAcct.name}`}
+          onClose={() => setTransferModalAcct(null)}
+        >
+          <form
+            className="wt-form-stack"
+            onSubmit={(e) => void handleSubmitUsdClassTransfer(e)}
+          >
+            <div className="wt-seg" role="group" aria-label={t("Direction")}>
+              <button
+                type="button"
+                aria-pressed={transferToPerp}
+                onClick={() => setTransferToPerp(true)}
+              >
+                {t("To Perp (Spot → Perp)")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={!transferToPerp}
+                onClick={() => setTransferToPerp(false)}
+              >
+                {t("To Spot (Perp → Spot)")}
+              </button>
+            </div>
+            <label className="wt-field">
+              <span>{t("Amount (USDC)")}</span>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                value={transferAmount}
+                onChange={(e) => setTransferAmount(e.target.value)}
+                required
+              />
+            </label>
+            <label className="wt-toggle-row">
+              <span>{t("Sign with Custody EVM wallet")}</span>
+              <input
+                type="checkbox"
+                checked={transferUseLocalWallet}
+                onChange={(e) => setTransferUseLocalWallet(e.target.checked)}
+              />
+            </label>
+            <button type="submit" className="wt-btn-rose" disabled={busy}>
+              <span>{t("Transfer USDC")}</span>
             </button>
           </form>
         </Dialog>

@@ -37,6 +37,8 @@ func (h *FeedHub) endpointsForVenue(venue string) ([]string, bool) {
 	switch venue {
 	case VenueHyperliquid:
 		return []string{"wss://api.hyperliquid.xyz/ws"}, false
+	case VenueHyperliquidTestnet:
+		return []string{"wss://api.hyperliquid-testnet.xyz/ws"}, false
 	case VenueBinance:
 		return []string{
 			"wss://data-stream.binance.vision/stream",
@@ -216,8 +218,8 @@ func (h *FeedHub) dialVenue(ctx context.Context, venue string) (*websocket.Conn,
 
 func newVenueAdapter(venue string, nowFn func() time.Time) wsVenueAdapter {
 	switch venue {
-	case VenueHyperliquid:
-		return &hyperliquidWSAdapter{now: nowFn}
+	case VenueHyperliquid, VenueHyperliquidTestnet:
+		return &hyperliquidWSAdapter{venue: venue, now: nowFn}
 	case VenueBinance:
 		return &binanceWSAdapter{now: nowFn}
 	case VenueBybit:
@@ -383,7 +385,15 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner) error {
 // --- Hyperliquid adapter ---
 
 type hyperliquidWSAdapter struct {
-	now func() time.Time
+	venue string
+	now   func() time.Time
+}
+
+func (a *hyperliquidWSAdapter) effectiveVenue() string {
+	if a.venue == VenueHyperliquidTestnet {
+		return VenueHyperliquidTestnet
+	}
+	return VenueHyperliquid
 }
 
 func (a *hyperliquidWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
@@ -450,7 +460,8 @@ func (a *hyperliquidWSAdapter) handleFrame(raw []byte, emitTrade func(string, Tr
 			if ts <= 0 {
 				ts = a.now().UTC().UnixMilli()
 			}
-			canon := venueQuerySymbol(VenueHyperliquid, r.Coin)
+			v := a.effectiveVenue()
+			canon := venueQuerySymbol(v, r.Coin)
 			emitTrade(canon, TradeTick{
 				ID:    strconv.FormatInt(r.Tid, 10),
 				Time:  ts,
@@ -473,12 +484,13 @@ func (a *hyperliquidWSAdapter) handleFrame(raw []byte, emitTrade func(string, Tr
 		}
 		bids := parseBookLevels(book.Levels[0], true)
 		asks := parseBookLevels(book.Levels[1], false)
-		canon := venueQuerySymbol(VenueHyperliquid, book.Coin)
+		v := a.effectiveVenue()
+		canon := venueQuerySymbol(v, book.Coin)
 		ts := book.Time
 		if ts <= 0 {
 			ts = a.now().UTC().UnixMilli()
 		}
-		emitBook(canon, buildOrderBookSnapshot(VenueHyperliquid, canon, ts, bids, asks, VenueHyperliquid))
+		emitBook(canon, buildOrderBookSnapshot(v, canon, ts, bids, asks, v))
 	}
 }
 

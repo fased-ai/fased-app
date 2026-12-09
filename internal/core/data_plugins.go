@@ -1033,7 +1033,7 @@ func (s *Store) syncWorldIntelSourceState(id string, src worldintel.SourceConfig
 
 func pluginIDsForMarketVenue(venue string) []string {
 	switch strings.ToLower(strings.TrimSpace(venue)) {
-	case marketdata.VenueHyperliquid:
+	case marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet:
 		return []string{"hyperliquid"}
 	case marketdata.VenueBinance:
 		return []string{"binance"}

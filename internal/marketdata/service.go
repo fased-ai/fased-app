@@ -114,8 +114,8 @@ func NewService(cfg Config) (*Service, error) {
 		emitInterval:   cfg.FeedEmitInterval,
 		solanaPollFreq: cfg.SolanaPollInterval,
 		solanaPriceFn:  cfg.SolanaPriceFunc,
-		hlCoinFn: func(hCtx context.Context, sym string) string {
-			return svc.resolveHyperliquidCoin(hCtx, sym)
+		hlCoinFn: func(hCtx context.Context, venue, sym string) string {
+			return svc.resolveHyperliquidCoinForVenue(hCtx, venue, sym)
 		},
 	})
 	// Zero-by-default: only auto-resume recorder if the owner previously enabled it in meta.sqlite.
@@ -238,18 +238,25 @@ func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]In
 	}
 
 	var all []Instrument
-	if wantVenue == "" || wantVenue == VenueHyperliquid {
-		if hlItems, err := s.listHyperliquidInstruments(ctx); err == nil && len(hlItems) > 0 {
+	if wantVenue == "" || wantVenue == VenueHyperliquid || wantVenue == VenueHyperliquidTestnet {
+		hlVenue := VenueHyperliquid
+		if wantVenue == VenueHyperliquidTestnet {
+			hlVenue = VenueHyperliquidTestnet
+		}
+		if hlItems, err := s.listHyperliquidInstrumentsForVenue(ctx, hlVenue); err == nil && len(hlItems) > 0 {
 			all = append(all, hlItems...)
 		} else {
 			for _, inst := range defaultInstrumentsCatalog(nowSec) {
 				if inst.Venue == VenueHyperliquid {
+					if hlVenue == VenueHyperliquidTestnet {
+						inst.Venue = VenueHyperliquidTestnet
+					}
 					all = append(all, inst)
 				}
 			}
 		}
 	}
-	if wantVenue != VenueHyperliquid {
+	if wantVenue != VenueHyperliquid && wantVenue != VenueHyperliquidTestnet {
 		for _, inst := range defaultInstrumentsCatalog(nowSec) {
 			if inst.Venue != VenueHyperliquid {
 				all = append(all, inst)
@@ -747,8 +754,8 @@ func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (Can
 	}
 
 	fetchSym := sym
-	if v == VenueHyperliquid && !s.fixtureMode {
-		fetchSym = s.resolveHyperliquidCoin(ctx, sym)
+	if (v == VenueHyperliquid || v == VenueHyperliquidTestnet) && !s.fixtureMode {
+		fetchSym = s.resolveHyperliquidCoinForVenue(ctx, v, sym)
 	}
 
 	var base []Candle
@@ -954,8 +961,8 @@ func (s *Service) GetOrderBook(ctx context.Context, venue, symbol string, limit 
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		fetchSym := sym
-		if v == VenueHyperliquid {
-			fetchSym = s.resolveHyperliquidCoin(fetchCtx, sym)
+		if v == VenueHyperliquid || v == VenueHyperliquidTestnet {
+			fetchSym = s.resolveHyperliquidCoinForVenue(fetchCtx, v, sym)
 		}
 		book, fetchErr := s.client.fetchOrderBook(fetchCtx, v, fetchSym, limit, nowMs)
 		if fetchErr != nil {
@@ -1008,8 +1015,8 @@ func (s *Service) GetTrades(ctx context.Context, venue, symbol string, limit int
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		fetchSym := sym
-		if v == VenueHyperliquid {
-			fetchSym = s.resolveHyperliquidCoin(fetchCtx, sym)
+		if v == VenueHyperliquid || v == VenueHyperliquidTestnet {
+			fetchSym = s.resolveHyperliquidCoinForVenue(fetchCtx, v, sym)
 		}
 		trades, fetchErr := s.client.fetchTrades(fetchCtx, v, fetchSym, limit)
 		if fetchErr != nil {
@@ -1353,8 +1360,8 @@ func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequ
 	if err != nil {
 		return CustomFeedSummary{}, err
 	}
-	if targetVenue == VenueHyperliquid {
-		sym = s.resolveHyperliquidCoin(ctx, sym)
+	if targetVenue == VenueHyperliquid || targetVenue == VenueHyperliquidTestnet {
+		sym = s.resolveHyperliquidCoinForVenue(ctx, targetVenue, sym)
 	} else if targetVenue != VenueCustom && targetVenue != VenueSolana {
 		sym = venueQuerySymbol(targetVenue, sym)
 	}
@@ -1475,8 +1482,8 @@ func (s *Service) BackfillCandles(ctx context.Context, req BackfillRequest) (Bac
 			continue
 		}
 		fetchSym := sym
-		if v == VenueHyperliquid && !s.fixtureMode {
-			fetchSym = s.resolveHyperliquidCoin(ctx, sym)
+		if (v == VenueHyperliquid || v == VenueHyperliquidTestnet) && !s.fixtureMode {
+			fetchSym = s.resolveHyperliquidCoinForVenue(ctx, v, sym)
 		}
 		for _, rawIv := range ivs {
 			iv, ivErr := NormalizeInterval(rawIv)

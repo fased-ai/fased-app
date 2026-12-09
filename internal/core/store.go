@@ -137,6 +137,10 @@ type Store struct {
 	walletSummaryCache            map[string]walletBalanceCacheEntry
 	hlPreparedMu                  sync.Mutex
 	hlPrepared                    map[string]*hlPreparedAction
+	hlUserStreamsMu               sync.Mutex
+	hlUserStreams                 map[string]*hlUserStreamRunner
+	hlLevSyncMu                   sync.Mutex
+	hlLevSynced                   map[string]hlLevSyncState
 }
 
 func (s *Store) trackMiningExecution() func() {
@@ -336,6 +340,7 @@ func (s *Store) Close() error {
 	if wi != nil {
 		wiErr = wi.Close()
 	}
+	s.closeHLUserStreams()
 	s.automationMu.Lock()
 	auto := s.automationSvc
 	tg := s.telegramSvc

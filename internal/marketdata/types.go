@@ -13,20 +13,21 @@ import (
 )
 
 const (
-	VenueHyperliquid = "hyperliquid"
-	VenueBinance     = "binance"
-	VenueBybit       = "bybit"
-	VenueOKX         = "okx"
-	VenueKraken      = "kraken"
-	VenueCoinbase    = "coinbase"
-	VenueBitstamp    = "bitstamp"
-	VenueGemini      = "gemini"
-	VenueDeribit     = "deribit"
-	VenueSolana      = "solana"
-	VenueAlpaca      = "alpaca"
-	VenueFRED        = "fred"
-	VenueSEC         = "sec"
-	VenueCustom      = "custom"
+	VenueHyperliquid        = "hyperliquid"
+	VenueHyperliquidTestnet = "hyperliquid_testnet"
+	VenueBinance            = "binance"
+	VenueBybit              = "bybit"
+	VenueOKX                = "okx"
+	VenueKraken             = "kraken"
+	VenueCoinbase           = "coinbase"
+	VenueBitstamp           = "bitstamp"
+	VenueGemini             = "gemini"
+	VenueDeribit            = "deribit"
+	VenueSolana             = "solana"
+	VenueAlpaca             = "alpaca"
+	VenueFRED               = "fred"
+	VenueSEC                = "sec"
+	VenueCustom             = "custom"
 )
 
 const (
@@ -92,20 +93,21 @@ var (
 	}
 
 	validVenues = map[string]bool{
-		VenueHyperliquid: true,
-		VenueBinance:     true,
-		VenueBybit:       true,
-		VenueOKX:         true,
-		VenueKraken:      true,
-		VenueCoinbase:    true,
-		VenueBitstamp:    true,
-		VenueGemini:      true,
-		VenueDeribit:     true,
-		VenueSolana:      true,
-		VenueAlpaca:      true,
-		VenueFRED:        true,
-		VenueSEC:         true,
-		VenueCustom:      true,
+		VenueHyperliquid:        true,
+		VenueHyperliquidTestnet: true,
+		VenueBinance:            true,
+		VenueBybit:              true,
+		VenueOKX:                true,
+		VenueKraken:             true,
+		VenueCoinbase:           true,
+		VenueBitstamp:           true,
+		VenueGemini:             true,
+		VenueDeribit:            true,
+		VenueSolana:             true,
+		VenueAlpaca:             true,
+		VenueFRED:               true,
+		VenueSEC:                true,
+		VenueCustom:             true,
 	}
 
 	symbolPattern   = regexp.MustCompile(`^@?[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$`)
@@ -139,7 +141,6 @@ type Instrument struct {
 	Dex             string  `json:"dex,omitempty"`
 	Category        string  `json:"category,omitempty"`
 	IsHip3          bool    `json:"isHip3,omitempty"`
-	IsOutcome       bool    `json:"isOutcome,omitempty"`
 	Strict          bool    `json:"strict,omitempty"`
 	Funding8hRate   float64 `json:"funding8hRate,omitempty"`
 	UpdatedAt       int64   `json:"updatedAt"`

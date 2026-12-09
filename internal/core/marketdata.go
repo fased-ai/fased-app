@@ -18,6 +18,14 @@ import (
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
+func effectiveMarketVenue(venue, network string) string {
+	v := strings.ToLower(strings.TrimSpace(venue))
+	if v == marketdata.VenueHyperliquid && strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		return marketdata.VenueHyperliquidTestnet
+	}
+	return venue
+}
+
 func (s *Store) loadedMarketDataService() *marketdata.Service {
 	if s == nil {
 		return nil
@@ -166,7 +174,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		venueFilter := q.Get("venue")
+		venueFilter := effectiveMarketVenue(q.Get("venue"), q.Get("network"))
 		if venueFilter != "" && !h.store.isMarketVenueEnabled(venueFilter) {
 			writeJSON(w, 200, map[string]any{"instruments": []marketdata.Instrument{}, "count": 0, "disabled": true})
 			return
@@ -192,7 +200,8 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.store.isMarketVenueEnabled(q.Get("venue")) {
+		venueParam := effectiveMarketVenue(q.Get("venue"), q.Get("network"))
+		if !h.store.isMarketVenueEnabled(venueParam) {
 			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
@@ -258,7 +267,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		series, err := svc.GetCandlesWithOptions(ctx, marketdata.CandleQuery{
-			Venue:    q.Get("venue"),
+			Venue:    venueParam,
 			Symbol:   q.Get("symbol"),
 			Interval: q.Get("interval"),
 			Options: marketdata.TransformOptions{
@@ -289,7 +298,8 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.store.isMarketVenueEnabled(q.Get("venue")) {
+		venueParam := effectiveMarketVenue(q.Get("venue"), q.Get("network"))
+		if !h.store.isMarketVenueEnabled(venueParam) {
 			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
@@ -298,7 +308,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		book, err := svc.GetOrderBook(ctx, q.Get("venue"), q.Get("symbol"), limit)
+		book, err := svc.GetOrderBook(ctx, venueParam, q.Get("symbol"), limit)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -310,7 +320,8 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.store.isMarketVenueEnabled(q.Get("venue")) {
+		venueParam := effectiveMarketVenue(q.Get("venue"), q.Get("network"))
+		if !h.store.isMarketVenueEnabled(venueParam) {
 			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
@@ -319,13 +330,13 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 400, err.Error())
 			return
 		}
-		trades, err := svc.GetTrades(ctx, q.Get("venue"), q.Get("symbol"), limit)
+		trades, err := svc.GetTrades(ctx, venueParam, q.Get("symbol"), limit)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
 		writeJSON(w, 200, map[string]any{
-			"venue":  strings.ToLower(strings.TrimSpace(q.Get("venue"))),
+			"venue":  strings.ToLower(strings.TrimSpace(venueParam)),
 			"symbol": strings.TrimSpace(q.Get("symbol")),
 			"trades": trades,
 			"count":  len(trades),
@@ -336,7 +347,8 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		if !h.store.isMarketVenueEnabled(q.Get("venue")) {
+		venueParam := effectiveMarketVenue(q.Get("venue"), q.Get("network"))
+		if !h.store.isMarketVenueEnabled(venueParam) {
 			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
@@ -359,7 +371,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 				tickMult = m
 			}
 		}
-		fp, err := svc.GetFootprintWithTickMult(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit)
+		fp, err := svc.GetFootprintWithTickMult(ctx, venueParam, q.Get("symbol"), q.Get("interval"), stepSize, tickMult, limit)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1054,7 +1066,8 @@ func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request
 	defer releaseStream()
 
 	q := r.URL.Query()
-	venue := strings.ToLower(strings.TrimSpace(q.Get("venue")))
+	reqNetwork := strings.TrimSpace(q.Get("network"))
+	venue := strings.ToLower(strings.TrimSpace(effectiveMarketVenue(q.Get("venue"), reqNetwork)))
 	symbol := strings.TrimSpace(q.Get("symbol"))
 	interval := strings.ToLower(strings.TrimSpace(q.Get("interval")))
 	style := strings.ToLower(strings.TrimSpace(q.Get("style")))
@@ -1065,6 +1078,9 @@ func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
+	}
+	for i := range filters {
+		filters[i].Venue = effectiveMarketVenue(filters[i].Venue, reqNetwork)
 	}
 	if len(filters) == 0 {
 		if venue != "" {
@@ -1128,10 +1144,11 @@ func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request
 	wantStandard := make(map[string]bool)
 	styleKeyFor := func(v, s, iv string) string {
 		up := strings.ToUpper(strings.TrimSpace(s))
-		if strings.EqualFold(strings.TrimSpace(v), marketdata.VenueHyperliquid) && strings.HasSuffix(up, "-PERP") {
+		lv := strings.ToLower(strings.TrimSpace(v))
+		if (lv == marketdata.VenueHyperliquid || lv == marketdata.VenueHyperliquidTestnet) && strings.HasSuffix(up, "-PERP") {
 			up = strings.TrimSuffix(up, "-PERP")
 		}
-		return strings.ToLower(strings.TrimSpace(v)) + "|" + up + "|" + strings.ToLower(strings.TrimSpace(iv))
+		return lv + "|" + up + "|" + strings.ToLower(strings.TrimSpace(iv))
 	}
 	for _, f := range filters {
 		if f.Venue != "" && !h.store.isMarketVenueEnabled(f.Venue) {

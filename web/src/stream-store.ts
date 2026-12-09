@@ -484,14 +484,22 @@ export class FasedStreamClient {
       if (kind === "liquidation" || kind === "composite") {
         if (parts.length < 2 || !parts[1]) continue;
         sub = `${kind}:${parts[1]}`;
+      } else if (kind === "hl_user") {
+        continue;
       } else {
         if (parts.length < 3) continue;
-        if (kind === "candle") {
-          sub = `${parts[1]}:${parts[2]}:${parts[3] ?? "1h"}:${parts[4] ?? "standard"}`;
+        if (kind === "candle" && parts.length >= 4) {
+          const hasStyle =
+            parts.length >= 5 &&
+            VALID_CANDLE_STYLES.has(parts[parts.length - 1]);
+          const ivIdx = hasStyle ? parts.length - 2 : parts.length - 1;
+          const sym = parts.slice(2, ivIdx).join(":");
+          sub = `${parts[1]}:${sym}:${parts[ivIdx] ?? "1h"}:${hasStyle ? parts[parts.length - 1] : "standard"}`;
         } else if (kind === "orderbook" || kind === "trade") {
-          sub = `${parts[1]}:${parts[2]}`;
-        } else if (kind === "footprint") {
-          sub = `${parts[1]}:${parts[2]}:${parts[3] ?? "1h"}`;
+          sub = `${parts[1]}:${parts.slice(2).join(":")}`;
+        } else if (kind === "footprint" && parts.length >= 4) {
+          const sym = parts.slice(2, parts.length - 1).join(":");
+          sub = `${parts[1]}:${sym}:${parts[parts.length - 1] ?? "1h"}`;
         }
       }
       if (sub && !seen.has(sub)) {
@@ -753,6 +761,28 @@ export class FasedStreamClient {
   }
 }
 
+const VALID_CANDLE_STYLES = new Set([
+  "standard",
+  "heikin_ashi",
+  "renko",
+  "footprint",
+  "range",
+  "kagi",
+  "point_figure",
+  "three_line_break",
+  "tick",
+  "volume",
+]);
+
+export function buildHyperliquidUserTopic(
+  accountId: string,
+  vaultAddress?: string,
+): string {
+  const id = accountId.trim();
+  const vault = (vaultAddress ?? "").trim();
+  return vault ? `hl_user:${id}:${vault}` : `hl_user:${id}`;
+}
+
 function normalizeSSESymbol(sym: string): string {
   const up = sym.trim().toUpperCase();
   return up.endsWith("-PERP") ? up.slice(0, -5) : up;
@@ -771,16 +801,43 @@ function matchesTopicFromMarketSSE(
   }
   if (parts.length < 3) return false;
   if (parts[1] !== ev.venue) return false;
-  if (normalizeSSESymbol(parts[2]) !== normalizeSSESymbol(ev.symbol ?? "")) {
-    return false;
+  if (parts[0] === "candle" && parts.length >= 4) {
+    const hasStyle =
+      parts.length >= 5 && VALID_CANDLE_STYLES.has(parts[parts.length - 1]);
+    const ivIdx = hasStyle ? parts.length - 2 : parts.length - 1;
+    const sym = parts.slice(2, ivIdx).join(":");
+    if (normalizeSSESymbol(sym) !== normalizeSSESymbol(ev.symbol ?? "")) {
+      return false;
+    }
+    if (parts[ivIdx] && ev.interval && parts[ivIdx] !== ev.interval) {
+      return false;
+    }
+    if (
+      hasStyle &&
+      parts[parts.length - 1] &&
+      ev.style &&
+      parts[parts.length - 1] !== ev.style
+    ) {
+      return false;
+    }
+    return true;
   }
-  if (parts[0] === "candle") {
-    if (parts[3] && ev.interval && parts[3] !== ev.interval) return false;
-    if (parts[4] && ev.style && parts[4] !== ev.style) return false;
-  } else if (parts[0] === "footprint") {
-    if (parts[3] && ev.interval && parts[3] !== ev.interval) return false;
+  if (parts[0] === "footprint" && parts.length >= 4) {
+    const sym = parts.slice(2, parts.length - 1).join(":");
+    if (normalizeSSESymbol(sym) !== normalizeSSESymbol(ev.symbol ?? "")) {
+      return false;
+    }
+    if (
+      parts[parts.length - 1] &&
+      ev.interval &&
+      parts[parts.length - 1] !== ev.interval
+    ) {
+      return false;
+    }
+    return true;
   }
-  return true;
+  const sym = parts.slice(2).join(":");
+  return normalizeSSESymbol(sym) === normalizeSSESymbol(ev.symbol ?? "");
 }
 
 export function useStreamStatus(client: FasedStreamClient): StreamStatus {

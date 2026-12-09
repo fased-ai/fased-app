@@ -1134,6 +1134,161 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			return
 		}
 		writeSockJSON(w, http.StatusOK, out)
+	case "sign-batch-order":
+		var req struct {
+			Intent venuecrypto.HyperliquidBatchOrderIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy           `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		var openNotional uint64
+		for _, leg := range req.Intent.Orders {
+			if n, nErr := venuecrypto.ComputeNotionalMicroUSD(leg.LimitPrice, leg.Size); nErr == nil && !leg.ReduceOnly {
+				openNotional += n
+			}
+		}
+		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, openNotional)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if needStepUp {
+			digest := HyperliquidBatchOrderProofDigest(accountID, req.Intent, req.Policy)
+			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
+				return
+			}
+		}
+		out, err := s.svc.SignHyperliquidBatchOrder(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-batch-modify":
+		var req struct {
+			Intent venuecrypto.HyperliquidBatchModifyIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy            `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		var maxNotional uint64
+		for _, mod := range req.Intent.Modifies {
+			if n, nErr := venuecrypto.ComputeNotionalMicroUSD(mod.Order.LimitPrice, mod.Order.Size); nErr == nil && n > maxNotional {
+				maxNotional = n
+			}
+		}
+		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, maxNotional)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if needStepUp {
+			digest := HyperliquidBatchModifyProofDigest(accountID, req.Intent, req.Policy)
+			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
+				return
+			}
+		}
+		out, err := s.svc.SignHyperliquidBatchModify(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-batch-cancel":
+		var req struct {
+			Intent venuecrypto.HyperliquidBatchCancelIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy            `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		out, err := s.svc.SignHyperliquidBatchCancel(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-isolated-margin":
+		var req struct {
+			Intent venuecrypto.HyperliquidUpdateIsolatedMarginIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy                     `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		isoDigest := HyperliquidIsolatedMarginProofDigest(accountID, req.Intent, req.Policy)
+		if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, isoDigest) {
+			return
+		}
+		out, err := s.svc.SignHyperliquidUpdateIsolatedMargin(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-twap-order":
+		var req struct {
+			Intent venuecrypto.HyperliquidTwapOrderIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy          `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		notional, _ := venuecrypto.ComputeNotionalMicroUSD(req.Intent.ReferenceMarkPrice, req.Intent.Size)
+		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, notional)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if needStepUp {
+			digest := HyperliquidTwapOrderProofDigest(accountID, req.Intent, req.Policy)
+			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
+				return
+			}
+		}
+		out, err := s.svc.SignHyperliquidTwapOrder(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-twap-cancel":
+		var req struct {
+			Intent venuecrypto.HyperliquidTwapCancelIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy           `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		out, err := s.svc.SignHyperliquidTwapCancel(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-schedule-cancel":
+		var req struct {
+			Intent venuecrypto.HyperliquidScheduleCancelIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy               `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		out, err := s.svc.SignHyperliquidScheduleCancel(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

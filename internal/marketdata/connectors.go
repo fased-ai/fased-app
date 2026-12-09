@@ -83,8 +83,8 @@ func normalizeCoinBase(symbol string) string {
 func venueQuerySymbol(venue, symbol string) string {
 	s := strings.TrimSpace(symbol)
 	switch venue {
-	case VenueHyperliquid:
-		if strings.HasPrefix(s, "@") || strings.Contains(s, "/") || strings.HasPrefix(s, "#") {
+	case VenueHyperliquid, VenueHyperliquidTestnet:
+		if strings.HasPrefix(s, "@") || strings.Contains(s, "/") {
 			return s
 		}
 		if colon := strings.IndexByte(s, ':'); colon > 0 {
@@ -192,7 +192,11 @@ func ParseHyperliquidBook(raw []byte, venue, symbol string) (OrderBookSnapshot, 
 	}
 	bids := parseBookLevels(resp.Levels[0], true)
 	asks := parseBookLevels(resp.Levels[1], false)
-	return buildOrderBookSnapshot(venue, symbol, resp.Time, bids, asks, VenueHyperliquid), nil
+	source := venue
+	if source == "" {
+		source = VenueHyperliquid
+	}
+	return buildOrderBookSnapshot(venue, symbol, resp.Time, bids, asks, source), nil
 }
 
 func parseBookLevels(raw []struct {
@@ -734,7 +738,7 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 	}
 	qSym := venueQuerySymbol(venue, symbol)
 	switch venue {
-	case VenueHyperliquid:
+	case VenueHyperliquid, VenueHyperliquidTestnet:
 		if interval == "10s" {
 			return nil, errors.New("hyperliquid REST candleSnapshot does not support 10s interval")
 		}
@@ -759,7 +763,7 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 		if err != nil {
 			return nil, err
 		}
-		raw, err := c.postJSON(ctx, "https://api.hyperliquid.xyz/info", body)
+		raw, err := c.postJSON(ctx, hlInfoURLForVenue(venue), body)
 		if err != nil {
 			return nil, err
 		}
@@ -980,12 +984,12 @@ func (c *upstreamClient) fetchOrderBook(ctx context.Context, venue, symbol strin
 	}
 	qSym := venueQuerySymbol(venue, symbol)
 	switch venue {
-	case VenueHyperliquid:
+	case VenueHyperliquid, VenueHyperliquidTestnet:
 		body, err := json.Marshal(map[string]any{"type": "l2Book", "coin": qSym})
 		if err != nil {
 			return OrderBookSnapshot{}, err
 		}
-		raw, err := c.postJSON(ctx, "https://api.hyperliquid.xyz/info", body)
+		raw, err := c.postJSON(ctx, hlInfoURLForVenue(venue), body)
 		if err != nil {
 			return OrderBookSnapshot{}, err
 		}
@@ -1036,12 +1040,12 @@ func (c *upstreamClient) fetchTrades(ctx context.Context, venue, symbol string, 
 	}
 	qSym := venueQuerySymbol(venue, symbol)
 	switch venue {
-	case VenueHyperliquid:
+	case VenueHyperliquid, VenueHyperliquidTestnet:
 		body, err := json.Marshal(map[string]any{"type": "recentTrades", "coin": qSym})
 		if err != nil {
 			return nil, err
 		}
-		raw, err := c.postJSON(ctx, "https://api.hyperliquid.xyz/info", body)
+		raw, err := c.postJSON(ctx, hlInfoURLForVenue(venue), body)
 		if err != nil {
 			return nil, err
 		}
