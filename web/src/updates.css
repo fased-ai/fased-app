@@ -104,3 +104,18 @@
   color: var(--muted);
   font-size: 0.78rem;
 }
+.wt .update-schedule-disclosure .actions button[aria-pressed="false"] {
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+}
+.wt .update-schedule-disclosure .actions button[aria-pressed="true"] {
+  background: var(--shell-primary);
+  color: var(--shell-primary-text);
+  font-weight: 600;
+}
+.wt
+  .update-schedule-disclosure
+  .actions
+  button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--shell-primary-hover);
+}

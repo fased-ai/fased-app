@@ -58,8 +58,15 @@ describe("readDesktopReleaseCheck", () => {
       "https://github.com/fased-ai/fased-app/releases/download/v0.7.1/fased-app-0.1.37-macos-arm64.dmg";
     canonical.assets[1].url =
       "https://github.com/fased-ai/fased-app/releases/download/v0.7.1/SHA256SUMS.txt";
-    const parsed = readDesktopReleaseCheck(canonical);
+    const parsed = readDesktopReleaseCheck({
+      ...canonical,
+      manifestVerified: true,
+    });
     expect(parsed.releaseTag).toBe("v0.7.1");
+    expect(parsed.manifestVerified).toBe(true);
+    expect(() =>
+      readDesktopReleaseCheck({ ...canonical, manifestVerified: "yes" }),
+    ).toThrow();
   });
 
   it("rejects non-GitHub URLs, mismatched tags, and bad digests", () => {

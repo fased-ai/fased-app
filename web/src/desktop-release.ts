@@ -15,6 +15,7 @@ export type DesktopReleaseCheckView = {
   releaseUrl: string;
   updateAvailable: boolean;
   signed: boolean;
+  manifestVerified?: boolean;
   platform: string;
   arch: string;
   assets: DesktopReleaseAssetView[];
@@ -40,6 +41,8 @@ export function readDesktopReleaseCheck(
     !v.releaseUrl.startsWith(tagPrefix) ||
     typeof v.updateAvailable !== "boolean" ||
     typeof v.signed !== "boolean" ||
+    (v.manifestVerified !== undefined &&
+      typeof v.manifestVerified !== "boolean") ||
     typeof v.platform !== "string" ||
     typeof v.arch !== "string" ||
     !Array.isArray(v.assets) ||

@@ -436,7 +436,7 @@ func TestUserSystemdUpdaterUnitsGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing user updater timer unit: %v", err)
 	}
-	if !strings.Contains(string(timerRaw), "OnUnitActiveSec=6h") {
+	if !strings.Contains(string(timerRaw), "OnUnitActiveSec=1h") {
 		t.Fatalf("unexpected user updater timer unit:\n%s", string(timerRaw))
 	}
 }

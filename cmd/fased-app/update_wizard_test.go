@@ -330,4 +330,28 @@ func TestHardenedSecurityBoundedReadsTriggerUnlinkAndMiningWait(t *testing.T) {
 	if info, err := os.Lstat(statusOut); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 update-status.json, err=%v info=%v", err, info)
 	}
+
+	// 5. externalAutoCheckRecentlyChecked prevents redundant hourly GitHub calls within 5h45m of up_to_date.
+	now := time.Now().UTC()
+	writeExternalUpdateStatus(statusOut, core.SelfUpdateStatusView{
+		CanApply:       true,
+		Phase:          "up_to_date",
+		CurrentVersion: "0.7.6",
+		LastCheckedAt:  now.Add(-2 * time.Hour).UnixMilli(),
+	})
+	if !externalAutoCheckRecentlyChecked(statusOut, now) {
+		t.Fatal("expected recent up_to_date status (2h ago) to skip redundant check")
+	}
+	if externalAutoCheckRecentlyChecked(statusOut, now.Add(4*time.Hour)) {
+		t.Fatal("expected 6h-old up_to_date status to allow fresh check")
+	}
+	writeExternalUpdateStatus(statusOut, core.SelfUpdateStatusView{
+		CanApply:       true,
+		Phase:          "error",
+		CurrentVersion: "0.7.6",
+		LastCheckedAt:  now.Add(-1 * time.Hour).UnixMilli(),
+	})
+	if externalAutoCheckRecentlyChecked(statusOut, now) {
+		t.Fatal("expected error status not to suppress next retry")
+	}
 }

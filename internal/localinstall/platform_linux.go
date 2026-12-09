@@ -185,7 +185,7 @@ func linuxUpdaterPathUnit(m Manifest) string {
 }
 
 func linuxUpdaterTimerUnit() string {
-	return "[Unit]\nDescription=Periodic Fased App Self-Update Check\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=6h\nRandomizedDelaySec=10min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+	return "[Unit]\nDescription=Periodic Fased App Self-Update Check\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=1h\nRandomizedDelaySec=5min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
 }
 
 func ensureUserUpdaterUnits(m Manifest) {

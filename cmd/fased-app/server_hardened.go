@@ -572,13 +572,62 @@ Description=Periodic Fased Self-Update Check
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=6h
-RandomizedDelaySec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
 Persistent=true
 
 [Install]
 WantedBy=timers.target
 `
+}
+
+func ensureHardenedUpdaterUnits(ctx context.Context, cfg serverConfig) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 || !cfg.Hardened {
+		return
+	}
+	serviceDir := "/etc/systemd/system"
+	if strings.TrimSpace(cfg.UnitPath) != "" {
+		serviceDir = filepath.Dir(cfg.UnitPath)
+	}
+	appData := strings.TrimSpace(cfg.DataDir)
+	if appData == "" {
+		appData = hardenedDefaultAppDataDir
+	}
+	binPath := strings.TrimSpace(cfg.BinaryPath)
+	if binPath == "" {
+		binPath = "/usr/local/bin/fased-app"
+	}
+	unitSpec := hardenedUnitSpec{
+		Transport:     cfg.Transport,
+		Listen:        cfg.Listen,
+		AppDataDir:    appData,
+		SignerDataDir: cfg.SignerDataDir,
+		PublicOrigin:  cfg.PublicOrigin,
+		BinaryPath:    binPath,
+		CredDir:       cfg.CredDir,
+	}
+	units := []struct {
+		name string
+		body string
+	}{
+		{hardenedUpdaterServiceUnit, buildHardenedUpdaterServiceUnit(unitSpec)},
+		{hardenedUpdaterPathUnit, buildHardenedUpdaterPathUnit(unitSpec)},
+		{hardenedUpdaterTimerUnit, buildHardenedUpdaterTimerUnit()},
+	}
+	changed := false
+	for _, u := range units {
+		p := filepath.Join(serviceDir, u.name)
+		if cur, err := os.ReadFile(p); err == nil && string(cur) == u.body {
+			continue
+		}
+		if err := os.WriteFile(p, []byte(u.body), 0644); err == nil {
+			changed = true
+		}
+	}
+	if changed {
+		_ = serverSystemctlSystem(ctx, "daemon-reload")
+		_ = serverSystemctlSystem(ctx, "enable", "--now", hardenedUpdaterPathUnit, hardenedUpdaterTimerUnit)
+	}
 }
 
 func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDataDir, binPath, credDir, manager string) (serverInitPlan, error) {

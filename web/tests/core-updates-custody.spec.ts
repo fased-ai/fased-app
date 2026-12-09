@@ -46,7 +46,7 @@ test("Updates keeps manual and automatic preferences without activating releases
   const panel = page.getByRole("region", { name: "Updates", exact: true });
   await expect(panel.getByLabel("Update mode")).toHaveValue("automatic");
   await expect(
-    panel.getByRole("button", { name: "Check desktop release", exact: true }),
+    panel.getByRole("button", { name: "Check for updates", exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel("Pinned sequence", { exact: true })).toHaveCount(
     0,
@@ -77,7 +77,9 @@ test("Updates keeps manual and automatic preferences without activating releases
   const v = await privateCLI(["updates", "status"]);
   expect(v.readOnly).toBe(true);
   expect(v.walletSigner).toBe(false);
-  expect(v.state).toBe("not-configured");
+  expect(v.state).toBe("observed");
+  expect(v.signer?.state).toBe("available");
+  expect(v.signer?.locked).toBe(false);
   expect(v.core?.phase).toBe("idle");
   await stop();
   await start();
@@ -145,12 +147,16 @@ test("Updates checks read-only desktop release manifest when controller is unava
 
   await page.goto(url + "/#settings/updates");
   const panel = page.getByRole("region", { name: "Updates", exact: true });
+  await expect(panel).toContainText("v0.1.37");
   await panel
-    .getByRole("button", { name: "Check desktop release", exact: true })
+    .getByRole("button", { name: "Check for updates", exact: true })
     .click();
 
   await expect(panel).toContainText("v0.1.37");
   await expect(panel).toContainText("Update available");
+  await expect(
+    panel.getByRole("button", { name: "Update now", exact: true }),
+  ).toBeDisabled();
   await expect(panel).toContainText("Unsigned");
   await expect(
     panel.getByRole("link", {

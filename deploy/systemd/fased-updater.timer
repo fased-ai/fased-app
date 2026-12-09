@@ -3,8 +3,8 @@ Description=Periodic Fased Self-Update Check
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=6h
-RandomizedDelaySec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
 Persistent=true
 
 [Install]

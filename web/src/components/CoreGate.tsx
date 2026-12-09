@@ -1082,6 +1082,7 @@ export function CoreGate({ children }: { children: ReactNode }) {
           </form>
         )}
         {native &&
+          core.connection?.location !== "remote" &&
           core.mode !== "loading" &&
           !minimalLocalGate &&
           !autoEnteringLocal &&
