@@ -151,6 +151,7 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 	server.Store.startTasksEngine(serverCtx)
 	if !fixture {
 		server.Store.startWENMiningSelfKeeper(serverCtx)
+		server.Store.resumeMarketRecorderIfEnabled()
 	}
 	failed = false
 	return server, nil

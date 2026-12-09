@@ -42,8 +42,10 @@ func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string,
 	if err != nil {
 		return OrderbookHeatmap{}, err
 	}
-	if limit <= 0 || limit > 240 {
+	if limit <= 0 {
 		limit = 96
+	} else if limit > 240 {
+		limit = 240
 	}
 	nowSec := s.now().UTC().Unix()
 	if toSec <= 0 {
@@ -423,11 +425,13 @@ func (s *Service) ComputeTPOProfile(ctx context.Context, venue, symbol, interval
 	}, nil
 }
 
-// GetLiquidations returns recorded forced liquidations or deterministic fixture cascade prints.
+// GetLiquidations returns live/recorded forced liquidations or deterministic fixture cascade prints.
 func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
 	base := NormalizeBaseAsset(rawBase)
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
 		limit = 100
+	} else if limit > 500 {
+		limit = 500
 	}
 	v := ""
 	if strings.TrimSpace(venue) != "" {
@@ -437,9 +441,37 @@ func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fr
 		}
 		v = normV
 	}
-	items, err := s.store.QueryRecordedLiquidations(ctx, v, base, fromMs, toMs, limit)
-	if err == nil && len(items) > 0 {
-		return items, nil
+	var recorded []LiquidationEvent
+	if s.store != nil {
+		recorded, _ = s.store.QueryRecordedLiquidations(ctx, v, base, fromMs, toMs, limit)
+	}
+	var live []LiquidationEvent
+	if s.cache != nil {
+		live = s.cache.GetLiquidations(base, v, fromMs, toMs, limit)
+	}
+	if len(recorded) > 0 || len(live) > 0 {
+		seen := make(map[string]bool, len(recorded)+len(live))
+		merged := make([]LiquidationEvent, 0, len(recorded)+len(live))
+		add := func(list []LiquidationEvent) {
+			for _, ev := range list {
+				key := ev.ID
+				if key == "" {
+					key = fmt.Sprintf("%s:%s:%d:%s:%.6f:%.6f", ev.Venue, ev.Symbol, ev.Time, ev.Side, ev.Price, ev.Size)
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				merged = append(merged, ev)
+			}
+		}
+		add(recorded)
+		add(live)
+		sort.Slice(merged, func(i, j int) bool { return merged[i].Time < merged[j].Time })
+		if len(merged) > limit {
+			merged = merged[len(merged)-limit:]
+		}
+		return merged, nil
 	}
 	if s.fixtureMode {
 		return buildFixtureLiquidations(base, v, s.now().UTC().Unix(), limit), nil

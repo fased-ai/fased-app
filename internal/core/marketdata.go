@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,6 +128,20 @@ func (s *Store) marketDataService() (*marketdata.Service, error) {
 	s.marketData = svc
 	s.notifyReactiveBus()
 	return svc, nil
+}
+
+// resumeMarketRecorderIfEnabled wakes marketDataService on Core startup ONLY when
+// an existing <dir>/marketdata/meta.sqlite indicates prior marketdata state, so
+// zero-by-default Rec 24/7 auto-resumes after restarts without overhead on fresh installs.
+func (s *Store) resumeMarketRecorderIfEnabled() {
+	if s == nil || strings.TrimSpace(s.dir) == "" {
+		return
+	}
+	metaPath := filepath.Join(s.dir, "marketdata", "meta.sqlite")
+	if _, err := os.Stat(metaPath); err != nil {
+		return
+	}
+	_, _ = s.marketDataService()
 }
 
 func queryPositiveInt(raw string, def, maxVal int) (int, error) {
@@ -1236,6 +1252,14 @@ func (h *HTTPHandler) marketDataStreamSSE(w http.ResponseWriter, r *http.Request
 	var releaseFeeds []func()
 	acquired := make(map[string]bool, len(filters))
 	for _, f := range filters {
+		if f.Type == "liquidation" && f.Symbol != "" {
+			key := "liq:" + strings.ToUpper(f.Symbol)
+			if !acquired[key] {
+				acquired[key] = true
+				releaseFeeds = append(releaseFeeds, svc.AcquireLiquidations(f.Symbol))
+			}
+			continue
+		}
 		if f.Venue == "" || f.Symbol == "" || !h.store.isMarketVenueEnabled(f.Venue) {
 			continue
 		}

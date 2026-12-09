@@ -457,16 +457,93 @@ func ParseBinanceKlines(raw []byte) ([]Candle, error) {
 
 // ParseBinanceDepth parses Binance REST /api/v3/depth snapshots.
 func ParseBinanceDepth(raw []byte, venue, symbol string, nowMs int64) (OrderBookSnapshot, error) {
+	snap, _, err := ParseBinanceDepthWithSeq(raw, venue, symbol, nowMs)
+	return snap, err
+}
+
+// ParseBinanceDepthWithSeq parses Binance REST Spot/Futures depth snapshots and returns lastUpdateId.
+func ParseBinanceDepthWithSeq(raw []byte, venue, symbol string, nowMs int64) (OrderBookSnapshot, int64, error) {
 	var resp struct {
-		Bids [][]string `json:"bids"`
-		Asks [][]string `json:"asks"`
+		LastUpdateID int64      `json:"lastUpdateId"`
+		Bids         [][]string `json:"bids"`
+		Asks         [][]string `json:"asks"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return OrderBookSnapshot{}, fmt.Errorf("decode binance depth: %w", err)
+		return OrderBookSnapshot{}, 0, fmt.Errorf("decode binance depth: %w", err)
 	}
 	bids := parseStringPairs(resp.Bids, true)
 	asks := parseStringPairs(resp.Asks, false)
-	return buildOrderBookSnapshot(venue, symbol, nowMs, bids, asks, VenueBinance), nil
+	return buildOrderBookSnapshot(venue, symbol, nowMs, bids, asks, VenueBinance), resp.LastUpdateID, nil
+}
+
+// ParseKrakenOrderBook parses Kraken public /0/public/Depth payloads.
+func ParseKrakenOrderBook(raw []byte, venue, symbol string, nowMs int64) (OrderBookSnapshot, error) {
+	var env struct {
+		Error  []string `json:"error"`
+		Result map[string]struct {
+			Bids [][]any `json:"bids"`
+			Asks [][]any `json:"asks"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return OrderBookSnapshot{}, fmt.Errorf("decode kraken depth: %w", err)
+	}
+	if len(env.Error) > 0 {
+		return OrderBookSnapshot{}, fmt.Errorf("kraken depth error: %s", env.Error[0])
+	}
+	parseKrakenSide := func(rows [][]any, desc bool) []OrderBookLevel {
+		out := make([]OrderBookLevel, 0, len(rows))
+		for _, r := range rows {
+			if len(r) < 2 {
+				continue
+			}
+			pxStr, _ := r[0].(string)
+			szStr, _ := r[1].(string)
+			px, okP := parseFloatStrict(pxStr)
+			sz, okS := parseFloatStrict(szStr)
+			if !okP || !okS || px <= 0 || sz <= 0 {
+				continue
+			}
+			out = append(out, OrderBookLevel{Price: px, Size: sz})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if desc {
+				return out[i].Price > out[j].Price
+			}
+			return out[i].Price < out[j].Price
+		})
+		var run float64
+		for i := range out {
+			run += out[i].Size
+			out[i].Total = run
+		}
+		return out
+	}
+	for _, book := range env.Result {
+		return buildOrderBookSnapshot(venue, symbol, nowMs, parseKrakenSide(book.Bids, true), parseKrakenSide(book.Asks, false), VenueKraken), nil
+	}
+	return OrderBookSnapshot{}, errors.New("kraken empty depth response")
+}
+
+func (c *upstreamClient) fetchBinanceDepthSnapshot(ctx context.Context, symbol string, limit int, futures bool, nowMs int64) (OrderBookSnapshot, int64, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	qSym := venueQuerySymbol(VenueBinance, symbol)
+	if futures {
+		u := fmt.Sprintf("https://fapi.binance.com/fapi/v1/depth?symbol=%s&limit=%d", url.QueryEscape(qSym), limit)
+		raw, err := c.get(ctx, u)
+		if err != nil {
+			return OrderBookSnapshot{}, 0, err
+		}
+		return ParseBinanceDepthWithSeq(raw, VenueBinance, symbol, nowMs)
+	}
+	u := fmt.Sprintf("/api/v3/depth?symbol=%s&limit=%d", url.QueryEscape(qSym), limit)
+	raw, err := c.getBinance(ctx, u)
+	if err != nil {
+		return OrderBookSnapshot{}, 0, err
+	}
+	return ParseBinanceDepthWithSeq(raw, VenueBinance, symbol, nowMs)
 }
 
 func parseStringPairs(pairs [][]string, descending bool) []OrderBookLevel {
@@ -1029,6 +1106,13 @@ func (c *upstreamClient) fetchOrderBook(ctx context.Context, venue, symbol strin
 			return OrderBookSnapshot{}, err
 		}
 		return ParseDeribitOrderBook(raw, venue, symbol, nowMs)
+	case VenueKraken:
+		u := fmt.Sprintf("https://api.kraken.com/0/public/Depth?pair=%s&count=%d", url.QueryEscape(qSym), minInt(limit, 50))
+		raw, err := c.get(ctx, u)
+		if err != nil {
+			return OrderBookSnapshot{}, err
+		}
+		return ParseKrakenOrderBook(raw, venue, symbol, nowMs)
 	default:
 		return OrderBookSnapshot{}, fmt.Errorf("orderbook not supported on venue %q", venue)
 	}

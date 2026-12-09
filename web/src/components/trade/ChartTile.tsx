@@ -91,6 +91,7 @@ import {
   matchCrossVenueHyperliquidInstrument,
   matchInstrumentSymbol,
   mergeCandlesAscending,
+  RECORDER_STATUS_CHANGED_EVENT,
   scaleCandleByFactor,
   updateRecorderConfig,
   venueDisplayName,
@@ -1326,7 +1327,22 @@ export function ChartTile({
       unsub = streamClient.subscribe(`liquidation:${baseAsset}`, (msg) => {
         const ev = msg.payload as LiquidationEvent | undefined;
         if (!ev || typeof ev.price !== "number") return;
-        setLiquidations((prev) => [...prev.slice(-79), ev]);
+        const evKey =
+          ev.id ||
+          `${ev.venue}|${ev.symbol}|${ev.side}|${ev.time}|${ev.price}|${ev.size}`;
+        setLiquidations((prev) => {
+          if (
+            prev.some((row) => {
+              const rowKey =
+                row.id ||
+                `${row.venue}|${row.symbol}|${row.side}|${row.time}|${row.price}|${row.size}`;
+              return rowKey === evKey;
+            })
+          ) {
+            return prev;
+          }
+          return [...prev.slice(-79), ev];
+        });
       });
     }
     return () => {
@@ -1340,6 +1356,7 @@ export function ChartTile({
     streamClient,
     showLiquidations,
     isFootprint,
+    effectiveActive,
     baseAsset,
   ]);
 
@@ -1418,17 +1435,41 @@ export function ChartTile({
         if (mounted) setRecorder(st);
       })
       .catch(() => {});
+    const onRecorderChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<RecorderStatus | undefined>).detail;
+      if (detail) {
+        if (mounted) setRecorder(detail);
+        return;
+      }
+      fetchRecorderStatus(core)
+        .then((st) => {
+          if (mounted) setRecorder(st);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener(RECORDER_STATUS_CHANGED_EVENT, onRecorderChanged);
     return () => {
       mounted = false;
+      window.removeEventListener(
+        RECORDER_STATUS_CHANGED_EVENT,
+        onRecorderChanged,
+      );
     };
   }, [core.mode, core.request, tile.venue, tile.symbol]);
 
+  const matchRecordedTarget = (
+    s: { venue: string; symbol: string },
+    targetVenue: string,
+    targetSymbol: string,
+  ) =>
+    s.venue.trim().toLowerCase() === targetVenue.trim().toLowerCase() &&
+    (s.symbol.trim().toLowerCase() === targetSymbol.trim().toLowerCase() ||
+      baseAssetFromSymbol(s.symbol) === baseAsset);
+
   const isTileRecorded = Boolean(
     recorder?.config.enabled &&
-    recorder.config.symbols.some(
-      (s) =>
-        s.venue.toLowerCase() === tile.venue.trim().toLowerCase() &&
-        s.symbol.toLowerCase() === tile.symbol.trim().toLowerCase(),
+    recorder.config.symbols.some((s) =>
+      matchRecordedTarget(s, tile.venue, tile.symbol),
     ),
   );
 
@@ -1441,18 +1482,8 @@ export function ChartTile({
       const sym = tile.symbol.trim();
       const existing = current.config.symbols;
       const nextSymbols = isTileRecorded
-        ? existing.filter(
-            (s) =>
-              !(
-                s.venue.toLowerCase() === v &&
-                s.symbol.toLowerCase() === sym.toLowerCase()
-              ),
-          )
-        : existing.some(
-              (s) =>
-                s.venue.toLowerCase() === v &&
-                s.symbol.toLowerCase() === sym.toLowerCase(),
-            )
+        ? existing.filter((s) => !matchRecordedTarget(s, v, sym))
+        : existing.some((s) => matchRecordedTarget(s, v, sym))
           ? existing
           : [...existing, { venue: v, symbol: sym, base: baseAsset }];
       const updated = await updateRecorderConfig(core, {
@@ -1508,6 +1539,7 @@ export function ChartTile({
     showCompositePane,
     showOiFundingPane,
     isFootprint,
+    effectiveActive,
     baseAsset,
   ]);
 

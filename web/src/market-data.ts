@@ -784,6 +784,7 @@ export const DOM_SUPPORTED_VENUES = new Set([
   "okx",
   "coinbase",
   "deribit",
+  "kraken",
 ]);
 export const TAPE_SUPPORTED_VENUES = new Set([
   "hyperliquid",
@@ -2402,6 +2403,17 @@ export async function fetchRecorderStatus(
   return recorderStatusInflight;
 }
 
+export const RECORDER_STATUS_CHANGED_EVENT = "fased:recorder-status-changed";
+
+export function notifyRecorderStatusChanged(status?: RecorderStatus): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<RecorderStatus | undefined>(RECORDER_STATUS_CHANGED_EVENT, {
+      detail: status,
+    }),
+  );
+}
+
 export async function updateRecorderConfig(
   client: MarketRequestClient,
   cfg: RecorderConfig,
@@ -2415,6 +2427,7 @@ export async function updateRecorderConfig(
     value: res,
     expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
   };
+  notifyRecorderStatusChanged(res);
   return res;
 }
 
@@ -2431,6 +2444,7 @@ export async function pruneRecorder(
       value: res.status,
       expiresAt: Date.now() + RECORDER_STATUS_TTL_MS,
     };
+    notifyRecorderStatusChanged(res.status);
   }
   return res;
 }

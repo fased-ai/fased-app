@@ -10,6 +10,7 @@ import (
 
 const (
 	maxRingTrades = 4096
+	maxRingLiqs   = 500
 )
 
 type symbolBuffer struct {
@@ -25,11 +26,13 @@ type symbolBuffer struct {
 }
 
 // FeedCache stores sharded per-symbol ring buffers for live trades, L2 books,
-// and real-time rolled OHLCV bars in memory for sub-millisecond reads.
+// liquidations, and real-time rolled OHLCV bars in memory for sub-millisecond reads.
 type FeedCache struct {
-	mu     sync.RWMutex
-	shards map[string]*symbolBuffer
-	now    func() time.Time
+	mu         sync.RWMutex
+	shards     map[string]*symbolBuffer
+	liqsMu     sync.RWMutex
+	liqsByBase map[string][]LiquidationEvent
+	now        func() time.Time
 }
 
 func newFeedCache(nowFn func() time.Time) *FeedCache {
@@ -37,8 +40,9 @@ func newFeedCache(nowFn func() time.Time) *FeedCache {
 		nowFn = time.Now
 	}
 	return &FeedCache{
-		shards: make(map[string]*symbolBuffer),
-		now:    nowFn,
+		shards:     make(map[string]*symbolBuffer),
+		liqsByBase: make(map[string][]LiquidationEvent),
+		now:        nowFn,
 	}
 }
 
@@ -422,4 +426,71 @@ func (fc *FeedCache) GetCandles(venue, symbol, interval string, limit int) ([]Ca
 	out := make([]Candle, len(bars)-start)
 	copy(out, bars[start:])
 	return out, sb.candlesUpdatedMs[interval], true
+}
+
+// AppendLiquidation stores a live forced liquidation print in the per-base ring buffer.
+func (fc *FeedCache) AppendLiquidation(ev LiquidationEvent) {
+	if fc == nil || !isFinitePositive(ev.Price) || !isFinitePositive(ev.Size) {
+		return
+	}
+	base := NormalizeBaseAsset(firstNonEmptyStr(ev.Base, ev.Symbol))
+	ev.Base = base
+	if ev.NotionalUSD <= 0 {
+		ev.NotionalUSD = ev.Price * ev.Size
+	}
+	fc.liqsMu.Lock()
+	defer fc.liqsMu.Unlock()
+	if fc.liqsByBase == nil {
+		fc.liqsByBase = make(map[string][]LiquidationEvent)
+	}
+	list := fc.liqsByBase[base]
+	start := max(0, len(list)-64)
+	for i := len(list) - 1; i >= start; i-- {
+		prev := list[i]
+		if ev.ID != "" && prev.ID == ev.ID {
+			return
+		}
+		if ev.ID == "" && prev.Time == ev.Time && prev.Venue == ev.Venue && prev.Side == ev.Side && prev.Price == ev.Price && prev.Size == ev.Size {
+			return
+		}
+	}
+	list = append(list, ev)
+	if len(list) > maxRingLiqs {
+		list = list[len(list)-maxRingLiqs:]
+	}
+	fc.liqsByBase[base] = list
+}
+
+// GetLiquidations returns matching live liquidations ordered chronologically, capped to limit.
+func (fc *FeedCache) GetLiquidations(base, venue string, fromMs, toMs int64, limit int) []LiquidationEvent {
+	if fc == nil {
+		return nil
+	}
+	normBase := NormalizeBaseAsset(base)
+	normVenue := strings.ToLower(strings.TrimSpace(venue))
+	fc.liqsMu.RLock()
+	list := fc.liqsByBase[normBase]
+	if len(list) == 0 {
+		fc.liqsMu.RUnlock()
+		return nil
+	}
+	out := make([]LiquidationEvent, 0, min(len(list), max(limit, 16)))
+	for _, ev := range list {
+		if normVenue != "" && !strings.EqualFold(ev.Venue, normVenue) {
+			continue
+		}
+		if fromMs > 0 && ev.Time < fromMs {
+			continue
+		}
+		if toMs > 0 && ev.Time > toMs {
+			continue
+		}
+		out = append(out, ev)
+	}
+	fc.liqsMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
 }

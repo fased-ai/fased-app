@@ -149,6 +149,7 @@ type RecorderStatus struct {
 	TotalLiquidations int64          `json:"totalLiquidations"`
 	LastFlushAt       int64          `json:"lastFlushAt,omitempty"`
 	LastPruneAt       int64          `json:"lastPruneAt,omitempty"`
+	LastError         string         `json:"lastError,omitempty"`
 	Config            RecorderConfig `json:"config"`
 }
 
