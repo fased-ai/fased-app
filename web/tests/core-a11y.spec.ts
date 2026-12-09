@@ -74,6 +74,9 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
       `[${theme}] Settings General modal violations:\n${JSON.stringify(modalReport.violations, null, 2)}`,
     ).toEqual([]);
 
+    const initialBox = await settingsDialog.boundingBox();
+    expect(initialBox).not.toBeNull();
+
     for (const tabName of [
       "Agents",
       "Data & APIs",
@@ -88,18 +91,25 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
       });
       await tabBtn.click();
       await expect(tabBtn).toHaveAttribute("aria-current", "page");
+      const pane = settingsDialog.locator(".settings-modal-pane");
+      await expect(pane).toBeVisible();
+      await expect(pane.getByText(/^Loading…?$/)).toHaveCount(0);
       await expect(
-        settingsDialog.locator(".settings-modal-pane"),
-      ).toBeVisible();
-      await expect(
-        settingsDialog.locator(".settings-modal-pane").getByText(/^Loading…?$/),
-      ).toHaveCount(0);
-      await expect(
-        settingsDialog
-          .locator(".settings-modal-pane")
+        pane
           .locator("h2, h3, button, input, select, dl, form, details")
           .first(),
       ).toBeVisible();
+      const box = await settingsDialog.boundingBox();
+      expect(box).not.toBeNull();
+      expect(Math.abs(box!.y - initialBox!.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box!.height - initialBox!.height)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box!.width - initialBox!.width)).toBeLessThanOrEqual(1);
+      expect(await settingsDialog.evaluate((el) => el.scrollTop)).toBe(0);
+      expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
+      // Scroll the pane down, then verify switching to the next tab resets cleanly.
+      await pane.evaluate((el) => {
+        el.scrollTop = 120;
+      });
       const tabReport = await auditPageAccessibility(page, {
         checkContrast: true,
       });

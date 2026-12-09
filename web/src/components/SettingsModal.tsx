@@ -1,5 +1,5 @@
 import "./settings-modal.css";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   clearModelManifestV2,
   getMCPDiscovery,
@@ -129,6 +129,7 @@ export function SettingsModal() {
   const [activeTab, setActiveTab] = useState<SettingsTab>(
     settingsModalTab ?? "general",
   );
+  const paneRef = useRef<HTMLDivElement>(null);
   const [mcp, setMcp] = useState<MCPDiscovery | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
   const [connectAgentOpen, setConnectAgentOpen] = useState(false);
@@ -145,6 +146,12 @@ export function SettingsModal() {
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState("");
   const [pwSaved, setPwSaved] = useState(false);
+
+  useEffect(() => {
+    if (paneRef.current) {
+      paneRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!settingsModalTab) return;
@@ -219,11 +226,8 @@ export function SettingsModal() {
           </nav>
         </aside>
 
-        <div className="settings-modal-pane">
-          <Suspense
-            key={activeTab}
-            fallback={<p role="status">{t("Loading")}</p>}
-          >
+        <div ref={paneRef} className="settings-modal-pane">
+          <Suspense fallback={<p role="status">{t("Loading")}</p>}>
             {activeTab === "general" && (
               <>
                 <div className="settings-modal-card">

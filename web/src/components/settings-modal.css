@@ -3,13 +3,25 @@
 :root.wt dialog.dialog.settings-modal {
   width: min(1060px, calc(100vw - 24px));
   max-width: min(1060px, calc(100vw - 24px));
-  max-height: min(88dvh, 800px);
+  height: min(760px, 88dvh);
+  max-height: min(760px, 88dvh);
+  overflow: hidden;
+}
+:root.wt dialog.dialog.wide.settings-modal[open],
+:root.wt dialog.dialog.settings-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+:root.wt dialog.dialog.settings-modal > .dialog-heading {
+  flex: 0 0 auto;
+  position: static;
 }
 .wt .settings-modal-layout {
   display: grid;
   grid-template-columns: 204px minmax(0, 1fr);
   min-height: 0;
-  flex: 1;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 .wt .settings-modal-nav {
   display: flex;
@@ -19,7 +31,9 @@
   background: var(--wt-surface);
   border-right: 0;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .wt .settings-modal-nav::-webkit-scrollbar {
   width: 7px;
@@ -74,10 +88,13 @@
   padding: 16px 20px 20px;
   background: var(--wt-bg);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   display: grid;
   gap: 14px;
   align-content: start;
   min-width: 0;
+  min-height: 0;
 }
 .wt .settings-modal-pane::-webkit-scrollbar {
   width: 7px;
@@ -965,6 +982,11 @@
   .wt .cloud-key-form {
     grid-template-columns: minmax(0, 1fr);
   }
+  :root.wt dialog.dialog.wide.settings-modal,
+  :root.wt dialog.dialog.settings-modal {
+    height: min(92dvh, 800px);
+    max-height: min(92dvh, 800px);
+  }
   .wt .settings-modal-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -973,6 +995,7 @@
     border-right: 0;
     border-bottom: 1px solid var(--wt-border);
     padding: 8px 10px;
+    overflow-y: visible;
   }
   .wt .settings-modal-tabs {
     flex-direction: row;
