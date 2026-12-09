@@ -331,6 +331,45 @@ func extractComputeUnitLimit(groups ...[]onchain.Instruction) uint32 {
 	return defaultSwapComputeCU
 }
 
+func buildFixtureJupiterSwapInstruction(ownerPubkey, inMint, outMint, inProg, outProg string, inAmt, outAmt uint64, slippageBps uint16, feeSched onchain.SolanaFeeSchedule) (onchain.Instruction, error) {
+	srcATA, err := onchain.TokenAccountForProgram(ownerPubkey, inMint, inProg)
+	if err != nil {
+		return onchain.Instruction{}, err
+	}
+	dstATA, err := onchain.TokenAccountForProgram(ownerPubkey, outMint, outProg)
+	if err != nil {
+		return onchain.Instruction{}, err
+	}
+	feeAcct := onchain.Jupiter
+	if feeSched.FeeBps > 0 && strings.TrimSpace(feeSched.FeeAccount) != "" {
+		feeAcct = feeSched.FeeAccount
+	}
+	data := make([]byte, 39)
+	copy(data[:8], []byte{187, 100, 250, 204, 49, 196, 175, 20}) // routeV2
+	binary.LittleEndian.PutUint64(data[8:16], inAmt)
+	binary.LittleEndian.PutUint64(data[16:24], outAmt)
+	binary.LittleEndian.PutUint16(data[24:26], slippageBps)
+	binary.LittleEndian.PutUint16(data[26:28], feeSched.FeeBps)
+	binary.LittleEndian.PutUint16(data[28:30], 0)
+	binary.LittleEndian.PutUint32(data[30:34], 1)
+	return onchain.Instruction{
+		ProgramID: onchain.Jupiter,
+		Accounts: []onchain.Meta{
+			{Pubkey: ownerPubkey, IsSigner: true, IsWritable: true},
+			{Pubkey: srcATA, IsWritable: true},
+			{Pubkey: dstATA, IsWritable: true},
+			{Pubkey: inMint},
+			{Pubkey: outMint},
+			{Pubkey: inProg},
+			{Pubkey: outProg},
+			{Pubkey: feeAcct, IsWritable: true},
+			{Pubkey: onchain.EventAuthority},
+			{Pubkey: onchain.Jupiter},
+		},
+		Data: base64.StdEncoding.EncodeToString(data),
+	}, nil
+}
+
 func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8, metaMap map[string]soltokens.TokenMeta) (string, uint8, soltokens.TokenMeta, bool) {
 	var tm soltokens.TokenMeta
 	knownDec := overrideDec > 0
@@ -427,6 +466,7 @@ func (s *Store) tryJupiterV2Build(
 	slippage uint32,
 	wrapSOL bool,
 	dynamicSlippage bool,
+	prioFeeLamports uint64,
 	feeSched onchain.SolanaFeeSchedule,
 ) (*jupV2BuildResp, bool, error) {
 	if apiKey == "" {
@@ -444,6 +484,9 @@ func (s *Store) tryJupiterV2Build(
 	}
 	if dynamicSlippage {
 		params.Set("dynamicSlippage", "true")
+	}
+	if prioFeeLamports > 0 {
+		params.Set("prioritizationFeeLamports", strconv.FormatUint(prioFeeLamports, 10))
 	}
 	if feeSched.Enabled && feeSched.FeeBps > 0 && feeSched.FeeAccount != "" {
 		params.Set("platformFeeBps", strconv.Itoa(int(feeSched.FeeBps)))
@@ -654,9 +697,17 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			Output:           strconv.FormatUint(outAmtRaw, 10),
 			MinimumOutput:    strconv.FormatUint(minOutRaw, 10),
 			SlippageBPS:      uint16(slippage),
+			PlatformFeeBPS:   feeSched.FeeBps,
+			FeeOwner:         feeSched.FeeOwner,
+			FeeAccount:       feeSched.FeeAccount,
 			ComputeUnits:     defaultSwapComputeCU,
 			MaxFeeLamports:   50_000,
 			WrapAndUnwrapSol: inMint == onchain.SOL || outMint == onchain.SOL,
+		}
+		if req.PrepareReview {
+			if ix, fErr := buildFixtureJupiterSwapInstruction(w.PublicKey, inMint, outMint, inProg, outProg, amountRaw, outAmtRaw, uint16(slippage), feeSched); fErr == nil {
+				quoteObj.Instructions = []onchain.Instruction{ix}
+			}
 		}
 	} else {
 		if qDec, qErr := s.CheckServiceQuota(ctx, "jupiter"); qErr == nil && !qDec.Allowed {
@@ -668,7 +719,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 
 		// Prefer Jupiter Swap API v2 (/swap/v2/build) when API key is configured,
 		// with clean automatic fallback to /swap/v1/quote + /swap/v1/swap-instructions.
-		v2Build, usedV2, _ := s.tryJupiterV2Build(ctx, client, apiKey, w.PublicKey, inMint, outMint, inAmtStr, slippage, wrapSOL, req.DynamicSlippage, feeSched)
+		v2Build, usedV2, _ := s.tryJupiterV2Build(ctx, client, apiKey, w.PublicKey, inMint, outMint, inAmtStr, slippage, wrapSOL, req.DynamicSlippage, prioFeeLamports, feeSched)
 		if usedV2 && v2Build != nil {
 			swapEngine = "jupiter-v2"
 			var pErr error

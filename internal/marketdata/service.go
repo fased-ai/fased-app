@@ -1345,6 +1345,11 @@ func (s *Service) ListCustomFeeds(ctx context.Context) ([]CustomFeedSummary, err
 	return s.store.ListCustomFeeds(ctx)
 }
 
+// DeleteCustomFeed deletes an imported OHLCV feed summary and any cached candles.
+func (s *Service) DeleteCustomFeed(ctx context.Context, venue, symbol, interval string) error {
+	return s.store.DeleteCustomFeed(ctx, venue, symbol, interval)
+}
+
 // IngestCustomCandles parses CSV, JSON, or NDJSON OHLCV candles, stores them under the requested
 // venue (defaulting to "custom"), and publishes a candle event on the bus for reactive charts.
 func (s *Service) IngestCustomCandles(ctx context.Context, req IngestCandlesRequest) (CustomFeedSummary, error) {

@@ -6,6 +6,7 @@ import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import {
   BookOpen,
+  Database,
   Download,
   Globe2,
   Layers,
@@ -98,7 +99,8 @@ function sectionFromRoute(route: string): WalletSection {
 export function WalletsWorkspace() {
   const { t } = useUI();
   const core = useCore();
-  const { agents, navigate, pushNotification, route } = useWorkspace();
+  const { agents, navigate, openSettingsModal, pushNotification, route } =
+    useWorkspace();
   const [walletSection, setWalletSection] = useState<WalletSection>(() =>
     sectionFromRoute(route),
   );
@@ -766,20 +768,33 @@ export function WalletsWorkspace() {
               )
             )}
             {(walletSection === "solana" || walletSection === "evm") && (
-              <button
-                type="button"
-                className="f-icon-btn"
-                disabled={busy}
-                data-tooltip={t("Default RPC")}
-                aria-label={t("Default RPC")}
-                onClick={() =>
-                  walletSection === "evm"
-                    ? setEvmDefaultRpcOpen(true)
-                    : setGlobalRpcOpen(true)
-                }
-              >
-                <Globe2 size={14} aria-hidden="true" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  disabled={busy}
+                  data-tooltip={t("Data & APIs")}
+                  aria-label={t("Data & APIs")}
+                  data-testid="wallets-data-apis-btn"
+                  onClick={() => openSettingsModal("data", "solana")}
+                >
+                  <Database size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="f-icon-btn"
+                  disabled={busy}
+                  data-tooltip={t("Default RPC")}
+                  aria-label={t("Default RPC")}
+                  onClick={() =>
+                    walletSection === "evm"
+                      ? setEvmDefaultRpcOpen(true)
+                      : setGlobalRpcOpen(true)
+                  }
+                >
+                  <Globe2 size={14} aria-hidden="true" />
+                </button>
+              </>
             )}
             {walletSection === "solana" && (
               <button

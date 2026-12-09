@@ -454,7 +454,7 @@ type BatchBurnCloseInput struct {
 // PrepareReviewRequest builds and validates a transaction against wallet policy.
 type PrepareReviewRequest struct {
 	WalletID               string                `json:"walletId"`
-	Operation              string                `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | solana.batchNativeTransfer | solana.closeTokenAccount | solana.batchCloseTokenAccount | solana.burnAndCloseTokenAccount | jupiter.swap | jupiter.triggerV1 | trade.order
+	Operation              string                `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | solana.batchNativeTransfer | solana.closeTokenAccount | solana.batchCloseTokenAccount | solana.burnAndCloseTokenAccount | jupiter.swap | jupiter.triggerV1 | jupiter.recurringV1 | trade.order
 	Destination            string                `json:"destination"` // recipient Base58 or @wallet:<id>
 	Mint                   string                `json:"mint,omitempty"`
 	OutputMint             string                `json:"outputMint,omitempty"`
@@ -889,9 +889,9 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 	if rev.IsBotOrAuto || strings.TrimSpace(actor) != "owner" {
 		return false
 	}
-	// Bridge deposits, Jupiter Trigger V1, and externally-supplied raw DeFi transactions
+	// Bridge deposits, Jupiter Trigger V1, Jupiter Recurring, and externally-supplied raw DeFi transactions
 	// ALWAYS require explicit interactive owner password/passkey step-up.
-	if rev.AllowBridgeDeposit || rev.Operation == "jupiter.triggerV1" || rev.HasExternalRawTx {
+	if rev.AllowBridgeDeposit || rev.Operation == "jupiter.triggerV1" || rev.Operation == "jupiter.recurringV1" || rev.HasExternalRawTx {
 		return false
 	}
 	if !w.Policy.AutoConfirmManual {

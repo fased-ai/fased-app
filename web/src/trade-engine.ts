@@ -512,7 +512,8 @@ export type SolanaTriggerKind =
   | "ejector"
   | "whale_copy";
 
-export type SolanaTriggerEngine = "local_sovereign" | "onchain_jupiter_v1";
+export type SolanaTriggerEngine =
+  "local_sovereign" | "onchain_jupiter_v1" | "onchain_jupiter_recurring";
 
 export interface TriggerRung {
   targetPriceUsd?: number;
@@ -549,10 +550,15 @@ export interface SolanaTrigger {
   trackSymbol?: string;
   amountHuman: string;
   slippageBps: number;
+  dynamicSlippage?: boolean;
   mevProtectMode?: "standard" | "jito_turbo" | "helius_sender" | string;
+  mevTipLamports?: number;
+  maxPriorityFeeLamports?: number;
   direction?: "below" | "above" | string;
   targetMode?: "price_usd" | "market_cap_usd" | string;
   targetPriceUsd?: number;
+  minPriceUsd?: number;
+  maxPriceUsd?: number;
   targetMarketCapUsd?: number;
   trailBps?: number;
   peakPriceUsd?: number;
@@ -605,10 +611,15 @@ export interface CreateSolanaTriggerRequest {
   trackMint?: string;
   amountHuman: string;
   slippageBps?: number;
+  dynamicSlippage?: boolean;
   mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+  mevTipLamports?: number;
+  maxPriorityFeeLamports?: number;
   direction?: "below" | "above";
   targetMode?: "price_usd" | "market_cap_usd";
   targetPriceUsd?: number;
+  minPriceUsd?: number;
+  maxPriceUsd?: number;
   targetMarketCapUsd?: number;
   trailBps?: number;
   peakPriceUsd?: number;

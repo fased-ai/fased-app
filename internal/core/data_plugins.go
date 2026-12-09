@@ -148,6 +148,11 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "birdeye", Name: "Birdeye Solana OHLCV", Category: PluginCatExchanges, Kind: "solana_ohlcv", Endpoint: "https://public-api.birdeye.so", SupportsFeed: true, BuiltIn: true},
 		{ID: "coingecko_pro", Name: "CoinGecko Pro On-Chain", Category: PluginCatExchanges, Kind: "solana_ohlcv", Endpoint: "https://pro-api.coingecko.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "mobula", Name: "Mobula Solana Data", Category: PluginCatExchanges, Kind: "solana_ohlcv", Endpoint: "https://api.mobula.io", SupportsFeed: true, BuiltIn: true},
+		{ID: "rugcheck", Name: "RugCheck Solana Audit", Category: PluginCatExchanges, Kind: "solana_security", Endpoint: "https://api.rugcheck.xyz", SupportsFeed: true, BuiltIn: true},
+		{ID: "goplus", Name: "GoPlus Token Security (BYOK)", Category: PluginCatExchanges, Kind: "solana_security", Endpoint: "https://api.gopluslabs.io", SupportsFeed: true, BuiltIn: true},
+		{ID: "finnhub", Name: "Finnhub Macro & News (BYOK)", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://finnhub.io", SupportsFeed: true, BuiltIn: true},
+		{ID: "tradingeconomics", Name: "TradingEconomics Calendar (BYOK)", Category: PluginCatNews, Kind: "macro_calendar", Endpoint: "https://api.tradingeconomics.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "cryptopanic", Name: "CryptoPanic Feed (BYOK)", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://cryptopanic.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "alpaca", Name: "Alpaca Markets", Category: PluginCatExchanges, Endpoint: "https://data.alpaca.markets", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: true, AllowLocalhost: true, BuiltIn: true},
 		{ID: "fred", Name: "FRED Macro Series", Category: PluginCatExchanges, Endpoint: "https://fred.stlouisfed.org", SupportsFeed: true, BuiltIn: true},
@@ -1344,7 +1349,50 @@ func (s *Store) TestDataPlugin(ctx context.Context, id string) (DataPluginView, 
 								"Authorization": apiKey,
 							}
 						}
+					case "goplus":
+						if host == "api.gopluslabs.io" {
+							if pathEmpty {
+								parsed.Path = "/api/v1/solana/token_security"
+								parsed.RawQuery = "contract_addresses=So11111111111111111111111111111111111111112"
+								ep = parsed.String()
+							}
+							extraHeaders = map[string]string{
+								"Authorization": apiKey,
+							}
+						}
+					case "finnhub":
+						if host == "finnhub.io" {
+							if pathEmpty {
+								parsed.Path = "/api/v1/calendar/economic"
+								ep = parsed.String()
+							}
+							extraHeaders = map[string]string{
+								"X-Finnhub-Token": apiKey,
+							}
+						}
+					case "tradingeconomics":
+						if host == "api.tradingeconomics.com" {
+							if pathEmpty {
+								parsed.Path = "/calendar"
+								parsed.RawQuery = "c=" + url.QueryEscape(apiKey)
+								ep = parsed.String()
+							}
+						}
+					case "cryptopanic":
+						if host == "cryptopanic.com" {
+							if pathEmpty {
+								parsed.Path = "/api/v1/posts/"
+								parsed.RawQuery = "auth_token=" + url.QueryEscape(apiKey) + "&public=true"
+								ep = parsed.String()
+							}
+						}
 					}
+				}
+			}
+			if rec.ID == "rugcheck" {
+				if parsed, pErr := url.Parse(ep); pErr == nil && strings.EqualFold(parsed.Hostname(), "api.rugcheck.xyz") && (parsed.Path == "" || parsed.Path == "/") {
+					parsed.Path = "/v1/tokens/So11111111111111111111111111111111111111112/report/summary"
+					ep = parsed.String()
 				}
 			}
 			req, reqErr = http.NewRequestWithContext(probeCtx, http.MethodGet, ep, nil)

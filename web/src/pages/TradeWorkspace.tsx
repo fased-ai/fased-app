@@ -15,12 +15,15 @@ import {
   cancelHyperliquidOrdersBatch,
   cancelVenueAccountOrder,
   closeHyperliquidPosition,
+  executeBatchSolanaSwap,
   executeNativeWalletReview,
+  fetchSolanaTokenAudit,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPositions,
   fetchVenueAccountSpotBalances,
   fetchVenueAccountSubAccounts,
   fetchWalletBalance,
+  fetchWalletSolanaPnL,
   listVenueAccounts,
   listWallets,
   lookupSolanaTokenMeta,
@@ -33,16 +36,20 @@ import {
   submitHyperliquidTwapOrder,
   updateHyperliquidIsolatedMargin,
   updateHyperliquidLeverage,
+  type BatchSwapRequest,
+  type BatchSwapResponse,
   type HyperliquidSpotBalance,
   type HyperliquidSubAccountSummary,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
+  type SolanaTokenSecurityAudit,
   type SolanaWallet,
   type VenueAccountPublic,
   type VenueOpenOrder,
   type VenuePosition,
   type WalletBalanceResult,
+  type WalletSolanaPnLResponse,
 } from "../wallets";
 import { buildHyperliquidUserTopic, CrosshairBus } from "../stream-store";
 import {
@@ -227,6 +234,16 @@ export function TradeWorkspace() {
   const [initialSolanaMint, setInitialSolanaMint] = useState("");
   const [solanaBalance, setSolanaBalance] =
     useState<WalletBalanceResult | null>(null);
+  const [solanaPnL, setSolanaPnL] = useState<WalletSolanaPnLResponse | null>(
+    null,
+  );
+  const [activeSolanaAudit, setActiveSolanaAudit] =
+    useState<SolanaTokenSecurityAudit | null>(null);
+  const [quickSellPreset, setQuickSellPreset] = useState<{
+    mint: string;
+    pct: number;
+    nonce: number;
+  } | null>(null);
   const [solanaTriggers, setSolanaTriggers] = useState<SolanaTrigger[]>([]);
   const [bots, setBots] = useState<TradeBot[]>([]);
   const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
@@ -624,30 +641,32 @@ export function TradeWorkspace() {
     return () => window.removeEventListener("hashchange", consumeHandoffs);
   }, [route, subTab]);
 
-  // Load live balance when a Solana wallet is selected in #trade.
+  // Load live balance and confirmed cost basis PnL when a Solana wallet is selected in #trade.
   useEffect(() => {
-    if (core.mode !== "ready") {
+    if (core.mode !== "ready" || !selectedAccountId.startsWith("@wallet:")) {
       setSolanaBalance(null);
-      return;
-    }
-    if (!selectedAccountId.startsWith("@wallet:")) {
-      setSolanaBalance(null);
+      setSolanaPnL(null);
       return;
     }
     const wid = selectedAccountId.slice("@wallet:".length);
-    if (!wid) return;
+    if (!wid || wid === "all") {
+      setSolanaBalance(null);
+      setSolanaPnL(null);
+      return;
+    }
     let cancelled = false;
-    void fetchWalletBalance(core, wid)
-      .then((bal) => {
-        if (!cancelled) setSolanaBalance(bal);
-      })
-      .catch(() => {
-        if (!cancelled) setSolanaBalance(null);
-      });
+    void Promise.allSettled([
+      fetchWalletBalance(core, wid),
+      fetchWalletSolanaPnL(core, wid),
+    ]).then(([balRes, pnlRes]) => {
+      if (cancelled) return;
+      setSolanaBalance(balRes.status === "fulfilled" ? balRes.value : null);
+      setSolanaPnL(pnlRes.status === "fulfilled" ? pnlRes.value : null);
+    });
     return () => {
       cancelled = true;
     };
-  }, [core.mode, core.request, selectedAccountId]);
+  }, [core.mode, core.request, selectedAccountId, swapMarkerRefreshNonce]);
 
   const refreshVenueAccountState = useCallback(
     async (acctId: string, vaultOverride?: string) => {
@@ -2115,6 +2134,61 @@ export function TradeWorkspace() {
     }
   }
 
+  async function handleBatchSolanaSwap(
+    req: BatchSwapRequest,
+  ): Promise<BatchSwapResponse | null> {
+    if (core.mode !== "ready" || tradeBusy) return null;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      if (req.dryRun) {
+        const res = await executeBatchSolanaSwap(core, req);
+        setTradeNotice(
+          `${t("Batch quote")}: ${res.quoted} ${t("quoted")}, ${res.skipped} ${t("skipped")}`,
+        );
+        return res;
+      }
+      let finalRes: BatchSwapResponse | null = null;
+      const summary: SummaryRow[] = [
+        {
+          label: t("Wallets"),
+          value: String(req.walletIds.length),
+          mono: true,
+        },
+        {
+          label: t("Swap"),
+          value: `${req.amountMode === "percent" ? `${req.percent ?? 0}%` : req.amountHuman || "0"} · ${req.inputMint.slice(0, 6)} → ${req.outputMint.slice(0, 6)}`,
+          mono: true,
+        },
+      ];
+      await stepUp.runWithStepUp(
+        "execute-batch",
+        "*",
+        async (stepUpToken) => {
+          const out = await executeBatchSolanaSwap(core, req, stepUpToken);
+          finalRes = out;
+          setTradeNotice(
+            `${t("Batch swap submitted")}: ${out.executed}/${req.walletIds.length} ${t("executed")}`,
+          );
+          setSwapMarkerRefreshNonce((n) => n + 1);
+          await refreshTrade();
+        },
+        undefined,
+        undefined,
+        summary,
+      );
+      return finalRes;
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Batch swap failed"),
+      );
+      return null;
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
   async function handleCancelTrade(id: string) {
     if (core.mode !== "ready" || tradeBusy) return;
     setTradeBusy(true);
@@ -2510,6 +2584,39 @@ export function TradeWorkspace() {
     : "all";
 
   useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !activeTile ||
+      activeTile.venue.trim().toLowerCase() !== "solana" ||
+      !activeSolanaMint
+    ) {
+      setActiveSolanaAudit(null);
+      return;
+    }
+    let cancelled = false;
+    const wid =
+      activeSolanaWalletId && activeSolanaWalletId !== "all"
+        ? activeSolanaWalletId
+        : undefined;
+    void fetchSolanaTokenAudit(core, activeSolanaMint, wid)
+      .then((audit) => {
+        if (!cancelled) setActiveSolanaAudit(audit);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveSolanaAudit(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    core.mode,
+    core.request,
+    activeTile?.venue,
+    activeSolanaMint,
+    activeSolanaWalletId,
+  ]);
+
+  useEffect(() => {
     const onWorkspaceRefresh = () => {
       clearInstrumentsCache();
       if (activeTile) {
@@ -2615,6 +2722,8 @@ export function TradeWorkspace() {
         hlInstruments={hlInstruments}
         customFeeds={customFeeds}
         solanaBalance={solanaBalance}
+        activeSolanaAudit={activeSolanaAudit}
+        onOpenDataApis={() => openSettingsModal("data", "exchanges")}
         showReferenceFeeds={Boolean(config.showReferenceFeeds)}
         onToggleReferenceFeeds={(show) =>
           setConfig((prev) => ({ ...prev, showReferenceFeeds: show }))
@@ -2825,6 +2934,9 @@ export function TradeWorkspace() {
             solanaTriggers={solanaTriggers}
             tradingTasks={tradingTasks}
             solanaBalance={solanaBalance}
+            solanaPnL={solanaPnL}
+            allSolanaWallets={solanaWallets}
+            quickSellPreset={quickSellPreset}
             selectedAccountId={selectedAccountId}
             selectedVenueAccount={selectedVenueAccount}
             subAccounts={hlSubAccounts}
@@ -2918,6 +3030,9 @@ export function TradeWorkspace() {
             }}
             onNotifyBanner={(msg) => setTradeNotice(msg)}
             onSelectSolanaChartToken={handleSelectSolanaChartToken}
+            onQuickSellSolanaToken={(mint, pct) =>
+              setQuickSellPreset({ mint, pct, nonce: Date.now() })
+            }
             onToggleSolanaTrigger={(id, st) =>
               void handleToggleSolanaTrigger(id, st)
             }
@@ -2959,6 +3074,7 @@ export function TradeWorkspace() {
             onSubmitTrade={(req) => void handleSubmitTrade(req)}
             onQuoteJupiterSwap={(req) => handleQuoteJupiterSwap(req)}
             onExecuteJupiterSwap={(req) => void handleExecuteJupiterSwap(req)}
+            onBatchSolanaSwap={handleBatchSolanaSwap}
             onCreateSolanaTrigger={(req) => handleCreateSolanaTrigger(req)}
             onUpdateHyperliquidLeverage={
               selectedVenueAccount?.accountType === "hyperliquid_api"

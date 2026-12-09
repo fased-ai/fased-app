@@ -283,7 +283,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	// signing when the prepared review is >=10s old so Solana never rejects with BlockhashNotFound.
 	// Never mutate blockhash on multi-signer co-signed packets (e.g., ephemeral NFT mint co-signers)
 	// or Jupiter Trigger V1 API packets.
-	canRefreshBlockhash := !review.HasExternalRawTx || (review.Operation != "jupiter.triggerV1" && !review.HasCoSignerSigs)
+	canRefreshBlockhash := !review.HasExternalRawTx || (review.Operation != "jupiter.triggerV1" && review.Operation != "jupiter.recurringV1" && !review.HasCoSignerSigs)
 	if canRefreshBlockhash {
 		if nSigs, sErr := messageRequiredSignatures(msgBytes); sErr != nil || nSigs != 1 {
 			canRefreshBlockhash = false
@@ -456,7 +456,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	splMint, splDebitRaw := reviewSPLDebit(review)
 	if splMint != "" && splDebitRaw > 0 {
 		tc, ok := findTokenCap(w.Policy.TokenCaps, splMint)
-		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || isSolanaDeFiOutgoingOp(review.Operation) || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
+		openSwapOK := (review.Operation == "jupiter.swap" || review.Operation == "jupiter.triggerV1" || review.Operation == "jupiter.recurringV1" || isSolanaDeFiOutgoingOp(review.Operation) || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
 		sweepTokenOK := false
 		if review.Operation == "solana.splTransferChecked" && w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
 			if sd, _, _, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil && sd == review.Destination {

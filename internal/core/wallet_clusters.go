@@ -1651,6 +1651,33 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		}
 		writeJSON(w, 200, res)
 
+	case rel == "batch/swap":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req BatchSwapRequest
+		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
+			return
+		}
+		callCtx := ctx
+		if !req.DryRun && h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
+			if !ok {
+				return
+			}
+			callCtx = authCtx
+		}
+		res, err := h.store.RunBatchSolanaSwap(callCtx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
 	default:
 		writeError(w, 404, "not found")
 	}

@@ -1638,6 +1638,21 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 		}
 		beforeSig := strings.TrimSpace(r.URL.Query().Get("before"))
 		rawLim := strings.TrimSpace(r.URL.Query().Get("limit"))
+		if strings.TrimSpace(r.URL.Query().Get("cached")) == "1" {
+			lim := 200
+			if rawLim != "" {
+				if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 500 {
+					lim = n
+				}
+			}
+			txs, err := s.svc.ListCachedWalletHistory(r.Context(), walletID, lim)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, map[string]any{"transactions": txs})
+			return
+		}
 		if beforeSig != "" {
 			limit := 50
 			if rawLim != "" {
@@ -1853,7 +1868,12 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 						case actorClean == "rent-reclaim" && (loadedRev.Operation == "solana.closeTokenAccount" || loadedRev.Operation == "solana.batchCloseTokenAccount" || loadedRev.Operation == "solana.burnAndCloseTokenAccount"):
 							altProofOK = batchDestSafe() &&
 								s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+						case actorClean == "batch-swap" && loadedRev.Operation == "jupiter.swap":
+							altProofOK = !loadedRev.AllowBridgeDeposit && !loadedRev.PanicEvacuate &&
+								s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
 						case loadedRev.Operation == "jupiter.triggerV1" && (actorClean == "owner:jupiter-trigger-v1-create" || actorClean == "owner:jupiter-trigger-v1-cancel"):
+							altProofOK = s.svc.ConsumeOwnerProof("trigger-order", walletID, proof) == nil
+						case loadedRev.Operation == "jupiter.recurringV1" && (actorClean == "owner:jupiter-recurring-v1-create" || actorClean == "owner:jupiter-recurring-v1-cancel"):
 							altProofOK = s.svc.ConsumeOwnerProof("trigger-order", walletID, proof) == nil
 						case actorClean == "owner" && (loadedRev.Operation == MiningOpClaim || loadedRev.Operation == MiningOpClaimSat || loadedRev.Operation == MiningOpClaimBtc || loadedRev.Operation == MiningOpClaimSatBatch || loadedRev.Operation == MiningOpClaimBtcBatch || loadedRev.Operation == MiningOpReclaimLp || loadedRev.Operation == MiningOpCloseNonce):
 							altProofOK = s.svc.VerifyReusableOwnerProof("mining-claim-all", walletID, proof) == nil

@@ -828,7 +828,7 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "bridge/quote", "bridge/prepare", "private-send/quote", "private-send/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "vault/unlock", "watch/batch", "watch/check", "osint/detect", "osint/sleuth", "osint/token-map":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "bridge/quote", "bridge/prepare", "private-send/quote", "private-send/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "batch/swap", "vault/unlock", "watch/batch", "watch/check", "osint/detect", "osint/sleuth", "osint/token-map":
 			return method == http.MethodPost
 		case "vault/lock", "balances/summary", "watch":
 			return method == http.MethodGet || method == http.MethodPost
@@ -910,7 +910,7 @@ func allowed(method, route string) bool {
 				return method == http.MethodGet || method == http.MethodPut
 			case "connections", "rpc":
 				return method == http.MethodPut
-			case "activity", "history", "removal-preflight":
+			case "activity", "history", "removal-preflight", "pnl":
 				return method == http.MethodGet
 			case "freeze", "balance", "backup", "export-key", "reviews", "ownership-proof", "drain", "archive", "unarchive":
 				return method == http.MethodPost
@@ -1003,12 +1003,20 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/llms.txt":
 		return method == http.MethodGet || method == http.MethodHead
-	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/custom-feeds", "/api/v1/market/stream",
+	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/stream",
 		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/options/gex", "/api/v1/market/recorder/status",
 		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers",
 		"/api/v1/market/intel/hyperliquid", "/api/v1/market/intel/defillama", "/api/v1/market/intel/calendar",
 		"/api/v1/market/intel/perps-matrix", "/api/v1/market/intel/screener", "/api/v1/market/intel/liqmap", "/api/v1/market/intel/seasonality":
 		return method == http.MethodGet
+	case "/api/v1/market/custom-feeds":
+		return method == http.MethodGet || method == http.MethodDelete
+	}
+	if strings.HasPrefix(route, "/api/v1/market/custom-feeds/") {
+		seg := strings.TrimPrefix(route, "/api/v1/market/custom-feeds/")
+		return method == http.MethodDelete && seg != "" && !strings.Contains(seg, "/") && !strings.Contains(seg, "..")
+	}
+	switch route {
 	case "/api/v1/market/recorder/config":
 		return method == http.MethodPut
 	case "/api/v1/market/ingest", "/api/v1/market/backfill", "/api/v1/market/recorder/prune":
@@ -1069,7 +1077,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPut
 	case "/api/v1/swarm/peers", "/api/v1/swarm/signals":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/meta", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/defi/pools":
+	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/meta", "/api/v1/solana/tokens/audit", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/defi/pools":
 		return method == http.MethodGet
 	case "/api/v1/solana/defi/action/preview", "/api/v1/solana/defi/action/prepare":
 		return method == http.MethodPost
@@ -1612,6 +1620,20 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/tokens/meta":
 		for key := range q {
 			if key != "mints" && key != "walletId" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/tokens/audit":
+		for key := range q {
+			if key != "mint" && key != "walletId" && key != "fresh" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/market/custom-feeds":
+		for key := range q {
+			if key != "venue" && key != "symbol" && key != "interval" {
 				return false
 			}
 		}

@@ -1425,6 +1425,19 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		id := strings.TrimSuffix(rel, "/jupiter/quote")
 		h.handleJupiterQuoteAPI(w, r, token, id)
 
+	case strings.HasSuffix(rel, "/pnl"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(rel, "/pnl")
+		pnl, pErr := h.store.BuildWalletSolanaPnL(ctx, id)
+		if pErr != nil {
+			writeCustodyError(w, pErr)
+			return
+		}
+		writeJSON(w, 200, pnl)
+
 	case strings.HasSuffix(rel, "/defi/positions"):
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")

@@ -623,16 +623,55 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		writeJSON(w, 200, map[string]any{"deleted": true, "id": strings.TrimSpace(id)})
 
 	case rel == "custom-feeds":
-		if r.Method != http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
+			items, err := svc.ListCustomFeeds(ctx)
+			if err != nil {
+				writeError(w, 500, "custom feeds unavailable")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"feeds": items, "count": len(items)})
+		case http.MethodDelete:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			q := r.URL.Query()
+			if dErr := svc.DeleteCustomFeed(ctx, q.Get("venue"), q.Get("symbol"), q.Get("interval")); dErr != nil {
+				status := 400
+				if strings.Contains(dErr.Error(), "not found") {
+					status = 404
+				}
+				writeError(w, status, dErr.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"deleted": true})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case strings.HasPrefix(rel, "custom-feeds/"):
+		if r.Method != http.MethodDelete {
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		items, err := svc.ListCustomFeeds(ctx)
-		if err != nil {
-			writeError(w, 500, "custom feeds unavailable")
+		if !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		writeJSON(w, 200, map[string]any{"feeds": items, "count": len(items)})
+		rawID := strings.TrimPrefix(rel, "custom-feeds/")
+		parts := strings.Split(rawID, "::")
+		if len(parts) != 3 {
+			writeError(w, 400, "custom feed id must be venue::symbol::interval")
+			return
+		}
+		if dErr := svc.DeleteCustomFeed(ctx, parts[0], parts[1], parts[2]); dErr != nil {
+			status := 400
+			if strings.Contains(dErr.Error(), "not found") {
+				status = 404
+			}
+			writeError(w, status, dErr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"deleted": true})
 
 	case rel == "ingest":
 		if r.Method != http.MethodPost {
@@ -739,15 +778,21 @@ type SolanaSwapMarker struct {
 
 // SolanaSwapMarkersResponse returns chronological buy/sell markers plus moving-average cost basis.
 type SolanaSwapMarkersResponse struct {
-	Mint           string             `json:"mint"`
-	WalletID       string             `json:"walletId,omitempty"`
-	Markers        []SolanaSwapMarker `json:"markers"`
-	Count          int                `json:"count"`
-	CostBasisUSD   float64            `json:"costBasisUsd"`
-	TotalBought    float64            `json:"totalBought"`
-	TotalSold      float64            `json:"totalSold"`
-	NetPosition    float64            `json:"netPosition"`
-	RealizedPnLUSD float64            `json:"realizedPnlUsd"`
+	Mint             string             `json:"mint"`
+	WalletID         string             `json:"walletId,omitempty"`
+	Markers          []SolanaSwapMarker `json:"markers"`
+	Count            int                `json:"count"`
+	CostBasisUSD     float64            `json:"costBasisUsd"`
+	AvgEntryUSD      float64            `json:"avgEntryUsd,omitempty"`
+	TotalBought      float64            `json:"totalBought"`
+	TotalSold        float64            `json:"totalSold"`
+	NetPosition      float64            `json:"netPosition"`
+	CurrentPriceUSD  float64            `json:"currentPriceUsd,omitempty"`
+	CurrentValueUSD  float64            `json:"currentValueUsd,omitempty"`
+	UnrealizedPnLUSD float64            `json:"unrealizedPnlUsd,omitempty"`
+	UnrealizedPnLPct float64            `json:"unrealizedPnlPct,omitempty"`
+	RealizedPnLUSD   float64            `json:"realizedPnlUsd"`
+	ConfirmedOnly    bool               `json:"confirmedOnly,omitempty"`
 }
 
 func (s *Store) buildSolanaSwapMarkers(ctx context.Context, walletID, mintRaw string, limit int) (SolanaSwapMarkersResponse, error) {
@@ -775,7 +820,13 @@ func (s *Store) buildSolanaSwapMarkers(ctx context.Context, walletID, mintRaw st
 		out.TotalSold = 40
 		out.NetPosition = 60
 		out.CostBasisUSD = 1.20
+		out.AvgEntryUSD = 1.20
+		out.CurrentPriceUSD = 1.50
+		out.CurrentValueUSD = 90.0
+		out.UnrealizedPnLUSD = 18.0
+		out.UnrealizedPnLPct = 25.0
 		out.RealizedPnLUSD = 12.0
+		out.ConfirmedOnly = true
 		return out, nil
 	}
 	res := SolanaSwapMarkersResponse{
@@ -808,14 +859,17 @@ func (s *Store) buildSolanaSwapMarkers(ctx context.Context, walletID, mintRaw st
 					}
 				}
 				ledger := make([]custody.LedgerEntry, 0, 32)
+				cachedTxs := make([]custody.OnchainTxRecord, 0, 32)
 				for _, targetID := range walletIDs {
-					entries, lErr := cs.ListLedgerEntries(ctx, targetID, 500, 0, "")
-					if lErr != nil {
-						continue
+					if entries, lErr := cs.ListLedgerEntries(ctx, targetID, 500, 0, ""); lErr == nil {
+						ledger = append(ledger, entries...)
 					}
-					ledger = append(ledger, entries...)
+					if hist, hErr := cs.ListCachedWalletHistory(ctx, targetID, 500); hErr == nil {
+						cachedTxs = append(cachedTxs, hist...)
+					}
 				}
-				res = computeSolanaMarkersFromLedger(canonMint, wid, decimals, ledger, limit)
+				res = computeConfirmedSolanaMarkers(canonMint, wid, decimals, ledger, cachedTxs, limit)
+				s.enrichMarkersWithUnrealized(ctx, canonMint, &res)
 			}
 		}
 	}

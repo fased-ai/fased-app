@@ -50,6 +50,11 @@ var allowedUpstreamHosts = map[string]bool{
 	"api.llama.fi":                true,
 	"stablecoins.llama.fi":        true,
 	"nfs.faireconomy.media":       true,
+	"api.rugcheck.xyz":            true,
+	"api.gopluslabs.io":           true,
+	"finnhub.io":                  true,
+	"cryptopanic.com":             true,
+	"api.tradingeconomics.com":    true,
 }
 
 var allowedUpstreamWSHosts = map[string]bool{

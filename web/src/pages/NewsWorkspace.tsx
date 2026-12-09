@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CandlestickChart,
+  Database,
   ExternalLink,
   MessageSquare,
   RefreshCw,
-  Settings,
   Zap,
 } from "../icons";
 import { safeHttpsHref } from "../agents-v2";
@@ -416,9 +416,9 @@ export function NewsWorkspace() {
           <button
             type="button"
             className="wt-btn-rose-sm"
-            onClick={() => openSettingsModal("data")}
+            onClick={() => openSettingsModal("data", "macro")}
           >
-            <Settings size={14} aria-hidden="true" />
+            <Database size={14} aria-hidden="true" />
             <span>{t("Enable feeds in Settings")}</span>
           </button>
         </div>
@@ -483,11 +483,12 @@ export function NewsWorkspace() {
           <button
             type="button"
             className="f-icon-btn"
-            title={t("Data & Feeds")}
-            aria-label={t("Data & Feeds")}
-            onClick={() => openSettingsModal("data")}
+            data-testid="news-data-apis-btn"
+            title={t("Data & APIs")}
+            aria-label={t("Data & APIs")}
+            onClick={() => openSettingsModal("data", "macro")}
           >
-            <Settings size={14} aria-hidden="true" />
+            <Database size={14} aria-hidden="true" />
           </button>
         </div>
       </header>
