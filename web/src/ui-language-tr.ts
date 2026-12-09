@@ -2379,7 +2379,7 @@ export const trCopy: Record<string, string> = {
   Stablecoins: "Stabil Koinler",
   Gate: "Kapı",
   "UTC Session Heatmap": "UTC Seans Isı Haritası",
-  "73 tools": "73 araç",
+  "71 tools": "71 araç",
   "Amount USD": "Tutar USD",
   Auto: "Oto",
   "Automate task": "Görev otomatikleştir",
@@ -2515,4 +2515,14 @@ export const trCopy: Record<string, string> = {
   "Supports Hyperliquid Fills CSV and Tradervue / broker trade exports":
     "Hyperliquid Fills CSV ve Tradervue / aracı kurum dışa aktarımlarını destekler",
   "Import trades": "İşlemleri içe aktar",
+  "Paper settings saved": "Deneme ayarları kaydedildi",
+  "Paper account reset": "Deneme hesabı sıfırlandı",
+  "Paper settings": "Deneme ayarları",
+  "Free margin": "Serbest teminat",
+  "Starting capital": "Başlangıç sermayesi",
+  "Slippage (bps)": "Kayma (bps)",
+  "Maker (bps)": "Yapıcı (bps)",
+  "Taker (bps)": "Alıcı (bps)",
+  "Trigger price": "Tetikleme fiyatı",
+  "Trail %": "Takip %",
 };

@@ -35,10 +35,10 @@ import { shortAddress } from "../wallets/wallet-helpers";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 
 export type TradeSubTab =
-  "terminal" | "indicators" | "strategies" | "pools" | "desk" | "journal";
+  "terminal" | "indicators" | "strategies" | "pools" | "journal";
 
 const SUB_TABS: readonly {
-  id: Exclude<TradeSubTab, "desk">;
+  id: TradeSubTab;
   label: string;
   testId: string;
   icon: "terminal" | "indicators" | "strategies" | "pools" | "journal";
@@ -89,7 +89,6 @@ export function subTabFromRoute(route: string): TradeSubTab {
   if (route === "trade/indicators") return "indicators";
   if (route === "trade/strategies") return "strategies";
   if (route === "trade/pools") return "pools";
-  if (route === "trade/desk") return "desk";
   if (route === "trade/journal") return "journal";
   return "terminal";
 }
@@ -98,7 +97,6 @@ export function routeForSubTab(tab: TradeSubTab): string {
   if (tab === "indicators") return "trade/indicators";
   if (tab === "strategies") return "trade/strategies";
   if (tab === "pools") return "trade/pools";
-  if (tab === "desk") return "trade/desk";
   if (tab === "journal") return "trade/journal";
   return "trade";
 }
@@ -194,13 +192,11 @@ export function TradeHeaderBar({
       ? t("Indicators")
       : subTab === "strategies"
         ? t("Strategies")
-        : subTab === "desk"
-          ? `${t("Strategies")} · ${t("Desk")}`
-          : subTab === "pools"
-            ? t("Pools")
-            : subTab === "journal"
-              ? t("Journal")
-              : t("Terminal");
+        : subTab === "pools"
+          ? t("Pools")
+          : subTab === "journal"
+            ? t("Journal")
+            : t("Terminal");
 
   return (
     <header className="wt-subbar trd-subbar trd-unified-bar">
@@ -390,10 +386,7 @@ export function TradeHeaderBar({
           aria-label={t("Trade views")}
         >
           {SUB_TABS.map((item) => {
-            const isSelected =
-              item.id === "strategies"
-                ? subTab === "strategies" || subTab === "desk"
-                : subTab === item.id;
+            const isSelected = subTab === item.id;
             return (
               <button
                 key={item.id}

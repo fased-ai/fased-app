@@ -1,0 +1,474 @@
+package trade
+
+import (
+	"context"
+	"errors"
+	"math"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/marketdata"
+)
+
+func TestPR5B1UnifiedPaperAccountLifecycleAndPersistence(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	markBTC := 100000.0
+	var mu sync.Mutex
+	closedEvents := make([]string, 0)
+
+	dir := t.TempDir()
+	newTestSvc := func() *Service {
+		svc, err := NewService(Config{
+			DataDir: dir,
+			Now:     func() time.Time { return now },
+			MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
+				return makeTestCandles(markBTC, []float64{markBTC, markBTC}), nil
+			},
+			OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, reason string) {
+				mu.Lock()
+				closedEvents = append(closedEvents, pos.Symbol+":"+pos.Status+":"+reason)
+				mu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		return svc
+	}
+
+	svc := newTestSvc()
+	defer func() { _ = svc.Close() }()
+
+	// Update paper account config to $50,000, maker 2 bps, taker 5 bps, slippage 5 bps, 5x cross.
+	capUSD := 50000.0
+	mkBps := 2.0
+	tkBps := 5.0
+	slBps := 5.0
+	defLev := uint32(5)
+	defMM := "cross"
+	acc, err := svc.UpdatePaperAccount(t.Context(), PaperAccountUpdate{
+		InitialCapitalUSD: &capUSD,
+		MakerFeeBps:       &mkBps,
+		TakerFeeBps:       &tkBps,
+		SlippageBps:       &slBps,
+		DefaultLeverage:   &defLev,
+		DefaultMarginMode: &defMM,
+	})
+	if err != nil || acc.CashUSD != 50000 || acc.DefaultLeverage != 5 {
+		t.Fatalf("UpdatePaperAccount unexpected: %+v err=%v", acc, err)
+	}
+
+	// Raise risk policy notional cap so 0.5 BTC ($50k notional) is allowed.
+	if _, err := svc.UpdatePolicy(t.Context(), RiskPolicy{
+		MaxOrderNotionalUSD: 250000,
+		MaxDailyNotionalUSD: 1000000,
+		MaxDailyLossUSD:     50000,
+		MaxOpenPlans:        25,
+	}); err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	// 1. Open 0.5 BTC Long @ 10x Isolated -> slippage +5bps -> 100,050, fee ~$25.0125, margin ~$5,002.50.
+	openPlan, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue:      marketdata.VenueHyperliquid,
+		Symbol:     "BTC",
+		Strategy:   StrategyMarket,
+		Side:       SideBuy,
+		Quantity:   0.5,
+		Leverage:   10,
+		MarginMode: "isolated",
+	})
+	if err != nil || openPlan.Status != StatusFilled || math.Abs(openPlan.AvgFillPrice-100050) > 1e-6 {
+		t.Fatalf("market open unexpected: %+v err=%v", openPlan, err)
+	}
+
+	snap, err := svc.GetSnapshot(t.Context())
+	if err != nil || snap.PaperAccount == nil || len(snap.PaperPositions) != 1 || len(snap.PaperFills) != 1 {
+		t.Fatalf("snapshot after open unexpected: %+v err=%v", snap, err)
+	}
+	pos := snap.PaperPositions[0]
+	if pos.Side != SideBuy || pos.Leverage != 10 || pos.MarginMode != "isolated" || pos.LiquidationPrice <= 0 || pos.LiquidationPrice >= pos.EntryPrice {
+		t.Fatalf("open position unexpected: %+v", pos)
+	}
+
+	// 2. Restart persistence check: close and reopen SQLite store, then mark higher at $105,000.
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	svc = newTestSvc()
+	defer func() { _ = svc.Close() }()
+
+	markBTC = 105000.0
+	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "BTC", markBTC, now.Unix()); err != nil {
+		t.Fatalf("ProcessTick: %v", err)
+	}
+	snap2, err := svc.GetSnapshot(t.Context())
+	if err != nil || len(snap2.PaperPositions) != 1 {
+		t.Fatalf("snapshot after reopen unexpected: %+v err=%v", snap2, err)
+	}
+	pos2 := snap2.PaperPositions[0]
+	if pos2.MarkPrice != 105000 || pos2.UnrealizedPnLUSD <= 2400 {
+		t.Fatalf("expected positive uPnL after $5k BTC move, got %+v", pos2)
+	}
+	if snap2.PaperAccount.EquityUSD <= 52000 {
+		t.Fatalf("expected equity > $52,000, got %+v", snap2.PaperAccount)
+	}
+
+	// 3. Reduce-only limit partial close (0.2 BTC @ 106,000 maker).
+	limClose, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue:       marketdata.VenueHyperliquid,
+		Symbol:      "BTC",
+		Strategy:    StrategyLimit,
+		Side:        SideSell,
+		Quantity:    0.2,
+		EntryPrice:  106000,
+		ReduceOnly:  true,
+		TimeInForce: "Gtc",
+	})
+	if err != nil || limClose.Status != StatusActive {
+		t.Fatalf("limit close submit failed: %+v err=%v", limClose, err)
+	}
+	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "BTC", 106000, now.Add(time.Minute).Unix()); err != nil {
+		t.Fatalf("ProcessTick partial close: %v", err)
+	}
+	snap3, _ := svc.GetSnapshot(t.Context())
+	if len(snap3.PaperPositions) != 1 || math.Abs(snap3.PaperPositions[0].Quantity-0.3) > 1e-6 || snap3.PaperAccount.RealizedPnLUSD <= 1100 {
+		t.Fatalf("partial close unexpected: pos=%+v acc=%+v", snap3.PaperPositions, snap3.PaperAccount)
+	}
+
+	// Reduce-only reject on same side as existing long.
+	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue:      marketdata.VenueHyperliquid,
+		Symbol:     "BTC",
+		Strategy:   StrategyMarket,
+		Side:       SideBuy,
+		Quantity:   0.1,
+		ReduceOnly: true,
+	}); !errors.Is(err, ErrRiskRejected) {
+		t.Fatalf("expected ErrRiskRejected on same-side reduceOnly, got %v", err)
+	}
+
+	// 4. Reverse remaining 0.3 BTC Long -> Short 0.3 BTC.
+	revPos, err := svc.ReversePaperPosition(t.Context(), pos2.ID)
+	if err != nil || revPos.Side != SideSell || math.Abs(revPos.Quantity-0.3) > 1e-6 {
+		t.Fatalf("ReversePaperPosition failed: %+v err=%v", revPos, err)
+	}
+	mu.Lock()
+	gotClosed := append([]string(nil), closedEvents...)
+	mu.Unlock()
+	if len(gotClosed) != 1 {
+		t.Fatalf("expected 1 closed position callback on reverse, got %v", gotClosed)
+	}
+
+	// 5. Reset paper account.
+	resetAcc, err := svc.ResetPaperAccount(t.Context(), 25000)
+	if err != nil || resetAcc.CashUSD != 25000 || resetAcc.EquityUSD != 25000 || resetAcc.OpenPositionsCount != 0 {
+		t.Fatalf("ResetPaperAccount unexpected: %+v err=%v", resetAcc, err)
+	}
+}
+
+func TestPR5B1IsolatedAndCrossLiquidations(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	var alerts []string
+	var closed []PaperPosition
+	var mu sync.Mutex
+
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		Now:     func() time.Time { return now },
+		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
+			return makeTestCandles(1000, []float64{1000, 1000}), nil
+		},
+		OnAlert: func(_ context.Context, _, title, _ string) {
+			mu.Lock()
+			alerts = append(alerts, title)
+			mu.Unlock()
+		},
+		OnPaperPositionClosed: func(_ context.Context, pos PaperPosition, _ float64, _ string) {
+			mu.Lock()
+			closed = append(closed, pos)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	zero := 0.0
+	capUSD := 1000.0
+	if _, err := svc.UpdatePaperAccount(t.Context(), PaperAccountUpdate{
+		InitialCapitalUSD: &capUSD,
+		MakerFeeBps:       &zero,
+		TakerFeeBps:       &zero,
+		SlippageBps:       &zero,
+	}); err != nil {
+		t.Fatalf("UpdatePaperAccount: %v", err)
+	}
+
+	// Isolated liquidation: 5 ETH @ $1,000 ($5,000 notional, 10x -> $500 isolated margin, $250 MM).
+	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue:      marketdata.VenueHyperliquid,
+		Symbol:     "ETH",
+		Strategy:   StrategyMarket,
+		Side:       SideBuy,
+		Quantity:   5,
+		Leverage:   10,
+		MarginMode: "isolated",
+	}); err != nil {
+		t.Fatalf("isolated open failed: %v", err)
+	}
+	// Drop price to $945 (-55 * 5 = -$275 uPnL -> $500 - $275 = $225 <= $250 MM).
+	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "ETH", 945, now.Add(time.Minute).Unix()); err != nil {
+		t.Fatalf("ProcessTick iso liq: %v", err)
+	}
+	snap, _ := svc.GetSnapshot(t.Context())
+	if snap.PaperAccount.OpenPositionsCount != 0 || snap.PaperPositions[0].Status != "liquidated" {
+		t.Fatalf("expected isolated liquidation, got %+v", snap.PaperPositions)
+	}
+
+	// Reset and test Cross liquidation: Short 8 SOL @ $100 with 10x cross on $200 capital ($800 notional, $40 MM).
+	if _, err := svc.ResetPaperAccount(t.Context(), 200); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	svc.cfg.MarketReader = func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
+		return makeTestCandles(100, []float64{100, 100}), nil
+	}
+	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue:      marketdata.VenueBinance,
+		Symbol:     "SOLUSDT",
+		Strategy:   StrategyMarket,
+		Side:       SideSell,
+		Quantity:   8,
+		Leverage:   10,
+		MarginMode: "cross",
+	}); err != nil {
+		t.Fatalf("cross open failed: %v", err)
+	}
+	// Rally SOL to $121: uPnL = -$168 -> crossEquity = 200 - 168 = $32 <= $40 MM.
+	if _, err := svc.ProcessTick(t.Context(), marketdata.VenueBinance, "SOLUSDT", 121, now.Add(2*time.Minute).Unix()); err != nil {
+		t.Fatalf("ProcessTick cross liq: %v", err)
+	}
+	snap2, _ := svc.GetSnapshot(t.Context())
+	if snap2.PaperAccount.OpenPositionsCount != 0 {
+		t.Fatalf("expected cross liquidation to clear open positions, got %d", snap2.PaperAccount.OpenPositionsCount)
+	}
+	mu.Lock()
+	if len(alerts) < 2 || len(closed) < 2 {
+		t.Fatalf("expected alerts & closes on liquidations, alerts=%v closed=%d", alerts, len(closed))
+	}
+	mu.Unlock()
+}
+
+func TestPR5B1FundingAccrualAndSpotExemption(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		Now:     func() time.Time { return now },
+		MarketReader: func(_ context.Context, venue, symbol, _ string, _ int) ([]marketdata.Candle, error) {
+			if venue == marketdata.VenueSolana {
+				return makeTestCandles(10, []float64{10, 10}), nil
+			}
+			return makeTestCandles(1000, []float64{1000, 1000}), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	zero := 0.0
+	fr := 10.0 // 10 bps per 8h -> 5 bps per 4h = $5 on $10,000 notional
+	if _, err := svc.UpdatePaperAccount(t.Context(), PaperAccountUpdate{
+		MakerFeeBps:      &zero,
+		TakerFeeBps:      &zero,
+		SlippageBps:      &zero,
+		FundingRate8hBps: &fr,
+	}); err != nil {
+		t.Fatalf("UpdatePaperAccount: %v", err)
+	}
+
+	// Open $10,000 perp long + $1,000 Solana spot long.
+	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueHyperliquid, Symbol: "ETH", Strategy: StrategyMarket, Side: SideBuy, Quantity: 10, Leverage: 5,
+	}); err != nil {
+		t.Fatalf("perp open: %v", err)
+	}
+	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueSolana, Symbol: "SOL", Strategy: StrategyMarket, Side: SideBuy, Quantity: 100,
+	}); err != nil {
+		t.Fatalf("solana spot open: %v", err)
+	}
+
+	now = now.Add(4 * time.Hour)
+	if _, err := svc.MarkPaperPositions(t.Context()); err != nil {
+		t.Fatalf("MarkPaperPositions: %v", err)
+	}
+	snap, _ := svc.GetSnapshot(t.Context())
+	if math.Abs(snap.PaperAccount.TotalFundingUSD-(-5.0)) > 1e-4 {
+		t.Fatalf("expected -$5.00 funding accrued on $10k long over 4h @ 10bps/8h, got %.6f", snap.PaperAccount.TotalFundingUSD)
+	}
+	for _, p := range snap.PaperPositions {
+		if p.Venue == marketdata.VenueSolana && p.FundingUSD != 0 {
+			t.Fatalf("expected Solana spot position exempt from funding, got %+v", p)
+		}
+	}
+}
+
+func TestPR5B1PaperTIFSemanticsAndNewStrategies(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	mark := 100.0
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		Now:     func() time.Time { return now },
+		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
+			return makeTestCandles(mark, []float64{mark, mark}), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	// 1. TIF semantics: Alo crossing rejects; IOC non-crossing cancels; FOK crossing fills.
+	if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueHyperliquid, Symbol: "SOL", Strategy: StrategyLimit, Side: SideBuy,
+		Quantity: 1, EntryPrice: 101, TimeInForce: "Alo",
+	}); !errors.Is(err, ErrRiskRejected) {
+		t.Fatalf("expected Alo crossing rejection, got %v", err)
+	}
+	iocMiss, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueHyperliquid, Symbol: "SOL", Strategy: StrategyLimit, Side: SideBuy,
+		Quantity: 1, EntryPrice: 95, TimeInForce: "Ioc",
+	})
+	if err != nil || iocMiss.Status != StatusCancelled {
+		t.Fatalf("expected IOC non-crossing cancel, got %+v err=%v", iocMiss, err)
+	}
+	fokHit, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueHyperliquid, Symbol: "SOL", Strategy: StrategyLimit, Side: SideBuy,
+		Quantity: 1, EntryPrice: 101, TimeInForce: "Fok",
+	})
+	if err != nil || fokHit.Status != StatusFilled {
+		t.Fatalf("expected FOK crossing fill, got %+v err=%v", fokHit, err)
+	}
+
+	// 2. Stop-Market (Buy above @ 105).
+	sm, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueHyperliquid, Symbol: "SOL", Strategy: StrategyStopMarket, Side: SideBuy,
+		Quantity: 1, TriggerPrice: 105,
+	})
+	if err != nil || sm.Status != StatusActive {
+		t.Fatalf("stop_market submit: %+v err=%v", sm, err)
+	}
+
+	// 3. Stop-Limit (Buy trigger @ 105, limit @ 104).
+	sl, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueHyperliquid, Symbol: "SOL", Strategy: StrategyStopLimit, Side: SideBuy,
+		Quantity: 1, TriggerPrice: 105, EntryPrice: 104,
+	})
+	if err != nil || sl.Status != StatusActive {
+		t.Fatalf("stop_limit submit: %+v err=%v", sl, err)
+	}
+	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "SOL", 106, now.Add(time.Minute).Unix())
+	smGot, _ := svc.store.getPlan(t.Context(), sm.ID)
+	slArmed, _ := svc.store.getPlan(t.Context(), sl.ID)
+	if smGot.Status != StatusTriggered || !slArmed.StopTriggered || slArmed.Status != StatusActive {
+		t.Fatalf("expected stop_market triggered and stop_limit armed, got sm=%s sl=(trig=%v,%s)", smGot.Status, slArmed.StopTriggered, slArmed.Status)
+	}
+	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "SOL", 103.5, now.Add(2*time.Minute).Unix())
+	slFilled, _ := svc.store.getPlan(t.Context(), sl.ID)
+	if slFilled.Status != StatusFilled {
+		t.Fatalf("expected stop_limit fill at 103.5, got %+v", slFilled)
+	}
+
+	// 4. OCO (Sell Target 115 vs Stop 92).
+	oco, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueHyperliquid, Symbol: "SOL", Strategy: StrategyOCO, Side: SideSell,
+		Quantity: 1, StopPrice: 92, TargetPrice: 115,
+	})
+	if err != nil || oco.Status != StatusActive {
+		t.Fatalf("oco submit: %+v err=%v", oco, err)
+	}
+	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueHyperliquid, "SOL", 116, now.Add(3*time.Minute).Unix())
+	ocoGot, _ := svc.store.getPlan(t.Context(), oco.ID)
+	if ocoGot.Status != StatusTriggered || ocoGot.AvgFillPrice != 115 {
+		t.Fatalf("expected OCO target @ 115, got %+v", ocoGot)
+	}
+
+	// 5. Scaled (3 buys across 80..90).
+	sc, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueBinance, Symbol: "ETHUSDT", Strategy: StrategyScaled, Side: SideBuy,
+		Quantity: 3, GridLower: 80, GridUpper: 90, GridLevels: 3,
+	})
+	if err != nil || sc.Status != StatusActive {
+		t.Fatalf("scaled submit: %+v err=%v", sc, err)
+	}
+	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueBinance, "ETHUSDT", 84, now.Add(4*time.Minute).Unix()) // fills 90 & 85
+	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueBinance, "ETHUSDT", 79, now.Add(5*time.Minute).Unix()) // fills 80
+	scDone, _ := svc.store.getPlan(t.Context(), sc.ID)
+	if scDone.Status != StatusCompleted || scDone.GridFills != 3 || math.Abs(scDone.FilledQty-3) > 1e-6 {
+		t.Fatalf("expected scaled completion (3 fills), got %+v", scDone)
+	}
+
+	// 6. Trailing % (Sell 5% from high).
+	tr, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue: marketdata.VenueBinance, Symbol: "ETHUSDT", Strategy: StrategyTrailingPct, Side: SideSell,
+		Quantity: 1, TrailPercent: 5.0,
+	})
+	if err != nil || tr.Status != StatusActive {
+		t.Fatalf("trailing_pct submit: %+v err=%v", tr, err)
+	}
+	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueBinance, "ETHUSDT", 120, now.Add(6*time.Minute).Unix()) // watermark 120 -> stop 114
+	_, _ = svc.ProcessTick(t.Context(), marketdata.VenueBinance, "ETHUSDT", 113, now.Add(7*time.Minute).Unix()) // triggers sell @ 114
+	trDone, _ := svc.store.getPlan(t.Context(), tr.ID)
+	if trDone.Status != StatusTriggered {
+		t.Fatalf("expected trailing_pct trigger on pullback below 114, got %+v", trDone)
+	}
+}
+
+func TestPR5B1MultiVenuePaperAndLiveFailClosed(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		Now:     func() time.Time { return now },
+		MarketReader: func(_ context.Context, _, _, _ string, _ int) ([]marketdata.Candle, error) {
+			return makeTestCandles(100, []float64{100, 100}), nil
+		},
+		LiveExecutor: func(_ context.Context, _ OrderRequest, _ float64) (LiveExecReceipt, error) {
+			return LiveExecReceipt{VenueOrderID: "should-not-run"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	// Multi-venue paper works on HL, Binance, Solana, and FRED.
+	for _, tc := range []struct{ venue, sym string }{
+		{marketdata.VenueHyperliquid, "BTC"},
+		{marketdata.VenueBinance, "SOLUSDT"},
+		{marketdata.VenueSolana, "BONK"},
+		{marketdata.VenueFRED, "DGS10"},
+	} {
+		if _, err := svc.SubmitOrder(t.Context(), OrderRequest{
+			Venue: tc.venue, Symbol: tc.sym, Strategy: StrategyMarket, Side: SideBuy, Quantity: 1,
+		}); err != nil {
+			t.Fatalf("expected paper order on %s:%s to succeed, got %v", tc.venue, tc.sym, err)
+		}
+	}
+
+	// Live fails closed for paper-only strategies & FOK.
+	for _, req := range []OrderRequest{
+		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyStopMarket, Side: SideBuy, Quantity: 1, TriggerPrice: 105},
+		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyStopLimit, Side: SideBuy, Quantity: 1, TriggerPrice: 105, EntryPrice: 104},
+		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyOCO, Side: SideSell, Quantity: 1, StopPrice: 95, TargetPrice: 110},
+		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyScaled, Side: SideBuy, Quantity: 1, GridLower: 90, GridUpper: 95},
+		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyTrailingPct, Side: SideSell, Quantity: 1, TrailPercent: 2},
+		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyLimit, Side: SideBuy, Quantity: 1, EntryPrice: 95, TimeInForce: "Fok"},
+	} {
+		if _, err := svc.SubmitOrder(t.Context(), req); err == nil {
+			t.Fatalf("expected fail-closed live rejection for %s / %s", req.Strategy, req.TimeInForce)
+		}
+	}
+}

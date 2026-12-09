@@ -376,7 +376,7 @@ const (
 )
 
 func isLongLivedSSERoute(route string) bool {
-	return route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream"
+	return route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream"
 }
 
 func streamSSEResponse(ctx context.Context, w http.ResponseWriter, body io.Reader, limit int64) {
@@ -528,7 +528,7 @@ func validPathSegment(seg string) bool {
 // StreamingRoute reports whether route may return a long-lived text/event-stream
 // response from the core.
 func StreamingRoute(route string) bool {
-	if route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream" {
+	if route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream" {
 		return true
 	}
 	if !strings.HasPrefix(route, "/api/v1/agents/v2/") {
@@ -655,26 +655,6 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/lab/runs/") {
 		return method == http.MethodGet && validPathSegment(strings.TrimPrefix(route, "/api/v1/lab/runs/"))
 	}
-	if strings.HasPrefix(route, "/api/v1/desk/tickets/") {
-		rel := strings.TrimPrefix(route, "/api/v1/desk/tickets/")
-		if strings.HasSuffix(rel, "/approve") {
-			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/approve"))
-		}
-		if strings.HasSuffix(rel, "/reject") {
-			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/reject"))
-		}
-		return false
-	}
-	if strings.HasPrefix(route, "/api/v1/desk/positions/") {
-		rel := strings.TrimPrefix(route, "/api/v1/desk/positions/")
-		if rel == "mark" {
-			return method == http.MethodPost
-		}
-		if strings.HasSuffix(rel, "/close") {
-			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/close"))
-		}
-		return false
-	}
 	if strings.HasPrefix(route, "/api/v1/desk/journal/") {
 		rel := strings.TrimPrefix(route, "/api/v1/desk/journal/")
 		if rel == "import" || rel == "sync" {
@@ -684,6 +664,16 @@ func allowed(method, route string) bool {
 	}
 	if strings.HasPrefix(route, "/api/v1/desk/lessons/") {
 		return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(route, "/api/v1/desk/lessons/"))
+	}
+	if strings.HasPrefix(route, "/api/v1/trade/paper/positions/") {
+		rel := strings.TrimPrefix(route, "/api/v1/trade/paper/positions/")
+		if strings.HasSuffix(rel, "/close") {
+			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/close"))
+		}
+		if strings.HasSuffix(rel, "/reverse") {
+			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/reverse"))
+		}
+		return false
 	}
 	if strings.HasPrefix(route, "/api/v1/trade/orders/") {
 		rel := strings.TrimPrefix(route, "/api/v1/trade/orders/")
@@ -1047,12 +1037,8 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/lab/runs":
 		return method == http.MethodGet
-	case "/api/v1/desk/state", "/api/v1/desk/cycles", "/api/v1/desk/tickets", "/api/v1/desk/positions", "/api/v1/desk/journal", "/api/v1/desk/report", "/api/v1/desk/stream":
+	case "/api/v1/desk/journal":
 		return method == http.MethodGet
-	case "/api/v1/desk/limits":
-		return method == http.MethodPut
-	case "/api/v1/desk/control", "/api/v1/desk/cycle", "/api/v1/desk/positions/mark":
-		return method == http.MethodPost
 	case "/api/v1/desk/lessons":
 		return method == http.MethodGet || method == http.MethodPut
 	case "/api/v1/execution/status", "/api/v1/vaults":
@@ -1083,9 +1069,9 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/trade/bots", "/api/v1/trade/solana/triggers":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/trade/orders", "/api/v1/trade/evaluate", "/api/v1/trade/kill", "/api/v1/trade/jupiter/quote":
+	case "/api/v1/trade/orders", "/api/v1/trade/evaluate", "/api/v1/trade/kill", "/api/v1/trade/jupiter/quote", "/api/v1/trade/paper/reset", "/api/v1/trade/paper/mark":
 		return method == http.MethodPost
-	case "/api/v1/trade/policy":
+	case "/api/v1/trade/policy", "/api/v1/trade/paper/account":
 		return method == http.MethodPut
 	}
 	return false
@@ -1435,16 +1421,9 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/desk/cycles" || r.URL.Path == "/api/v1/desk/lessons"):
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/desk/lessons":
 		for key := range q {
 			if key != "limit" {
-				return false
-			}
-		}
-		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/desk/tickets" || r.URL.Path == "/api/v1/desk/positions"):
-		for key := range q {
-			if key != "status" && key != "limit" {
 				return false
 			}
 		}

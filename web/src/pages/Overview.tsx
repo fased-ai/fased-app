@@ -34,12 +34,7 @@ import {
   type TradeBot,
   type TradeSnapshot,
 } from "../trade-engine";
-import {
-  deskStatusLabel,
-  formatCurrencyUSD,
-  getDeskState,
-  type DeskSnapshot,
-} from "../quantlab-desk";
+import { formatCurrencyUSD } from "../quantlab-desk";
 import { listUniversalTasks, type UniversalTask } from "../tasks";
 import {
   automationStateLabel,
@@ -175,7 +170,6 @@ export function Overview() {
     useState<PortfolioResponse | null>(null);
   const [tradeSnap, setTradeSnap] = useState<TradeSnapshot | null>(null);
   const [tradeBots, setTradeBots] = useState<TradeBot[]>([]);
-  const [deskSnap, setDeskSnap] = useState<DeskSnapshot | null>(null);
   const [tasks, setTasks] = useState<UniversalTask[]>([]);
   const [autoState, setAutoState] = useState<AutomationControlState | null>(
     null,
@@ -210,7 +204,6 @@ export function Overview() {
           streamClient.subscribe("mining", schedule),
           streamClient.subscribe("tasks", schedule),
           streamClient.subscribe("automation", schedule),
-          streamClient.subscribe("desk", schedule),
           streamClient.subscribe("intel", schedule),
           streamClient.subscribe("notifications", schedule),
         ]
@@ -240,7 +233,6 @@ export function Overview() {
       setMiningPortfolio(null);
       setTradeSnap(null);
       setTradeBots([]);
-      setDeskSnap(null);
       setTasks([]);
       setAutoState(null);
       setUnreadAlerts(0);
@@ -288,16 +280,14 @@ export function Overview() {
       }
 
       // Wave 2 (Trading & News — max 4 concurrent)
-      const [tradeRes, deskRes, intelRes, predRes] = await Promise.allSettled([
+      const [tradeRes, intelRes, predRes] = await Promise.allSettled([
         getTradeState(reqCore),
-        getDeskState(reqCore),
         fetchIntelEvents(reqCore, { limit: 5 }),
         fetchPredictions(reqCore, { limit: 3 }),
       ]);
       if (cancelled) return;
 
       if (tradeRes.status === "fulfilled") setTradeSnap(tradeRes.value);
-      if (deskRes.status === "fulfilled") setDeskSnap(deskRes.value);
       if (intelRes.status === "fulfilled")
         setHeadlines(intelRes.value.events ?? []);
       if (predRes.status === "fulfilled") setPredictions(predRes.value);
@@ -726,7 +716,7 @@ export function Overview() {
             <section
               className="dash-card"
               data-section="trading"
-              data-testid="overview-desk-widget"
+              data-testid="overview-trade-widget"
               aria-labelledby="dash-trading-title"
             >
               <div className="dash-card-head">
@@ -744,7 +734,7 @@ export function Overview() {
                 </button>
               </div>
               <div className="dash-card-body">
-                {deskSnap && (
+                {tradeSnap?.paperAccount && (
                   <button
                     type="button"
                     className="dash-row"
@@ -752,15 +742,19 @@ export function Overview() {
                   >
                     <span className="dash-row-main">
                       <span className="dash-row-title-line">
-                        <strong>{t(deskStatusLabel(deskSnap.control))}</strong>
-                        <span className="f-pill">
-                          {deskSnap.tickets[0]?.mode ?? "paper"}
-                        </span>
+                        <strong>
+                          {t(
+                            tradeSnap.killSwitchActive
+                              ? "Emergency stop"
+                              : "Active",
+                          )}
+                        </strong>
+                        <span className="f-pill">{t("Paper")}</span>
                       </span>
-                      <small>{`${deskSnap.account.openPositions} ${t("Positions")}`}</small>
+                      <small>{`${tradeSnap.paperAccount.openPositionsCount} ${t("Positions")}`}</small>
                     </span>
                     <span className="dash-row-right mono">
-                      {formatCurrencyUSD(deskSnap.account.equityUsd)}
+                      {formatCurrencyUSD(tradeSnap.paperAccount.equityUsd)}
                     </span>
                   </button>
                 )}
@@ -790,7 +784,7 @@ export function Overview() {
                     </span>
                   </button>
                 ))}
-                {!deskSnap && activePlans.length === 0 && (
+                {!tradeSnap?.paperAccount && activePlans.length === 0 && (
                   <div className="dash-empty">
                     <span>{t("No active orders")}</span>
                   </div>

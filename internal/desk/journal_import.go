@@ -68,7 +68,6 @@ func (s *Service) AnnotateJournalEntry(ctx context.Context, id string, in Journa
 	if err != nil {
 		return JournalEntry{}, err
 	}
-	s.publish("journal_annotated", "Updated journal tags/notes for "+rec.Symbol, rec)
 	return rec, nil
 }
 
@@ -159,12 +158,6 @@ func (s *Service) ImportJournalCSV(ctx context.Context, in JournalImportInput) (
 
 	if imported == 0 && skipped == 0 {
 		return JournalImportResult{}, errors.New("CSV contained no data rows")
-	}
-	if imported > 0 {
-		s.publish("journal_imported", fmt.Sprintf("Imported %d CSV trades", imported), map[string]any{
-			"imported": imported,
-			"skipped":  skipped,
-		})
 	}
 	return JournalImportResult{
 		Imported: imported,

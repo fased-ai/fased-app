@@ -343,7 +343,7 @@ export function TradeJournalTab({
               data-testid="journal-source-filter"
             >
               <option value="ALL">{t("All sources")}</option>
-              <option value="desk">Desk</option>
+              <option value="paper">{t("Paper")}</option>
               <option value="hyperliquid">Hyperliquid</option>
               <option value="trade">Trade Engine</option>
               <option value="solana">Solana</option>
@@ -935,7 +935,7 @@ export function TradeJournalTab({
                   <option value="binance">Binance</option>
                   <option value="bybit">Bybit</option>
                   <option value="coinbase">Coinbase</option>
-                  <option value="desk">Paper Desk</option>
+                  <option value="paper">{t("Paper")}</option>
                 </select>
               </label>
               <label className="trd-upload-field">

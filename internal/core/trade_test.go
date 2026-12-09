@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -241,5 +242,77 @@ func TestTradeKillSwitchResumeRequiresStepUpAndClearsGlobalFreeze(t *testing.T) 
 	_ = json.NewDecoder(resumeResp.Body).Decode(&ks)
 	if ks.Active {
 		t.Fatalf("expected active=false after step-up resume, got %+v", ks)
+	}
+}
+
+func TestUnifiedPaperAccountHTTPLedgerAndJournalSync(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	s.providerFixture = true
+
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	// 1. Configure Paper account defaults ($50k equity, 5x default leverage).
+	accPut := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/trade/paper/account", ts.URL, token, csrf, `{"initialCapitalUsd":50000,"defaultLeverage":5,"defaultMarginMode":"cross","makerFeeBps":2,"takerFeeBps":5,"slippageBps":3}`, "application/json")
+	accRaw, _ := io.ReadAll(accPut.Body)
+	accPut.Body.Close()
+	if accPut.StatusCode != http.StatusOK || !strings.Contains(string(accRaw), `"cashUsd":50000`) {
+		t.Fatalf("PUT /api/v1/trade/paper/account failed (%d): %s", accPut.StatusCode, accRaw)
+	}
+
+	// 2. Submit a leveraged BTC Paper market buy -> verify open Paper position.
+	ordResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, `{"venue":"hyperliquid","symbol":"BTC","strategy":"market","side":"buy","quantity":0.2,"leverage":5}`, "application/json")
+	ordRaw, _ := io.ReadAll(ordResp.Body)
+	ordResp.Body.Close()
+	if ordResp.StatusCode != http.StatusOK && ordResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/trade/orders failed (%d): %s", ordResp.StatusCode, ordRaw)
+	}
+
+	stResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/trade/state", "", token, "", "", "application/json")
+	var snap trade.Snapshot
+	_ = json.NewDecoder(stResp.Body).Decode(&snap)
+	stResp.Body.Close()
+	if len(snap.PaperPositions) != 1 {
+		t.Fatalf("expected 1 open paper position, got %+v", snap.PaperPositions)
+	}
+	posID := snap.PaperPositions[0].ID
+
+	// 3. Mark paper positions and verify reverse flips side.
+	markResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/paper/mark", ts.URL, token, csrf, `{}`, "application/json")
+	markResp.Body.Close()
+	if markResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/trade/paper/mark failed (%d)", markResp.StatusCode)
+	}
+
+	revResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/paper/positions/"+posID+"/reverse", ts.URL, token, csrf, `{}`, "application/json")
+	revRaw, _ := io.ReadAll(revResp.Body)
+	revResp.Body.Close()
+	if revResp.StatusCode != http.StatusOK || !strings.Contains(string(revRaw), `"side":"sell"`) {
+		t.Fatalf("POST reverse failed (%d): %s", revResp.StatusCode, revRaw)
+	}
+	var revPos trade.PaperPosition
+	_ = json.Unmarshal(revRaw, &revPos)
+
+	// 4. Close reversed position -> verify auto-synced into /api/v1/desk/journal?source=paper.
+	closeResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/paper/positions/"+revPos.ID+"/close", ts.URL, token, csrf, `{"quantity":0}`, "application/json")
+	closeRaw, _ := io.ReadAll(closeResp.Body)
+	closeResp.Body.Close()
+	if closeResp.StatusCode != http.StatusOK || !strings.Contains(string(closeRaw), `"status":"closed"`) {
+		t.Fatalf("POST close failed (%d): %s", closeResp.StatusCode, closeRaw)
+	}
+
+	jResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/desk/journal?source=paper&limit=10", "", token, "", "", "application/json")
+	jRaw, _ := io.ReadAll(jResp.Body)
+	jResp.Body.Close()
+	if jResp.StatusCode != http.StatusOK || !strings.Contains(string(jRaw), `"source":"paper"`) {
+		t.Fatalf("expected closed paper position auto-synced into journal (%d): %s", jResp.StatusCode, jRaw)
+	}
+
+	// 5. Reset paper account clears fills/positions and restores equity.
+	rstResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/paper/reset", ts.URL, token, csrf, `{}`, "application/json")
+	rstRaw, _ := io.ReadAll(rstResp.Body)
+	rstResp.Body.Close()
+	if rstResp.StatusCode != http.StatusOK || !strings.Contains(string(rstRaw), `"cashUsd":50000`) {
+		t.Fatalf("POST /api/v1/trade/paper/reset failed (%d): %s", rstResp.StatusCode, rstRaw)
 	}
 }

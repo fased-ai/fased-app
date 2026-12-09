@@ -13,7 +13,7 @@ import {
   type WatchlistItem,
 } from "../../market-data";
 import type { IntelEvent } from "../../news";
-import type { DeskSnapshot, LabScript } from "../../quantlab-desk";
+import type { LabScript } from "../../quantlab-desk";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import type { UniversalTask } from "../../tasks";
 import type {
@@ -22,6 +22,9 @@ import type {
   TradeAccountOption,
   TradeBot,
   TradeOrderRequest,
+  TradePaperAccount,
+  TradePaperAccountUpdate,
+  TradePaperPosition,
   TradeSnapshot,
 } from "../../trade-engine";
 import type {
@@ -72,8 +75,8 @@ export function TradeTerminalGrid({
   streamClient,
   crosshairBus,
   labScripts,
-  desk,
-  openDeskPositions,
+  paperAccount,
+  openPaperPositions,
   trade,
   accounts,
   bots,
@@ -95,7 +98,6 @@ export function TradeTerminalGrid({
   accountEquityUsd,
   composerTab,
   tradeBusy,
-  deskBusy,
   tradeError,
   tradeNotice,
   agentProfiles,
@@ -126,9 +128,10 @@ export function TradeTerminalGrid({
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
-  onApproveTicket,
-  onRejectTicket,
-  onClosePosition,
+  onClosePaperPosition,
+  onReversePaperPosition,
+  onUpdatePaperAccount,
+  onResetPaperAccount,
   onBotAction,
   onDeleteBot,
   onChangeComposerTab,
@@ -172,8 +175,8 @@ export function TradeTerminalGrid({
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
   labScripts: LabScript[];
-  desk: DeskSnapshot | null;
-  openDeskPositions: DeskSnapshot["positions"];
+  paperAccount: TradePaperAccount | null;
+  openPaperPositions: TradePaperPosition[];
   trade: TradeSnapshot | null;
   accounts: TradeAccountOption[];
   bots: TradeBot[];
@@ -202,7 +205,6 @@ export function TradeTerminalGrid({
   accountEquityUsd?: number;
   composerTab: ComposerTab;
   tradeBusy: boolean;
-  deskBusy: boolean;
   tradeError: string;
   tradeNotice: string;
   agentProfiles: { id: string; name: string }[];
@@ -243,9 +245,10 @@ export function TradeTerminalGrid({
   onToggleSolanaTrigger: (id: string, status: "active" | "paused") => void;
   onCancelSolanaTrigger: (id: string) => void;
   onDeleteSolanaTrigger: (id: string) => void;
-  onApproveTicket: (tkId: string) => void;
-  onRejectTicket: (tkId: string) => void;
-  onClosePosition: (posId: string) => void;
+  onClosePaperPosition: (posId: string, quantity?: number) => void;
+  onReversePaperPosition: (posId: string) => void;
+  onUpdatePaperAccount?: (upd: TradePaperAccountUpdate) => Promise<void>;
+  onResetPaperAccount?: (initialCapitalUsd?: number) => Promise<void>;
   onBotAction: (id: string, action: "start" | "pause" | "stop") => void;
   onDeleteBot: (id: string) => void;
   onChangeComposerTab: (tab: ComposerTab) => void;
@@ -407,7 +410,7 @@ export function TradeTerminalGrid({
             crosshairBus={crosshairBus}
             syncCrosshair={config.syncCrosshair}
             labScripts={labScripts}
-            deskPositions={openDeskPositions}
+            paperPositions={openPaperPositions}
             tradePlans={trade?.plans ?? []}
             venuePositions={venuePositions}
             venueOrders={venueOrders}
@@ -438,7 +441,7 @@ export function TradeTerminalGrid({
             accountEquityUsd={accountEquityUsd}
             onCloseVenuePosition={onCloseVenuePosition}
             onReverseVenuePosition={onReverseVenuePosition}
-            onCloseDeskPosition={onClosePosition}
+            onClosePaperPosition={(posId) => onClosePaperPosition(posId)}
             onClearOverlays={() => onClearOverlays(tile)}
             onOpenIndicators={onOpenIndicators}
             onOpenCopilotChat={onOpenCopilotChat}
@@ -459,7 +462,7 @@ export function TradeTerminalGrid({
         symbol={activeTile?.symbol}
         interval={activeTile?.interval}
         trade={trade}
-        desk={desk}
+        paperPositions={openPaperPositions}
         bots={bots}
         solanaTriggers={solanaTriggers}
         solanaBalance={solanaBalance}
@@ -473,7 +476,6 @@ export function TradeTerminalGrid({
         crosshairBus={crosshairBus}
         syncCrosshair={config.syncCrosshair}
         tradeBusy={tradeBusy}
-        deskBusy={deskBusy}
         onChangeOrderflowTab={onChangeOrderflowTab}
         onSelectWatchlistItem={onLoadWatchlistItem}
         onEvaluateTrades={onEvaluateTrades}
@@ -483,9 +485,8 @@ export function TradeTerminalGrid({
         onToggleSolanaTrigger={onToggleSolanaTrigger}
         onCancelSolanaTrigger={onCancelSolanaTrigger}
         onDeleteSolanaTrigger={onDeleteSolanaTrigger}
-        onApproveTicket={onApproveTicket}
-        onRejectTicket={onRejectTicket}
-        onClosePosition={onClosePosition}
+        onClosePaperPosition={onClosePaperPosition}
+        onReversePaperPosition={onReversePaperPosition}
         onCloseVenuePosition={onCloseVenuePosition}
         onReverseVenuePosition={onReverseVenuePosition}
         onBotAction={onBotAction}
@@ -542,6 +543,7 @@ export function TradeTerminalGrid({
           activeSolanaMeta={activeSolanaMeta}
           hlInstruments={hlInstruments}
           trade={trade}
+          paperAccount={paperAccount}
           accounts={accounts}
           selectedAccountId={selectedAccountId}
           selectedVenueAccount={selectedVenueAccount ?? undefined}
@@ -565,6 +567,8 @@ export function TradeTerminalGrid({
           onExecuteJupiterSwap={onExecuteJupiterSwap}
           onCreateSolanaTrigger={onCreateSolanaTrigger}
           onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
+          onUpdatePaperAccount={onUpdatePaperAccount}
+          onResetPaperAccount={onResetPaperAccount}
         />
       )}
     </div>

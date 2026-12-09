@@ -10,7 +10,7 @@ import {
 
 installCoreFixture(false);
 
-test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview widget & Dark/Light WCAG AA", async ({
+test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics, Overview widget & Dark/Light WCAG AA", async ({
   page,
   isMobile,
 }) => {
@@ -100,59 +100,39 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     page.getByRole("button", { name: "UI EMA Cross", exact: true }),
   ).toHaveCount(0);
 
-  // 3. Switch to Paper Desk tab: verify 8-seat roster, Shadow cycle, Paper approval + Close, Emergency stop CONFIRM gate.
-  await page.getByTestId("lab-tab-desk").click();
-  const roster = page.getByTestId("desk-seat-roster");
-  await expect(roster).toContainText("Chief of Staff");
-  await expect(roster).toContainText("Skeptic");
-  await expect(roster).toContainText("Paper Executor");
-  await expect(roster).toContainText("Paper only");
-
-  await page
-    .getByRole("button", { name: "Run 8-Seat Cycle", exact: true })
-    .click();
-  await expect(roster).toContainText("Simulated");
-
-  // Switch limits & cycle mode to paper -> cycle -> Approve -> Close position.
-  await page.getByLabel("Mode", { exact: true }).selectOption("paper");
-  await page.getByRole("button", { name: "Save limits", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Run 8-Seat Cycle", exact: true })
-    .click();
-
-  const ticketsList = page.getByTestId("desk-tickets-list");
+  // 3. Switch to Terminal (#trade): verify unified Paper strip, settings drawer, advanced Paper strategies, submit & close leveraged Paper order.
+  await page.getByTestId("trade-tab-terminal").click();
+  await expect(page).toHaveURL(/#trade$/);
+  const paperSummary = page.getByTestId("trade-paper-summary");
+  await expect(paperSummary).toBeVisible();
+  await expect(paperSummary).toContainText("Paper");
+  await expect(paperSummary).toContainText("Equity");
+  await page.getByTestId("paper-settings-btn").click();
+  const paperDrawer = page.getByTestId("paper-settings-drawer");
+  await expect(paperDrawer).toBeVisible();
   await expect(
-    ticketsList.getByRole("button", { name: "Approve", exact: true }),
+    paperDrawer.getByLabel("Starting capital", { exact: true }),
   ).toBeVisible();
-  await ticketsList
-    .getByRole("button", { name: "Approve", exact: true })
-    .click();
+  await page.getByTestId("paper-settings-btn").click();
 
-  const positionsList = page.getByTestId("desk-positions-list");
-  await expect(
-    positionsList.getByRole("button", { name: "Close", exact: true }),
-  ).toBeVisible();
-  await positionsList
+  await page.getByTestId("order-type-more-btn").click();
+  const moreMenu = page.getByTestId("order-type-more-menu");
+  await expect(moreMenu).toContainText("Stop Market");
+  await expect(moreMenu).toContainText("OCO");
+  await expect(moreMenu).toContainText("Trailing %");
+  await page.getByRole("button", { name: "Market", exact: true }).click();
+
+  await page.getByLabel("Quantity", { exact: true }).fill("0.1");
+  await page.locator('.trd-composer-foot button[type="submit"]').click();
+
+  const dock = page.getByTestId("trade-bottom-dock");
+  await expect(dock).toContainText("Paper");
+  await expect(dock).toContainText("BTC Buy");
+  await dock
     .getByRole("button", { name: "Close", exact: true })
+    .first()
     .click();
-  await expect(positionsList).toContainText("No open positions");
-
-  // Emergency stop requires CONFIRM to clear.
-  const killBar = page.getByTestId("desk-kill-bar");
-  await killBar
-    .getByRole("button", { name: "Emergency stop", exact: true })
-    .click();
-  await expect(killBar).toContainText("Emergency stop");
-  allowNextBadRequest++;
-  await killBar
-    .getByRole("button", { name: "Resume trading", exact: true })
-    .click();
-  await expect(page.getByRole("alert").first()).toContainText("CONFIRM");
-  await killBar.getByLabel("Confirm", { exact: true }).fill("CONFIRM");
-  await killBar
-    .getByRole("button", { name: "Resume trading", exact: true })
-    .click();
-  await expect(killBar).toContainText("Active");
+  await expect(dock).not.toContainText("BTC Buy");
 
   // 4. Switch to Journal tab: verify Tradervue analytics, CSV import, annotation edit, sync, chart replay & lessons.
   await page.getByTestId("lab-tab-journal").click();
@@ -233,13 +213,14 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     .click();
   await expect(page).toHaveURL(/#trade$/);
 
-  // 5. Verify #desk deep-link opens Paper Desk tab directly (#trade/desk).
+  // 5. Verify #desk deep-link resolves cleanly to #trade Terminal (retired 8-seat Desk UI does not render).
   await page.goto(`${url}/#desk`);
-  await expect(page.getByTestId("lab-tab-desk")).toHaveAttribute(
+  await expect(page.getByTestId("trade-tab-terminal")).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await expect(page.getByTestId("desk-seat-roster")).toBeVisible();
+  await expect(page.getByTestId("trade-paper-summary")).toBeVisible();
+  await expect(page.getByTestId("lab-tab-desk")).toHaveCount(0);
 
   // Plot on chart jumps straight to #trade with active script selected on tile-1.
   await page.getByTestId("lab-tab-scripts").click();
@@ -356,7 +337,9 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
   await page.keyboard.press("Escape");
 
   await page.goto(`${url}/#overview`);
-  await expect(page.getByTestId("overview-desk-widget")).toContainText("paper");
+  await expect(page.getByTestId("overview-trade-widget")).toContainText(
+    "Paper",
+  );
 
   // 6. Dark & Light WCAG AA contrast + zero horizontal overflow across #lab and #overview.
   for (const theme of ["dark", "light"] as const) {
@@ -373,7 +356,6 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     for (const tabTestId of [
       "trade-tab-indicators",
       "lab-tab-scripts",
-      "lab-tab-desk",
       "lab-tab-journal",
     ]) {
       await page.getByTestId(tabTestId).click();

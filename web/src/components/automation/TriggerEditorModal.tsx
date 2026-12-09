@@ -19,8 +19,6 @@ export interface TriggerEditorModalProps {
   setKind: (value: TriggerKind) => void;
   actionType: TriggerActionType;
   setActionType: (value: TriggerActionType) => void;
-  deskMode: "shadow" | "paper";
-  setDeskMode: (value: "shadow" | "paper") => void;
   scriptId: string;
   setScriptId: (value: string) => void;
   labScripts: LabScript[];
@@ -73,8 +71,6 @@ export function TriggerEditorModal({
   setKind,
   actionType,
   setActionType,
-  deskMode,
-  setDeskMode,
   scriptId,
   setScriptId,
   labScripts,
@@ -186,52 +182,9 @@ export function TriggerEditorModal({
               <option value="jev_triage">{t("AI Triage")}</option>
               <option value="agent_prompt">{t("Agent prompt")}</option>
               <option value="paper_alert">{t("Paper alert")}</option>
-              <option value="desk_cycle">{t("Desk cycle")}</option>
             </select>
           </div>
         </div>
-
-        {actionType === "desk_cycle" && (
-          <div className="auto-form-row">
-            <div className="auto-field">
-              <label htmlFor="auto-trig-desk-mode">{t("Desk mode")}</label>
-              <select
-                id="auto-trig-desk-mode"
-                aria-label={t("Desk mode")}
-                value={deskMode}
-                onChange={(e) =>
-                  setDeskMode(e.target.value as "shadow" | "paper")
-                }
-              >
-                <option value="paper">{t("Paper")}</option>
-                <option value="shadow">{t("Dry run")}</option>
-              </select>
-            </div>
-            {kind !== "fasedscript" && (
-              <div className="auto-field">
-                <label htmlFor="auto-trig-action-script">
-                  {t("FasedScript")}
-                </label>
-                <select
-                  id="auto-trig-action-script"
-                  aria-label={t("FasedScript")}
-                  value={scriptId}
-                  onChange={(e) => setScriptId(e.target.value)}
-                >
-                  {labScripts.length > 0 ? (
-                    labScripts.map((sc) => (
-                      <option key={sc.id} value={sc.id}>
-                        {sc.name}
-                      </option>
-                    ))
-                  ) : (
-                    <option value="ema-rsi-trend">ema-rsi-trend</option>
-                  )}
-                </select>
-              </div>
-            )}
-          </div>
-        )}
 
         {(kind === "price" ||
           kind === "indicator" ||

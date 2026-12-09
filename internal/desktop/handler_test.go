@@ -784,20 +784,20 @@ func TestNativeDeskRoutes(t *testing.T) {
 		url    string
 		want   bool
 	}{
-		{http.MethodGet, "http://wails.localhost/api/v1/desk/state", true},
-		{http.MethodPut, "http://wails.localhost/api/v1/desk/limits", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/desk/state", false},
+		{http.MethodPut, "http://wails.localhost/api/v1/desk/limits", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/limits", false},
-		{http.MethodPost, "http://wails.localhost/api/v1/desk/control", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/desk/cycle", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/desk/cycles?limit=25", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/desk/control", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/desk/cycle", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/desk/cycles?limit=25", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/desk/cycles?evil=1", false},
-		{http.MethodGet, "http://wails.localhost/api/v1/desk/tickets?status=PENDING_PM&limit=20", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/desk/tickets/tkt-1/approve", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/desk/tickets/tkt-1/reject", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/desk/tickets?status=PENDING_PM&limit=20", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/desk/tickets/tkt-1/approve", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/desk/tickets/tkt-1/reject", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/tickets/bad/path/approve", false},
-		{http.MethodGet, "http://wails.localhost/api/v1/desk/positions?status=OPEN", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/desk/positions/mark", true},
-		{http.MethodPost, "http://wails.localhost/api/v1/desk/positions/pos-1/close", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/desk/positions?status=OPEN", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/desk/positions/mark", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/desk/positions/pos-1/close", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/desk/journal?symbol=BTC&outcome=SHADOW&source=csv&tag=breakout&limit=50", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/desk/journal?bad=1", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/journal/import", true},
@@ -806,8 +806,13 @@ func TestNativeDeskRoutes(t *testing.T) {
 		{http.MethodGet, "http://wails.localhost/api/v1/desk/lessons?limit=20", true},
 		{http.MethodPut, "http://wails.localhost/api/v1/desk/lessons", true},
 		{http.MethodDelete, "http://wails.localhost/api/v1/desk/lessons/lesson-1", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/desk/report", true},
-		{http.MethodGet, "http://wails.localhost/api/v1/desk/stream", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/desk/report", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/desk/stream", false},
+		{http.MethodPut, "http://wails.localhost/api/v1/trade/paper/account", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/trade/paper/reset", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/trade/paper/mark", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/trade/paper/positions/pos-1/close", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/trade/paper/positions/pos-1/reverse", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/execution/status", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/execution/status", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/vaults", true},
@@ -832,14 +837,14 @@ func TestNativeDeskRoutes(t *testing.T) {
 			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
 		}
 	}
-	if !StreamingRoute("/api/v1/desk/stream") {
-		t.Fatal("expected /api/v1/desk/stream to be a StreamingRoute")
+	if StreamingRoute("/api/v1/desk/stream") {
+		t.Fatal("expected retired /api/v1/desk/stream not to be a StreamingRoute")
 	}
 	if !StreamingRoute("/api/v1/mining/stream") {
 		t.Fatal("expected /api/v1/mining/stream to be a StreamingRoute")
 	}
-	if RequestBodyLimit("/api/v1/desk/cycle") != 64*1024 || responseLimit("/api/v1/desk/state") != 1*1024*1024 {
-		t.Fatal("expected 64 KiB request limit and 1 MiB response limit on /api/v1/desk routes")
+	if RequestBodyLimit("/api/v1/desk/journal/import") == 0 {
+		t.Fatal("expected non-zero request body limit on /api/v1/desk/journal/import")
 	}
 }
 

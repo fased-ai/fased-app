@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Shield, ShieldCheck } from "../../icons";
+import {
+  ChevronDown,
+  RotateCcw,
+  Settings,
+  Shield,
+  ShieldCheck,
+} from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD } from "../../quantlab-desk";
 import {
@@ -26,6 +32,8 @@ import type {
   TradeAccountOption,
   TradeMode,
   TradeOrderRequest,
+  TradePaperAccount,
+  TradePaperAccountUpdate,
   TradeSide,
   TradeSnapshot,
   TradeStrategy,
@@ -48,6 +56,11 @@ const ADVANCED_STRATEGIES: readonly {
   id: TradeStrategy;
   label: string;
 }[] = [
+  { id: "stop_market", label: "Stop Market" },
+  { id: "stop_limit", label: "Stop Limit" },
+  { id: "oco", label: "OCO" },
+  { id: "scaled", label: "Scaled" },
+  { id: "trailing_pct", label: "Trailing %" },
   { id: "trailing_atr", label: "Trailing ATR" },
   { id: "grid", label: "Grid" },
   { id: "dca", label: "DCA" },
@@ -72,6 +85,7 @@ export function OrderExecutionWidget({
   activeSolanaMeta = null,
   hlInstruments = [],
   trade,
+  paperAccount = null,
   accounts = [],
   busy = false,
   error = "",
@@ -95,6 +109,8 @@ export function OrderExecutionWidget({
   onExecuteJupiterSwap,
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
+  onUpdatePaperAccount,
+  onResetPaperAccount,
 }: {
   venue: string;
   symbol: string;
@@ -103,6 +119,7 @@ export function OrderExecutionWidget({
   activeSolanaMeta?: SolanaTokenMeta | null;
   hlInstruments?: Instrument[];
   trade: TradeSnapshot | null;
+  paperAccount?: TradePaperAccount | null;
   accounts?: TradeAccountOption[];
   busy?: boolean;
   error?: string;
@@ -141,6 +158,8 @@ export function OrderExecutionWidget({
     leverage: number;
     marginMode: "isolated" | "cross";
   }) => Promise<void> | void;
+  onUpdatePaperAccount?: (upd: TradePaperAccountUpdate) => Promise<void>;
+  onResetPaperAccount?: (initialCapitalUsd?: number) => Promise<void>;
 }) {
   const { t } = useUI();
   const [accountId, setAccountId] = useState(selectedAccountId || "paper");
@@ -165,20 +184,27 @@ export function OrderExecutionWidget({
   const [swapInMint, setSwapInMint] = useState(SOLANA_COMMON_TOKENS[1].mint);
   const [swapOutMint, setSwapOutMint] = useState(SOLANA_COMMON_TOKENS[0].mint);
   const [entryPrice, setEntryPrice] = useState("");
+  const [triggerPrice, setTriggerPrice] = useState("");
   const [stopPrice, setStopPrice] = useState("");
   const [targetPrice, setTargetPrice] = useState("");
   const [atrMult, setAtrMult] = useState("1.5");
+  const [trailPct, setTrailPct] = useState("2.0");
   const [gridLower, setGridLower] = useState("");
   const [gridUpper, setGridUpper] = useState("");
   const [gridLevels, setGridLevels] = useState("4");
   const [slices, setSlices] = useState("4");
   const [cadence, setCadence] = useState("60");
-  const [marginMode, setMarginMode] = useState<"isolated" | "cross">(
-    "isolated",
+  const [marginMode, setMarginMode] = useState<"isolated" | "cross">("cross");
+  const [leverage, setLeverage] = useState("5");
+  const [timeInForce, setTimeInForce] = useState<"Gtc" | "Ioc" | "Fok" | "Alo">(
+    "Gtc",
   );
-  const [leverage, setLeverage] = useState("1");
-  const [timeInForce, setTimeInForce] = useState<"Gtc" | "Ioc" | "Alo">("Gtc");
   const [reduceOnly, setReduceOnly] = useState(false);
+  const [paperSettingsOpen, setPaperSettingsOpen] = useState(false);
+  const [paperCapInput, setPaperCapInput] = useState("100000");
+  const [paperMakerInput, setPaperMakerInput] = useState("2");
+  const [paperTakerInput, setPaperTakerInput] = useState("5");
+  const [paperSlipInput, setPaperSlipInput] = useState("5");
   const [stratMenuOpen, setStratMenuOpen] = useState(false);
   const [routeViaHl, setRouteViaHl] = useState(false);
   const [refExpanded, setRefExpanded] = useState(false);
@@ -332,6 +358,13 @@ export function OrderExecutionWidget({
   })();
   const isHlPerpTicket =
     !isSolanaWallet && isHlVenue && !isHlSpot && !isHlOutcome;
+  const isPaperPerpTicket =
+    execMode === "paper" &&
+    !isSolanaWallet &&
+    effectiveVenue.trim().toLowerCase() !== "fred" &&
+    !isHlSpot &&
+    !isHlOutcome;
+  const showPerpControls = isHlPerpTicket || isPaperPerpTicket;
   const isPerpVenue =
     !isSolanaWallet &&
     execMode === "live" &&
@@ -340,6 +373,19 @@ export function OrderExecutionWidget({
     !isHlOutcome &&
     isHlVenue;
   const isLiveVenue = !isSolanaWallet && execMode === "live" && isHlVenue;
+
+  useEffect(() => {
+    if (!paperAccount) return;
+    setPaperCapInput(String(paperAccount.initialCapitalUsd || 100000));
+    setPaperMakerInput(String(paperAccount.makerFeeBps ?? 2));
+    setPaperTakerInput(String(paperAccount.takerFeeBps ?? 5));
+    setPaperSlipInput(String(paperAccount.slippageBps ?? 5));
+  }, [
+    paperAccount?.initialCapitalUsd,
+    paperAccount?.makerFeeBps,
+    paperAccount?.takerFeeBps,
+    paperAccount?.slippageBps,
+  ]);
 
   useEffect(() => {
     if (!isHlPerpTicket) return;
@@ -397,13 +443,15 @@ export function OrderExecutionWidget({
     ? selectedVenueAccount.withdrawableUsd ||
       selectedVenueAccount.accountValueUsd ||
       0
-    : (trade?.policy.maxOrderNotionalUsd ?? 10000);
+    : execMode === "paper" && paperAccount
+      ? paperAccount.freeMarginUsd
+      : (trade?.policy.maxOrderNotionalUsd ?? 10000);
   const estMarginUsdc =
     isHlSpot || isHlOutcome
       ? computedNotionalUsdc
       : computedNotionalUsdc / clampedLev;
   const estLiqPrice =
-    isHlPerpTicket && refMarkPrice > 0 && clampedLev > 1
+    showPerpControls && refMarkPrice > 0 && clampedLev > 1
       ? side === "buy"
         ? refMarkPrice * (1 - 0.9 / clampedLev)
         : refMarkPrice * (1 + 0.9 / clampedLev)
@@ -498,20 +546,33 @@ export function OrderExecutionWidget({
     };
     const ep = Number(entryPrice);
     if (Number.isFinite(ep) && ep > 0) req.entryPrice = ep;
-    if (strategy === "bracket") {
+    if (strategy === "bracket" || strategy === "oco") {
       const sp = Number(stopPrice);
       const tp = Number(targetPrice);
       if (Number.isFinite(sp) && sp > 0) req.stopPrice = sp;
       if (Number.isFinite(tp) && tp > 0) req.targetPrice = tp;
-    } else if (isHlPerpTicket && (tpPrice.trim() || slPrice.trim())) {
+    } else if (showPerpControls && (tpPrice.trim() || slPrice.trim())) {
       const sp = Number(slPrice);
       const tp = Number(tpPrice);
       if (Number.isFinite(sp) && sp > 0) req.stopPrice = sp;
       if (Number.isFinite(tp) && tp > 0) req.targetPrice = tp;
-    } else if (strategy === "trailing_atr") {
+    }
+    if (
+      strategy === "stop_market" ||
+      strategy === "stop_limit" ||
+      strategy === "trailing_pct"
+    ) {
+      const tr = Number(triggerPrice);
+      if (Number.isFinite(tr) && tr > 0) req.triggerPrice = tr;
+    }
+    if (strategy === "trailing_pct") {
+      const pct = Number(trailPct);
+      if (Number.isFinite(pct) && pct > 0) req.trailPercent = pct;
+    }
+    if (strategy === "trailing_atr") {
       const m = Number(atrMult);
       if (Number.isFinite(m) && m > 0) req.atrMultiplier = m;
-    } else if (strategy === "grid") {
+    } else if (strategy === "grid" || strategy === "scaled") {
       const lo = Number(gridLower);
       const hi = Number(gridUpper);
       const lv = Number.parseInt(gridLevels, 10);
@@ -525,12 +586,19 @@ export function OrderExecutionWidget({
       if (Number.isFinite(cad) && cad > 0) req.intervalSeconds = cad;
     }
     if (isLiveVenue) {
+      req.timeInForce =
+        strategy === "market"
+          ? "Ioc"
+          : timeInForce === "Fok"
+            ? "Ioc"
+            : timeInForce;
+    } else if (execMode === "paper") {
       req.timeInForce = strategy === "market" ? "Ioc" : timeInForce;
     }
     if (isHlSpot && isLiveVenue) {
       req.leverage = 1;
       req.reduceOnly = false;
-    } else if (isPerpVenue) {
+    } else if (isPerpVenue || isPaperPerpTicket) {
       const lev = Number.parseInt(leverage, 10);
       if (Number.isFinite(lev) && lev > 0) req.leverage = lev;
       req.marginMode = marginMode;
@@ -770,6 +838,151 @@ export function OrderExecutionWidget({
                     </span>
                   )}
                 </div>
+              </div>
+            )}
+
+            {execMode === "paper" && !isSolanaWallet && paperAccount && (
+              <div
+                className="trd-paper-strip"
+                data-testid="trade-paper-summary"
+              >
+                <div className="trd-paper-strip-top">
+                  <div className="trd-acct-chips">
+                    <span className="wt-role-chip">{t("Paper")}</span>
+                    <span className="subtle mono">{`${paperAccount.makerFeeBps}/${paperAccount.takerFeeBps} bps`}</span>
+                  </div>
+                  <div className="trd-inline-actions">
+                    <button
+                      type="button"
+                      className={`icon-button ${paperSettingsOpen ? "is-selected" : ""}`}
+                      data-testid="paper-settings-btn"
+                      aria-label={t("Paper settings")}
+                      title={t("Paper settings")}
+                      onClick={() => setPaperSettingsOpen((v) => !v)}
+                    >
+                      <Settings size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+                <div className="trd-acct-metrics mono">
+                  <span>{`${t("Equity")} ${formatCurrencyUSD(paperAccount.equityUsd)}`}</span>
+                  <span>{`${t("Free margin")} ${formatCurrencyUSD(paperAccount.freeMarginUsd)}`}</span>
+                  <span
+                    className={
+                      paperAccount.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"
+                    }
+                  >
+                    {`${t("uPnL")} ${paperAccount.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(paperAccount.unrealizedPnlUsd).toFixed(2)}`}
+                  </span>
+                </div>
+                {paperSettingsOpen && (
+                  <div
+                    className="trd-paper-settings"
+                    data-testid="paper-settings-drawer"
+                  >
+                    <div className="trade-ticket-pair">
+                      <label>
+                        <span>{t("Starting capital")}</span>
+                        <input
+                          aria-label={t("Starting capital")}
+                          type="number"
+                          min="100"
+                          step="100"
+                          value={paperCapInput}
+                          onChange={(e) => setPaperCapInput(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        <span>{t("Slippage (bps)")}</span>
+                        <input
+                          aria-label={t("Slippage (bps)")}
+                          type="number"
+                          min="0"
+                          max="500"
+                          step="1"
+                          value={paperSlipInput}
+                          onChange={(e) => setPaperSlipInput(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <div className="trade-ticket-pair">
+                      <label>
+                        <span>{t("Maker (bps)")}</span>
+                        <input
+                          aria-label={t("Maker (bps)")}
+                          type="number"
+                          min="0"
+                          max="500"
+                          step="0.5"
+                          value={paperMakerInput}
+                          onChange={(e) => setPaperMakerInput(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        <span>{t("Taker (bps)")}</span>
+                        <input
+                          aria-label={t("Taker (bps)")}
+                          type="number"
+                          min="0"
+                          max="500"
+                          step="0.5"
+                          value={paperTakerInput}
+                          onChange={(e) => setPaperTakerInput(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <div className="trd-paper-settings-actions">
+                      {onUpdatePaperAccount && (
+                        <button
+                          type="button"
+                          className="trade-mini-btn is-selected"
+                          disabled={busy}
+                          onClick={() => {
+                            const cap = Number(paperCapInput);
+                            const mk = Number(paperMakerInput);
+                            const tk = Number(paperTakerInput);
+                            const sl = Number(paperSlipInput);
+                            void onUpdatePaperAccount({
+                              ...(Number.isFinite(cap) && cap >= 100
+                                ? { initialCapitalUsd: cap }
+                                : {}),
+                              ...(Number.isFinite(mk) && mk >= 0
+                                ? { makerFeeBps: mk }
+                                : {}),
+                              ...(Number.isFinite(tk) && tk >= 0
+                                ? { takerFeeBps: tk }
+                                : {}),
+                              ...(Number.isFinite(sl) && sl >= 0
+                                ? { slippageBps: sl }
+                                : {}),
+                            });
+                          }}
+                        >
+                          {t("Save")}
+                        </button>
+                      )}
+                      {onResetPaperAccount && (
+                        <button
+                          type="button"
+                          className="trade-danger-btn"
+                          data-testid="paper-reset-btn"
+                          disabled={busy}
+                          onClick={() => {
+                            const cap = Number(paperCapInput);
+                            void onResetPaperAccount(
+                              Number.isFinite(cap) && cap >= 100
+                                ? cap
+                                : undefined,
+                            );
+                          }}
+                        >
+                          <RotateCcw size={12} aria-hidden="true" />
+                          <span>{t("Reset")}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1067,7 +1280,13 @@ export function OrderExecutionWidget({
                   </div>
                 </div>
 
-                {strategy !== "market" && (
+                {(strategy === "limit" ||
+                  strategy === "bracket" ||
+                  strategy === "stop_limit" ||
+                  strategy === "trailing_atr" ||
+                  strategy === "grid" ||
+                  strategy === "dca" ||
+                  strategy === "twap") && (
                   <div className="wt-inline-fields">
                     <label>
                       <span>{t("Entry price")}</span>
@@ -1084,7 +1303,45 @@ export function OrderExecutionWidget({
                   </div>
                 )}
 
-                {strategy === "bracket" && (
+                {(strategy === "stop_market" ||
+                  strategy === "stop_limit" ||
+                  strategy === "trailing_pct") && (
+                  <div className="wt-inline-fields">
+                    <label>
+                      <span>{t("Trigger price")}</span>
+                      <input
+                        aria-label={t("Trigger price")}
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder={
+                          strategy === "trailing_pct" ? t("Optional") : "0.00"
+                        }
+                        value={triggerPrice}
+                        onChange={(e) => setTriggerPrice(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {strategy === "trailing_pct" && (
+                  <div className="wt-inline-fields">
+                    <label>
+                      <span>{t("Trail %")}</span>
+                      <input
+                        aria-label={t("Trail %")}
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        max="50"
+                        value={trailPct}
+                        onChange={(e) => setTrailPct(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {(strategy === "bracket" || strategy === "oco") && (
                   <div className="trade-ticket-pair">
                     <label>
                       <span>{t("Stop price")}</span>
@@ -1127,7 +1384,7 @@ export function OrderExecutionWidget({
                   </div>
                 )}
 
-                {strategy === "grid" && (
+                {(strategy === "grid" || strategy === "scaled") && (
                   <div className="wt-inline-fields">
                     <div className="trade-ticket-pair">
                       <label>
@@ -1194,12 +1451,12 @@ export function OrderExecutionWidget({
                   </div>
                 )}
 
-                {(isLiveVenue || isHlPerpTicket) && (
+                {(isLiveVenue || showPerpControls) && (
                   <div
                     className="trd-perp-box"
                     data-testid="trade-perp-controls"
                   >
-                    {isHlPerpTicket && (
+                    {showPerpControls && (
                       <div className="wt-amount-top">
                         <span className="wt-field-label">
                           {t("Perp settings")}
@@ -1229,7 +1486,7 @@ export function OrderExecutionWidget({
                         </div>
                       </div>
                     )}
-                    {isHlPerpTicket && (
+                    {showPerpControls && (
                       <div className="trd-lev-slider-wrap">
                         <div className="trd-lev-slider-head">
                           <span>{t("Leverage")}</span>
@@ -1249,7 +1506,7 @@ export function OrderExecutionWidget({
                       </div>
                     )}
                     <div className="trade-ticket-pair">
-                      {isHlPerpTicket && (
+                      {showPerpControls && (
                         <label>
                           <span>{t("Leverage")}</span>
                           <div className="wt-chip-group">
@@ -1288,7 +1545,7 @@ export function OrderExecutionWidget({
                           </div>
                         </label>
                       )}
-                      {isLiveVenue && (
+                      {(isLiveVenue || execMode === "paper") && (
                         <label>
                           <span>{t("Time in force")}</span>
                           <select
@@ -1297,18 +1554,21 @@ export function OrderExecutionWidget({
                             disabled={strategy === "market"}
                             onChange={(e) =>
                               setTimeInForce(
-                                e.target.value as "Gtc" | "Ioc" | "Alo",
+                                e.target.value as "Gtc" | "Ioc" | "Fok" | "Alo",
                               )
                             }
                           >
                             <option value="Gtc">GTC</option>
                             <option value="Ioc">IOC</option>
+                            {execMode === "paper" && (
+                              <option value="Fok">FOK</option>
+                            )}
                             <option value="Alo">{t("Post-only")}</option>
                           </select>
                         </label>
                       )}
                     </div>
-                    {isHlPerpTicket && (
+                    {showPerpControls && (
                       <div className="wt-amount-top">
                         <div className="wt-chip-group">
                           {leveragePresets.map((lv) => (
@@ -1322,7 +1582,7 @@ export function OrderExecutionWidget({
                             </button>
                           ))}
                         </div>
-                        {isPerpVenue && (
+                        {(isPerpVenue || isPaperPerpTicket) && (
                           <label className="trd-checkbox-inline">
                             <input
                               type="checkbox"
@@ -1334,7 +1594,7 @@ export function OrderExecutionWidget({
                         )}
                       </div>
                     )}
-                    {isHlPerpTicket &&
+                    {showPerpControls &&
                       (strategy === "market" || strategy === "limit") && (
                         <div className="trade-ticket-pair trd-tpsl-inline">
                           <label>
@@ -1363,7 +1623,7 @@ export function OrderExecutionWidget({
                           </label>
                         </div>
                       )}
-                    {isHlPerpTicket &&
+                    {showPerpControls &&
                       (strategy === "market" || strategy === "limit") &&
                       refMarkPrice > 0 &&
                       computedBaseQty > 0 &&
@@ -1458,16 +1718,18 @@ export function OrderExecutionWidget({
                       )}
                     </>
                   )}
-                  {!isHlVenue && selectedVenueAccount && (
+                  {!isHlVenue && (selectedVenueAccount || paperAccount) && (
                     <div>
                       <span>{t("Available")}</span>
                       <strong className="mono">
                         {formatCurrencyUSD(
-                          selectedVenueAccount.withdrawableUsd ||
-                            selectedVenueAccount.accountValueUsd ||
-                            0,
+                          selectedVenueAccount
+                            ? selectedVenueAccount.withdrawableUsd ||
+                                selectedVenueAccount.accountValueUsd ||
+                                0
+                            : (paperAccount?.freeMarginUsd ?? 0),
                         )}
-                        {selectedVenueAccount.brokerTagEnabled
+                        {selectedVenueAccount?.brokerTagEnabled
                           ? ` · ${t("Partner")}`
                           : ""}
                       </strong>

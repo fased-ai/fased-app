@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 )
 
@@ -99,27 +98,12 @@ func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
 		t.Fatalf("EvaluateBots expected 1 submitted order, got sum=%+v err=%v", botSum, err)
 	}
 
-	// 5. Desk position opened callback unifies into trade/state with source == "desk".
-	ds, err := s.deskService()
-	if err != nil {
-		t.Fatalf("deskService: %v", err)
-	}
-	if _, err := ds.UpdateLimits(t.Context(), func() desk.RiskLimits {
-		lim := desk.DefaultRiskLimits()
-		lim.RequirePMTap = false
-		lim.RequireFourGatePass = false
-		return lim
-	}()); err != nil {
-		t.Fatalf("UpdateRiskLimits: %v", err)
-	}
-	cyc, err := ds.RunCycle(t.Context(), desk.CycleRequest{
-		Venue:    "hyperliquid",
-		Symbol:   "ETH",
-		Interval: "1h",
-		Mode:     desk.ModePaper,
-	})
-	if err != nil {
-		t.Fatalf("desk.RunCycle: %v", err)
+	// 5. Submit leveraged Paper order directly into unified trade.sqlite ledger and verify in trade/state.
+	paperOrd := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, `{"venue":"hyperliquid","symbol":"ETH","strategy":"market","side":"buy","quantity":0.5,"leverage":5}`, "application/json")
+	paperOrdRaw, _ := io.ReadAll(paperOrd.Body)
+	paperOrd.Body.Close()
+	if paperOrd.StatusCode != http.StatusOK && paperOrd.StatusCode != http.StatusCreated {
+		t.Fatalf("POST paper trade order failed (%d): %s", paperOrd.StatusCode, paperOrdRaw)
 	}
 
 	stResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/trade/state", "", token, "", "", "application/json")
@@ -128,8 +112,8 @@ func TestTradeRouterAccountsBotsDeskUnificationAndKillSwitch(t *testing.T) {
 	if stResp.StatusCode != http.StatusOK || !strings.Contains(string(rawSt), `"botId":"`+createdBot.ID+`"`) {
 		t.Fatalf("expected bot order in trade/state: %s", rawSt)
 	}
-	if cyc.Position != nil && !strings.Contains(string(rawSt), `"source":"desk"`) {
-		t.Fatalf("expected unified desk fill in trade/state: %s", rawSt)
+	if !strings.Contains(string(rawSt), `"paperAccount"`) || !strings.Contains(string(rawSt), `"paperPositions"`) || !strings.Contains(string(rawSt), `"ETH"`) {
+		t.Fatalf("expected unified Paper account & position in trade/state: %s", rawSt)
 	}
 
 	// 6. Global kill switch immediately pauses running bots and keeps EvaluateBots halted.

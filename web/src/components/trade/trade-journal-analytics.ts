@@ -289,7 +289,7 @@ export function computeTradeJournalAnalytics(
     );
     addToBucket(
       sourceMap,
-      (e.source || e.venue || "desk").toLowerCase(),
+      (e.source || e.venue || "paper").toLowerCase(),
       e,
       kind,
     );

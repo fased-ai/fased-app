@@ -1,11 +1,7 @@
 import { useState } from "react";
 import { Plus, RefreshCw } from "../../icons";
 import { useUI } from "../../ui-preferences";
-import {
-  formatCurrencyUSD,
-  formatPrice,
-  type DeskSnapshot,
-} from "../../quantlab-desk";
+import { formatCurrencyUSD, formatPrice } from "../../quantlab-desk";
 import {
   venueDisplayName,
   type Instrument,
@@ -19,6 +15,7 @@ import {
   tradeSourceDisplayName,
   type SolanaTrigger,
   type TradeBot,
+  type TradePaperPosition,
   type TradeSnapshot,
 } from "../../trade-engine";
 import type {
@@ -48,7 +45,7 @@ export function PositionsWidget({
   symbol = "BTC",
   interval = "15m",
   trade,
-  desk,
+  paperPositions = [],
   bots = [],
   solanaTriggers = [],
   solanaBalance = null,
@@ -62,7 +59,6 @@ export function PositionsWidget({
   crosshairBus,
   syncCrosshair = true,
   tradeBusy,
-  deskBusy,
   onChangeOrderflowTab,
   onSelectWatchlistItem,
   onEvaluateTrades,
@@ -72,9 +68,8 @@ export function PositionsWidget({
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
-  onApproveTicket,
-  onRejectTicket,
-  onClosePosition,
+  onClosePaperPosition,
+  onReversePaperPosition,
   onCloseVenuePosition,
   onReverseVenuePosition,
   onBotAction,
@@ -85,7 +80,7 @@ export function PositionsWidget({
   symbol?: string;
   interval?: Interval;
   trade: TradeSnapshot | null;
-  desk: DeskSnapshot | null;
+  paperPositions?: TradePaperPosition[];
   bots?: TradeBot[];
   solanaTriggers?: SolanaTrigger[];
   solanaBalance?: WalletBalanceResult | null;
@@ -99,7 +94,6 @@ export function PositionsWidget({
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
   tradeBusy: boolean;
-  deskBusy: boolean;
   onChangeOrderflowTab?: (tab: OrderflowTab) => void;
   onSelectWatchlistItem?: (item: WatchlistItem) => void;
   onEvaluateTrades: () => void;
@@ -113,9 +107,8 @@ export function PositionsWidget({
   onToggleSolanaTrigger?: (id: string, nextStatus: "active" | "paused") => void;
   onCancelSolanaTrigger?: (id: string) => void;
   onDeleteSolanaTrigger?: (id: string) => void;
-  onApproveTicket: (id: string) => void;
-  onRejectTicket: (id: string) => void;
-  onClosePosition: (id: string) => void;
+  onClosePaperPosition?: (id: string, quantity?: number) => void;
+  onReversePaperPosition?: (id: string) => void;
   onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onBotAction?: (id: string, action: "start" | "pause" | "stop") => void;
@@ -128,11 +121,8 @@ export function PositionsWidget({
     null,
   );
 
-  const pendingTickets = (desk?.tickets ?? []).filter(
-    (tk) => tk.status === "PENDING_PM",
-  );
-  const openPositions = (desk?.positions ?? []).filter(
-    (p) => p.status === "OPEN",
+  const openPositions = paperPositions.filter(
+    (p) => p.status === "open" && p.quantity > 0,
   );
   const allPlans = trade?.plans ?? [];
   const activePlans = allPlans.filter(
@@ -163,10 +153,7 @@ export function PositionsWidget({
               {
                 id: "positions",
                 label: "Positions",
-                count:
-                  openPositions.length +
-                  pendingTickets.length +
-                  venuePositions.length,
+                count: openPositions.length + venuePositions.length,
               },
               {
                 id: "plans",
@@ -229,51 +216,63 @@ export function PositionsWidget({
 
       {tab === "positions" && (
         <div className="wt-hairline-table">
-          {pendingTickets.map((tk) => (
-            <div className="wt-hairline-row" key={tk.id}>
-              <span>
-                <span className="trade-source-pill">{t("Pending review")}</span>{" "}
-                {`${tk.symbol} ${t(tk.side === "buy" ? "Buy" : "Sell")} @ ${formatPrice(tk.entryPrice)} · ${t("Risk/Reward")} ${tk.riskReward.toFixed(2)}x`}
-              </span>
-              <div className="trade-desk-actions">
-                <button
-                  type="button"
-                  className="trade-mini-btn is-selected"
-                  disabled={deskBusy}
-                  onClick={() => onApproveTicket(tk.id)}
-                >
-                  {t("Approve")}
-                </button>
-                <button
-                  type="button"
-                  className="trade-mini-btn"
-                  disabled={deskBusy}
-                  onClick={() => onRejectTicket(tk.id)}
-                >
-                  {t("Reject")}
-                </button>
-              </div>
-            </div>
-          ))}
           {openPositions.map((pos) => (
             <div className="wt-hairline-row" key={pos.id}>
               <span className="mono">
+                <span className="trade-source-pill">{t("Paper")}</span>{" "}
+                <span className="trade-source-pill">
+                  {venueDisplayName(pos.venue)}
+                </span>{" "}
                 {`${pos.symbol} ${t(pos.side === "buy" ? "Buy" : "Sell")} · ${pos.quantity} @ ${formatPrice(pos.entryPrice)}`}
+                {pos.markPrice > 0
+                  ? ` · ${t("Mark")} ${formatPrice(pos.markPrice)}`
+                  : ""}
+                {pos.liquidationPrice > 0
+                  ? ` · ${t("Liq")} ${formatPrice(pos.liquidationPrice)}`
+                  : ""}
+                {pos.leverage > 1 ? ` · ${pos.leverage}x` : ""}
+                {pos.marginMode
+                  ? ` ${pos.marginMode === "isolated" ? t("iso") : t("cross")}`
+                  : ""}
               </span>
               <div className="trade-desk-actions">
                 <span
-                  className={pos.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}
+                  className={
+                    pos.unrealizedPnlUsd >= 0 ? "wt-pos mono" : "wt-neg mono"
+                  }
                 >
                   {formatCurrencyUSD(pos.unrealizedPnlUsd)}
                 </span>
-                <button
-                  type="button"
-                  className="trade-mini-btn"
-                  disabled={deskBusy}
-                  onClick={() => onClosePosition(pos.id)}
-                >
-                  {t("Close")}
-                </button>
+                {onReversePaperPosition && (
+                  <button
+                    type="button"
+                    className={`trade-mini-btn ${reverseConfirmSym === pos.id ? "is-selected" : ""}`}
+                    disabled={tradeBusy}
+                    onClick={() => {
+                      if (reverseConfirmSym === pos.id) {
+                        setReverseConfirmSym(null);
+                        onReversePaperPosition(pos.id);
+                      } else {
+                        setReverseConfirmSym(pos.id);
+                      }
+                    }}
+                  >
+                    {reverseConfirmSym === pos.id ? t("Confirm") : t("Reverse")}
+                  </button>
+                )}
+                {onClosePaperPosition && (
+                  <button
+                    type="button"
+                    className="trade-danger-btn"
+                    disabled={tradeBusy}
+                    onClick={() => {
+                      setReverseConfirmSym(null);
+                      onClosePaperPosition(pos.id);
+                    }}
+                  >
+                    {t("Close")}
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -343,11 +342,9 @@ export function PositionsWidget({
               </div>
             </div>
           ))}
-          {openPositions.length === 0 &&
-            pendingTickets.length === 0 &&
-            venuePositions.length === 0 && (
-              <p className="subtle">{t("No open positions")}</p>
-            )}
+          {openPositions.length === 0 && venuePositions.length === 0 && (
+            <p className="subtle">{t("No open positions")}</p>
+          )}
         </div>
       )}
 

@@ -108,6 +108,70 @@ CREATE TABLE IF NOT EXISTS solana_triggers(
 );
 CREATE INDEX IF NOT EXISTS idx_solana_triggers_status ON solana_triggers (status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_solana_triggers_wallet ON solana_triggers (wallet_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS paper_account(
+	id INTEGER PRIMARY KEY CHECK(id=1),
+	initial_capital_usd REAL NOT NULL DEFAULT 100000,
+	cash_usd REAL NOT NULL DEFAULT 100000,
+	realized_pnl_usd REAL NOT NULL DEFAULT 0,
+	total_fees_usd REAL NOT NULL DEFAULT 0,
+	total_funding_usd REAL NOT NULL DEFAULT 0,
+	maker_fee_bps REAL NOT NULL DEFAULT 2,
+	taker_fee_bps REAL NOT NULL DEFAULT 5,
+	slippage_bps REAL NOT NULL DEFAULT 5,
+	default_leverage INTEGER NOT NULL DEFAULT 5,
+	default_margin_mode TEXT NOT NULL DEFAULT 'cross',
+	funding_rate_8h_bps REAL NOT NULL DEFAULT 1,
+	last_funding_at INTEGER NOT NULL DEFAULT 0,
+	reset_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS paper_positions(
+	id TEXT PRIMARY KEY,
+	venue TEXT NOT NULL,
+	symbol TEXT NOT NULL,
+	side TEXT NOT NULL,
+	status TEXT NOT NULL,
+	margin_mode TEXT NOT NULL,
+	leverage INTEGER NOT NULL,
+	quantity REAL NOT NULL,
+	entry_price REAL NOT NULL,
+	mark_price REAL NOT NULL,
+	isolated_margin_usd REAL NOT NULL,
+	maintenance_margin_usd REAL NOT NULL,
+	liquidation_price REAL NOT NULL,
+	unrealized_pnl_usd REAL NOT NULL,
+	realized_pnl_usd REAL NOT NULL,
+	fees_usd REAL NOT NULL,
+	funding_usd REAL NOT NULL,
+	stop_price REAL NOT NULL DEFAULT 0,
+	target_price REAL NOT NULL DEFAULT 0,
+	opened_at INTEGER NOT NULL,
+	closed_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_positions_status ON paper_positions (status, venue, symbol);
+
+CREATE TABLE IF NOT EXISTS paper_fills(
+	id TEXT PRIMARY KEY,
+	plan_id TEXT NOT NULL DEFAULT '',
+	position_id TEXT NOT NULL DEFAULT '',
+	venue TEXT NOT NULL,
+	symbol TEXT NOT NULL,
+	side TEXT NOT NULL,
+	strategy TEXT NOT NULL,
+	liquidity TEXT NOT NULL,
+	quantity REAL NOT NULL,
+	price REAL NOT NULL,
+	notional_usd REAL NOT NULL,
+	fee_usd REAL NOT NULL,
+	realized_pnl_usd REAL NOT NULL,
+	reduce_only INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DESC);
 `
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		_ = db.Close()
@@ -129,6 +193,13 @@ CREATE INDEX IF NOT EXISTS idx_solana_triggers_wallet ON solana_triggers (wallet
 	if _, err := db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO trade_kill(id, active, reason, updated_by, updated_at) VALUES(1, 0, '', 'system', ?)`,
 		nowSec,
+	); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO paper_account(id, initial_capital_usd, cash_usd, realized_pnl_usd, total_fees_usd, total_funding_usd, maker_fee_bps, taker_fee_bps, slippage_bps, default_leverage, default_margin_mode, funding_rate_8h_bps, last_funding_at, reset_at, updated_at) VALUES(1, 100000, 100000, 0, 0, 0, 2, 5, 5, 5, 'cross', 1.0, ?, ?, ?)`,
+		nowSec, nowSec, nowSec,
 	); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -310,4 +381,299 @@ func (s *store) setKill(ctx context.Context, k KillState) error {
 		activeInt, k.Reason, k.UpdatedBy, k.UpdatedAt,
 	)
 	return err
+}
+
+func (s *store) getPaperAccount(ctx context.Context) (PaperAccount, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return PaperAccount{}, errors.New("trade store closed")
+	}
+	var a PaperAccount
+	var levInt int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT initial_capital_usd, cash_usd, realized_pnl_usd, total_fees_usd, total_funding_usd,
+		       maker_fee_bps, taker_fee_bps, slippage_bps, default_leverage, default_margin_mode,
+		       funding_rate_8h_bps, last_funding_at, reset_at, updated_at
+		FROM paper_account WHERE id = 1`,
+	).Scan(
+		&a.InitialCapitalUSD, &a.CashUSD, &a.RealizedPnLUSD, &a.TotalFeesUSD, &a.TotalFundingUSD,
+		&a.MakerFeeBps, &a.TakerFeeBps, &a.SlippageBps, &levInt, &a.DefaultMarginMode,
+		&a.FundingRate8hBps, &a.LastFundingAt, &a.ResetAt, &a.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		nowSec := s.now().UTC().Unix()
+		return PaperAccount{
+			InitialCapitalUSD: 100000,
+			CashUSD:           100000,
+			MakerFeeBps:       2,
+			TakerFeeBps:       5,
+			SlippageBps:       5,
+			DefaultLeverage:   5,
+			DefaultMarginMode: "cross",
+			FundingRate8hBps:  1.0,
+			LastFundingAt:     nowSec,
+			ResetAt:           nowSec,
+			UpdatedAt:         nowSec,
+		}, nil
+	}
+	if err != nil {
+		return PaperAccount{}, err
+	}
+	if levInt < 1 {
+		levInt = 1
+	}
+	a.DefaultLeverage = uint32(levInt)
+	if a.DefaultMarginMode != "isolated" {
+		a.DefaultMarginMode = "cross"
+	}
+	return a, nil
+}
+
+func (s *store) savePaperAccount(ctx context.Context, a PaperAccount) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	if a.DefaultLeverage == 0 {
+		a.DefaultLeverage = 1
+	}
+	if a.DefaultMarginMode != "isolated" {
+		a.DefaultMarginMode = "cross"
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE paper_account SET
+			initial_capital_usd = ?, cash_usd = ?, realized_pnl_usd = ?, total_fees_usd = ?, total_funding_usd = ?,
+			maker_fee_bps = ?, taker_fee_bps = ?, slippage_bps = ?, default_leverage = ?, default_margin_mode = ?,
+			funding_rate_8h_bps = ?, last_funding_at = ?, reset_at = ?, updated_at = ?
+		WHERE id = 1`,
+		a.InitialCapitalUSD, a.CashUSD, a.RealizedPnLUSD, a.TotalFeesUSD, a.TotalFundingUSD,
+		a.MakerFeeBps, a.TakerFeeBps, a.SlippageBps, int64(a.DefaultLeverage), a.DefaultMarginMode,
+		a.FundingRate8hBps, a.LastFundingAt, a.ResetAt, a.UpdatedAt,
+	)
+	return err
+}
+
+func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO paper_positions (
+			id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+			isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
+			realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			side = excluded.side,
+			status = excluded.status,
+			margin_mode = excluded.margin_mode,
+			leverage = excluded.leverage,
+			quantity = excluded.quantity,
+			entry_price = excluded.entry_price,
+			mark_price = excluded.mark_price,
+			isolated_margin_usd = excluded.isolated_margin_usd,
+			maintenance_margin_usd = excluded.maintenance_margin_usd,
+			liquidation_price = excluded.liquidation_price,
+			unrealized_pnl_usd = excluded.unrealized_pnl_usd,
+			realized_pnl_usd = excluded.realized_pnl_usd,
+			fees_usd = excluded.fees_usd,
+			funding_usd = excluded.funding_usd,
+			stop_price = excluded.stop_price,
+			target_price = excluded.target_price,
+			closed_at = excluded.closed_at,
+			updated_at = excluded.updated_at`,
+		pos.ID, pos.Venue, pos.Symbol, pos.Side, pos.Status, pos.MarginMode, int64(pos.Leverage),
+		pos.Quantity, pos.EntryPrice, pos.MarkPrice, pos.IsolatedMarginUSD, pos.MaintenanceMarginUSD,
+		pos.LiquidationPrice, pos.UnrealizedPnLUSD, pos.RealizedPnLUSD, pos.FeesUSD, pos.FundingUSD,
+		pos.StopPrice, pos.TargetPrice, pos.OpenedAt, pos.ClosedAt, pos.UpdatedAt,
+	)
+	return err
+}
+
+func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, error) {
+	var pos PaperPosition
+	var levInt int64
+	err := scanner.Scan(
+		&pos.ID, &pos.Venue, &pos.Symbol, &pos.Side, &pos.Status, &pos.MarginMode, &levInt,
+		&pos.Quantity, &pos.EntryPrice, &pos.MarkPrice, &pos.IsolatedMarginUSD, &pos.MaintenanceMarginUSD,
+		&pos.LiquidationPrice, &pos.UnrealizedPnLUSD, &pos.RealizedPnLUSD, &pos.FeesUSD, &pos.FundingUSD,
+		&pos.StopPrice, &pos.TargetPrice, &pos.OpenedAt, &pos.ClosedAt, &pos.UpdatedAt,
+	)
+	if err != nil {
+		return PaperPosition{}, err
+	}
+	if levInt < 1 {
+		levInt = 1
+	}
+	pos.Leverage = uint32(levInt)
+	return pos, nil
+}
+
+func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return PaperPosition{}, false, errors.New("trade store closed")
+	}
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
+		       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
+		FROM paper_positions WHERE id = ?`, strings.TrimSpace(id),
+	)
+	pos, err := scanPaperPosition(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PaperPosition{}, false, nil
+	}
+	if err != nil {
+		return PaperPosition{}, false, err
+	}
+	return pos, true, nil
+}
+
+func (s *store) getOpenPaperPositionByKey(ctx context.Context, venue, symbol string) (PaperPosition, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return PaperPosition{}, false, errors.New("trade store closed")
+	}
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
+		       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
+		FROM paper_positions
+		WHERE status = 'open' AND LOWER(venue) = LOWER(?) AND UPPER(symbol) = UPPER(?)
+		ORDER BY updated_at DESC LIMIT 1`,
+		strings.TrimSpace(venue), strings.TrimSpace(symbol),
+	)
+	pos, err := scanPaperPosition(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PaperPosition{}, false, nil
+	}
+	if err != nil {
+		return PaperPosition{}, false, err
+	}
+	return pos, true, nil
+}
+
+func (s *store) listPaperPositions(ctx context.Context, status string, limit int) ([]PaperPosition, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return nil, errors.New("trade store closed")
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	cleanStatus := strings.TrimSpace(status)
+	if cleanStatus != "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
+			       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
+			FROM paper_positions WHERE status = ? ORDER BY updated_at DESC, id ASC LIMIT ?`,
+			cleanStatus, limit,
+		)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
+			       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
+			FROM paper_positions ORDER BY (CASE WHEN status = 'open' THEN 0 ELSE 1 END), updated_at DESC, id ASC LIMIT ?`,
+			limit,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PaperPosition, 0)
+	for rows.Next() {
+		pos, sErr := scanPaperPosition(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, pos)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) deleteAllOpenPaperPositions(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM paper_positions WHERE status = 'open'`)
+	return err
+}
+
+func (s *store) appendPaperFill(ctx context.Context, f PaperFill) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	redInt := 0
+	if f.ReduceOnly {
+		redInt = 1
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO paper_fills (
+			id, plan_id, position_id, venue, symbol, side, strategy, liquidity,
+			quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.ID, f.PlanID, f.PositionID, f.Venue, f.Symbol, f.Side, f.Strategy, f.Liquidity,
+		f.Quantity, f.Price, f.NotionalUSD, f.FeeUSD, f.RealizedPnLUSD, redInt, f.Note, f.CreatedAt,
+	); err != nil {
+		return err
+	}
+	_, _ = s.db.ExecContext(ctx, `
+		DELETE FROM paper_fills WHERE id NOT IN (
+			SELECT id FROM paper_fills ORDER BY created_at DESC, id ASC LIMIT 2000
+		)`,
+	)
+	return nil
+}
+
+func (s *store) listPaperFills(ctx context.Context, limit int) ([]PaperFill, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return nil, errors.New("trade store closed")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, plan_id, position_id, venue, symbol, side, strategy, liquidity,
+		       quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at
+		FROM paper_fills ORDER BY created_at DESC, id ASC LIMIT ?`, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PaperFill, 0)
+	for rows.Next() {
+		var f PaperFill
+		var redInt int
+		if err := rows.Scan(
+			&f.ID, &f.PlanID, &f.PositionID, &f.Venue, &f.Symbol, &f.Side, &f.Strategy, &f.Liquidity,
+			&f.Quantity, &f.Price, &f.NotionalUSD, &f.FeeUSD, &f.RealizedPnLUSD, &redInt, &f.Note, &f.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		f.ReduceOnly = redInt != 0
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }

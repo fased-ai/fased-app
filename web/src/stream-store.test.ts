@@ -235,10 +235,10 @@ describe("FasedStreamClient and CrosshairBus", () => {
     });
 
     const intelSeen: unknown[] = [];
-    const deskSeen: unknown[] = [];
+    const tasksSeen: unknown[] = [];
     const candleSeen: unknown[] = [];
     const u1 = wailsClient.subscribe("intel", (m) => intelSeen.push(m.payload));
-    const u2 = wailsClient.subscribe("desk", (m) => deskSeen.push(m.payload));
+    const u2 = wailsClient.subscribe("tasks", (m) => tasksSeen.push(m.payload));
     const u3 = wailsClient.subscribe(
       "candle:hyperliquid:BTC-PERP:15m:heikin_ashi",
       (m) => candleSeen.push(m.payload),
@@ -247,7 +247,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
     await Promise.resolve();
     expect(wailsClient.getStatus()).toBe("sse");
     expect(routes).toContain("intel/stream");
-    expect(routes).toContain("desk/stream");
+    expect(routes).toContain("tasks/stream");
     const marketRoute = routes.find((r) => r.startsWith("market/stream"));
     expect(marketRoute).toBeTruthy();
 
@@ -255,7 +255,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
       event: "sync_complete",
       data: JSON.stringify({ type: "sync_complete", timestamp: 1760000100000 }),
     });
-    handlers.get("desk/stream")?.({
+    handlers.get("tasks/stream")?.({
       event: "cycle_complete",
       data: JSON.stringify({
         type: "cycle_complete",
@@ -278,7 +278,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
     expect(intelSeen).toEqual([
       { type: "sync_complete", timestamp: 1760000100000 },
     ]);
-    expect(deskSeen).toEqual([
+    expect(tasksSeen).toEqual([
       { type: "cycle_complete", timestamp: 1760000200000 },
     ]);
     expect(candleSeen).toEqual([{ time: 1760000300, close: 95123 }]);
@@ -532,17 +532,20 @@ describe("FasedStreamClient and CrosshairBus", () => {
     const uPrice = wailsClient.subscribe("mining:price", (m) =>
       miningPrices.push(m.payload),
     );
-    const uDesk = wailsClient.subscribe("desk", () => {});
+    const uMarket = wailsClient.subscribe(
+      "candle:hyperliquid:BTC:1m",
+      () => {},
+    );
     const uTasks = wailsClient.subscribe("tasks", () => {});
     const uIntel = wailsClient.subscribe("intel", () => {});
     const uAuto = wailsClient.subscribe("automation", () => {});
     await vi.advanceTimersByTimeAsync(50);
 
     // Mining events + mining:price share one mining/stream?mode=all slot,
-    // keeping total SSE slots at 4 (mining + desk + tasks + intel) and deferring automation.
+    // keeping total SSE slots at 4 (mining + market + tasks + intel) and deferring automation.
     expect(active.size).toBe(4);
     expect(started).toContain("mining/stream?mode=all");
-    expect(started).toContain("desk/stream");
+    expect(started.some((s) => s.startsWith("market/stream"))).toBe(true);
     expect(started).toContain("tasks/stream");
     expect(started).toContain("intel/stream");
     expect(started).not.toContain("automation/stream");
@@ -580,7 +583,7 @@ describe("FasedStreamClient and CrosshairBus", () => {
 
     uMining();
     uPrice();
-    uDesk();
+    uMarket();
     uTasks();
     uAuto();
     wailsClient.dispose();

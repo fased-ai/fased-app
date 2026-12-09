@@ -61,6 +61,14 @@ func TestUnifiedTradeEngineStrategiesAndRisk(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
+	zero := 0.0
+	if _, err := svc.UpdatePaperAccount(t.Context(), PaperAccountUpdate{
+		MakerFeeBps: &zero,
+		TakerFeeBps: &zero,
+		SlippageBps: &zero,
+	}); err != nil {
+		t.Fatalf("UpdatePaperAccount zero-fee setup failed: %v", err)
+	}
 
 	// 1. Market fill immediately.
 	mkt, err := svc.SubmitOrder(t.Context(), OrderRequest{
@@ -493,8 +501,14 @@ func TestNormalizeOrderRequestPreservesAndValidatesExecutionFields(t *testing.T)
 		t.Fatalf("NormalizeOrderRequest dropped execution fields: %+v", norm)
 	}
 
+	if normFok, err := NormalizeOrderRequest(OrderRequest{
+		Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, TimeInForce: "FOK",
+	}); err != nil || normFok.TimeInForce != "fok" {
+		t.Fatalf("expected FOK timeInForce in unified paper/trade normalizer, got %+v err=%v", normFok, err)
+	}
+
 	for _, bad := range []OrderRequest{
-		{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, TimeInForce: "fok"},
+		{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, TimeInForce: "ttl"},
 		{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, MarginMode: "portfolio"},
 		{Venue: "hyperliquid", Symbol: "BTC", Side: SideBuy, Quantity: 1, Leverage: 101},
 	} {

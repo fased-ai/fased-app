@@ -293,7 +293,7 @@ export function ChartCopilotPanel({
             className="trade-source-pill mono"
             data-testid={`chart-copilot-tools-${tileId}`}
           >
-            {t("73 tools")}
+            {t("71 tools")}
           </span>
           <span className="subtle mono">{`${symbol} · ${interval}`}</span>
         </div>

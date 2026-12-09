@@ -5,7 +5,18 @@ type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
 export type TradeMode = "manual" | "semi_auto" | "bot" | "ai_agent";
 
 export type TradeStrategy =
-  "market" | "limit" | "bracket" | "trailing_atr" | "grid" | "dca" | "twap";
+  | "market"
+  | "limit"
+  | "bracket"
+  | "trailing_atr"
+  | "grid"
+  | "dca"
+  | "twap"
+  | "stop_market"
+  | "stop_limit"
+  | "oco"
+  | "scaled"
+  | "trailing_pct";
 
 export type TradeSide = "buy" | "sell";
 
@@ -23,13 +34,14 @@ export interface TradeOrderRequest {
   stopPrice?: number;
   targetPrice?: number;
   atrMultiplier?: number;
+  trailPercent?: number;
   gridLower?: number;
   gridUpper?: number;
   gridLevels?: number;
   slices?: number;
   intervalSeconds?: number;
   leverage?: number;
-  timeInForce?: "Gtc" | "Ioc" | "Alo";
+  timeInForce?: "Gtc" | "Ioc" | "Fok" | "Alo";
   reduceOnly?: boolean;
   marginMode?: "isolated" | "cross";
   triggerPrice?: number;
@@ -56,6 +68,16 @@ export function strategyDisplayName(strategy: string): string {
       return "DCA";
     case "twap":
       return "TWAP";
+    case "stop_market":
+      return "Stop Market";
+    case "stop_limit":
+      return "Stop Limit";
+    case "oco":
+      return "OCO";
+    case "scaled":
+      return "Scaled";
+    case "trailing_pct":
+      return "Trailing %";
     default:
       return strategy;
   }
@@ -72,7 +94,8 @@ export function tradeSourceDisplayName(source: string): string {
     case "ai_agent":
       return "AI";
     case "desk":
-      return "Paper Desk";
+    case "paper":
+      return "Paper";
     case "trade":
       return "Terminal";
     default:
@@ -122,8 +145,12 @@ export interface TradeOrderPlan {
   txSignature?: string;
   leverage?: number;
   marginMode?: "isolated" | "cross";
-  timeInForce?: "Gtc" | "Ioc" | "Alo";
+  timeInForce?: "Gtc" | "Ioc" | "Fok" | "Alo";
   reduceOnly?: boolean;
+  triggerPrice?: number;
+  triggerIsMarket?: boolean;
+  tpsl?: "tp" | "sl";
+  grouping?: string;
   quantity: number;
   filledQty: number;
   avgFillPrice?: number;
@@ -131,6 +158,9 @@ export interface TradeOrderPlan {
   stopPrice?: number;
   targetPrice?: number;
   trailingStopPrice?: number;
+  trailPercent?: number;
+  trailPeakPrice?: number;
+  stopTriggered?: boolean;
   atrMultiplier?: number;
   gridLower?: number;
   gridUpper?: number;
@@ -140,6 +170,7 @@ export interface TradeOrderPlan {
   slicesFilled?: number;
   intervalSeconds?: number;
   markPrice?: number;
+  feeUsd?: number;
   unrealizedPnlUsd: number;
   realizedPnlUsd: number;
   agentNote?: string;
@@ -164,6 +195,83 @@ export interface TradeKillState {
   updatedAt: number;
 }
 
+export interface TradePaperAccount {
+  initialCapitalUsd: number;
+  cashUsd: number;
+  equityUsd: number;
+  usedMarginUsd: number;
+  freeMarginUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  totalFeesUsd: number;
+  totalFundingUsd: number;
+  marginRatioPct: number;
+  openPositionsCount: number;
+  makerFeeBps: number;
+  takerFeeBps: number;
+  slippageBps: number;
+  defaultLeverage: number;
+  defaultMarginMode: "cross" | "isolated" | string;
+  fundingRate8hBps: number;
+  lastFundingAt: number;
+  resetAt: number;
+  updatedAt: number;
+}
+
+export interface TradePaperAccountUpdate {
+  initialCapitalUsd?: number;
+  makerFeeBps?: number;
+  takerFeeBps?: number;
+  slippageBps?: number;
+  defaultLeverage?: number;
+  defaultMarginMode?: "cross" | "isolated";
+  fundingRate8hBps?: number;
+}
+
+export interface TradePaperPosition {
+  id: string;
+  venue: string;
+  symbol: string;
+  side: TradeSide | string;
+  status: "open" | "closed" | "liquidated" | string;
+  marginMode: "cross" | "isolated" | string;
+  leverage: number;
+  quantity: number;
+  entryPrice: number;
+  markPrice: number;
+  isolatedMarginUsd: number;
+  maintenanceMarginUsd: number;
+  liquidationPrice: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  feesUsd: number;
+  fundingUsd: number;
+  stopPrice?: number;
+  targetPrice?: number;
+  openedAt: number;
+  closedAt?: number;
+  updatedAt: number;
+}
+
+export interface TradePaperFill {
+  id: string;
+  planId?: string;
+  positionId?: string;
+  venue: string;
+  symbol: string;
+  side: string;
+  strategy: string;
+  liquidity: "maker" | "taker" | "liquidation" | string;
+  quantity: number;
+  price: number;
+  notionalUsd: number;
+  feeUsd: number;
+  realizedPnlUsd: number;
+  reduceOnly?: boolean;
+  note?: string;
+  createdAt: number;
+}
+
 export interface TradeSnapshot {
   executionProfile: string;
   simulated: boolean;
@@ -172,6 +280,58 @@ export interface TradeSnapshot {
   policy: TradeRiskPolicy;
   activeCount: number;
   plans: TradeOrderPlan[];
+  paperAccount?: TradePaperAccount | null;
+  paperPositions?: TradePaperPosition[];
+  paperFills?: TradePaperFill[];
+}
+
+export function updatePaperAccount(
+  core: CoreRequestOnly,
+  update: TradePaperAccountUpdate,
+): Promise<TradePaperAccount> {
+  return core.request<TradePaperAccount>("trade/paper/account", "PUT", update);
+}
+
+export function resetPaperAccount(
+  core: CoreRequestOnly,
+  initialCapitalUsd?: number,
+): Promise<TradePaperAccount> {
+  return core.request<TradePaperAccount>(
+    "trade/paper/reset",
+    "POST",
+    initialCapitalUsd ? { initialCapitalUsd } : {},
+  );
+}
+
+export function markPaperPositions(core: CoreRequestOnly): Promise<{
+  marked: number;
+  paperAccount?: TradePaperAccount;
+  paperPositions?: TradePaperPosition[];
+}> {
+  return core.request("trade/paper/mark", "POST", {});
+}
+
+export function closePaperPosition(
+  core: CoreRequestOnly,
+  idOrSymbol: string,
+  quantity?: number,
+): Promise<TradePaperPosition> {
+  return core.request<TradePaperPosition>(
+    `trade/paper/positions/${encodeURIComponent(idOrSymbol)}/close`,
+    "POST",
+    quantity && quantity > 0 ? { quantity } : {},
+  );
+}
+
+export function reversePaperPosition(
+  core: CoreRequestOnly,
+  idOrSymbol: string,
+): Promise<TradePaperPosition> {
+  return core.request<TradePaperPosition>(
+    `trade/paper/positions/${encodeURIComponent(idOrSymbol)}/reverse`,
+    "POST",
+    {},
+  );
 }
 
 export interface TradeEvaluateSummary {

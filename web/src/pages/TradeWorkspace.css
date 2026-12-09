@@ -2077,24 +2077,35 @@
   background: var(--wt-danger-bg);
 }
 
-.trd-seats-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+.trd-paper-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--wt-raised);
+  border-radius: var(--radius-sm);
+}
+
+.trd-paper-strip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.trd-seat-card {
+.trd-paper-settings {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 9px 10px;
-  background: var(--wt-raised);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wt-border);
 }
 
-.trd-seat-card.has-artifact {
-  background: var(--wt-raised-2);
+.trd-paper-settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .trd-two-col {

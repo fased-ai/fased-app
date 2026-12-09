@@ -14,17 +14,19 @@ import (
 
 // Config wires injected market data, external kill check, live execution router, and alert callback for Service.
 type Config struct {
-	DataDir            string
-	FixtureMode        bool
-	Now                func() time.Time
-	MarketReader       func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
-	ExternalKillActive func(ctx context.Context) bool
-	ExecutionProfile   func() string
-	LiveExecutor       func(ctx context.Context, req OrderRequest, refPrice float64) (LiveExecReceipt, error)
-	LiveCanceler       func(ctx context.Context, plan OrderPlan) error
-	ScriptEvaluator    func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
-	AgentEvaluator     func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
-	OnAlert            func(ctx context.Context, severity, title, body string)
+	DataDir               string
+	FixtureMode           bool
+	Now                   func() time.Time
+	MarketReader          func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
+	FundingRateReader     func(ctx context.Context, venue, symbol string) (rate8hBps float64, ok bool)
+	ExternalKillActive    func(ctx context.Context) bool
+	ExecutionProfile      func() string
+	LiveExecutor          func(ctx context.Context, req OrderRequest, refPrice float64) (LiveExecReceipt, error)
+	LiveCanceler          func(ctx context.Context, plan OrderPlan) error
+	ScriptEvaluator       func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
+	AgentEvaluator        func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
+	OnAlert               func(ctx context.Context, severity, title, body string)
+	OnPaperPositionClosed func(ctx context.Context, pos PaperPosition, exitPrice float64, reason string)
 }
 
 // Service coordinates unified order routing, deterministic risk enforcement,
@@ -345,7 +347,7 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		return s.commitSubmittedOrder(ctx, plan, pre.notional)
 	}
 
-	return s.commitPreparedOrder(ctx, plan, pol, pre.notional)
+	return s.commitPreparedOrder(ctx, plan, pol, pre)
 }
 
 func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflight) (OrderPlan, RiskPolicy, OrderRequest, float64, bool, error) {
@@ -419,6 +421,7 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		EntryPrice:      req.EntryPrice,
 		StopPrice:       req.StopPrice,
 		TargetPrice:     req.TargetPrice,
+		TrailPercent:    req.TrailPercent,
 		ATRMultiplier:   req.ATRMultiplier,
 		GridLower:       req.GridLower,
 		GridUpper:       req.GridUpper,
@@ -435,8 +438,13 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		if s.cfg.LiveExecutor == nil {
 			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, errors.New("live execution router is not configured; switch account to Paper or enable an execution profile")
 		}
+		if strings.EqualFold(req.TimeInForce, "fok") {
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("timeInForce %q is currently available in Paper mode; live venue support lands in PR 5B.2/5B.3", req.TimeInForce)
+		}
 		plan.Simulated = false
 		switch req.Strategy {
+		case StrategyStopMarket, StrategyStopLimit, StrategyOCO, StrategyScaled, StrategyTrailingPct:
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode; live venue support lands in PR 5B.2/5B.3", req.Strategy)
 		case StrategyMarket, StrategyLimit:
 			return plan, pol, req, pre.refPrice, true, nil
 		case StrategyBracket:
@@ -466,48 +474,6 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		}
 	}
 
-	refPrice := pre.refPrice
-	switch req.Strategy {
-	case StrategyMarket:
-		plan.Status = StatusFilled
-		plan.EntryPrice = refPrice
-		plan.FilledQty = req.Quantity
-		plan.AvgFillPrice = refPrice
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-	case StrategyLimit:
-		plan.Status = StatusActive
-	case StrategyBracket:
-		if req.EntryPrice == 0 {
-			plan.EntryPrice = refPrice
-			plan.FilledQty = req.Quantity
-			plan.AvgFillPrice = refPrice
-			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-		}
-	case StrategyTrailingATR:
-		plan.EntryPrice = refPrice
-		plan.FilledQty = req.Quantity
-		plan.AvgFillPrice = refPrice
-		offset := pre.atr * req.ATRMultiplier
-		if req.Side == SideBuy {
-			plan.TrailingStopPrice = math.Max(refPrice*0.1, refPrice-offset)
-		} else {
-			plan.TrailingStopPrice = refPrice + offset
-		}
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-	case StrategyGrid:
-		if req.EntryPrice == 0 {
-			plan.EntryPrice = refPrice
-		}
-		initGridLevels(&plan, refPrice)
-	case StrategyDCA, StrategyTWAP:
-		sliceQty := req.Quantity / float64(req.Slices)
-		plan.EntryPrice = refPrice
-		plan.SlicesFilled = 1
-		plan.FilledQty = sliceQty
-		plan.AvgFillPrice = refPrice
-		plan.LastEvaluatedAt = nowSec
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, sliceQty, refPrice, pre.markPrice)
-	}
 	return plan, pol, OrderRequest{}, 0, false, nil
 }
 
@@ -571,36 +537,62 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 	}
 }
 
-func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol RiskPolicy, notional float64) (OrderPlan, error) {
+func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol RiskPolicy, pre submitOrderPreflight) (OrderPlan, error) {
+	notional := pre.notional
+	var paperRes paperFillResult
+
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
 	if halted, ks, kErr := s.isKillHalted(ctx); kErr != nil {
+		s.opMu.Unlock()
 		return OrderPlan{}, kErr
 	} else if halted {
+		s.opMu.Unlock()
 		return OrderPlan{}, fmt.Errorf("%w: %s", ErrKillSwitchActive, ks.Reason)
 	}
 	freshPol, err := s.refreshPolicyDay(ctx)
 	if err != nil {
+		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
 	if freshPol.DailyLossUSD >= freshPol.MaxDailyLossUSD {
+		s.opMu.Unlock()
 		return OrderPlan{}, fmt.Errorf("%w: daily loss limit ($%.2f / $%.2f) reached", ErrRiskRejected, freshPol.DailyLossUSD, freshPol.MaxDailyLossUSD)
 	}
 	if plan.Status == StatusActive {
 		if activePlans, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr != nil {
+			s.opMu.Unlock()
 			return OrderPlan{}, lErr
 		} else if len(activePlans) >= freshPol.MaxOpenPlans {
+			s.opMu.Unlock()
 			return OrderPlan{}, fmt.Errorf("%w: max open plans (%d) reached", ErrRiskRejected, freshPol.MaxOpenPlans)
 		}
 	}
 	if freshPol.MaxDailyNotionalUSD > 0 && freshPol.DailyNotionalUSD+notional > freshPol.MaxDailyNotionalUSD {
+		s.opMu.Unlock()
 		return OrderPlan{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, freshPol.DailyNotionalUSD, notional, freshPol.MaxDailyNotionalUSD)
 	}
+	if plan.Simulated {
+		var pErr error
+		paperRes, pErr = s.commitPaperPlanOnSubmitLocked(ctx, &plan, pre.candles, pre.markPrice, pre.refPrice, pre.atr, plan.UpdatedAt)
+		if pErr != nil {
+			s.opMu.Unlock()
+			return OrderPlan{}, pErr
+		}
+	}
 	if err := s.store.savePlan(ctx, plan); err != nil {
+		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
 	freshPol.DailyNotionalUSD = roundUSD(freshPol.DailyNotionalUSD + notional)
+	if paperRes.LossDelta > 0 {
+		freshPol.DailyLossUSD = roundUSD(freshPol.DailyLossUSD + paperRes.LossDelta)
+	}
 	_ = s.store.savePolicy(ctx, freshPol)
+	s.opMu.Unlock()
+
+	if len(paperRes.ClosedPositions) > 0 || len(paperRes.Alerts) > 0 {
+		s.dispatchPaperSideEffects(ctx, paperRes.ClosedPositions, paperRes.Alerts, 0)
+	}
 	return plan, nil
 }
 
@@ -716,11 +708,48 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	candleCache := s.fetchCandlesMap(ctx, active)
 	var totalLossDelta float64
 	var pendingAlerts []tradeAlert
+	var pendingCloses []paperCloseEvent
 
 	for _, orig := range active {
 		sum.Evaluated++
 		candles := candleCache[tradeFeedKey{orig.Venue, orig.Symbol, orig.Interval}]
 		if len(candles) == 0 {
+			continue
+		}
+
+		if orig.Simulated {
+			s.opMu.Lock()
+			cur, gErr := s.store.getPlan(ctx, orig.ID)
+			killedNow := s.IsKillSwitchActive(ctx)
+			if gErr != nil || cur.Status != StatusActive || killedNow {
+				s.opMu.Unlock()
+				continue
+			}
+			p, changed, lossDelta, completed, triggered, alert, closes := s.stepPaperPlanLocked(ctx, cur, candles, nowSec)
+			if !changed {
+				s.opMu.Unlock()
+				continue
+			}
+			p.UpdatedAt = nowSec
+			if p.LastEvaluatedAt == 0 {
+				p.LastEvaluatedAt = nowSec
+			}
+			saved := s.store.savePlan(ctx, p) == nil
+			s.opMu.Unlock()
+			if saved {
+				sum.Updated++
+				if completed {
+					sum.Completed++
+				}
+				if triggered {
+					sum.Triggered++
+				}
+				totalLossDelta += lossDelta
+				if alert != nil {
+					pendingAlerts = append(pendingAlerts, *alert)
+				}
+				pendingCloses = append(pendingCloses, closes...)
+			}
 			continue
 		}
 
@@ -762,19 +791,8 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		}
 	}
 
-	if totalLossDelta > 0 {
-		s.opMu.Lock()
-		if pol, pErr := s.refreshPolicyDay(ctx); pErr == nil {
-			pol.DailyLossUSD = roundUSD(pol.DailyLossUSD + totalLossDelta)
-			_ = s.store.savePolicy(ctx, pol)
-		}
-		s.opMu.Unlock()
-	}
-	if s.cfg.OnAlert != nil {
-		for _, a := range pendingAlerts {
-			s.cfg.OnAlert(ctx, "warn", a.title, a.body)
-		}
-	}
+	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, totalLossDelta)
+	_, _ = s.MarkPaperPositions(ctx)
 	return sum, nil
 }
 
@@ -1285,6 +1303,22 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 			profile = p
 		}
 	}
+	acc, err := s.store.getPaperAccount(ctx)
+	var accPtr *PaperAccount
+	var paperPositions []PaperPosition
+	var paperFills []PaperFill
+	if err == nil {
+		paperPositions, _ = s.store.listPaperPositions(ctx, "", 100)
+		var openPos []PaperPosition
+		for _, pos := range paperPositions {
+			if pos.Status == "open" {
+				openPos = append(openPos, pos)
+			}
+		}
+		computePaperAccountSummary(&acc, openPos)
+		accPtr = &acc
+		paperFills, _ = s.store.listPaperFills(ctx, 100)
+	}
 	return Snapshot{
 		ExecutionProfile: profile,
 		Simulated:        profile == "off",
@@ -1293,5 +1327,8 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 		Policy:           pol,
 		ActiveCount:      activeCount,
 		Plans:            plans,
+		PaperAccount:     accPtr,
+		PaperPositions:   paperPositions,
+		PaperFills:       paperFills,
 	}, nil
 }
