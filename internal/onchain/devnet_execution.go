@@ -360,7 +360,7 @@ func ValidateSolanaMainnetMessage(messageBytes []byte, expectedFeePayer [32]byte
 			return err
 		}
 		pos += n
-		if lookupCount > 4 {
+		if lookupCount > 12 {
 			return errors.New("address lookup table count exceeds bound")
 		}
 		for i := 0; i < lookupCount; i++ {

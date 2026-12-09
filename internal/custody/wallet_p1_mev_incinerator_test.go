@@ -71,14 +71,22 @@ func TestMEVBroadcastRoutingJitoAndHeliusSenderWithFallback(t *testing.T) {
 		t.Fatalf("expected sig_helius_sender, got sig=%q err=%v", sig, err)
 	}
 
-	// 3. Mainnet jito_turbo falls back cleanly to primary RPC if Jito returns 502.
+	// 3. Mainnet jito_turbo FAILS CLOSED if Jito rejects (NEVER falls back to public RPC).
 	mu.Lock()
+	seenURLs = nil
 	failJito = true
 	mu.Unlock()
 	sig, err = sendSignedRPCTxWithMEV(t.Context(), rt, "https://mainnet.helius-rpc.com", "mainnet-beta", "jito_turbo", []byte{1, 2, 3})
-	if err != nil || sig != "sig_primary" {
-		t.Fatalf("expected primary RPC fallback on Jito 502, got sig=%q err=%v", sig, err)
+	if err == nil || sig != "" || !strings.Contains(err.Error(), "refusing public RPC fallback") {
+		t.Fatalf("expected fail-closed MEV rejection without public fallback, got sig=%q err=%v", sig, err)
 	}
+	mu.Lock()
+	for _, u := range seenURLs {
+		if strings.Contains(u, "mainnet.helius-rpc.com") {
+			t.Fatalf("MEV failure must NEVER fall back to public RPC %s", u)
+		}
+	}
+	mu.Unlock()
 
 	// 4. Devnet NEVER calls mainnet Jito/Helius Sender endpoints.
 	mu.Lock()

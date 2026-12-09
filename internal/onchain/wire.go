@@ -17,7 +17,7 @@ var routeV2 = [8]byte{187, 100, 250, 204, 49, 196, 175, 20}
 var sharedRouteV2 = [8]byte{209, 152, 83, 147, 124, 254, 216, 233}
 
 func validateAddressLookupTables(tables []AddressLookupTable) error {
-	if len(tables) > 4 {
+	if len(tables) > 12 {
 		return errors.New("address lookup table count exceeds bound")
 	}
 	seen := make(map[string]bool, len(tables))
@@ -312,10 +312,10 @@ func Message(q Quote) ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
-	if q.MaxFeeLamports < 5000 || q.MaxFeeLamports > 1_000_000 {
+	if q.MaxFeeLamports < 5000 || q.MaxFeeLamports > 5_000_000 {
 		return nil, errors.New("invalid fee cap")
 	}
-	cuLimit := uint32(1_400_000)
+	cuLimit := uint32(400_000)
 	if q.ComputeUnits > 0 {
 		if q.ComputeUnits < 50_000 || q.ComputeUnits > 1_400_000 {
 			return nil, errors.New("compute unit limit outside supported bounds")
@@ -840,7 +840,7 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 	var altKeys []string
 	if isV0 && pos < len(msg) {
 		altCount, m, err := decodeShort(msg[pos:])
-		if err != nil || altCount > 4 {
+		if err != nil || altCount > 12 {
 			return ValidatedSolanaPacket{}, errors.New("invalid v0 address lookup table section")
 		}
 		pos += m
@@ -875,8 +875,8 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 	}, nil
 }
 
-// MaxMEVTipLamports caps any optional Jito or Helius Sender tip embedded inside a swap tx to 0.0005 SOL.
-const MaxMEVTipLamports uint64 = 500_000
+// MaxMEVTipLamports caps any optional Jito or Helius Sender tip embedded inside a swap tx to 0.005 SOL.
+const MaxMEVTipLamports uint64 = 5_000_000
 
 // DefaultMEVTipLamports is the bounded tip (0.0001 SOL) added to mainnet jito_turbo / helius_sender swaps.
 const DefaultMEVTipLamports uint64 = 100_000

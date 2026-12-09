@@ -91,3 +91,26 @@ func TestBuildBatchBurnAndCloseTokenAccountMessage(t *testing.T) {
 		t.Fatal("expected zero amountRaw burn leg to fail")
 	}
 }
+
+func TestPR5A2USDTMaxMEVTipAndALTCap12(t *testing.T) {
+	t.Parallel()
+	if USDT != "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" {
+		t.Fatalf("unexpected USDT constant: %s", USDT)
+	}
+	if MaxMEVTipLamports != 5_000_000 {
+		t.Fatalf("expected MaxMEVTipLamports=5_000_000, got %d", MaxMEVTipLamports)
+	}
+	alts12 := make([]AddressLookupTable, 12)
+	for i := range alts12 {
+		pub, _, _ := ed25519.GenerateKey(nil)
+		alts12[i] = AddressLookupTable{AccountKey: Base58(pub)}
+	}
+	if err := validateAddressLookupTables(alts12); err != nil {
+		t.Fatalf("expected 12 ALTs to pass validation, got %v", err)
+	}
+	pub13, _, _ := ed25519.GenerateKey(nil)
+	alts13 := append(alts12, AddressLookupTable{AccountKey: Base58(pub13)})
+	if err := validateAddressLookupTables(alts13); err == nil {
+		t.Fatal("expected 13 ALTs to fail validation")
+	}
+}

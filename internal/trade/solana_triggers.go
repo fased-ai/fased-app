@@ -404,8 +404,8 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 	if slippage == 0 {
 		slippage = 50
 	}
-	if slippage > 500 {
-		return SolanaTrigger{}, errors.New("slippageBps exceeds safety ceiling 500")
+	if slippage > 2500 {
+		return SolanaTrigger{}, errors.New("slippageBps exceeds safety ceiling 2500")
 	}
 	targetMode := strings.ToLower(strings.TrimSpace(req.TargetMode))
 	if targetMode == "" {
@@ -718,6 +718,56 @@ func (s *Service) DeleteSolanaTrigger(ctx context.Context, id string) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	return s.store.deleteSolanaTrigger(ctx, id)
+}
+
+// ReconcileOnchainSolanaTriggers reconciles active on-chain Jupiter Trigger V1 orders
+// against external order state (filled, cancelled, or expired) and persists transitions.
+func (s *Service) ReconcileOnchainSolanaTriggers(
+	ctx context.Context,
+	check func(ctx context.Context, tr SolanaTrigger) (status, fillSig, reason string, err error),
+) (int, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	all, err := s.store.listSolanaTriggers(ctx, "", "")
+	if err != nil {
+		return 0, err
+	}
+	nowSec := s.now().UTC().Unix()
+	updated := 0
+	for _, tr := range all {
+		if tr.Engine != TriggerEngineOnchainJupV1 || tr.Status != TriggerStatusActive {
+			continue
+		}
+		var nextStatus, fillSig, reason string
+		if check != nil {
+			var cErr error
+			nextStatus, fillSig, reason, cErr = check(ctx, tr)
+			if cErr != nil {
+				continue
+			}
+		}
+		if nextStatus == "" && tr.ExpiresAt > 0 && nowSec >= tr.ExpiresAt {
+			nextStatus = TriggerStatusExpired
+			reason = "expired past expiresAt"
+		}
+		switch nextStatus {
+		case TriggerStatusFilled, TriggerStatusCancelled, TriggerStatusExpired:
+			tr.Status = nextStatus
+			if strings.TrimSpace(fillSig) != "" {
+				tr.LastTxSignature = strings.TrimSpace(fillSig)
+			}
+			if strings.TrimSpace(reason) != "" {
+				tr.LastError = strings.TrimSpace(reason)
+			}
+			tr.TriggeredLeg = "onchain_reconcile"
+			tr.UpdatedAt = nowSec
+			if sErr := s.store.saveSolanaTrigger(ctx, tr); sErr == nil {
+				updated++
+			}
+		}
+	}
+	return updated, nil
 }
 
 // EvaluateSolanaTriggers runs one deterministic evaluation pass across all active Local Sovereign Triggers.
