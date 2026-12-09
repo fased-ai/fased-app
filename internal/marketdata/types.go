@@ -43,7 +43,7 @@ const (
 )
 
 const (
-	maxCandlesLimit      = 2000
+	maxCandlesLimit      = 5000
 	maxTransformedBars   = 10000
 	maxWatchlistItems    = 64
 	maxDrawingsPerSymbol = 64

@@ -17,6 +17,7 @@ type Config struct {
 	FixtureMode  bool
 	Now          func() time.Time
 	MarketReader func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
+	CandleReader func(ctx context.Context, q marketdata.CandleQuery) ([]marketdata.Candle, error)
 }
 
 // Service manages FasedScript storage, deterministic causal backtests,
@@ -72,6 +73,16 @@ func (s *Service) DeleteScript(ctx context.Context, id string) (bool, error) {
 	return s.store.deleteScript(ctx, id)
 }
 
+// ListScriptVersions returns historical versions recorded for a custom script.
+func (s *Service) ListScriptVersions(ctx context.Context, scriptID string, limit int) ([]ScriptVersion, error) {
+	return s.store.listScriptVersions(ctx, scriptID, limit)
+}
+
+// RestoreScriptVersion restores a prior saved script snapshot as a new latest version.
+func (s *Service) RestoreScriptVersion(ctx context.Context, scriptID string, version int) (ScriptRecord, error) {
+	return s.store.restoreScriptVersion(ctx, scriptID, version)
+}
+
 // ListRuns returns compact summaries of recent persisted 4-Gate validation runs.
 func (s *Service) ListRuns(ctx context.Context, limit int) ([]ValidationRunSummary, error) {
 	return s.store.listRuns(ctx, limit)
@@ -112,11 +123,24 @@ func (s *Service) resolveProgram(ctx context.Context, scriptID, inlineSource str
 	return rec.ID, rec.Name, compiled, nil
 }
 
-func (s *Service) fetchCandles(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error) {
-	if s.cfg.MarketReader == nil {
+func (s *Service) fetchCandles(ctx context.Context, venue, symbol, interval string, limit int, fromSec, toSec int64) ([]marketdata.Candle, error) {
+	var candles []marketdata.Candle
+	var err error
+	if s.cfg.CandleReader != nil {
+		candles, err = s.cfg.CandleReader(ctx, marketdata.CandleQuery{
+			Venue:    venue,
+			Symbol:   symbol,
+			Interval: interval,
+			Limit:    limit,
+			FromSec:  fromSec,
+			ToSec:    toSec,
+			Options:  marketdata.TransformOptions{Style: marketdata.StyleStandard},
+		})
+	} else if s.cfg.MarketReader != nil {
+		candles, err = s.cfg.MarketReader(ctx, venue, symbol, interval, limit)
+	} else {
 		return nil, errors.New("market data reader unavailable")
 	}
-	candles, err := s.cfg.MarketReader(ctx, venue, symbol, interval, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +157,8 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 		Symbol:   req.Symbol,
 		Interval: req.Interval,
 		Limit:    req.Limit,
+		FromSec:  req.FromSec,
+		ToSec:    req.ToSec,
 		Params:   req.Params,
 	})
 	if err != nil {
@@ -143,7 +169,7 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 	if err != nil {
 		return EvalIndicatorResult{}, err
 	}
-	candles, err := s.fetchCandles(ctx, normCfg.Venue, normCfg.Symbol, normCfg.Interval, normCfg.Limit)
+	candles, err := s.fetchCandles(ctx, normCfg.Venue, normCfg.Symbol, normCfg.Interval, normCfg.Limit, normCfg.FromSec, normCfg.ToSec)
 	if err != nil {
 		return EvalIndicatorResult{}, err
 	}
@@ -181,7 +207,7 @@ func (s *Service) RunBacktest(ctx context.Context, req BacktestRequest) (Backtes
 	if err != nil {
 		return BacktestResult{}, err
 	}
-	candles, err := s.fetchCandles(ctx, cfg.Venue, cfg.Symbol, cfg.Interval, cfg.Limit)
+	candles, err := s.fetchCandles(ctx, cfg.Venue, cfg.Symbol, cfg.Interval, cfg.Limit, cfg.FromSec, cfg.ToSec)
 	if err != nil {
 		return BacktestResult{}, err
 	}
@@ -212,7 +238,7 @@ func (s *Service) EvaluateValidation(ctx context.Context, req ValidateRequest) (
 	if err != nil {
 		return ValidationRunRecord{}, err
 	}
-	candles, err := s.fetchCandles(ctx, cfg.Venue, cfg.Symbol, cfg.Interval, cfg.Limit)
+	candles, err := s.fetchCandles(ctx, cfg.Venue, cfg.Symbol, cfg.Interval, cfg.Limit, cfg.FromSec, cfg.ToSec)
 	if err != nil {
 		return ValidationRunRecord{}, err
 	}

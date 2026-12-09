@@ -2,7 +2,9 @@ package fasedscript
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"strings"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
@@ -929,4 +931,247 @@ func IchimokuMid(candles []marketdata.Candle, period int) []float64 {
 		}
 	}
 	return out
+}
+
+// ShiftBool shifts boolean series forward by lag >= 0 historical bars (leading false).
+// Negative lag is explicitly rejected to eliminate look-ahead bias.
+func ShiftBool(src []bool, lag int) ([]bool, error) {
+	if lag < 0 {
+		return nil, errors.New("negative shift lag rejected (look-ahead bias forbidden)")
+	}
+	n := len(src)
+	out := make([]bool, n)
+	if lag >= n {
+		return out, nil
+	}
+	copy(out[lag:], src[:n-lag])
+	return out, nil
+}
+
+// PivotHigh emits strictly causal confirmed pivot highs at confirmation bar i = p + rightBars.
+// Requires src[p] strictly greater than leftBars preceding and rightBars following finite bars.
+func PivotHigh(src []float64, leftBars, rightBars int) []float64 {
+	n := len(src)
+	out := nanSlice(n)
+	if leftBars < 1 || rightBars < 1 || n < leftBars+rightBars+1 {
+		return out
+	}
+	for i := leftBars + rightBars; i < n; i++ {
+		p := i - rightBars
+		cand := src[p]
+		if !isFinite(cand) {
+			continue
+		}
+		ok := true
+		for j := p - leftBars; j <= i; j++ {
+			if j == p {
+				continue
+			}
+			if !isFinite(src[j]) || src[j] >= cand {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out[i] = cand
+		}
+	}
+	return out
+}
+
+// PivotLow emits strictly causal confirmed pivot lows at confirmation bar i = p + rightBars.
+// Requires src[p] strictly less than leftBars preceding and rightBars following finite bars.
+func PivotLow(src []float64, leftBars, rightBars int) []float64 {
+	n := len(src)
+	out := nanSlice(n)
+	if leftBars < 1 || rightBars < 1 || n < leftBars+rightBars+1 {
+		return out
+	}
+	for i := leftBars + rightBars; i < n; i++ {
+		p := i - rightBars
+		cand := src[p]
+		if !isFinite(cand) {
+			continue
+		}
+		ok := true
+		for j := p - leftBars; j <= i; j++ {
+			if j == p {
+				continue
+			}
+			if !isFinite(src[j]) || src[j] <= cand {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out[i] = cand
+		}
+	}
+	return out
+}
+
+// CumSum computes running cumulative sum across finite bars.
+func CumSum(src []float64) []float64 {
+	n := len(src)
+	out := nanSlice(n)
+	sum := 0.0
+	seen := false
+	for i, v := range src {
+		if isFinite(v) {
+			sum += v
+			seen = true
+		}
+		if seen {
+			out[i] = sum
+		}
+	}
+	return out
+}
+
+// BarsSince returns bars elapsed since cond was last true (NaN before first true bar).
+func BarsSince(cond []bool) []float64 {
+	n := len(cond)
+	out := nanSlice(n)
+	lastTrue := -1
+	for i, ok := range cond {
+		if ok {
+			lastTrue = i
+			out[i] = 0
+		} else if lastTrue >= 0 {
+			out[i] = float64(i - lastTrue)
+		}
+	}
+	return out
+}
+
+// ValueWhen returns src value on the occ-th most recent bar (0 = latest) where cond was true.
+func ValueWhen(cond []bool, src []float64, occ int) []float64 {
+	n := minInt(len(cond), len(src))
+	out := nanSlice(len(src))
+	if occ < 0 {
+		return out
+	}
+	var history []float64
+	for i := 0; i < n; i++ {
+		if cond[i] && isFinite(src[i]) {
+			history = append(history, src[i])
+			if len(history) > 64 {
+				history = history[len(history)-64:]
+			}
+		}
+		if occ < len(history) {
+			out[i] = history[len(history)-1-occ]
+		}
+	}
+	return out
+}
+
+// IntervalSeconds resolves supported FasedScript HTF/chart intervals to seconds.
+func IntervalSeconds(tf string) (int64, bool) {
+	switch strings.ToLower(strings.TrimSpace(tf)) {
+	case "10s":
+		return 10, true
+	case "1m":
+		return 60, true
+	case "3m":
+		return 180, true
+	case "5m":
+		return 300, true
+	case "10m":
+		return 600, true
+	case "15m":
+		return 900, true
+	case "30m":
+		return 1800, true
+	case "1h":
+		return 3600, true
+	case "2h":
+		return 7200, true
+	case "4h":
+		return 14400, true
+	case "8h":
+		return 28800, true
+	case "12h":
+		return 43200, true
+	case "1d":
+		return 86400, true
+	case "1w":
+		return 604800, true
+	default:
+		return 0, false
+	}
+}
+
+func normalizeTimestampSec(t int64) int64 {
+	if t > 1_000_000_000_000 {
+		return t / 1000
+	}
+	return t
+}
+
+// ResampleCandlesCausal aggregates chronologically ordered base candles into UTC buckets of htfSec seconds,
+// returning the resampled HTF bars and the HTF bucket index owning each base bar.
+func ResampleCandlesCausal(candles []marketdata.Candle, htfSec int64) ([]marketdata.Candle, []int, error) {
+	if htfSec <= 0 {
+		return nil, nil, errors.New("invalid higher timeframe duration")
+	}
+	if len(candles) == 0 {
+		return nil, nil, errors.New("no candles to resample")
+	}
+	bucketOfBar := make([]int, len(candles))
+	var htf []marketdata.Candle
+	lastBucket := int64(-1)
+	for i, c := range candles {
+		sec := normalizeTimestampSec(c.Time)
+		if sec < 0 {
+			return nil, nil, fmt.Errorf("negative candle timestamp at bar %d", i)
+		}
+		bStart := (sec / htfSec) * htfSec
+		if len(htf) == 0 || bStart != lastBucket {
+			if len(htf) > 0 && bStart < lastBucket {
+				bStart = lastBucket
+				bucketOfBar[i] = len(htf) - 1
+				last := &htf[len(htf)-1]
+				if c.High > last.High {
+					last.High = c.High
+				}
+				if c.Low < last.Low {
+					last.Low = c.Low
+				}
+				last.Close = c.Close
+				last.Volume += c.Volume
+				last.BuyVolume += c.BuyVolume
+				last.SellVolume += c.SellVolume
+				last.Trades += c.Trades
+				continue
+			}
+			lastBucket = bStart
+			htf = append(htf, marketdata.Candle{
+				Time:       bStart,
+				Open:       c.Open,
+				High:       c.High,
+				Low:        c.Low,
+				Close:      c.Close,
+				Volume:     c.Volume,
+				BuyVolume:  c.BuyVolume,
+				SellVolume: c.SellVolume,
+				Trades:     c.Trades,
+			})
+		} else {
+			last := &htf[len(htf)-1]
+			if c.High > last.High {
+				last.High = c.High
+			}
+			if c.Low < last.Low {
+				last.Low = c.Low
+			}
+			last.Close = c.Close
+			last.Volume += c.Volume
+			last.BuyVolume += c.BuyVolume
+			last.SellVolume += c.SellVolume
+			last.Trades += c.Trades
+		}
+		bucketOfBar[i] = len(htf) - 1
+	}
+	return htf, bucketOfBar, nil
 }

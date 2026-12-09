@@ -13,9 +13,11 @@ import {
   Check,
   Download,
   ExternalLink,
+  History,
   Pause,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   ShieldCheck,
@@ -25,6 +27,7 @@ import {
 } from "../../icons";
 import { Dialog } from "../shared";
 import {
+  applyParamsToScriptSource,
   buildEquityPolyline,
   deleteLabScript,
   formatScriptCategory,
@@ -32,17 +35,26 @@ import {
   getLabRun,
   listLabRuns,
   listLabScripts,
+  listScriptVersions,
   normalizeHistogramHeights,
+  restoreScriptVersion,
   runLabBacktest,
   runLabValidation,
   saveLabScript,
   slugifyScriptId,
   type BacktestResult,
   type LabScript,
+  type ScriptVersion,
+  type TradeFill,
   type ValidationRunRecord,
   type ValidationRunSummary,
 } from "../../quantlab-desk";
-import { venueDisplayName } from "../../market-data";
+import {
+  fetchCustomFeeds,
+  venueDisplayName,
+  type CustomFeedSummary,
+} from "../../market-data";
+import { FasedScriptEditor } from "./FasedScriptEditor";
 import { TRIGGER_DRAFT_KEY, type TriggerDraftSeed } from "../../automation";
 import {
   activateUniversalTask,
@@ -87,7 +99,29 @@ const SCRIPT_CATEGORIES = [
   "indicator",
 ] as const;
 
-const STRATEGY_VENUES = ["hyperliquid", "solana"] as const;
+const STRATEGY_VENUES = [
+  "hyperliquid",
+  "solana",
+  "binance",
+  "bybit",
+  "okx",
+  "coinbase",
+  "deribit",
+  "custom",
+] as const;
+
+function parseDateBoundSec(raw: string, endOfDay: boolean): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const ms = Date.parse(`${trimmed}T${endOfDay ? "23:59:59Z" : "00:00:00Z"}`);
+  if (!Number.isFinite(ms) || ms <= 0) return undefined;
+  return Math.floor(ms / 1000);
+}
+
+function formatTsShort(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "—";
+  return new Date(sec * 1000).toISOString().slice(0, 16).replace("T", " ");
+}
 
 const DEFAULT_SCRIPT_SOURCE =
   'const ef = ema(close, 8);\nconst es = ema(close, 21);\nplot("EF", ef, "accent", "overlay");\nstrategy({ long: crossover(ef, es), exitLong: crossunder(ef, es), stopLossPct: 2.0 });';
@@ -98,6 +132,7 @@ export function TradeStrategiesTab({
   defaultInterval,
   onScriptsChanged,
   onPlotOnChart,
+  onPlotBacktestOnChart,
   onOpenTasksTrigger,
   onOpenTasks,
 }: {
@@ -110,6 +145,14 @@ export function TradeStrategiesTab({
     symbol: string,
     interval: string,
     scriptId: string,
+  ) => void;
+  onPlotBacktestOnChart?: (
+    venue: string,
+    symbol: string,
+    interval: string,
+    scriptId: string,
+    scriptName: string,
+    trades: TradeFill[],
   ) => void;
   onOpenTasksTrigger: () => void;
   onOpenTasks?: () => void;
@@ -144,6 +187,25 @@ export function TradeStrategiesTab({
   const [venue, setVenue] = useState(defaultVenue || "hyperliquid");
   const [symbol, setSymbol] = useState(defaultSymbol || "BTC");
   const [interval, setInterval] = useState(defaultInterval || "1h");
+  const [barsLimit, setBarsLimit] = useState(500);
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [initialCapital, setInitialCapital] = useState(10000);
+  const [makerFeeBps, setMakerFeeBps] = useState(2);
+  const [takerFeeBps, setTakerFeeBps] = useState(5);
+  const [slippageBps, setSlippageBps] = useState(5);
+  const [fundingBps8h, setFundingBps8h] = useState(1);
+  const [leverage, setLeverage] = useState(1);
+  const [pyramiding, setPyramiding] = useState(1);
+  const [holdoutPct, setHoldoutPct] = useState(30);
+  const [paramOverrides, setParamOverrides] = useState<Record<string, number>>(
+    {},
+  );
+  const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
+
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [scriptVersions, setScriptVersions] = useState<ScriptVersion[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
 
   const [backtest, setBacktest] = useState<BacktestResult | null>(null);
   const [validationRun, setValidationRun] =
@@ -164,6 +226,8 @@ export function TradeStrategiesTab({
     setScriptNameInput(s.name);
     setScriptCatInput(s.category || "trend");
     setScriptSourceInput(s.source);
+    setParamOverrides({});
+    setVersionsOpen(false);
   }, []);
 
   const coreRef = useRef(core);
@@ -177,23 +241,25 @@ export function TradeStrategiesTab({
     const curCore = coreRef.current;
     if (curCore.mode !== "ready") return;
     try {
-      const [scRes, runsRes, hubRes, srcRes, taskRes] = await Promise.all([
-        listLabScripts(curCore),
-        listLabRuns(curCore, 12),
-        listHubPackages(curCore).catch(() => ({
-          wenHeld: true,
-          satStatus: "deferred_wen_hold",
-          packages: [] as HubPackage[],
-          fixtureMode: false,
-        })),
-        listHubSources(curCore).catch(() => ({
-          sources: [] as HubSource[],
-          count: 0,
-        })),
-        listUniversalTasks(curCore, { goal: "trading", limit: 15 }).catch(
-          () => [] as UniversalTask[],
-        ),
-      ]);
+      const [scRes, runsRes, hubRes, srcRes, taskRes, feedsRes] =
+        await Promise.all([
+          listLabScripts(curCore),
+          listLabRuns(curCore, 12),
+          listHubPackages(curCore).catch(() => ({
+            wenHeld: true,
+            satStatus: "deferred_wen_hold",
+            packages: [] as HubPackage[],
+            fixtureMode: false,
+          })),
+          listHubSources(curCore).catch(() => ({
+            sources: [] as HubSource[],
+            count: 0,
+          })),
+          listUniversalTasks(curCore, { goal: "trading", limit: 15 }).catch(
+            () => [] as UniversalTask[],
+          ),
+          fetchCustomFeeds(curCore).catch(() => [] as CustomFeedSummary[]),
+        ]);
       const list = scRes.scripts ?? [];
       setScripts(list);
       onScriptsChangedRef.current?.(list);
@@ -201,6 +267,7 @@ export function TradeStrategiesTab({
       setHubPackages(hubRes.packages ?? []);
       setHubSources(srcRes.sources ?? []);
       setTradingTasks(taskRes ?? []);
+      setCustomFeeds(feedsRes ?? []);
       const strategies = list.filter((s) => !isIndicatorScript(s));
       if (
         strategies.length > 0 &&
@@ -471,6 +538,53 @@ export function TradeStrategiesTab({
     return saved;
   }
 
+  async function refreshVersions(targetId: string) {
+    if (core.mode !== "ready" || !targetId) {
+      setScriptVersions([]);
+      return;
+    }
+    setVersionsLoading(true);
+    try {
+      const res = await listScriptVersions(core, targetId, 25);
+      setScriptVersions(res.versions ?? []);
+    } catch {
+      setScriptVersions([]);
+    } finally {
+      setVersionsLoading(false);
+    }
+  }
+
+  async function onToggleVersions() {
+    const nextOpen = !versionsOpen;
+    setVersionsOpen(nextOpen);
+    if (nextOpen) {
+      const targetId =
+        selectedScriptId || slugifyScriptId(scriptIdInput || scriptNameInput);
+      await refreshVersions(targetId);
+    }
+  }
+
+  async function onRestoreVersion(version: number) {
+    if (core.mode !== "ready") return;
+    const targetId =
+      selectedScriptId || slugifyScriptId(scriptIdInput || scriptNameInput);
+    if (!targetId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const restored = await restoreScriptVersion(core, targetId, version);
+      await loadLab();
+      selectScriptRecord(restored);
+      setNotice(`${t("Restored")} v${version}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to restore version"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onSaveScript() {
     if (core.mode !== "ready") return;
     setBusy(true);
@@ -485,6 +599,9 @@ export function TradeStrategiesTab({
       });
       await loadLab();
       selectScriptRecord(saved);
+      if (versionsOpen) {
+        await refreshVersions(saved.id);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to save script"));
     } finally {
@@ -510,6 +627,30 @@ export function TradeStrategiesTab({
     }
   }
 
+  function buildBacktestConfig() {
+    const cleanParams = Object.keys(paramOverrides).length
+      ? paramOverrides
+      : undefined;
+    return {
+      venue,
+      symbol,
+      interval,
+      limit: barsLimit,
+      fromSec: parseDateBoundSec(fromDate, false),
+      toSec: parseDateBoundSec(toDate, true),
+      initialCapital,
+      feeBps: takerFeeBps,
+      makerFeeBps,
+      takerFeeBps,
+      slippageBps,
+      fundingBps8h,
+      leverage,
+      pyramiding,
+      holdoutPct: holdoutPct / 100,
+      params: cleanParams,
+    };
+  }
+
   async function onRunBacktest() {
     if (core.mode !== "ready") return;
     setBusy(true);
@@ -517,15 +658,7 @@ export function TradeStrategiesTab({
     try {
       const report = await runLabBacktest(core, {
         source: scriptSourceInput,
-        config: {
-          venue,
-          symbol,
-          interval,
-          limit: 120,
-          initialCapital: 10000,
-          feeBps: 5,
-          slippageBps: 5,
-        },
+        config: buildBacktestConfig(),
       });
       setBacktest(report);
     } catch (err) {
@@ -543,15 +676,7 @@ export function TradeStrategiesTab({
       const rec = await runLabValidation(core, {
         scriptId: selectedScriptId || slugifyScriptId(scriptIdInput),
         source: scriptSourceInput,
-        config: {
-          venue,
-          symbol,
-          interval,
-          limit: 120,
-          initialCapital: 10000,
-          feeBps: 5,
-          slippageBps: 5,
-        },
+        config: buildBacktestConfig(),
       });
       setValidationRun(rec);
       const runsRes = await listLabRuns(core, 12);
@@ -561,6 +686,17 @@ export function TradeStrategiesTab({
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleApplyParams(params: Record<string, number>) {
+    if (!params || Object.keys(params).length === 0) return;
+    userEditedScriptRef.current = true;
+    setParamOverrides(params);
+    setScriptSourceInput((prev) => applyParamsToScriptSource(prev, params));
+    const summary = Object.entries(params)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    setNotice(`${t("Applied")}: ${summary}`);
   }
 
   async function onOpenRun(id: string) {
@@ -780,6 +916,10 @@ export function TradeStrategiesTab({
     });
   }
 
+  const activeScriptSpec = useMemo(
+    () => scripts.find((s) => s.id === selectedScriptId) ?? null,
+    [scripts, selectedScriptId],
+  );
   const equityPolyline = buildEquityPolyline(backtest?.equity ?? [], 360, 84);
   const g2Heights = normalizeHistogramHeights(
     validationRun?.report.gate2.histogram ?? [],
@@ -1168,6 +1308,16 @@ export function TradeStrategiesTab({
               <div className="trd-inline-actions">
                 <button
                   type="button"
+                  className={`trade-mini-btn ${versionsOpen ? "is-active" : ""}`}
+                  data-testid="lab-versions-btn"
+                  disabled={busy || core.mode !== "ready"}
+                  onClick={() => void onToggleVersions()}
+                >
+                  <History size={13} aria-hidden="true" />
+                  <span>{t("Versions")}</span>
+                </button>
+                <button
+                  type="button"
                   className="trade-mini-btn"
                   onClick={handleExportJson}
                 >
@@ -1194,6 +1344,59 @@ export function TradeStrategiesTab({
                 </button>
               </div>
             </div>
+
+            {versionsOpen && (
+              <div
+                className="trd-version-drawer"
+                data-testid="lab-version-history"
+              >
+                <div className="trd-pane-head">
+                  <span className="trd-section-label">
+                    {t("Version history")}
+                  </span>
+                  <span className="subtle mono">
+                    {versionsLoading
+                      ? t("Loading...")
+                      : `${scriptVersions.length}`}
+                  </span>
+                </div>
+                {scriptVersions.length === 0 ? (
+                  <div className="subtle">
+                    {versionsLoading
+                      ? t("Loading versions...")
+                      : t(
+                          "No saved versions yet. Save script to record a snapshot.",
+                        )}
+                  </div>
+                ) : (
+                  <div className="trd-version-list">
+                    {scriptVersions.map((ver) => (
+                      <div key={ver.id} className="trd-version-row">
+                        <div className="trd-version-meta">
+                          <strong className="mono">{`v${ver.version}`}</strong>
+                          <span className="subtle mono">
+                            {formatTsShort(ver.createdAt)}
+                          </span>
+                          {ver.note && (
+                            <span className="subtle">{ver.note}</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid={`lab-restore-ver-${ver.version}`}
+                          disabled={busy}
+                          onClick={() => void onRestoreVersion(ver.version)}
+                        >
+                          <RotateCcw size={12} aria-hidden="true" />
+                          <span>{t("Restore")}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="trd-field-grid">
               <label className="wt-field">
@@ -1237,18 +1440,20 @@ export function TradeStrategiesTab({
               </label>
             </div>
 
-            <label className="wt-field trd-code-field">
+            <div className="wt-field trd-code-field">
               <span>{t("Source code")}</span>
-              <textarea
-                aria-label={t("Source code")}
-                className="trd-code-editor"
+              <FasedScriptEditor
                 value={scriptSourceInput}
-                onChange={(e) => {
+                onChange={(next) => {
                   userEditedScriptRef.current = true;
-                  setScriptSourceInput(e.target.value);
+                  setScriptSourceInput(next);
                 }}
+                ariaLabel={t("Source code")}
+                errorMessage={error}
+                testId="strat-fasedscript-editor"
+                minHeightPx={260}
               />
-            </label>
+            </div>
           </section>
 
           <section className="trd-pane-card trd-strat-validation">
@@ -1313,7 +1518,225 @@ export function TradeStrategiesTab({
                   ))}
                 </select>
               </label>
+              <label className="wt-field">
+                <span>{t("Bars")}</span>
+                <select
+                  aria-label={t("Bars")}
+                  data-testid="strat-bars-select"
+                  value={barsLimit}
+                  onChange={(e) => setBarsLimit(Number(e.target.value) || 500)}
+                >
+                  {[200, 500, 1000, 2000, 5000].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
+
+            <div className="trd-field-grid">
+              {customFeeds.length > 0 && (
+                <label className="wt-field">
+                  <span>{t("Custom dataset")}</span>
+                  <select
+                    aria-label={t("Custom dataset")}
+                    data-testid="strat-custom-feed-select"
+                    value=""
+                    onChange={(e) => {
+                      const idx = Number(e.target.value);
+                      const feed = customFeeds[idx];
+                      if (!feed) return;
+                      setVenue(feed.venue || "custom");
+                      setSymbol(feed.symbol);
+                      setInterval(feed.interval || "1h");
+                    }}
+                  >
+                    <option value="">{t("Choose uploaded CSV...")}</option>
+                    {customFeeds.map((f, idx) => (
+                      <option
+                        key={`${f.venue}-${f.symbol}-${f.interval}`}
+                        value={idx}
+                      >
+                        {`${f.venue || "custom"} · ${f.symbol} · ${f.interval} (${f.barCount} bars)`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="wt-field">
+                <span>{t("From date")}</span>
+                <input
+                  type="date"
+                  aria-label={t("From date")}
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("To date")}</span>
+                <input
+                  type="date"
+                  aria-label={t("To date")}
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="trd-config-grid">
+              <label className="wt-field">
+                <span>{t("Initial capital")}</span>
+                <input
+                  type="number"
+                  min={100}
+                  step={500}
+                  aria-label={t("Initial capital")}
+                  data-testid="strat-capital-input"
+                  value={initialCapital}
+                  onChange={(e) =>
+                    setInitialCapital(
+                      Math.max(100, Number(e.target.value) || 10000),
+                    )
+                  }
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Maker bps")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  aria-label={t("Maker bps")}
+                  value={makerFeeBps}
+                  onChange={(e) =>
+                    setMakerFeeBps(Math.max(0, Number(e.target.value) || 0))
+                  }
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Taker bps")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  aria-label={t("Taker bps")}
+                  value={takerFeeBps}
+                  onChange={(e) =>
+                    setTakerFeeBps(Math.max(0, Number(e.target.value) || 0))
+                  }
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Slippage bps")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={200}
+                  step={1}
+                  aria-label={t("Slippage bps")}
+                  value={slippageBps}
+                  onChange={(e) =>
+                    setSlippageBps(Math.max(0, Number(e.target.value) || 0))
+                  }
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Funding bps/8h")}</span>
+                <input
+                  type="number"
+                  min={-50}
+                  max={50}
+                  step={0.5}
+                  aria-label={t("Funding bps/8h")}
+                  value={fundingBps8h}
+                  onChange={(e) => setFundingBps8h(Number(e.target.value) || 0)}
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Leverage")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  step={1}
+                  aria-label={t("Leverage")}
+                  data-testid="strat-leverage-input"
+                  value={leverage}
+                  onChange={(e) =>
+                    setLeverage(
+                      Math.min(50, Math.max(1, Number(e.target.value) || 1)),
+                    )
+                  }
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Pyramiding")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  step={1}
+                  aria-label={t("Pyramiding")}
+                  value={pyramiding}
+                  onChange={(e) =>
+                    setPyramiding(
+                      Math.min(10, Math.max(1, Number(e.target.value) || 1)),
+                    )
+                  }
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Holdout %")}</span>
+                <input
+                  type="number"
+                  min={10}
+                  max={50}
+                  step={5}
+                  aria-label={t("Holdout %")}
+                  value={holdoutPct}
+                  onChange={(e) =>
+                    setHoldoutPct(
+                      Math.min(50, Math.max(10, Number(e.target.value) || 30)),
+                    )
+                  }
+                />
+              </label>
+            </div>
+
+            {activeScriptSpec &&
+              activeScriptSpec.inputs &&
+              activeScriptSpec.inputs.length > 0 && (
+                <div className="trd-results-block">
+                  <span className="trd-section-label">{t("Parameters")}</span>
+                  <div className="trd-config-grid">
+                    {activeScriptSpec.inputs.map((spec) => (
+                      <label key={spec.name} className="wt-field">
+                        <span>{spec.name}</span>
+                        <input
+                          type="number"
+                          aria-label={spec.name}
+                          min={spec.min}
+                          max={spec.max}
+                          step={spec.step}
+                          value={paramOverrides[spec.name] ?? spec.default}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setParamOverrides((prev) => ({
+                              ...prev,
+                              [spec.name]: Number.isFinite(val)
+                                ? val
+                                : spec.default,
+                            }));
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             <div className="trd-inline-actions">
               <button
@@ -1398,8 +1821,46 @@ export function TradeStrategiesTab({
                     </strong>
                   </div>
                 </div>
+                <div className="trd-kpi-subrow mono">
+                  <span>{`${t("Expectancy")}: $${backtest.metrics.expectancyUsd.toFixed(2)}`}</span>
+                  <span>{`${t("Fees")}: $${backtest.metrics.totalFeesUsd.toFixed(2)}`}</span>
+                  <span>{`${t("Funding")}: $${(backtest.metrics.totalFundingUsd ?? 0).toFixed(2)}`}</span>
+                  <span>{`${t("Avg MAE")}: ${(backtest.metrics.avgMaePct ?? 0).toFixed(2)}%`}</span>
+                  <span>{`${t("Avg MFE")}: ${(backtest.metrics.avgMfePct ?? 0).toFixed(2)}%`}</span>
+                  <span>{`${t("L / S")}: ${backtest.metrics.longTrades ?? 0} / ${backtest.metrics.shortTrades ?? 0}`}</span>
+                  {(backtest.metrics.liquidations ?? 0) > 0 && (
+                    <span className="wt-neg">{`${t("Liq")}: ${backtest.metrics.liquidations}`}</span>
+                  )}
+                </div>
                 {equityPolyline && (
                   <div className="trd-chart-frame">
+                    <div className="trd-pane-head">
+                      <span className="subtle mono">{`${backtest.barCount} ${t("Bars")}`}</span>
+                      {backtest.trades.length > 0 && onPlotBacktestOnChart && (
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid="lab-plot-trades-btn"
+                          onClick={() =>
+                            onPlotBacktestOnChart(
+                              venue,
+                              symbol,
+                              interval,
+                              selectedScriptId ||
+                                slugifyScriptId(
+                                  scriptIdInput || scriptNameInput,
+                                ) ||
+                                "strategy",
+                              scriptNameInput || selectedScriptId || "Strategy",
+                              backtest.trades,
+                            )
+                          }
+                        >
+                          <CandlestickChart size={13} aria-hidden="true" />
+                          <span>{t("Plot trades on chart")}</span>
+                        </button>
+                      )}
+                    </div>
                     <svg
                       className="trd-equity-svg"
                       viewBox="0 0 360 84"
@@ -1411,6 +1872,49 @@ export function TradeStrategiesTab({
                         points={equityPolyline}
                       />
                     </svg>
+                  </div>
+                )}
+                {backtest.trades.length > 0 && (
+                  <div
+                    className="trd-trades-wrap"
+                    data-testid="lab-trades-table"
+                  >
+                    <table className="trd-trades-table">
+                      <thead>
+                        <tr>
+                          <th>{t("Side")}</th>
+                          <th>{t("Entry")}</th>
+                          <th>{t("Exit")}</th>
+                          <th>{t("Net PnL")}</th>
+                          <th>{t("MAE / MFE")}</th>
+                          <th>{t("Bars")}</th>
+                          <th>{t("Reason")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {backtest.trades.slice(0, 250).map((tr, idx) => (
+                          <tr key={`${tr.entryTime}-${tr.exitTime}-${idx}`}>
+                            <td
+                              className={`mono ${tr.side === "long" ? "wt-pos" : "wt-neg"}`}
+                            >
+                              {tr.side.toUpperCase()}
+                            </td>
+                            <td className="mono">{tr.entryPrice.toFixed(2)}</td>
+                            <td className="mono">{tr.exitPrice.toFixed(2)}</td>
+                            <td
+                              className={`mono ${tr.pnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                            >
+                              {`${tr.pnlUsd >= 0 ? "+" : ""}$${tr.pnlUsd.toFixed(2)} (${formatSignedPct(tr.pnlPct)})`}
+                            </td>
+                            <td className="mono">
+                              {`${(tr.maePct ?? 0).toFixed(2)}% / +${(tr.mfePct ?? 0).toFixed(2)}%`}
+                            </td>
+                            <td className="mono">{tr.barsHeld ?? 0}</td>
+                            <td className="mono">{tr.exitReason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>
@@ -1435,24 +1939,115 @@ export function TradeStrategiesTab({
                   <div className="trd-gate-card">
                     <div className="trd-pane-head">
                       <strong>{t("Gate 1: Plateau")}</strong>
-                      <span
-                        className={`mono ${validationRun.report.gate1.passed ? "wt-pos" : "wt-neg"}`}
-                      >
-                        {`${validationRun.report.gate1.passingCells}/${validationRun.report.gate1.testedCells}`}
-                      </span>
+                      <div className="trd-inline-actions">
+                        <span
+                          className={`mono ${validationRun.report.gate1.passed ? "wt-pos" : "wt-neg"}`}
+                        >
+                          {`${validationRun.report.gate1.passingCells}/${validationRun.report.gate1.testedCells}`}
+                        </span>
+                        {Object.keys(
+                          validationRun.report.gate1.bestParams ?? {},
+                        ).length > 0 && (
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            data-testid="lab-apply-best-params"
+                            onClick={() =>
+                              handleApplyParams(
+                                validationRun.report.gate1.bestParams,
+                              )
+                            }
+                          >
+                            {t("Apply best params")}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="trd-plateau-grid">
-                      {validationRun.report.gate1.cells
-                        .slice(0, 12)
-                        .map((cell, i) => (
-                          <span
+                    {validationRun.report.gate1.axisX &&
+                    validationRun.report.gate1.axisY &&
+                    validationRun.report.gate1.xValues &&
+                    validationRun.report.gate1.yValues ? (
+                      <div
+                        className="trd-heatmap-wrap"
+                        data-testid="lab-gate1-heatmap"
+                      >
+                        <table className="trd-heatmap-table">
+                          <thead>
+                            <tr>
+                              <th className="mono">{`${validationRun.report.gate1.axisY}\\${validationRun.report.gate1.axisX}`}</th>
+                              {validationRun.report.gate1.xValues.map((x) => (
+                                <th key={x} className="mono">
+                                  {x}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {validationRun.report.gate1.yValues.map((y) => (
+                              <tr key={y}>
+                                <th className="mono">{y}</th>
+                                {validationRun.report.gate1.xValues!.map(
+                                  (x) => {
+                                    const ax =
+                                      validationRun.report.gate1.axisX!;
+                                    const ay =
+                                      validationRun.report.gate1.axisY!;
+                                    const cell =
+                                      validationRun.report.gate1.cells.find(
+                                        (c) =>
+                                          c.params[ax] === x &&
+                                          c.params[ay] === y,
+                                      );
+                                    if (!cell) {
+                                      return (
+                                        <td key={x} className="mono subtle">
+                                          —
+                                        </td>
+                                      );
+                                    }
+                                    return (
+                                      <td key={x}>
+                                        <button
+                                          type="button"
+                                          className={`trd-plateau-cell trd-heatmap-btn mono ${cell.passed ? "is-pass" : "is-fail"}`}
+                                          title={Object.entries(cell.params)
+                                            .map(([k, v]) => `${k}=${v}`)
+                                            .join(", ")}
+                                          onClick={() =>
+                                            handleApplyParams(cell.params)
+                                          }
+                                        >
+                                          {cell.sharpe.toFixed(1)}
+                                        </button>
+                                      </td>
+                                    );
+                                  },
+                                )}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div
+                        className="trd-plateau-grid"
+                        data-testid="lab-gate1-heatmap"
+                      >
+                        {validationRun.report.gate1.cells.map((cell, i) => (
+                          <button
                             key={i}
-                            className={`trd-plateau-cell mono ${cell.passed ? "is-pass" : "is-fail"}`}
+                            type="button"
+                            className={`trd-plateau-cell trd-heatmap-btn mono ${cell.passed ? "is-pass" : "is-fail"}`}
+                            title={Object.entries(cell.params)
+                              .map(([k, v]) => `${k}=${v}`)
+                              .join(", ")}
+                            onClick={() => handleApplyParams(cell.params)}
                           >
                             {cell.sharpe.toFixed(1)}
-                          </span>
+                          </button>
                         ))}
-                    </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="trd-gate-card">

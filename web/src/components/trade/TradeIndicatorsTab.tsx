@@ -31,6 +31,7 @@ import {
 } from "../../quantlab-desk";
 import { venueDisplayName } from "../../market-data";
 import { HubRegistryBar } from "./HubRegistryControls";
+import { FasedScriptEditor } from "./FasedScriptEditor";
 import {
   buildPlotPolyline,
   exportScriptToHub,
@@ -45,7 +46,16 @@ import {
   type HubSource,
 } from "../../hub-library";
 
-const INDICATOR_VENUES = ["hyperliquid", "solana"] as const;
+const INDICATOR_VENUES = [
+  "hyperliquid",
+  "solana",
+  "binance",
+  "bybit",
+  "okx",
+  "coinbase",
+  "deribit",
+  "custom",
+] as const;
 
 const DEFAULT_INDICATOR_SOURCE = `const fast = input("fast", 9, 4, 24, 3);
 const slow = input("slow", 21, 14, 55, 5);
@@ -76,6 +86,19 @@ const AST_SNIPPETS: readonly { label: string; snippet: string }[] = [
   { label: "stddev", snippet: "stddev(close, 20)" },
   { label: "crossover", snippet: "crossover(a, b)" },
   { label: "crossunder", snippet: "crossunder(a, b)" },
+  { label: "close[1]", snippet: "close[1]" },
+  { label: "pivothigh", snippet: "pivothigh(high, 3, 2)" },
+  { label: "pivotlow", snippet: "pivotlow(low, 3, 2)" },
+  { label: "htf", snippet: 'htf("4h", ema(close, 21))' },
+  {
+    label: "var",
+    snippet: "var state = 0;\nstate = close > close[1] ? state[1] + 1 : 0;",
+  },
+  {
+    label: "for",
+    snippet: "for (let i = 0; i < 5; i += 1) {\n  // loop step\n}",
+  },
+  { label: "fn", snippet: "fn mid(a, b) {\n  return (a + b) / 2;\n}" },
   { label: "input", snippet: 'const len = input("len", 14, 5, 50, 1);' },
   {
     label: "plot",
@@ -140,6 +163,7 @@ export function TradeIndicatorsTab({
   const [venue, setVenue] = useState(defaultVenue || "hyperliquid");
   const [symbol, setSymbol] = useState(defaultSymbol || "BTC");
   const [interval, setInterval] = useState(defaultInterval || "1h");
+  const [evalLimit, setEvalLimit] = useState(500);
   const [paramOverrides, setParamOverrides] = useState<Record<string, number>>(
     {},
   );
@@ -153,7 +177,6 @@ export function TradeIndicatorsTab({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const sourceRef = useRef<HTMLTextAreaElement | null>(null);
   const coreRef = useRef(core);
   coreRef.current = core;
   const selectedScriptIdRef = useRef(selectedScriptId);
@@ -297,7 +320,7 @@ export function TradeIndicatorsTab({
         venue,
         symbol,
         interval,
-        limit: 120,
+        limit: evalLimit,
         params: overrideParams ?? paramOverrides,
       });
       setEvalResult(res);
@@ -412,26 +435,6 @@ export function TradeIndicatorsTab({
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Invalid JSON bundle"));
     }
-  }
-
-  function insertSnippet(snippet: string) {
-    const el = sourceRef.current;
-    if (!el) {
-      setScriptSourceInput((prev) => (prev ? `${prev}\n${snippet}` : snippet));
-      return;
-    }
-    const start = el.selectionStart ?? scriptSourceInput.length;
-    const end = el.selectionEnd ?? scriptSourceInput.length;
-    const next =
-      scriptSourceInput.slice(0, start) +
-      snippet +
-      scriptSourceInput.slice(end);
-    setScriptSourceInput(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const pos = start + snippet.length;
-      el.setSelectionRange(pos, pos);
-    });
   }
 
   async function handlePlotOnChart() {
@@ -713,33 +716,17 @@ export function TradeIndicatorsTab({
             </label>
           </div>
 
-          <div
-            className="trd-snippet-bar"
-            role="group"
-            aria-label={t("Functions")}
-          >
-            {AST_SNIPPETS.map((fn) => (
-              <button
-                key={fn.label}
-                type="button"
-                className="trd-snippet-chip mono"
-                onClick={() => insertSnippet(fn.snippet)}
-              >
-                {fn.label}
-              </button>
-            ))}
-          </div>
-
-          <label className="wt-field trd-code-field">
+          <div className="wt-field trd-code-field">
             <span>{t("Source code")}</span>
-            <textarea
-              ref={sourceRef}
-              aria-label={t("Source code")}
-              className="trd-code-editor"
+            <FasedScriptEditor
               value={scriptSourceInput}
-              onChange={(e) => setScriptSourceInput(e.target.value)}
+              onChange={setScriptSourceInput}
+              ariaLabel={t("Source code")}
+              snippets={AST_SNIPPETS}
+              errorMessage={error}
+              minHeightPx={220}
             />
-          </label>
+          </div>
         </section>
 
         <section className="trd-pane-card trd-strat-validation">
@@ -802,6 +789,21 @@ export function TradeIndicatorsTab({
                 {["1m", "5m", "15m", "1h", "4h", "1d"].map((iv) => (
                   <option key={iv} value={iv}>
                     {iv}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="wt-field">
+              <span>{t("Bars")}</span>
+              <select
+                aria-label={t("Bars")}
+                data-testid="ind-bars-select"
+                value={evalLimit}
+                onChange={(e) => setEvalLimit(Number(e.target.value) || 500)}
+              >
+                {[200, 500, 1000, 2000, 5000].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
                   </option>
                 ))}
               </select>

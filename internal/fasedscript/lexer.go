@@ -18,6 +18,11 @@ const (
 	tokVar
 	tokIf
 	tokElse
+	tokFor
+	tokFn
+	tokReturn
+	tokBreak
+	tokContinue
 	tokTrue
 	tokFalse
 	tokNull
@@ -26,6 +31,10 @@ const (
 	tokStar
 	tokSlash
 	tokPercent
+	tokPlusAssign
+	tokMinusAssign
+	tokStarAssign
+	tokSlashAssign
 	tokLT
 	tokLE
 	tokGT
@@ -61,7 +70,6 @@ var forbiddenKeywords = map[string]bool{
 	"eval":        true,
 	"Function":    true,
 	"while":       true,
-	"for":         true,
 	"do":          true,
 	"new":         true,
 	"class":       true,
@@ -75,8 +83,6 @@ var forbiddenKeywords = map[string]bool{
 	"document":    true,
 	"setTimeout":  true,
 	"setInterval": true,
-	"function":    true,
-	"return":      true,
 	"throw":       true,
 	"try":         true,
 	"catch":       true,
@@ -220,6 +226,16 @@ func tokenize(src string) ([]token, error) {
 				tokens = append(tokens, token{kind: tokIf, lex: ident, line: line})
 			case "else":
 				tokens = append(tokens, token{kind: tokElse, lex: ident, line: line})
+			case "for":
+				tokens = append(tokens, token{kind: tokFor, lex: ident, line: line})
+			case "fn", "func", "function":
+				tokens = append(tokens, token{kind: tokFn, lex: ident, line: line})
+			case "return":
+				tokens = append(tokens, token{kind: tokReturn, lex: ident, line: line})
+			case "break":
+				tokens = append(tokens, token{kind: tokBreak, lex: ident, line: line})
+			case "continue":
+				tokens = append(tokens, token{kind: tokContinue, lex: ident, line: line})
 			case "true":
 				tokens = append(tokens, token{kind: tokTrue, lex: ident, line: line})
 			case "false":
@@ -271,6 +287,22 @@ func tokenize(src string) ([]token, error) {
 				continue
 			case "||":
 				tokens = append(tokens, token{kind: tokOr, lex: two, line: line})
+				i += 2
+				continue
+			case "+=":
+				tokens = append(tokens, token{kind: tokPlusAssign, lex: two, line: line})
+				i += 2
+				continue
+			case "-=":
+				tokens = append(tokens, token{kind: tokMinusAssign, lex: two, line: line})
+				i += 2
+				continue
+			case "*=":
+				tokens = append(tokens, token{kind: tokStarAssign, lex: two, line: line})
+				i += 2
+				continue
+			case "/=":
+				tokens = append(tokens, token{kind: tokSlashAssign, lex: two, line: line})
 				i += 2
 				continue
 			}

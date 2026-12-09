@@ -27,7 +27,15 @@ const (
 	valObject
 	valArray
 	valBuiltin
+	valUserFunc
 )
+
+type userFunc struct {
+	name    string
+	params  []string
+	body    *blockStmt
+	closure *envScope
+}
 
 type val struct {
 	kind valKind
@@ -39,27 +47,51 @@ type val struct {
 	obj  map[string]val
 	arr  []val
 	fn   string
+	uf   *userFunc
+}
+
+type flowSignal struct {
+	kind string // "return", "break", "continue"
+	val  val
+}
+
+func (f flowSignal) Error() string {
+	return fmt.Sprintf("uncaught %s control flow", f.kind)
 }
 
 type envScope struct {
-	parent *envScope
-	vars   map[string]val
-	consts map[string]bool
+	parent  *envScope
+	vars    map[string]val
+	consts  map[string]bool
+	varDecl map[string]bool
 }
 
 func newScope(parent *envScope) *envScope {
 	return &envScope{
-		parent: parent,
-		vars:   make(map[string]val),
-		consts: make(map[string]bool),
+		parent:  parent,
+		vars:    make(map[string]val),
+		consts:  make(map[string]bool),
+		varDecl: make(map[string]bool),
 	}
 }
 
-func (e *envScope) define(name string, v val, isConst bool) {
+func (e *envScope) define(name string, v val, isConst bool, isVar ...bool) {
 	e.vars[name] = v
 	if isConst {
 		e.consts[name] = true
 	}
+	if len(isVar) > 0 && isVar[0] {
+		e.varDecl[name] = true
+	}
+}
+
+func (e *envScope) isVar(name string) bool {
+	for cur := e; cur != nil; cur = cur.parent {
+		if _, ok := cur.vars[name]; ok {
+			return cur.varDecl[name]
+		}
+	}
+	return false
 }
 
 func (e *envScope) get(name string) (val, bool) {
@@ -98,6 +130,14 @@ type vm struct {
 	warnings   []string
 	steps      int
 	allocBytes int
+	callDepth  int
+	loopDepth  int
+	barIndex   int
+	recurName  string
+	recurInit  val
+	recurFloat []float64
+	recurBool  []bool
+	recurIsB   bool
 }
 
 // Eval executes an immutable compiled FasedScript Program against causal OHLCV bars.
@@ -132,6 +172,7 @@ func (p *Program) EvalContext(ctx context.Context, candles []marketdata.Candle, 
 		params:   params,
 		resolved: make(map[string]float64),
 		seenIn:   make(map[string]bool),
+		barIndex: -1,
 	}
 
 	openS := make([]float64, n)
@@ -185,7 +226,12 @@ func (p *Program) EvalContext(ctx context.Context, candles []marketdata.Candle, 
 		ohlc4S[i] = (c.Open + c.High + c.Low + c.Close) / 4.0
 	}
 
+	barIndexS := make([]float64, n)
+	for i := range barIndexS {
+		barIndexS[i] = float64(i)
+	}
 	root := newScope(nil)
+	root.define("barIndex", val{kind: valSeriesFloat, sf: barIndexS}, true)
 	root.define("open", val{kind: valSeriesFloat, sf: openS}, true)
 	root.define("high", val{kind: valSeriesFloat, sf: highS}, true)
 	root.define("low", val{kind: valSeriesFloat, sf: lowS}, true)
@@ -222,6 +268,13 @@ func (p *Program) EvalContext(ctx context.Context, candles []marketdata.Candle, 
 
 	for _, st := range p.stmts {
 		if err := m.execStmt(st, root); err != nil {
+			var sig flowSignal
+			if errors.As(err, &sig) {
+				if sig.kind == "return" {
+					break
+				}
+				return EvalResult{}, fmt.Errorf("%s cannot be used outside a loop", sig.kind)
+			}
 			return EvalResult{}, err
 		}
 	}
@@ -244,10 +297,12 @@ func (p *Program) EvalContext(ctx context.Context, candles []marketdata.Candle, 
 }
 
 func (m *vm) step(cost int) error {
-	if m.ctx != nil && m.ctx.Err() != nil {
-		return m.ctx.Err()
-	}
 	m.steps += cost
+	if m.steps%64 == 0 || cost >= 32 {
+		if m.ctx != nil && m.ctx.Err() != nil {
+			return m.ctx.Err()
+		}
+	}
 	if m.steps > MaxEvalSteps {
 		return fmt.Errorf("FasedScript execution exceeded %d step budget", MaxEvalSteps)
 	}
@@ -265,6 +320,151 @@ func (m *vm) chargeAlloc(bytes int) error {
 	return nil
 }
 
+func (m *vm) atBar(v val, i int) val {
+	switch v.kind {
+	case valSeriesFloat:
+		if i >= 0 && i < len(v.sf) {
+			return val{kind: valFloat, f: v.sf[i]}
+		}
+		return val{kind: valFloat, f: math.NaN()}
+	case valSeriesBool:
+		if i >= 0 && i < len(v.sb) {
+			return val{kind: valBool, b: v.sb[i]}
+		}
+		return val{kind: valBool, b: false}
+	default:
+		return v
+	}
+}
+
+func (m *vm) recurAt(idx int) val {
+	if m.recurIsB {
+		if idx >= 0 && idx < len(m.recurBool) {
+			return val{kind: valBool, b: m.recurBool[idx]}
+		}
+		return val{kind: valBool, b: asScalarBool(m.recurInit)}
+	}
+	if idx >= 0 && idx < len(m.recurFloat) {
+		return val{kind: valFloat, f: m.recurFloat[idx]}
+	}
+	if m.recurInit.kind == valSeriesFloat && len(m.recurInit.sf) > 0 {
+		return val{kind: valFloat, f: m.recurInit.sf[0]}
+	}
+	if f, err := asScalarFloat(m.recurInit); err == nil {
+		return val{kind: valFloat, f: f}
+	}
+	return val{kind: valFloat, f: math.NaN()}
+}
+
+func exprReferencesIdent(ex expr, name string) bool {
+	if ex == nil {
+		return false
+	}
+	switch e := ex.(type) {
+	case *identExpr:
+		return e.name == name
+	case *unaryExpr:
+		return exprReferencesIdent(e.rhs, name)
+	case *binaryExpr:
+		return exprReferencesIdent(e.lhs, name) || exprReferencesIdent(e.rhs, name)
+	case *ternaryExpr:
+		return exprReferencesIdent(e.cond, name) || exprReferencesIdent(e.t, name) || exprReferencesIdent(e.f, name)
+	case *memberExpr:
+		return exprReferencesIdent(e.obj, name)
+	case *indexExpr:
+		return exprReferencesIdent(e.obj, name) || exprReferencesIdent(e.idx, name)
+	case *callExpr:
+		if exprReferencesIdent(e.callee, name) {
+			return true
+		}
+		for _, a := range e.args {
+			if exprReferencesIdent(a, name) {
+				return true
+			}
+		}
+	case *arrayExpr:
+		for _, el := range e.elems {
+			if exprReferencesIdent(el, name) {
+				return true
+			}
+		}
+	case *objectExpr:
+		for _, f := range e.fields {
+			if exprReferencesIdent(f.val, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *vm) execVarRecurrence(s *assignStmt, scope *envScope) error {
+	initVal, ok := scope.get(s.name)
+	if !ok {
+		return fmt.Errorf("undefined variable %q", s.name)
+	}
+	n := m.barCount
+	if err := m.chargeAlloc(n * 8); err != nil {
+		return err
+	}
+	prevBar := m.barIndex
+	prevName := m.recurName
+	prevInit := m.recurInit
+	prevF := m.recurFloat
+	prevB := m.recurBool
+	prevIsB := m.recurIsB
+	defer func() {
+		m.barIndex = prevBar
+		m.recurName = prevName
+		m.recurInit = prevInit
+		m.recurFloat = prevF
+		m.recurBool = prevB
+		m.recurIsB = prevIsB
+	}()
+
+	isB := initVal.kind == valBool || initVal.kind == valSeriesBool
+	m.recurName = s.name
+	m.recurInit = initVal
+	m.recurIsB = isB
+	if isB {
+		m.recurBool = make([]bool, n)
+		m.recurFloat = nil
+	} else {
+		m.recurFloat = nanSlice(n)
+		m.recurBool = nil
+	}
+
+	for i := 0; i < n; i++ {
+		m.barIndex = i
+		v, err := m.evalExpr(s.val, scope)
+		if err != nil {
+			return err
+		}
+		v = m.atBar(v, i)
+		if i == 0 && !isB && v.kind == valBool {
+			isB = true
+			m.recurIsB = true
+			m.recurBool = make([]bool, n)
+			m.recurFloat = nil
+		}
+		if m.recurIsB {
+			m.recurBool[i] = asScalarBool(v)
+		} else {
+			f, fErr := asScalarFloat(v)
+			if fErr != nil {
+				m.recurFloat[i] = math.NaN()
+			} else {
+				m.recurFloat[i] = f
+			}
+		}
+	}
+
+	if m.recurIsB {
+		return scope.assign(s.name, val{kind: valSeriesBool, sb: m.recurBool})
+	}
+	return scope.assign(s.name, val{kind: valSeriesFloat, sf: m.recurFloat})
+}
+
 func (m *vm) execStmt(st stmt, scope *envScope) error {
 	if err := m.step(1); err != nil {
 		return err
@@ -275,10 +475,13 @@ func (m *vm) execStmt(st stmt, scope *envScope) error {
 		if err != nil {
 			return err
 		}
-		scope.define(s.name, v, s.isConst)
+		scope.define(s.name, v, s.isConst, s.isVar)
 		return nil
 
 	case *assignStmt:
+		if m.barIndex < 0 && m.loopDepth == 0 && scope.isVar(s.name) && exprReferencesIdent(s.val, s.name) {
+			return m.execVarRecurrence(s, scope)
+		}
 		v, err := m.evalExpr(s.val, scope)
 		if err != nil {
 			return err
@@ -310,6 +513,93 @@ func (m *vm) execStmt(st stmt, scope *envScope) error {
 		}
 		return nil
 
+	case *forStmt:
+		loopScope := newScope(scope)
+		if s.init != nil {
+			if err := m.execStmt(s.init, loopScope); err != nil {
+				return err
+			}
+		}
+		m.loopDepth++
+		defer func() { m.loopDepth-- }()
+		for iters := 0; ; iters++ {
+			if iters >= MaxLoopIters {
+				return fmt.Errorf("line %d: for loop exceeded %d iteration limit", s.line, MaxLoopIters)
+			}
+			if err := m.step(1); err != nil {
+				return err
+			}
+			if s.cond != nil {
+				condVal, err := m.evalExpr(s.cond, loopScope)
+				if err != nil {
+					return err
+				}
+				if condVal.kind == valSeriesBool || condVal.kind == valSeriesFloat {
+					return fmt.Errorf("line %d: for loop condition cannot be a bar series", s.line)
+				}
+				if !asScalarBool(condVal) {
+					break
+				}
+			}
+			if err := m.execStmt(s.body, loopScope); err != nil {
+				var sig flowSignal
+				if errors.As(err, &sig) {
+					if sig.kind == "break" {
+						break
+					}
+					if sig.kind == "continue" {
+						goto runPost
+					}
+				}
+				return err
+			}
+		runPost:
+			if s.post != nil {
+				if err := m.execStmt(s.post, loopScope); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+
+	case *fnDeclStmt:
+		if existing, ok := scope.get(s.name); ok && existing.kind == valBuiltin {
+			return fmt.Errorf("line %d: cannot overwrite builtin function %q", s.line, s.name)
+		}
+		scope.define(s.name, val{
+			kind: valUserFunc,
+			uf: &userFunc{
+				name:    s.name,
+				params:  s.params,
+				body:    s.body,
+				closure: scope,
+			},
+		}, true)
+		return nil
+
+	case *returnStmt:
+		var retVal val
+		if s.val != nil {
+			var err error
+			retVal, err = m.evalExpr(s.val, scope)
+			if err != nil {
+				return err
+			}
+		}
+		return flowSignal{kind: "return", val: retVal}
+
+	case *breakStmt:
+		if m.loopDepth <= 0 {
+			return fmt.Errorf("line %d: break cannot be used outside a for loop", s.line)
+		}
+		return flowSignal{kind: "break"}
+
+	case *continueStmt:
+		if m.loopDepth <= 0 {
+			return fmt.Errorf("line %d: continue cannot be used outside a for loop", s.line)
+		}
+		return flowSignal{kind: "continue"}
+
 	case *exprStmt:
 		_, err := m.evalExpr(s.e, scope)
 		return err
@@ -337,6 +627,9 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 		}
 
 	case *identExpr:
+		if m.barIndex >= 0 && m.recurName == e.name {
+			return m.recurAt(m.barIndex - 1), nil
+		}
 		v, ok := scope.get(e.name)
 		if !ok {
 			return val{}, fmt.Errorf("line %d: undefined identifier %q", e.line, e.name)
@@ -348,12 +641,18 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if m.barIndex >= 0 {
+			rhs = m.atBar(rhs, m.barIndex)
+		}
 		return m.evalUnary(e.op, rhs)
 
 	case *binaryExpr:
 		lhs, err := m.evalExpr(e.lhs, scope)
 		if err != nil {
 			return val{}, err
+		}
+		if m.barIndex >= 0 {
+			lhs = m.atBar(lhs, m.barIndex)
 		}
 		// Short-circuit scalar boolean operators when possible
 		if e.op == tokAnd && lhs.kind == valBool && !lhs.b {
@@ -366,6 +665,9 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if m.barIndex >= 0 {
+			rhs = m.atBar(rhs, m.barIndex)
+		}
 		return m.evalBinary(e.op, lhs, rhs)
 
 	case *ternaryExpr:
@@ -373,11 +675,28 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if m.barIndex >= 0 {
+			cond = m.atBar(cond, m.barIndex)
+		}
 		if cond.kind != valSeriesBool && cond.kind != valSeriesFloat {
 			if asScalarBool(cond) {
-				return m.evalExpr(e.t, scope)
+				res, err := m.evalExpr(e.t, scope)
+				if err != nil {
+					return val{}, err
+				}
+				if m.barIndex >= 0 {
+					return m.atBar(res, m.barIndex), nil
+				}
+				return res, nil
 			}
-			return m.evalExpr(e.f, scope)
+			res, err := m.evalExpr(e.f, scope)
+			if err != nil {
+				return val{}, err
+			}
+			if m.barIndex >= 0 {
+				return m.atBar(res, m.barIndex), nil
+			}
+			return res, nil
 		}
 		tVal, err := m.evalExpr(e.t, scope)
 		if err != nil {
@@ -388,6 +707,89 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 			return val{}, err
 		}
 		return m.evalVecTernary(cond, tVal, fVal)
+
+	case *indexExpr:
+		idxVal, err := m.evalExpr(e.idx, scope)
+		if err != nil {
+			return val{}, err
+		}
+		if m.barIndex >= 0 {
+			idxVal = m.atBar(idxVal, m.barIndex)
+		}
+		idxF, err := asScalarFloat(idxVal)
+		if err != nil || !isFinite(idxF) {
+			return val{}, fmt.Errorf("line %d: index must be a finite integer", e.line)
+		}
+		idxInt := int(math.Round(idxF))
+		if id, ok := e.obj.(*identExpr); ok && m.barIndex >= 0 && m.recurName == id.name {
+			if idxInt < 0 {
+				return val{}, fmt.Errorf("line %d: negative series index [%d] rejected (look-ahead bias forbidden)", e.line, idxInt)
+			}
+			if idxInt == 0 {
+				return m.recurAt(m.barIndex - 1), nil
+			}
+			return m.recurAt(m.barIndex - idxInt), nil
+		}
+		objVal, err := m.evalExpr(e.obj, scope)
+		if err != nil {
+			return val{}, err
+		}
+		switch objVal.kind {
+		case valSeriesFloat:
+			if idxInt < 0 {
+				return val{}, fmt.Errorf("line %d: negative series index [%d] rejected (look-ahead bias forbidden)", e.line, idxInt)
+			}
+			if idxInt > MaxCandles {
+				return val{}, fmt.Errorf("line %d: series lookback [%d] exceeds %d bars", e.line, idxInt, MaxCandles)
+			}
+			if m.barIndex >= 0 {
+				pos := m.barIndex - idxInt
+				if pos >= 0 && pos < len(objVal.sf) {
+					return val{kind: valFloat, f: objVal.sf[pos]}, nil
+				}
+				return val{kind: valFloat, f: math.NaN()}, nil
+			}
+			if err := m.chargeAlloc(len(objVal.sf) * 8); err != nil {
+				return val{}, err
+			}
+			out, err := Shift(objVal.sf, idxInt)
+			if err != nil {
+				return val{}, fmt.Errorf("line %d: %w", e.line, err)
+			}
+			return val{kind: valSeriesFloat, sf: out}, nil
+
+		case valSeriesBool:
+			if idxInt < 0 {
+				return val{}, fmt.Errorf("line %d: negative series index [%d] rejected (look-ahead bias forbidden)", e.line, idxInt)
+			}
+			if idxInt > MaxCandles {
+				return val{}, fmt.Errorf("line %d: series lookback [%d] exceeds %d bars", e.line, idxInt, MaxCandles)
+			}
+			if m.barIndex >= 0 {
+				pos := m.barIndex - idxInt
+				if pos >= 0 && pos < len(objVal.sb) {
+					return val{kind: valBool, b: objVal.sb[pos]}, nil
+				}
+				return val{kind: valBool, b: false}, nil
+			}
+			if err := m.chargeAlloc(len(objVal.sb)); err != nil {
+				return val{}, err
+			}
+			out, err := ShiftBool(objVal.sb, idxInt)
+			if err != nil {
+				return val{}, fmt.Errorf("line %d: %w", e.line, err)
+			}
+			return val{kind: valSeriesBool, sb: out}, nil
+
+		case valArray:
+			if idxInt < 0 || idxInt >= len(objVal.arr) {
+				return val{kind: valNull}, nil
+			}
+			return objVal.arr[idxInt], nil
+
+		default:
+			return val{}, fmt.Errorf("line %d: value is not indexable", e.line)
+		}
 
 	case *memberExpr:
 		obj, err := m.evalExpr(e.obj, scope)
@@ -429,6 +831,20 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if callee.kind == valBuiltin && callee.fn == "htf" {
+			return m.evalHTF(e.args, scope, e.line)
+		}
+		if callee.kind == valUserFunc && callee.uf != nil {
+			args := make([]val, 0, len(e.args))
+			for _, a := range e.args {
+				av, aErr := m.evalExpr(a, scope)
+				if aErr != nil {
+					return val{}, aErr
+				}
+				args = append(args, av)
+			}
+			return m.callUserFunc(callee.uf, args, e.line)
+		}
 		if callee.kind != valBuiltin {
 			return val{}, fmt.Errorf("line %d: expression is not callable", e.line)
 		}
@@ -444,6 +860,208 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 	}
 
 	return val{}, errors.New("unsupported expression")
+}
+
+func (m *vm) callUserFunc(uf *userFunc, args []val, line int) (val, error) {
+	if m.callDepth >= MaxCallDepth {
+		return val{}, fmt.Errorf("line %d: function %q exceeded %d call stack depth", line, uf.name, MaxCallDepth)
+	}
+	m.callDepth++
+	defer func() { m.callDepth-- }()
+	callScope := newScope(uf.closure)
+	for i, paramName := range uf.params {
+		var argVal val
+		if i < len(args) {
+			argVal = args[i]
+		} else {
+			argVal = val{kind: valNull}
+		}
+		callScope.define(paramName, argVal, false)
+	}
+	if err := m.execStmt(uf.body, callScope); err != nil {
+		var sig flowSignal
+		if errors.As(err, &sig) {
+			if sig.kind == "return" {
+				return sig.val, nil
+			}
+			return val{}, fmt.Errorf("line %d: %s cannot escape function %q", line, sig.kind, uf.name)
+		}
+		return val{}, err
+	}
+	return val{kind: valNull}, nil
+}
+
+func inferBaseIntervalSec(candles []marketdata.Candle) int64 {
+	if len(candles) < 2 {
+		return 0
+	}
+	best := int64(0)
+	limit := len(candles)
+	if limit > 32 {
+		limit = 32
+	}
+	for i := 1; i < limit; i++ {
+		d := normalizeTimestampSec(candles[i].Time) - normalizeTimestampSec(candles[i-1].Time)
+		if d > 0 && (best == 0 || d < best) {
+			best = d
+		}
+	}
+	return best
+}
+
+func (m *vm) evalHTF(args []expr, scope *envScope, line int) (val, error) {
+	if len(args) < 2 {
+		return val{}, fmt.Errorf("line %d: htf(timeframe, expr) requires 2 arguments", line)
+	}
+	tfVal, err := m.evalExpr(args[0], scope)
+	if err != nil {
+		return val{}, err
+	}
+	if tfVal.kind != valStr {
+		return val{}, fmt.Errorf("line %d: htf timeframe must be a string (e.g. \"4h\")", line)
+	}
+	htfSec, ok := IntervalSeconds(tfVal.s)
+	if !ok {
+		return val{}, fmt.Errorf("line %d: unsupported htf timeframe %q", line, tfVal.s)
+	}
+	baseSec := inferBaseIntervalSec(m.candles)
+	if baseSec > 0 && htfSec < baseSec {
+		return val{}, fmt.Errorf("line %d: htf timeframe %q (%ds) cannot be lower than base interval (%ds)", line, tfVal.s, htfSec, baseSec)
+	}
+	htfCandles, bucketOfBar, err := ResampleCandlesCausal(m.candles, htfSec)
+	if err != nil {
+		return val{}, fmt.Errorf("line %d: %w", line, err)
+	}
+	if len(htfCandles) == 0 {
+		return val{kind: valSeriesFloat, sf: nanSlice(m.barCount)}, nil
+	}
+	hn := len(htfCandles)
+	if err := m.chargeAlloc(hn*8*8 + m.barCount*8); err != nil {
+		return val{}, err
+	}
+
+	child := &vm{
+		ctx:        m.ctx,
+		candles:    htfCandles,
+		barCount:   hn,
+		params:     m.params,
+		resolved:   make(map[string]float64),
+		seenIn:     make(map[string]bool),
+		steps:      m.steps,
+		allocBytes: m.allocBytes,
+		callDepth:  m.callDepth,
+		barIndex:   -1,
+	}
+	childRoot := newScope(nil)
+	openS := make([]float64, hn)
+	highS := make([]float64, hn)
+	lowS := make([]float64, hn)
+	closeS := make([]float64, hn)
+	volS := make([]float64, hn)
+	buyVolS := make([]float64, hn)
+	sellVolS := make([]float64, hn)
+	deltaS := make([]float64, hn)
+	cvdS := make([]float64, hn)
+	tradesS := make([]float64, hn)
+	timeS := make([]float64, hn)
+	hl2S := make([]float64, hn)
+	hlc3S := make([]float64, hn)
+	ohlc4S := make([]float64, hn)
+	barIndexS := make([]float64, hn)
+	var runningCVD float64
+	for i, c := range htfCandles {
+		openS[i] = c.Open
+		highS[i] = c.High
+		lowS[i] = c.Low
+		closeS[i] = c.Close
+		volS[i] = c.Volume
+		buyVolS[i] = c.BuyVolume
+		sellVolS[i] = c.SellVolume
+		d := c.BuyVolume - c.SellVolume
+		deltaS[i] = d
+		runningCVD += d
+		cvdS[i] = runningCVD
+		tradesS[i] = float64(c.Trades)
+		timeS[i] = float64(c.Time)
+		hl2S[i] = (c.High + c.Low) / 2.0
+		hlc3S[i] = (c.High + c.Low + c.Close) / 3.0
+		ohlc4S[i] = (c.Open + c.High + c.Low + c.Close) / 4.0
+		barIndexS[i] = float64(i)
+	}
+	childRoot.define("barIndex", val{kind: valSeriesFloat, sf: barIndexS}, true)
+	childRoot.define("open", val{kind: valSeriesFloat, sf: openS}, true)
+	childRoot.define("high", val{kind: valSeriesFloat, sf: highS}, true)
+	childRoot.define("low", val{kind: valSeriesFloat, sf: lowS}, true)
+	childRoot.define("close", val{kind: valSeriesFloat, sf: closeS}, true)
+	childRoot.define("volume", val{kind: valSeriesFloat, sf: volS}, true)
+	childRoot.define("buyVolume", val{kind: valSeriesFloat, sf: buyVolS}, true)
+	childRoot.define("sellVolume", val{kind: valSeriesFloat, sf: sellVolS}, true)
+	childRoot.define("delta", val{kind: valSeriesFloat, sf: deltaS}, true)
+	childRoot.define("cvd", val{kind: valSeriesFloat, sf: cvdS}, true)
+	childRoot.define("trades", val{kind: valSeriesFloat, sf: tradesS}, true)
+	childRoot.define("time", val{kind: valSeriesFloat, sf: timeS}, true)
+	childRoot.define("hl2", val{kind: valSeriesFloat, sf: hl2S}, true)
+	childRoot.define("hlc3", val{kind: valSeriesFloat, sf: hlc3S}, true)
+	childRoot.define("ohlc4", val{kind: valSeriesFloat, sf: ohlc4S}, true)
+	childRoot.define("barCount", val{kind: valFloat, f: float64(hn)}, true)
+	for _, bName := range builtinNames {
+		childRoot.define(bName, val{kind: valBuiltin, fn: bName}, true)
+	}
+	if mathObj, ok := scope.get("Math"); ok {
+		childRoot.define("Math", mathObj, true)
+	}
+	// Copy scalar params, strings, and user functions from parent lexical chain without base-TF series.
+	var chain []*envScope
+	for cur := scope; cur != nil; cur = cur.parent {
+		chain = append(chain, cur)
+	}
+	for idx := len(chain) - 1; idx >= 0; idx-- {
+		for k, v := range chain[idx].vars {
+			if _, isBuilt := childRoot.vars[k]; isBuilt {
+				continue
+			}
+			if v.kind == valSeriesFloat || v.kind == valSeriesBool {
+				continue
+			}
+			childRoot.define(k, v, chain[idx].consts[k])
+		}
+	}
+
+	htfVal, err := child.evalExpr(args[1], childRoot)
+	m.steps = child.steps
+	m.allocBytes = child.allocBytes
+	if err != nil {
+		return val{}, err
+	}
+
+	// Strictly project only COMPLETED HTF bucket (bIdx - 1) onto base bars (zero lookahead).
+	if htfVal.kind == valBool || htfVal.kind == valSeriesBool {
+		htfB, err := child.toBoolSeries(htfVal)
+		if err != nil {
+			return val{}, err
+		}
+		out := make([]bool, m.barCount)
+		for i := 0; i < m.barCount; i++ {
+			prevBucket := bucketOfBar[i] - 1
+			if prevBucket >= 0 && prevBucket < len(htfB) {
+				out[i] = htfB[prevBucket]
+			}
+		}
+		return val{kind: valSeriesBool, sb: out}, nil
+	}
+
+	htfF, err := child.toFloatSeries(htfVal)
+	if err != nil {
+		return val{}, err
+	}
+	out := nanSlice(m.barCount)
+	for i := 0; i < m.barCount; i++ {
+		prevBucket := bucketOfBar[i] - 1
+		if prevBucket >= 0 && prevBucket < len(htfF) {
+			out[i] = htfF[prevBucket]
+		}
+	}
+	return val{kind: valSeriesFloat, sf: out}, nil
 }
 
 func asScalarBool(v val) bool {
@@ -468,6 +1086,9 @@ func (m *vm) toBoolSeries(v val) ([]bool, error) {
 	case valSeriesBool:
 		return v.sb, nil
 	case valBool:
+		if err := m.chargeAlloc(m.barCount); err != nil {
+			return nil, err
+		}
 		out := make([]bool, m.barCount)
 		if v.b {
 			for i := range out {
@@ -476,12 +1097,18 @@ func (m *vm) toBoolSeries(v val) ([]bool, error) {
 		}
 		return out, nil
 	case valSeriesFloat:
+		if err := m.chargeAlloc(m.barCount); err != nil {
+			return nil, err
+		}
 		out := make([]bool, m.barCount)
 		for i := 0; i < m.barCount && i < len(v.sf); i++ {
 			out[i] = isFinite(v.sf[i]) && v.sf[i] != 0
 		}
 		return out, nil
 	case valFloat:
+		if err := m.chargeAlloc(m.barCount); err != nil {
+			return nil, err
+		}
 		out := make([]bool, m.barCount)
 		if isFinite(v.f) && v.f != 0 {
 			for i := range out {
@@ -606,6 +1233,9 @@ func (m *vm) evalBinary(op tokenKind, lhs, rhs val) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if err := m.chargeAlloc(m.barCount); err != nil {
+			return val{}, err
+		}
 		out := make([]bool, m.barCount)
 		for i := 0; i < m.barCount; i++ {
 			if op == tokAnd {
@@ -659,6 +1289,9 @@ func (m *vm) evalBinary(op tokenKind, lhs, rhs val) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if err := m.chargeAlloc(m.barCount); err != nil {
+			return val{}, err
+		}
 		out := make([]bool, m.barCount)
 		for i := 0; i < m.barCount; i++ {
 			out[i] = compareScalar(op, lsf[i], rsf[i])
@@ -699,6 +1332,9 @@ func (m *vm) evalBinary(op tokenKind, lhs, rhs val) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
 		out := make([]float64, m.barCount)
 		for i := 0; i < m.barCount; i++ {
 			out[i] = arithScalar(op, lsf[i], rsf[i])
@@ -720,6 +1356,9 @@ func (m *vm) evalVecTernary(cond, tVal, fVal val) (val, error) {
 		}
 		fb, err := m.toBoolSeries(fVal)
 		if err != nil {
+			return val{}, err
+		}
+		if err := m.chargeAlloc(m.barCount); err != nil {
 			return val{}, err
 		}
 		out := make([]bool, m.barCount)
@@ -821,6 +1460,8 @@ var builtinNames = []string{
 	"stddev", "stdDev", "bbBasis", "bbUpper", "bbLower",
 	"macdLine", "macdSignal", "macdHist",
 	"highest", "lowest", "roc", "shift", "zscore", "zScore",
+	"pivothigh", "pivotHigh", "pivotlow", "pivotLow",
+	"htf", "cum", "barsSince", "valueWhen",
 	"volumeRatio", "volume_ratio",
 	"crossover", "crossOver", "crossunder", "crossUnder",
 	"rising", "falling", "nz",
@@ -977,6 +1618,53 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			if f, err := asScalarFloat(v); err == nil && isFinite(f) && f > 0 && f <= 100 {
 				m.strategy.SizePct = f
 			}
+		}
+		if v, ok := obj["leverage"]; ok {
+			if f, err := asScalarFloat(v); err == nil && isFinite(f) && f >= 1 && f <= 50 {
+				m.strategy.Leverage = f
+			}
+		}
+		if v, ok := obj["pyramiding"]; ok {
+			if p, err := asScalarInt(v, 1, 10); err == nil {
+				m.strategy.Pyramiding = p
+			}
+		}
+		if v, ok := obj["partialTPs"]; ok && v.kind == valArray {
+			var partials []PartialTPSpec
+			totalPct := 0.0
+			for _, item := range v.arr {
+				if item.kind != valObject || len(partials) >= 4 {
+					continue
+				}
+				pctVal, okP := item.obj["pct"]
+				qtyVal, okQ := item.obj["qtyPct"]
+				if !okP || !okQ {
+					continue
+				}
+				pctF, errP := asScalarFloat(pctVal)
+				qtyF, errQ := asScalarFloat(qtyVal)
+				if errP != nil || errQ != nil || !isFinite(pctF) || !isFinite(qtyF) || pctF <= 0 || qtyF <= 0 || qtyF > 100 {
+					continue
+				}
+				if totalPct+qtyF > 100.0 {
+					qtyF = 100.0 - totalPct
+				}
+				if qtyF <= 0 {
+					continue
+				}
+				totalPct += qtyF
+				partials = append(partials, PartialTPSpec{Pct: pctF, QtyPct: qtyF})
+			}
+			if len(partials) > 1 {
+				for i := 0; i < len(partials); i++ {
+					for j := i + 1; j < len(partials); j++ {
+						if partials[j].Pct < partials[i].Pct {
+							partials[i], partials[j] = partials[j], partials[i]
+						}
+					}
+				}
+			}
+			m.strategy.PartialTPs = partials
 		}
 		return val{kind: valNull}, nil
 
@@ -1313,25 +2001,123 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		}
 		return val{kind: valSeriesBool, sb: Falling(src, lookback)}, nil
 
+	case "pivothigh", "pivotHigh", "pivotlow", "pivotLow":
+		var src []float64
+		var leftVal, rightVal val
+		if len(args) == 2 {
+			leftVal, rightVal = args[0], args[1]
+			src = make([]float64, m.barCount)
+			for i, c := range m.candles {
+				if name == "pivothigh" || name == "pivotHigh" {
+					src[i] = c.High
+				} else {
+					src[i] = c.Low
+				}
+			}
+		} else if len(args) >= 3 {
+			var err error
+			src, err = m.toFloatSeries(args[0])
+			if err != nil {
+				return val{}, err
+			}
+			leftVal, rightVal = args[1], args[2]
+		} else {
+			return val{}, fmt.Errorf("%s([src], leftBars, rightBars) requires 2 or 3 arguments", name)
+		}
+		leftBars, err := asScalarInt(leftVal, 1, 100)
+		if err != nil {
+			return val{}, err
+		}
+		rightBars, err := asScalarInt(rightVal, 1, 100)
+		if err != nil {
+			return val{}, err
+		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		if name == "pivothigh" || name == "pivotHigh" {
+			return val{kind: valSeriesFloat, sf: PivotHigh(src, leftBars, rightBars)}, nil
+		}
+		return val{kind: valSeriesFloat, sf: PivotLow(src, leftBars, rightBars)}, nil
+
+	case "cum":
+		if len(args) < 1 {
+			return val{}, errors.New("cum(src) requires 1 argument")
+		}
+		src, err := m.toFloatSeries(args[0])
+		if err != nil {
+			return val{}, err
+		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		return val{kind: valSeriesFloat, sf: CumSum(src)}, nil
+
+	case "barsSince":
+		if len(args) < 1 {
+			return val{}, errors.New("barsSince(cond) requires 1 argument")
+		}
+		cond, err := m.toBoolSeries(args[0])
+		if err != nil {
+			return val{}, err
+		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		return val{kind: valSeriesFloat, sf: BarsSince(cond)}, nil
+
+	case "valueWhen":
+		if len(args) < 2 {
+			return val{}, errors.New("valueWhen(cond, src, [occurrence]) requires 2 or 3 arguments")
+		}
+		cond, err := m.toBoolSeries(args[0])
+		if err != nil {
+			return val{}, err
+		}
+		src, err := m.toFloatSeries(args[1])
+		if err != nil {
+			return val{}, err
+		}
+		occ := 0
+		if len(args) >= 3 {
+			occ, err = asScalarInt(args[2], 0, 63)
+			if err != nil {
+				return val{}, err
+			}
+		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		return val{kind: valSeriesFloat, sf: ValueWhen(cond, src, occ)}, nil
+
 	case "nz":
 		if len(args) < 1 {
 			return val{}, errors.New("nz(src, [fallback]) requires source")
 		}
+		arg0 := args[0]
+		if m.barIndex >= 0 {
+			arg0 = m.atBar(arg0, m.barIndex)
+		}
 		fallback := 0.0
 		if len(args) >= 2 {
-			fb, err := asScalarFloat(args[1])
+			fbVal := args[1]
+			if m.barIndex >= 0 {
+				fbVal = m.atBar(fbVal, m.barIndex)
+			}
+			fb, err := asScalarFloat(fbVal)
 			if err != nil || !isFinite(fb) {
 				return val{}, errors.New("nz fallback must be finite")
 			}
 			fallback = fb
 		}
-		if args[0].kind == valFloat {
-			if isFinite(args[0].f) {
-				return args[0], nil
+		if arg0.kind == valFloat || m.barIndex >= 0 {
+			f, err := asScalarFloat(arg0)
+			if err == nil && isFinite(f) {
+				return val{kind: valFloat, f: f}, nil
 			}
 			return val{kind: valFloat, f: fallback}, nil
 		}
-		src, err := m.toFloatSeries(args[0])
+		src, err := m.toFloatSeries(arg0)
 		if err != nil {
 			return val{}, err
 		}
@@ -1342,15 +2128,19 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			return val{}, fmt.Errorf("%s(x) requires 1 argument", name)
 		}
 		fn := mapScalarMath(name)
-		if args[0].kind != valSeriesFloat {
-			f, err := asScalarFloat(args[0])
+		arg0 := args[0]
+		if m.barIndex >= 0 {
+			arg0 = m.atBar(arg0, m.barIndex)
+		}
+		if arg0.kind != valSeriesFloat {
+			f, err := asScalarFloat(arg0)
 			if err != nil {
 				return val{}, err
 			}
 			return val{kind: valFloat, f: fn(f)}, nil
 		}
-		out := make([]float64, len(args[0].sf))
-		for i, v := range args[0].sf {
+		out := make([]float64, len(arg0.sf))
+		for i, v := range arg0.sf {
 			out[i] = fn(v)
 		}
 		return val{kind: valSeriesFloat, sf: out}, nil
@@ -1359,22 +2149,27 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		if len(args) < 2 {
 			return val{}, fmt.Errorf("%s(a, b) requires 2 arguments", name)
 		}
-		if args[0].kind != valSeriesFloat && args[1].kind != valSeriesFloat {
-			a, err := asScalarFloat(args[0])
+		a0, a1 := args[0], args[1]
+		if m.barIndex >= 0 {
+			a0 = m.atBar(a0, m.barIndex)
+			a1 = m.atBar(a1, m.barIndex)
+		}
+		if a0.kind != valSeriesFloat && a1.kind != valSeriesFloat {
+			a, err := asScalarFloat(a0)
 			if err != nil {
 				return val{}, err
 			}
-			b, err := asScalarFloat(args[1])
+			b, err := asScalarFloat(a1)
 			if err != nil {
 				return val{}, err
 			}
 			return val{kind: valFloat, f: pairScalarMath(name, a, b)}, nil
 		}
-		as, err := m.toFloatSeries(args[0])
+		as, err := m.toFloatSeries(a0)
 		if err != nil {
 			return val{}, err
 		}
-		bs, err := m.toFloatSeries(args[1])
+		bs, err := m.toFloatSeries(a1)
 		if err != nil {
 			return val{}, err
 		}
@@ -1388,23 +2183,29 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		if len(args) < 3 {
 			return val{}, errors.New("clamp(x, lo, hi) requires 3 arguments")
 		}
-		lo, err := asScalarFloat(args[1])
+		arg0, arg1, arg2 := args[0], args[1], args[2]
+		if m.barIndex >= 0 {
+			arg0 = m.atBar(arg0, m.barIndex)
+			arg1 = m.atBar(arg1, m.barIndex)
+			arg2 = m.atBar(arg2, m.barIndex)
+		}
+		lo, err := asScalarFloat(arg1)
 		if err != nil {
 			return val{}, err
 		}
-		hi, err := asScalarFloat(args[2])
+		hi, err := asScalarFloat(arg2)
 		if err != nil {
 			return val{}, err
 		}
-		if args[0].kind != valSeriesFloat {
-			x, err := asScalarFloat(args[0])
+		if arg0.kind != valSeriesFloat {
+			x, err := asScalarFloat(arg0)
 			if err != nil {
 				return val{}, err
 			}
 			return val{kind: valFloat, f: math.Min(hi, math.Max(lo, x))}, nil
 		}
-		out := make([]float64, len(args[0].sf))
-		for i, x := range args[0].sf {
+		out := make([]float64, len(arg0.sf))
+		for i, x := range arg0.sf {
 			if !isFinite(x) {
 				out[i] = math.NaN()
 			} else {

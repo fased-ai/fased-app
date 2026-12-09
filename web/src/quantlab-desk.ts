@@ -26,6 +26,20 @@ export type LabScriptInput = {
   category?: string;
   description?: string;
   source: string;
+  note?: string;
+};
+
+export type ScriptVersion = {
+  id: number;
+  scriptId: string;
+  version: number;
+  name: string;
+  category: string;
+  description?: string;
+  source: string;
+  inputs?: ScriptInputSpec[];
+  note?: string;
+  createdAt: number;
 };
 
 export type ScriptPlotSeries = {
@@ -48,6 +62,8 @@ export type EvalIndicatorRequest = {
   symbol?: string;
   interval?: string;
   limit?: number;
+  fromSec?: number;
+  toSec?: number;
   params?: Record<string, number>;
 };
 
@@ -69,9 +85,16 @@ export type BacktestConfig = {
   symbol?: string;
   interval?: string;
   limit?: number;
+  fromSec?: number;
+  toSec?: number;
   initialCapital?: number;
   feeBps?: number;
+  makerFeeBps?: number;
+  takerFeeBps?: number;
   slippageBps?: number;
+  fundingBps8h?: number;
+  leverage?: number;
+  pyramiding?: number;
   params?: Record<string, number>;
   seed?: number;
   permutations?: number;
@@ -88,8 +111,15 @@ export type BacktestMetrics = {
   tradeCount: number;
   avgTradePct: number;
   totalFeesUsd: number;
+  totalFundingUsd?: number;
   finalEquity: number;
   expectancyUsd: number;
+  avgMaePct?: number;
+  avgMfePct?: number;
+  maxConsecutiveLosses?: number;
+  longTrades?: number;
+  shortTrades?: number;
+  liquidations?: number;
 };
 
 export type EquityPoint = {
@@ -104,9 +134,16 @@ export type TradeFill = {
   exitTime: number;
   entryPrice: number;
   exitPrice: number;
+  qty?: number;
+  notionalUsd?: number;
   pnlPct: number;
   pnlUsd: number;
   feeUsd: number;
+  fundingUsd?: number;
+  maePct?: number;
+  mfePct?: number;
+  barsHeld?: number;
+  legIndex?: number;
   exitReason: string;
 };
 
@@ -158,6 +195,10 @@ export type FourGateReport = {
     plateauRatio: number;
     bestSharpe: number;
     bestParams: Record<string, number>;
+    axisX?: string;
+    axisY?: string;
+    xValues?: number[];
+    yValues?: number[];
     cells: PlateauCell[];
   };
   gate2: {
@@ -424,6 +465,45 @@ export function deleteLabScript(core: CoreRequestOnly, id: string) {
     `lab/scripts/${encodeURIComponent(id)}`,
     "DELETE",
   );
+}
+
+export function listScriptVersions(
+  core: CoreRequestOnly,
+  scriptId: string,
+  limit = 20,
+) {
+  return core.request<{ versions: ScriptVersion[]; count: number }>(
+    `lab/scripts/${encodeURIComponent(scriptId)}/versions?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export function restoreScriptVersion(
+  core: CoreRequestOnly,
+  scriptId: string,
+  version: number,
+) {
+  return core.request<LabScript>(
+    `lab/scripts/${encodeURIComponent(scriptId)}/versions/${encodeURIComponent(String(version))}/restore`,
+    "POST",
+    {},
+  );
+}
+
+export function applyParamsToScriptSource(
+  source: string,
+  params: Record<string, number>,
+): string {
+  let next = source;
+  for (const [name, value] of Object.entries(params)) {
+    if (!Number.isFinite(value)) continue;
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(
+      `(input\\(\\s*["']${escaped}["']\\s*,\\s*)(-?\\d+(?:\\.\\d+)?)`,
+      "g",
+    );
+    next = next.replace(re, `$1${value}`);
+  }
+  return next;
 }
 
 export function evaluateLabIndicator(

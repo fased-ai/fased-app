@@ -197,6 +197,45 @@ func TestQuantLabHTTPAndMCPIntegration(t *testing.T) {
 		t.Fatalf("expected read-only MCP run_four_gate_validation not to persist runs (%d -> %d)", beforeRuns.Count, afterRuns.Count)
 	}
 
+	// Update custom script & verify lossless version history list + restore over HTTP.
+	updateResp := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/lab/scripts", ts.URL, token, csrf, `{
+		"id":"btc-momentum-test",
+		"name":"BTC Momentum v2",
+		"category":"custom",
+		"note":"tighten fast",
+		"source":"const fast = input(\"fast\", 6, 3, 20, 1);\nconst ma = ema(close, fast);\nplot(\"ma\", ma);\nstrategy({ long: crossover(close, ma), exitLong: crossunder(close, ma) });"
+	}`, "application/json")
+	if updateResp.StatusCode != http.StatusOK {
+		updateResp.Body.Close()
+		t.Fatalf("PUT update script expected 200, got %d", updateResp.StatusCode)
+	}
+	updateResp.Body.Close()
+
+	verResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/lab/scripts/btc-momentum-test/versions?limit=10", "", token, "", "", "application/json")
+	if verResp.StatusCode != http.StatusOK {
+		verResp.Body.Close()
+		t.Fatalf("GET script versions expected 200, got %d", verResp.StatusCode)
+	}
+	var verPayload struct {
+		Count    int `json:"count"`
+		Versions []struct {
+			Version int    `json:"version"`
+			Name    string `json:"name"`
+		} `json:"versions"`
+	}
+	_ = json.NewDecoder(verResp.Body).Decode(&verPayload)
+	verResp.Body.Close()
+	if verPayload.Count != 2 || verPayload.Versions[0].Version != 2 {
+		t.Fatalf("expected 2 script versions [v2,v1], got %+v", verPayload)
+	}
+
+	restoreResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/lab/scripts/btc-momentum-test/versions/1/restore", ts.URL, token, csrf, `{}`, "application/json")
+	if restoreResp.StatusCode != http.StatusOK {
+		restoreResp.Body.Close()
+		t.Fatalf("POST restore version 1 expected 200, got %d", restoreResp.StatusCode)
+	}
+	restoreResp.Body.Close()
+
 	// Delete custom script -> 200.
 	delResp := doV2JSONRequest(t, http.MethodDelete, ts.URL+"/api/v1/lab/scripts/btc-momentum-test", ts.URL, token, csrf, "", "")
 	delResp.Body.Close()

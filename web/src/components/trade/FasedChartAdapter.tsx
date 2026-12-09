@@ -21,7 +21,11 @@ import {
 import type { ChartEventPin } from "../../news";
 import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
 import type { CrosshairBus } from "../../stream-store";
-import type { ScriptPlotSeries, ScriptSignalMarker } from "../../quantlab-desk";
+import type {
+  ScriptPlotSeries,
+  ScriptSignalMarker,
+  TradeFill,
+} from "../../quantlab-desk";
 import {
   computeFibLevels,
   formatCompactMarketCap,
@@ -306,6 +310,7 @@ export function FasedChartAdapter({
   scriptTimes,
   scriptPlots,
   scriptSignals,
+  backtestTrades = [],
   comparePoints,
   compareLabel,
   paperPositions,
@@ -371,6 +376,7 @@ export function FasedChartAdapter({
   scriptTimes?: number[];
   scriptPlots?: ScriptPlotSeries[];
   scriptSignals?: ScriptSignalMarker[];
+  backtestTrades?: TradeFill[];
   comparePoints?: { time: number; value: number }[];
   compareLabel?: string;
   paperPositions?: TradePaperPosition[];
@@ -2179,9 +2185,10 @@ export function FasedChartAdapter({
     if (!markersPlugin) return;
     const hasSignals = (scriptSignals ?? []).length > 0;
     const swapList = showSwapMarkers ? (solanaMarkers?.markers ?? []) : [];
+    const btTrades = backtestTrades ?? [];
     if (
       !candles.length ||
-      (!eventPins.length && !hasSignals && !swapList.length)
+      (!eventPins.length && !hasSignals && !swapList.length && !btTrades.length)
     ) {
       markersPlugin.setMarkers([]);
       return;
@@ -2230,6 +2237,40 @@ export function FasedChartAdapter({
       }
     }
     const sortedBars = candlesRef.current;
+    if (btTrades.length > 0 && sortedBars.length > 0) {
+      for (const tr of btTrades) {
+        const isLong = tr.side?.toLowerCase() === "long";
+        const eSec =
+          tr.entryTime > 1_000_000_000_000
+            ? Math.floor(tr.entryTime / 1000)
+            : tr.entryTime;
+        const xSec =
+          tr.exitTime > 1_000_000_000_000
+            ? Math.floor(tr.exitTime / 1000)
+            : tr.exitTime;
+        const eBar = findNearestBarForTime(sortedBars, eSec);
+        if (eBar) {
+          markers.push({
+            time: eBar.time as UTCTimestamp,
+            position: isLong ? "belowBar" : "aboveBar",
+            shape: isLong ? "arrowUp" : "arrowDown",
+            color: isLong ? p.ok : p.danger,
+            text: isLong ? "LONG" : "SHORT",
+          });
+        }
+        const xBar = findNearestBarForTime(sortedBars, xSec);
+        if (xBar) {
+          const pnlLabel = `${tr.pnlPct >= 0 ? "+" : ""}${tr.pnlPct.toFixed(1)}%`;
+          markers.push({
+            time: xBar.time as UTCTimestamp,
+            position: isLong ? "aboveBar" : "belowBar",
+            shape: isLong ? "arrowDown" : "arrowUp",
+            color: tr.pnlPct >= 0 ? p.ok : p.danger,
+            text: pnlLabel,
+          });
+        }
+      }
+    }
     if (swapList.length > 0 && sortedBars.length > 0) {
       const minBarTime = sortedBars[0].time;
       const maxBarTime = sortedBars[sortedBars.length - 1].time;
@@ -2282,6 +2323,7 @@ export function FasedChartAdapter({
     eventPins,
     scriptSignals,
     scriptTimes,
+    backtestTrades,
     showSwapMarkers,
     solanaMarkers,
     seriesSwapNonce,

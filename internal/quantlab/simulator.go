@@ -1,6 +1,7 @@
 package quantlab
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/fased-ai/fased-app/internal/fasedscript"
@@ -10,18 +11,33 @@ import (
 type simPosition struct {
 	side           string // "long" | "short"
 	qty            float64
+	initialQty     float64
 	entryPrice     float64
 	entryTime      int64
+	entryBar       int
 	entryFee       float64
+	fundingPaid    float64
+	marginUSD      float64
 	stopPrice      float64
 	takePrice      float64
 	trailingStop   float64
 	trailingActive bool
+	entries        int
+	takenPartial   []bool
+	maePct         float64
+	mfePct         float64
+}
+
+func normalizeSimTimestampSec(t int64) int64 {
+	if t > 1_000_000_000_000 {
+		return t / 1000
+	}
+	return t
 }
 
 // Simulate runs a strictly causal next-bar-open simulation over candles.
-// Signals triggered at bar i enter or exit at bar i+1 Open with adverse slippage + fees.
-// Intrabar stops evaluate StopLoss before TakeProfit conservatively.
+// Signals triggered at bar i enter or exit at bar i+1 Open with adverse slippage, maker/taker fees,
+// leverage, pyramiding, partial TPs, funding carry, and conservative liquidation/StopLoss before TakeProfit.
 func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg BacktestConfig) (BacktestMetrics, []TradeFill, []EquityPoint) {
 	n := len(candles)
 	if n < 2 {
@@ -29,7 +45,38 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 	}
 
 	slipRate := cfg.SlippageBps / 10000.0
-	feeRate := cfg.FeeBps / 10000.0
+	takerBps := cfg.FeeBps
+	if cfg.TakerFeeBps > 0 || cfg.takerFeeBpsSet {
+		takerBps = cfg.TakerFeeBps
+	}
+	makerBps := cfg.FeeBps
+	if cfg.MakerFeeBps > 0 || cfg.makerFeeBpsSet {
+		makerBps = cfg.MakerFeeBps
+	}
+	takerRate := takerBps / 10000.0
+	makerRate := makerBps / 10000.0
+	fundingRate8h := cfg.FundingBps8h / 10000.0
+
+	leverage := strat.Leverage
+	if cfg.Leverage > 0 {
+		leverage = cfg.Leverage
+	}
+	if leverage < 1 {
+		leverage = 1
+	} else if leverage > 50 {
+		leverage = 50
+	}
+
+	pyramiding := strat.Pyramiding
+	if cfg.Pyramiding > 0 {
+		pyramiding = cfg.Pyramiding
+	}
+	if pyramiding < 1 {
+		pyramiding = 1
+	} else if pyramiding > 10 {
+		pyramiding = 10
+	}
+
 	sizeFrac := strat.SizePct / 100.0
 	if sizeFrac <= 0 || sizeFrac > 1 {
 		sizeFrac = 1.0
@@ -44,6 +91,7 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 	peakEquity := equity
 	maxDD := 0.0
 	totalFees := 0.0
+	totalFunding := 0.0
 
 	var pos *simPosition
 	var trades []TradeFill
@@ -51,51 +99,129 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 	barReturns := make([]float64, 0, n)
 	prevEq := equity
 
-	closePos := func(exitPx float64, exitTime int64, reason string) {
-		if pos == nil || exitPx <= 0 {
+	updateExcursion := func(p *simPosition, lowPx, highPx float64) {
+		if p == nil || p.entryPrice <= 0 {
 			return
 		}
-		adjExit := exitPx
-		if pos.side == "long" {
-			adjExit = exitPx * (1.0 - slipRate)
+		var adv, fav float64
+		if p.side == "long" {
+			adv = ((lowPx - p.entryPrice) / p.entryPrice) * 100.0
+			fav = ((highPx - p.entryPrice) / p.entryPrice) * 100.0
 		} else {
-			adjExit = exitPx * (1.0 + slipRate)
+			adv = ((p.entryPrice - highPx) / p.entryPrice) * 100.0
+			fav = ((p.entryPrice - lowPx) / p.entryPrice) * 100.0
 		}
-		exitNotional := pos.qty * adjExit
-		exitFee := exitNotional * feeRate
+		if adv < p.maePct {
+			p.maePct = adv
+		}
+		if fav > p.mfePct {
+			p.mfePct = fav
+		}
+	}
+
+	configureTargets := func(p *simPosition, causalATR float64) {
+		if strat.StopLossPct > 0 {
+			if p.side == "long" {
+				p.stopPrice = p.entryPrice * (1.0 - strat.StopLossPct/100.0)
+			} else {
+				p.stopPrice = p.entryPrice * (1.0 + strat.StopLossPct/100.0)
+			}
+		}
+		if strat.TakeProfitPct > 0 {
+			if p.side == "long" {
+				p.takePrice = p.entryPrice * (1.0 + strat.TakeProfitPct/100.0)
+			} else {
+				p.takePrice = p.entryPrice * (1.0 - strat.TakeProfitPct/100.0)
+			}
+		}
+		if strat.TrailingAtrMult > 0 && !math.IsNaN(causalATR) && causalATR > 0 {
+			p.trailingActive = true
+			if p.side == "long" {
+				p.trailingStop = p.entryPrice - strat.TrailingAtrMult*causalATR
+			} else {
+				p.trailingStop = p.entryPrice + strat.TrailingAtrMult*causalATR
+			}
+		}
+	}
+
+	closePortion := func(closeQty float64, exitPx float64, exitTime int64, barIdx int, reason string, isMaker bool, legIdx int) {
+		if pos == nil || exitPx <= 0 || closeQty <= 0 {
+			return
+		}
+		if closeQty > pos.qty {
+			closeQty = pos.qty
+		}
+		frac := closeQty / pos.qty
+		adjExit := exitPx
+		if !isMaker {
+			if pos.side == "long" {
+				adjExit = exitPx * (1.0 - slipRate)
+			} else {
+				adjExit = exitPx * (1.0 + slipRate)
+			}
+		}
+		if adjExit <= 0 {
+			adjExit = exitPx
+		}
+		exitFeeRate := takerRate
+		if isMaker {
+			exitFeeRate = makerRate
+		}
+		exitNotional := closeQty * adjExit
+		exitFee := exitNotional * exitFeeRate
 		var grossPnL float64
 		if pos.side == "long" {
-			grossPnL = (adjExit - pos.entryPrice) * pos.qty
+			grossPnL = (adjExit - pos.entryPrice) * closeQty
 		} else {
-			grossPnL = (pos.entryPrice - adjExit) * pos.qty
+			grossPnL = (pos.entryPrice - adjExit) * closeQty
 		}
-		netPnL := grossPnL - pos.entryFee - exitFee
+		allocEntryFee := pos.entryFee * frac
+		allocFunding := pos.fundingPaid * frac
+		netPnL := grossPnL - allocEntryFee - exitFee - allocFunding
 		equity += grossPnL - exitFee
 		if equity < 0 {
 			equity = 0
 		}
 		totalFees += exitFee
 
-		entryNotional := pos.qty * pos.entryPrice
+		entryNotional := closeQty * pos.entryPrice
 		pnlPct := 0.0
 		if entryNotional > 0 {
 			pnlPct = (netPnL / entryNotional) * 100.0
 		}
+		held := barIdx - pos.entryBar + 1
+		if held < 1 {
+			held = 1
+		}
 		trades = append(trades, TradeFill{
-			Side:       pos.side,
-			EntryTime:  pos.entryTime,
-			ExitTime:   exitTime,
-			EntryPrice: roundPrice(pos.entryPrice),
-			ExitPrice:  roundPrice(adjExit),
-			PnLPct:     round4(pnlPct),
-			PnLUSD:     round4(netPnL),
-			FeeUSD:     round4(pos.entryFee + exitFee),
-			ExitReason: reason,
+			Side:        pos.side,
+			EntryTime:   pos.entryTime,
+			ExitTime:    exitTime,
+			EntryPrice:  roundPrice(pos.entryPrice),
+			ExitPrice:   roundPrice(adjExit),
+			Qty:         round6(closeQty),
+			NotionalUSD: round4(entryNotional),
+			PnLPct:      round4(pnlPct),
+			PnLUSD:      round4(netPnL),
+			FeeUSD:      round4(allocEntryFee + exitFee),
+			FundingUSD:  round4(allocFunding),
+			MAEPct:      round4(pos.maePct),
+			MFEPct:      round4(pos.mfePct),
+			BarsHeld:    held,
+			LegIndex:    legIdx,
+			ExitReason:  reason,
 		})
-		pos = nil
+
+		pos.qty -= closeQty
+		pos.entryFee -= allocEntryFee
+		pos.fundingPaid -= allocFunding
+		pos.marginUSD *= (1.0 - frac)
+		if pos.qty <= 1e-12 || frac >= 0.999999 {
+			pos = nil
+		}
 	}
 
-	openPos := func(side string, openPx float64, entryTime int64, causalATR float64) {
+	openOrScalePos := func(side string, openPx float64, entryTime int64, barIdx int, causalATR float64) {
 		if openPx <= 0 || equity <= 1.0 {
 			return
 		}
@@ -106,44 +232,59 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 		if adjEntry <= 0 {
 			return
 		}
-		notional := equity * sizeFrac
-		entryFee := notional * feeRate
+		maxBuyingPower := equity * sizeFrac * leverage
+		sliceNotional := maxBuyingPower / float64(pyramiding)
+		if pos != nil {
+			if pos.side != side || pos.entries >= pyramiding {
+				return
+			}
+			curNotional := pos.qty * adjEntry
+			if curNotional >= maxBuyingPower*0.999 {
+				return
+			}
+			if curNotional+sliceNotional > maxBuyingPower {
+				sliceNotional = maxBuyingPower - curNotional
+			}
+			if sliceNotional <= 1.0 {
+				return
+			}
+		}
+		entryFee := sliceNotional * takerRate
 		if equity <= entryFee {
 			return
 		}
 		equity -= entryFee
 		totalFees += entryFee
-		qty := notional / adjEntry
-		p := &simPosition{
-			side:       side,
-			qty:        qty,
-			entryPrice: adjEntry,
-			entryTime:  entryTime,
-			entryFee:   entryFee,
-		}
-		if strat.StopLossPct > 0 {
-			if side == "long" {
-				p.stopPrice = adjEntry * (1.0 - strat.StopLossPct/100.0)
-			} else {
-				p.stopPrice = adjEntry * (1.0 + strat.StopLossPct/100.0)
+		addQty := sliceNotional / adjEntry
+		addMargin := sliceNotional / leverage
+
+		if pos == nil {
+			p := &simPosition{
+				side:         side,
+				qty:          addQty,
+				initialQty:   addQty,
+				entryPrice:   adjEntry,
+				entryTime:    entryTime,
+				entryBar:     barIdx,
+				entryFee:     entryFee,
+				marginUSD:    addMargin,
+				entries:      1,
+				takenPartial: make([]bool, len(strat.PartialTPs)),
 			}
+			configureTargets(p, causalATR)
+			pos = p
+			return
 		}
-		if strat.TakeProfitPct > 0 {
-			if side == "long" {
-				p.takePrice = adjEntry * (1.0 + strat.TakeProfitPct/100.0)
-			} else {
-				p.takePrice = adjEntry * (1.0 - strat.TakeProfitPct/100.0)
-			}
-		}
-		if strat.TrailingAtrMult > 0 && !math.IsNaN(causalATR) && causalATR > 0 {
-			p.trailingActive = true
-			if side == "long" {
-				p.trailingStop = adjEntry - strat.TrailingAtrMult*causalATR
-			} else {
-				p.trailingStop = adjEntry + strat.TrailingAtrMult*causalATR
-			}
-		}
-		pos = p
+
+		// Pyramid scale-in: weighted average entry price + refreshed stops/TPs.
+		totalQty := pos.qty + addQty
+		pos.entryPrice = (pos.entryPrice*pos.qty + adjEntry*addQty) / totalQty
+		pos.qty = totalQty
+		pos.initialQty += addQty
+		pos.entryFee += entryFee
+		pos.marginUSD += addMargin
+		pos.entries++
+		configureTargets(pos, causalATR)
 	}
 
 	flagAt := func(arr []bool, idx int) bool {
@@ -152,6 +293,24 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 
 	for i := 0; i < n; i++ {
 		c := candles[i]
+
+		// Apply 8h-scaled perpetual funding carry while position stays open across bar transitions.
+		if i > 0 && pos != nil && fundingRate8h != 0 {
+			dtSec := normalizeSimTimestampSec(c.Time) - normalizeSimTimestampSec(candles[i-1].Time)
+			if dtSec > 0 && pos.entryBar < i {
+				barNotional := pos.qty * c.Close
+				signedFunding := barNotional * fundingRate8h * (float64(dtSec) / 28800.0)
+				if pos.side == "short" {
+					signedFunding = -signedFunding
+				}
+				equity -= signedFunding
+				pos.fundingPaid += signedFunding
+				totalFunding += signedFunding
+				if equity < 0 {
+					equity = 0
+				}
+			}
+		}
 
 		// 1. Apply signal scheduled at bar i-1 on bar i Open (strict next-bar open).
 		if i > 0 {
@@ -167,21 +326,45 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 			wantExitShort := flagAt(strat.ExitShort, sigIdx)
 
 			if pos != nil && pos.side == "long" && (wantExitLong || wantShort) {
-				closePos(c.Open, c.Time, "signal")
+				closePortion(pos.qty, c.Open, c.Time, i, "signal", false, 0)
 			} else if pos != nil && pos.side == "short" && (wantExitShort || wantLong) {
-				closePos(c.Open, c.Time, "signal")
+				closePortion(pos.qty, c.Open, c.Time, i, "signal", false, 0)
 			}
 
-			if pos == nil && c.Open > 0 {
+			if c.Open > 0 {
 				if wantLong && !wantShort {
-					openPos("long", c.Open, c.Time, causalATR)
+					openOrScalePos("long", c.Open, c.Time, i, causalATR)
 				} else if wantShort && !wantLong {
-					openPos("short", c.Open, c.Time, causalATR)
+					openOrScalePos("short", c.Open, c.Time, i, causalATR)
 				}
 			}
 		}
 
-		// 2. Conservative intrabar risk check: SL / Trailing Stop BEFORE Take Profit.
+		// 2. Conservative intrabar risk check: Liquidation -> SL / Trailing Stop -> Partial TPs -> Take Profit.
+		if pos != nil {
+			updateExcursion(pos, c.Low, c.High)
+
+			// 2a. Leveraged maintenance liquidation check before SL/TP.
+			if leverage > 1 && pos.marginUSD > 0 {
+				var worstPnL float64
+				if pos.side == "long" {
+					worstPnL = (c.Low - pos.entryPrice) * pos.qty
+				} else {
+					worstPnL = (pos.entryPrice - c.High) * pos.qty
+				}
+				if worstPnL <= -pos.marginUSD*0.95 {
+					liqDrop := (pos.marginUSD * 0.95) / pos.qty
+					liqPx := c.Low
+					if pos.side == "long" {
+						liqPx = math.Max(c.Low, math.Min(c.Open, pos.entryPrice-liqDrop))
+					} else {
+						liqPx = math.Min(c.High, math.Max(c.Open, pos.entryPrice+liqDrop))
+					}
+					closePortion(pos.qty, liqPx, c.Time, i, "liquidation", false, 0)
+				}
+			}
+		}
+
 		if pos != nil {
 			if pos.side == "long" {
 				effectiveStop := pos.stopPrice
@@ -193,13 +376,29 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 					if pos.trailingActive && effectiveStop == pos.trailingStop && pos.trailingStop > pos.stopPrice {
 						reason = "trailing_stop"
 					}
-					closePos(math.Min(c.Open, effectiveStop), c.Time, reason)
-				} else if pos.takePrice > 0 && c.High >= pos.takePrice {
-					closePos(math.Max(c.Open, pos.takePrice), c.Time, "take_profit")
-				} else if pos.trailingActive && len(atrSeries) == n && !math.IsNaN(atrSeries[i]) && atrSeries[i] > 0 {
-					candStop := c.Close - strat.TrailingAtrMult*atrSeries[i]
-					if candStop > pos.trailingStop {
-						pos.trailingStop = candStop
+					closePortion(pos.qty, math.Min(c.Open, effectiveStop), c.Time, i, reason, false, 0)
+				} else {
+					for k, ptp := range strat.PartialTPs {
+						if pos == nil || k >= len(pos.takenPartial) || pos.takenPartial[k] {
+							continue
+						}
+						targetPx := pos.entryPrice * (1.0 + ptp.Pct/100.0)
+						if c.High >= targetPx {
+							pos.takenPartial[k] = true
+							legQty := pos.initialQty * (ptp.QtyPct / 100.0)
+							if legQty > pos.qty {
+								legQty = pos.qty
+							}
+							closePortion(legQty, math.Max(c.Open, targetPx), c.Time, i, fmt.Sprintf("partial_tp_%d", k+1), true, k+1)
+						}
+					}
+					if pos != nil && pos.takePrice > 0 && c.High >= pos.takePrice {
+						closePortion(pos.qty, math.Max(c.Open, pos.takePrice), c.Time, i, "take_profit", true, 0)
+					} else if pos != nil && pos.trailingActive && len(atrSeries) == n && !math.IsNaN(atrSeries[i]) && atrSeries[i] > 0 {
+						candStop := c.Close - strat.TrailingAtrMult*atrSeries[i]
+						if candStop > pos.trailingStop {
+							pos.trailingStop = candStop
+						}
 					}
 				}
 			} else {
@@ -212,13 +411,29 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 					if pos.trailingActive && (pos.stopPrice == 0 || effectiveStop == pos.trailingStop && pos.trailingStop < pos.stopPrice) {
 						reason = "trailing_stop"
 					}
-					closePos(math.Max(c.Open, effectiveStop), c.Time, reason)
-				} else if pos.takePrice > 0 && c.Low <= pos.takePrice {
-					closePos(math.Min(c.Open, pos.takePrice), c.Time, "take_profit")
-				} else if pos.trailingActive && len(atrSeries) == n && !math.IsNaN(atrSeries[i]) && atrSeries[i] > 0 {
-					candStop := c.Close + strat.TrailingAtrMult*atrSeries[i]
-					if pos.trailingStop == 0 || candStop < pos.trailingStop {
-						pos.trailingStop = candStop
+					closePortion(pos.qty, math.Max(c.Open, effectiveStop), c.Time, i, reason, false, 0)
+				} else {
+					for k, ptp := range strat.PartialTPs {
+						if pos == nil || k >= len(pos.takenPartial) || pos.takenPartial[k] {
+							continue
+						}
+						targetPx := pos.entryPrice * (1.0 - ptp.Pct/100.0)
+						if targetPx > 0 && c.Low <= targetPx {
+							pos.takenPartial[k] = true
+							legQty := pos.initialQty * (ptp.QtyPct / 100.0)
+							if legQty > pos.qty {
+								legQty = pos.qty
+							}
+							closePortion(legQty, math.Min(c.Open, targetPx), c.Time, i, fmt.Sprintf("partial_tp_%d", k+1), true, k+1)
+						}
+					}
+					if pos != nil && pos.takePrice > 0 && c.Low <= pos.takePrice {
+						closePortion(pos.qty, math.Min(c.Open, pos.takePrice), c.Time, i, "take_profit", true, 0)
+					} else if pos != nil && pos.trailingActive && len(atrSeries) == n && !math.IsNaN(atrSeries[i]) && atrSeries[i] > 0 {
+						candStop := c.Close + strat.TrailingAtrMult*atrSeries[i]
+						if pos.trailingStop == 0 || candStop < pos.trailingStop {
+							pos.trailingStop = candStop
+						}
 					}
 				}
 			}
@@ -226,7 +441,7 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 
 		// Close any open position on final bar close so total equity is realized cleanly.
 		if i == n-1 && pos != nil {
-			closePos(c.Close, c.Time, "eod")
+			closePortion(pos.qty, c.Close, c.Time, i, "eod", false, 0)
 		}
 
 		// Mark-to-market equity.
@@ -262,40 +477,64 @@ func Simulate(candles []marketdata.Candle, strat fasedscript.StrategySpec, cfg B
 		})
 	}
 
-	metrics := computeMetrics(cfg, equity, totalFees, maxDD, trades, barReturns)
-	if len(trades) > maxSerializedPoints {
-		trades = trades[len(trades)-maxSerializedPoints:]
+	metrics := computeMetrics(cfg, equity, totalFees, totalFunding, maxDD, trades, barReturns)
+	if len(trades) > maxSerializedTrades {
+		trades = trades[len(trades)-maxSerializedTrades:]
 	}
 	equityCurve = downsampleEquity(equityCurve, maxSerializedPoints)
 	return metrics, trades, equityCurve
 }
 
-func computeMetrics(cfg BacktestConfig, finalEq, totalFees, maxDD float64, trades []TradeFill, barReturns []float64) BacktestMetrics {
+func computeMetrics(cfg BacktestConfig, finalEq, totalFees, totalFunding, maxDD float64, trades []TradeFill, barReturns []float64) BacktestMetrics {
 	totalRet := 0.0
 	if cfg.InitialCapital > 0 {
 		totalRet = ((finalEq - cfg.InitialCapital) / cfg.InitialCapital) * 100.0
 	}
 
-	var grossProfit, grossLoss, sumTradePct, sumNetUSD float64
+	var grossProfit, grossLoss, sumTradePct, sumNetUSD, sumMAE, sumMFE float64
 	wins := 0
+	longs := 0
+	shorts := 0
+	liqs := 0
+	curLossStreak := 0
+	maxLossStreak := 0
 	for _, tr := range trades {
 		sumTradePct += tr.PnLPct
 		sumNetUSD += tr.PnLUSD
+		sumMAE += tr.MAEPct
+		sumMFE += tr.MFEPct
+		if tr.Side == "long" {
+			longs++
+		} else if tr.Side == "short" {
+			shorts++
+		}
+		if tr.ExitReason == "liquidation" {
+			liqs++
+		}
 		if tr.PnLUSD > 0 {
 			wins++
 			grossProfit += tr.PnLUSD
+			curLossStreak = 0
 		} else {
 			grossLoss += -tr.PnLUSD
+			curLossStreak++
+			if curLossStreak > maxLossStreak {
+				maxLossStreak = curLossStreak
+			}
 		}
 	}
 
 	winRate := 0.0
 	avgTrade := 0.0
 	expectancy := 0.0
+	avgMAE := 0.0
+	avgMFE := 0.0
 	if len(trades) > 0 {
 		winRate = (float64(wins) / float64(len(trades))) * 100.0
 		avgTrade = sumTradePct / float64(len(trades))
 		expectancy = sumNetUSD / float64(len(trades))
+		avgMAE = sumMAE / float64(len(trades))
+		avgMFE = sumMFE / float64(len(trades))
 	}
 
 	pf := 0.0
@@ -307,16 +546,23 @@ func computeMetrics(cfg BacktestConfig, finalEq, totalFees, maxDD float64, trade
 
 	sharpe := computeSharpe(barReturns, cfg.Interval)
 	return BacktestMetrics{
-		TotalReturnPct:   round4(totalRet),
-		AnnualizedSharpe: round4(sharpe),
-		ProfitFactor:     round4(pf),
-		WinRatePct:       round4(winRate),
-		MaxDrawdownPct:   round4(maxDD),
-		TradeCount:       len(trades),
-		AvgTradePct:      round4(avgTrade),
-		TotalFeesUSD:     round4(totalFees),
-		FinalEquity:      round4(finalEq),
-		ExpectancyUSD:    round4(expectancy),
+		TotalReturnPct:       round4(totalRet),
+		AnnualizedSharpe:     round4(sharpe),
+		ProfitFactor:         round4(pf),
+		WinRatePct:           round4(winRate),
+		MaxDrawdownPct:       round4(maxDD),
+		TradeCount:           len(trades),
+		AvgTradePct:          round4(avgTrade),
+		TotalFeesUSD:         round4(totalFees),
+		TotalFundingUSD:      round4(totalFunding),
+		FinalEquity:          round4(finalEq),
+		ExpectancyUSD:        round4(expectancy),
+		AvgMAEPct:            round4(avgMAE),
+		AvgMFEPct:            round4(avgMFE),
+		MaxConsecutiveLosses: maxLossStreak,
+		LongTrades:           longs,
+		ShortTrades:          shorts,
+		Liquidations:         liqs,
 	}
 }
 
@@ -339,19 +585,8 @@ func computeSharpe(rets []float64, interval string) float64 {
 		return 0
 	}
 	barsPerYear := 8760.0
-	switch interval {
-	case "1m":
-		barsPerYear = 525600.0
-	case "5m":
-		barsPerYear = 105120.0
-	case "15m":
-		barsPerYear = 35040.0
-	case "1h":
-		barsPerYear = 8760.0
-	case "4h":
-		barsPerYear = 2190.0
-	case "1d":
-		barsPerYear = 365.0
+	if sec, ok := fasedscript.IntervalSeconds(interval); ok && sec > 0 {
+		barsPerYear = 31536000.0 / float64(sec)
 	}
 	return (mean / std) * math.Sqrt(barsPerYear)
 }

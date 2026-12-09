@@ -202,7 +202,121 @@ func evalAndSimulateWindow(ctx context.Context, candles []marketdata.Candle, eva
 	return m, nil
 }
 
-func buildParamGrid(inputs []fasedscript.InputSpec, baseParams map[string]float64) []map[string]float64 {
+func sampleFullRange(inp fasedscript.InputSpec, baseParams map[string]float64, maxPts int) []float64 {
+	if inp.Max <= inp.Min || maxPts <= 1 {
+		v := inp.Default
+		if bp, ok := baseParams[inp.Name]; ok && !math.IsNaN(bp) && !math.IsInf(bp, 0) {
+			v = bp
+		}
+		return []float64{round4(v)}
+	}
+	step := inp.Step
+	if step <= 0 {
+		step = (inp.Max - inp.Min) / float64(maxPts-1)
+	}
+	if step <= 0 {
+		return []float64{round4(inp.Min)}
+	}
+
+	var all []float64
+	seen := make(map[float64]bool)
+	addVal := func(raw float64) {
+		clamped := math.Max(inp.Min, math.Min(inp.Max, raw))
+		r := math.Round(clamped*10000) / 10000
+		if !seen[r] {
+			seen[r] = true
+			all = append(all, r)
+		}
+	}
+
+	// Build complete stepped values across [Min, Max].
+	for k := 0; k <= 500; k++ {
+		val := inp.Min + float64(k)*step
+		if val > inp.Max+step*0.001 {
+			break
+		}
+		addVal(val)
+	}
+	addVal(inp.Max)
+
+	// Pick uniform stride over [Min, Max] up to maxPts while guaranteeing Min, Max, and center.
+	var picked []float64
+	if len(all) <= maxPts {
+		picked = append(picked, all...)
+	} else {
+		pickedSeen := make(map[float64]bool)
+		picked = append(picked, all[0])
+		pickedSeen[all[0]] = true
+		for i := 1; i < maxPts-1; i++ {
+			idx := int(math.Round(float64(i) * float64(len(all)-1) / float64(maxPts-1)))
+			if idx >= len(all) {
+				idx = len(all) - 1
+			}
+			if !pickedSeen[all[idx]] {
+				pickedSeen[all[idx]] = true
+				picked = append(picked, all[idx])
+			}
+		}
+		last := all[len(all)-1]
+		if !pickedSeen[last] {
+			picked = append(picked, last)
+		}
+	}
+
+	center := inp.Default
+	if bp, ok := baseParams[inp.Name]; ok && !math.IsNaN(bp) && !math.IsInf(bp, 0) {
+		center = bp
+	}
+	centerR := math.Round(math.Max(inp.Min, math.Min(inp.Max, center))*10000) / 10000
+	hasCenter := false
+	for _, pv := range picked {
+		if pv == centerR {
+			hasCenter = true
+			break
+		}
+	}
+	if !hasCenter {
+		picked = append(picked, centerR)
+		if len(picked) > maxPts {
+			// Drop nearest neighbor of center (excluding Min and Max) to keep count bounded.
+			dropIdx := -1
+			bestDist := math.MaxFloat64
+			for idx := 1; idx < len(picked)-1; idx++ {
+				if picked[idx] == centerR {
+					continue
+				}
+				d := math.Abs(picked[idx] - centerR)
+				if d < bestDist {
+					bestDist = d
+					dropIdx = idx
+				}
+			}
+			if dropIdx > 0 {
+				picked = append(picked[:dropIdx], picked[dropIdx+1:]...)
+			}
+		}
+	}
+
+	// Sort ascending for clean heatmap axes.
+	for i := 0; i < len(picked); i++ {
+		for j := i + 1; j < len(picked); j++ {
+			if picked[j] < picked[i] {
+				picked[i], picked[j] = picked[j], picked[i]
+			}
+		}
+	}
+	return picked
+}
+
+type paramGridSpec struct {
+	grid    []map[string]float64
+	axisX   string
+	axisY   string
+	xValues []float64
+	yValues []float64
+}
+
+func buildParamGridWithAxes(inputs []fasedscript.InputSpec, baseParams map[string]float64) paramGridSpec {
 	cloneBase := func() map[string]float64 {
 		m := make(map[string]float64, len(baseParams))
 		for k, v := range baseParams {
@@ -211,64 +325,61 @@ func buildParamGrid(inputs []fasedscript.InputSpec, baseParams map[string]float6
 		return m
 	}
 	if len(inputs) == 0 {
-		return []map[string]float64{cloneBase()}
+		return paramGridSpec{grid: []map[string]float64{cloneBase()}}
 	}
 
-	grid := []map[string]float64{cloneBase()}
 	limitInputs := inputs
 	if len(limitInputs) > 3 {
 		limitInputs = limitInputs[:3]
 	}
 
-	for _, inp := range limitInputs {
-		var vals []float64
-		if inp.Max > inp.Min {
-			mid := inp.Default
-			if bp, ok := baseParams[inp.Name]; ok && !math.IsNaN(bp) && !math.IsInf(bp, 0) {
-				mid = math.Max(inp.Min, math.Min(inp.Max, bp))
-			}
-			step := inp.Step
-			if step <= 0 {
-				step = (inp.Max - inp.Min) / 4.0
-			}
-			cands := []float64{
-				math.Max(inp.Min, mid-step),
-				mid,
-				math.Min(inp.Max, mid+step),
-			}
-			seen := make(map[float64]bool)
-			for _, cv := range cands {
-				r := math.Round(cv*10000) / 10000
-				if !seen[r] {
-					seen[r] = true
-					vals = append(vals, r)
-				}
-			}
-		} else {
-			v := inp.Default
-			if bp, ok := baseParams[inp.Name]; ok && !math.IsNaN(bp) && !math.IsInf(bp, 0) {
-				v = bp
-			}
-			vals = []float64{v}
-		}
+	// Keep total grid <= 49 cells so Gate 2 Sidak correction stays passable at 1000 perms.
+	perAxisCap := 25
+	if len(limitInputs) == 2 {
+		perAxisCap = 7
+	} else if len(limitInputs) >= 3 {
+		perAxisCap = 4
+	}
 
-		next := make([]map[string]float64, 0, len(grid)*len(vals))
+	axes := make([][]float64, len(limitInputs))
+	for i, inp := range limitInputs {
+		capThis := perAxisCap
+		if len(limitInputs) >= 3 && i == 2 {
+			capThis = 3
+		}
+		axes[i] = sampleFullRange(inp, baseParams, capThis)
+	}
+
+	grid := []map[string]float64{cloneBase()}
+	for i, inp := range limitInputs {
+		next := make([]map[string]float64, 0, len(grid)*len(axes[i]))
 		for _, g := range grid {
-			for _, v := range vals {
+			for _, v := range axes[i] {
 				cp := make(map[string]float64, len(g)+1)
 				for k, gv := range g {
 					cp[k] = gv
 				}
 				cp[inp.Name] = v
 				next = append(next, cp)
-				if len(next) >= 25 {
-					return next
-				}
 			}
 		}
 		grid = next
 	}
-	return grid
+
+	res := paramGridSpec{
+		grid:    grid,
+		axisX:   limitInputs[0].Name,
+		xValues: axes[0],
+	}
+	if len(limitInputs) >= 2 {
+		res.axisY = limitInputs[1].Name
+		res.yValues = axes[1]
+	}
+	return res
+}
+
+func buildParamGrid(inputs []fasedscript.InputSpec, baseParams map[string]float64) []map[string]float64 {
+	return buildParamGridWithAxes(inputs, baseParams).grid
 }
 
 // RunFourGateValidation executes deterministic Gates 1-4 on compiled FasedScript and candles.
@@ -296,8 +407,9 @@ func RunFourGateValidation(ctx context.Context, candles []marketdata.Candle, pro
 	inSample := candles[:n-holdoutBars]
 	holdoutSlice := candles[n-holdoutBars:]
 
-	// Gate 1: Parameter Plateau Sweep across in-sample bars.
-	grid := buildParamGrid(prog.Inputs, cfg.Params)
+	// Gate 1: Full-Range Parameter Plateau Sweep across in-sample bars.
+	gridSpec := buildParamGridWithAxes(prog.Inputs, cfg.Params)
+	grid := gridSpec.grid
 	cells := make([]PlateauCell, 0, len(grid))
 	bestAnyIdx := 0
 	bestEligibleIdx := -1
@@ -348,6 +460,10 @@ func RunFourGateValidation(ctx context.Context, candles []marketdata.Candle, pro
 		PlateauRatio: plateauRatio,
 		BestSharpe:   bestSharpe,
 		BestParams:   bestParams,
+		AxisX:        gridSpec.axisX,
+		AxisY:        gridSpec.axisY,
+		XValues:      gridSpec.xValues,
+		YValues:      gridSpec.yValues,
 		Cells:        cells,
 	}
 

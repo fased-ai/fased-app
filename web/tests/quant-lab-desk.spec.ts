@@ -69,18 +69,64 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await page
     .getByLabel("Source code", { exact: true })
     .fill(
-      'const f = input("fast", 6, 4, 10, 2);\nconst ef = ema(close, f);\nconst es = ema(close, 16);\nplot("EF", ef, "accent", "overlay");\nstrategy({ long: crossover(ef, es), exitLong: crossunder(ef, es), stopLossPct: 2.0 });',
+      [
+        'const f = input("fast", 6, 4, 14, 2);',
+        'const s = input("slow", 16, 12, 24, 4);',
+        "var streak = 0;",
+        "streak = close > close[1] ? streak[1] + 1 : 0;",
+        "const ef = ema(close, f);",
+        "const es = ema(close, s);",
+        'plot("EF", ef, "accent", "overlay");',
+        "strategy({ long: crossover(ef, es), exitLong: crossunder(ef, es), stopLossPct: 2.0, leverage: 2, pyramiding: 2, partialTPs: [{ pct: 2, qtyPct: 50 }] });",
+      ].join("\n"),
     );
+  await page.getByTestId("strat-bars-select").selectOption("200");
+  await page.getByTestId("strat-leverage-input").fill("2");
   await page.getByRole("button", { name: "Save script", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "UI EMA Cross", exact: true }),
   ).toBeVisible({ timeout: 10000 });
+
+  // PR 5D.1: Save a second snapshot, inspect Version History, and restore v1.
+  await page
+    .getByLabel("Source code", { exact: true })
+    .fill(
+      [
+        "// v2 tweaked note",
+        'const f = input("fast", 8, 4, 14, 2);',
+        'const s = input("slow", 16, 12, 24, 4);',
+        "var streak = 0;",
+        "streak = close > close[1] ? streak[1] + 1 : 0;",
+        "const ef = ema(close, f);",
+        "const es = ema(close, s);",
+        'plot("EF", ef, "accent", "overlay");',
+        "strategy({ long: crossover(ef, es), exitLong: crossunder(ef, es), stopLossPct: 2.0, leverage: 2, pyramiding: 2, partialTPs: [{ pct: 2, qtyPct: 50 }] });",
+      ].join("\n"),
+    );
+  await page.getByRole("button", { name: "Save script", exact: true }).click();
+  await page.getByTestId("lab-versions-btn").click();
+  await expect(page.getByTestId("lab-version-history")).toBeVisible();
+  await expect(page.getByTestId("lab-restore-ver-1")).toBeVisible();
+  await page.getByTestId("lab-restore-ver-1").click();
+  await expect(page.getByRole("status")).toContainText("Restored v1");
+  await page.getByTestId("lab-versions-btn").click();
 
   await page.getByRole("button", { name: "Run backtest", exact: true }).click();
   await expect(page.getByTestId("lab-backtest-metrics")).toBeVisible();
   await expect(
     page.getByTestId("lab-backtest-metrics").locator(".lab-equity-line"),
   ).toBeVisible();
+  await expect(page.getByTestId("lab-trades-table")).toBeVisible();
+
+  await page.getByTestId("lab-plot-trades-btn").click();
+  await expect(page).toHaveURL(/#trade$/);
+  await expect(
+    page
+      .getByTestId("chart-tile-tile-1")
+      .getByTestId("chart-backtest-badge-tile-1"),
+  ).toBeVisible();
+  await page.getByTestId("lab-tab-scripts").click();
+  await page.getByRole("button", { name: "UI EMA Cross", exact: true }).click();
 
   await page
     .getByRole("button", { name: "Validate strategy", exact: true })
@@ -92,6 +138,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await expect(
     page.getByTestId("lab-four-gate").locator(".lab-histogram").first(),
   ).toBeVisible();
+  await expect(page.getByTestId("lab-gate1-heatmap")).toBeVisible();
+  await page.getByTestId("lab-apply-best-params").click();
+  await expect(page.getByRole("status")).toContainText("Applied:");
 
   await page
     .getByRole("button", { name: "Delete UI EMA Cross", exact: true })

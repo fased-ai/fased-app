@@ -9,8 +9,10 @@ import (
 const (
 	MaxSourceBytes    = 32 * 1024
 	MaxASTNodes       = 2048
-	MaxEvalSteps      = 200_000
+	MaxEvalSteps      = 500_000
 	MaxRecursionDepth = 32
+	MaxCallDepth      = 16
+	MaxLoopIters      = 10_000
 	MaxInputs         = 12
 	MaxPlots          = 8
 	MaxCandles        = 5000
@@ -68,17 +70,26 @@ type SignalMarker struct {
 	Bars []bool `json:"bars"`
 }
 
+// PartialTPSpec describes one partial take-profit leg inside strategy({...}).
+type PartialTPSpec struct {
+	Pct    float64 `json:"pct"`
+	QtyPct float64 `json:"qtyPct"`
+}
+
 // StrategySpec captures bar-by-bar entry/exit conditions and risk parameters
 // emitted by strategy({...}).
 type StrategySpec struct {
-	Long            []bool  `json:"long,omitempty"`
-	ExitLong        []bool  `json:"exitLong,omitempty"`
-	Short           []bool  `json:"short,omitempty"`
-	ExitShort       []bool  `json:"exitShort,omitempty"`
-	StopLossPct     float64 `json:"stopLossPct,omitempty"`
-	TakeProfitPct   float64 `json:"takeProfitPct,omitempty"`
-	TrailingAtrMult float64 `json:"trailingAtrMult,omitempty"`
-	SizePct         float64 `json:"sizePct,omitempty"`
+	Long            []bool          `json:"long,omitempty"`
+	ExitLong        []bool          `json:"exitLong,omitempty"`
+	Short           []bool          `json:"short,omitempty"`
+	ExitShort       []bool          `json:"exitShort,omitempty"`
+	StopLossPct     float64         `json:"stopLossPct,omitempty"`
+	TakeProfitPct   float64         `json:"takeProfitPct,omitempty"`
+	TrailingAtrMult float64         `json:"trailingAtrMult,omitempty"`
+	SizePct         float64         `json:"sizePct,omitempty"`
+	Leverage        float64         `json:"leverage,omitempty"`
+	Pyramiding      int             `json:"pyramiding,omitempty"`
+	PartialTPs      []PartialTPSpec `json:"partialTPs,omitempty"`
 }
 
 // EvalResult holds all plotted series, parameter resolution, and strategy signals

@@ -265,6 +265,8 @@ export function ChartTile({
   onOpenUploadData,
   replayCutoffTime = null,
   onReplayCutoffChange,
+  backtestOverlay = null,
+  onClearBacktestOverlay,
 }: {
   tile: ChartTileConfig;
   active: boolean;
@@ -349,6 +351,15 @@ export function ChartTile({
   }) => void;
   replayCutoffTime?: number | null;
   onReplayCutoffChange?: (cutoffSec: number | null) => void;
+  backtestOverlay?: {
+    scriptId?: string;
+    scriptName?: string;
+    venue: string;
+    symbol: string;
+    interval: string;
+    trades: import("../../quantlab-desk").TradeFill[];
+  } | null;
+  onClearBacktestOverlay?: () => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -4086,6 +4097,32 @@ export function ChartTile({
               </span>
             )}
           </div>
+          {!isFootprint &&
+            backtestOverlay &&
+            backtestOverlay.venue === tile.venue &&
+            backtestOverlay.symbol === tile.symbol &&
+            backtestOverlay.trades.length > 0 && (
+              <div
+                className="trd-ind-legend"
+                data-testid={`chart-backtest-badge-${tile.id}`}
+              >
+                <div className="trd-ind-row">
+                  <span className="trd-ind-name">
+                    {`${t("Backtest")}: ${backtestOverlay.trades.length} ${t("Trades")}`}
+                  </span>
+                  {onClearBacktestOverlay && (
+                    <button
+                      type="button"
+                      className="trd-ind-btn"
+                      aria-label={t("Clear")}
+                      onClick={onClearBacktestOverlay}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           {!isFootprint && activeIndicators.length > 0 && (
             <div
               className="trd-ind-legend"
@@ -4531,6 +4568,13 @@ export function ChartTile({
               scriptTimes={displayScript.times}
               scriptPlots={displayScript.plots}
               scriptSignals={displayScript.signals}
+              backtestTrades={
+                backtestOverlay &&
+                backtestOverlay.venue === tile.venue &&
+                backtestOverlay.symbol === tile.symbol
+                  ? backtestOverlay.trades
+                  : []
+              }
               comparePoints={alignedCompare?.points}
               compareLabel={tile.compareOverlay?.label}
               paperPositions={paperPositions}

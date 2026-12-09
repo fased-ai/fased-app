@@ -218,11 +218,21 @@ func TestValidationAndConfigStatisticalFixes(t *testing.T) {
 		t.Fatalf("expected omitted fee/slippage to default (%.1f/%.1f), got %.1f/%.1f err=%v", defaultFeeBps, defaultSlippageBps, normDefault.FeeBps, normDefault.SlippageBps, err)
 	}
 
-	// 2. buildParamGrid centers sweep on user-supplied cfg.Params.
+	// 2. buildParamGrid spans full [Min, Max] range while guaranteeing Min, Max, and user-supplied cfg.Params center.
 	inputs := []fasedscript.InputSpec{{Name: "fast", Default: 9, Min: 5, Max: 30, Step: 2}}
 	grid := buildParamGrid(inputs, map[string]float64{"fast": 20})
-	if len(grid) != 3 || grid[0]["fast"] != 18 || grid[1]["fast"] != 20 || grid[2]["fast"] != 22 {
-		t.Fatalf("expected grid centered at user param 20 -> [18,20,22], got %+v", grid)
+	if len(grid) < 5 || grid[0]["fast"] != 5 || grid[len(grid)-1]["fast"] != 30 {
+		t.Fatalf("expected full-range grid [5..30], got %+v", grid)
+	}
+	foundCenter := false
+	for _, cell := range grid {
+		if cell["fast"] == 20 {
+			foundCenter = true
+			break
+		}
+	}
+	if !foundCenter {
+		t.Fatalf("expected user param 20 in full-range grid, got %+v", grid)
 	}
 
 	// 3. Sub-penny pricing retains significant digits cleanly.

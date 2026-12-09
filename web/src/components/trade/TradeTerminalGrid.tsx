@@ -184,6 +184,8 @@ export function TradeTerminalGrid({
   onQuickSide,
   onPrefillBracketOrder,
   onNotifyBanner,
+  backtestOverlay = null,
+  onClearBacktestOverlay,
   onSelectSolanaChartToken,
   onQuickSellSolanaToken,
   onInstantSellSolanaToken,
@@ -396,6 +398,15 @@ export function TradeTerminalGrid({
     quantity: number;
   }) => void;
   onNotifyBanner?: (msg: string) => void;
+  backtestOverlay?: {
+    scriptId?: string;
+    scriptName?: string;
+    venue: string;
+    symbol: string;
+    interval: string;
+    trades: import("../../quantlab-desk").TradeFill[];
+  } | null;
+  onClearBacktestOverlay?: () => void;
   onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onQuickSellSolanaToken?: (mint: string, pct: number) => void;
   onInstantSellSolanaToken?: (
@@ -682,6 +693,8 @@ export function TradeTerminalGrid({
         onOpenUploadData={onOpenUploadData}
         replayCutoffTime={replayCutoffTime}
         onReplayCutoffChange={setReplayCutoffTime}
+        backtestOverlay={backtestOverlay}
+        onClearBacktestOverlay={onClearBacktestOverlay}
       />
     );
   };
