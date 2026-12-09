@@ -24,7 +24,13 @@ import (
 const (
 	jupiterTriggerV1CreateURL = "https://api.jup.ag/trigger/v1/createOrder"
 	jupiterTriggerV1CancelURL = "https://api.jup.ag/trigger/v1/cancelOrder"
+	jupiterTriggerV1OrdersURL = "https://api.jup.ag/trigger/v1/getTriggerOrders"
 )
+
+func isSolanaStableMint(mint string) bool {
+	m := strings.TrimSpace(mint)
+	return m == onchain.USDC || m == onchain.USDT
+}
 
 func (s *Store) createJupiterTriggerV1Order(
 	ctx context.Context,
@@ -57,27 +63,42 @@ func (s *Store) createJupiterTriggerV1Order(
 		return "", errors.New("targetPriceUsd required for on-chain Trigger V1")
 	}
 	// Derive takingAmount and conservative USD valuation from input notional / targetPriceUSD.
+	// Support both USDC and USDT as $1 quote/base stablecoins, and fail closed rather than hardcoding
+	// prices or clamping takingRaw = 0 to 1 atomic unit.
 	var takingRaw uint64
 	var estUSD float64
-	if inMint == onchain.USDC {
+	switch {
+	case isSolanaStableMint(inMint):
 		estUSD = float64(inRaw) / math.Pow10(int(inDec))
 		takingRaw = uint64(math.Round((estUSD / targetPriceUSD) * math.Pow10(int(outDec))))
-	} else if outMint == onchain.USDC {
+	case isSolanaStableMint(outMint):
 		tokIn := float64(inRaw) / math.Pow10(int(inDec))
 		estUSD = tokIn * targetPriceUSD
 		if inPriceUSD > 0 {
 			estUSD = tokIn * inPriceUSD
 		}
 		takingRaw = uint64(math.Round(tokIn * targetPriceUSD * math.Pow10(int(outDec))))
-	} else if inPriceUSD > 0 {
+	default:
+		if inPriceUSD <= 0 {
+			if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+				if pMap := eng.FetchPrices(ctx, []string{inMint}); pMap[inMint].USDPrice > 0 {
+					inPriceUSD = pMap[inMint].USDPrice
+				} else if mMap := eng.LookupMints(ctx, []string{inMint}, s.walletAccountReader(cs, w.ID)); mMap[inMint].PriceUSD > 0 {
+					inPriceUSD = mMap[inMint].PriceUSD
+				}
+			}
+		}
+		if inPriceUSD <= 0 {
+			return "", errors.New("unable to price input mint for Jupiter Trigger V1 order")
+		}
 		estUSD = (float64(inRaw) / math.Pow10(int(inDec))) * inPriceUSD
 		takingRaw = uint64(math.Round((estUSD / targetPriceUSD) * math.Pow10(int(outDec))))
 	}
-	if estUSD <= 0 && inMint == onchain.SOL {
-		estUSD = (float64(inRaw) / 1e9) * 250.0
+	if estUSD <= 0 {
+		return "", errors.New("unable to determine USD valuation for Jupiter Trigger V1 order")
 	}
 	if takingRaw == 0 {
-		takingRaw = 1
+		return "", errors.New("computed takingAmount is zero; check target price, quantity, and token decimals")
 	}
 	params := map[string]any{
 		"makingAmount": strconv.FormatUint(inRaw, 10),
@@ -325,7 +346,132 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 	if err != nil && !errors.Is(err, context.Canceled) {
 		coreLogger.Warn("solana triggers sweep held", "err", sanitizeDiagValue(err.Error(), 200))
 	}
+	s.reconcileOnchainJupiterTriggers(ctx, ts)
 	return sum, err
+}
+
+type jupTriggerOrderSnapshot struct {
+	OrderKey    string `json:"orderKey"`
+	Order       string `json:"order"`
+	Status      string `json:"status"`
+	CloseTx     string `json:"closeTx"`
+	TxSignature string `json:"txSignature"`
+}
+
+func (s *Store) fetchJupiterTriggerV1Orders(ctx context.Context, makerPubkey, orderStatus string) ([]jupTriggerOrderSnapshot, error) {
+	reqURL := fmt.Sprintf("%s?user=%s&orderStatus=%s", jupiterTriggerV1OrdersURL, makerPubkey, orderStatus)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if apiKey := s.jupiterAPIKey(); apiKey != "" {
+		req.Header.Set("x-api-key", apiKey)
+	}
+	resp, err := s.jupiterHTTPClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
+	_ = resp.Body.Close()
+	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
+		return nil, fmt.Errorf("jupiter trigger v1 status HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Orders []jupTriggerOrderSnapshot `json:"orders"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out.Orders, nil
+}
+
+func (s *Store) reconcileOnchainJupiterTriggers(ctx context.Context, ts *trade.Service) {
+	if ts == nil {
+		return
+	}
+	all, err := ts.ListSolanaTriggers(ctx, "", trade.TriggerStatusActive)
+	if err != nil {
+		return
+	}
+	hasOnchain := false
+	for _, tr := range all {
+		if tr.Engine == trade.TriggerEngineOnchainJupV1 {
+			hasOnchain = true
+			break
+		}
+	}
+	if !hasOnchain {
+		return
+	}
+	if s.providerFixture && s.marketDataTransport == nil {
+		_, _ = ts.ReconcileOnchainSolanaTriggers(ctx, nil)
+		return
+	}
+	cs, _ := s.custodyBackend()
+	type walletOrderCache struct {
+		activeFetched  bool
+		activeOrders   map[string]jupTriggerOrderSnapshot
+		historyFetched bool
+		historyOrders  map[string]jupTriggerOrderSnapshot
+	}
+	cacheByWallet := map[string]*walletOrderCache{}
+	_, _ = ts.ReconcileOnchainSolanaTriggers(ctx, func(rCtx context.Context, tr trade.SolanaTrigger) (string, string, string, error) {
+		orderKey := strings.TrimSpace(tr.OnchainOrderPubkey)
+		if orderKey == "" || cs == nil {
+			return "", "", "", nil
+		}
+		wc, ok := cacheByWallet[tr.WalletID]
+		if !ok {
+			wc = &walletOrderCache{
+				activeOrders:  map[string]jupTriggerOrderSnapshot{},
+				historyOrders: map[string]jupTriggerOrderSnapshot{},
+			}
+			cacheByWallet[tr.WalletID] = wc
+			w, wErr := cs.GetWallet(rCtx, tr.WalletID)
+			if wErr == nil && strings.TrimSpace(w.PublicKey) != "" {
+				if actList, aErr := s.fetchJupiterTriggerV1Orders(rCtx, w.PublicKey, "active"); aErr == nil {
+					wc.activeFetched = true
+					for _, o := range actList {
+						k := firstNonEmptyStr(o.OrderKey, o.Order)
+						if k != "" {
+							wc.activeOrders[k] = o
+						}
+					}
+				}
+				if histList, hErr := s.fetchJupiterTriggerV1Orders(rCtx, w.PublicKey, "history"); hErr == nil {
+					wc.historyFetched = true
+					for _, o := range histList {
+						k := firstNonEmptyStr(o.OrderKey, o.Order)
+						if k != "" {
+							wc.historyOrders[k] = o
+						}
+					}
+				}
+			}
+		}
+		if ord, found := wc.historyOrders[orderKey]; found {
+			st := strings.ToLower(strings.TrimSpace(ord.Status))
+			sig := firstNonEmptyStr(ord.CloseTx, ord.TxSignature)
+			switch {
+			case strings.Contains(st, "complet") || strings.Contains(st, "execut") || strings.Contains(st, "fill"):
+				return trade.TriggerStatusFilled, sig, "", nil
+			case strings.Contains(st, "cancel"):
+				return trade.TriggerStatusCancelled, sig, "cancelled on-chain", nil
+			case strings.Contains(st, "expir"):
+				return trade.TriggerStatusExpired, sig, "expired on-chain", nil
+			}
+		}
+		if wc.activeFetched {
+			if _, stillActive := wc.activeOrders[orderKey]; !stillActive && tr.ExpiresAt > 0 && time.Now().UTC().Unix() >= tr.ExpiresAt {
+				return trade.TriggerStatusExpired, "", "expired on-chain", nil
+			}
+		}
+		if !wc.activeFetched && !wc.historyFetched {
+			return "", "", "", errors.New("jupiter trigger status unavailable")
+		}
+		return "", "", "", nil
+	})
 }
 
 func firstNonEmptyStr(a, b string) string {
@@ -405,15 +551,25 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 				metaMap = eng.LookupMints(ctx, []string{inMint, outMint}, h.store.walletAccountReader(cs, wallet.ID))
 				priceMap = eng.FetchPrices(ctx, []string{inMint, outMint})
 			}
-			inSym, inDec, _ := resolveTokenMeta(inMint, wallet, req.InputDecimals, metaMap)
-			outSym, outDec, _ := resolveTokenMeta(outMint, wallet, req.OutputDecimals, metaMap)
+			inSym, inDec, _, inKnownDec := resolveTokenMeta(inMint, wallet, req.InputDecimals, metaMap)
+			outSym, outDec, _, outKnownDec := resolveTokenMeta(outMint, wallet, req.OutputDecimals, metaMap)
+			if !(h.store.providerFixture && h.store.marketDataTransport == nil) {
+				if !inKnownDec {
+					writeError(w, 400, fmt.Sprintf("unable to resolve decimals for inputMint %s; provide inputDecimals or verify token metadata", inMint))
+					return
+				}
+				if !outKnownDec {
+					writeError(w, 400, fmt.Sprintf("unable to resolve decimals for outputMint %s; provide outputDecimals or verify token metadata", outMint))
+					return
+				}
+			}
 			req.InputSymbol = firstNonEmptyStr(req.InputSymbol, inSym)
 			req.InputDecimals = inDec
 			req.OutputSymbol = firstNonEmptyStr(req.OutputSymbol, outSym)
 			req.OutputDecimals = outDec
 			if strings.TrimSpace(req.TrackMint) == "" {
-				// Track the non-stablecoin asset automatically so Buy USDC->TOKEN and Sell TOKEN->USDC both price in USD!
-				if inMint == onchain.USDC || strings.EqualFold(inSym, "USDT") {
+				// Track the non-stablecoin asset automatically so Buy USDC/USDT->TOKEN and Sell TOKEN->USDC/USDT both price in USD!
+				if isSolanaStableMint(inMint) {
 					req.TrackMint = outMint
 					req.TrackSymbol = outSym
 				} else {

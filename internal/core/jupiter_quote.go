@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,8 @@ const (
 	jupiterAPIQuoteURL   = "https://api.jup.ag/swap/v1/quote"
 	jupiterAPISwapURL    = "https://api.jup.ag/swap/v1/swap-instructions"
 	maxJupiterRespBytes  = 512 * 1024
+	maxSwapALTs          = 12
+	defaultSwapComputeCU = uint32(300_000)
 )
 
 type solanaKnownToken struct {
@@ -70,8 +74,10 @@ type JupiterSwapQuoteRequest struct {
 	InputDecimals          uint8  `json:"inputDecimals,omitempty"`
 	OutputDecimals         uint8  `json:"outputDecimals,omitempty"`
 	SlippageBps            uint32 `json:"slippageBps,omitempty"`
+	DynamicSlippage        bool   `json:"dynamicSlippage,omitempty"`
 	FeeTier                string `json:"feeTier,omitempty"`
 	MevProtectMode         string `json:"mevProtectMode,omitempty"` // standard | jito_turbo | helius_sender
+	MevTipLamports         uint64 `json:"mevTipLamports,omitempty"`
 	MaxPriorityFeeLamports uint64 `json:"maxPriorityFeeLamports,string,omitempty"`
 	PrepareReview          bool   `json:"prepareReview,omitempty"`
 	IsBotOrAuto            bool   `json:"-"`
@@ -142,6 +148,7 @@ type jupRawQuoteResp struct {
 }
 
 type jupSwapInstructionsResp struct {
+	ComputeBudgetInstructions   []onchain.Instruction `json:"computeBudgetInstructions"`
 	SetupInstructions           []onchain.Instruction `json:"setupInstructions"`
 	SwapInstruction             onchain.Instruction   `json:"swapInstruction"`
 	CleanupInstruction          *onchain.Instruction  `json:"cleanupInstruction"`
@@ -157,6 +164,7 @@ type jupV2BuildResp struct {
 	SlippageBps                 uint32                `json:"slippageBps"`
 	PriceImpactPct              string                `json:"priceImpactPct"`
 	Router                      string                `json:"router"`
+	ComputeBudgetInstructions   []onchain.Instruction `json:"computeBudgetInstructions"`
 	SetupInstructions           []onchain.Instruction `json:"setupInstructions"`
 	SwapInstruction             onchain.Instruction   `json:"swapInstruction"`
 	CleanupInstruction          *onchain.Instruction  `json:"cleanupInstruction"`
@@ -297,22 +305,54 @@ func (s *Store) jupiterHTTPClient() *http.Client {
 	}
 }
 
-func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8, metaMap map[string]soltokens.TokenMeta) (string, uint8, soltokens.TokenMeta) {
+func extractComputeUnitLimit(groups ...[]onchain.Instruction) uint32 {
+	for _, g := range groups {
+		for _, ix := range g {
+			if strings.TrimSpace(ix.ProgramID) != onchain.Compute {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(ix.Data))
+			if err != nil || len(raw) != 5 || raw[0] != 2 {
+				continue
+			}
+			cu := binary.LittleEndian.Uint32(raw[1:5])
+			if cu == 0 {
+				continue
+			}
+			if cu < 50_000 {
+				return 50_000
+			}
+			if cu > 1_400_000 {
+				return 1_400_000
+			}
+			return cu
+		}
+	}
+	return defaultSwapComputeCU
+}
+
+func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8, metaMap map[string]soltokens.TokenMeta) (string, uint8, soltokens.TokenMeta, bool) {
 	var tm soltokens.TokenMeta
+	knownDec := overrideDec > 0
 	if m, ok := metaMap[mint]; ok {
 		tm = m
 	}
 	sym := strings.TrimSpace(tm.Symbol)
 	dec := overrideDec
-	if dec == 0 && tm.Decimals > 0 {
+	if !knownDec && tm.Mint != "" {
 		dec = tm.Decimals
+		knownDec = true
+	} else if dec == 0 && tm.Decimals > 0 {
+		dec = tm.Decimals
+		knownDec = true
 	}
 	if known, ok := lookupKnownSolanaToken(mint); ok {
 		if sym == "" {
 			sym = known.Symbol
 		}
-		if dec == 0 {
+		if !knownDec {
 			dec = known.Decimals
+			knownDec = true
 		}
 	}
 	for _, tc := range w.Policy.TokenCaps {
@@ -320,8 +360,9 @@ func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8, me
 			if sym == "" && strings.TrimSpace(tc.Symbol) != "" {
 				sym = strings.TrimSpace(tc.Symbol)
 			}
-			if dec == 0 && tc.Decimals > 0 {
+			if !knownDec && tc.Decimals > 0 {
 				dec = tc.Decimals
+				knownDec = true
 			}
 		}
 	}
@@ -332,10 +373,10 @@ func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8, me
 			sym = "SPL"
 		}
 	}
-	if dec == 0 {
+	if dec == 0 && !knownDec {
 		dec = 6
 	}
-	return sym, dec, tm
+	return sym, dec, tm, knownDec
 }
 
 func resolveALTsViaCustody(ctx context.Context, svc custody.Backend, walletID string, altAddrs []string) ([]onchain.AddressLookupTable, error) {
@@ -348,8 +389,8 @@ func resolveALTsViaCustody(ctx context.Context, svc custody.Backend, walletID st
 		}
 		seen[a] = true
 		clean = append(clean, a)
-		if len(clean) >= 4 {
-			break
+		if len(clean) > maxSwapALTs {
+			return nil, fmt.Errorf("swap requires %d address lookup tables (max %d)", len(altAddrs), maxSwapALTs)
 		}
 	}
 	if len(clean) == 0 {
@@ -385,6 +426,7 @@ func (s *Store) tryJupiterV2Build(
 	apiKey, ownerPubkey, inMint, outMint, inAmtStr string,
 	slippage uint32,
 	wrapSOL bool,
+	dynamicSlippage bool,
 	feeSched onchain.SolanaFeeSchedule,
 ) (*jupV2BuildResp, bool, error) {
 	if apiKey == "" {
@@ -399,6 +441,9 @@ func (s *Store) tryJupiterV2Build(
 		"wrapAndUnwrapSol":   {strconv.FormatBool(wrapSOL)},
 		"maxAccounts":        {"32"},
 		"transactionVersion": {"0"},
+	}
+	if dynamicSlippage {
+		params.Set("dynamicSlippage", "true")
 	}
 	if feeSched.Enabled && feeSched.FeeBps > 0 && feeSched.FeeAccount != "" {
 		params.Set("platformFeeBps", strconv.Itoa(int(feeSched.FeeBps)))
@@ -471,8 +516,17 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 		metaMap = eng.LookupMints(ctx, []string{inMint, outMint}, s.walletAccountReader(svc, w.ID))
 		priceMap = eng.FetchPrices(ctx, []string{inMint, outMint})
 	}
-	inSym, inDec, inMeta := resolveTokenMeta(inMint, w, req.InputDecimals, metaMap)
-	outSym, outDec, outMeta := resolveTokenMeta(outMint, w, req.OutputDecimals, metaMap)
+	inSym, inDec, inMeta, inKnownDec := resolveTokenMeta(inMint, w, req.InputDecimals, metaMap)
+	outSym, outDec, outMeta, outKnownDec := resolveTokenMeta(outMint, w, req.OutputDecimals, metaMap)
+	fixtureOffline := s.providerFixture && s.marketDataTransport == nil
+	if !fixtureOffline {
+		if !inKnownDec {
+			return JupiterSwapQuoteResponse{}, fmt.Errorf("unable to resolve decimals for input mint %s; provide inputDecimals or verify token metadata", inMint)
+		}
+		if !outKnownDec {
+			return JupiterSwapQuoteResponse{}, fmt.Errorf("unable to resolve decimals for output mint %s; provide outputDecimals or verify token metadata", outMint)
+		}
+	}
 
 	amountRaw := req.AmountRaw
 	if amountRaw == 0 {
@@ -493,8 +547,8 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	if slippage == 0 {
 		slippage = 50
 	}
-	if slippage > 500 {
-		return JupiterSwapQuoteResponse{}, fmt.Errorf("%w: slippageBps %d exceeds safety ceiling 500", custody.ErrPolicyDenied, slippage)
+	if slippage > 2500 {
+		return JupiterSwapQuoteResponse{}, fmt.Errorf("%w: slippageBps %d exceeds safety ceiling 2500", custody.ErrPolicyDenied, slippage)
 	}
 	if w.Policy.MaxSlippageBps > 0 && slippage > w.Policy.MaxSlippageBps {
 		return JupiterSwapQuoteResponse{}, fmt.Errorf("%w: slippageBps %d exceeds wallet policy cap %d", custody.ErrPolicyDenied, slippage, w.Policy.MaxSlippageBps)
@@ -527,6 +581,13 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	default:
 		mevMode = "standard"
 	}
+	if req.MevTipLamports > onchain.MaxMEVTipLamports {
+		return JupiterSwapQuoteResponse{}, fmt.Errorf("%w: mevTipLamports %d exceeds max %d", custody.ErrPolicyDenied, req.MevTipLamports, onchain.MaxMEVTipLamports)
+	}
+	mevTipLamports := onchain.DefaultMEVTipLamports
+	if req.MevTipLamports > 0 {
+		mevTipLamports = req.MevTipLamports
+	}
 	maxFeeLamports := uint64(100_000)
 	prioFeeLamports := uint64(50_000)
 	if mevMode == "jito_turbo" || mevMode == "helius_sender" {
@@ -535,8 +596,8 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	}
 	if req.MaxPriorityFeeLamports > 0 {
 		capped := req.MaxPriorityFeeLamports
-		if capped > 950_000 {
-			capped = 950_000
+		if capped > 4_950_000 {
+			capped = 4_950_000
 		}
 		prioFeeLamports = capped
 		maxFeeLamports = capped + 50_000
@@ -593,6 +654,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			Output:           strconv.FormatUint(outAmtRaw, 10),
 			MinimumOutput:    strconv.FormatUint(minOutRaw, 10),
 			SlippageBPS:      uint16(slippage),
+			ComputeUnits:     defaultSwapComputeCU,
 			MaxFeeLamports:   50_000,
 			WrapAndUnwrapSol: inMint == onchain.SOL || outMint == onchain.SOL,
 		}
@@ -606,7 +668,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 
 		// Prefer Jupiter Swap API v2 (/swap/v2/build) when API key is configured,
 		// with clean automatic fallback to /swap/v1/quote + /swap/v1/swap-instructions.
-		v2Build, usedV2, _ := s.tryJupiterV2Build(ctx, client, apiKey, w.PublicKey, inMint, outMint, inAmtStr, slippage, wrapSOL, feeSched)
+		v2Build, usedV2, _ := s.tryJupiterV2Build(ctx, client, apiKey, w.PublicKey, inMint, outMint, inAmtStr, slippage, wrapSOL, req.DynamicSlippage, feeSched)
 		if usedV2 && v2Build != nil {
 			swapEngine = "jupiter-v2"
 			var pErr error
@@ -645,6 +707,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				PlatformFeeBPS:   feeSched.FeeBps,
 				FeeOwner:         feeSched.FeeOwner,
 				FeeAccount:       feeSched.FeeAccount,
+				ComputeUnits:     extractComputeUnitLimit(v2Build.ComputeBudgetInstructions, v2Build.SetupInstructions),
 				MaxFeeLamports:   maxFeeLamports,
 				WrapAndUnwrapSol: wrapSOL,
 			}
@@ -656,9 +719,11 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 					ixs = append(ixs, *v2Build.CleanupInstruction)
 				}
 				if w.RPC.Cluster == "mainnet-beta" && (mevMode == "jito_turbo" || mevMode == "helius_sender") {
-					if tipIx, tipErr := onchain.BuildMEVTipInstruction(w.PublicKey, onchain.DefaultMEVTipAccount(mevMode), onchain.DefaultMEVTipLamports); tipErr == nil {
-						ixs = append(ixs, tipIx)
+					tipIx, tipErr := onchain.BuildMEVTipInstruction(w.PublicKey, onchain.DefaultMEVTipAccount(mevMode), mevTipLamports)
+					if tipErr != nil {
+						return JupiterSwapQuoteResponse{}, tipErr
 					}
+					ixs = append(ixs, tipIx)
 				}
 				quoteObj.Instructions = ixs
 				if len(v2Build.AddressLookupTableAddresses) > 0 {
@@ -681,6 +746,9 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				"outputMint":  {outMint},
 				"amount":      {inAmtStr},
 				"slippageBps": {strconv.Itoa(int(slippage))},
+			}
+			if req.DynamicSlippage {
+				params.Set("dynamicSlippage", "true")
 			}
 			if feeSched.Enabled && feeSched.FeeBps > 0 && feeSched.FeeAccount != "" {
 				params.Set("platformFeeBps", strconv.Itoa(int(feeSched.FeeBps)))
@@ -743,6 +811,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				PlatformFeeBPS:   feeSched.FeeBps,
 				FeeOwner:         feeSched.FeeOwner,
 				FeeAccount:       feeSched.FeeAccount,
+				ComputeUnits:     defaultSwapComputeCU,
 				MaxFeeLamports:   maxFeeLamports,
 				WrapAndUnwrapSol: wrapSOL,
 			}
@@ -758,6 +827,9 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 					"asLegacyTransaction":       false,
 					"dynamicComputeUnitLimit":   true,
 					"prioritizationFeeLamports": prioFeeLamports,
+				}
+				if req.DynamicSlippage {
+					swapBody["dynamicSlippage"] = true
 				}
 				if feeSched.Enabled && feeSched.FeeBps > 0 && feeSched.FeeAccount != "" {
 					swapBody["feeAccount"] = feeSched.FeeAccount
@@ -785,6 +857,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				if err := json.Unmarshal(rawSwap, &swapIx); err != nil || swapIx.SwapInstruction.ProgramID == "" {
 					return JupiterSwapQuoteResponse{}, errors.New("malformed jupiter swap instructions")
 				}
+				quoteObj.ComputeUnits = extractComputeUnitLimit(swapIx.ComputeBudgetInstructions, swapIx.SetupInstructions)
 				ixs := make([]onchain.Instruction, 0, len(swapIx.SetupInstructions)+3)
 				ixs = append(ixs, swapIx.SetupInstructions...)
 				ixs = append(ixs, swapIx.SwapInstruction)
@@ -792,9 +865,11 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 					ixs = append(ixs, *swapIx.CleanupInstruction)
 				}
 				if w.RPC.Cluster == "mainnet-beta" && (mevMode == "jito_turbo" || mevMode == "helius_sender") {
-					if tipIx, tipErr := onchain.BuildMEVTipInstruction(w.PublicKey, onchain.DefaultMEVTipAccount(mevMode), onchain.DefaultMEVTipLamports); tipErr == nil {
-						ixs = append(ixs, tipIx)
+					tipIx, tipErr := onchain.BuildMEVTipInstruction(w.PublicKey, onchain.DefaultMEVTipAccount(mevMode), mevTipLamports)
+					if tipErr != nil {
+						return JupiterSwapQuoteResponse{}, tipErr
 					}
+					ixs = append(ixs, tipIx)
 				}
 				quoteObj.Instructions = ixs
 				if len(swapIx.AddressLookupTableAddresses) > 0 {

@@ -20,6 +20,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
@@ -230,6 +231,9 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 
 	case marketdata.VenueSolana, "onchain":
 		if resolvedWallet != nil && custodyBackend != nil {
+			if req.Strategy == trade.StrategyLimit {
+				return trade.LiveExecReceipt{}, errors.New("live Solana limit orders must be placed via Solana triggers (/api/v1/trade/solana/triggers), not immediate market swaps")
+			}
 			// Execute live @wallet: Solana orders strictly through signer-verified Jupiter Swap v2.
 			// Never silently translate a #trade buy/sell signal into an outbound solana.nativeTransfer.
 			targetMint := ""
@@ -256,15 +260,27 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			if targetMint == "" {
 				return trade.LiveExecReceipt{}, fmt.Errorf("%w: could not resolve Solana token mint for %q", custody.ErrPolicyDenied, req.Symbol)
 			}
-			quoteMint := "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" // USDC
+			quoteMint := onchain.USDC // USDC
 			if targetMint == quoteMint {
-				quoteMint = "So11111111111111111111111111111111111111112" // SOL
+				quoteMint = onchain.SOL // SOL
 			}
 			inMint, outMint := quoteMint, targetMint
-			amtHuman := strconv.FormatFloat(req.Quantity*math.Max(effPrice, 0.0001), 'f', 6, 64)
+			var amtHuman string
 			if strings.EqualFold(req.Side, trade.SideSell) {
 				inMint, outMint = targetMint, quoteMint
 				amtHuman = strconv.FormatFloat(req.Quantity, 'f', -1, 64)
+			} else {
+				if effPrice <= 0 {
+					return trade.LiveExecReceipt{}, errors.New("positive reference price required to size Solana buy swap")
+				}
+				quoteAmt := req.Quantity * effPrice
+				if quoteAmt <= 0 || math.IsNaN(quoteAmt) || math.IsInf(quoteAmt, 0) {
+					return trade.LiveExecReceipt{}, errors.New("computed Solana buy swap amount must be positive")
+				}
+				amtHuman = strconv.FormatFloat(quoteAmt, 'f', 6, 64)
+				if parsedAmt, pErr := strconv.ParseFloat(amtHuman, 64); pErr != nil || parsedAmt <= 0 {
+					return trade.LiveExecReceipt{}, errors.New("computed Solana buy swap amount underflows 6 decimals")
+				}
 			}
 			qRes, qErr := s.quoteJupiterSwap(ctx, resolvedWallet.ID, JupiterSwapQuoteRequest{
 				WalletID:      resolvedWallet.ID,
@@ -295,10 +311,26 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 				return trade.LiveExecReceipt{}, eErr
 			}
 			estUSD = qRes.InputValueUSD
+			filledPx := effPrice
+			inF, errIn := strconv.ParseFloat(qRes.AmountHuman, 64)
+			outF, errOut := strconv.ParseFloat(qRes.OutAmountHuman, 64)
+			if quoteMint == onchain.USDC {
+				if errIn == nil && errOut == nil && inF > 0 && outF > 0 {
+					if strings.EqualFold(req.Side, trade.SideSell) {
+						filledPx = outF / inF
+					} else {
+						filledPx = inF / outF
+					}
+				}
+			} else if strings.EqualFold(req.Side, trade.SideSell) && qRes.InputValueUSD > 0 && errIn == nil && inF > 0 {
+				filledPx = qRes.InputValueUSD / inF
+			} else if qRes.OutputValueUSD > 0 && errOut == nil && outF > 0 {
+				filledPx = qRes.OutputValueUSD / outF
+			}
 			rec = trade.LiveExecReceipt{
 				VenueOrderID: led.ID,
 				TxSignature:  led.TxSignature,
-				FilledPrice:  effPrice,
+				FilledPrice:  filledPx,
 				Immediate:    led.State == custody.LedgerConfirmed || led.State == custody.LedgerBroadcast,
 			}
 			break

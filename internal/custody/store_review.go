@@ -1097,7 +1097,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 
 	needMinReserve := w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || op == "solana.batchNativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0))
-	needPriorityFee := !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap"
+	needPriorityFee := !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil)
 	needBlockhash := op == "solana.nativeTransfer" ||
 		op == "solana.batchNativeTransfer" ||
 		op == "solana.splTransferChecked" ||
@@ -1171,17 +1171,21 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 
 	if needPriorityFee {
 		var feeAccts []string
+		capMicro := uint64(maxPriorityFeeMicroLamport)
 		if isMiningOperation(op) && miningDetails.ProgramID != "" && miningDetails.LedgerID != "" {
 			if rtAddr, rErr := onchain.WENMiningRuntimePDA(miningDetails.ProgramID, miningDetails.LedgerID); rErr == nil && rtAddr != "" {
 				feeAccts = append(feeAccts, rtAddr)
 			}
+		} else if op == "jupiter.swap" {
+			feeAccts = append(feeAccts, onchain.Jupiter)
+			capMicro = maxSwapPriorityFeeMicroLamport
 		}
 		preWG.Add(1)
 		go func() {
 			defer preWG.Done()
-			fee, fErr := estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, feeAccts...)
+			fee, fErr := estimatePriorityFeeRPCWithCap(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, capMicro, feeAccts...)
 			if fErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-				if fbFee, fbErr := estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, feeAccts...); fbErr == nil {
+				if fbFee, fbErr := estimatePriorityFeeRPCWithCap(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, capMicro, feeAccts...); fbErr == nil {
 					fee = fbFee
 				}
 			}
@@ -1373,6 +1377,17 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		q := *req.JupiterQuote
 		q.Owner = w.PublicKey
 		q.Blockhash = Base58Encode(bhBytes[:])
+		if q.ComputeUnits == 0 {
+			q.ComputeUnits = 300_000
+		}
+		if priorityFeeMicro > 0 && q.PriorityFeeMicroLamports == 0 && q.MaxFeeLamports > 5000 {
+			maxMicro := (q.MaxFeeLamports - 5000) * 1_000_000 / uint64(q.ComputeUnits)
+			feeMicro := priorityFeeMicro
+			if feeMicro > maxMicro {
+				feeMicro = maxMicro
+			}
+			q.PriorityFeeMicroLamports = feeMicro
+		}
 		msgBytes, err = onchain.Message(q)
 	default:
 		if isMiningOperation(op) {

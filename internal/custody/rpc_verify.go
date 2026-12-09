@@ -530,22 +530,83 @@ const (
 	heliusSenderFastURL  = "https://sender.helius-rpc.com/fast"
 )
 
+func sendViaMEVRelay(ctx context.Context, transport http.RoundTripper, mode string, signedPacket []byte, sleepFn func(context.Context, time.Duration) error, retryDelay time.Duration) (string, error) {
+	b64 := base64.StdEncoding.EncodeToString(signedPacket)
+	targetURL := jitoBlockEngineTxURL
+	params := []any{b64, map[string]any{"encoding": "base64"}}
+	if mode == "helius_sender" {
+		targetURL = heliusSenderFastURL
+		params = []any{b64, map[string]any{"encoding": "base64", "skipPreflight": true, "maxRetries": 0}}
+	}
+	if retryDelay <= 0 {
+		retryDelay = 200 * time.Millisecond
+	}
+	var lastErr error
+	for attempt := 1; attempt <= 2; attempt++ {
+		if attempt > 1 && sleepFn != nil {
+			if err := sleepFn(ctx, retryDelay); err != nil {
+				if lastErr != nil {
+					return "", lastErr
+				}
+				return "", err
+			}
+		}
+		var mevSig string
+		if _, err := rpcJSONCall(ctx, transport, targetURL, "sendTransaction", params, &mevSig); err == nil {
+			if s := strings.TrimSpace(mevSig); s != "" {
+				return s, nil
+			}
+			lastErr = errors.New("MEV relay returned empty signature")
+		} else {
+			lastErr = err
+		}
+	}
+	return "", fmt.Errorf("MEV relay (%s) rejected transaction; refusing public RPC fallback to prevent sandwich exposure: %w", mode, lastErr)
+}
+
+func pollMEVSignatureStatus(ctx context.Context, transport http.RoundTripper, primary, fallback, sig string, sleepFn func(context.Context, time.Duration) error, pollDelay time.Duration) (string, error) {
+	if sig == "" || (primary == "" && fallback == "") {
+		return LedgerBroadcast, nil
+	}
+	if pollDelay <= 0 {
+		pollDelay = 250 * time.Millisecond
+	}
+	for i := 0; i < 3; i++ {
+		if i > 0 && sleepFn != nil {
+			if err := sleepFn(ctx, pollDelay); err != nil {
+				return LedgerBroadcast, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return LedgerBroadcast, nil
+		}
+		var batch []sigStatusResult
+		var sErr error
+		if primary != "" {
+			batch, sErr = checkSignatureStatusesBatchRPC(ctx, transport, primary, []string{sig}, false)
+		}
+		if (sErr != nil || len(batch) == 0) && fallback != "" {
+			batch, sErr = checkSignatureStatusesBatchRPC(ctx, transport, fallback, []string{sig}, false)
+		}
+		if sErr == nil && len(batch) > 0 {
+			switch batch[0].State {
+			case LedgerConfirmed:
+				return LedgerConfirmed, nil
+			case LedgerFailed:
+				return LedgerFailed, errors.New(firstStr(batch[0].Err, "MEV transaction failed on-chain"))
+			}
+		}
+	}
+	return LedgerBroadcast, nil
+}
+
 func sendSignedRPCTxWithMEV(ctx context.Context, transport http.RoundTripper, rpcURL, cluster, mevMode string, signedPacket []byte) (string, error) {
 	mode := strings.ToLower(strings.TrimSpace(mevMode))
 	cl := strings.ToLower(strings.TrimSpace(cluster))
 	if cl == "mainnet-beta" && (mode == "jito_turbo" || mode == "helius_sender") {
-		b64 := base64.StdEncoding.EncodeToString(signedPacket)
-		targetURL := jitoBlockEngineTxURL
-		params := []any{b64, map[string]any{"encoding": "base64"}}
-		if mode == "helius_sender" {
-			targetURL = heliusSenderFastURL
-			params = []any{b64, map[string]any{"encoding": "base64", "skipPreflight": true, "maxRetries": 0}}
-		}
-		var mevSig string
-		if _, err := rpcJSONCall(ctx, transport, targetURL, "sendTransaction", params, &mevSig); err == nil && strings.TrimSpace(mevSig) != "" {
-			return strings.TrimSpace(mevSig), nil
-		}
-		// If MEV relay rejects or times out before forwarding, fall back cleanly to the wallet's primary RPC.
+		// Fail closed: the packet carries an embedded MEV tip, so falling back to public RPC exposes
+		// the swap to sandwiching and wastes the tip.
+		return sendViaMEVRelay(ctx, transport, mode, signedPacket, defaultBroadcastSleep, 100*time.Millisecond)
 	}
 	return sendSignedRPCTx(ctx, transport, rpcURL, signedPacket)
 }
@@ -627,21 +688,20 @@ func sendSignedRPCTxWithRebroadcast(
 	}
 	sigRef := strings.TrimSpace(expectedSig)
 
-	// Attempt 1 optional Mainnet MEV relay fast path before standard RPC broadcast.
+	// Mainnet MEV relay path: fail closed on relay rejection (never leak MEV-tipped tx to public RPC)
+	// and poll signature status when accepted.
 	mode := strings.ToLower(strings.TrimSpace(mevMode))
 	cl := strings.ToLower(strings.TrimSpace(cluster))
 	if cl == "mainnet-beta" && (mode == "jito_turbo" || mode == "helius_sender") {
-		b64 := base64.StdEncoding.EncodeToString(signedPacket)
-		targetURL := jitoBlockEngineTxURL
-		params := []any{b64, map[string]any{"encoding": "base64"}}
-		if mode == "helius_sender" {
-			targetURL = heliusSenderFastURL
-			params = []any{b64, map[string]any{"encoding": "base64", "skipPreflight": true, "maxRetries": 0}}
+		mevSig, mevErr := sendViaMEVRelay(ctx, transport, mode, signedPacket, sleepFn, delay)
+		if mevErr != nil {
+			return "", LedgerFailed, mevErr
 		}
-		var mevSig string
-		if _, err := rpcJSONCall(ctx, transport, targetURL, "sendTransaction", params, &mevSig); err == nil && strings.TrimSpace(mevSig) != "" {
-			return strings.TrimSpace(mevSig), LedgerBroadcast, nil
+		state, stErr := pollMEVSignatureStatus(ctx, transport, primary, fallback, mevSig, sleepFn, delay)
+		if stErr != nil {
+			return mevSig, state, stErr
 		}
+		return mevSig, state, nil
 	}
 
 	var lastErr error
@@ -864,6 +924,7 @@ const (
 	solanaALTHeaderBytes                = 56
 	minCongestedPriorityFeeMicroLamport = 5_000
 	maxPriorityFeeMicroLamport          = 50_000
+	maxSwapPriorityFeeMicroLamport      = 2_000_000
 	priorityFeeCacheTTL                 = 15 * time.Second
 )
 
@@ -1014,14 +1075,21 @@ func verifyAddressLookupTablesRPC(ctx context.Context, transport http.RoundTripp
 }
 
 func clampCongestedPriorityFee(raw uint64) uint64 {
+	return clampCongestedPriorityFeeWithCap(raw, maxPriorityFeeMicroLamport)
+}
+
+func clampCongestedPriorityFeeWithCap(raw, capMicro uint64) uint64 {
 	if raw == 0 {
 		return 0
 	}
 	if raw < minCongestedPriorityFeeMicroLamport {
 		return minCongestedPriorityFeeMicroLamport
 	}
-	if raw > maxPriorityFeeMicroLamport {
-		return maxPriorityFeeMicroLamport
+	if capMicro == 0 {
+		capMicro = maxPriorityFeeMicroLamport
+	}
+	if raw > capMicro {
+		return capMicro
 	}
 	return raw
 }
@@ -1042,6 +1110,13 @@ func isMainnetHeliusRPCHost(rpcURL string) bool {
 // with automatic fallback to getRecentPrioritizationFees) or standard getRecentPrioritizationFees,
 // returning 0 when uncongested or bounded [5_000, 50_000] micro-lamports/CU cached for 15s.
 func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, accounts ...string) (uint64, error) {
+	return estimatePriorityFeeRPCWithCap(ctx, transport, rpcURL, maxPriorityFeeMicroLamport, accounts...)
+}
+
+func estimatePriorityFeeRPCWithCap(ctx context.Context, transport http.RoundTripper, rpcURL string, maxCapMicro uint64, accounts ...string) (uint64, error) {
+	if maxCapMicro == 0 {
+		maxCapMicro = maxPriorityFeeMicroLamport
+	}
 	cleanAccts := make([]string, 0, len(accounts))
 	for _, a := range accounts {
 		if t := strings.TrimSpace(a); t != "" {
@@ -1049,7 +1124,7 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 		}
 	}
 	urlSum := sha256.Sum256([]byte(rpcURL))
-	cacheKey := hex.EncodeToString(urlSum[:8]) + "|" + strings.Join(cleanAccts, ",")
+	cacheKey := fmt.Sprintf("%s|%d|%s", hex.EncodeToString(urlSum[:8]), maxCapMicro, strings.Join(cleanAccts, ","))
 	useCache := transport == nil || transport == pooledPublicTransport || transport == pooledLoopbackTransport
 	if useCache {
 		now := time.Now()
@@ -1081,7 +1156,7 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 			if heliusRes.PriorityFeeEstimate > 0 {
 				est = uint64(math.Round(heliusRes.PriorityFeeEstimate))
 			}
-			result = clampCongestedPriorityFee(est)
+			result = clampCongestedPriorityFeeWithCap(est, maxCapMicro)
 			resolved = true
 		}
 	}
@@ -1104,7 +1179,7 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 		}
 		if len(vals) > 0 {
 			slices.Sort(vals)
-			result = clampCongestedPriorityFee(vals[((len(vals)-1)*3)/4])
+			result = clampCongestedPriorityFeeWithCap(vals[((len(vals)-1)*3)/4], maxCapMicro)
 		}
 	}
 	if useCache {
