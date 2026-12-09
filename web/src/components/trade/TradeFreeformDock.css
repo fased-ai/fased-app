@@ -128,3 +128,10 @@
     min-height: 520px;
   }
 }
+
+.wt .trd-ff-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+}

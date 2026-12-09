@@ -64,6 +64,12 @@ import { OrderflowPane } from "./OrderflowPane";
 import { PositionsWidget, type BottomDockTab } from "./PositionsWidget";
 import { type RightDockTab } from "./pr5c2-helpers";
 import { TradeRightDock } from "./TradeRightDock";
+import {
+  RightDockAlertsPanel,
+  RightDockIntelPanel,
+  RightDockObjectsPanel,
+  RightDockStudioPreviewPanel,
+} from "./TradeRightDockPanels";
 import { WatchlistPanel } from "./WatchlistPanel";
 
 export type ComposerTab = "manual" | "semi_auto" | "bot";
@@ -79,6 +85,9 @@ export function TradeTerminalGrid({
   freeformResetNonce = 0,
   freeformFocusPane = null,
   onSaveFreeformLayout,
+  onAddFreeformChartTile,
+  popoutPane = null,
+  popoutTileId = null,
   activeTile,
   visibleTiles,
   enabledExchanges,
@@ -142,6 +151,11 @@ export function TradeTerminalGrid({
   onUpdateDrawing,
   onUpdateDrawingFull,
   onDeleteDrawing,
+  onUndoDrawing,
+  onRedoDrawing,
+  drawingHistoryTick,
+  canUndoDrawing,
+  canRedoDrawing,
   onApplyModifyLine,
   onAddPaperOrder,
   onClearOverlays,
@@ -222,6 +236,9 @@ export function TradeTerminalGrid({
   freeformResetNonce?: number;
   freeformFocusPane?: { id: FreeformPaneId; nonce: number } | null;
   onSaveFreeformLayout?: (layout: Record<string, unknown>) => void;
+  onAddFreeformChartTile?: () => string | null;
+  popoutPane?: FreeformPaneId | null;
+  popoutTileId?: string | null;
   activeTile: ChartTileConfig | undefined;
   visibleTiles: ChartTileConfig[];
   enabledExchanges: string[] | null;
@@ -296,6 +313,11 @@ export function TradeTerminalGrid({
   ) => void;
   onUpdateDrawingFull?: (tile: ChartTileConfig, drawing: ChartDrawing) => void;
   onDeleteDrawing?: (tile: ChartTileConfig, drawingId: string) => void;
+  onUndoDrawing?: (tile: ChartTileConfig) => void;
+  onRedoDrawing?: (tile: ChartTileConfig) => void;
+  drawingHistoryTick?: number;
+  canUndoDrawing?: (tile: ChartTileConfig) => boolean;
+  canRedoDrawing?: (tile: ChartTileConfig) => boolean;
   onApplyModifyLine?: (req: ChartLineModifyRequest) => Promise<void> | void;
   onAddPaperOrder: (tile: ChartTileConfig, o: PaperOrderPreview) => void;
   onClearOverlays: (tile: ChartTileConfig) => void;
@@ -466,6 +488,7 @@ export function TradeTerminalGrid({
   );
   const [drawingsLocked, setDrawingsLocked] = useState(false);
   const [drawingsHidden, setDrawingsHidden] = useState(false);
+  const [replayCutoffTime, setReplayCutoffTime] = useState<number | null>(null);
   const [mobileView, setMobileView] = useState<
     "chart" | "trade" | "positions" | "panels"
   >("chart");
@@ -570,94 +593,114 @@ export function TradeTerminalGrid({
 
   const isMiniGrid = visibleTiles.length > 4;
 
+  const renderSingleChartTile = (
+    tile: ChartTileConfig,
+    opts?: { mini?: boolean; soloHidden?: boolean; expanded?: boolean },
+  ) => {
+    const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    const tileDrawings = config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    const tileOrders = config.paperOrdersBySymbol?.[ovKey] ?? tile.paperOrders;
+    return (
+      <ChartTile
+        key={tile.id}
+        tile={tile}
+        active={tile.id === activeTile?.id}
+        isExpanded={opts?.expanded ?? false}
+        isMini={opts?.mini ?? false}
+        isSoloHidden={opts?.soloHidden ?? false}
+        showSymbolPicker={config.layout !== "1x1" || freeform}
+        enabledVenues={enabledExchanges ?? undefined}
+        hlNetwork={hlNetwork}
+        hlInstruments={hlInstruments}
+        solanaBalance={solanaBalance}
+        customFeeds={customFeeds}
+        activeByokProviders={activeByokProviders}
+        activeSolanaWalletId={activeSolanaWalletId}
+        drawings={tileDrawings}
+        paperOrders={tileOrders}
+        streamClient={streamClient}
+        crosshairBus={crosshairBus}
+        syncCrosshair={config.syncCrosshair}
+        labScripts={labScripts}
+        paperPositions={openPaperPositions}
+        tradePlans={trade?.plans ?? []}
+        venuePositions={venuePositions}
+        venueOrders={venueOrders}
+        solanaTriggers={solanaTriggers}
+        tradingTasks={tradingTasks}
+        intelEvents={intelEvents}
+        showEvents={showEvents}
+        onToggleEvents={onToggleEvents}
+        swapMarkerRefreshNonce={swapMarkerRefreshNonce}
+        refreshNonce={refreshNonce}
+        onSelect={() => onSelectActiveTile(tile.id)}
+        onToggleExpand={() =>
+          setExpandedTileId((cur) => (cur === tile.id ? null : tile.id))
+        }
+        onChangeTile={onUpdateTile}
+        onAddDrawing={(d) => onAddDrawing(tile, d)}
+        onUpdateDrawing={(dId, newPrice) =>
+          onUpdateDrawing?.(tile, dId, newPrice)
+        }
+        onUpdateDrawingFull={(d) => onUpdateDrawingFull?.(tile, d)}
+        onDeleteDrawing={(dId) => onDeleteDrawing?.(tile, dId)}
+        canUndoDrawing={Boolean(
+          (drawingHistoryTick ?? 0) >= 0 && canUndoDrawing?.(tile),
+        )}
+        canRedoDrawing={Boolean(
+          (drawingHistoryTick ?? 0) >= 0 && canRedoDrawing?.(tile),
+        )}
+        onUndoDrawing={() => onUndoDrawing?.(tile)}
+        onRedoDrawing={() => onRedoDrawing?.(tile)}
+        onApplyModifyLine={onApplyModifyLine}
+        onAddPaperOrder={(o) => onAddPaperOrder(tile, o)}
+        onPickPrice={(p) => onPickPrice(p)}
+        onQuickSide={onQuickSide}
+        onPrefillBracketOrder={onPrefillBracketOrder}
+        onNotifyBanner={onNotifyBanner}
+        accountEquityUsd={accountEquityUsd}
+        onCloseVenuePosition={onCloseVenuePosition}
+        onReverseVenuePosition={onReverseVenuePosition}
+        onClosePaperPosition={(posId) => onClosePaperPosition(posId)}
+        onClearOverlays={() => onClearOverlays(tile)}
+        onOpenIndicators={onOpenIndicators}
+        onOpenCopilot={() => onSelectRightDockTab("copilot")}
+        copilotOpenExternal={
+          rightDockOpen &&
+          rightDockTab === "copilot" &&
+          tile.id === activeTile?.id
+        }
+        drawingsLocked={drawingsLocked}
+        drawingsHidden={drawingsHidden}
+        onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
+        onToggleDrawingsHidden={() => setDrawingsHidden((prev) => !prev)}
+        onActiveDataChange={handleActiveChartDataChange}
+        onOpenCopilotChat={onOpenCopilotChat}
+        onOpenNewsEvent={onOpenNewsEvent}
+        onCreateTaskFromEvent={onCreateTaskFromEvent}
+        onOpenWorkflowGrid={onOpenWorkflowGrid}
+        onOpenUploadData={onOpenUploadData}
+        replayCutoffTime={replayCutoffTime}
+        onReplayCutoffChange={setReplayCutoffTime}
+      />
+    );
+  };
+
   const chartTilesNode = (
     <div
       className={`trade-grid layout-${config.layout} ${expandedTileId ? "is-solo" : ""}`}
       data-testid="trade-chart-grid"
     >
       {visibleTiles.map((tile) => {
-        const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
-        const tileDrawings = config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
-        const tileOrders =
-          config.paperOrdersBySymbol?.[ovKey] ?? tile.paperOrders;
         const tileExpanded = expandedTileId === tile.id;
         const tileSoloHidden = Boolean(
           expandedTileId && expandedTileId !== tile.id,
         );
-        return (
-          <ChartTile
-            key={tile.id}
-            tile={tile}
-            active={tile.id === activeTile?.id}
-            isExpanded={tileExpanded}
-            isMini={isMiniGrid && !tileExpanded}
-            isSoloHidden={tileSoloHidden}
-            showSymbolPicker={config.layout !== "1x1"}
-            enabledVenues={enabledExchanges ?? undefined}
-            hlNetwork={hlNetwork}
-            hlInstruments={hlInstruments}
-            solanaBalance={solanaBalance}
-            customFeeds={customFeeds}
-            activeByokProviders={activeByokProviders}
-            activeSolanaWalletId={activeSolanaWalletId}
-            drawings={tileDrawings}
-            paperOrders={tileOrders}
-            streamClient={streamClient}
-            crosshairBus={crosshairBus}
-            syncCrosshair={config.syncCrosshair}
-            labScripts={labScripts}
-            paperPositions={openPaperPositions}
-            tradePlans={trade?.plans ?? []}
-            venuePositions={venuePositions}
-            venueOrders={venueOrders}
-            solanaTriggers={solanaTriggers}
-            tradingTasks={tradingTasks}
-            intelEvents={intelEvents}
-            showEvents={showEvents}
-            onToggleEvents={onToggleEvents}
-            swapMarkerRefreshNonce={swapMarkerRefreshNonce}
-            refreshNonce={refreshNonce}
-            onSelect={() => onSelectActiveTile(tile.id)}
-            onToggleExpand={() =>
-              setExpandedTileId((cur) => (cur === tile.id ? null : tile.id))
-            }
-            onChangeTile={onUpdateTile}
-            onAddDrawing={(d) => onAddDrawing(tile, d)}
-            onUpdateDrawing={(dId, newPrice) =>
-              onUpdateDrawing?.(tile, dId, newPrice)
-            }
-            onUpdateDrawingFull={(d) => onUpdateDrawingFull?.(tile, d)}
-            onDeleteDrawing={(dId) => onDeleteDrawing?.(tile, dId)}
-            onApplyModifyLine={onApplyModifyLine}
-            onAddPaperOrder={(o) => onAddPaperOrder(tile, o)}
-            onPickPrice={(p) => onPickPrice(p)}
-            onQuickSide={onQuickSide}
-            onPrefillBracketOrder={onPrefillBracketOrder}
-            onNotifyBanner={onNotifyBanner}
-            accountEquityUsd={accountEquityUsd}
-            onCloseVenuePosition={onCloseVenuePosition}
-            onReverseVenuePosition={onReverseVenuePosition}
-            onClosePaperPosition={(posId) => onClosePaperPosition(posId)}
-            onClearOverlays={() => onClearOverlays(tile)}
-            onOpenIndicators={onOpenIndicators}
-            onOpenCopilot={() => onSelectRightDockTab("copilot")}
-            copilotOpenExternal={
-              rightDockOpen &&
-              rightDockTab === "copilot" &&
-              tile.id === activeTile?.id
-            }
-            drawingsLocked={drawingsLocked}
-            drawingsHidden={drawingsHidden}
-            onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
-            onToggleDrawingsHidden={() => setDrawingsHidden((prev) => !prev)}
-            onActiveDataChange={handleActiveChartDataChange}
-            onOpenCopilotChat={onOpenCopilotChat}
-            onOpenNewsEvent={onOpenNewsEvent}
-            onCreateTaskFromEvent={onCreateTaskFromEvent}
-            onOpenWorkflowGrid={onOpenWorkflowGrid}
-            onOpenUploadData={onOpenUploadData}
-          />
-        );
+        return renderSingleChartTile(tile, {
+          expanded: tileExpanded,
+          mini: isMiniGrid && !tileExpanded,
+          soloHidden: tileSoloHidden,
+        });
       })}
     </div>
   );
@@ -800,6 +843,10 @@ export function TradeTerminalGrid({
       streamClient={streamClient}
       crosshairBus={crosshairBus}
       syncCrosshair={config.syncCrosshair}
+      paperPositions={openPaperPositions}
+      venuePositions={venuePositions}
+      venueOrders={venueOrders}
+      tradePlans={trade?.plans ?? []}
       onChangeTab={onChangeOrderflowTab}
       onPickPrice={onPickPrice}
       onSelectSymbol={(v, sym) =>
@@ -825,6 +872,11 @@ export function TradeTerminalGrid({
       positions: t("Positions"),
       orderflow: t("Book & Tape"),
       watchlist: t("Watchlist"),
+      alerts: t("Alerts"),
+      copilot: t("AI Copilot"),
+      intel: t("Intel"),
+      objects: t("Object Tree"),
+      studio: t("Strategies & Journal"),
     }),
     [activeTile, t],
   );
@@ -843,37 +895,6 @@ export function TradeTerminalGrid({
         : undefined,
     [activeTile?.scriptId, labScripts],
   );
-
-  if (freeform && !isZeroState && !feedsChecking) {
-    return (
-      <div className="trd-workspace-frame">
-        <Suspense
-          fallback={
-            <div className="trd-zero-state">
-              <span className="subtle">{t("Loading")}</span>
-            </div>
-          }
-        >
-          <TradeFreeformDock
-            key={workspaceId}
-            workspaceId={workspaceId}
-            titles={freeformTitles}
-            savedLayout={config.freeformLayout}
-            resetNonce={freeformResetNonce}
-            focusPaneReq={freeformFocusPane}
-            onSaveLayout={(layout) => onSaveFreeformLayout?.(layout)}
-            panes={{
-              chart: chartTilesNode,
-              ticket: composerNode,
-              positions: positionsNode,
-              orderflow: orderflowNode,
-              watchlist: watchlistNode,
-            }}
-          />
-        </Suspense>
-      </div>
-    );
-  }
 
   const copilotNode = activeTile ? (
     <ChartCopilotPanel
@@ -907,6 +928,168 @@ export function TradeTerminalGrid({
       onOpenWorkflowGrid={onOpenWorkflowGrid}
     />
   ) : null;
+
+  const alertsNode = (
+    <RightDockAlertsPanel
+      activeVenue={activeTile?.venue ?? "hyperliquid"}
+      activeSymbol={activeTile?.symbol ?? "BTC"}
+      activeInterval={activeTile?.interval ?? "1h"}
+      currentPrice={
+        activeTile?.venue === "solana"
+          ? activeSolanaMeta?.priceUsd
+          : activeInstrument?.markPrice
+      }
+      tradingTasks={tradingTasks}
+      onRefreshTasks={onRefreshTasks}
+      onSelectTaskChart={(v, sym) =>
+        onLoadWatchlistItem({ venue: v, symbol: sym })
+      }
+      onOpenTasksWorkspace={onOpenTasksWorkspace}
+    />
+  );
+
+  const intelNode = (
+    <RightDockIntelPanel
+      venue={activeTile?.venue ?? "hyperliquid"}
+      symbol={activeTile?.symbol ?? "BTC"}
+      onSelectSymbol={(v, sym) =>
+        onLoadWatchlistItem({ venue: v, symbol: sym })
+      }
+      onOpenNews={onOpenNews}
+    />
+  );
+
+  const objectsNode = (
+    <RightDockObjectsPanel
+      indicators={activeIndicators}
+      drawings={activeDrawings}
+      labScripts={labScripts}
+      drawingsLocked={drawingsLocked}
+      drawingsHidden={drawingsHidden}
+      onToggleIndicator={(scriptId) => {
+        if (!activeTile) return;
+        const list = activeTile.indicators ?? [];
+        const exists = list.find((ind) => ind.scriptId === scriptId);
+        const next = exists
+          ? list.map((ind) =>
+              ind.scriptId === scriptId
+                ? { ...ind, visible: ind.visible === false }
+                : ind,
+            )
+          : [...list, { scriptId, visible: true }];
+        onUpdateTile({ ...activeTile, indicators: next });
+      }}
+      onRemoveIndicator={(scriptId) => {
+        if (!activeTile) return;
+        onUpdateTile({
+          ...activeTile,
+          indicators: (activeTile.indicators ?? []).filter(
+            (ind) => ind.scriptId !== scriptId,
+          ),
+          ...(activeTile.scriptId === scriptId ? { scriptId: undefined } : {}),
+        });
+      }}
+      onClearIndicators={() => {
+        if (!activeTile) return;
+        onUpdateTile({ ...activeTile, indicators: [], scriptId: undefined });
+      }}
+      onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
+      onToggleDrawingsHidden={() => setDrawingsHidden((prev) => !prev)}
+      onDeleteDrawing={(drawingId) => {
+        if (!activeTile) return;
+        onDeleteDrawing?.(activeTile, drawingId);
+      }}
+      onClearDrawings={() => {
+        if (!activeTile) return;
+        onClearOverlays(activeTile);
+      }}
+      onOpenStudio={() => onOpenIndicators?.()}
+    />
+  );
+
+  const studioNode = (
+    <RightDockStudioPreviewPanel
+      symbol={activeTile?.symbol ?? "BTC"}
+      activeIndicators={activeIndicators}
+      labScripts={labScripts}
+      onToggleIndicator={(scriptId) => {
+        if (!activeTile) return;
+        const list = activeTile.indicators ?? [];
+        const exists = list.find((ind) => ind.scriptId === scriptId);
+        const next = exists
+          ? list.map((ind) =>
+              ind.scriptId === scriptId
+                ? { ...ind, visible: ind.visible === false }
+                : ind,
+            )
+          : [...list, { scriptId, visible: true }];
+        onUpdateTile({ ...activeTile, indicators: next });
+      }}
+      onOpenStrategies={onOpenStrategies}
+      onOpenJournal={onOpenJournal}
+    />
+  );
+
+  const freeformPanes: Record<FreeformPaneId, React.ReactNode> = {
+    chart: chartTilesNode,
+    ticket: composerNode,
+    positions: positionsNode,
+    orderflow: orderflowNode,
+    watchlist: watchlistNode,
+    alerts: alertsNode,
+    copilot: copilotNode,
+    intel: intelNode,
+    objects: objectsNode,
+    studio: studioNode,
+  };
+
+  if (popoutPane) {
+    const specificTile =
+      popoutPane === "chart" && popoutTileId
+        ? config.tiles.find((item) => item.id === popoutTileId)
+        : undefined;
+    const popoutBody = specificTile
+      ? renderSingleChartTile(specificTile, { expanded: true })
+      : freeformPanes[popoutPane];
+    return (
+      <div
+        className="trd-popout-shell"
+        data-testid={`trade-popout-${popoutPane}`}
+      >
+        {popoutBody}
+      </div>
+    );
+  }
+
+  if (freeform && !isZeroState && !feedsChecking) {
+    return (
+      <div className="trd-workspace-frame">
+        <Suspense
+          fallback={
+            <div className="trd-zero-state">
+              <span className="subtle">{t("Loading")}</span>
+            </div>
+          }
+        >
+          <TradeFreeformDock
+            key={workspaceId}
+            workspaceId={workspaceId}
+            titles={freeformTitles}
+            savedLayout={config.freeformLayout}
+            resetNonce={freeformResetNonce}
+            focusPaneReq={freeformFocusPane}
+            onSaveLayout={(layout) => onSaveFreeformLayout?.(layout)}
+            onAddChartTile={onAddFreeformChartTile}
+            renderChartTile={(tid) => {
+              const target = config.tiles.find((item) => item.id === tid);
+              return target ? renderSingleChartTile(target) : chartTilesNode;
+            }}
+            panes={freeformPanes}
+          />
+        </Suspense>
+      </div>
+    );
+  }
 
   return (
     <div className="trd-workspace-frame">

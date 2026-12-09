@@ -182,6 +182,7 @@ import {
   importWorkspaceStoreJson,
   loadTradeWorkspaceStore,
   renameTradeWorkspace,
+  resolvePopoutFromHash,
   resolveWorkspaceFromHash,
   saveTradeWorkspaceStore,
   saveWorkspaceAsTemplate,
@@ -288,6 +289,17 @@ export function TradeWorkspace() {
   const [hlSubAccounts, setHlSubAccounts] = useState<
     HyperliquidSubAccountSummary[]
   >([]);
+  const [hashState, setHashState] = useState(() =>
+    typeof window !== "undefined" ? window.location.hash : "",
+  );
+  const { popout: popoutPane, tileId: popoutTileId } = useMemo(
+    () => resolvePopoutFromHash(hashState),
+    [hashState],
+  );
+  const drawingHistoryRef = useRef<
+    Record<string, { past: ChartDrawing[][]; future: ChartDrawing[][] }>
+  >({});
+  const [drawingHistoryTick, setDrawingHistoryTick] = useState(0);
   const [activeHlVault, setActiveHlVault] = useState("");
   const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
@@ -1112,6 +1124,7 @@ export function TradeWorkspace() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onHash = () => {
+      setHashState(window.location.hash);
       const wsId = resolveWorkspaceFromHash(window.location.hash);
       if (wsId) {
         setWsStore((prev) => selectTradeWorkspace(prev, wsId));
@@ -1178,6 +1191,16 @@ export function TradeWorkspace() {
         if (selectedVenueAccount?.id) {
           void refreshVenueAccountState(selectedVenueAccount.id);
         }
+        return;
+      }
+      if (msg.type === "pick_price") {
+        setComposerTab("manual");
+        openRightDockTab("trade");
+        setPrefillPrice({
+          price: msg.price,
+          side: msg.side,
+          nonce: Date.now(),
+        });
       }
     });
     broadcastBusRef.current = bus;
@@ -1277,8 +1300,79 @@ export function TradeWorkspace() {
     });
   }
 
+  function pushDrawingHistory(ovKey: string, snapshot: ChartDrawing[]) {
+    const rec = drawingHistoryRef.current[ovKey] ?? { past: [], future: [] };
+    rec.past = [...rec.past.slice(-29), snapshot.map((d) => ({ ...d }))];
+    rec.future = [];
+    drawingHistoryRef.current[ovKey] = rec;
+    setDrawingHistoryTick((n) => n + 1);
+  }
+
+  function applyDrawingSnapshot(
+    tile: ChartTileConfig,
+    nextList: ChartDrawing[],
+    prevList: ChartDrawing[],
+  ) {
+    const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    setConfig((prev) => {
+      const nextMap = { ...(prev.drawingsBySymbol ?? {}) };
+      if (nextList.length > 0) nextMap[ovKey] = nextList;
+      else delete nextMap[ovKey];
+      return {
+        ...prev,
+        drawingsBySymbol: nextMap,
+        tiles: prev.tiles.map((item) =>
+          item.id === tile.id ? { ...item, drawings: nextList } : item,
+        ),
+      };
+    });
+    if (core.mode === "ready") {
+      const nextIds = new Set(nextList.map((d) => d.id));
+      for (const prevD of prevList) {
+        if (!nextIds.has(prevD.id)) {
+          void deleteDrawing(core, prevD.id).catch(() => {});
+        }
+      }
+      for (const d of nextList) {
+        void saveDrawing(core, {
+          ...d,
+          venue: tile.venue,
+          symbol: tile.symbol,
+          interval: tile.interval,
+        }).catch(() => {});
+      }
+    }
+  }
+
+  function undoDrawings(tile: ChartTileConfig) {
+    const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    const rec = drawingHistoryRef.current[ovKey];
+    if (!rec || rec.past.length === 0) return;
+    const current =
+      configRef.current.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    const previous = rec.past.pop()!;
+    rec.future = [...rec.future.slice(-29), current.map((d) => ({ ...d }))];
+    setDrawingHistoryTick((n) => n + 1);
+    applyDrawingSnapshot(tile, previous, current);
+  }
+
+  function redoDrawings(tile: ChartTileConfig) {
+    const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    const rec = drawingHistoryRef.current[ovKey];
+    if (!rec || rec.future.length === 0) return;
+    const current =
+      configRef.current.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    const nextList = rec.future.pop()!;
+    rec.past = [...rec.past.slice(-29), current.map((d) => ({ ...d }))];
+    setDrawingHistoryTick((n) => n + 1);
+    applyDrawingSnapshot(tile, nextList, current);
+  }
+
   function addDrawing(tile: ChartTileConfig, d: ChartDrawing) {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    const current =
+      configRef.current.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    pushDrawingHistory(ovKey, current);
     const enriched: ChartDrawing = {
       ...d,
       venue: tile.venue,
@@ -1301,9 +1395,9 @@ export function TradeWorkspace() {
     newPrice: number,
   ) {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
-    const existing = (configRef.current.drawingsBySymbol?.[ovKey] ?? []).find(
-      (d) => d.id === drawingId,
-    );
+    const current = configRef.current.drawingsBySymbol?.[ovKey] ?? [];
+    pushDrawingHistory(ovKey, current);
+    const existing = current.find((d) => d.id === drawingId);
     const updatedDrawing: ChartDrawing | null = existing
       ? {
           ...existing,
@@ -1328,6 +1422,9 @@ export function TradeWorkspace() {
 
   function updateDrawingFull(tile: ChartTileConfig, nextDrawing: ChartDrawing) {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    const current =
+      configRef.current.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    pushDrawingHistory(ovKey, current);
     const enriched: ChartDrawing = {
       ...nextDrawing,
       venue: tile.venue,
@@ -1349,6 +1446,9 @@ export function TradeWorkspace() {
 
   function deleteSingleDrawing(tile: ChartTileConfig, drawingId: string) {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+    const current =
+      configRef.current.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    pushDrawingHistory(ovKey, current);
     setConfig((prev) => {
       const curMap = prev.drawingsBySymbol ?? {};
       const nextList = (curMap[ovKey] ?? []).filter((d) => d.id !== drawingId);
@@ -1851,9 +1951,37 @@ export function TradeWorkspace() {
     });
   }
 
+  function addFreeformChartTile(): string | null {
+    const curTiles = configRef.current.tiles;
+    if (curTiles.length >= 16) return null;
+    const base = activeTile ?? curTiles[0];
+    if (!base) return null;
+    const nextId = `t${curTiles.length + 1}-${Date.now().toString(36).slice(-3)}`;
+    setConfig((prev) => {
+      if (prev.tiles.length >= 16) return prev;
+      return {
+        ...prev,
+        activeTileId: nextId,
+        tiles: [
+          ...prev.tiles,
+          {
+            ...base,
+            id: nextId,
+            drawings: [],
+            paperOrders: [],
+          },
+        ],
+      };
+    });
+    return nextId;
+  }
+
   function clearOverlays(tile: ChartTileConfig) {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
     const existing = config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    if (existing.length > 0) {
+      pushDrawingHistory(ovKey, existing);
+    }
     setConfig((prev) => {
       const nextDrawings = { ...(prev.drawingsBySymbol ?? {}) };
       delete nextDrawings[ovKey];
@@ -3107,144 +3235,146 @@ export function TradeWorkspace() {
 
   return (
     <section className="wt wt-pane-shell trd-shell" aria-label={t("Trade")}>
-      <TradeHeaderBar
-        t={t}
-        subTab={subTab}
-        activeTile={activeTile}
-        activeInstrument={activeInstrument}
-        activeSolanaMeta={activeSolanaMeta}
-        enabledExchanges={chartVenueChoices}
-        hlNetwork={hlNetwork}
-        hlInstruments={hlInstruments}
-        customFeeds={customFeeds}
-        solanaBalance={solanaBalance}
-        activeSolanaAudit={activeSolanaAudit}
-        onOpenDataApis={() => openSettingsModal("data", "exchanges")}
-        showReferenceFeeds={Boolean(config.showReferenceFeeds)}
-        onToggleReferenceFeeds={(show) =>
-          setConfig((prev) => ({ ...prev, showReferenceFeeds: show }))
-        }
-        feedsActive={feedsActive}
-        feedsBusy={feedsBusy}
-        workspaceMenu={
-          <TradeWorkspaceMenu
-            store={wsStore}
-            layout={config.layout}
-            layoutPreset={preferences.layoutPreset}
-            freeform={Boolean(config.freeform)}
-            syncCrosshair={config.syncCrosshair}
-            syncSymbol={Boolean(config.syncSymbol)}
-            syncInterval={Boolean(config.syncInterval)}
-            linkGroup={(config.linkGroup as TradeLinkGroup) ?? "none"}
-            onSetLayout={setLayout}
-            onSetLayoutPreset={(nextPreset) => {
-              update({ layoutPreset: nextPreset });
-              setConfig((prev) =>
-                prev.freeform ? { ...prev, freeform: false } : prev,
-              );
-            }}
-            onSetFreeform={(enabled) =>
-              setConfig((prev) =>
-                Boolean(prev.freeform) === enabled
-                  ? prev
-                  : { ...prev, freeform: enabled },
-              )
-            }
-            onResetFreeform={() => {
-              setConfig((prev) => ({
-                ...prev,
-                freeform: true,
-                freeformLayout: undefined,
-              }));
-              setFreeformResetNonce((n) => n + 1);
-            }}
-            onFocusFreeformPane={(paneId) =>
-              setFreeformFocusPane({ id: paneId, nonce: Date.now() })
-            }
-            onToggleCrosshair={() =>
-              setConfig((prev) => ({
-                ...prev,
-                syncCrosshair: !prev.syncCrosshair,
-              }))
-            }
-            onToggleSyncSymbol={() =>
-              setConfig((prev) => ({
-                ...prev,
-                syncSymbol: !prev.syncSymbol,
-              }))
-            }
-            onToggleSyncInterval={() =>
-              setConfig((prev) => ({
-                ...prev,
-                syncInterval: !prev.syncInterval,
-              }))
-            }
-            onSetLinkGroup={(group) =>
-              setConfig((prev) => ({
-                ...prev,
-                linkGroup: group,
-              }))
-            }
-            onSelect={(id) =>
-              setWsStore((prev) => selectTradeWorkspace(prev, id))
-            }
-            onCreate={() => setWsStore((prev) => createTradeWorkspace(prev))}
-            onDuplicate={() =>
-              setWsStore((prev) => duplicateTradeWorkspace(prev))
-            }
-            onRename={(id, name) =>
-              setWsStore((prev) => renameTradeWorkspace(prev, id, name))
-            }
-            onDelete={(id) =>
-              setWsStore((prev) => deleteTradeWorkspace(prev, id))
-            }
-            onToggleCompactTabs={() =>
-              setWsStore((prev) => toggleCompactTabs(prev))
-            }
-            onSaveTemplate={(name) =>
-              setWsStore((prev) => saveWorkspaceAsTemplate(prev, name))
-            }
-            onApplyTemplate={(tplId) =>
-              setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
-            }
-            onDeleteTemplate={(tplId) =>
-              setWsStore((prev) => deleteTemplate(prev, tplId))
-            }
-            onImportBackup={(raw) => {
-              const res = importWorkspaceStoreJson(raw, wsStore);
-              if (!res.ok) return { ok: false, error: res.error };
-              setWsStore(res.store);
-              return { ok: true };
-            }}
-          />
-        }
-        killSwitchActive={killActive}
-        tradeBusy={tradeBusy}
-        coreReady={core.mode === "ready"}
-        onSelectMarket={async (sel) => {
-          if (!activeTile) return;
-          if (core.mode === "ready" && isReferenceOnlyVenue(sel.venue)) {
-            await updateDataPlugin(core, sel.venue, {
-              enabled: true,
-              dataFeedEnabled: true,
-            }).catch(() => {});
+      {!popoutPane && (
+        <TradeHeaderBar
+          t={t}
+          subTab={subTab}
+          activeTile={activeTile}
+          activeInstrument={activeInstrument}
+          activeSolanaMeta={activeSolanaMeta}
+          enabledExchanges={chartVenueChoices}
+          hlNetwork={hlNetwork}
+          hlInstruments={hlInstruments}
+          customFeeds={customFeeds}
+          solanaBalance={solanaBalance}
+          activeSolanaAudit={activeSolanaAudit}
+          onOpenDataApis={() => openSettingsModal("data", "exchanges")}
+          showReferenceFeeds={Boolean(config.showReferenceFeeds)}
+          onToggleReferenceFeeds={(show) =>
+            setConfig((prev) => ({ ...prev, showReferenceFeeds: show }))
           }
-          updateTile({
-            ...activeTile,
-            venue: sel.venue,
-            symbol: sel.symbol,
-            coinId: sel.coinId,
-            label: sel.label,
-            pool: undefined,
-            ...(sel.venue !== "solana" ? { priceMode: undefined } : {}),
-          });
-        }}
-        onNavigateTab={(tab) => navigate(routeForSubTab(tab))}
-        onToggleFeeds={(enable) => void handleToggleFeeds(enable)}
-        onToggleKill={(active) => void handleToggleKill(active)}
-      />
+          feedsActive={feedsActive}
+          feedsBusy={feedsBusy}
+          workspaceMenu={
+            <TradeWorkspaceMenu
+              store={wsStore}
+              layout={config.layout}
+              layoutPreset={preferences.layoutPreset}
+              freeform={Boolean(config.freeform)}
+              syncCrosshair={config.syncCrosshair}
+              syncSymbol={Boolean(config.syncSymbol)}
+              syncInterval={Boolean(config.syncInterval)}
+              linkGroup={(config.linkGroup as TradeLinkGroup) ?? "none"}
+              onSetLayout={setLayout}
+              onSetLayoutPreset={(nextPreset) => {
+                update({ layoutPreset: nextPreset });
+                setConfig((prev) =>
+                  prev.freeform ? { ...prev, freeform: false } : prev,
+                );
+              }}
+              onSetFreeform={(enabled) =>
+                setConfig((prev) =>
+                  Boolean(prev.freeform) === enabled
+                    ? prev
+                    : { ...prev, freeform: enabled },
+                )
+              }
+              onResetFreeform={() => {
+                setConfig((prev) => ({
+                  ...prev,
+                  freeform: true,
+                  freeformLayout: undefined,
+                }));
+                setFreeformResetNonce((n) => n + 1);
+              }}
+              onFocusFreeformPane={(paneId) =>
+                setFreeformFocusPane({ id: paneId, nonce: Date.now() })
+              }
+              onToggleCrosshair={() =>
+                setConfig((prev) => ({
+                  ...prev,
+                  syncCrosshair: !prev.syncCrosshair,
+                }))
+              }
+              onToggleSyncSymbol={() =>
+                setConfig((prev) => ({
+                  ...prev,
+                  syncSymbol: !prev.syncSymbol,
+                }))
+              }
+              onToggleSyncInterval={() =>
+                setConfig((prev) => ({
+                  ...prev,
+                  syncInterval: !prev.syncInterval,
+                }))
+              }
+              onSetLinkGroup={(group) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  linkGroup: group,
+                }))
+              }
+              onSelect={(id) =>
+                setWsStore((prev) => selectTradeWorkspace(prev, id))
+              }
+              onCreate={() => setWsStore((prev) => createTradeWorkspace(prev))}
+              onDuplicate={() =>
+                setWsStore((prev) => duplicateTradeWorkspace(prev))
+              }
+              onRename={(id, name) =>
+                setWsStore((prev) => renameTradeWorkspace(prev, id, name))
+              }
+              onDelete={(id) =>
+                setWsStore((prev) => deleteTradeWorkspace(prev, id))
+              }
+              onToggleCompactTabs={() =>
+                setWsStore((prev) => toggleCompactTabs(prev))
+              }
+              onSaveTemplate={(name) =>
+                setWsStore((prev) => saveWorkspaceAsTemplate(prev, name))
+              }
+              onApplyTemplate={(tplId) =>
+                setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
+              }
+              onDeleteTemplate={(tplId) =>
+                setWsStore((prev) => deleteTemplate(prev, tplId))
+              }
+              onImportBackup={(raw) => {
+                const res = importWorkspaceStoreJson(raw, wsStore);
+                if (!res.ok) return { ok: false, error: res.error };
+                setWsStore(res.store);
+                return { ok: true };
+              }}
+            />
+          }
+          killSwitchActive={killActive}
+          tradeBusy={tradeBusy}
+          coreReady={core.mode === "ready"}
+          onSelectMarket={async (sel) => {
+            if (!activeTile) return;
+            if (core.mode === "ready" && isReferenceOnlyVenue(sel.venue)) {
+              await updateDataPlugin(core, sel.venue, {
+                enabled: true,
+                dataFeedEnabled: true,
+              }).catch(() => {});
+            }
+            updateTile({
+              ...activeTile,
+              venue: sel.venue,
+              symbol: sel.symbol,
+              coinId: sel.coinId,
+              label: sel.label,
+              pool: undefined,
+              ...(sel.venue !== "solana" ? { priceMode: undefined } : {}),
+            });
+          }}
+          onNavigateTab={(tab) => navigate(routeForSubTab(tab))}
+          onToggleFeeds={(enable) => void handleToggleFeeds(enable)}
+          onToggleKill={(active) => void handleToggleKill(active)}
+        />
+      )}
 
-      {subTab === "terminal" && (
+      {!popoutPane && subTab === "terminal" && (
         <TradeWorkspaceCompactTabs
           store={wsStore}
           onSelect={(id) =>
@@ -3303,6 +3433,9 @@ export function TradeWorkspace() {
                 freeformLayout: nextLayout,
               }))
             }
+            onAddFreeformChartTile={addFreeformChartTile}
+            popoutPane={popoutPane}
+            popoutTileId={popoutTileId}
             activeTile={activeTile}
             visibleTiles={visibleTiles}
             enabledExchanges={chartVenueChoices}
@@ -3374,6 +3507,19 @@ export function TradeWorkspace() {
             onUpdateDrawing={updateDrawingPrice}
             onUpdateDrawingFull={updateDrawingFull}
             onDeleteDrawing={deleteSingleDrawing}
+            onUndoDrawing={undoDrawings}
+            onRedoDrawing={redoDrawings}
+            drawingHistoryTick={drawingHistoryTick}
+            canUndoDrawing={(tile) =>
+              (drawingHistoryRef.current[
+                symbolOverlayKey(tile.venue, tile.symbol)
+              ]?.past.length ?? 0) > 0
+            }
+            canRedoDrawing={(tile) =>
+              (drawingHistoryRef.current[
+                symbolOverlayKey(tile.venue, tile.symbol)
+              ]?.future.length ?? 0) > 0
+            }
             onApplyModifyLine={handleApplyModifyLine}
             onAddPaperOrder={addPaperOrder}
             onClearOverlays={clearOverlays}
@@ -3473,6 +3619,13 @@ export function TradeWorkspace() {
               setComposerTab("manual");
               openRightDockTab("trade");
               setPrefillPrice({ price, side, nonce: Date.now() });
+              broadcastBusRef.current?.post({
+                type: "pick_price",
+                price,
+                side,
+                venue: activeTile?.venue,
+                symbol: activeTile?.symbol,
+              });
             }}
             onQuickSide={(side, price) => {
               setComposerTab("manual");

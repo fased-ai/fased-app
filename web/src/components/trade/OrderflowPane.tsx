@@ -13,12 +13,14 @@ import {
   fetchMacroSeries,
   fetchOptionsGEX,
   fetchOrderBook,
+  fetchOrderbookHeatmap,
   fetchRecorderStatus,
   fetchSECFilings,
   fetchTrades,
   formatCompactVolume,
   formatMarketPrice,
   isActiveTradeVenue,
+  matchInstrumentSymbol,
   RECORDER_STATUS_CHANGED_EVENT,
   TAPE_SUPPORTED_VENUES,
   updateRecorderConfig,
@@ -31,12 +33,19 @@ import {
   type MacroPoint,
   type OptionsGEXSnapshot,
   type OrderBookSnapshot,
+  type OrderbookHeatmap,
   type OrderflowTab,
   type RecorderStatus,
   type SECFiling,
   type TradeTick,
 } from "../../market-data";
-import type { FootprintTickMult } from "./footprint-analytics";
+import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
+import type { VenueOpenOrder, VenuePosition } from "../../wallets";
+import type {
+  FootprintDisplayMode,
+  FootprintTickMult,
+} from "./footprint-analytics";
+import { mergeBookSnapshotIntoHeatmap } from "./orderflow-primitives";
 import { FootprintCanvas } from "./FootprintCanvas";
 import { MarketIntelPanel } from "./MarketIntelPanel";
 import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
@@ -53,6 +62,10 @@ export function OrderflowPane({
   streamClient,
   crosshairBus,
   syncCrosshair = true,
+  paperPositions = [],
+  venuePositions = [],
+  venueOrders = [],
+  tradePlans = [],
   onChangeTab,
   onPickPrice,
   onSelectSymbol,
@@ -66,6 +79,10 @@ export function OrderflowPane({
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
+  paperPositions?: TradePaperPosition[];
+  venuePositions?: VenuePosition[];
+  venueOrders?: VenueOpenOrder[];
+  tradePlans?: TradeOrderPlan[];
   onChangeTab: (tab: OrderflowTab) => void;
   onPickPrice?: (price: number, side: "buy" | "sell") => void;
   onSelectSymbol?: (venue: string, symbol: string) => void;
@@ -74,6 +91,11 @@ export function OrderflowPane({
   const core = useCore();
   const [footprint, setFootprint] = useState<FootprintSeries | null>(null);
   const [book, setBook] = useState<OrderBookSnapshot | null>(null);
+  const [heatmap, setHeatmap] = useState<OrderbookHeatmap | null>(null);
+  const [domDepthMode, setDomDepthMode] = useState<"size" | "cum">("size");
+  const [fpDisplayMode, setFpDisplayMode] =
+    useState<FootprintDisplayMode>("bid_ask");
+  const [showStackedZones, setShowStackedZones] = useState(true);
   const [trades, setTrades] = useState<TradeTick[]>([]);
   const [composite, setComposite] = useState<CompositeSnapshot | null>(null);
   const [optionsGex, setOptionsGex] = useState<OptionsGEXSnapshot | null>(null);
@@ -113,6 +135,7 @@ export function OrderflowPane({
     { id: "dom", label: "DOM" },
     { id: "tape", label: "Tape" },
     { id: "footprint", label: "Footprint" },
+    { id: "heatmap", label: "Heatmap" },
     { id: "composite", label: "Composite" },
     { id: "options", label: "Options" },
     { id: "intel", label: "Macro" },
@@ -180,6 +203,7 @@ export function OrderflowPane({
   useEffect(() => {
     setFootprint(null);
     setBook(null);
+    setHeatmap(null);
     setTrades([]);
     setComposite(null);
     setOptionsGex(null);
@@ -267,6 +291,26 @@ export function OrderflowPane({
           .then((res) => {
             if (mounted) {
               setTrades(res);
+              setPaneLoading(false);
+            }
+          })
+          .catch((err) => {
+            if (!mounted || controller.signal.aborted) return;
+            setPaneError(err instanceof Error ? err.message : t("Error"));
+            setPaneLoading(false);
+          });
+      }
+    } else if (effectiveTab === "heatmap") {
+      if (!domSupported) {
+        setHeatmap(null);
+        setPaneLoading(false);
+      } else {
+        fetchOrderbookHeatmap(core, venue, symbol, 48, controller.signal, {
+          network: isHlVenue ? hlNetwork : undefined,
+        })
+          .then((res) => {
+            if (mounted) {
+              setHeatmap(res);
               setPaneLoading(false);
             }
           })
@@ -460,6 +504,24 @@ export function OrderflowPane({
         });
       });
     }
+    if (effectiveTab === "heatmap" && domSupported) {
+      let lastHmAt = 0;
+      return streamClient.subscribe(
+        `heatmap:${streamVenue}:${symbol}`,
+        (msg) => {
+          const snap = msg.payload as OrderBookSnapshot | undefined;
+          if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks)) {
+            return;
+          }
+          const now = Date.now();
+          if (now - lastHmAt < 1000) return;
+          lastHmAt = now;
+          setHeatmap((prev) =>
+            mergeBookSnapshotIntoHeatmap(prev, snap, venue, symbol),
+          );
+        },
+      );
+    }
     if (effectiveTab === "composite") {
       return streamClient.subscribe(`composite:${baseAsset}`, (msg) => {
         const snap = msg.payload as CompositeSnapshot | undefined;
@@ -498,13 +560,6 @@ export function OrderflowPane({
     }
     return t("Estimated");
   }, [activeBar, t]);
-
-  const maxDepthTotal = useMemo(() => {
-    if (!book) return 1;
-    const bidMax = book.bids[book.bids.length - 1]?.total ?? 0;
-    const askMax = book.asks[book.asks.length - 1]?.total ?? 0;
-    return Math.max(bidMax, askMax, 1);
-  }, [book]);
 
   const matchRecordedTarget = (s: { venue: string; symbol: string }) =>
     s.venue.trim().toLowerCase() === candleVenue.trim().toLowerCase() &&
@@ -612,6 +667,36 @@ export function OrderflowPane({
                 </button>
               ))}
             </div>
+            <div
+              className="trd-fp-seg"
+              role="group"
+              aria-label={t("Footprint mode")}
+            >
+              {(
+                [
+                  { id: "bid_ask", label: "Bid×Ask" },
+                  { id: "delta", label: "Delta" },
+                  { id: "imbalance", label: "Imb" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={fpDisplayMode === m.id ? "is-selected" : ""}
+                  onClick={() => setFpDisplayMode(m.id)}
+                >
+                  {t(m.label)}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`trade-mini-btn ${showStackedZones ? "is-selected" : ""}`}
+              aria-pressed={showStackedZones}
+              onClick={() => setShowStackedZones((v) => !v)}
+            >
+              {t("Stacked")}
+            </button>
             <button
               type="button"
               className={`trade-mini-btn trd-rec-btn ${isSymbolRecorded ? "is-recording" : ""}`}
@@ -628,7 +713,10 @@ export function OrderflowPane({
             bars={footprint?.bars ?? []}
             stepSize={footprint?.stepSize ?? 0}
             tickMult={tickMult}
+            displayMode={fpDisplayMode}
+            showStackedZones={showStackedZones}
             focusedTime={effectiveFocusedTime}
+            onPickPrice={(px) => onPickPrice?.(px, "buy")}
           />
           {activeBar && (
             <>
@@ -688,72 +776,256 @@ export function OrderflowPane({
         </div>
       )}
 
-      {effectiveTab === "dom" && (
-        <div className="trade-pane-body">
-          {!domSupported ? (
-            <div className="trade-pane-empty">
-              {t("DOM unavailable for this venue")}
-            </div>
-          ) : (
-            <>
-              {book && (
-                <div className="trade-dom-meta">
-                  <span>
-                    {t("Spread")}: {formatMarketPrice(book.spread)}
-                  </span>
-                  <span>
-                    {t("Mid")}: {formatMarketPrice(book.midPrice)}
-                  </span>
+      {effectiveTab === "dom" &&
+        (() => {
+          const asksTop = [...(book?.asks ?? [])].slice(0, 10).reverse();
+          const bidsTop = (book?.bids ?? []).slice(0, 10);
+          const stepApprox =
+            asksTop.length >= 2
+              ? Math.abs(
+                  asksTop[asksTop.length - 2].price -
+                    asksTop[asksTop.length - 1].price,
+                )
+              : bidsTop.length >= 2
+                ? Math.abs(bidsTop[0].price - bidsTop[1].price)
+                : Math.max((book?.midPrice ?? 1) * 0.0005, 1e-8);
+          const halfBand = Math.max(stepApprox * 0.5, 1e-9);
+          const symMatch = (targetSym: string) =>
+            matchInstrumentSymbol(venue, symbol, targetSym);
+          const activeMarkers: {
+            price: number;
+            tag: string;
+            isBuy: boolean;
+          }[] = [];
+          for (const p of paperPositions) {
+            if (p.status === "open" && p.quantity > 0 && symMatch(p.symbol)) {
+              activeMarkers.push({
+                price: p.entryPrice,
+                tag: `POS ${p.side === "buy" ? "L" : "S"}`,
+                isBuy: p.side === "buy",
+              });
+            }
+          }
+          for (const vp of venuePositions) {
+            if (vp.quantity > 0 && symMatch(vp.symbol)) {
+              const isBuy = vp.side.toLowerCase() === "long";
+              activeMarkers.push({
+                price: vp.entryPrice,
+                tag: `POS ${isBuy ? "L" : "S"}`,
+                isBuy,
+              });
+            }
+          }
+          for (const vo of venueOrders) {
+            if (vo.price > 0 && symMatch(vo.symbol)) {
+              activeMarkers.push({
+                price: vo.price,
+                tag: `LMT ${vo.side === "buy" ? "B" : "S"}`,
+                isBuy: vo.side === "buy",
+              });
+            }
+          }
+          for (const pl of tradePlans) {
+            const planPx = pl.entryPrice ?? pl.triggerPrice ?? 0;
+            if (planPx > 0 && pl.status === "open" && symMatch(pl.symbol)) {
+              activeMarkers.push({
+                price: planPx,
+                tag: `LMT ${pl.side === "buy" ? "B" : "S"}`,
+                isBuy: pl.side === "buy",
+              });
+            }
+          }
+          const badgeAt = (px: number) =>
+            activeMarkers.find((m) => Math.abs(m.price - px) <= halfBand);
+          const maxSizeVal = Math.max(
+            ...[...asksTop, ...bidsTop].map((l) =>
+              domDepthMode === "cum" ? l.total : l.size,
+            ),
+            1e-9,
+          );
+          return (
+            <div className="trade-pane-body">
+              {!domSupported ? (
+                <div className="trade-pane-empty">
+                  {t("DOM unavailable for this venue")}
+                </div>
+              ) : (
+                <div
+                  className="trd-dom-vertical"
+                  data-testid="dom-vertical-ladder"
+                >
+                  <div className="trd-dom-toolbar">
+                    <span className="subtle mono">
+                      {t("Click Bid = Buy · Ask = Sell")}
+                    </span>
+                    <div
+                      className="trd-fp-seg"
+                      role="group"
+                      aria-label={t("Depth")}
+                    >
+                      <button
+                        type="button"
+                        className={domDepthMode === "size" ? "is-selected" : ""}
+                        onClick={() => setDomDepthMode("size")}
+                      >
+                        {t("Size")}
+                      </button>
+                      <button
+                        type="button"
+                        className={domDepthMode === "cum" ? "is-selected" : ""}
+                        onClick={() => setDomDepthMode("cum")}
+                      >
+                        {t("Cum")}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="trd-dom-head mono subtle">
+                    <span>{t("Bid Size")}</span>
+                    <span>{t("Price")}</span>
+                    <span>{t("Ask Size")}</span>
+                  </div>
+                  {asksTop.map((lv) => {
+                    const val = domDepthMode === "cum" ? lv.total : lv.size;
+                    const widthPct = Math.min(100, (val / maxSizeVal) * 100);
+                    const marker = badgeAt(lv.price);
+                    return (
+                      <button
+                        type="button"
+                        key={`va-${lv.price}`}
+                        className="trd-dom-vrow is-ask"
+                        title={t("Limit Sell")}
+                        onClick={() => onPickPrice?.(lv.price, "sell")}
+                      >
+                        <span className="trd-dom-cell mono" />
+                        <span className="trd-dom-price mono">
+                          <span>{formatMarketPrice(lv.price)}</span>
+                          {marker && (
+                            <em
+                              className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
+                            >
+                              {marker.tag}
+                            </em>
+                          )}
+                        </span>
+                        <span className="trd-dom-cell is-ask-cell mono">
+                          <span
+                            className="trd-dom-vbar is-ask"
+                            style={{ width: `${widthPct}%` }}
+                          />
+                          <span>{val.toFixed(2)}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {book && (
+                    <div className="trd-dom-spread mono">
+                      <span>
+                        {t("Spread")}: {formatMarketPrice(book.spread)}
+                      </span>
+                      <span>
+                        {t("Mid")}: {formatMarketPrice(book.midPrice)}
+                      </span>
+                    </div>
+                  )}
+                  {bidsTop.map((lv) => {
+                    const val = domDepthMode === "cum" ? lv.total : lv.size;
+                    const widthPct = Math.min(100, (val / maxSizeVal) * 100);
+                    const marker = badgeAt(lv.price);
+                    return (
+                      <button
+                        type="button"
+                        key={`vb-${lv.price}`}
+                        className="trd-dom-vrow is-bid"
+                        title={t("Limit Buy")}
+                        onClick={() => onPickPrice?.(lv.price, "buy")}
+                      >
+                        <span className="trd-dom-cell is-bid-cell mono">
+                          <span
+                            className="trd-dom-vbar is-bid"
+                            style={{ width: `${widthPct}%` }}
+                          />
+                          <span>{val.toFixed(2)}</span>
+                        </span>
+                        <span className="trd-dom-price mono">
+                          <span>{formatMarketPrice(lv.price)}</span>
+                          {marker && (
+                            <em
+                              className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
+                            >
+                              {marker.tag}
+                            </em>
+                          )}
+                        </span>
+                        <span className="trd-dom-cell mono" />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
-              <div className="trade-dom-ladder">
-                <div className="trade-dom-col">
-                  <strong>{t("Asks")}</strong>
-                  {(book?.asks ?? []).slice(0, 10).map((lv) => (
-                    <button
-                      type="button"
-                      className="trade-dom-row is-ask"
-                      key={`a-${lv.price}`}
-                      title={t("Fill limit price")}
-                      onClick={() => onPickPrice?.(lv.price, "buy")}
-                    >
-                      <span
-                        className="trade-dom-fill"
-                        style={{
-                          width: `${Math.min(100, (lv.total / maxDepthTotal) * 100)}%`,
-                        }}
-                      />
-                      <span>{formatMarketPrice(lv.price)}</span>
-                      <span>{lv.size.toFixed(2)}</span>
-                    </button>
-                  ))}
+            </div>
+          );
+        })()}
+
+      {effectiveTab === "heatmap" &&
+        (() => {
+          const latestSlice = heatmap?.slices?.[heatmap.slices.length - 1];
+          const sortedLevels = [...(latestSlice?.levels ?? [])].sort(
+            (a, b) => b.price - a.price,
+          );
+          const maxNotional = Math.max(heatmap?.maxNotionalUsd ?? 0, 1);
+          return (
+            <div className="trade-pane-body" data-testid="heatmap-tab-view">
+              {!domSupported ? (
+                <div className="trade-pane-empty">
+                  {t("Heatmap unavailable for this venue")}
                 </div>
-                <div className="trade-dom-col">
-                  <strong>{t("Bids")}</strong>
-                  {(book?.bids ?? []).slice(0, 10).map((lv) => (
-                    <button
-                      type="button"
-                      className="trade-dom-row is-bid"
-                      key={`b-${lv.price}`}
-                      title={t("Fill limit price")}
-                      onClick={() => onPickPrice?.(lv.price, "sell")}
-                    >
-                      <span
-                        className="trade-dom-fill"
-                        style={{
-                          width: `${Math.min(100, (lv.total / maxDepthTotal) * 100)}%`,
-                        }}
-                      />
-                      <span>{formatMarketPrice(lv.price)}</span>
-                      <span>{lv.size.toFixed(2)}</span>
-                    </button>
-                  ))}
+              ) : sortedLevels.length === 0 ? (
+                <div className="trade-pane-empty">
+                  {paneLoading ? t("Loading") : t("No heatmap levels")}
                 </div>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+              ) : (
+                <div className="trd-heatmap-list">
+                  <div className="trd-dom-head mono subtle">
+                    <span>{t("Side")}</span>
+                    <span>{t("Price")}</span>
+                    <span>{t("Liquidity")}</span>
+                  </div>
+                  {sortedLevels.map((lv, idx) => {
+                    const pct = Math.min(
+                      100,
+                      (lv.notionalUsd / maxNotional) * 100,
+                    );
+                    const isBid = lv.side === "bid";
+                    return (
+                      <button
+                        type="button"
+                        key={`hm-${idx}-${lv.price}`}
+                        className={`trd-hm-row ${isBid ? "is-bid" : "is-ask"}`}
+                        onClick={() =>
+                          onPickPrice?.(lv.price, isBid ? "buy" : "sell")
+                        }
+                      >
+                        <span className={isBid ? "wt-pos" : "wt-neg"}>
+                          {isBid ? "BID" : "ASK"}
+                        </span>
+                        <span className="mono">
+                          {formatMarketPrice(lv.price)}
+                        </span>
+                        <span className="trd-dom-cell mono">
+                          <span
+                            className={`trd-dom-vbar ${isBid ? "is-bid" : "is-ask"}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                          <span>${formatCompactVolume(lv.notionalUsd)}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {effectiveTab === "tape" && (
         <div className="trade-pane-body">

@@ -258,6 +258,10 @@ func TestStoreChartDrawingsCRUDAndLimits(t *testing.T) {
 			ID: "draw-text-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindText,
 			P1: DrawingPoint{Time: 1764000000, Price: 192}, Label: "Support break",
 		},
+		{
+			ID: "draw-rect-sol", Venue: VenueHyperliquid, Symbol: "SOL", Kind: DrawingKindRect,
+			P1: DrawingPoint{Time: 1764000000, Price: 184}, P2: &DrawingPoint{Time: 1764003600, Price: 196}, Label: "Supply zone",
+		},
 	}
 	for _, sd := range solDrawings {
 		saved, sErr := store.SaveDrawing(ctx, sd)

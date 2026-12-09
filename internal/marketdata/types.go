@@ -60,6 +60,7 @@ const (
 	DrawingKindShortRR   = "short_rr"
 	DrawingKindAlertLine = "alert_line"
 	DrawingKindText      = "text"
+	DrawingKindRect      = "rect"
 )
 
 var (
@@ -573,7 +574,7 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(d.Kind))
 	switch kind {
-	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP, DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText:
+	case DrawingKindHLine, DrawingKindTrendline, DrawingKindFib, DrawingKindAVWAP, DrawingKindChannel, DrawingKindLongRR, DrawingKindShortRR, DrawingKindAlertLine, DrawingKindText, DrawingKindRect:
 	default:
 		return ChartDrawing{}, fmt.Errorf("unsupported drawing kind %q", d.Kind)
 	}
@@ -581,7 +582,7 @@ func ValidateChartDrawing(d ChartDrawing) (ChartDrawing, error) {
 		return ChartDrawing{}, errors.New("drawing p1 must have non-negative time and positive finite price")
 	}
 	var p2Copy *DrawingPoint
-	if kind == DrawingKindTrendline || kind == DrawingKindFib || kind == DrawingKindChannel || kind == DrawingKindLongRR || kind == DrawingKindShortRR {
+	if kind == DrawingKindTrendline || kind == DrawingKindFib || kind == DrawingKindChannel || kind == DrawingKindLongRR || kind == DrawingKindShortRR || kind == DrawingKindRect {
 		if d.P2 == nil || d.P2.Time < 0 || !isFinitePositive(d.P2.Price) {
 			return ChartDrawing{}, fmt.Errorf("drawing kind %q requires p2 with non-negative time and positive finite price", kind)
 		}
@@ -661,6 +662,18 @@ func EvaluateDrawingPrice(d ChartDrawing, atTime int64) (float64, bool) {
 			return 0, false
 		}
 		return level, true
+	case DrawingKindRect:
+		if !isFinitePositive(d.P1.Price) {
+			return 0, false
+		}
+		if d.P2 == nil || !isFinitePositive(d.P2.Price) {
+			return d.P1.Price, true
+		}
+		mid := (d.P1.Price + d.P2.Price) / 2
+		if !isFinitePositive(mid) {
+			return 0, false
+		}
+		return mid, true
 	default:
 		return 0, false
 	}

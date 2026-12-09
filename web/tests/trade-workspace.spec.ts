@@ -1397,3 +1397,116 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
 
   expect(errors).toEqual([]);
 });
+
+test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Vertical Ladder, Heatmap Tab, Replay v2 & Freeform v2 Popout", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(90000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+
+  await page.goto(`${url}/#trade`);
+  const tile1 = page.getByTestId("chart-tile-tile-1");
+  await expect(tile1).toBeVisible();
+
+  const overflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+
+  // Left rail Rect tool + Stay-in-drawing-mode pin toggle
+  const rectBtn = tile1.getByTestId("draw-tool-rect-tile-1");
+  await expect(rectBtn).toBeVisible();
+  await rectBtn.click();
+  await expect(rectBtn).toHaveAttribute("aria-pressed", "true");
+  const stayBtn = tile1.getByTestId("draw-stay-tile-1");
+  await expect(stayBtn).toBeVisible();
+  await stayBtn.click();
+  await expect(stayBtn).toHaveAttribute("aria-pressed", "true");
+  await stayBtn.click();
+  await tile1.getByTestId("draw-tool-none-tile-1").click();
+
+  if (!isMobile) {
+    // 1. Scale toggles (Log / % / Inv)
+    for (const scaleKey of ["log", "pct", "inv"] as const) {
+      const btn = tile1.getByTestId(`chart-scale-${scaleKey}-tile-1`);
+      await expect(btn).toBeVisible();
+      await btn.click();
+      await expect(btn).toHaveAttribute("aria-pressed", "true");
+    }
+    await tile1.getByTestId("chart-scale-inv-tile-1").click();
+    await tile1.getByTestId("chart-scale-pct-tile-1").click();
+
+    // 2. Series style swap (Line -> Candles)
+    await tile1.getByRole("button", { name: "Style", exact: true }).click();
+    await tile1.getByTestId("chart-series-style-line-tile-1").click();
+    await tile1.getByRole("button", { name: "Style", exact: true }).click();
+    await tile1.getByTestId("chart-series-style-candles-tile-1").click();
+
+    // 3. Inline Indicator Settings popover on canvas legend
+    await tile1.getByTestId("chart-indicators-btn-tile-1").click();
+    const indMenu = tile1.getByTestId("chart-indicators-menu-tile-1");
+    await expect(indMenu).toBeVisible();
+    await indMenu.locator('[role="menuitemcheckbox"]').first().click();
+    await page.keyboard.press("Escape");
+    const legend = tile1.getByTestId("chart-indicator-legend-tile-1");
+    await expect(legend).toBeVisible();
+    await legend.locator("[data-testid^='ind-edit-']").first().click();
+    await expect(tile1.getByTestId("chart-ind-settings-tile-1")).toBeVisible();
+    await tile1.getByTestId("chart-clear-indicators-tile-1").click();
+
+    // 4. Vertical DOM Ladder + Heatmap tab in OrderflowPane
+    await page.getByTestId("right-dock-tab-orderflow").click();
+    const orderflowPanel = page.getByTestId("trade-right-panel-orderflow");
+    await expect(orderflowPanel).toBeVisible();
+    await orderflowPanel.getByRole("tab", { name: "DOM", exact: true }).click();
+    await expect(
+      orderflowPanel.getByTestId("dom-vertical-ladder"),
+    ).toBeVisible();
+    await orderflowPanel
+      .getByRole("tab", { name: "Heatmap", exact: true })
+      .click();
+    await expect(orderflowPanel.getByTestId("heatmap-tab-view")).toBeVisible();
+
+    // 5. Bar Replay v2 (+5, 10x speed, Limit trigger input)
+    const replayBtn = tile1.getByTestId("chart-replay-btn-tile-1");
+    if (await replayBtn.isEnabled()) {
+      await replayBtn.click();
+      const replayBar = tile1.getByTestId("chart-replay-bar-tile-1");
+      await expect(replayBar).toBeVisible();
+      await replayBar.getByTestId("chart-replay-step5-tile-1").click();
+      await replayBar.getByRole("button", { name: "10x", exact: true }).click();
+      await replayBar.getByRole("button", { name: "Lmt", exact: true }).click();
+      await expect(
+        replayBar.getByTestId("chart-replay-price-tile-1"),
+      ).toBeVisible();
+      await replayBar.getByTestId("chart-replay-exit-tile-1").click();
+    }
+
+    // 6. Freeform v2 + Add Chart & Chromeless Popout Shell
+    await page.getByTestId("trade-ws-trigger").click();
+    await page.getByTestId("trade-preset-freeform").click();
+    const dock = page.getByTestId("trade-freeform-dock");
+    await expect(dock).toBeVisible();
+    const addChartBtn = dock.getByTestId("trade-freeform-add-chart").first();
+    await expect(addChartBtn).toBeVisible();
+    await addChartBtn.click();
+
+    // Chromeless popout URL omits top bar & bottom status bar
+    await page.goto(`${url}/#trade?ws=default&popout=orderflow`);
+    await expect(page.getByTestId("trade-popout-orderflow")).toBeVisible();
+    await expect(page.locator(".shell-footer")).toHaveCount(0);
+  }
+
+  expect(errors).toEqual([]);
+});

@@ -1,12 +1,16 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AreaSeries,
+  BarSeries,
   CandlestickSeries,
   createChart,
   createSeriesMarkers,
   HistogramSeries,
   LineSeries,
   LineStyle,
+  PriceScaleMode,
   type IChartApi,
+  type IPaneApi,
   type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
@@ -27,6 +31,8 @@ import {
   normalizeCrossVenueBase,
   type Candle,
   type ChartDrawing,
+  type ChartPriceScaleMode,
+  type ChartSeriesStyle,
   type ChartTaskOverlay,
   type CompositePoint,
   type CrosshairSyncPoint,
@@ -50,6 +56,7 @@ import {
   VolumeProfilePrimitive,
 } from "./orderflow-primitives";
 import { ChartDrawingsOverlayPrimitive } from "./chart-drawings-primitive";
+import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
 import { computeVolumeProfile, type VolumeProfileMode } from "./volume-profile";
 import {
   computeAnchoredVWAP,
@@ -65,6 +72,7 @@ import {
 export type ChartAdapterHandle = {
   updateCandle: (c: Candle) => void;
   resetView: () => void;
+  takeScreenshot: () => HTMLCanvasElement | null;
 };
 
 export interface ChartLineModifyRequest {
@@ -185,6 +193,96 @@ function toneToColor(tone: string, p: ChartPalette): string {
   }
 }
 
+function toMainSeriesPoint(c: Candle, style: ChartSeriesStyle) {
+  if (style === "line" || style === "area") {
+    return { time: c.time as UTCTimestamp, value: c.close };
+  }
+  return {
+    time: c.time as UTCTimestamp,
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+  };
+}
+
+function createMainSeries(
+  chart: IChartApi,
+  style: ChartSeriesStyle,
+  p: ChartPalette,
+): ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area"> {
+  if (style === "hollow") {
+    return chart.addSeries(CandlestickSeries, {
+      upColor: "transparent",
+      downColor: p.danger,
+      borderUpColor: p.ok,
+      borderDownColor: p.danger,
+      wickUpColor: p.ok,
+      wickDownColor: p.danger,
+    });
+  }
+  if (style === "bars") {
+    return chart.addSeries(BarSeries, {
+      upColor: p.ok,
+      downColor: p.danger,
+    });
+  }
+  if (style === "line") {
+    return chart.addSeries(LineSeries, {
+      color: p.cyan,
+      lineWidth: 2,
+    });
+  }
+  if (style === "area") {
+    return chart.addSeries(AreaSeries, {
+      lineColor: p.cyan,
+      topColor: "rgba(51, 169, 184, 0.24)",
+      bottomColor: "rgba(51, 169, 184, 0.02)",
+      lineWidth: 2,
+    });
+  }
+  return chart.addSeries(CandlestickSeries, {
+    upColor: p.ok,
+    downColor: p.danger,
+    borderUpColor: p.ok,
+    borderDownColor: p.danger,
+    wickUpColor: p.ok,
+    wickDownColor: p.danger,
+  });
+}
+
+function applyMainSeriesTheme(
+  ser: ISeriesApi<"Candlestick" | "Bar" | "Line" | "Area">,
+  style: ChartSeriesStyle,
+  next: ChartPalette,
+) {
+  if (style === "hollow") {
+    ser.applyOptions({
+      upColor: "transparent",
+      downColor: next.danger,
+      borderUpColor: next.ok,
+      borderDownColor: next.danger,
+      wickUpColor: next.ok,
+      wickDownColor: next.danger,
+    });
+  } else if (style === "bars") {
+    ser.applyOptions({ upColor: next.ok, downColor: next.danger });
+  } else if (style === "line") {
+    ser.applyOptions({ color: next.cyan });
+  } else if (style === "area") {
+    ser.applyOptions({ lineColor: next.cyan });
+  } else {
+    ser.applyOptions({
+      upColor: next.ok,
+      downColor: next.danger,
+      borderUpColor: next.ok,
+      borderDownColor: next.danger,
+      wickUpColor: next.ok,
+      wickDownColor: next.danger,
+    });
+  }
+}
+
 export function FasedChartAdapter({
   tileId,
   seriesKey = tileId,
@@ -193,9 +291,14 @@ export function FasedChartAdapter({
   coinId,
   priceMode = "price",
   supply = 0,
+  seriesStyle = "candles",
+  priceScaleMode = "normal",
+  invertScale = false,
   candles,
   tool,
   magnet = false,
+  drawingsLocked = false,
+  stayInDrawingMode = false,
   selectedDrawingId = null,
   showCrossVenueOrders = false,
   drawings,
@@ -240,6 +343,7 @@ export function FasedChartAdapter({
   onUpdateDrawingFull,
   onSelectDrawing,
   onMeasureChange,
+  onCompleteDrawing,
   onRequestModifyLine,
   onAddPaperOrder,
   onSelectEventPin,
@@ -252,9 +356,14 @@ export function FasedChartAdapter({
   coinId?: string;
   priceMode?: "price" | "mcap";
   supply?: number;
+  seriesStyle?: ChartSeriesStyle;
+  priceScaleMode?: ChartPriceScaleMode;
+  invertScale?: boolean;
   candles: Candle[];
   tool: DrawingToolMode;
   magnet?: boolean;
+  drawingsLocked?: boolean;
+  stayInDrawingMode?: boolean;
   selectedDrawingId?: string | null;
   showCrossVenueOrders?: boolean;
   drawings: ChartDrawing[];
@@ -299,6 +408,7 @@ export function FasedChartAdapter({
   onUpdateDrawingFull?: (d: ChartDrawing) => void;
   onSelectDrawing?: (id: string | null) => void;
   onMeasureChange?: (readout: MeasureDelta | null) => void;
+  onCompleteDrawing?: () => void;
   onRequestModifyLine?: (req: ChartLineModifyRequest) => void;
   onAddPaperOrder: (o: PaperOrderPreview) => void;
   onSelectEventPin?: (pin: ChartEventPin) => void;
@@ -311,8 +421,22 @@ export function FasedChartAdapter({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<
+    "Candlestick" | "Bar" | "Line" | "Area"
+  > | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const [seriesSwapNonce, setSeriesSwapNonce] = useState(0);
+  const seriesStyleRef = useRef<ChartSeriesStyle>(seriesStyle);
+  seriesStyleRef.current = seriesStyle;
+  const mountedSeriesStyleRef = useRef<ChartSeriesStyle>(seriesStyle);
+  const avwapSeriesRef = useRef<
+    { series: ISeriesApi<"Line">; anchorTime: number }[]
+  >([]);
+  const volumeProfileModeRef = useRef<VolumeProfileMode>(volumeProfileMode);
+  volumeProfileModeRef.current = volumeProfileMode;
+  const lastVpUpdateAtRef = useRef(0);
+  const paneMapRef = useRef<Map<string, IPaneApi<Time>>>(new Map());
+  const scriptPaneKeysRef = useRef<string[]>([]);
   const candlesRef = useRef<Candle[]>([]);
   const fittedSeriesKeyRef = useRef<string>("");
   const prevCandlesMetaRef = useRef<{
@@ -372,9 +496,31 @@ export function FasedChartAdapter({
     handle: "p1" | "p2" | "p3";
     pointerId: number;
   } | null>(null);
+  const activeBodyDragRef = useRef<{
+    orig: ChartDrawing;
+    current: ChartDrawing;
+    anchorTime: number;
+    anchorPrice: number;
+    moved: boolean;
+    pointerId: number;
+  } | null>(null);
+  const pointerDragCreateRef = useRef<{
+    tool: DrawingToolMode;
+    p1: DrawingTimePoint;
+    startX: number;
+    startY: number;
+    dragged: boolean;
+    pointerId: number;
+  } | null>(null);
+  const ghostDraftRef = useRef<{
+    kind: DrawingToolMode;
+    p1: DrawingTimePoint;
+    p2: DrawingTimePoint;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const trendSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
-  const scriptSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
+  const scriptSeriesRef = useRef<ISeriesApi<"Line" | "Histogram">[]>([]);
   const compareSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const heatmapPrimitiveRef = useRef<HeatmapPrimitive | null>(null);
@@ -388,7 +534,6 @@ export function FasedChartAdapter({
   const compositeDeltaSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const oiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const fundingSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const subPanesMaskRef = useRef<number>(0);
   const paletteRef = useRef<ChartPalette>(resolveThemePalette());
   const pendingAnchorRef = useRef<{ time: number; price: number } | null>(null);
   const measureAnchorRef = useRef<DrawingTimePoint | null>(null);
@@ -402,6 +547,10 @@ export function FasedChartAdapter({
   toolRef.current = tool;
   const magnetRef = useRef(magnet);
   magnetRef.current = magnet;
+  const drawingsLockedRef = useRef(drawingsLocked);
+  drawingsLockedRef.current = drawingsLocked;
+  const stayInDrawingModeRef = useRef(stayInDrawingMode);
+  stayInDrawingModeRef.current = stayInDrawingMode;
   const drawingsRef = useRef(drawings);
   drawingsRef.current = drawings;
   const selectedDrawingIdRef = useRef(selectedDrawingId);
@@ -418,6 +567,7 @@ export function FasedChartAdapter({
     onUpdateDrawingFull,
     onSelectDrawing,
     onMeasureChange,
+    onCompleteDrawing,
     onRequestModifyLine,
     onAddPaperOrder,
     onSelectEventPin,
@@ -433,6 +583,7 @@ export function FasedChartAdapter({
     onUpdateDrawingFull,
     onSelectDrawing,
     onMeasureChange,
+    onCompleteDrawing,
     onRequestModifyLine,
     onAddPaperOrder,
     onSelectEventPin,
@@ -441,23 +592,51 @@ export function FasedChartAdapter({
 
   useEffect(() => {
     pendingAnchorRef.current = null;
+    pointerDragCreateRef.current = null;
+    ghostDraftRef.current = null;
     measureAnchorRef.current = null;
     if (tool !== "measure" && measureBoxRef.current) {
       measureBoxRef.current = null;
       callbacksRef.current.onMeasureChange?.(null);
-      drawingsOverlayRef.current?.setState({
-        drawings: drawingsRef.current,
-        selectedId: selectedDrawingIdRef.current ?? null,
-        measureBox: null,
-        candles: candlesRef.current,
-        formatPrice: (p) =>
-          priceModeRef.current === "mcap"
-            ? formatCompactMarketCap(p)
-            : formatMarketPrice(p),
-        taskOverlays: taskOverlaysRef.current,
-      });
     }
-  }, [tool]);
+    const ch = chartRef.current;
+    const hostEl = hostRef.current;
+    const drawingActive = tool !== "none" && !drawingsLocked;
+    if (ch) {
+      ch.applyOptions(
+        drawingActive
+          ? {
+              handleScroll: {
+                mouseWheel: true,
+                pressedMouseMove: false,
+                horzTouchDrag: false,
+                vertTouchDrag: false,
+              },
+              handleScale: {
+                mouseWheel: true,
+                pinch: true,
+                axisPressedMouseMove: false,
+              },
+            }
+          : { handleScroll: true, handleScale: true },
+      );
+    }
+    if (hostEl) {
+      hostEl.style.cursor = drawingActive ? "crosshair" : "";
+    }
+    drawingsOverlayRef.current?.setState({
+      drawings: drawingsRef.current,
+      selectedId: selectedDrawingIdRef.current ?? null,
+      ghostDraft: null,
+      measureBox: measureBoxRef.current,
+      candles: candlesRef.current,
+      formatPrice: (p) =>
+        priceModeRef.current === "mcap"
+          ? formatCompactMarketCap(p)
+          : formatMarketPrice(p),
+      taskOverlays: taskOverlaysRef.current,
+    });
+  }, [tool, drawingsLocked]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -493,14 +672,7 @@ export function FasedChartAdapter({
       },
     });
 
-    const cSeries = chart.addSeries(CandlestickSeries, {
-      upColor: p.ok,
-      downColor: p.danger,
-      borderUpColor: p.ok,
-      borderDownColor: p.danger,
-      wickUpColor: p.ok,
-      wickDownColor: p.danger,
-    });
+    const cSeries = createMainSeries(chart, seriesStyleRef.current, p);
 
     const vSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: "vol",
@@ -530,6 +702,7 @@ export function FasedChartAdapter({
           overrideSelectedId !== undefined
             ? overrideSelectedId
             : (selectedDrawingIdRef.current ?? null),
+        ghostDraft: ghostDraftRef.current,
         measureBox: measureBoxRef.current,
         candles: candlesRef.current,
         formatPrice: (pr) =>
@@ -559,14 +732,10 @@ export function FasedChartAdapter({
           horzLine: { color: next.chartCross, style: LineStyle.Dashed },
         },
       });
-      cSeries.applyOptions({
-        upColor: next.ok,
-        downColor: next.danger,
-        borderUpColor: next.ok,
-        borderDownColor: next.danger,
-        wickUpColor: next.ok,
-        wickDownColor: next.danger,
-      });
+      const liveSer = candleSeriesRef.current;
+      if (liveSer) {
+        applyMainSeriesTheme(liveSer, seriesStyleRef.current, next);
+      }
     };
 
     const mo = new MutationObserver(applyTheme);
@@ -698,7 +867,9 @@ export function FasedChartAdapter({
       localY: number,
       timeSec: number,
     ): number | null => {
-      const raw = cSeries.coordinateToPrice(localY);
+      const ser = candleSeriesRef.current;
+      if (!ser) return null;
+      const raw = ser.coordinateToPrice(localY);
       if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
         return null;
       }
@@ -710,12 +881,14 @@ export function FasedChartAdapter({
     };
 
     const findHitDraggableLine = (y: number) => {
+      const ser = candleSeriesRef.current;
       const candidates = draggableLinesRef.current;
-      if (!candidates.length) return null;
+      if (!ser || !candidates.length) return null;
       let best: (typeof candidates)[number] | null = null;
       let bestDist = Infinity;
       for (const item of candidates) {
-        const coord = cSeries.priceToCoordinate(item.currentPrice);
+        if (item.kind === "drawing" && drawingsLockedRef.current) continue;
+        const coord = ser.priceToCoordinate(item.currentPrice);
         if (typeof coord !== "number" || !Number.isFinite(coord)) continue;
         const dist = Math.abs(coord - y);
         if (dist <= 7 && dist < bestDist) {
@@ -730,6 +903,8 @@ export function FasedChartAdapter({
       x: number,
       y: number,
     ): { drawing: ChartDrawing; handle: "p1" | "p2" | "p3" } | null => {
+      const ser = candleSeriesRef.current;
+      if (!ser || drawingsLockedRef.current) return null;
       const selId = selectedDrawingIdRef.current;
       if (!selId) return null;
       const sel = drawingsRef.current.find((d) => d.id === selId);
@@ -749,7 +924,7 @@ export function FasedChartAdapter({
       for (const c of candidates) {
         if (!c.pt) continue;
         const hx = ts.timeToCoordinate(c.pt.time as UTCTimestamp);
-        const hy = cSeries.priceToCoordinate(c.pt.price);
+        const hy = ser.priceToCoordinate(c.pt.price);
         if (hx === null || hy === null) continue;
         const dist = Math.hypot(Number(hx) - x, Number(hy) - y);
         if (dist <= bestDist) {
@@ -760,7 +935,28 @@ export function FasedChartAdapter({
       return best;
     };
 
+    const pointToSegDist = (
+      px: number,
+      py: number,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+    ) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq <= 1) return Math.hypot(px - x1, py - y1);
+      const tProj = Math.max(
+        0,
+        Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq),
+      );
+      return Math.hypot(px - (x1 + tProj * dx), py - (y1 + tProj * dy));
+    };
+
     const findHitDrawingForSelect = (x: number, y: number): string | null => {
+      const ser = candleSeriesRef.current;
+      if (!ser) return null;
       const ts = chart.timeScale();
       for (let i = drawingsRef.current.length - 1; i >= 0; i--) {
         const d = drawingsRef.current[i];
@@ -769,14 +965,14 @@ export function FasedChartAdapter({
         );
         for (const pt of pts) {
           const hx = ts.timeToCoordinate(pt.time as UTCTimestamp);
-          const hy = cSeries.priceToCoordinate(pt.price);
+          const hy = ser.priceToCoordinate(pt.price);
           if (hx !== null && hy !== null) {
             const dist = Math.hypot(Number(hx) - x, Number(hy) - y);
             if (dist <= 11) return d.id;
             if (d.kind === "text") {
               if (
                 x >= Number(hx) &&
-                x <= Number(hx) + 120 &&
+                x <= Number(hx) + 140 &&
                 Math.abs(y - Number(hy)) <= 14
               ) {
                 return d.id;
@@ -785,31 +981,144 @@ export function FasedChartAdapter({
           }
         }
         if (d.kind === "hline" || d.kind === "alert_line") {
-          const py = cSeries.priceToCoordinate(d.p1.price);
+          const py = ser.priceToCoordinate(d.p1.price);
           if (typeof py === "number" && Math.abs(py - y) <= 7) {
             return d.id;
           }
         }
         if (d.kind === "trendline" && d.p2) {
           const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
-          const y1 = cSeries.priceToCoordinate(d.p1.price);
+          const y1 = ser.priceToCoordinate(d.p1.price);
           const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
-          const y2 = cSeries.priceToCoordinate(d.p2.price);
+          const y2 = ser.priceToCoordinate(d.p2.price);
           if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
-            const dx = Number(x2) - Number(x1);
-            const dy = Number(y2) - Number(y1);
-            const lenSq = dx * dx + dy * dy;
-            if (lenSq > 1) {
-              const tProj = Math.max(
-                0,
-                Math.min(
-                  1,
-                  ((x - Number(x1)) * dx + (y - Number(y1)) * dy) / lenSq,
-                ),
-              );
-              const px = Number(x1) + tProj * dx;
-              const py = Number(y1) + tProj * dy;
-              if (Math.hypot(x - px, y - py) <= 8) return d.id;
+            if (
+              pointToSegDist(
+                x,
+                y,
+                Number(x1),
+                Number(y1),
+                Number(x2),
+                Number(y2),
+              ) <= 8
+            ) {
+              return d.id;
+            }
+          }
+        }
+        if (d.kind === "rect" && d.p2) {
+          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+          const y1 = ser.priceToCoordinate(d.p1.price);
+          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const y2 = ser.priceToCoordinate(d.p2.price);
+          if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+            const rxMin = Math.min(Number(x1), Number(x2)) - 6;
+            const rxMax = Math.max(Number(x1), Number(x2)) + 6;
+            const ryMin = Math.min(Number(y1), Number(y2)) - 6;
+            const ryMax = Math.max(Number(y1), Number(y2)) + 6;
+            if (x >= rxMin && x <= rxMax && y >= ryMin && y <= ryMax) {
+              return d.id;
+            }
+          }
+        }
+        if (d.kind === "channel" && d.p2) {
+          const geom = computeChannelLines(
+            candlesRef.current,
+            d.p1,
+            d.p2,
+            d.p3,
+          );
+          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+          const y1 = ser.priceToCoordinate(d.p1.price);
+          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const y2 = ser.priceToCoordinate(d.p2.price);
+          if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+            if (
+              pointToSegDist(
+                x,
+                y,
+                Number(x1),
+                Number(y1),
+                Number(x2),
+                Number(y2),
+              ) <= 8
+            ) {
+              return d.id;
+            }
+            const y1p = ser.priceToCoordinate(d.p1.price + geom.offset);
+            const y2p = ser.priceToCoordinate(d.p2.price + geom.offset);
+            if (
+              y1p !== null &&
+              y2p !== null &&
+              pointToSegDist(
+                x,
+                y,
+                Number(x1),
+                Number(y1p),
+                Number(x2),
+                Number(y2p),
+              ) <= 8
+            ) {
+              return d.id;
+            }
+          }
+        }
+        if (d.kind === "fib" && d.p2) {
+          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const inX =
+            x1 === null ||
+            x2 === null ||
+            (x >= Math.min(Number(x1), Number(x2)) - 20 &&
+              x <= Math.max(Number(x1), Number(x2)) + 20);
+          if (inX) {
+            for (const lv of computeFibLevels(d.p1.price, d.p2.price)) {
+              const ly = ser.priceToCoordinate(lv.price);
+              if (ly !== null && Math.abs(Number(ly) - y) <= 7) {
+                return d.id;
+              }
+            }
+          }
+        }
+        if ((d.kind === "long_rr" || d.kind === "short_rr") && d.p2) {
+          const rr = normalizeRiskRewardPoints(
+            d.kind === "long_rr" ? "buy" : "sell",
+            d.p1,
+            d.p2,
+            d.p3,
+          );
+          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const yT = ser.priceToCoordinate(rr.target);
+          const yS = ser.priceToCoordinate(rr.stop);
+          if (x1 !== null && yT !== null && yS !== null) {
+            const rawX1 = Number(x1);
+            const rawX2 = x2 !== null ? Number(x2) : rawX1 + 88;
+            const leftX = Math.min(rawX1, rawX2) - 4;
+            const rightX = Math.max(Math.max(rawX1, rawX2), rawX1 + 56) + 4;
+            const topY = Math.min(Number(yT), Number(yS)) - 6;
+            const botY = Math.max(Number(yT), Number(yS)) + 6;
+            if (x >= leftX && x <= rightX && y >= topY && y <= botY) {
+              return d.id;
+            }
+          }
+        }
+        if (d.kind === "avwap") {
+          const pts = computeAnchoredVWAP(candlesRef.current, d.p1.time);
+          const hoverTime = resolveTimeAtX(x);
+          if (pts.length > 0 && hoverTime >= d.p1.time) {
+            let bestPt = pts[0];
+            let bestDiff = Infinity;
+            for (const pt of pts) {
+              const df = Math.abs(pt.time - hoverTime);
+              if (df < bestDiff) {
+                bestDiff = df;
+                bestPt = pt;
+              }
+            }
+            const ay = ser.priceToCoordinate(bestPt.value);
+            if (ay !== null && Math.abs(Number(ay) - y) <= 9) {
+              return d.id;
             }
           }
         }
@@ -817,14 +1126,123 @@ export function FasedChartAdapter({
       return null;
     };
 
+    const isTwoPointTool = (k: DrawingToolMode) =>
+      k === "trendline" ||
+      k === "channel" ||
+      k === "fib" ||
+      k === "rect" ||
+      k === "long_rr" ||
+      k === "short_rr";
+
+    const commitTwoPointDrawing = (
+      kind: DrawingToolMode,
+      p1: DrawingTimePoint,
+      p2: DrawingTimePoint,
+    ) => {
+      const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (kind === "long_rr" || kind === "short_rr") {
+        const rr = normalizeRiskRewardPoints(
+          kind === "long_rr" ? "buy" : "sell",
+          p1,
+          p2,
+        );
+        callbacksRef.current.onAddDrawing({
+          id,
+          kind,
+          p1: { time: p1.time, price: rr.entry },
+          p2: { time: p2.time, price: rr.stop },
+          p3: { time: p2.time, price: rr.target },
+          label: kind === "long_rr" ? "LONG R:R" : "SHORT R:R",
+        });
+      } else if (
+        kind === "trendline" ||
+        kind === "channel" ||
+        kind === "fib" ||
+        kind === "rect"
+      ) {
+        callbacksRef.current.onAddDrawing({ id, kind, p1, p2 });
+      }
+      callbacksRef.current.onSelectDrawing?.(id);
+      if (!stayInDrawingModeRef.current) {
+        callbacksRef.current.onCompleteDrawing?.();
+      }
+    };
+
+    const restoreChartInteractionForTool = () => {
+      const drawingActive =
+        toolRef.current !== "none" && !drawingsLockedRef.current;
+      chart.applyOptions(
+        drawingActive
+          ? {
+              handleScroll: {
+                mouseWheel: true,
+                pressedMouseMove: false,
+                horzTouchDrag: false,
+                vertTouchDrag: false,
+              },
+              handleScale: {
+                mouseWheel: true,
+                pinch: true,
+                axisPressedMouseMove: false,
+              },
+            }
+          : { handleScroll: true, handleScale: true },
+      );
+      el.style.cursor = drawingActive ? "crosshair" : "";
+    };
+
+    const shiftDrawingBody = (
+      orig: ChartDrawing,
+      dt: number,
+      dp: number,
+    ): ChartDrawing => {
+      const shiftPt = (pt: DrawingTimePoint): DrawingTimePoint => {
+        const nextPrice = Math.max(1e-8, pt.price + dp);
+        const { precision } = pricePrecisionFor(nextPrice);
+        return {
+          time: Math.max(0, Math.round(pt.time + dt)),
+          price: Number(nextPrice.toFixed(precision)),
+        };
+      };
+      return {
+        ...orig,
+        p1: shiftPt(orig.p1),
+        p2: orig.p2 ? shiftPt(orig.p2) : undefined,
+        p3: orig.p3 ? shiftPt(orig.p3) : undefined,
+      };
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (e.button === 0) {
         pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
       }
-      if (e.button !== 0 || toolRef.current !== "none") return;
+      if (e.button !== 0) return;
       const rect = el.getBoundingClientRect();
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
+
+      if (toolRef.current !== "none") {
+        if (drawingsLockedRef.current) return;
+        if (
+          isTwoPointTool(toolRef.current) &&
+          !pendingAnchorRef.current &&
+          !(e.target instanceof Element && e.target.closest("button, input"))
+        ) {
+          const t1 = resolveTimeAtX(localX);
+          const p1 = resolvePriceAtY(localY, t1);
+          if (p1 !== null) {
+            pointerDragCreateRef.current = {
+              tool: toolRef.current,
+              p1: { time: t1, price: p1 },
+              startX: e.clientX,
+              startY: e.clientY,
+              dragged: false,
+              pointerId: e.pointerId,
+            };
+          }
+        }
+        return;
+      }
 
       const handleHit = findHitSelectedHandle(localX, localY);
       if (handleHit) {
@@ -845,24 +1263,100 @@ export function FasedChartAdapter({
       }
 
       const hit = findHitDraggableLine(localY);
-      if (!hit) return;
-      if (hit.kind === "drawing") {
-        callbacksRef.current.onSelectDrawing?.(hit.id);
+      if (hit) {
+        if (hit.kind === "drawing") {
+          callbacksRef.current.onSelectDrawing?.(hit.id);
+        }
+        activeDragRef.current = { item: hit, pointerId: e.pointerId };
+        chart.applyOptions({ handleScroll: false, handleScale: false });
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore synthetic pointer events */
+        }
+        e.preventDefault();
+        return;
       }
-      activeDragRef.current = { item: hit, pointerId: e.pointerId };
-      chart.applyOptions({ handleScroll: false, handleScale: false });
-      try {
-        el.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore synthetic pointer events */
+
+      if (!drawingsLockedRef.current) {
+        const hitDrawId = findHitDrawingForSelect(localX, localY);
+        const hitDraw = hitDrawId
+          ? drawingsRef.current.find((d) => d.id === hitDrawId)
+          : undefined;
+        if (
+          hitDraw &&
+          hitDraw.kind !== "hline" &&
+          hitDraw.kind !== "alert_line"
+        ) {
+          const anchorTime = resolveTimeAtX(localX);
+          const anchorPrice = resolvePriceAtY(localY, anchorTime);
+          if (anchorPrice !== null) {
+            callbacksRef.current.onSelectDrawing?.(hitDraw.id);
+            activeBodyDragRef.current = {
+              orig: hitDraw,
+              current: hitDraw,
+              anchorTime,
+              anchorPrice,
+              moved: false,
+              pointerId: e.pointerId,
+            };
+            chart.applyOptions({ handleScroll: false, handleScale: false });
+            try {
+              el.setPointerCapture(e.pointerId);
+            } catch {
+              /* ignore */
+            }
+            e.preventDefault();
+          }
+        }
       }
-      e.preventDefault();
     };
 
     const onPointerMove = (e: PointerEvent) => {
       const rect = el.getBoundingClientRect();
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
+
+      const dragCreate = pointerDragCreateRef.current;
+      if (dragCreate) {
+        if (
+          dragCreate.dragged ||
+          Math.hypot(
+            e.clientX - dragCreate.startX,
+            e.clientY - dragCreate.startY,
+          ) > 6
+        ) {
+          dragCreate.dragged = true;
+          const moveTime = resolveTimeAtX(localX);
+          const movePrice = resolvePriceAtY(localY, moveTime);
+          if (movePrice !== null) {
+            ghostDraftRef.current = {
+              kind: dragCreate.tool,
+              p1: dragCreate.p1,
+              p2: { time: moveTime, price: movePrice },
+            };
+            pushOverlayState();
+          }
+        }
+        return;
+      }
+
+      if (
+        toolRef.current !== "none" &&
+        pendingAnchorRef.current &&
+        isTwoPointTool(toolRef.current)
+      ) {
+        const moveTime = resolveTimeAtX(localX);
+        const movePrice = resolvePriceAtY(localY, moveTime);
+        if (movePrice !== null) {
+          ghostDraftRef.current = {
+            kind: toolRef.current,
+            p1: pendingAnchorRef.current,
+            p2: { time: moveTime, price: movePrice },
+          };
+          pushOverlayState();
+        }
+      }
 
       if (toolRef.current === "measure" && measureAnchorRef.current) {
         const moveTime = resolveTimeAtX(localX);
@@ -901,12 +1395,34 @@ export function FasedChartAdapter({
         return;
       }
 
+      const bodyDrag = activeBodyDragRef.current;
+      if (bodyDrag) {
+        const nextTime = resolveTimeAtX(localX);
+        const nextPrice = resolvePriceAtY(localY, nextTime);
+        if (nextPrice !== null) {
+          const dt = nextTime - bodyDrag.anchorTime;
+          const dp = nextPrice - bodyDrag.anchorPrice;
+          if (Math.abs(dt) > 0 || Math.abs(dp) > 1e-12) {
+            bodyDrag.moved = true;
+            const updated = shiftDrawingBody(bodyDrag.orig, dt, dp);
+            bodyDrag.current = updated;
+            const previewList = drawingsRef.current.map((d) =>
+              d.id === updated.id ? updated : d,
+            );
+            pushOverlayState(previewList, updated.id);
+          }
+        }
+        return;
+      }
+
       const activeDrag = activeDragRef.current;
       if (!activeDrag) {
         if (toolRef.current === "none" && (e.buttons & 1) !== 0) {
           userInteractedRef.current = true;
         }
-        if (
+        if (toolRef.current !== "none" && !drawingsLockedRef.current) {
+          el.style.cursor = "crosshair";
+        } else if (
           toolRef.current === "none" &&
           findHitSelectedHandle(localX, localY)
         ) {
@@ -915,7 +1431,8 @@ export function FasedChartAdapter({
           el.style.cursor = "ns-resize";
         } else if (
           el.style.cursor === "ns-resize" ||
-          el.style.cursor === "grab"
+          el.style.cursor === "grab" ||
+          el.style.cursor === "crosshair"
         ) {
           el.style.cursor = "";
         }
@@ -928,12 +1445,34 @@ export function FasedChartAdapter({
       activeDrag.item.line.applyOptions({ price: snapped });
     };
 
-    const finishDrag = (commit: boolean) => {
+    const finishDrag = (commit: boolean, upEvent?: PointerEvent) => {
+      const dragCreate = pointerDragCreateRef.current;
+      if (dragCreate) {
+        pointerDragCreateRef.current = null;
+        if (commit && dragCreate.dragged && upEvent) {
+          const rect = el.getBoundingClientRect();
+          const t2 = resolveTimeAtX(upEvent.clientX - rect.left);
+          const p2 = resolvePriceAtY(upEvent.clientY - rect.top, t2);
+          ghostDraftRef.current = null;
+          pushOverlayState();
+          if (p2 !== null) {
+            suppressNextClickRef.current = true;
+            commitTwoPointDrawing(dragCreate.tool, dragCreate.p1, {
+              time: t2,
+              price: p2,
+            });
+          }
+          return;
+        }
+        ghostDraftRef.current = null;
+        pushOverlayState();
+        return;
+      }
+
       const handleDrag = activeHandleDragRef.current;
       if (handleDrag) {
         activeHandleDragRef.current = null;
-        chart.applyOptions({ handleScroll: true, handleScale: true });
-        el.style.cursor = "";
+        restoreChartInteractionForTool();
         try {
           if (el.hasPointerCapture(handleDrag.pointerId)) {
             el.releasePointerCapture(handleDrag.pointerId);
@@ -942,17 +1481,38 @@ export function FasedChartAdapter({
           /* ignore */
         }
         if (commit && handleDrag.current !== handleDrag.orig) {
+          suppressNextClickRef.current = true;
           callbacksRef.current.onUpdateDrawingFull?.(handleDrag.current);
         } else {
           pushOverlayState();
         }
         return;
       }
+
+      const bodyDrag = activeBodyDragRef.current;
+      if (bodyDrag) {
+        activeBodyDragRef.current = null;
+        restoreChartInteractionForTool();
+        try {
+          if (el.hasPointerCapture(bodyDrag.pointerId)) {
+            el.releasePointerCapture(bodyDrag.pointerId);
+          }
+        } catch {
+          /* ignore */
+        }
+        if (commit && bodyDrag.moved && bodyDrag.current !== bodyDrag.orig) {
+          suppressNextClickRef.current = true;
+          callbacksRef.current.onUpdateDrawingFull?.(bodyDrag.current);
+        } else {
+          pushOverlayState();
+        }
+        return;
+      }
+
       const activeDrag = activeDragRef.current;
       if (!activeDrag) return;
       activeDragRef.current = null;
-      chart.applyOptions({ handleScroll: true, handleScale: true });
-      el.style.cursor = "";
+      restoreChartInteractionForTool();
       try {
         if (el.hasPointerCapture(activeDrag.pointerId)) {
           el.releasePointerCapture(activeDrag.pointerId);
@@ -996,6 +1556,10 @@ export function FasedChartAdapter({
     };
 
     const onChartClick = (e: MouseEvent) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
       if (e.button !== 0) {
         pointerDownPosRef.current = null;
         return;
@@ -1019,6 +1583,10 @@ export function FasedChartAdapter({
         if (hitId || selectedDrawingIdRef.current) {
           callbacksRef.current.onSelectDrawing?.(hitId);
         }
+        return;
+      }
+
+      if (drawingsLockedRef.current && activeTool !== "measure") {
         return;
       }
 
@@ -1057,6 +1625,9 @@ export function FasedChartAdapter({
           label: "Note",
         });
         callbacksRef.current.onSelectDrawing?.(id);
+        if (!stayInDrawingModeRef.current) {
+          callbacksRef.current.onCompleteDrawing?.();
+        }
         return;
       }
 
@@ -1068,6 +1639,9 @@ export function FasedChartAdapter({
           p1: { time: clickTime, price: snappedPrice },
         });
         callbacksRef.current.onSelectDrawing?.(id);
+        if (!stayInDrawingModeRef.current) {
+          callbacksRef.current.onCompleteDrawing?.();
+        }
         return;
       }
 
@@ -1080,6 +1654,9 @@ export function FasedChartAdapter({
           label: "AVWAP",
         });
         callbacksRef.current.onSelectDrawing?.(id);
+        if (!stayInDrawingModeRef.current) {
+          callbacksRef.current.onCompleteDrawing?.();
+        }
         return;
       }
 
@@ -1092,6 +1669,9 @@ export function FasedChartAdapter({
           label: `ALERT ${snappedPrice}`,
         });
         callbacksRef.current.onSelectDrawing?.(id);
+        if (!stayInDrawingModeRef.current) {
+          callbacksRef.current.onCompleteDrawing?.();
+        }
         return;
       }
 
@@ -1106,49 +1686,26 @@ export function FasedChartAdapter({
         return;
       }
 
-      if (
-        activeTool === "trendline" ||
-        activeTool === "channel" ||
-        activeTool === "fib" ||
-        activeTool === "long_rr" ||
-        activeTool === "short_rr"
-      ) {
+      if (isTwoPointTool(activeTool)) {
         if (!pendingAnchorRef.current) {
-          pendingAnchorRef.current = { time: clickTime, price: snappedPrice };
+          const p1 = { time: clickTime, price: snappedPrice };
+          pendingAnchorRef.current = p1;
+          ghostDraftRef.current = { kind: activeTool, p1, p2: p1 };
+          pushOverlayState();
           return;
         }
         const p1 = pendingAnchorRef.current;
         pendingAnchorRef.current = null;
-        if (activeTool === "long_rr" || activeTool === "short_rr") {
-          const rr = normalizeRiskRewardPoints(
-            activeTool === "long_rr" ? "buy" : "sell",
-            p1,
-            { time: clickTime, price: snappedPrice },
-          );
-          const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          callbacksRef.current.onAddDrawing({
-            id,
-            kind: activeTool,
-            p1: { time: p1.time, price: rr.entry },
-            p2: { time: clickTime, price: rr.stop },
-            p3: { time: clickTime, price: rr.target },
-            label: activeTool === "long_rr" ? "LONG R:R" : "SHORT R:R",
-          });
-          callbacksRef.current.onSelectDrawing?.(id);
-          return;
-        }
-        const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        callbacksRef.current.onAddDrawing({
-          id,
-          kind: activeTool,
-          p1,
-          p2: { time: clickTime, price: snappedPrice },
+        ghostDraftRef.current = null;
+        pushOverlayState();
+        commitTwoPointDrawing(activeTool, p1, {
+          time: clickTime,
+          price: snappedPrice,
         });
-        callbacksRef.current.onSelectDrawing?.(id);
       }
     };
 
-    const onPointerUp = () => finishDrag(true);
+    const onPointerUp = (e: PointerEvent) => finishDrag(true, e);
     const onPointerCancel = () => finishDrag(false);
     const onWheel = () => {
       userInteractedRef.current = true;
@@ -1164,7 +1721,8 @@ export function FasedChartAdapter({
       const rect = el.getBoundingClientRect();
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
-      const rawPx = cSeries.coordinateToPrice(localY);
+      const ser = candleSeriesRef.current;
+      const rawPx = ser ? ser.coordinateToPrice(localY) : null;
       const price =
         typeof rawPx === "number" && Number.isFinite(rawPx) && rawPx > 0
           ? rawPx
@@ -1194,14 +1752,24 @@ export function FasedChartAdapter({
         } catch {}
         chart.timeScale().fitContent();
       },
+      takeScreenshot: () => {
+        try {
+          return chart.takeScreenshot(true, false);
+        } catch {
+          return null;
+        }
+      },
       updateCandle: (c: Candle) => {
+        const activeSeries = candleSeriesRef.current;
+        if (!activeSeries) return;
         const list = candlesRef.current;
         const pal = paletteRef.current;
+        const curStyle = seriesStyleRef.current;
         if (list.length === 0) {
           candlesRef.current = [c];
           const isMcap = priceModeRef.current === "mcap";
           const fmt = pricePrecisionFor(c.close);
-          cSeries.applyOptions({
+          activeSeries.applyOptions({
             priceFormat: isMcap
               ? {
                   type: "custom",
@@ -1212,15 +1780,7 @@ export function FasedChartAdapter({
           });
           suppressHistoryLoadRef.current = true;
           try {
-            cSeries.setData([
-              {
-                time: c.time as UTCTimestamp,
-                open: c.open,
-                high: c.high,
-                low: c.low,
-                close: c.close,
-              },
-            ]);
+            activeSeries.setData([toMainSeriesPoint(c, curStyle)]);
             vSeries.setData([
               {
                 time: c.time as UTCTimestamp,
@@ -1246,13 +1806,7 @@ export function FasedChartAdapter({
           list.push(c);
           if (list.length > 2000) list.shift();
         }
-        cSeries.update({
-          time: c.time as UTCTimestamp,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        });
+        activeSeries.update(toMainSeriesPoint(c, curStyle));
         vSeries.update({
           time: c.time as UTCTimestamp,
           value: c.volume,
@@ -1267,6 +1821,49 @@ export function FasedChartAdapter({
           hl.line.applyOptions({
             title: `${hl.side.toUpperCase()} ${hl.quantity} · ${sign}$${Math.abs(pnl).toFixed(2)}`,
           });
+        }
+        if (
+          volumeProfilePrimitiveRef.current &&
+          volumeProfileModeRef.current !== "off" &&
+          Date.now() - lastVpUpdateAtRef.current >= 500
+        ) {
+          lastVpUpdateAtRef.current = Date.now();
+          const vpMode = volumeProfileModeRef.current;
+          if (vpMode === "session") {
+            volumeProfilePrimitiveRef.current.setProfile(
+              computeVolumeProfile(list, "session", 36),
+            );
+          } else {
+            const range = chart.timeScale().getVisibleLogicalRange();
+            const sliced =
+              range && Number.isFinite(range.from) && Number.isFinite(range.to)
+                ? list.slice(
+                    Math.max(0, Math.floor(range.from)),
+                    Math.min(list.length, Math.ceil(range.to) + 1),
+                  )
+                : list;
+            volumeProfilePrimitiveRef.current.setProfile(
+              computeVolumeProfile(
+                sliced.length > 0 ? sliced : list,
+                "visible",
+                36,
+              ),
+            );
+          }
+        }
+        for (const av of avwapSeriesRef.current) {
+          const pts = computeAnchoredVWAP(list, av.anchorTime);
+          if (pts.length > 0) {
+            const lastPt = pts[pts.length - 1];
+            try {
+              av.series.update({
+                time: lastPt.time as UTCTimestamp,
+                value: lastPt.value,
+              });
+            } catch {
+              /* ignore out-of-order */
+            }
+          }
         }
       },
     });
@@ -1289,9 +1886,10 @@ export function FasedChartAdapter({
       measureAnchorRef.current = null;
       measureBoxRef.current = null;
       callbacksRef.current.onReadyHandle?.(null);
+      const liveDetachTarget = candleSeriesRef.current ?? cSeries;
       if (drawingsOverlayRef.current) {
         try {
-          cSeries.detachPrimitive(drawingsOverlayRef.current);
+          liveDetachTarget.detachPrimitive(drawingsOverlayRef.current);
         } catch {
           /* ignore */
         }
@@ -1299,7 +1897,7 @@ export function FasedChartAdapter({
       }
       if (heatmapPrimitiveRef.current) {
         try {
-          cSeries.detachPrimitive(heatmapPrimitiveRef.current);
+          liveDetachTarget.detachPrimitive(heatmapPrimitiveRef.current);
         } catch {
           /* ignore */
         }
@@ -1307,7 +1905,7 @@ export function FasedChartAdapter({
       }
       if (tpoPrimitiveRef.current) {
         try {
-          cSeries.detachPrimitive(tpoPrimitiveRef.current);
+          liveDetachTarget.detachPrimitive(tpoPrimitiveRef.current);
         } catch {
           /* ignore */
         }
@@ -1315,7 +1913,7 @@ export function FasedChartAdapter({
       }
       if (liqPrimitiveRef.current) {
         try {
-          cSeries.detachPrimitive(liqPrimitiveRef.current);
+          liveDetachTarget.detachPrimitive(liqPrimitiveRef.current);
         } catch {
           /* ignore */
         }
@@ -1323,7 +1921,7 @@ export function FasedChartAdapter({
       }
       if (gexPrimitiveRef.current) {
         try {
-          cSeries.detachPrimitive(gexPrimitiveRef.current);
+          liveDetachTarget.detachPrimitive(gexPrimitiveRef.current);
         } catch {
           /* ignore */
         }
@@ -1331,7 +1929,7 @@ export function FasedChartAdapter({
       }
       if (volumeProfilePrimitiveRef.current) {
         try {
-          cSeries.detachPrimitive(volumeProfilePrimitiveRef.current);
+          liveDetachTarget.detachPrimitive(volumeProfilePrimitiveRef.current);
         } catch {
           /* ignore */
         }
@@ -1350,7 +1948,9 @@ export function FasedChartAdapter({
       compositeDeltaSeriesRef.current = null;
       oiSeriesRef.current = null;
       fundingSeriesRef.current = null;
-      subPanesMaskRef.current = 0;
+      paneMapRef.current.clear();
+      scriptPaneKeysRef.current = [];
+      avwapSeriesRef.current = [];
       ro.disconnect();
       mo.disconnect();
       markersPluginRef.current?.detach();
@@ -1372,6 +1972,109 @@ export function FasedChartAdapter({
       chart.remove();
     };
   }, [tileId, crosshairBus]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const oldSeries = candleSeriesRef.current;
+    if (!chart || !oldSeries) return;
+    if (mountedSeriesStyleRef.current === seriesStyle) return;
+    mountedSeriesStyleRef.current = seriesStyle;
+
+    const p = paletteRef.current;
+    const activePrims = [
+      drawingsOverlayRef.current,
+      heatmapPrimitiveRef.current,
+      tpoPrimitiveRef.current,
+      liqPrimitiveRef.current,
+      gexPrimitiveRef.current,
+      volumeProfilePrimitiveRef.current,
+    ];
+    for (const pr of activePrims) {
+      if (pr) {
+        try {
+          oldSeries.detachPrimitive(pr);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    try {
+      markersPluginRef.current?.detach();
+    } catch {
+      /* ignore */
+    }
+    markersPluginRef.current = null;
+    for (const pl of priceLinesRef.current) {
+      try {
+        oldSeries.removePriceLine(pl);
+      } catch {
+        /* ignore */
+      }
+    }
+    priceLinesRef.current = [];
+    hlPosLineRefs.current = [];
+    draggableLinesRef.current = [];
+
+    try {
+      chart.removeSeries(oldSeries);
+    } catch {
+      /* ignore */
+    }
+
+    const nextSeries = createMainSeries(chart, seriesStyle, p);
+    candleSeriesRef.current = nextSeries;
+    markersPluginRef.current = createSeriesMarkers(nextSeries, []);
+    for (const pr of activePrims) {
+      if (pr) {
+        try {
+          nextSeries.attachPrimitive(pr);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    const bars = candlesRef.current;
+    if (bars.length > 0) {
+      const refPrice = bars[bars.length - 1].close;
+      const fmt = pricePrecisionFor(refPrice);
+      nextSeries.applyOptions({
+        priceFormat:
+          priceModeRef.current === "mcap"
+            ? {
+                type: "custom",
+                formatter: formatCompactMarketCap,
+                minMove: 1,
+              }
+            : { type: "price", ...fmt },
+      });
+      suppressHistoryLoadRef.current = true;
+      try {
+        nextSeries.setData(bars.map((b) => toMainSeriesPoint(b, seriesStyle)));
+      } finally {
+        suppressHistoryLoadRef.current = false;
+      }
+    }
+    setSeriesSwapNonce((n) => n + 1);
+  }, [seriesStyle]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const modeNum =
+      priceScaleMode === "log"
+        ? PriceScaleMode.Logarithmic
+        : priceScaleMode === "pct"
+          ? PriceScaleMode.Percentage
+          : PriceScaleMode.Normal;
+    try {
+      chart.priceScale("right").applyOptions({
+        mode: modeNum,
+        invertScale: Boolean(invertScale),
+      });
+    } catch {
+      /* ignore */
+    }
+  }, [priceScaleMode, invertScale, seriesSwapNonce]);
 
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
@@ -1438,15 +2141,7 @@ export function FasedChartAdapter({
 
     suppressHistoryLoadRef.current = true;
     try {
-      cSeries.setData(
-        deduped.map((c) => ({
-          time: c.time as UTCTimestamp,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        })),
-      );
+      cSeries.setData(deduped.map((c) => toMainSeriesPoint(c, seriesStyle)));
       vSeries.setData(
         deduped.map((c) => ({
           time: c.time as UTCTimestamp,
@@ -1589,6 +2284,7 @@ export function FasedChartAdapter({
     scriptTimes,
     showSwapMarkers,
     solanaMarkers,
+    seriesSwapNonce,
   ]);
 
   useEffect(() => {
@@ -1600,6 +2296,27 @@ export function FasedChartAdapter({
       } catch {}
     }
     scriptSeriesRef.current = [];
+    const nextPaneKeys = new Set<string>();
+    if (candles.length > 0 && scriptPlots?.length) {
+      for (const plot of scriptPlots) {
+        if (plot.pane && plot.pane !== "overlay") {
+          nextPaneKeys.add(`script:${plot.pane}`);
+        }
+      }
+    }
+    for (const oldKey of scriptPaneKeysRef.current) {
+      if (!nextPaneKeys.has(oldKey)) {
+        const pane = paneMapRef.current.get(oldKey);
+        paneMapRef.current.delete(oldKey);
+        if (pane) {
+          try {
+            const idx = pane.paneIndex();
+            if (idx > 0) chart.removePane(idx);
+          } catch {}
+        }
+      }
+    }
+    scriptPaneKeysRef.current = [...nextPaneKeys];
     if (!candles.length || !scriptPlots?.length) return;
 
     const p = paletteRef.current;
@@ -1608,7 +2325,6 @@ export function FasedChartAdapter({
         ? scriptTimes
         : candles.map((c) => c.time);
 
-    const configuredOscScales = new Set<string>();
     for (const plot of scriptPlots) {
       const isOsc = Boolean(plot.pane && plot.pane !== "overlay");
       const pts: { time: number; value: number }[] = [];
@@ -1640,24 +2356,52 @@ export function FasedChartAdapter({
         }
       }
       if (deduped.length === 0) continue;
-      const scaleId = isOsc ? `osc:${plot.pane}` : "right";
-      const line = chart.addSeries(LineSeries, {
-        color: plot.color || toneToColor(plot.tone, p),
-        lineWidth: 2,
-        priceScaleId: scaleId,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      if (isOsc && !configuredOscScales.has(scaleId)) {
-        configuredOscScales.add(scaleId);
-        try {
-          line.priceScale().applyOptions({
-            scaleMargins: { top: 0.74, bottom: 0.02 },
+
+      if (isOsc) {
+        const pKey = `script:${plot.pane}`;
+        let targetPane = paneMapRef.current.get(pKey);
+        if (!targetPane || !chart.panes().includes(targetPane)) {
+          targetPane = chart.addPane();
+          targetPane.setStretchFactor(0.22);
+          paneMapRef.current.set(pKey, targetPane);
+        }
+        const isHist =
+          plot.tone === "hist" || /hist|macd_hist|delta/i.test(plot.name);
+        if (isHist) {
+          const hist = targetPane.addSeries(HistogramSeries, {
+            color: plot.color || p.cyan,
+            priceLineVisible: false,
+            lastValueVisible: false,
           });
-        } catch {}
+          hist.setData(
+            deduped.map((pt) => ({
+              time: pt.time,
+              value: pt.value,
+              color: pt.value >= 0 ? plot.color || p.ok : p.danger,
+            })),
+          );
+          scriptSeriesRef.current.push(hist);
+        } else {
+          const line = targetPane.addSeries(LineSeries, {
+            color: plot.color || toneToColor(plot.tone, p),
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          line.setData(deduped);
+          scriptSeriesRef.current.push(line);
+        }
+      } else {
+        const line = chart.addSeries(LineSeries, {
+          color: plot.color || toneToColor(plot.tone, p),
+          lineWidth: 2,
+          priceScaleId: "right",
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        line.setData(deduped);
+        scriptSeriesRef.current.push(line);
       }
-      line.setData(deduped);
-      scriptSeriesRef.current.push(line);
     }
   }, [candles, scriptPlots, scriptTimes]);
 
@@ -1722,6 +2466,7 @@ export function FasedChartAdapter({
       } catch {}
     }
     trendSeriesRef.current = [];
+    avwapSeriesRef.current = [];
 
     const p = paletteRef.current;
     const isRefChart = isReferenceOnlyVenue(venue);
@@ -1746,13 +2491,18 @@ export function FasedChartAdapter({
 
     for (const d of drawings) {
       const isSelected = d.id === selectedDrawingId;
+      const dStyle = getDrawingStyle(d.id);
+      const customCol = resolveDrawingSwatchColor(dStyle.color);
+      const lw = dStyle.lineWidth ?? (isSelected ? 2 : 1);
+      const ls =
+        dStyle.lineStyle === "dashed" ? LineStyle.Dashed : LineStyle.Solid;
       if (d.kind === "hline") {
         const title = d.label || "H-LINE";
         const line = cSeries.createPriceLine({
           price: d.p1.price,
-          color: p.violet,
-          lineWidth: isSelected ? 2 : 1,
-          lineStyle: LineStyle.Solid,
+          color: customCol ?? p.violet,
+          lineWidth: lw,
+          lineStyle: ls,
           axisLabelVisible: true,
           title,
         });
@@ -1772,9 +2522,10 @@ export function FasedChartAdapter({
         const title = d.label || "ALERT";
         const line = cSeries.createPriceLine({
           price: d.p1.price,
-          color: p.warn,
-          lineWidth: isSelected ? 3 : 2,
-          lineStyle: LineStyle.Dashed,
+          color: customCol ?? p.warn,
+          lineWidth: dStyle.lineWidth ?? (isSelected ? 3 : 2),
+          lineStyle:
+            dStyle.lineStyle === "solid" ? LineStyle.Solid : LineStyle.Dashed,
           axisLabelVisible: true,
           title,
         });
@@ -1795,7 +2546,7 @@ export function FasedChartAdapter({
           priceLinesRef.current.push(
             cSeries.createPriceLine({
               price: lv.price,
-              color: p.muted,
+              color: customCol ?? p.muted,
               lineWidth: 1,
               lineStyle: LineStyle.Dotted,
               axisLabelVisible: true,
@@ -1806,8 +2557,9 @@ export function FasedChartAdapter({
       } else if (d.kind === "trendline" && d.p2 && d.p1.time !== d.p2.time) {
         const pts = [d.p1, d.p2].sort((a, b) => a.time - b.time);
         const line = chart.addSeries(LineSeries, {
-          color: p.violet,
-          lineWidth: 2,
+          color: customCol ?? p.violet,
+          lineWidth: dStyle.lineWidth ?? (isSelected ? 3 : 2),
+          lineStyle: ls,
           priceLineVisible: false,
           lastValueVisible: false,
         });
@@ -1822,8 +2574,9 @@ export function FasedChartAdapter({
         const geom = computeChannelLines(candlesRef.current, d.p1, d.p2, d.p3);
         if (geom.main.length >= 2) {
           const mainLine = chart.addSeries(LineSeries, {
-            color: p.violet,
-            lineWidth: 2,
+            color: customCol ?? p.violet,
+            lineWidth: dStyle.lineWidth ?? 2,
+            lineStyle: ls,
             priceLineVisible: false,
             lastValueVisible: false,
           });
@@ -1834,7 +2587,7 @@ export function FasedChartAdapter({
             })),
           );
           const parallelLine = chart.addSeries(LineSeries, {
-            color: p.cyan,
+            color: customCol ?? p.cyan,
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
             priceLineVisible: false,
@@ -1852,8 +2605,9 @@ export function FasedChartAdapter({
         const pts = computeAnchoredVWAP(candlesRef.current, d.p1.time);
         if (pts.length > 0) {
           const line = chart.addSeries(LineSeries, {
-            color: p.cyan,
-            lineWidth: 2,
+            color: customCol ?? p.cyan,
+            lineWidth: dStyle.lineWidth ?? 2,
+            lineStyle: ls,
             priceLineVisible: false,
             lastValueVisible: true,
             title: "AVWAP",
@@ -1865,6 +2619,7 @@ export function FasedChartAdapter({
             })),
           );
           trendSeriesRef.current.push(line);
+          avwapSeriesRef.current.push({ series: line, anchorTime: d.p1.time });
         }
       } else if ((d.kind === "long_rr" || d.kind === "short_rr") && d.p2) {
         const rrPts = normalizeRiskRewardPoints(
@@ -2241,6 +2996,7 @@ export function FasedChartAdapter({
     drawingsOverlayRef.current?.setState({
       drawings,
       selectedId: selectedDrawingId ?? null,
+      ghostDraft: ghostDraftRef.current,
       measureBox: measureBoxRef.current,
       candles: candlesRef.current,
       formatPrice: (pr) =>
@@ -2261,6 +3017,7 @@ export function FasedChartAdapter({
     paperOrders,
     priceMode,
     selectedDrawingId,
+    seriesSwapNonce,
     showCrossVenueOrders,
     solanaMarkers,
     solanaTriggers,
@@ -2321,7 +3078,10 @@ export function FasedChartAdapter({
         cSeries.attachPrimitive(prim);
         heatmapPrimitiveRef.current = prim;
       }
-      heatmapPrimitiveRef.current.setData(heatmap);
+      heatmapPrimitiveRef.current.setData(
+        heatmap,
+        candles.map((c) => c.time),
+      );
     } else if (heatmapPrimitiveRef.current) {
       try {
         cSeries.detachPrimitive(heatmapPrimitiveRef.current);
@@ -2330,7 +3090,7 @@ export function FasedChartAdapter({
       }
       heatmapPrimitiveRef.current = null;
     }
-  }, [showHeatmap, heatmap]);
+  }, [showHeatmap, heatmap, candles, seriesSwapNonce]);
 
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
@@ -2467,14 +3227,11 @@ export function FasedChartAdapter({
     if (!chart) return;
     const p = paletteRef.current;
 
-    const clearSubPanes = () => {
-      for (const sRef of [
-        compositeCvdSeriesRef,
-        compositeSpotCvdSeriesRef,
-        compositeDeltaSeriesRef,
-        oiSeriesRef,
-        fundingSeriesRef,
-      ]) {
+    const removePaneByKey = (
+      key: string,
+      refs: React.MutableRefObject<ISeriesApi<any> | null>[],
+    ) => {
+      for (const sRef of refs) {
         if (sRef.current) {
           try {
             chart.removeSeries(sRef.current);
@@ -2484,30 +3241,42 @@ export function FasedChartAdapter({
           sRef.current = null;
         }
       }
-      try {
-        while (chart.panes().length > 1) {
-          chart.removePane(chart.panes().length - 1);
+      const pane = paneMapRef.current.get(key);
+      paneMapRef.current.delete(key);
+      if (pane) {
+        try {
+          const idx = pane.paneIndex();
+          if (idx > 0) chart.removePane(idx);
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* ignore */
       }
-      subPanesMaskRef.current = 0;
     };
 
     const hasFlow = showCompositePane && compositeHistory.length > 0;
     const hasOi = showOiFundingPane && compositeHistory.length > 0;
-    const nextMask = (hasFlow ? 1 : 0) | (hasOi ? 2 : 0);
 
-    if (nextMask === 0) {
-      clearSubPanes();
-      return;
-    }
-
-    if (subPanesMaskRef.current !== nextMask || chart.panes().length < 2) {
-      clearSubPanes();
-      if (hasFlow) {
+    if (!hasFlow) {
+      removePaneByKey("sys:composite", [
+        compositeDeltaSeriesRef,
+        compositeCvdSeriesRef,
+        compositeSpotCvdSeriesRef,
+      ]);
+    } else {
+      const existingFlow = paneMapRef.current.get("sys:composite");
+      if (
+        !existingFlow ||
+        !chart.panes().includes(existingFlow) ||
+        !compositeCvdSeriesRef.current
+      ) {
+        removePaneByKey("sys:composite", [
+          compositeDeltaSeriesRef,
+          compositeCvdSeriesRef,
+          compositeSpotCvdSeriesRef,
+        ]);
         const flowPane = chart.addPane();
         flowPane.setStretchFactor(0.24);
+        paneMapRef.current.set("sys:composite", flowPane);
         compositeDeltaSeriesRef.current = flowPane.addSeries(HistogramSeries, {
           priceFormat: { type: "volume" },
           priceLineVisible: false,
@@ -2531,9 +3300,21 @@ export function FasedChartAdapter({
           title: "Spot CVD",
         });
       }
-      if (hasOi) {
+    }
+
+    if (!hasOi) {
+      removePaneByKey("sys:oifunding", [oiSeriesRef, fundingSeriesRef]);
+    } else {
+      const existingOi = paneMapRef.current.get("sys:oifunding");
+      if (
+        !existingOi ||
+        !chart.panes().includes(existingOi) ||
+        !oiSeriesRef.current
+      ) {
+        removePaneByKey("sys:oifunding", [oiSeriesRef, fundingSeriesRef]);
         const oiPane = chart.addPane();
         oiPane.setStretchFactor(0.22);
+        paneMapRef.current.set("sys:oifunding", oiPane);
         oiSeriesRef.current = oiPane.addSeries(LineSeries, {
           color: p.cyan,
           lineWidth: 2,
@@ -2557,8 +3338,9 @@ export function FasedChartAdapter({
           /* ignore */
         }
       }
-      subPanesMaskRef.current = nextMask;
     }
+
+    if (!hasFlow && !hasOi) return;
 
     const sorted = [...compositeHistory].sort((a, b) => a.time - b.time);
     const deduped: CompositePoint[] = [];
