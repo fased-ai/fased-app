@@ -48,6 +48,7 @@ var allowedUpstreamHosts = map[string]bool{
 	"www.sec.gov":                true,
 	"api.llama.fi":               true,
 	"stablecoins.llama.fi":       true,
+	"nfs.faireconomy.media":      true,
 }
 
 var allowedUpstreamWSHosts = map[string]bool{
@@ -349,6 +350,17 @@ func (c *upstreamClient) doRequest(ctx context.Context, method, rawURL string, b
 // streamGet enforces SSRF, TLS 1.2+, redirect, status, and bounded read
 // controls while letting callers stop reading once top records are parsed.
 func (c *upstreamClient) streamGet(ctx context.Context, rawURL string, fn func(io.Reader) error) error {
+	return c.streamGetLimit(ctx, rawURL, maxUpstreamBodyBytes, fn)
+}
+
+func (c *upstreamClient) streamGetLimit(ctx context.Context, rawURL string, maxBytes int64, fn func(io.Reader) error) error {
+	const hardMaxStreamBytes = 40 << 20 // 40 MiB cap for large endpoints like api.llama.fi/protocols
+	if maxBytes <= 0 {
+		maxBytes = maxUpstreamBodyBytes
+	}
+	if maxBytes > hardMaxStreamBytes {
+		maxBytes = hardMaxStreamBytes
+	}
 	resp, host, err := c.openRequest(ctx, http.MethodGet, rawURL, nil, "", nil)
 	if err != nil {
 		return err
@@ -358,7 +370,7 @@ func (c *upstreamClient) streamGet(ctx context.Context, rawURL string, fn func(i
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("upstream %s returned HTTP %d", host, resp.StatusCode)
 	}
-	return fn(io.LimitReader(resp.Body, maxUpstreamBodyBytes))
+	return fn(io.LimitReader(resp.Body, maxBytes))
 }
 
 func (c *upstreamClient) get(ctx context.Context, rawURL string) ([]byte, error) {

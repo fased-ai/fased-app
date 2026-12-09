@@ -340,6 +340,31 @@ export type ChartDrawing = {
   updatedAt?: number;
 };
 
+export function mergePlotStrategyIndicators(
+  existing: ChartIndicatorEntry[] | undefined,
+  scriptId: string,
+): ChartIndicatorEntry[] {
+  const clean = (existing ?? []).filter((entry) => entry.scriptId !== scriptId);
+  return [...clean, { scriptId, visible: true }].slice(-6);
+}
+
+export function axisPriceToUnitPrice(
+  axisVal: number,
+  isSolana: boolean,
+  priceMode: "price" | "mcap",
+  supply: number,
+): number {
+  if (
+    isSolana &&
+    priceMode === "mcap" &&
+    supply > 0 &&
+    Number.isFinite(axisVal)
+  ) {
+    return axisVal / supply;
+  }
+  return axisVal;
+}
+
 export type PaperOrderPreview = {
   id: string;
   side: "buy" | "sell";

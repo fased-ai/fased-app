@@ -81,12 +81,16 @@ func TestActiveMacroBlackoutBoundary(t *testing.T) {
 	}
 
 	evTime := time.Unix(highEv.Time, 0).UTC()
-	// Inside 30m blackout window (20m before event).
-	if blocked, got := ActiveMacroBlackout(evTime.Add(-20*time.Minute), 30); !blocked || got.ID == "" {
+	// Inside 30m blackout window (20m before event) using real event list helper.
+	if blocked, got := ActiveMacroBlackoutFromEvents(evTime.Add(-20*time.Minute), events, 30); !blocked || got.ID == "" {
 		t.Fatalf("expected active macro blackout 20m before %s, got blocked=%v", highEv.ShortLabel, blocked)
 	}
+	// Static standalone helper never trips fake CPI blackouts.
+	if blocked, _ := ActiveMacroBlackout(evTime.Add(-20*time.Minute), 30); blocked {
+		t.Fatal("expected static ActiveMacroBlackout without live calendar service to fail open (no fake events)")
+	}
 	// Disabled window.
-	if blocked, _ := ActiveMacroBlackout(evTime, 0); blocked {
+	if blocked, _ := ActiveMacroBlackoutFromEvents(evTime, events, 0); blocked {
 		t.Fatal("expected zero window to never trigger blackout")
 	}
 }

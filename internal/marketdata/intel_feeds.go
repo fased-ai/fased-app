@@ -3,7 +3,9 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -92,6 +94,7 @@ type EconomicCalendarSnapshot struct {
 	Events    []EconomicCalendarEvent `json:"events"`
 	Days      int                     `json:"days"`
 	Source    string                  `json:"source"`
+	Fixture   bool                    `json:"fixture,omitempty"`
 	UpdatedAt int64                   `json:"updatedAt"`
 }
 
@@ -239,9 +242,11 @@ func (s *Service) GetHyperliquidIntel(ctx context.Context, window string) (Hyper
 		if hit, ok := s.hlIntelCache.get(cacheKey); ok {
 			return hit, nil
 		}
+		fallback := false
 		cohorts, cErr := s.GetCohorts(ctx, w)
 		if cErr != nil {
 			cohorts = generateSyntheticCohorts(w, nowSec)
+			fallback = true
 		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -249,6 +254,7 @@ func (s *Service) GetHyperliquidIntel(ctx context.Context, window string) (Hyper
 		source := "hyperliquid-public"
 		if vErr != nil || len(vaults) == 0 {
 			vaults = fixtureHyperliquidVaults()
+			fallback = true
 			if vErr != nil {
 				source = "hyperliquid-fallback"
 			}
@@ -263,6 +269,7 @@ func (s *Service) GetHyperliquidIntel(ctx context.Context, window string) (Hyper
 			Vaults:    vaults,
 			TotalTVL:  totalTVL,
 			Source:    source,
+			Fixture:   fallback,
 			UpdatedAt: s.now().UTC().Unix(),
 		}
 		s.hlIntelCache.set(cacheKey, snap, 120*time.Second)
@@ -382,6 +389,7 @@ func (s *Service) GetDeFiLlamaIntel(ctx context.Context) (DeFiLlamaIntelSnapshot
 		if fErr != nil {
 			fb := fixtureDeFiLlamaIntel(s.now().UTC().Unix())
 			fb.Source = "defillama-fallback"
+			fb.Fixture = true
 			s.defiLlamaCache.set("defillama", fb, 120*time.Second)
 			return fb, nil
 		}
@@ -432,47 +440,63 @@ func (c *upstreamClient) fetchDeFiLlamaIntel(ctx context.Context, nowSec int64) 
 		})
 	}
 
-	var protocols []DeFiProtocolEntry
-	if pRaw, pErr := c.get(ctx, "https://api.llama.fi/protocols"); pErr == nil {
-		var rawProtos []struct {
-			Name     string   `json:"name"`
-			Symbol   string   `json:"symbol"`
-			Category string   `json:"category"`
-			Chain    string   `json:"chain"`
-			TVL      float64  `json:"tvl"`
-			Change1d *float64 `json:"change_1d"`
-			Change7d *float64 `json:"change_7d"`
-		}
-		if json.Unmarshal(pRaw, &rawProtos) == nil {
-			sort.Slice(rawProtos, func(i, j int) bool { return rawProtos[i].TVL > rawProtos[j].TVL })
-			if len(rawProtos) > 12 {
-				rawProtos = rawProtos[:12]
-			}
-			for _, pr := range rawProtos {
-				if pr.TVL <= 0 || strings.EqualFold(pr.Category, "CEX") {
-					continue
-				}
-				c1, c7 := 0.0, 0.0
-				if pr.Change1d != nil {
-					c1 = *pr.Change1d
-				}
-				if pr.Change7d != nil {
-					c7 = *pr.Change7d
-				}
-				protocols = append(protocols, DeFiProtocolEntry{
-					Name:        pr.Name,
-					Symbol:      pr.Symbol,
-					Category:    pr.Category,
-					Chain:       pr.Chain,
-					TVLUSD:      pr.TVL,
-					Change1dPct: c1,
-					Change7dPct: c7,
-				})
-			}
-		}
+	protocols := []DeFiProtocolEntry{}
+	type llamaProtoRaw struct {
+		Name     string   `json:"name"`
+		Symbol   string   `json:"symbol"`
+		Category string   `json:"category"`
+		Chain    string   `json:"chain"`
+		TVL      float64  `json:"tvl"`
+		Change1d *float64 `json:"change_1d"`
+		Change7d *float64 `json:"change_7d"`
 	}
+	_ = c.streamGetLimit(ctx, "https://api.llama.fi/protocols", 40<<20, func(r io.Reader) error {
+		dec := json.NewDecoder(r)
+		tok, tErr := dec.Token()
+		if tErr != nil {
+			return tErr
+		}
+		if d, ok := tok.(json.Delim); !ok || d != '[' {
+			return errors.New("unexpected DeFiLlama protocols JSON shape")
+		}
+		top := make([]DeFiProtocolEntry, 0, 16)
+		for dec.More() {
+			var pr llamaProtoRaw
+			if dErr := dec.Decode(&pr); dErr != nil {
+				break
+			}
+			if pr.TVL <= 0 || strings.EqualFold(pr.Category, "CEX") {
+				continue
+			}
+			c1, c7 := 0.0, 0.0
+			if pr.Change1d != nil {
+				c1 = *pr.Change1d
+			}
+			if pr.Change7d != nil {
+				c7 = *pr.Change7d
+			}
+			entry := DeFiProtocolEntry{
+				Name:        pr.Name,
+				Symbol:      pr.Symbol,
+				Category:    pr.Category,
+				Chain:       pr.Chain,
+				TVLUSD:      pr.TVL,
+				Change1dPct: c1,
+				Change7dPct: c7,
+			}
+			if len(top) < 12 || entry.TVLUSD > top[len(top)-1].TVLUSD {
+				top = append(top, entry)
+				sort.Slice(top, func(i, j int) bool { return top[i].TVLUSD > top[j].TVLUSD })
+				if len(top) > 12 {
+					top = top[:12]
+				}
+			}
+		}
+		protocols = top
+		return nil
+	})
 
-	var stablecoins []DeFiStablecoinEntry
+	stablecoins := []DeFiStablecoinEntry{}
 	var totalStable float64
 	if sRaw, sErr := c.get(ctx, "https://stablecoins.llama.fi/stablecoins?includePrices=false"); sErr == nil {
 		var resp struct {
@@ -516,15 +540,6 @@ func (c *upstreamClient) fetchDeFiLlamaIntel(ctx context.Context, nowSec int64) 
 				stablecoins = append(stablecoins, item.entry)
 			}
 		}
-	}
-
-	if len(protocols) == 0 {
-		protocols = fixtureDeFiLlamaIntel(nowSec).Protocols
-	}
-	if len(stablecoins) == 0 {
-		fb := fixtureDeFiLlamaIntel(nowSec)
-		stablecoins = fb.Stablecoins
-		totalStable = fb.TotalStableUSD
 	}
 
 	return DeFiLlamaIntelSnapshot{
@@ -627,8 +642,9 @@ func buildEconomicCalendarEvents(now time.Time, days int) []EconomicCalendarEven
 	return out
 }
 
-// GetEconomicCalendar returns scheduled high/medium impact macro catalysts for chart overlays and Task risk gates.
-func (s *Service) GetEconomicCalendar(_ context.Context, days int) (EconomicCalendarSnapshot, error) {
+// GetEconomicCalendar returns scheduled macro catalysts from ForexFactory's public weekly feed
+// (or explicit fixture catalysts in FixtureMode) for chart overlays and Task risk gates.
+func (s *Service) GetEconomicCalendar(ctx context.Context, days int) (EconomicCalendarSnapshot, error) {
 	if days <= 0 {
 		days = 14
 	}
@@ -636,23 +652,200 @@ func (s *Service) GetEconomicCalendar(_ context.Context, days int) (EconomicCale
 		days = 30
 	}
 	now := s.now().UTC()
-	events := buildEconomicCalendarEvents(now, days)
-	return EconomicCalendarSnapshot{
-		Events:    events,
-		Days:      days,
-		Source:    "macro-calendar",
-		UpdatedAt: now.Unix(),
-	}, nil
+	if s.fixtureMode {
+		return EconomicCalendarSnapshot{
+			Events:    buildEconomicCalendarEvents(now, days),
+			Days:      days,
+			Source:    "fixture",
+			Fixture:   true,
+			UpdatedAt: now.Unix(),
+		}, nil
+	}
+	cacheKey := fmt.Sprintf("cal:%d", days)
+	if hit, ok := s.calendarCache.get(cacheKey); ok {
+		return hit, nil
+	}
+	res, err := s.flight.Do(cacheKey, func() (any, error) {
+		if hit, ok := s.calendarCache.get(cacheKey); ok {
+			return hit, nil
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		curNow := s.now().UTC()
+		events, fErr := s.client.fetchForexFactoryCalendar(fetchCtx, curNow, days)
+		if fErr != nil {
+			emptySnap := EconomicCalendarSnapshot{
+				Events:    []EconomicCalendarEvent{},
+				Days:      days,
+				Source:    "calendar-unavailable",
+				Fixture:   false,
+				UpdatedAt: curNow.Unix(),
+			}
+			s.calendarCache.set(cacheKey, emptySnap, 60*time.Second)
+			return emptySnap, nil
+		}
+		snap := EconomicCalendarSnapshot{
+			Events:    events,
+			Days:      days,
+			Source:    "forexfactory-public",
+			Fixture:   false,
+			UpdatedAt: curNow.Unix(),
+		}
+		s.calendarCache.set(cacheKey, snap, 15*time.Minute)
+		return snap, nil
+	})
+	if err != nil {
+		return EconomicCalendarSnapshot{}, err
+	}
+	snap, _ := res.(EconomicCalendarSnapshot)
+	return snap, nil
 }
 
-// ActiveMacroBlackout returns true and the matching high-impact event if now lies within +/- windowMin minutes.
-func ActiveMacroBlackout(now time.Time, windowMin int) (bool, EconomicCalendarEvent) {
+type forexFactoryEvent struct {
+	Title    string `json:"title"`
+	Country  string `json:"country"`
+	Date     string `json:"date"`
+	Impact   string `json:"impact"`
+	Forecast string `json:"forecast"`
+	Previous string `json:"previous"`
+}
+
+func (c *upstreamClient) fetchForexFactoryCalendar(ctx context.Context, now time.Time, days int) ([]EconomicCalendarEvent, error) {
+	urls := []string{"https://nfs.faireconomy.media/ff_calendar_thisweek.json"}
+	if days > 7 {
+		urls = append(urls, "https://nfs.faireconomy.media/ff_calendar_nextweek.json")
+	}
+	var rawAll []forexFactoryEvent
+	var fetchErr error
+	for idx, u := range urls {
+		raw, err := c.get(ctx, u)
+		if err != nil {
+			if idx == 0 {
+				fetchErr = err
+				break
+			}
+			continue
+		}
+		var rows []forexFactoryEvent
+		if uErr := json.Unmarshal(raw, &rows); uErr != nil {
+			if idx == 0 {
+				fetchErr = uErr
+				break
+			}
+			continue
+		}
+		rawAll = append(rawAll, rows...)
+	}
+	if fetchErr != nil {
+		return nil, fetchErr
+	}
+	nowSec := now.UTC().Unix()
+	maxHorizonSec := int64(days) * 86400
+	seen := make(map[string]bool, len(rawAll))
+	out := make([]EconomicCalendarEvent, 0, len(rawAll))
+	for _, r := range rawAll {
+		imp := strings.ToLower(strings.TrimSpace(r.Impact))
+		if imp != "high" && imp != "medium" {
+			continue
+		}
+		ts, ok := parseCalendarTimestamp(r.Date)
+		if !ok {
+			continue
+		}
+		delta := ts.Unix() - nowSec
+		if delta < -2*86400 || delta > maxHorizonSec {
+			continue
+		}
+		title := strings.TrimSpace(r.Title)
+		country := strings.TrimSpace(r.Country)
+		if title == "" {
+			continue
+		}
+		short, cat := classifyMacroEvent(title)
+		id := fmt.Sprintf("ff-%s-%s-%d", strings.ToLower(country), strings.ToLower(short), ts.Unix())
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, EconomicCalendarEvent{
+			ID:         id,
+			Time:       ts.Unix(),
+			ShortLabel: short,
+			Title:      title,
+			Country:    country,
+			Category:   cat,
+			Impact:     imp,
+			Forecast:   strings.TrimSpace(r.Forecast),
+			Previous:   strings.TrimSpace(r.Previous),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	return out, nil
+}
+
+func parseCalendarTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05-07:00", "2006-01-02T15:04:05Z07:00"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func classifyMacroEvent(title string) (shortLabel, category string) {
+	up := strings.ToUpper(title)
+	switch {
+	case strings.Contains(up, "CPI") || strings.Contains(up, "CONSUMER PRICE"):
+		return "CPI", "Inflation"
+	case strings.Contains(up, "PPI") || strings.Contains(up, "PRODUCER PRICE"):
+		return "PPI", "Inflation"
+	case strings.Contains(up, "PCE"):
+		return "PCE", "Inflation"
+	case strings.Contains(up, "FOMC") || strings.Contains(up, "FEDERAL FUNDS"):
+		return "FOMC", "Central Bank"
+	case strings.Contains(up, "ECB"):
+		return "ECB", "Central Bank"
+	case strings.Contains(up, "BOJ"):
+		return "BOJ", "Central Bank"
+	case strings.Contains(up, "BOE") || strings.Contains(up, "BANK OF ENGLAND"):
+		return "BOE", "Central Bank"
+	case strings.Contains(up, "NON-FARM") || strings.Contains(up, "NONFARM") || strings.Contains(up, "NFP"):
+		return "NFP", "Labor"
+	case strings.Contains(up, "UNEMPLOYMENT") || strings.Contains(up, "JOBLESS CLAIMS"):
+		return "Claims", "Labor"
+	case strings.Contains(up, "GDP"):
+		return "GDP", "Growth"
+	case strings.Contains(up, "RETAIL SALES"):
+		return "Retail", "Growth"
+	case strings.Contains(up, "PMI") || strings.Contains(up, "ISM"):
+		return "PMI", "Growth"
+	case strings.Contains(up, "RATE") || strings.Contains(up, "MONETARY POLICY"):
+		return "Rates", "Central Bank"
+	default:
+		fields := strings.Fields(title)
+		if len(fields) > 0 {
+			lbl := fields[0]
+			if len(lbl) > 8 {
+				lbl = lbl[:8]
+			}
+			return lbl, "Macro"
+		}
+		return "Macro", "Macro"
+	}
+}
+
+// ActiveMacroBlackoutFromEvents returns true and the matching high-impact event if now lies within +/- windowMin minutes.
+func ActiveMacroBlackoutFromEvents(now time.Time, events []EconomicCalendarEvent, windowMin int) (bool, EconomicCalendarEvent) {
 	if windowMin <= 0 {
 		return false, EconomicCalendarEvent{}
 	}
 	winSec := int64(windowMin) * 60
 	nowSec := now.UTC().Unix()
-	for _, ev := range buildEconomicCalendarEvents(now.UTC(), 14) {
+	for _, ev := range events {
 		if !strings.EqualFold(ev.Impact, "high") {
 			continue
 		}
@@ -664,6 +857,24 @@ func ActiveMacroBlackout(now time.Time, windowMin int) (bool, EconomicCalendarEv
 			return true, ev
 		}
 	}
+	return false, EconomicCalendarEvent{}
+}
+
+// ActiveMacroBlackout checks real cached/live calendar catalysts for high-impact macro windows.
+func (s *Service) ActiveMacroBlackout(ctx context.Context, windowMin int) (bool, EconomicCalendarEvent) {
+	if s == nil || windowMin <= 0 {
+		return false, EconomicCalendarEvent{}
+	}
+	snap, err := s.GetEconomicCalendar(ctx, 7)
+	if err != nil || len(snap.Events) == 0 {
+		return false, EconomicCalendarEvent{}
+	}
+	return ActiveMacroBlackoutFromEvents(s.now().UTC(), snap.Events, windowMin)
+}
+
+// ActiveMacroBlackout (static package helper) fails closed without static fake CPI events.
+// Callers must use (*Service).ActiveMacroBlackout(ctx, windowMin).
+func ActiveMacroBlackout(_ time.Time, _ int) (bool, EconomicCalendarEvent) {
 	return false, EconomicCalendarEvent{}
 }
 
@@ -761,10 +972,31 @@ func (s *Service) GetScreenerHeatmap(ctx context.Context) (ScreenerHeatmapSnapsh
 		}
 	}
 	instruments, _ := s.ListInstruments(ctx, VenueHyperliquid)
-	bySym := make(map[string]Instrument, len(instruments))
+	bySym := make(map[string]Instrument, len(instruments)*2)
 	for _, inst := range instruments {
-		if !inst.IsSpot {
-			bySym[strings.ToUpper(inst.Base)] = inst
+		if inst.IsSpot {
+			continue
+		}
+		baseUp := strings.ToUpper(strings.TrimSpace(inst.Base))
+		symUp := strings.ToUpper(strings.TrimSpace(inst.Symbol))
+		if baseUp != "" {
+			if prev, exists := bySym[baseUp]; !exists || inst.Volume24hUSD > prev.Volume24hUSD {
+				bySym[baseUp] = inst
+			}
+			if strings.HasPrefix(baseUp, "K") && len(baseUp) > 1 {
+				alias := baseUp[1:] // kPEPE -> PEPE, kBONK -> BONK
+				if _, exists := bySym[alias]; !exists {
+					bySym[alias] = inst
+				}
+			}
+		}
+		if symUp != "" {
+			if idx := strings.LastIndex(symUp, ":"); idx >= 0 && idx+1 < len(symUp) {
+				sub := symUp[idx+1:] // xyz:NVDA -> NVDA
+				if _, exists := bySym[sub]; !exists {
+					bySym[sub] = inst
+				}
+			}
 		}
 	}
 	sectorSpecs := []struct {
@@ -797,38 +1029,54 @@ func (s *Service) GetScreenerHeatmap(ctx context.Context) (ScreenerHeatmapSnapsh
 	sectorMap := make(map[string]*ScreenerSectorSummary)
 	sectorOrder := []string{}
 	for _, spec := range sectorSpecs {
-		px := spec.FallbackPx
-		chg := spec.FallbackChg
-		vol := spec.FallbackVol
-		chartSym := spec.ChartSym
-		if inst, ok := bySym[spec.Symbol]; ok && inst.MarkPrice > 0 {
-			px = inst.MarkPrice
-			chg = inst.Change24hPct
-			if inst.Volume24hUSD > 0 {
-				vol = inst.Volume24hUSD
+		inst, hasLive := bySym[spec.Symbol]
+		if hasLive && inst.MarkPrice > 0 {
+			px := inst.MarkPrice
+			chg := inst.Change24hPct
+			vol := inst.Volume24hUSD
+			chartSym := inst.Symbol
+			assets = append(assets, ScreenerAsset{
+				Symbol:       spec.Symbol,
+				Name:         spec.Name,
+				Sector:       spec.Sector,
+				Price:        px,
+				Change24hPct: chg,
+				VolumeUSD:    vol,
+				Weight:       spec.Weight,
+				Venue:        VenueHyperliquid,
+				ChartSymbol:  chartSym,
+			})
+			agg, exists := sectorMap[spec.Sector]
+			if !exists {
+				agg = &ScreenerSectorSummary{Sector: spec.Sector}
+				sectorMap[spec.Sector] = agg
+				sectorOrder = append(sectorOrder, spec.Sector)
 			}
-			chartSym = inst.Symbol
+			agg.AvgChangePct += chg
+			agg.VolumeUSD += vol
+			agg.Count++
+		} else if s.fixtureMode {
+			assets = append(assets, ScreenerAsset{
+				Symbol:       spec.Symbol,
+				Name:         spec.Name,
+				Sector:       spec.Sector,
+				Price:        spec.FallbackPx,
+				Change24hPct: spec.FallbackChg,
+				VolumeUSD:    spec.FallbackVol,
+				Weight:       spec.Weight,
+				Venue:        spec.Venue,
+				ChartSymbol:  spec.ChartSym,
+			})
+			agg, exists := sectorMap[spec.Sector]
+			if !exists {
+				agg = &ScreenerSectorSummary{Sector: spec.Sector}
+				sectorMap[spec.Sector] = agg
+				sectorOrder = append(sectorOrder, spec.Sector)
+			}
+			agg.AvgChangePct += spec.FallbackChg
+			agg.VolumeUSD += spec.FallbackVol
+			agg.Count++
 		}
-		assets = append(assets, ScreenerAsset{
-			Symbol:       spec.Symbol,
-			Name:         spec.Name,
-			Sector:       spec.Sector,
-			Price:        px,
-			Change24hPct: chg,
-			VolumeUSD:    vol,
-			Weight:       spec.Weight,
-			Venue:        spec.Venue,
-			ChartSymbol:  chartSym,
-		})
-		agg, exists := sectorMap[spec.Sector]
-		if !exists {
-			agg = &ScreenerSectorSummary{Sector: spec.Sector}
-			sectorMap[spec.Sector] = agg
-			sectorOrder = append(sectorOrder, spec.Sector)
-		}
-		agg.AvgChangePct += chg
-		agg.VolumeUSD += vol
-		agg.Count++
 	}
 	sectors := make([]ScreenerSectorSummary, 0, len(sectorOrder))
 	for _, secName := range sectorOrder {
@@ -838,9 +1086,11 @@ func (s *Service) GetScreenerHeatmap(ctx context.Context) (ScreenerHeatmapSnapsh
 		}
 		sectors = append(sectors, *agg)
 	}
-	source := "screener-hybrid"
+	source := "hyperliquid-screener"
 	if s.fixtureMode {
 		source = "fixture"
+	} else if len(assets) == 0 {
+		source = "screener-unavailable"
 	}
 	snap := ScreenerHeatmapSnapshot{
 		Sectors:   sectors,
@@ -1071,25 +1321,56 @@ func (s *Service) GetSeasonality(ctx context.Context, venue, symbol string) (Sea
 
 	monthLabels := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
 	var monthsAcc [12]acc
-	// Compound daily returns into monthly samples when daily history exists; fallback to hourly returns per calendar month.
+	// Compute true calendar-month compounded returns per distinct (year, month) span
+	// instead of averaging single daily bar returns as monthly samples.
 	dailyCandles := dailySeries.Candles
 	if len(dailyCandles) == 0 {
 		dailyCandles = hourlySeries.Candles
 	}
+	type ymSpan struct {
+		month     int
+		firstTime int64
+		firstOpen float64
+		lastTime  int64
+		lastClose float64
+	}
+	spans := make(map[int]*ymSpan)
 	for _, c := range dailyCandles {
-		if c.Open <= 0 {
+		if c.Open <= 0 || c.Close <= 0 {
 			continue
 		}
-		mIdx := int(time.Unix(c.Time, 0).UTC().Month()) - 1
-		if mIdx < 0 || mIdx >= 12 {
+		ts := time.Unix(c.Time, 0).UTC()
+		ymKey := ts.Year()*100 + int(ts.Month())
+		sp, exists := spans[ymKey]
+		if !exists {
+			spans[ymKey] = &ymSpan{
+				month:     int(ts.Month()) - 1,
+				firstTime: c.Time,
+				firstOpen: c.Open,
+				lastTime:  c.Time,
+				lastClose: c.Close,
+			}
 			continue
 		}
-		retPct := ((c.Close - c.Open) / c.Open) * 100.0
-		monthsAcc[mIdx].sumRet += retPct
+		if c.Time < sp.firstTime {
+			sp.firstTime = c.Time
+			sp.firstOpen = c.Open
+		}
+		if c.Time >= sp.lastTime {
+			sp.lastTime = c.Time
+			sp.lastClose = c.Close
+		}
+	}
+	for _, sp := range spans {
+		if sp.month < 0 || sp.month >= 12 || sp.firstOpen <= 0 {
+			continue
+		}
+		retPct := ((sp.lastClose - sp.firstOpen) / sp.firstOpen) * 100.0
+		monthsAcc[sp.month].sumRet += retPct
 		if retPct > 0 {
-			monthsAcc[mIdx].wins++
+			monthsAcc[sp.month].wins++
 		}
-		monthsAcc[mIdx].count++
+		monthsAcc[sp.month].count++
 	}
 	monthly := make([]SeasonalityMonthCell, 12)
 	for i := 0; i < 12; i++ {

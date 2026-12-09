@@ -23,6 +23,9 @@ const (
 	DefaultPlatformFeePct = 15
 	MinPlatformFeePct     = 10
 	MaxPlatformFeePct     = 20
+
+	TrustTierBuiltin    = "builtin"
+	TrustTierSelfSigned = "self_signed"
 )
 
 var (
@@ -56,6 +59,7 @@ type Package struct {
 	PriceMonthlyFCOD float64         `json:"priceMonthlyFcod,omitempty"`
 	PlatformFeePct   int             `json:"platformFeePct,omitempty"`
 	Verified4Gate    bool            `json:"verified4Gate,omitempty"`
+	TrustTier        string          `json:"trustTier,omitempty"`
 	Payload          string          `json:"payload"`
 	PayloadSHA256    string          `json:"payloadSha256"`
 	SignatureHex     string          `json:"signatureHex"`

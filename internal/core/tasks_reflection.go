@@ -397,17 +397,29 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				lp, _ := graphContext["lastPrice"].(float64)
 				lower := configFloat(node.Config, "lowerPrice", 0)
 				upper := configFloat(node.Config, "upperPrice", 0)
+				if lower <= 0 || upper <= lower || lp <= 0 {
+					if resolvedPx, rErr := s.resolveWorkflowRefPrice(ctx,
+						nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid")),
+						nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")),
+						nonEmpty(configString(node.Config, "interval"), "15m"),
+						graphContext,
+					); rErr == nil && resolvedPx > 0 {
+						lp = resolvedPx
+					}
+				}
 				if lower <= 0 && lp > 0 {
 					lower = lp * 0.95
 				}
 				if upper <= lower && lp > 0 {
 					upper = lp * 1.05
 				}
-				if lower <= 0 {
-					lower = 100
-				}
-				if upper <= lower {
-					upper = lower * 1.10
+				if lower <= 0 || upper <= lower {
+					errMsg := "missing reference price or valid lower/upper bounds for grid_ladder; add a market_candle node or verify market feed"
+					trace.Status = "failed"
+					trace.Summary = errMsg
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "grid_ladder_failed"
+					return finalOut, errors.New(errMsg)
 				}
 				levels := int(math.Round(configFloat(node.Config, "levels", 6)))
 				if levels < 2 {
@@ -499,9 +511,14 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				}
 				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-				refPrice, _ := graphContext["lastPrice"].(float64)
-				if refPrice <= 0 {
-					refPrice = 100
+				iv := nonEmpty(configString(node.Config, "interval"), "15m")
+				refPrice, pxErr := s.resolveWorkflowRefPrice(ctx, venue, sym, iv, graphContext)
+				if pxErr != nil {
+					trace.Status = "failed"
+					trace.Summary = pxErr.Error()
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "dca_order_failed"
+					return finalOut, pxErr
 				}
 				totalUSD := amtUSD * float64(maxOrders)
 				qty := totalUSD / refPrice
@@ -518,7 +535,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
 					Venue:           venue,
 					Symbol:          sym,
-					Interval:        nonEmpty(configString(node.Config, "interval"), "15m"),
+					Interval:        iv,
 					Strategy:        trade.StrategyDCA,
 					Side:            trade.SideBuy,
 					Quantity:        qty,
@@ -576,9 +593,14 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				}
 				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-				refPrice, _ := graphContext["lastPrice"].(float64)
-				if refPrice <= 0 {
-					refPrice = 100
+				iv := nonEmpty(configString(node.Config, "interval"), "15m")
+				refPrice, pxErr := s.resolveWorkflowRefPrice(ctx, venue, sym, iv, graphContext)
+				if pxErr != nil {
+					trace.Status = "failed"
+					trace.Summary = pxErr.Error()
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "twap_order_failed"
+					return finalOut, pxErr
 				}
 				qty := totalUSD / refPrice
 				sliceCadenceSec := max(30, (durationMin*60)/slices)
@@ -593,7 +615,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
 					Venue:           venue,
 					Symbol:          sym,
-					Interval:        nonEmpty(configString(node.Config, "interval"), "15m"),
+					Interval:        iv,
 					Strategy:        trade.StrategyTWAP,
 					Side:            side,
 					Quantity:        qty,
@@ -649,18 +671,24 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					}
 					venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 					sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-					refPrice, _ := graphContext["lastPrice"].(float64)
-					if entryOv := configFloat(node.Config, "entryPrice", 0); entryOv > 0 {
-						refPrice = entryOv
-					}
+					iv := nonEmpty(configString(node.Config, "interval"), "15m")
+					refPrice := configFloat(node.Config, "entryPrice", 0)
 					if refPrice <= 0 {
-						refPrice = 100
+						var pxErr error
+						refPrice, pxErr = s.resolveWorkflowRefPrice(ctx, venue, sym, iv, graphContext)
+						if pxErr != nil {
+							trace.Status = "failed"
+							trace.Summary = pxErr.Error()
+							finalOut.Status = "failed"
+							finalOut.ActionTaken = "trade_order_failed"
+							return finalOut, pxErr
+						}
 					}
 					qty := notionalUSD / refPrice
 					req := trade.OrderRequest{
 						Venue:    venue,
 						Symbol:   sym,
-						Interval: nonEmpty(configString(node.Config, "interval"), "15m"),
+						Interval: iv,
 						Strategy: orderType,
 						Side:     side,
 						Quantity: qty,
@@ -1414,4 +1442,23 @@ func toolTasksLessons(ctx context.Context, s *Store, _ string, rawArgs json.RawM
 		return nil, err
 	}
 	return map[string]any{"taskId": id, "lessons": lessons}, nil
+}
+
+func (s *Store) resolveWorkflowRefPrice(ctx context.Context, venue, sym, interval string, graphContext map[string]any) (float64, error) {
+	if lp, ok := graphContext["lastPrice"].(float64); ok && lp > 0 && !math.IsNaN(lp) && !math.IsInf(lp, 0) {
+		return lp, nil
+	}
+	if md, err := s.marketDataService(); err == nil && md != nil {
+		iv := nonEmpty(interval, "15m")
+		if cs, cErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 2); cErr == nil && len(cs.Candles) > 0 {
+			last := cs.Candles[len(cs.Candles)-1]
+			if last.Close > 0 && !math.IsNaN(last.Close) && !math.IsInf(last.Close, 0) {
+				if graphContext != nil {
+					graphContext["lastPrice"] = last.Close
+				}
+				return last.Close, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("missing reference price for %s %s; add a market_candle node or verify market feed", venue, sym)
 }

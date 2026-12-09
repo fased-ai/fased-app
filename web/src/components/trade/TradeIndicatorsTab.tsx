@@ -625,7 +625,9 @@ export function TradeIndicatorsTab({
                   <div className="trd-row-meta">
                     <span className="trade-source-pill">
                       <ShieldCheck size={11} aria-hidden="true" />
-                      {t("Verified")}
+                      {pkg.trustTier === "builtin"
+                        ? t("Built-in")
+                        : t("Self-signed")}
                     </span>
                     <button
                       type="button"

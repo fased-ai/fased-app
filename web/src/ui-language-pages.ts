@@ -4983,7 +4983,14 @@ export const pageCopy = {
     "서명된 Hub 패키지가 아직 없습니다.",
   ],
   Ed25519: ["Ed25519", "Ed25519", "Ed25519", "Ed25519"],
+  "Self-signed": ["Самоподписанный", "Autofirmado", "自签名", "자체 서명"],
   "4-Gate": ["4-Gate", "4-Gate", "4-Gate", "4-Gate"],
+  "4-Gate · Signed": [
+    "4-Gate · Подписано",
+    "4-Gate · Firmado",
+    "4-Gate · 已签名",
+    "4-Gate · 서명됨",
+  ],
   Reinstall: ["Переустановить", "Reinstalar", "重新安装", "재설치"],
   Install: ["Установить", "Instalar", "安装", "설치"],
   "Publish to Hub": [
