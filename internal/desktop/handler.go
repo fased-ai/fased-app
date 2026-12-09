@@ -558,6 +558,8 @@ func RequestBodyLimit(route string) int64 {
 	switch {
 	case route == "/api/v1/agents/v2/model-manifest":
 		return 640 * 1024
+	case route == "/api/v1/desk/journal/import":
+		return 1024 * 1024
 	case route == "/api/v1/market/ingest":
 		return 512 * 1024
 	case route == "/api/v1/wallets/watch/batch" || strings.HasPrefix(route, "/api/v1/agents/v2/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining"):
@@ -672,6 +674,13 @@ func allowed(method, route string) bool {
 			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/close"))
 		}
 		return false
+	}
+	if strings.HasPrefix(route, "/api/v1/desk/journal/") {
+		rel := strings.TrimPrefix(route, "/api/v1/desk/journal/")
+		if rel == "import" || rel == "sync" {
+			return method == http.MethodPost
+		}
+		return method == http.MethodPatch && validPathSegment(rel)
 	}
 	if strings.HasPrefix(route, "/api/v1/desk/lessons/") {
 		return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(route, "/api/v1/desk/lessons/"))
@@ -1442,7 +1451,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/desk/journal":
 		for key := range q {
-			if key != "symbol" && key != "outcome" && key != "limit" {
+			if key != "symbol" && key != "outcome" && key != "source" && key != "tag" && key != "limit" {
 				return false
 			}
 		}

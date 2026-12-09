@@ -376,32 +376,75 @@ type BenchEntry struct {
 
 // JournalEntry captures every desk decision, filled/closed trade, killed name, or shadow signal.
 type JournalEntry struct {
-	ID             string  `json:"id"`
-	CycleID        string  `json:"cycleId"`
-	TicketID       string  `json:"ticketId,omitempty"`
-	Seat           SeatID  `json:"seat"`
-	Venue          string  `json:"venue"`
-	Symbol         string  `json:"symbol"`
-	ScriptID       string  `json:"scriptId"`
-	Side           string  `json:"side"`
-	Mode           string  `json:"mode"`
-	Outcome        string  `json:"outcome"`
-	Score          float64 `json:"score"`
-	EntryPrice     float64 `json:"entryPrice"`
-	StopPrice      float64 `json:"stopPrice"`
-	TargetPrice    float64 `json:"targetPrice"`
-	ExitPrice      float64 `json:"exitPrice,omitempty"`
-	Quantity       float64 `json:"quantity"`
-	RiskUSD        float64 `json:"riskUsd"`
-	PnLUSD         float64 `json:"pnlUsd"`
-	PnLR           float64 `json:"pnlR"`
-	ExpectedAvgR   float64 `json:"expectedAvgR"`
-	RiskCheck      string  `json:"riskCheck"`
-	SkepticVerdict string  `json:"skepticVerdict"`
-	Reason         string  `json:"reason,omitempty"`
-	Lesson         string  `json:"lesson,omitempty"`
-	CreatedAt      int64   `json:"createdAt"`
-	UpdatedAt      int64   `json:"updatedAt"`
+	ID             string   `json:"id"`
+	CycleID        string   `json:"cycleId"`
+	TicketID       string   `json:"ticketId,omitempty"`
+	Seat           SeatID   `json:"seat"`
+	Source         string   `json:"source,omitempty"`
+	Venue          string   `json:"venue"`
+	Symbol         string   `json:"symbol"`
+	ScriptID       string   `json:"scriptId"`
+	Side           string   `json:"side"`
+	Mode           string   `json:"mode"`
+	Outcome        string   `json:"outcome"`
+	Score          float64  `json:"score"`
+	EntryPrice     float64  `json:"entryPrice"`
+	StopPrice      float64  `json:"stopPrice"`
+	TargetPrice    float64  `json:"targetPrice"`
+	ExitPrice      float64  `json:"exitPrice,omitempty"`
+	Quantity       float64  `json:"quantity"`
+	RiskUSD        float64  `json:"riskUsd"`
+	FeeUSD         float64  `json:"feeUsd,omitempty"`
+	PnLUSD         float64  `json:"pnlUsd"`
+	PnLR           float64  `json:"pnlR"`
+	ExpectedAvgR   float64  `json:"expectedAvgR"`
+	RiskCheck      string   `json:"riskCheck"`
+	SkepticVerdict string   `json:"skepticVerdict"`
+	SetupTag       string   `json:"setupTag,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	Notes          string   `json:"notes,omitempty"`
+	Lesson         string   `json:"lesson,omitempty"`
+	CreatedAt      int64    `json:"createdAt"`
+	UpdatedAt      int64    `json:"updatedAt"`
+}
+
+const (
+	OutcomeClosedWin  = "CLOSED_WIN"
+	OutcomeClosedLoss = "CLOSED_LOSS"
+	OutcomeClosedFlat = "CLOSED_FLAT"
+)
+
+// JournalFilter constrains Trade Journal ledger queries cleanly.
+type JournalFilter struct {
+	Symbol  string `json:"symbol,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Tag     string `json:"tag,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+// JournalAnnotateInput updates user setup classification, strategy tags, and review notes.
+type JournalAnnotateInput struct {
+	SetupTag string   `json:"setupTag,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Notes    string   `json:"notes,omitempty"`
+}
+
+// JournalImportInput submits Hyperliquid or generic broker CSV trade history into the unified ledger.
+type JournalImportInput struct {
+	CSV      string   `json:"csv"`
+	Venue    string   `json:"venue,omitempty"`
+	SetupTag string   `json:"setupTag,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+}
+
+// JournalImportResult summarizes rows imported or deduplicated from a CSV batch.
+type JournalImportResult struct {
+	Imported int            `json:"imported"`
+	Skipped  int            `json:"skipped"`
+	Warnings []string       `json:"warnings,omitempty"`
+	Entries  []JournalEntry `json:"entries"`
 }
 
 // LessonRecord persists a durable trading desk lesson read by every seat before acting.

@@ -4440,3 +4440,182 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* PR 4E: Tradervue-Grade Journal Analytics */
+.trd-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.trd-journal-notice {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 12px;
+}
+
+.trd-journal-svg {
+  width: 100%;
+  height: 176px;
+  display: block;
+}
+
+.trd-journal-chart-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.trd-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 4px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--wt-muted);
+}
+
+.trd-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.trd-cal-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  min-height: 40px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  cursor: pointer;
+}
+
+.trd-cal-cell:hover {
+  background: var(--wt-raised-2);
+}
+
+.trd-cal-cell.is-pos {
+  background: var(--wt-ok-bg);
+}
+
+.trd-cal-cell.is-neg {
+  background: var(--wt-danger-bg);
+}
+
+.trd-cal-cell.is-selected {
+  box-shadow: inset 0 0 0 1px var(--wt-text-2);
+}
+
+.trd-cal-day {
+  font-size: 10px;
+  color: var(--wt-muted);
+}
+
+.trd-cal-pnl {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.trd-attr-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.trd-attr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.trd-attr-table th,
+.trd-attr-table td {
+  padding: 7px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.trd-attr-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+}
+
+.trd-attr-table tbody tr {
+  cursor: pointer;
+}
+
+.trd-attr-table tbody tr:hover {
+  background: var(--wt-raised);
+}
+
+.trd-journal-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-journal-badges,
+.trd-journal-actions,
+.trd-tag-row,
+.trd-journal-edit-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.trd-badge-setup {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.trd-tag-chip {
+  padding: 2px 7px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.trd-journal-edit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.trd-journal-edit-foot {
+  justify-content: flex-end;
+}
+
+.spin {
+  animation: trdSpin 1s linear infinite;
+}
+
+@keyframes trdSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

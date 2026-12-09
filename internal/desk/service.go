@@ -1474,7 +1474,7 @@ func (s *Service) GetDecayReport(ctx context.Context) (DecayReport, error) {
 	if err != nil {
 		return DecayReport{}, err
 	}
-	journal, err := s.store.listJournal(ctx, "", "", 250)
+	journal, err := s.store.listJournal(ctx, JournalFilter{Limit: 250})
 	if err != nil {
 		return DecayReport{}, err
 	}
@@ -1575,7 +1575,12 @@ func (s *Service) ListPositions(ctx context.Context, status string, limit int) (
 
 // ListJournal returns Trade Journal records filtered by optional symbol & outcome.
 func (s *Service) ListJournal(ctx context.Context, symbol, outcome string, limit int) ([]JournalEntry, error) {
-	return s.store.listJournal(ctx, symbol, outcome, limit)
+	return s.store.listJournal(ctx, JournalFilter{Symbol: symbol, Outcome: outcome, Limit: limit})
+}
+
+// ListJournalFiltered returns Trade Journal records matching symbol, outcome, source, and tag filters.
+func (s *Service) ListJournalFiltered(ctx context.Context, filter JournalFilter) ([]JournalEntry, error) {
+	return s.store.listJournal(ctx, filter)
 }
 
 // ListLessons returns durable desk rules/lessons read before each cycle.

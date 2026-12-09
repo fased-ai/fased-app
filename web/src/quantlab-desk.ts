@@ -349,6 +349,7 @@ export type JournalEntry = {
   cycleId: string;
   ticketId?: string;
   seat: string;
+  source?: string;
   venue: string;
   symbol: string;
   scriptId: string;
@@ -362,15 +363,33 @@ export type JournalEntry = {
   exitPrice?: number;
   quantity: number;
   riskUsd: number;
+  feeUsd?: number;
   pnlUsd: number;
   pnlR: number;
   expectedAvgR: number;
   riskCheck: string;
   skepticVerdict: string;
+  setupTag?: string;
+  tags?: string[];
   reason?: string;
+  notes?: string;
   lesson?: string;
   createdAt: number;
   updatedAt: number;
+};
+
+export type JournalImportResponse = {
+  imported: number;
+  skipped: number;
+  warnings?: string[];
+  entries: JournalEntry[];
+};
+
+export type JournalSyncResponse = {
+  synced: number;
+  skipped: number;
+  total: number;
+  journal: JournalEntry[];
 };
 
 export type LessonRecord = {
@@ -753,15 +772,50 @@ export function closeDeskPosition(
 
 export function listDeskJournal(
   core: CoreRequestOnly,
-  params: { symbol?: string; outcome?: string; limit?: number } = {},
+  params: {
+    symbol?: string;
+    outcome?: string;
+    source?: string;
+    tag?: string;
+    limit?: number;
+  } = {},
 ) {
   const q = new URLSearchParams();
   if (params.symbol) q.set("symbol", params.symbol);
   if (params.outcome) q.set("outcome", params.outcome);
+  if (params.source) q.set("source", params.source);
+  if (params.tag) q.set("tag", params.tag);
   q.set("limit", String(params.limit ?? 50));
   return core.request<{ journal: JournalEntry[]; count: number }>(
     `desk/journal?${q.toString()}`,
   );
+}
+
+export function annotateDeskJournal(
+  core: CoreRequestOnly,
+  id: string,
+  payload: { setupTag?: string; tags?: string[]; notes?: string },
+) {
+  return core.request<JournalEntry>(
+    `desk/journal/${encodeURIComponent(id)}`,
+    "PATCH",
+    payload,
+  );
+}
+
+export function importDeskJournalCSV(
+  core: CoreRequestOnly,
+  payload: { csv: string; venue?: string; setupTag?: string; tags?: string[] },
+) {
+  return core.request<JournalImportResponse>(
+    "desk/journal/import",
+    "POST",
+    payload,
+  );
+}
+
+export function syncDeskJournal(core: CoreRequestOnly) {
+  return core.request<JournalSyncResponse>("desk/journal/sync", "POST");
 }
 
 export function listDeskLessons(core: CoreRequestOnly, limit = 50) {
