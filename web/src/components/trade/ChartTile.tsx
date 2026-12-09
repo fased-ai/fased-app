@@ -157,6 +157,7 @@ type TileMenu =
   | "style"
   | "layers"
   | "indicators"
+  | "strategies"
   | "overlays"
   | null;
 
@@ -231,6 +232,13 @@ export function ChartTile({
   onClearOverlays,
   onOpenIndicators,
   onOpenCopilotChat,
+  onOpenCopilot,
+  copilotOpenExternal = false,
+  drawingsLocked = false,
+  drawingsHidden = false,
+  onToggleDrawingsLocked,
+  onToggleDrawingsHidden,
+  onActiveDataChange,
   onOpenNewsEvent,
   onCreateTaskFromEvent,
   onOpenWorkflowGrid,
@@ -292,6 +300,19 @@ export function ChartTile({
   onClearOverlays?: () => void;
   onOpenIndicators?: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
+  onOpenCopilot?: () => void;
+  copilotOpenExternal?: boolean;
+  drawingsLocked?: boolean;
+  drawingsHidden?: boolean;
+  onToggleDrawingsLocked?: () => void;
+  onToggleDrawingsHidden?: () => void;
+  onActiveDataChange?: (data: {
+    tileId: string;
+    candles: Candle[];
+    signals: ScriptSignalMarker[];
+    livePositionSummary?: string;
+    replayActive: boolean;
+  }) => void;
   onOpenNewsEvent?: (eventId: string) => void;
   onCreateTaskFromEvent?: (ev: IntelEvent) => void;
   onOpenWorkflowGrid?: () => void;
@@ -372,6 +393,17 @@ export function ChartTile({
     createReplaySimState(accountEquityUsd),
   );
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [localDrawingsLocked, setLocalDrawingsLocked] = useState(false);
+  const [localDrawingsHidden, setLocalDrawingsHidden] = useState(false);
+  const effectiveDrawingsLocked = onToggleDrawingsLocked
+    ? drawingsLocked
+    : localDrawingsLocked;
+  const effectiveDrawingsHidden = onToggleDrawingsHidden
+    ? drawingsHidden
+    : localDrawingsHidden;
+  const effectiveCopilotOpen = onOpenCopilot
+    ? copilotOpenExternal
+    : copilotOpen;
   const [compareCandles, setCompareCandles] = useState<Candle[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<EconomicCalendarEvent[]>(
     [],
@@ -568,7 +600,61 @@ export function ChartTile({
     };
     return [...activeOrders, replayPreview];
   }, [activeOrders, replayActive, replaySim.position, tile.id]);
+  const tileLivePos = useMemo(() => {
+    if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
+    return (
+      venuePositions.find(
+        (p) =>
+          p.quantity > 0 &&
+          matchInstrumentSymbol(
+            "hyperliquid",
+            tile.symbol,
+            p.symbol,
+            tile.coinId,
+          ),
+      ) ?? null
+    );
+  }, [tile.coinId, tile.symbol, tile.venue, venuePositions]);
+
+  const tilePaperPos = useMemo(() => {
+    if (tileLivePos) return null;
+    return (
+      paperPositions.find(
+        (p) =>
+          p.status === "open" &&
+          p.quantity > 0 &&
+          p.venue.trim().toLowerCase() === tile.venue.trim().toLowerCase() &&
+          matchInstrumentSymbol(tile.venue, tile.symbol, p.symbol, tile.coinId),
+      ) ?? null
+    );
+  }, [paperPositions, tile.coinId, tile.symbol, tile.venue, tileLivePos]);
+
   const overlayCount = activeDrawings.length + activeOrders.length;
+  const onActiveDataChangeRef = useRef(onActiveDataChange);
+  onActiveDataChangeRef.current = onActiveDataChange;
+  useEffect(() => {
+    if (!active || !onActiveDataChangeRef.current) return;
+    const posSummary = tileLivePos
+      ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
+      : tilePaperPos
+        ? `${tilePaperPos.side.toUpperCase()} ${tilePaperPos.quantity} @ ${tilePaperPos.entryPrice}`
+        : undefined;
+    onActiveDataChangeRef.current({
+      tileId: tile.id,
+      candles: displayCandles,
+      signals: displayScript.signals,
+      livePositionSummary: posSummary,
+      replayActive,
+    });
+  }, [
+    active,
+    tile.id,
+    displayCandles,
+    displayScript.signals,
+    tileLivePos,
+    tilePaperPos,
+    replayActive,
+  ]);
   const selectedDrawing = useMemo(
     () =>
       selectedDrawingId
@@ -699,35 +785,6 @@ export function ChartTile({
       ),
     [hlInstruments, tile.symbol, tile.venue],
   );
-
-  const tileLivePos = useMemo(() => {
-    if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
-    return (
-      venuePositions.find(
-        (p) =>
-          p.quantity > 0 &&
-          matchInstrumentSymbol(
-            "hyperliquid",
-            tile.symbol,
-            p.symbol,
-            tile.coinId,
-          ),
-      ) ?? null
-    );
-  }, [tile.coinId, tile.symbol, tile.venue, venuePositions]);
-
-  const tilePaperPos = useMemo(() => {
-    if (tileLivePos) return null;
-    return (
-      paperPositions.find(
-        (p) =>
-          p.status === "open" &&
-          p.quantity > 0 &&
-          p.venue.trim().toLowerCase() === tile.venue.trim().toLowerCase() &&
-          matchInstrumentSymbol(tile.venue, tile.symbol, p.symbol, tile.coinId),
-      ) ?? null
-    );
-  }, [paperPositions, tile.coinId, tile.symbol, tile.venue, tileLivePos]);
 
   const formatTileAxisVal = (val: number) =>
     priceMode === "mcap" ? formatCompactMarketCap(val) : formatMarketPrice(val);
@@ -2267,26 +2324,38 @@ export function ChartTile({
                       <button
                         key={item.key}
                         type="button"
-                        className={item.active ? "is-selected" : ""}
+                        role="menuitemcheckbox"
+                        aria-checked={item.active}
+                        className={`trd-dd-item ${item.active ? "is-selected" : ""}`}
                         onClick={() => toggleOverlay(item.key)}
                       >
-                        {t(item.label)}
+                        <span className="trd-dd-check">
+                          {item.active ? "✓" : ""}
+                        </span>
+                        <span className="trd-dd-label">{t(item.label)}</span>
                       </button>
                     ))}
                     {onToggleEvents && (
                       <button
                         type="button"
-                        className={showEvents ? "is-selected" : ""}
+                        role="menuitemcheckbox"
+                        aria-checked={showEvents}
+                        className={`trd-dd-item ${showEvents ? "is-selected" : ""}`}
                         aria-pressed={showEvents}
                         data-testid={`chart-layers-events-${tile.id}`}
                         onClick={() => onToggleEvents()}
                       >
-                        {t("Events")}
+                        <span className="trd-dd-check">
+                          {showEvents ? "✓" : ""}
+                        </span>
+                        <span className="trd-dd-label">{t("Events")}</span>
                       </button>
                     )}
                     <button
                       type="button"
-                      className={showTaskOverlays ? "is-selected" : ""}
+                      role="menuitemcheckbox"
+                      aria-checked={showTaskOverlays}
+                      className={`trd-dd-item ${showTaskOverlays ? "is-selected" : ""}`}
                       aria-pressed={showTaskOverlays}
                       data-testid={`chart-layers-tasks-${tile.id}`}
                       onClick={() =>
@@ -2299,7 +2368,12 @@ export function ChartTile({
                         })
                       }
                     >
-                      {t("Task pins & grids")}
+                      <span className="trd-dd-check">
+                        {showTaskOverlays ? "✓" : ""}
+                      </span>
+                      <span className="trd-dd-label">
+                        {t("Task pins & grids")}
+                      </span>
                     </button>
                     {isReadOnlyVenue && crossVenueHlMatch && (
                       <button
@@ -2354,106 +2428,230 @@ export function ChartTile({
               </div>
             )}
 
-            {labScripts.length > 0 && (
-              <div className="trade-tile-menu-anchor">
-                <button
-                  type="button"
-                  className={`icon-button ${activeIndicators.length > 0 ? "is-selected" : ""}`}
-                  aria-label={t("Indicator script")}
-                  title={t("Indicator script")}
-                  data-script-id={
-                    tile.scriptId ??
-                    activeIndicators[activeIndicators.length - 1]?.scriptId ??
-                    ""
-                  }
-                  onClick={() =>
-                    setOpenMenu((m) =>
-                      m === "indicators" ? null : "indicators",
-                    )
-                  }
-                >
-                  <SlidersHorizontal size={14} aria-hidden="true" />
-                </button>
-                {openMenu === "indicators" && (
-                  <div className="trade-tile-popover is-list">
+            {labScripts.some((sc) => isIndicatorScript(sc)) &&
+              (() => {
+                const indScripts = labScripts.filter((sc) =>
+                  isIndicatorScript(sc),
+                );
+                const activeIndCount = activeIndicators.filter((i) =>
+                  indScripts.some((s) => s.id === i.scriptId),
+                ).length;
+                return (
+                  <div className="trade-tile-menu-anchor trd-dd-wrap">
                     <button
                       type="button"
-                      className={
-                        activeIndicators.length === 0 ? "is-selected" : ""
+                      className={`icon-button trd-dd-trigger ${openMenu === "indicators" ? "is-open" : ""} ${activeIndCount > 0 ? "is-selected has-active" : ""}`}
+                      data-testid={`chart-indicators-btn-${tile.id}`}
+                      aria-label={t("Indicators")}
+                      title={t("Indicators")}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenu === "indicators"}
+                      data-script-id={
+                        tile.scriptId ??
+                        activeIndicators[activeIndicators.length - 1]
+                          ?.scriptId ??
+                        ""
                       }
-                      onClick={() => {
-                        setTileIndicators([]);
-                        setOpenMenu(null);
-                      }}
+                      onClick={() =>
+                        setOpenMenu((m) =>
+                          m === "indicators" ? null : "indicators",
+                        )
+                      }
                     >
-                      {t("None")}
+                      <SlidersHorizontal size={14} aria-hidden="true" />
+                      {activeIndCount > 0 && (
+                        <em className="trd-dd-badge">{activeIndCount}</em>
+                      )}
                     </button>
-                    {labScripts.some((sc) => !isIndicatorScript(sc)) && (
-                      <span className="trade-menu-section-label">
-                        {t("Strategies")}
-                      </span>
-                    )}
-                    {labScripts
-                      .filter((sc) => !isIndicatorScript(sc))
-                      .map((sc) => {
-                        const checked = activeIndicators.some(
-                          (i) => i.scriptId === sc.id,
-                        );
-                        return (
-                          <button
-                            key={sc.id}
-                            type="button"
-                            className={checked ? "is-selected" : ""}
-                            onClick={() => {
-                              toggleTileIndicator(sc.id);
-                              setOpenMenu(null);
-                            }}
-                          >
-                            {sc.name}
-                          </button>
-                        );
-                      })}
-                    {labScripts.some((sc) => isIndicatorScript(sc)) && (
-                      <span className="trade-menu-section-label">
-                        {t("Indicators")}
-                      </span>
-                    )}
-                    {labScripts
-                      .filter((sc) => isIndicatorScript(sc))
-                      .map((sc) => {
-                        const checked = activeIndicators.some(
-                          (i) => i.scriptId === sc.id,
-                        );
-                        return (
-                          <button
-                            key={sc.id}
-                            type="button"
-                            className={checked ? "is-selected" : ""}
-                            onClick={() => {
-                              toggleTileIndicator(sc.id);
-                              setOpenMenu(null);
-                            }}
-                          >
-                            {sc.name}
-                          </button>
-                        );
-                      })}
-                    {onOpenIndicators && (
-                      <button
-                        type="button"
-                        className="trade-menu-footer-link"
-                        onClick={() => {
-                          setOpenMenu(null);
-                          onOpenIndicators();
-                        }}
+                    {openMenu === "indicators" && (
+                      <div
+                        className="trade-tile-popover trd-dd-menu"
+                        role="menu"
+                        data-testid={`chart-indicators-menu-${tile.id}`}
+                        aria-label={t("Indicators")}
                       >
-                        {t("Indicators")}
-                      </button>
+                        {indScripts.map((sc) => {
+                          const checked = activeIndicators.some(
+                            (i) => i.scriptId === sc.id,
+                          );
+                          return (
+                            <div className="trd-dd-row" key={sc.id}>
+                              <button
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={checked}
+                                className={`trd-dd-item ${checked ? "is-selected" : ""}`}
+                                data-testid={`ind-check-${sc.id}`}
+                                onClick={() => toggleTileIndicator(sc.id)}
+                              >
+                                <span className="trd-dd-check">
+                                  {checked ? "✓" : ""}
+                                </span>
+                                <span className="trd-dd-label">{sc.name}</span>
+                              </button>
+                              {onOpenIndicators && (
+                                <button
+                                  type="button"
+                                  className="icon-button trd-dd-gear"
+                                  aria-label={t("Edit")}
+                                  onClick={() => {
+                                    setOpenMenu(null);
+                                    onOpenIndicators();
+                                  }}
+                                >
+                                  <Settings size={11} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                        <div className="trd-dd-foot">
+                          {activeIndCount > 0 && (
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              onClick={() =>
+                                setTileIndicators(
+                                  activeIndicators.filter(
+                                    (i) =>
+                                      !indScripts.some(
+                                        (s) => s.id === i.scriptId,
+                                      ),
+                                  ),
+                                )
+                              }
+                            >
+                              {t("Clear")}
+                            </button>
+                          )}
+                          {onOpenIndicators && (
+                            <button
+                              type="button"
+                              className="trade-menu-footer-link"
+                              onClick={() => {
+                                setOpenMenu(null);
+                                onOpenIndicators();
+                              }}
+                            >
+                              {t("Library")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-            )}
+                );
+              })()}
+
+            {labScripts.some((sc) => !isIndicatorScript(sc)) &&
+              (() => {
+                const stratScripts = labScripts.filter(
+                  (sc) => !isIndicatorScript(sc),
+                );
+                const activeStratCount = activeIndicators.filter((i) =>
+                  stratScripts.some((s) => s.id === i.scriptId),
+                ).length;
+                return (
+                  <div className="trade-tile-menu-anchor trd-dd-wrap">
+                    <button
+                      type="button"
+                      className={`icon-button trd-dd-trigger ${openMenu === "strategies" ? "is-open" : ""} ${activeStratCount > 0 ? "is-selected has-active" : ""}`}
+                      data-testid={`chart-strategies-btn-${tile.id}`}
+                      data-script-id={tile.scriptId ?? ""}
+                      aria-label={t("Strategies")}
+                      title={t("Strategies")}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenu === "strategies"}
+                      onClick={() =>
+                        setOpenMenu((m) =>
+                          m === "strategies" ? null : "strategies",
+                        )
+                      }
+                    >
+                      <Zap size={14} aria-hidden="true" />
+                      {activeStratCount > 0 && (
+                        <em className="trd-dd-badge">{activeStratCount}</em>
+                      )}
+                    </button>
+                    {openMenu === "strategies" && (
+                      <div
+                        className="trade-tile-popover trd-dd-menu"
+                        role="menu"
+                        data-testid={`chart-strategies-menu-${tile.id}`}
+                        aria-label={t("Strategies")}
+                      >
+                        {stratScripts.map((sc) => {
+                          const checked = activeIndicators.some(
+                            (i) => i.scriptId === sc.id,
+                          );
+                          return (
+                            <div className="trd-dd-row" key={sc.id}>
+                              <button
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={checked}
+                                className={`trd-dd-item ${checked ? "is-selected" : ""}`}
+                                data-testid={`strat-check-${sc.id}`}
+                                onClick={() => toggleTileIndicator(sc.id)}
+                              >
+                                <span className="trd-dd-check">
+                                  {checked ? "✓" : ""}
+                                </span>
+                                <span className="trd-dd-label">{sc.name}</span>
+                              </button>
+                              {onOpenWorkflowGrid && (
+                                <button
+                                  type="button"
+                                  className="icon-button trd-dd-gear"
+                                  aria-label={t("Edit")}
+                                  onClick={() => {
+                                    setOpenMenu(null);
+                                    onOpenWorkflowGrid();
+                                  }}
+                                >
+                                  <Settings size={11} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                        <div className="trd-dd-foot">
+                          {activeStratCount > 0 && (
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              onClick={() =>
+                                setTileIndicators(
+                                  activeIndicators.filter(
+                                    (i) =>
+                                      !stratScripts.some(
+                                        (s) => s.id === i.scriptId,
+                                      ),
+                                  ),
+                                )
+                              }
+                            >
+                              {t("Clear")}
+                            </button>
+                          )}
+                          {onOpenWorkflowGrid && (
+                            <button
+                              type="button"
+                              className="trade-menu-footer-link"
+                              onClick={() => {
+                                setOpenMenu(null);
+                                onOpenWorkflowGrid();
+                              }}
+                            >
+                              {t("Strategies")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             {!isFootprint && (
               <>
@@ -2499,14 +2697,18 @@ export function ChartTile({
                 </button>
                 <button
                   type="button"
-                  className={`icon-button ${copilotOpen ? "is-selected" : ""}`}
+                  className={`icon-button ${effectiveCopilotOpen ? "is-selected" : ""}`}
                   data-testid={`chart-copilot-btn-${tile.id}`}
                   aria-label={t("AI Copilot")}
-                  aria-pressed={copilotOpen}
+                  aria-pressed={effectiveCopilotOpen}
                   title={t("AI Copilot")}
                   onClick={() => {
                     setOpenMenu(null);
-                    setCopilotOpen((v) => !v);
+                    if (onOpenCopilot) {
+                      onOpenCopilot();
+                    } else {
+                      setCopilotOpen((v) => !v);
+                    }
                   }}
                 >
                   <Sparkles size={14} aria-hidden="true" />
@@ -2972,20 +3174,34 @@ export function ChartTile({
         {!isFootprint && (!isMini || isExpanded) && (
           <ChartDrawingRail
             tileId={tile.id}
-            tool={tool}
+            tool={effectiveDrawingsLocked ? "none" : tool}
             magnet={magnet}
+            drawingsLocked={effectiveDrawingsLocked}
+            drawingsHidden={effectiveDrawingsHidden}
             overlayCount={overlayCount}
+            indicatorCount={activeIndicators.length}
             t={t}
             onSelectTool={(nextTool) => {
               setTool(nextTool);
               if (nextTool !== "measure") setMeasureReadout(null);
             }}
             onToggleMagnet={() => setMagnet((v) => !v)}
+            onToggleLock={() =>
+              onToggleDrawingsLocked
+                ? onToggleDrawingsLocked()
+                : setLocalDrawingsLocked((v) => !v)
+            }
+            onToggleHide={() =>
+              onToggleDrawingsHidden
+                ? onToggleDrawingsHidden()
+                : setLocalDrawingsHidden((v) => !v)
+            }
             onClearAll={() => {
               setSelectedDrawingId(null);
               if (onClearOverlays) onClearOverlays();
               else onChangeTile({ ...tile, drawings: [], paperOrders: [] });
             }}
+            onClearIndicators={() => setTileIndicators([])}
           />
         )}
 
@@ -3304,7 +3520,7 @@ export function ChartTile({
               })}
             </div>
           )}
-          {!isFootprint && copilotOpen && (
+          {!isFootprint && !onOpenCopilot && copilotOpen && (
             <ChartCopilotPanel
               tileId={tile.id}
               venue={tile.venue}
@@ -3507,13 +3723,13 @@ export function ChartTile({
               priceMode={priceMode}
               supply={seriesMeta?.supply ?? 0}
               candles={displayCandles}
-              tool={tool}
+              tool={effectiveDrawingsLocked ? "none" : tool}
               magnet={magnet}
               selectedDrawingId={selectedDrawingId}
               showCrossVenueOrders={
                 showCrossVenueOrders && Boolean(crossVenueHlMatch)
               }
-              drawings={activeDrawings}
+              drawings={effectiveDrawingsHidden ? [] : activeDrawings}
               paperOrders={displayOrders}
               scriptTimes={displayScript.times}
               scriptPlots={displayScript.plots}

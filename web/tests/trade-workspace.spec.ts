@@ -47,7 +47,13 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(
     page.getByRole("heading", { name: "Trade", exact: true, level: 1 }),
   ).toBeVisible();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(page.getByText("Paper", { exact: true }).first()).toBeVisible();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
 
   const grid = page.getByTestId("trade-chart-grid");
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
@@ -126,7 +132,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(page.getByTestId("chart-tile-tile-2")).toBeHidden();
   await expect(page.getByTestId("trade-bottom-dock")).toBeHidden();
   await tile1.getByTestId("chart-expand-btn-tile-1").click();
-  await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
+  if (!isMobile) {
+    await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
+  }
   await page.getByTestId("trade-ws-trigger").click();
   await wsPopover.getByRole("button", { name: "1×1", exact: true }).click();
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
@@ -165,11 +173,17 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "data-symbol",
     "kPEPE",
   );
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(page.getByTestId("trade-qty-unit-toggle")).toBeVisible();
   await page.getByTestId("trade-qty-unit-toggle").click();
   await expect(page.getByTestId("trade-qty-unit-toggle")).toContainText("USDC");
   await page.getByTestId("trade-qty-unit-toggle").click();
   await expect(page.getByTestId("trade-leverage-slider")).toBeVisible();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
   await tile1.getByTestId("chart-interval-btn-tile-1").click();
   await tile1
     .getByTestId("chart-intervals-menu-tile-1")
@@ -184,9 +198,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   const solPicker = page.getByTestId("market-picker-popover");
   await solPicker.getByRole("button", { name: "Solana", exact: true }).click();
   await solPicker
-    .locator(
-      'button[data-symbol="So11111111111111111111111111111111111111112"]',
-    )
+    .locator('[data-symbol="So11111111111111111111111111111111111111112"]')
     .click();
   await expect(
     tile1.getByRole("button", { name: "MCap", exact: true }),
@@ -257,6 +269,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   const rrBar = tile1.getByTestId("chart-rr-bar-tile-1");
   await expect(rrBar).toBeVisible();
   await rrBar.getByTestId("chart-rr-apply-tile-1").click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   const ticketCheck = page.getByTestId("trade-ticket-pane");
   await expect(
     ticketCheck.getByLabel("Entry price", { exact: true }),
@@ -267,6 +282,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(
     ticketCheck.getByLabel("Target price", { exact: true }),
   ).not.toHaveValue("");
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
 
   await tile1.getByTestId("draw-tool-alert_line-tile-1").click();
   await chartHost.click({ position: { x: 140, y: 125 } });
@@ -280,9 +298,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await tile1.getByTestId("chart-expand-btn-tile-1").click();
   await expect(page.getByTestId("trade-bottom-dock")).toBeHidden();
   await tile1.getByTestId("chart-expand-btn-tile-1").click();
-  await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
+  if (!isMobile) {
+    await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
+  }
 
-  // Bar Replay & AI Chart Copilot on tile-1.
+  // Bar Replay & AI Chart Copilot (Right Dock) on tile-1.
   await tile1.getByTestId("chart-replay-btn-tile-1").click();
   const replayBar = tile1.getByTestId("chart-replay-bar-tile-1");
   await expect(replayBar).toBeVisible();
@@ -296,7 +316,10 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(replayBar).toBeHidden();
 
   await tile1.getByTestId("chart-copilot-btn-tile-1").click();
-  const copilotPanel = tile1.getByTestId("chart-copilot-panel-tile-1");
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-panels").click();
+  }
+  const copilotPanel = page.getByTestId("chart-copilot-panel-tile-1");
   await expect(copilotPanel).toBeVisible();
   await expect(
     copilotPanel.getByTestId("chart-copilot-tools-tile-1"),
@@ -310,25 +333,39 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(copilotPanel).toContainText("RSI 14");
   await expect(copilotPanel).toContainText("ATR");
   await copilotPanel.getByTestId("chart-copilot-apply-tile-1").click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(
     ticketCheck.getByLabel("Entry price", { exact: true }),
   ).not.toHaveValue("");
+  await page.getByTestId("right-dock-tab-copilot").click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-panels").click();
+  }
+  await expect(copilotPanel).toBeVisible();
   await copilotPanel
     .getByRole("button", { name: "Close", exact: true })
     .click();
   await expect(copilotPanel).toBeHidden();
+  await page.getByTestId("right-dock-tab-trade").click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
 
-  // Select multi-indicator FasedScript overlays on tile-1, toggle canvas legend Eye/X, right-click menu & CSV upload modal.
-  await tile1
-    .getByRole("button", { name: "Indicator script", exact: true })
-    .click();
-  await tile1
-    .locator(".trade-tile-popover button")
+  // Select #mine-style multi-indicator Strategies checkbox popover on tile-1, toggle canvas legend Eye/X, right-click menu & CSV upload modal.
+  await tile1.getByTestId("chart-strategies-btn-tile-1").click();
+  const stratMenu = tile1.getByTestId("chart-strategies-menu-tile-1");
+  await stratMenu
+    .locator('[role="menuitemcheckbox"]')
     .filter({ hasText: /EMA/i })
     .first()
     .click();
   await expect(
-    tile1.getByRole("button", { name: "Indicator script", exact: true }),
+    tile1.getByTestId("chart-strategies-btn-tile-1"),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
   const legend = tile1.getByTestId("chart-indicator-legend-tile-1");
   await expect(legend).toBeVisible();
@@ -339,14 +376,12 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   );
   await legend.getByTestId("ind-toggle-ema-rsi-trend").click();
 
-  await tile1
-    .getByRole("button", { name: "Indicator script", exact: true })
-    .click();
-  await tile1
-    .locator(".trade-tile-popover button:not(.is-selected)")
-    .filter({ hasNotText: /^None$/i })
+  await tile1.getByTestId("chart-strategies-btn-tile-1").click();
+  await stratMenu
+    .locator('[role="menuitemcheckbox"][aria-checked="false"]')
     .first()
     .click();
+  await tile1.getByTestId("chart-strategies-btn-tile-1").click();
   await expect(legend.locator(".trd-ind-row")).toHaveCount(2);
   await legend.getByTestId("ind-remove-ema-rsi-trend").click();
   await expect(legend.locator(".trd-ind-row")).toHaveCount(1);
@@ -376,10 +411,14 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await uploadModal.getByTestId("upload-submit-btn").click();
   await expect(uploadModal).toBeHidden();
 
-  // Bottom dock tabs: Book & Tape (DOM -> Tape -> Footprint + 5x + Rec 24/7 -> Composite Spot/Perp -> Macro).
-  const bottomDock = page.getByTestId("trade-bottom-dock");
-  await bottomDock.getByRole("tab", { name: "Book & Tape" }).click();
-  const orderflow = bottomDock.getByRole("complementary", {
+  // Right dock strip -> Book & Flow (DOM -> Tape -> Footprint + 5x + Rec 24/7 -> Composite Spot/Perp -> Macro).
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-panels").click();
+  }
+  await page.getByTestId("right-dock-tab-orderflow").click();
+  const orderflowPanel = page.getByTestId("trade-right-panel-orderflow");
+  await expect(orderflowPanel).toBeVisible();
+  const orderflow = orderflowPanel.getByRole("complementary", {
     name: "Orderflow",
     exact: true,
   });
@@ -410,42 +449,57 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     orderflow.getByRole("tab", { name: "Macro", exact: true }),
   ).toBeVisible();
   await orderflow.getByRole("tab", { name: "Macro", exact: true }).click();
-  await expect(orderflow.getByTestId("market-intel-hub")).toBeVisible();
-  await expect(orderflow.getByTestId("intel-view-perps")).toBeVisible();
-  await orderflow.getByTestId("intel-subtab-calendar").click();
-  await expect(orderflow.getByTestId("intel-view-calendar")).toBeVisible();
-  await orderflow.getByTestId("intel-subtab-defi").click();
-  await expect(orderflow.getByTestId("intel-view-defi")).toBeVisible();
-  await orderflow.getByTestId("intel-subtab-screener").click();
-  await expect(orderflow.getByTestId("intel-view-screener")).toBeVisible();
-  await orderflow.getByTestId("intel-subtab-liqmap").click();
-  await expect(orderflow.getByTestId("intel-view-liqmap")).toBeVisible();
-  await orderflow.getByTestId("intel-subtab-seasonality").click();
-  await expect(orderflow.getByTestId("intel-view-seasonality")).toBeVisible();
-  await orderflow.getByTestId("intel-subtab-hl").click();
-  await expect(orderflow.getByTestId("intel-view-hl")).toBeVisible();
   await orderflow.getByTestId("intel-subtab-macro").click();
   await expect(orderflow).toContainText("CPIAUCSL");
+  await orderflow.getByRole("tab", { name: "DOM", exact: true }).click();
+  await page.getByTestId("right-dock-tab-intel").click();
+  const rightIntel = page.getByTestId("right-panel-intel");
+  await expect(rightIntel.getByTestId("market-intel-hub")).toBeVisible();
+  await expect(rightIntel.getByTestId("intel-view-perps")).toBeVisible();
+  await rightIntel.getByTestId("intel-subtab-calendar").click();
+  await expect(rightIntel.getByTestId("intel-view-calendar")).toBeVisible();
+  await rightIntel.getByTestId("intel-subtab-defi").click();
+  await expect(rightIntel.getByTestId("intel-view-defi")).toBeVisible();
+  await rightIntel.getByTestId("intel-subtab-screener").click();
+  await expect(rightIntel.getByTestId("intel-view-screener")).toBeVisible();
+  await rightIntel.getByTestId("intel-subtab-liqmap").click();
+  await expect(rightIntel.getByTestId("intel-view-liqmap")).toBeVisible();
+  await rightIntel.getByTestId("intel-subtab-seasonality").click();
+  await expect(rightIntel.getByTestId("intel-view-seasonality")).toBeVisible();
+  await rightIntel.getByTestId("intel-subtab-hl").click();
+  await expect(rightIntel.getByTestId("intel-view-hl")).toBeVisible();
+  await rightIntel.getByTestId("intel-subtab-macro").click();
+  await expect(rightIntel).toContainText("CPIAUCSL");
+  await page.getByTestId("right-dock-tab-trade").click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
 
   // ChartTile Orderflow Layers: Visible Volume Profile & OI & Funding sub-pane + 1-click Rec 24/7.
   await tile1.getByTestId("chart-layers-btn-tile-1").click();
   const layersMenu = tile1.getByTestId("chart-layers-menu-tile-1");
   await layersMenu
-    .getByRole("button", { name: "Visible Volume Profile", exact: true })
+    .getByRole("button", {
+      name: "Visible Volume Profile",
+      exact: true,
+    })
     .click();
   await layersMenu
-    .getByRole("button", { name: "OI & Funding", exact: true })
+    .getByRole("menuitemcheckbox", { name: "OI & Funding", exact: true })
     .click();
   await layersMenu
-    .getByRole("button", { name: "Economic calendar", exact: true })
+    .getByRole("menuitemcheckbox", { name: "Economic calendar", exact: true })
     .click();
   await layersMenu.getByTestId("chart-layers-tasks-tile-1").click();
   await layersMenu.getByTestId("chart-layers-tasks-tile-1").click();
   await layersMenu
-    .getByRole("button", { name: "Est. Liq Map", exact: true })
+    .getByRole("menuitemcheckbox", { name: "Est. Liq Map", exact: true })
     .click();
   await expect(tile1.getByTestId("chart-layers-events-tile-1")).toHaveAttribute(
-    "aria-pressed",
+    "aria-checked",
     "true",
   );
   await tile1.getByTestId("chart-layers-btn-tile-1").click();
@@ -472,8 +526,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await binancePicker
     .getByRole("button", { name: "Binance", exact: true })
     .click();
-  await binancePicker.locator('button[data-symbol="BTCUSDT"]').click();
+  await binancePicker.locator('[data-symbol="BTCUSDT"]').click();
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeVisible();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(page.getByTestId("trade-ref-collapsed-card")).toBeVisible();
   await expect(page.getByTestId("trade-exec-via-hl-btn")).toBeVisible();
   await page.getByTestId("trade-exec-via-hl-btn").click();
@@ -484,8 +541,14 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await page.getByTestId("trade-market-picker-btn").click();
   const refPicker = page.getByTestId("market-picker-popover");
   await refPicker.getByRole("button", { name: "FRED", exact: true }).click();
-  await refPicker.locator('button[data-symbol="DGS10"]').click();
+  await refPicker.locator('[data-symbol="DGS10"]').click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeVisible();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(page.getByTestId("trade-ref-collapsed-card")).toBeVisible();
   await expect(page.getByTestId("trade-exec-via-hl-btn")).toHaveCount(0);
   await expect(page.getByTestId("trade-readonly-badge")).toBeVisible();
@@ -495,6 +558,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .getByRole("button", { name: "Hyperliquid", exact: true })
     .click();
   await restoreHl.locator('[data-symbol="BTC"]').click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
   await expect(tile1.getByTestId("chart-readonly-pill-tile-1")).toBeHidden();
   await tile1.getByTestId("chart-record-toggle-tile-1").click();
   await expect(tile1.getByTestId("chart-record-toggle-tile-1")).toHaveAttribute(
@@ -507,7 +573,10 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "false",
   );
 
-  // Unified Execution Ticket (right panel): submit paper Bracket order and verify Orders tab.
+  // Unified Execution Ticket (right panel): submit paper Bracket order and verify Open Orders tab.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   const ticketPane = page.getByTestId("trade-ticket-pane");
   await expect(ticketPane).toBeVisible();
   await ticketPane.getByRole("button", { name: "Buy", exact: true }).click();
@@ -517,11 +586,15 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await ticketPane.getByLabel("Target price", { exact: true }).fill("115");
   await ticketPane.locator('button[type="submit"]').click();
 
-  await bottomDock.getByRole("tab", { name: /Orders/ }).click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-positions").click();
+  }
+  const bottomDock = page.getByTestId("trade-bottom-dock");
+  await bottomDock.getByTestId("dock-tab-orders").click();
   await expect(bottomDock).toContainText("Bracket");
 
   // Solana Swap v2 & Sovereign Local Triggers E2E: create a Trading wallet via API, reload #trade,
-  // select it, verify shared SolanaSwapComposer + arm a Local Sovereign Limit trigger -> Solana dock.
+  // select it, verify shared SolanaSwapComposer + arm a Local Sovereign Limit trigger -> Triggers dock.
   const createdWalletId = await page.evaluate(async () => {
     const token = sessionStorage.getItem("fased.core.session.v1") || "";
     const csrfRes = await fetch("/api/v1/auth/state", {
@@ -547,6 +620,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   expect(createdWalletId).toBeTruthy();
 
   await page.reload();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   const ticketAfter = page.getByTestId("trade-ticket-pane");
   await ticketAfter
     .getByRole("button", { name: "Account", exact: true })
@@ -561,10 +637,16 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await ticketAfter
     .getByRole("button", { name: "Arm limit order", exact: true })
     .click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-positions").click();
+  }
   const dockAfter = page.getByTestId("trade-bottom-dock");
-  await dockAfter.getByRole("tab", { name: /Solana/ }).click();
-  await expect(page.getByTestId("trade-solana-dock")).toContainText("LIMIT");
+  await dockAfter.getByTestId("dock-tab-triggers").click();
+  await expect(dockAfter).toContainText("LIMIT");
   // Switch back to Paper so subsequent watchlist & theme assertions remain unchanged.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await ticketAfter
     .getByRole("button", { name: "Account", exact: true })
     .click();
@@ -585,9 +667,20 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     page.getByRole("button", { name: "Emergency stop", exact: true }),
   ).toBeVisible();
 
-  // Persistent Watchlist modal add inside bottom dock (only Hyperliquid / Solana active; CEX & Lighter hidden) -> reload -> click picks symbol into active tile.
-  await dockAfter.getByRole("tab", { name: "Watchlist", exact: true }).click();
-  const watchlist = dockAfter.getByRole("complementary", {
+  // Persistent Watchlist modal add inside Right Dock (+ Indices & Macro collapsible) -> reload -> click picks symbol into active tile.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-panels").click();
+  }
+  const watchlistPanel = page.getByTestId("trade-right-panel-watchlist");
+  await expect(page.getByTestId("right-dock-tab-watchlist")).toBeVisible();
+  if (!(await watchlistPanel.isVisible())) {
+    await page.getByTestId("right-dock-tab-watchlist").click();
+  }
+  await expect(watchlistPanel).toBeVisible();
+  await expect(
+    watchlistPanel.getByTestId("watchlist-indices-list"),
+  ).toBeVisible();
+  const watchlist = watchlistPanel.getByRole("complementary", {
     name: "Watchlist",
     exact: true,
   });
@@ -644,17 +737,24 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(watchlist).toContainText("DOGE");
 
   await page.reload();
-  await page
-    .getByTestId("trade-bottom-dock")
-    .getByRole("tab", { name: "Watchlist", exact: true })
-    .click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-panels").click();
+  }
+  await expect(page.getByTestId("right-dock-tab-watchlist")).toBeVisible();
+  const reloadedWatchlistPanel = page.getByTestId(
+    "trade-right-panel-watchlist",
+  );
+  if (!(await reloadedWatchlistPanel.isVisible())) {
+    await page.getByTestId("right-dock-tab-watchlist").click();
+  }
   await expect(
-    page
-      .getByTestId("trade-bottom-dock")
-      .getByRole("complementary", { name: "Watchlist", exact: true }),
+    reloadedWatchlistPanel.getByRole("complementary", {
+      name: "Watchlist",
+      exact: true,
+    }),
   ).toContainText("DOGE");
   await page
-    .getByTestId("trade-bottom-dock")
+    .getByTestId("trade-right-panel-watchlist")
     .getByRole("complementary", { name: "Watchlist", exact: true })
     .locator("button.trade-watchlist-pick", { hasText: "DOGE" })
     .click();
@@ -662,6 +762,10 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "data-symbol",
     "DOGE",
   );
+  await page.getByTestId("right-dock-tab-trade").click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
 
   // Stop Feeds -> 1-click Start Feeds CTA -> chart grid recovers (desktop check).
   if (!isMobile) {
@@ -711,7 +815,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await page.getByTestId("trade-ws-trigger").click();
   await expect(page.getByTestId("trade-freeform-dock")).toBeHidden();
   await expect(page.getByTestId("trade-chart-grid")).toBeVisible();
-  await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
+  if (!isMobile) {
+    await expect(page.getByTestId("trade-bottom-dock")).toBeVisible();
+  }
 
   // Dark + Light + Flipped layout parity & WCAG AA contrast + zero horizontal overflow.
   for (const theme of ["dark", "light"] as const) {
@@ -755,6 +861,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
 
 test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", async ({
   page,
+  isMobile,
 }) => {
   test.setTimeout(90000);
   page.setDefaultTimeout(12000);
@@ -869,6 +976,9 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await page.goto(`${url}/#trade`);
   await expect(page.getByTestId("hl-tab-outcome")).toHaveCount(0);
 
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   const ticket = page.getByTestId("trade-ticket-pane");
   await ticket.getByRole("button", { name: "Account", exact: true }).click();
   await page.getByRole("button", { name: /HL Testnet E2E/ }).click();
@@ -879,9 +989,15 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
     .toBe(true);
 
   await expect(page.getByTestId("trade-hl-subaccount-select")).toBeVisible();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-positions").click();
+  }
   await expect(page.getByTestId("trade-hl-dms-btn")).toBeVisible();
 
   // Select TWAP from ticket More menu to verify native HL TWAP duration input.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await ticket.getByRole("button", { name: "More", exact: true }).click();
   await ticket
     .getByTestId("order-type-more-menu")
@@ -889,7 +1005,11 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
     .click();
   await expect(page.getByTestId("trade-hl-twap-minutes")).toBeVisible();
 
-  // Verify Spot balances render cleanly in the Positions dock.
+  // Verify Spot balances render cleanly in the Balances dock tab.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-positions").click();
+  }
+  await page.getByTestId("dock-tab-balances").click();
   await expect(page.getByTestId("hl-spot-balance-USDC")).toBeVisible();
 
   expect(errors).toEqual([]);
@@ -897,6 +1017,7 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
 
 test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub (PR 5B.3)", async ({
   page,
+  isMobile,
 }) => {
   test.setTimeout(90000);
   page.setDefaultTimeout(12000);
@@ -1013,6 +1134,9 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   });
 
   await page.goto(`${url}/#trade`);
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   const ticket = page.getByTestId("trade-ticket-pane");
   await expect(ticket).toBeVisible();
 
@@ -1046,6 +1170,9 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   expect(createdIds[1]).toBeTruthy();
 
   await page.reload();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(ticket).toBeVisible();
   await ticket.getByRole("button", { name: "Account", exact: true }).click();
   await ticket.getByRole("button", { name: /Solana Alpha/ }).click();
@@ -1085,13 +1212,19 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   await page.getByTestId("sol-multi-wallet-toggle").click();
   await expect(page.getByTestId("sol-multi-wallet-panel")).toBeVisible();
 
-  // Bottom dock shows confirmed cost basis & uPnL + 1-click Sell 25% populates ticket.
+  // Bottom dock Balances tab shows confirmed cost basis & uPnL + 1-click Sell 25% populates ticket.
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-positions").click();
+  }
   const bottomDock = page.getByTestId("trade-bottom-dock");
-  await bottomDock.getByRole("tab", { name: /Solana/ }).click();
+  await bottomDock.getByTestId("dock-tab-balances").click();
   await expect(page.getByTestId(`sol-pnl-${bonkMint}`)).toContainText(
     "+$50.00",
   );
   await page.getByTestId(`sol-holding-sell-25-${bonkMint}`).click();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(
     swapComposer.getByLabel("Pay amount", { exact: true }),
   ).toHaveValue("2500");
@@ -1116,6 +1249,151 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   await settingsDlg
     .getByRole("button", { name: "Close dialog", exact: true })
     .click();
+
+  expect(errors).toEqual([]);
+});
+
+test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel, Checkbox Popovers, Favorites + Keyboard Nav & Mobile Switcher", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(90000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+
+  await page.goto(`${url}/#trade`);
+
+  // 1. Header has 3 canonical tabs (Terminal | Strategies & Indicators | Journal) — no Pools tab.
+  await expect(page.getByTestId("trade-tab-terminal")).toBeVisible();
+  await expect(page.getByTestId("lab-tab-scripts")).toBeVisible();
+  await expect(page.getByTestId("lab-tab-journal")).toBeVisible();
+  await expect(page.getByTestId("trade-tab-pools")).toHaveCount(0);
+
+  // 2. #trade/pools redirects to #wallets/solana; #trade/intel opens Right Dock on Intel & News.
+  await page.goto(`${url}/#trade/pools`);
+  await expect(
+    page.getByRole("heading", { name: "Wallets", exact: true, level: 1 }),
+  ).toBeVisible();
+  await expect(page.getByTestId("trade-tab-terminal")).toHaveCount(0);
+  await page.goto(`${url}/#trade/intel`);
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-panels").click();
+  }
+  await expect(page.getByTestId("trade-right-panel-intel")).toBeVisible();
+
+  await page.goto(`${url}/#trade`);
+  if (isMobile) {
+    // Mobile view switcher (<=768px): >= 40px touch targets, switches cleanly with 0px overflow.
+    const switcher = page.getByTestId("trade-mobile-switcher");
+    await expect(switcher).toBeVisible();
+    for (const tabId of ["chart", "trade", "positions", "panels"] as const) {
+      const btn = page.getByTestId(`trade-mobile-tab-${tabId}`);
+      await btn.click();
+      const box = await btn.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+    }
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  } else {
+    // 3. Above-the-fold Bottom Dock framing & all 7 tabs on desktop.
+    const dock = page.getByTestId("trade-bottom-dock");
+    await expect(dock).toBeVisible();
+    const dockBox = await dock.boundingBox();
+    const vpHeight = page.viewportSize()?.height ?? 900;
+    expect(dockBox).toBeTruthy();
+    expect(dockBox!.y).toBeLessThan(vpHeight);
+
+    for (const tab of [
+      "positions",
+      "orders",
+      "triggers",
+      "twap",
+      "balances",
+      "fills",
+      "funding",
+    ] as const) {
+      const btn = dock.getByTestId(`dock-tab-${tab}`);
+      await btn.click();
+      await expect(btn).toHaveAttribute("aria-selected", "true");
+    }
+
+    // 4. Far-right vertical icon strip switches all 9 panels + collapse/expand works.
+    for (const panel of [
+      "watchlist",
+      "orderflow",
+      "alerts",
+      "copilot",
+      "objects",
+      "intel",
+      "studio",
+      "settings",
+      "trade",
+    ] as const) {
+      await page.getByTestId(`right-dock-tab-${panel}`).click();
+      await expect(
+        page.getByTestId(`trade-right-panel-${panel}`),
+      ).toBeVisible();
+    }
+    await page.getByTestId("right-dock-collapse-btn").click();
+    await expect(page.getByTestId("trade-right-panel-trade")).toHaveCount(0);
+    await page.getByTestId("right-dock-collapse-btn").click();
+    await expect(page.getByTestId("trade-right-panel-trade")).toBeVisible();
+
+    // 5. Left 36px drawing rail lock/hide/clear & #mine-style checkbox popovers stay open on toggle.
+    const tile1 = page.getByTestId("chart-tile-tile-1");
+    await tile1.getByTestId("draw-lock-tile-1").click();
+    await expect(tile1.getByTestId("draw-lock-tile-1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await tile1.getByTestId("draw-hide-tile-1").click();
+    await expect(tile1.getByTestId("draw-hide-tile-1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await tile1.getByTestId("draw-lock-tile-1").click();
+    await tile1.getByTestId("draw-hide-tile-1").click();
+
+    await tile1.getByTestId("chart-indicators-btn-tile-1").click();
+    const indMenu = tile1.getByTestId("chart-indicators-menu-tile-1");
+    await expect(indMenu).toBeVisible();
+    const indBoxes = indMenu.locator('[role="menuitemcheckbox"]');
+    await indBoxes.nth(0).click();
+    await indBoxes.nth(1).click();
+    await expect(indMenu).toBeVisible();
+    await expect(
+      tile1.getByTestId("chart-indicators-btn-tile-1"),
+    ).toContainText("2");
+    await tile1.getByTestId("chart-clear-indicators-tile-1").click();
+
+    // 6. Market Picker Favorites star + ArrowDown/Enter keyboard nav.
+    await page.getByTestId("trade-market-picker-btn").click();
+    const picker = page.getByTestId("market-picker-popover");
+    await expect(picker).toBeVisible();
+    const firstFavBtn = picker.locator("[data-testid^='market-fav-']").first();
+    await firstFavBtn.click();
+    await picker.getByTestId("hl-tab-favorites").click();
+    await expect(
+      picker.locator(".trd-hl-row, .trd-market-row").first(),
+    ).toBeVisible();
+    const searchInput = picker.locator('input[type="search"]');
+    await searchInput.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(picker).toHaveCount(0);
+  }
 
   expect(errors).toEqual([]);
 });

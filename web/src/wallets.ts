@@ -1125,7 +1125,13 @@ export interface VenueOpenOrder {
   reduceOnly?: boolean;
   price: number;
   quantity: number;
+  origSize?: number;
   filled?: number;
+  isTrigger?: boolean;
+  triggerPrice?: number;
+  triggerCondition?: string;
+  isPositionTpsl?: boolean;
+  dex?: string;
   status: string;
   createdAt?: number;
 }

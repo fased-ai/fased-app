@@ -103,6 +103,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   // 3. Switch to Terminal (#trade): verify unified Paper strip, settings drawer, advanced Paper strategies, submit & close leveraged Paper order.
   await page.getByTestId("trade-tab-terminal").click();
   await expect(page).toHaveURL(/#trade$/);
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   const paperSummary = page.getByTestId("trade-paper-summary");
   await expect(paperSummary).toBeVisible();
   await expect(paperSummary).toContainText("Paper");
@@ -123,16 +126,22 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await page.getByRole("button", { name: "Market", exact: true }).click();
 
   await page.getByLabel("Quantity", { exact: true }).fill("0.1");
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await page.locator('.trd-composer-foot button[type="submit"]').click();
 
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-positions").click();
+  }
   const dock = page.getByTestId("trade-bottom-dock");
   await expect(dock).toContainText("Paper");
-  await expect(dock).toContainText("BTC Buy");
+  await expect(dock).toContainText("BTC");
   await dock
     .getByRole("button", { name: "Close", exact: true })
     .first()
     .click();
-  await expect(dock).not.toContainText("BTC Buy");
+  await expect(dock).not.toContainText("BTC");
 
   // 4. Switch to Journal tab: verify Tradervue analytics, CSV import, annotation edit, sync, chart replay & lessons.
   await page.getByTestId("lab-tab-journal").click();
@@ -219,8 +228,14 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     "aria-selected",
     "true",
   );
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
   await expect(page.getByTestId("trade-paper-summary")).toBeVisible();
   await expect(page.getByTestId("lab-tab-desk")).toHaveCount(0);
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
 
   // Plot on chart jumps straight to #trade with active script selected on tile-1.
   await page.getByTestId("lab-tab-scripts").click();
@@ -231,10 +246,11 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await expect(
     page
       .getByTestId("chart-tile-tile-1")
-      .getByRole("button", { name: "Indicator script", exact: true }),
+      .getByTestId("chart-strategies-btn-tile-1"),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
   // 4. PR 2C: Indicators Library (#trade/indicators) -> 20 built-in indicators -> AST evaluate -> Save -> Publish to Hub -> Install -> Plot on chart.
+  await page.getByTestId("lab-tab-scripts").click();
   await page.getByTestId("trade-tab-indicators").click();
   await expect(
     page.getByRole("button", { name: "Moving Average Ribbon", exact: true }),
@@ -287,7 +303,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await expect(
     page
       .getByTestId("chart-tile-tile-1")
-      .getByRole("button", { name: "Indicator script", exact: true }),
+      .getByTestId("chart-indicators-btn-tile-1"),
   ).toHaveAttribute("data-script-id", "hub-vwap-sigma-bands");
 
   // 5. PR 2C: Strategies Hub & Tasks workflow bridge (#trade/strategies -> Hub -> Automate in Tasks -> #tasks composer prefill).

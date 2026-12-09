@@ -1236,6 +1236,52 @@ func (s *Store) FetchVenueAccountPositionsForVault(ctx context.Context, id, vaul
 	return s.venueCEXClient().FetchPositions(ctx, rec.Venue, rec.Network, creds)
 }
 
+func mapHyperliquidOpenOrder(o hyperliquid.OpenOrder, planByOID map[string]trade.OrderPlan) cex.VenueOpenOrder {
+	px, _ := strconv.ParseFloat(strings.TrimSpace(o.LimitPrice), 64)
+	sz, _ := strconv.ParseFloat(strings.TrimSpace(o.Size), 64)
+	origSz, _ := strconv.ParseFloat(strings.TrimSpace(o.OrigSize), 64)
+	trigPx, _ := strconv.ParseFloat(strings.TrimSpace(o.TriggerPrice), 64)
+	side := "buy"
+	if strings.EqualFold(o.Side, "a") || strings.EqualFold(o.Side, "sell") {
+		side = "sell"
+	}
+	oidStr := strconv.FormatUint(o.OrderID, 10)
+	tif := strings.TrimSpace(o.TimeInForce)
+	reduceOnly := o.ReduceOnly
+	ordType := strings.TrimSpace(o.OrderType)
+	if ordType == "" {
+		ordType = "limit"
+	}
+	if pl, ok := planByOID[oidStr]; ok {
+		if tif == "" && pl.TimeInForce != "" {
+			tif = pl.TimeInForce
+		}
+		if !reduceOnly && pl.ReduceOnly {
+			reduceOnly = true
+		}
+	}
+	return cex.VenueOpenOrder{
+		Venue:            "hyperliquid",
+		OrderID:          oidStr,
+		ClientOrderID:    o.ClientOrderID,
+		Symbol:           o.Symbol,
+		Side:             side,
+		OrderType:        ordType,
+		TimeInForce:      tif,
+		ReduceOnly:       reduceOnly,
+		Price:            px,
+		Quantity:         sz,
+		OrigSize:         origSz,
+		IsTrigger:        o.IsTrigger,
+		TriggerPrice:     trigPx,
+		TriggerCondition: strings.TrimSpace(o.TriggerCondition),
+		IsPositionTPSL:   o.IsPositionTPSL,
+		Dex:              strings.TrimSpace(o.Dex),
+		Status:           "open",
+		CreatedAt:        o.Timestamp,
+	}
+}
+
 // FetchVenueAccountOpenOrders returns live resting open orders for a Hyperliquid or CEX venue account.
 func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]cex.VenueOpenOrder, error) {
 	return s.FetchVenueAccountOpenOrdersForVault(ctx, id, "")
@@ -1292,40 +1338,7 @@ func (s *Store) FetchVenueAccountOpenOrdersForVault(ctx context.Context, id, vau
 		}
 		out := make([]cex.VenueOpenOrder, 0, len(state.OpenOrders))
 		for _, o := range state.OpenOrders {
-			px, _ := strconv.ParseFloat(strings.TrimSpace(o.LimitPrice), 64)
-			sz, _ := strconv.ParseFloat(strings.TrimSpace(o.Size), 64)
-			side := "buy"
-			if strings.EqualFold(o.Side, "a") || strings.EqualFold(o.Side, "sell") {
-				side = "sell"
-			}
-			oidStr := strconv.FormatUint(o.OrderID, 10)
-			tif := strings.TrimSpace(o.TimeInForce)
-			reduceOnly := o.ReduceOnly
-			ordType := strings.TrimSpace(o.OrderType)
-			if ordType == "" {
-				ordType = "limit"
-			}
-			if pl, ok := planByOID[oidStr]; ok {
-				if tif == "" && pl.TimeInForce != "" {
-					tif = pl.TimeInForce
-				}
-				if !reduceOnly && pl.ReduceOnly {
-					reduceOnly = true
-				}
-			}
-			out = append(out, cex.VenueOpenOrder{
-				Venue:         "hyperliquid",
-				OrderID:       oidStr,
-				ClientOrderID: o.ClientOrderID,
-				Symbol:        o.Symbol,
-				Side:          side,
-				OrderType:     ordType,
-				TimeInForce:   tif,
-				ReduceOnly:    reduceOnly,
-				Price:         px,
-				Quantity:      sz,
-				Status:        "open",
-			})
+			out = append(out, mapHyperliquidOpenOrder(o, planByOID))
 		}
 		return out, nil
 	}

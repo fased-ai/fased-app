@@ -1,54 +1,79 @@
 import { useState } from "react";
-import { Plus, RefreshCw } from "../../icons";
+import { ArrowUpDown, RefreshCw, Zap } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD, formatPrice } from "../../quantlab-desk";
+import { venueDisplayName } from "../../market-data";
 import {
-  venueDisplayName,
-  type Instrument,
-  type Interval,
-  type OrderflowTab,
-  type WatchlistItem,
-} from "../../market-data";
-import {
-  orderStatusDisplayName,
   strategyDisplayName,
-  tradeSourceDisplayName,
   type SolanaTrigger,
-  type TradeBot,
+  type TradeOrderPlan,
+  type TradePaperAccount,
+  type TradePaperFill,
   type TradePaperPosition,
   type TradeSnapshot,
 } from "../../trade-engine";
 import type {
   HyperliquidSpotBalance,
+  HyperliquidTwapSliceFill,
   VenueAccountPublic,
   VenueOpenOrder,
   VenuePosition,
+  VenueUserFill,
+  VenueUserFunding,
   WalletBalanceResult,
   WalletSolanaPnLResponse,
 } from "../../wallets";
-import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import { TokenAvatar } from "../wallets/TokenAvatar";
 import { formatUsdValue } from "../wallets/wallet-helpers";
-import { BotAgentWidget } from "./BotAgentWidget";
-import { OrderflowPane } from "./OrderflowPane";
-import { WatchlistPanel } from "./WatchlistPanel";
+import { sortDockRows, type SortDir } from "./pr5c2-helpers";
 
-type DockTab =
+export type BottomDockTab =
   | "positions"
-  | "plans"
+  | "orders"
   | "triggers"
-  | "bots"
-  | "orderflow"
-  | "watchlist"
-  | "history";
+  | "twap"
+  | "balances"
+  | "fills"
+  | "funding";
+
+function formatShortTime(tsMsOrSec: number): string {
+  if (!Number.isFinite(tsMsOrSec) || tsMsOrSec <= 0) return "—";
+  const ms = tsMsOrSec > 1e12 ? tsMsOrSec : tsMsOrSec * 1000;
+  const d = new Date(ms);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mi = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function isHlTriggerOrder(o: VenueOpenOrder): boolean {
+  if (o.isTrigger || o.isPositionTpsl) return true;
+  const ot = (o.orderType || "").toLowerCase();
+  return (
+    ot.includes("stop") ||
+    ot.includes("take profit") ||
+    ot.includes("trigger") ||
+    ot.includes("tpsl")
+  );
+}
+
+function isPaperTriggerPlan(pl: TradeOrderPlan): boolean {
+  return (
+    pl.strategy === "stop_market" ||
+    pl.strategy === "stop_limit" ||
+    pl.strategy === "oco" ||
+    pl.strategy === "scaled" ||
+    pl.strategy === "trailing_pct" ||
+    Boolean(pl.triggerPrice && pl.triggerPrice > 0)
+  );
+}
 
 export function PositionsWidget({
-  venue = "hyperliquid",
-  symbol = "BTC",
-  interval = "15m",
   trade,
+  paperAccount = null,
   paperPositions = [],
-  bots = [],
+  paperFills = [],
   solanaTriggers = [],
   solanaBalance = null,
   solanaPnL = null,
@@ -56,42 +81,35 @@ export function PositionsWidget({
   venuePositions = [],
   venueOrders = [],
   spotBalances = [],
-  orderflowTab = "dom",
-  enabledVenues,
-  hlNetwork = "mainnet",
-  hlInstruments = [],
-  streamClient,
-  crosshairBus,
-  syncCrosshair = true,
+  venueFills = [],
+  venueFunding = [],
+  venueTwapFills = [],
   tradeBusy,
-  onChangeOrderflowTab,
-  onSelectWatchlistItem,
+  onActiveTabChange,
   onEvaluateTrades,
   onCancelTrade,
   onCancelVenueOrder,
-  onCancelAllVenueOrders,
+  onModifyVenueOrder,
+  onCancelAllOrders,
   onUpdateIsolatedMargin,
   onScheduleHyperliquidCancel,
-  onPickPrice,
+  onEditPositionTPSL,
+  onCancelTwapOrder,
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
   onQuickSellSolanaToken,
+  onInstantSellSolanaToken,
   onSelectSolanaChartToken,
   onClosePaperPosition,
   onReversePaperPosition,
   onCloseVenuePosition,
   onReverseVenuePosition,
-  onBotAction,
-  onDeleteBot,
-  onOpenBotComposer,
 }: {
-  venue?: string;
-  symbol?: string;
-  interval?: Interval;
   trade: TradeSnapshot | null;
+  paperAccount?: TradePaperAccount | null;
   paperPositions?: TradePaperPosition[];
-  bots?: TradeBot[];
+  paperFills?: TradePaperFill[];
   solanaTriggers?: SolanaTrigger[];
   solanaBalance?: WalletBalanceResult | null;
   solanaPnL?: WalletSolanaPnLResponse | null;
@@ -99,16 +117,11 @@ export function PositionsWidget({
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
   spotBalances?: HyperliquidSpotBalance[];
-  orderflowTab?: OrderflowTab;
-  enabledVenues?: string[];
-  hlNetwork?: "mainnet" | "testnet";
-  hlInstruments?: Instrument[];
-  streamClient?: FasedStreamClient;
-  crosshairBus?: CrosshairBus;
-  syncCrosshair?: boolean;
+  venueFills?: VenueUserFill[];
+  venueFunding?: VenueUserFunding[];
+  venueTwapFills?: HyperliquidTwapSliceFill[];
   tradeBusy: boolean;
-  onChangeOrderflowTab?: (tab: OrderflowTab) => void;
-  onSelectWatchlistItem?: (item: WatchlistItem) => void;
+  onActiveTabChange?: (tab: BottomDockTab) => void;
   onEvaluateTrades: () => void;
   onCancelTrade: (id: string) => void;
   onCancelVenueOrder?: (
@@ -116,34 +129,105 @@ export function PositionsWidget({
     orderId: string,
     symbol: string,
   ) => void;
-  onCancelAllVenueOrders?: () => Promise<void> | void;
+  onModifyVenueOrder?: (
+    order: VenueOpenOrder,
+    nextPrice: number,
+    nextSize: number,
+  ) => Promise<void> | void;
+  onCancelAllOrders?: () => Promise<void> | void;
   onUpdateIsolatedMargin?: (
     pos: VenuePosition,
     deltaUsd: number,
   ) => Promise<void> | void;
   onScheduleHyperliquidCancel?: (delaySec: number) => Promise<void> | void;
-  onPickPrice?: (price: number, side: "buy" | "sell") => void;
+  onEditPositionTPSL?: (pos: {
+    source: "paper" | "venue";
+    venue: string;
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    tpPrice?: number;
+    slPrice?: number;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+  }) => Promise<void> | void;
+  onCancelTwapOrder?: (twapId: number, symbol: string) => Promise<void> | void;
   onToggleSolanaTrigger?: (id: string, nextStatus: "active" | "paused") => void;
   onCancelSolanaTrigger?: (id: string) => void;
   onDeleteSolanaTrigger?: (id: string) => void;
   onQuickSellSolanaToken?: (mint: string, pct: number) => void;
+  onInstantSellSolanaToken?: (
+    mint: string,
+    pct: number,
+  ) => Promise<void> | void;
   onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onClosePaperPosition?: (id: string, quantity?: number) => void;
   onReversePaperPosition?: (id: string) => void;
-  onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onCloseVenuePosition?: (
+    pos: VenuePosition,
+    quantity?: number,
+  ) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
-  onBotAction?: (id: string, action: "start" | "pause" | "stop") => void;
-  onDeleteBot?: (id: string) => void;
-  onOpenBotComposer?: () => void;
 }) {
   const { t } = useUI();
-  const [tab, setTab] = useState<DockTab>("positions");
+  const [tab, setTab] = useState<BottomDockTab>("positions");
+  const [sortCol, setSortCol] = useState<string>("default");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+
   const [reverseConfirmSym, setReverseConfirmSym] = useState<string | null>(
     null,
   );
   const [marginEditSym, setMarginEditSym] = useState<string | null>(null);
   const [marginDeltaInput, setMarginDeltaInput] = useState("25");
+  const [partialCloseKey, setPartialCloseKey] = useState<string | null>(null);
+  const [partialQtyInput, setPartialQtyInput] = useState("");
+  const [tpslEditKey, setTpslEditKey] = useState<string | null>(null);
+  const [tpInput, setTpInput] = useState("");
+  const [slInput, setSlInput] = useState("");
+  const [orderEditId, setOrderEditId] = useState<string | null>(null);
+  const [orderEditPrice, setOrderEditPrice] = useState("");
+  const [orderEditQty, setOrderEditQty] = useState("");
   const [dmsActive, setDmsActive] = useState(false);
+
+  function selectTab(next: BottomDockTab) {
+    setTab(next);
+    setSortCol("default");
+    setSortDir("desc");
+    onActiveTabChange?.(next);
+  }
+
+  function toggleSort(col: string) {
+    if (sortCol === col) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortCol(col);
+      setSortDir(col === "symbol" || col === "asset" ? "asc" : "desc");
+    }
+  }
+
+  function SortHeader({
+    col,
+    label,
+    align = "left",
+  }: {
+    col: string;
+    label: string;
+    align?: "left" | "right";
+  }) {
+    const active = sortCol === col;
+    return (
+      <th className={align === "right" ? "is-num" : undefined}>
+        <button
+          type="button"
+          className={`trd-dock-sort-btn ${active ? "is-sorted" : ""}`}
+          onClick={() => toggleSort(col)}
+        >
+          <span>{t(label)}</span>
+          <ArrowUpDown size={10} aria-hidden="true" />
+        </button>
+      </th>
+    );
+  }
 
   const openPositions = paperPositions.filter(
     (p) => p.status === "open" && p.quantity > 0,
@@ -153,11 +237,14 @@ export function PositionsWidget({
     (p) =>
       p.status === "active" || p.status === "pending" || p.status === "queued",
   );
-  const historyPlans = allPlans.filter(
-    (p) =>
-      p.status !== "active" && p.status !== "pending" && p.status !== "queued",
+  const restingVenueOrders = venueOrders.filter((o) => !isHlTriggerOrder(o));
+  const hlTriggerOrders = venueOrders.filter((o) => isHlTriggerOrder(o));
+  const activeTwapPlans = activePlans.filter((p) => p.strategy === "twap");
+  const triggerPlans = activePlans.filter((p) => isPaperTriggerPlan(p));
+  const standardOpenPlans = activePlans.filter(
+    (p) => p.strategy !== "twap" && !isPaperTriggerPlan(p),
   );
-  const activeTriggers = solanaTriggers.filter(
+  const activeSolTriggers = solanaTriggers.filter(
     (tr) =>
       tr.status === "active" ||
       tr.status === "waiting_entry" ||
@@ -165,12 +252,189 @@ export function PositionsWidget({
       tr.status === "paused",
   );
 
+  const openOrderCount = restingVenueOrders.length + standardOpenPlans.length;
+  const triggerCount =
+    hlTriggerOrders.length + activeSolTriggers.length + triggerPlans.length;
+  const twapCount = activeTwapPlans.length + venueTwapFills.length;
+  const balancesCount =
+    (paperAccount ? 1 : 0) +
+    spotBalances.length +
+    (solanaBalance ? 1 + (solanaBalance.tokens?.length ?? 0) : 0);
+  const fillsCount = venueFills.length + paperFills.length;
+  const fundingCount = venueFunding.length;
+
+  type UnifiedPosRow =
+    | {
+        kind: "paper";
+        key: string;
+        venue: string;
+        symbol: string;
+        side: "buy" | "sell";
+        size: number;
+        entry: number;
+        mark: number;
+        liq: number;
+        uPnl: number;
+        leverage: number;
+        marginMode: "isolated" | "cross";
+        raw: TradePaperPosition;
+      }
+    | {
+        kind: "venue";
+        key: string;
+        venue: string;
+        symbol: string;
+        side: "buy" | "sell";
+        size: number;
+        entry: number;
+        mark: number;
+        liq: number;
+        uPnl: number;
+        leverage: number;
+        marginMode: "isolated" | "cross";
+        raw: VenuePosition;
+      };
+
+  const posRows: UnifiedPosRow[] = [
+    ...openPositions.map((p): UnifiedPosRow => ({
+      kind: "paper",
+      key: `paper-${p.id}`,
+      venue: p.venue,
+      symbol: p.symbol,
+      side: p.side === "buy" ? "buy" : "sell",
+      size: p.quantity,
+      entry: p.entryPrice,
+      mark: p.markPrice,
+      liq: p.liquidationPrice,
+      uPnl: p.unrealizedPnlUsd,
+      leverage: p.leverage,
+      marginMode: p.marginMode === "isolated" ? "isolated" : "cross",
+      raw: p,
+    })),
+    ...venuePositions.map((vp, idx): UnifiedPosRow => ({
+      kind: "venue",
+      key: `venue-${vp.venue}-${vp.symbol}-${idx}`,
+      venue: vp.venue,
+      symbol: vp.symbol,
+      side: vp.side === "long" ? "buy" : "sell",
+      size: vp.quantity,
+      entry: vp.entryPrice,
+      mark: vp.markPrice ?? 0,
+      liq: vp.liquidationPrice ?? 0,
+      uPnl: vp.unrealizedPnl,
+      leverage: vp.leverage ?? 1,
+      marginMode: vp.marginMode === "isolated" ? "isolated" : "cross",
+      raw: vp,
+    })),
+  ];
+
+  const sortedPositions =
+    sortCol === "default"
+      ? posRows
+      : sortDockRows(
+          posRows,
+          (r) => {
+            if (sortCol === "symbol") return r.symbol;
+            if (sortCol === "side") return r.side;
+            if (sortCol === "size") return r.size;
+            if (sortCol === "entry") return r.entry;
+            if (sortCol === "mark") return r.mark;
+            if (sortCol === "liq") return r.liq;
+            return r.uPnl;
+          },
+          sortDir,
+        );
+
+  type UnifiedOrderRow =
+    | {
+        kind: "venue";
+        key: string;
+        venue: string;
+        symbol: string;
+        side: string;
+        orderType: string;
+        price: number;
+        size: number;
+        flags: string;
+        raw: VenueOpenOrder;
+      }
+    | {
+        kind: "paper";
+        key: string;
+        venue: string;
+        symbol: string;
+        side: string;
+        orderType: string;
+        price: number;
+        size: number;
+        flags: string;
+        raw: TradeOrderPlan;
+      };
+
+  const orderRows: UnifiedOrderRow[] = [
+    ...restingVenueOrders.map((vo) => ({
+      kind: "venue" as const,
+      key: `vo-${vo.orderId}`,
+      venue: vo.venue,
+      symbol: vo.symbol,
+      side: vo.side,
+      orderType: vo.orderType.toUpperCase(),
+      price: vo.price,
+      size: vo.quantity,
+      flags: `${vo.timeInForce || "Gtc"}${vo.reduceOnly ? " · RO" : ""}`,
+      raw: vo,
+    })),
+    ...standardOpenPlans.map((pl) => ({
+      kind: "paper" as const,
+      key: `pl-${pl.id}`,
+      venue: pl.venue,
+      symbol: pl.symbol,
+      side: pl.side,
+      orderType: t(strategyDisplayName(pl.strategy)),
+      price: pl.entryPrice ?? 0,
+      size: pl.quantity,
+      flags: `${pl.simulated ? "Paper" : "Live"}${pl.reduceOnly ? " · RO" : ""}`,
+      raw: pl,
+    })),
+  ];
+
+  const sortedOrders =
+    sortCol === "default"
+      ? orderRows
+      : sortDockRows(
+          orderRows,
+          (r) => {
+            if (sortCol === "symbol") return r.symbol;
+            if (sortCol === "side") return r.side;
+            if (sortCol === "type") return r.orderType;
+            if (sortCol === "price") return r.price;
+            return r.size;
+          },
+          sortDir,
+        );
+
+  const sortedFills = useMemoFillRows(venueFills, paperFills, sortCol, sortDir);
+  const sortedFunding =
+    sortCol === "default"
+      ? venueFunding
+      : sortDockRows(
+          venueFunding,
+          (r) => {
+            if (sortCol === "symbol") return r.coin;
+            if (sortCol === "size") return Number(r.szi) || 0;
+            if (sortCol === "rate") return Number(r.fundingRate) || 0;
+            if (sortCol === "payment") return Number(r.usdc) || 0;
+            return r.time;
+          },
+          sortDir,
+        );
+
   return (
     <div
       className="trade-positions-widget wt-dock"
       data-testid="trade-bottom-dock"
     >
-      <div className="wt-dock-top">
+      <div className="wt-dock-top trd-dock-head">
         <div className="wt-tabs-underline trd-tabs-flush" role="tablist">
           {(
             [
@@ -179,34 +443,25 @@ export function PositionsWidget({
                 label: "Positions",
                 count: openPositions.length + venuePositions.length,
               },
-              {
-                id: "plans",
-                label: "Orders",
-                count: activePlans.length + venueOrders.length,
-              },
-              {
-                id: "triggers",
-                label: "Solana",
-                count: activeTriggers.length,
-              },
-              { id: "bots", label: "Bots", count: bots.length },
-              { id: "orderflow", label: "Book & Tape" },
-              ...(onSelectWatchlistItem
-                ? [{ id: "watchlist", label: "Watchlist" } as const]
-                : []),
-              { id: "history", label: "History", count: historyPlans.length },
+              { id: "orders", label: "Open Orders", count: openOrderCount },
+              { id: "triggers", label: "Triggers", count: triggerCount },
+              { id: "twap", label: "TWAP", count: twapCount },
+              { id: "balances", label: "Balances", count: balancesCount },
+              { id: "fills", label: "Fills", count: fillsCount },
+              { id: "funding", label: "Funding", count: fundingCount },
             ] as const
           ).map((item) => (
             <button
               key={item.id}
               type="button"
               role="tab"
+              data-testid={`dock-tab-${item.id}`}
               aria-selected={tab === item.id}
               className={tab === item.id ? "is-selected" : ""}
-              onClick={() => setTab(item.id)}
+              onClick={() => selectTab(item.id)}
             >
               <span>{t(item.label)}</span>
-              {"count" in item && item.count > 0 && (
+              {item.count > 0 && (
                 <span className="f-tab-count mono">{item.count}</span>
               )}
             </button>
@@ -230,30 +485,20 @@ export function PositionsWidget({
                 {dmsActive ? t("Clear DMS") : t("DMS 5m")}
               </button>
             )}
-          {tab === "plans" &&
-            venueOrders.length > 0 &&
-            onCancelAllVenueOrders && (
+          {tab === "orders" &&
+            openOrderCount > 0 &&
+            (onCancelAllOrders ||
+              onCancelAllVenueOrdersCompat(venueOrders)) && (
               <button
                 type="button"
                 className="trade-danger-btn"
                 data-testid="trade-cancel-all-orders-btn"
                 disabled={tradeBusy}
-                onClick={() => void onCancelAllVenueOrders()}
+                onClick={() => void onCancelAllOrders?.()}
               >
                 {t("Cancel All")}
               </button>
             )}
-          {tab === "bots" && onOpenBotComposer && (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t("Add bot")}
-              title={t("Add bot")}
-              onClick={onOpenBotComposer}
-            >
-              <Plus size={14} aria-hidden="true" />
-            </button>
-          )}
           <button
             type="button"
             className="icon-button"
@@ -267,538 +512,1027 @@ export function PositionsWidget({
         </div>
       </div>
 
-      {tab === "positions" && (
-        <div className="wt-hairline-table">
-          {openPositions.map((pos) => (
-            <div className="wt-hairline-row" key={pos.id}>
-              <span className="mono">
-                <span className="trade-source-pill">{t("Paper")}</span>{" "}
-                <span className="trade-source-pill">
-                  {venueDisplayName(pos.venue)}
-                </span>{" "}
-                {`${pos.symbol} ${t(pos.side === "buy" ? "Buy" : "Sell")} · ${pos.quantity} @ ${formatPrice(pos.entryPrice)}`}
-                {pos.markPrice > 0
-                  ? ` · ${t("Mark")} ${formatPrice(pos.markPrice)}`
-                  : ""}
-                {pos.liquidationPrice > 0
-                  ? ` · ${t("Liq")} ${formatPrice(pos.liquidationPrice)}`
-                  : ""}
-                {pos.leverage > 1 ? ` · ${pos.leverage}x` : ""}
-                {pos.marginMode
-                  ? ` ${pos.marginMode === "isolated" ? t("iso") : t("cross")}`
-                  : ""}
-              </span>
-              <div className="trade-desk-actions">
-                <span
-                  className={
-                    pos.unrealizedPnlUsd >= 0 ? "wt-pos mono" : "wt-neg mono"
-                  }
-                >
-                  {formatCurrencyUSD(pos.unrealizedPnlUsd)}
-                </span>
-                {onReversePaperPosition && (
-                  <button
-                    type="button"
-                    className={`trade-mini-btn ${reverseConfirmSym === pos.id ? "is-selected" : ""}`}
-                    disabled={tradeBusy}
-                    onClick={() => {
-                      if (reverseConfirmSym === pos.id) {
-                        setReverseConfirmSym(null);
-                        onReversePaperPosition(pos.id);
-                      } else {
-                        setReverseConfirmSym(pos.id);
-                      }
-                    }}
-                  >
-                    {reverseConfirmSym === pos.id ? t("Confirm") : t("Reverse")}
-                  </button>
-                )}
-                {onClosePaperPosition && (
-                  <button
-                    type="button"
-                    className="trade-danger-btn"
-                    disabled={tradeBusy}
-                    onClick={() => {
-                      setReverseConfirmSym(null);
-                      onClosePaperPosition(pos.id);
-                    }}
-                  >
-                    {t("Close")}
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-          {venuePositions.map((vp, idx) => (
-            <div
-              className="wt-hairline-row"
-              key={`vp-${vp.venue}-${vp.symbol}-${idx}`}
-            >
-              <span className="mono">
-                <span className="trade-source-pill">
-                  {venueDisplayName(vp.venue)}
-                </span>{" "}
-                {`${vp.symbol} ${t(vp.side === "long" ? "Buy" : "Sell")} · ${vp.quantity} @ ${formatPrice(vp.entryPrice)}`}
-                {(vp.markPrice ?? 0) > 0
-                  ? ` · ${t("Mark")} ${formatPrice(vp.markPrice!)}`
-                  : ""}
-                {(vp.liquidationPrice ?? 0) > 0
-                  ? ` · ${t("Liq")} ${formatPrice(vp.liquidationPrice!)}`
-                  : ""}
-                {vp.leverage ? ` · ${vp.leverage}x` : ""}
-                {vp.marginMode
-                  ? ` ${vp.marginMode === "isolated" ? t("iso") : t("cross")}`
-                  : ""}
-              </span>
-              <div className="trade-desk-actions">
-                <span
-                  className={
-                    vp.unrealizedPnl >= 0 ? "wt-pos mono" : "wt-neg mono"
-                  }
-                >
-                  {formatCurrencyUSD(vp.unrealizedPnl)}
-                </span>
-                {vp.marginMode === "isolated" && onUpdateIsolatedMargin && (
-                  <>
-                    <button
-                      type="button"
-                      className={`trade-mini-btn ${marginEditSym === vp.symbol ? "is-selected" : ""}`}
-                      data-testid={`trade-iso-margin-btn-${vp.symbol}`}
-                      disabled={tradeBusy}
-                      onClick={() =>
-                        setMarginEditSym((cur) =>
-                          cur === vp.symbol ? null : vp.symbol,
-                        )
-                      }
-                    >
-                      ± Margin
-                    </button>
-                    {marginEditSym === vp.symbol && (
-                      <span className="wt-chip-group">
-                        <input
-                          type="number"
-                          min="1"
-                          step="5"
-                          style={{ width: 64 }}
-                          aria-label={t("Margin delta USD")}
-                          value={marginDeltaInput}
-                          onChange={(e) => setMarginDeltaInput(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="trade-mini-btn"
-                          disabled={tradeBusy}
-                          onClick={() => {
-                            const d = Math.abs(Number(marginDeltaInput) || 0);
-                            if (d > 0) {
-                              void onUpdateIsolatedMargin(vp, d);
-                              setMarginEditSym(null);
-                            }
-                          }}
-                        >
-                          +
-                        </button>
-                        <button
-                          type="button"
-                          className="trade-mini-btn"
-                          disabled={tradeBusy}
-                          onClick={() => {
-                            const d = Math.abs(Number(marginDeltaInput) || 0);
-                            if (d > 0) {
-                              void onUpdateIsolatedMargin(vp, -d);
-                              setMarginEditSym(null);
-                            }
-                          }}
-                        >
-                          -
-                        </button>
-                      </span>
-                    )}
-                  </>
-                )}
-                {onReverseVenuePosition && (
-                  <button
-                    type="button"
-                    className={`trade-mini-btn ${
-                      reverseConfirmSym === vp.symbol ? "is-selected" : ""
-                    }`}
-                    disabled={tradeBusy}
-                    onClick={() => {
-                      if (reverseConfirmSym === vp.symbol) {
-                        setReverseConfirmSym(null);
-                        void onReverseVenuePosition(vp);
-                      } else {
-                        setReverseConfirmSym(vp.symbol);
-                      }
-                    }}
-                  >
-                    {reverseConfirmSym === vp.symbol
-                      ? t("Confirm")
-                      : t("Reverse")}
-                  </button>
-                )}
-                {onCloseVenuePosition && (
-                  <button
-                    type="button"
-                    className="trade-danger-btn"
-                    disabled={tradeBusy}
-                    onClick={() => {
-                      setReverseConfirmSym(null);
-                      void onCloseVenuePosition(vp);
-                    }}
-                  >
-                    {t("Close")}
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-          {openPositions.length === 0 &&
-            venuePositions.length === 0 &&
-            spotBalances.length === 0 && (
-              <p className="subtle">{t("No open positions")}</p>
-            )}
-          {spotBalances.length > 0 &&
-            spotBalances.map((sb) => (
-              <div
-                className="wt-hairline-row"
-                key={`hl-spot-${sb.coin}`}
-                data-testid={`hl-spot-balance-${sb.coin}`}
-              >
-                <span className="mono">
-                  <span className="trade-source-pill">{t("Spot")}</span>{" "}
-                  {`${sb.coin} · ${sb.total}`}
-                  {Number(sb.hold || "0") > 0
-                    ? ` (${t("Hold")} ${sb.hold})`
-                    : ""}
-                </span>
-              </div>
-            ))}
-        </div>
-      )}
-
-      {tab === "plans" && (
-        <div className="wt-hairline-table">
-          {venueOrders.map((vo) => (
-            <div className="wt-hairline-row" key={`vo-${vo.orderId}`}>
-              <span className="mono">
-                <span className="trade-source-pill">
-                  {venueDisplayName(vo.venue)}
-                </span>{" "}
-                {`${vo.symbol} · ${vo.orderType.toUpperCase()} ${t(vo.side === "buy" ? "Buy" : "Sell")} · ${vo.quantity}${vo.price > 0 ? ` @ ${formatPrice(vo.price)}` : ""}`}
-                {vo.timeInForce ? ` · ${vo.timeInForce}` : ""}
-                {vo.reduceOnly ? ` · ${t("RO")}` : ""}
-              </span>
-              {selectedVenueAccount && onCancelVenueOrder && (
-                <button
-                  type="button"
-                  className="trade-mini-btn"
-                  disabled={tradeBusy}
-                  onClick={() =>
-                    onCancelVenueOrder(
-                      selectedVenueAccount.id,
-                      vo.orderId,
-                      vo.symbol,
-                    )
-                  }
-                >
-                  {t("Cancel")}
-                </button>
-              )}
-            </div>
-          ))}
-          {activePlans.map((pl) => (
-            <div className="wt-hairline-row" key={pl.id}>
-              <span className="mono">
-                <span className="trade-source-pill">
-                  {t(tradeSourceDisplayName(pl.source || pl.mode || "manual"))}
-                </span>{" "}
-                {`${venueDisplayName(pl.venue)} ${pl.symbol} · ${t(strategyDisplayName(pl.strategy))} ${t(pl.side === "buy" ? "Buy" : "Sell")} · ${pl.quantity}`}
-              </span>
-              <button
-                type="button"
-                className="trade-mini-btn"
-                disabled={tradeBusy}
-                onClick={() => onCancelTrade(pl.id)}
-              >
-                {t("Cancel")}
-              </button>
-            </div>
-          ))}
-          {activePlans.length === 0 && venueOrders.length === 0 && (
-            <p className="subtle">{t("No active orders")}</p>
-          )}
-        </div>
-      )}
-
-      {tab === "triggers" && (
-        <div className="wt-hairline-table" data-testid="trade-solana-dock">
-          {solanaBalance &&
-            (() => {
-              const solMint = "So11111111111111111111111111111111111111112";
-              const solPnl = solanaPnL?.byMint?.[solMint];
-              return (
-                <div className="wt-hairline-row">
-                  <div className="wt-tok-left">
-                    <TokenAvatar
-                      mint={solMint}
-                      symbol="SOL"
-                      logoUri="/wen/sol-icon.svg"
-                      size={20}
-                    />
-                    <span className="mono">
-                      {`SOL · ${solanaBalance.sol} SOL${solanaBalance.solValueUsd ? ` (${formatUsdValue(solanaBalance.solValueUsd)})` : ""}`}
-                    </span>
-                  </div>
-                  <div className="trade-desk-actions mono">
-                    {solPnl && solPnl.avgEntryUsd > 0 && (
-                      <span
-                        className="subtle"
-                        data-testid={`sol-pnl-${solMint}`}
-                      >
-                        {`Avg ${formatPrice(solPnl.avgEntryUsd)} · uPnL ${solPnl.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(solPnl.unrealizedPnlUsd).toFixed(2)} (${solPnl.unrealizedPnlPct >= 0 ? "+" : ""}${solPnl.unrealizedPnlPct.toFixed(1)}%)`}
-                      </span>
-                    )}
-                    {solanaBalance.totalUsd ? (
+      <div className="trd-dock-body">
+        {tab === "positions" && (
+          <table className="trd-dock-table">
+            <thead>
+              <tr>
+                <SortHeader col="symbol" label="Symbol" />
+                <SortHeader col="side" label="Side" />
+                <SortHeader col="size" label="Size" align="right" />
+                <SortHeader col="entry" label="Entry" align="right" />
+                <SortHeader col="mark" label="Mark" align="right" />
+                <SortHeader col="liq" label="Liq" align="right" />
+                <SortHeader col="upnl" label="uPnL" align="right" />
+                <th className="is-num">{t("Actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sortedPositions.map((row) => (
+                <tr key={row.key}>
+                  <td className="mono">
+                    <span className="trade-source-pill">
+                      {row.kind === "paper"
+                        ? t("Paper")
+                        : venueDisplayName(row.venue)}
+                    </span>{" "}
+                    <strong>{row.symbol}</strong>{" "}
+                    {row.leverage > 1 && (
                       <span className="subtle">
-                        {`${t("Wallet")}: ${formatUsdValue(solanaBalance.totalUsd)}`}
+                        {row.leverage}x{" "}
+                        {row.marginMode === "isolated" ? t("iso") : t("cross")}
                       </span>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })()}
-          {(solanaBalance?.tokens ?? []).map((tok) => {
-            const pnlRow = solanaPnL?.byMint?.[tok.mint];
-            const sellable = Number(tok.amountHuman || "0") > 0;
-            return (
-              <div
-                className="wt-hairline-row"
-                key={`bal-${tok.mint}`}
-                data-testid={`sol-holding-row-${tok.mint}`}
-              >
-                <div className="wt-tok-left">
-                  <TokenAvatar
-                    mint={tok.mint}
-                    symbol={tok.symbol || tok.mint.slice(0, 4)}
-                    logoUri={tok.logoUri}
-                    size={20}
-                  />
-                  {onSelectSolanaChartToken ? (
-                    <button
-                      type="button"
-                      className="trd-link-btn mono"
-                      onClick={() =>
-                        onSelectSolanaChartToken(tok.mint, tok.symbol)
-                      }
-                    >
-                      {`${tok.symbol || tok.mint.slice(0, 6)} · ${tok.amountHuman}`}
-                    </button>
-                  ) : (
-                    <span className="mono">
-                      {`${tok.symbol || tok.mint.slice(0, 6)} · ${tok.amountHuman}`}
-                    </span>
-                  )}
-                  {tok.valueUsd ? (
-                    <span className="mono subtle">
-                      {formatUsdValue(tok.valueUsd)}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="trade-desk-actions mono">
-                  {pnlRow && pnlRow.avgEntryUsd > 0 ? (
-                    <span
-                      className={
-                        pnlRow.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"
-                      }
-                      data-testid={`sol-pnl-${tok.mint}`}
-                    >
-                      {`Avg ${formatPrice(pnlRow.avgEntryUsd)} · Cost $${(pnlRow.netPosition * pnlRow.costBasisUsd).toFixed(2)} · uPnL ${pnlRow.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(pnlRow.unrealizedPnlUsd).toFixed(2)} (${pnlRow.unrealizedPnlPct >= 0 ? "+" : ""}${pnlRow.unrealizedPnlPct.toFixed(1)}%)`}
-                    </span>
-                  ) : null}
-                  {sellable && onQuickSellSolanaToken && (
-                    <span className="trd-sol-sell-group">
-                      {[25, 50, 100].map((pct) => (
+                    )}
+                  </td>
+                  <td
+                    className={
+                      row.side === "buy" ? "wt-pos mono" : "wt-neg mono"
+                    }
+                  >
+                    {row.side === "buy" ? t("Long") : t("Short")}
+                  </td>
+                  <td className="is-num mono">{row.size}</td>
+                  <td className="is-num mono">
+                    {row.entry > 0 ? formatPrice(row.entry) : "—"}
+                  </td>
+                  <td className="is-num mono">
+                    {row.mark > 0 ? formatPrice(row.mark) : "—"}
+                  </td>
+                  <td className="is-num mono subtle">
+                    {row.liq > 0 ? formatPrice(row.liq) : "—"}
+                  </td>
+                  <td
+                    className={`is-num mono ${row.uPnl >= 0 ? "wt-pos" : "wt-neg"}`}
+                  >
+                    {formatCurrencyUSD(row.uPnl)}
+                  </td>
+                  <td className="is-num">
+                    <div className="trd-dock-row-actions">
+                      {onEditPositionTPSL && (
                         <button
-                          key={pct}
                           type="button"
-                          className="trade-mini-btn"
-                          data-testid={`sol-holding-sell-${pct}-${tok.mint}`}
+                          className={`trade-mini-btn ${tpslEditKey === row.key ? "is-selected" : ""}`}
+                          data-testid={`pos-tpsl-btn-${row.symbol}`}
                           disabled={tradeBusy}
-                          onClick={() => onQuickSellSolanaToken(tok.mint, pct)}
+                          onClick={() => {
+                            setTpslEditKey((cur) =>
+                              cur === row.key ? null : row.key,
+                            );
+                            setPartialCloseKey(null);
+                          }}
                         >
-                          {`${t("Sell")} ${pct}%`}
+                          TP/SL
                         </button>
-                      ))}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          {!solanaBalance?.tokens?.length &&
-            (solanaPnL?.holdings ?? [])
-              .filter(
-                (h) => h.mint !== "So11111111111111111111111111111111111111112",
-              )
-              .map((h) => (
-                <div
-                  className="wt-hairline-row"
-                  key={`pnl-${h.mint}`}
-                  data-testid={`sol-pnl-${h.mint}`}
-                >
-                  <span className="mono">
-                    {`${h.symbol || h.mint.slice(0, 6)} · ${h.netPosition.toFixed(4)}`}
-                  </span>
-                  <div className="trade-desk-actions mono">
-                    <span
-                      className={h.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}
-                    >
-                      {`Avg ${formatPrice(h.avgEntryUsd)} · Cost $${(h.netPosition * h.costBasisUsd).toFixed(2)} · uPnL ${h.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(h.unrealizedPnlUsd).toFixed(2)} (${h.unrealizedPnlPct >= 0 ? "+" : ""}${h.unrealizedPnlPct.toFixed(1)}%)`}
-                    </span>
-                  </div>
-                </div>
+                      )}
+                      {tpslEditKey === row.key && onEditPositionTPSL && (
+                        <span className="wt-chip-group trd-inline-popover">
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="TP"
+                            aria-label={t("Take Profit")}
+                            value={tpInput}
+                            onChange={(e) => setTpInput(e.target.value)}
+                          />
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="SL"
+                            aria-label={t("Stop Loss")}
+                            value={slInput}
+                            onChange={(e) => setSlInput(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            onClick={() => {
+                              const tp = Number(tpInput) || undefined;
+                              const sl = Number(slInput) || undefined;
+                              void onEditPositionTPSL({
+                                source: row.kind,
+                                venue: row.venue,
+                                symbol: row.symbol,
+                                side: row.side,
+                                quantity: row.size,
+                                tpPrice: tp,
+                                slPrice: sl,
+                                leverage: row.leverage,
+                                marginMode: row.marginMode,
+                              });
+                              setTpslEditKey(null);
+                              setTpInput("");
+                              setSlInput("");
+                            }}
+                          >
+                            {t("Save")}
+                          </button>
+                        </span>
+                      )}
+
+                      {row.kind === "venue" &&
+                        row.raw.marginMode === "isolated" &&
+                        onUpdateIsolatedMargin && (
+                          <>
+                            <button
+                              type="button"
+                              className={`trade-mini-btn ${marginEditSym === row.symbol ? "is-selected" : ""}`}
+                              data-testid={`trade-iso-margin-btn-${row.symbol}`}
+                              disabled={tradeBusy}
+                              onClick={() =>
+                                setMarginEditSym((cur) =>
+                                  cur === row.symbol ? null : row.symbol,
+                                )
+                              }
+                            >
+                              ± Margin
+                            </button>
+                            {marginEditSym === row.symbol && (
+                              <span className="wt-chip-group trd-inline-popover">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="5"
+                                  aria-label={t("Margin delta USD")}
+                                  value={marginDeltaInput}
+                                  onChange={(e) =>
+                                    setMarginDeltaInput(e.target.value)
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="trade-mini-btn"
+                                  onClick={() => {
+                                    const d = Math.abs(
+                                      Number(marginDeltaInput) || 0,
+                                    );
+                                    if (d > 0) {
+                                      void onUpdateIsolatedMargin(row.raw, d);
+                                      setMarginEditSym(null);
+                                    }
+                                  }}
+                                >
+                                  +
+                                </button>
+                                <button
+                                  type="button"
+                                  className="trade-mini-btn"
+                                  onClick={() => {
+                                    const d = Math.abs(
+                                      Number(marginDeltaInput) || 0,
+                                    );
+                                    if (d > 0) {
+                                      void onUpdateIsolatedMargin(row.raw, -d);
+                                      setMarginEditSym(null);
+                                    }
+                                  }}
+                                >
+                                  -
+                                </button>
+                              </span>
+                            )}
+                          </>
+                        )}
+
+                      <button
+                        type="button"
+                        className={`trade-mini-btn ${partialCloseKey === row.key ? "is-selected" : ""}`}
+                        data-testid={`pos-partial-btn-${row.symbol}`}
+                        disabled={tradeBusy}
+                        onClick={() => {
+                          setPartialCloseKey((cur) =>
+                            cur === row.key ? null : row.key,
+                          );
+                          setPartialQtyInput(String(row.size * 0.5));
+                          setTpslEditKey(null);
+                        }}
+                      >
+                        % Close
+                      </button>
+                      {partialCloseKey === row.key && (
+                        <span className="wt-chip-group trd-inline-popover">
+                          {[25, 50, 75].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              className="trade-mini-btn"
+                              onClick={() => {
+                                const q = Number(
+                                  ((row.size * pct) / 100).toFixed(6),
+                                );
+                                setPartialCloseKey(null);
+                                if (row.kind === "paper") {
+                                  onClosePaperPosition?.(row.raw.id, q);
+                                } else {
+                                  void onCloseVenuePosition?.(row.raw, q);
+                                }
+                              }}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            aria-label={t("Partial close quantity")}
+                            value={partialQtyInput}
+                            onChange={(e) => setPartialQtyInput(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            onClick={() => {
+                              const q = Number(partialQtyInput) || 0;
+                              if (q <= 0) return;
+                              setPartialCloseKey(null);
+                              if (row.kind === "paper") {
+                                onClosePaperPosition?.(row.raw.id, q);
+                              } else {
+                                void onCloseVenuePosition?.(row.raw, q);
+                              }
+                            }}
+                          >
+                            {t("Go")}
+                          </button>
+                        </span>
+                      )}
+
+                      {((row.kind === "paper" && onReversePaperPosition) ||
+                        (row.kind === "venue" && onReverseVenuePosition)) && (
+                        <button
+                          type="button"
+                          className={`trade-mini-btn ${
+                            reverseConfirmSym === row.key ? "is-selected" : ""
+                          }`}
+                          disabled={tradeBusy}
+                          onClick={() => {
+                            if (reverseConfirmSym === row.key) {
+                              setReverseConfirmSym(null);
+                              if (row.kind === "paper") {
+                                onReversePaperPosition?.(row.raw.id);
+                              } else {
+                                void onReverseVenuePosition?.(row.raw);
+                              }
+                            } else {
+                              setReverseConfirmSym(row.key);
+                            }
+                          }}
+                        >
+                          {reverseConfirmSym === row.key
+                            ? t("Confirm")
+                            : t("Reverse")}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        className="trade-danger-btn"
+                        disabled={tradeBusy}
+                        onClick={() => {
+                          setReverseConfirmSym(null);
+                          if (row.kind === "paper") {
+                            onClosePaperPosition?.(row.raw.id);
+                          } else {
+                            void onCloseVenuePosition?.(row.raw);
+                          }
+                        }}
+                      >
+                        {t("Close")}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
               ))}
-          {solanaTriggers.map((tr) => {
-            const isOpen =
-              tr.status === "active" ||
-              tr.status === "waiting_entry" ||
-              tr.status === "armed_exit" ||
-              tr.status === "paused";
-            const summary =
-              tr.kind === "limit"
-                ? tr.targetMode === "market_cap_usd"
-                  ? `MCap ${tr.direction === "above" ? "≥" : "≤"} ${formatCurrencyUSD(tr.targetMarketCapUsd || 0)}`
-                  : `${tr.direction === "above" ? "≥" : "≤"} ${formatPrice(tr.targetPriceUsd || 0)}`
-                : tr.kind === "trailing_stop"
-                  ? `Trail ${((tr.trailBps || 0) / 100).toFixed(1)}%${tr.peakPriceUsd ? ` (Peak ${formatPrice(tr.peakPriceUsd)})` : ""}`
-                  : tr.kind === "oco" || tr.kind === "otoco"
-                    ? `TP ${formatPrice(tr.takeProfitPriceUsd || 0)} / SL ${formatPrice(tr.stopLossPriceUsd || 0)}`
-                    : `DCA ${tr.executedSlices || 0}/${tr.totalSlices || 0}`;
-            return (
-              <div className="wt-hairline-row" key={tr.id}>
-                <span className="mono">
-                  <span className="trade-source-pill">
-                    {tr.engine === "onchain_jupiter_v1" ||
-                    tr.engine === "onchain_jupiter_recurring"
-                      ? t("On-Chain")
-                      : t("Local")}
-                  </span>{" "}
-                  {`${tr.kind.toUpperCase()} · ${tr.amountHuman} ${tr.inputSymbol} → ${tr.outputSymbol} · ${summary}`}
-                </span>
-                <div className="trade-desk-actions">
-                  <span className="mono subtle">{tr.status}</span>
-                  {isOpen &&
-                    tr.engine === "local_sovereign" &&
-                    onToggleSolanaTrigger && (
+            </tbody>
+          </table>
+        )}
+        {tab === "positions" && sortedPositions.length === 0 && (
+          <p className="subtle trd-dock-empty">{t("No open positions")}</p>
+        )}
+
+        {tab === "orders" && (
+          <table className="trd-dock-table">
+            <thead>
+              <tr>
+                <SortHeader col="symbol" label="Symbol" />
+                <SortHeader col="side" label="Side" />
+                <SortHeader col="type" label="Type" />
+                <SortHeader col="price" label="Price" align="right" />
+                <SortHeader col="size" label="Qty" align="right" />
+                <th>{t("Flags")}</th>
+                <th className="is-num">{t("Actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sortedOrders.map((row) => (
+                <tr key={row.key}>
+                  <td className="mono">
+                    <span className="trade-source-pill">
+                      {venueDisplayName(row.venue)}
+                    </span>{" "}
+                    <strong>{row.symbol}</strong>
+                  </td>
+                  <td
+                    className={
+                      row.side === "buy" ? "wt-pos mono" : "wt-neg mono"
+                    }
+                  >
+                    {t(row.side === "buy" ? "Buy" : "Sell")}
+                  </td>
+                  <td className="mono">{row.orderType}</td>
+                  <td className="is-num mono">
+                    {row.price > 0 ? formatPrice(row.price) : t("Market")}
+                  </td>
+                  <td className="is-num mono">{row.size}</td>
+                  <td className="mono subtle">{row.flags}</td>
+                  <td className="is-num">
+                    <div className="trd-dock-row-actions">
+                      {row.kind === "venue" &&
+                        selectedVenueAccount &&
+                        onModifyVenueOrder && (
+                          <>
+                            <button
+                              type="button"
+                              className={`trade-mini-btn ${orderEditId === row.raw.orderId ? "is-selected" : ""}`}
+                              data-testid={`order-modify-btn-${row.raw.orderId}`}
+                              disabled={tradeBusy}
+                              onClick={() => {
+                                setOrderEditId((cur) =>
+                                  cur === row.raw.orderId
+                                    ? null
+                                    : row.raw.orderId,
+                                );
+                                setOrderEditPrice(String(row.raw.price));
+                                setOrderEditQty(String(row.raw.quantity));
+                              }}
+                            >
+                              {t("Modify")}
+                            </button>
+                            {orderEditId === row.raw.orderId && (
+                              <span className="wt-chip-group trd-inline-popover">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  aria-label={t("Modify price")}
+                                  value={orderEditPrice}
+                                  onChange={(e) =>
+                                    setOrderEditPrice(e.target.value)
+                                  }
+                                />
+                                <input
+                                  type="number"
+                                  step="any"
+                                  aria-label={t("Modify quantity")}
+                                  value={orderEditQty}
+                                  onChange={(e) =>
+                                    setOrderEditQty(e.target.value)
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="trade-mini-btn"
+                                  onClick={() => {
+                                    const px = Number(orderEditPrice) || 0;
+                                    const sz = Number(orderEditQty) || 0;
+                                    if (px > 0 && sz > 0) {
+                                      setOrderEditId(null);
+                                      void onModifyVenueOrder(row.raw, px, sz);
+                                    }
+                                  }}
+                                >
+                                  {t("Save")}
+                                </button>
+                              </span>
+                            )}
+                          </>
+                        )}
+                      <button
+                        type="button"
+                        className="trade-mini-btn"
+                        disabled={tradeBusy}
+                        onClick={() => {
+                          if (row.kind === "venue" && selectedVenueAccount) {
+                            onCancelVenueOrder?.(
+                              selectedVenueAccount.id,
+                              row.raw.orderId,
+                              row.raw.symbol,
+                            );
+                          } else if (row.kind === "paper") {
+                            onCancelTrade(row.raw.id);
+                          }
+                        }}
+                      >
+                        {t("Cancel")}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {tab === "orders" && sortedOrders.length === 0 && (
+          <p className="subtle trd-dock-empty">{t("No active orders")}</p>
+        )}
+
+        {tab === "triggers" && (
+          <table className="trd-dock-table">
+            <thead>
+              <tr>
+                <th>{t("Venue")}</th>
+                <th>{t("Symbol")}</th>
+                <th>{t("Kind")}</th>
+                <th className="is-num">{t("Trigger Px")}</th>
+                <th className="is-num">{t("Size")}</th>
+                <th>{t("Status")}</th>
+                <th className="is-num">{t("Actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {hlTriggerOrders.map((vo) => (
+                <tr key={`hlt-${vo.orderId}`}>
+                  <td className="mono">Hyperliquid</td>
+                  <td className="mono">
+                    <strong>{vo.symbol}</strong>
+                  </td>
+                  <td className="mono">
+                    {vo.isPositionTpsl ? t("Pos TP/SL") : vo.orderType}
+                  </td>
+                  <td className="is-num mono">
+                    {vo.triggerPrice && vo.triggerPrice > 0
+                      ? formatPrice(vo.triggerPrice)
+                      : formatPrice(vo.price)}
+                  </td>
+                  <td className="is-num mono">{vo.quantity}</td>
+                  <td className="mono subtle">
+                    {vo.triggerCondition || "open"}
+                  </td>
+                  <td className="is-num">
+                    {selectedVenueAccount && onCancelVenueOrder && (
                       <button
                         type="button"
                         className="trade-mini-btn"
                         disabled={tradeBusy}
                         onClick={() =>
-                          onToggleSolanaTrigger(
-                            tr.id,
-                            tr.status === "paused" ? "active" : "paused",
+                          onCancelVenueOrder(
+                            selectedVenueAccount.id,
+                            vo.orderId,
+                            vo.symbol,
                           )
                         }
                       >
-                        {tr.status === "paused" ? t("Resume") : t("Pause")}
+                        {t("Cancel")}
                       </button>
                     )}
-                  {isOpen && onCancelSolanaTrigger && (
+                  </td>
+                </tr>
+              ))}
+              {triggerPlans.map((pl) => (
+                <tr key={`pt-${pl.id}`}>
+                  <td className="mono">{venueDisplayName(pl.venue)}</td>
+                  <td className="mono">
+                    <strong>{pl.symbol}</strong>
+                  </td>
+                  <td className="mono">
+                    {t(strategyDisplayName(pl.strategy))}
+                  </td>
+                  <td className="is-num mono">
+                    {pl.triggerPrice
+                      ? formatPrice(pl.triggerPrice)
+                      : pl.stopPrice
+                        ? formatPrice(pl.stopPrice)
+                        : "—"}
+                  </td>
+                  <td className="is-num mono">{pl.quantity}</td>
+                  <td className="mono subtle">{pl.status}</td>
+                  <td className="is-num">
                     <button
                       type="button"
                       className="trade-mini-btn"
                       disabled={tradeBusy}
-                      onClick={() => onCancelSolanaTrigger(tr.id)}
+                      onClick={() => onCancelTrade(pl.id)}
                     >
                       {t("Cancel")}
                     </button>
-                  )}
-                  {!isOpen && onDeleteSolanaTrigger && (
+                  </td>
+                </tr>
+              ))}
+              {solanaTriggers.map((tr) => {
+                const isOpen =
+                  tr.status === "active" ||
+                  tr.status === "waiting_entry" ||
+                  tr.status === "armed_exit" ||
+                  tr.status === "paused";
+                const triggerSummary =
+                  tr.kind === "limit"
+                    ? tr.targetMode === "market_cap_usd"
+                      ? `MCap ${formatCurrencyUSD(tr.targetMarketCapUsd || 0)}`
+                      : formatPrice(tr.targetPriceUsd || 0)
+                    : tr.kind === "trailing_stop"
+                      ? `${((tr.trailBps || 0) / 100).toFixed(1)}%`
+                      : tr.kind === "oco" || tr.kind === "otoco"
+                        ? `${formatPrice(tr.takeProfitPriceUsd || 0)} / ${formatPrice(tr.stopLossPriceUsd || 0)}`
+                        : `${tr.executedSlices || 0}/${tr.totalSlices || 0}`;
+                return (
+                  <tr key={`solt-${tr.id}`}>
+                    <td className="mono">Solana</td>
+                    <td className="mono">
+                      <strong>
+                        {tr.inputSymbol} → {tr.outputSymbol}
+                      </strong>
+                    </td>
+                    <td className="mono">{tr.kind.toUpperCase()}</td>
+                    <td className="is-num mono">{triggerSummary}</td>
+                    <td className="is-num mono">{tr.amountHuman}</td>
+                    <td className="mono subtle">{tr.status}</td>
+                    <td className="is-num">
+                      <div className="trd-dock-row-actions">
+                        {isOpen &&
+                          tr.engine === "local_sovereign" &&
+                          onToggleSolanaTrigger && (
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              disabled={tradeBusy}
+                              onClick={() =>
+                                onToggleSolanaTrigger(
+                                  tr.id,
+                                  tr.status === "paused" ? "active" : "paused",
+                                )
+                              }
+                            >
+                              {tr.status === "paused"
+                                ? t("Resume")
+                                : t("Pause")}
+                            </button>
+                          )}
+                        {isOpen && onCancelSolanaTrigger && (
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            disabled={tradeBusy}
+                            onClick={() => onCancelSolanaTrigger(tr.id)}
+                          >
+                            {t("Cancel")}
+                          </button>
+                        )}
+                        {!isOpen && onDeleteSolanaTrigger && (
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            disabled={tradeBusy}
+                            onClick={() => onDeleteSolanaTrigger(tr.id)}
+                          >
+                            {t("Remove")}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+        {tab === "triggers" &&
+          hlTriggerOrders.length === 0 &&
+          triggerPlans.length === 0 &&
+          solanaTriggers.length === 0 && (
+            <p className="subtle trd-dock-empty">{t("No active triggers")}</p>
+          )}
+
+        {tab === "twap" && (
+          <table className="trd-dock-table">
+            <thead>
+              <tr>
+                <th>{t("Symbol")}</th>
+                <th>{t("Side")}</th>
+                <th className="is-num">{t("Size")}</th>
+                <th className="is-num">{t("Price")}</th>
+                <th className="is-num">{t("Fee")}</th>
+                <th>{t("TWAP ID")}</th>
+                <th>{t("Time")}</th>
+                <th className="is-num">{t("Actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeTwapPlans.map((pl) => (
+                <tr key={`ptwap-${pl.id}`}>
+                  <td className="mono">
+                    <strong>{pl.symbol}</strong>
+                  </td>
+                  <td
+                    className={
+                      pl.side === "buy" ? "wt-pos mono" : "wt-neg mono"
+                    }
+                  >
+                    {t(pl.side === "buy" ? "Buy" : "Sell")}
+                  </td>
+                  <td className="is-num mono">{pl.quantity}</td>
+                  <td className="is-num mono">—</td>
+                  <td className="is-num mono">—</td>
+                  <td className="mono subtle">{pl.id.slice(0, 10)}</td>
+                  <td className="mono subtle">{pl.status}</td>
+                  <td className="is-num">
                     <button
                       type="button"
                       className="trade-mini-btn"
                       disabled={tradeBusy}
-                      onClick={() => onDeleteSolanaTrigger(tr.id)}
+                      onClick={() => onCancelTrade(pl.id)}
                     >
-                      {t("Remove")}
+                      {t("Cancel")}
                     </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          {solanaTriggers.length === 0 && !solanaBalance && (
-            <p className="subtle">
-              {t("Select a Solana wallet to view holdings and triggers")}
-            </p>
+                  </td>
+                </tr>
+              ))}
+              {venueTwapFills.map((tf, idx) => (
+                <tr key={`htwap-${tf.twapId}-${tf.fill.time}-${idx}`}>
+                  <td className="mono">
+                    <strong>{tf.fill.coin}</strong>
+                  </td>
+                  <td
+                    className={
+                      tf.fill.side === "B" || tf.fill.side === "buy"
+                        ? "wt-pos mono"
+                        : "wt-neg mono"
+                    }
+                  >
+                    {tf.fill.side}
+                  </td>
+                  <td className="is-num mono">{tf.fill.sz}</td>
+                  <td className="is-num mono">
+                    {formatPrice(Number(tf.fill.px) || 0)}
+                  </td>
+                  <td className="is-num mono subtle">{tf.fill.fee}</td>
+                  <td className="mono subtle">#{tf.twapId}</td>
+                  <td className="mono subtle">
+                    {formatShortTime(tf.fill.time)}
+                  </td>
+                  <td className="is-num">
+                    {onCancelTwapOrder && (
+                      <button
+                        type="button"
+                        className="trade-mini-btn"
+                        disabled={tradeBusy}
+                        onClick={() =>
+                          void onCancelTwapOrder(tf.twapId, tf.fill.coin)
+                        }
+                      >
+                        {t("Cancel")}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {tab === "twap" &&
+          activeTwapPlans.length === 0 &&
+          venueTwapFills.length === 0 && (
+            <p className="subtle trd-dock-empty">{t("No TWAP activity")}</p>
           )}
-        </div>
-      )}
 
-      {tab === "bots" && (
-        <BotAgentWidget
-          venue={venue}
-          symbol={symbol}
-          interval={interval}
-          scripts={[]}
-          bots={bots}
-          busy={tradeBusy}
-          compactComposer={false}
-          onBotAction={onBotAction}
-          onDeleteBot={onDeleteBot}
-          onOpenBotComposer={onOpenBotComposer}
-        />
-      )}
+        {tab === "balances" && (
+          <div data-testid="trade-solana-dock">
+            <table className="trd-dock-table">
+              <thead>
+                <tr>
+                  <th>{t("Asset")}</th>
+                  <th>{t("Venue")}</th>
+                  <th className="is-num">{t("Total")}</th>
+                  <th className="is-num">{t("Value / Cost")}</th>
+                  <th className="is-num">{t("uPnL")}</th>
+                  <th className="is-num">{t("Actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paperAccount && (
+                  <tr key="bal-paper-usd">
+                    <td className="mono">
+                      <strong>USDC</strong>
+                    </td>
+                    <td className="mono">{t("Paper")}</td>
+                    <td className="is-num mono">
+                      {formatCurrencyUSD(paperAccount.freeMarginUsd)}
+                    </td>
+                    <td className="is-num mono">
+                      {formatCurrencyUSD(paperAccount.equityUsd)}
+                    </td>
+                    <td
+                      className={`is-num mono ${
+                        paperAccount.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"
+                      }`}
+                    >
+                      {formatCurrencyUSD(paperAccount.unrealizedPnlUsd)}
+                    </td>
+                    <td className="is-num subtle">—</td>
+                  </tr>
+                )}
 
-      {tab === "orderflow" && (
-        <OrderflowPane
-          venue={venue}
-          hlNetwork={hlNetwork}
-          symbol={symbol}
-          interval={interval}
-          tab={orderflowTab}
-          streamClient={streamClient}
-          crosshairBus={crosshairBus}
-          syncCrosshair={syncCrosshair}
-          onChangeTab={(nextTab) => onChangeOrderflowTab?.(nextTab)}
-          onPickPrice={onPickPrice}
-          onSelectSymbol={
-            onSelectWatchlistItem
-              ? (v, sym) => onSelectWatchlistItem({ venue: v, symbol: sym })
-              : undefined
-          }
-        />
-      )}
+                {spotBalances.map((sb) => (
+                  <tr
+                    key={`hl-spot-${sb.coin}`}
+                    data-testid={`hl-spot-balance-${sb.coin}`}
+                  >
+                    <td className="mono">
+                      <strong>{sb.coin}</strong>
+                    </td>
+                    <td className="mono">HL Spot</td>
+                    <td className="is-num mono">{sb.total}</td>
+                    <td className="is-num mono subtle">
+                      {Number(sb.hold || "0") > 0
+                        ? `${t("Hold")} ${sb.hold}`
+                        : "—"}
+                    </td>
+                    <td className="is-num subtle">—</td>
+                    <td className="is-num subtle">—</td>
+                  </tr>
+                ))}
 
-      {tab === "watchlist" && onSelectWatchlistItem && (
-        <WatchlistPanel
-          activeVenue={venue}
-          activeSymbol={symbol}
-          enabledVenues={enabledVenues}
-          hlInstruments={hlInstruments}
-          onSelectItem={onSelectWatchlistItem}
-        />
-      )}
+                {solanaBalance &&
+                  (() => {
+                    const solMint =
+                      "So11111111111111111111111111111111111111112";
+                    const solPnl = solanaPnL?.byMint?.[solMint];
+                    return (
+                      <tr key="bal-sol-native">
+                        <td className="mono">
+                          <span className="wt-tok-left">
+                            <TokenAvatar
+                              mint={solMint}
+                              symbol="SOL"
+                              logoUri="/wen/sol-icon.svg"
+                              size={20}
+                            />
+                            <strong>SOL</strong>
+                          </span>
+                        </td>
+                        <td className="mono">Solana</td>
+                        <td className="is-num mono">{solanaBalance.sol}</td>
+                        <td className="is-num mono">
+                          {solanaBalance.solValueUsd
+                            ? formatUsdValue(solanaBalance.solValueUsd)
+                            : "—"}
+                        </td>
+                        <td
+                          className={`is-num mono ${
+                            solPnl && solPnl.unrealizedPnlUsd >= 0
+                              ? "wt-pos"
+                              : "wt-neg"
+                          }`}
+                        >
+                          {solPnl && solPnl.avgEntryUsd > 0 ? (
+                            <span data-testid={`sol-pnl-${solMint}`}>
+                              {formatCurrencyUSD(solPnl.unrealizedPnlUsd)}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="is-num subtle">—</td>
+                      </tr>
+                    );
+                  })()}
 
-      {tab === "history" && (
-        <div className="wt-hairline-table">
-          {historyPlans.slice(0, 20).map((pl) => (
-            <div className="wt-hairline-row" key={pl.id}>
-              <span className="mono">
-                {`${venueDisplayName(pl.venue)} ${pl.symbol} · ${t(strategyDisplayName(pl.strategy))} ${t(pl.side === "buy" ? "Buy" : "Sell")} · ${pl.quantity}`}
-              </span>
-              <span
-                className={`mono ${pl.status === "filled" ? "wt-pos" : "subtle"}`}
-              >
-                {t(orderStatusDisplayName(pl.status))}
-              </span>
-            </div>
-          ))}
-          {historyPlans.length === 0 && <p className="subtle">{t("None")}</p>}
-        </div>
-      )}
+                {(solanaBalance?.tokens ?? []).map((tok) => {
+                  const pnlRow = solanaPnL?.byMint?.[tok.mint];
+                  const sellable = Number(tok.amountHuman || "0") > 0;
+                  return (
+                    <tr
+                      key={`bal-sol-${tok.mint}`}
+                      data-testid={`sol-holding-row-${tok.mint}`}
+                    >
+                      <td className="mono">
+                        <span className="wt-tok-left">
+                          <TokenAvatar
+                            mint={tok.mint}
+                            symbol={tok.symbol || tok.mint.slice(0, 4)}
+                            logoUri={tok.logoUri}
+                            size={20}
+                          />
+                          {onSelectSolanaChartToken ? (
+                            <button
+                              type="button"
+                              className="trd-link-btn mono"
+                              onClick={() =>
+                                onSelectSolanaChartToken(tok.mint, tok.symbol)
+                              }
+                            >
+                              {tok.symbol || tok.mint.slice(0, 6)}
+                            </button>
+                          ) : (
+                            <strong>
+                              {tok.symbol || tok.mint.slice(0, 6)}
+                            </strong>
+                          )}
+                        </span>
+                      </td>
+                      <td className="mono">Solana</td>
+                      <td className="is-num mono">{tok.amountHuman}</td>
+                      <td className="is-num mono">
+                        {tok.valueUsd ? formatUsdValue(tok.valueUsd) : "—"}
+                      </td>
+                      <td className="is-num mono">
+                        {pnlRow && pnlRow.avgEntryUsd > 0 ? (
+                          <span
+                            className={
+                              pnlRow.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"
+                            }
+                            data-testid={`sol-pnl-${tok.mint}`}
+                          >
+                            {`${pnlRow.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(pnlRow.unrealizedPnlUsd).toFixed(2)} (${pnlRow.unrealizedPnlPct >= 0 ? "+" : ""}${pnlRow.unrealizedPnlPct.toFixed(1)}%)`}
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="is-num">
+                        {sellable &&
+                          (onInstantSellSolanaToken ||
+                            onQuickSellSolanaToken) && (
+                            <div className="trd-dock-row-actions">
+                              {[25, 50, 100].map((pct) => (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  className="trade-mini-btn"
+                                  data-testid={`sol-holding-sell-${pct}-${tok.mint}`}
+                                  disabled={tradeBusy}
+                                  onClick={() => {
+                                    if (onQuickSellSolanaToken) {
+                                      onQuickSellSolanaToken(tok.mint, pct);
+                                    } else {
+                                      void onInstantSellSolanaToken?.(
+                                        tok.mint,
+                                        pct,
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {`${t("Sell")} ${pct}%`}
+                                </button>
+                              ))}
+                              {onInstantSellSolanaToken && (
+                                <button
+                                  type="button"
+                                  className="trade-danger-btn"
+                                  data-testid={`sol-holding-instant-sell-${tok.mint}`}
+                                  disabled={tradeBusy}
+                                  aria-label={t("Sell 100%")}
+                                  title={t("Sell 100%")}
+                                  onClick={() =>
+                                    void onInstantSellSolanaToken(tok.mint, 100)
+                                  }
+                                >
+                                  <Zap size={11} aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {balancesCount === 0 && (
+              <p className="subtle trd-dock-empty">{t("No balances loaded")}</p>
+            )}
+          </div>
+        )}
+
+        {tab === "fills" && (
+          <table className="trd-dock-table">
+            <thead>
+              <tr>
+                <SortHeader col="time" label="Time" />
+                <th>{t("Venue")}</th>
+                <SortHeader col="symbol" label="Symbol" />
+                <th>{t("Side")}</th>
+                <SortHeader col="price" label="Price" align="right" />
+                <SortHeader col="size" label="Size" align="right" />
+                <SortHeader col="fee" label="Fee" align="right" />
+                <SortHeader col="pnl" label="PnL" align="right" />
+              </tr>
+            </thead>
+            <tbody>
+              {sortedFills.map((f) => (
+                <tr key={f.key}>
+                  <td className="mono subtle">{formatShortTime(f.time)}</td>
+                  <td className="mono">{f.venueLabel}</td>
+                  <td className="mono">
+                    <strong>{f.symbol}</strong>
+                  </td>
+                  <td className="mono">{f.dir}</td>
+                  <td className="is-num mono">{formatPrice(f.price)}</td>
+                  <td className="is-num mono">{f.size}</td>
+                  <td className="is-num mono subtle">
+                    {formatCurrencyUSD(f.feeUsd)}
+                  </td>
+                  <td
+                    className={`is-num mono ${f.pnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                  >
+                    {formatCurrencyUSD(f.pnlUsd)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {tab === "fills" && sortedFills.length === 0 && (
+          <p className="subtle trd-dock-empty">{t("No recent fills")}</p>
+        )}
+
+        {tab === "funding" && (
+          <table className="trd-dock-table">
+            <thead>
+              <tr>
+                <SortHeader col="time" label="Time" />
+                <SortHeader col="symbol" label="Symbol" />
+                <SortHeader col="size" label="Position" align="right" />
+                <SortHeader col="rate" label="Rate" align="right" />
+                <SortHeader col="payment" label="Payment" align="right" />
+              </tr>
+            </thead>
+            <tbody>
+              {sortedFunding.map((fn, idx) => {
+                const pay = Number(fn.usdc) || 0;
+                const ratePct = (Number(fn.fundingRate) || 0) * 100;
+                return (
+                  <tr key={`fund-${fn.time}-${fn.coin}-${idx}`}>
+                    <td className="mono subtle">{formatShortTime(fn.time)}</td>
+                    <td className="mono">
+                      <strong>{fn.coin}</strong>
+                    </td>
+                    <td className="is-num mono">{fn.szi}</td>
+                    <td className="is-num mono">{ratePct.toFixed(4)}%</td>
+                    <td
+                      className={`is-num mono ${pay >= 0 ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {formatCurrencyUSD(pay)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+        {tab === "funding" && sortedFunding.length === 0 && (
+          <p className="subtle trd-dock-empty">{t("No funding payments")}</p>
+        )}
+      </div>
     </div>
+  );
+}
+
+function onCancelAllVenueOrdersCompat(orders: readonly VenueOpenOrder[]) {
+  return orders.length > 0;
+}
+
+function useMemoFillRows(
+  venueFills: readonly VenueUserFill[],
+  paperFills: readonly TradePaperFill[],
+  sortCol: string,
+  sortDir: SortDir,
+) {
+  const rows = [
+    ...venueFills.map((f, idx) => ({
+      key: `hf-${f.time}-${f.coin}-${idx}`,
+      time: f.time,
+      venueLabel: "Hyperliquid",
+      symbol: f.coin,
+      dir: f.dir || f.side,
+      price: Number(f.px) || 0,
+      size: Number(f.sz) || 0,
+      feeUsd: Number(f.fee) || 0,
+      pnlUsd: Number(f.closedPnl) || 0,
+    })),
+    ...paperFills.map((pf) => ({
+      key: `pf-${pf.id}`,
+      time: pf.createdAt,
+      venueLabel: `Paper · ${venueDisplayName(pf.venue)}`,
+      symbol: pf.symbol,
+      dir: pf.side.toUpperCase(),
+      price: pf.price,
+      size: pf.quantity,
+      feeUsd: pf.feeUsd,
+      pnlUsd: pf.realizedPnlUsd,
+    })),
+  ];
+  if (sortCol === "default") {
+    return sortDockRows(rows, (r) => r.time, "desc");
+  }
+  return sortDockRows(
+    rows,
+    (r) => {
+      if (sortCol === "symbol") return r.symbol;
+      if (sortCol === "price") return r.price;
+      if (sortCol === "size") return r.size;
+      if (sortCol === "fee") return r.feeUsd;
+      if (sortCol === "pnl") return r.pnlUsd;
+      return r.time;
+    },
+    sortDir,
   );
 }
