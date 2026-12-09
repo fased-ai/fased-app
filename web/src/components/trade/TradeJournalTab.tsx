@@ -310,8 +310,8 @@ export function TradeJournalTab({
 
   return (
     <div className="trd-subview">
-      <div className="trd-subbar">
-        <div className="trd-field-grid">
+      <div className="trd-subbar trd-journal-toolbar">
+        <div className="trd-field-grid trd-journal-filters">
           <label className="trd-field">
             <span>{t("Symbol")}</span>
             <input
@@ -582,7 +582,7 @@ export function TradeJournalTab({
             {t("Attribution")}
           </h2>
           <div
-            className="trd-seg-tabs"
+            className="trd-attr-tabs"
             role="tablist"
             aria-label={t("Attribution")}
           >
@@ -599,7 +599,7 @@ export function TradeJournalTab({
                 type="button"
                 role="tab"
                 aria-selected={attrDim === key}
-                className={attrDim === key ? "is-active" : ""}
+                className={attrDim === key ? "is-selected" : ""}
                 onClick={() => setAttrDim(key)}
               >
                 {label}
