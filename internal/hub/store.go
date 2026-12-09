@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -81,7 +82,23 @@ CREATE TABLE IF NOT EXISTS hub_sources(
 	last_status TEXT NOT NULL DEFAULT '',
 	last_count INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS hub_package_versions(
+	package_id TEXT NOT NULL,
+	version TEXT NOT NULL,
+	author_pubkey_hex TEXT NOT NULL,
+	maintainer_pubkey_hex TEXT NOT NULL DEFAULT '',
+	maintainer_signature_hex TEXT NOT NULL DEFAULT '',
+	trust_tier TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	manifest_json TEXT NOT NULL,
+	payload TEXT NOT NULL,
+	payload_sha256 TEXT NOT NULL,
+	signature_hex TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (package_id, version)
+);
 CREATE INDEX IF NOT EXISTS idx_hub_packages_created ON hub_packages(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hub_pkg_versions_created ON hub_package_versions(package_id, created_at DESC);
 `
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		_ = db.Close()
@@ -97,6 +114,8 @@ CREATE INDEX IF NOT EXISTS idx_hub_packages_created ON hub_packages(created_at D
 		`ALTER TABLE hub_packages ADD COLUMN platform_fee_pct INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE hub_packages ADD COLUMN verified_4gate INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE hub_packages ADD COLUMN trust_tier TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE hub_packages ADD COLUMN maintainer_pubkey_hex TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE hub_packages ADD COLUMN maintainer_signature_hex TEXT NOT NULL DEFAULT ''`,
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
@@ -118,15 +137,42 @@ func (s *store) close() error {
 func (s *store) savePackage(ctx context.Context, pkg Package) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var existingAuthor string
-	err := s.db.QueryRowContext(ctx, `SELECT author_pubkey_hex FROM hub_packages WHERE id = ?`, pkg.ID).Scan(&existingAuthor)
+	if _, err := ParseSemver(pkg.Version); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingAuthor, existingVersion, existingHash, existingTier string
+	var existingInst int
+	err = tx.QueryRowContext(ctx, `
+SELECT author_pubkey_hex, version, payload_sha256, trust_tier, installed
+FROM hub_packages WHERE id = ?
+`, pkg.ID).Scan(&existingAuthor, &existingVersion, &existingHash, &existingTier, &existingInst)
 	if err == nil {
 		if !strings.EqualFold(strings.TrimSpace(existingAuthor), strings.TrimSpace(pkg.AuthorPubKeyHex)) {
 			return ErrAuthorMismatch
 		}
+		cmp, cmpErr := CompareSemver(pkg.Version, existingVersion)
+		if cmpErr != nil {
+			return cmpErr
+		}
+		if cmp < 0 {
+			return ErrVersionDowngrade
+		}
+		if cmp == 0 && !strings.EqualFold(strings.TrimSpace(existingHash), strings.TrimSpace(pkg.PayloadSHA256)) {
+			return ErrVersionConflict
+		}
+		if existingInst == 1 {
+			pkg.Installed = true
+		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+
 	ver, inst, v4g := 0, 0, 0
 	if pkg.Verified {
 		ver = 1
@@ -141,15 +187,22 @@ func (s *store) savePackage(ctx context.Context, pkg Package) error {
 	if trustTier == "" {
 		trustTier = TrustTierSelfSigned
 	}
-	_, err = s.db.ExecContext(ctx, `
-INSERT INTO hub_packages(id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if existingTier == TrustTierBuiltin {
+		trustTier = TrustTierBuiltin
+	}
+	manifestJSON := string(CanonicalManifestBytes(pkg))
+
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO hub_packages(id, name, kind, version, author_pubkey_hex, author_name, maintainer_pubkey_hex, maintainer_signature_hex, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	kind = excluded.kind,
 	version = excluded.version,
 	author_pubkey_hex = excluded.author_pubkey_hex,
 	author_name = excluded.author_name,
+	maintainer_pubkey_hex = excluded.maintainer_pubkey_hex,
+	maintainer_signature_hex = excluded.maintainer_signature_hex,
 	description = excluded.description,
 	category = excluded.category,
 	price_monthly_usd = excluded.price_monthly_usd,
@@ -162,16 +215,34 @@ ON CONFLICT(id) DO UPDATE SET
 	signature_hex = excluded.signature_hex,
 	sat_bond_amount = excluded.sat_bond_amount,
 	sat_bond_status = excluded.sat_bond_status,
-	verified = excluded.verified
-`, pkg.ID, pkg.Name, pkg.Kind, pkg.Version, pkg.AuthorPubKeyHex, pkg.AuthorName, pkg.Description, pkg.Category, pkg.PriceMonthlyUSD, pkg.PriceMonthlyFCOD, pkg.PlatformFeePct, v4g, trustTier, pkg.Payload, pkg.PayloadSHA256, pkg.SignatureHex, pkg.SATBond.AmountSAT, pkg.SATBond.Status, ver, inst, pkg.CreatedAt)
-	return err
+	verified = excluded.verified,
+	installed = MAX(hub_packages.installed, excluded.installed)
+`, pkg.ID, pkg.Name, pkg.Kind, pkg.Version, pkg.AuthorPubKeyHex, pkg.AuthorName, pkg.MaintainerPubKeyHex, pkg.MaintainerSignatureHex, pkg.Description, pkg.Category, pkg.PriceMonthlyUSD, pkg.PriceMonthlyFCOD, pkg.PlatformFeePct, v4g, trustTier, pkg.Payload, pkg.PayloadSHA256, pkg.SignatureHex, pkg.SATBond.AmountSAT, pkg.SATBond.Status, ver, inst, pkg.CreatedAt)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO hub_package_versions(package_id, version, author_pubkey_hex, maintainer_pubkey_hex, maintainer_signature_hex, trust_tier, description, manifest_json, payload, payload_sha256, signature_hex, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(package_id, version) DO UPDATE SET
+	maintainer_pubkey_hex = excluded.maintainer_pubkey_hex,
+	maintainer_signature_hex = excluded.maintainer_signature_hex,
+	trust_tier = excluded.trust_tier,
+	description = excluded.description,
+	manifest_json = excluded.manifest_json
+`, pkg.ID, pkg.Version, pkg.AuthorPubKeyHex, pkg.MaintainerPubKeyHex, pkg.MaintainerSignatureHex, trustTier, pkg.Description, manifestJSON, pkg.Payload, pkg.PayloadSHA256, pkg.SignatureHex, pkg.CreatedAt)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *store) listPackages(ctx context.Context) ([]Package, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
+SELECT id, name, kind, version, author_pubkey_hex, author_name, maintainer_pubkey_hex, maintainer_signature_hex, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
 FROM hub_packages ORDER BY created_at DESC, id ASC
 `)
 	if err != nil {
@@ -182,7 +253,7 @@ FROM hub_packages ORDER BY created_at DESC, id ASC
 	for rows.Next() {
 		var p Package
 		var ver, inst, v4g int
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.TrustTier, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.MaintainerPubKeyHex, &p.MaintainerSignatureHex, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.TrustTier, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.Verified = ver == 1
@@ -202,9 +273,9 @@ func (s *store) getPackage(ctx context.Context, id string) (Package, error) {
 	var p Package
 	var ver, inst, v4g int
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
+SELECT id, name, kind, version, author_pubkey_hex, author_name, maintainer_pubkey_hex, maintainer_signature_hex, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
 FROM hub_packages WHERE id = ?
-`, id).Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.TrustTier, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt)
+`, id).Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.MaintainerPubKeyHex, &p.MaintainerSignatureHex, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.TrustTier, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Package{}, ErrPackageNotFound
 	}
@@ -218,6 +289,70 @@ FROM hub_packages WHERE id = ?
 		p.TrustTier = TrustTierSelfSigned
 	}
 	return p, nil
+}
+
+func (s *store) listVersions(ctx context.Context, pkgID string) ([]PackageVersion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT package_id, version, author_pubkey_hex, maintainer_pubkey_hex, maintainer_signature_hex, trust_tier, description, payload_sha256, signature_hex, created_at
+FROM hub_package_versions WHERE package_id = ?
+`, pkgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PackageVersion{}
+	for rows.Next() {
+		var v PackageVersion
+		if err := rows.Scan(&v.PackageID, &v.Version, &v.AuthorPubKeyHex, &v.MaintainerPubKeyHex, &v.MaintainerSignatureHex, &v.TrustTier, &v.Description, &v.PayloadSHA256, &v.SignatureHex, &v.CreatedAt); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(v.TrustTier) == "" {
+			v.TrustTier = TrustTierSelfSigned
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		cmp, err := CompareSemver(out[i].Version, out[j].Version)
+		if err == nil && cmp != 0 {
+			return cmp > 0
+		}
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out, nil
+}
+
+func (s *store) getVersion(ctx context.Context, pkgID, version string) (Package, error) {
+	base, err := s.getPackage(ctx, pkgID)
+	if err != nil {
+		return Package{}, err
+	}
+	cleanVer := strings.TrimSpace(version)
+	if cleanVer == "" || cleanVer == base.Version {
+		return base, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ver Package
+	ver = base
+	err = s.db.QueryRowContext(ctx, `
+SELECT version, author_pubkey_hex, maintainer_pubkey_hex, maintainer_signature_hex, trust_tier, description, payload, payload_sha256, signature_hex, created_at
+FROM hub_package_versions WHERE package_id = ? AND version = ?
+`, pkgID, cleanVer).Scan(&ver.Version, &ver.AuthorPubKeyHex, &ver.MaintainerPubKeyHex, &ver.MaintainerSignatureHex, &ver.TrustTier, &ver.Description, &ver.Payload, &ver.PayloadSHA256, &ver.SignatureHex, &ver.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Package{}, ErrPackageNotFound
+	}
+	if err != nil {
+		return Package{}, err
+	}
+	if strings.TrimSpace(ver.TrustTier) == "" {
+		ver.TrustTier = TrustTierSelfSigned
+	}
+	return ver, nil
 }
 
 func (s *store) markInstalled(ctx context.Context, id string) error {

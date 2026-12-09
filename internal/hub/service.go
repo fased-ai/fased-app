@@ -12,16 +12,18 @@ import (
 
 // Config parameterizes the Stage 6 Community Hub service.
 type Config struct {
-	DataDir     string
-	FixtureMode bool
-	Now         func() time.Time
+	DataDir           string
+	FixtureMode       bool
+	Now               func() time.Time
+	MaintainerPubKeys []string
 }
 
 // Service manages signed Community Hub package verification, storage, and installation.
 type Service struct {
-	store       *store
-	fixtureMode bool
-	now         func() time.Time
+	store             *store
+	fixtureMode       bool
+	now               func() time.Time
+	maintainerPubKeys []string
 }
 
 // NewService opens <dataDir>/hub/hub.sqlite and seeds verified fixture packages when empty in FixtureMode.
@@ -34,10 +36,17 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	keys := append([]string(nil), OfficialMaintainerPubKeys...)
+	for _, k := range cfg.MaintainerPubKeys {
+		if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
+			keys = append(keys, trimmed)
+		}
+	}
 	svc := &Service{
-		store:       st,
-		fixtureMode: cfg.FixtureMode,
-		now:         nowFn,
+		store:             st,
+		fixtureMode:       cfg.FixtureMode,
+		now:               nowFn,
+		maintainerPubKeys: keys,
 	}
 	if cfg.FixtureMode {
 		if err := svc.seedDefaultPackages(context.Background()); err != nil {
@@ -205,20 +214,22 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 		return Package{}, errors.New("hub service closed")
 	}
 	pkg := Package{
-		ID:               req.ID,
-		Name:             req.Name,
-		Kind:             req.Kind,
-		Version:          req.Version,
-		AuthorPubKeyHex:  req.AuthorPubKeyHex,
-		AuthorName:       req.AuthorName,
-		Description:      req.Description,
-		Category:         req.Category,
-		PriceMonthlyUSD:  req.PriceMonthlyUSD,
-		PriceMonthlyFCOD: req.PriceMonthlyFCOD,
-		PlatformFeePct:   req.PlatformFeePct,
-		Verified4Gate:    req.Verified4Gate,
-		Payload:          req.Payload,
-		SignatureHex:     req.SignatureHex,
+		ID:                     req.ID,
+		Name:                   req.Name,
+		Kind:                   req.Kind,
+		Version:                req.Version,
+		AuthorPubKeyHex:        req.AuthorPubKeyHex,
+		AuthorName:             req.AuthorName,
+		MaintainerPubKeyHex:    req.MaintainerPubKeyHex,
+		MaintainerSignatureHex: req.MaintainerSignatureHex,
+		Description:            req.Description,
+		Category:               req.Category,
+		PriceMonthlyUSD:        req.PriceMonthlyUSD,
+		PriceMonthlyFCOD:       req.PriceMonthlyFCOD,
+		PlatformFeePct:         req.PlatformFeePct,
+		Verified4Gate:          req.Verified4Gate,
+		Payload:                req.Payload,
+		SignatureHex:           req.SignatureHex,
 		SATBond: SATBondMetadata{
 			AmountSAT: req.AmountSAT,
 			Status:    StatusDeferredWEN,
@@ -228,17 +239,23 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
-	pkg.TrustTier = TrustTierSelfSigned
+	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+		return Package{}, err
+	}
+	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, false)
 	// TOFU author-key pinning: refuse re-publishing an existing package ID under a different Ed25519 key.
 	if existing, gErr := s.store.getPackage(ctx, pkg.ID); gErr == nil {
 		if !strings.EqualFold(existing.AuthorPubKeyHex, pkg.AuthorPubKeyHex) {
 			return Package{}, fmt.Errorf("%w (hub TOFU violation)", ErrAuthorMismatch)
 		}
+		if existing.TrustTier == TrustTierBuiltin {
+			pkg.TrustTier = TrustTierBuiltin
+		}
 	}
 	if err := s.store.savePackage(ctx, pkg); err != nil {
 		return Package{}, err
 	}
-	return pkg, nil
+	return s.store.getPackage(ctx, pkg.ID)
 }
 
 // GetVerified fetches and re-verifies a stored package's signature and AST without marking it installed.
@@ -251,10 +268,14 @@ func (s *Service) GetVerified(ctx context.Context, packageID string) (Package, e
 	if err != nil {
 		return Package{}, err
 	}
+	isBuiltin := pkg.TrustTier == TrustTierBuiltin
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
-	pkg.TrustTier = TrustTierSelfSigned
+	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+		return Package{}, err
+	}
+	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, isBuiltin)
 	return pkg, nil
 }
 
@@ -268,14 +289,51 @@ func (s *Service) Install(ctx context.Context, packageID string) (Package, error
 	if err != nil {
 		return Package{}, err
 	}
+	isBuiltin := pkg.TrustTier == TrustTierBuiltin
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
-	pkg.TrustTier = TrustTierSelfSigned
+	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+		return Package{}, err
+	}
+	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, isBuiltin)
 	if err := s.store.markInstalled(ctx, cleanID); err != nil {
 		return Package{}, err
 	}
 	pkg.Installed = true
+	return pkg, nil
+}
+
+// ListVersions returns all stored semver revisions for a Hub package, newest first.
+func (s *Service) ListVersions(ctx context.Context, packageID string) ([]PackageVersion, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("hub service closed")
+	}
+	cleanID := strings.ToLower(strings.TrimSpace(packageID))
+	if cleanID == "" {
+		return nil, errors.New("package id required")
+	}
+	return s.store.listVersions(ctx, cleanID)
+}
+
+// GetVersion fetches and verifies a specific (or latest when version=="") revision of a Hub package.
+func (s *Service) GetVersion(ctx context.Context, packageID, version string) (Package, error) {
+	if s == nil || s.store == nil {
+		return Package{}, errors.New("hub service closed")
+	}
+	cleanID := strings.ToLower(strings.TrimSpace(packageID))
+	pkg, err := s.store.getVersion(ctx, cleanID, version)
+	if err != nil {
+		return Package{}, err
+	}
+	isBuiltin := pkg.TrustTier == TrustTierBuiltin
+	if err := VerifyPackage(&pkg); err != nil {
+		return Package{}, err
+	}
+	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+		return Package{}, err
+	}
+	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, isBuiltin)
 	return pkg, nil
 }
 

@@ -12,10 +12,10 @@ import {
   CandlestickChart,
   Check,
   Download,
+  Eye,
   Play,
   Plus,
   Search,
-  ShieldCheck,
   Trash2,
   Upload,
 } from "../../icons";
@@ -30,7 +30,11 @@ import {
   type LabScript,
 } from "../../quantlab-desk";
 import { venueDisplayName } from "../../market-data";
-import { HubRegistryBar } from "./HubRegistryControls";
+import {
+  HubInspectModal,
+  HubRegistryBar,
+  HubTrustPill,
+} from "./HubRegistryControls";
 import { FasedScriptEditor } from "./FasedScriptEditor";
 import {
   buildPlotPolyline,
@@ -151,6 +155,7 @@ export function TradeIndicatorsTab({
   const [lastPublishedPkg, setLastPublishedPkg] = useState<HubPackage | null>(
     null,
   );
+  const [inspectHubPkg, setInspectHubPkg] = useState<HubPackage | null>(null);
 
   const [selectedScriptId, setSelectedScriptId] = useState("");
   const [scriptIdInput, setScriptIdInput] = useState("custom-vwap-bands");
@@ -626,29 +631,37 @@ export function TradeIndicatorsTab({
                     {`${pkg.authorName || pkg.id} · v${pkg.version} · ${pkg.authorPubKeyHex.slice(0, 8)}`}
                   </div>
                   <div className="trd-row-meta">
-                    <span className="trade-source-pill">
-                      <ShieldCheck size={11} aria-hidden="true" />
-                      {pkg.trustTier === "builtin"
-                        ? t("Built-in")
-                        : t("Self-signed")}
-                    </span>
-                    <button
-                      type="button"
-                      className={
-                        pkg.installed ? "trade-mini-btn" : "wt-btn-rose-sm"
-                      }
-                      disabled={busy || core.mode !== "ready"}
-                      onClick={() => void onInstallHub(pkg.id)}
-                    >
-                      {pkg.installed ? (
-                        <>
-                          <Check size={12} aria-hidden="true" />
-                          <span>{t("Installed")}</span>
-                        </>
-                      ) : (
-                        <span>{t("Install")}</span>
-                      )}
-                    </button>
+                    <HubTrustPill pkg={pkg} />
+                    <div className="trd-inline-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        data-testid={`hub-inspect-btn-${pkg.id}`}
+                        title={t("Inspect")}
+                        aria-label={`${t("Inspect")} ${pkg.name}`}
+                        disabled={busy || core.mode !== "ready"}
+                        onClick={() => setInspectHubPkg(pkg)}
+                      >
+                        <Eye size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className={
+                          pkg.installed ? "trade-mini-btn" : "wt-btn-rose-sm"
+                        }
+                        disabled={busy || core.mode !== "ready"}
+                        onClick={() => void onInstallHub(pkg.id)}
+                      >
+                        {pkg.installed ? (
+                          <>
+                            <Check size={12} aria-hidden="true" />
+                            <span>{t("Installed")}</span>
+                          </>
+                        ) : (
+                          <span>{t("Install")}</span>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -945,6 +958,18 @@ export function TradeIndicatorsTab({
           </div>
         </Dialog>
       )}
+
+      <HubInspectModal
+        pkg={inspectHubPkg}
+        core={core}
+        busy={busy}
+        onInstall={async (id) => {
+          await onInstallHub(id);
+          setInspectHubPkg(null);
+        }}
+        onNotice={setNotice}
+        onClose={() => setInspectHubPkg(null)}
+      />
     </div>
   );
 }

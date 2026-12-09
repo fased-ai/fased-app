@@ -2031,6 +2031,110 @@
   font-size: 11px;
 }
 
+.trd-trust-pill.is-verified {
+  color: var(--wt-ok);
+  background: color-mix(in srgb, var(--wt-ok-fill) 14%, var(--wt-raised-2));
+}
+
+.trd-trust-pill.is-builtin {
+  color: var(--wt-cyan-text);
+  background: var(--wt-raised-2);
+}
+
+.trd-trust-pill.is-self {
+  color: var(--wt-text-2);
+  background: var(--wt-raised-2);
+}
+
+.trd-hub-inspect {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.trd-hub-inspect-meta,
+.trd-hub-inspect-toolbar,
+.trd-hub-inspect-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trd-hub-inspect-keys {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.trd-hub-ver-select {
+  margin-left: 6px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--wt-text);
+  background: var(--wt-raised);
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
+}
+
+.trd-hub-diff-view {
+  max-height: 360px;
+  overflow: auto;
+  padding: 8px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--wt-bg);
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
+}
+
+.trd-hub-diff-view::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.trd-hub-diff-view::-webkit-scrollbar-thumb {
+  background: var(--wt-raised-2);
+  border-radius: 4px;
+}
+
+.trd-diff-line {
+  display: grid;
+  grid-template-columns: 36px 14px 1fr;
+  gap: 4px;
+  padding: 1px 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.trd-diff-line.is-add {
+  color: var(--wt-ok);
+  background: color-mix(in srgb, var(--wt-ok-fill) 14%, transparent);
+}
+
+.trd-diff-line.is-del {
+  color: var(--wt-danger);
+  background: color-mix(in srgb, var(--wt-danger-fill) 14%, transparent);
+}
+
+.trd-diff-line.is-ctx {
+  color: var(--wt-text-2);
+}
+
+.trd-diff-num {
+  color: var(--wt-dim);
+  text-align: right;
+  user-select: none;
+}
+
+.trd-diff-sign {
+  user-select: none;
+}
+
 .trd-wf-head-bar {
   display: flex;
   align-items: center;

@@ -13,6 +13,7 @@ import {
   Check,
   Download,
   ExternalLink,
+  Eye,
   History,
   Pause,
   Play,
@@ -20,7 +21,6 @@ import {
   RotateCcw,
   Search,
   Shield,
-  ShieldCheck,
   Trash2,
   Upload,
   Zap,
@@ -70,7 +70,11 @@ import {
   type WorkflowGraph,
 } from "../../tasks";
 import { VisualFlowCanvas } from "../tasks/VisualFlowCanvas";
-import { HubRegistryBar } from "./HubRegistryControls";
+import {
+  HubInspectModal,
+  HubRegistryBar,
+  HubTrustPill,
+} from "./HubRegistryControls";
 import {
   buildStrategyWorkflowGraph,
   STRATEGY_WORKFLOW_TEMPLATES,
@@ -173,6 +177,7 @@ export function TradeStrategiesTab({
   const [lastPublishedPkg, setLastPublishedPkg] = useState<HubPackage | null>(
     null,
   );
+  const [inspectHubPkg, setInspectHubPkg] = useState<HubPackage | null>(null);
   const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
   const [installedTaskNotice, setInstalledTaskNotice] = useState("");
 
@@ -1328,33 +1333,44 @@ export function TradeStrategiesTab({
                       {`${pkg.authorName || pkg.id} · v${pkg.version} · ${pkg.authorPubKeyHex.slice(0, 8)}`}
                     </div>
                     <div className="trd-row-meta">
-                      <span className="trade-source-pill">
-                        <ShieldCheck size={11} aria-hidden="true" />
-                        {pkg.kind === "task_flow"
-                          ? t("Workflow")
-                          : pkg.trustTier === "builtin"
-                            ? t("Built-in")
-                            : pkg.verified4Gate
-                              ? t("4-Gate · Signed")
-                              : t("Self-signed")}
-                      </span>
-                      <button
-                        type="button"
-                        className={
-                          pkg.installed ? "trade-mini-btn" : "wt-btn-rose-sm"
-                        }
-                        disabled={busy || core.mode !== "ready"}
-                        onClick={() => void onInstallHub(pkg.id)}
-                      >
-                        {pkg.installed ? (
-                          <>
-                            <Check size={12} aria-hidden="true" />
-                            <span>{t("Installed")}</span>
-                          </>
-                        ) : (
-                          <span>{t("Install")}</span>
+                      <div className="trd-inline-actions">
+                        <HubTrustPill pkg={pkg} />
+                        {pkg.kind === "task_flow" && (
+                          <span className="trade-source-pill">
+                            {t("Workflow")}
+                          </span>
                         )}
-                      </button>
+                      </div>
+                      <div className="trd-inline-actions">
+                        <button
+                          type="button"
+                          className="icon-button"
+                          data-testid={`hub-inspect-btn-${pkg.id}`}
+                          title={t("Inspect")}
+                          aria-label={`${t("Inspect")} ${pkg.name}`}
+                          disabled={busy || core.mode !== "ready"}
+                          onClick={() => setInspectHubPkg(pkg)}
+                        >
+                          <Eye size={13} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className={
+                            pkg.installed ? "trade-mini-btn" : "wt-btn-rose-sm"
+                          }
+                          disabled={busy || core.mode !== "ready"}
+                          onClick={() => void onInstallHub(pkg.id)}
+                        >
+                          {pkg.installed ? (
+                            <>
+                              <Check size={12} aria-hidden="true" />
+                              <span>{t("Installed")}</span>
+                            </>
+                          ) : (
+                            <span>{t("Install")}</span>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -2329,6 +2345,18 @@ export function TradeStrategiesTab({
           </div>
         </Dialog>
       )}
+
+      <HubInspectModal
+        pkg={inspectHubPkg}
+        core={core}
+        busy={busy}
+        onInstall={async (id) => {
+          await onInstallHub(id);
+          setInspectHubPkg(null);
+        }}
+        onNotice={setNotice}
+        onClose={() => setInspectHubPkg(null)}
+      />
     </div>
   );
 }

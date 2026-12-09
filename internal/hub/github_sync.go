@@ -42,11 +42,19 @@ type Source struct {
 	LastCount    int    `json:"lastCount,omitempty"`
 }
 
+// GitHubMaintainer identifies a Hub registry maintainer key in index metadata.
+type GitHubMaintainer struct {
+	Name      string `json:"name"`
+	PubKeyHex string `json:"pubKeyHex"`
+}
+
 // GitHubIndexDocument models the JSON index served from GitHub raw/pages/HTTPS endpoints.
 type GitHubIndexDocument struct {
-	Schema   string           `json:"schema,omitempty"`
-	Name     string           `json:"name,omitempty"`
-	Packages []PublishRequest `json:"packages"`
+	Schema      string             `json:"schema,omitempty"`
+	Name        string             `json:"name,omitempty"`
+	Repo        string             `json:"repo,omitempty"`
+	Maintainers []GitHubMaintainer `json:"maintainers,omitempty"`
+	Packages    []PublishRequest   `json:"packages"`
 }
 
 // NormalizeHubSourceURL resolves owner/repo[@branch], GitHub repo URLs, or direct HTTPS index URLs

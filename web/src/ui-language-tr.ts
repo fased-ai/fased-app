@@ -2807,4 +2807,13 @@ export const trCopy: Record<string, string> = {
   "Rotate failed": "Anahtar yenilenemedi",
   "Allowed symbols": "İzin verilen semboller",
   "Workflow order": "Akış emri",
+  "Maintainer-verified": "Bakımcı onaylı",
+  "Package Inspector": "Paket İnceleyici",
+  "Diff vs local": "Yerel ile fark",
+  "Diff vs previous": "Öncekiyle fark",
+  "Raw payload": "Ham veri",
+  "Author key": "Yazar anahtarı",
+  "Maintainer key": "Bakımcı anahtarı",
+  "No changes detected": "Değişiklik algılanmadı",
+  "4-Gate Verified": "4-Gate Onaylı",
 };
