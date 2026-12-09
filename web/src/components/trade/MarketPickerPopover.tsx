@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
-import { ShieldCheck } from "../../icons";
+import { ShieldCheck, Star } from "../../icons";
 import {
   formatCompactMarketCap,
   formatCompactVolume,
@@ -12,6 +12,12 @@ import {
   type CustomFeedSummary,
   type Instrument,
 } from "../../market-data";
+import {
+  isFavoriteMarket,
+  loadFavoriteMarkets,
+  toggleFavoriteMarket,
+  type FavoriteMarketItem,
+} from "./pr5c2-helpers";
 import { REFERENCE_SYMBOL_PRESETS } from "./reference-overlays";
 import { useUI } from "../../ui-preferences";
 import {
@@ -79,7 +85,14 @@ export function resolveHyperliquidSymbolInput(
 }
 
 type HlTab =
-  "all" | "perp" | "spot" | "crypto" | "tradfi" | "hip3" | "trending";
+  | "all"
+  | "favorites"
+  | "perp"
+  | "spot"
+  | "crypto"
+  | "tradfi"
+  | "hip3"
+  | "trending";
 
 type HlSortCol =
   | "symbol"
@@ -91,6 +104,7 @@ type HlSortCol =
 
 const HL_TABS: ReadonlyArray<{ id: HlTab; label: string; testId: string }> = [
   { id: "all", label: "All", testId: "hl-tab-all" },
+  { id: "favorites", label: "Favorites", testId: "hl-tab-favorites" },
   { id: "perp", label: "Perps", testId: "hl-tab-perp" },
   { id: "spot", label: "Spot", testId: "hl-tab-spot" },
   { id: "crypto", label: "Crypto", testId: "hl-tab-crypto" },
@@ -156,6 +170,20 @@ export function MarketPickerPopover({
   const [solanaLookupMeta, setSolanaLookupMeta] =
     useState<SolanaTokenMeta | null>(null);
   const [searchingSol, setSearchingSol] = useState(false);
+  const [favorites, setFavorites] = useState<FavoriteMarketItem[]>(() =>
+    loadFavoriteMarkets(),
+  );
+  const [kbIndex, setKbIndex] = useState<number>(-1);
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  function handleToggleFav(
+    e: React.MouseEvent,
+    entry: FavoriteMarketItem,
+  ): void {
+    e.preventDefault();
+    e.stopPropagation();
+    setFavorites((prev) => toggleFavoriteMarket(prev, entry));
+  }
 
   useEffect(() => {
     if (draftVenue !== "solana" || core.mode !== "ready") {
@@ -224,6 +252,11 @@ export function MarketPickerPopover({
         return false;
       }
       switch (hlTab) {
+        case "favorites":
+          if (!isFavoriteMarket(favorites, "hyperliquid", it.symbol)) {
+            return false;
+          }
+          break;
         case "perp":
           if (it.isSpot) return false;
           break;
@@ -283,15 +316,30 @@ export function MarketPickerPopover({
       return hlSort.dir === "asc" ? cmp : -cmp;
     });
     return sorted.slice(0, 120);
-  }, [hlInstruments, hlSort, hlStrict, hlTab, query]);
+  }, [favorites, hlInstruments, hlSort, hlStrict, hlTab, query]);
 
-  function toggleHlSort(col: HlSortCol) {
-    setHlSort((prev) =>
-      prev.col === col
-        ? { col, dir: prev.dir === "desc" ? "asc" : "desc" }
-        : { col, dir: col === "symbol" ? "asc" : "desc" },
+  const filteredFavorites = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return favorites;
+    return favorites.filter(
+      (f) =>
+        f.symbol.toLowerCase().includes(q) ||
+        (f.label?.toLowerCase().includes(q) ?? false) ||
+        f.venue.toLowerCase().includes(q),
     );
-  }
+  }, [favorites, query]);
+
+  const filteredRefPresets = useMemo(() => {
+    const list = REFERENCE_SYMBOL_PRESETS[draftVenue] ?? [];
+    const ql = query.trim().toLowerCase();
+    if (!ql) return list;
+    return list.filter(
+      (preset) =>
+        preset.symbol.toLowerCase().includes(ql) ||
+        preset.label.toLowerCase().includes(ql) ||
+        (preset.subtitle?.toLowerCase().includes(ql) ?? false),
+    );
+  }, [draftVenue, query]);
 
   const solRows: SolanaListRow[] = useMemo(() => {
     const q = query.trim();
@@ -361,9 +409,93 @@ export function MarketPickerPopover({
     );
   }, [query, solanaBalance?.tokens, solanaLookupMeta, solanaResults]);
 
+  const keyboardSelections = useMemo<MarketSelection[]>(() => {
+    if (draftVenue === "favorites") {
+      return filteredFavorites.map((f) => ({
+        venue: f.venue,
+        symbol: f.symbol,
+        coinId: f.coinId,
+        label: f.label || f.symbol,
+      }));
+    }
+    if (draftVenue === "hyperliquid") {
+      return filteredHl.map((inst) => ({
+        venue: "hyperliquid",
+        symbol: inst.symbol,
+        coinId: inst.coinId || inst.symbol,
+        label: formatHyperliquidDisplayPair(inst),
+      }));
+    }
+    if (draftVenue === "solana") {
+      return solRows.map((row) => ({
+        venue: "solana",
+        symbol: row.mint,
+        label: row.symbol,
+      }));
+    }
+    if (draftVenue === "custom") {
+      return customFeeds.map((cf) => ({
+        venue: "custom",
+        symbol: cf.symbol,
+        label: cf.symbol,
+      }));
+    }
+    if (isReferenceOnlyVenue(draftVenue)) {
+      return filteredRefPresets.map((p) => ({
+        venue: draftVenue,
+        symbol: p.symbol,
+        label: p.label,
+      }));
+    }
+    return [];
+  }, [
+    customFeeds,
+    draftVenue,
+    filteredFavorites,
+    filteredHl,
+    filteredRefPresets,
+    solRows,
+  ]);
+
+  useEffect(() => {
+    setKbIndex((prev) =>
+      keyboardSelections.length === 0
+        ? -1
+        : Math.min(prev, keyboardSelections.length - 1),
+    );
+  }, [keyboardSelections.length]);
+
+  useEffect(() => {
+    if (kbIndex < 0) return;
+    const el = formRef.current?.querySelector<HTMLElement>(
+      `[data-kb-idx="${kbIndex}"]`,
+    );
+    el?.scrollIntoView({ block: "nearest" });
+  }, [kbIndex]);
+
+  function toggleHlSort(col: HlSortCol) {
+    setHlSort((prev) =>
+      prev.col === col
+        ? { col, dir: prev.dir === "desc" ? "asc" : "desc" }
+        : { col, dir: col === "symbol" ? "asc" : "desc" },
+    );
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (kbIndex >= 0 && keyboardSelections[kbIndex]) {
+      onSelect(keyboardSelections[kbIndex]);
+      onClose();
+      return;
+    }
     const trimmed = query.trim();
+    if (draftVenue === "favorites") {
+      if (keyboardSelections[0]) {
+        onSelect(keyboardSelections[0]);
+        onClose();
+      }
+      return;
+    }
     if (draftVenue === "hyperliquid") {
       if (trimmed) {
         const sel = resolveHyperliquidSymbolInput(trimmed, hlInstruments);
@@ -415,11 +547,39 @@ export function MarketPickerPopover({
 
   return (
     <form
+      ref={formRef}
       className={`trade-tile-popover trd-market-popover trd-market-picker ${
         draftVenue === "hyperliquid" ? "is-hl-wide" : ""
       }`}
       data-testid="market-picker-popover"
       onSubmit={handleSubmit}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+          return;
+        }
+        if (keyboardSelections.length === 0) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setKbIndex((idx) =>
+            idx + 1 >= keyboardSelections.length ? 0 : idx + 1,
+          );
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setKbIndex((idx) =>
+            idx <= 0 ? keyboardSelections.length - 1 : idx - 1,
+          );
+        } else if (
+          e.key === "Enter" &&
+          kbIndex >= 0 &&
+          keyboardSelections[kbIndex]
+        ) {
+          e.preventDefault();
+          onSelect(keyboardSelections[kbIndex]);
+          onClose();
+        }
+      }}
       onClick={(e) => e.stopPropagation()}
     >
       <div
@@ -427,6 +587,20 @@ export function MarketPickerPopover({
         role="group"
         aria-label={t("Venue")}
       >
+        <button
+          type="button"
+          className={`trd-chip ${draftVenue === "favorites" ? "is-selected" : ""}`}
+          data-testid="market-picker-favorites-tab"
+          aria-pressed={draftVenue === "favorites"}
+          onClick={() => {
+            setDraftVenue("favorites");
+            setQuery("");
+            setKbIndex(-1);
+          }}
+        >
+          <Star size={11} aria-hidden="true" /> {t("Favorites")}
+          {favorites.length > 0 ? ` (${favorites.length})` : ""}
+        </button>
         {visibleVenues.map((v) => (
           <button
             key={v}
@@ -436,6 +610,7 @@ export function MarketPickerPopover({
             onClick={() => {
               setDraftVenue(v);
               setQuery("");
+              setKbIndex(-1);
             }}
           >
             {venueDisplayName(v)}
@@ -471,6 +646,61 @@ export function MarketPickerPopover({
           onChange={(e) => setQuery(e.target.value)}
           autoFocus
         />
+        {draftVenue === "favorites" && (
+          <div
+            className="trd-market-picker-list"
+            role="listbox"
+            aria-label={t("Favorites")}
+          >
+            {filteredFavorites.map((fav, idx) => {
+              const selected =
+                normActiveVenue === fav.venue &&
+                activeSymbol.toLowerCase() === fav.symbol.toLowerCase();
+              return (
+                <div
+                  key={`fav-${fav.venue}:${fav.symbol}`}
+                  role="option"
+                  data-kb-idx={idx}
+                  aria-selected={selected || kbIndex === idx}
+                  tabIndex={-1}
+                  className={`trd-market-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
+                  onClick={() => {
+                    onSelect({
+                      venue: fav.venue,
+                      symbol: fav.symbol,
+                      coinId: fav.coinId,
+                      label: fav.label || fav.symbol,
+                    });
+                    onClose();
+                  }}
+                >
+                  <span className="trd-market-row-main">
+                    <button
+                      type="button"
+                      className="icon-button trd-fav-btn is-starred"
+                      data-testid={`market-fav-${fav.venue}-${fav.symbol}`}
+                      aria-label={t("Remove favorite")}
+                      onClick={(e) => handleToggleFav(e, fav)}
+                    >
+                      <Star size={12} aria-hidden="true" />
+                    </button>
+                    <strong>{fav.label || fav.symbol}</strong>
+                    <span className="trd-market-badge">
+                      {venueDisplayName(fav.venue)}
+                    </span>
+                  </span>
+                  <span className="subtle mono">{fav.symbol}</span>
+                </div>
+              );
+            })}
+            {filteredFavorites.length === 0 && (
+              <div className="trd-market-picker-empty">
+                <span className="subtle">{t("No favorite markets")}</span>
+              </div>
+            )}
+          </div>
+        )}
+
         {draftVenue === "hyperliquid" && (
           <button
             type="button"
@@ -501,6 +731,61 @@ export function MarketPickerPopover({
         </button>
       </div>
 
+      {draftVenue === "favorites" && (
+        <div
+          className="trd-market-picker-list"
+          role="listbox"
+          aria-label={t("Favorites")}
+        >
+          {filteredFavorites.map((fav, idx) => {
+            const selected =
+              normActiveVenue === fav.venue &&
+              activeSymbol.toLowerCase() === fav.symbol.toLowerCase();
+            return (
+              <div
+                key={`fav-${fav.venue}:${fav.symbol}`}
+                role="option"
+                data-kb-idx={idx}
+                aria-selected={selected || kbIndex === idx}
+                tabIndex={-1}
+                className={`trd-market-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
+                onClick={() => {
+                  onSelect({
+                    venue: fav.venue,
+                    symbol: fav.symbol,
+                    coinId: fav.coinId,
+                    label: fav.label || fav.symbol,
+                  });
+                  onClose();
+                }}
+              >
+                <span className="trd-market-row-main">
+                  <button
+                    type="button"
+                    className="icon-button trd-fav-btn is-starred"
+                    data-testid={`market-fav-${fav.venue}-${fav.symbol}`}
+                    aria-label={t("Remove favorite")}
+                    onClick={(e) => handleToggleFav(e, fav)}
+                  >
+                    <Star size={12} aria-hidden="true" />
+                  </button>
+                  <strong>{fav.label || fav.symbol}</strong>
+                  <span className="trd-market-badge">
+                    {venueDisplayName(fav.venue)}
+                  </span>
+                </span>
+                <span className="subtle mono">{fav.symbol}</span>
+              </div>
+            );
+          })}
+          {filteredFavorites.length === 0 && (
+            <div className="trd-market-picker-empty">
+              <span className="subtle">{t("No favorite markets")}</span>
+            </div>
+          )}
+        </div>
+      )}
+
       {draftVenue === "hyperliquid" && (
         <div
           className="trd-hl-tabs-strip"
@@ -520,6 +805,61 @@ export function MarketPickerPopover({
               {t(tab.label)}
             </button>
           ))}
+        </div>
+      )}
+
+      {draftVenue === "favorites" && (
+        <div
+          className="trd-market-picker-list"
+          role="listbox"
+          aria-label={t("Favorites")}
+        >
+          {filteredFavorites.map((fav, idx) => {
+            const selected =
+              normActiveVenue === fav.venue &&
+              activeSymbol.toLowerCase() === fav.symbol.toLowerCase();
+            return (
+              <div
+                key={`fav-${fav.venue}:${fav.symbol}`}
+                role="option"
+                data-kb-idx={idx}
+                aria-selected={selected || kbIndex === idx}
+                tabIndex={-1}
+                className={`trd-market-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
+                onClick={() => {
+                  onSelect({
+                    venue: fav.venue,
+                    symbol: fav.symbol,
+                    coinId: fav.coinId,
+                    label: fav.label || fav.symbol,
+                  });
+                  onClose();
+                }}
+              >
+                <span className="trd-market-row-main">
+                  <button
+                    type="button"
+                    className="icon-button trd-fav-btn is-starred"
+                    data-testid={`market-fav-${fav.venue}-${fav.symbol}`}
+                    aria-label={t("Remove favorite")}
+                    onClick={(e) => handleToggleFav(e, fav)}
+                  >
+                    <Star size={12} aria-hidden="true" />
+                  </button>
+                  <strong>{fav.label || fav.symbol}</strong>
+                  <span className="trd-market-badge">
+                    {venueDisplayName(fav.venue)}
+                  </span>
+                </span>
+                <span className="subtle mono">{fav.symbol}</span>
+              </div>
+            );
+          })}
+          {filteredFavorites.length === 0 && (
+            <div className="trd-market-picker-empty">
+              <span className="subtle">{t("No favorite markets")}</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -560,13 +900,18 @@ export function MarketPickerPopover({
               </tr>
             </thead>
             <tbody>
-              {filteredHl.map((inst) => {
+              {filteredHl.map((inst, idx) => {
                 const selected = Boolean(
                   normActiveVenue === "hyperliquid" &&
                   (activeSymbol.toLowerCase() === inst.symbol.toLowerCase() ||
                     (inst.coinId &&
                       activeSymbol.toLowerCase() ===
                         inst.coinId.toLowerCase())),
+                );
+                const isFav = isFavoriteMarket(
+                  favorites,
+                  "hyperliquid",
+                  inst.symbol,
                 );
                 const chg = inst.change24hPct ?? 0;
                 const price = inst.markPrice ?? 0;
@@ -578,9 +923,10 @@ export function MarketPickerPopover({
                   <tr
                     key={`${inst.symbol}:${inst.coinId ?? ""}`}
                     role="option"
-                    aria-selected={selected}
+                    data-kb-idx={idx}
+                    aria-selected={selected || kbIndex === idx}
                     tabIndex={0}
-                    className={`trd-hl-row ${selected ? "is-selected" : ""}`}
+                    className={`trd-hl-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
                     data-symbol={inst.symbol}
                     onClick={() => {
                       onSelect({
@@ -605,6 +951,22 @@ export function MarketPickerPopover({
                     }}
                   >
                     <td className="trd-hl-cell-mkt">
+                      <button
+                        type="button"
+                        className={`icon-button trd-fav-btn ${isFav ? "is-starred" : ""}`}
+                        data-testid={`market-fav-hyperliquid-${inst.symbol}`}
+                        aria-label={t("Favorite market")}
+                        onClick={(e) =>
+                          handleToggleFav(e, {
+                            venue: "hyperliquid",
+                            symbol: inst.symbol,
+                            coinId: inst.coinId || inst.symbol,
+                            label: displayPair,
+                          })
+                        }
+                      >
+                        <Star size={11} aria-hidden="true" />
+                      </button>
                       <strong>{displayPair}</strong>
                       {!inst.isSpot && inst.maxLeverage ? (
                         <span className="trd-market-badge mono">
@@ -691,17 +1053,19 @@ export function MarketPickerPopover({
               <span className="subtle">{t("Open mint")}</span>
             </button>
           )}
-          {solRows.map((row) => {
+          {solRows.map((row, idx) => {
             const selected =
               normActiveVenue === "solana" && activeSymbol === row.mint;
+            const isFav = isFavoriteMarket(favorites, "solana", row.mint);
             const chg = row.change24hPct;
             return (
-              <button
+              <div
                 key={row.mint}
-                type="button"
                 role="option"
-                aria-selected={selected}
-                className={`trd-market-row ${selected ? "is-selected" : ""}`}
+                data-kb-idx={idx}
+                aria-selected={selected || kbIndex === idx}
+                tabIndex={-1}
+                className={`trd-market-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
                 data-symbol={row.mint}
                 onClick={() => {
                   onSelect({
@@ -713,6 +1077,21 @@ export function MarketPickerPopover({
                 }}
               >
                 <span className="trd-market-row-main">
+                  <button
+                    type="button"
+                    className={`icon-button trd-fav-btn ${isFav ? "is-starred" : ""}`}
+                    data-testid={`market-fav-solana-${row.mint}`}
+                    aria-label={t("Favorite market")}
+                    onClick={(e) =>
+                      handleToggleFav(e, {
+                        venue: "solana",
+                        symbol: row.mint,
+                        label: row.symbol,
+                      })
+                    }
+                  >
+                    <Star size={11} aria-hidden="true" />
+                  </button>
                   <TokenAvatar
                     mint={row.mint}
                     symbol={row.symbol}
@@ -755,7 +1134,7 @@ export function MarketPickerPopover({
                         : "—"}
                   </span>
                 </span>
-              </button>
+              </div>
             );
           })}
           {!searchingSol &&
@@ -800,49 +1179,60 @@ export function MarketPickerPopover({
           role="listbox"
           aria-label={venueDisplayName(draftVenue)}
         >
-          {(REFERENCE_SYMBOL_PRESETS[draftVenue] ?? [])
-            .filter((preset) => {
-              const ql = query.trim().toLowerCase();
-              if (!ql) return true;
-              return (
-                preset.symbol.toLowerCase().includes(ql) ||
-                preset.label.toLowerCase().includes(ql) ||
-                (preset.subtitle?.toLowerCase().includes(ql) ?? false)
-              );
-            })
-            .map((preset) => {
-              const selected =
-                normActiveVenue === draftVenue &&
-                activeSymbol.toUpperCase() === preset.symbol.toUpperCase();
-              return (
-                <button
-                  key={`${draftVenue}:${preset.symbol}`}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  className={`trd-market-row ${selected ? "is-selected" : ""}`}
-                  data-symbol={preset.symbol}
-                  onClick={() => {
-                    onSelect({
-                      venue: draftVenue,
-                      symbol: preset.symbol,
-                      label: preset.label,
-                    });
-                    onClose();
-                  }}
-                >
-                  <span className="trd-market-row-main">
-                    <strong>{preset.label}</strong>
-                    <span className="trd-market-badge">{t("Read-only")}</span>
+          {filteredRefPresets.map((preset, idx) => {
+            const selected =
+              normActiveVenue === draftVenue &&
+              activeSymbol.toUpperCase() === preset.symbol.toUpperCase();
+            const isFav = isFavoriteMarket(
+              favorites,
+              draftVenue,
+              preset.symbol,
+            );
+            return (
+              <div
+                key={`${draftVenue}:${preset.symbol}`}
+                role="option"
+                data-kb-idx={idx}
+                aria-selected={selected || kbIndex === idx}
+                tabIndex={-1}
+                className={`trd-market-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
+                data-symbol={preset.symbol}
+                onClick={() => {
+                  onSelect({
+                    venue: draftVenue,
+                    symbol: preset.symbol,
+                    label: preset.label,
+                  });
+                  onClose();
+                }}
+              >
+                <span className="trd-market-row-main">
+                  <button
+                    type="button"
+                    className={`icon-button trd-fav-btn ${isFav ? "is-starred" : ""}`}
+                    data-testid={`market-fav-${draftVenue}-${preset.symbol}`}
+                    aria-label={t("Favorite market")}
+                    onClick={(e) =>
+                      handleToggleFav(e, {
+                        venue: draftVenue,
+                        symbol: preset.symbol,
+                        label: preset.label,
+                      })
+                    }
+                  >
+                    <Star size={11} aria-hidden="true" />
+                  </button>
+                  <strong>{preset.label}</strong>
+                  <span className="trd-market-badge">{t("Read-only")}</span>
+                </span>
+                <span className="trd-market-row-metrics mono">
+                  <span className="subtle">
+                    {preset.subtitle || preset.symbol}
                   </span>
-                  <span className="trd-market-row-metrics mono">
-                    <span className="subtle">
-                      {preset.subtitle || preset.symbol}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
     </form>

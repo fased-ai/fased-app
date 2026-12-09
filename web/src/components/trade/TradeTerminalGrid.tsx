@@ -1,7 +1,16 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { CandlestickChart, GripHorizontal, Play } from "../../icons";
 import {
   symbolOverlayKey,
+  type Candle,
   type ChartDrawing,
   type ChartTileConfig,
   type CustomFeedSummary,
@@ -9,13 +18,16 @@ import {
   type Instrument,
   type OrderflowTab,
   type PaperOrderPreview,
+  type TradeLayoutMode,
+  type TradeLinkGroup,
   type TradeWorkspaceConfig,
   type WatchlistItem,
 } from "../../market-data";
 import type { IntelEvent } from "../../news";
-import type { LabScript } from "../../quantlab-desk";
+import type { LabScript, ScriptSignalMarker } from "../../quantlab-desk";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import type { UniversalTask } from "../../tasks";
+import type { TradeWorkspaceStore } from "../../trade-workspaces";
 import type {
   CreateSolanaTriggerRequest,
   SolanaTrigger,
@@ -30,22 +42,28 @@ import type {
 import type {
   BatchSwapRequest,
   BatchSwapResponse,
+  HyperliquidTwapSliceFill,
   JupiterSwapQuoteRequest,
   JupiterSwapQuoteResponse,
   SolanaTokenMeta,
   VenueAccountPublic,
   VenueOpenOrder,
   VenuePosition,
+  VenueUserFill,
+  VenueUserFunding,
   WalletBalanceResult,
   WalletPublic,
   WalletSolanaPnLResponse,
 } from "../../wallets";
 import { BotAgentWidget } from "./BotAgentWidget";
+import { ChartCopilotPanel } from "./ChartCopilotPanel";
 import { ChartTile } from "./ChartTile";
 import type { ChartLineModifyRequest } from "./FasedChartAdapter";
 import { OrderExecutionWidget } from "./OrderExecutionWidget";
 import { OrderflowPane } from "./OrderflowPane";
-import { PositionsWidget } from "./PositionsWidget";
+import { PositionsWidget, type BottomDockTab } from "./PositionsWidget";
+import { type RightDockTab } from "./pr5c2-helpers";
+import { TradeRightDock } from "./TradeRightDock";
 import { WatchlistPanel } from "./WatchlistPanel";
 
 export type ComposerTab = "manual" | "semi_auto" | "bot";
@@ -99,6 +117,9 @@ export function TradeTerminalGrid({
   venuePositions,
   venueOrders,
   spotBalances = [],
+  venueFills = [],
+  venueFunding = [],
+  venueTwapFills = [],
   intelEvents,
   showEvents,
   onToggleEvents,
@@ -108,6 +129,9 @@ export function TradeTerminalGrid({
   prefillBracket,
   accountEquityUsd,
   composerTab,
+  rightDockTab,
+  rightDockOpen,
+  wsStore,
   tradeBusy,
   tradeError,
   tradeNotice,
@@ -129,9 +153,14 @@ export function TradeTerminalGrid({
   onEvaluateTrades,
   onCancelTrade,
   onCancelVenueOrder,
+  onModifyVenueOrder,
+  onCancelAllOrders,
   onCancelAllVenueOrders,
+  onBottomDockTabChange,
   onUpdateIsolatedMargin,
   onScheduleHyperliquidCancel,
+  onEditPositionTPSL,
+  onCancelTwapOrder,
   onCloseVenuePosition,
   onReverseVenuePosition,
   onChangeVaultAddress,
@@ -143,6 +172,7 @@ export function TradeTerminalGrid({
   onNotifyBanner,
   onSelectSolanaChartToken,
   onQuickSellSolanaToken,
+  onInstantSellSolanaToken,
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
@@ -153,7 +183,23 @@ export function TradeTerminalGrid({
   onBotAction,
   onDeleteBot,
   onChangeComposerTab,
+  onSelectRightDockTab,
+  onToggleRightDockOpen,
+  onSetLayout,
+  onSetLayoutPreset,
+  onSetFreeform,
+  onToggleCrosshair,
+  onToggleSyncSymbol,
+  onToggleSyncInterval,
+  onSetLinkGroup,
+  onApplyTemplate,
+  onOpenDataApis,
+  onRefreshTasks,
+  onOpenTasksWorkspace,
   onOpenIndicators,
+  onOpenStrategies,
+  onOpenJournal,
+  onOpenNews,
   onOpenCopilotChat,
   onOpenWorkflowGrid,
   onOpenUploadData,
@@ -214,6 +260,9 @@ export function TradeTerminalGrid({
   venuePositions: VenuePosition[];
   venueOrders: VenueOpenOrder[];
   spotBalances?: import("../../wallets").HyperliquidSpotBalance[];
+  venueFills?: VenueUserFill[];
+  venueFunding?: VenueUserFunding[];
+  venueTwapFills?: HyperliquidTwapSliceFill[];
   intelEvents: IntelEvent[];
   showEvents: boolean;
   onToggleEvents?: () => void;
@@ -230,6 +279,9 @@ export function TradeTerminalGrid({
   } | null;
   accountEquityUsd?: number;
   composerTab: ComposerTab;
+  rightDockTab: RightDockTab;
+  rightDockOpen: boolean;
+  wsStore: TradeWorkspaceStore;
   tradeBusy: boolean;
   tradeError: string;
   tradeNotice: string;
@@ -255,13 +307,35 @@ export function TradeTerminalGrid({
   onEvaluateTrades: () => void;
   onCancelTrade: (plId: string) => void;
   onCancelVenueOrder: (acctId: string, ordId: string, sym: string) => void;
+  onModifyVenueOrder?: (
+    order: VenueOpenOrder,
+    nextPrice: number,
+    nextSize: number,
+  ) => Promise<void> | void;
+  onCancelAllOrders?: () => Promise<void> | void;
   onCancelAllVenueOrders?: () => Promise<void> | void;
+  onBottomDockTabChange?: (tab: BottomDockTab) => void;
   onUpdateIsolatedMargin?: (
     pos: VenuePosition,
     deltaUsd: number,
   ) => Promise<void> | void;
   onScheduleHyperliquidCancel?: (delaySec: number) => Promise<void> | void;
-  onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onEditPositionTPSL?: (pos: {
+    source: "paper" | "venue";
+    venue: string;
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    tpPrice?: number;
+    slPrice?: number;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+  }) => Promise<void> | void;
+  onCancelTwapOrder?: (twapId: number, symbol: string) => Promise<void> | void;
+  onCloseVenuePosition?: (
+    pos: VenuePosition,
+    quantity?: number,
+  ) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onChangeVaultAddress?: (vaultAddress: string) => void;
   onSubmitHyperliquidBatch?: (req: {
@@ -302,6 +376,10 @@ export function TradeTerminalGrid({
   onNotifyBanner?: (msg: string) => void;
   onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onQuickSellSolanaToken?: (mint: string, pct: number) => void;
+  onInstantSellSolanaToken?: (
+    mint: string,
+    pct: number,
+  ) => Promise<void> | void;
   onToggleSolanaTrigger: (id: string, status: "active" | "paused") => void;
   onCancelSolanaTrigger: (id: string) => void;
   onDeleteSolanaTrigger: (id: string) => void;
@@ -312,7 +390,23 @@ export function TradeTerminalGrid({
   onBotAction: (id: string, action: "start" | "pause" | "stop") => void;
   onDeleteBot: (id: string) => void;
   onChangeComposerTab: (tab: ComposerTab) => void;
+  onSelectRightDockTab: (tab: RightDockTab) => void;
+  onToggleRightDockOpen: () => void;
+  onSetLayout: (layout: TradeLayoutMode) => void;
+  onSetLayoutPreset: (preset: "default" | "flipped" | "pro") => void;
+  onSetFreeform: (enabled: boolean) => void;
+  onToggleCrosshair: () => void;
+  onToggleSyncSymbol: () => void;
+  onToggleSyncInterval: () => void;
+  onSetLinkGroup: (group: TradeLinkGroup) => void;
+  onApplyTemplate: (templateId: string) => void;
+  onOpenDataApis: () => void;
+  onRefreshTasks: () => void;
+  onOpenTasksWorkspace: () => void;
   onOpenIndicators?: () => void;
+  onOpenStrategies: () => void;
+  onOpenJournal: () => void;
+  onOpenNews: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
   onOpenWorkflowGrid?: () => void;
   onOpenUploadData?: (target: {
@@ -370,7 +464,45 @@ export function TradeTerminalGrid({
   const [chartHeightPx, setChartHeightPx] = useState<number | null>(() =>
     loadInitialChartHeight(),
   );
+  const [drawingsLocked, setDrawingsLocked] = useState(false);
+  const [drawingsHidden, setDrawingsHidden] = useState(false);
+  const [mobileView, setMobileView] = useState<
+    "chart" | "trade" | "positions" | "panels"
+  >("chart");
+  const [activeChartData, setActiveChartData] = useState<{
+    tileId: string;
+    candles: Candle[];
+    signals: ScriptSignalMarker[];
+    livePositionSummary?: string;
+    replayActive: boolean;
+  } | null>(null);
+  const activeTileIdRef = useRef(activeTile?.id);
+  activeTileIdRef.current = activeTile?.id;
+  const handleActiveChartDataChange = useCallback(
+    (data: {
+      tileId: string;
+      candles: Candle[];
+      signals: ScriptSignalMarker[];
+      livePositionSummary?: string;
+      replayActive: boolean;
+    }) => {
+      if (data.tileId !== activeTileIdRef.current) return;
+      setActiveChartData((prev) =>
+        prev &&
+        prev.tileId === data.tileId &&
+        prev.candles === data.candles &&
+        prev.signals === data.signals &&
+        prev.livePositionSummary === data.livePositionSummary &&
+        prev.replayActive === data.replayActive
+          ? prev
+          : data,
+      );
+    },
+    [],
+  );
   const splitterRef = useRef<HTMLDivElement | null>(null);
+  void onBotAction;
+  void onDeleteBot;
 
   useEffect(() => {
     if (
@@ -508,6 +640,17 @@ export function TradeTerminalGrid({
             onClosePaperPosition={(posId) => onClosePaperPosition(posId)}
             onClearOverlays={() => onClearOverlays(tile)}
             onOpenIndicators={onOpenIndicators}
+            onOpenCopilot={() => onSelectRightDockTab("copilot")}
+            copilotOpenExternal={
+              rightDockOpen &&
+              rightDockTab === "copilot" &&
+              tile.id === activeTile?.id
+            }
+            drawingsLocked={drawingsLocked}
+            drawingsHidden={drawingsHidden}
+            onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
+            onToggleDrawingsHidden={() => setDrawingsHidden((prev) => !prev)}
+            onActiveDataChange={handleActiveChartDataChange}
             onOpenCopilotChat={onOpenCopilotChat}
             onOpenNewsEvent={onOpenNewsEvent}
             onCreateTaskFromEvent={onCreateTaskFromEvent}
@@ -522,12 +665,10 @@ export function TradeTerminalGrid({
   const positionsNode = (
     <div className="trd-dock-card">
       <PositionsWidget
-        venue={activeTile?.venue}
-        symbol={activeTile?.symbol}
-        interval={activeTile?.interval}
         trade={trade}
+        paperAccount={paperAccount}
         paperPositions={openPaperPositions}
-        bots={bots}
+        paperFills={trade?.paperFills ?? []}
         solanaTriggers={solanaTriggers}
         solanaBalance={solanaBalance}
         solanaPnL={solanaPnL}
@@ -535,35 +676,30 @@ export function TradeTerminalGrid({
         venuePositions={venuePositions}
         venueOrders={venueOrders}
         spotBalances={spotBalances}
-        orderflowTab={config.orderflowTab}
-        enabledVenues={enabledExchanges ?? undefined}
-        hlNetwork={hlNetwork}
-        hlInstruments={hlInstruments}
-        streamClient={streamClient}
-        crosshairBus={crosshairBus}
-        syncCrosshair={config.syncCrosshair}
+        venueFills={venueFills}
+        venueFunding={venueFunding}
+        venueTwapFills={venueTwapFills}
         tradeBusy={tradeBusy}
-        onChangeOrderflowTab={onChangeOrderflowTab}
-        onSelectWatchlistItem={onLoadWatchlistItem}
+        onActiveTabChange={onBottomDockTabChange}
         onEvaluateTrades={onEvaluateTrades}
         onCancelTrade={onCancelTrade}
         onCancelVenueOrder={onCancelVenueOrder}
-        onCancelAllVenueOrders={onCancelAllVenueOrders}
+        onModifyVenueOrder={onModifyVenueOrder}
+        onCancelAllOrders={onCancelAllOrders ?? onCancelAllVenueOrders}
         onUpdateIsolatedMargin={onUpdateIsolatedMargin}
         onScheduleHyperliquidCancel={onScheduleHyperliquidCancel}
-        onPickPrice={onPickPrice}
+        onEditPositionTPSL={onEditPositionTPSL}
+        onCancelTwapOrder={onCancelTwapOrder}
         onToggleSolanaTrigger={onToggleSolanaTrigger}
         onCancelSolanaTrigger={onCancelSolanaTrigger}
         onDeleteSolanaTrigger={onDeleteSolanaTrigger}
         onQuickSellSolanaToken={onQuickSellSolanaToken}
+        onInstantSellSolanaToken={onInstantSellSolanaToken}
         onSelectSolanaChartToken={onSelectSolanaChartToken}
         onClosePaperPosition={onClosePaperPosition}
         onReversePaperPosition={onReversePaperPosition}
         onCloseVenuePosition={onCloseVenuePosition}
         onReverseVenuePosition={onReverseVenuePosition}
-        onBotAction={onBotAction}
-        onDeleteBot={onDeleteBot}
-        onOpenBotComposer={() => onChangeComposerTab("bot")}
       />
     </div>
   );
@@ -693,6 +829,21 @@ export function TradeTerminalGrid({
     [activeTile, t],
   );
 
+  const activeOverlayKey = activeTile
+    ? symbolOverlayKey(activeTile.venue, activeTile.symbol)
+    : "";
+  const activeDrawings = activeTile
+    ? (config.drawingsBySymbol?.[activeOverlayKey] ?? activeTile.drawings)
+    : [];
+  const activeIndicators = activeTile?.indicators ?? [];
+  const activeScriptMeta = useMemo(
+    () =>
+      activeTile?.scriptId
+        ? labScripts.find((s) => s.id === activeTile.scriptId)
+        : undefined,
+    [activeTile?.scriptId, labScripts],
+  );
+
   if (freeform && !isZeroState && !feedsChecking) {
     return (
       <div className="trd-workspace-frame">
@@ -724,9 +875,82 @@ export function TradeTerminalGrid({
     );
   }
 
+  const copilotNode = activeTile ? (
+    <ChartCopilotPanel
+      tileId={activeTile.id}
+      venue={activeTile.venue}
+      symbol={activeTile.symbol}
+      interval={activeTile.interval}
+      candles={
+        activeChartData?.tileId === activeTile.id ? activeChartData.candles : []
+      }
+      drawings={activeDrawings}
+      scriptName={activeScriptMeta?.name}
+      scriptSignals={
+        activeChartData?.tileId === activeTile.id ? activeChartData.signals : []
+      }
+      replayActive={
+        activeChartData?.tileId === activeTile.id
+          ? activeChartData.replayActive
+          : false
+      }
+      accountEquityUsd={accountEquityUsd}
+      livePositionSummary={
+        activeChartData?.tileId === activeTile.id
+          ? activeChartData.livePositionSummary
+          : undefined
+      }
+      onClose={onToggleRightDockOpen}
+      onPickPrice={onPickPrice}
+      onPrefillBracketOrder={onPrefillBracketOrder}
+      onOpenInChat={onOpenCopilotChat}
+      onOpenWorkflowGrid={onOpenWorkflowGrid}
+    />
+  ) : null;
+
   return (
     <div className="trd-workspace-frame">
-      <div className="trd-grid">
+      <div
+        className="trd-mobile-switcher"
+        data-testid="trade-mobile-switcher"
+        role="tablist"
+        aria-label={t("Trade views")}
+      >
+        {(
+          [
+            { id: "chart", label: "Chart" },
+            { id: "trade", label: "Trade" },
+            { id: "positions", label: "Positions" },
+            { id: "panels", label: "Panels" },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            data-testid={`trade-mobile-tab-${item.id}`}
+            aria-selected={mobileView === item.id}
+            className={mobileView === item.id ? "is-selected" : ""}
+            onClick={() => {
+              setMobileView(item.id);
+              if (item.id === "trade") {
+                if (rightDockTab !== "trade" || !rightDockOpen) {
+                  onSelectRightDockTab("trade");
+                }
+              } else if (item.id === "panels") {
+                if (rightDockTab === "trade") {
+                  onSelectRightDockTab("watchlist");
+                } else if (!rightDockOpen) {
+                  onToggleRightDockOpen();
+                }
+              }
+            }}
+          >
+            {t(item.label)}
+          </button>
+        ))}
+      </div>
+      <div className="trd-grid" data-mobile-view={mobileView}>
         <div
           className={`trd-center ${expandedTileId ? "is-chart-expanded" : ""}`}
           style={
@@ -817,7 +1041,99 @@ export function TradeTerminalGrid({
           </aside>
         )}
 
-        <aside className="trd-composer">{composerNode}</aside>
+        <TradeRightDock
+          activeTab={rightDockTab}
+          open={rightDockOpen}
+          activeTile={activeTile}
+          activeInstrument={activeInstrument}
+          activeSolanaMeta={activeSolanaMeta}
+          enabledExchanges={enabledExchanges ?? undefined}
+          hlInstruments={hlInstruments}
+          labScripts={labScripts}
+          activeIndicators={activeIndicators}
+          activeDrawings={activeDrawings}
+          drawingsLocked={drawingsLocked}
+          drawingsHidden={drawingsHidden}
+          tradingTasks={tradingTasks}
+          wsStore={wsStore}
+          layout={config.layout}
+          layoutPreset={layoutPreset}
+          freeform={freeform}
+          syncCrosshair={Boolean(config.syncCrosshair)}
+          syncSymbol={Boolean(config.syncSymbol)}
+          syncInterval={Boolean(config.syncInterval)}
+          linkGroup={(config.linkGroup as TradeLinkGroup) ?? "none"}
+          composerNode={composerNode}
+          orderflowNode={orderflowNode}
+          copilotNode={copilotNode}
+          onSelectTab={onSelectRightDockTab}
+          onToggleOpen={onToggleRightDockOpen}
+          onSelectWatchlistItem={onLoadWatchlistItem}
+          onSelectSymbol={(v, sym) =>
+            onLoadWatchlistItem({ venue: v, symbol: sym })
+          }
+          onRefreshTasks={onRefreshTasks}
+          onOpenTasksWorkspace={onOpenTasksWorkspace}
+          onToggleIndicator={(scriptId) => {
+            if (!activeTile) return;
+            const list = activeTile.indicators ?? [];
+            const exists = list.find((ind) => ind.scriptId === scriptId);
+            const next = exists
+              ? list.map((ind) =>
+                  ind.scriptId === scriptId
+                    ? { ...ind, visible: ind.visible === false }
+                    : ind,
+                )
+              : [...list, { scriptId, visible: true }];
+            onUpdateTile({ ...activeTile, indicators: next });
+          }}
+          onRemoveIndicator={(scriptId) => {
+            if (!activeTile) return;
+            onUpdateTile({
+              ...activeTile,
+              indicators: (activeTile.indicators ?? []).filter(
+                (ind) => ind.scriptId !== scriptId,
+              ),
+              ...(activeTile.scriptId === scriptId
+                ? { scriptId: undefined }
+                : {}),
+            });
+          }}
+          onClearIndicators={() => {
+            if (!activeTile) return;
+            onUpdateTile({
+              ...activeTile,
+              indicators: [],
+              scriptId: undefined,
+            });
+          }}
+          onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
+          onToggleDrawingsHidden={() => setDrawingsHidden((prev) => !prev)}
+          onDeleteDrawing={(drawingId) => {
+            if (!activeTile) return;
+            onDeleteDrawing?.(activeTile, drawingId);
+          }}
+          onClearDrawings={() => {
+            if (!activeTile) return;
+            onClearOverlays(activeTile);
+          }}
+          onOpenStudio={(scriptId) => {
+            void scriptId;
+            onOpenIndicators?.();
+          }}
+          onOpenStrategies={onOpenStrategies}
+          onOpenJournal={onOpenJournal}
+          onOpenNews={onOpenNews}
+          onSetLayout={onSetLayout}
+          onSetLayoutPreset={onSetLayoutPreset}
+          onSetFreeform={onSetFreeform}
+          onToggleCrosshair={onToggleCrosshair}
+          onToggleSyncSymbol={onToggleSyncSymbol}
+          onToggleSyncInterval={onToggleSyncInterval}
+          onSetLinkGroup={onSetLinkGroup}
+          onApplyTemplate={onApplyTemplate}
+          onOpenDataApis={onOpenDataApis}
+        />
       </div>
     </div>
   );

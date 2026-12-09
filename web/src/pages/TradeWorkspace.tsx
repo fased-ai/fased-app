@@ -13,15 +13,19 @@ import { X } from "../icons";
 import {
   BASE58_MINT_RE,
   cancelHyperliquidOrdersBatch,
+  cancelHyperliquidTwapOrder,
   cancelVenueAccountOrder,
   closeHyperliquidPosition,
   executeBatchSolanaSwap,
   executeNativeWalletReview,
   fetchSolanaTokenAudit,
+  fetchVenueAccountFills,
+  fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
   fetchVenueAccountPositions,
   fetchVenueAccountSpotBalances,
   fetchVenueAccountSubAccounts,
+  fetchVenueAccountTwapSliceFills,
   fetchWalletBalance,
   fetchWalletSolanaPnL,
   listVenueAccounts,
@@ -40,6 +44,7 @@ import {
   type BatchSwapResponse,
   type HyperliquidSpotBalance,
   type HyperliquidSubAccountSummary,
+  type HyperliquidTwapSliceFill,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
@@ -48,6 +53,8 @@ import {
   type VenueAccountPublic,
   type VenueOpenOrder,
   type VenuePosition,
+  type VenueUserFill,
+  type VenueUserFunding,
   type WalletBalanceResult,
   type WalletSolanaPnLResponse,
 } from "../wallets";
@@ -123,7 +130,6 @@ import {
   reversePaperPosition,
   setGlobalKillSwitch,
   setTradeBotStatus,
-  setTradeSolanaHandoff,
   submitTradeOrder,
   updatePaperAccount,
   updateSolanaTrigger,
@@ -147,13 +153,19 @@ import {
   type ComposerTab,
 } from "../components/trade/TradeTerminalGrid";
 import type { ChartLineModifyRequest } from "../components/trade/FasedChartAdapter";
+import type { BottomDockTab } from "../components/trade/PositionsWidget";
+import {
+  loadRightDockState,
+  saveRightDockState,
+  type RightDockState,
+  type RightDockTab,
+} from "../components/trade/pr5c2-helpers";
 import {
   createTradeBroadcastBus,
   type TradeBroadcastBus,
 } from "../components/trade/trade-broadcast";
 import { TradeIndicatorsTab } from "../components/trade/TradeIndicatorsTab";
 import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
-import { SolanaDeFiPanel } from "../components/trade/SolanaDeFiPanel";
 import { TradeJournalTab } from "../components/trade/TradeJournalTab";
 import {
   TradeWorkspaceCompactTabs,
@@ -263,6 +275,16 @@ export function TradeWorkspace() {
   const [hlSpotBalances, setHlSpotBalances] = useState<
     HyperliquidSpotBalance[]
   >([]);
+  const [venueFills, setVenueFills] = useState<VenueUserFill[]>([]);
+  const [venueFunding, setVenueFunding] = useState<VenueUserFunding[]>([]);
+  const [venueTwapFills, setVenueTwapFills] = useState<
+    HyperliquidTwapSliceFill[]
+  >([]);
+  const [activeBottomDockTab, setActiveBottomDockTab] =
+    useState<BottomDockTab>("positions");
+  const [rightDock, setRightDock] = useState<RightDockState>(() =>
+    loadRightDockState(),
+  );
   const [hlSubAccounts, setHlSubAccounts] = useState<
     HyperliquidSubAccountSummary[]
   >([]);
@@ -724,6 +746,9 @@ export function TradeWorkspace() {
       setVenuePositions([]);
       setVenueOrders([]);
       setHlSpotBalances([]);
+      setVenueFills([]);
+      setVenueFunding([]);
+      setVenueTwapFills([]);
       setConfig((prev) => ({
         ...prev,
         tiles: prev.tiles.map((tile) => {
@@ -749,6 +774,9 @@ export function TradeWorkspace() {
       setVenuePositions([]);
       setVenueOrders([]);
       setHlSpotBalances([]);
+      setVenueFills([]);
+      setVenueFunding([]);
+      setVenueTwapFills([]);
       return;
     }
     const v = selectedVenueAccount.venue.toLowerCase();
@@ -774,6 +802,84 @@ export function TradeWorkspace() {
     selectedVenueAccount?.venue,
     activeHlVault,
     refreshVenueAccountState,
+  ]);
+
+  useEffect(() => {
+    saveRightDockState(rightDock);
+  }, [rightDock]);
+
+  useEffect(() => {
+    if (route === "trade/intel") {
+      setRightDock({ tab: "intel", open: true });
+    }
+  }, [route]);
+
+  const openRightDockTab = useCallback((tab: RightDockTab) => {
+    setRightDock({ tab, open: true });
+  }, []);
+
+  const toggleRightDockTab = useCallback((tab: RightDockTab) => {
+    setRightDock((prev) =>
+      prev.open && prev.tab === tab
+        ? { ...prev, open: false }
+        : { tab, open: true },
+    );
+  }, []);
+
+  const refreshVenueHistoryTabs = useCallback(
+    async (acctId: string, dockTab: BottomDockTab, vault?: string) => {
+      if (core.mode !== "ready" || !acctId) return;
+      try {
+        if (dockTab === "fills") {
+          const res = await fetchVenueAccountFills(
+            core,
+            acctId,
+            vault || undefined,
+          );
+          if (mountedRef.current) setVenueFills(res.fills ?? []);
+        } else if (dockTab === "funding") {
+          const res = await fetchVenueAccountFunding(
+            core,
+            acctId,
+            vault || undefined,
+          );
+          if (mountedRef.current) setVenueFunding(res.funding ?? []);
+        } else if (dockTab === "twap") {
+          const res = await fetchVenueAccountTwapSliceFills(
+            core,
+            acctId,
+            vault || undefined,
+          );
+          if (mountedRef.current) setVenueTwapFills(res.fills ?? []);
+        }
+      } catch {
+        /* keep latest cached venue history if transient network error */
+      }
+    },
+    [core],
+  );
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !selectedVenueAccount ||
+      (activeBottomDockTab !== "fills" &&
+        activeBottomDockTab !== "funding" &&
+        activeBottomDockTab !== "twap")
+    ) {
+      return;
+    }
+    void refreshVenueHistoryTabs(
+      selectedVenueAccount.id,
+      activeBottomDockTab,
+      activeHlVault,
+    );
+  }, [
+    core.mode,
+    selectedVenueAccount?.id,
+    activeHlVault,
+    activeBottomDockTab,
+    refreshVenueHistoryTabs,
   ]);
 
   useEffect(() => {
@@ -1285,18 +1391,23 @@ export function TradeWorkspace() {
     });
   }
 
-  async function handleCloseVenuePosition(pos: VenuePosition) {
+  async function handleCloseVenuePosition(
+    pos: VenuePosition,
+    quantity?: number,
+  ) {
     if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
     setTradeBusy(true);
     setTradeError("");
     setTradeNotice("");
     const acctId = selectedVenueAccount.id;
+    const isPartial =
+      typeof quantity === "number" && quantity > 0 && quantity < pos.quantity;
     const summary: SummaryRow[] = [
       { label: t("Account"), value: selectedVenueAccount.name },
       { label: t("Symbol"), value: pos.symbol, mono: true },
       {
         label: t("Action"),
-        value: `${t("Close")} ${pos.side.toUpperCase()} ${pos.quantity}`,
+        value: `${t(isPartial ? "Partial close" : "Close")} ${pos.side.toUpperCase()} ${isPartial ? quantity : pos.quantity}`,
         mono: true,
       },
     ];
@@ -1308,13 +1419,21 @@ export function TradeWorkspace() {
           const out = await closeHyperliquidPosition(
             core,
             acctId,
-            { symbol: pos.symbol },
+            {
+              symbol: pos.symbol,
+              ...(isPartial ? { quantity } : {}),
+            },
             stepUpToken,
           );
           setTradeNotice(
             `${t("Closed")} ${pos.symbol}${out.receipt?.VenueOrderID ? ` (${out.receipt.VenueOrderID})` : ""}`,
           );
           await refreshVenueAccountState(acctId);
+          await refreshVenueHistoryTabs(
+            acctId,
+            activeBottomDockTab,
+            activeHlVault,
+          );
           await refreshTrade();
           broadcastBusRef.current?.post({
             type: "refresh_orders",
@@ -1909,6 +2028,282 @@ export function TradeWorkspace() {
     } finally {
       setTradeBusy(false);
     }
+  }
+
+  async function handleModifyVenueOrder(
+    order: VenueOpenOrder,
+    nextPrice: number,
+    nextSize: number,
+  ) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    const summary: SummaryRow[] = [
+      { label: t("Account"), value: selectedVenueAccount.name },
+      { label: t("Symbol"), value: order.symbol, mono: true },
+      {
+        label: t("Modify"),
+        value: `${nextSize} @ ${nextPrice}`,
+        mono: true,
+      },
+    ];
+    try {
+      await stepUp.runWithStepUp(
+        "hyperliquid-sign",
+        acctId,
+        async (stepUpToken) => {
+          await modifyHyperliquidOrder(
+            core,
+            acctId,
+            order.orderId,
+            {
+              symbol: order.symbol,
+              side: order.side === "sell" ? "sell" : "buy",
+              price: nextPrice,
+              size: nextSize,
+              reduceOnly: order.reduceOnly,
+            },
+            stepUpToken,
+          );
+          setTradeNotice(`${t("Modified")} ${order.symbol}`);
+          await refreshVenueAccountState(acctId);
+          broadcastBusRef.current?.post({
+            type: "refresh_orders",
+            reason: "order",
+          });
+        },
+        undefined,
+        undefined,
+        summary,
+      );
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Modify failed"));
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleEditPositionTPSL(pos: {
+    source: "paper" | "venue";
+    venue: string;
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    tpPrice?: number;
+    slPrice?: number;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+  }) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    const closeSide: "buy" | "sell" = pos.side === "buy" ? "sell" : "buy";
+    if (pos.source === "venue" && selectedVenueAccount) {
+      const batchOrders: Array<{
+        symbol: string;
+        side: "buy" | "sell";
+        quantity: number;
+        price?: number;
+        orderType?: string;
+        leverage?: number;
+        marginMode?: "isolated" | "cross";
+        reduceOnly?: boolean;
+        timeInForce?: string;
+      }> = [];
+      if (pos.tpPrice && pos.tpPrice > 0) {
+        batchOrders.push({
+          symbol: pos.symbol,
+          side: closeSide,
+          quantity: pos.quantity,
+          price: pos.tpPrice,
+          orderType: "limit",
+          reduceOnly: true,
+          timeInForce: "Gtc",
+        });
+      }
+      if (pos.slPrice && pos.slPrice > 0) {
+        batchOrders.push({
+          symbol: pos.symbol,
+          side: closeSide,
+          quantity: pos.quantity,
+          price: pos.slPrice,
+          orderType: "stop_market",
+          reduceOnly: true,
+        });
+      }
+      if (batchOrders.length > 0) {
+        await handleSubmitHyperliquidBatch({
+          grouping: "positionTpsl",
+          vaultAddress: activeHlVault || undefined,
+          orders: batchOrders,
+        });
+      }
+      return;
+    }
+
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      const accountId =
+        selectedAccountId && !selectedAccountId.startsWith("venue:")
+          ? selectedAccountId
+          : "paper";
+      const tasks: Promise<unknown>[] = [];
+      if (pos.tpPrice && pos.tpPrice > 0) {
+        tasks.push(
+          submitTradeOrder(core, {
+            venue: pos.venue,
+            symbol: pos.symbol,
+            interval: activeTile?.interval || "1h",
+            mode: "semi_auto",
+            strategy: "limit",
+            side: closeSide,
+            quantity: pos.quantity,
+            accountId,
+            executionMode: "paper",
+            entryPrice: pos.tpPrice,
+            reduceOnly: true,
+          }),
+        );
+      }
+      if (pos.slPrice && pos.slPrice > 0) {
+        tasks.push(
+          submitTradeOrder(core, {
+            venue: pos.venue,
+            symbol: pos.symbol,
+            interval: activeTile?.interval || "1h",
+            mode: "semi_auto",
+            strategy: "stop_market",
+            side: closeSide,
+            quantity: pos.quantity,
+            accountId,
+            executionMode: "paper",
+            triggerPrice: pos.slPrice,
+            entryPrice: pos.slPrice,
+            reduceOnly: true,
+          }),
+        );
+      }
+      await Promise.all(tasks);
+      setTradeNotice(`${t("TP/SL updated")}: ${pos.symbol}`);
+      await refreshTrade();
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Failed to set TP/SL"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleCancelTwapOrder(twapId: number, symbol: string) {
+    if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    const acctId = selectedVenueAccount.id;
+    try {
+      await stepUp.runWithStepUp(
+        "hyperliquid-sign",
+        acctId,
+        async (stepUpToken) => {
+          void stepUpToken;
+          await cancelHyperliquidTwapOrder(
+            core,
+            acctId,
+            twapId,
+            symbol,
+            activeHlVault || undefined,
+          );
+          setTradeNotice(`${t("Cancelled TWAP")} #${twapId}`);
+          await refreshVenueAccountState(acctId);
+          await refreshVenueHistoryTabs(acctId, "twap", activeHlVault);
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Account"), value: selectedVenueAccount.name },
+          { label: t("TWAP ID"), value: String(twapId), mono: true },
+          { label: t("Symbol"), value: symbol, mono: true },
+        ],
+      );
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("TWAP cancel failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleCancelAllOrders() {
+    if (core.mode !== "ready" || tradeBusy) return;
+    if (selectedVenueAccount && venueOrders.length > 0) {
+      await handleCancelAllVenueOrders();
+    }
+    const activePaperPlans = (trade?.plans ?? []).filter(
+      (pl) =>
+        pl.status === "active" ||
+        pl.status === "pending" ||
+        pl.status === "queued",
+    );
+    if (activePaperPlans.length === 0) return;
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      await Promise.all(
+        activePaperPlans.map((pl) => cancelTradeOrder(core, pl.id)),
+      );
+      setTradeNotice(t("Cancelled open orders"));
+      await refreshTrade();
+      broadcastBusRef.current?.post({
+        type: "refresh_orders",
+        reason: "order",
+      });
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Cancel all failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleInstantSellSolanaToken(mint: string, pct: number) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    const tok = solanaBalance?.tokens?.find((tk) => tk.mint === mint);
+    if (!tok || !tok.amountRaw) {
+      setTradeError(t("No balance found for token"));
+      return;
+    }
+    const walletId =
+      activeSolanaWalletId && activeSolanaWalletId !== "all"
+        ? activeSolanaWalletId
+        : solanaWallets.find((w) => w.custody === "native_signer")?.id;
+    if (!walletId) {
+      setTradeError(t("Select a Solana wallet first"));
+      return;
+    }
+    let rawAmt = 0n;
+    try {
+      const full = BigInt(tok.amountRaw);
+      rawAmt = pct >= 100 ? full : (full * BigInt(Math.round(pct))) / 100n;
+    } catch {
+      rawAmt = 0n;
+    }
+    if (rawAmt <= 0n) {
+      setTradeError(t("Sell amount is too small"));
+      return;
+    }
+    await handleExecuteJupiterSwap({
+      walletId,
+      inputMint: mint,
+      outputMint: SOL_NATIVE_MINT,
+      amountRaw: rawAmt.toString(),
+      inputDecimals: tok.decimals,
+      slippageBps: 100,
+    });
   }
 
   function handleOpenNewsEvent(eventId: string) {
@@ -2661,6 +3056,7 @@ export function TradeWorkspace() {
       if (lower === "b" || lower === "s") {
         e.preventDefault();
         setComposerTab("manual");
+        openRightDockTab("trade");
         setPrefillSide({
           side: lower === "b" ? "buy" : "sell",
           nonce: Date.now(),
@@ -3010,12 +3406,77 @@ export function TradeWorkspace() {
             }
             onCloseVenuePosition={handleCloseVenuePosition}
             onReverseVenuePosition={handleReverseVenuePosition}
+            rightDockTab={rightDock.tab}
+            rightDockOpen={rightDock.open}
+            onSelectRightDockTab={toggleRightDockTab}
+            onToggleRightDockOpen={() =>
+              setRightDock((prev) => ({ ...prev, open: !prev.open }))
+            }
+            wsStore={wsStore}
+            onSetLayout={setLayout}
+            onSetLayoutPreset={(nextPreset) => {
+              update({ layoutPreset: nextPreset });
+              setConfig((prev) =>
+                prev.freeform ? { ...prev, freeform: false } : prev,
+              );
+            }}
+            onSetFreeform={(enabled) =>
+              setConfig((prev) =>
+                Boolean(prev.freeform) === enabled
+                  ? prev
+                  : { ...prev, freeform: enabled },
+              )
+            }
+            onToggleCrosshair={() =>
+              setConfig((prev) => ({
+                ...prev,
+                syncCrosshair: !prev.syncCrosshair,
+              }))
+            }
+            onToggleSyncSymbol={() =>
+              setConfig((prev) => ({
+                ...prev,
+                syncSymbol: !prev.syncSymbol,
+              }))
+            }
+            onToggleSyncInterval={() =>
+              setConfig((prev) => ({
+                ...prev,
+                syncInterval: !prev.syncInterval,
+              }))
+            }
+            onSetLinkGroup={(group) =>
+              setConfig((prev) => ({
+                ...prev,
+                linkGroup: group,
+              }))
+            }
+            onApplyTemplate={(tplId) =>
+              setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
+            }
+            onOpenDataApis={() => openSettingsModal("data", "exchanges")}
+            onRefreshTasks={() => void refreshTradingTasks()}
+            onOpenTasksWorkspace={() => navigate("tasks")}
+            onOpenStrategies={() => navigate("trade/strategies")}
+            onOpenJournal={() => navigate("trade/journal")}
+            onOpenNews={() => navigate("news")}
+            venueFills={venueFills}
+            venueFunding={venueFunding}
+            venueTwapFills={venueTwapFills}
+            onBottomDockTabChange={(tab) => setActiveBottomDockTab(tab)}
+            onModifyVenueOrder={handleModifyVenueOrder}
+            onCancelAllOrders={handleCancelAllOrders}
+            onEditPositionTPSL={handleEditPositionTPSL}
+            onCancelTwapOrder={handleCancelTwapOrder}
+            onInstantSellSolanaToken={handleInstantSellSolanaToken}
             onPickPrice={(price, side) => {
               setComposerTab("manual");
+              openRightDockTab("trade");
               setPrefillPrice({ price, side, nonce: Date.now() });
             }}
             onQuickSide={(side, price) => {
               setComposerTab("manual");
+              openRightDockTab("trade");
               if (price && price > 0) {
                 setPrefillPrice({ price, side, nonce: Date.now() });
               } else {
@@ -3025,14 +3486,16 @@ export function TradeWorkspace() {
             }}
             onPrefillBracketOrder={(plan) => {
               setComposerTab("manual");
+              openRightDockTab("trade");
               setPrefillBracket({ ...plan, nonce: Date.now() });
               qtyInputRef.current?.focus();
             }}
             onNotifyBanner={(msg) => setTradeNotice(msg)}
             onSelectSolanaChartToken={handleSelectSolanaChartToken}
-            onQuickSellSolanaToken={(mint, pct) =>
-              setQuickSellPreset({ mint, pct, nonce: Date.now() })
-            }
+            onQuickSellSolanaToken={(mint, pct) => {
+              openRightDockTab("trade");
+              setQuickSellPreset({ mint, pct, nonce: Date.now() });
+            }}
             onToggleSolanaTrigger={(id, st) =>
               void handleToggleSolanaTrigger(id, st)
             }
@@ -3094,68 +3557,56 @@ export function TradeWorkspace() {
           />
         )}
 
-        {subTab === "indicators" && (
-          <TradeIndicatorsTab
-            defaultVenue={activeTile?.venue ?? "hyperliquid"}
-            defaultSymbol={activeTile?.symbol ?? "BTC"}
-            defaultInterval={activeTile?.interval ?? "1h"}
-            onScriptsChanged={setLabScripts}
-            onPlotOnChart={handlePlotStrategyOnChart}
-          />
-        )}
-
         {subTab === "strategies" && (
-          <TradeStrategiesTab
-            defaultVenue={activeTile?.venue ?? "hyperliquid"}
-            defaultSymbol={activeTile?.symbol ?? "BTC"}
-            defaultInterval={activeTile?.interval ?? "1h"}
-            onScriptsChanged={setLabScripts}
-            onPlotOnChart={handlePlotStrategyOnChart}
-            onOpenTasksTrigger={() => navigate("tasks")}
-            onOpenTasks={() => navigate("tasks")}
-          />
-        )}
-
-        {subTab === "pools" && (
-          <SolanaDeFiPanel
-            core={core}
-            wallets={solanaWallets}
-            t={t}
-            onSwapToken={(mint, symbol) => {
-              const firstNative = solanaWallets.find(
-                (w) => w.custody === "native_signer",
-              );
-              if (firstNative) {
-                setTradeSolanaHandoff({
-                  walletId: firstNative.id,
-                  walletHandle: firstNative.handle,
-                  mint,
-                  symbol,
-                });
-              }
-              navigate("trade");
-            }}
-            onOpenTasks={(draft) => {
-              if (draft) {
-                try {
-                  sessionStorage.setItem(
-                    "fased.task.draft.v1",
-                    JSON.stringify({
-                      name: draft.title,
-                      goalDomain: "trading",
-                      goalObjective: draft.description,
-                      scheduleKind: draft.cron ? "cron" : "interval",
-                      cronExpr: draft.cron || undefined,
-                      walletHandle: draft.walletHandle || undefined,
-                      venue: "solana",
-                      symbol: draft.symbol || undefined,
-                    }),
-                  );
-                } catch {}
-              }
-              navigate("tasks");
-            }}
-          />
+          <div className="trd-studio-wrap">
+            <div
+              className="trd-studio-subbar"
+              role="tablist"
+              aria-label={t("Strategies & Indicators")}
+            >
+              <div className="wt-seg-bar">
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="trade-studio-strategies"
+                  aria-selected={route !== "trade/indicators"}
+                  className={route !== "trade/indicators" ? "is-selected" : ""}
+                  onClick={() => navigate("trade/strategies")}
+                >
+                  {t("Strategies")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="trade-tab-indicators"
+                  aria-selected={route === "trade/indicators"}
+                  className={route === "trade/indicators" ? "is-selected" : ""}
+                  onClick={() => navigate("trade/indicators")}
+                >
+                  {t("Indicators")}
+                </button>
+              </div>
+            </div>
+            {route === "trade/indicators" ? (
+              <TradeIndicatorsTab
+                defaultVenue={activeTile?.venue ?? "hyperliquid"}
+                defaultSymbol={activeTile?.symbol ?? "BTC"}
+                defaultInterval={activeTile?.interval ?? "1h"}
+                onScriptsChanged={setLabScripts}
+                onPlotOnChart={handlePlotStrategyOnChart}
+              />
+            ) : (
+              <TradeStrategiesTab
+                defaultVenue={activeTile?.venue ?? "hyperliquid"}
+                defaultSymbol={activeTile?.symbol ?? "BTC"}
+                defaultInterval={activeTile?.interval ?? "1h"}
+                onScriptsChanged={setLabScripts}
+                onPlotOnChart={handlePlotStrategyOnChart}
+                onOpenTasksTrigger={() => navigate("tasks")}
+                onOpenTasks={() => navigate("tasks")}
+              />
+            )}
+          </div>
         )}
 
         {subTab === "journal" && (

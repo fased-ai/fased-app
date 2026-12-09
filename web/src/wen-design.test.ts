@@ -260,7 +260,6 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
     "utf8",
   );
   expect(tradeCss).not.toMatch(/border-left:\s*3px\s+/i);
-  expect(tradeCss).toMatch(/\.trd-defi-root\s*\{[^}]*overflow-y:\s*auto/s);
 
   for (const chatFile of [
     "components/chat/ChatWorkspace.tsx",

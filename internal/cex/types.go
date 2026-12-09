@@ -222,19 +222,25 @@ type VenuePosition struct {
 
 // VenueOpenOrder represents one resting live order on an exchange.
 type VenueOpenOrder struct {
-	Venue         string  `json:"venue"`
-	OrderID       string  `json:"orderId"`
-	ClientOrderID string  `json:"clientOrderId,omitempty"`
-	Symbol        string  `json:"symbol"`
-	Side          string  `json:"side"`
-	OrderType     string  `json:"orderType"`
-	TimeInForce   string  `json:"timeInForce,omitempty"`
-	ReduceOnly    bool    `json:"reduceOnly,omitempty"`
-	Price         float64 `json:"price"`
-	Quantity      float64 `json:"quantity"`
-	Filled        float64 `json:"filled,omitempty"`
-	Status        string  `json:"status"`
-	CreatedAt     int64   `json:"createdAt,omitempty"`
+	Venue            string  `json:"venue"`
+	OrderID          string  `json:"orderId"`
+	ClientOrderID    string  `json:"clientOrderId,omitempty"`
+	Symbol           string  `json:"symbol"`
+	Side             string  `json:"side"`
+	OrderType        string  `json:"orderType"`
+	TimeInForce      string  `json:"timeInForce,omitempty"`
+	ReduceOnly       bool    `json:"reduceOnly,omitempty"`
+	Price            float64 `json:"price"`
+	Quantity         float64 `json:"quantity"`
+	OrigSize         float64 `json:"origSize,omitempty"`
+	Filled           float64 `json:"filled,omitempty"`
+	IsTrigger        bool    `json:"isTrigger,omitempty"`
+	TriggerPrice     float64 `json:"triggerPrice,omitempty"`
+	TriggerCondition string  `json:"triggerCondition,omitempty"`
+	IsPositionTPSL   bool    `json:"isPositionTpsl,omitempty"`
+	Dex              string  `json:"dex,omitempty"`
+	Status           string  `json:"status"`
+	CreatedAt        int64   `json:"createdAt,omitempty"`
 }
 
 // ConnectionProbeResult summarizes a live read-only auth & permission probe for a CEX account.

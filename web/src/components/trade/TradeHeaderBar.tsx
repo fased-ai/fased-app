@@ -6,12 +6,10 @@ import {
   ChevronDown,
   Copy,
   Database,
-  Droplets,
   Radio,
   Shield,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Zap,
 } from "../../icons";
 import {
@@ -36,14 +34,13 @@ import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 
-export type TradeSubTab =
-  "terminal" | "indicators" | "strategies" | "pools" | "journal";
+export type TradeSubTab = "terminal" | "strategies" | "journal";
 
 const SUB_TABS: readonly {
   id: TradeSubTab;
   label: string;
   testId: string;
-  icon: "terminal" | "indicators" | "strategies" | "pools" | "journal";
+  icon: "terminal" | "strategies" | "journal";
 }[] = [
   {
     id: "terminal",
@@ -52,18 +49,11 @@ const SUB_TABS: readonly {
     icon: "terminal",
   },
   {
-    id: "indicators",
-    label: "Indicators",
-    testId: "trade-tab-indicators",
-    icon: "indicators",
-  },
-  {
     id: "strategies",
-    label: "Strategies",
+    label: "Strategies & Indicators",
     testId: "lab-tab-scripts",
     icon: "strategies",
   },
-  { id: "pools", label: "Pools", testId: "trade-tab-pools", icon: "pools" },
   {
     id: "journal",
     label: "Journal",
@@ -75,30 +65,23 @@ const SUB_TABS: readonly {
 function SubTabGlyph({
   kind,
 }: {
-  kind: "terminal" | "indicators" | "strategies" | "pools" | "journal";
+  kind: "terminal" | "strategies" | "journal";
 }) {
   if (kind === "terminal")
     return <CandlestickChart size={14} aria-hidden="true" />;
-  if (kind === "indicators") {
-    return <SlidersHorizontal size={14} aria-hidden="true" />;
-  }
   if (kind === "strategies") return <Zap size={14} aria-hidden="true" />;
-  if (kind === "pools") return <Droplets size={14} aria-hidden="true" />;
   return <BookOpen size={14} aria-hidden="true" />;
 }
 
 export function subTabFromRoute(route: string): TradeSubTab {
-  if (route === "trade/indicators") return "indicators";
-  if (route === "trade/strategies") return "strategies";
-  if (route === "trade/pools") return "pools";
+  if (route === "trade/indicators" || route === "trade/strategies")
+    return "strategies";
   if (route === "trade/journal") return "journal";
   return "terminal";
 }
 
 export function routeForSubTab(tab: TradeSubTab): string {
-  if (tab === "indicators") return "trade/indicators";
   if (tab === "strategies") return "trade/strategies";
-  if (tab === "pools") return "trade/pools";
   if (tab === "journal") return "trade/journal";
   return "trade";
 }
@@ -196,15 +179,11 @@ export function TradeHeaderBar({
     ? activeSolanaMeta?.priceUsd
     : activeInstrument?.markPrice;
   const activeTabTitle =
-    subTab === "indicators"
-      ? t("Indicators")
-      : subTab === "strategies"
-        ? t("Strategies")
-        : subTab === "pools"
-          ? t("Pools")
-          : subTab === "journal"
-            ? t("Journal")
-            : t("Terminal");
+    subTab === "strategies"
+      ? t("Strategies & Indicators")
+      : subTab === "journal"
+        ? t("Journal")
+        : t("Terminal");
 
   return (
     <header className="wt-subbar trd-subbar trd-unified-bar">

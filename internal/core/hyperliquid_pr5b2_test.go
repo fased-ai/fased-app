@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -198,5 +200,33 @@ func TestHyperliquidPR5B2EndpointsAndTestnetParity(t *testing.T) {
 	}
 	if !st.needsHyperliquidLeverageSync(acctID, "", "BTC", 25, "cross") {
 		t.Fatal("expected BTC 25x cross to need sync after change")
+	}
+}
+
+func TestMapHyperliquidOpenOrderPreservesTriggerMetadata(t *testing.T) {
+	t.Parallel()
+	got := mapHyperliquidOpenOrder(hyperliquid.OpenOrder{
+		Symbol:           "xyz:XYZ100",
+		Side:             "A",
+		LimitPrice:       "27100",
+		Size:             "0.5",
+		OrigSize:         "1.0",
+		OrderID:          99123,
+		Timestamp:        1760000005000,
+		ClientOrderID:    "cid-tp",
+		OrderType:        "Take Profit Market",
+		IsTrigger:        true,
+		TriggerPrice:     "27000",
+		TriggerCondition: "gt",
+		IsPositionTPSL:   true,
+		Dex:              "xyz",
+	}, map[string]trade.OrderPlan{
+		"99123": {TimeInForce: "Ioc", ReduceOnly: true},
+	})
+	if got.OrderID != "99123" || got.Side != "sell" || !got.ReduceOnly || got.TimeInForce != "Ioc" {
+		t.Fatalf("unexpected mapped base order: %+v", got)
+	}
+	if !got.IsTrigger || !got.IsPositionTPSL || got.TriggerPrice != 27000 || got.TriggerCondition != "gt" || got.OrigSize != 1.0 || got.Dex != "xyz" {
+		t.Fatalf("trigger metadata lost during mapping: %+v", got)
 	}
 }
