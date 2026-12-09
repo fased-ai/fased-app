@@ -945,6 +945,31 @@ export const pageCopy = {
     "桌面发布版本",
     "데스크톱 릴리스",
   ],
+  Release: ["Релиз", "Versión", "发布版本", "릴리스"],
+  "Server release": [
+    "Серверный релиз",
+    "Versión del servidor",
+    "服务端发布版本",
+    "서버 릴리스",
+  ],
+  "Check for updates": [
+    "Проверить обновления",
+    "Buscar actualizaciones",
+    "检查更新",
+    "업데이트 확인",
+  ],
+  "Last checked": [
+    "Последняя проверка",
+    "Última comprobación",
+    "上次检查",
+    "마지막 확인",
+  ],
+  "Last updated": [
+    "Последнее обновление",
+    "Última actualización",
+    "上次更新",
+    "마지막 업데이트",
+  ],
   "Check desktop release": [
     "Проверить десктоп-релиз",
     "Buscar versión de escritorio",

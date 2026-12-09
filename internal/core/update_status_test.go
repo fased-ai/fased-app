@@ -3,8 +3,12 @@ package core
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 func TestUpdateStatusObservationsNeverGrantAuthority(t *testing.T) {
@@ -53,5 +57,74 @@ func TestUpdateStatusHTTPAuthenticatedReadOnlyAndRedacted(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestUpdateStatusLiveCustodySocketAvailableAndUnavailable(t *testing.T) {
+	t.Parallel()
+	// 1. Configured custody socket that is unreachable reports "unavailable" (not "not-configured").
+	sDead := fixtureStore(t)
+	sDead.ConfigureCustodySocket(filepath.Join(t.TempDir(), "missing.sock"))
+	deadView := sDead.ReadUpdateStatus(t.Context())
+	if deadView.State != "unavailable" || deadView.Signer.State != "unavailable" || deadView.Signer.Locked != nil {
+		t.Fatalf("expected unavailable status for dead socket, got %+v", deadView)
+	}
+
+	// 2. Live isolated custody daemon reports "available" with real vault lock and update-hold state.
+	signerDir := t.TempDir()
+	signerSvc, err := custody.NewService(custody.Config{
+		DataDir:     signerDir,
+		FixtureMode: true,
+		FastKDF:     true,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = signerSvc.Close() })
+	sockPath := filepath.Join(signerDir, "app.sock")
+	sockSrv, err := custody.StartSocketServerAt(signerSvc, sockPath, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartSocketServerAt: %v", err)
+	}
+	t.Cleanup(func() { _ = sockSrv.Close(t.Context()) })
+
+	sLive := fixtureStore(t)
+	sLive.ConfigureCustodySocket(sockPath)
+	liveView := sLive.ReadUpdateStatus(t.Context())
+	if liveView.State != "observed" || liveView.Signer.State != "available" {
+		t.Fatalf("expected observed/available for live signer, got %+v", liveView)
+	}
+	if liveView.Signer.Locked == nil || *liveView.Signer.Locked {
+		t.Fatalf("expected unlocked vault initially, got %+v", liveView.Signer)
+	}
+	if liveView.Signer.UpdateHeld == nil || *liveView.Signer.UpdateHeld {
+		t.Fatalf("expected updateHeld=false initially, got %+v", liveView.Signer)
+	}
+	if liveView.Signer.RecoveryRequired == nil || *liveView.Signer.RecoveryRequired {
+		t.Fatalf("expected recoveryRequired=false initially, got %+v", liveView.Signer)
+	}
+	if liveView.WalletSigner || liveView.FinancialExecution || liveView.AutomaticUpdates {
+		t.Fatalf("expected read-only authority flags false, got %+v", liveView)
+	}
+
+	// 3. In-flight mining execution reports signer-held.
+	doneMining := sLive.trackMiningExecution()
+	heldView := sLive.ReadUpdateStatus(t.Context())
+	doneMining()
+	if heldView.State != "signer-held" || heldView.Signer.UpdateHeld == nil || !*heldView.Signer.UpdateHeld {
+		t.Fatalf("expected signer-held while mining tx in flight, got %+v", heldView)
+	}
+
+	// 4. Locking the vault flips Signer.Locked to true.
+	svc, err := sLive.custodyBackend()
+	if err != nil {
+		t.Fatalf("custodyBackend: %v", err)
+	}
+	if _, err := svc.LockVault(t.Context(), "test-lock", "owner"); err != nil {
+		t.Fatalf("LockVault: %v", err)
+	}
+	lockedView := sLive.ReadUpdateStatus(t.Context())
+	if lockedView.Signer.Locked == nil || !*lockedView.Signer.Locked {
+		t.Fatalf("expected locked vault status after LockVault, got %+v", lockedView.Signer)
 	}
 }

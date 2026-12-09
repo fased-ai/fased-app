@@ -49,6 +49,7 @@ type DesktopReleaseCheckView struct {
 	ReleaseURL       string                    `json:"releaseUrl"`
 	UpdateAvailable  bool                      `json:"updateAvailable"`
 	Signed           bool                      `json:"signed"`
+	ManifestVerified bool                      `json:"manifestVerified,omitempty"`
 	Platform         string                    `json:"platform"`
 	Arch             string                    `json:"arch"`
 	Assets           []DesktopReleaseAssetView `json:"assets"`
@@ -71,6 +72,7 @@ type desktopReleaseCache struct {
 // persistent bottom status bar across every Fased workspace.
 type UpdateSummaryView struct {
 	Available        bool   `json:"available"`
+	CanApply         bool   `json:"canApply"`
 	InstalledVersion string `json:"installedVersion"`
 	LatestVersion    string `json:"latestVersion,omitempty"`
 	Source           string `json:"source"`
@@ -88,6 +90,7 @@ func (h *HTTPHandler) updateSummaryAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := UpdateSummaryView{
+		CanApply:         h.selfUpdate.Load().CanApply(),
 		InstalledVersion: Version,
 		Source:           "none",
 	}
@@ -317,6 +320,7 @@ func fetchPublicDesktopRelease(
 	if update.RequireManifestSignature() && len(pubKey) == 0 {
 		return DesktopReleaseCheckView{}, errors.New("desktop manifest Ed25519 public key not configured for release build")
 	}
+	manifestVerified := false
 	if len(pubKey) > 0 {
 		sigReq, sReqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL+".sig", nil)
 		if sReqErr != nil {
@@ -341,6 +345,7 @@ func fetchPublicDesktopRelease(
 		if vErr := update.VerifyDesktopManifestSignature(raw, sigRaw, pubKey); vErr != nil {
 			return DesktopReleaseCheckView{}, vErr
 		}
+		manifestVerified = true
 	}
 	if manifest.Version != latestVersion || manifest.ReleaseTag != releaseTag {
 		return DesktopReleaseCheckView{}, errors.New("desktop manifest version mismatch")
@@ -361,6 +366,7 @@ func fetchPublicDesktopRelease(
 		ReleaseURL:       defaultDesktopReleaseTagURLBase + manifest.ReleaseTag,
 		UpdateAvailable:  updateAvailable,
 		Signed:           signedForPlatform,
+		ManifestVerified: manifestVerified,
 		Platform:         targetOS,
 		Arch:             targetArch,
 		Assets:           assets,

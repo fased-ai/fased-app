@@ -419,6 +419,7 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 				return true, nil
 			}
 			after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
+				ensureHardenedUpdaterUnits(ctx, cfg)
 				if !wasRunning {
 					return nil
 				}
@@ -565,9 +566,16 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	}
 
 	if *respectPolicy && !triggered && !*checkOnly {
-		if !externalUpdatePolicyAllows(*dataDir, time.Now()) {
+		now := time.Now()
+		if !externalUpdatePolicyAllows(*dataDir, now) {
 			if *jsonOut {
 				_ = json.NewEncoder(out).Encode(map[string]any{"skipped": true, "reason": "policy_not_automatic"})
+			}
+			return nil
+		}
+		if externalAutoCheckRecentlyChecked(strings.TrimSpace(*statusFile), now) {
+			if *jsonOut {
+				_ = json.NewEncoder(out).Encode(map[string]any{"skipped": true, "reason": "checked_recently"})
 			}
 			return nil
 		}
@@ -644,6 +652,27 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	}
 	fmt.Fprintf(out, "Updated %s -> %s (%s)\n", res.CurrentVersion, res.LatestVersion, strings.Join(res.UpdatedBinaries, ", "))
 	return nil
+}
+
+const externalAutoCheckMinInterval = 5*time.Hour + 45*time.Minute
+
+func externalAutoCheckRecentlyChecked(statusPath string, now time.Time) bool {
+	if statusPath == "" {
+		return false
+	}
+	raw, _, err := readRegularNoFollowBounded(statusPath, maxHardenedConfigBytes)
+	if err != nil {
+		return false
+	}
+	var st core.SelfUpdateStatusView
+	if json.Unmarshal(raw, &st) != nil {
+		return false
+	}
+	if st.Phase != "up_to_date" || st.LastCheckedAt <= 0 {
+		return false
+	}
+	elapsed := now.UTC().Sub(time.UnixMilli(st.LastCheckedAt))
+	return elapsed >= 0 && elapsed < externalAutoCheckMinInterval
 }
 
 func externalUpdatePolicyAllows(dataDir string, now time.Time) bool {

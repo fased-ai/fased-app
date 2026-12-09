@@ -6,6 +6,10 @@ import { useCore } from "../core";
 import { ArrowRight, Link2, Monitor, Server } from "../icons";
 import { Disclosure } from "./shared";
 
+export function isNativeDesktopHost(hostname = location.hostname): boolean {
+  return hostname === "wails" || hostname === "wails.localhost";
+}
+
 function transportLabel(transport?: string): string {
   switch (transport) {
     case "tailscale":
@@ -103,6 +107,7 @@ export function InstanceSummary({ compact = false }: { compact?: boolean }) {
 }
 export function RemoteConnection({ expanded = false }: { expanded?: boolean }) {
   const { t: uiText } = useUI();
+  const core = useCore();
   const inputId = useId();
   const [open, setOpen] = useState(expanded);
   const [address, setAddress] = useState("");
@@ -110,6 +115,8 @@ export function RemoteConnection({ expanded = false }: { expanded?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [destination, setDestination] = useState("");
+  const native = isNativeDesktopHost();
+  if (!native || core.connection?.location === "remote") return null;
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError("");
@@ -126,10 +133,7 @@ export function RemoteConnection({ expanded = false }: { expanded?: boolean }) {
       setError("You are already using this address.");
       return;
     }
-    if (
-      location.hostname === "wails" ||
-      location.hostname === "wails.localhost"
-    ) {
+    if (native) {
       setBusy(true);
       try {
         const response = await fetch("/api/v1/installation/connect", {

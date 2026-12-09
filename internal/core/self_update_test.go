@@ -678,3 +678,85 @@ func TestStoreHasInFlightMiningExecutionIncludesEngine(t *testing.T) {
 		t.Fatal("expected Store.HasInFlightMiningExecution() == false after engine execution completed")
 	}
 }
+
+func TestAutoUpdateLoopPollsClosedWindowFasterThanCheckInterval(t *testing.T) {
+	t.Setenv("FASED_DISABLE_UPDATE_CHECK", "")
+	s, err := Start(t.Context(), filepath.Join(t.TempDir(), "data"), "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Close(cctx)
+	}()
+
+	targetDir := t.TempDir()
+	binName := "fased-app"
+	if runtime.GOOS == "windows" {
+		binName = "fased-app.exe"
+	}
+	exePath := filepath.Join(targetDir, binName)
+	if err := os.WriteFile(exePath, []byte("v0.7.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv, pub := startSignedReleaseMirror(t, "0.9.6", []byte("v0.9.6-window"))
+	defer srv.Close()
+
+	// Start with a closed maintenance window.
+	prefs, err := s.Store.UpdatePreferences(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowUTC := time.Now().UTC()
+	closedStart := nowUTC.Add(3 * time.Hour).Format("15:04")
+	closedEnd := nowUTC.Add(4 * time.Hour).Format("15:04")
+	prefs, err = s.Store.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{
+		Revision: prefs.Revision,
+		Action:   "policy",
+		Policy: &UpdatePolicy{
+			Mode:   "automatic",
+			Notify: true,
+			Window: &MaintenanceWindow{TimeZone: "UTC", Days: []int{0, 1, 2, 3, 4, 5, 6}, Start: closedStart, End: closedEnd},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restartCh := make(chan string, 1)
+	s.ConfigureSelfUpdate(SelfUpdateConfig{
+		ExecutablePath:         exePath,
+		TargetDir:              targetDir,
+		CurrentVersion:         "0.7.1",
+		ManifestURL:            srv.URL + "/desktop-release-manifest.json",
+		ManifestPubKey:         pub,
+		HTTPClient:             srv.Client(),
+		AllowCustomHosts:       true,
+		VerifyNew:              func(context.Context, string) error { return nil },
+		OnRestart:              func(p string) { restartCh <- p },
+		RestartDelay:           10 * time.Millisecond,
+		AutoInitialDelay:       15 * time.Millisecond,
+		AutoCheckInterval:      10 * time.Second,
+		AutoWindowPollInterval: 20 * time.Millisecond,
+		AutoErrorBackoff:       10 * time.Second,
+	})
+
+	// Wait long enough for the first closed-window tick to schedule AutoWindowPollInterval.
+	time.Sleep(50 * time.Millisecond)
+
+	// Open the maintenance window: auto-update must apply via AutoWindowPollInterval (<< 10s AutoCheckInterval).
+	if _, err := s.Store.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{
+		Revision: prefs.Revision,
+		Action:   "policy",
+		Policy:   &UpdatePolicy{Mode: "automatic", Notify: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-restartCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("auto-update did not wake promptly via AutoWindowPollInterval after window opened")
+	}
+}

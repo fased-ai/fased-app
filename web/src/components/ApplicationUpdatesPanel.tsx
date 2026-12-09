@@ -49,9 +49,10 @@ export function ApplicationUpdatesPanel() {
 
   const refresh = useCallback(async () => {
     const n = ++epoch.current;
-    const [prefsRes, selfRes] = await Promise.allSettled([
+    const [prefsRes, selfRes, releaseRes] = await Promise.allSettled([
       request("updates/preferences"),
       request("updates/apply"),
+      request("updates/desktop-release"),
     ]);
     if (n !== epoch.current) return;
     if (prefsRes.status === "fulfilled") {
@@ -66,14 +67,35 @@ export function ApplicationUpdatesPanel() {
       setPrefs(null);
       setError("Update status unavailable. Refresh and try again.");
     }
+    let nextSelf: SelfUpdateStatusView | null = null;
     if (selfRes.status === "fulfilled") {
       try {
-        setSelfUpdate(readSelfUpdateStatus(selfRes.value));
+        nextSelf = readSelfUpdateStatus(selfRes.value);
+        setSelfUpdate(nextSelf);
       } catch {
         setSelfUpdate(null);
       }
     }
-  }, [request]);
+    if (releaseRes.status === "fulfilled") {
+      try {
+        const checked = readDesktopReleaseCheck(releaseRes.value);
+        setDesktopRelease(checked);
+        setDesktopReleaseError("");
+        const unsignedDevBuild =
+          nextSelf?.canApply === false &&
+          checked.installedVersion.replace(/^v/i, "").startsWith("0.0.0");
+        setAppUpdate({
+          available: checked.updateAvailable && !unsignedDevBuild,
+          latestVersion:
+            checked.updateAvailable && !unsignedDevBuild
+              ? checked.latestVersion
+              : "",
+        });
+      } catch {
+        // Ignore unparseable background release payload; user can click Check for updates.
+      }
+    }
+  }, [request, setAppUpdate]);
 
   useEffect(() => {
     if (core.mode === "ready") void refresh();
@@ -100,9 +122,15 @@ export function ApplicationUpdatesPanel() {
         await request("updates/desktop-release"),
       );
       setDesktopRelease(checked);
+      const unsignedDevBuild =
+        selfUpdate?.canApply === false &&
+        checked.installedVersion.replace(/^v/i, "").startsWith("0.0.0");
       setAppUpdate({
-        available: checked.updateAvailable,
-        latestVersion: checked.updateAvailable ? checked.latestVersion : "",
+        available: checked.updateAvailable && !unsignedDevBuild,
+        latestVersion:
+          checked.updateAvailable && !unsignedDevBuild
+            ? checked.latestVersion
+            : "",
       });
     } catch (e) {
       setDesktopRelease(null);
@@ -263,7 +291,11 @@ export function ApplicationUpdatesPanel() {
             )}
             <div className="desktop-release">
               <div className="desktop-release-head">
-                <span>{t("Desktop release")}</span>
+                <span>
+                  {core.connection?.location === "remote"
+                    ? t("Server release")
+                    : t("Release")}
+                </span>
                 <div className="desktop-release-actions">
                   <button
                     type="button"
@@ -273,32 +305,35 @@ export function ApplicationUpdatesPanel() {
                   >
                     {desktopReleaseBusy
                       ? t("Checking…")
-                      : t("Check desktop release")}
+                      : t("Check for updates")}
                   </button>
-                  {selfUpdate?.canApply &&
-                    (desktopRelease?.updateAvailable ||
-                      appUpdate.available ||
-                      applyBusy ||
-                      selfUpdate.phase === "applying" ||
-                      selfUpdate.phase === "restarting") && (
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={
-                          applyBusy ||
-                          busy ||
-                          selfUpdate.phase === "applying" ||
-                          selfUpdate.phase === "restarting"
-                        }
-                        onClick={() => void applySelfUpdate()}
-                      >
-                        {selfUpdate.phase === "restarting"
-                          ? t("Restarting Fased…")
-                          : applyBusy || selfUpdate.phase === "applying"
-                            ? t("Updating…")
-                            : t("Update now")}
-                      </button>
-                    )}
+                  {(desktopRelease?.updateAvailable ||
+                    appUpdate.available ||
+                    applyBusy ||
+                    selfUpdate?.phase === "applying" ||
+                    selfUpdate?.phase === "restarting") && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={
+                        !selfUpdate?.canApply ||
+                        applyBusy ||
+                        busy ||
+                        selfUpdate.phase === "applying" ||
+                        selfUpdate.phase === "restarting"
+                      }
+                      title={
+                        !selfUpdate?.canApply ? selfUpdate?.reason : undefined
+                      }
+                      onClick={() => void applySelfUpdate()}
+                    >
+                      {selfUpdate?.phase === "restarting"
+                        ? t("Restarting Fased…")
+                        : applyBusy || selfUpdate?.phase === "applying"
+                          ? t("Updating…")
+                          : t("Update now")}
+                    </button>
+                  )}
                 </div>
               </div>
               {applyError && (
@@ -310,12 +345,25 @@ export function ApplicationUpdatesPanel() {
               {desktopReleaseError && (
                 <p role="alert">{t(desktopReleaseError)}</p>
               )}
-              {desktopRelease?.updateAvailable &&
-                selfUpdate &&
-                !selfUpdate.canApply &&
-                selfUpdate.reason && (
-                  <p className="subtle">{selfUpdate.reason}</p>
-                )}
+              {selfUpdate && !selfUpdate.canApply && selfUpdate.reason && (
+                <p className="subtle">{selfUpdate.reason}</p>
+              )}
+              {(selfUpdate?.lastCheckedAt || selfUpdate?.lastAppliedAt) && (
+                <div className="desktop-release-meta">
+                  {selfUpdate.lastCheckedAt ? (
+                    <span>
+                      {t("Last checked")}:{" "}
+                      {new Date(selfUpdate.lastCheckedAt).toLocaleString()}
+                    </span>
+                  ) : null}
+                  {selfUpdate.lastAppliedAt ? (
+                    <span>
+                      {t("Last updated")}:{" "}
+                      {new Date(selfUpdate.lastAppliedAt).toLocaleString()}
+                    </span>
+                  ) : null}
+                </div>
+              )}
               {desktopRelease && (
                 <>
                   <div className="desktop-release-head">
@@ -332,7 +380,11 @@ export function ApplicationUpdatesPanel() {
                             : "Up to date",
                         )}
                       </Badge>
-                      {!desktopRelease.signed && <Badge>{t("Unsigned")}</Badge>}
+                      {desktopRelease.manifestVerified ? (
+                        <Badge tone="ok">{t("Verified")}</Badge>
+                      ) : (
+                        !desktopRelease.signed && <Badge>{t("Unsigned")}</Badge>
+                      )}
                     </div>
                   </div>
                   {desktopRelease.assets.length > 0 && (

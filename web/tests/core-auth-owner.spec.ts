@@ -659,9 +659,14 @@ test("installation connection rejects Remote tunnels without changing Local data
   );
   await openOwnerSetup(page, claim.code);
   await page.getByLabel("Create owner password").fill(fixturePassword);
-  await page
-    .getByRole("button", { name: "Claim workspace", exact: true })
-    .click();
+  const claimBtn = page.getByRole("button", {
+    name: "Claim workspace",
+    exact: true,
+  });
+  await expect(claimBtn).toHaveCSS("background-color", "rgb(241, 245, 249)");
+  await claimBtn.hover();
+  await expect(claimBtn).toHaveCSS("background-color", "rgb(226, 232, 240)");
+  await claimBtn.click();
   await expect(
     page.getByRole("heading", { name: "Dashboard", exact: true }),
   ).toBeVisible();
@@ -732,14 +737,9 @@ test("installation connection rejects Remote tunnels without changing Local data
     ).toBeVisible();
   }
   await page.goto(url + "/#settings/connection");
-  await page.getByText("Connect to Remote", { exact: true }).click();
-  const connect = page.getByRole("button", { name: "Connect", exact: true });
-  await expect(connect).toHaveCSS("background-color", "rgb(241, 245, 249)");
-  await connect.hover();
-  await expect(connect).toHaveCSS("background-color", "rgb(226, 232, 240)");
-  await page.getByLabel("Instance URL").fill("http://untrusted.example");
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText("HTTPS");
+  await expect(
+    page.getByText("Connect to Remote", { exact: true }),
+  ).toHaveCount(0);
   // A second ordinary process is a disposable remote-topology fixture, not a VPS.
   const remoteDir = await mkdtemp(join(tmpdir(), "fcr-"));
   let remoteOutput = "";
@@ -777,11 +777,6 @@ test("installation connection rejects Remote tunnels without changing Local data
         "--print",
       ]),
     ).rejects.toThrow(/Tailscale HTTPS/);
-    await page.getByLabel("Instance URL").fill(remoteURL);
-    const pageCount = page.context().pages().length;
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("Tailscale HTTPS");
-    expect(page.context().pages()).toHaveLength(pageCount);
     const after = await page.evaluate(async () => {
       const headers = {
         Authorization:
@@ -817,6 +812,9 @@ test("installation connection rejects Remote tunnels without changing Local data
   await page.goto(url);
   await expect(page.getByText("Remote", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Owner password")).toBeVisible();
+  await expect(
+    page.getByText("Connect to Remote", { exact: true }),
+  ).toHaveCount(0);
 });
 
 test("installation connection refuses changed identity before sending an owner password", async ({

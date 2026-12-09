@@ -734,14 +734,25 @@ function useWorkspaceState() {
     }
     const check = () => {
       void core
-        .request<{ available?: boolean; latestVersion?: string }>(
-          "updates/summary",
-        )
+        .request<{
+          available?: boolean;
+          canApply?: boolean;
+          installedVersion?: string;
+          latestVersion?: string;
+        }>("updates/summary")
         .then((res) => {
           if (!active || !res) return;
-          const avail = Boolean(res.available);
+          const installedVer =
+            typeof res.installedVersion === "string"
+              ? res.installedVersion.replace(/^v/i, "")
+              : "";
+          const unsignedDevBuild =
+            res.canApply === false && installedVer.startsWith("0.0.0");
+          const avail = Boolean(res.available) && !unsignedDevBuild;
           const ver =
-            typeof res.latestVersion === "string" ? res.latestVersion : "";
+            avail && typeof res.latestVersion === "string"
+              ? res.latestVersion
+              : "";
           setAppUpdate({
             available: avail,
             latestVersion: ver,

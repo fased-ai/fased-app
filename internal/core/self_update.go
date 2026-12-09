@@ -20,12 +20,13 @@ import (
 )
 
 const (
-	defaultSelfUpdateRestartDelay = 500 * time.Millisecond
-	defaultAutoUpdateInitialDelay = 2 * time.Minute
-	defaultAutoUpdateInterval     = 6 * time.Hour
-	defaultAutoUpdateErrorBackoff = 30 * time.Minute
-	defaultSelfUpdateApplyTimeout = 3 * time.Minute
-	defaultVerifyNewBinaryTimeout = 10 * time.Second
+	defaultSelfUpdateRestartDelay       = 500 * time.Millisecond
+	defaultAutoUpdateInitialDelay       = 2 * time.Minute
+	defaultAutoUpdateInterval           = 6 * time.Hour
+	defaultAutoUpdateWindowPollInterval = 30 * time.Minute
+	defaultAutoUpdateErrorBackoff       = 30 * time.Minute
+	defaultSelfUpdateApplyTimeout       = 3 * time.Minute
+	defaultVerifyNewBinaryTimeout       = 10 * time.Second
 )
 
 var errSelfUpdateUnavailable = errors.New("in-app self-update is unavailable")
@@ -33,26 +34,27 @@ var errSelfUpdateUnavailable = errors.New("in-app self-update is unavailable")
 // SelfUpdateConfig configures verified in-place binary updates and background
 // automatic updates on the running core Server.
 type SelfUpdateConfig struct {
-	ExecutablePath      string
-	TargetDir           string
-	DataDir             string
-	CurrentVersion      string
-	ManifestURL         string
-	ManifestPubKey      ed25519.PublicKey
-	HTTPClient          *http.Client
-	AllowCustomHosts    bool
-	ExternalTriggerPath string
-	ExternalStatusPath  string
-	PolicySyncPath      string
-	VerifyNew           func(context.Context, string) error
-	AfterSwap           func(ctx context.Context, newVersion string, digests map[string]string) error
-	CanRestartSafely    func() bool
-	OnRestart           func(exePath string)
-	RestartDelay        time.Duration
-	AutoInitialDelay    time.Duration
-	AutoCheckInterval   time.Duration
-	AutoErrorBackoff    time.Duration
-	Now                 func() time.Time
+	ExecutablePath         string
+	TargetDir              string
+	DataDir                string
+	CurrentVersion         string
+	ManifestURL            string
+	ManifestPubKey         ed25519.PublicKey
+	HTTPClient             *http.Client
+	AllowCustomHosts       bool
+	ExternalTriggerPath    string
+	ExternalStatusPath     string
+	PolicySyncPath         string
+	VerifyNew              func(context.Context, string) error
+	AfterSwap              func(ctx context.Context, newVersion string, digests map[string]string) error
+	CanRestartSafely       func() bool
+	OnRestart              func(exePath string)
+	RestartDelay           time.Duration
+	AutoInitialDelay       time.Duration
+	AutoCheckInterval      time.Duration
+	AutoWindowPollInterval time.Duration
+	AutoErrorBackoff       time.Duration
+	Now                    func() time.Time
 }
 
 // ExternalUpdatePolicySnapshot mirrors update policy metadata for an external root updater unit.
@@ -165,6 +167,9 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 	}
 	if cfg.AutoCheckInterval <= 0 {
 		cfg.AutoCheckInterval = defaultAutoUpdateInterval
+	}
+	if cfg.AutoWindowPollInterval <= 0 {
+		cfg.AutoWindowPollInterval = defaultAutoUpdateWindowPollInterval
 	}
 	if cfg.AutoErrorBackoff <= 0 {
 		cfg.AutoErrorBackoff = defaultAutoUpdateErrorBackoff
@@ -541,6 +546,11 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 			continue
 		}
 		if prefs.Window != "open" && prefs.Window != "unrestricted" {
+			// Check the local maintenance window clock frequently (zero network calls)
+			// so a 6h check interval never skips over a narrow 1-2h maintenance window.
+			if c.cfg.AutoWindowPollInterval > 0 && c.cfg.AutoWindowPollInterval < wait {
+				wait = c.cfg.AutoWindowPollInterval
+			}
 			continue
 		}
 		if !c.canRestartSafely() {
