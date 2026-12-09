@@ -297,9 +297,11 @@ if ($Action -ne 'install') {
     }
     switch ($Action) {
       'uninstall' {
-        $uArgs = @('uninstall')
-        if ($Purge) { $uArgs += '--purge' }
-        $null = Invoke-DetachedUninstall -BinaryPath $AppBin -Arguments $uArgs
+        if ($Purge) {
+          $null = Invoke-DetachedUninstall -BinaryPath $AppBin -Arguments @('uninstall', '--purge')
+        } else {
+          $null = Invoke-DetachedUninstall -BinaryPath $AppBin -Arguments @('uninstall')
+        }
         Cleanup-WindowsUninstallArtifacts
         if ($InvokedFromFile) { exit 0 }
         return
