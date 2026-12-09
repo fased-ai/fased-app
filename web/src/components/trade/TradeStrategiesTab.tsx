@@ -155,7 +155,10 @@ export function TradeStrategiesTab({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const userEditedScriptRef = useRef(false);
+
   const selectScriptRecord = useCallback((s: LabScript) => {
+    userEditedScriptRef.current = false;
     setSelectedScriptId(s.id);
     setScriptIdInput(s.id);
     setScriptNameInput(s.name);
@@ -199,7 +202,11 @@ export function TradeStrategiesTab({
       setHubSources(srcRes.sources ?? []);
       setTradingTasks(taskRes ?? []);
       const strategies = list.filter((s) => !isIndicatorScript(s));
-      if (strategies.length > 0 && !selectedScriptIdRef.current) {
+      if (
+        strategies.length > 0 &&
+        !selectedScriptIdRef.current &&
+        !userEditedScriptRef.current
+      ) {
         selectScriptRecord(
           strategies.find((s) => s.id === "ema-rsi-trend") ?? strategies[0],
         );
@@ -986,6 +993,7 @@ export function TradeStrategiesTab({
                   title={t("New script")}
                   disabled={busy}
                   onClick={() => {
+                    userEditedScriptRef.current = true;
                     setRailMode("library");
                     setSelectedScriptId("");
                     setScriptIdInput("custom-script");
@@ -1193,7 +1201,10 @@ export function TradeStrategiesTab({
                 <input
                   aria-label={t("Script ID")}
                   value={scriptIdInput}
-                  onChange={(e) => setScriptIdInput(e.target.value)}
+                  onChange={(e) => {
+                    userEditedScriptRef.current = true;
+                    setScriptIdInput(e.target.value);
+                  }}
                 />
               </label>
               <label className="wt-field">
@@ -1201,7 +1212,10 @@ export function TradeStrategiesTab({
                 <input
                   aria-label={t("Name")}
                   value={scriptNameInput}
-                  onChange={(e) => setScriptNameInput(e.target.value)}
+                  onChange={(e) => {
+                    userEditedScriptRef.current = true;
+                    setScriptNameInput(e.target.value);
+                  }}
                 />
               </label>
               <label className="wt-field">
@@ -1209,7 +1223,10 @@ export function TradeStrategiesTab({
                 <select
                   aria-label={t("Category")}
                   value={scriptCatInput}
-                  onChange={(e) => setScriptCatInput(e.target.value)}
+                  onChange={(e) => {
+                    userEditedScriptRef.current = true;
+                    setScriptCatInput(e.target.value);
+                  }}
                 >
                   {SCRIPT_CATEGORIES.map((cat) => (
                     <option key={cat} value={cat}>
@@ -1226,7 +1243,10 @@ export function TradeStrategiesTab({
                 aria-label={t("Source code")}
                 className="trd-code-editor"
                 value={scriptSourceInput}
-                onChange={(e) => setScriptSourceInput(e.target.value)}
+                onChange={(e) => {
+                  userEditedScriptRef.current = true;
+                  setScriptSourceInput(e.target.value);
+                }}
               />
             </label>
           </section>
