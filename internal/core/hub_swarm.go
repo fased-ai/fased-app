@@ -1530,48 +1530,46 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		}, nil
 	}
 
-	if useRemote {
+	if testRemote && useRemote {
 		remotePkgs, rErr := cloud.FetchRemoteHubCatalog(ctx, httpClient, st.Config.APIBaseURL)
-		if rErr == nil {
-			reqs := make([]hub.PublishRequest, 0, len(remotePkgs))
-			for _, rp := range remotePkgs {
-				reqs = append(reqs, hub.PublishRequest{
-					ID:               rp.ID,
-					Name:             rp.Name,
-					Kind:             rp.Kind,
-					Version:          rp.Version,
-					AuthorPubKeyHex:  rp.AuthorPubKeyHex,
-					AuthorName:       rp.AuthorName,
-					Description:      rp.Description,
-					Category:         rp.Category,
-					PriceMonthlyUSD:  rp.PriceMonthlyUSD,
-					PriceMonthlyFCOD: rp.PriceMonthlyFCOD,
-					PlatformFeePct:   rp.PlatformFeePct,
-					Verified4Gate:    rp.Verified4Gate,
-					Payload:          rp.Payload,
-					SignatureHex:     rp.SignatureHex,
-				})
-			}
-			synced, skipped, rejected := s.importHubRequests(ctx, rt, reqs)
-			view, lErr := rt.hub.List(ctx)
-			if lErr != nil {
-				return HubSyncResult{}, lErr
-			}
-			sources, _ := rt.hub.ListSources(ctx)
-			return HubSyncResult{
-				Endpoint: st.Config.APIBaseURL,
-				Mode:     "remote",
-				Total:    len(remotePkgs),
-				Synced:   synced,
-				Skipped:  skipped,
-				Rejected: rejected,
-				Sources:  sources,
-				Packages: view.Packages,
-			}, nil
-		}
-		if testRemote {
+		if rErr != nil {
 			return HubSyncResult{}, rErr
 		}
+		reqs := make([]hub.PublishRequest, 0, len(remotePkgs))
+		for _, rp := range remotePkgs {
+			reqs = append(reqs, hub.PublishRequest{
+				ID:               rp.ID,
+				Name:             rp.Name,
+				Kind:             rp.Kind,
+				Version:          rp.Version,
+				AuthorPubKeyHex:  rp.AuthorPubKeyHex,
+				AuthorName:       rp.AuthorName,
+				Description:      rp.Description,
+				Category:         rp.Category,
+				PriceMonthlyUSD:  rp.PriceMonthlyUSD,
+				PriceMonthlyFCOD: rp.PriceMonthlyFCOD,
+				PlatformFeePct:   rp.PlatformFeePct,
+				Verified4Gate:    rp.Verified4Gate,
+				Payload:          rp.Payload,
+				SignatureHex:     rp.SignatureHex,
+			})
+		}
+		synced, skipped, rejected := s.importHubRequests(ctx, rt, reqs)
+		view, lErr := rt.hub.List(ctx)
+		if lErr != nil {
+			return HubSyncResult{}, lErr
+		}
+		sources, _ := rt.hub.ListSources(ctx)
+		return HubSyncResult{
+			Endpoint: st.Config.APIBaseURL,
+			Mode:     "remote",
+			Total:    len(remotePkgs),
+			Synced:   synced,
+			Skipped:  skipped,
+			Rejected: rejected,
+			Sources:  sources,
+			Packages: view.Packages,
+		}, nil
 	}
 
 	// Sync configured GitHub/HTTPS signed registries (starting with fased-ai/fased-hub).

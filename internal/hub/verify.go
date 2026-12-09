@@ -184,6 +184,30 @@ func ResolveTrustTier(pkg Package, pinnedKeys []string, isBuiltin bool) string {
 	return TrustTierSelfSigned
 }
 
+func canonicalManifestV2Bytes(pkg Package) []byte {
+	payloadHash := strings.ToLower(strings.TrimSpace(pkg.PayloadSHA256))
+	if payloadHash == "" {
+		payloadHash = HashPayload(pkg.Payload)
+	}
+	return []byte(fmt.Sprintf(
+		"fased-hub-v2|%s|%s|%s|%s|%s|%s|%s|%.6f|%.6f|%d|%t|%d|%s|%s",
+		pkg.ID,
+		pkg.Kind,
+		pkg.Version,
+		pkg.Name,
+		strings.TrimSpace(pkg.AuthorName),
+		strings.ToLower(strings.TrimSpace(pkg.AuthorPubKeyHex)),
+		strings.ToLower(strings.TrimSpace(pkg.Category)),
+		pkg.PriceMonthlyUSD,
+		pkg.PriceMonthlyFCOD,
+		pkg.PlatformFeePct,
+		pkg.Verified4Gate,
+		pkg.SATBond.AmountSAT,
+		pkg.SATBond.Status,
+		payloadHash,
+	))
+}
+
 // VerifyPackage validates manifest bounds, Ed25519 signature, and payload AST/schema integrity.
 func VerifyPackage(pkg *Package) error {
 	if err := ValidatePackageFields(pkg); err != nil {
@@ -198,7 +222,10 @@ func VerifyPackage(pkg *Package) error {
 		return ErrSignatureInvalid
 	}
 	if !ed25519.Verify(pub, CanonicalManifestBytes(*pkg), sig) {
-		return ErrSignatureInvalid
+		// Allow existing pre-PR5D.3 v2 author-only signatures stored locally before v3 upgrade.
+		if pkg.MaintainerPubKeyHex != "" || pkg.MaintainerSignatureHex != "" || !ed25519.Verify(pub, canonicalManifestV2Bytes(*pkg), sig) {
+			return ErrSignatureInvalid
+		}
 	}
 	if pkg.Kind == KindFasedScript {
 		if _, err := fasedscript.Compile(pkg.Payload); err != nil {

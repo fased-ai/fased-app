@@ -248,4 +248,29 @@ func TestPR5D3TrustTiersVersionHistoryDowngradeAndDiff(t *testing.T) {
 	if adds != 1 || dels != 1 || len(lines) < 3 {
 		t.Fatalf("unexpected diff stats adds=%d dels=%d lines=%+v", adds, dels, lines)
 	}
+
+	// Legacy v2-signed author-only packages remain verifiable on upgrade while tampered v2 fails.
+	v2Legacy := Package{
+		ID:            "legacy-v2-script",
+		Name:          "Legacy V2 Script",
+		Kind:          KindFasedScript,
+		Version:       "1.0.0",
+		AuthorName:    "Legacy Author",
+		Category:      "trading",
+		Verified4Gate: false,
+		Payload:       "plot(\"A\", ema(close, 8), \"accent\", \"overlay\");\n",
+	}
+	v2Legacy.AuthorPubKeyHex = v1.AuthorPubKeyHex
+	if err := ValidatePackageFields(&v2Legacy); err != nil {
+		t.Fatal(err)
+	}
+	v2Legacy.SignatureHex = hex.EncodeToString(ed25519.Sign(authorPriv, canonicalManifestV2Bytes(v2Legacy)))
+	if err := VerifyPackage(&v2Legacy); err != nil {
+		t.Fatalf("expected legacy v2 package to remain verifiable: %v", err)
+	}
+	v2LegacyTampered := v2Legacy
+	v2LegacyTampered.Verified4Gate = true
+	if err := VerifyPackage(&v2LegacyTampered); err == nil {
+		t.Fatal("expected tampered legacy v2 package to fail")
+	}
 }
