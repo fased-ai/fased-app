@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -21,6 +22,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/swarm"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -166,8 +168,10 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		pkg, pubErr := rt.hub.Publish(r.Context(), req)
 		if pubErr != nil {
 			code := 400
-			if errors.Is(pubErr, hub.ErrSignatureInvalid) {
+			if errors.Is(pubErr, hub.ErrSignatureInvalid) || errors.Is(pubErr, hub.ErrMaintainerSignatureInvalid) {
 				code = 403
+			} else if errors.Is(pubErr, hub.ErrVersionDowngrade) || errors.Is(pubErr, hub.ErrVersionConflict) || errors.Is(pubErr, hub.ErrAuthorMismatch) {
+				code = 409
 			} else if errors.Is(pubErr, hub.ErrPackageTooLarge) {
 				code = 413
 			}
@@ -175,6 +179,69 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			return true
 		}
 		writeJSON(w, 200, pkg)
+		return true
+
+	case "/api/v1/hub/versions":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		pkgID := strings.TrimSpace(r.URL.Query().Get("id"))
+		if pkgID == "" {
+			writeError(w, 400, "id query parameter required")
+			return true
+		}
+		rt, err := h.store.ensureStage6Runtime()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return true
+		}
+		pkg, gErr := rt.hub.GetVerified(r.Context(), pkgID)
+		if gErr != nil {
+			code := 400
+			if errors.Is(gErr, hub.ErrPackageNotFound) {
+				code = 404
+			}
+			writeError(w, code, gErr.Error())
+			return true
+		}
+		versions, vErr := rt.hub.ListVersions(r.Context(), pkgID)
+		if vErr != nil {
+			writeError(w, 500, vErr.Error())
+			return true
+		}
+		writeJSON(w, 200, map[string]any{
+			"packageId":      pkg.ID,
+			"currentVersion": pkg.Version,
+			"trustTier":      pkg.TrustTier,
+			"versions":       versions,
+		})
+		return true
+
+	case "/api/v1/hub/diff":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		pkgID := strings.TrimSpace(r.URL.Query().Get("id"))
+		if pkgID == "" {
+			writeError(w, 400, "id query parameter required")
+			return true
+		}
+		version := strings.TrimSpace(r.URL.Query().Get("version"))
+		against := strings.TrimSpace(r.URL.Query().Get("against"))
+		diff, dErr := h.store.buildHubPackageDiff(r.Context(), pkgID, version, against)
+		if dErr != nil {
+			code := 400
+			if errors.Is(dErr, hub.ErrPackageNotFound) {
+				code = 404
+			} else if errors.Is(dErr, hub.ErrSignatureInvalid) || errors.Is(dErr, hub.ErrMaintainerSignatureInvalid) {
+				code = 403
+			}
+			writeError(w, code, dErr.Error())
+			return true
+		}
+		writeJSON(w, 200, diff)
 		return true
 
 	case "/api/v1/hub/install":
@@ -690,6 +757,200 @@ func (s *Store) installAndDeployHubPackage(ctx context.Context, packageID string
 	return pkg, nil
 }
 
+type hubTaskFlowPayload struct {
+	SchemaVersion        int                     `json:"schemaVersion,omitempty"`
+	Name                 string                  `json:"name"`
+	GoalDomain           string                  `json:"goalDomain"`
+	GoalObjective        string                  `json:"goalObjective"`
+	ScheduleKind         string                  `json:"scheduleKind"`
+	IntervalSec          int64                   `json:"intervalSec,omitempty"`
+	CronExpr             string                  `json:"cronExpr,omitempty"`
+	ScheduleSpec         *tasks.ScheduleSpec     `json:"scheduleSpec,omitempty"`
+	ExecMode             string                  `json:"execMode"`
+	Venue                string                  `json:"venue,omitempty"`
+	Symbol               string                  `json:"symbol,omitempty"`
+	Cluster              string                  `json:"cluster,omitempty"`
+	NotificationChannels []string                `json:"notificationChannels,omitempty"`
+	Attachments          *tasks.TaskAttachments  `json:"attachments,omitempty"`
+	Constraints          *tasks.TaskConstraints  `json:"constraints,omitempty"`
+	ReflectionPolicy     *tasks.ReflectionPolicy `json:"reflectionPolicy,omitempty"`
+	WorkflowGraph        *tasks.WorkflowGraph    `json:"workflowGraph,omitempty"`
+}
+
+func sanitizeWorkflowGraphForExport(g *tasks.WorkflowGraph) *tasks.WorkflowGraph {
+	if g == nil {
+		return nil
+	}
+	clone := *g
+	if len(g.Edges) > 0 {
+		clone.Edges = append([]tasks.WorkflowEdge(nil), g.Edges...)
+	}
+	if len(g.Nodes) > 0 {
+		clone.Nodes = make([]tasks.WorkflowNode, len(g.Nodes))
+		for i, n := range g.Nodes {
+			clone.Nodes[i] = n
+			if len(n.Config) > 0 {
+				cleanCfg := make(map[string]any, len(n.Config))
+				for k, v := range n.Config {
+					lk := strings.ToLower(strings.TrimSpace(k))
+					switch lk {
+					case "wallethandle", "accountid", "broker", "apikey", "secret", "privatekey", "passphrase", "token":
+						continue
+					default:
+						cleanCfg[k] = v
+					}
+				}
+				clone.Nodes[i].Config = cleanCfg
+			}
+		}
+	}
+	return &clone
+}
+
+func serializeTaskNonCustodialPayload(t tasks.Task) hubTaskFlowPayload {
+	graph := t.WorkflowGraph
+	if graph == nil {
+		def := tasks.DefaultWorkflowGraphForTask(t)
+		graph = &def
+	}
+	spec := t.ScheduleSpec
+	spec.RunAt = 0
+	var attPtr *tasks.TaskAttachments
+	if t.Attachments.PersonaID != "" || len(t.Attachments.SkillIDs) > 0 || t.Attachments.StrategyID != "" || t.Attachments.ScriptID != "" || t.Attachments.AIProvider != "" || t.Attachments.AIModel != "" || t.Attachments.HybridCadenceSec != 0 || t.Attachments.PromptTemplate != "" {
+		cp := t.Attachments
+		if len(t.Attachments.SkillIDs) > 0 {
+			cp.SkillIDs = append([]string(nil), t.Attachments.SkillIDs...)
+		}
+		attPtr = &cp
+	}
+	var conPtr *tasks.TaskConstraints
+	if t.Constraints != (tasks.TaskConstraints{}) {
+		cp := t.Constraints
+		conPtr = &cp
+	}
+	var refPtr *tasks.ReflectionPolicy
+	if t.ReflectionPolicy != (tasks.ReflectionPolicy{}) {
+		cp := t.ReflectionPolicy
+		refPtr = &cp
+	}
+	var notify []string
+	if len(t.ExecutionBinding.NotificationChannels) > 0 {
+		notify = append([]string(nil), t.ExecutionBinding.NotificationChannels...)
+	}
+	return hubTaskFlowPayload{
+		SchemaVersion:        2,
+		Name:                 t.Name,
+		GoalDomain:           string(t.GoalDomain),
+		GoalObjective:        t.GoalObjective,
+		ScheduleKind:         string(t.ScheduleKind),
+		IntervalSec:          spec.IntervalSec,
+		CronExpr:             spec.CronExpr,
+		ScheduleSpec:         &spec,
+		ExecMode:             string(t.ExecMode),
+		Venue:                t.ExecutionBinding.Venue,
+		Symbol:               t.ExecutionBinding.Symbol,
+		Cluster:              t.ExecutionBinding.Cluster,
+		NotificationChannels: notify,
+		Attachments:          attPtr,
+		Constraints:          conPtr,
+		ReflectionPolicy:     refPtr,
+		WorkflowGraph:        sanitizeWorkflowGraphForExport(graph),
+	}
+}
+
+func prettyFormatHubPayload(kind, payload string) string {
+	trimmed := strings.TrimSpace(payload)
+	if kind == hub.KindFasedScript || trimmed == "" {
+		return payload
+	}
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, []byte(trimmed), "", "  "); err == nil {
+		return buf.String()
+	}
+	return payload
+}
+
+func (s *Store) buildHubPackageDiff(ctx context.Context, pkgID, version, against string) (hub.PackageDiff, error) {
+	rt, err := s.ensureStage6Runtime()
+	if err != nil {
+		return hub.PackageDiff{}, err
+	}
+	targetPkg, err := rt.hub.GetVersion(ctx, pkgID, version)
+	if err != nil {
+		return hub.PackageDiff{}, err
+	}
+	targetFormatted := prettyFormatHubPayload(targetPkg.Kind, targetPkg.Payload)
+	targetLabel := fmt.Sprintf("Hub v%s", targetPkg.Version)
+
+	mode := strings.ToLower(strings.TrimSpace(against))
+	if mode == "" {
+		mode = "local"
+	}
+
+	var basePayload string
+	var baseLabel string
+
+	if mode == "local" {
+		switch targetPkg.Kind {
+		case hub.KindFasedScript:
+			if ql, qErr := s.quantLabService(); qErr == nil {
+				if rec, ok, gErr := ql.GetScript(ctx, targetPkg.ID); gErr == nil && ok {
+					basePayload = rec.Source
+					baseLabel = fmt.Sprintf("Local script (%s)", rec.ID)
+				}
+			}
+		case hub.KindTaskFlow:
+			if eng, tErr := s.tasksEngine(); tErr == nil {
+				if existingTasks, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{}); lErr == nil {
+					for _, tk := range existingTasks {
+						if tk.TemplateID == targetPkg.ID || strings.EqualFold(strings.TrimSpace(tk.Name), strings.TrimSpace(targetPkg.Name)) {
+							if b, mErr := json.Marshal(serializeTaskNonCustodialPayload(tk)); mErr == nil {
+								basePayload = prettyFormatHubPayload(targetPkg.Kind, string(b))
+								baseLabel = fmt.Sprintf("Local workflow (%s)", tk.ID)
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if baseLabel == "" {
+		if vers, vErr := rt.hub.ListVersions(ctx, targetPkg.ID); vErr == nil {
+			for _, v := range vers {
+				if v.Version != targetPkg.Version {
+					if prevPkg, gErr := rt.hub.GetVersion(ctx, targetPkg.ID, v.Version); gErr == nil {
+						basePayload = prettyFormatHubPayload(prevPkg.Kind, prevPkg.Payload)
+						baseLabel = fmt.Sprintf("Hub v%s", prevPkg.Version)
+						mode = "previous"
+						break
+					}
+				}
+			}
+		}
+	}
+	if baseLabel == "" {
+		baseLabel = "Empty (new package)"
+	}
+
+	lines, adds, dels := hub.ComputeLineDiff(basePayload, targetFormatted)
+	return hub.PackageDiff{
+		PackageID:     targetPkg.ID,
+		Version:       targetPkg.Version,
+		TrustTier:     targetPkg.TrustTier,
+		BaseLabel:     baseLabel,
+		TargetLabel:   targetLabel,
+		Against:       mode,
+		Changed:       adds > 0 || dels > 0,
+		Additions:     adds,
+		Deletions:     dels,
+		Lines:         lines,
+		BasePayload:   basePayload,
+		TargetPayload: targetFormatted,
+	}, nil
+}
+
 func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, string, error) {
 	switch pkg.Kind {
 	case hub.KindFasedScript:
@@ -833,18 +1094,7 @@ func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, 
 		if err != nil {
 			return "", "", err
 		}
-		var flow struct {
-			Name          string               `json:"name"`
-			GoalDomain    string               `json:"goalDomain"`
-			GoalObjective string               `json:"goalObjective"`
-			ScheduleKind  string               `json:"scheduleKind"`
-			IntervalSec   int64                `json:"intervalSec"`
-			CronExpr      string               `json:"cronExpr"`
-			ExecMode      string               `json:"execMode"`
-			Venue         string               `json:"venue"`
-			Symbol        string               `json:"symbol"`
-			WorkflowGraph *tasks.WorkflowGraph `json:"workflowGraph"`
-		}
+		var flow hubTaskFlowPayload
 		if err := json.Unmarshal([]byte(pkg.Payload), &flow); err != nil {
 			return "", "", fmt.Errorf("invalid task_flow payload: %w", err)
 		}
@@ -865,26 +1115,55 @@ func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, 
 		if execMode == "" {
 			execMode = tasks.ExecHybrid
 		}
+		schedSpec := tasks.ScheduleSpec{
+			IntervalSec: flow.IntervalSec,
+			CronExpr:    flow.CronExpr,
+		}
+		if flow.ScheduleSpec != nil {
+			schedSpec = *flow.ScheduleSpec
+			if schedSpec.IntervalSec <= 0 {
+				schedSpec.IntervalSec = flow.IntervalSec
+			}
+			if strings.TrimSpace(schedSpec.CronExpr) == "" {
+				schedSpec.CronExpr = flow.CronExpr
+			}
+			schedSpec.RunAt = 0
+		}
+		var att tasks.TaskAttachments
+		if flow.Attachments != nil {
+			att = *flow.Attachments
+		}
+		var con tasks.TaskConstraints
+		if flow.Constraints != nil {
+			con = *flow.Constraints
+		}
+		var ref tasks.ReflectionPolicy
+		if flow.ReflectionPolicy != nil {
+			ref = *flow.ReflectionPolicy
+		}
 		// Third-party Hub visual task flows always install as manual Draft + Tainted so the owner reviews before activating.
 		created, err := eng.CreateTask(ctx, tasks.Task{
-			Name:          nonEmpty(strings.TrimSpace(flow.Name), pkg.Name),
-			GoalDomain:    domain,
-			GoalObjective: nonEmpty(strings.TrimSpace(flow.GoalObjective), pkg.Description),
-			ScheduleKind:  schedKind,
-			ScheduleSpec: tasks.ScheduleSpec{
-				IntervalSec: flow.IntervalSec,
-				CronExpr:    flow.CronExpr,
-			},
+			Name:           nonEmpty(strings.TrimSpace(flow.Name), pkg.Name),
+			GoalDomain:     domain,
+			GoalObjective:  nonEmpty(strings.TrimSpace(flow.GoalObjective), pkg.Description),
+			ScheduleKind:   schedKind,
+			ScheduleSpec:   schedSpec,
 			ExecMode:       execMode,
 			ApprovalPolicy: tasks.ApprovalManual,
 			ExecutionBinding: tasks.ExecutionBinding{
-				Venue:  flow.Venue,
-				Symbol: flow.Symbol,
+				Venue:                flow.Venue,
+				Symbol:               flow.Symbol,
+				Cluster:              flow.Cluster,
+				NotificationChannels: append([]string(nil), flow.NotificationChannels...),
 			},
-			WorkflowGraph: flow.WorkflowGraph,
-			Status:        tasks.StatusDraft,
-			Tainted:       true,
-			CreatedVia:    "hub",
+			Attachments:      att,
+			Constraints:      con,
+			ReflectionPolicy: ref,
+			WorkflowGraph:    sanitizeWorkflowGraphForExport(flow.WorkflowGraph),
+			TemplateID:       pkg.ID,
+			Status:           tasks.StatusDraft,
+			Tainted:          true,
+			CreatedVia:       "hub",
 		})
 		if err != nil {
 			return "", "", err
@@ -920,7 +1199,9 @@ func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, 
 	}
 }
 
-func (s *Store) localHubAuthorKey() (ed25519.PrivateKey, error) {
+const hubAuthorKeyPurpose = "fased-hub-author-key:v1"
+
+func (s *Store) localHubAuthorKey(ctx context.Context) (ed25519.PrivateKey, error) {
 	if s.dir == "" {
 		_, priv, err := ed25519.GenerateKey(rand.Reader)
 		return priv, err
@@ -930,22 +1211,30 @@ func (s *Store) localHubAuthorKey() (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	keyPath := filepath.Join(dir, "author.key")
+	// Transparently upgrade legacy 64-char plaintext hex author.key to raw 32-byte seed so
+	// providersecrets.LoadOrCreateSealedKey immediately seals it with HKDF-SHA256 + AES-256-GCM.
 	if raw, err := os.ReadFile(keyPath); err == nil {
-		if seed, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(seed) == ed25519.SeedSize {
-			return ed25519.NewKeyFromSeed(seed), nil
+		if !bytes.HasPrefix(raw, []byte("FASED-SEALED-KEY:v1\n")) && len(raw) != ed25519.SeedSize {
+			trimmed := strings.TrimSpace(string(raw))
+			if seed, decErr := hex.DecodeString(trimmed); decErr == nil && len(seed) == ed25519.SeedSize {
+				tmp := keyPath + ".mig"
+				if wErr := os.WriteFile(tmp, seed, 0o600); wErr == nil {
+					_ = os.Rename(tmp, keyPath)
+				}
+				clear(seed)
+			}
 		}
+		clear(raw)
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	seed, _, err := providersecrets.LoadOrCreateSealedKey(ctx, s.taskSecrets, keyPath, hubAuthorKeyPurpose, false)
 	if err != nil {
 		return nil, err
 	}
-	seedHex := hex.EncodeToString(priv.Seed())
-	tmp := keyPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(seedHex+"\n"), 0o600); err != nil {
-		return nil, err
+	defer clear(seed)
+	if len(seed) != ed25519.SeedSize {
+		return nil, errors.New("invalid hub author seed length")
 	}
-	_ = os.Rename(tmp, keyPath)
-	return priv, nil
+	return ed25519.NewKeyFromSeed(seed), nil
 }
 
 func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, description, version string, priceUSD, priceFCOD float64) (hub.Package, error) {
@@ -961,24 +1250,9 @@ func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, 
 	if err != nil {
 		return hub.Package{}, errors.New("task not found")
 	}
-	graph := t.WorkflowGraph
-	if graph == nil {
-		def := tasks.DefaultWorkflowGraphForTask(t)
-		graph = &def
-	}
-	// Strictly non-custodial export: strip walletHandle, accountId, and private bindings.
-	payloadObj := map[string]any{
-		"name":          t.Name,
-		"goalDomain":    t.GoalDomain,
-		"goalObjective": t.GoalObjective,
-		"scheduleKind":  t.ScheduleKind,
-		"intervalSec":   t.ScheduleSpec.IntervalSec,
-		"cronExpr":      t.ScheduleSpec.CronExpr,
-		"execMode":      t.ExecMode,
-		"venue":         t.ExecutionBinding.Venue,
-		"symbol":        t.ExecutionBinding.Symbol,
-		"workflowGraph": graph,
-	}
+	// Strictly non-custodial lossless export: strips walletHandle, accountId, broker, and secret bindings
+	// while preserving scheduleSpec, attachments, constraints, reflectionPolicy, notificationChannels, and workflowGraph.
+	payloadObj := serializeTaskNonCustodialPayload(t)
 	payloadBytes, err := json.Marshal(payloadObj)
 	if err != nil {
 		return hub.Package{}, err
@@ -1014,7 +1288,7 @@ func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, 
 			break
 		}
 	}
-	priv, err := s.localHubAuthorKey()
+	priv, err := s.localHubAuthorKey(ctx)
 	if err != nil {
 		return hub.Package{}, err
 	}
@@ -1118,7 +1392,7 @@ func (s *Store) exportScriptAsHubPackage(ctx context.Context, scriptID, authorNa
 		pkgID = prefix + "script"
 	}
 	ver := nonEmpty(strings.TrimSpace(version), "1.0.0")
-	priv, err := s.localHubAuthorKey()
+	priv, err := s.localHubAuthorKey(ctx)
 	if err != nil {
 		return hub.Package{}, err
 	}

@@ -25,13 +25,15 @@ export type HubPackage = {
   version: string;
   authorPubKeyHex: string;
   authorName?: string;
+  maintainerPubKeyHex?: string;
+  maintainerSignatureHex?: string;
   description?: string;
   category?: string;
   priceMonthlyUsd?: number;
   priceMonthlyFcod?: number;
   platformFeePct?: number;
   verified4Gate?: boolean;
-  trustTier?: string;
+  trustTier?: "builtin" | "maintainer_verified" | "self_signed" | string;
   payload: string;
   payloadSha256: string;
   signatureHex: string;
@@ -41,6 +43,41 @@ export type HubPackage = {
   deployedTarget?: string;
   deployedSummary?: string;
   createdAt: number;
+};
+
+export type HubPackageVersion = {
+  packageId: string;
+  version: string;
+  authorPubKeyHex: string;
+  maintainerPubKeyHex?: string;
+  maintainerSignatureHex?: string;
+  trustTier: string;
+  description?: string;
+  payloadSha256: string;
+  signatureHex: string;
+  createdAt: number;
+};
+
+export type HubDiffLine = {
+  kind: "ctx" | "add" | "del";
+  oldLine?: number;
+  newLine?: number;
+  text: string;
+};
+
+export type HubPackageDiff = {
+  packageId: string;
+  version: string;
+  trustTier: string;
+  baseLabel: string;
+  targetLabel: string;
+  against: string;
+  changed: boolean;
+  additions: number;
+  deletions: number;
+  lines: HubDiffLine[];
+  basePayload?: string;
+  targetPayload: string;
 };
 
 export type HubListView = {
@@ -126,6 +163,45 @@ export function syncHubCatalog(
   );
 }
 
+export function listHubPackageVersions(
+  core: CoreRequester,
+  id: string,
+): Promise<{
+  packageId: string;
+  currentVersion: string;
+  trustTier: string;
+  versions: HubPackageVersion[];
+}> {
+  return core.request(`hub/versions?id=${encodeURIComponent(id)}`);
+}
+
+export function getHubPackageDiff(
+  core: CoreRequester,
+  id: string,
+  opts?: { version?: string; against?: "local" | "previous" },
+): Promise<HubPackageDiff> {
+  const qs = new URLSearchParams({ id });
+  if (opts?.version) qs.set("version", opts.version);
+  if (opts?.against) qs.set("against", opts.against);
+  return core.request<HubPackageDiff>(`hub/diff?${qs.toString()}`);
+}
+
+export function hubTrustTierBadge(
+  pkg: Pick<HubPackage, "trustTier" | "maintainerSignatureHex">,
+  t: (key: string) => string,
+): { label: string; tone: "verified" | "builtin" | "self" } {
+  const tier = String(pkg.trustTier || "")
+    .trim()
+    .toLowerCase();
+  if (tier === "builtin") {
+    return { label: t("Built-in"), tone: "builtin" };
+  }
+  if (tier === "maintainer_verified") {
+    return { label: t("Maintainer-verified"), tone: "verified" };
+  }
+  return { label: t("Self-signed"), tone: "self" };
+}
+
 export function formatSignedHubPackageJson(pkg: HubPackage): string {
   return JSON.stringify(
     {
@@ -138,6 +214,12 @@ export function formatSignedHubPackageJson(pkg: HubPackage): string {
       category: pkg.category || "trading",
       verified4Gate: Boolean(pkg.verified4Gate),
       authorPubKeyHex: pkg.authorPubKeyHex,
+      ...(pkg.maintainerPubKeyHex
+        ? { maintainerPubKeyHex: pkg.maintainerPubKeyHex }
+        : {}),
+      ...(pkg.maintainerSignatureHex
+        ? { maintainerSignatureHex: pkg.maintainerSignatureHex }
+        : {}),
       payload: pkg.payload,
       payloadSha256: pkg.payloadSha256,
       signatureHex: pkg.signatureHex,

@@ -34,6 +34,7 @@ func TestPR5A3ManifestV2TamperProtectionAndTrustTier(t *testing.T) {
 		Kind:            KindFasedScript,
 		Version:         "1.0.0",
 		AuthorName:      "Alice",
+		Description:     "Anchored VWAP trend breakout",
 		Category:        "trading",
 		PriceMonthlyUSD: 19.0,
 		PlatformFeePct:  15,
@@ -45,11 +46,17 @@ func TestPR5A3ManifestV2TamperProtectionAndTrustTier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Tampering Verified4Gate, AuthorName, PriceMonthlyUSD, or Category MUST invalidate VerifyPackage!
+	// Tampering Verified4Gate, AuthorName, PriceMonthlyUSD, Category, or Description MUST invalidate VerifyPackage!
 	tamperedGate := pkg
 	tamperedGate.Verified4Gate = true
 	if err := VerifyPackage(&tamperedGate); err == nil {
 		t.Fatal("expected tampering verified4Gate to fail signature verification")
+	}
+
+	tamperedDesc := pkg
+	tamperedDesc.Description = "Backdoored description"
+	if err := VerifyPackage(&tamperedDesc); err == nil {
+		t.Fatal("expected tampering description to fail signature verification")
 	}
 
 	tamperedAuthor := pkg
@@ -78,6 +85,7 @@ func TestPR5A3ManifestV2TamperProtectionAndTrustTier(t *testing.T) {
 		Version:         pkg.Version,
 		AuthorPubKeyHex: pkg.AuthorPubKeyHex,
 		AuthorName:      pkg.AuthorName,
+		Description:     pkg.Description,
 		Category:        pkg.Category,
 		PriceMonthlyUSD: pkg.PriceMonthlyUSD,
 		PlatformFeePct:  pkg.PlatformFeePct,

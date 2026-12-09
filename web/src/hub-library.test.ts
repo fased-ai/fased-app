@@ -4,6 +4,7 @@ import {
   buildPlotPolyline,
   buildStrategyTaskDraft,
   formatSignedHubPackageJson,
+  hubTrustTierBadge,
   intervalToSeconds,
   isIndicatorHubPackage,
   isIndicatorScript,
@@ -143,5 +144,40 @@ describe("hub-library helpers", () => {
     const prUrl = buildGitHubHubSubmissionUrl(pkg);
     expect(prUrl).toContain("github.com/fased-ai/fased-hub/new/main");
     expect(prUrl).toContain("packages%2Fscripts%2Fhub-vwap-sigma-bands.json");
+  });
+
+  it("classifies Hub trust tiers accurately and includes maintainer countersignatures in JSON", () => {
+    const t = (k: string) => k;
+    expect(hubTrustTierBadge({ trustTier: "builtin" }, t)).toEqual({
+      label: "Built-in",
+      tone: "builtin",
+    });
+    expect(hubTrustTierBadge({ trustTier: "maintainer_verified" }, t)).toEqual({
+      label: "Maintainer-verified",
+      tone: "verified",
+    });
+    expect(hubTrustTierBadge({ trustTier: "self_signed" }, t)).toEqual({
+      label: "Self-signed",
+      tone: "self",
+    });
+
+    const jsonText = formatSignedHubPackageJson({
+      id: "fased-alpha",
+      name: "Alpha",
+      kind: "fasedscript",
+      version: "1.0.0",
+      authorPubKeyHex: "aa11",
+      maintainerPubKeyHex: "bb22",
+      maintainerSignatureHex: "cc33",
+      payload: "plot('A', close, 'accent', 'overlay');",
+      payloadSha256: "dd44",
+      signatureHex: "ee55",
+      verified: true,
+      installed: false,
+      createdAt: 1796000000,
+    });
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    expect(parsed.maintainerPubKeyHex).toBe("bb22");
+    expect(parsed.maintainerSignatureHex).toBe("cc33");
   });
 });

@@ -1095,7 +1095,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost || method == http.MethodDelete
 	case "/api/v1/cex/orders", "/api/v1/equities/orders":
 		return method == http.MethodPost
-	case "/api/v1/hub/packages", "/api/v1/swarm/status":
+	case "/api/v1/hub/packages", "/api/v1/hub/versions", "/api/v1/hub/diff", "/api/v1/swarm/status":
 		return method == http.MethodGet
 	case "/api/v1/hub/sources":
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
@@ -1717,6 +1717,20 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/defi/pools":
 		for key := range q {
 			if key != "category" && key != "q" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hub/versions":
+		for key := range q {
+			if key != "id" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/hub/diff":
+		for key := range q {
+			if key != "id" && key != "version" && key != "against" {
 				return false
 			}
 		}

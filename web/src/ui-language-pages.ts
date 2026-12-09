@@ -9653,4 +9653,53 @@ export const pageCopy = {
     "工作流订单",
     "워크플로우 주문",
   ],
+  "Maintainer-verified": [
+    "Проверено мейнтейнером",
+    "Verificado por mantenedor",
+    "维护者已验证",
+    "메인테이너 검증됨",
+  ],
+  "Package Inspector": [
+    "Инспектор пакета",
+    "Inspector de paquete",
+    "包检查器",
+    "패키지 검사기",
+  ],
+  "Diff vs local": [
+    "Сравнение с локальным",
+    "Diferencia con local",
+    "与本地对比",
+    "로컬과 비교",
+  ],
+  "Diff vs previous": [
+    "Сравнение с предыдущим",
+    "Diferencia con anterior",
+    "与上一版本对比",
+    "이전 버전과 비교",
+  ],
+  "Raw payload": [
+    "Исходный код",
+    "Carga útil sin procesar",
+    "原始载荷",
+    "원본 페이로드",
+  ],
+  "Author key": ["Ключ автора", "Clave del autor", "作者密钥", "작성자 키"],
+  "Maintainer key": [
+    "Ключ мейнтейнера",
+    "Clave del mantenedor",
+    "维护者密钥",
+    "메인테이너 키",
+  ],
+  "No changes detected": [
+    "Изменения не обнаружены",
+    "No se detectaron cambios",
+    "未检测到变更",
+    "변경 사항이 없습니다",
+  ],
+  "4-Gate Verified": [
+    "Проверено 4-Gate",
+    "Verificado 4-Gate",
+    "4-Gate 已验证",
+    "4-Gate 검증됨",
+  ],
 } satisfies Record<string, [string, string, string, string]>;
