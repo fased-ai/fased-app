@@ -183,6 +183,18 @@ test("unified install.sh pins GitHub release archives, passes bash -n, and rejec
     ]);
     assert.equal(badNoOpen.status, 1);
     assert.match(badNoOpen.stderr.toString(), /--no-open is only supported/);
+
+    // --local --uninstall --purge is allowed (fails only because no binary is installed in test HOME).
+    const localPurge = spawnSync("bash", [
+      "-c",
+      script,
+      name,
+      "--local",
+      "--uninstall",
+      "--purge",
+    ], { env: { ...process.env, HOME: mkdtempSync(join(tmpdir(), "fased-home-")) } });
+    assert.equal(localPurge.status, 1);
+    assert.match(localPurge.stderr.toString(), /No installed Fased Local binary/);
   }
 
   const vpsHardened = readFileSync(
@@ -336,6 +348,8 @@ test("install.ps1 enforces fail-closed TLS, SHA-256 pre-extraction verification,
     "$env:LOCALAPPDATA",
     "fased.cmd",
     "& $AppBin 'open'",
+    "Remove-UserPath",
+    "Cleanup-WindowsUninstallArtifacts",
   ]) {
     assert.ok(
       windowsTemplate.includes(required),

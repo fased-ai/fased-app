@@ -85,9 +85,6 @@ if ($NoOpen -and ($Action -ne 'install' -or ($InstallProfile -in @('server', 'co
 if ($Action -eq 'uninstall' -and ($InstallProfile -notin @('local', 'server'))) {
   Fail '-Uninstall requires -Local or -Server.'
 }
-if ($Action -eq 'uninstall' -and $InstallProfile -eq 'local' -and $Purge) {
-  Fail '-Purge is only supported with -Server -Uninstall.'
-}
 if (-not [string]::IsNullOrWhiteSpace($Transport) -or -not [string]::IsNullOrWhiteSpace($Domain)) {
   if ($InstallProfile -ne 'server' -or $Action -ne 'install') {
     Fail '-Transport and -Domain require -Server.'
@@ -199,6 +196,34 @@ function Ensure-UserPath {
   }
 }
 
+function Remove-UserPath {
+  param([Parameter(Mandatory = $true)][string]$Dir)
+  $current = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if ([string]::IsNullOrWhiteSpace($current)) {
+    return
+  }
+  $kept = @($current -split ';' | Where-Object {
+    -not [string]::IsNullOrWhiteSpace($_) -and (-not $_.TrimEnd('\').Equals($Dir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase))
+  })
+  $updated = ($kept -join ';')
+  if ($updated -ne $current) {
+    [Environment]::SetEnvironmentVariable('Path', $updated, 'User')
+  }
+}
+
+function Cleanup-WindowsUninstallArtifacts {
+  if ((-not (Test-Path -LiteralPath $AppBin)) -and (-not (Test-Path -LiteralPath $ServerBin))) {
+    $shimPath = Join-Path $UserBinDir 'fased.cmd'
+    if (Test-Path -LiteralPath $shimPath) {
+      Remove-Item -LiteralPath $shimPath -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $UserBinDir) {
+      Remove-Item -LiteralPath $UserBinDir -Force -ErrorAction SilentlyContinue
+    }
+    Remove-UserPath -Dir $UserBinDir
+  }
+}
+
 function Install-FasedCmdShim {
   param([Parameter(Mandatory = $true)][string]$TargetExe)
   if (-not (Test-Path -LiteralPath $TargetExe)) {
@@ -249,6 +274,7 @@ if ($Action -ne 'install') {
       $uArgs = @('server', 'uninstall')
       if ($Purge) { $uArgs += '--purge' }
       $null = Invoke-DetachedUninstall -BinaryPath $ServerBin -Arguments $uArgs
+      Cleanup-WindowsUninstallArtifacts
       if ($InvokedFromFile) { exit 0 }
       return
     }
@@ -271,7 +297,10 @@ if ($Action -ne 'install') {
     }
     switch ($Action) {
       'uninstall' {
-        $null = Invoke-DetachedUninstall -BinaryPath $AppBin -Arguments @('uninstall')
+        $uArgs = @('uninstall')
+        if ($Purge) { $uArgs += '--purge' }
+        $null = Invoke-DetachedUninstall -BinaryPath $AppBin -Arguments $uArgs
+        Cleanup-WindowsUninstallArtifacts
         if ($InvokedFromFile) { exit 0 }
         return
       }
@@ -538,9 +567,12 @@ try {
         Write-Host ''
         Write-Host '+-- FASED IS READY --------------------------------------------+' -ForegroundColor Red
         Write-Host "  URL:  http://$Listen" -ForegroundColor White
+        if (-not $openedBrowser) {
+          Write-Host "  Tip:  Run 'fased open' to launch an authenticated local session." -ForegroundColor Gray
+        }
         Write-Host ''
         Write-Host '  WHAT HAPPENS NEXT:' -ForegroundColor White
-        Write-Host '  1. Create your Owner Password (6+ chars) & optional Passkey'
+        Write-Host '  1. Create your Owner Password (8+ chars) & optional Passkey'
         Write-Host '  2. Add a wallet & Solana RPC in Wallets, or explore Trade & News'
         Write-Host '  3. Signed automatic updates are ON (Settings -> Updates)'
         Write-Host ''
@@ -549,7 +581,7 @@ try {
         Write-Host '  * Service status:    fased status'
         Write-Host '  * Full diagnostics:  fased doctor'
         Write-Host '  * Manual update:     fased update self'
-        Write-Host '  * Uninstall cleanly: fased uninstall'
+        Write-Host '  * Uninstall cleanly: fased uninstall (-Purge deletes state)'
         Write-Host '+--------------------------------------------------------------+' -ForegroundColor Red
         Write-Host ''
       }

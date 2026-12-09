@@ -786,6 +786,39 @@ func applyTailscaleOnlyFirewall(ctx context.Context, out, errOut io.Writer) erro
 	return nil
 }
 
+func removeSSHHardeningConfig(ctx context.Context) bool {
+	removed := false
+	for _, p := range []string{fasedSSHHardeningConfPath, legacySSHHardeningConfPath} {
+		if err := os.Remove(p); err == nil {
+			removed = true
+		}
+	}
+	if !removed {
+		return false
+	}
+	sshdBin := resolveSystemTool("sshd")
+	if _, err := os.Stat(sshdBin); err == nil {
+		if exec.CommandContext(ctx, sshdBin, "-t").Run() != nil {
+			return true
+		}
+	}
+	if err := serverSystemctlSystem(ctx, "reload", "ssh"); err != nil {
+		_ = serverSystemctlSystem(ctx, "reload", "sshd")
+	}
+	return true
+}
+
+func resetHardenedFirewallAndSSH(ctx context.Context) error {
+	if _, err := exec.LookPath("nft"); err == nil {
+		_ = exec.CommandContext(ctx, resolveSystemTool("nft"), "delete", "table", "inet", "fased_filter").Run()
+	}
+	if err := removeNftablesInclude(systemNftablesConfPath, hardenedFasedNftablesPath); err != nil {
+		return err
+	}
+	removeSSHHardeningConfig(ctx)
+	return nil
+}
+
 func serverFirewallCommand(args []string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("server firewall", flag.ContinueOnError)
 	f.SetOutput(errOut)
@@ -812,13 +845,10 @@ func serverFirewallCommand(args []string, out, errOut io.Writer) error {
 	case *lockPublic:
 		return applyTailscaleOnlyFirewall(ctx, out, errOut)
 	case *reset:
-		if _, err := exec.LookPath("nft"); err == nil {
-			_ = exec.CommandContext(ctx, resolveSystemTool("nft"), "delete", "table", "inet", "fased_filter").Run()
-		}
-		if err := removeNftablesInclude(systemNftablesConfPath, hardenedFasedNftablesPath); err != nil {
+		if err := resetHardenedFirewallAndSSH(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "Removed Fased firewall rules (including persistent boot config).")
+		fmt.Fprintln(out, "Removed Fased firewall and SSH hardening rules (including persistent boot config).")
 		return nil
 	case *showStatus:
 		cmd := exec.CommandContext(ctx, resolveSystemTool("nft"), "list", "ruleset")

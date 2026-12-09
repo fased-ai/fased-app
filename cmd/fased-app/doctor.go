@@ -12,12 +12,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
+
+const doctorLowDiskBytes = 512 * 1024 * 1024
 
 type doctorReport struct {
 	Version        string                    `json:"version"`
@@ -26,6 +29,9 @@ type doctorReport struct {
 	DataDir        string                    `json:"dataDir"`
 	DataDirExists  bool                      `json:"dataDirExists"`
 	DataDirPrivate bool                      `json:"dataDirPrivate"`
+	Hardened       bool                      `json:"hardened,omitempty"`
+	SignerDataDir  string                    `json:"signerDataDir,omitempty"`
+	DiskFreeBytes  uint64                    `json:"diskFreeBytes,omitempty"`
 	DaemonRunning  bool                      `json:"daemonRunning"`
 	DaemonURL      string                    `json:"daemonUrl,omitempty"`
 	OSVaultKind    string                    `json:"osVaultKind"`
@@ -44,6 +50,11 @@ func probeOSVaultReadOnly() (string, bool) {
 		if os.Getenv("CREDENTIALS_DIRECTORY") != "" {
 			if _, err := os.Stat(filepath.Join(os.Getenv("CREDENTIALS_DIRECTORY"), providersecrets.CredentialName)); err == nil {
 				return "systemd-creds", true
+			}
+		}
+		for _, credName := range []string{providersecrets.CredentialName, hardenedSignerCredName} {
+			if info, err := os.Stat(filepath.Join(hardenedDefaultCredDir, credName)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				return "systemd-creds-encrypted", true
 			}
 		}
 		if _, err := exec.LookPath("secret-tool"); err == nil {
@@ -65,6 +76,24 @@ func probeOSVaultReadOnly() (string, bool) {
 	}
 }
 
+func loadDoctorServerConfig(absData string) (*serverConfig, bool) {
+	candidates := []string{filepath.Join(absData, serverConfigFile)}
+	if hPath := hardenedConfigPath(absData); hPath != candidates[0] {
+		candidates = append([]string{hPath}, candidates...)
+	}
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var cfg serverConfig
+		if json.Unmarshal(raw, &cfg) == nil {
+			return &cfg, true
+		}
+	}
+	return nil, false
+}
+
 func doctorCommand(args []string, out, errOut io.Writer) error {
 	defaultData, err := defaultDir()
 	if err != nil {
@@ -80,6 +109,15 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
+	visited := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	if !visited["data-dir"] && runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		if hCfg, ok := loadDoctorServerConfig(hardenedDefaultAppDataDir); ok && hCfg.Hardened && strings.TrimSpace(hCfg.DataDir) != "" {
+			*dataDir = hCfg.DataDir
+		} else if _, err := os.Stat(hardenedDefaultAppDataDir); err == nil {
+			*dataDir = hardenedDefaultAppDataDir
+		}
+	}
 	absData, err := filepath.Abs(*dataDir)
 	if err != nil {
 		return err
@@ -88,16 +126,22 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	srvCfg, hasServerCfg := loadDoctorServerConfig(absData)
 	vaultKind, vaultReady := probeOSVaultReadOnly()
 	rep := doctorReport{
 		Version:      core.Version,
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		DataDir:      absData,
+		Hardened:     hasServerCfg && srvCfg.Hardened,
 		OSVaultKind:  vaultKind,
 		OSVaultReady: vaultReady,
+		ServerConfig: hasServerCfg,
 		Tools:        map[string]bool{},
 		Healthy:      true,
+	}
+	if hasServerCfg && strings.TrimSpace(srvCfg.SignerDataDir) != "" {
+		rep.SignerDataDir = srvCfg.SignerDataDir
 	}
 
 	if info, statErr := os.Lstat(absData); statErr == nil && info.IsDir() {
@@ -113,6 +157,18 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 		rep.Healthy = false
 	}
 
+	diskProbePath := absData
+	if !rep.DataDirExists {
+		diskProbePath = filepath.Dir(absData)
+	}
+	if freeBytes, ok := diskFreeBytes(diskProbePath); ok {
+		rep.DiskFreeBytes = freeBytes
+		if freeBytes < doctorLowDiskBytes {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("low free disk space (%d MiB available; recommend >= 512 MiB)", freeBytes/(1024*1024)))
+			rep.Healthy = false
+		}
+	}
+
 	coreDB := core.InspectSQLiteHealth(ctx, filepath.Join(absData, "core.sqlite"))
 	agentsDB := core.InspectSQLiteHealth(ctx, filepath.Join(absData, "agents.sqlite"))
 	rep.Databases = []core.SQLiteHealthReport{coreDB, agentsDB}
@@ -123,6 +179,32 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 		}
 		db := core.InspectSQLiteHealth(ctx, p)
 		db.Name = rel
+		rep.Databases = append(rep.Databases, db)
+	}
+	custodyCandidates := []struct {
+		label string
+		path  string
+	}{
+		{"signer-vault/custody.sqlite", filepath.Join(absData, "signer-vault", "custody.sqlite")},
+	}
+	if rep.SignerDataDir != "" {
+		custodyCandidates = append(custodyCandidates,
+			struct{ label, path string }{"custody.sqlite", filepath.Join(rep.SignerDataDir, "custody.sqlite")},
+			struct{ label, path string }{"signer-vault/custody.sqlite", filepath.Join(rep.SignerDataDir, "signer-vault", "custody.sqlite")},
+		)
+	}
+	seenCustody := map[string]bool{}
+	for _, cand := range custodyCandidates {
+		clean := filepath.Clean(cand.path)
+		if seenCustody[clean] {
+			continue
+		}
+		if _, statErr := os.Lstat(clean); statErr != nil {
+			continue
+		}
+		seenCustody[clean] = true
+		db := core.InspectSQLiteHealth(ctx, clean)
+		db.Name = cand.label
 		rep.Databases = append(rep.Databases, db)
 	}
 	for _, db := range rep.Databases {
@@ -137,9 +219,6 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 			rep.InstallFound = true
 		}
 	}
-	if _, sErr := os.Stat(filepath.Join(absData, serverConfigFile)); sErr == nil {
-		rep.ServerConfig = true
-	}
 
 	if c, cErr := core.NewClient(ctx, absData); cErr == nil {
 		var health map[string]any
@@ -148,6 +227,11 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 			rep.DaemonURL = c.Endpoint.URL
 		}
 		c.Close()
+	} else if hasServerCfg && strings.TrimSpace(srvCfg.Listen) != "" {
+		if probeHardenedHealth(ctx, srvCfg.Listen) {
+			rep.DaemonRunning = true
+			rep.DaemonURL = "http://" + strings.TrimSpace(srvCfg.Listen)
+		}
 	}
 
 	for _, bin := range []string{"codex", "claude", "gemini", "grok", "antigravity", "tailscale", "bwrap"} {
@@ -163,6 +247,9 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 	}
 	fmt.Fprintf(out, "Fased Doctor (%s %s/%s)\n", rep.Version, rep.OS, rep.Arch)
 	fmt.Fprintf(out, "  Data dir:     %s (exists=%v private=%v)\n", rep.DataDir, rep.DataDirExists, rep.DataDirPrivate)
+	if rep.DiskFreeBytes > 0 {
+		fmt.Fprintf(out, "  Disk free:    %d MiB\n", rep.DiskFreeBytes/(1024*1024))
+	}
 	fmt.Fprintf(out, "  Daemon:       running=%v", rep.DaemonRunning)
 	if rep.DaemonURL != "" {
 		fmt.Fprintf(out, " (%s)", rep.DaemonURL)
