@@ -846,7 +846,7 @@ export function RightDockIntelPanel({
   const [macro, setMacro] = useState<MacroPoint[]>([]);
   const [seriesId, setSeriesId] = useState("CPIAUCSL");
   const [cikDraft, setCikDraft] = useState("0000320193");
-  const [cik, setCik] = useState("0000320193");
+  const [cik, setCik] = useState("");
   const [secFilings, setSecFilings] = useState<SECFiling[]>([]);
   const [events, setEvents] = useState<IntelEvent[]>([]);
 
@@ -856,7 +856,7 @@ export function RightDockIntelPanel({
     void Promise.allSettled([
       fetchCohorts(core, "week"),
       fetchMacroSeries(core, seriesId, 12),
-      fetchSECFilings(core, cik, 10),
+      cik ? fetchSECFilings(core, cik, 10) : Promise.resolve([]),
       fetchIntelEvents(core, { limit: 40 }),
     ]).then(([cRes, mRes, sRes, nRes]) => {
       if (!active) return;

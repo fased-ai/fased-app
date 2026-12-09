@@ -809,8 +809,8 @@
 }
 
 .trade-grid.layout-1x1 .trade-tile {
-  height: clamp(230px, calc(100dvh - 340px), 500px);
-  min-height: 220px;
+  height: clamp(200px, calc(100dvh - 340px), 480px);
+  min-height: 200px;
 }
 
 .trade-tile.is-active .trade-tile-bar {
@@ -3286,7 +3286,8 @@
   display: flex;
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 220px;
+  min-height: 0;
+  overflow: hidden;
   position: relative;
 }
 
@@ -3425,8 +3426,8 @@
 }
 
 .trd-center[style*="--trd-chart-height"] .trade-grid.layout-1x1 .trade-tile {
-  min-height: var(--trd-chart-height);
-  height: var(--trd-chart-height);
+  min-height: min(var(--trd-chart-height), max(200px, calc(100dvh - 300px)));
+  height: min(var(--trd-chart-height), max(200px, calc(100dvh - 300px)));
 }
 
 .trade-grid.layout-3x3 {
