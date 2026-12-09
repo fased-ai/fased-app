@@ -236,6 +236,7 @@ type PaperAccountUpdate struct {
 // PaperPosition tracks a single netted open/closed/liquidated paper position in trade.sqlite.
 type PaperPosition struct {
 	ID                   string  `json:"id"`
+	TaskID               string  `json:"taskId,omitempty"`
 	Venue                string  `json:"venue"`
 	Symbol               string  `json:"symbol"`
 	Side                 string  `json:"side"`

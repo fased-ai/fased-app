@@ -55,7 +55,7 @@ import {
   type CustomFeedSummary,
 } from "../../market-data";
 import { FasedScriptEditor } from "./FasedScriptEditor";
-import { TRIGGER_DRAFT_KEY, type TriggerDraftSeed } from "../../automation";
+import { getTradeAccounts, type TradeAccountOption } from "../../trade-engine";
 import {
   activateUniversalTask,
   createUniversalTask,
@@ -202,6 +202,15 @@ export function TradeStrategiesTab({
     {},
   );
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
+  const [tradeAccounts, setTradeAccounts] = useState<TradeAccountOption[]>([
+    { id: "paper", label: "Paper", kind: "paper", executionMode: "paper" },
+  ]);
+  const [deployOpen, setDeployOpen] = useState(false);
+  const [deployAccountId, setDeployAccountId] = useState("paper");
+  const [deployTrigger, setDeployTrigger] = useState<"bar_close" | "webhook">(
+    "bar_close",
+  );
+  const [deployLossCap, setDeployLossCap] = useState(100);
 
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [scriptVersions, setScriptVersions] = useState<ScriptVersion[]>([]);
@@ -241,7 +250,7 @@ export function TradeStrategiesTab({
     const curCore = coreRef.current;
     if (curCore.mode !== "ready") return;
     try {
-      const [scRes, runsRes, hubRes, srcRes, taskRes, feedsRes] =
+      const [scRes, runsRes, hubRes, srcRes, taskRes, feedsRes, accRes] =
         await Promise.all([
           listLabScripts(curCore),
           listLabRuns(curCore, 12),
@@ -259,6 +268,17 @@ export function TradeStrategiesTab({
             () => [] as UniversalTask[],
           ),
           fetchCustomFeeds(curCore).catch(() => [] as CustomFeedSummary[]),
+          getTradeAccounts(curCore).catch(
+            () =>
+              [
+                {
+                  id: "paper",
+                  label: "Paper",
+                  kind: "paper",
+                  executionMode: "paper",
+                },
+              ] as TradeAccountOption[],
+          ),
         ]);
       const list = scRes.scripts ?? [];
       setScripts(list);
@@ -268,6 +288,18 @@ export function TradeStrategiesTab({
       setHubSources(srcRes.sources ?? []);
       setTradingTasks(taskRes ?? []);
       setCustomFeeds(feedsRes ?? []);
+      setTradeAccounts(
+        accRes.length > 0
+          ? accRes
+          : [
+              {
+                id: "paper",
+                label: "Paper",
+                kind: "paper",
+                executionMode: "paper",
+              },
+            ],
+      );
       const strategies = list.filter((s) => !isIndicatorScript(s));
       if (
         strategies.length > 0 &&
@@ -300,14 +332,35 @@ export function TradeStrategiesTab({
         lowerPrice?: number;
         upperPrice?: number;
         levels?: number;
+        accountId?: string;
+        walletHandle?: string;
+        triggerMode?: "bar_close" | "webhook";
+        dailyLossCapUsd?: number;
       },
     ) => {
       if (coreRef.current.mode !== "ready") return;
+      const effectiveTplId =
+        opts?.triggerMode === "webhook" ? "wf-tv-webhook" : templateId;
       const tpl =
-        STRATEGY_WORKFLOW_TEMPLATES.find((t) => t.id === templateId) ??
+        STRATEGY_WORKFLOW_TEMPLATES.find((t) => t.id === effectiveTplId) ??
         STRATEGY_WORKFLOW_TEMPLATES[0];
       const useVenue = opts?.venue || venue || "hyperliquid";
       const useSymbol = (opts?.symbol || symbol || "BTC").toUpperCase();
+      const schedKind =
+        opts?.triggerMode === "webhook" ? "event" : tpl.scheduleKind;
+      const schedSpec =
+        schedKind === "interval"
+          ? { intervalSec: tpl.intervalSec }
+          : {
+              eventFilter:
+                opts?.triggerMode === "webhook"
+                  ? "webhook.tradingview"
+                  : "world.urgent",
+            };
+      const lossCap =
+        opts?.dailyLossCapUsd && opts.dailyLossCapUsd > 0
+          ? opts.dailyLossCapUsd
+          : undefined;
       setBusy(true);
       setError("");
       setNotice("");
@@ -318,24 +371,32 @@ export function TradeStrategiesTab({
             : `${useSymbol} ${tpl.name}`,
           goalDomain: "trading",
           goalObjective: tpl.description,
-          scheduleKind: tpl.scheduleKind,
-          scheduleSpec:
-            tpl.scheduleKind === "interval"
-              ? { intervalSec: tpl.intervalSec }
-              : { eventFilter: "world.urgent" },
+          scheduleKind: schedKind,
+          scheduleSpec: schedSpec,
           execMode: tpl.execMode,
           approvalPolicy: "semi_auto",
-          executionBinding: { venue: useVenue, symbol: useSymbol },
+          executionBinding: {
+            venue: useVenue,
+            symbol: useSymbol,
+            ...(opts?.accountId && opts.accountId !== "paper"
+              ? { accountId: opts.accountId }
+              : {}),
+            ...(opts?.walletHandle ? { walletHandle: opts.walletHandle } : {}),
+          },
           attachments: opts?.scriptId
             ? { scriptId: opts.scriptId, strategyId: opts.scriptId }
             : undefined,
-          constraints: tpl.macroBlackoutMin
-            ? { macroBlackoutMin: tpl.macroBlackoutMin, stopOnReversal: true }
-            : { stopOnReversal: true },
+          constraints: {
+            ...(tpl.macroBlackoutMin
+              ? { macroBlackoutMin: tpl.macroBlackoutMin }
+              : {}),
+            ...(lossCap ? { dailyLossCapUsd: lossCap } : {}),
+            stopOnReversal: true,
+          },
           status: "draft",
           createdVia: "ui",
         });
-        const graph = buildStrategyWorkflowGraph(tpl.id, {
+        const graph = buildStrategyWorkflowGraph(effectiveTplId, {
           venue: useVenue,
           symbol: useSymbol,
           scriptId: opts?.scriptId,
@@ -350,6 +411,7 @@ export function TradeStrategiesTab({
           graph,
         );
         await loadLab();
+        setDeployOpen(false);
         setStudioMode("workflow");
         setSelectedWorkflowId(withGraph.task.id);
         setNotice(`${tpl.name} (${useSymbol})`);
@@ -466,7 +528,11 @@ export function TradeStrategiesTab({
   );
 
   const workflowOrderSummary = useMemo(() => {
-    if (!workflowLatestRun?.resultJson) return null;
+    if (!workflowLatestRun) return null;
+    if (workflowLatestRun.status === "pending_approval") {
+      return `${t("Pending")} · ${workflowLatestRun.decisionSummary || workflowLatestRun.actionTaken || t("Approval required")}`;
+    }
+    if (!workflowLatestRun.resultJson) return null;
     try {
       const parsed = JSON.parse(workflowLatestRun.resultJson) as {
         context?: {
@@ -481,7 +547,7 @@ export function TradeStrategiesTab({
     } catch {
       return null;
     }
-  }, [workflowLatestRun?.resultJson]);
+  }, [workflowLatestRun, t]);
 
   const strategyScripts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -851,23 +917,6 @@ export function TradeStrategiesTab({
     onPlotOnChart(venue, symbol, interval, activeScript);
   }
 
-  function handleCreateTrigger() {
-    const activeScript =
-      selectedScriptId || scriptIdInput.trim() || "ema-rsi-trend";
-    const seed: TriggerDraftSeed = {
-      kind: "fasedscript",
-      name: `${scriptNameInput || activeScript} (${symbol})`.slice(0, 64),
-      venue,
-      symbol,
-      interval,
-      scriptId: activeScript,
-    };
-    try {
-      sessionStorage.setItem(TRIGGER_DRAFT_KEY, JSON.stringify(seed));
-    } catch {}
-    onOpenTasksTrigger();
-  }
-
   function handleAutomateInTasks() {
     const activeScript =
       selectedScriptId || slugifyScriptId(scriptIdInput || scriptNameInput);
@@ -881,6 +930,7 @@ export function TradeStrategiesTab({
     try {
       sessionStorage.setItem("fased.task.draft.v1", JSON.stringify(seed));
     } catch {}
+    setDeployOpen(false);
     if (onOpenTasks) onOpenTasks();
     else onOpenTasksTrigger();
   }
@@ -908,11 +958,21 @@ export function TradeStrategiesTab({
         return;
       }
     }
+    const selAcc = tradeAccounts.find((a) => a.id === deployAccountId);
+    const isLiveAcc = Boolean(selAcc && selAcc.executionMode === "live");
     await deployWorkflowTemplate("wf-fasedscript-live", {
       venue,
       symbol,
       scriptId: activeScript || "ema-rsi-trend",
       scriptName: scriptNameInput.trim() || activeScript || "FasedScript",
+      accountId:
+        isLiveAcc && selAcc?.kind !== "solana" ? deployAccountId : undefined,
+      walletHandle:
+        isLiveAcc && selAcc?.kind === "solana"
+          ? deployAccountId.replace(/^@wallet:/, "")
+          : undefined,
+      triggerMode: deployTrigger,
+      dailyLossCapUsd: deployLossCap,
     });
   }
 
@@ -1749,30 +1809,13 @@ export function TradeStrategiesTab({
               </button>
               <button
                 type="button"
-                className="trade-mini-btn"
-                onClick={handleCreateTrigger}
-              >
-                <Zap size={13} aria-hidden="true" />
-                <span>{t("Create trigger")}</span>
-              </button>
-              <button
-                type="button"
                 className="wt-btn-rose-sm"
-                data-testid="strat-deploy-workflow-btn"
+                data-testid="strat-deploy-task-btn"
                 disabled={busy || core.mode !== "ready"}
-                onClick={() => void handleDeployScriptWorkflow()}
+                onClick={() => setDeployOpen(true)}
               >
                 <Zap size={13} aria-hidden="true" />
-                <span>{t("Deploy as Task")}</span>
-              </button>
-              <button
-                type="button"
-                className="trade-mini-btn"
-                data-testid="strat-automate-task-btn"
-                onClick={handleAutomateInTasks}
-              >
-                <ExternalLink size={13} aria-hidden="true" />
-                <span>{t("Automate in Tasks")}</span>
+                <span>{t("Deploy to Tasks")}</span>
               </button>
             </div>
 
@@ -2172,6 +2215,79 @@ export function TradeStrategiesTab({
             )}
           </section>
         </div>
+      )}
+
+      {deployOpen && (
+        <Dialog
+          title={t("Deploy to Tasks")}
+          onClose={() => setDeployOpen(false)}
+        >
+          <div className="trd-import-modal" data-testid="deploy-task-modal">
+            <label className="wt-field">
+              <span>{t("Execution mode")}</span>
+              <select
+                aria-label={t("Execution mode")}
+                value={deployAccountId}
+                onChange={(e) => setDeployAccountId(e.target.value)}
+              >
+                {tradeAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.label}
+                    {acc.executionMode === "live" ? ` (${t("Live")})` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="wt-field">
+              <span>{t("Trigger")}</span>
+              <select
+                aria-label={t("Trigger")}
+                value={deployTrigger}
+                onChange={(e) =>
+                  setDeployTrigger(e.target.value as "bar_close" | "webhook")
+                }
+              >
+                <option value="bar_close">
+                  {t("Bar close (non-repainting)")}
+                </option>
+                <option value="webhook">{t("TradingView Webhook")}</option>
+              </select>
+            </label>
+            <label className="wt-field">
+              <span>{t("Daily loss cap ($)")}</span>
+              <input
+                type="number"
+                min="0"
+                step="10"
+                value={deployLossCap}
+                onChange={(e) =>
+                  setDeployLossCap(Math.max(0, Number(e.target.value) || 0))
+                }
+              />
+            </label>
+            <div className="trd-inline-actions">
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid="deploy-task-open-composer-btn"
+                onClick={handleAutomateInTasks}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                <span>{t("Open in Tasks Composer")}</span>
+              </button>
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                data-testid="deploy-task-confirm-btn"
+                disabled={busy || core.mode !== "ready"}
+                onClick={() => void handleDeployScriptWorkflow()}
+              >
+                <Zap size={13} aria-hidden="true" />
+                <span>{t("Deploy workflow")}</span>
+              </button>
+            </div>
+          </div>
+        </Dialog>
       )}
 
       {importOpen && (

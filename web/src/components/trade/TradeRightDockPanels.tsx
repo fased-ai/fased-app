@@ -59,14 +59,21 @@ import {
   activateUniversalTask,
   approveTaskRevision,
   getTaskDetail,
+  listTaskPulses,
   listUniversalTasks,
   pauseUniversalTask,
   rejectTaskRevision,
   runUniversalTaskNow,
   stopUniversalTask,
   type TaskDetail,
+  type TaskPulse,
   type UniversalTask,
 } from "../../tasks";
+import {
+  listAgentApprovals,
+  resolveAgentApproval,
+  type AgentApproval,
+} from "../../agents-v2";
 import {
   fetchIntelEvents,
   formatRelativeTime,
@@ -285,6 +292,7 @@ export function RightDockAlertsPanel({
   activeInterval,
   currentPrice,
   tradingTasks,
+  pulseNonce = 0,
   onRefreshTasks,
   onSelectTaskChart,
   onOpenTasksWorkspace,
@@ -294,6 +302,7 @@ export function RightDockAlertsPanel({
   activeInterval: string;
   currentPrice?: number;
   tradingTasks: UniversalTask[];
+  pulseNonce?: number;
   onRefreshTasks: () => void;
   onSelectTaskChart?: (venue: string, symbol: string) => void;
   onOpenTasksWorkspace: () => void;
@@ -304,6 +313,8 @@ export function RightDockAlertsPanel({
   const [taskDetails, setTaskDetails] = useState<Record<string, TaskDetail>>(
     {},
   );
+  const [pulses, setPulses] = useState<TaskPulse[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<AgentApproval[]>([]);
   const [tasksList, setTasksList] = useState<UniversalTask[]>(tradingTasks);
   const [alertPrice, setAlertPrice] = useState(
     currentPrice && currentPrice > 0 ? String(currentPrice) : "",
@@ -327,12 +338,20 @@ export function RightDockAlertsPanel({
     if (core.mode !== "ready") return;
     setStatusError("");
     try {
-      const [trigRes, taskRes] = await Promise.all([
+      const [trigRes, taskRes, pulseRes, approvalRes] = await Promise.all([
         listEventTriggers(core),
         listUniversalTasks(core, { goal: "trading", limit: 30 }),
+        listTaskPulses(core, { goal: "trading", limit: 20 }).catch(
+          () => [] as TaskPulse[],
+        ),
+        listAgentApprovals(core, "pending", 20).catch(
+          () => [] as AgentApproval[],
+        ),
       ]);
       setTriggers(trigRes.triggers ?? []);
       setTasksList(taskRes);
+      setPulses(pulseRes);
+      setPendingApprovals(approvalRes);
       const activeSubset = taskRes
         .filter((tk) => tk.status === "active" || tk.status === "paused")
         .slice(0, 6);
@@ -353,7 +372,7 @@ export function RightDockAlertsPanel({
 
   useEffect(() => {
     void loadAlertsAndTasks();
-  }, [core.mode, core.request, activeSymbol]);
+  }, [core.mode, core.request, activeSymbol, pulseNonce]);
 
   async function handleCreateQuickAlert(e: React.FormEvent) {
     e.preventDefault();
@@ -504,6 +523,65 @@ export function RightDockAlertsPanel({
 
       <div className="trd-rpanel-section-head">
         <span>
+          <Zap size={13} aria-hidden="true" /> {t("Pending Approvals")}
+        </span>
+        <span className="pill mono">{pendingApprovals.length}</span>
+      </div>
+
+      <div
+        className="wt-hairline-table trd-rpanel-list"
+        data-testid="right-pending-approvals"
+      >
+        {pendingApprovals.map((ap) => (
+          <div
+            className="wt-hairline-row trd-rpanel-task-card"
+            key={ap.id}
+            data-testid={`right-approval-${ap.id}`}
+          >
+            <div className="trd-rpanel-task-top">
+              <strong>{ap.title}</strong>
+              <span className="trade-source-pill">{ap.toolName}</span>
+            </div>
+            <div className="trd-rpanel-task-meta mono subtle">
+              <span>{ap.summary}</span>
+            </div>
+            <div className="trade-desk-actions">
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                data-testid={`right-approve-${ap.id}`}
+                disabled={busy}
+                onClick={() =>
+                  void runTaskMutation(() =>
+                    resolveAgentApproval(core, ap.id, "approve"),
+                  )
+                }
+              >
+                {t("Approve")}
+              </button>
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid={`right-reject-${ap.id}`}
+                disabled={busy}
+                onClick={() =>
+                  void runTaskMutation(() =>
+                    resolveAgentApproval(core, ap.id, "reject"),
+                  )
+                }
+              >
+                {t("Reject")}
+              </button>
+            </div>
+          </div>
+        ))}
+        {pendingApprovals.length === 0 && (
+          <p className="subtle trd-rpanel-msg">{t("No pending approvals")}</p>
+        )}
+      </div>
+
+      <div className="trd-rpanel-section-head">
+        <span>
           <Activity size={13} aria-hidden="true" /> {t("Task Pulses")}
         </span>
         <button
@@ -521,12 +599,20 @@ export function RightDockAlertsPanel({
       >
         {tasksList.map((tk) => {
           const detail = taskDetails[tk.id];
+          const pulse = pulses.find((p) => p.taskId === tk.id);
           const latestRun = detail?.runs?.[0];
           const proposedRevs = (detail?.revisions ?? []).filter(
             (r) => r.status === "proposed",
           );
-          const sym = tk.executionBinding?.symbol || "";
-          const ven = tk.executionBinding?.venue || "hyperliquid";
+          const sym = pulse?.symbol || tk.executionBinding?.symbol || "";
+          const ven =
+            pulse?.venue || tk.executionBinding?.venue || "hyperliquid";
+          const runStatus = pulse?.lastStatus || latestRun?.status || "";
+          const summaryText =
+            pulse?.lastTrace?.summary ||
+            pulse?.lastSummary ||
+            latestRun?.decisionSummary ||
+            "";
           return (
             <div
               className="wt-hairline-row trd-rpanel-task-card"
@@ -557,14 +643,18 @@ export function RightDockAlertsPanel({
                 </span>
               </div>
               <div className="trd-rpanel-task-meta mono subtle">
-                {sym
-                  ? `${venueDisplayName(ven)} ${sym}`
-                  : venueDisplayName(ven)}
-                {latestRun
-                  ? ` · ${latestRun.status} ${latestRun.decisionSummary ? `(${latestRun.decisionSummary.slice(0, 48)})` : ""}`
-                  : tk.lastRunAt
-                    ? ` · ${formatRelativeTime(tk.lastRunAt)}`
-                    : ""}
+                <span>
+                  {sym
+                    ? `${venueDisplayName(ven)} ${sym}`
+                    : venueDisplayName(ven)}
+                  {pulse?.waitingOn ? ` · ${pulse.waitingOn}` : ""}
+                  {runStatus ? ` · ${runStatus}` : ""}
+                </span>
+                {summaryText ? (
+                  <span title={summaryText}>{summaryText.slice(0, 64)}</span>
+                ) : tk.lastRunAt ? (
+                  <span>{formatRelativeTime(tk.lastRunAt)}</span>
+                ) : null}
               </div>
               <div className="trade-desk-actions">
                 {tk.status !== "active" ? (

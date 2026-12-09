@@ -76,6 +76,7 @@ const (
 	EdgeOnSignal    EdgeCondition = "on_signal"
 	EdgeOnThreshold EdgeCondition = "on_threshold"
 	EdgeOnFailure   EdgeCondition = "on_failure"
+	EdgeOnFalse     EdgeCondition = "on_false"
 	EdgeAlways      EdgeCondition = "always"
 )
 
@@ -253,13 +254,26 @@ type TaskLibraries struct {
 
 // TaskEvent is published to live WebSocket listeners on changes or run progress.
 type TaskEvent struct {
-	Event     string   `json:"event"` // task.updated | task.deleted | task.run.completed | task.log | tasks.killed
-	TaskID    string   `json:"taskId,omitempty"`
-	Task      *Task    `json:"task,omitempty"`
-	Run       *TaskRun `json:"run,omitempty"`
-	Log       *TaskLog `json:"log,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
-	Timestamp int64    `json:"timestamp"`
+	Event      string     `json:"event"` // task.updated | task.deleted | task.run.started | task.node.completed | task.run.completed | task.approval.created | task.approval.resolved | task.log | tasks.killed
+	TaskID     string     `json:"taskId,omitempty"`
+	Task       *Task      `json:"task,omitempty"`
+	Run        *TaskRun   `json:"run,omitempty"`
+	NodeTrace  *NodeTrace `json:"nodeTrace,omitempty"`
+	Log        *TaskLog   `json:"log,omitempty"`
+	ApprovalID string     `json:"approvalId,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	Timestamp  int64      `json:"timestamp"`
+}
+
+// TaskPulse pairs a recent TaskRun with parent task metadata for the Live Task Pulses view.
+type TaskPulse struct {
+	Run        TaskRun    `json:"run"`
+	TaskName   string     `json:"taskName"`
+	TaskStatus TaskStatus `json:"taskStatus"`
+	GoalDomain GoalDomain `json:"goalDomain"`
+	Venue      string     `json:"venue,omitempty"`
+	Symbol     string     `json:"symbol,omitempty"`
+	NextRunAt  int64      `json:"nextRunAt,omitempty"`
 }
 
 // TaskFilter narrows task listing queries.
@@ -358,7 +372,7 @@ func ValidApprovalPolicy(p ApprovalPolicy) bool {
 // ValidEdgeCondition reports whether c is a supported EdgeCondition.
 func ValidEdgeCondition(c EdgeCondition) bool {
 	switch c {
-	case EdgeOnSuccess, EdgeOnSignal, EdgeOnThreshold, EdgeOnFailure, EdgeAlways:
+	case EdgeOnSuccess, EdgeOnSignal, EdgeOnThreshold, EdgeOnFailure, EdgeOnFalse, EdgeAlways:
 		return true
 	default:
 		return false

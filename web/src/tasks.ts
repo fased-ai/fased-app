@@ -18,7 +18,12 @@ export type ApprovalPolicy = "manual" | "semi_auto" | "auto";
 export type TaskStatus =
   "draft" | "active" | "paused" | "completed" | "stopped" | "killed" | "error";
 export type EdgeCondition =
-  "on_success" | "on_signal" | "on_threshold" | "on_failure" | "always";
+  | "on_success"
+  | "on_signal"
+  | "on_threshold"
+  | "on_failure"
+  | "on_false"
+  | "always";
 
 export type ScheduleSpec = {
   intervalSec?: number;
@@ -84,6 +89,7 @@ export type WorkflowEdge = {
   source: string;
   target: string;
   condition: EdgeCondition;
+  sourcePort?: "out" | "true" | "false" | string;
   label?: string;
   payloadMap?: Record<string, string>;
 };
@@ -543,6 +549,8 @@ export function taskEdgeConditionLabel(cond: EdgeCondition | string): string {
       return "On threshold";
     case "on_failure":
       return "On failure";
+    case "on_false":
+      return "On false (else)";
     case "always":
       return "Always";
     default:
@@ -805,6 +813,12 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     kind: "trigger",
     subtype: "event",
     label: "Event Bus Trigger",
+    category: "Triggers",
+  },
+  {
+    kind: "trigger",
+    subtype: "webhook",
+    label: "TradingView Webhook",
     category: "Triggers",
   },
   {
@@ -1106,6 +1120,39 @@ export async function rejectTaskRevision(
     "POST",
     {},
   );
+}
+
+export type TaskPulse = {
+  taskId: string;
+  taskName: string;
+  goalDomain: GoalDomain;
+  status: TaskStatus;
+  scheduleKind: ScheduleKind;
+  waitingOn: string;
+  nextRunAt?: number;
+  lastRunId?: string;
+  lastStatus?: string;
+  lastSummary?: string;
+  lastAction?: string;
+  lastRunAt?: number;
+  lastTrace?: NodeTrace;
+  pendingApprovals?: number;
+  venue?: string;
+  symbol?: string;
+};
+
+export async function listTaskPulses(
+  core: Pick<AgentV2CoreClient, "request">,
+  opts?: { goal?: string; limit?: number },
+): Promise<TaskPulse[]> {
+  const q = new URLSearchParams();
+  if (opts?.goal) q.set("goal", opts.goal);
+  if (opts?.limit) q.set("limit", String(opts.limit));
+  const qs = q.toString();
+  const res = await core.request<{ pulses?: TaskPulse[] }>(
+    `tasks/pulses${qs ? `?${qs}` : ""}`,
+  );
+  return res.pulses ?? [];
 }
 
 export async function rollbackTaskRevision(

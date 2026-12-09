@@ -66,6 +66,8 @@ export function TradeRightDock({
   drawingsLocked,
   drawingsHidden,
   tradingTasks,
+  tasksPulseNonce = 0,
+  pendingApprovalCount = 0,
   wsStore,
   layout,
   layoutPreset,
@@ -117,6 +119,8 @@ export function TradeRightDock({
   drawingsLocked: boolean;
   drawingsHidden: boolean;
   tradingTasks: UniversalTask[];
+  tasksPulseNonce?: number;
+  pendingApprovalCount?: number;
   wsStore: TradeWorkspaceStore;
   layout: TradeLayoutMode;
   layoutPreset: "default" | "flipped" | "pro";
@@ -218,6 +222,7 @@ export function TradeRightDock({
                     : activeInstrument?.markPrice
                 }
                 tradingTasks={tradingTasks}
+                pulseNonce={tasksPulseNonce}
                 onRefreshTasks={onRefreshTasks}
                 onSelectTaskChart={onSelectSymbol}
                 onOpenTasksWorkspace={onOpenTasksWorkspace}
@@ -328,9 +333,17 @@ export function TradeRightDock({
               onClick={() => onSelectTab(id)}
             >
               <Icon size={15} aria-hidden="true" />
-              {id === "alerts" && activeTaskCount > 0 && (
+              {id === "alerts" && pendingApprovalCount > 0 ? (
+                <span
+                  className="trd-right-badge-count"
+                  data-testid="right-alerts-pending-badge"
+                  aria-hidden="true"
+                >
+                  {pendingApprovalCount > 9 ? "9+" : pendingApprovalCount}
+                </span>
+              ) : id === "alerts" && activeTaskCount > 0 ? (
                 <span className="trd-right-badge-dot" aria-hidden="true" />
-              )}
+              ) : null}
             </button>
           );
         })}

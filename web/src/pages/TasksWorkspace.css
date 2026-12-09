@@ -1302,14 +1302,33 @@
 }
 
 .tsk-insp-field input,
-.tsk-insp-field select {
-  height: 30px;
-  padding: 3px 8px;
+.tsk-insp-field select,
+.tsk-insp-field textarea {
+  min-height: 30px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--wt-surface);
   color: var(--wt-text);
   font-size: 12px;
+  font-family: inherit;
+}
+
+.tsk-payload-map-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tsk-payload-map-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tsk-payload-map-row input {
+  width: 100px;
+  min-width: 0;
 }
 
 .tsk-insp-connect {

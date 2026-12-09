@@ -1,4 +1,5 @@
 import type {
+  AgentApproval,
   AgentCompactResult,
   AgentProfileV2,
   AgentProfileV2Input,
@@ -259,5 +260,36 @@ export async function deleteAgentProfileV2(
   await core.request<{ deleted: boolean }>(
     `agents/v2/profiles/${encodeURIComponent(profileId)}`,
     "DELETE",
+  );
+}
+
+export async function listAgentApprovals(
+  core: Pick<AgentV2CoreClient, "request">,
+  status = "pending",
+  limit = 50,
+): Promise<AgentApproval[]> {
+  const qs = new URLSearchParams();
+  if (status) qs.set("status", status);
+  if (limit > 0) qs.set("limit", String(limit));
+  const res = await core.request<{ approvals?: AgentApproval[] }>(
+    `agents/v2/approvals?${qs.toString()}`,
+  );
+  return res.approvals ?? [];
+}
+
+export async function resolveAgentApproval(
+  core: Pick<AgentV2CoreClient, "request">,
+  approvalId: string,
+  decision: "approve" | "reject",
+  note = "",
+): Promise<{ approval?: AgentApproval }> {
+  return core.request<{ approval?: AgentApproval }>(
+    `agents/v2/approvals/${encodeURIComponent(approvalId)}`,
+    "POST",
+    {
+      decision,
+      ...(note.trim() ? { note: note.trim() } : {}),
+      resume: false,
+    },
   );
 }

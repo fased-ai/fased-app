@@ -141,6 +141,7 @@ import {
   type TradePaperAccountUpdate,
   type TradeSnapshot,
 } from "../trade-engine";
+import { listAgentApprovals } from "../agents-v2";
 import { listUniversalTasks, type UniversalTask } from "../tasks";
 import { StatusDotRail } from "../components/StatusDotRail";
 import {
@@ -260,6 +261,8 @@ export function TradeWorkspace() {
   const [solanaTriggers, setSolanaTriggers] = useState<SolanaTrigger[]>([]);
   const [bots, setBots] = useState<TradeBot[]>([]);
   const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
+  const [tasksPulseNonce, setTasksPulseNonce] = useState(0);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [freeformResetNonce, setFreeformResetNonce] = useState(0);
   const [freeformFocusPane, setFreeformFocusPane] = useState<{
     id: FreeformPaneId;
@@ -496,14 +499,22 @@ export function TradeWorkspace() {
   const refreshTradingTasks = useCallback(async () => {
     if (core.mode !== "ready") {
       setTradingTasks([]);
+      setPendingApprovalCount(0);
       return;
     }
     try {
-      const items = await listUniversalTasks(core, {
-        goal: "trading",
-        limit: 30,
-      });
-      if (mountedRef.current) setTradingTasks(items);
+      const [items, approvals] = await Promise.all([
+        listUniversalTasks(core, {
+          goal: "trading",
+          limit: 30,
+        }),
+        listAgentApprovals(core, "pending", 25).catch(() => []),
+      ]);
+      if (mountedRef.current) {
+        setTradingTasks(items);
+        setPendingApprovalCount(approvals.length);
+        setTasksPulseNonce((n) => n + 1);
+      }
     } catch {}
   }, [core]);
 
@@ -3535,6 +3546,8 @@ export function TradeWorkspace() {
             bots={bots}
             solanaTriggers={solanaTriggers}
             tradingTasks={tradingTasks}
+            tasksPulseNonce={tasksPulseNonce}
+            pendingApprovalCount={pendingApprovalCount}
             solanaBalance={solanaBalance}
             solanaPnL={solanaPnL}
             allSolanaWallets={solanaWallets}

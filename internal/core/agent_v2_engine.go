@@ -157,6 +157,8 @@ func allowTelegramButtonsForApproval(toolName, payloadJSON string, turnTainted b
 	switch strings.TrimSpace(toolName) {
 	case "request_secret", "draft_trade_order", "draft_hub_install":
 		return false
+	case "workflow_trade_order":
+		return true
 	case "save_memory":
 		var m struct {
 			Pinned bool `json:"pinned"`
@@ -1067,6 +1069,20 @@ func (s *Store) ResolveAgentV2ApprovalWithSecret(ctx context.Context, approvalID
 			}
 			tc.Status = "completed"
 			tc.ResultJSON = encodeToolResultJSON(res)
+		} else if ap.ToolName == "workflow_trade_order" {
+			res, execErr := s.executeWorkflowOrderApproval(ctx, ap.ID, json.RawMessage(tc.ArgsJSON))
+			ap, err = s.DecideApproval(ctx, approvalID, newStatus, note)
+			if err != nil {
+				return AgentV2ApprovalResult{}, err
+			}
+			if execErr != nil {
+				tc.Status = "error"
+				tc.ErrorText = execErr.Error()
+				tc.ResultJSON = encodeToolResultJSON(map[string]any{"status": "error", "error": execErr.Error()})
+			} else {
+				tc.Status = "completed"
+				tc.ResultJSON = encodeToolResultJSON(res)
+			}
 		} else {
 			ap, err = s.DecideApproval(ctx, approvalID, newStatus, note)
 			if err != nil {
@@ -1093,6 +1109,9 @@ func (s *Store) ResolveAgentV2ApprovalWithSecret(ctx context.Context, approvalID
 		ap, err = s.DecideApproval(ctx, approvalID, newStatus, note)
 		if err != nil {
 			return AgentV2ApprovalResult{}, err
+		}
+		if ap.ToolName == "workflow_trade_order" {
+			s.rejectWorkflowOrderApproval(ctx, ap.ID, json.RawMessage(tc.ArgsJSON), note)
 		}
 		reason := strings.TrimSpace(note)
 		if reason == "" {
@@ -1139,7 +1158,7 @@ func (s *Store) ResolveAgentV2ApprovalWithSecret(ctx context.Context, approvalID
 		AwaitingApproval: pendingRem > 0,
 	}
 
-	if resume && pendingRem == 0 {
+	if resume && pendingRem == 0 && ap.ToolName != "workflow_trade_order" {
 		target, err := resolveAgentV2Provider(ctx, s, "", thread.ConnectionRef, "", thread.Model, thread.ProfileID)
 		if err != nil {
 			if emit == nil {

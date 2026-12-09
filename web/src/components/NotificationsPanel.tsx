@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
 import {
   formatChatIdsInput,
+  getInboundWebhookConfig,
   getTelegramConfig,
   getWebhookConfig,
   parseChatIdsInput,
+  rotateInboundWebhookSecret,
+  saveInboundWebhookConfig,
   saveTelegramConfig,
   saveWebhookConfig,
   sendTelegramTest,
   sendWebhookTest,
   simulateTelegramCommand,
+  type InboundWebhookConfig,
   type TelegramCommandReply,
   type TelegramConfigView,
   type WebhookConfigView,
@@ -65,6 +69,14 @@ export function NotificationsPanel() {
   const [whSecret, setWhSecret] = useState("");
   const [whBusy, setWhBusy] = useState(false);
   const [whError, setWhError] = useState("");
+  const [inWh, setInWh] = useState<InboundWebhookConfig | null>(null);
+  const [inWhEnabled, setInWhEnabled] = useState(false);
+  const [inWhVenue, setInWhVenue] = useState("hyperliquid");
+  const [inWhSymbols, setInWhSymbols] = useState("");
+  const [inWhSecretOnce, setInWhSecretOnce] = useState("");
+  const [inWhBusy, setInWhBusy] = useState(false);
+  const [inWhError, setInWhError] = useState("");
+  const [inWhCopied, setInWhCopied] = useState("");
   const [osNotifyEnabled, setOsNotifyEnabled] = useState<boolean>(() =>
     getOSNotificationsEnabled(),
   );
@@ -76,8 +88,12 @@ export function NotificationsPanel() {
   useEffect(() => {
     if (core.mode !== "ready") return;
     let cancelled = false;
-    void Promise.all([getTelegramConfig(core), getWebhookConfig(core)]).then(
-      ([tgRes, whRes]) => {
+    void Promise.all([
+      getTelegramConfig(core),
+      getWebhookConfig(core),
+      getInboundWebhookConfig(core),
+    ]).then(
+      ([tgRes, whRes, inWhRes]) => {
         if (cancelled) return;
         setTg(tgRes);
         setTgEnabled(tgRes.enabled);
@@ -91,6 +107,10 @@ export function NotificationsPanel() {
         setWh(whRes);
         setWhEnabled(whRes.enabled);
         setWhEndpoint(whRes.endpoint ?? "");
+        setInWh(inWhRes);
+        setInWhEnabled(inWhRes.enabled);
+        setInWhVenue(inWhRes.defaultVenue || "hyperliquid");
+        setInWhSymbols((inWhRes.allowedSymbols ?? []).join(", "));
       },
       (err) => {
         if (cancelled) return;
@@ -199,6 +219,52 @@ export function NotificationsPanel() {
     } finally {
       setWhBusy(false);
     }
+  }
+
+  async function submitInboundWebhook() {
+    if (inWhBusy) return;
+    setInWhBusy(true);
+    setInWhError("");
+    try {
+      const syms = inWhSymbols
+        .split(/[\s,]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const updated = await saveInboundWebhookConfig(core, {
+        enabled: inWhEnabled,
+        defaultVenue: inWhVenue,
+        allowedSymbols: syms,
+      });
+      setInWh(updated);
+    } catch (err) {
+      setInWhError(err instanceof Error ? err.message : t("Save failed"));
+    } finally {
+      setInWhBusy(false);
+    }
+  }
+
+  async function handleRotateInboundSecret() {
+    if (inWhBusy) return;
+    setInWhBusy(true);
+    setInWhError("");
+    try {
+      const res = await rotateInboundWebhookSecret(core);
+      setInWh(res.config);
+      setInWhSecretOnce(res.secret);
+    } catch (err) {
+      setInWhError(err instanceof Error ? err.message : t("Rotate failed"));
+    } finally {
+      setInWhBusy(false);
+    }
+  }
+
+  function copyInboundText(kind: string, val: string) {
+    if (!val || typeof navigator === "undefined" || !navigator.clipboard)
+      return;
+    void navigator.clipboard.writeText(val).then(() => {
+      setInWhCopied(kind);
+      window.setTimeout(() => setInWhCopied(""), 1800);
+    });
   }
 
   async function handleToggleOSNotifications(checked: boolean) {
@@ -857,6 +923,119 @@ export function NotificationsPanel() {
         </form>
 
         {whError && <p role="alert">{whError}</p>}
+      </div>
+
+      <div className="settings-modal-card" data-testid="inbound-webhook-card">
+        <div className="settings-modal-row">
+          <strong>{t("Inbound Webhook (TradingView)")}</strong>
+          <span className="pill">
+            {inWh?.enabled ? t("Enabled") : t("Disabled")}
+          </span>
+        </div>
+
+        <form
+          className="settings-mcp-form"
+          aria-label={t("Inbound Webhook (TradingView)")}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitInboundWebhook();
+          }}
+        >
+          <label className="settings-checkbox-label">
+            <input
+              type="checkbox"
+              data-testid="inbound-webhook-enable-toggle"
+              checked={inWhEnabled}
+              disabled={inWhBusy}
+              onChange={(e) => setInWhEnabled(e.target.checked)}
+            />
+            {t("Enable inbound webhook")}
+          </label>
+          <div className="settings-inline-form">
+            <select
+              aria-label={t("Default venue")}
+              value={inWhVenue}
+              disabled={inWhBusy}
+              onChange={(e) => setInWhVenue(e.target.value)}
+            >
+              <option value="hyperliquid">Hyperliquid</option>
+              <option value="solana">Solana</option>
+              <option value="binance">Binance</option>
+              <option value="bybit">Bybit</option>
+            </select>
+            <input
+              type="text"
+              aria-label={t("Allowed symbols")}
+              placeholder="BTC, ETH, SOL"
+              value={inWhSymbols}
+              disabled={inWhBusy}
+              onChange={(e) => setInWhSymbols(e.target.value)}
+            />
+          </div>
+          <div className="settings-mcp-form-actions">
+            <button
+              type="submit"
+              className="primary"
+              data-testid="inbound-webhook-save-btn"
+              disabled={inWhBusy}
+            >
+              {t("Save")}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="inbound-webhook-rotate-btn"
+              disabled={inWhBusy}
+              onClick={() => void handleRotateInboundSecret()}
+            >
+              {t("Rotate secret")}
+            </button>
+            {inWh?.secretMasked && (
+              <span className="pill mono">{inWh.secretMasked}</span>
+            )}
+            {inWh && inWh.receivedCount > 0 && (
+              <span className="pill mono">{`${inWh.receivedCount} ${t("Received")}`}</span>
+            )}
+          </div>
+        </form>
+
+        <div className="settings-mcp-tools">
+          <div className="settings-modal-row">
+            <code className="mono">{`${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/tradingview`}</code>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() =>
+                copyInboundText(
+                  "url",
+                  `${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/tradingview`,
+                )
+              }
+            >
+              {inWhCopied === "url" ? t("Copied") : t("Copy")}
+            </button>
+          </div>
+          {inWhSecretOnce && (
+            <div
+              className="settings-modal-row"
+              data-testid="inbound-webhook-secret-once"
+            >
+              <code className="mono">{inWhSecretOnce}</code>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => copyInboundText("secret", inWhSecretOnce)}
+              >
+                {inWhCopied === "secret" ? t("Copied") : t("Copy")}
+              </button>
+            </div>
+          )}
+          <code className="mono">
+            {`{"ticker":"{{ticker}}","action":"{{strategy.order.action}}","price":{{close}},"notionalUsd":250,"alertId":"{{timenow}}","secret":"<token>"}`}
+          </code>
+        </div>
+
+        {inWhError && <p role="alert">{inWhError}</p>}
       </div>
 
       <div className="settings-modal-card" data-testid="browser-push-card">

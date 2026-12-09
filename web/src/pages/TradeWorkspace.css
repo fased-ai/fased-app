@@ -4891,6 +4891,22 @@
   background: var(--shell-accent);
 }
 
+.trd-right-badge-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--mine-primary, var(--wt-coral));
+  color: var(--wt-on-accent, var(--wt-text));
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
 .trd-rpanel-scroll {
   display: flex;
   flex-direction: column;

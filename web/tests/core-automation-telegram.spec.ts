@@ -223,10 +223,28 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     "requires owner step-up in the local UI",
   );
 
+  await tgCard.getByLabel("Telegram command", { exact: true }).fill("/pnl");
+  await tgCard
+    .getByRole("button", { name: "Run command", exact: true })
+    .click();
+  await expect(tgCard.getByTestId("telegram-sim-result")).toContainText(
+    "Authorized",
+  );
+
   await tgCard
     .getByRole("button", { name: "Clear token", exact: true })
     .click();
   await expect(tgCard).toContainText("Not set");
+
+  const inWhCard = dialog.getByTestId("inbound-webhook-card");
+  await expect(inWhCard).toBeVisible();
+  await inWhCard.getByTestId("inbound-webhook-rotate-btn").click();
+  await expect(
+    inWhCard.getByTestId("inbound-webhook-secret-once"),
+  ).toBeVisible();
+  await inWhCard.getByTestId("inbound-webhook-enable-toggle").check();
+  await inWhCard.getByTestId("inbound-webhook-save-btn").click();
+  await expect(inWhCard).toContainText("Enabled");
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

@@ -238,6 +238,29 @@ export type WebhookConfigInput = {
   clearSecret?: boolean;
 };
 
+export type InboundWebhookConfig = {
+  enabled: boolean;
+  defaultVenue: string;
+  allowedSymbols?: string[];
+  hasSecret: boolean;
+  secretMasked?: string;
+  lastReceivedAt?: number;
+  lastSummary?: string;
+  receivedCount: number;
+};
+
+export type InboundWebhookInput = {
+  enabled: boolean;
+  defaultVenue?: string;
+  allowedSymbols?: string[];
+  secret?: string;
+};
+
+export type InboundWebhookRotateResponse = {
+  config: InboundWebhookConfig;
+  secret: string;
+};
+
 export type EvalResult = {
   triggerId: string;
   matched: boolean;
@@ -472,5 +495,28 @@ export function simulateTelegramCommand(
     "automation/telegram/simulate",
     "POST",
     { chatId, text },
+  );
+}
+
+export function getInboundWebhookConfig(core: CoreRequestOnly) {
+  return core.request<InboundWebhookConfig>("automation/inbound-webhook");
+}
+
+export function saveInboundWebhookConfig(
+  core: CoreRequestOnly,
+  input: InboundWebhookInput,
+) {
+  return core.request<InboundWebhookConfig>(
+    "automation/inbound-webhook",
+    "PUT",
+    input,
+  );
+}
+
+export function rotateInboundWebhookSecret(core: CoreRequestOnly) {
+  return core.request<InboundWebhookRotateResponse>(
+    "automation/inbound-webhook/rotate",
+    "POST",
+    {},
   );
 }

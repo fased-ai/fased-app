@@ -596,6 +596,21 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 	return plan, nil
 }
 
+// RecordExternalDailyLoss accrues a realized loss from an external/live execution against DailyLossUSD.
+func (s *Service) RecordExternalDailyLoss(ctx context.Context, lossUSD float64) error {
+	if lossUSD <= 0 || math.IsNaN(lossUSD) || math.IsInf(lossUSD, 0) {
+		return nil
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	pol, err := s.refreshPolicyDay(ctx)
+	if err != nil {
+		return err
+	}
+	pol.DailyLossUSD = roundUSD(pol.DailyLossUSD + lossUSD)
+	return s.store.savePolicy(ctx, pol)
+}
+
 func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan, notional float64) (OrderPlan, error) {
 	s.opMu.Lock()
 	pol, err := s.refreshPolicyDay(ctx)

@@ -379,8 +379,10 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await page
     .getByRole("button", { name: "EMA + RSI Momentum", exact: true })
     .click();
-  // PR 4D: Deploy as Task from Script Lab launches visual FasedScript workflow bound to the script.
-  await page.getByTestId("strat-deploy-workflow-btn").click();
+  // PR 5D.2: Unified "Deploy to Tasks" dialog deploys FasedScript workflow bound to the script.
+  await page.getByTestId("strat-deploy-task-btn").click();
+  await expect(page.getByTestId("deploy-task-modal")).toBeVisible();
+  await page.getByTestId("deploy-task-confirm-btn").click();
   await expect(page.locator(".tsk-canvas-viewport")).toBeVisible();
   await expect(page.getByTestId("strat-wf-head-bar")).toContainText(
     "EMA + RSI Momentum",
@@ -394,7 +396,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   );
   await page.getByTestId("strat-mode-script").click();
 
-  await page.getByTestId("strat-automate-task-btn").click();
+  await page.getByTestId("strat-deploy-task-btn").click();
+  await expect(page.getByTestId("deploy-task-modal")).toBeVisible();
+  await page.getByTestId("deploy-task-open-composer-btn").click();
   await expect(page).toHaveURL(/#tasks$/);
   await expect(
     page.getByRole("dialog").getByLabel("Script ID", { exact: true }),

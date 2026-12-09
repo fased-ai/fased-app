@@ -60,6 +60,15 @@ export const STRATEGY_WORKFLOW_TEMPLATES: readonly StrategyWorkflowTemplate[] =
       intervalSec: 300,
       execMode: "hybrid",
     },
+    {
+      id: "wf-tv-webhook",
+      name: "TradingView Webhook Runner",
+      description:
+        "Routes verified inbound TradingView alerts through AI risk gate into Paper or Live execution.",
+      scheduleKind: "event",
+      intervalSec: 300,
+      execMode: "hybrid",
+    },
   ];
 
 export function buildStrategyWorkflowGraph(
@@ -114,6 +123,7 @@ export function buildStrategyWorkflowGraph(
               venue: cleanVenue,
               symbol: cleanSym,
               interval: "15m",
+              evalMode: "bar_close",
             },
           },
           {
@@ -125,6 +135,7 @@ export function buildStrategyWorkflowGraph(
             y: 80,
             config: {
               provider: "auto",
+              failClosed: true,
               prompt: `Validate ${cleanSym} signal regime before routing.`,
             },
           },
@@ -310,6 +321,7 @@ export function buildStrategyWorkflowGraph(
             config: {
               provider: "xai",
               model: "grok-3",
+              failClosed: true,
               prompt: `Assess ${cleanSym} breakout momentum, funding, and event risk.`,
             },
           },
@@ -335,6 +347,69 @@ export function buildStrategyWorkflowGraph(
           { id: "e2", source: "news", target: "grok", condition: "on_success" },
           { id: "e3", source: "grok", target: "act", condition: "on_signal" },
           { id: "e4", source: "act", target: "ref", condition: "on_success" },
+        ],
+      };
+
+    case "wf-tv-webhook":
+      return {
+        version: 1,
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [
+          {
+            id: "trig",
+            kind: "trigger",
+            subtype: "webhook",
+            label: "TradingView Webhook",
+            x: 40,
+            y: 80,
+            config: { eventFilter: "webhook.tradingview" },
+          },
+          {
+            id: "gov",
+            kind: "ai_governor",
+            subtype: "llm_eval",
+            label: "AI Risk Gate",
+            x: 280,
+            y: 80,
+            config: {
+              provider: "auto",
+              failClosed: true,
+              prompt: `Verify inbound ${cleanSym} TradingView signal against exposure & volatility.`,
+            },
+          },
+          {
+            id: "act",
+            kind: "action",
+            subtype: "trade_order",
+            label: "Route Order",
+            x: 520,
+            y: 80,
+            config: { orderType: "market", notionalUsd: 250 },
+          },
+          {
+            id: "note",
+            kind: "notify",
+            subtype: "notify_alert",
+            label: "Alert Dispatch",
+            x: 760,
+            y: 80,
+          },
+        ],
+        edges: [
+          { id: "e1", source: "trig", target: "gov", condition: "always" },
+          {
+            id: "e2",
+            source: "gov",
+            target: "act",
+            condition: "on_signal",
+            sourcePort: "true",
+          },
+          {
+            id: "e3",
+            source: "act",
+            target: "note",
+            condition: "on_success",
+          },
         ],
       };
 

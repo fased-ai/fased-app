@@ -320,7 +320,17 @@ CREATE TABLE IF NOT EXISTS mining_task_slots (
   last_slot INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (task_id, cluster)
-);`
+);
+
+CREATE TABLE IF NOT EXISTS task_signal_dedupe (
+  task_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  bar_time INTEGER NOT NULL,
+  signal_kind TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, node_id, bar_time, signal_kind)
+);
+CREATE INDEX IF NOT EXISTS idx_task_signal_dedupe_ts ON task_signal_dedupe(claimed_at);`
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("migrate tasks sqlite: %w", err)
 	}
@@ -658,6 +668,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		return sql.ErrNoRows
 	}
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM mining_task_slots WHERE task_id=?`, id)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_signal_dedupe WHERE task_id=?`, id)
 	mutated = true
 	deletedID = id
 	return nil
@@ -916,6 +927,125 @@ WHERE id=?`,
 	return t, nil
 }
 
+// ListRecentPulses returns recent runs across tasks paired with task metadata for Live Pulses UI.
+func (s *Store) ListRecentPulses(ctx context.Context, goal string, limit int) ([]TaskPulse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	q := `
+SELECT r.id, r.task_id, r.parent_run_id, r.trigger_source, r.exec_mode, r.status, r.tainted,
+  r.started_at, r.finished_at, r.duration_ms, r.tokens_in, r.tokens_out, r.cost_microusd,
+  r.pnl_microusd, r.sat_earned_atoms, r.outcome_kind, r.slippage_bps, r.revision_version,
+  r.signal_emitted, r.threshold_hit, r.action_taken, r.decision_summary, r.result_json, r.error,
+  t.name, t.status, t.goal_domain, t.execution_binding_json, t.next_run_at
+FROM task_runs r
+JOIN tasks t ON t.id = r.task_id`
+	args := make([]any, 0, 2)
+	if strings.TrimSpace(goal) != "" {
+		q += ` WHERE t.goal_domain = ?`
+		args = append(args, strings.TrimSpace(goal))
+	}
+	q += ` ORDER BY r.started_at DESC, r.id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]TaskPulse, 0)
+	for rows.Next() {
+		var p TaskPulse
+		var em, tStatus, gDomain, bindJSON string
+		var taintedInt, sigInt, thrInt int
+		if err := rows.Scan(
+			&p.Run.ID, &p.Run.TaskID, &p.Run.ParentRunID, &p.Run.TriggerSource, &em, &p.Run.Status, &taintedInt,
+			&p.Run.StartedAt, &p.Run.FinishedAt, &p.Run.DurationMs, &p.Run.TokensIn, &p.Run.TokensOut, &p.Run.CostMicroUSD,
+			&p.Run.PnLMicroUSD, &p.Run.SatEarnedAtoms, &p.Run.OutcomeKind, &p.Run.SlippageBps, &p.Run.RevisionVersion,
+			&sigInt, &thrInt, &p.Run.ActionTaken, &p.Run.DecisionSummary, &p.Run.ResultJSON, &p.Run.Error,
+			&p.TaskName, &tStatus, &gDomain, &bindJSON, &p.NextRunAt,
+		); err != nil {
+			return nil, err
+		}
+		p.Run.ExecMode = ExecMode(em)
+		p.Run.Tainted = taintedInt != 0
+		p.Run.SignalEmitted = sigInt != 0
+		p.Run.ThresholdHit = thrInt != 0
+		p.TaskStatus = TaskStatus(tStatus)
+		p.GoalDomain = GoalDomain(gDomain)
+		var binding ExecutionBinding
+		if strings.TrimSpace(bindJSON) != "" && json.Unmarshal([]byte(bindJSON), &binding) == nil {
+			p.Venue = binding.Venue
+			p.Symbol = binding.Symbol
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// UpdateRunStatusAndSummary updates status and summary for a task run (used when resolving pending workflow approvals).
+func (s *Store) UpdateRunStatusAndSummary(ctx context.Context, runID, status, summary string) error {
+	if s == nil || s.db == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	mutated := false
+	defer func() { s.finishMutation(mutated, "") }()
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE task_runs SET status=?, decision_summary=CASE WHEN ?<>'' THEN ? ELSE decision_summary END WHERE id=?`,
+		strings.TrimSpace(status), strings.TrimSpace(summary), strings.TrimSpace(summary), strings.TrimSpace(runID),
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		mutated = true
+	}
+	return nil
+}
+
+// RecordTaskRunPnL persists realized PnL settlement for a task into task_runs so DailyLossMicroUSD enforces real losses.
+func (s *Store) RecordTaskRunPnL(ctx context.Context, taskID string, pnlMicroUSD int64, summary string) error {
+	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || pnlMicroUSD == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	mutated := false
+	defer func() { s.finishMutation(mutated, "") }()
+	t, err := s.getTaskLocked(ctx, taskID)
+	if err != nil {
+		return nil
+	}
+	nowUnix := s.now().Unix()
+	outcome := "neutral"
+	if pnlMicroUSD > 0 {
+		outcome = "win"
+	} else if pnlMicroUSD < 0 {
+		outcome = "loss"
+	}
+	taintedInt := 0
+	if t.Tainted {
+		taintedInt = 1
+	}
+	runID := randomHexID("pnl_")
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO task_runs (
+  id, task_id, parent_run_id, trigger_source, exec_mode, status, tainted,
+  started_at, finished_at, duration_ms, tokens_in, tokens_out, cost_microusd,
+  pnl_microusd, sat_earned_atoms, outcome_kind, slippage_bps, revision_version,
+  signal_emitted, threshold_hit, action_taken, decision_summary, result_json, error
+) VALUES (?, ?, '', 'pnl_settlement', ?, 'completed', ?, ?, ?, 0, 0, 0, 0, ?, 0, ?, 0, ?, 0, 0, 'pnl_settlement', ?, '{}', '')`,
+		runID, t.ID, string(t.ExecMode), taintedInt,
+		nowUnix, nowUnix, pnlMicroUSD, outcome, t.ActiveRevision, strings.TrimSpace(summary),
+	)
+	if err != nil {
+		return err
+	}
+	mutated = true
+	return nil
+}
+
 // ListRuns returns recent runs for a task.
 func (s *Store) ListRuns(ctx context.Context, taskID string, limit int) ([]TaskRun, error) {
 	s.mu.RLock()
@@ -1136,6 +1266,28 @@ func (s *Store) ReleaseMiningTaskSlot(ctx context.Context, taskID, cluster strin
 		strings.TrimSpace(taskID), strings.TrimSpace(cluster), int64(slot),
 	)
 	return err
+}
+
+// ClaimTaskSignal atomically records (taskID, nodeID, barTime, signalKind) once so bar-close
+// workflow triggers never fire duplicate orders across ticks or restarts.
+func (s *Store) ClaimTaskSignal(ctx context.Context, taskID, nodeID string, barTime int64, signalKind string) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || strings.TrimSpace(nodeID) == "" || barTime <= 0 {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nowUnix := s.now().Unix()
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_signal_dedupe WHERE claimed_at < ?`, nowUnix-30*86400)
+	res, err := s.db.ExecContext(ctx, `
+INSERT OR IGNORE INTO task_signal_dedupe (task_id, node_id, bar_time, signal_kind, claimed_at)
+VALUES (?, ?, ?, ?, ?)`,
+		strings.TrimSpace(taskID), strings.TrimSpace(nodeID), barTime, strings.TrimSpace(strings.ToLower(signalKind)), nowUnix,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func computeNextRunAt(t Task, nowUnix int64, activating bool) int64 {

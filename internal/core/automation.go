@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -255,13 +256,22 @@ func (h *coreTelegramHooks) StatusSummary(ctx context.Context) (telegram.StatusS
 		approvals = nil
 	}
 	pendingCount := len(approvals)
+	financialLive := false
+	if accs, aErr := h.store.ListVenueAccounts(ctx); aErr == nil {
+		for _, acc := range accs {
+			if !acc.Policy.Frozen && (acc.HasCredentials || acc.CustodyV2Managed) {
+				financialLive = true
+				break
+			}
+		}
+	}
 	return telegram.StatusSnapshot{
 		InstanceID:       h.store.instanceID,
 		AutomationState:  st,
 		EnabledTriggers:  enabledCount,
 		UnreadAlerts:     ntfs.UnreadCount,
 		PendingApprovals: pendingCount,
-		FinancialLive:    false,
+		FinancialLive:    financialLive,
 	}, nil
 }
 
@@ -347,27 +357,190 @@ func (h *coreTelegramHooks) BriefSummary(ctx context.Context) (string, error) {
 }
 
 func (h *coreTelegramHooks) PositionsSummary(ctx context.Context) (string, error) {
+	var paperOpen []string
+	var liveOpen []string
+	if ts := h.store.loadedOrExistingTradeService(); ts != nil {
+		tSnap, err := ts.GetSnapshot(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, p := range tSnap.PaperPositions {
+			if p.Status == "open" && p.Quantity > 0 {
+				paperOpen = append(paperOpen, fmt.Sprintf("- [PAPER] %s %s (%s) %.4f @ %.4f | mark %.4f | uPnL $%.2f", strings.ToUpper(p.Side), p.Symbol, p.Venue, p.Quantity, p.EntryPrice, p.MarkPrice, p.UnrealizedPnLUSD))
+			}
+		}
+	}
+	if accs, err := h.store.ListVenueAccounts(ctx); err == nil {
+		for _, acc := range accs {
+			if acc.Venue != "hyperliquid" || acc.Policy.Frozen {
+				continue
+			}
+			hlPos, pErr := h.store.FetchVenueAccountPositions(ctx, acc.ID)
+			if pErr != nil {
+				continue
+			}
+			for _, p := range hlPos {
+				if p.Quantity > 0 {
+					liveOpen = append(liveOpen, fmt.Sprintf("- [LIVE:%s] %s %s %.4f @ %.4f | mark %.4f | uPnL $%.2f", acc.Name, strings.ToUpper(p.Side), p.Symbol, p.Quantity, p.EntryPrice, p.MarkPrice, p.UnrealizedPnL))
+				}
+			}
+		}
+	}
+	total := len(paperOpen) + len(liveOpen)
+	if total == 0 {
+		return "No open paper or live positions.", nil
+	}
+	lines := make([]string, 0, total+1)
+	if len(liveOpen) == 0 {
+		lines = append(lines, fmt.Sprintf("Open Paper Positions (%d):", len(paperOpen)))
+	} else {
+		lines = append(lines, fmt.Sprintf("Open Positions (%d):", total))
+	}
+	lines = append(lines, paperOpen...)
+	lines = append(lines, liveOpen...)
+	return strings.Join(lines, "\n"), nil
+}
+
+func (h *coreTelegramHooks) PnLSummary(ctx context.Context) (string, error) {
+	var lines []string
+	if ts := h.store.loadedOrExistingTradeService(); ts != nil {
+		if tSnap, err := ts.GetSnapshot(ctx); err == nil && tSnap.PaperAccount != nil {
+			lines = append(lines, fmt.Sprintf(
+				"Paper Account: Equity $%.2f | Realized $%.2f | Unrealized $%.2f | Open: %d",
+				tSnap.PaperAccount.EquityUSD,
+				tSnap.PaperAccount.RealizedPnLUSD,
+				tSnap.PaperAccount.UnrealizedPnLUSD,
+				tSnap.PaperAccount.OpenPositionsCount,
+			))
+		}
+	}
+	if accs, err := h.store.ListVenueAccounts(ctx); err == nil {
+		for _, acc := range accs {
+			if acc.Venue != "hyperliquid" {
+				continue
+			}
+			balAcc, bErr := h.store.FetchVenueAccountBalance(ctx, acc.ID)
+			if bErr == nil {
+				acc = balAcc
+			}
+			var uPnL float64
+			openCount := acc.OpenPositions
+			if hlPos, pErr := h.store.FetchVenueAccountPositions(ctx, acc.ID); pErr == nil {
+				openCount = len(hlPos)
+				for _, p := range hlPos {
+					uPnL += p.UnrealizedPnL
+				}
+			}
+			lines = append(lines, fmt.Sprintf(
+				"Live HL (%s): Value $%.2f | uPnL $%.2f | Open: %d",
+				acc.Name, acc.AccountValueUSD, uPnL, openCount,
+			))
+		}
+	}
+	if eng := h.store.currentTasksEngine(); eng != nil {
+		if list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{GoalDomain: tasks.GoalTrading, Limit: 20}); err == nil && len(list) > 0 {
+			nowUTC := h.store.now().UTC()
+			dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
+			for _, t := range list {
+				if t.Constraints.DailyLossCapUSD > 0 {
+					lossMicro, _ := eng.Store().DailyLossMicroUSD(ctx, t.ID, dayStart)
+					lines = append(lines, fmt.Sprintf("Task %s [%s]: daily loss $%.2f / $%.2f", t.Name, t.Status, float64(lossMicro)/1e6, t.Constraints.DailyLossCapUSD))
+				}
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return "No paper, live Hyperliquid, or trading task PnL recorded yet.", nil
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func normalizeTelegramSymbol(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if idx := strings.Index(s, ":"); idx >= 0 {
+		s = strings.TrimSpace(s[idx+1:])
+	}
+	for _, suf := range []string{"-PERP", "-USDC", "-USD", "/USDC", "/USDT", "/USD"} {
+		s = strings.TrimSuffix(s, suf)
+	}
+	return strings.TrimSpace(s)
+}
+
+func (h *coreTelegramHooks) ClosePosition(ctx context.Context, symbol, scope string, confirmed bool) (string, error) {
+	rawSym := strings.TrimSpace(symbol)
+	if rawSym == "" {
+		return "", errors.New("symbol or 'all' is required")
+	}
+	mode := strings.ToLower(strings.TrimSpace(scope))
+	if mode == "" {
+		mode = "paper"
+	}
+	normSym := normalizeTelegramSymbol(rawSym)
+	isAll := strings.EqualFold(rawSym, "all")
+
+	if mode == "live" {
+		if isAll && !confirmed {
+			return "", errors.New("closing all live positions requires CONFIRM: /close all live CONFIRM")
+		}
+		accs, err := h.store.ListVenueAccounts(ctx)
+		if err != nil {
+			return "", err
+		}
+		var closed []string
+		for _, acc := range accs {
+			if acc.Venue != "hyperliquid" || acc.Policy.Frozen {
+				continue
+			}
+			hlPos, pErr := h.store.FetchVenueAccountPositions(ctx, acc.ID)
+			if pErr != nil {
+				continue
+			}
+			for _, pos := range hlPos {
+				if pos.Quantity <= 0 {
+					continue
+				}
+				if !isAll && normalizeTelegramSymbol(pos.Symbol) != normSym && !strings.EqualFold(pos.Symbol, rawSym) {
+					continue
+				}
+				receipt, cErr := h.store.CloseHyperliquidPosition(ctx, acc.ID, HyperliquidPositionActionRequest{Symbol: pos.Symbol})
+				if cErr != nil {
+					return "", cErr
+				}
+				closed = append(closed, fmt.Sprintf("[LIVE:%s] %s order=%s", acc.Name, pos.Symbol, receipt.VenueOrderID))
+			}
+		}
+		if len(closed) == 0 {
+			return "", fmt.Errorf("no open live Hyperliquid position matching %q", rawSym)
+		}
+		return "Closed live position(s):\n- " + strings.Join(closed, "\n- "), nil
+	}
+
 	ts := h.store.loadedOrExistingTradeService()
 	if ts == nil {
-		return "No open paper positions.", nil
+		return "", errors.New("paper trade service unavailable")
 	}
-	tSnap, err := ts.GetSnapshot(ctx)
+	snap, err := ts.GetSnapshot(ctx)
 	if err != nil {
 		return "", err
 	}
-	var open []string
-	for _, p := range tSnap.PaperPositions {
-		if p.Status == "open" && p.Quantity > 0 {
-			open = append(open, fmt.Sprintf("- %s %s (%s) %.4f @ %.4f | mark %.4f | uPnL $%.2f", strings.ToUpper(p.Side), p.Symbol, p.Venue, p.Quantity, p.EntryPrice, p.MarkPrice, p.UnrealizedPnLUSD))
+	var closed []string
+	for _, pos := range snap.PaperPositions {
+		if pos.Status != "open" || pos.Quantity <= 0 {
+			continue
 		}
+		if !isAll && !strings.EqualFold(pos.ID, rawSym) && !strings.EqualFold(pos.Symbol, rawSym) && normalizeTelegramSymbol(pos.Symbol) != normSym {
+			continue
+		}
+		res, cErr := ts.ClosePaperPosition(ctx, pos.ID, 0)
+		if cErr != nil {
+			return "", cErr
+		}
+		closed = append(closed, fmt.Sprintf("[PAPER] %s %.4f Realized $%.2f", res.Symbol, res.Quantity, res.RealizedPnLUSD))
 	}
-	if len(open) == 0 {
-		return "No open paper positions.", nil
+	if len(closed) == 0 {
+		return "", fmt.Errorf("no open paper position matching %q", rawSym)
 	}
-	lines := make([]string, 0, len(open)+1)
-	lines = append(lines, fmt.Sprintf("Open Paper Positions (%d):", len(open)))
-	lines = append(lines, open...)
-	return strings.Join(lines, "\n"), nil
+	return "Closed paper position(s):\n- " + strings.Join(closed, "\n- "), nil
 }
 
 func (h *coreTelegramHooks) SetAutomationState(ctx context.Context, action, reason, actor string) (automation.ControlState, error) {
@@ -802,6 +975,48 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, cfg)
 
+	case rel == "inbound-webhook":
+		switch r.Method {
+		case http.MethodGet:
+			cfg, err := autoSvc.GetInboundWebhookConfig(ctx)
+			if err != nil {
+				writeError(w, 500, "inbound webhook configuration unavailable")
+				return
+			}
+			writeJSON(w, 200, cfg)
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in automation.InboundWebhookInput
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+			cfg, err := autoSvc.SaveInboundWebhookConfig(ctx, in)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, cfg)
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case rel == "inbound-webhook/rotate":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		resp, err := autoSvc.RotateInboundWebhookSecret(ctx)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, resp)
+
 	case rel == "telegram":
 		switch r.Method {
 		case http.MethodGet:
@@ -881,6 +1096,126 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 	default:
 		writeError(w, 404, "unknown automation operation")
 	}
+}
+
+func (h *HTTPHandler) handleTradingViewWebhook(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if !h.allowRate(r, "tv-webhook", 60) {
+		writeError(w, 429, ErrRateLimited.Error())
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 32*1024+1))
+	if err != nil {
+		writeError(w, 400, "failed to read webhook body")
+		return
+	}
+	if len(raw) > 32*1024 {
+		writeError(w, 413, "webhook payload too large")
+		return
+	}
+	autoSvc, err := h.store.automationService()
+	if err != nil {
+		writeError(w, 500, "automation service unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	cfg, err := autoSvc.GetInboundWebhookConfig(ctx)
+	if err != nil {
+		writeError(w, 500, "inbound webhook configuration unavailable")
+		return
+	}
+	if !cfg.Enabled || !cfg.HasSecret {
+		writeError(w, 403, "inbound TradingView webhook is disabled")
+		return
+	}
+	alert, bodySecret, norm, pErr := automation.ParseTradingViewWebhookPayload(raw, cfg.DefaultVenue)
+	if pErr != nil {
+		writeError(w, 400, pErr.Error())
+		return
+	}
+	if _, vErr := autoSvc.VerifyInboundWebhookRequest(
+		ctx,
+		r.Header.Get("X-Fased-Webhook-Secret"),
+		r.Header.Get("X-Fased-Signature-256"),
+		bodySecret,
+		raw,
+	); vErr != nil {
+		writeError(w, 403, vErr.Error())
+		return
+	}
+	if len(cfg.AllowedSymbols) > 0 {
+		allowed := false
+		for _, sym := range cfg.AllowedSymbols {
+			if strings.EqualFold(strings.TrimSpace(sym), alert.Symbol) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			writeError(w, 403, "symbol not allowed by inbound webhook policy")
+			return
+		}
+	}
+	if !automation.CheckInboundWebhookReplay(h.store.instanceID, alert.AlertID, h.store.now().Unix()) {
+		writeError(w, 409, "duplicate alertId ignored")
+		return
+	}
+	st, err := autoSvc.GetState(ctx)
+	if err == nil && (st.KillSwitchActive || st.Paused) {
+		writeError(w, 409, "automation is paused or kill switch is active")
+		return
+	}
+	normJSON, _ := json.Marshal(norm)
+	autoSvc.RecordInboundWebhookDelivery(ctx, fmt.Sprintf("%s %s %s", strings.ToUpper(alert.Side), alert.Symbol, alert.Venue))
+	autoSvc.PublishStream(automation.StreamEvent{
+		Type:      "inbound_webhook",
+		Timestamp: h.store.now().UTC().UnixMilli(),
+	})
+
+	eng, err := h.store.tasksEngine()
+	if err != nil {
+		writeError(w, 500, "tasks engine unavailable")
+		return
+	}
+	if alert.TaskID != "" {
+		t, gErr := eng.Store().GetTask(ctx, alert.TaskID)
+		if gErr != nil {
+			writeError(w, 404, "target task not found")
+			return
+		}
+		if t.Status != tasks.StatusActive {
+			writeError(w, 409, fmt.Sprintf("target task is %s (must be active)", t.Status))
+			return
+		}
+		run, rErr := eng.RunTaskNow(ctx, alert.TaskID, tasks.RunInput{
+			TriggerSource:    "webhook:tradingview",
+			EventTopic:       "webhook.tradingview",
+			EventPayloadJSON: string(normJSON),
+		})
+		if rErr != nil {
+			writeError(w, 400, rErr.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":     true,
+			"alert":  alert,
+			"taskId": alert.TaskID,
+			"runId":  run.ID,
+			"status": run.Status,
+		})
+		return
+	}
+	dispatched := eng.EmitEvent(ctx, "webhook.tradingview", string(normJSON))
+	writeJSON(w, 200, map[string]any{
+		"ok":             true,
+		"alert":          alert,
+		"dispatchedRuns": dispatched,
+	})
 }
 
 func (h *HTTPHandler) automationStreamSSE(w http.ResponseWriter, r *http.Request, token string, autoSvc *automation.Service) {
