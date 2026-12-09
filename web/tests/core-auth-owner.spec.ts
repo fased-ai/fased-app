@@ -384,20 +384,37 @@ test("expired owner access returns to sign-in without replay or stale-session re
     await page.keyboard.press("r");
     await expect.poll(() => oldReadHeld).toBe(true);
     await revoke();
-    if (isMobile) {
-      await page.getByRole("button", { name: "Menu", exact: true }).click();
-      await page
-        .locator("#shell-mobile-menu")
-        .getByRole("button", { name: "Settings", exact: true })
-        .click();
-    } else {
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const signInHeading = page.getByRole("heading", {
+      name: "Sign in",
+      exact: true,
+    });
+    // A background poll or SSE reconnect after revoke() may already transition
+    // the page to Sign in; otherwise click Settings to trigger a protected read.
+    if (await signInHeading.isHidden()) {
+      if (isMobile) {
+        const menuBtn = page.getByRole("button", { name: "Menu", exact: true });
+        if (await menuBtn.isVisible()) {
+          await menuBtn.click({ timeout: 2500 }).catch(() => {});
+          const mobileSettings = page
+            .locator("#shell-mobile-menu")
+            .getByRole("button", { name: "Settings", exact: true });
+          if (await mobileSettings.isVisible()) {
+            await mobileSettings.click({ timeout: 2500 }).catch(() => {});
+          }
+        }
+      } else {
+        const settingsBtn = page.getByRole("button", {
+          name: "Settings",
+          exact: true,
+        });
+        if (await settingsBtn.isVisible()) {
+          await settingsBtn.click({ timeout: 2500 }).catch(() => {});
+        }
+      }
     }
     // A subsequent protected read ends the session while oldReadGate holds the prior request.
     await choosePasswordSignIn(page, 12000);
-    await expect(
-      page.getByRole("heading", { name: "Sign in", exact: true }),
-    ).toBeVisible({ timeout: 12000 });
+    await expect(signInHeading).toBeVisible({ timeout: 12000 });
     await expect(signIn).toBeEnabled();
     await enter();
     await page.goto(url + "/#settings/system");
