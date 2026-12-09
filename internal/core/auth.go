@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -227,6 +228,60 @@ func (s *Store) setLocalOwnerPasswordKeeping(ctx context.Context, password, keep
 	}
 	s.invalidateAllCachedSessions(keepTokenHash)
 	return nil
+}
+
+// ChangeOwnerPasswordKeeping verifies currentPassword, replaces the Argon2id verifier with
+// newPassword, and revokes all other active sessions except keepTokenHash.
+func (s *Store) ChangeOwnerPasswordKeeping(ctx context.Context, currentPassword, newPassword, keepTokenHash string, remote bool) (int64, error) {
+	if remote {
+		if !validPassword(newPassword) {
+			return 0, errors.New("use a password of at least 8 characters and at most 1024 bytes")
+		}
+	} else if !validLocalPassword(newPassword) {
+		return 0, errors.New("use a password of at least 6 characters and at most 1024 bytes")
+	}
+	if err := s.VerifyOwnerPassword(ctx, currentPassword); err != nil {
+		return 0, err
+	}
+	newSalt := make([]byte, 16)
+	if _, err := rand.Read(newSalt); err != nil {
+		return 0, err
+	}
+	derived := passwordHash(newPassword, newSalt)
+	defer clear(derived)
+
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,claim_hash=NULL,claim_expires=NULL WHERE id=1", newSalt, derived); err != nil {
+		return 0, metadataWriteError(err)
+	}
+	var res sql.Result
+	keep := strings.TrimSpace(keepTokenHash)
+	if keep != "" {
+		res, err = tx.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash != ?", keep)
+		if err == nil {
+			_, _ = tx.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash != ?", keep)
+		}
+	} else {
+		res, err = tx.ExecContext(ctx, "DELETE FROM sessions")
+		if err == nil {
+			_, _ = tx.ExecContext(ctx, "DELETE FROM session_activity")
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	revoked, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.invalidateAllCachedSessions(keep)
+	return revoked, nil
 }
 func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID string) (bool, error) {
 	var pruned bool
@@ -566,6 +621,151 @@ func (s *Store) Logout(ctx context.Context, token string) error {
 		s.removePairedDeviceByTokenHash(th)
 	}
 	return err
+}
+
+// LockSession revokes the caller's active session token without unpairing a Remote browser device.
+func (s *Store) LockSession(ctx context.Context, token string) error {
+	th := tokenHash(token)
+	_, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", th)
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
+	s.invalidateCachedSession(th)
+	return err
+}
+
+// ActiveSessionView is a non-secret summary of an active owner session in core.sqlite.
+type ActiveSessionView struct {
+	ID         string `json:"id"`
+	ExpiresAt  int64  `json:"expiresAt"`
+	LastSeenAt int64  `json:"lastSeenAt"`
+	Kind       string `json:"kind"` // "browser" | "remote"
+	Current    bool   `json:"current"`
+}
+
+func sessionPublicID(th string) string {
+	return auth.TokenHash("fased-session-id:v1:" + th)[:16]
+}
+
+func (s *Store) ListActiveSessions(ctx context.Context, currentToken string) ([]ActiveSessionView, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("core db unavailable")
+	}
+	nowUnix := s.now().Unix()
+	curHash := ""
+	if currentToken != "" {
+		curHash = tokenHash(currentToken)
+	}
+	// Check whether remote_sessions exists (schema >= 38).
+	hasRemoteSessions := false
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err == nil && version >= RemoteOwnerStateSchema {
+		hasRemoteSessions = true
+	}
+	query := `
+SELECT s.token_hash, s.expires, COALESCE(a.last_seen_at, 0), ''
+FROM sessions s
+LEFT JOIN session_activity a ON a.token_hash = s.token_hash
+WHERE s.expires > ?
+ORDER BY COALESCE(a.last_seen_at, 0) DESC, s.expires DESC`
+	if hasRemoteSessions {
+		query = `
+SELECT s.token_hash, s.expires, COALESCE(a.last_seen_at, 0), COALESCE(r.node_id, '')
+FROM sessions s
+LEFT JOIN session_activity a ON a.token_hash = s.token_hash
+LEFT JOIN remote_sessions r ON r.token_hash = s.token_hash
+WHERE s.expires > ?
+ORDER BY COALESCE(a.last_seen_at, 0) DESC, s.expires DESC`
+	}
+	rows, err := s.db.QueryContext(ctx, query, nowUnix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ActiveSessionView, 0, 8)
+	for rows.Next() {
+		var th, nodeID string
+		var expiresAt, lastSeenAt int64
+		if err := rows.Scan(&th, &expiresAt, &lastSeenAt, &nodeID); err != nil {
+			return nil, err
+		}
+		if th == "" {
+			continue
+		}
+		kind := "browser"
+		if nodeID != "" {
+			kind = "remote"
+		}
+		out = append(out, ActiveSessionView{
+			ID:         sessionPublicID(th),
+			ExpiresAt:  expiresAt,
+			LastSeenAt: lastSeenAt,
+			Kind:       kind,
+			Current:    curHash != "" && th == curHash,
+		})
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RevokeSessionByID(ctx context.Context, sessionID string) (bool, string, error) {
+	clean := strings.ToLower(strings.TrimSpace(sessionID))
+	if len(clean) != 16 {
+		return false, "", errors.New("invalid session id")
+	}
+	if _, err := hex.DecodeString(clean); err != nil {
+		return false, "", errors.New("invalid session id")
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT token_hash FROM sessions")
+	if err != nil {
+		return false, "", err
+	}
+	var fullHash string
+	for rows.Next() {
+		var th string
+		if err := rows.Scan(&th); err != nil {
+			_ = rows.Close()
+			return false, "", err
+		}
+		if sessionPublicID(th) == clean {
+			fullHash = th
+			break
+		}
+	}
+	_ = rows.Close()
+	if fullHash == "" {
+		return false, "", nil
+	}
+	res, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash = ?", fullHash)
+	if err != nil {
+		return false, "", err
+	}
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash = ?", fullHash)
+	s.invalidateCachedSession(fullHash)
+	n, _ := res.RowsAffected()
+	return n > 0, fullHash, nil
+}
+
+func (s *Store) RevokeAllSessions(ctx context.Context, keepTokenHash string) (int64, error) {
+	keep := strings.TrimSpace(keepTokenHash)
+	var (
+		res sql.Result
+		err error
+	)
+	if keep != "" {
+		res, err = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash != ?", keep)
+		if err == nil {
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash != ?", keep)
+		}
+	} else {
+		res, err = s.db.ExecContext(ctx, "DELETE FROM sessions")
+		if err == nil {
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity")
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	s.invalidateAllCachedSessions(keep)
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 func (s *Store) initCSRFSecret(ctx context.Context) error {

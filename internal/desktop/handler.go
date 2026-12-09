@@ -949,6 +949,15 @@ func allowed(method, route string) bool {
 			return validPathSegment(seg)
 		}
 	}
+	if strings.HasPrefix(route, "/api/v1/auth/sessions/") {
+		seg := strings.TrimPrefix(route, "/api/v1/auth/sessions/")
+		if seg == "revoke-all" {
+			return method == http.MethodPost
+		}
+		if !strings.Contains(seg, "/") && method == http.MethodDelete {
+			return validPathSegment(seg)
+		}
+	}
 	if strings.HasPrefix(route, "/api/v1/mcp/tokens/") {
 		return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(route, "/api/v1/mcp/tokens/"))
 	}
@@ -985,11 +994,12 @@ func allowed(method, route string) bool {
 		return method == "GET" || method == "POST"
 	case "/api/v1/setup":
 		return method == "GET" || method == "PUT"
-	case "/api/v1/auth/claim", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/pair", "/api/v1/auth/password", "/api/v1/auth/step-up",
+	case "/api/v1/auth/claim", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/lock", "/api/v1/auth/pair", "/api/v1/auth/password", "/api/v1/auth/password/change", "/api/v1/auth/step-up",
 		"/api/v1/auth/step-up/passkey/begin", "/api/v1/auth/step-up/passkey/finish",
+		"/api/v1/auth/passkey/login/begin", "/api/v1/auth/passkey/login/finish",
 		"/api/v1/auth/passkeys/register/begin", "/api/v1/auth/passkeys/register/finish":
 		return method == "POST"
-	case "/api/v1/auth/passkeys":
+	case "/api/v1/auth/passkeys", "/api/v1/auth/sessions":
 		return method == "GET"
 	case "/api/v1/auth/session-lock":
 		return method == "GET" || method == "PUT"

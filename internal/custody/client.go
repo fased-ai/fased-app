@@ -126,6 +126,8 @@ func mapSentinelCode(code, msg string) error {
 		base = ErrPolicyConflict
 	case "wrong_password":
 		base = ErrWrongPassword
+	case "rate_limited":
+		base = ErrRateLimited
 	case "owner_auth_required":
 		base = ErrOwnerAuthRequired
 	case "tx_tampered":
@@ -252,6 +254,16 @@ func (c *SocketClient) HasOwnerAuth(ctx context.Context) (bool, error) {
 	return resp.HasOwnerAuth, nil
 }
 
+func (c *SocketClient) HasOwnerPasskeys(ctx context.Context) (bool, error) {
+	var resp struct {
+		HasPasskeys bool `json:"hasPasskeys"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/v1/owner/status", nil, &resp); err != nil {
+		return false, err
+	}
+	return resp.HasPasskeys, nil
+}
+
 func (c *SocketClient) ConfigureOwnerAuth(ctx context.Context, password string) error {
 	payload := map[string]string{
 		"password": password,
@@ -260,6 +272,13 @@ func (c *SocketClient) ConfigureOwnerAuth(ctx context.Context, password string) 
 		payload["bootstrapToken"] = tok
 	}
 	return c.do(ctx, http.MethodPost, "/v1/owner/configure", payload, nil)
+}
+
+func (c *SocketClient) RotateOwnerPassword(ctx context.Context, currentPassword, newPassword string) error {
+	return c.do(ctx, http.MethodPost, "/v1/owner/password/rotate", map[string]string{
+		"currentPassword": currentPassword,
+		"newPassword":     newPassword,
+	}, nil)
 }
 
 func (c *SocketClient) AuthorizeOwnerAction(ctx context.Context, password, action, walletID string) (string, time.Time, error) {

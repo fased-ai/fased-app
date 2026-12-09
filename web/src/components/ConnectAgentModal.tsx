@@ -4,7 +4,7 @@ import {
   type AgentV2CoreClient,
   type MCPDiscovery,
 } from "../agents-v2";
-import { createCloudApiKey } from "../cloud";
+import { createCloudApiKey, revokeCloudApiKey } from "../cloud";
 import { Check, Copy, KeyRound, Plug, RefreshCw, ShieldCheck } from "../icons";
 import {
   buildMcpSnippet,
@@ -37,6 +37,7 @@ export function ConnectAgentModal({
   const [kind, setKind] = useState<McpSnippetKind>("prompt");
   const [scope, setScope] = useState<"read" | "read_draft">("read");
   const [mintedToken, setMintedToken] = useState("");
+  const [mintedKeyId, setMintedKeyId] = useState("");
   const [minting, setMinting] = useState(false);
   const [copied, setCopied] = useState<"snippet" | "url" | "llms" | null>(null);
   const [discovery, setDiscovery] = useState<MCPDiscovery | null>(null);
@@ -69,6 +70,7 @@ export function ConnectAgentModal({
   useEffect(() => {
     if (!open) {
       setMintedToken("");
+      setMintedKeyId("");
       setError("");
       setCopied(null);
       return;
@@ -80,6 +82,7 @@ export function ConnectAgentModal({
     setMinting(true);
     setError("");
     try {
+      const prevKeyId = mintedKeyId;
       const label =
         scope === "read_draft"
           ? "External Agent (Read+Draft)"
@@ -89,7 +92,11 @@ export function ConnectAgentModal({
         scopes: scope === "read_draft" ? ["read", "draft"] : ["read"],
         monthlyLimit: 0,
       });
+      if (prevKeyId) {
+        await revokeCloudApiKey(core, prevKeyId).catch(() => {});
+      }
       setMintedToken(res.token);
+      setMintedKeyId(res.apiKey?.id ?? "");
       onTokenCreated?.();
     } catch (err) {
       setError(

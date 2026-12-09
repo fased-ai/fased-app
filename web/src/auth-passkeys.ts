@@ -226,3 +226,42 @@ export async function requestPasskeyStepUpToken(
     signature: bytesToB64url(resp.signature),
   });
 }
+
+export async function performPasskeyLogin(core: CoreRequestOnly): Promise<{
+  authenticated: boolean;
+  csrfToken: string;
+  sessionToken?: string;
+  sessionMode?: "bearer" | "cookie";
+}> {
+  if (!isWebAuthnAvailable()) {
+    throw new Error("Passkeys are not available in this browser");
+  }
+  const opts = await core.request<PasskeyAssertOptions>(
+    "auth/passkey/login/begin",
+    "POST",
+    {},
+  );
+  const assertion = (await navigator.credentials.get({
+    publicKey: {
+      challenge: b64urlToBytes(opts.challenge) as BufferSource,
+      rpId: opts.rpId,
+      allowCredentials: opts.allowCredentialIds.map((id) => ({
+        type: "public-key",
+        id: b64urlToBytes(id) as BufferSource,
+      })),
+      userVerification: opts.userVerification,
+      timeout: opts.timeoutMs,
+    },
+  })) as PublicKeyCredential | null;
+  if (!assertion) {
+    throw new Error("Passkey sign-in was cancelled");
+  }
+  const resp = assertion.response as AuthenticatorAssertionResponse;
+  return core.request("auth/passkey/login/finish", "POST", {
+    challenge: opts.challenge,
+    credentialId: bytesToB64url(assertion.rawId),
+    clientDataJSON: bytesToB64url(resp.clientDataJSON),
+    authenticatorData: bytesToB64url(resp.authenticatorData),
+    signature: bytesToB64url(resp.signature),
+  });
+}
