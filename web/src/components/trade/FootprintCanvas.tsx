@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useUI } from "../../ui-preferences";
-import { formatCompactVolume, type FootprintBar } from "../../market-data";
+import {
+  formatCompactVolume,
+  formatMarketPrice,
+  type FootprintBar,
+} from "../../market-data";
 import {
   aggregateFootprintBars,
   type FootprintDisplayMode,
@@ -49,6 +53,7 @@ export function FootprintCanvas({
   displayMode = "bid_ask",
   showStackedZones = true,
   focusedTime,
+  onPickPrice,
 }: {
   bars: FootprintBar[];
   stepSize?: number;
@@ -56,14 +61,44 @@ export function FootprintCanvas({
   displayMode?: FootprintDisplayMode;
   showStackedZones?: boolean;
   focusedTime: number | null;
+  onPickPrice?: (price: number) => void;
 }) {
   const { t } = useUI();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [visibleCols, setVisibleCols] = useState(12);
+  const [panOffset, setPanOffset] = useState(0);
+  const [hoverInfo, setHoverInfo] = useState<{
+    x: number;
+    y: number;
+    price: number;
+    delta: number;
+    volume: number;
+    vpoc: number;
+    bidVol?: number;
+    askVol?: number;
+  } | null>(null);
+  const hoverCoordsRef = useRef<{ x: number; y: number } | null>(null);
+  const panDragRef = useRef<{
+    startX: number;
+    startOffset: number;
+    moved: boolean;
+  } | null>(null);
+  const viewMetricsRef = useRef<{
+    visible: FootprintBar[];
+    colW: number;
+    plotW: number;
+    plotH: number;
+    minP: number;
+    maxP: number;
+    effectiveStep: number;
+  } | null>(null);
 
   const processedBars = useMemo(
     () => aggregateFootprintBars(bars, stepSize, tickMult, 3),
     [bars, stepSize, tickMult],
   );
+  const maxPan = Math.max(0, processedBars.length - visibleCols);
+  const clampedPan = Math.min(panOffset, maxPan);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -94,8 +129,10 @@ export function FootprintCanvas({
         return;
       }
 
-      const maxCols = w >= 620 ? 12 : w >= 420 ? 10 : 8;
-      const visible = processedBars.slice(-maxCols);
+      const cols = Math.max(4, Math.min(24, visibleCols));
+      const endIdx = Math.max(cols, processedBars.length - clampedPan);
+      const startIdx = Math.max(0, endIdx - cols);
+      const visible = processedBars.slice(startIdx, endIdx);
       let minP = Infinity;
       let maxP = -Infinity;
       let maxLvVol = 1;
@@ -176,6 +213,15 @@ export function FootprintCanvas({
       const colW = Math.max(plotW / visible.length, 14);
       const showNumericCells = colW >= 54;
       const deltaBaseY = h - (showStatsTable ? 56 : 18);
+      viewMetricsRef.current = {
+        visible,
+        colW,
+        plotW,
+        plotH,
+        minP,
+        maxP,
+        effectiveStep,
+      };
 
       // Horizontal separator above Delta/Stats dock
       ctx.strokeStyle = p.border;
@@ -380,6 +426,23 @@ export function FootprintCanvas({
         });
         ctx.stroke();
       }
+
+      // Hover crosshair overlay
+      const hc = hoverCoordsRef.current;
+      if (hc && hc.x >= 4 && hc.x <= plotW + 4 && hc.y >= 4 && hc.y <= plotH) {
+        ctx.save();
+        ctx.strokeStyle = p.muted;
+        ctx.globalAlpha = 0.6;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hc.x, 4);
+        ctx.lineTo(hc.x, plotH);
+        ctx.moveTo(4, hc.y);
+        ctx.lineTo(plotW + 4, hc.y);
+        ctx.stroke();
+        ctx.restore();
+      }
     };
 
     draw();
@@ -401,16 +464,164 @@ export function FootprintCanvas({
     displayMode,
     showStackedZones,
     focusedTime,
+    visibleCols,
+    clampedPan,
+    hoverInfo?.x,
+    hoverInfo?.y,
     t,
   ]);
 
+  const yToPrice = (
+    y: number,
+    m: NonNullable<typeof viewMetricsRef.current>,
+  ) => {
+    const usableH = Math.max(m.plotH - 18, 44);
+    const frac = Math.max(0, Math.min(1, (y - 10) / usableH));
+    return m.maxP - frac * (m.maxP - m.minP);
+  };
+
   return (
-    <div className="trade-canvas-box">
+    <div
+      className="trade-canvas-box trd-fp-interactive"
+      onWheel={(e) => {
+        e.preventDefault();
+        setVisibleCols((c) =>
+          Math.max(4, Math.min(24, c + (e.deltaY < 0 ? -1 : 1))),
+        );
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        panDragRef.current = {
+          startX: e.clientX,
+          startOffset: clampedPan,
+          moved: false,
+        };
+      }}
+      onPointerMove={(e) => {
+        const canvas = canvasRef.current;
+        const m = viewMetricsRef.current;
+        if (!canvas || !m) return;
+        const rect = canvas.getBoundingClientRect();
+        const lx = e.clientX - rect.left;
+        const ly = e.clientY - rect.top;
+
+        if (panDragRef.current) {
+          const dx = e.clientX - panDragRef.current.startX;
+          if (Math.abs(dx) > 4) {
+            panDragRef.current.moved = true;
+            const barShift = Math.round(dx / Math.max(m.colW, 18));
+            setPanOffset(
+              Math.max(
+                0,
+                Math.min(maxPan, panDragRef.current.startOffset + barShift),
+              ),
+            );
+          }
+          return;
+        }
+
+        if (lx < 4 || lx > m.plotW + 4 || ly < 4 || ly > m.plotH) {
+          hoverCoordsRef.current = null;
+          setHoverInfo(null);
+          return;
+        }
+        hoverCoordsRef.current = { x: lx, y: ly };
+        const colIdx = Math.max(
+          0,
+          Math.min(m.visible.length - 1, Math.floor((lx - 4) / m.colW)),
+        );
+        const bar = m.visible[colIdx];
+        if (!bar) return;
+        const price = yToPrice(ly, m);
+        let closestLv = bar.levels[0];
+        let bestDist = Infinity;
+        for (const lv of bar.levels) {
+          const dist = Math.abs(lv.price - price);
+          if (dist < bestDist) {
+            bestDist = dist;
+            closestLv = lv;
+          }
+        }
+        setHoverInfo({
+          x: lx,
+          y: ly,
+          price: closestLv ? closestLv.price : price,
+          delta: bar.delta,
+          volume: bar.volume,
+          vpoc: bar.vpoc,
+          bidVol: closestLv?.bidVol,
+          askVol: closestLv?.askVol,
+        });
+      }}
+      onPointerUp={(e) => {
+        const drag = panDragRef.current;
+        panDragRef.current = null;
+        if (drag && !drag.moved && onPickPrice) {
+          const canvas = canvasRef.current;
+          const m = viewMetricsRef.current;
+          if (canvas && m) {
+            const rect = canvas.getBoundingClientRect();
+            const ly = e.clientY - rect.top;
+            if (ly >= 4 && ly <= m.plotH) {
+              onPickPrice(yToPrice(ly, m));
+            }
+          }
+        }
+      }}
+      onPointerLeave={() => {
+        panDragRef.current = null;
+        hoverCoordsRef.current = null;
+        setHoverInfo(null);
+      }}
+      onDoubleClick={() => {
+        setVisibleCols(12);
+        setPanOffset(0);
+      }}
+    >
       <canvas
         ref={canvasRef}
         role="img"
         aria-label={t("Orderflow footprint canvas")}
       />
+      {(visibleCols !== 12 || clampedPan !== 0) && (
+        <button
+          type="button"
+          className="trade-mini-btn trd-fp-reset-btn"
+          data-testid="footprint-reset-view"
+          onClick={(e) => {
+            e.stopPropagation();
+            setVisibleCols(12);
+            setPanOffset(0);
+          }}
+        >
+          {t("Reset")}
+        </button>
+      )}
+      {hoverInfo && (
+        <div
+          className="trd-fp-tooltip mono"
+          data-testid="footprint-hover-tooltip"
+          style={{
+            left: `${Math.min(Math.max(8, hoverInfo.x + 10), 180)}px`,
+            top: `${Math.max(8, hoverInfo.y - 46)}px`,
+          }}
+        >
+          <span>{formatMarketPrice(hoverInfo.price)}</span>
+          <span>
+            {t("Delta")}{" "}
+            {`${hoverInfo.delta >= 0 ? "+" : ""}${formatCompactVolume(hoverInfo.delta)}`}
+          </span>
+          {typeof hoverInfo.bidVol === "number" &&
+            typeof hoverInfo.askVol === "number" && (
+              <span>
+                {`${fmtCell(hoverInfo.bidVol)} × ${fmtCell(hoverInfo.askVol)}`}
+              </span>
+            )}
+          <span>
+            {t("Vol")} {formatCompactVolume(hoverInfo.volume)}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

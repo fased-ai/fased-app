@@ -77,6 +77,76 @@ func (s *Service) UpsertExternalJournalEntry(ctx context.Context, entry JournalE
 	return s.store.upsertExternalJournal(ctx, entry)
 }
 
+// CreateJournalEntry validates and stores a manual or bar-replay closed trade record in desk_journal.
+func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput) (JournalEntry, error) {
+	symbol := strings.ToUpper(strings.TrimSpace(in.Symbol))
+	if symbol == "" || len(symbol) > 32 {
+		return JournalEntry{}, errors.New("symbol must be 1-32 characters")
+	}
+	side := normalizeCSVSide(in.Side)
+	if strings.TrimSpace(in.Side) == "" || (side != "BUY" && side != "SELL") {
+		return JournalEntry{}, errors.New("side must be long/short/buy/sell")
+	}
+	entryPx := finiteFloat(in.EntryPrice)
+	qty := finiteFloat(in.Quantity)
+	if entryPx <= 0 || qty <= 0 {
+		return JournalEntry{}, errors.New("entryPrice and quantity must be positive")
+	}
+	now := s.now().UnixMilli()
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		id = fmt.Sprintf("replay-%d-%s", now, strings.ToLower(symbol))
+	}
+	if !safeSlugPattern.MatchString(id) {
+		return JournalEntry{}, fmt.Errorf("invalid journal entry id %q", id)
+	}
+	source := strings.ToLower(strings.TrimSpace(in.Source))
+	if source == "" {
+		source = "replay"
+	}
+	venue := strings.ToLower(strings.TrimSpace(in.Venue))
+	if venue == "" {
+		venue = "paper"
+	}
+	pnlUSD := finiteFloat(in.PnLUSD)
+	feeUSD := math.Abs(finiteFloat(in.FeeUSD))
+	outcome := strings.ToUpper(strings.TrimSpace(in.Outcome))
+	if outcome == "" {
+		outcome = classifyClosedOutcome(pnlUSD)
+	}
+	entry := JournalEntry{
+		ID:          id,
+		CycleID:     id,
+		Seat:        "USER",
+		Source:      source,
+		Venue:       venue,
+		Symbol:      symbol,
+		ScriptID:    source,
+		Side:        side,
+		Mode:        "paper",
+		Outcome:     outcome,
+		EntryPrice:  roundPrice(entryPx),
+		ExitPrice:   roundPrice(finiteFloat(in.ExitPrice)),
+		StopPrice:   roundPrice(finiteFloat(in.StopPrice)),
+		TargetPrice: roundPrice(finiteFloat(in.TargetPrice)),
+		Quantity:    roundPrice(qty),
+		FeeUSD:      math.Round(feeUSD*10000) / 10000,
+		PnLUSD:      math.Round(pnlUSD*100) / 100,
+		PnLR:        math.Round(finiteFloat(in.PnLR)*100) / 100,
+		SetupTag:    normalizeSingleTag(in.SetupTag),
+		Tags:        normalizeTags(in.Tags),
+		Reason:      strings.TrimSpace(in.Reason),
+		Notes:       strings.TrimSpace(in.Notes),
+		Lesson:      strings.TrimSpace(in.Lesson),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if _, err := s.store.upsertExternalJournal(ctx, entry); err != nil {
+		return JournalEntry{}, err
+	}
+	return entry, nil
+}
+
 // ImportJournalCSV parses Hyperliquid fills CSV or generic/Tradervue broker CSV exports and persists
 // idempotent deduplicated entries into desk_journal.
 func (s *Service) ImportJournalCSV(ctx context.Context, in JournalImportInput) (JournalImportResult, error) {

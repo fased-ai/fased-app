@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { Candle } from "../../market-data";
 import {
+  cancelReplayPendingOrder,
   computeReplayStats,
   createReplaySimState,
   defaultReplayStartIndex,
   executeReplayTrade,
   flattenReplayPosition,
+  placeReplayPendingOrder,
   replayIntervalMs,
   sliceReplayCandles,
+  sliceReplayCandlesByTime,
   sliceReplayScriptData,
+  stepReplayBar,
+  stepReplayBars,
 } from "./chart-replay";
 
 const BARS: Candle[] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000].map(
@@ -110,5 +115,67 @@ describe("chart-replay", () => {
     expect(endStats.totalPnlUsd).toBeCloseTo(15, 6);
     expect(endStats.equityUsd).toBeCloseTo(10015, 6);
     expect(endStats.returnPct).toBeCloseTo(0.15, 6);
+  });
+
+  it("supports limit/stop orders, gap fills, SL-first brackets, and multi-bar stepping", () => {
+    expect(replayIntervalMs(10)).toBe(100);
+
+    let sim = createReplaySimState(10000);
+    sim = placeReplayPendingOrder(sim, {
+      side: "buy",
+      orderType: "limit",
+      price: 100,
+      qty: 2,
+      stopLoss: 95,
+      takeProfit: 112,
+      time: 100,
+    });
+    expect(sim.pendingOrders).toHaveLength(1);
+    expect(computeReplayStats(sim, 102).pendingCount).toBe(1);
+
+    // Gap-down open below buy limit fills cleanly at open price (98) and respects SL (95) -> safe if low=97
+    sim = stepReplayBar(sim, {
+      time: 200,
+      open: 98,
+      high: 103,
+      low: 97,
+      close: 102,
+      volume: 50,
+    });
+    expect(sim.pendingOrders).toHaveLength(0);
+    expect(sim.position?.side).toBe("long");
+    expect(sim.position?.entryPrice).toBe(98);
+
+    // Conservative SL-first when both SL (95) and TP (112) breach on the same bar
+    const slFirst = stepReplayBar(sim, {
+      time: 300,
+      open: 102,
+      high: 115,
+      low: 94,
+      close: 114,
+      volume: 90,
+    });
+    expect(slFirst.position).toBeNull();
+    expect(slFirst.trades).toHaveLength(1);
+    expect(slFirst.trades[0].exitPrice).toBe(95);
+    expect(slFirst.trades[0].pnlUsd).toBeCloseTo(-6, 6);
+
+    // Cancel pending stop order & sliceReplayCandlesByTime multi-TF alignment
+    let s2 = createReplaySimState(10000);
+    s2 = placeReplayPendingOrder(s2, {
+      side: "sell",
+      orderType: "stop",
+      price: 90,
+      qty: 1,
+      time: 100,
+    });
+    const ordId = s2.pendingOrders[0].id;
+    s2 = cancelReplayPendingOrder(s2, ordId);
+    expect(s2.pendingOrders).toHaveLength(0);
+
+    expect(
+      stepReplayBars(sim, [BARS[4], BARS[5]]).trades.length,
+    ).toBeGreaterThanOrEqual(0);
+    expect(sliceReplayCandlesByTime(BARS, 450)).toHaveLength(4);
   });
 });

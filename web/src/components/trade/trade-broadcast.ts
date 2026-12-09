@@ -17,6 +17,14 @@ export type TradeBroadcastMessage =
       type: "refresh_orders";
       senderId: string;
       reason: "order" | "kill_switch" | "workspace";
+    }
+  | {
+      type: "pick_price";
+      senderId: string;
+      price: number;
+      side?: "buy" | "sell";
+      venue?: string;
+      symbol?: string;
     };
 
 export interface TradeBroadcastBus {
@@ -29,6 +37,10 @@ export interface TradeBroadcastBus {
         >
       | Omit<
           Extract<TradeBroadcastMessage, { type: "refresh_orders" }>,
+          "senderId"
+        >
+      | Omit<
+          Extract<TradeBroadcastMessage, { type: "pick_price" }>,
           "senderId"
         >,
   ) => void;
@@ -78,6 +90,15 @@ export function createTradeBroadcastBus(
       return;
     }
     if (data.type === "refresh_orders") {
+      onMessage(data);
+      return;
+    }
+    if (
+      data.type === "pick_price" &&
+      typeof data.price === "number" &&
+      Number.isFinite(data.price) &&
+      data.price > 0
+    ) {
       onMessage(data);
     }
   };

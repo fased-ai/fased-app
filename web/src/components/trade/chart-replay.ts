@@ -1,13 +1,28 @@
 import type { Candle } from "../../market-data";
 import type { ScriptPlotSeries, ScriptSignalMarker } from "../../quantlab-desk";
 
-export type ReplaySpeed = 1 | 2 | 5;
+export type ReplaySpeed = 1 | 2 | 5 | 10;
+
+export type ReplayOrderType = "market" | "limit" | "stop";
 
 export type ReplayPosition = {
   side: "long" | "short";
   qty: number;
   entryPrice: number;
   entryTime: number;
+  stopLoss?: number;
+  takeProfit?: number;
+};
+
+export type ReplayPendingOrder = {
+  id: string;
+  side: "buy" | "sell";
+  orderType: "limit" | "stop";
+  price: number;
+  qty: number;
+  stopLoss?: number;
+  takeProfit?: number;
+  createdAt: number;
 };
 
 export type ReplayFill = {
@@ -20,12 +35,14 @@ export type ReplayFill = {
   exitTime: number;
   pnlUsd: number;
   pnlPct: number;
+  reason?: string;
 };
 
 export type ReplaySimState = {
   startingEquityUsd: number;
   realizedPnlUsd: number;
   position: ReplayPosition | null;
+  pendingOrders: ReplayPendingOrder[];
   trades: ReplayFill[];
 };
 
@@ -38,9 +55,11 @@ export type ReplayStats = {
   wins: number;
   losses: number;
   winRatePct: number;
+  pendingCount: number;
 };
 
 export function replayIntervalMs(speed: ReplaySpeed): number {
+  if (speed === 10) return 100;
   if (speed === 5) return 150;
   if (speed === 2) return 375;
   return 750;
@@ -67,6 +86,18 @@ export function sliceReplayCandles(
     Math.min(candles.length, Math.floor(cursorIndex) + 1),
   );
   return candles.slice(0, end);
+}
+
+/**
+ * Slices candles strictly <= cutoffTime for synchronized multi-timeframe replay stepping.
+ */
+export function sliceReplayCandlesByTime(
+  candles: Candle[],
+  cutoffTime: number,
+): Candle[] {
+  if (candles.length === 0 || !Number.isFinite(cutoffTime)) return candles;
+  const sliced = candles.filter((c) => c.time <= cutoffTime);
+  return sliced.length > 0 ? sliced : candles.slice(0, 1);
 }
 
 /**
@@ -120,6 +151,7 @@ export function createReplaySimState(
     startingEquityUsd: safeStart,
     realizedPnlUsd: 0,
     position: null,
+    pendingOrders: [],
     trades: [],
   };
 }
@@ -130,6 +162,7 @@ export function executeReplayTrade(
   qty: number,
   price: number,
   time: number,
+  opts?: { stopLoss?: number; takeProfit?: number; reason?: string },
 ): ReplaySimState {
   if (
     !Number.isFinite(qty) ||
@@ -139,6 +172,14 @@ export function executeReplayTrade(
   ) {
     return state;
   }
+  const cleanSL =
+    opts?.stopLoss && Number.isFinite(opts.stopLoss) && opts.stopLoss > 0
+      ? opts.stopLoss
+      : undefined;
+  const cleanTP =
+    opts?.takeProfit && Number.isFinite(opts.takeProfit) && opts.takeProfit > 0
+      ? opts.takeProfit
+      : undefined;
   const orderSide: "long" | "short" = side === "buy" ? "long" : "short";
   const pos = state.position;
   if (!pos) {
@@ -149,6 +190,8 @@ export function executeReplayTrade(
         qty,
         entryPrice: price,
         entryTime: time,
+        ...(cleanSL ? { stopLoss: cleanSL } : {}),
+        ...(cleanTP ? { takeProfit: cleanTP } : {}),
       },
     };
   }
@@ -161,6 +204,8 @@ export function executeReplayTrade(
         ...pos,
         qty: nextQty,
         entryPrice: avgEntry,
+        stopLoss: cleanSL ?? pos.stopLoss,
+        takeProfit: cleanTP ?? pos.takeProfit,
       },
     };
   }
@@ -182,6 +227,7 @@ export function executeReplayTrade(
     exitTime: time,
     pnlUsd,
     pnlPct,
+    ...(opts?.reason ? { reason: opts.reason } : {}),
   };
 
   const remainder = qty - closedQty;
@@ -192,6 +238,8 @@ export function executeReplayTrade(
           qty: remainder,
           entryPrice: price,
           entryTime: time,
+          ...(cleanSL ? { stopLoss: cleanSL } : {}),
+          ...(cleanTP ? { takeProfit: cleanTP } : {}),
         }
       : pos.qty - closedQty > 1e-12
         ? {
@@ -212,10 +260,148 @@ export function flattenReplayPosition(
   state: ReplaySimState,
   price: number,
   time: number,
+  reason?: string,
 ): ReplaySimState {
   if (!state.position) return state;
   const closeSide = state.position.side === "long" ? "sell" : "buy";
-  return executeReplayTrade(state, closeSide, state.position.qty, price, time);
+  return executeReplayTrade(
+    state,
+    closeSide,
+    state.position.qty,
+    price,
+    time,
+    reason ? { reason } : undefined,
+  );
+}
+
+export function placeReplayPendingOrder(
+  state: ReplaySimState,
+  input: {
+    side: "buy" | "sell";
+    orderType: "limit" | "stop";
+    price: number;
+    qty: number;
+    stopLoss?: number;
+    takeProfit?: number;
+    time: number;
+  },
+): ReplaySimState {
+  if (
+    !Number.isFinite(input.price) ||
+    input.price <= 0 ||
+    !Number.isFinite(input.qty) ||
+    input.qty <= 0
+  ) {
+    return state;
+  }
+  const nextOrder: ReplayPendingOrder = {
+    id: `rord-${(state.pendingOrders?.length ?? 0) + 1}-${Date.now().toString(36)}`,
+    side: input.side,
+    orderType: input.orderType,
+    price: input.price,
+    qty: input.qty,
+    ...(input.stopLoss && Number.isFinite(input.stopLoss) && input.stopLoss > 0
+      ? { stopLoss: input.stopLoss }
+      : {}),
+    ...(input.takeProfit &&
+    Number.isFinite(input.takeProfit) &&
+    input.takeProfit > 0
+      ? { takeProfit: input.takeProfit }
+      : {}),
+    createdAt: input.time,
+  };
+  return {
+    ...state,
+    pendingOrders: [...(state.pendingOrders ?? []), nextOrder].slice(-24),
+  };
+}
+
+export function cancelReplayPendingOrder(
+  state: ReplaySimState,
+  id: string,
+): ReplaySimState {
+  return {
+    ...state,
+    pendingOrders: (state.pendingOrders ?? []).filter((o) => o.id !== id),
+  };
+}
+
+/**
+ * Advances replay simulation across one completed bar: triggers limit/stop orders
+ * (with open-gap price improvement) and evaluates SL/TP brackets conservatively (SL-first).
+ */
+export function stepReplayBar(
+  state: ReplaySimState,
+  bar: Candle,
+): ReplaySimState {
+  let next = state;
+  const remaining: ReplayPendingOrder[] = [];
+  for (const ord of state.pendingOrders ?? []) {
+    let triggered = false;
+    let fillPrice = ord.price;
+    if (ord.orderType === "limit") {
+      if (ord.side === "buy" && bar.low <= ord.price) {
+        triggered = true;
+        fillPrice = bar.open < ord.price ? bar.open : ord.price;
+      } else if (ord.side === "sell" && bar.high >= ord.price) {
+        triggered = true;
+        fillPrice = bar.open > ord.price ? bar.open : ord.price;
+      }
+    } else if (ord.orderType === "stop") {
+      if (ord.side === "buy" && bar.high >= ord.price) {
+        triggered = true;
+        fillPrice = bar.open > ord.price ? bar.open : ord.price;
+      } else if (ord.side === "sell" && bar.low <= ord.price) {
+        triggered = true;
+        fillPrice = bar.open < ord.price ? bar.open : ord.price;
+      }
+    }
+    if (triggered) {
+      next = executeReplayTrade(next, ord.side, ord.qty, fillPrice, bar.time, {
+        stopLoss: ord.stopLoss,
+        takeProfit: ord.takeProfit,
+        reason: ord.orderType,
+      });
+    } else {
+      remaining.push(ord);
+    }
+  }
+  if (remaining.length !== (state.pendingOrders ?? []).length) {
+    next = { ...next, pendingOrders: remaining };
+  }
+
+  const pos = next.position;
+  if (pos) {
+    if (pos.side === "long") {
+      if (pos.stopLoss && bar.low <= pos.stopLoss) {
+        const exitPx = bar.open < pos.stopLoss ? bar.open : pos.stopLoss;
+        next = flattenReplayPosition(next, exitPx, bar.time, "stop_loss");
+      } else if (pos.takeProfit && bar.high >= pos.takeProfit) {
+        const exitPx = bar.open > pos.takeProfit ? bar.open : pos.takeProfit;
+        next = flattenReplayPosition(next, exitPx, bar.time, "take_profit");
+      }
+    } else {
+      if (pos.stopLoss && bar.high >= pos.stopLoss) {
+        const exitPx = bar.open > pos.stopLoss ? bar.open : pos.stopLoss;
+        next = flattenReplayPosition(next, exitPx, bar.time, "stop_loss");
+      } else if (pos.takeProfit && bar.low <= pos.takeProfit) {
+        const exitPx = bar.open < pos.takeProfit ? bar.open : pos.takeProfit;
+        next = flattenReplayPosition(next, exitPx, bar.time, "take_profit");
+      }
+    }
+  }
+  return next;
+}
+
+export function stepReplayBars(
+  state: ReplaySimState,
+  bars: Candle[],
+): ReplaySimState {
+  let next = state;
+  for (const bar of bars) {
+    next = stepReplayBar(next, bar);
+  }
+  return next;
 }
 
 export function computeReplayStats(
@@ -249,5 +435,6 @@ export function computeReplayStats(
     wins,
     losses,
     winRatePct,
+    pendingCount: (state.pendingOrders ?? []).length,
   };
 }

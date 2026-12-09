@@ -11,11 +11,14 @@ import {
   type DockviewApi,
   type DockviewReadyEvent,
   type DockviewTheme,
+  type IDockviewHeaderActionsProps,
   type IDockviewPanelProps,
   type SerializedDockview,
 } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
+import { ExternalLink, Plus } from "../../icons";
 import type { FreeformPaneId } from "../../market-data";
+import { buildPopoutHash } from "../../trade-workspaces";
 import "./TradeFreeformDock.css";
 
 const FASED_DOCKVIEW_THEME: DockviewTheme = {
@@ -23,49 +26,136 @@ const FASED_DOCKVIEW_THEME: DockviewTheme = {
   className: "dockview-theme-fased",
 };
 
-const FreeformPaneContext = createContext<Record<FreeformPaneId, ReactNode>>({
+type FreeformContextValue = {
+  workspaceId: string;
+  panes: Record<FreeformPaneId, ReactNode>;
+  renderChartTile?: (tileId: string) => ReactNode;
+  onAddChartTile?: () => string | null;
+};
+
+const EMPTY_PANES: Record<FreeformPaneId, ReactNode> = {
   chart: null,
   ticket: null,
   positions: null,
   orderflow: null,
   watchlist: null,
+  alerts: null,
+  copilot: null,
+  intel: null,
+  objects: null,
+  studio: null,
+};
+
+const FreeformPaneContext = createContext<FreeformContextValue>({
+  workspaceId: "default",
+  panes: EMPTY_PANES,
 });
 
-function ChartDockPanel(_props: IDockviewPanelProps) {
-  const panes = useContext(FreeformPaneContext);
-  return <div className="trd-ff-pane-body is-chart">{panes.chart}</div>;
+function makeStaticPanel(id: FreeformPaneId, isChart = false) {
+  return function StaticDockPanel(_props: IDockviewPanelProps) {
+    const ctx = useContext(FreeformPaneContext);
+    return (
+      <div className={`trd-ff-pane-body ${isChart ? "is-chart" : ""}`}>
+        {ctx.panes[id]}
+      </div>
+    );
+  };
 }
 
-function TicketDockPanel(_props: IDockviewPanelProps) {
-  const panes = useContext(FreeformPaneContext);
-  return <div className="trd-ff-pane-body">{panes.ticket}</div>;
-}
-
-function PositionsDockPanel(_props: IDockviewPanelProps) {
-  const panes = useContext(FreeformPaneContext);
-  return <div className="trd-ff-pane-body">{panes.positions}</div>;
-}
-
-function OrderflowDockPanel(_props: IDockviewPanelProps) {
-  const panes = useContext(FreeformPaneContext);
-  return <div className="trd-ff-pane-body">{panes.orderflow}</div>;
-}
-
-function WatchlistDockPanel(_props: IDockviewPanelProps) {
-  const panes = useContext(FreeformPaneContext);
-  return <div className="trd-ff-pane-body">{panes.watchlist}</div>;
+function ChartTileDockPanel(props: IDockviewPanelProps<{ tileId?: string }>) {
+  const ctx = useContext(FreeformPaneContext);
+  const tid = props.params?.tileId || "";
+  return (
+    <div className="trd-ff-pane-body is-chart">
+      {tid && ctx.renderChartTile ? ctx.renderChartTile(tid) : ctx.panes.chart}
+    </div>
+  );
 }
 
 const PANEL_COMPONENTS: Record<
-  FreeformPaneId,
-  React.FunctionComponent<IDockviewPanelProps>
+  string,
+  React.FunctionComponent<IDockviewPanelProps<any>>
 > = {
-  chart: ChartDockPanel,
-  ticket: TicketDockPanel,
-  positions: PositionsDockPanel,
-  orderflow: OrderflowDockPanel,
-  watchlist: WatchlistDockPanel,
+  chart: makeStaticPanel("chart", true),
+  ticket: makeStaticPanel("ticket"),
+  positions: makeStaticPanel("positions"),
+  orderflow: makeStaticPanel("orderflow"),
+  watchlist: makeStaticPanel("watchlist"),
+  alerts: makeStaticPanel("alerts"),
+  copilot: makeStaticPanel("copilot"),
+  intel: makeStaticPanel("intel"),
+  objects: makeStaticPanel("objects"),
+  studio: makeStaticPanel("studio"),
+  chart_tile: ChartTileDockPanel,
 };
+
+function FreeformGroupHeaderActions(props: IDockviewHeaderActionsProps) {
+  const ctx = useContext(FreeformPaneContext);
+  const active = props.activePanel;
+  const activeComp = active?.api.component as string | undefined;
+  const isChartGroup = activeComp === "chart" || activeComp === "chart_tile";
+
+  const handleAddChart = () => {
+    const newId = ctx.onAddChartTile?.();
+    if (!newId) return;
+    const refId = active?.id;
+    const created = props.containerApi.addPanel({
+      id: `chart-tile-${newId}`,
+      component: "chart_tile",
+      title: `Chart · ${newId}`,
+      params: { tileId: newId },
+      ...(refId
+        ? { position: { referencePanel: refId, direction: "within" } }
+        : {}),
+    });
+    created.api.setActive();
+  };
+
+  const handlePopout = () => {
+    if (typeof window === "undefined" || !active) return;
+    const rawComp = active.api.component;
+    const paneId: FreeformPaneId =
+      rawComp === "chart_tile" ? "chart" : (rawComp as FreeformPaneId);
+    const tileId =
+      rawComp === "chart_tile"
+        ? String(
+            (active.params as { tileId?: string } | undefined)?.tileId ?? "",
+          )
+        : undefined;
+    const hash = buildPopoutHash(ctx.workspaceId, paneId, tileId || undefined);
+    const url = `${window.location.pathname}${window.location.search}${hash}`;
+    window.open(url, "_blank", "noopener");
+  };
+
+  return (
+    <div className="trd-ff-group-actions">
+      {isChartGroup && ctx.onAddChartTile && (
+        <button
+          type="button"
+          className="icon-button"
+          data-testid="trade-freeform-add-chart"
+          aria-label="Add Chart"
+          title="Add Chart"
+          onClick={handleAddChart}
+        >
+          <Plus size={12} aria-hidden="true" />
+        </button>
+      )}
+      {active && (
+        <button
+          type="button"
+          className="icon-button"
+          data-testid="trade-freeform-popout"
+          aria-label="Pop out"
+          title="Pop out"
+          onClick={handlePopout}
+        >
+          <ExternalLink size={12} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
 
 function buildDefaultFreeformLayout(
   api: DockviewApi,
@@ -149,6 +239,8 @@ export function TradeFreeformDock({
   savedLayout,
   resetNonce = 0,
   focusPaneReq = null,
+  renderChartTile,
+  onAddChartTile,
   onSaveLayout,
 }: {
   workspaceId: string;
@@ -157,6 +249,8 @@ export function TradeFreeformDock({
   savedLayout?: Record<string, unknown> | null;
   resetNonce?: number;
   focusPaneReq?: { id: FreeformPaneId; nonce: number } | null;
+  renderChartTile?: (tileId: string) => ReactNode;
+  onAddChartTile?: () => string | null;
   onSaveLayout: (layout: Record<string, unknown>) => void;
 }) {
   const apiRef = useRef<DockviewApi | null>(null);
@@ -170,21 +264,14 @@ export function TradeFreeformDock({
   savedLayoutRef.current = savedLayout;
   const handledResetNonceRef = useRef(resetNonce);
 
-  const memoPanes = useMemo(
+  const ctxValue = useMemo<FreeformContextValue>(
     () => ({
-      chart: panes.chart,
-      ticket: panes.ticket,
-      positions: panes.positions,
-      orderflow: panes.orderflow,
-      watchlist: panes.watchlist,
+      workspaceId,
+      panes,
+      renderChartTile,
+      onAddChartTile,
     }),
-    [
-      panes.chart,
-      panes.orderflow,
-      panes.positions,
-      panes.ticket,
-      panes.watchlist,
-    ],
+    [workspaceId, panes, renderChartTile, onAddChartTile],
   );
 
   useEffect(() => {
@@ -286,7 +373,7 @@ export function TradeFreeformDock({
   }
 
   return (
-    <FreeformPaneContext.Provider value={memoPanes}>
+    <FreeformPaneContext.Provider value={ctxValue}>
       <div
         className="trd-freeform-host"
         data-testid="trade-freeform-dock"
@@ -295,6 +382,7 @@ export function TradeFreeformDock({
         <DockviewReact
           theme={FASED_DOCKVIEW_THEME}
           components={PANEL_COMPONENTS}
+          rightHeaderActionsComponent={FreeformGroupHeaderActions}
           onReady={handleReady}
         />
       </div>

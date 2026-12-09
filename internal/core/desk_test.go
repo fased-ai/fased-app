@@ -116,4 +116,12 @@ func TestDeskJournalImportAnnotateAndSync(t *testing.T) {
 	if syncResp.StatusCode != http.StatusOK || !strings.Contains(string(syncRaw), `"source":"paper"`) {
 		t.Fatalf("POST /api/v1/desk/journal/sync failed (%d): %s", syncResp.StatusCode, syncRaw)
 	}
+
+	// Verify POST /api/v1/desk/journal creates a manual/replay journal entry directly.
+	createResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/desk/journal", ts.URL, token, csrf, `{"source":"replay","venue":"paper","symbol":"SOL","side":"long","entryPrice":150,"exitPrice":162,"stopPrice":145,"targetPrice":165,"quantity":10,"pnlUsd":120,"setupTag":"replay-session","notes":"Replay breakout trade"}`, "application/json")
+	createRaw, _ := io.ReadAll(createResp.Body)
+	createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated || !strings.Contains(string(createRaw), `"source":"replay"`) || !strings.Contains(string(createRaw), `"outcome":"CLOSED_WIN"`) {
+		t.Fatalf("POST /api/v1/desk/journal failed (%d): %s", createResp.StatusCode, createRaw)
+	}
 }

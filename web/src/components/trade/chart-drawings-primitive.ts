@@ -11,18 +11,26 @@ import type {
   Candle,
   ChartDrawing,
   ChartTaskOverlay,
+  DrawingToolMode,
   EconomicCalendarEvent,
   EstimatedLiqMapSnapshot,
 } from "../../market-data";
 import {
   computeMeasureDelta,
   formatMeasureDuration,
+  normalizeRiskRewardPoints,
   type DrawingTimePoint,
 } from "./drawing-tools";
+import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
 
 export interface ChartDrawingsOverlayState {
   drawings: ChartDrawing[];
   selectedId: string | null;
+  ghostDraft?: {
+    kind: DrawingToolMode;
+    p1: DrawingTimePoint;
+    p2: DrawingTimePoint;
+  } | null;
   measureBox: { p1: DrawingTimePoint; p2: DrawingTimePoint } | null;
   candles: Candle[];
   formatPrice: (price: number) => string;
@@ -109,6 +117,226 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
 
           context.save();
 
+          // 0. Render rectangle zones ("rect").
+          for (const d of st.drawings) {
+            if (d.kind !== "rect" || !d.p2) continue;
+            const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+            const y1 = series.priceToCoordinate(d.p1.price);
+            const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+            const y2 = series.priceToCoordinate(d.p2.price);
+            if (x1 === null || y1 === null || x2 === null || y2 === null) {
+              continue;
+            }
+            const rx = Math.min(Number(x1), Number(x2));
+            const ry = Math.min(Number(y1), Number(y2));
+            const rw = Math.max(4, Math.abs(Number(x2) - Number(x1)));
+            const rh = Math.max(4, Math.abs(Number(y2) - Number(y1)));
+            if (rx > w + 20 || rx + rw < -20 || ry > h + 20 || ry + rh < -20) {
+              continue;
+            }
+            const stStyle = getDrawingStyle(d.id);
+            const strokeColor =
+              resolveDrawingSwatchColor(stStyle.color) ?? colors.cyan;
+            const isSel = d.id === st.selectedId;
+            context.save();
+            context.fillStyle = strokeColor;
+            context.globalAlpha = isSel ? 0.2 : 0.12;
+            context.fillRect(rx, ry, rw, rh);
+            context.globalAlpha = isSel ? 0.95 : 0.78;
+            context.strokeStyle = strokeColor;
+            context.lineWidth = stStyle.lineWidth ?? (isSel ? 2 : 1.5);
+            if (stStyle.lineStyle === "dashed") {
+              context.setLineDash([5, 4]);
+            }
+            context.strokeRect(rx, ry, rw, rh);
+            context.setLineDash([]);
+            if (d.label && rw > 28) {
+              context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+              context.fillStyle = strokeColor;
+              context.globalAlpha = 0.95;
+              context.textBaseline = "top";
+              context.fillText(d.label.trim(), rx + 5, ry + 4, rw - 10);
+            }
+            context.restore();
+          }
+
+          // 0b. Render shaded Long/Short Risk-Reward profit & loss boxes + R:R badge.
+          for (const d of st.drawings) {
+            if ((d.kind !== "long_rr" && d.kind !== "short_rr") || !d.p2) {
+              continue;
+            }
+            const rrPts = normalizeRiskRewardPoints(
+              d.kind === "long_rr" ? "buy" : "sell",
+              d.p1,
+              d.p2,
+              d.p3,
+            );
+            const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+            const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+            const yEntry = series.priceToCoordinate(rrPts.entry);
+            const yStop = series.priceToCoordinate(rrPts.stop);
+            const yTarget = series.priceToCoordinate(rrPts.target);
+            if (
+              x1 === null ||
+              yEntry === null ||
+              yStop === null ||
+              yTarget === null
+            ) {
+              continue;
+            }
+            const rawX1 = Number(x1);
+            const rawX2 = x2 !== null ? Number(x2) : rawX1 + 88;
+            const leftX = Math.min(rawX1, rawX2);
+            const rightX = Math.max(Math.max(rawX1, rawX2), leftX + 56);
+            const boxW = Math.min(w - leftX + 20, rightX - leftX);
+            if (boxW <= 2 || rightX < -20 || leftX > w + 20) continue;
+
+            const profitTop = Math.min(Number(yEntry), Number(yTarget));
+            const profitH = Math.max(
+              2,
+              Math.abs(Number(yTarget) - Number(yEntry)),
+            );
+            const lossTop = Math.min(Number(yEntry), Number(yStop));
+            const lossH = Math.max(2, Math.abs(Number(yStop) - Number(yEntry)));
+            const unitRisk = Math.abs(rrPts.entry - rrPts.stop);
+            const rrRatio =
+              unitRisk > 0
+                ? Math.abs(rrPts.target - rrPts.entry) / unitRisk
+                : 0;
+
+            context.save();
+            context.fillStyle = colors.ok;
+            context.globalAlpha = 0.14;
+            context.fillRect(leftX, profitTop, boxW, profitH);
+            context.fillStyle = colors.danger;
+            context.globalAlpha = 0.14;
+            context.fillRect(leftX, lossTop, boxW, lossH);
+            context.globalAlpha = 0.72;
+            context.strokeStyle = colors.border;
+            context.lineWidth = 1;
+            context.strokeRect(leftX, profitTop, boxW, profitH);
+            context.strokeRect(leftX, lossTop, boxW, lossH);
+
+            const rrBadge = `1 : ${rrRatio.toFixed(2)}`;
+            context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+            const badgeW = context.measureText(rrBadge).width + 10;
+            const badgeH = 16;
+            const badgeX = Math.max(
+              4,
+              Math.min(w - badgeW - 4, leftX + boxW - badgeW),
+            );
+            const badgeY = Math.max(
+              4,
+              Math.min(h - badgeH - 4, Number(yEntry) - badgeH / 2),
+            );
+            drawRoundedRect(context, badgeX, badgeY, badgeW, badgeH, 4);
+            context.fillStyle = colors.surface;
+            context.globalAlpha = 0.94;
+            context.fill();
+            context.strokeStyle = colors.ok;
+            context.lineWidth = 1;
+            context.stroke();
+            context.fillStyle = colors.text;
+            context.textBaseline = "middle";
+            context.fillText(rrBadge, badgeX + 5, badgeY + badgeH / 2);
+            context.restore();
+          }
+
+          // 0c. Render live rubber-band ghost preview while actively placing a two-point tool.
+          if (st.ghostDraft) {
+            const { kind, p1, p2 } = st.ghostDraft;
+            const x1 = ts.timeToCoordinate(p1.time as UTCTimestamp);
+            const y1 = series.priceToCoordinate(p1.price);
+            const x2 = ts.timeToCoordinate(p2.time as UTCTimestamp);
+            const y2 = series.priceToCoordinate(p2.price);
+            if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+              const nx1 = Number(x1);
+              const ny1 = Number(y1);
+              const nx2 = Number(x2);
+              const ny2 = Number(y2);
+              context.save();
+              context.setLineDash([5, 4]);
+              context.lineWidth = 1.5;
+              if (kind === "rect") {
+                const rx = Math.min(nx1, nx2);
+                const ry = Math.min(ny1, ny2);
+                const rw = Math.max(2, Math.abs(nx2 - nx1));
+                const rh = Math.max(2, Math.abs(ny2 - ny1));
+                context.fillStyle = colors.cyan;
+                context.globalAlpha = 0.14;
+                context.fillRect(rx, ry, rw, rh);
+                context.globalAlpha = 0.9;
+                context.strokeStyle = colors.cyan;
+                context.strokeRect(rx, ry, rw, rh);
+              } else if (kind === "long_rr" || kind === "short_rr") {
+                const rr = normalizeRiskRewardPoints(
+                  kind === "long_rr" ? "buy" : "sell",
+                  p1,
+                  p2,
+                );
+                const yT = series.priceToCoordinate(rr.target);
+                const yS = series.priceToCoordinate(rr.stop);
+                const leftX = Math.min(nx1, nx2);
+                const boxW = Math.max(40, Math.abs(nx2 - nx1));
+                if (yT !== null && yS !== null) {
+                  context.fillStyle = colors.ok;
+                  context.globalAlpha = 0.14;
+                  context.fillRect(
+                    leftX,
+                    Math.min(ny1, Number(yT)),
+                    boxW,
+                    Math.max(2, Math.abs(Number(yT) - ny1)),
+                  );
+                  context.fillStyle = colors.danger;
+                  context.globalAlpha = 0.14;
+                  context.fillRect(
+                    leftX,
+                    Math.min(ny1, Number(yS)),
+                    boxW,
+                    Math.max(2, Math.abs(Number(yS) - ny1)),
+                  );
+                }
+                context.globalAlpha = 0.9;
+                context.strokeStyle = colors.text;
+                context.beginPath();
+                context.moveTo(leftX, ny1);
+                context.lineTo(leftX + boxW, ny1);
+                context.stroke();
+              } else if (kind === "fib") {
+                const hi = Math.max(ny1, ny2);
+                const lo = Math.min(ny1, ny2);
+                context.strokeStyle = colors.warn;
+                context.globalAlpha = 0.78;
+                for (const ratio of [0, 0.382, 0.5, 0.618, 1]) {
+                  const ly = lo + (hi - lo) * ratio;
+                  context.beginPath();
+                  context.moveTo(Math.min(nx1, nx2), ly);
+                  context.lineTo(Math.max(nx1, nx2), ly);
+                  context.stroke();
+                }
+              } else {
+                context.strokeStyle = colors.coral;
+                context.globalAlpha = 0.9;
+                context.beginPath();
+                context.moveTo(nx1, ny1);
+                context.lineTo(nx2, ny2);
+                context.stroke();
+              }
+              context.setLineDash([]);
+              for (const [ax, ay] of [
+                [nx1, ny1],
+                [nx2, ny2],
+              ]) {
+                context.beginPath();
+                context.arc(ax, ay, 4, 0, Math.PI * 2);
+                context.fillStyle = colors.coral;
+                context.globalAlpha = 1;
+                context.fill();
+              }
+              context.restore();
+            }
+          }
+
           // 1. Render text note annotations.
           for (const d of st.drawings) {
             if (d.kind !== "text") continue;
@@ -128,12 +356,15 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             const boxX = Math.max(4, Math.min(w - boxW - 4, Number(x) + 6));
             const boxY = Math.max(4, Math.min(h - boxH - 4, Number(y) - 11));
 
+            const stStyle = getDrawingStyle(d.id);
+            const customColor = resolveDrawingSwatchColor(stStyle.color);
             drawRoundedRect(context, boxX, boxY, boxW, boxH, 5);
             context.fillStyle = colors.raised;
             context.globalAlpha = 0.94;
             context.fill();
-            context.lineWidth = isSel ? 1.5 : 1;
-            context.strokeStyle = isSel ? colors.coral : colors.border;
+            context.lineWidth = stStyle.lineWidth ?? (isSel ? 1.5 : 1);
+            context.strokeStyle =
+              customColor ?? (isSel ? colors.coral : colors.border);
             context.stroke();
 
             // Anchor dot
@@ -145,7 +376,8 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               0,
               Math.PI * 2,
             );
-            context.fillStyle = isSel ? colors.coral : colors.warn;
+            context.fillStyle =
+              customColor ?? (isSel ? colors.coral : colors.warn);
             context.fill();
 
             // Text

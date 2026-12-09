@@ -11,11 +11,15 @@ import {
   Minus,
   MousePointer2,
   Percent,
+  Pin,
+  Redo2,
   Ruler,
   SlidersHorizontal,
+  Square,
   Trash2,
   TrendingUp,
   Type,
+  Undo2,
 } from "../../icons";
 import type { DrawingToolMode } from "../../market-data";
 
@@ -29,6 +33,7 @@ const RAIL_TOOLS: readonly {
   { id: "trendline", label: "Trendline", Icon: TrendingUp },
   { id: "channel", label: "Channel", Icon: AlignJustify },
   { id: "fib", label: "Fibonacci", Icon: Percent },
+  { id: "rect", label: "Rectangle", Icon: Square },
   { id: "avwap", label: "Anchored VWAP", Icon: Anchor },
   { id: "long_rr", label: "Long R:R", Icon: ArrowUpRight },
   { id: "short_rr", label: "Short R:R", Icon: ArrowDownRight },
@@ -41,30 +46,42 @@ export function ChartDrawingRail({
   tileId,
   tool,
   magnet,
+  stayInDrawingMode = false,
   drawingsLocked = false,
   drawingsHidden = false,
+  canUndo = false,
+  canRedo = false,
   overlayCount,
   indicatorCount = 0,
   t,
   onSelectTool,
   onToggleMagnet,
+  onToggleStayInDrawingMode,
   onToggleLock,
   onToggleHide,
+  onUndo,
+  onRedo,
   onClearAll,
   onClearIndicators,
 }: {
   tileId: string;
   tool: DrawingToolMode;
   magnet: boolean;
+  stayInDrawingMode?: boolean;
   drawingsLocked?: boolean;
   drawingsHidden?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
   overlayCount: number;
   indicatorCount?: number;
   t: (key: string) => string;
   onSelectTool: (next: DrawingToolMode) => void;
   onToggleMagnet: () => void;
+  onToggleStayInDrawingMode?: () => void;
   onToggleLock?: () => void;
   onToggleHide?: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
   onClearAll: () => void;
   onClearIndicators?: () => void;
 }) {
@@ -105,6 +122,19 @@ export function ChartDrawingRail({
       >
         <Magnet size={14} aria-hidden="true" />
       </button>
+      {onToggleStayInDrawingMode && (
+        <button
+          type="button"
+          className={`icon-button trd-draw-rail-btn ${stayInDrawingMode ? "is-selected" : ""}`}
+          data-testid={`draw-stay-${tileId}`}
+          aria-label={t("Stay in drawing mode")}
+          title={t("Stay in drawing mode")}
+          aria-pressed={stayInDrawingMode}
+          onClick={onToggleStayInDrawingMode}
+        >
+          <Pin size={14} aria-hidden="true" />
+        </button>
+      )}
       {onToggleLock && (
         <button
           type="button"
@@ -134,6 +164,36 @@ export function ChartDrawingRail({
             <Eye size={14} aria-hidden="true" />
           )}
         </button>
+      )}
+      {(onUndo || onRedo) && (
+        <>
+          {onUndo && (
+            <button
+              type="button"
+              className="icon-button trd-draw-rail-btn"
+              data-testid={`draw-undo-${tileId}`}
+              aria-label={t("Undo drawing")}
+              title={t("Undo drawing")}
+              disabled={!canUndo}
+              onClick={onUndo}
+            >
+              <Undo2 size={14} aria-hidden="true" />
+            </button>
+          )}
+          {onRedo && (
+            <button
+              type="button"
+              className="icon-button trd-draw-rail-btn"
+              data-testid={`draw-redo-${tileId}`}
+              aria-label={t("Redo drawing")}
+              title={t("Redo drawing")}
+              disabled={!canRedo}
+              onClick={onRedo}
+            >
+              <Redo2 size={14} aria-hidden="true" />
+            </button>
+          )}
+        </>
       )}
       {overlayCount > 0 && (
         <button

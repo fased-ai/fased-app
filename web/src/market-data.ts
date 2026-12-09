@@ -314,6 +314,7 @@ export type OrderflowTab =
   | "footprint"
   | "dom"
   | "tape"
+  | "heatmap"
   | "composite"
   | "options"
   | "intel"
@@ -325,6 +326,7 @@ export type DrawingToolMode =
   | "trendline"
   | "channel"
   | "fib"
+  | "rect"
   | "avwap"
   | "long_rr"
   | "short_rr"
@@ -341,6 +343,7 @@ export type ChartDrawing = {
     | "trendline"
     | "channel"
     | "fib"
+    | "rect"
     | "avwap"
     | "long_rr"
     | "short_rr"
@@ -659,10 +662,15 @@ export type ChartCompareOverlay = {
   label: string;
 };
 
+export type ChartSeriesStyle = "candles" | "hollow" | "bars" | "line" | "area";
+
+export type ChartPriceScaleMode = "normal" | "log" | "pct";
+
 export type ChartIndicatorEntry = {
   scriptId: string;
   visible: boolean;
   color?: string;
+  params?: Record<string, number>;
 };
 
 export type ChartTileConfig = {
@@ -677,6 +685,9 @@ export type ChartTileConfig = {
   showSwapMarkers?: boolean;
   interval: Interval;
   style: CandleStyle;
+  seriesStyle?: ChartSeriesStyle;
+  priceScaleMode?: ChartPriceScaleMode;
+  invertScale?: boolean;
   scriptId?: string;
   indicators?: ChartIndicatorEntry[];
   compareOverlay?: ChartCompareOverlay | null;
@@ -686,7 +697,16 @@ export type ChartTileConfig = {
 };
 
 export type FreeformPaneId =
-  "chart" | "ticket" | "positions" | "orderflow" | "watchlist";
+  | "chart"
+  | "ticket"
+  | "positions"
+  | "orderflow"
+  | "watchlist"
+  | "alerts"
+  | "copilot"
+  | "intel"
+  | "objects"
+  | "studio";
 
 export type TradeWorkspaceConfig = {
   version: 1;
@@ -1042,6 +1062,7 @@ export function parseTradeWorkspaceConfig(
         "footprint",
         "dom",
         "tape",
+        "heatmap",
         "composite",
         "options",
         "intel",
@@ -1114,6 +1135,28 @@ export function parseTradeWorkspaceConfig(
         validProviders.has(item.provider as SolanaOHLCVProviderId)
           ? (item.provider as SolanaOHLCVProviderId)
           : undefined;
+      const validSeriesStyles = new Set<ChartSeriesStyle>([
+        "candles",
+        "hollow",
+        "bars",
+        "line",
+        "area",
+      ]);
+      const seriesStyle =
+        typeof item?.seriesStyle === "string" &&
+        validSeriesStyles.has(item.seriesStyle as ChartSeriesStyle)
+          ? (item.seriesStyle as ChartSeriesStyle)
+          : undefined;
+      const validPriceScales = new Set<ChartPriceScaleMode>([
+        "normal",
+        "log",
+        "pct",
+      ]);
+      const priceScaleMode =
+        typeof item?.priceScaleMode === "string" &&
+        validPriceScales.has(item.priceScaleMode as ChartPriceScaleMode)
+          ? (item.priceScaleMode as ChartPriceScaleMode)
+          : undefined;
       return {
         id:
           typeof item?.id === "string" && item.id.trim()
@@ -1141,6 +1184,9 @@ export function parseTradeWorkspaceConfig(
         style: CANDLE_STYLES.some((s) => s.id === item?.style)
           ? (item.style as CandleStyle)
           : "standard",
+        ...(seriesStyle ? { seriesStyle } : {}),
+        ...(priceScaleMode ? { priceScaleMode } : {}),
+        ...(item?.invertScale === true ? { invertScale: true } : {}),
         ...(typeof item?.scriptId === "string" && item.scriptId.trim()
           ? { scriptId: item.scriptId.trim() }
           : {}),
@@ -1154,13 +1200,24 @@ export function parseTradeWorkspaceConfig(
                     ind.scriptId.trim().length > 0,
                 )
                 .slice(0, 6)
-                .map((ind) => ({
-                  scriptId: ind.scriptId.trim(),
-                  visible: ind.visible !== false,
-                  ...(typeof ind.color === "string" && ind.color.trim()
-                    ? { color: ind.color.trim() }
-                    : {}),
-                })),
+                .map((ind) => {
+                  const params: Record<string, number> = {};
+                  if (ind.params && typeof ind.params === "object") {
+                    for (const [k, val] of Object.entries(ind.params)) {
+                      if (typeof val === "number" && Number.isFinite(val)) {
+                        params[k] = val;
+                      }
+                    }
+                  }
+                  return {
+                    scriptId: ind.scriptId.trim(),
+                    visible: ind.visible !== false,
+                    ...(typeof ind.color === "string" && ind.color.trim()
+                      ? { color: ind.color.trim() }
+                      : {}),
+                    ...(Object.keys(params).length > 0 ? { params } : {}),
+                  };
+                }),
             }
           : typeof item?.scriptId === "string" && item.scriptId.trim()
             ? {
@@ -2196,6 +2253,7 @@ export async function fetchOrderbookHeatmap(
   symbol: string,
   limit = 48,
   signal?: AbortSignal,
+  opts?: { network?: "mainnet" | "testnet" },
 ): Promise<OrderbookHeatmap> {
   if (client.mode !== "ready") {
     return {
@@ -2210,8 +2268,10 @@ export async function fetchOrderbookHeatmap(
       updatedAt: 0,
     };
   }
+  const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
+  if (opts?.network === "testnet") q.set("network", "testnet");
   return client.request<OrderbookHeatmap>(
-    `market/heatmap?venue=${encodeURIComponent(venue)}&symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+    `market/heatmap?${q.toString()}`,
     "GET",
     undefined,
     signal,

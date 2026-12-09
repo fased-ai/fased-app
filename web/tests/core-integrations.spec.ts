@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("Settings Diagnostics TypeSafe Jev & External MCP client flows, zero secret leakage, and Dark/Light AA contrast", async ({
   page,

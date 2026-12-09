@@ -75,6 +75,29 @@ type JournalAnnotateInput struct {
 	Notes    string   `json:"notes,omitempty"`
 }
 
+// JournalCreateInput persists a manual or Bar Replay trade entry directly into the Trade Journal ledger.
+type JournalCreateInput struct {
+	ID          string   `json:"id,omitempty"`
+	Source      string   `json:"source,omitempty"`
+	Venue       string   `json:"venue,omitempty"`
+	Symbol      string   `json:"symbol"`
+	Side        string   `json:"side"`
+	EntryPrice  float64  `json:"entryPrice"`
+	ExitPrice   float64  `json:"exitPrice,omitempty"`
+	StopPrice   float64  `json:"stopPrice,omitempty"`
+	TargetPrice float64  `json:"targetPrice,omitempty"`
+	Quantity    float64  `json:"quantity"`
+	FeeUSD      float64  `json:"feeUsd,omitempty"`
+	PnLUSD      float64  `json:"pnlUsd"`
+	PnLR        float64  `json:"pnlR,omitempty"`
+	Outcome     string   `json:"outcome,omitempty"`
+	SetupTag    string   `json:"setupTag,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+	Notes       string   `json:"notes,omitempty"`
+	Lesson      string   `json:"lesson,omitempty"`
+}
+
 // JournalImportInput submits Hyperliquid or generic broker CSV trade history into the unified ledger.
 type JournalImportInput struct {
 	CSV      string   `json:"csv"`
