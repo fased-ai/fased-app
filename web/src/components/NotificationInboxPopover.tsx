@@ -25,13 +25,17 @@ export function NotificationInboxPopover() {
     unread,
     markAllLiveNoticesRead,
     markLiveNoticeRead,
+    markSourceLiveNoticesRead,
     clearLiveNotices,
+    loadMoreLiveNotices,
+    canLoadMoreNotices,
     notificationPrefs,
     updateNotificationPrefs,
     openSettingsModal,
     navigate,
   } = useWorkspace();
   const [filter, setFilter] = useState<"all" | NotificationSource>("all");
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const popRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -56,12 +60,26 @@ export function NotificationInboxPopover() {
     };
   }, [noticesOpen, setNoticesOpen]);
 
+  const unreadBySource = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const n of liveNotices) {
+      if (n.read) continue;
+      const src = resolveNotificationSource(n.source, n.kind);
+      counts[src] = (counts[src] ?? 0) + 1;
+    }
+    return counts;
+  }, [liveNotices]);
+
   const filtered = useMemo(() => {
-    if (filter === "all") return liveNotices;
-    return liveNotices.filter(
-      (n) => resolveNotificationSource(n.source, n.kind) === filter,
-    );
-  }, [liveNotices, filter]);
+    return liveNotices.filter((n) => {
+      if (unreadOnly && n.read) return false;
+      if (filter === "all") return true;
+      return resolveNotificationSource(n.source, n.kind) === filter;
+    });
+  }, [liveNotices, filter, unreadOnly]);
+
+  const activeScopeUnread =
+    filter === "all" ? unread : (unreadBySource[filter] ?? 0);
 
   if (!noticesOpen) return null;
 
@@ -119,9 +137,13 @@ export function NotificationInboxPopover() {
             className="f-icon-btn"
             aria-label={t("Mark all read")}
             title={t("Mark all read")}
-            disabled={unread === 0}
+            disabled={activeScopeUnread === 0}
             onClick={() => {
-              void markAllLiveNoticesRead();
+              if (filter === "all") {
+                void markAllLiveNoticesRead();
+              } else {
+                void markSourceLiveNoticesRead(filter);
+              }
             }}
           >
             <CheckCheck size={14} aria-hidden="true" />
@@ -155,18 +177,32 @@ export function NotificationInboxPopover() {
         >
           {t("All")}
         </button>
-        {NOTIFICATION_SOURCES.map((src) => (
-          <button
-            key={src}
-            type="button"
-            role="tab"
-            aria-selected={filter === src}
-            className={`f-inbox-tab${filter === src ? " is-active" : ""}`}
-            onClick={() => setFilter(src)}
-          >
-            {t(notificationSourceLabel(src))}
-          </button>
-        ))}
+        {NOTIFICATION_SOURCES.map((src) => {
+          const srcUnread = unreadBySource[src] ?? 0;
+          return (
+            <button
+              key={src}
+              type="button"
+              role="tab"
+              aria-selected={filter === src}
+              className={`f-inbox-tab${filter === src ? " is-active" : ""}`}
+              onClick={() => setFilter(src)}
+            >
+              <span>{t(notificationSourceLabel(src))}</span>
+              {srcUnread > 0 && (
+                <span className="f-inbox-tab-badge">{srcUnread}</span>
+              )}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={`f-inbox-unread-toggle${unreadOnly ? " is-active" : ""}`}
+          aria-pressed={unreadOnly}
+          onClick={() => setUnreadOnly((v) => !v)}
+        >
+          {t("Unread")}
+        </button>
       </div>
 
       <div className="f-inbox-list">
@@ -243,6 +279,15 @@ export function NotificationInboxPopover() {
               </div>
             );
           })
+        )}
+        {canLoadMoreNotices && (
+          <button
+            type="button"
+            className="f-inbox-load-more"
+            onClick={() => void loadMoreLiveNotices()}
+          >
+            {t("Load more")}
+          </button>
         )}
       </div>
     </div>

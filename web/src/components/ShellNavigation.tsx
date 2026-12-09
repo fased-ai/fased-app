@@ -3,6 +3,7 @@ import {
   Bell,
   CandlestickChart,
   Clock3,
+  LayoutDashboard,
   LockKeyhole,
   LogOut,
   Menu,
@@ -200,6 +201,14 @@ export function ShellNavigation(_props: { online?: boolean }) {
               className="shell-more"
               aria-label={t("Main navigation")}
             >
+              <a
+                href="#overview"
+                aria-current={route === "overview" ? "page" : undefined}
+                onClick={closeMobileMenu}
+              >
+                <LayoutDashboard size={17} aria-hidden="true" />
+                <span>{t("Dashboard")}</span>
+              </a>
               {shellPages.map((p) => {
                 const active = isRouteActive(route, p.path);
                 return (
@@ -239,6 +248,34 @@ export function ShellNavigation(_props: { online?: boolean }) {
                 <Settings2 size={17} aria-hidden="true" />
                 <span>{t("Settings")}</span>
               </button>
+              {core.mode === "ready" && (
+                <>
+                  <hr />
+                  {core.passwordAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeMobileMenu();
+                        void core.lockNow().catch(() => {});
+                      }}
+                    >
+                      <LockKeyhole size={17} aria-hidden="true" />
+                      <span>{t("Lock now")}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={core.saving}
+                    onClick={() => {
+                      closeMobileMenu();
+                      void core.logout();
+                    }}
+                  >
+                    <LogOut size={17} aria-hidden="true" />
+                    <span>{t("Sign out")}</span>
+                  </button>
+                </>
+              )}
             </nav>
           )}
         </div>

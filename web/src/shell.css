@@ -1127,11 +1127,21 @@
   flex: none;
 }
 .wt .shell-footer-version {
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+  min-height: 20px;
+  border-radius: 4px;
   color: var(--wt-muted);
   font-size: 11.5px;
   font-weight: 450;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  cursor: pointer;
+}
+.wt .shell-footer-version:hover {
+  color: var(--wt-text);
+  background: var(--wt-raised-2);
 }
 .wt button.shell-update-alert {
   display: inline-flex;

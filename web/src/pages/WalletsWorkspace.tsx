@@ -1287,6 +1287,7 @@ export function WalletsWorkspace() {
                           : t("Offline")
                     }`,
                     alertText: vaultLocked ? t("Vault locked") : undefined,
+                    onClick: () => openSettingsModal("diagnostics"),
                   },
                   {
                     id: "solana-rpc",
@@ -1314,6 +1315,7 @@ export function WalletsWorkspace() {
                     )
                       ? undefined
                       : t("RPC unconfigured"),
+                    onClick: () => navigate("wallets/usage"),
                   },
                 ]}
               />

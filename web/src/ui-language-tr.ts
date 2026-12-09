@@ -2769,4 +2769,16 @@ export const trCopy: Record<string, string> = {
   "Reset chart view": "Grafik görünümünü sıfırla",
   Apply: "Uygula",
   Backtest: "Geriye dönük test",
+  "Quick jump": "Hızlı geçiş",
+  "Jump to workspace, setting, or action":
+    "Çalışma alanına, ayara veya eyleme geç",
+  "Jump to workspace, setting, or action…":
+    "Çalışma alanına, ayara veya eyleme geç…",
+  "No matching commands.": "Eşleşen komut yok.",
+  "Run system health check": "Sistem sağlığı kontrolünü çalıştır",
+  "Switch to light theme": "Açık temaya geç",
+  "Switch to dark theme": "Koyu temaya geç",
+  "Refresh view": "Görünümü yenile",
+  "Load more": "Daha fazla yükle",
+  "Min urgency (%)": "Min. aciliyet (%)",
 };

@@ -137,6 +137,7 @@ export function SettingsModal() {
     settingsModalTab ?? "general",
   );
   const paneRef = useRef<HTMLDivElement>(null);
+  const tabsNavRef = useRef<HTMLElement>(null);
   const [mcp, setMcp] = useState<MCPDiscovery | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
   const [connectAgentOpen, setConnectAgentOpen] = useState(false);
@@ -161,6 +162,10 @@ export function SettingsModal() {
     if (paneRef.current) {
       paneRef.current.scrollTop = 0;
     }
+    const activeBtn = tabsNavRef.current?.querySelector<HTMLButtonElement>(
+      'button[aria-current="page"]',
+    );
+    activeBtn?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }, [activeTab]);
 
   useEffect(() => {
@@ -221,7 +226,7 @@ export function SettingsModal() {
     >
       <div className="settings-modal-layout">
         <aside className="settings-modal-nav" aria-label={t("Settings")}>
-          <nav className="settings-modal-tabs">
+          <nav ref={tabsNavRef} className="settings-modal-tabs">
             {availableTabs.map((tab) => (
               <button
                 key={tab.id}

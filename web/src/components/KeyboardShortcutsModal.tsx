@@ -15,9 +15,11 @@ const WORKSPACE_TABS: readonly { id: PageShortcutTab; label: string }[] = [
 
 const GLOBAL_SHORTCUTS: readonly { label: string; keys: readonly string[] }[] =
   [
+    { label: "Quick jump", keys: ["⌘/Ctrl", "K"] },
     { label: "Open shortcuts", keys: ["?"] },
     { label: "Open Settings", keys: [","] },
     { label: "Toggle notifications", keys: ["Shift", "N"] },
+    { label: "Refresh view", keys: ["R"] },
     { label: "Go to Dashboard", keys: ["G", "D"] },
     { label: "Go to Mine", keys: ["G", "M"] },
     { label: "Go to Trade", keys: ["G", "T"] },

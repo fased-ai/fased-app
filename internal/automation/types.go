@@ -547,6 +547,7 @@ type SweepResult struct {
 type StreamEvent struct {
 	Type         string        `json:"type"`
 	Timestamp    int64         `json:"timestamp"`
+	Source       string        `json:"source,omitempty"`
 	Trigger      *Trigger      `json:"trigger,omitempty"`
 	Notification *Notification `json:"notification,omitempty"`
 	State        *ControlState `json:"state,omitempty"`
