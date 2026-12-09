@@ -2,8 +2,7 @@ import { useAIConnection } from "../ai-connection";
 import { AIModelPicker } from "../pages/AIConnectionPickers";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useUI } from "../ui-preferences";
-import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
-import { ArrowRight, Plus } from "../icons";
+import { Plus } from "../icons";
 import { isProvider } from "../state";
 import { Dialog } from "../components/shared";
 import { useWorkspace } from "../workspace";
@@ -22,8 +21,6 @@ export function WorkspaceDialogs() {
     state,
     core,
     agents,
-    setupOpen,
-    setSetupOpen,
     settingsModalTab,
     openSettingsModal,
     closeSettingsModal,
@@ -110,61 +107,6 @@ export function WorkspaceDialogs() {
         <Suspense fallback={null}>
           <KeyboardShortcutsModal />
         </Suspense>
-      )}
-      {setupOpen && (
-        <Dialog title={uiText("Instance")} onClose={() => setSetupOpen(false)}>
-          <div className="settings-body">
-            <InstanceSummary />
-            <RemoteConnection />
-            <div className="agent-actions">
-              <button
-                className="secondary"
-                onClick={() => {
-                  setSetupOpen(false);
-                  setProvidersOpen(true);
-                }}
-              >
-                {uiText("Providers")}
-              </button>
-              <button
-                className="secondary"
-                onClick={() => {
-                  setSetupOpen(false);
-                  navigate("agents/settings");
-                }}
-              >
-                {uiText("Agents")}
-              </button>
-              <button
-                className="secondary"
-                onClick={() => {
-                  setSetupOpen(false);
-                  navigate("wallets/accounts");
-                }}
-              >
-                {uiText("Wallets")}
-              </button>
-            </div>
-            {core.error && (
-              <p className="wt-notice-err" role="alert">
-                {core.error}
-              </p>
-            )}
-            <button
-              className="primary"
-              disabled={core.saving}
-              onClick={async () => {
-                if (await core.updateSetup({ complete: true, step: 3 })) {
-                  setSetupOpen(false);
-                  navigate("chat");
-                }
-              }}
-            >
-              {uiText("Open Chat ")}
-              <ArrowRight size={14} />
-            </button>
-          </div>
-        </Dialog>
       )}
       {profileOpen && (
         <Dialog

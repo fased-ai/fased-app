@@ -11,7 +11,6 @@ import type {
   ModelManifestStatus,
 } from "../agents/agents-v2-types";
 import {
-  ArrowRight,
   Bell,
   Bot,
   Check,
@@ -115,13 +114,11 @@ export function SettingsModal() {
   const {
     core,
     agents,
-    state,
     settingsModalTab,
     settingsDataSubTab,
     openSettingsModal,
     closeSettingsModal,
     navigate,
-    setSetupOpen,
     setShortcutsOpen,
   } = useWorkspace();
   const { setAgentSettingsDrafts } = useWorkspaceDrafts();
@@ -508,21 +505,6 @@ export function SettingsModal() {
                 <div className="settings-modal-card">
                   <InstanceSummary />
                   <RemoteConnection />
-                  <div className="agent-actions">
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => {
-                        closeSettingsModal();
-                        setSetupOpen(true);
-                      }}
-                    >
-                      <span>
-                        {core.mode === "ready" ? t("Setup") : t("Review setup")}
-                      </span>
-                      <ArrowRight size={14} />
-                    </button>
-                  </div>
                 </div>
                 <RemoteDevices />
               </>
@@ -557,16 +539,6 @@ export function SettingsModal() {
                     onClose={() => setConnectAgentOpen(false)}
                   />
                 )}
-                <div className="settings-modal-card">
-                  <dl className="settings-detail-kv">
-                    <div>
-                      <dt>{t("Saved deployment preference")}</dt>
-                      <dd data-testid="saved-deployment-preference">
-                        {state.setup.host === "vps" ? t("Remote") : t("Local")}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
 
                 <div className="settings-modal-card">
                   <div className="settings-modal-row">

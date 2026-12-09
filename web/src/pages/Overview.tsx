@@ -153,8 +153,7 @@ function formatAge(tsSeconds: number): string {
 
 export function Overview() {
   const { t } = useUI();
-  const { core, streamClient, navigate, openSettingsModal, setSetupOpen } =
-    useWorkspace();
+  const { core, streamClient, navigate, openSettingsModal } = useWorkspace();
   const isReady = core.mode === "ready";
 
   const [loadError, setLoadError] = useState("");
@@ -444,9 +443,9 @@ export function Overview() {
             <button
               type="button"
               className="wt-btn-rose-sm"
-              onClick={() => setSetupOpen(true)}
+              onClick={() => openSettingsModal("instance")}
             >
-              {t("Setup")}
+              {t("Connection")}
             </button>
           </section>
         </div>

@@ -338,20 +338,31 @@ test("expired owner access returns to sign-in without replay or stale-session re
     setupDelivered = true;
   });
   try {
-    await page.goto(url + "/#settings/connection");
-    await page
-      .getByRole("dialog", { name: /Settings/ })
-      .getByRole("button", { name: "Setup", exact: true })
-      .click();
-    await page
-      .getByRole("dialog", { name: "Instance", exact: true })
-      .getByRole("button", { name: "Open Chat", exact: true })
-      .click();
+    await page.evaluate(async () => {
+      const authHeaders: Record<string, string> = {
+        Authorization:
+          "Bearer " + sessionStorage.getItem("fased.core.session.v1"),
+      };
+      const auth = await (
+        await fetch("/api/v1/auth/state", { headers: authHeaders })
+      ).json();
+      const setup = await (
+        await fetch("/api/v1/setup", { headers: authHeaders })
+      ).json();
+      void fetch("/api/v1/setup", {
+        method: "PUT",
+        headers: {
+          ...authHeaders,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": auth.csrfToken,
+        },
+        body: JSON.stringify({
+          ...setup,
+          settings: { ...setup.settings, complete: true, step: 3 },
+        }),
+      }).catch(() => {});
+    });
     await expect.poll(() => setupHeld).toBe(true);
-    await page.keyboard.press("Escape");
-    await expect(
-      page.getByRole("dialog", { name: "Instance", exact: true }),
-    ).toHaveCount(0);
     await exec(binary, ["setup", "--data-dir", dir, "--host", "vps"]);
     const current = await page.request.get(setupURL, {
       headers: await headers(),
@@ -390,8 +401,9 @@ test("expired owner access returns to sign-in without replay or stale-session re
     await expect(signIn).toBeEnabled();
     await enter();
     await page.goto(url + "/#settings/system");
-    await expect(page.getByTestId("saved-deployment-preference")).toHaveText(
-      "Remote",
+    await expect(page.getByText("MCP endpoint", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("saved-deployment-preference")).toHaveCount(
+      0,
     );
     releaseOldRead();
     releaseSetup();
@@ -404,9 +416,7 @@ test("expired owner access returns to sign-in without replay or stale-session re
     );
     await expect(signOut).toBeEnabled();
     await expect(password).toHaveCount(0);
-    await expect(page.getByTestId("saved-deployment-preference")).toHaveText(
-      "Remote",
-    );
+    await expect(page.getByText("MCP endpoint", { exact: true })).toBeVisible();
     const after = await page.request.get(setupURL, {
       headers: await headers(),
     });
@@ -537,28 +547,76 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
   } else {
     await page.locator('footer [data-status-id="core"]').click();
   }
-  await page
-    .getByRole("dialog", { name: /Settings \/ Connection/ })
-    .getByRole("button", { name: "Setup", exact: true })
-    .click();
-  const setupDialog = page.getByRole("dialog", {
-    name: "Instance",
-    exact: true,
+  const connDialog = page.getByRole("dialog", {
+    name: /Settings \/ Connection/,
   });
-  await expect(setupDialog.getByText("Local", { exact: true })).toBeVisible();
-  const saveSetup = setupDialog.getByRole("button", { name: /Open chat/i });
-  // Preserve the existing stale-review contract through the compact setup UI.
+  await expect(connDialog.getByText("Local", { exact: true })).toBeVisible();
+  await expect(
+    connDialog.getByRole("button", { name: "Setup", exact: true }),
+  ).toHaveCount(0);
+  // Preserve the stale-revision optimistic-concurrency contract on /api/v1/setup.
+  const staleSnapshot = await page.evaluate(async () => {
+    const authHeaders = {
+      Authorization:
+        "Bearer " + sessionStorage.getItem("fased.core.session.v1"),
+    };
+    const auth = await (
+      await fetch("/api/v1/auth/state", { headers: authHeaders })
+    ).json();
+    const setup = await (
+      await fetch("/api/v1/setup", { headers: authHeaders })
+    ).json();
+    return { csrfToken: auth.csrfToken as string, setup };
+  });
   await exec(binary, ["setup", "--data-dir", dir, "--provider", "anthropic"]);
-  await saveSetup.click();
-  await expect(setupDialog.getByRole("alert")).toHaveText(
-    /settings changed in another client/,
-  );
+  const staleWrite = await page.evaluate(async (snap) => {
+    const response = await fetch("/api/v1/setup", {
+      method: "PUT",
+      headers: {
+        Authorization:
+          "Bearer " + sessionStorage.getItem("fased.core.session.v1"),
+        "Content-Type": "application/json",
+        "X-CSRF-Token": snap.csrfToken,
+      },
+      body: JSON.stringify({
+        ...snap.setup,
+        settings: { ...snap.setup.settings, complete: true, step: 3 },
+      }),
+    });
+    return { status: response.status, body: await response.text() };
+  }, staleSnapshot);
+  expect(staleWrite.status).toBe(409);
+  expect(staleWrite.body).toMatch(/settings changed in another client/i);
   expect(
     JSON.parse((await exec(binary, ["setup", "--data-dir", dir])).stdout)
       .settings.complete,
   ).toBe(false);
-  await saveSetup.click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const freshWrite = await page.evaluate(async () => {
+    const authHeaders = {
+      Authorization:
+        "Bearer " + sessionStorage.getItem("fased.core.session.v1"),
+    };
+    const auth = await (
+      await fetch("/api/v1/auth/state", { headers: authHeaders })
+    ).json();
+    const setup = await (
+      await fetch("/api/v1/setup", { headers: authHeaders })
+    ).json();
+    const response = await fetch("/api/v1/setup", {
+      method: "PUT",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": auth.csrfToken,
+      },
+      body: JSON.stringify({
+        ...setup,
+        settings: { ...setup.settings, complete: true, step: 3 },
+      }),
+    });
+    return response.status;
+  });
+  expect(freshWrite).toBe(200);
   const saved = JSON.parse(
     (await exec(binary, ["setup", "--data-dir", dir])).stdout,
   ).settings;
@@ -569,9 +627,8 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     provider: "anthropic",
   });
   await page.goto(url + "/#settings/system");
-  await expect(page.getByTestId("saved-deployment-preference")).toHaveText(
-    "Remote",
-  );
+  await expect(page.getByText("MCP endpoint", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("saved-deployment-preference")).toHaveCount(0);
   if (!isMobile) {
     await expect(
       page.locator('footer [data-status-id="core"]'),
@@ -720,23 +777,13 @@ test("installation connection rejects Remote tunnels without changing Local data
     return (await fetch("/api/v1/setup", { headers })).json();
   });
   await page.goto(url + "/#settings/connection");
-  await page
-    .getByRole("dialog", { name: /Settings/ })
-    .getByRole("button", { name: "Setup", exact: true })
-    .click();
-  const dialog = page.getByRole("dialog", { name: "Instance", exact: true });
-  await expect(dialog.getByText("Local", { exact: true })).toBeVisible();
-  await expect(dialog.getByLabel("Wallet preference")).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Open Chat", exact: true }).click();
-  await expect(page).toHaveURL(/#chat$/);
-  if (!isMobile) {
-    await expect(
-      page
-        .getByRole("navigation", { name: "Main navigation", exact: true })
-        .getByRole("link", { name: "Chat", exact: true }),
-    ).toBeVisible();
-  }
-  await page.goto(url + "/#settings/connection");
+  const connectionDialog = page.getByRole("dialog", { name: /Settings/ });
+  await expect(
+    connectionDialog.getByText("Local", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    connectionDialog.getByRole("button", { name: "Setup", exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Connect to Remote", { exact: true }),
   ).toHaveCount(0);
