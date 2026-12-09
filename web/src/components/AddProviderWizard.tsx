@@ -255,6 +255,14 @@ export function AddProviderWizard({
     }
   }
 
+  async function handleInstallCLI() {
+    await submitAction({
+      action: "cli-install",
+      provider,
+      ...(cliStatus?.binary ? { binary: cliStatus.binary } : {}),
+    });
+  }
+
   const canSubmit = (() => {
     if (busy || !root) return false;
     if (method === "cli") {
@@ -550,6 +558,30 @@ export function AddProviderWizard({
                       </button>
                     </div>
                   )}
+                {cliStatus && !cliStatus.installed && (
+                  <div className="agent-actions">
+                    {cliStatus.canAutoInstall && (
+                      <button
+                        type="button"
+                        className="primary"
+                        data-testid="cli-install-btn"
+                        disabled={busy}
+                        onClick={() => void handleInstallCLI()}
+                      >
+                        {t(busy ? "Installing..." : "Install CLI")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => void submitAction({ action: "cli-probe" })}
+                    >
+                      <RefreshCw size={14} className={busy ? "spin" : ""} />
+                      <span>{t("Check again")}</span>
+                    </button>
+                  </div>
+                )}
                 {cliStatus?.installed && !cliStatus.authenticated && (
                   <div className="agent-actions">
                     {(cliStatus.supportsDevice || provider === "anthropic") && (

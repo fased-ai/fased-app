@@ -1108,3 +1108,120 @@ test("AddProviderWizard sends remote:true and accentColor on Remote OAuth sign-i
       accentColor: "#33a9b8",
     });
 });
+
+test("CLI auto-install button posts cli-install and connected CLI account renders MCP Tools badge", async ({
+  page,
+}) => {
+  await page.goto(url + "/#overview");
+  const claim = JSON.parse(
+    await readFile(join(dir, "claim-code.json"), "utf8"),
+  );
+  await openOwnerSetup(page, claim.code);
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page
+    .getByRole("button", { name: "Claim workspace", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", exact: true }),
+  ).toBeVisible();
+  const token = await page.evaluate(() =>
+    sessionStorage.getItem("fased.core.session.v1"),
+  );
+  const baseConnection = await (
+    await page.request.get(url + "/api/v1/ai/connection", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+  ).json();
+
+  let installed = false;
+  let connectedCLI = false;
+  const postedActions: Record<string, unknown>[] = [];
+  const claudeCLI = () => ({
+    provider: "anthropic",
+    binary: "claude",
+    label: "Claude Code",
+    transport: "cli",
+    installed,
+    authenticated: installed,
+    canAutoInstall: !installed,
+    supportsDevice: false,
+    loginCommand: "claude auth login",
+    installHint: "npm install -g @anthropic-ai/claude-code",
+    version: installed ? "2.1.329" : undefined,
+    account: installed ? "owner@example.com" : undefined,
+    models: ["claude-sonnet-4-6"],
+  });
+  const cliAccount = () => ({
+    ...baseConnection,
+    ref: "acct-cli-1",
+    name: "Claude Code",
+    provider: "anthropic",
+    authMethod: "cli",
+    credentialMode: "cli",
+    binary: "claude",
+    cliVersion: "2.1.329",
+    mcpBridgeEnabled: true,
+    osVaultAvailable: true,
+    osProtected: true,
+    locked: false,
+    liveCallsEnabled: true,
+    model: "claude-sonnet-4-6",
+    catalog: {
+      ...baseConnection.catalog,
+      state: "ready",
+      models: [
+        {
+          id: "claude-sonnet-4-6",
+          name: "Claude Sonnet 4.6",
+          provider: "anthropic",
+          method: "cli",
+          connectionRef: "acct-cli-1",
+          recommended: true,
+          selectable: true,
+          availability: "ready",
+        },
+      ],
+    },
+  });
+  const rootPayload = () => ({
+    ...baseConnection,
+    ...(connectedCLI ? cliAccount() : {}),
+    osVaultAvailable: true,
+    liveCallsEnabled: true,
+    hostClis: [claudeCLI()],
+    connections: connectedCLI ? [cliAccount()] : [],
+  });
+
+  await page.route("**/api/v1/ai/connection", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({ json: rootPayload() });
+      return;
+    }
+    const body = route.request().postDataJSON() as Record<string, any>;
+    postedActions.push(body);
+    if (body.action === "cli-install") {
+      installed = true;
+    } else if (body.action === "cli-connect") {
+      connectedCLI = true;
+    }
+    await route.fulfill({ json: rootPayload() });
+  });
+
+  await openProviders(page);
+  const editor = page.getByRole("region", { name: "Providers", exact: true });
+  await editor
+    .locator('[data-provider="anthropic"] > .provider-brand-button')
+    .click();
+  await editor.getByRole("button", { name: "CLI", exact: true }).click();
+  const installBtn = editor.getByTestId("cli-install-btn");
+  await expect(installBtn).toBeVisible();
+  await installBtn.click();
+  await expect
+    .poll(() => postedActions.some((a) => a.action === "cli-install"))
+    .toBe(true);
+  await expect(editor.getByTestId("cli-install-btn")).toHaveCount(0);
+  await editor
+    .getByRole("button", { name: "Connect CLI", exact: true })
+    .click();
+  await expect(editor.getByTestId("cli-mcp-badge")).toContainText("MCP Tools");
+});

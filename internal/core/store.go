@@ -57,6 +57,8 @@ type Store struct {
 	chatEpoch                     atomic.Uint64
 	progressMu                    sync.Mutex
 	aiProgress                    map[string]string
+	cliMCPMu                      sync.Mutex
+	cliMCPBridge                  *cliMCPBridgeServer
 	newsMu                        sync.Mutex
 	provider                      providerState
 	taskSecrets                   providersecrets.Source
@@ -296,6 +298,7 @@ func (s *Store) Close() error {
 	s.invalidateAllCachedSessions("")
 	s.lockAIConnection()
 	evictCodexAppServerSessions()
+	s.closeCLIMCPBridge()
 	s.agentV2Mu.Lock()
 	v2 := s.agentV2
 	s.agentV2 = nil

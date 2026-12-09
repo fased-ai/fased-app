@@ -28,6 +28,7 @@ var mcpReadTools = map[string]bool{
 	"get_swap_quote":               true,
 	"list_tasks":                   true,
 	"tasks_list":                   true,
+	"tasks_runs":                   true,
 	"tasks_libraries":              true,
 	"tasks_reflections":            true,
 	"tasks_lessons":                true,
@@ -79,6 +80,8 @@ var mcpReadTools = map[string]bool{
 var mcpDraftTools = map[string]bool{
 	"draft_task":           true,
 	"draft_task_v2":        true,
+	"draft_task_control":   true,
+	"draft_kill_switch":    true,
 	"draft_swap":           true,
 	"draft_strategy":       true,
 	"draft_lab_script":     true,

@@ -631,10 +631,32 @@ func (s *Store) runAgentV2LoopWithHandoff(ctx context.Context, threadID, latestQ
 			return nil, false, err
 		}
 
+		preInsertedCLI := target.AuthMethod == "cli" && len(specs) > 0
+		var preInsertedMsg AgentV2Message
+		if preInsertedCLI {
+			preInsertedMsg, err = s.AppendMessage(ctx, AgentV2Message{
+				ID:       assistantMsgID,
+				ThreadID: threadID,
+				Role:     "assistant",
+				Content:  "",
+				Status:   "streaming",
+				Model:    target.Model,
+				Provider: target.Provider,
+			})
+			if err != nil {
+				return nil, false, err
+			}
+		}
+
+		cliAwaitingApproval := false
 		turn, streamErr := streamProviderV2(ctx, s, target, providerV2Prompt{
 			Instructions: instructions,
 			Messages:     windowMsgs,
 			Tools:        specs,
+			ThreadID:     threadID,
+			ProfileID:    detail.Thread.ProfileID,
+			MessageID:    assistantMsgID,
+			TurnTainted:  turnTainted,
 		}, providerStreamCallbacks{
 			onTextDelta: func(delta string) {
 				emitEvent(emit, AgentStreamEvent{
@@ -652,41 +674,115 @@ func (s *Store) runAgentV2LoopWithHandoff(ctx context.Context, threadID, latestQ
 					Delta:     delta,
 				})
 			},
+			onToolCall: func(tc *AgentToolCall) {
+				emitEvent(emit, AgentStreamEvent{
+					Type:      "tool_call",
+					ThreadID:  threadID,
+					MessageID: assistantMsgID,
+					ToolCall:  tc,
+				})
+			},
+			onToolResult: func(tc *AgentToolCall) {
+				emitEvent(emit, AgentStreamEvent{
+					Type:      "tool_result",
+					ThreadID:  threadID,
+					MessageID: assistantMsgID,
+					ToolCall:  tc,
+				})
+			},
+			onApproval: func(ap *AgentApproval) {
+				cliAwaitingApproval = true
+				emitEvent(emit, AgentStreamEvent{
+					Type:      "approval_required",
+					ThreadID:  threadID,
+					MessageID: assistantMsgID,
+					Approval:  ap,
+				})
+			},
+			onTainted: func(_ string) {
+				turnTainted = true
+			},
 		})
 		if streamErr != nil {
 			errCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			_, _ = s.AppendMessage(errCtx, AgentV2Message{
-				ID:        assistantMsgID,
-				ThreadID:  threadID,
-				Role:      "assistant",
-				Content:   turn.Text,
-				Reasoning: turn.Reasoning,
-				Status:    "error",
-				Model:     target.Model,
-				Provider:  target.Provider,
-				ErrorText: streamErr.Error(),
-			})
+			if preInsertedCLI {
+				preInsertedMsg.Content = turn.Text
+				preInsertedMsg.Reasoning = turn.Reasoning
+				preInsertedMsg.Status = "error"
+				preInsertedMsg.ErrorText = streamErr.Error()
+				preInsertedMsg.InputTokens = turn.InputTokens
+				preInsertedMsg.OutputTokens = turn.OutputTokens
+				preInsertedMsg.CachedTokens = turn.CachedTokens
+				_ = s.UpdateMessage(errCtx, preInsertedMsg)
+			} else {
+				_, _ = s.AppendMessage(errCtx, AgentV2Message{
+					ID:        assistantMsgID,
+					ThreadID:  threadID,
+					Role:      "assistant",
+					Content:   turn.Text,
+					Reasoning: turn.Reasoning,
+					Status:    "error",
+					Model:     target.Model,
+					Provider:  target.Provider,
+					ErrorText: streamErr.Error(),
+				})
+			}
 			return nil, false, streamErr
 		}
 
-		assistantMsg, err := s.AppendMessage(ctx, AgentV2Message{
-			ID:           assistantMsgID,
-			ThreadID:     threadID,
-			Role:         "assistant",
-			Content:      turn.Text,
-			Reasoning:    turn.Reasoning,
-			Status:       "completed",
-			Model:        target.Model,
-			Provider:     target.Provider,
-			InputTokens:  turn.InputTokens,
-			OutputTokens: turn.OutputTokens,
-			CachedTokens: turn.CachedTokens,
-		})
-		if err != nil {
-			return nil, false, err
+		finalStatus := "completed"
+		if (turn.AwaitingApproval || cliAwaitingApproval) && len(turn.ToolCalls) == 0 {
+			finalStatus = "awaiting_approval"
+		}
+		var assistantMsg AgentV2Message
+		if preInsertedCLI {
+			preInsertedMsg.Content = turn.Text
+			preInsertedMsg.Reasoning = turn.Reasoning
+			preInsertedMsg.Status = finalStatus
+			preInsertedMsg.InputTokens = turn.InputTokens
+			preInsertedMsg.OutputTokens = turn.OutputTokens
+			preInsertedMsg.CachedTokens = turn.CachedTokens
+			if err := s.UpdateMessage(ctx, preInsertedMsg); err != nil {
+				return nil, false, err
+			}
+			assistantMsg = preInsertedMsg
+		} else {
+			assistantMsg, err = s.AppendMessage(ctx, AgentV2Message{
+				ID:           assistantMsgID,
+				ThreadID:     threadID,
+				Role:         "assistant",
+				Content:      turn.Text,
+				Reasoning:    turn.Reasoning,
+				Status:       finalStatus,
+				Model:        target.Model,
+				Provider:     target.Provider,
+				InputTokens:  turn.InputTokens,
+				OutputTokens: turn.OutputTokens,
+				CachedTokens: turn.CachedTokens,
+			})
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if len(turn.CLIToolCalls) > 0 {
+			assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, turn.CLIToolCalls...)
+		}
+		if len(turn.CLIApprovals) > 0 {
+			assistantMsg.Approvals = append(assistantMsg.Approvals, turn.CLIApprovals...)
 		}
 		lastAssistant = &assistantMsg
+
+		if finalStatus == "awaiting_approval" {
+			emitEvent(emit, AgentStreamEvent{
+				Type:             "message_done",
+				ThreadID:         threadID,
+				MessageID:        assistantMsg.ID,
+				Message:          &assistantMsg,
+				AwaitingApproval: true,
+			})
+			return &assistantMsg, true, nil
+		}
 
 		if len(turn.ToolCalls) == 0 {
 			emitEvent(emit, AgentStreamEvent{

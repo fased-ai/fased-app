@@ -1215,6 +1215,57 @@ func agentV2ToolRegistry() []agentToolEntry {
 			preview: previewDraftTradeOrder,
 			execute: executeDraftTradeOrder,
 		},
+		{
+			spec: AgentToolSpec{
+				Name:        "tasks_runs",
+				Tier:        toolTierRead,
+				Description: "Inspect recent execution runs, status, and actions taken for a Universal Task.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"taskId": map[string]any{"type": "string", "description": "Universal Task ID."},
+						"limit":  map[string]any{"type": "integer", "description": "Max recent runs to return (1-50)."},
+					},
+					"required": []string{"taskId"},
+				},
+			},
+			execute: toolTasksRuns,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "draft_task_control",
+				Tier:        toolTierAction,
+				Description: "Propose activating, pausing, stopping, or running a Universal Task immediately. Requires owner approval.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"taskId": map[string]any{"type": "string", "description": "Universal Task ID."},
+						"action": map[string]any{"type": "string", "description": "activate, pause, stop, or run_now."},
+						"reason": map[string]any{"type": "string", "description": "Optional reason."},
+					},
+					"required": []string{"taskId", "action"},
+				},
+			},
+			preview: previewDraftTaskControl,
+			execute: executeDraftTaskControl,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "draft_kill_switch",
+				Tier:        toolTierAction,
+				Description: "Propose engaging or clearing the global Trade and Task emergency stop switch. Requires owner approval.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"engaged": map[string]any{"type": "boolean", "description": "true to halt trading/tasks, false to clear."},
+						"reason":  map[string]any{"type": "string", "description": "Optional reason."},
+					},
+					"required": []string{"engaged"},
+				},
+			},
+			preview: previewDraftKillSwitch,
+			execute: executeDraftKillSwitch,
+		},
 	}
 	return append(entries, wenMiningAgentToolEntries()...)
 }

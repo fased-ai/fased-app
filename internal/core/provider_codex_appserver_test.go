@@ -442,8 +442,12 @@ func TestCodexAppServerPersistentPoolAndFallback(t *testing.T) {
 	capturedArgsMu.Lock()
 	gotArgs := append([]string(nil), capturedArgs...)
 	capturedArgsMu.Unlock()
-	if !slices.Equal(gotArgs, []string{"app-server", "--stdio", "-c", "model_reasoning_effort=high"}) {
-		t.Fatalf("unexpected app-server launch args: %v", gotArgs)
+	if len(gotArgs) < 4 || !slices.Equal(gotArgs[:4], []string{"app-server", "--stdio", "-c", "model_reasoning_effort=high"}) {
+		t.Fatalf("unexpected app-server launch args prefix: %v", gotArgs)
+	}
+	joinedArgs := strings.Join(gotArgs, " ")
+	if !strings.Contains(joinedArgs, "mcp_servers.fased.url=") || !strings.Contains(joinedArgs, "mcp_servers.fased.bearer_token_env_var=") || !strings.Contains(joinedArgs, "mcp_servers.fased.enabled=true") {
+		t.Fatalf("expected Codex app-server launch args to include fased MCP config: %v", gotArgs)
 	}
 
 	// Turn 2 reuses the SAME warm session without respawning app-server.

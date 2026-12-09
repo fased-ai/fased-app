@@ -373,29 +373,36 @@ export function AIConnectionSettings({
       const cliCommand =
         action === "cli-probe"
           ? { action: "cli-probe" }
-          : action === "cli-auth-start"
+          : action === "cli-install"
             ? {
-                action: "cli-auth-start",
+                action: "cli-install",
                 provider: cliAuth?.provider || provider,
                 ...(selectedBinary ? { binary: selectedBinary } : {}),
                 ...(view.ref ? { ref: view.ref } : {}),
               }
-            : action === "cli-auth-cancel"
-              ? { action: "cli-auth-cancel", signInId: cliAuth?.id }
-              : {
-                  action: "cli-connect",
+            : action === "cli-auth-start"
+              ? {
+                  action: "cli-auth-start",
                   provider: cliAuth?.provider || provider,
                   ...(selectedBinary ? { binary: selectedBinary } : {}),
                   ...(view.ref ? { ref: view.ref } : {}),
-                  ...(cliName.trim() ? { name: cliName.trim() } : {}),
-                  ...(cliBinaryPath.trim()
-                    ? { binaryPath: cliBinaryPath.trim() }
-                    : {}),
-                  ...(cliConfigDir.trim()
-                    ? { configDir: cliConfigDir.trim() }
-                    : {}),
-                  ...(needsPassphrase ? { passphrase: secret } : {}),
-                };
+                }
+              : action === "cli-auth-cancel"
+                ? { action: "cli-auth-cancel", signInId: cliAuth?.id }
+                : {
+                    action: "cli-connect",
+                    provider: cliAuth?.provider || provider,
+                    ...(selectedBinary ? { binary: selectedBinary } : {}),
+                    ...(view.ref ? { ref: view.ref } : {}),
+                    ...(cliName.trim() ? { name: cliName.trim() } : {}),
+                    ...(cliBinaryPath.trim()
+                      ? { binaryPath: cliBinaryPath.trim() }
+                      : {}),
+                    ...(cliConfigDir.trim()
+                      ? { configDir: cliConfigDir.trim() }
+                      : {}),
+                    ...(needsPassphrase ? { passphrase: secret } : {}),
+                  };
       const next = await core.request<Connection>(
         "ai/connection",
         "POST",
@@ -409,6 +416,7 @@ export function AIConnectionSettings({
         action !== "sign-in-start" &&
         action !== "sign-in-cancel" &&
         action !== "cli-probe" &&
+        action !== "cli-install" &&
         action !== "cli-auth-start" &&
         action !== "cli-auth-cancel"
       ) {
@@ -871,15 +879,28 @@ export function AIConnectionSettings({
           ) : method === "cli" ? (
             <>
               {cliStatus && !cliStatus.installed ? (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={busy}
-                  onClick={() => void change("cli-probe")}
-                >
-                  <RefreshCw size={14} className={busy ? "spin" : ""} />
-                  <span>{uiText("Check again")}</span>
-                </button>
+                <>
+                  {cliStatus.canAutoInstall && (
+                    <button
+                      type="button"
+                      className="primary"
+                      data-testid="cli-install-btn"
+                      disabled={busy}
+                      onClick={() => void change("cli-install")}
+                    >
+                      {uiText(busy ? "Installing..." : "Install CLI")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => void change("cli-probe")}
+                  >
+                    <RefreshCw size={14} className={busy ? "spin" : ""} />
+                    <span>{uiText("Check again")}</span>
+                  </button>
+                </>
               ) : cliStatus && !cliStatus.authenticated ? (
                 <>
                   {(cliStatus.supportsDevice || provider === "anthropic") && (
@@ -1287,6 +1308,15 @@ export function AIConnectionSettings({
             {catalogProvider?.route && (
               <span className="provider-route">
                 {uiText(catalogProvider.route)}
+              </span>
+            )}
+            {view?.ref && view.authMethod === "cli" && (
+              <span
+                className="provider-model-pill"
+                data-testid="cli-mcp-badge"
+                title={uiText("Local data & Tasks")}
+              >
+                {uiText("MCP Tools")}
               </span>
             )}
             <div className="provider-heading-actions">
