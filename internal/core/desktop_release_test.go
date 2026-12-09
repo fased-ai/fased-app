@@ -142,6 +142,16 @@ func TestFetchPublicDesktopReleaseAndFiltering(t *testing.T) {
 	if err != nil || !devView.UpdateAvailable {
 		t.Fatalf("expected dev build to treat 0.1.37 as newer, got view=%+v err=%v", devView, err)
 	}
+
+	stampedSameDev, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, latestURL, downloadBase, "0.1.37-dev+2011276", "linux", "amd64", now)
+	if err != nil || stampedSameDev.UpdateAvailable {
+		t.Fatalf("expected 0.1.37-dev+<sha> to treat 0.1.37 as up-to-date, got view=%+v err=%v", stampedSameDev, err)
+	}
+
+	stampedOlderDev, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, latestURL, downloadBase, "0.1.36-dev+2011276", "linux", "amd64", now)
+	if err != nil || !stampedOlderDev.UpdateAvailable {
+		t.Fatalf("expected 0.1.36-dev+<sha> to treat 0.1.37 as newer, got view=%+v err=%v", stampedOlderDev, err)
+	}
 }
 
 func TestFetchPublicDesktopReleaseRejectsUntrustedRedirectAndOversize(t *testing.T) {

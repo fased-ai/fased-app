@@ -91,6 +91,37 @@ test("build-core builds fased-app with optional release version ldflags and reje
       encoding: "utf8",
     });
     assert.notEqual(badPub.status, 0);
+
+    // Inside a git repository with a semver release tag, un-versioned dev builds
+    // stamp <tag>-dev+<shortSha> without enabling release tags or flags.
+    const gitEnv = {
+      ...env,
+      GIT_AUTHOR_NAME: "Fased Test",
+      GIT_AUTHOR_EMAIL: "test@fased.local",
+      GIT_COMMITTER_NAME: "Fased Test",
+      GIT_COMMITTER_EMAIL: "test@fased.local",
+    };
+    const git = (...args) =>
+      spawnSync("git", args, { cwd: dir, env: gitEnv, encoding: "utf8" });
+    assert.equal(git("init", "-q").status, 0);
+    await writeFile(join(dir, "README.md"), "dev stamp test\n");
+    assert.equal(git("add", "README.md").status, 0);
+    assert.equal(git("commit", "-q", "-m", "init").status, 0);
+    assert.equal(git("tag", "v0.7.6").status, 0);
+    const sha = git("rev-parse", "--short=7", "HEAD").stdout.trim();
+    const devStamped = spawnSync(process.execPath, ["scripts/build-core.mjs"], {
+      cwd: dir,
+      env: gitEnv,
+      encoding: "utf8",
+    });
+    assert.equal(devStamped.status, 0, devStamped.stderr);
+    const devArgs = await readFile(join(dir, "args"), "utf8");
+    assert.ok(
+      devArgs.includes(`internal/core.Version=0.7.6-dev+${sha}`),
+      devArgs,
+    );
+    assert.ok(!devArgs.includes("FasedReleaseBuild=true"));
+    assert.ok(!devArgs.includes("fased_release"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   formatByteSize,
+  isDevBuildVersion,
   readDesktopReleaseCheck,
   readSelfUpdateStatus,
 } from "./desktop-release";
@@ -118,5 +119,13 @@ describe("readSelfUpdateStatus", () => {
         currentVersion: "0.7.1",
       }),
     ).toThrow();
+  });
+
+  it("classifies stamped and fallback development build versions accurately", () => {
+    expect(isDevBuildVersion("0.0.0-core.1")).toBe(true);
+    expect(isDevBuildVersion("0.7.6-dev+2011276")).toBe(true);
+    expect(isDevBuildVersion("v0.7.6-dev+2011276")).toBe(true);
+    expect(isDevBuildVersion("0.7.6")).toBe(false);
+    expect(isDevBuildVersion("0.7.7-rc.1")).toBe(false);
   });
 });

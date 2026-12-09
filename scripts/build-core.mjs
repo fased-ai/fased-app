@@ -15,6 +15,38 @@ if (manifestPubKeyHex && !/^[0-9a-fA-F]{64}$/.test(manifestPubKeyHex)) {
   throw Error("FASED_MANIFEST_PUBKEY_HEX must be 64 hex characters");
 }
 
+function resolveDevVersion() {
+  try {
+    const described = execFileSync(
+      "git",
+      [
+        "describe",
+        "--tags",
+        "--abbrev=7",
+        "--match",
+        "v[0-9]*.[0-9]*.[0-9]*",
+        "HEAD",
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    ).trim();
+    const tagMatch = /^v([0-9]+\.[0-9]+\.[0-9]+)(?:$|-)/.exec(described);
+    if (!tagMatch) return "";
+    const sha = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!/^[0-9a-f]{7,12}$/i.test(sha)) return "";
+    const candidate = `${tagMatch[1]}-dev+${sha.toLowerCase()}`;
+    return /^[0-9]+\.[0-9]+\.[0-9]+-dev\+[0-9a-f]{7,12}$/.test(candidate)
+      ? candidate
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+const devVersion = version ? "" : resolveDevVersion();
+
 await mkdir(".evidence/bin", { recursive: true });
 const flags = [
   "-s",
@@ -29,7 +61,9 @@ const flags = [
         `-X github.com/fased-ai/fased-app/internal/core.Version=${version}`,
         `-X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true`,
       ]
-    : []),
+    : devVersion
+      ? [`-X github.com/fased-ai/fased-app/internal/core.Version=${devVersion}`]
+      : []),
 ];
 execFileSync(
   "go",

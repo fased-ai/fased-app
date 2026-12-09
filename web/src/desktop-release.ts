@@ -134,6 +134,14 @@ export function readSelfUpdateStatus(value: unknown): SelfUpdateStatusView {
   };
 }
 
+export function isDevBuildVersion(version: string): boolean {
+  const clean = version.trim().replace(/^v/i, "");
+  return (
+    clean.startsWith("0.0.0") ||
+    /^[0-9]+\.[0-9]+\.[0-9]+-dev(?:[.+]|$)/i.test(clean)
+  );
+}
+
 export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes >= 1024 * 1024) {
