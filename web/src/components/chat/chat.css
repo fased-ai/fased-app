@@ -207,7 +207,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--wt-coral);
+  background: var(--shell-accent);
 }
 
 .wt .cht-thread-delete {
@@ -1300,7 +1300,7 @@
 .wt .cht-visual-bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: var(--wt-coral);
+  background: var(--shell-accent);
 }
 
 .wt .cht-visual-table-wrap {
@@ -1350,7 +1350,7 @@
 }
 
 .wt .cht-visual-spark-line {
-  stroke: var(--wt-coral);
+  stroke: var(--shell-accent);
 }
 
 .wt .cht-visual-html {

@@ -1985,7 +1985,7 @@
   display: block;
   min-height: 2px;
   border-radius: 2px;
-  background: var(--wt-coral);
+  background: var(--shell-accent);
 }
 
 .wt-quota-sources {
@@ -2421,7 +2421,7 @@
 
 .wt-wallet-select:focus {
   outline: none;
-  border-color: var(--wt-coral);
+  border-color: var(--shell-accent);
 }
 
 .wt-usage-grid {
@@ -2499,7 +2499,7 @@
 }
 
 .wt-help-popover a {
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
   text-decoration: none;
   font-weight: 500;
 }
@@ -2641,7 +2641,10 @@
   background: var(--wt-muted);
 }
 
-.wt-leg-item.is-center::before,
+.wt-leg-item.is-center::before {
+  background: var(--shell-accent);
+}
+
 .wt-leg-item.is-outflow::before {
   background: var(--wt-coral);
 }
@@ -2773,7 +2776,7 @@
 }
 
 .wt-bubble-node.is-center circle.wt-bubble-disc {
-  fill: var(--wt-coral);
+  fill: var(--shell-accent);
   stroke: var(--wt-ink);
 }
 

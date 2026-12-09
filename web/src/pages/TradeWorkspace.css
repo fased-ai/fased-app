@@ -1297,7 +1297,7 @@
 }
 
 .trade-tabs button.is-selected {
-  border-bottom-color: var(--wt-coral);
+  border-bottom-color: var(--shell-accent);
   color: var(--wt-text);
 }
 
@@ -1622,7 +1622,7 @@
   margin-top: 2px;
   border-top: 1px solid var(--wt-border);
   border-radius: 0;
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
   font-weight: 600;
 }
 
@@ -1715,7 +1715,7 @@
 }
 
 .wt button.trd-row-title:hover {
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
 }
 
 .trd-row-meta {
@@ -1858,7 +1858,7 @@
 .trd-hist-bar {
   flex: 1 1 0;
   min-width: 3px;
-  background: var(--wt-coral);
+  background: var(--shell-accent);
   border-radius: 2px 2px 0 0;
   opacity: 0.78;
 }
@@ -2017,7 +2017,7 @@
 
 .wt button.trd-snippet-chip:hover {
   background: var(--wt-raised-2);
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
 }
 
 .trd-ind-plot-card {
@@ -3213,7 +3213,7 @@
 .trd-replay-scrubber {
   flex: 1 1 auto;
   min-width: 72px;
-  accent-color: var(--wt-coral);
+  accent-color: var(--shell-accent);
   cursor: pointer;
 }
 
@@ -4178,7 +4178,7 @@
 
 .trd-lev-slider {
   width: 100%;
-  accent-color: var(--wt-coral);
+  accent-color: var(--shell-accent);
   cursor: pointer;
 }
 

@@ -27,6 +27,8 @@
   --shell-primary: #f1f5f9;
   --shell-primary-text: #0a0c10;
   --shell-primary-hover: #e2e8f0;
+  --shell-accent: #38bdf8;
+  --shell-accent-text: #38bdf8;
   --shell-shadow: rgba(0, 0, 0, 0.45);
   --wt-ok: #5fcfa6;
   --wt-ok-bg: rgba(47, 184, 140, 0.12);
@@ -40,8 +42,8 @@
   --wt-info: #62c0cc;
   --wt-info-bg: rgba(51, 169, 184, 0.12);
   --wt-info-border: rgba(51, 169, 184, 0.28);
-  --wt-accent-soft: rgba(229, 71, 106, 0.14);
-  --wt-accent-border: rgba(229, 71, 106, 0.34);
+  --wt-accent-soft: rgba(56, 189, 248, 0.14);
+  --wt-accent-border: rgba(56, 189, 248, 0.34);
   --wt-violet-soft: rgba(255, 255, 255, 0.08);
   --wt-violet-border: transparent;
   --wt-btn-hover: #1d222c;
@@ -51,8 +53,8 @@
   --panel: var(--wt-surface);
   --line: var(--wt-border);
   --muted: var(--wt-muted);
-  --lime: var(--wt-coral);
-  --lime-text: var(--wt-coral);
+  --lime: var(--shell-accent);
+  --lime-text: var(--shell-accent-text);
   --radius: 12px;
 }
 * {
@@ -95,7 +97,7 @@ a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--wt-coral);
+  outline: 2px solid var(--shell-accent);
   outline-offset: 2px;
 }
 button {
@@ -598,7 +600,7 @@ button {
   box-shadow: none;
 }
 .choice > svg {
-  color: var(--wt-coral);
+  color: var(--shell-accent-text);
 }
 .choice strong {
   font-size: 13px;

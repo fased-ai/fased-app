@@ -12,13 +12,13 @@
 .wt .dockview-theme-fased {
   width: 100%;
   height: 100%;
-  --dv-paneview-active-outline-color: var(--wt-coral);
+  --dv-paneview-active-outline-color: var(--shell-accent);
   --dv-tabs-and-actions-container-font-size: 11.5px;
   --dv-tabs-and-actions-container-height: 30px;
   --dv-drag-over-background-color: var(--wt-raised-2);
-  --dv-drag-over-border-color: var(--wt-coral);
-  --dv-drag-over-border: 1px solid var(--wt-coral);
-  --dv-edge-dock-indicator-color: var(--wt-coral);
+  --dv-drag-over-border-color: var(--shell-accent);
+  --dv-drag-over-border: 1px solid var(--shell-accent);
+  --dv-edge-dock-indicator-color: var(--shell-accent);
   --dv-edge-drop-strip-size: 6px;
   --dv-icon-hover-background-color: var(--wt-raised-2);
   --dv-floating-box-shadow: var(--shell-shadow);
@@ -28,7 +28,7 @@
   --dv-border-radius: var(--radius-sm);
   --dv-tab-margin: 0;
   --dv-sash-color: var(--wt-border);
-  --dv-active-sash-color: var(--wt-coral);
+  --dv-active-sash-color: var(--shell-accent);
   --dv-active-sash-transition-duration: 0.1s;
   --dv-active-sash-transition-delay: 0.15s;
   --dv-spacing-padding: 4px;
@@ -64,7 +64,7 @@
 
 .wt .dockview-theme-fased .dv-tab.dv-active-tab {
   font-weight: 600;
-  box-shadow: inset 0 -2px 0 var(--wt-coral);
+  box-shadow: inset 0 -2px 0 var(--shell-accent);
 }
 
 .wt .trd-ff-pane-body {

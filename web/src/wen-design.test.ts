@@ -219,6 +219,9 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
   expect(shellCss).toMatch(/--shell-primary:\s*#f1f5f9\s*;/i);
   expect(shellCss).toMatch(/--shell-primary-text:\s*#0a0c10\s*;/i);
   expect(shellCss).toMatch(/--shell-primary:\s*#0f172a\s*;/i);
+  expect(shellCss).toMatch(/--shell-accent:\s*#38bdf8\s*;/i);
+  expect(shellCss).toMatch(/--shell-accent:\s*#0284c7\s*;/i);
+  expect(shellCss).toMatch(/--shell-accent-text:\s*#0369a1\s*;/i);
   expect(shellCss).toMatch(/--mine-primary:\s*#d4365a\s*;/i);
   expect(shellCss).toMatch(/--mine-primary:\s*#c92a4b\s*;/i);
   const mineCssScope = readFileSync(
@@ -227,6 +230,9 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
   );
   expect(mineCssScope).toMatch(
     /\.fased-mine-root[\s\S]*--shell-primary:\s*var\(--mine-primary\)\s*;/,
+  );
+  expect(mineCssScope).toMatch(
+    /\.fased-mine-root[\s\S]*--shell-accent:\s*var\(--wt-coral\)\s*;/,
   );
   expect(shellCss).toMatch(/--wt-cta-bg:\s*none\s*;/);
   expect(shellCss).toMatch(/--wt-cta-shadow:\s*none\s*;/);

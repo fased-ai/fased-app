@@ -30,6 +30,8 @@
   --shell-primary: #f1f5f9;
   --shell-primary-text: #0a0c10;
   --shell-primary-hover: #e2e8f0;
+  --shell-accent: #38bdf8;
+  --shell-accent-text: #38bdf8;
   --mine-primary: #d4365a;
   --mine-primary-text: #ffffff;
   --mine-primary-hover: #c22b4e;
@@ -49,7 +51,7 @@
   --wt-danger-border: transparent;
   --wt-info-bg: color-mix(in srgb, var(--wt-range-e) 14%, transparent);
   --wt-info-border: transparent;
-  --wt-accent-soft: color-mix(in srgb, var(--wt-coral) 14%, transparent);
+  --wt-accent-soft: color-mix(in srgb, var(--shell-accent) 14%, transparent);
   --wt-accent-border: transparent;
   --wt-violet-soft: color-mix(in srgb, var(--wt-text) 8%, transparent);
   --wt-violet-border: transparent;
@@ -101,6 +103,8 @@
   --shell-primary: #0f172a;
   --shell-primary-text: #ffffff;
   --shell-primary-hover: #1e293b;
+  --shell-accent: #0284c7;
+  --shell-accent-text: #0369a1;
   --mine-primary: #c92a4b;
   --mine-primary-text: #ffffff;
   --mine-primary-hover: #b4203f;
@@ -114,7 +118,7 @@
   --wt-danger-border: transparent;
   --wt-info-bg: color-mix(in srgb, var(--wt-range-e) 14%, transparent);
   --wt-info-border: transparent;
-  --wt-accent-soft: color-mix(in srgb, var(--wt-coral) 14%, transparent);
+  --wt-accent-soft: color-mix(in srgb, var(--shell-accent) 14%, transparent);
   --wt-accent-border: transparent;
   --wt-violet-soft: color-mix(in srgb, var(--wt-text) 8%, transparent);
   --wt-violet-border: transparent;
@@ -285,7 +289,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--wt-coral);
+  background: var(--shell-accent);
 }
 .wt button.shell-icon {
   display: inline-flex;
@@ -1138,8 +1142,8 @@
   padding: 0 7px;
   border: 0;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--wt-danger-fill) 14%, transparent);
-  color: var(--wt-danger);
+  background: color-mix(in srgb, var(--shell-accent) 14%, transparent);
+  color: var(--shell-accent-text);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -1147,7 +1151,7 @@
   cursor: pointer;
 }
 .wt button.shell-update-alert:hover {
-  background: color-mix(in srgb, var(--wt-danger-fill) 22%, transparent);
+  background: color-mix(in srgb, var(--shell-accent) 22%, transparent);
 }
 .wt .workspace-shell:has(.fased-mine-root.is-mine-terminal) .shell-footer {
   display: none;

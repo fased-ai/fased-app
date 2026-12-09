@@ -991,7 +991,7 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       /\.wt\s+\.shell-footer\s*\{[^}]*height:\s*30px[^}]*position:\s*sticky[^}]*bottom:\s*0/s,
     );
     expect(shellCss).toMatch(
-      /\.wt\s+button\.shell-update-alert\s*\{[^}]*color:\s*var\(--wt-danger\)/s,
+      /\.wt\s+button\.shell-update-alert\s*\{[^}]*color:\s*var\(--shell-accent-text\)/s,
     );
   });
 
