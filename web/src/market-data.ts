@@ -141,10 +141,16 @@ export type SolanaSwapMarkersResponse = {
   markers: SolanaSwapMarker[];
   count: number;
   costBasisUsd: number;
+  avgEntryUsd?: number;
   totalBought: number;
   totalSold: number;
   netPosition: number;
+  currentPriceUsd?: number;
+  currentValueUsd?: number;
+  unrealizedPnlUsd?: number;
+  unrealizedPnlPct?: number;
   realizedPnlUsd: number;
+  confirmedOnly?: boolean;
 };
 
 export type SolanaOHLCVProviderId =
@@ -2594,5 +2600,22 @@ export async function fetchSeasonality(
     "GET",
     undefined,
     signal,
+  );
+}
+
+export async function deleteCustomMarketFeed(
+  client: MarketRequestClient,
+  venue: string,
+  symbol: string,
+  interval: string,
+): Promise<{ deleted: boolean }> {
+  const qs = new URLSearchParams({
+    venue: venue.trim() || "custom",
+    symbol: symbol.trim(),
+    interval: interval.trim(),
+  });
+  return client.request<{ deleted: boolean }>(
+    `market/custom-feeds?${qs.toString()}`,
+    "DELETE",
   );
 }

@@ -24,6 +24,8 @@ func humanProgramName(progID string) string {
 		return "Jupiter v6"
 	case onchain.JupiterTriggerV1:
 		return "Jupiter Trigger V1"
+	case onchain.JupiterRecurringV1:
+		return "Jupiter Recurring DCA"
 	case onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetQAProgramID:
 		return "WEN Mining"
 	case onchain.FcodStakingDevnetProgramID:
@@ -173,6 +175,8 @@ func buildReviewSimPreview(
 		}
 	case "jupiter.triggerV1":
 		summary = fmt.Sprintf("On-chain Jupiter Trigger V1 order (%s %s)", amountHuman, firstStr(symbol, "TOKEN"))
+	case "jupiter.recurringV1":
+		summary = fmt.Sprintf("On-chain Jupiter Recurring DCA order (%s %s)", amountHuman, firstStr(symbol, "TOKEN"))
 	case DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
 		sym := firstStr(symbol, shortMintLabel(mintAddr))
 		if amountHuman != "" && amountHuman != "0" {

@@ -24,6 +24,7 @@ import type {
   VenueOpenOrder,
   VenuePosition,
   WalletBalanceResult,
+  WalletSolanaPnLResponse,
 } from "../../wallets";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import { TokenAvatar } from "../wallets/TokenAvatar";
@@ -50,6 +51,7 @@ export function PositionsWidget({
   bots = [],
   solanaTriggers = [],
   solanaBalance = null,
+  solanaPnL = null,
   selectedVenueAccount = null,
   venuePositions = [],
   venueOrders = [],
@@ -74,6 +76,8 @@ export function PositionsWidget({
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
+  onQuickSellSolanaToken,
+  onSelectSolanaChartToken,
   onClosePaperPosition,
   onReversePaperPosition,
   onCloseVenuePosition,
@@ -90,6 +94,7 @@ export function PositionsWidget({
   bots?: TradeBot[];
   solanaTriggers?: SolanaTrigger[];
   solanaBalance?: WalletBalanceResult | null;
+  solanaPnL?: WalletSolanaPnLResponse | null;
   selectedVenueAccount?: VenueAccountPublic | null;
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
@@ -121,6 +126,8 @@ export function PositionsWidget({
   onToggleSolanaTrigger?: (id: string, nextStatus: "active" | "paused") => void;
   onCancelSolanaTrigger?: (id: string) => void;
   onDeleteSolanaTrigger?: (id: string) => void;
+  onQuickSellSolanaToken?: (mint: string, pct: number) => void;
+  onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onClosePaperPosition?: (id: string, quantity?: number) => void;
   onReversePaperPosition?: (id: string) => void;
   onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
@@ -526,46 +533,132 @@ export function PositionsWidget({
 
       {tab === "triggers" && (
         <div className="wt-hairline-table" data-testid="trade-solana-dock">
-          {solanaBalance && (
-            <div className="wt-hairline-row">
-              <div className="wt-tok-left">
-                <TokenAvatar
-                  mint="So11111111111111111111111111111111111111112"
-                  symbol="SOL"
-                  logoUri="/wen/sol-icon.svg"
-                  size={20}
-                />
-                <span className="mono">
-                  {`SOL · ${solanaBalance.sol} SOL${solanaBalance.solValueUsd ? ` (${formatUsdValue(solanaBalance.solValueUsd)})` : ""}`}
-                </span>
+          {solanaBalance &&
+            (() => {
+              const solMint = "So11111111111111111111111111111111111111112";
+              const solPnl = solanaPnL?.byMint?.[solMint];
+              return (
+                <div className="wt-hairline-row">
+                  <div className="wt-tok-left">
+                    <TokenAvatar
+                      mint={solMint}
+                      symbol="SOL"
+                      logoUri="/wen/sol-icon.svg"
+                      size={20}
+                    />
+                    <span className="mono">
+                      {`SOL · ${solanaBalance.sol} SOL${solanaBalance.solValueUsd ? ` (${formatUsdValue(solanaBalance.solValueUsd)})` : ""}`}
+                    </span>
+                  </div>
+                  <div className="trade-desk-actions mono">
+                    {solPnl && solPnl.avgEntryUsd > 0 && (
+                      <span
+                        className="subtle"
+                        data-testid={`sol-pnl-${solMint}`}
+                      >
+                        {`Avg ${formatPrice(solPnl.avgEntryUsd)} · uPnL ${solPnl.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(solPnl.unrealizedPnlUsd).toFixed(2)} (${solPnl.unrealizedPnlPct >= 0 ? "+" : ""}${solPnl.unrealizedPnlPct.toFixed(1)}%)`}
+                      </span>
+                    )}
+                    {solanaBalance.totalUsd ? (
+                      <span className="subtle">
+                        {`${t("Wallet")}: ${formatUsdValue(solanaBalance.totalUsd)}`}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })()}
+          {(solanaBalance?.tokens ?? []).map((tok) => {
+            const pnlRow = solanaPnL?.byMint?.[tok.mint];
+            const sellable = Number(tok.amountHuman || "0") > 0;
+            return (
+              <div
+                className="wt-hairline-row"
+                key={`bal-${tok.mint}`}
+                data-testid={`sol-holding-row-${tok.mint}`}
+              >
+                <div className="wt-tok-left">
+                  <TokenAvatar
+                    mint={tok.mint}
+                    symbol={tok.symbol || tok.mint.slice(0, 4)}
+                    logoUri={tok.logoUri}
+                    size={20}
+                  />
+                  {onSelectSolanaChartToken ? (
+                    <button
+                      type="button"
+                      className="trd-link-btn mono"
+                      onClick={() =>
+                        onSelectSolanaChartToken(tok.mint, tok.symbol)
+                      }
+                    >
+                      {`${tok.symbol || tok.mint.slice(0, 6)} · ${tok.amountHuman}`}
+                    </button>
+                  ) : (
+                    <span className="mono">
+                      {`${tok.symbol || tok.mint.slice(0, 6)} · ${tok.amountHuman}`}
+                    </span>
+                  )}
+                  {tok.valueUsd ? (
+                    <span className="mono subtle">
+                      {formatUsdValue(tok.valueUsd)}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="trade-desk-actions mono">
+                  {pnlRow && pnlRow.avgEntryUsd > 0 ? (
+                    <span
+                      className={
+                        pnlRow.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"
+                      }
+                      data-testid={`sol-pnl-${tok.mint}`}
+                    >
+                      {`Avg ${formatPrice(pnlRow.avgEntryUsd)} · Cost $${(pnlRow.netPosition * pnlRow.costBasisUsd).toFixed(2)} · uPnL ${pnlRow.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(pnlRow.unrealizedPnlUsd).toFixed(2)} (${pnlRow.unrealizedPnlPct >= 0 ? "+" : ""}${pnlRow.unrealizedPnlPct.toFixed(1)}%)`}
+                    </span>
+                  ) : null}
+                  {sellable && onQuickSellSolanaToken && (
+                    <span className="trd-sol-sell-group">
+                      {[25, 50, 100].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid={`sol-holding-sell-${pct}-${tok.mint}`}
+                          disabled={tradeBusy}
+                          onClick={() => onQuickSellSolanaToken(tok.mint, pct)}
+                        >
+                          {`${t("Sell")} ${pct}%`}
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                </div>
               </div>
-              {solanaBalance.totalUsd ? (
-                <span className="mono subtle">
-                  {`${t("Wallet")}: ${formatUsdValue(solanaBalance.totalUsd)}`}
-                </span>
-              ) : null}
-            </div>
-          )}
-          {(solanaBalance?.tokens ?? []).slice(0, 8).map((tok) => (
-            <div className="wt-hairline-row" key={`bal-${tok.mint}`}>
-              <div className="wt-tok-left">
-                <TokenAvatar
-                  mint={tok.mint}
-                  symbol={tok.symbol || tok.mint.slice(0, 4)}
-                  logoUri={tok.logoUri}
-                  size={20}
-                />
-                <span className="mono">
-                  {`${tok.symbol || tok.mint.slice(0, 6)} · ${tok.amountHuman}`}
-                </span>
-              </div>
-              {tok.valueUsd ? (
-                <span className="mono subtle">
-                  {formatUsdValue(tok.valueUsd)}
-                </span>
-              ) : null}
-            </div>
-          ))}
+            );
+          })}
+          {!solanaBalance?.tokens?.length &&
+            (solanaPnL?.holdings ?? [])
+              .filter(
+                (h) => h.mint !== "So11111111111111111111111111111111111111112",
+              )
+              .map((h) => (
+                <div
+                  className="wt-hairline-row"
+                  key={`pnl-${h.mint}`}
+                  data-testid={`sol-pnl-${h.mint}`}
+                >
+                  <span className="mono">
+                    {`${h.symbol || h.mint.slice(0, 6)} · ${h.netPosition.toFixed(4)}`}
+                  </span>
+                  <div className="trade-desk-actions mono">
+                    <span
+                      className={h.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}
+                    >
+                      {`Avg ${formatPrice(h.avgEntryUsd)} · Cost $${(h.netPosition * h.costBasisUsd).toFixed(2)} · uPnL ${h.unrealizedPnlUsd >= 0 ? "+" : "-"}$${Math.abs(h.unrealizedPnlUsd).toFixed(2)} (${h.unrealizedPnlPct >= 0 ? "+" : ""}${h.unrealizedPnlPct.toFixed(1)}%)`}
+                    </span>
+                  </div>
+                </div>
+              ))}
           {solanaTriggers.map((tr) => {
             const isOpen =
               tr.status === "active" ||
@@ -586,7 +679,8 @@ export function PositionsWidget({
               <div className="wt-hairline-row" key={tr.id}>
                 <span className="mono">
                   <span className="trade-source-pill">
-                    {tr.engine === "onchain_jupiter_v1"
+                    {tr.engine === "onchain_jupiter_v1" ||
+                    tr.engine === "onchain_jupiter_recurring"
                       ? t("On-Chain")
                       : t("Local")}
                   </span>{" "}

@@ -9,18 +9,24 @@ import {
   RefreshCw,
   Search,
   Shield,
+  ShieldAlert,
   ShieldCheck,
 } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import {
   BASE58_MINT_RE,
   SOLANA_COMMON_TOKENS,
+  fetchSolanaTokenAudit,
   lookupSolanaTokenMeta,
   searchSolanaTokens,
+  type BatchSwapRequest,
+  type BatchSwapResponse,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
+  type SolanaTokenSecurityAudit,
   type WalletBalanceResult,
+  type WalletPublic,
 } from "../../wallets";
 import { TokenAvatar } from "./TokenAvatar";
 import {
@@ -380,12 +386,15 @@ export function SolanaSwapComposer({
   minReserveLamports,
   initialInputMint,
   initialOutputMint,
+  quickSellPreset,
+  allSolanaWallets,
   busy = false,
   compact = false,
   submitLabel,
   onOutputMintChange,
   onFetchQuote,
   onSubmitSwap,
+  onBatchSwap,
 }: {
   walletId: string;
   cluster?: string;
@@ -393,6 +402,8 @@ export function SolanaSwapComposer({
   minReserveLamports?: string;
   initialInputMint?: string;
   initialOutputMint?: string;
+  quickSellPreset?: { mint: string; pct: number; nonce: number } | null;
+  allSolanaWallets?: WalletPublic[];
   busy?: boolean;
   compact?: boolean;
   submitLabel?: string;
@@ -401,6 +412,7 @@ export function SolanaSwapComposer({
     req: JupiterSwapQuoteRequest,
   ) => Promise<JupiterSwapQuoteResponse | null>;
   onSubmitSwap: (req: JupiterSwapQuoteRequest) => Promise<void> | void;
+  onBatchSwap?: (req: BatchSwapRequest) => Promise<BatchSwapResponse | null>;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -531,13 +543,83 @@ export function SolanaSwapComposer({
   ]);
   const [amount, setAmount] = useState("0.1");
   const [slippageBps, setSlippageBps] = useState(50);
+  const [customSlippagePct, setCustomSlippagePct] = useState("0.5");
+  const [dynamicSlippage, setDynamicSlippage] = useState(false);
   const [mevProtectMode, setMevProtectMode] = useState<
     "standard" | "jito_turbo" | "helius_sender"
   >("standard");
+  const [jitoTipSol, setJitoTipSol] = useState("0.0001");
+  const [priorityFeeSol, setPriorityFeeSol] = useState("0.00005");
+  const [tokenAudit, setTokenAudit] = useState<SolanaTokenSecurityAudit | null>(
+    null,
+  );
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditExpanded, setAuditExpanded] = useState(false);
+  const [fanoutOpen, setFanoutOpen] = useState(false);
+  const [fanoutWalletIds, setFanoutWalletIds] = useState<string[]>([]);
+  const [fanoutBusy, setFanoutBusy] = useState(false);
+  const [fanoutRes, setFanoutRes] = useState<BatchSwapResponse | null>(null);
   const [quote, setQuote] = useState<JupiterSwapQuoteResponse | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState("");
   const quoteSeqRef = useRef(0);
+
+  const mevTipLamports = useMemo(() => {
+    const v = Number(jitoTipSol);
+    if (!Number.isFinite(v) || v <= 0) return undefined;
+    return Math.min(5_000_000, Math.round(v * 1e9));
+  }, [jitoTipSol]);
+
+  const maxPriorityFeeLamportsStr = useMemo(() => {
+    const v = Number(priorityFeeSol);
+    if (!Number.isFinite(v) || v <= 0) return undefined;
+    return String(Math.min(4_950_000, Math.round(v * 1e9)));
+  }, [priorityFeeSol]);
+
+  const loadTokenAudit = useCallback(
+    async (mint: string, fresh = false) => {
+      if (coreMode !== "ready" || !mint) return;
+      setAuditBusy(true);
+      try {
+        const res = await fetchSolanaTokenAudit(
+          { request: coreRequest },
+          mint,
+          walletId,
+          fresh,
+        );
+        setTokenAudit(res);
+      } catch {
+        // non-fatal security banner fallback
+      } finally {
+        setAuditBusy(false);
+      }
+    },
+    [coreMode, coreRequest, walletId],
+  );
+
+  useEffect(() => {
+    if (!receiveToken.mint) return;
+    void loadTokenAudit(receiveToken.mint, false);
+  }, [receiveToken.mint, loadTokenAudit]);
+
+  const eligibleFanoutWallets = useMemo(
+    () =>
+      (allSolanaWallets ?? []).filter(
+        (w) =>
+          w.custody === "native_signer" &&
+          w.role !== "vault" &&
+          w.role !== "watch" &&
+          !w.policy?.archived &&
+          !w.policy?.frozen,
+      ),
+    [allSolanaWallets],
+  );
+
+  useEffect(() => {
+    if (eligibleFanoutWallets.length > 0 && fanoutWalletIds.length === 0) {
+      setFanoutWalletIds(eligibleFanoutWallets.map((w) => w.id));
+    }
+  }, [eligibleFanoutWallets, fanoutWalletIds.length]);
 
   // Keep held balances & prices fresh on selected tokens.
   useEffect(() => {
@@ -558,6 +640,23 @@ export function SolanaSwapComposer({
       setReceiveToken(resolveInitial(initialOutputMint, USDC_MINT));
     }
   }, [initialOutputMint]);
+
+  useEffect(() => {
+    if (!quickSellPreset?.mint) return;
+    const tok = resolveInitial(quickSellPreset.mint, receiveToken.mint);
+    setPayToken(tok);
+    const destMint = quickSellPreset.mint === SOL_MINT ? USDC_MINT : SOL_MINT;
+    setReceiveToken(resolveInitial(destMint, USDC_MINT));
+    const bal = tok.balanceNumeric ?? 0;
+    if (bal > 0) {
+      const avail = tok.mint === SOL_MINT ? Math.max(0, bal - 0.002) : bal;
+      const target =
+        quickSellPreset.pct === 100
+          ? avail
+          : (avail * quickSellPreset.pct) / 100;
+      setAmount(trimDecimalString(target, tok.decimals));
+    }
+  }, [quickSellPreset?.nonce]);
 
   const onFetchQuoteRef = useRef(onFetchQuote);
   onFetchQuoteRef.current = onFetchQuote;
@@ -591,7 +690,10 @@ export function SolanaSwapComposer({
           inputDecimals: payToken.decimals,
           outputDecimals: receiveToken.decimals,
           slippageBps,
+          dynamicSlippage,
           mevProtectMode,
+          mevTipLamports,
+          maxPriorityFeeLamports: maxPriorityFeeLamportsStr,
           prepareReview: false,
         });
         if (seq === quoteSeqRef.current) {
@@ -633,7 +735,10 @@ export function SolanaSwapComposer({
       receiveToken.mint,
       receiveToken.decimals,
       slippageBps,
+      dynamicSlippage,
       mevProtectMode,
+      mevTipLamports,
+      maxPriorityFeeLamportsStr,
     ],
   );
 
@@ -762,6 +867,18 @@ export function SolanaSwapComposer({
         </div>
         <div className="wt-swap-box-foot">
           <div className="wt-preset-chips">
+            {payToken.mint === SOL_MINT &&
+              ["0.1", "0.5", "1", "5"].map((solAmt) => (
+                <button
+                  key={solAmt}
+                  type="button"
+                  data-testid={`sol-quick-buy-${solAmt}`}
+                  className={amount === solAmt ? "is-selected" : undefined}
+                  onClick={() => setAmount(solAmt)}
+                >
+                  {`${solAmt} SOL`}
+                </button>
+              ))}
             {[25, 50, 75, 100].map((pct) => (
               <button
                 key={pct}
@@ -828,13 +945,43 @@ export function SolanaSwapComposer({
               <button
                 key={bps}
                 type="button"
-                className={`trade-mini-btn${slippageBps === bps ? " is-selected" : ""}`}
-                aria-pressed={slippageBps === bps}
-                onClick={() => setSlippageBps(bps)}
+                className={`trade-mini-btn${slippageBps === bps && !dynamicSlippage ? " is-selected" : ""}`}
+                aria-pressed={slippageBps === bps && !dynamicSlippage}
+                onClick={() => {
+                  setSlippageBps(bps);
+                  setCustomSlippagePct(String(bps / 100));
+                  setDynamicSlippage(false);
+                }}
               >
                 {`${bps / 100}%`}
               </button>
             ))}
+            <input
+              aria-label={t("Custom slippage (%)")}
+              data-testid="sol-custom-slippage-input"
+              type="number"
+              min="0.05"
+              max="25"
+              step="0.1"
+              className="trd-mini-num-input mono"
+              value={customSlippagePct}
+              onChange={(e) => {
+                setCustomSlippagePct(e.target.value);
+                const pct = Number(e.target.value);
+                if (Number.isFinite(pct) && pct >= 0.05 && pct <= 25) {
+                  setSlippageBps(Math.round(pct * 100));
+                }
+              }}
+            />
+            <button
+              type="button"
+              data-testid="sol-dynamic-slippage-toggle"
+              className={`trade-mini-btn${dynamicSlippage ? " is-selected" : ""}`}
+              aria-pressed={dynamicSlippage}
+              onClick={() => setDynamicSlippage((v) => !v)}
+            >
+              {t("Dyn")}
+            </button>
             <button
               type="button"
               className="icon-button"
@@ -995,12 +1142,14 @@ export function SolanaSwapComposer({
           {(
             [
               { id: "standard", label: "Standard" },
+              { id: "jito_turbo", label: "Jito" },
               { id: "helius_sender", label: "Helius" },
             ] as const
           ).map((m) => (
             <button
               key={m.id}
               type="button"
+              data-testid={`sol-mev-${m.id}`}
               className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
               aria-pressed={mevProtectMode === m.id}
               onClick={() => setMevProtectMode(m.id)}
@@ -1010,6 +1159,233 @@ export function SolanaSwapComposer({
           ))}
         </div>
       </div>
+
+      <div className="trade-ticket-pair">
+        <label>
+          <span>{t("Jito / MEV tip (SOL)")}</span>
+          <input
+            aria-label={t("Jito / MEV tip (SOL)")}
+            data-testid="sol-jito-tip-input"
+            type="number"
+            min="0"
+            max="0.005"
+            step="0.0001"
+            value={jitoTipSol}
+            onChange={(e) => setJitoTipSol(e.target.value)}
+          />
+        </label>
+        <label>
+          <span>{t("Priority fee (SOL)")}</span>
+          <input
+            aria-label={t("Priority fee (SOL)")}
+            data-testid="sol-priority-fee-input"
+            type="number"
+            min="0"
+            max="0.00495"
+            step="0.00005"
+            value={priorityFeeSol}
+            onChange={(e) => setPriorityFeeSol(e.target.value)}
+          />
+        </label>
+      </div>
+
+      {tokenAudit && (
+        <div className="trd-sol-audit-card" data-testid="sol-token-audit-card">
+          <div className="trd-sol-audit-head">
+            <span className="trd-sol-audit-title">
+              {tokenAudit.riskLevel === "danger" ? (
+                <ShieldAlert size={13} className="wt-neg" aria-hidden="true" />
+              ) : (
+                <ShieldCheck size={13} className="wt-pos" aria-hidden="true" />
+              )}
+              <span>{t("Security Audit")}</span>
+              <span
+                className={`f-pill f-mono ${tokenAudit.riskLevel === "danger" ? "wt-neg" : tokenAudit.riskLevel === "safe" ? "wt-pos" : ""}`}
+              >
+                {`${tokenAudit.riskLevel.toUpperCase()} (${Math.round(tokenAudit.riskScore)})`}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="icon-button"
+              data-testid="sol-audit-refresh-btn"
+              aria-label={t("Refresh audit")}
+              disabled={auditBusy}
+              onClick={() => void loadTokenAudit(receiveToken.mint, true)}
+            >
+              <RefreshCw
+                size={11}
+                className={auditBusy ? "is-spinning" : ""}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+          <div className="trd-sol-audit-grid mono">
+            <span>
+              {`Mint: ${tokenAudit.mintAuthorityDisabled === true ? "Off" : tokenAudit.mintAuthorityDisabled === false ? "Active" : "—"}`}
+            </span>
+            <span>
+              {`Freeze: ${tokenAudit.freezeAuthorityDisabled === true ? "Off" : tokenAudit.freezeAuthorityDisabled === false ? "Active" : "—"}`}
+            </span>
+            {typeof tokenAudit.lpLockedPct === "number" && (
+              <span>{`LP: ${tokenAudit.lpLockedPct.toFixed(1)}%`}</span>
+            )}
+            {typeof tokenAudit.top10HoldersPct === "number" && (
+              <span>{`Top10: ${tokenAudit.top10HoldersPct.toFixed(1)}%`}</span>
+            )}
+            {tokenAudit.isToken2022 && <span>T-2022</span>}
+            {tokenAudit.transferFeeBps ? (
+              <span className="wt-neg">{`Tax: ${(tokenAudit.transferFeeBps / 100).toFixed(2)}%`}</span>
+            ) : null}
+          </div>
+          {tokenAudit.risks.length > 0 && (
+            <button
+              type="button"
+              className="trade-mini-btn"
+              onClick={() => setAuditExpanded((v) => !v)}
+            >
+              {`${auditExpanded ? t("Hide") : t("Risks")} (${tokenAudit.risks.length})`}
+            </button>
+          )}
+          {auditExpanded && tokenAudit.risks.length > 0 && (
+            <ul className="trd-sol-audit-risks">
+              {tokenAudit.risks.map((rk) => (
+                <li
+                  key={rk.name}
+                  className={rk.level === "danger" ? "wt-neg" : ""}
+                >
+                  <strong>{rk.name}</strong>
+                  {rk.description ? ` — ${rk.description}` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {eligibleFanoutWallets.length > 1 && onBatchSwap && (
+        <div className="trd-sol-fanout-box">
+          <button
+            type="button"
+            data-testid="sol-multi-wallet-toggle"
+            className={`trade-mini-btn${fanoutOpen ? " is-selected" : ""}`}
+            aria-expanded={fanoutOpen}
+            onClick={() => {
+              setFanoutOpen((v) => !v);
+              setFanoutRes(null);
+            }}
+          >
+            {`${t("Multi-wallet fan-out")} (${eligibleFanoutWallets.length})`}
+          </button>
+          {fanoutOpen && (
+            <div
+              className="trd-sol-fanout-body"
+              data-testid="sol-multi-wallet-panel"
+            >
+              <div className="trd-sol-fanout-wallets">
+                {eligibleFanoutWallets.map((w) => {
+                  const checked = fanoutWalletIds.includes(w.id);
+                  return (
+                    <label key={w.id} className="wt-checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setFanoutWalletIds((prev) =>
+                            e.target.checked
+                              ? [...prev, w.id]
+                              : prev.filter((id) => id !== w.id),
+                          );
+                        }}
+                      />
+                      <span>{w.name || w.handle}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="trd-sol-fanout-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    fanoutBusy ||
+                    fanoutWalletIds.length === 0 ||
+                    !amount.trim() ||
+                    Number(amount) <= 0
+                  }
+                  onClick={async () => {
+                    setFanoutBusy(true);
+                    try {
+                      const r = await onBatchSwap({
+                        walletIds: fanoutWalletIds,
+                        inputMint: payToken.mint,
+                        outputMint: receiveToken.mint,
+                        amountMode: "fixed",
+                        amountHuman: amount.trim(),
+                        slippageBps,
+                        dynamicSlippage,
+                        mevProtectMode,
+                        mevTipLamports,
+                        maxPriorityFeeLamports: maxPriorityFeeLamportsStr
+                          ? Number(maxPriorityFeeLamportsStr)
+                          : undefined,
+                        dryRun: true,
+                      });
+                      setFanoutRes(r);
+                    } finally {
+                      setFanoutBusy(false);
+                    }
+                  }}
+                >
+                  {t("Preview fan-out")}
+                </button>
+                <button
+                  type="button"
+                  className="wt-btn-rose"
+                  disabled={
+                    fanoutBusy ||
+                    fanoutWalletIds.length === 0 ||
+                    !amount.trim() ||
+                    Number(amount) <= 0
+                  }
+                  onClick={async () => {
+                    setFanoutBusy(true);
+                    try {
+                      const r = await onBatchSwap({
+                        walletIds: fanoutWalletIds,
+                        inputMint: payToken.mint,
+                        outputMint: receiveToken.mint,
+                        amountMode: "fixed",
+                        amountHuman: amount.trim(),
+                        slippageBps,
+                        dynamicSlippage,
+                        mevProtectMode,
+                        mevTipLamports,
+                        maxPriorityFeeLamports: maxPriorityFeeLamportsStr
+                          ? Number(maxPriorityFeeLamportsStr)
+                          : undefined,
+                        dryRun: false,
+                      });
+                      setFanoutRes(r);
+                    } finally {
+                      setFanoutBusy(false);
+                    }
+                  }}
+                >
+                  {t("Execute fan-out")}
+                </button>
+              </div>
+              {fanoutRes && (
+                <div className="mono f-muted" data-testid="sol-fanout-result">
+                  {fanoutRes.dryRun
+                    ? `${t("Quoted")}: ${fanoutRes.quoted} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`
+                    : `${t("Executed")}: ${fanoutRes.executed} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <button
         type="button"
@@ -1030,7 +1406,10 @@ export function SolanaSwapComposer({
             inputDecimals: payToken.decimals,
             outputDecimals: receiveToken.decimals,
             slippageBps,
+            dynamicSlippage,
             mevProtectMode,
+            mevTipLamports,
+            maxPriorityFeeLamports: maxPriorityFeeLamportsStr,
             prepareReview: true,
           })
         }

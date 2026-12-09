@@ -828,6 +828,35 @@ ORDER BY updated_at DESC, symbol ASC, interval ASC
 	return out, rows.Err()
 }
 
+// DeleteCustomFeed deletes an imported OHLCV feed summary and any cached candles for (venue, symbol, interval).
+func (s *Store) DeleteCustomFeed(ctx context.Context, venue, symbol, interval string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.metaDB == nil {
+		return errors.New("marketdata store closed")
+	}
+	v := strings.TrimSpace(venue)
+	if v == "" {
+		v = VenueCustom
+	}
+	sym := strings.TrimSpace(symbol)
+	iv := strings.TrimSpace(interval)
+	if sym == "" || iv == "" {
+		return errors.New("venue, symbol, and interval are required")
+	}
+	res, err := s.metaDB.ExecContext(ctx, `DELETE FROM custom_feeds WHERE venue = ? AND symbol = ? AND interval = ?`, v, sym, iv)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("custom feed not found")
+	}
+	for _, db := range s.partitions {
+		_, _ = db.ExecContext(ctx, `DELETE FROM candles WHERE venue = ? AND symbol = ? AND interval = ?`, v, sym, iv)
+	}
+	return nil
+}
+
 // Close deterministically closes all SQLite partitions and meta.sqlite.
 func (s *Store) Close() error {
 	s.mu.Lock()

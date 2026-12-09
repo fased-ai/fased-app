@@ -103,7 +103,7 @@ const SETTINGS_TABS: {
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "providers", label: "AI Providers", icon: Plug, readyOnly: true },
   { id: "agents", label: "Agents", icon: Bot },
-  { id: "data", label: "Data & Feeds", icon: Database, readyOnly: true },
+  { id: "data", label: "Data & APIs", icon: Database, readyOnly: true },
   { id: "notifications", label: "Notifications", icon: Bell, readyOnly: true },
   { id: "instance", label: "Connection", icon: Server },
   { id: "updates", label: "Updates", icon: RefreshCw },
@@ -117,8 +117,10 @@ export function SettingsModal() {
     agents,
     state,
     settingsModalTab,
+    settingsDataSubTab,
     openSettingsModal,
     closeSettingsModal,
+    navigate,
     setSetupOpen,
     setShortcutsOpen,
   } = useWorkspace();
@@ -488,7 +490,13 @@ export function SettingsModal() {
             )}
 
             {activeTab === "data" && core.mode === "ready" && (
-              <DataPluginsPanel />
+              <DataPluginsPanel
+                initialSubTab={settingsDataSubTab}
+                onOpenWalletsUsage={() => {
+                  closeSettingsModal();
+                  navigate("wallets/usage");
+                }}
+              />
             )}
 
             {activeTab === "instance" && (

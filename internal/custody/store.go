@@ -966,6 +966,44 @@ func (s *Service) loadPersistedTxCache(ownerPubkey, sig string) (OnchainTxRecord
 	return rec, true
 }
 
+// ListCachedWalletHistory returns persisted confirmed/failed on-chain transaction records from SQLite tx_cache without making RPC calls.
+func (s *Service) ListCachedWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
+	if s == nil {
+		return []OnchainTxRecord{}, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	s.mu.Lock()
+	w, err := s.getWalletLocked(ctx, walletID)
+	closed := s.closed
+	db := s.db
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if closed || db == nil || strings.TrimSpace(w.PublicKey) == "" {
+		return []OnchainTxRecord{}, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT record_json FROM tx_cache WHERE owner_pubkey = ? ORDER BY cached_at DESC, rowid DESC LIMIT ?`, strings.TrimSpace(w.PublicKey), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]OnchainTxRecord, 0, 32)
+	for rows.Next() {
+		var raw string
+		if sErr := rows.Scan(&raw); sErr != nil {
+			continue
+		}
+		var rec OnchainTxRecord
+		if uErr := json.Unmarshal([]byte(raw), &rec); uErr == nil && rec.Signature != "" {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
 func (s *Service) savePersistedTxCache(ownerPubkey string, rec OnchainTxRecord) {
 	if s == nil || s.rpcCacheBlocked.Load() || strings.TrimSpace(ownerPubkey) == "" || strings.TrimSpace(rec.Signature) == "" {
 		return

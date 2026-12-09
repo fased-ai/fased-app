@@ -21,12 +21,15 @@ import {
 import {
   BASE58_MINT_RE,
   SOLANA_COMMON_TOKENS,
+  type BatchSwapRequest,
+  type BatchSwapResponse,
   type HyperliquidSubAccountSummary,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
   type VenueAccountPublic,
   type WalletBalanceResult,
+  type WalletPublic,
 } from "../../wallets";
 import type {
   CreateSolanaTriggerRequest,
@@ -99,6 +102,8 @@ export function OrderExecutionWidget({
   onChangeVaultAddress,
   venueAccounts = [],
   solanaBalance = null,
+  allSolanaWallets = [],
+  quickSellPreset = null,
   initialSolanaMint = "",
   prefillPrice = null,
   prefillSide = null,
@@ -111,6 +116,7 @@ export function OrderExecutionWidget({
   onSubmitTrade,
   onQuoteJupiterSwap,
   onExecuteJupiterSwap,
+  onBatchSolanaSwap,
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
   onSubmitHyperliquidBatch,
@@ -138,6 +144,8 @@ export function OrderExecutionWidget({
   onChangeVaultAddress?: (vaultAddr: string) => void;
   venueAccounts?: VenueAccountPublic[];
   solanaBalance?: WalletBalanceResult | null;
+  allSolanaWallets?: WalletPublic[];
+  quickSellPreset?: { mint: string; pct: number; nonce: number } | null;
   initialSolanaMint?: string;
   prefillPrice?: { price: number; side?: TradeSide; nonce: number } | null;
   prefillSide?: { side: TradeSide; nonce: number } | null;
@@ -159,6 +167,9 @@ export function OrderExecutionWidget({
     req: JupiterSwapQuoteRequest,
   ) => Promise<JupiterSwapQuoteResponse | null> | void;
   onExecuteJupiterSwap?: (req: JupiterSwapQuoteRequest) => Promise<void> | void;
+  onBatchSolanaSwap?: (
+    req: BatchSwapRequest,
+  ) => Promise<BatchSwapResponse | null>;
   onCreateSolanaTrigger?: (
     req: CreateSolanaTriggerRequest,
   ) => Promise<void> | void;
@@ -258,6 +269,12 @@ export function OrderExecutionWidget({
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    if (!quickSellPreset?.mint) return;
+    setMode("manual");
+    setSolanaTab("swap");
+  }, [quickSellPreset?.nonce]);
 
   useEffect(() => {
     if (!prefillPrice || !Number.isFinite(prefillPrice.price)) return;
@@ -1176,6 +1193,8 @@ export function OrderExecutionWidget({
                     balance={solanaBalance}
                     initialInputMint={swapInMint}
                     initialOutputMint={swapOutMint}
+                    quickSellPreset={quickSellPreset}
+                    allSolanaWallets={allSolanaWallets}
                     busy={busy || Boolean(trade?.killSwitchActive)}
                     compact
                     onOutputMintChange={onSelectSolanaChartToken}
@@ -1185,6 +1204,7 @@ export function OrderExecutionWidget({
                       return r ?? null;
                     }}
                     onSubmitSwap={(req) => onExecuteJupiterSwap?.(req)}
+                    onBatchSwap={onBatchSolanaSwap}
                   />
                 ) : (
                   <SolanaTriggersComposer

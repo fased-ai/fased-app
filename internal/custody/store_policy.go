@@ -562,7 +562,7 @@ func (s *Service) mainnetCustodyBlocked(w WalletPublic, op string) bool {
 func isOutgoingValueOp(op string) bool {
 	switch op {
 	case "solana.nativeTransfer", "solana.batchNativeTransfer", "solana.splTransferChecked",
-		"jupiter.swap", "jupiter.triggerV1",
+		"jupiter.swap", "jupiter.triggerV1", "jupiter.recurringV1",
 		DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
 		return true
 	default:
@@ -585,7 +585,7 @@ func reviewSOLDebit(rev WalletReview) (uint64, error) {
 			return rev.AmountRaw + rev.EstimatedFeeLamports, nil
 		}
 		return rev.EstimatedFeeLamports, nil
-	case "jupiter.triggerV1", DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
+	case "jupiter.triggerV1", "jupiter.recurringV1", DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
 		if rev.Mint == onchain.SOL && rev.AmountRaw > 0 {
 			if rev.AmountRaw > math.MaxUint64-rev.EstimatedFeeLamports {
 				return 0, errors.New("debit overflows uint64")
@@ -607,7 +607,7 @@ func reviewSPLDebit(rev WalletReview) (mint string, amountRaw uint64) {
 		if rev.Mint != "" && rev.AmountRaw > 0 {
 			return rev.Mint, rev.AmountRaw
 		}
-	case "jupiter.swap", "jupiter.triggerV1", DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
+	case "jupiter.swap", "jupiter.triggerV1", "jupiter.recurringV1", DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
 		if rev.Mint != "" && rev.Mint != onchain.SOL && rev.AmountRaw > 0 {
 			return rev.Mint, rev.AmountRaw
 		}

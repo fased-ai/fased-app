@@ -23,7 +23,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	if op == "" {
 		op = "solana.nativeTransfer"
 	}
-	if op != "solana.nativeTransfer" && op != "solana.batchNativeTransfer" && op != "solana.splTransferChecked" && op != "solana.closeTokenAccount" && op != "solana.batchCloseTokenAccount" && op != "solana.burnAndCloseTokenAccount" && op != "jupiter.swap" && op != "jupiter.triggerV1" && !isSolanaDeFiOp(op) && !isMiningOperation(op) {
+	if op != "solana.nativeTransfer" && op != "solana.batchNativeTransfer" && op != "solana.splTransferChecked" && op != "solana.closeTokenAccount" && op != "solana.batchCloseTokenAccount" && op != "solana.burnAndCloseTokenAccount" && op != "jupiter.swap" && op != "jupiter.triggerV1" && op != "jupiter.recurringV1" && !isSolanaDeFiOp(op) && !isMiningOperation(op) {
 		return WalletReview{}, fmt.Errorf("%w: unsupported prepare operation %q", ErrPolicyDenied, op)
 	}
 
@@ -176,7 +176,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	if !opAllowed && op == "solana.batchNativeTransfer" {
 		opAllowed = slices.Contains(w.Policy.Operations, "solana.nativeTransfer")
 	}
-	if !opAllowed && op == "jupiter.triggerV1" {
+	if !opAllowed && (op == "jupiter.triggerV1" || op == "jupiter.recurringV1") {
 		opAllowed = slices.Contains(w.Policy.Operations, "jupiter.swap")
 	}
 	if !opAllowed && isSolanaDeFiOp(op) && !req.IsBotOrAuto {
@@ -607,21 +607,31 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		symbol = fmt.Sprintf("%d", len(batchBurnLegs))
 		amountHuman = FormatLamportsToSOL(uint64(len(batchBurnLegs)) * 2_039_280)
 
-	case "jupiter.triggerV1":
+	case "jupiter.triggerV1", "jupiter.recurringV1":
 		if req.IsBotOrAuto {
 			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: on-chain Jupiter Trigger V1 orders require manual owner authorization", ErrRoleDenied)
+			return WalletReview{}, fmt.Errorf("%w: on-chain Jupiter orders require manual owner authorization", ErrRoleDenied)
 		}
 		if strings.TrimSpace(req.RawUnsignedTxBase64) == "" {
 			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: rawUnsignedTxBase64 required for jupiter.triggerV1", ErrPolicyDenied)
+			return WalletReview{}, fmt.Errorf("%w: rawUnsignedTxBase64 required for %s", ErrPolicyDenied, op)
 		}
 		_, ownerPK, pkErr := ValidateSolanaPublicAddress(w.PublicKey)
 		if pkErr != nil {
 			s.mu.Unlock()
 			return WalletReview{}, pkErr
 		}
-		trigPkt, vErr := onchain.ExtractAndValidateJupiterTriggerPacket(req.RawUnsignedTxBase64, ownerPK)
+		var (
+			trigPkt onchain.ValidatedSolanaPacket
+			vErr    error
+		)
+		if op == "jupiter.recurringV1" {
+			trigPkt, vErr = onchain.ExtractAndValidateJupiterRecurringPacket(req.RawUnsignedTxBase64, ownerPK)
+			destAddr = onchain.JupiterRecurringV1
+		} else {
+			trigPkt, vErr = onchain.ExtractAndValidateJupiterTriggerPacket(req.RawUnsignedTxBase64, ownerPK)
+			destAddr = onchain.JupiterTriggerV1
+		}
 		if vErr != nil {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, vErr)
@@ -629,7 +639,6 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		extMsgBytes = trigPkt.Message
 		extALTKeys = trigPkt.AddressLookupTables
 		extHasCoSigs = trigPkt.RequiredSignatures > 1
-		destAddr = onchain.JupiterTriggerV1
 		mintAddr = strings.TrimSpace(req.Mint)
 		outputMintAddr = strings.TrimSpace(req.OutputMint)
 		decimals = req.Decimals
@@ -1096,7 +1105,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 
-	needMinReserve := w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || op == "solana.batchNativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0))
+	needMinReserve := w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || op == "solana.batchNativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || ((op == "jupiter.triggerV1" || op == "jupiter.recurringV1") && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0))
 	needPriorityFee := !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil)
 	needBlockhash := op == "solana.nativeTransfer" ||
 		op == "solana.batchNativeTransfer" ||
@@ -1112,8 +1121,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	var altVerifyList []onchain.AddressLookupTable
 	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
 		switch op {
-		case "jupiter.triggerV1", DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
-			if (op == "jupiter.triggerV1" || strings.TrimSpace(req.RawUnsignedTxBase64) != "") && len(extALTKeys) > 0 {
+		case "jupiter.triggerV1", "jupiter.recurringV1", DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
+			if (op == "jupiter.triggerV1" || op == "jupiter.recurringV1" || strings.TrimSpace(req.RawUnsignedTxBase64) != "") && len(extALTKeys) > 0 {
 				altVerifyList = make([]onchain.AddressLookupTable, 0, len(extALTKeys))
 				for _, k := range extALTKeys {
 					altVerifyList = append(altVerifyList, onchain.AddressLookupTable{AccountKey: k})
@@ -1360,7 +1369,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		msgBytes, err = onchain.BuildBatchCloseTokenAccountMessage(feePayerPK, destPK, bhBytes, batchCloseLegs, 0, priorityFeeMicro)
 	case "solana.burnAndCloseTokenAccount":
 		msgBytes, err = onchain.BuildBatchBurnAndCloseTokenAccountMessage(feePayerPK, destPK, bhBytes, batchBurnLegs, 0, priorityFeeMicro)
-	case "jupiter.triggerV1":
+	case "jupiter.triggerV1", "jupiter.recurringV1":
 		msgBytes = extMsgBytes
 	case DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
 		if strings.TrimSpace(req.RawUnsignedTxBase64) != "" {

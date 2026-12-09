@@ -78,19 +78,22 @@ type TokenPrice struct {
 
 // Config configures the Universal Solana Token Engine.
 type Config struct {
-	DataDir       string
-	HTTPTransport http.RoundTripper
-	APIKeyFunc    func() string
-	QuotaCheck    func(source string) error
-	QuotaRecord   func(source, host string, count int)
-	FixtureMode   bool
-	TokensBaseURL string // Optional override for tests
-	PriceBaseURL  string // Optional override for tests
-	KrakenSOLURL  string // Optional override for tests
-	Now           func() time.Time
+	DataDir          string
+	HTTPTransport    http.RoundTripper
+	APIKeyFunc       func() string
+	GoPlusAPIKeyFunc func() string
+	QuotaCheck       func(source string) error
+	QuotaRecord      func(source, host string, count int)
+	FixtureMode      bool
+	TokensBaseURL    string // Optional override for tests
+	PriceBaseURL     string // Optional override for tests
+	KrakenSOLURL     string // Optional override for tests
+	RugCheckBaseURL  string // Optional override for tests
+	GoPlusBaseURL    string // Optional override for tests
+	Now              func() time.Time
 }
 
-// Engine manages 3-layer Solana token metadata, search, pricing, and CSP-safe icon proxying.
+// Engine manages 3-layer Solana token metadata, search, pricing, CSP-safe icon proxying, and security auditing.
 type Engine struct {
 	cfg          Config
 	db           *sql.DB
@@ -100,6 +103,8 @@ type Engine struct {
 	mu           sync.RWMutex
 	iconMu       sync.Mutex
 	iconInflight map[string]*iconCall
+	auditMu      sync.Mutex
+	auditCache   map[string]cachedAudit
 	pinned       map[string]TokenMeta
 	pinnedList   []TokenMeta
 	negMeta      map[string]int64 // mint -> unix expiry for bare/Devnet mints without metadata (15m TTL)

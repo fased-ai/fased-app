@@ -730,20 +730,40 @@ func ExtractAndValidateJupiterTriggerMessage(txBase64 string, expectedOwner [32]
 // ExtractAndValidateJupiterTriggerPacket validates a Jupiter Trigger V1 transaction and returns
 // its message bytes, invoked programs, referenced v0 ALT keys, and required signature count.
 func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]byte) (ValidatedSolanaPacket, error) {
+	return extractAndValidateJupiterAuxPacket(txBase64, expectedOwner, JupiterTriggerV1, "Jupiter Trigger V1")
+}
+
+// ExtractAndValidateJupiterRecurringMessage validates a Jupiter Recurring/DCA V1 transaction
+// and returns its raw message bytes and invoked programs.
+func ExtractAndValidateJupiterRecurringMessage(txBase64 string, expectedOwner [32]byte) ([]byte, []string, error) {
+	pkt, err := ExtractAndValidateJupiterRecurringPacket(txBase64, expectedOwner)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pkt.Message, pkt.Programs, nil
+}
+
+// ExtractAndValidateJupiterRecurringPacket validates a Jupiter Recurring/DCA V1 transaction and
+// returns its message bytes, invoked programs, referenced v0 ALT keys, and required signature count.
+func ExtractAndValidateJupiterRecurringPacket(txBase64 string, expectedOwner [32]byte) (ValidatedSolanaPacket, error) {
+	return extractAndValidateJupiterAuxPacket(txBase64, expectedOwner, JupiterRecurringV1, "Jupiter Recurring")
+}
+
+func extractAndValidateJupiterAuxPacket(txBase64 string, expectedOwner [32]byte, requiredProgram, label string) (ValidatedSolanaPacket, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(txBase64))
 	if err != nil {
-		return ValidatedSolanaPacket{}, errors.New("invalid base64 Jupiter Trigger transaction")
+		return ValidatedSolanaPacket{}, fmt.Errorf("invalid base64 %s transaction", label)
 	}
 	if len(raw) < 1+64+3+1+32+32+1 || len(raw) > 1232 {
-		return ValidatedSolanaPacket{}, errors.New("Jupiter Trigger transaction length out of bounds")
+		return ValidatedSolanaPacket{}, fmt.Errorf("%s transaction length out of bounds", label)
 	}
 	sigCount, n, err := decodeShort(raw)
 	if err != nil || sigCount < 1 || sigCount > 2 {
-		return ValidatedSolanaPacket{}, errors.New("unsupported Jupiter Trigger signature count")
+		return ValidatedSolanaPacket{}, fmt.Errorf("unsupported %s signature count", label)
 	}
 	msgStart := n + sigCount*64
 	if msgStart >= len(raw) {
-		return ValidatedSolanaPacket{}, errors.New("truncated Jupiter Trigger transaction envelope")
+		return ValidatedSolanaPacket{}, fmt.Errorf("truncated %s transaction envelope", label)
 	}
 	msg := raw[msgStart:]
 	pos := 0
@@ -756,20 +776,20 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 		pos = 1
 	}
 	if pos+3 >= len(msg) {
-		return ValidatedSolanaPacket{}, errors.New("truncated Jupiter Trigger message header")
+		return ValidatedSolanaPacket{}, fmt.Errorf("truncated %s message header", label)
 	}
 	numReq := int(msg[pos])
 	pos += 3
 	if numReq < 1 || numReq > sigCount {
-		return ValidatedSolanaPacket{}, errors.New("Jupiter Trigger required signer mismatch")
+		return ValidatedSolanaPacket{}, fmt.Errorf("%s required signer mismatch", label)
 	}
 	acctCount, k, err := decodeShort(msg[pos:])
 	if err != nil || acctCount < 2 || acctCount > 64 {
-		return ValidatedSolanaPacket{}, errors.New("Jupiter Trigger account count out of bounds")
+		return ValidatedSolanaPacket{}, fmt.Errorf("%s account count out of bounds", label)
 	}
 	pos += k
 	if pos+acctCount*32+32+1 > len(msg) {
-		return ValidatedSolanaPacket{}, errors.New("truncated Jupiter Trigger accounts or blockhash")
+		return ValidatedSolanaPacket{}, fmt.Errorf("truncated %s accounts or blockhash", label)
 	}
 	accounts := make([][32]byte, acctCount)
 	for i := 0; i < acctCount; i++ {
@@ -777,42 +797,42 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 		pos += 32
 	}
 	if accounts[0] != expectedOwner {
-		return ValidatedSolanaPacket{}, errors.New("Jupiter Trigger fee payer does not match wallet")
+		return ValidatedSolanaPacket{}, fmt.Errorf("%s fee payer does not match wallet", label)
 	}
 	pos += 32 // skip recent blockhash
 
 	ixCount, k, err := decodeShort(msg[pos:])
 	if err != nil || ixCount < 1 || ixCount > 16 {
-		return ValidatedSolanaPacket{}, errors.New("Jupiter Trigger instruction count out of bounds")
+		return ValidatedSolanaPacket{}, fmt.Errorf("%s instruction count out of bounds", label)
 	}
 	pos += k
 	allowed := map[string]bool{
-		Compute:          true,
-		System:           true,
-		Token:            true,
-		Token2022:        true,
-		AssociatedToken:  true,
-		JupiterTriggerV1: true,
+		Compute:         true,
+		System:          true,
+		Token:           true,
+		Token2022:       true,
+		AssociatedToken: true,
+		requiredProgram: true,
 	}
 	seenProg := map[string]bool{}
 	programs := make([]string, 0, 6)
-	hasTriggerProg := false
+	hasRequiredProg := false
 	var totalCreateLamports uint64
 	for i := 0; i < ixCount; i++ {
 		if pos >= len(msg) {
-			return ValidatedSolanaPacket{}, errors.New("truncated Jupiter Trigger instruction")
+			return ValidatedSolanaPacket{}, fmt.Errorf("truncated %s instruction", label)
 		}
 		progIdx := int(msg[pos])
 		pos++
 		if progIdx < 0 || progIdx >= acctCount {
-			return ValidatedSolanaPacket{}, errors.New("Jupiter Trigger program index outside static accounts")
+			return ValidatedSolanaPacket{}, fmt.Errorf("%s program index outside static accounts", label)
 		}
 		progID := Base58(accounts[progIdx][:])
 		if !allowed[progID] {
-			return ValidatedSolanaPacket{}, errors.New("disallowed program in Jupiter Trigger transaction: " + progID)
+			return ValidatedSolanaPacket{}, fmt.Errorf("disallowed program in %s transaction: %s", label, progID)
 		}
-		if progID == JupiterTriggerV1 {
-			hasTriggerProg = true
+		if progID == requiredProgram {
+			hasRequiredProg = true
 		}
 		if !seenProg[progID] {
 			seenProg[progID] = true
@@ -820,13 +840,13 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 		}
 		acLen, m, err := decodeShort(msg[pos:])
 		if err != nil || pos+m+acLen > len(msg) {
-			return ValidatedSolanaPacket{}, errors.New("truncated Jupiter Trigger instruction accounts")
+			return ValidatedSolanaPacket{}, fmt.Errorf("truncated %s instruction accounts", label)
 		}
 		ixAccts := msg[pos+m : pos+m+acLen]
 		pos += m + acLen
 		dLen, m, err := decodeShort(msg[pos:])
 		if err != nil || pos+m+dLen > len(msg) {
-			return ValidatedSolanaPacket{}, errors.New("truncated Jupiter Trigger instruction data")
+			return ValidatedSolanaPacket{}, fmt.Errorf("truncated %s instruction data", label)
 		}
 		ixData := msg[pos+m : pos+m+dLen]
 		pos += m + dLen
@@ -834,8 +854,8 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 			return ValidatedSolanaPacket{}, err
 		}
 	}
-	if !hasTriggerProg {
-		return ValidatedSolanaPacket{}, errors.New("transaction does not invoke Jupiter Trigger V1 program")
+	if !hasRequiredProg {
+		return ValidatedSolanaPacket{}, fmt.Errorf("transaction does not invoke %s program", label)
 	}
 	var altKeys []string
 	if isV0 && pos < len(msg) {

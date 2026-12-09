@@ -935,9 +935,9 @@ export function Overview() {
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => openSettingsModal("data")}
+                      onClick={() => openSettingsModal("data", "macro")}
                     >
-                      <span>{t("Data & Feeds")}</span>
+                      <span>{t("Data & APIs")}</span>
                       <ArrowRight size={13} aria-hidden="true" />
                     </button>
                   </div>

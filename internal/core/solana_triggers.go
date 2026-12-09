@@ -22,9 +22,12 @@ import (
 )
 
 const (
-	jupiterTriggerV1CreateURL = "https://api.jup.ag/trigger/v1/createOrder"
-	jupiterTriggerV1CancelURL = "https://api.jup.ag/trigger/v1/cancelOrder"
-	jupiterTriggerV1OrdersURL = "https://api.jup.ag/trigger/v1/getTriggerOrders"
+	jupiterTriggerV1CreateURL   = "https://api.jup.ag/trigger/v1/createOrder"
+	jupiterTriggerV1CancelURL   = "https://api.jup.ag/trigger/v1/cancelOrder"
+	jupiterTriggerV1OrdersURL   = "https://api.jup.ag/trigger/v1/getTriggerOrders"
+	jupiterRecurringV1CreateURL = "https://api.jup.ag/recurring/v1/createOrder"
+	jupiterRecurringV1CancelURL = "https://api.jup.ag/recurring/v1/cancelOrder"
+	jupiterRecurringV1OrdersURL = "https://api.jup.ag/recurring/v1/getRecurringOrders"
 )
 
 func isSolanaStableMint(mint string) bool {
@@ -292,16 +295,19 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 			return "", errors.New("custody signer unavailable")
 		}
 		res, err := s.quoteJupiterSwap(eCtx, trig.WalletID, JupiterSwapQuoteRequest{
-			WalletID:       trig.WalletID,
-			InputMint:      inMint,
-			OutputMint:     outMint,
-			AmountHuman:    amtHuman,
-			SlippageBps:    trig.SlippageBps,
-			MevProtectMode: trig.MevProtectMode,
-			PrepareReview:  true,
-			IsBotOrAuto:    true,
-			SkillGrantID:   trig.SkillGrantID,
-			Venue:          marketdata.VenueSolana,
+			WalletID:               trig.WalletID,
+			InputMint:              inMint,
+			OutputMint:             outMint,
+			AmountHuman:            amtHuman,
+			SlippageBps:            trig.SlippageBps,
+			DynamicSlippage:        trig.DynamicSlippage,
+			MevProtectMode:         trig.MevProtectMode,
+			MevTipLamports:         trig.MevTipLamports,
+			MaxPriorityFeeLamports: trig.MaxPriorityFeeLamports,
+			PrepareReview:          true,
+			IsBotOrAuto:            true,
+			SkillGrantID:           trig.SkillGrantID,
+			Venue:                  marketdata.VenueSolana,
 		})
 		if err != nil {
 			return "", err
@@ -396,7 +402,7 @@ func (s *Store) reconcileOnchainJupiterTriggers(ctx context.Context, ts *trade.S
 	}
 	hasOnchain := false
 	for _, tr := range all {
-		if tr.Engine == trade.TriggerEngineOnchainJupV1 {
+		if tr.Engine == trade.TriggerEngineOnchainJupV1 || tr.Engine == trade.TriggerEngineOnchainJupRecurring {
 			hasOnchain = true
 			break
 		}
@@ -410,10 +416,14 @@ func (s *Store) reconcileOnchainJupiterTriggers(ctx context.Context, ts *trade.S
 	}
 	cs, _ := s.custodyBackend()
 	type walletOrderCache struct {
-		activeFetched  bool
-		activeOrders   map[string]jupTriggerOrderSnapshot
-		historyFetched bool
-		historyOrders  map[string]jupTriggerOrderSnapshot
+		activeFetched           bool
+		activeOrders            map[string]jupTriggerOrderSnapshot
+		historyFetched          bool
+		historyOrders           map[string]jupTriggerOrderSnapshot
+		recurringActiveFetched  bool
+		recurringActiveOrders   map[string]jupTriggerOrderSnapshot
+		recurringHistoryFetched bool
+		recurringHistoryOrders  map[string]jupTriggerOrderSnapshot
 	}
 	cacheByWallet := map[string]*walletOrderCache{}
 	_, _ = ts.ReconcileOnchainSolanaTriggers(ctx, func(rCtx context.Context, tr trade.SolanaTrigger) (string, string, string, error) {
@@ -424,8 +434,10 @@ func (s *Store) reconcileOnchainJupiterTriggers(ctx context.Context, ts *trade.S
 		wc, ok := cacheByWallet[tr.WalletID]
 		if !ok {
 			wc = &walletOrderCache{
-				activeOrders:  map[string]jupTriggerOrderSnapshot{},
-				historyOrders: map[string]jupTriggerOrderSnapshot{},
+				activeOrders:           map[string]jupTriggerOrderSnapshot{},
+				historyOrders:          map[string]jupTriggerOrderSnapshot{},
+				recurringActiveOrders:  map[string]jupTriggerOrderSnapshot{},
+				recurringHistoryOrders: map[string]jupTriggerOrderSnapshot{},
 			}
 			cacheByWallet[tr.WalletID] = wc
 			w, wErr := cs.GetWallet(rCtx, tr.WalletID)
@@ -448,9 +460,37 @@ func (s *Store) reconcileOnchainJupiterTriggers(ctx context.Context, ts *trade.S
 						}
 					}
 				}
+				if rAct, rErr := s.fetchJupiterRecurringV1Orders(rCtx, w.PublicKey, "active"); rErr == nil {
+					wc.recurringActiveFetched = true
+					for _, o := range rAct {
+						k := firstNonEmptyStr(o.OrderKey, o.Order)
+						if k != "" {
+							wc.recurringActiveOrders[k] = o
+						}
+					}
+				}
+				if rHist, rErr := s.fetchJupiterRecurringV1Orders(rCtx, w.PublicKey, "history"); rErr == nil {
+					wc.recurringHistoryFetched = true
+					for _, o := range rHist {
+						k := firstNonEmptyStr(o.OrderKey, o.Order)
+						if k != "" {
+							wc.recurringHistoryOrders[k] = o
+						}
+					}
+				}
 			}
 		}
-		if ord, found := wc.historyOrders[orderKey]; found {
+		activeMap := wc.activeOrders
+		histMap := wc.historyOrders
+		activeFetched := wc.activeFetched
+		historyFetched := wc.historyFetched
+		if tr.Engine == trade.TriggerEngineOnchainJupRecurring {
+			activeMap = wc.recurringActiveOrders
+			histMap = wc.recurringHistoryOrders
+			activeFetched = wc.recurringActiveFetched
+			historyFetched = wc.recurringHistoryFetched
+		}
+		if ord, found := histMap[orderKey]; found {
 			st := strings.ToLower(strings.TrimSpace(ord.Status))
 			sig := firstNonEmptyStr(ord.CloseTx, ord.TxSignature)
 			switch {
@@ -462,13 +502,13 @@ func (s *Store) reconcileOnchainJupiterTriggers(ctx context.Context, ts *trade.S
 				return trade.TriggerStatusExpired, sig, "expired on-chain", nil
 			}
 		}
-		if wc.activeFetched {
-			if _, stillActive := wc.activeOrders[orderKey]; !stillActive && tr.ExpiresAt > 0 && time.Now().UTC().Unix() >= tr.ExpiresAt {
+		if activeFetched {
+			if _, stillActive := activeMap[orderKey]; !stillActive && tr.ExpiresAt > 0 && time.Now().UTC().Unix() >= tr.ExpiresAt {
 				return trade.TriggerStatusExpired, "", "expired on-chain", nil
 			}
 		}
-		if !wc.activeFetched && !wc.historyFetched {
-			return "", "", "", errors.New("jupiter trigger status unavailable")
+		if !activeFetched && !historyFetched {
+			return "", "", "", errors.New("jupiter on-chain order status unavailable")
 		}
 		return "", "", "", nil
 	})
@@ -607,6 +647,24 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 					return
 				}
 				req.OnchainOrderPubkey = orderPub
+			} else if strings.EqualFold(strings.TrimSpace(req.Engine), trade.TriggerEngineOnchainJupRecurring) {
+				callCtx := ctx
+				if h.hasAnyOwnerAuth(ctx) {
+					authCtx, ok := h.requireStepUpCtx(w, r, token, "trigger-order", wallet.ID)
+					if !ok {
+						return
+					}
+					callCtx = authCtx
+				}
+				inPx := priceMap[inMint].USDPrice
+				orderPub, jErr := h.store.createJupiterRecurringV1Order(
+					callCtx, wallet, inMint, outMint, inDec, req.AmountHuman, req.TotalSlices, req.IntervalSeconds, req.MinPriceUSD, req.MaxPriceUSD, inPx,
+				)
+				if jErr != nil {
+					writeError(w, 502, jErr.Error())
+					return
+				}
+				req.OnchainOrderPubkey = orderPub
 			}
 			created, err := svc.CreateSolanaTrigger(ctx, req)
 			if err != nil {
@@ -649,7 +707,7 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "solana/triggers/"), "/cancel")
 		if existing, lErr := svc.ListSolanaTriggers(ctx, "", ""); lErr == nil {
 			for _, candidate := range existing {
-				if candidate.ID == id && candidate.Engine == trade.TriggerEngineOnchainJupV1 && candidate.OnchainOrderPubkey != "" {
+				if candidate.ID == id && (candidate.Engine == trade.TriggerEngineOnchainJupV1 || candidate.Engine == trade.TriggerEngineOnchainJupRecurring) && candidate.OnchainOrderPubkey != "" {
 					callCtx := ctx
 					if h.hasAnyOwnerAuth(ctx) {
 						authCtx, ok := h.requireStepUpCtx(w, r, token, "trigger-order", candidate.WalletID)
@@ -658,7 +716,12 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 						}
 						callCtx = authCtx
 					}
-					if cErr := h.store.cancelJupiterTriggerV1Order(callCtx, candidate); cErr != nil {
+					if candidate.Engine == trade.TriggerEngineOnchainJupRecurring {
+						if cErr := h.store.cancelJupiterRecurringV1Order(callCtx, candidate); cErr != nil {
+							writeError(w, 502, cErr.Error())
+							return
+						}
+					} else if cErr := h.store.cancelJupiterTriggerV1Order(callCtx, candidate); cErr != nil {
 						writeError(w, 502, cErr.Error())
 						return
 					}

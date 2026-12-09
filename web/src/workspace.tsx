@@ -781,9 +781,17 @@ function useWorkspaceState() {
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(
     () => settingsTabFromHash(window.location.hash),
   );
-  const openSettingsModal = useCallback((tab: SettingsTab = "general") => {
-    setSettingsModalTab(tab);
-  }, []);
+  const [settingsDataSubTab, setSettingsDataSubTab] =
+    useState<string>("exchanges");
+  const openSettingsModal = useCallback(
+    (tab: SettingsTab = "general", subTab?: string) => {
+      if (tab === "data" && subTab) {
+        setSettingsDataSubTab(subTab);
+      }
+      setSettingsModalTab(tab);
+    },
+    [],
+  );
   const closeSettingsModal = useCallback(() => {
     setSettingsModalTab(null);
     if (settingsTabFromHash(window.location.hash) !== null) {
@@ -988,6 +996,7 @@ function useWorkspaceState() {
       setupOpen,
       setSetupOpen,
       settingsModalTab,
+      settingsDataSubTab,
       openSettingsModal,
       closeSettingsModal,
       providersOpen,
@@ -1039,6 +1048,7 @@ function useWorkspaceState() {
       route,
       setupOpen,
       settingsModalTab,
+      settingsDataSubTab,
       openSettingsModal,
       closeSettingsModal,
       providersOpen,

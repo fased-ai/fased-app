@@ -87,13 +87,16 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
     .click();
   await venueGroup.getByRole("button", { name: "All", exact: true }).click();
 
-  // 3. Switch News Wire -> Macro & Filings tab and open Data & Feeds settings modal.
+  // 3. Switch News Wire -> Macro & Filings tab and open Data & APIs settings modal.
   await page.getByRole("tab", { name: /Macro & Filings/ }).click();
   await page.getByRole("tab", { name: /News Wire/ }).click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
-  await page.getByRole("button", { name: "Data & Feeds", exact: true }).click();
+  await page.getByTestId("news-data-apis-btn").click();
   const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
   await expect(settingsDialog).toBeVisible();
+  await expect(
+    settingsDialog.getByTestId("data-hub-tab-macro"),
+  ).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Escape");
   await expect(settingsDialog).toHaveCount(0);
 

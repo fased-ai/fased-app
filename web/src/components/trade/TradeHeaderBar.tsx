@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Database,
   Droplets,
   Radio,
   Shield,
@@ -28,6 +29,7 @@ import {
 import {
   BASE58_MINT_RE,
   type SolanaTokenMeta,
+  type SolanaTokenSecurityAudit,
   type WalletBalanceResult,
 } from "../../wallets";
 import { TokenAvatar } from "../wallets/TokenAvatar";
@@ -107,6 +109,7 @@ export function TradeHeaderBar({
   activeTile,
   activeInstrument = null,
   activeSolanaMeta = null,
+  activeSolanaAudit = null,
   enabledExchanges = [],
   hlNetwork = "mainnet",
   hlInstruments = [],
@@ -124,12 +127,14 @@ export function TradeHeaderBar({
   onNavigateTab,
   onToggleFeeds,
   onToggleKill,
+  onOpenDataApis,
 }: {
   t: (key: string) => string;
   subTab: TradeSubTab;
   activeTile?: ChartTileConfig;
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
+  activeSolanaAudit?: SolanaTokenSecurityAudit | null;
   enabledExchanges?: string[];
   hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
@@ -152,6 +157,7 @@ export function TradeHeaderBar({
   onNavigateTab: (tab: TradeSubTab) => void;
   onToggleFeeds: (enable: boolean) => void;
   onToggleKill: (active: boolean) => void;
+  onOpenDataApis?: () => void;
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
   const [mintCopied, setMintCopied] = useState(false);
@@ -376,6 +382,15 @@ export function TradeHeaderBar({
                     )}
                   </button>
                 )}
+                {activeSolanaAudit && (
+                  <span
+                    className={`f-pill mono ${activeSolanaAudit.riskLevel === "danger" ? "wt-neg" : activeSolanaAudit.riskLevel === "safe" ? "wt-pos" : ""}`}
+                    data-testid="trade-sol-audit-badge"
+                  >
+                    {activeSolanaAudit.riskLevel.toUpperCase()}
+                    {activeSolanaAudit.isToken2022 ? " · T22" : ""}
+                  </span>
+                )}
               </>
             )}
           </div>
@@ -413,6 +428,19 @@ export function TradeHeaderBar({
         <span className="trd-bar-sep" aria-hidden="true" />
 
         {subTab === "terminal" && workspaceMenu}
+
+        {onOpenDataApis && (
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-testid="trade-data-apis-btn"
+            aria-label={t("Data & APIs")}
+            title={t("Data & APIs")}
+            onClick={onOpenDataApis}
+          >
+            <Database size={14} aria-hidden="true" />
+          </button>
+        )}
 
         <button
           type="button"

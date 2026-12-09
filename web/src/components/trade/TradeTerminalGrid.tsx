@@ -28,6 +28,8 @@ import type {
   TradeSnapshot,
 } from "../../trade-engine";
 import type {
+  BatchSwapRequest,
+  BatchSwapResponse,
   JupiterSwapQuoteRequest,
   JupiterSwapQuoteResponse,
   SolanaTokenMeta,
@@ -35,6 +37,8 @@ import type {
   VenueOpenOrder,
   VenuePosition,
   WalletBalanceResult,
+  WalletPublic,
+  WalletSolanaPnLResponse,
 } from "../../wallets";
 import { BotAgentWidget } from "./BotAgentWidget";
 import { ChartTile } from "./ChartTile";
@@ -84,6 +88,9 @@ export function TradeTerminalGrid({
   solanaTriggers,
   tradingTasks = [],
   solanaBalance,
+  solanaPnL = null,
+  allSolanaWallets = [],
+  quickSellPreset = null,
   selectedAccountId,
   selectedVenueAccount,
   subAccounts = [],
@@ -135,6 +142,7 @@ export function TradeTerminalGrid({
   onPrefillBracketOrder,
   onNotifyBanner,
   onSelectSolanaChartToken,
+  onQuickSellSolanaToken,
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
@@ -156,6 +164,7 @@ export function TradeTerminalGrid({
   onSubmitTrade,
   onQuoteJupiterSwap,
   onExecuteJupiterSwap,
+  onBatchSolanaSwap,
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
 }: {
@@ -194,6 +203,9 @@ export function TradeTerminalGrid({
   solanaTriggers: SolanaTrigger[];
   tradingTasks?: UniversalTask[];
   solanaBalance: WalletBalanceResult | null;
+  solanaPnL?: WalletSolanaPnLResponse | null;
+  allSolanaWallets?: WalletPublic[];
+  quickSellPreset?: { mint: string; pct: number; nonce: number } | null;
   selectedAccountId: string;
   selectedVenueAccount: VenueAccountPublic | null | undefined;
   subAccounts?: import("../../wallets").HyperliquidSubAccountSummary[];
@@ -289,6 +301,7 @@ export function TradeTerminalGrid({
   }) => void;
   onNotifyBanner?: (msg: string) => void;
   onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
+  onQuickSellSolanaToken?: (mint: string, pct: number) => void;
   onToggleSolanaTrigger: (id: string, status: "active" | "paused") => void;
   onCancelSolanaTrigger: (id: string) => void;
   onDeleteSolanaTrigger: (id: string) => void;
@@ -326,6 +339,9 @@ export function TradeTerminalGrid({
     req: JupiterSwapQuoteRequest,
   ) => Promise<JupiterSwapQuoteResponse | null>;
   onExecuteJupiterSwap: (req: JupiterSwapQuoteRequest) => void;
+  onBatchSolanaSwap?: (
+    req: BatchSwapRequest,
+  ) => Promise<BatchSwapResponse | null>;
   onCreateSolanaTrigger: (req: CreateSolanaTriggerRequest) => Promise<void>;
   onUpdateHyperliquidLeverage?: (req: {
     symbol: string;
@@ -514,6 +530,7 @@ export function TradeTerminalGrid({
         bots={bots}
         solanaTriggers={solanaTriggers}
         solanaBalance={solanaBalance}
+        solanaPnL={solanaPnL}
         selectedVenueAccount={selectedVenueAccount ?? undefined}
         venuePositions={venuePositions}
         venueOrders={venueOrders}
@@ -538,6 +555,8 @@ export function TradeTerminalGrid({
         onToggleSolanaTrigger={onToggleSolanaTrigger}
         onCancelSolanaTrigger={onCancelSolanaTrigger}
         onDeleteSolanaTrigger={onDeleteSolanaTrigger}
+        onQuickSellSolanaToken={onQuickSellSolanaToken}
+        onSelectSolanaChartToken={onSelectSolanaChartToken}
         onClosePaperPosition={onClosePaperPosition}
         onReversePaperPosition={onReversePaperPosition}
         onCloseVenuePosition={onCloseVenuePosition}
@@ -605,6 +624,8 @@ export function TradeTerminalGrid({
           onChangeVaultAddress={onChangeVaultAddress}
           venueAccounts={venueAccounts}
           solanaBalance={solanaBalance}
+          allSolanaWallets={allSolanaWallets}
+          quickSellPreset={quickSellPreset}
           initialSolanaMint={initialSolanaMint}
           prefillPrice={prefillPrice}
           prefillSide={prefillSide}
@@ -621,6 +642,7 @@ export function TradeTerminalGrid({
           onSubmitTrade={onSubmitTrade}
           onQuoteJupiterSwap={onQuoteJupiterSwap}
           onExecuteJupiterSwap={onExecuteJupiterSwap}
+          onBatchSolanaSwap={onBatchSolanaSwap}
           onCreateSolanaTrigger={onCreateSolanaTrigger}
           onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
           onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}

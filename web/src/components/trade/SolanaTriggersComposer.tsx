@@ -130,11 +130,17 @@ export function SolanaTriggersComposer({
   const [stopLoss, setStopLoss] = useState("");
   const [slices, setSlices] = useState("4");
   const [intervalSec, setIntervalSec] = useState("3600");
+  const [dcaMinPrice, setDcaMinPrice] = useState("");
+  const [dcaMaxPrice, setDcaMaxPrice] = useState("");
   const [jitterPct, setJitterPct] = useState("20");
   const [maxImpactBps, setMaxImpactBps] = useState("100");
+  const [customSlippagePct, setCustomSlippagePct] = useState("0.5");
+  const [dynamicSlippage, setDynamicSlippage] = useState(false);
   const [mevProtectMode, setMevProtectMode] = useState<
     "standard" | "jito_turbo" | "helius_sender"
   >("standard");
+  const [jitoTipSol, setJitoTipSol] = useState("0.0001");
+  const [priorityFeeSol, setPriorityFeeSol] = useState("0.00005");
   const [rung1Price, setRung1Price] = useState("");
   const [rung1Pct, setRung1Pct] = useState("50");
   const [rung2Price, setRung2Price] = useState("");
@@ -165,15 +171,36 @@ export function SolanaTriggersComposer({
       return;
     }
     const kind: SolanaTriggerKind = mode;
+    const tipNum = Number(jitoTipSol);
+    const prioNum = Number(priorityFeeSol);
     const req: CreateSolanaTriggerRequest = {
       walletId,
       kind,
-      engine: mode === "limit" ? engine : "local_sovereign",
+      engine:
+        mode === "limit"
+          ? engine === "onchain_jupiter_v1"
+            ? "onchain_jupiter_v1"
+            : "local_sovereign"
+          : mode === "dca" && engine === "onchain_jupiter_recurring"
+            ? "onchain_jupiter_recurring"
+            : "local_sovereign",
       inputMint: payToken.mint,
       outputMint: receiveToken.mint,
       amountHuman: amount.trim(),
       slippageBps,
+      dynamicSlippage,
       mevProtectMode,
+      ...(Number.isFinite(tipNum) && tipNum > 0
+        ? { mevTipLamports: Math.min(5_000_000, Math.round(tipNum * 1e9)) }
+        : {}),
+      ...(Number.isFinite(prioNum) && prioNum > 0
+        ? {
+            maxPriorityFeeLamports: Math.min(
+              4_950_000,
+              Math.round(prioNum * 1e9),
+            ),
+          }
+        : {}),
     };
 
     if (mode === "limit") {
@@ -261,6 +288,18 @@ export function SolanaTriggersComposer({
       }
       req.totalSlices = sl;
       req.intervalSeconds = iv;
+      if (mode === "dca") {
+        const minP = Number(dcaMinPrice);
+        const maxP = Number(dcaMaxPrice);
+        if (Number.isFinite(minP) && minP > 0) req.minPriceUsd = minP;
+        if (Number.isFinite(maxP) && maxP > 0) {
+          if (req.minPriceUsd && maxP <= req.minPriceUsd) {
+            setLocalError(t("Max price must exceed Min price"));
+            return;
+          }
+          req.maxPriceUsd = maxP;
+        }
+      }
       if (mode === "twap") {
         const jit = Math.max(
           0,
@@ -367,6 +406,36 @@ export function SolanaTriggersComposer({
         </div>
       )}
 
+      {mode === "dca" && (
+        <div
+          className="wt-seg-bar"
+          role="group"
+          aria-label={t("Trigger engine")}
+        >
+          <button
+            type="button"
+            className={
+              engine !== "onchain_jupiter_recurring" ? "is-selected" : ""
+            }
+            aria-pressed={engine !== "onchain_jupiter_recurring"}
+            onClick={() => setEngine("local_sovereign")}
+          >
+            {t("Local Sovereign")}
+          </button>
+          <button
+            type="button"
+            data-testid="sol-dca-engine-onchain"
+            className={
+              engine === "onchain_jupiter_recurring" ? "is-selected" : ""
+            }
+            aria-pressed={engine === "onchain_jupiter_recurring"}
+            onClick={() => setEngine("onchain_jupiter_recurring")}
+          >
+            {t("On-Chain Jupiter DCA")}
+          </button>
+        </div>
+      )}
+
       <div className="wt-swap-box">
         <div className="wt-swap-box-head">
           <span className="wt-field-label">{t("Sell / Pay")}</span>
@@ -404,12 +473,41 @@ export function SolanaTriggersComposer({
               <button
                 key={bps}
                 type="button"
-                className={`trade-mini-btn${slippageBps === bps ? " is-selected" : ""}`}
-                onClick={() => setSlippageBps(bps)}
+                className={`trade-mini-btn${slippageBps === bps && !dynamicSlippage ? " is-selected" : ""}`}
+                onClick={() => {
+                  setSlippageBps(bps);
+                  setCustomSlippagePct(String(bps / 100));
+                  setDynamicSlippage(false);
+                }}
               >
                 {`${bps / 100}%`}
               </button>
             ))}
+            <input
+              aria-label={t("Custom slippage (%)")}
+              data-testid="sol-trigger-custom-slippage"
+              type="number"
+              min="0.05"
+              max="25"
+              step="0.1"
+              className="trd-mini-num-input mono"
+              value={customSlippagePct}
+              onChange={(e) => {
+                setCustomSlippagePct(e.target.value);
+                const pct = Number(e.target.value);
+                if (Number.isFinite(pct) && pct >= 0.05 && pct <= 25) {
+                  setSlippageBps(Math.round(pct * 100));
+                }
+              }}
+            />
+            <button
+              type="button"
+              className={`trade-mini-btn${dynamicSlippage ? " is-selected" : ""}`}
+              aria-pressed={dynamicSlippage}
+              onClick={() => setDynamicSlippage((v) => !v)}
+            >
+              {t("Dyn")}
+            </button>
           </div>
         </div>
         <div className="wt-swap-box-row">
@@ -580,6 +678,36 @@ export function SolanaTriggersComposer({
               </select>
             </label>
           </div>
+          {mode === "dca" && (
+            <div className="trade-ticket-pair">
+              <label>
+                <span>{t("Min price ($)")}</span>
+                <input
+                  aria-label={t("Min price ($)")}
+                  data-testid="sol-dca-min-price"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder={t("Optional")}
+                  value={dcaMinPrice}
+                  onChange={(e) => setDcaMinPrice(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>{t("Max price ($)")}</span>
+                <input
+                  aria-label={t("Max price ($)")}
+                  data-testid="sol-dca-max-price"
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder={t("Optional")}
+                  value={dcaMaxPrice}
+                  onChange={(e) => setDcaMaxPrice(e.target.value)}
+                />
+              </label>
+            </div>
+          )}
           {mode === "twap" && (
             <div className="trade-ticket-pair">
               <label>
@@ -866,6 +994,7 @@ export function SolanaTriggersComposer({
           {(
             [
               { id: "standard", label: "Standard" },
+              { id: "jito_turbo", label: "Jito" },
               { id: "helius_sender", label: "Helius" },
             ] as const
           ).map((m) => (
@@ -882,6 +1011,33 @@ export function SolanaTriggersComposer({
         </div>
       </div>
 
+      <div className="trade-ticket-pair">
+        <label>
+          <span>{t("Jito / MEV tip (SOL)")}</span>
+          <input
+            aria-label={t("Jito / MEV tip (SOL)")}
+            type="number"
+            min="0"
+            max="0.005"
+            step="0.0001"
+            value={jitoTipSol}
+            onChange={(e) => setJitoTipSol(e.target.value)}
+          />
+        </label>
+        <label>
+          <span>{t("Priority fee (SOL)")}</span>
+          <input
+            aria-label={t("Priority fee (SOL)")}
+            type="number"
+            min="0"
+            max="0.00495"
+            step="0.00005"
+            value={priorityFeeSol}
+            onChange={(e) => setPriorityFeeSol(e.target.value)}
+          />
+        </label>
+      </div>
+
       {localError && (
         <div className="wt-notice-err" role="alert">
           {localError}
@@ -891,7 +1047,8 @@ export function SolanaTriggersComposer({
       <div className="wt-wmeta-note wt-swap-custody-note">
         <Shield size={12} aria-hidden="true" />
         <span>
-          {engine === "onchain_jupiter_v1" && mode === "limit"
+          {(engine === "onchain_jupiter_v1" && mode === "limit") ||
+          (engine === "onchain_jupiter_recurring" && mode === "dca")
             ? t("Self-custodial Solana PDA escrow (works offline)")
             : t("Self-custodial local daemon · $0 edits · zero Privy vault")}
         </span>

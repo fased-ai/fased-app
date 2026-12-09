@@ -894,3 +894,228 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
 
   expect(errors).toEqual([]);
 });
+
+test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub (PR 5B.3)", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+
+  const bonkMint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+  const auditCalls: string[] = [];
+
+  await page.route("**/api/v1/wallets/*/balance*", async (route) => {
+    const reqUrl = route.request().url();
+    const match = reqUrl.match(/\/wallets\/([^/]+)\/balance/);
+    const wid = match?.[1] || "w1";
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        walletId: wid,
+        publicKey: "7SZLdV14N5dru4A5YkVzx6szpfScfgMZT99T6G7ydFzp",
+        cluster: "mainnet-beta",
+        rpcHost: "fixture-rpc",
+        lamports: "2500000000",
+        sol: "2.50",
+        solPriceUsd: 165.0,
+        solValueUsd: 412.5,
+        totalUsd: 662.5,
+        latencyMs: 12,
+        tokens: [
+          {
+            mint: bonkMint,
+            symbol: "BONK",
+            name: "Bonk",
+            decimals: 5,
+            amountRaw: "1000000000",
+            amountHuman: "10000",
+            priceUsd: 0.025,
+            valueUsd: 250.0,
+            verified: true,
+            freezeAuthorityDisabled: true,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route("**/api/v1/wallets/*/pnl*", async (route) => {
+    const reqUrl = route.request().url();
+    const match = reqUrl.match(/\/wallets\/([^/]+)\/pnl/);
+    const wid = match?.[1] || "w1";
+    const holding = {
+      mint: bonkMint,
+      symbol: "BONK",
+      avgEntryUsd: 0.02,
+      costBasisUsd: 200.0,
+      totalBought: 10000,
+      totalSold: 0,
+      netPosition: 10000,
+      currentPriceUsd: 0.025,
+      currentValueUsd: 250.0,
+      unrealizedPnlUsd: 50.0,
+      unrealizedPnlPct: 25.0,
+      realizedPnlUsd: 0,
+      confirmedTrades: 2,
+      source: "confirmed_onchain",
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        walletId: wid,
+        holdings: [holding],
+        byMint: { [bonkMint]: holding },
+        totalCostUsd: 200.0,
+        totalValueUsd: 250.0,
+        unrealizedPnlUsd: 50.0,
+        realizedPnlUsd: 0,
+      }),
+    });
+  });
+
+  await page.route("**/api/v1/solana/tokens/audit*", async (route) => {
+    auditCalls.push(route.request().url());
+    const parsed = new URL(route.request().url());
+    const mint = parsed.searchParams.get("mint") || bonkMint;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        mint,
+        symbol:
+          mint === "So11111111111111111111111111111111111111112"
+            ? "SOL"
+            : "BONK",
+        checkedAt: Math.floor(Date.now() / 1000),
+        cacheTtlSec: 45,
+        riskLevel: "safe",
+        riskScore: 100,
+        verified: true,
+        mintAuthorityDisabled: true,
+        freezeAuthorityDisabled: true,
+        isToken2022: false,
+        lpLockedPct: 99.5,
+        top10HoldersPct: 18.2,
+        sources: ["onchain", "rugcheck", "jupiter_v2"],
+        risks: [],
+      }),
+    });
+  });
+
+  await page.goto(`${url}/#trade`);
+  const ticket = page.getByTestId("trade-ticket-pane");
+  await expect(ticket).toBeVisible();
+
+  // Create two Solana wallets so multi-wallet fan-out renders.
+  const createdIds = await page.evaluate(async () => {
+    const token = sessionStorage.getItem("fased.core.session.v1") || "";
+    const csrfRes = await fetch("/api/v1/auth/state", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const csrfJson = (await csrfRes.json()) as { csrfToken?: string };
+    const mk = async (name: string) => {
+      const resp = await fetch("/api/v1/wallets/create", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "X-CSRF-Token": csrfJson.csrfToken || "",
+        },
+        body: JSON.stringify({
+          name,
+          role: "trading",
+          rpcUrl: "https://api.mainnet-beta.solana.com",
+        }),
+      });
+      const data = (await resp.json()) as { wallet?: { id: string } };
+      return data.wallet?.id || "";
+    };
+    return [await mk("Solana Alpha"), await mk("Solana Beta")];
+  });
+  expect(createdIds[0]).toBeTruthy();
+  expect(createdIds[1]).toBeTruthy();
+
+  await page.reload();
+  await expect(ticket).toBeVisible();
+  await ticket.getByRole("button", { name: "Account", exact: true }).click();
+  await ticket.getByRole("button", { name: /Solana Alpha/ }).click();
+
+  const swapComposer = page.getByTestId("solana-swap-composer");
+  await expect(swapComposer).toBeVisible();
+
+  // Flip Pay -> SOL so quick-buy SOL presets render, then click 0.5 SOL preset.
+  await swapComposer
+    .getByRole("button", { name: "Flip tokens", exact: true })
+    .click();
+  await page.getByTestId("sol-quick-buy-0.5").click();
+  await expect(
+    swapComposer.getByLabel("Pay amount", { exact: true }),
+  ).toHaveValue("0.5");
+
+  // Custom slippage, Dynamic toggle, Jito tip, and Priority fee (within default 0.5% / 50bps policy cap).
+  await page.getByTestId("sol-custom-slippage-input").fill("0.4");
+  await expect(page.getByTestId("sol-custom-slippage-input")).toHaveValue(
+    "0.4",
+  );
+  await page.getByTestId("sol-dynamic-slippage-toggle").click();
+  await page.getByTestId("sol-mev-jito_turbo").click();
+  await expect(page.getByTestId("sol-jito-tip-input")).toBeVisible();
+  await page.getByTestId("sol-jito-tip-input").fill("0.002");
+  await page.getByTestId("sol-priority-fee-input").fill("0.0002");
+
+  // Token Security Audit card + fresh refresh + header audit pill.
+  await expect(page.getByTestId("trade-sol-audit-badge")).toContainText("SAFE");
+  await expect(page.getByTestId("sol-token-audit-card")).toBeVisible();
+  await page.getByTestId("sol-audit-refresh-btn").click();
+  await expect
+    .poll(() => auditCalls.some((u) => u.includes("fresh=1")))
+    .toBe(true);
+
+  // Multi-wallet fan-out panel expands.
+  await page.getByTestId("sol-multi-wallet-toggle").click();
+  await expect(page.getByTestId("sol-multi-wallet-panel")).toBeVisible();
+
+  // Bottom dock shows confirmed cost basis & uPnL + 1-click Sell 25% populates ticket.
+  const bottomDock = page.getByTestId("trade-bottom-dock");
+  await bottomDock.getByRole("tab", { name: /Solana/ }).click();
+  await expect(page.getByTestId(`sol-pnl-${bonkMint}`)).toContainText(
+    "+$50.00",
+  );
+  await page.getByTestId(`sol-holding-sell-25-${bonkMint}`).click();
+  await expect(
+    swapComposer.getByLabel("Pay amount", { exact: true }),
+  ).toHaveValue("2500");
+
+  // Semi-Auto -> On-Chain Jupiter DCA engine + Min/Max price bounds.
+  await page.getByRole("tab", { name: "Semi-Auto", exact: true }).click();
+  await ticket.getByRole("tab", { name: "DCA", exact: true }).click();
+  await page.getByTestId("sol-dca-engine-onchain").click();
+  await expect(page.getByTestId("sol-dca-min-price")).toBeVisible();
+  await expect(page.getByTestId("sol-dca-max-price")).toBeVisible();
+
+  // 1-click Data & APIs button in #trade header opens all 5 Hub tabs cleanly.
+  await page.getByTestId("trade-data-apis-btn").click();
+  const settingsDlg = page.getByRole("dialog", { name: /Settings/ });
+  await expect(settingsDlg).toBeVisible();
+  await expect(settingsDlg.getByTestId("data-apis-hub")).toBeVisible();
+  for (const tabId of ["exchanges", "macro", "solana", "custom", "quotas"]) {
+    const tabBtn = settingsDlg.getByTestId(`data-hub-tab-${tabId}`);
+    await tabBtn.click();
+    await expect(tabBtn).toHaveAttribute("aria-selected", "true");
+  }
+  await settingsDlg
+    .getByRole("button", { name: "Close dialog", exact: true })
+    .click();
+
+  expect(errors).toEqual([]);
+});

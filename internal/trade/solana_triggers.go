@@ -26,8 +26,9 @@ const (
 	TriggerKindEjector      = "ejector"
 	TriggerKindWhaleCopy    = "whale_copy"
 
-	TriggerEngineLocal        = "local_sovereign"
-	TriggerEngineOnchainJupV1 = "onchain_jupiter_v1"
+	TriggerEngineLocal               = "local_sovereign"
+	TriggerEngineOnchainJupV1        = "onchain_jupiter_v1"
+	TriggerEngineOnchainJupRecurring = "onchain_jupiter_recurring"
 
 	TriggerTargetPriceUSD     = "price_usd"
 	TriggerTargetMarketCapUSD = "market_cap_usd"
@@ -71,7 +72,7 @@ type SolanaTrigger struct {
 	WalletHandle            string        `json:"walletHandle"`
 	Cluster                 string        `json:"cluster,omitempty"`
 	Kind                    string        `json:"kind"`   // limit | trailing_stop | oco | otoco | dca | ladder | twap | grid | ratio_gate | ejector
-	Engine                  string        `json:"engine"` // local_sovereign | onchain_jupiter_v1
+	Engine                  string        `json:"engine"` // local_sovereign | onchain_jupiter_v1 | onchain_jupiter_recurring
 	Status                  string        `json:"status"` // active | waiting_entry | armed_exit | paused | filled | cancelled | expired | failed
 	InputMint               string        `json:"inputMint"`
 	InputSymbol             string        `json:"inputSymbol"`
@@ -83,10 +84,15 @@ type SolanaTrigger struct {
 	TrackSymbol             string        `json:"trackSymbol,omitempty"`
 	AmountHuman             string        `json:"amountHuman"`
 	SlippageBps             uint32        `json:"slippageBps"`
+	DynamicSlippage         bool          `json:"dynamicSlippage,omitempty"`
 	MevProtectMode          string        `json:"mevProtectMode,omitempty"` // standard | jito_turbo | helius_sender
-	Direction               string        `json:"direction,omitempty"`      // below | above
-	TargetMode              string        `json:"targetMode,omitempty"`     // price_usd | market_cap_usd
+	MevTipLamports          uint64        `json:"mevTipLamports,omitempty"`
+	MaxPriorityFeeLamports  uint64        `json:"maxPriorityFeeLamports,omitempty"`
+	Direction               string        `json:"direction,omitempty"`  // below | above
+	TargetMode              string        `json:"targetMode,omitempty"` // price_usd | market_cap_usd
 	TargetPriceUSD          float64       `json:"targetPriceUsd,omitempty"`
+	MinPriceUSD             float64       `json:"minPriceUsd,omitempty"`
+	MaxPriceUSD             float64       `json:"maxPriceUsd,omitempty"`
 	TargetMarketCapUSD      float64       `json:"targetMarketCapUsd,omitempty"`
 	TrailBps                uint32        `json:"trailBps,omitempty"`
 	PeakPriceUSD            float64       `json:"peakPriceUsd,omitempty"`
@@ -149,10 +155,15 @@ type CreateSolanaTriggerRequest struct {
 	TrackSymbol            string        `json:"trackSymbol,omitempty"`
 	AmountHuman            string        `json:"amountHuman"`
 	SlippageBps            uint32        `json:"slippageBps,omitempty"`
+	DynamicSlippage        bool          `json:"dynamicSlippage,omitempty"`
 	MevProtectMode         string        `json:"mevProtectMode,omitempty"`
+	MevTipLamports         uint64        `json:"mevTipLamports,omitempty"`
+	MaxPriorityFeeLamports uint64        `json:"maxPriorityFeeLamports,omitempty"`
 	Direction              string        `json:"direction,omitempty"`
 	TargetMode             string        `json:"targetMode,omitempty"`
 	TargetPriceUSD         float64       `json:"targetPriceUsd,omitempty"`
+	MinPriceUSD            float64       `json:"minPriceUsd,omitempty"`
+	MaxPriceUSD            float64       `json:"maxPriceUsd,omitempty"`
 	TargetMarketCapUSD     float64       `json:"targetMarketCapUsd,omitempty"`
 	TrailBps               uint32        `json:"trailBps,omitempty"`
 	PeakPriceUSD           float64       `json:"peakPriceUsd,omitempty"`
@@ -251,6 +262,8 @@ func normalizeTriggerEngine(raw string) (string, error) {
 		return TriggerEngineLocal, nil
 	case TriggerEngineOnchainJupV1, "onchain", "jupiter_v1":
 		return TriggerEngineOnchainJupV1, nil
+	case TriggerEngineOnchainJupRecurring, "recurring", "jupiter_recurring":
+		return TriggerEngineOnchainJupRecurring, nil
 	default:
 		return "", fmt.Errorf("unsupported solana trigger engine %q", raw)
 	}
@@ -386,6 +399,12 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 	}
 	if engine == TriggerEngineOnchainJupV1 && kind != TriggerKindLimit {
 		return SolanaTrigger{}, errors.New("on-chain Jupiter Trigger V1 only supports simple limit orders; use Local Sovereign for Trailing, OCO, OTOCO, or DCA")
+	}
+	if engine == TriggerEngineOnchainJupRecurring && kind != TriggerKindDCA {
+		return SolanaTrigger{}, errors.New("on-chain Jupiter Recurring only supports DCA orders")
+	}
+	if req.MinPriceUSD < 0 || req.MaxPriceUSD < 0 || (req.MinPriceUSD > 0 && req.MaxPriceUSD > 0 && req.MaxPriceUSD <= req.MinPriceUSD) {
+		return SolanaTrigger{}, errors.New("maxPriceUsd must be greater than minPriceUsd when both bounds are set")
 	}
 	wid := strings.TrimSpace(req.WalletID)
 	if wid == "" {
@@ -574,10 +593,15 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 		TrackSymbol:            strings.TrimSpace(req.TrackSymbol),
 		AmountHuman:            amtStr,
 		SlippageBps:            slippage,
+		DynamicSlippage:        req.DynamicSlippage,
 		MevProtectMode:         mevMode,
+		MevTipLamports:         req.MevTipLamports,
+		MaxPriorityFeeLamports: req.MaxPriorityFeeLamports,
 		Direction:              dir,
 		TargetMode:             targetMode,
 		TargetPriceUSD:         req.TargetPriceUSD,
+		MinPriceUSD:            req.MinPriceUSD,
+		MaxPriceUSD:            req.MaxPriceUSD,
 		TargetMarketCapUSD:     req.TargetMarketCapUSD,
 		TrailBps:               req.TrailBps,
 		PeakPriceUSD:           req.PeakPriceUSD,
@@ -736,7 +760,7 @@ func (s *Service) ReconcileOnchainSolanaTriggers(
 	nowSec := s.now().UTC().Unix()
 	updated := 0
 	for _, tr := range all {
-		if tr.Engine != TriggerEngineOnchainJupV1 || tr.Status != TriggerStatusActive {
+		if (tr.Engine != TriggerEngineOnchainJupV1 && tr.Engine != TriggerEngineOnchainJupRecurring) || tr.Status != TriggerStatusActive {
 			continue
 		}
 		var nextStatus, fillSig, reason string
@@ -931,8 +955,17 @@ func (s *Service) EvaluateSolanaTriggers(
 
 		case TriggerKindDCA:
 			if tr.ExecutedSlices < tr.TotalSlices && nowSec >= tr.NextRunAt {
-				shouldFire = true
-				leg = fmt.Sprintf("dca_%d_of_%d", tr.ExecutedSlices+1, tr.TotalSlices)
+				inBounds := true
+				if tr.MinPriceUSD > 0 && (pt.PriceUSD <= 0 || pt.PriceUSD < tr.MinPriceUSD) {
+					inBounds = false
+				}
+				if tr.MaxPriceUSD > 0 && (pt.PriceUSD <= 0 || pt.PriceUSD > tr.MaxPriceUSD) {
+					inBounds = false
+				}
+				if inBounds {
+					shouldFire = true
+					leg = fmt.Sprintf("dca_%d_of_%d", tr.ExecutedSlices+1, tr.TotalSlices)
+				}
 			}
 
 		case TriggerKindLadder:

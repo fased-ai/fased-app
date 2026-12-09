@@ -181,6 +181,8 @@ export interface SolanaWallet {
   updatedAt: number;
 }
 
+export type WalletPublic = SolanaWallet;
+
 export interface WalletTokenBalance {
   mint: string;
   tokenProgram?: "spl" | "token-2022" | string;
@@ -447,8 +449,10 @@ export interface JupiterSwapQuoteRequest {
   inputDecimals?: number;
   outputDecimals?: number;
   slippageBps?: number;
+  dynamicSlippage?: boolean;
   feeTier?: string;
   mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+  mevTipLamports?: number;
   maxPriorityFeeLamports?: string;
   prepareReview?: boolean;
 }
@@ -2905,4 +2909,147 @@ export async function detectOsintTarget(
   cluster?: string,
 ): Promise<OsintDetectResponse> {
   return core.request("wallets/osint/detect", "POST", { address, cluster });
+}
+
+export interface SolanaTokenSecurityRisk {
+  name: string;
+  level: "info" | "warn" | "danger" | string;
+  description?: string;
+  value?: string;
+  score?: number;
+  source?: string;
+}
+
+export interface SolanaTokenSecurityAudit {
+  mint: string;
+  symbol?: string;
+  name?: string;
+  checkedAt: number;
+  cacheTtlSec: number;
+  riskLevel: "safe" | "caution" | "danger" | string;
+  riskScore: number;
+  verified?: boolean | null;
+  isSus?: boolean;
+  organicScore?: number | null;
+  organicLabel?: string;
+  mintAuthorityDisabled?: boolean | null;
+  freezeAuthorityDisabled?: boolean | null;
+  isToken2022?: boolean;
+  transferFeeBps?: number;
+  permanentDelegate?: boolean;
+  nonTransferable?: boolean;
+  defaultAccountFrozen?: boolean;
+  transferHook?: boolean;
+  extensions?: string[];
+  lpLockedPct?: number | null;
+  top10HoldersPct?: number | null;
+  devHoldingsPct?: number | null;
+  bundledDetected?: boolean;
+  sources: string[];
+  risks: SolanaTokenSecurityRisk[];
+  fixture?: boolean;
+}
+
+export async function fetchSolanaTokenAudit(
+  core: CoreRequestOnly,
+  mint: string,
+  walletId?: string,
+  fresh = false,
+): Promise<SolanaTokenSecurityAudit> {
+  const qs = new URLSearchParams({ mint: mint.trim() });
+  if (walletId?.trim()) qs.set("walletId", walletId.trim());
+  if (fresh) qs.set("fresh", "1");
+  return core.request<SolanaTokenSecurityAudit>(
+    `solana/tokens/audit?${qs.toString()}`,
+  );
+}
+
+export interface SolanaHoldingPnL {
+  mint: string;
+  symbol?: string;
+  avgEntryUsd: number;
+  costBasisUsd: number;
+  totalBought: number;
+  totalSold: number;
+  netPosition: number;
+  currentPriceUsd: number;
+  currentValueUsd: number;
+  unrealizedPnlUsd: number;
+  unrealizedPnlPct: number;
+  realizedPnlUsd: number;
+  confirmedTrades: number;
+  source: string;
+}
+
+export interface WalletSolanaPnLResponse {
+  walletId: string;
+  holdings: SolanaHoldingPnL[];
+  byMint: Record<string, SolanaHoldingPnL>;
+  totalCostUsd: number;
+  totalValueUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  fixture?: boolean;
+}
+
+export async function fetchWalletSolanaPnL(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<WalletSolanaPnLResponse> {
+  return core.request<WalletSolanaPnLResponse>(
+    `wallets/${encodeURIComponent(walletId)}/pnl`,
+  );
+}
+
+export interface BatchSwapRequest {
+  walletIds: string[];
+  inputMint: string;
+  outputMint: string;
+  amountMode?: "fixed" | "percent";
+  amountHuman?: string;
+  percent?: number;
+  slippageBps?: number;
+  dynamicSlippage?: boolean;
+  mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+  mevTipLamports?: number;
+  maxPriorityFeeLamports?: number;
+  dryRun: boolean;
+}
+
+export interface BatchSwapWalletResult {
+  walletId: string;
+  walletName?: string;
+  publicKey?: string;
+  status: "quoted" | "skipped" | "executed" | "failed" | string;
+  amountHuman?: string;
+  outAmountHuman?: string;
+  reviewId?: string;
+  txSignature?: string;
+  error?: string;
+}
+
+export interface BatchSwapResponse {
+  dryRun: boolean;
+  inputMint: string;
+  outputMint: string;
+  amountMode: string;
+  results: BatchSwapWalletResult[];
+  quoted: number;
+  executed: number;
+  skipped: number;
+  failed: number;
+}
+
+export async function executeBatchSolanaSwap(
+  core: CoreRequestOnly,
+  req: BatchSwapRequest,
+  stepUpToken?: string,
+): Promise<BatchSwapResponse> {
+  return core.request<BatchSwapResponse>(
+    "wallets/batch/swap",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }

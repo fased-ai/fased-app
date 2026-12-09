@@ -1,32 +1,68 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
-import { Plus, RefreshCw, Trash2 } from "../icons";
+import { ExternalLink, Plus, RefreshCw, Trash2, Upload } from "../icons";
 import {
   addCustomDataPlugin,
   deleteCustomDataPlugin,
   fetchDataPlugins,
+  notifyDataPluginsChanged,
   testDataPlugin,
   updateDataPlugin,
   type DataPluginView,
   type DataPluginsSummary,
   type PluginCategory,
 } from "../data-plugins";
+import {
+  deleteCustomMarketFeed,
+  fetchCustomFeeds,
+  type CustomFeedSummary,
+} from "../market-data";
+import { ServiceQuotasSection } from "./ServiceQuotasSection";
+import { HistoricalUploadModal } from "./trade/HistoricalUploadModal";
 import { ToggleSwitch } from "./shared";
 import { StepUpModal } from "./wallets/StepUpModal";
 import { useWalletStepUp } from "./wallets/useWalletStepUp";
 
-const CATEGORIES: { id: PluginCategory; label: string }[] = [
-  { id: "news", label: "News" },
-  { id: "predictions", label: "Predictions" },
+export type DataHubSubTab =
+  "exchanges" | "macro" | "solana" | "custom" | "quotas";
+
+const SUB_TABS: { id: DataHubSubTab; label: string }[] = [
+  { id: "exchanges", label: "Exchanges & Feeds" },
+  { id: "macro", label: "Macro & News" },
+  { id: "solana", label: "Solana & On-Chain" },
+  { id: "custom", label: "Custom CSV" },
+  { id: "quotas", label: "Quotas" },
 ];
 
-export function DataPluginsPanel() {
+function normalizeSubTab(raw?: string): DataHubSubTab {
+  switch (raw) {
+    case "exchanges":
+    case "macro":
+    case "solana":
+    case "custom":
+    case "quotas":
+      return raw;
+    default:
+      return "exchanges";
+  }
+}
+
+export function DataPluginsPanel({
+  initialSubTab = "exchanges",
+  onOpenWalletsUsage,
+}: {
+  initialSubTab?: string;
+  onOpenWalletsUsage?: () => void;
+}) {
   const { t } = useUI();
   const core = useCore();
 
-  const [category, setCategory] = useState<PluginCategory>("news");
+  const [subTab, setSubTab] = useState<DataHubSubTab>(() =>
+    normalizeSubTab(initialSubTab),
+  );
   const [plugins, setPlugins] = useState<DataPluginView[]>([]);
+  const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
   const [summary, setSummary] = useState<DataPluginsSummary>({
     activeTotal: 0,
     activeExchanges: 0,
@@ -45,6 +81,7 @@ export function DataPluginsPanel() {
   const [addingCustom, setAddingCustom] = useState(false);
   const [customName, setCustomName] = useState("");
   const [customEndpoint, setCustomEndpoint] = useState("");
+  const [uploadOpen, setUploadOpen] = useState(false);
 
   const stepUp = useWalletStepUp({
     core,
@@ -53,12 +90,22 @@ export function DataPluginsPanel() {
     t,
   });
 
+  useEffect(() => {
+    setSubTab(normalizeSubTab(initialSubTab));
+    setSelectedId("");
+    setAddingCustom(false);
+  }, [initialSubTab]);
+
   const load = useCallback(async () => {
     if (core.mode !== "ready") return;
     setError("");
     try {
-      const res = await fetchDataPlugins(core);
+      const [res, feeds] = await Promise.all([
+        fetchDataPlugins(core),
+        fetchCustomFeeds(core).catch(() => [] as CustomFeedSummary[]),
+      ]);
       setPlugins(res.plugins ?? []);
+      setCustomFeeds(feeds ?? []);
       if (res.summary) setSummary(res.summary);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load plugins");
@@ -69,20 +116,71 @@ export function DataPluginsPanel() {
     void load();
   }, [load]);
 
-  const categoryPlugins = useMemo(
-    () => plugins.filter((p) => p.category === category),
-    [plugins, category],
-  );
+  const tabPlugins = useMemo(() => {
+    if (subTab === "exchanges") {
+      return plugins.filter(
+        (p) =>
+          p.category === "exchanges" &&
+          p.kind !== "solana_ohlcv" &&
+          p.kind !== "solana_security" &&
+          p.id !== "fred" &&
+          p.id !== "sec_edgar" &&
+          p.id !== "custom",
+      );
+    }
+    if (subTab === "macro") {
+      return plugins.filter(
+        (p) =>
+          p.category === "news" ||
+          p.category === "predictions" ||
+          p.id === "fred" ||
+          p.id === "sec_edgar",
+      );
+    }
+    if (subTab === "solana") {
+      return plugins.filter(
+        (p) =>
+          p.id === "solana" ||
+          p.kind === "solana_ohlcv" ||
+          p.kind === "solana_security",
+      );
+    }
+    return [];
+  }, [plugins, subTab]);
 
   const activePlugin =
-    categoryPlugins.find((p) => p.id === selectedId) ??
-    categoryPlugins[0] ??
-    null;
+    tabPlugins.find((p) => p.id === selectedId) ?? tabPlugins[0] ?? null;
 
   useEffect(() => {
     setEditEndpoint(activePlugin?.endpoint ?? "");
     setEditApiKey("");
   }, [activePlugin?.id, activePlugin?.endpoint]);
+
+  const tabCounts = useMemo(() => {
+    const isSol = (p: DataPluginView) =>
+      p.id === "solana" ||
+      p.kind === "solana_ohlcv" ||
+      p.kind === "solana_security";
+    const isMacro = (p: DataPluginView) =>
+      p.category === "news" ||
+      p.category === "predictions" ||
+      p.id === "fred" ||
+      p.id === "sec_edgar";
+    const isExchange = (p: DataPluginView) =>
+      p.category === "exchanges" &&
+      p.kind !== "solana_ohlcv" &&
+      p.kind !== "solana_security" &&
+      p.id !== "fred" &&
+      p.id !== "sec_edgar" &&
+      p.id !== "custom";
+    return {
+      exchanges: plugins.filter((p) => p.enabled && isExchange(p)).length,
+      macro: plugins.filter((p) => p.enabled && isMacro(p)).length,
+      solana: plugins.filter((p) => p.enabled && isSol(p)).length,
+      custom: customFeeds.length,
+      quotas: 0,
+    };
+  }, [plugins, customFeeds.length, summary]);
 
   async function onToggle(p: DataPluginView, nextEnabled: boolean) {
     setBusy(true);
@@ -94,6 +192,7 @@ export function DataPluginsPanel() {
         dataFeedEnabled: nextEnabled && p.supportsFeed,
       });
       setPlugins((cur) => cur.map((x) => (x.id === p.id ? updated : x)));
+      notifyDataPluginsChanged();
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Update failed");
@@ -125,6 +224,7 @@ export function DataPluginsPanel() {
         );
         setEditApiKey("");
         setNotice(t("Saved"));
+        notifyDataPluginsChanged();
         await load();
       });
     } catch (err) {
@@ -159,9 +259,11 @@ export function DataPluginsPanel() {
     setError("");
     setNotice("");
     try {
+      const targetCategory: PluginCategory =
+        subTab === "macro" ? "news" : "exchanges";
       const created = await addCustomDataPlugin(core, {
         name: customName.trim(),
-        category: category === "predictions" ? "news" : category,
+        category: targetCategory,
         endpoint: customEndpoint.trim(),
         enabled: true,
       });
@@ -169,6 +271,7 @@ export function DataPluginsPanel() {
       setCustomEndpoint("");
       setAddingCustom(false);
       setSelectedId(created.id);
+      notifyDataPluginsChanged();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Add custom failed");
@@ -182,6 +285,7 @@ export function DataPluginsPanel() {
     setError("");
     try {
       await deleteCustomDataPlugin(core, id);
+      notifyDataPluginsChanged();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Delete failed");
@@ -190,27 +294,48 @@ export function DataPluginsPanel() {
     }
   }
 
+  async function onDeleteCustomFeed(feed: CustomFeedSummary) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await deleteCustomMarketFeed(
+        core,
+        feed.venue || "custom",
+        feed.symbol,
+        feed.interval,
+      );
+      setNotice(`${t("Removed")} ${feed.symbol} (${feed.interval})`);
+      notifyDataPluginsChanged();
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Remove failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <div className="data-plugins-panel">
+    <div className="data-plugins-panel" data-testid="data-apis-hub">
       <div className="settings-modal-row">
         <div className="appearance-segmented" role="tablist">
-          {CATEGORIES.map((c) => {
-            const count =
-              c.id === "news" ? summary.activeNews : summary.activePredictions;
+          {SUB_TABS.map((item) => {
+            const count = tabCounts[item.id];
             return (
               <button
-                key={c.id}
+                key={item.id}
                 type="button"
                 role="tab"
-                aria-selected={category === c.id}
-                className={category === c.id ? "active" : undefined}
+                data-testid={`data-hub-tab-${item.id}`}
+                aria-selected={subTab === item.id}
+                className={subTab === item.id ? "active" : undefined}
                 onClick={() => {
-                  setCategory(c.id);
+                  setSubTab(item.id);
                   setSelectedId("");
                   setAddingCustom(false);
                 }}
               >
-                {t(c.label)} {count > 0 ? `(${count})` : ""}
+                {t(item.label)} {count > 0 ? `(${count})` : ""}
               </button>
             );
           })}
@@ -225,14 +350,41 @@ export function DataPluginsPanel() {
           >
             <RefreshCw size={14} className={busy ? "spin" : ""} />
           </button>
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => setAddingCustom((v) => !v)}
-          >
-            <Plus size={14} aria-hidden="true" />
-            <span>{t("Add source")}</span>
-          </button>
+          {(subTab === "exchanges" ||
+            subTab === "macro" ||
+            subTab === "solana") && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setAddingCustom((v) => !v)}
+            >
+              <Plus size={14} aria-hidden="true" />
+              <span>{t("Add source")}</span>
+            </button>
+          )}
+          {subTab === "custom" && (
+            <button
+              type="button"
+              className="primary"
+              data-testid="data-hub-upload-csv-btn"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Upload size={14} aria-hidden="true" />
+              <span>{t("Upload CSV / JSON")}</span>
+            </button>
+          )}
+          {(subTab === "solana" || subTab === "quotas") &&
+            onOpenWalletsUsage && (
+              <button
+                type="button"
+                className="secondary"
+                data-testid="data-hub-wallets-usage-btn"
+                onClick={onOpenWalletsUsage}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                <span>{t("Wallet RPCs & Quotas")}</span>
+              </button>
+            )}
         </div>
       </div>
 
@@ -258,7 +410,7 @@ export function DataPluginsPanel() {
                 value={customName}
                 onChange={(e) => setCustomName(e.target.value)}
                 required
-                placeholder="Custom RSS / News API"
+                placeholder="Custom RSS / Feed API"
               />
             </label>
             <label>
@@ -286,176 +438,244 @@ export function DataPluginsPanel() {
         </form>
       )}
 
-      <div className="settings-providers-grid">
-        <div className="settings-providers-list">
-          {categoryPlugins.map((p) => (
-            <div
-              key={p.id}
-              className="settings-provider-row"
-              data-active={activePlugin?.id === p.id}
-              data-disabled={!p.enabled ? "true" : undefined}
-            >
-              <button
-                type="button"
-                className="settings-provider-select"
-                onClick={() => setSelectedId(p.id)}
+      {subTab === "custom" ? (
+        <div
+          className="settings-modal-card data-hub-custom-list"
+          data-testid="data-hub-custom-feeds"
+        >
+          {customFeeds.length === 0 ? (
+            <div className="settings-modal-row">
+              <span className="subtle">
+                {t(
+                  "No custom CSV or JSON series imported yet. Upload historical bars for local backtesting and paper execution.",
+                )}
+              </span>
+            </div>
+          ) : (
+            customFeeds.map((feed) => (
+              <div
+                key={`${feed.venue || "custom"}:${feed.symbol}:${feed.interval}`}
+                className="settings-modal-row data-hub-custom-row"
               >
-                <span
-                  className="cli-status-dot"
-                  data-state={
-                    !p.enabled
-                      ? "disabled"
-                      : p.lastStatus === "error"
-                        ? "error"
-                        : "ready"
-                  }
-                  aria-hidden="true"
-                />
-                <span className="settings-provider-meta">
-                  <strong>{p.name}</strong>
-                  <small>
-                    {p.enabled ? t("Active") : t("Disabled")}
-                    {p.tradingEnabled ? ` · ${t("Trade")}` : ""}
-                    {p.hasApiKey ? ` · ${t("Key")}` : ""}
+                <span>
+                  <strong className="mono">{feed.symbol}</strong>{" "}
+                  <small className="subtle mono">
+                    {feed.venue || "custom"} · {feed.interval} ·{" "}
+                    {feed.barCount ?? 0} {t("bars")}
                   </small>
                 </span>
-              </button>
-              <ToggleSwitch
-                checked={p.enabled}
-                disabled={busy}
-                hideLabel
-                label={`${t("Enable")} ${p.name}`}
-                onChange={(checked) => void onToggle(p, checked)}
-              />
-            </div>
-          ))}
-        </div>
-
-        <div className="settings-providers-detail">
-          {activePlugin ? (
-            <form
-              onSubmit={(e) => void onSaveDetail(e)}
-              className="data-plugin-detail-form"
-            >
-              <div className="settings-modal-row">
-                <strong>{activePlugin.name}</strong>
-                <span
-                  className="provider-model-pill"
-                  data-state={activePlugin.enabled ? "ready" : "stale"}
-                >
-                  {activePlugin.enabled ? t("Active") : t("Disabled")}
-                </span>
-              </div>
-
-              {activePlugin.supportsFeed && (
-                <div className="settings-modal-row">
-                  <span>{t("Data Feed")}</span>
-                  <ToggleSwitch
-                    checked={activePlugin.dataFeedEnabled}
-                    disabled={busy}
-                    hideLabel
-                    label={`${t("Data Feed")} ${activePlugin.name}`}
-                    onChange={(v) =>
-                      void updateDataPlugin(core, activePlugin.id, {
-                        dataFeedEnabled: v,
-                      }).then(() => load())
-                    }
-                  />
-                </div>
-              )}
-
-              {activePlugin.supportsTrading && (
-                <div className="settings-modal-row">
-                  <span>{t("Trading API")}</span>
-                  <ToggleSwitch
-                    checked={activePlugin.tradingEnabled}
-                    disabled={busy}
-                    hideLabel
-                    label={`${t("Trading API")} ${activePlugin.name}`}
-                    onChange={(v) => {
-                      setBusy(true);
-                      setError("");
-                      void stepUp
-                        .runWithStepUp(
-                          "data-plugin",
-                          "*",
-                          async (stepUpToken) => {
-                            await updateDataPlugin(
-                              core,
-                              activePlugin.id,
-                              { tradingEnabled: v },
-                              stepUpToken,
-                            );
-                            await load();
-                          },
-                        )
-                        .catch((err) =>
-                          setError(
-                            err instanceof Error
-                              ? err.message
-                              : "Update failed",
-                          ),
-                        )
-                        .finally(() => setBusy(false));
-                    }}
-                  />
-                </div>
-              )}
-
-              <label>
-                {t("Endpoint")}
-                <input
-                  value={editEndpoint}
-                  onChange={(e) => setEditEndpoint(e.target.value)}
-                  placeholder="https://..."
-                />
-              </label>
-
-              <label>
-                {t("API Key")}
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={editApiKey}
-                  onChange={(e) => setEditApiKey(e.target.value)}
-                  placeholder={
-                    activePlugin.hasApiKey
-                      ? activePlugin.maskedApiKey || "Configured"
-                      : t("Optional")
-                  }
-                />
-              </label>
-
-              <div className="agent-actions">
-                <button type="submit" className="primary" disabled={busy}>
-                  {t("Save")}
-                </button>
                 <button
                   type="button"
                   className="secondary"
-                  disabled={busy || !activePlugin.endpoint}
-                  onClick={() => void onTest(activePlugin.id)}
+                  disabled={busy}
+                  data-testid={`data-hub-delete-feed-${feed.symbol}`}
+                  onClick={() => void onDeleteCustomFeed(feed)}
                 >
-                  {t("Test")}
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{t("Remove")}</span>
                 </button>
-                {activePlugin.custom && (
+              </div>
+            ))
+          )}
+        </div>
+      ) : subTab === "quotas" ? (
+        <div data-testid="data-hub-quotas-view">
+          <ServiceQuotasSection core={core} category="data_api" compact t={t} />
+        </div>
+      ) : (
+        <div className="settings-providers-grid">
+          <div className="settings-providers-list">
+            {tabPlugins.map((p) => (
+              <div
+                key={p.id}
+                className="settings-provider-row"
+                data-active={activePlugin?.id === p.id}
+                data-disabled={!p.enabled ? "true" : undefined}
+              >
+                <button
+                  type="button"
+                  className="settings-provider-select"
+                  onClick={() => setSelectedId(p.id)}
+                >
+                  <span
+                    className="cli-status-dot"
+                    data-state={
+                      !p.enabled
+                        ? "disabled"
+                        : p.lastStatus === "error"
+                          ? "error"
+                          : "ready"
+                    }
+                    aria-hidden="true"
+                  />
+                  <span className="settings-provider-meta">
+                    <strong>{p.name}</strong>
+                    <small>
+                      {p.enabled ? t("Active") : t("Disabled")}
+                      {subTab === "exchanges"
+                        ? p.id === "hyperliquid" || p.id === "solana"
+                          ? ` · ${t("Live + Paper")}`
+                          : ` · ${t("Feed + Paper")}`
+                        : ""}
+                      {p.hasApiKey ? ` · ${t("Key")}` : ""}
+                    </small>
+                  </span>
+                </button>
+                <ToggleSwitch
+                  checked={p.enabled}
+                  disabled={busy}
+                  hideLabel
+                  label={`${t("Enable")} ${p.name}`}
+                  onChange={(checked) => void onToggle(p, checked)}
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="settings-providers-detail">
+            {activePlugin ? (
+              <form
+                onSubmit={(e) => void onSaveDetail(e)}
+                className="data-plugin-detail-form"
+              >
+                <div className="settings-modal-row">
+                  <strong>{activePlugin.name}</strong>
+                  <span
+                    className="provider-model-pill"
+                    data-state={activePlugin.enabled ? "ready" : "stale"}
+                  >
+                    {activePlugin.enabled ? t("Active") : t("Disabled")}
+                  </span>
+                </div>
+
+                {activePlugin.supportsFeed && (
+                  <div className="settings-modal-row">
+                    <span>{t("Data Feed")}</span>
+                    <ToggleSwitch
+                      checked={activePlugin.dataFeedEnabled}
+                      disabled={busy}
+                      hideLabel
+                      label={`${t("Data Feed")} ${activePlugin.name}`}
+                      onChange={(v) =>
+                        void updateDataPlugin(core, activePlugin.id, {
+                          dataFeedEnabled: v,
+                        }).then(() => {
+                          notifyDataPluginsChanged();
+                          return load();
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                {activePlugin.supportsTrading && (
+                  <div className="settings-modal-row">
+                    <span>{t("Trading API")}</span>
+                    <ToggleSwitch
+                      checked={activePlugin.tradingEnabled}
+                      disabled={busy}
+                      hideLabel
+                      label={`${t("Trading API")} ${activePlugin.name}`}
+                      onChange={(v) => {
+                        setBusy(true);
+                        setError("");
+                        void stepUp
+                          .runWithStepUp(
+                            "data-plugin",
+                            "*",
+                            async (stepUpToken) => {
+                              await updateDataPlugin(
+                                core,
+                                activePlugin.id,
+                                { tradingEnabled: v },
+                                stepUpToken,
+                              );
+                              notifyDataPluginsChanged();
+                              await load();
+                            },
+                          )
+                          .catch((err) =>
+                            setError(
+                              err instanceof Error
+                                ? err.message
+                                : "Update failed",
+                            ),
+                          )
+                          .finally(() => setBusy(false));
+                      }}
+                    />
+                  </div>
+                )}
+
+                <label>
+                  {t("Endpoint")}
+                  <input
+                    value={editEndpoint}
+                    onChange={(e) => setEditEndpoint(e.target.value)}
+                    placeholder="https://..."
+                  />
+                </label>
+
+                <label>
+                  {t("API Key")}
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={editApiKey}
+                    onChange={(e) => setEditApiKey(e.target.value)}
+                    placeholder={
+                      activePlugin.hasApiKey
+                        ? activePlugin.maskedApiKey || "Configured"
+                        : t("Optional")
+                    }
+                  />
+                </label>
+
+                <div className="agent-actions">
+                  <button type="submit" className="primary" disabled={busy}>
+                    {t("Save")}
+                  </button>
                   <button
                     type="button"
                     className="secondary"
-                    disabled={busy}
-                    onClick={() => void onDeleteCustom(activePlugin.id)}
+                    disabled={busy || !activePlugin.endpoint}
+                    onClick={() => void onTest(activePlugin.id)}
                   >
-                    <Trash2 size={14} aria-hidden="true" />
-                    <span>{t("Remove")}</span>
+                    {t("Test")}
                   </button>
-                )}
-              </div>
-            </form>
-          ) : (
-            <p className="subtle">{t("Select a plugin")}</p>
-          )}
+                  {activePlugin.custom && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy}
+                      onClick={() => void onDeleteCustom(activePlugin.id)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                      <span>{t("Remove")}</span>
+                    </button>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <p className="subtle">{t("Select a plugin")}</p>
+            )}
+          </div>
         </div>
-      </div>
+      )}
+
+      {uploadOpen && (
+        <HistoricalUploadModal
+          initialVenue="custom"
+          initialSymbol="BTC"
+          initialInterval="1h"
+          onClose={() => setUploadOpen(false)}
+          onUploaded={() => {
+            setUploadOpen(false);
+            notifyDataPluginsChanged();
+            void load();
+          }}
+        />
+      )}
 
       <StepUpModal
         mode={stepUp.stepUpMode}

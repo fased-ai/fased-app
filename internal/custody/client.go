@@ -569,6 +569,23 @@ func (c *SocketClient) FetchWalletHistoryPageFiltered(ctx context.Context, walle
 	return resp.Transactions, nil
 }
 
+func (c *SocketClient) ListCachedWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var resp struct {
+		Transactions []OnchainTxRecord `json:"transactions"`
+	}
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/wallets/%s/history?cached=1&limit=%d", url.PathEscape(walletID), limit), nil, &resp)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Transactions == nil {
+		return []OnchainTxRecord{}, nil
+	}
+	return resp.Transactions, nil
+}
+
 func (c *SocketClient) ListLedgerEntries(ctx context.Context, walletID string, limit int, beforeCreatedAt int64, beforeID string) ([]LedgerEntry, error) {
 	if limit <= 0 {
 		limit = 200

@@ -239,6 +239,11 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 		{ServiceID: "birdeye", Category: "data_api", Label: "Birdeye Solana OHLCV (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "coingecko_pro", Category: "data_api", Label: "CoinGecko Pro On-Chain (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 		{ServiceID: "mobula", Category: "data_api", Label: "Mobula Solana Data (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "rugcheck", Category: "data_api", Label: "RugCheck Solana Audit", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "goplus", Category: "data_api", Label: "GoPlus Token Security (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "finnhub", Category: "data_api", Label: "Finnhub Macro & News (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "tradingeconomics", Category: "data_api", Label: "TradingEconomics Calendar (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "cryptopanic", Category: "data_api", Label: "CryptoPanic Feed (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 	}
 }
 

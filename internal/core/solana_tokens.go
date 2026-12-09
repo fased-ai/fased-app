@@ -18,9 +18,10 @@ func (s *Store) solTokens() (*soltokens.Engine, error) {
 		return s.solTokensSvc, nil
 	}
 	eng, err := soltokens.NewEngine(soltokens.Config{
-		DataDir:       s.dir,
-		HTTPTransport: s.marketDataTransport,
-		APIKeyFunc:    s.jupiterAPIKey,
+		DataDir:          s.dir,
+		HTTPTransport:    s.marketDataTransport,
+		APIKeyFunc:       s.jupiterAPIKey,
+		GoPlusAPIKeyFunc: func() string { k, _ := s.marketDataProviderKey("goplus"); return k },
 		QuotaCheck: func(source string) error {
 			dec, qErr := s.CheckServiceQuotaForSource(context.Background(), "jupiter", source)
 			if qErr == nil && !dec.Allowed && (dec.FailClosed || strings.Contains(strings.ToLower(dec.Reason), "paused")) {
@@ -114,6 +115,23 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 		}
 		meta := eng.LookupMints(ctx, mints, reader)
 		writeJSON(w, 200, map[string]any{"tokens": meta})
+
+	case "/api/v1/solana/tokens/audit":
+		rawMint := strings.TrimSpace(r.URL.Query().Get("mint"))
+		canonMint, _, vErr := custody.ValidateSolanaPublicAddress(rawMint)
+		if vErr != nil {
+			writeError(w, 400, "invalid Solana mint address")
+			return
+		}
+		var reader soltokens.AccountReader
+		if wid := strings.TrimSpace(r.URL.Query().Get("walletId")); wid != "" {
+			if svc, sErr := h.store.custodyBackend(); sErr == nil && svc != nil {
+				reader = h.store.walletAccountReader(svc, wid)
+			}
+		}
+		fresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("fresh")), "true") || strings.TrimSpace(r.URL.Query().Get("fresh")) == "1"
+		audit := eng.AuditToken(ctx, canonMint, reader, soltokens.AuditOptions{Fresh: fresh})
+		writeJSON(w, 200, audit)
 
 	case "/api/v1/solana/prices":
 		rawMints := strings.TrimSpace(r.URL.Query().Get("mints"))
