@@ -20,8 +20,10 @@ type Backend interface {
 	SetIdleLockMinutes(ctx context.Context, minutes int, actor string) (VaultLockStatus, error)
 	HasOwnerAuth(ctx context.Context) (bool, error)
 	ConfigureOwnerAuth(ctx context.Context, password string) error
+	RotateOwnerPassword(ctx context.Context, currentPassword, newPassword string) error
 	AuthorizeOwnerAction(ctx context.Context, password, action, walletID string) (string, time.Time, error)
 	AuthorizeOwnerActionBound(ctx context.Context, password, action, walletID, bindingDigest string) (string, time.Time, error)
+	HasOwnerPasskeys(ctx context.Context) (bool, error)
 	ListOwnerPasskeys(ctx context.Context) ([]OwnerPasskey, error)
 	DeleteOwnerPasskey(ctx context.Context, credentialID string) (bool, error)
 	BeginPasskeyRegistration(ctx context.Context, rpID, origin, label string) (PasskeyRegisterOptions, error)

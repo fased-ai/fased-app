@@ -94,6 +94,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/audit/verify", ss.handleVerifyAudit)
 	mux.HandleFunc("/v1/owner/status", ss.handleOwnerStatus)
 	mux.HandleFunc("/v1/owner/configure", ss.handleOwnerConfigure)
+	mux.HandleFunc("/v1/owner/password/rotate", ss.handleOwnerRotatePassword)
 	mux.HandleFunc("/v1/owner/authorize", ss.handleOwnerAuthorize)
 	mux.HandleFunc("/v1/owner/passkeys", ss.handleOwnerPasskeys)
 	mux.HandleFunc("/v1/owner/passkeys/", ss.handleOwnerPasskeySubroute)
@@ -222,6 +223,8 @@ func socketErrCodeAndStatus(err error) (string, int) {
 		return "ambiguous_state", http.StatusConflict
 	case errors.Is(err, ErrWrongPassword):
 		return "wrong_password", http.StatusForbidden
+	case errors.Is(err, ErrRateLimited):
+		return "rate_limited", http.StatusTooManyRequests
 	case errors.Is(err, ErrOwnerAuthRequired):
 		return "owner_auth_required", http.StatusForbidden
 	case errors.Is(err, ErrTxTampered):
@@ -459,19 +462,22 @@ func (s *SocketServer) handleOwnerPasskeySubroute(w http.ResponseWriter, r *http
 			writeSockErr(w, err)
 			return
 		}
+		s.svc.MarkPasskeyRegisterChallengeAuthorized(opts.Challenge)
 		writeSockJSON(w, http.StatusOK, opts)
 	case "register/finish":
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.requireOwnerProof(w, r, "passkey-register", "*") {
-			return
-		}
 		var req PasskeyRegisterFinishRequest
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
 			return
+		}
+		if strings.TrimSpace(r.Header.Get(ownerProofHeader)) != "" || !s.svc.hasAuthorizedPasskeyRegisterChallenge(req.Challenge) {
+			if !s.requireOwnerProof(w, r, "passkey-register", "*") {
+				return
+			}
 		}
 		pk, err := s.svc.FinishPasskeyRegistration(r.Context(), req)
 		if err != nil {
@@ -555,10 +561,32 @@ func (s *SocketServer) handleOwnerStatus(w http.ResponseWriter, r *http.Request)
 		writeSockErr(w, err)
 		return
 	}
+	hasPasskeys, _ := s.svc.HasOwnerPasskeys(r.Context())
 	writeSockJSON(w, http.StatusOK, map[string]bool{
 		"hasOwnerAuth": has,
+		"hasPasskeys":  hasPasskeys,
 		"enforced":     has || s.svc.cfg.RequireOwnerAuth,
 	})
+}
+
+func (s *SocketServer) handleOwnerRotatePassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	if err := s.svc.RotateOwnerPassword(r.Context(), req.CurrentPassword, req.NewPassword); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, map[string]bool{"ok": true, "rotated": true})
 }
 
 func (s *SocketServer) handleOwnerConfigure(w http.ResponseWriter, r *http.Request) {

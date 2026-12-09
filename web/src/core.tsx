@@ -1,4 +1,5 @@
 import { validOwnerHandoff } from "./owner-handoff";
+import { performPasskeyLogin } from "./auth-passkeys";
 import { parseSSEChunkBuffer, type SSEFrame } from "./lib/sse";
 import {
   createContext,
@@ -79,6 +80,7 @@ function useCoreState() {
     }
   });
   const [passwordAvailable, setPasswordAvailable] = useState(false);
+  const [passkeyLoginAvailable, setPasskeyLoginAvailable] = useState(false);
   const [localPasswordRequired, setLocalPasswordRequired] = useState(false);
   const [signerPasswordConfigured, setSignerPasswordConfigured] =
     useState(false);
@@ -160,6 +162,8 @@ function useCoreState() {
         route !== "auth/local" &&
         route !== "auth/remote" &&
         route !== "auth/pair" &&
+        route !== "auth/passkey/login/begin" &&
+        route !== "auth/passkey/login/finish" &&
         route !== "installation/local-owner"
       ) {
         const message = "Your session ended. Sign in again.";
@@ -331,6 +335,7 @@ function useCoreState() {
           remoteTransport?: string;
           legacyAuthenticated?: boolean;
           passwordAvailable?: boolean;
+          passkeyLoginAvailable?: boolean;
           localPasswordRequired?: boolean;
           signerPasswordConfigured?: boolean;
           sessionAutoLockMinutes?: number;
@@ -363,6 +368,7 @@ function useCoreState() {
       );
       if (auth.legacyAuthenticated) csrf.current = auth.csrfToken ?? "";
       setPasswordAvailable(auth.passwordAvailable === true);
+      setPasskeyLoginAvailable(auth.passkeyLoginAvailable === true);
       setLocalPasswordRequired(auth.localPasswordRequired === true);
       setSignerPasswordConfigured(auth.signerPasswordConfigured === true);
       if (
@@ -518,6 +524,60 @@ function useCoreState() {
     },
     [request, refresh, changePending],
   );
+  const changeOwnerPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      const epoch = authGeneration.current;
+      setError("");
+      changePending(epoch, 1);
+      try {
+        return await request<{ ok: boolean; revokedOtherSessions: number }>(
+          "auth/password/change",
+          "POST",
+          { currentPassword, newPassword },
+        );
+      } finally {
+        changePending(epoch, -1);
+      }
+    },
+    [request, changePending],
+  );
+  const loginWithPasskey = useCallback(async () => {
+    const epoch = ++authGeneration.current;
+    setError("");
+    changePending(epoch, 1);
+    try {
+      await inspect();
+      const session = await performPasskeyLogin({ request });
+      if (epoch !== authGeneration.current) return;
+      try {
+        sessionStorage.removeItem("fased.remote.signed-out");
+        sessionStorage.removeItem("fased.local.signed-out");
+      } catch {}
+      csrf.current = session.csrfToken;
+      const cookieMode = session.sessionMode
+        ? session.sessionMode === "cookie"
+        : location.protocol === "https:";
+      token.current = cookieMode ? "" : (session.sessionToken ?? "");
+      try {
+        if (token.current) sessionStorage.setItem(sessionKey, token.current);
+        else sessionStorage.removeItem(sessionKey);
+      } catch {
+        /* current-tab memory still works */
+      }
+      await refresh();
+      if (epoch === authGeneration.current) {
+        setRemoteSignedOut(false);
+        setLocalSignedOut(false);
+      }
+    } catch (e) {
+      if (epoch === authGeneration.current) {
+        setError(e instanceof Error ? e.message : "Passkey sign-in failed");
+        throw e;
+      }
+    } finally {
+      changePending(epoch, -1);
+    }
+  }, [request, inspect, refresh, changePending]);
   const authenticate = useCallback(
     async (
       password: string,
@@ -700,6 +760,40 @@ function useCoreState() {
     },
     [refresh, request, changePending],
   );
+  const lockNow = useCallback(async () => {
+    const epoch = authGeneration.current;
+    changePending(epoch, 1);
+    try {
+      await request("auth/lock", "POST", {});
+      if (epoch === authGeneration.current) {
+        if (remoteAccess || pairingAvailable) {
+          setRemoteSignedOut(true);
+          try {
+            sessionStorage.setItem("fased.remote.signed-out", "1");
+          } catch {}
+        }
+        if (localAccess) {
+          setLocalSignedOut(true);
+          try {
+            sessionStorage.setItem("fased.local.signed-out", "1");
+          } catch {}
+        }
+        lock();
+      }
+    } catch (e) {
+      if (epoch === authGeneration.current)
+        setError(e instanceof Error ? e.message : "Lock failed");
+    } finally {
+      changePending(epoch, -1);
+    }
+  }, [
+    request,
+    lock,
+    remoteAccess,
+    pairingAvailable,
+    localAccess,
+    changePending,
+  ]);
   const logout = useCallback(async () => {
     const epoch = authGeneration.current;
     changePending(epoch, 1);
@@ -811,6 +905,7 @@ function useCoreState() {
       localAutoEnter,
       localSignedOut,
       passwordAvailable,
+      passkeyLoginAvailable,
       localPasswordRequired,
       signerPasswordConfigured,
       mode,
@@ -827,14 +922,17 @@ function useCoreState() {
       sessionFixture: Boolean(capabilities?.sessionFixture),
       connection,
       authenticate,
+      loginWithPasskey,
       unlockLocalWalletPassword,
       setOwnerPassword,
+      changeOwnerPassword,
       pair,
       updateSetup,
       updateSessionAutoLock,
       refreshSession: refresh,
       sessionAutoLockMinutes,
       getSessionLastActivityMs,
+      lockNow,
       logout,
       retry,
     }),
@@ -848,6 +946,7 @@ function useCoreState() {
       localAutoEnter,
       localSignedOut,
       passwordAvailable,
+      passkeyLoginAvailable,
       localPasswordRequired,
       signerPasswordConfigured,
       sessionAutoLockMinutes,
@@ -864,12 +963,15 @@ function useCoreState() {
       capabilities,
       connection,
       authenticate,
+      loginWithPasskey,
       unlockLocalWalletPassword,
       setOwnerPassword,
+      changeOwnerPassword,
       pair,
       updateSetup,
       updateSessionAutoLock,
       refresh,
+      lockNow,
       logout,
       retry,
     ],

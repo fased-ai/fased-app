@@ -74,6 +74,7 @@ var (
 	ErrTxTampered              = errors.New("signed transaction payload does not match prepared review byte-for-byte")
 	ErrAmbiguousState          = errors.New("unresolved broadcast state; reconcile existing entry before retrying")
 	ErrOwnerAuthRequired       = errors.New("signer owner authorization required")
+	ErrRateLimited             = errors.New("signer owner authorization rate limited")
 	ErrProtectedKEKUnavailable = errors.New("protected OS KEK required (systemd-creds or OS keychain unavailable)")
 	ErrVaultLocked             = errors.New("custody vault is locked; unlock with owner credential before signing or accessing secrets")
 )

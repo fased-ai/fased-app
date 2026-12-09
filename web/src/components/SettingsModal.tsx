@@ -82,6 +82,11 @@ const RemoteDevices = lazy(() =>
     default: m.RemoteDevices,
   })),
 );
+const ActiveSessionsCard = lazy(() =>
+  import("./RemoteDevices").then((m) => ({
+    default: m.ActiveSessionsCard,
+  })),
+);
 const ServiceQuotasSection = lazy(() =>
   import("./ServiceQuotasSection").then((m) => ({
     default: m.ServiceQuotasSection,
@@ -138,11 +143,14 @@ export function SettingsModal() {
   const [sessionLockBusy, setSessionLockBusy] = useState(false);
   const [sessionLockError, setSessionLockError] = useState("");
   const [pwFormOpen, setPwFormOpen] = useState(false);
+  const [pwChangeOpen, setPwChangeOpen] = useState(false);
+  const [currentOwnerPw, setCurrentOwnerPw] = useState("");
   const [newOwnerPw, setNewOwnerPw] = useState("");
   const [confirmOwnerPw, setConfirmOwnerPw] = useState("");
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState("");
   const [pwSaved, setPwSaved] = useState(false);
+  const minOwnerPwLen = core.connection?.location === "remote" ? 8 : 6;
 
   useEffect(() => {
     if (paneRef.current) {
@@ -239,14 +247,30 @@ export function SettingsModal() {
                   <div className="settings-modal-card">
                     <div className="settings-modal-row">
                       <strong>{t("Session Auto-Lock")}</strong>
-                      <span className="pill">
-                        {core.sessionAutoLockMinutes === 0
-                          ? t("Never")
-                          : core.sessionAutoLockMinutes >= 60 &&
-                              core.sessionAutoLockMinutes % 60 === 0
-                            ? `${core.sessionAutoLockMinutes / 60}h`
-                            : `${core.sessionAutoLockMinutes}m`}
-                      </span>
+                      <div className="settings-actions">
+                        <span className="pill">
+                          {core.sessionAutoLockMinutes === 0
+                            ? t("Never")
+                            : core.sessionAutoLockMinutes >= 60 &&
+                                core.sessionAutoLockMinutes % 60 === 0
+                              ? `${core.sessionAutoLockMinutes / 60}h`
+                              : `${core.sessionAutoLockMinutes}m`}
+                        </span>
+                        {core.passwordAvailable && (
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={core.saving}
+                            data-testid="settings-lock-now-btn"
+                            onClick={() => {
+                              closeSettingsModal();
+                              void core.lockNow();
+                            }}
+                          >
+                            {t("Lock now")}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div
                       className="segmented-control"
@@ -307,16 +331,154 @@ export function SettingsModal() {
                   >
                     <div className="settings-modal-row">
                       <strong>{t("Owner Password")}</strong>
-                      <span className="pill">
-                        {core.passwordAvailable ? t("Set") : t("Not set")}
-                      </span>
+                      <div className="settings-actions">
+                        <span className="pill">
+                          {core.passwordAvailable ? t("Set") : t("Not set")}
+                        </span>
+                        {core.passwordAvailable && !pwChangeOpen && (
+                          <button
+                            type="button"
+                            className="secondary"
+                            data-testid="owner-password-change-btn"
+                            onClick={() => {
+                              setPwError("");
+                              setPwSaved(false);
+                              setCurrentOwnerPw("");
+                              setNewOwnerPw("");
+                              setConfirmOwnerPw("");
+                              setPwChangeOpen(true);
+                            }}
+                          >
+                            {t("Change password")}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {core.passwordAvailable ? (
-                      <p className="field-note">
-                        {t(
-                          "Protects Fased unlock, Passkey enrollment, and wallet custody.",
-                        )}
-                      </p>
+                      pwChangeOpen ? (
+                        <form
+                          className="settings-form-stack"
+                          data-testid="owner-password-change-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            setPwError("");
+                            setPwSaved(false);
+                            if (newOwnerPw.length < minOwnerPwLen) {
+                              setPwError(
+                                minOwnerPwLen >= 8
+                                  ? t("Use at least 8 characters.")
+                                  : t("Use at least 6 characters."),
+                              );
+                              return;
+                            }
+                            if (newOwnerPw !== confirmOwnerPw) {
+                              setPwError(t("Passwords do not match."));
+                              return;
+                            }
+                            setPwBusy(true);
+                            void core
+                              .changeOwnerPassword(currentOwnerPw, newOwnerPw)
+                              .then(() => {
+                                setCurrentOwnerPw("");
+                                setNewOwnerPw("");
+                                setConfirmOwnerPw("");
+                                setPwChangeOpen(false);
+                                setPwSaved(true);
+                              })
+                              .catch((err) =>
+                                setPwError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : t("Failed to change owner password."),
+                                ),
+                              )
+                              .finally(() => setPwBusy(false));
+                          }}
+                        >
+                          <label htmlFor="settings-owner-password-current">
+                            {t("Current password")}
+                          </label>
+                          <input
+                            id="settings-owner-password-current"
+                            type="password"
+                            autoFocus
+                            autoComplete="current-password"
+                            required
+                            maxLength={1024}
+                            value={currentOwnerPw}
+                            onChange={(e) => {
+                              setCurrentOwnerPw(e.target.value);
+                              setPwError("");
+                            }}
+                          />
+                          <label htmlFor="settings-owner-password-new">
+                            {t("New owner password")}
+                          </label>
+                          <input
+                            id="settings-owner-password-new"
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={minOwnerPwLen}
+                            maxLength={1024}
+                            required
+                            value={newOwnerPw}
+                            onChange={(e) => {
+                              setNewOwnerPw(e.target.value);
+                              setPwError("");
+                            }}
+                          />
+                          <label htmlFor="settings-owner-password-new-confirm">
+                            {t("Confirm Owner Password")}
+                          </label>
+                          <input
+                            id="settings-owner-password-new-confirm"
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={minOwnerPwLen}
+                            maxLength={1024}
+                            required
+                            value={confirmOwnerPw}
+                            onChange={(e) => {
+                              setConfirmOwnerPw(e.target.value);
+                              setPwError("");
+                            }}
+                          />
+                          {pwError && (
+                            <p className="field-error" role="alert">
+                              {pwError}
+                            </p>
+                          )}
+                          <div className="settings-actions">
+                            <button
+                              type="submit"
+                              className="primary"
+                              disabled={pwBusy}
+                            >
+                              {pwBusy ? t("Saving…") : t("Change password")}
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={pwBusy}
+                              onClick={() => {
+                                setPwChangeOpen(false);
+                                setCurrentOwnerPw("");
+                                setNewOwnerPw("");
+                                setConfirmOwnerPw("");
+                                setPwError("");
+                              }}
+                            >
+                              {t("Cancel")}
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <p className="field-note">
+                          {t(
+                            "Protects Fased unlock, Passkey enrollment, and wallet custody.",
+                          )}
+                        </p>
+                      )
                     ) : !pwFormOpen ? (
                       <div className="settings-actions">
                         <p className="field-note">
@@ -343,10 +505,9 @@ export function SettingsModal() {
                           e.preventDefault();
                           setPwError("");
                           setPwSaved(false);
-                          const minLen = core.remoteAccess ? 8 : 6;
-                          if (newOwnerPw.length < minLen) {
+                          if (newOwnerPw.length < minOwnerPwLen) {
                             setPwError(
-                              minLen >= 8
+                              minOwnerPwLen >= 8
                                 ? t("Use at least 8 characters.")
                                 : t("Use at least 6 characters."),
                             );
@@ -382,7 +543,7 @@ export function SettingsModal() {
                           id="settings-owner-password"
                           type="password"
                           autoComplete="new-password"
-                          minLength={core.remoteAccess ? 8 : 6}
+                          minLength={minOwnerPwLen}
                           maxLength={1024}
                           required
                           value={newOwnerPw}
@@ -398,7 +559,7 @@ export function SettingsModal() {
                           id="settings-owner-password-confirm"
                           type="password"
                           autoComplete="new-password"
-                          minLength={core.remoteAccess ? 8 : 6}
+                          minLength={minOwnerPwLen}
                           maxLength={1024}
                           required
                           value={confirmOwnerPw}
@@ -506,6 +667,7 @@ export function SettingsModal() {
                   <InstanceSummary />
                   <RemoteConnection />
                 </div>
+                <ActiveSessionsCard />
                 <RemoteDevices />
               </>
             )}

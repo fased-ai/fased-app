@@ -13,9 +13,18 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/tailnet"
 )
 
-const stepUpTTL = 90 * time.Second
+const (
+	stepUpTTL     = 90 * time.Second
+	passkeyRegTTL = 125 * time.Second
+)
+
+type passkeyRegEntry struct {
+	sessionHash string
+	expiresAt   time.Time
+}
 
 type stepUpEntry struct {
 	sessionHash   string
@@ -434,6 +443,297 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "hasPassword": true})
 }
 
+func (h *HTTPHandler) ownerPasswordChangeAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	token, ok := h.ownerSessionToken(w, r)
+	if !ok {
+		return
+	}
+	if !h.mutation(w, r) || !h.csrf(w, r, token) {
+		return
+	}
+	if okRate, wait := h.allowRateWait(r, "auth-password-change", 5); !okRate {
+		h.writeRateLimitError(w, wait)
+		return
+	}
+	if okBackoff, wait := h.loginBackoff.AllowWait(h.store.now()); !okBackoff {
+		h.writeRateLimitError(w, wait)
+		return
+	}
+	hasPW, err := h.store.hasPassword(r.Context())
+	if err != nil {
+		writeError(w, 500, "auth state unavailable")
+		return
+	}
+	if !hasPW {
+		writeError(w, 409, "owner password is not configured yet")
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
+		return
+	}
+	if h.instanceLocation == "remote" {
+		if !validPassword(req.NewPassword) {
+			writeError(w, 400, "use a password of at least 8 characters and at most 1024 bytes")
+			return
+		}
+	} else if !validLocalPassword(req.NewPassword) {
+		writeError(w, 400, "use a password of at least 6 characters and at most 1024 bytes")
+		return
+	}
+	select {
+	case h.authSlots <- struct{}{}:
+		defer func() { <-h.authSlots }()
+	default:
+		h.writeRateLimitError(w, 5*time.Second)
+		return
+	}
+	if err := h.store.VerifyOwnerPassword(r.Context(), req.CurrentPassword); err != nil {
+		h.loginBackoff.RecordFailure(h.store.now())
+		h.store.RecordSecurityAudit(r.Context(), "auth.password_change.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
+		writeAuthCodeError(w, 403, "incorrect current owner password", "wrong_password")
+		return
+	}
+	// Atomically rotate fased-signer's Argon2id verifier FIRST so Core and Signer never desync.
+	if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+		hasSignerAuth, hErr := cs.HasOwnerAuth(r.Context())
+		if hErr != nil {
+			writeError(w, 503, "custody signer unavailable for password change")
+			return
+		}
+		if hasSignerAuth {
+			if rErr := cs.RotateOwnerPassword(r.Context(), req.CurrentPassword, req.NewPassword); rErr != nil {
+				switch {
+				case errors.Is(rErr, custody.ErrRateLimited):
+					h.writeRateLimitError(w, 60*time.Second)
+				case errors.Is(rErr, custody.ErrWrongPassword):
+					writeAuthCodeError(w, 403, "incorrect signer owner password", "wrong_password")
+				default:
+					writeError(w, 500, "failed to rotate signer owner password")
+				}
+				return
+			}
+		}
+	} else if cErr != nil && h.instanceLocation == "remote" {
+		writeError(w, 503, "custody signer unavailable for password change")
+		return
+	}
+	revoked, err := h.store.ChangeOwnerPasswordKeeping(r.Context(), req.CurrentPassword, req.NewPassword, tokenHash(token), h.instanceLocation == "remote")
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	h.loginBackoff.Reset()
+	h.clearStepUpForSession(token)
+	h.closeStreamsExceptSessionHash(tokenHash(token))
+	h.store.RecordSecurityAudit(r.Context(), "auth.password.changed", h.ratePeerKey(r), r.URL.Path, "ok", "")
+	writeJSON(w, 200, map[string]any{
+		"ok":                   true,
+		"revokedOtherSessions": revoked,
+	})
+}
+
+func (h *HTTPHandler) recordPasskeyRegChallenge(challenge, sessionHash string) {
+	clean := strings.TrimSpace(challenge)
+	if clean == "" || sessionHash == "" {
+		return
+	}
+	now := h.store.now()
+	h.passkeyRegMu.Lock()
+	defer h.passkeyRegMu.Unlock()
+	if h.passkeyRegChallenges == nil {
+		h.passkeyRegChallenges = make(map[string]passkeyRegEntry)
+	}
+	for k, v := range h.passkeyRegChallenges {
+		if !now.Before(v.expiresAt) {
+			delete(h.passkeyRegChallenges, k)
+		}
+	}
+	h.passkeyRegChallenges[clean] = passkeyRegEntry{
+		sessionHash: sessionHash,
+		expiresAt:   now.Add(passkeyRegTTL),
+	}
+}
+
+func (h *HTTPHandler) consumePasskeyRegChallenge(challenge, sessionHash string) bool {
+	clean := strings.TrimSpace(challenge)
+	if clean == "" || sessionHash == "" {
+		return false
+	}
+	now := h.store.now()
+	h.passkeyRegMu.Lock()
+	defer h.passkeyRegMu.Unlock()
+	entry, ok := h.passkeyRegChallenges[clean]
+	if ok {
+		delete(h.passkeyRegChallenges, clean)
+	}
+	return ok && entry.sessionHash == sessionHash && now.Before(entry.expiresAt)
+}
+
+func (h *HTTPHandler) activeSessionsAPI(w http.ResponseWriter, r *http.Request, token string) {
+	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/auth/sessions"), "/")
+	switch {
+	case rel == "":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		list, err := h.store.ListActiveSessions(r.Context(), token)
+		if err != nil {
+			writeError(w, 500, "sessions unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"sessions": list, "count": len(list)})
+	case rel == "revoke-all":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			return
+		}
+		var req struct {
+			KeepCurrent bool `json:"keepCurrent"`
+		}
+		if r.ContentLength != 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
+				return
+			}
+		}
+		keepHash := ""
+		if req.KeepCurrent {
+			keepHash = tokenHash(token)
+		}
+		revoked, err := h.store.RevokeAllSessions(r.Context(), keepHash)
+		if err != nil {
+			writeError(w, 500, "failed to revoke sessions")
+			return
+		}
+		if req.KeepCurrent {
+			h.closeStreamsExceptSessionHash(keepHash)
+		} else {
+			h.clearStepUpForSession(token)
+			h.closeStreamsExceptSessionHash("")
+			h.setCookie(w, r, "", -1)
+		}
+		h.store.RecordSecurityAudit(r.Context(), "auth.sessions.revoked_all", h.ratePeerKey(r), r.URL.Path, "ok", "")
+		writeJSON(w, 200, map[string]any{"revoked": revoked, "keepCurrent": req.KeepCurrent})
+	case !strings.Contains(rel, "/"):
+		if r.Method != http.MethodDelete {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		deleted, fullHash, err := h.store.RevokeSessionByID(r.Context(), rel)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if !deleted {
+			writeError(w, 404, "session not found")
+			return
+		}
+		h.closeStreamsForSessionHash(fullHash)
+		if fullHash == tokenHash(token) {
+			h.clearStepUpForSession(token)
+			h.setCookie(w, r, "", -1)
+		}
+		h.store.RecordSecurityAudit(r.Context(), "auth.session.revoked", h.ratePeerKey(r), rel, "ok", "")
+		writeJSON(w, 200, map[string]any{"revoked": true, "id": rel})
+	default:
+		writeError(w, 404, "unknown session route")
+	}
+}
+
+func (h *HTTPHandler) passkeyLoginAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if h.instanceLocation == "local" && r.Context().Value(remoteIdentityKey{}) == nil && !h.checkLoopbackPeerUID(r, false) {
+		writeError(w, 403, "Local OS owner access required")
+		return
+	}
+	if !h.mutation(w, r) {
+		return
+	}
+	if okRate, wait := h.allowRateWait(r, "auth-login", 10); !okRate {
+		h.store.RecordSecurityAudit(r.Context(), "auth.passkey_login.rate_limited", h.ratePeerKey(r), r.URL.Path, "denied", "")
+		h.writeRateLimitError(w, wait)
+		return
+	}
+	if r.Context().Value(privateIPCKey{}) != true {
+		if okBackoff, wait := h.loginBackoff.AllowWait(h.store.now()); !okBackoff {
+			h.store.RecordSecurityAudit(r.Context(), "auth.passkey_login.backoff", h.ratePeerKey(r), r.URL.Path, "denied", "")
+			h.writeRateLimitError(w, wait)
+			return
+		}
+	}
+	claimed, err := h.store.Claimed(r.Context())
+	if err != nil || !claimed {
+		writeError(w, 403, "workspace must be claimed before passkey sign-in")
+		return
+	}
+	cs, err := h.store.custodyBackend()
+	if err != nil || cs == nil {
+		writeError(w, 503, "custody signer unavailable")
+		return
+	}
+	switch r.URL.Path {
+	case "/api/v1/auth/passkey/login/begin":
+		rpID, origin, err := h.webAuthnRPIDAndOrigin(r)
+		if err != nil {
+			writeError(w, 403, err.Error())
+			return
+		}
+		opts, err := cs.BeginPasskeyAssertion(r.Context(), rpID, origin, "auth-login", "*", "")
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, opts)
+	case "/api/v1/auth/passkey/login/finish":
+		var req custody.PasskeyAssertFinishRequest
+		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
+			return
+		}
+		_, _, signerAct, signerWID, _, err := cs.FinishPasskeyAssertion(r.Context(), req)
+		if err != nil {
+			h.loginBackoff.RecordFailure(h.store.now())
+			h.store.RecordSecurityAudit(r.Context(), "auth.passkey_login.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
+			writeCustodyError(w, err)
+			return
+		}
+		if signerAct != "auth-login" || signerWID != "*" {
+			h.loginBackoff.RecordFailure(h.store.now())
+			writeError(w, 403, "passkey assertion scope mismatch")
+			return
+		}
+		token, err := h.store.NewSession(r.Context())
+		if err != nil {
+			writeError(w, 500, "failed to create owner session")
+			return
+		}
+		h.loginBackoff.Reset()
+		h.store.RecordSecurityAudit(r.Context(), "auth.passkey_login.succeeded", h.ratePeerKey(r), r.URL.Path, "ok", "")
+		if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok && id.NodeID != "" {
+			h.store.clearRemoteSignedOut(id.NodeID)
+		}
+		h.writeSessionResponse(w, r, token)
+	default:
+		writeError(w, 404, "unknown passkey login route")
+	}
+}
+
 func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, 405, "method not allowed")
@@ -446,8 +746,8 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 	if !h.mutation(w, r) || !h.csrf(w, r, token) {
 		return
 	}
-	if !h.allowRate(r, "auth-step-up", 10) {
-		writeError(w, 429, ErrRateLimited.Error())
+	if okRate, wait := h.allowRateWait(r, "auth-step-up", 10); !okRate {
+		h.writeRateLimitError(w, wait)
 		return
 	}
 	hasPW, err := h.store.hasPassword(r.Context())
@@ -487,6 +787,8 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.store.VerifyOwnerPassword(r.Context(), req.Password); err != nil {
+		h.loginBackoff.RecordFailure(h.store.now())
+		h.store.RecordSecurityAudit(r.Context(), "auth.step_up.failed", h.ratePeerKey(r), act, "denied", "")
 		writeAuthCodeError(w, 403, "incorrect owner password", "wrong_password")
 		return
 	}
@@ -508,6 +810,10 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 			if signerActionRequiresOwnerProof(act) {
 				proof, _, aErr := cs.AuthorizeOwnerActionBound(r.Context(), req.Password, act, wid, cleanBinding)
 				if aErr != nil {
+					if errors.Is(aErr, custody.ErrRateLimited) {
+						h.writeRateLimitError(w, 60*time.Second)
+						return
+					}
 					if errors.Is(aErr, custody.ErrWrongPassword) {
 						writeAuthCodeError(w, 403, "incorrect signer owner password", "wrong_password")
 						return
@@ -641,6 +947,7 @@ func (h *HTTPHandler) passkeysAPI(w http.ResponseWriter, r *http.Request) {
 			writeCustodyError(w, err)
 			return
 		}
+		h.recordPasskeyRegChallenge(opts.Challenge, tokenHash(token))
 		writeJSON(w, 200, opts)
 
 	case rel == "register/finish":
@@ -670,7 +977,8 @@ func (h *HTTPHandler) passkeysAPI(w http.ResponseWriter, r *http.Request) {
 			writeCustodyError(w, pkErr)
 			return
 		}
-		if hasPW || len(existingPKs) > 0 {
+		sessionAuthorized := h.consumePasskeyRegChallenge(req.Challenge, tokenHash(token))
+		if (hasPW || len(existingPKs) > 0) && (strings.TrimSpace(r.Header.Get("X-Fased-Step-Up")) != "" || !sessionAuthorized) {
 			var stepOK bool
 			callCtx, stepOK = h.requireStepUpCtx(w, r, token, "passkey-register", "*")
 			if !stepOK {

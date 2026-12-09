@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/fased-ai/fased-app/internal/auth"
-	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 	"io/fs"
@@ -21,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -37,39 +37,41 @@ func privateIPCHandler(h http.Handler) http.Handler {
 }
 
 type HTTPHandler struct {
-	agentFixture      bool
-	store             *Store
-	origins           map[string]bool
-	hosts             map[string]bool
-	publicHost        string
-	remoteIngress     bool
-	remoteProxyTrust  bool
-	proxySharedSecret string
-	remoteTransport   string
-	instanceLocation  string
-	instanceOwnerUID  int
-	instanceOwnerKind string
-	requirePassword   bool
-	assets            fs.FS
-	authSlots         chan struct{}
-	aiSlots           chan struct{}
-	desktopRelease    desktopReleaseCache
-	selfUpdate        atomic.Pointer[SelfUpdateController]
-	limiter           auth.RateLimiter
-	unauthLimiter     auth.RateLimiter
-	authLimiter       auth.RateLimiter
-	loginBackoff      auth.GlobalBackoff
-	loopbackPeerUID   func(client, server *net.TCPAddr) (int, bool, error)
-	localNonce        string
-	streamTicketMu    sync.Mutex
-	streamTickets     map[string]streamTicketEntry
-	streamRegMu       sync.Mutex
-	streamRegNext     uint64
-	activeStreams     map[uint64]activeStreamEntry
-	stepUpMu          sync.Mutex
-	stepUpTokens      map[string]stepUpEntry
-	activeWSConns     atomic.Int32
-	activeSSEConns    atomic.Int32
+	agentFixture         bool
+	store                *Store
+	origins              map[string]bool
+	hosts                map[string]bool
+	publicHost           string
+	remoteIngress        bool
+	remoteProxyTrust     bool
+	proxySharedSecret    string
+	remoteTransport      string
+	instanceLocation     string
+	instanceOwnerUID     int
+	instanceOwnerKind    string
+	requirePassword      bool
+	assets               fs.FS
+	authSlots            chan struct{}
+	aiSlots              chan struct{}
+	desktopRelease       desktopReleaseCache
+	selfUpdate           atomic.Pointer[SelfUpdateController]
+	limiter              auth.RateLimiter
+	unauthLimiter        auth.RateLimiter
+	authLimiter          auth.RateLimiter
+	loginBackoff         auth.GlobalBackoff
+	loopbackPeerUID      func(client, server *net.TCPAddr) (int, bool, error)
+	localNonce           string
+	streamTicketMu       sync.Mutex
+	streamTickets        map[string]streamTicketEntry
+	streamRegMu          sync.Mutex
+	streamRegNext        uint64
+	activeStreams        map[uint64]activeStreamEntry
+	stepUpMu             sync.Mutex
+	stepUpTokens         map[string]stepUpEntry
+	passkeyRegMu         sync.Mutex
+	passkeyRegChallenges map[string]passkeyRegEntry
+	activeWSConns        atomic.Int32
+	activeSSEConns       atomic.Int32
 }
 
 func NewHTTPHandler(store *Store, baseURL, publicOrigin string, assets fs.FS) (*HTTPHandler, error) {
@@ -288,6 +290,15 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			result["sessionAutoLockMinutes"] = idleMin
 			result["sessionIdleRemainingSec"] = remSec
 		}
+		if claimed {
+			if hasPW, pwErr := h.store.hasPassword(r.Context()); pwErr == nil && hasPW {
+				if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+					if hasPK, pkErr := cs.HasOwnerPasskeys(r.Context()); pkErr == nil && hasPK {
+						result["passkeyLoginAvailable"] = true
+					}
+				}
+			}
+		}
 		writeJSON(w, 200, result)
 		return
 	case "/api/v1/auth/native-local":
@@ -298,6 +309,12 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/v1/auth/password":
 		h.ownerPasswordAPI(w, r)
+		return
+	case "/api/v1/auth/password/change":
+		h.ownerPasswordChangeAPI(w, r)
+		return
+	case "/api/v1/auth/passkey/login/begin", "/api/v1/auth/passkey/login/finish":
+		h.passkeyLoginAPI(w, r)
 		return
 	case "/api/v1/auth/step-up":
 		h.stepUpAPI(w, r)
@@ -323,15 +340,17 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		if !h.mutation(w, r) {
 			return
 		}
-		if !h.allowRate(r, "auth-login", 8) {
+		if okRate, wait := h.allowRateWait(r, "auth-login", 8); !okRate {
 			h.store.RecordSecurityAudit(r.Context(), "auth.login.rate_limited", h.ratePeerKey(r), r.URL.Path, "denied", "")
-			writeError(w, 429, ErrRateLimited.Error())
+			h.writeRateLimitError(w, wait)
 			return
 		}
-		if r.Context().Value(privateIPCKey{}) != true && !h.loginBackoff.Allow(h.store.now()) {
-			h.store.RecordSecurityAudit(r.Context(), "auth.login.backoff", h.ratePeerKey(r), r.URL.Path, "denied", "")
-			writeError(w, 429, ErrRateLimited.Error())
-			return
+		if r.Context().Value(privateIPCKey{}) != true {
+			if okBackoff, wait := h.loginBackoff.AllowWait(h.store.now()); !okBackoff {
+				h.store.RecordSecurityAudit(r.Context(), "auth.login.backoff", h.ratePeerKey(r), r.URL.Path, "denied", "")
+				h.writeRateLimitError(w, wait)
+				return
+			}
 		}
 		select {
 		case h.authSlots <- struct{}{}:
@@ -354,13 +373,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
 					if has, hErr := cs.HasOwnerAuth(r.Context()); hErr == nil && !has {
-						enrollCtx := r.Context()
-						if tok := h.store.custodyBootstrapToken(); tok != "" {
-							enrollCtx = custody.WithOwnerBootstrapToken(enrollCtx, tok)
-						}
-						if cs.ConfigureOwnerAuth(enrollCtx, request.Password) == nil {
-							h.store.clearCustodyBootstrapToken()
-						}
+						_ = h.enrollSignerOwnerAuth(r.Context(), cs, request.Password)
 					} else if hErr == nil && has {
 						h.store.clearCustodyBootstrapToken()
 					}
@@ -482,6 +495,26 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/auth/pair/devices":
 		h.pairDevicesAPI(w, r, token)
 		return
+	case "/api/v1/auth/lock":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			return
+		}
+		if err := h.store.LockSession(r.Context(), token); err != nil {
+			writeError(w, 500, "lock failed")
+			return
+		}
+		h.clearStepUpForSession(token)
+		h.closeStreamsForSessionHash(tokenHash(token))
+		h.setCookie(w, r, "", -1)
+		writeJSON(w, 200, map[string]bool{"authenticated": false, "locked": true})
+		return
+	case "/api/v1/auth/sessions":
+		h.activeSessionsAPI(w, r, token)
+		return
 	case "/api/v1/auth/logout":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -506,6 +539,10 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		h.signerStatusAPI(w, r)
 		return
 	default:
+		if strings.HasPrefix(r.URL.Path, "/api/v1/auth/sessions/") {
+			h.activeSessionsAPI(w, r, token)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/auth/passkeys/") {
 			h.passkeysAPI(w, r)
 			return
@@ -681,14 +718,33 @@ func (h *HTTPHandler) ratePeerKey(r *http.Request) string {
 }
 
 func (h *HTTPHandler) allowRate(r *http.Request, bucket string, limit int) bool {
+	ok, _ := h.allowRateWait(r, bucket, limit)
+	return ok
+}
+
+func (h *HTTPHandler) allowRateWait(r *http.Request, bucket string, limit int) (bool, time.Duration) {
 	switch bucket {
 	case "auth-login", "auth-claim", "auth-pair", "auth-local":
-		return h.unauthLimiter.Allow(h.store.now(), bucket+"|"+h.ratePeerKey(r), limit)
+		return h.unauthLimiter.AllowWait(h.store.now(), bucket+"|"+h.ratePeerKey(r), limit)
 	}
 	if strings.HasPrefix(bucket, "auth-") || strings.HasPrefix(bucket, "wallets-sensitive") || strings.HasPrefix(bucket, "mcp-tokens") {
-		return h.allowAuthRate(r, bucket, limit)
+		return h.authLimiter.AllowWait(h.store.now(), bucket+"|"+h.ratePeerKey(r), limit)
 	}
-	return h.limiter.Allow(h.store.now(), bucket+"|"+h.ratePeerKey(r), limit)
+	return h.limiter.AllowWait(h.store.now(), bucket+"|"+h.ratePeerKey(r), limit)
+}
+
+func (h *HTTPHandler) writeRateLimitError(w http.ResponseWriter, wait time.Duration) {
+	secs := int((wait + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	if secs >= 60 {
+		mins := (secs + 59) / 60
+		writeError(w, 429, fmt.Sprintf("too many attempts; retry in about %d minute(s)", mins))
+		return
+	}
+	writeError(w, 429, fmt.Sprintf("too many attempts; retry in %d second(s)", secs))
 }
 
 func (h *HTTPHandler) allowAuthRate(r *http.Request, bucket string, limit int) bool {

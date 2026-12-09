@@ -66,17 +66,10 @@ export function PasskeysSettingsSection({
           "passkey-register",
           "*",
         );
-        const finishStep = await requestStepUpToken(
-          core,
-          password,
-          "passkey-register",
-          "*",
-        );
         const res = await registerOwnerPasskey(
           core,
           defaultPasskeyLabel(),
           beginStep.stepUpToken,
-          finishStep.stepUpToken,
         );
         setNotice(`${res.passkey.label}`);
       } else {
