@@ -89,6 +89,20 @@ CREATE TABLE IF NOT EXISTS validation_runs(
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_validation_runs_created ON validation_runs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS script_versions(
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	script_id TEXT NOT NULL,
+	version INTEGER NOT NULL,
+	name TEXT NOT NULL,
+	category TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL,
+	inputs_json TEXT NOT NULL DEFAULT '[]',
+	note TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_script_versions_script_ver ON script_versions(script_id, version DESC);
 `
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		_ = db.Close()
@@ -238,6 +252,11 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 		}
 	}
 
+	note := strings.TrimSpace(in.Note)
+	if len(note) > 200 {
+		note = note[:200]
+	}
+
 	nowSec := st.now().UTC().Unix()
 	created := nowSec
 	if exists {
@@ -255,7 +274,14 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 		CreatedAt:   created,
 		UpdatedAt:   nowSec,
 	}
-	_, err = st.db.ExecContext(ctx,
+
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ScriptRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO scripts(id, name, category, description, source, built_in, inputs_json, created_at, updated_at)
 		 VALUES(?,?,?,?,?,0,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
@@ -270,7 +296,91 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 	if err != nil {
 		return ScriptRecord{}, err
 	}
+
+	var maxVer int
+	_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM script_versions WHERE script_id=?`, rec.ID).Scan(&maxVer)
+	nextVer := maxVer + 1
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO script_versions(script_id, version, name, category, description, source, inputs_json, note, created_at)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		rec.ID, nextVer, rec.Name, rec.Category, rec.Description, rec.Source, string(inJSON), note, nowSec,
+	); err != nil {
+		return ScriptRecord{}, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM script_versions
+		 WHERE script_id=? AND id NOT IN (
+		   SELECT id FROM script_versions WHERE script_id=? ORDER BY version DESC LIMIT 50
+		 )`,
+		rec.ID, rec.ID,
+	); err != nil {
+		return ScriptRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ScriptRecord{}, err
+	}
 	return rec, nil
+}
+
+func (st *store) listScriptVersions(ctx context.Context, scriptID string, limit int) ([]ScriptVersion, error) {
+	safeID, err := ValidateSafeID(scriptID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 50 {
+		limit = 50
+	}
+	rows, err := st.db.QueryContext(ctx,
+		`SELECT id, script_id, version, name, category, description, source, inputs_json, note, created_at
+		 FROM script_versions WHERE script_id=? ORDER BY version DESC LIMIT ?`,
+		safeID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ScriptVersion, 0, limit)
+	for rows.Next() {
+		var sv ScriptVersion
+		var inJSON string
+		if err := rows.Scan(&sv.ID, &sv.ScriptID, &sv.Version, &sv.Name, &sv.Category, &sv.Description, &sv.Source, &inJSON, &sv.Note, &sv.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(inJSON), &sv.Inputs)
+		out = append(out, sv)
+	}
+	return out, rows.Err()
+}
+
+func (st *store) restoreScriptVersion(ctx context.Context, scriptID string, version int) (ScriptRecord, error) {
+	safeID, err := ValidateSafeID(scriptID)
+	if err != nil {
+		return ScriptRecord{}, err
+	}
+	if version <= 0 {
+		return ScriptRecord{}, errors.New("version must be positive")
+	}
+	var sv ScriptVersion
+	err = st.db.QueryRowContext(ctx,
+		`SELECT name, category, description, source FROM script_versions WHERE script_id=? AND version=?`,
+		safeID, version,
+	).Scan(&sv.Name, &sv.Category, &sv.Description, &sv.Source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ScriptRecord{}, os.ErrNotExist
+	}
+	if err != nil {
+		return ScriptRecord{}, err
+	}
+	return st.saveScript(ctx, ScriptInput{
+		ID:          safeID,
+		Name:        sv.Name,
+		Category:    sv.Category,
+		Description: sv.Description,
+		Source:      sv.Source,
+		Note:        fmt.Sprintf("Restored v%d", version),
+	})
 }
 
 func (st *store) deleteScript(ctx context.Context, id string) (bool, error) {
@@ -297,6 +407,9 @@ func (st *store) deleteScript(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		_, _ = st.db.ExecContext(ctx, `DELETE FROM script_versions WHERE script_id=?`, safeID)
+	}
 	return n > 0, nil
 }
 

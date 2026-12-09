@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -650,7 +651,20 @@ func allowed(method, route string) bool {
 		return method == http.MethodDelete && validPathSegment(rel)
 	}
 	if strings.HasPrefix(route, "/api/v1/lab/scripts/") {
-		return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(route, "/api/v1/lab/scripts/"))
+		rel := strings.TrimPrefix(route, "/api/v1/lab/scripts/")
+		if strings.HasSuffix(rel, "/versions") {
+			id := strings.TrimSuffix(rel, "/versions")
+			return method == http.MethodGet && validPathSegment(id)
+		}
+		if strings.Contains(rel, "/versions/") && strings.HasSuffix(rel, "/restore") {
+			parts := strings.Split(rel, "/")
+			if len(parts) == 4 && parts[1] == "versions" && parts[3] == "restore" && validPathSegment(parts[0]) {
+				ver, err := strconv.Atoi(parts[2])
+				return method == http.MethodPost && err == nil && ver > 0
+			}
+			return false
+		}
+		return method == http.MethodDelete && validPathSegment(rel)
 	}
 	if strings.HasPrefix(route, "/api/v1/lab/runs/") {
 		return method == http.MethodGet && validPathSegment(strings.TrimPrefix(route, "/api/v1/lab/runs/"))
@@ -1464,7 +1478,7 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/lab/runs":
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/lab/runs" || (strings.HasPrefix(r.URL.Path, "/api/v1/lab/scripts/") && strings.HasSuffix(r.URL.Path, "/versions"))):
 		for key := range q {
 			if key != "limit" {
 				return false

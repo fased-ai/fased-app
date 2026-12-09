@@ -23,6 +23,7 @@ const (
 	defaultWFPermutations = 200
 	defaultHoldoutPct     = 0.20
 	maxSerializedPoints   = 250
+	maxSerializedTrades   = 2000
 )
 
 var safeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -47,6 +48,21 @@ type ScriptInput struct {
 	Category    string `json:"category,omitempty"`
 	Description string `json:"description,omitempty"`
 	Source      string `json:"source"`
+	Note        string `json:"note,omitempty"`
+}
+
+// ScriptVersion captures a saved historical snapshot of a custom FasedScript.
+type ScriptVersion struct {
+	ID          int64                   `json:"id"`
+	ScriptID    string                  `json:"scriptId"`
+	Version     int                     `json:"version"`
+	Name        string                  `json:"name"`
+	Category    string                  `json:"category"`
+	Description string                  `json:"description,omitempty"`
+	Source      string                  `json:"source"`
+	Inputs      []fasedscript.InputSpec `json:"inputs,omitempty"`
+	Note        string                  `json:"note,omitempty"`
+	CreatedAt   int64                   `json:"createdAt"`
 }
 
 // BacktestConfig parameterizes market data lookup, execution friction, and 4-Gate settings.
@@ -55,20 +71,30 @@ type BacktestConfig struct {
 	Symbol         string             `json:"symbol,omitempty"`
 	Interval       string             `json:"interval,omitempty"`
 	Limit          int                `json:"limit,omitempty"`
+	FromSec        int64              `json:"fromSec,omitempty"`
+	ToSec          int64              `json:"toSec,omitempty"`
 	InitialCapital float64            `json:"initialCapital,omitempty"`
 	FeeBps         float64            `json:"feeBps,omitempty"`
+	MakerFeeBps    float64            `json:"makerFeeBps,omitempty"`
+	TakerFeeBps    float64            `json:"takerFeeBps,omitempty"`
 	SlippageBps    float64            `json:"slippageBps,omitempty"`
+	FundingBps8h   float64            `json:"fundingBps8h,omitempty"`
+	Leverage       float64            `json:"leverage,omitempty"`
+	Pyramiding     int                `json:"pyramiding,omitempty"`
 	Params         map[string]float64 `json:"params,omitempty"`
 	Seed           uint64             `json:"seed,omitempty"`
 	Permutations   int                `json:"permutations,omitempty"`
 	WFPermutations int                `json:"wfPermutations,omitempty"`
 	HoldoutPct     float64            `json:"holdoutPct,omitempty"`
 	feeBpsSet      bool
+	makerFeeBpsSet bool
+	takerFeeBpsSet bool
 	slippageBpsSet bool
+	fundingBpsSet  bool
 }
 
-// UnmarshalJSON tracks whether feeBps and slippageBps were explicitly provided (including 0)
-// while preserving strict unknown-field checking.
+// UnmarshalJSON tracks whether feeBps, makerFeeBps, takerFeeBps, slippageBps, and fundingBps8h
+// were explicitly provided (including 0) while preserving strict unknown-field checking.
 func (c *BacktestConfig) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -90,8 +116,14 @@ func (c *BacktestConfig) UnmarshalJSON(data []byte) error {
 		switch {
 		case strings.EqualFold(k, "feeBps"):
 			aux.feeBpsSet = true
+		case strings.EqualFold(k, "makerFeeBps"):
+			aux.makerFeeBpsSet = true
+		case strings.EqualFold(k, "takerFeeBps"):
+			aux.takerFeeBpsSet = true
 		case strings.EqualFold(k, "slippageBps"):
 			aux.slippageBpsSet = true
+		case strings.EqualFold(k, "fundingBps8h"):
+			aux.fundingBpsSet = true
 		}
 	}
 	*c = BacktestConfig(aux)
@@ -100,15 +132,22 @@ func (c *BacktestConfig) UnmarshalJSON(data []byte) error {
 
 // TradeFill records a single simulated causal entry/exit trade fill.
 type TradeFill struct {
-	Side       string  `json:"side"`
-	EntryTime  int64   `json:"entryTime"`
-	ExitTime   int64   `json:"exitTime"`
-	EntryPrice float64 `json:"entryPrice"`
-	ExitPrice  float64 `json:"exitPrice"`
-	PnLPct     float64 `json:"pnlPct"`
-	PnLUSD     float64 `json:"pnlUsd"`
-	FeeUSD     float64 `json:"feeUsd"`
-	ExitReason string  `json:"exitReason"`
+	Side        string  `json:"side"`
+	EntryTime   int64   `json:"entryTime"`
+	ExitTime    int64   `json:"exitTime"`
+	EntryPrice  float64 `json:"entryPrice"`
+	ExitPrice   float64 `json:"exitPrice"`
+	Qty         float64 `json:"qty,omitempty"`
+	NotionalUSD float64 `json:"notionalUsd,omitempty"`
+	PnLPct      float64 `json:"pnlPct"`
+	PnLUSD      float64 `json:"pnlUsd"`
+	FeeUSD      float64 `json:"feeUsd"`
+	FundingUSD  float64 `json:"fundingUsd,omitempty"`
+	MAEPct      float64 `json:"maePct,omitempty"`
+	MFEPct      float64 `json:"mfePct,omitempty"`
+	BarsHeld    int     `json:"barsHeld,omitempty"`
+	LegIndex    int     `json:"legIndex,omitempty"`
+	ExitReason  string  `json:"exitReason"`
 }
 
 // EquityPoint records downsampled account equity and peak drawdown percent.
@@ -120,16 +159,23 @@ type EquityPoint struct {
 
 // BacktestMetrics summarizes deterministic simulation performance metrics.
 type BacktestMetrics struct {
-	TotalReturnPct   float64 `json:"totalReturnPct"`
-	AnnualizedSharpe float64 `json:"annualizedSharpe"`
-	ProfitFactor     float64 `json:"profitFactor"`
-	WinRatePct       float64 `json:"winRatePct"`
-	MaxDrawdownPct   float64 `json:"maxDrawdownPct"`
-	TradeCount       int     `json:"tradeCount"`
-	AvgTradePct      float64 `json:"avgTradePct"`
-	TotalFeesUSD     float64 `json:"totalFeesUsd"`
-	FinalEquity      float64 `json:"finalEquity"`
-	ExpectancyUSD    float64 `json:"expectancyUsd"`
+	TotalReturnPct       float64 `json:"totalReturnPct"`
+	AnnualizedSharpe     float64 `json:"annualizedSharpe"`
+	ProfitFactor         float64 `json:"profitFactor"`
+	WinRatePct           float64 `json:"winRatePct"`
+	MaxDrawdownPct       float64 `json:"maxDrawdownPct"`
+	TradeCount           int     `json:"tradeCount"`
+	AvgTradePct          float64 `json:"avgTradePct"`
+	TotalFeesUSD         float64 `json:"totalFeesUsd"`
+	TotalFundingUSD      float64 `json:"totalFundingUsd,omitempty"`
+	FinalEquity          float64 `json:"finalEquity"`
+	ExpectancyUSD        float64 `json:"expectancyUsd"`
+	AvgMAEPct            float64 `json:"avgMaePct,omitempty"`
+	AvgMFEPct            float64 `json:"avgMfePct,omitempty"`
+	MaxConsecutiveLosses int     `json:"maxConsecutiveLosses,omitempty"`
+	LongTrades           int     `json:"longTrades,omitempty"`
+	ShortTrades          int     `json:"shortTrades,omitempty"`
+	Liquidations         int     `json:"liquidations,omitempty"`
 }
 
 // EvalIndicatorRequest runs a script or inline FasedScript source to extract chart plots.
@@ -140,6 +186,8 @@ type EvalIndicatorRequest struct {
 	Symbol   string             `json:"symbol,omitempty"`
 	Interval string             `json:"interval,omitempty"`
 	Limit    int                `json:"limit,omitempty"`
+	FromSec  int64              `json:"fromSec,omitempty"`
+	ToSec    int64              `json:"toSec,omitempty"`
 	Params   map[string]float64 `json:"params,omitempty"`
 }
 
@@ -211,7 +259,7 @@ type WalkForwardFold struct {
 	OOSTrades    int                `json:"oosTrades"`
 }
 
-// Gate1Plateau summarizes parameter sensitivity across nearby parameter values.
+// Gate1Plateau summarizes parameter sensitivity across full-range parameter values.
 type Gate1Plateau struct {
 	Passed       bool               `json:"passed"`
 	TestedCells  int                `json:"testedCells"`
@@ -219,6 +267,10 @@ type Gate1Plateau struct {
 	PlateauRatio float64            `json:"plateauRatio"`
 	BestSharpe   float64            `json:"bestSharpe"`
 	BestParams   map[string]float64 `json:"bestParams"`
+	AxisX        string             `json:"axisX,omitempty"`
+	AxisY        string             `json:"axisY,omitempty"`
+	XValues      []float64          `json:"xValues,omitempty"`
+	YValues      []float64          `json:"yValues,omitempty"`
 	Cells        []PlateauCell      `json:"cells"`
 }
 
@@ -344,10 +396,21 @@ func NormalizeBacktestConfig(raw BacktestConfig) (BacktestConfig, error) {
 
 	limit := raw.Limit
 	if limit == 0 {
-		limit = 400
+		limit = 500
 	}
-	if limit < 60 || limit > 2000 {
-		return BacktestConfig{}, errors.New("limit must be between 60 and 2000 candles")
+	if limit < 60 || limit > 5000 {
+		return BacktestConfig{}, errors.New("limit must be between 60 and 5000 candles")
+	}
+	fromSec := raw.FromSec
+	toSec := raw.ToSec
+	if fromSec > 1_000_000_000_000 {
+		fromSec /= 1000
+	}
+	if toSec > 1_000_000_000_000 {
+		toSec /= 1000
+	}
+	if fromSec < 0 || toSec < 0 || (fromSec > 0 && toSec > 0 && toSec < fromSec) {
+		return BacktestConfig{}, errors.New("invalid fromSec/toSec range")
 	}
 
 	capUSD := raw.InitialCapital
@@ -366,12 +429,35 @@ func NormalizeBacktestConfig(raw BacktestConfig) (BacktestConfig, error) {
 		return BacktestConfig{}, errors.New("feeBps must be between 0 and 200")
 	}
 
+	makerFee := raw.MakerFeeBps
+	if math.IsNaN(makerFee) || math.IsInf(makerFee, 0) || makerFee < 0 || makerFee > 200 {
+		return BacktestConfig{}, errors.New("makerFeeBps must be between 0 and 200")
+	}
+	takerFee := raw.TakerFeeBps
+	if math.IsNaN(takerFee) || math.IsInf(takerFee, 0) || takerFee > 200 || takerFee < 0 {
+		return BacktestConfig{}, errors.New("takerFeeBps must be between 0 and 200")
+	}
+
 	slipBps := raw.SlippageBps
 	if slipBps == 0 && !raw.slippageBpsSet {
 		slipBps = defaultSlippageBps
 	}
 	if math.IsNaN(slipBps) || math.IsInf(slipBps, 0) || slipBps < 0 || slipBps > 200 {
 		return BacktestConfig{}, errors.New("slippageBps must be between 0 and 200")
+	}
+
+	fundingBps := raw.FundingBps8h
+	if math.IsNaN(fundingBps) || math.IsInf(fundingBps, 0) || fundingBps < -100 || fundingBps > 100 {
+		return BacktestConfig{}, errors.New("fundingBps8h must be between -100 and 100")
+	}
+
+	lev := raw.Leverage
+	if math.IsNaN(lev) || math.IsInf(lev, 0) || lev < 0 || lev > 50 {
+		return BacktestConfig{}, errors.New("leverage must be between 0 and 50")
+	}
+	pyr := raw.Pyramiding
+	if pyr < 0 || pyr > 10 {
+		return BacktestConfig{}, errors.New("pyramiding must be between 0 and 10")
 	}
 
 	perms := raw.Permutations
@@ -415,13 +501,25 @@ func NormalizeBacktestConfig(raw BacktestConfig) (BacktestConfig, error) {
 		Symbol:         normSym,
 		Interval:       normIV,
 		Limit:          limit,
+		FromSec:        fromSec,
+		ToSec:          toSec,
 		InitialCapital: capUSD,
 		FeeBps:         feeBps,
+		MakerFeeBps:    makerFee,
+		TakerFeeBps:    takerFee,
 		SlippageBps:    slipBps,
+		FundingBps8h:   fundingBps,
+		Leverage:       lev,
+		Pyramiding:     pyr,
 		Params:         paramsCopy,
 		Seed:           seed,
 		Permutations:   perms,
 		WFPermutations: wfPerms,
 		HoldoutPct:     holdout,
+		feeBpsSet:      raw.feeBpsSet,
+		makerFeeBpsSet: raw.makerFeeBpsSet,
+		takerFeeBpsSet: raw.takerFeeBpsSet,
+		slippageBpsSet: raw.slippageBpsSet,
+		fundingBpsSet:  raw.fundingBpsSet,
 	}, nil
 }

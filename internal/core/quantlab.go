@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,17 @@ func (s *Store) quantLabService() (*quantlab.Service, error) {
 			}
 			return series.Candles, nil
 		},
+		CandleReader: func(ctx context.Context, q marketdata.CandleQuery) ([]marketdata.Candle, error) {
+			md, mErr := s.marketDataService()
+			if mErr != nil {
+				return nil, mErr
+			}
+			series, cErr := md.GetCandlesWithOptions(ctx, q)
+			if cErr != nil {
+				return nil, cErr
+			}
+			return series.Candles, nil
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -59,7 +71,11 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/lab/"), "/")
 	q := r.URL.Query()
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	opTimeout := 30 * time.Second
+	if rel == "validate" {
+		opTimeout = 110 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), opTimeout)
 	defer cancel()
 
 	switch {
@@ -89,6 +105,57 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		default:
 			writeError(w, 405, "method not allowed")
 		}
+
+	case strings.HasPrefix(rel, "scripts/") && strings.HasSuffix(rel, "/versions"):
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "scripts/"), "/versions")
+		if strings.Contains(id, "/") || id == "" {
+			writeError(w, 404, "unknown quantlab operation")
+			return
+		}
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		limit, err := queryPositiveInt(q.Get("limit"), 20, 50)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		versions, err := svc.ListScriptVersions(ctx, id, limit)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"versions": versions, "count": len(versions)})
+
+	case strings.HasPrefix(rel, "scripts/") && strings.Contains(rel, "/versions/") && strings.HasSuffix(rel, "/restore"):
+		parts := strings.Split(strings.TrimPrefix(rel, "scripts/"), "/")
+		if len(parts) != 4 || parts[1] != "versions" || parts[3] != "restore" {
+			writeError(w, 404, "unknown quantlab operation")
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		verNum, pErr := strconv.Atoi(parts[2])
+		if pErr != nil || verNum <= 0 {
+			writeError(w, 400, "invalid version number")
+			return
+		}
+		restored, err := svc.RestoreScriptVersion(ctx, parts[0], verNum)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, 404, "script version not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, restored)
 
 	case strings.HasPrefix(rel, "scripts/") && !strings.Contains(strings.TrimPrefix(rel, "scripts/"), "/"):
 		if r.Method != http.MethodDelete {

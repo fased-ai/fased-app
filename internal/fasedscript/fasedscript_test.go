@@ -80,13 +80,30 @@ func TestSandboxAndLookAheadGuards(t *testing.T) {
 	for _, bad := range []string{
 		`import fs from "fs";`,
 		`while (true) {}`,
-		`for (let i = 0; i < 10; i = i + 1) {}`,
 		`const x = eval("1+1");`,
 		`const x = fetch("https://evil.example");`,
 	} {
 		if _, err := Compile(bad); err == nil {
 			t.Fatalf("expected sandbox compile rejection for %q", bad)
 		}
+	}
+
+	// Reject runaway bounded for-loop at runtime.
+	loopProg, err := Compile(`var acc = 0; for (let i = 0; i < 1000000; i += 1) { acc += i; }`)
+	if err != nil {
+		t.Fatalf("Compile bounded loop guard: %v", err)
+	}
+	if _, err := loopProg.Eval(candles, nil); err == nil {
+		t.Fatal("expected runaway for loop to fail step/iteration guard")
+	}
+
+	// Reject negative series index & negative shift lag (look-ahead bias).
+	idxProg, err := Compile(`const future = close[-1]; plot("f", future);`)
+	if err != nil {
+		t.Fatalf("Compile index test: %v", err)
+	}
+	if _, err := idxProg.Eval(candles, nil); err == nil || !strings.Contains(err.Error(), "look-ahead") {
+		t.Fatalf("expected look-ahead rejection on close[-1], got %v", err)
 	}
 
 	// Reject negative shift lag (look-ahead bias).

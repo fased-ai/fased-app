@@ -337,6 +337,14 @@ export function TradeWorkspace() {
     symbol: string;
     interval: string;
   } | null>(null);
+  const [backtestOverlay, setBacktestOverlay] = useState<{
+    scriptId?: string;
+    scriptName?: string;
+    venue: string;
+    symbol: string;
+    interval: string;
+    trades: import("../quantlab-desk").TradeFill[];
+  } | null>(null);
   const stepUp = useWalletStepUp({
     core,
     setBusy: setTradeBusy,
@@ -2015,6 +2023,40 @@ export function TradeWorkspace() {
     });
   }
 
+  function handleScriptsChanged(nextScripts: LabScript[]) {
+    setLabScripts(nextScripts);
+    if (nextScripts.length === 0) return;
+    const valid = new Set(nextScripts.map((s) => s.id));
+    setConfig((prev) => {
+      let changed = false;
+      const nextTiles = prev.tiles.map((tile) => {
+        const nextScriptId =
+          tile.scriptId && !valid.has(tile.scriptId)
+            ? undefined
+            : tile.scriptId;
+        const nextIndicators = tile.indicators?.filter((ind) =>
+          valid.has(ind.scriptId),
+        );
+        const scriptRemoved = nextScriptId !== tile.scriptId;
+        const indicatorsRemoved =
+          nextIndicators && tile.indicators
+            ? nextIndicators.length !== tile.indicators.length
+            : false;
+        if (!scriptRemoved && !indicatorsRemoved) return tile;
+        changed = true;
+        return {
+          ...tile,
+          scriptId: nextScriptId,
+          indicators: nextIndicators,
+        };
+      });
+      return changed ? { ...prev, tiles: nextTiles } : prev;
+    });
+    setBacktestOverlay((prev) =>
+      prev?.scriptId && !valid.has(prev.scriptId) ? null : prev,
+    );
+  }
+
   function handlePlotStrategyOnChart(
     venue: string,
     symbol: string,
@@ -2040,6 +2082,37 @@ export function TradeWorkspace() {
       ),
     }));
     navigate("trade");
+  }
+
+  function handlePlotBacktestOnChart(
+    venue: string,
+    symbol: string,
+    interval: string,
+    scriptId: string,
+    scriptName: string,
+    trades: import("../quantlab-desk").TradeFill[],
+  ) {
+    setBacktestOverlay({
+      scriptId: scriptId || undefined,
+      scriptName: scriptName || undefined,
+      venue,
+      symbol,
+      interval,
+      trades,
+    });
+    if (scriptId) {
+      handlePlotStrategyOnChart(venue, symbol, interval, scriptId);
+    } else {
+      setConfig((prev) => ({
+        ...prev,
+        tiles: prev.tiles.map((tile) =>
+          tile.id === prev.activeTileId
+            ? { ...tile, venue, symbol, interval: interval as Interval }
+            : tile,
+        ),
+      }));
+      navigate("trade");
+    }
   }
 
   const paperAccount = trade?.paperAccount ?? null;
@@ -3644,6 +3717,8 @@ export function TradeWorkspace() {
               qtyInputRef.current?.focus();
             }}
             onNotifyBanner={(msg) => setTradeNotice(msg)}
+            backtestOverlay={backtestOverlay}
+            onClearBacktestOverlay={() => setBacktestOverlay(null)}
             onSelectSolanaChartToken={handleSelectSolanaChartToken}
             onQuickSellSolanaToken={(mint, pct) => {
               openRightDockTab("trade");
@@ -3745,7 +3820,7 @@ export function TradeWorkspace() {
                 defaultVenue={activeTile?.venue ?? "hyperliquid"}
                 defaultSymbol={activeTile?.symbol ?? "BTC"}
                 defaultInterval={activeTile?.interval ?? "1h"}
-                onScriptsChanged={setLabScripts}
+                onScriptsChanged={handleScriptsChanged}
                 onPlotOnChart={handlePlotStrategyOnChart}
               />
             ) : (
@@ -3753,8 +3828,9 @@ export function TradeWorkspace() {
                 defaultVenue={activeTile?.venue ?? "hyperliquid"}
                 defaultSymbol={activeTile?.symbol ?? "BTC"}
                 defaultInterval={activeTile?.interval ?? "1h"}
-                onScriptsChanged={setLabScripts}
+                onScriptsChanged={handleScriptsChanged}
                 onPlotOnChart={handlePlotStrategyOnChart}
+                onPlotBacktestOnChart={handlePlotBacktestOnChart}
                 onOpenTasksTrigger={() => navigate("tasks")}
                 onOpenTasks={() => navigate("tasks")}
               />

@@ -17,6 +17,7 @@ type expr interface {
 type varDeclStmt struct {
 	name    string
 	isConst bool
+	isVar   bool
 	init    expr
 	line    int
 }
@@ -44,6 +45,44 @@ type ifStmt struct {
 }
 
 func (*ifStmt) stmtNode() {}
+
+type forStmt struct {
+	init stmt
+	cond expr
+	post stmt
+	body stmt
+	line int
+}
+
+func (*forStmt) stmtNode() {}
+
+type fnDeclStmt struct {
+	name   string
+	params []string
+	body   *blockStmt
+	line   int
+}
+
+func (*fnDeclStmt) stmtNode() {}
+
+type returnStmt struct {
+	val  expr
+	line int
+}
+
+func (*returnStmt) stmtNode() {}
+
+type breakStmt struct {
+	line int
+}
+
+func (*breakStmt) stmtNode() {}
+
+type continueStmt struct {
+	line int
+}
+
+func (*continueStmt) stmtNode() {}
 
 type exprStmt struct {
 	e expr
@@ -105,6 +144,14 @@ type memberExpr struct {
 }
 
 func (*memberExpr) exprNode() {}
+
+type indexExpr struct {
+	obj  expr
+	idx  expr
+	line int
+}
+
+func (*indexExpr) exprNode() {}
 
 type objectField struct {
 	key string
@@ -247,56 +294,15 @@ func (p *parser) parseStmt() (stmt, error) {
 
 	switch p.peek().kind {
 	case tokConst, tokLet, tokVar:
-		kw := p.advance()
-		ident, err := p.expect(tokIdent, "variable name")
-		if err != nil {
-			return nil, err
-		}
-		// Optional simple TypeScript annotation: `: number` / `: string` / `: boolean` / `: Series`
-		if p.match(tokColon) {
-			if _, err := p.expect(tokIdent, "type annotation"); err != nil {
-				return nil, err
-			}
-			if p.match(tokLBracket) {
-				if _, err := p.expect(tokRBracket, "]"); err != nil {
-					return nil, err
-				}
-			}
-		}
-		if _, err := p.expect(tokAssign, "'='"); err != nil {
-			return nil, err
-		}
-		initExpr, err := p.parseExpr()
+		st, err := p.parseVarDecl()
 		if err != nil {
 			return nil, err
 		}
 		p.match(tokSemi)
-		return &varDeclStmt{
-			name:    ident.lex,
-			isConst: kw.kind == tokConst,
-			init:    initExpr,
-			line:    kw.line,
-		}, nil
+		return st, nil
 
 	case tokLBrace:
-		p.advance()
-		var list []stmt
-		for !p.at(tokRBrace) && !p.at(tokEOF) {
-			for p.match(tokSemi) {
-			}
-			if p.at(tokRBrace) {
-				break
-			}
-			st, err := p.parseStmt()
-			if err != nil {
-				return nil, err
-			}
-			list = append(list, st)
-		}
-		if _, err := p.expect(tokRBrace, "'}'"); err != nil {
-			return nil, err
-		}
-		return &blockStmt{stmts: list}, nil
+		return p.parseBlockStmt()
 
 	case tokIf:
 		p.advance()
@@ -322,24 +328,216 @@ func (p *parser) parseStmt() (stmt, error) {
 			}
 		}
 		return &ifStmt{cond: cond, then: thenBranch, els: elseBranch}, nil
-	}
 
-	if p.at(tokIdent) && p.peekNext().kind == tokAssign {
-		ident := p.advance()
-		p.advance() // '='
-		val, err := p.parseExpr()
+	case tokFor:
+		kw := p.advance()
+		if _, err := p.expect(tokLParen, "'('"); err != nil {
+			return nil, err
+		}
+		var initSt stmt
+		if !p.at(tokSemi) {
+			var err error
+			if p.at(tokConst) || p.at(tokLet) || p.at(tokVar) {
+				initSt, err = p.parseVarDecl()
+			} else {
+				initSt, err = p.parseAssignOrExprNoSemi()
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := p.expect(tokSemi, "';'"); err != nil {
+			return nil, err
+		}
+		var condExpr expr
+		if !p.at(tokSemi) {
+			var err error
+			condExpr, err = p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := p.expect(tokSemi, "';'"); err != nil {
+			return nil, err
+		}
+		var postSt stmt
+		if !p.at(tokRParen) {
+			var err error
+			postSt, err = p.parseAssignOrExprNoSemi()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := p.expect(tokRParen, "')'"); err != nil {
+			return nil, err
+		}
+		bodySt, err := p.parseStmt()
 		if err != nil {
 			return nil, err
 		}
+		return &forStmt{init: initSt, cond: condExpr, post: postSt, body: bodySt, line: kw.line}, nil
+
+	case tokFn:
+		kw := p.advance()
+		nameTok, err := p.expect(tokIdent, "function name")
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(tokLParen, "'('"); err != nil {
+			return nil, err
+		}
+		var params []string
+		if !p.at(tokRParen) {
+			for {
+				paramTok, pErr := p.expect(tokIdent, "parameter name")
+				if pErr != nil {
+					return nil, pErr
+				}
+				params = append(params, paramTok.lex)
+				if len(params) > 8 {
+					return nil, fmt.Errorf("line %d: function %q exceeds 8 parameters", kw.line, nameTok.lex)
+				}
+				if !p.match(tokComma) {
+					break
+				}
+				if p.at(tokRParen) {
+					break
+				}
+			}
+		}
+		if _, err := p.expect(tokRParen, "')'"); err != nil {
+			return nil, err
+		}
+		body, err := p.parseBlockStmt()
+		if err != nil {
+			return nil, err
+		}
+		return &fnDeclStmt{name: nameTok.lex, params: params, body: body, line: kw.line}, nil
+
+	case tokReturn:
+		kw := p.advance()
+		var val expr
+		if !p.at(tokSemi) && !p.at(tokRBrace) && !p.at(tokEOF) {
+			var err error
+			val, err = p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+		}
 		p.match(tokSemi)
-		return &assignStmt{name: ident.lex, val: val, line: ident.line}, nil
+		return &returnStmt{val: val, line: kw.line}, nil
+
+	case tokBreak:
+		kw := p.advance()
+		p.match(tokSemi)
+		return &breakStmt{line: kw.line}, nil
+
+	case tokContinue:
+		kw := p.advance()
+		p.match(tokSemi)
+		return &continueStmt{line: kw.line}, nil
+	}
+
+	st, err := p.parseAssignOrExprNoSemi()
+	if err != nil {
+		return nil, err
+	}
+	p.match(tokSemi)
+	return st, nil
+}
+
+func (p *parser) parseBlockStmt() (*blockStmt, error) {
+	if _, err := p.expect(tokLBrace, "'{'"); err != nil {
+		return nil, err
+	}
+	var list []stmt
+	for !p.at(tokRBrace) && !p.at(tokEOF) {
+		for p.match(tokSemi) {
+		}
+		if p.at(tokRBrace) {
+			break
+		}
+		st, err := p.parseStmt()
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, st)
+	}
+	if _, err := p.expect(tokRBrace, "'}'"); err != nil {
+		return nil, err
+	}
+	return &blockStmt{stmts: list}, nil
+}
+
+func (p *parser) parseVarDecl() (*varDeclStmt, error) {
+	kw := p.advance()
+	ident, err := p.expect(tokIdent, "variable name")
+	if err != nil {
+		return nil, err
+	}
+	// Optional simple TypeScript annotation: `: number` / `: string` / `: boolean` / `: Series`
+	if p.match(tokColon) {
+		if _, err := p.expect(tokIdent, "type annotation"); err != nil {
+			return nil, err
+		}
+		if p.match(tokLBracket) {
+			if _, err := p.expect(tokRBracket, "]"); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if _, err := p.expect(tokAssign, "'='"); err != nil {
+		return nil, err
+	}
+	initExpr, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	return &varDeclStmt{
+		name:    ident.lex,
+		isConst: kw.kind == tokConst,
+		isVar:   kw.kind == tokVar,
+		init:    initExpr,
+		line:    kw.line,
+	}, nil
+}
+
+func (p *parser) parseAssignOrExprNoSemi() (stmt, error) {
+	if p.at(tokIdent) {
+		next := p.peekNext().kind
+		if next == tokAssign || next == tokPlusAssign || next == tokMinusAssign || next == tokStarAssign || next == tokSlashAssign {
+			ident := p.advance()
+			opTok := p.advance()
+			val, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			if opTok.kind != tokAssign {
+				var binOp tokenKind
+				switch opTok.kind {
+				case tokPlusAssign:
+					binOp = tokPlus
+				case tokMinusAssign:
+					binOp = tokMinus
+				case tokStarAssign:
+					binOp = tokStar
+				case tokSlashAssign:
+					binOp = tokSlash
+				}
+				val = &binaryExpr{
+					op:  binOp,
+					lhs: &identExpr{name: ident.lex, line: ident.line},
+					rhs: val,
+				}
+			}
+			return &assignStmt{name: ident.lex, val: val, line: ident.line}, nil
+		}
 	}
 
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, err
 	}
-	p.match(tokSemi)
 	return &exprStmt{e: e}, nil
 }
 
@@ -553,6 +751,20 @@ func (p *parser) parsePostfix() (expr, error) {
 				return nil, err
 			}
 			base = &memberExpr{obj: base, prop: prop.lex, line: prop.line}
+
+		case p.at(tokLBracket):
+			if err := p.enterNode(); err != nil {
+				return nil, err
+			}
+			lb := p.advance()
+			idxExpr, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(tokRBracket, "']'"); err != nil {
+				return nil, err
+			}
+			base = &indexExpr{obj: base, idx: idxExpr, line: lb.line}
 
 		default:
 			return base, nil
