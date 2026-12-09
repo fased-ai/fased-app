@@ -544,7 +544,7 @@
 }
 .wt input.wt-switch-input:checked + .wt-switch-track::after {
   transform: translateX(14px);
-  background: var(--shell-primary-text);
+  background: var(--wt-on-accent);
 }
 .wt input.wt-switch-input:focus-visible + .wt-switch-track {
   outline: 2px solid var(--wt-violet);

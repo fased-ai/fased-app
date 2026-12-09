@@ -27,9 +27,12 @@
   --shell-header: #0a0c10;
   --shell-input: #161a22;
   --shell-hover: #1d222c;
-  --shell-primary: #d4365a;
-  --shell-primary-text: #ffffff;
-  --shell-primary-hover: #c22b4e;
+  --shell-primary: #f1f5f9;
+  --shell-primary-text: #0a0c10;
+  --shell-primary-hover: #e2e8f0;
+  --mine-primary: #d4365a;
+  --mine-primary-text: #ffffff;
+  --mine-primary-hover: #c22b4e;
   --wt-cta-shade: #000000;
   --wt-cta-bg: none;
   --wt-cta-shadow: none;
@@ -95,9 +98,12 @@
   --shell-header: #f3f4f7;
   --shell-input: #f1f3f6;
   --shell-hover: #e6e9ee;
-  --shell-primary: #c92a4b;
+  --shell-primary: #0f172a;
   --shell-primary-text: #ffffff;
-  --shell-primary-hover: #b4203f;
+  --shell-primary-hover: #1e293b;
+  --mine-primary: #c92a4b;
+  --mine-primary-text: #ffffff;
+  --mine-primary-hover: #b4203f;
   --shell-active: var(--wt-raised-2);
   --shell-shadow: rgba(16, 24, 40, 0.12);
   --wt-ok-bg: color-mix(in srgb, var(--wt-ok-fill) 14%, transparent);
@@ -168,6 +174,18 @@
 }
 .wt .shell-brand img {
   object-fit: contain;
+}
+.wt .brand-mark-dark {
+  display: block;
+}
+.wt .brand-mark-light {
+  display: none;
+}
+:root.wt[data-theme="light"] .brand-mark-dark {
+  display: none;
+}
+:root.wt[data-theme="light"] .brand-mark-light {
+  display: block;
 }
 .wt .shell-top-nav {
   display: flex;

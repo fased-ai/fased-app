@@ -483,7 +483,7 @@
   border: 2px solid var(--wt-border);
   display: inline-grid;
   place-items: center;
-  color: var(--shell-primary-text);
+  color: var(--wt-on-accent);
 }
 .wt .wizard-swatch-btn[aria-pressed="true"] {
   border-color: var(--wt-text);

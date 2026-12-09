@@ -1490,6 +1490,6 @@
 }
 
 .wt .cht-visual-action-btn:hover {
-  background: var(--wt-coral);
+  background: var(--shell-primary);
   color: var(--shell-primary-text);
 }

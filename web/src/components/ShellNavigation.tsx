@@ -13,6 +13,7 @@ import {
   Wallet,
 } from "../icons";
 import logo from "../assets/fased-logo.svg";
+import logoLight from "../assets/fased-logo-light.svg";
 import { NotificationInboxPopover } from "./NotificationInboxPopover";
 import { useWorkspace } from "../workspace";
 import { useUI } from "../ui-preferences";
@@ -148,7 +149,20 @@ export function ShellNavigation(_props: { online?: boolean }) {
   return (
     <header className="shell-header">
       <a className="shell-brand" href="#overview" aria-label="Fased">
-        <img src={logo} alt="" width="24" height="24" />
+        <img
+          src={logo}
+          alt=""
+          width="24"
+          height="24"
+          className="brand-mark-dark"
+        />
+        <img
+          src={logoLight}
+          alt=""
+          width="24"
+          height="24"
+          className="brand-mark-light"
+        />
         Fased
       </a>
 

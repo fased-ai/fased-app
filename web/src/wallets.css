@@ -1272,12 +1272,12 @@
 .wt-wqr-box {
   padding: 10px;
   border-radius: var(--radius-sm);
-  background: var(--shell-primary-text);
+  background: var(--wt-on-accent);
   line-height: 0;
 }
 
 .wt-wqr-bg {
-  fill: var(--shell-primary-text);
+  fill: var(--wt-on-accent);
 }
 
 .wt-wqr-fg {

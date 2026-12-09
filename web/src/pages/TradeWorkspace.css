@@ -113,8 +113,8 @@
 
 :root.wt .trd-kill-icon-btn.is-halted,
 :root.wt .trd-kill-icon-btn.is-halted:hover:not(:disabled) {
-  background: var(--shell-primary);
-  color: var(--shell-primary-text);
+  background: var(--mine-primary);
+  color: var(--wt-on-accent);
 }
 
 .trd-strat-subtabs {
