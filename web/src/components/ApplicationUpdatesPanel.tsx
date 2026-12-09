@@ -7,6 +7,7 @@ import { Clock3 } from "../icons";
 import { Badge, Disclosure, ToggleSwitch } from "./shared";
 import {
   formatByteSize,
+  isDevBuildVersion,
   readDesktopReleaseCheck,
   readSelfUpdateStatus,
   type DesktopReleaseCheckView,
@@ -83,7 +84,7 @@ export function ApplicationUpdatesPanel() {
         setDesktopReleaseError("");
         const unsignedDevBuild =
           nextSelf?.canApply === false &&
-          checked.installedVersion.replace(/^v/i, "").startsWith("0.0.0");
+          isDevBuildVersion(checked.installedVersion);
         setAppUpdate({
           available: checked.updateAvailable && !unsignedDevBuild,
           latestVersion:
@@ -124,7 +125,7 @@ export function ApplicationUpdatesPanel() {
       setDesktopRelease(checked);
       const unsignedDevBuild =
         selfUpdate?.canApply === false &&
-        checked.installedVersion.replace(/^v/i, "").startsWith("0.0.0");
+        isDevBuildVersion(checked.installedVersion);
       setAppUpdate({
         available: checked.updateAvailable && !unsignedDevBuild,
         latestVersion:

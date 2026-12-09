@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { defaultSetup, type Provider, type SetupSettings } from "./state";
+import { isDevBuildVersion } from "./desktop-release";
 import { useCore } from "./core";
 import { AIConnectionProvider } from "./ai-connection";
 import { useAgentProfilesV2 } from "./agents/useAgentProfilesV2";
@@ -747,7 +748,7 @@ function useWorkspaceState() {
               ? res.installedVersion.replace(/^v/i, "")
               : "";
           const unsignedDevBuild =
-            res.canApply === false && installedVer.startsWith("0.0.0");
+            res.canApply === false && isDevBuildVersion(installedVer);
           const avail = Boolean(res.available) && !unsignedDevBuild;
           const ver =
             avail && typeof res.latestVersion === "string"
