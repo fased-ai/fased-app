@@ -218,7 +218,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		if vErr != nil {
 			return trade.LiveExecReceipt{}, vErr
 		}
-		if pErr := validateVenueAccountOrderPolicy(vRec, req, req.Quantity*effPrice); pErr != nil {
+		if pErr := s.validateVenueAccountOrderPolicy(ctx, vRec, req, req.Quantity*effPrice); pErr != nil {
 			return trade.LiveExecReceipt{}, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
 		}
 		resolvedVenueRec = &vRec
@@ -618,6 +618,33 @@ func formatHyperliquidPerpPrice(price float64, szDecimals int) string {
 	return formatHyperliquidPrice(price, szDecimals, false)
 }
 
+func formatHyperliquidSize(qty float64, szDecimals int) (string, error) {
+	if math.IsNaN(qty) || math.IsInf(qty, 0) || qty <= 0 {
+		return "", errors.New("order size must be positive")
+	}
+	dec := szDecimals
+	if dec < 0 {
+		dec = 0
+	}
+	if dec > 8 {
+		dec = 8
+	}
+	factor := math.Pow10(dec)
+	rounded := math.Round(qty*factor) / factor
+	if rounded <= 0 {
+		return "", fmt.Errorf("order size %.8f rounds to zero at szDecimals=%d", qty, dec)
+	}
+	s := strconv.FormatFloat(rounded, 'f', dec, 64)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	if s == "" || s == "0" {
+		return "", fmt.Errorf("order size rounds to zero at szDecimals=%d", dec)
+	}
+	return s, nil
+}
+
 func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.OrderPlan) error {
 	oid, err := strconv.ParseUint(strings.TrimSpace(plan.VenueOrderID), 10, 64)
 	if err != nil || oid == 0 {
@@ -676,6 +703,10 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 
 func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
 	if prep, ok := preparedHLOrderFromCtx(ctx); ok {
+		prepSz, pErr := strconv.ParseFloat(strings.TrimSpace(prep.OrderIntent.Size), 64)
+		if pErr != nil || prepSz <= 0 || math.Abs(prepSz-req.Quantity) > math.Max(1e-4, math.Max(prepSz, req.Quantity)*0.05) {
+			return trade.LiveExecReceipt{}, fmt.Errorf("prepared Hyperliquid order size (%s) does not match execution leg quantity (%.8g)", prep.OrderIntent.Size, req.Quantity)
+		}
 		return s.executePreparedHLOrder(ctx, prep)
 	}
 	var cloid [16]byte
@@ -748,12 +779,24 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 				TPSL:         strings.ToLower(strings.TrimSpace(req.TPSL)),
 			}
 		}
+		limitPxVal := effPrice
+		if tif == "Ioc" && limitPxVal > 0 && req.Strategy == trade.StrategyMarket {
+			if req.Side == trade.SideBuy {
+				limitPxVal = limitPxVal * 1.015
+			} else {
+				limitPxVal = limitPxVal * 0.985
+			}
+		}
+		sizeStr, szErr := formatHyperliquidSize(req.Quantity, szDecimals)
+		if szErr != nil {
+			return trade.LiveExecReceipt{}, szErr
+		}
 		draft := hyperliquid.OrderDraft{
 			Asset:         canonAsset,
 			IsBuy:         req.Side == trade.SideBuy,
 			IsCross:       isCross,
-			LimitPrice:    formatHyperliquidPrice(effPrice, szDecimals, isSpot),
-			Size:          strconv.FormatFloat(req.Quantity, 'f', -1, 64),
+			LimitPrice:    formatHyperliquidPrice(limitPxVal, szDecimals, isSpot),
+			Size:          sizeStr,
 			Leverage:      lev,
 			ReduceOnly:    reduceOnly,
 			TimeInForce:   tif,

@@ -1064,14 +1064,8 @@ func (s *Service) SignHyperliquidModify(ctx context.Context, accountID string, i
 		spentRaw = 0
 	}
 	curSpent := uint64(spentRaw)
-	if curSpent > math.MaxUint64-notional || curSpent+notional > effectiveDailyCap {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, curSpent, effectiveDailyCap)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE hyperliquid_daily_usage SET spent_micro_usd = spent_micro_usd + ? WHERE account_id = ? AND day_utc = ?`,
-		int64(notional), pub.AccountID, day,
-	); err != nil {
-		return venuecrypto.HyperliquidSignedAction{}, err
+	if notional > effectiveDailyCap || curSpent > effectiveDailyCap {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: modify notional %d or daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, curSpent, effectiveDailyCap)
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE hyperliquid_keys SET last_nonce = ?, updated_at = ? WHERE account_id = ? AND last_nonce < ?`,

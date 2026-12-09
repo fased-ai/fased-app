@@ -120,6 +120,10 @@ export interface TradeOrderPlan {
   agentId?: string;
   venueOrderId?: string;
   txSignature?: string;
+  leverage?: number;
+  marginMode?: "isolated" | "cross";
+  timeInForce?: "Gtc" | "Ioc" | "Alo";
+  reduceOnly?: boolean;
   quantity: number;
   filledQty: number;
   avgFillPrice?: number;

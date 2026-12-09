@@ -581,19 +581,6 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 		}
 	}
 
-	markPx, _ := strconv.ParseFloat(strings.TrimSpace(mkt.MarkPrice), 64)
-	px := req.Price
-	if px <= 0 {
-		if markPx <= 0 {
-			return nil, "", errors.New("price required when mark price is unavailable")
-		}
-		if side == trade.SideBuy {
-			px = markPx * 1.015
-		} else {
-			px = markPx * 0.985
-		}
-	}
-
 	var trig *venuecrypto.HyperliquidOrderTrigger
 	tpsl := strings.ToLower(strings.TrimSpace(req.TPSL))
 	if tpsl != "" || req.TriggerPrice > 0 {
@@ -607,6 +594,23 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 			IsMarket:     req.TriggerIsMarket,
 			TriggerPrice: formatHyperliquidPrice(req.TriggerPrice, mkt.SzDecimals, isSpot),
 			TPSL:         tpsl,
+		}
+	}
+
+	markPx, _ := strconv.ParseFloat(strings.TrimSpace(mkt.MarkPrice), 64)
+	px := req.Price
+	if px <= 0 {
+		anchorPx := markPx
+		if trig != nil && req.TriggerIsMarket && req.TriggerPrice > 0 {
+			anchorPx = req.TriggerPrice
+		}
+		if anchorPx <= 0 {
+			return nil, "", errors.New("price required when mark price is unavailable")
+		}
+		if side == trade.SideBuy {
+			px = anchorPx * 1.015
+		} else {
+			px = anchorPx * 0.985
 		}
 	}
 
@@ -633,8 +637,12 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 		ReduceOnly: reduceOnly,
 		Mode:       trade.ModeManual,
 	}
-	if pErr := validateVenueAccountOrderPolicy(rec, modeReq, req.Quantity*px); pErr != nil {
+	if pErr := s.validateVenueAccountOrderPolicy(ctx, rec, modeReq, req.Quantity*px); pErr != nil {
 		return nil, "", fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
+	}
+	sizeStr, szErr := formatHyperliquidSize(req.Quantity, mkt.SzDecimals)
+	if szErr != nil {
+		return nil, "", szErr
 	}
 
 	cs, fixtureFallback, cErr := s.resolveHLStepUpTargetCustody(ctx, rec, hasOwnerAuth)
@@ -659,7 +667,7 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 		IsBuy:          side == trade.SideBuy,
 		IsCross:        isCrossPtr,
 		LimitPrice:     formatHyperliquidPrice(px, mkt.SzDecimals, isSpot),
-		Size:           strconv.FormatFloat(req.Quantity, 'f', -1, 64),
+		Size:           sizeStr,
 		Leverage:       lev,
 		ReduceOnly:     reduceOnly,
 		TimeInForce:    tif,

@@ -167,4 +167,18 @@ func TestCustodyPhase1CHyperliquidModifySpotAndBoundStepUp(t *testing.T) {
 	if err != nil || signedMod.Nonce != 2 {
 		t.Fatalf("expected SignHyperliquidModify to succeed, got signed=%+v err=%v", signedMod, err)
 	}
+
+	// PR 5A.1: Repeated modifies must NOT double-count daily notional toward MaxDailyUSD ($2000).
+	for n := uint64(3); n <= 4; n++ {
+		nextMod := modIntent
+		nextMod.Order.Nonce = n
+		nextMod.Order.LimitPrice = "94900"
+		nextProof, _, pErr := appCli.AuthorizeOwnerActionBound(ctx, ownerPass, "hyperliquid-sign", "ven_hl_p1c", HyperliquidModifyProofDigest("ven_hl_p1c", nextMod, pol))
+		if pErr != nil {
+			t.Fatalf("AuthorizeOwnerActionBound(mod %d): %v", n, pErr)
+		}
+		if _, mErr := appCli.SignHyperliquidModify(WithOwnerProof(ctx, nextProof), "ven_hl_p1c", nextMod, pol); mErr != nil {
+			t.Fatalf("modify %d rejected due to double-counted daily cap: %v", n, mErr)
+		}
+	}
 }

@@ -188,7 +188,7 @@ func (s *Store) loadVenueAccountsLocked() ([]venueAccountRecord, error) {
 	}
 	var list []venueAccountRecord
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return []venueAccountRecord{}, nil
+		return nil, fmt.Errorf("parse venue-accounts.json: %w", err)
 	}
 	if list == nil {
 		list = []venueAccountRecord{}
@@ -754,6 +754,21 @@ func (s *Store) venueCEXClient() *cex.Client {
 	return cex.NewClient()
 }
 
+func isVenueSpotSymbol(venue, symbol string) bool {
+	sym := strings.TrimSpace(symbol)
+	if sym == "" {
+		return false
+	}
+	upper := strings.ToUpper(sym)
+	if strings.Contains(upper, "-PERP") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(venue), marketdata.VenueHyperliquid) {
+		return strings.Contains(sym, "/") || strings.HasPrefix(sym, "@")
+	}
+	return true
+}
+
 // validateVenueAccountOrderPolicy enforces per-account capital, pair, freeze, and withdrawal-safety
 // guardrails on every order targeting a connected venue:ven_* account.
 func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequest, estUSD float64) error {
@@ -789,11 +804,76 @@ func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequ
 			return fmt.Errorf("symbol %q is not in %q allowed pairs", req.Symbol, rec.Name)
 		}
 	}
-	if rec.Policy.SpotOnly && req.Leverage > 1 {
-		return fmt.Errorf("venue account %q is configured spot-only (leverage > 1x denied)", rec.Name)
+	if rec.Policy.SpotOnly {
+		if req.Leverage > 1 {
+			return fmt.Errorf("venue account %q is configured spot-only (leverage > 1x denied)", rec.Name)
+		}
+		if !isVenueSpotSymbol(rec.Venue, req.Symbol) {
+			return fmt.Errorf("venue account %q is configured spot-only (non-spot symbol %q denied)", rec.Name, req.Symbol)
+		}
 	}
 	if rec.Policy.MaxLeverage > 0 && req.Leverage > rec.Policy.MaxLeverage {
 		return fmt.Errorf("requested leverage (%dx) exceeds %q max leverage (%dx)", req.Leverage, rec.Name, rec.Policy.MaxLeverage)
+	}
+	return nil
+}
+
+func (s *Store) venueDailyUsageUSD(ctx context.Context, accountID string) (volumeUSD, lossUSD float64) {
+	if s == nil {
+		return 0, 0
+	}
+	ts, err := s.tradeService()
+	if err != nil || ts == nil {
+		return 0, 0
+	}
+	snap, err := ts.GetSnapshot(ctx)
+	if err != nil {
+		return 0, 0
+	}
+	nowUTC := s.now().UTC()
+	dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
+	targetAcct := "venue:" + strings.TrimSpace(accountID)
+	for _, p := range snap.Plans {
+		if p.Simulated || p.CreatedAt < dayStart {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(p.AccountID), targetAcct) {
+			continue
+		}
+		if p.Status == trade.StatusCancelled || p.Status == trade.StatusKilled {
+			continue
+		}
+		px := p.AvgFillPrice
+		if px <= 0 {
+			px = p.EntryPrice
+		}
+		qty := p.FilledQty
+		if qty <= 0 && p.Status == trade.StatusActive {
+			qty = p.Quantity
+		}
+		if qty > 0 && px > 0 {
+			volumeUSD += qty * px
+		}
+		if p.RealizedPnLUSD < 0 {
+			lossUSD += -p.RealizedPnLUSD
+		}
+	}
+	return volumeUSD, lossUSD
+}
+
+func (s *Store) validateVenueAccountOrderPolicy(ctx context.Context, rec venueAccountRecord, req trade.OrderRequest, estUSD float64) error {
+	if err := validateVenueAccountOrderPolicy(rec, req, estUSD); err != nil {
+		return err
+	}
+	if req.ReduceOnly {
+		return nil
+	}
+	usedVol, usedLoss := s.venueDailyUsageUSD(ctx, rec.ID)
+	if rec.Policy.MaxDailyVolumeUSD > 0 && usedVol+estUSD > rec.Policy.MaxDailyVolumeUSD {
+		return fmt.Errorf("daily volume ($%.2f + $%.2f) exceeds %q max daily limit ($%.2f)", usedVol, estUSD, rec.Name, rec.Policy.MaxDailyVolumeUSD)
+	}
+	if rec.Policy.MaxDailyLossUSD > 0 && usedLoss >= rec.Policy.MaxDailyLossUSD {
+		return fmt.Errorf("daily loss ($%.2f) reached %q max daily loss limit ($%.2f)", usedLoss, rec.Name, rec.Policy.MaxDailyLossUSD)
 	}
 	return nil
 }
@@ -1156,6 +1236,24 @@ func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]c
 		if stErr != nil {
 			return nil, stErr
 		}
+		planByOID := map[string]trade.OrderPlan{}
+		if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+			if snap, sErr := ts.GetSnapshot(ctx); sErr == nil {
+				for _, pl := range snap.Plans {
+					if pl.Simulated {
+						continue
+					}
+					if pl.VenueOrderID != "" {
+						planByOID[pl.VenueOrderID] = pl
+					}
+					for _, oid := range pl.VenueOrderIDs {
+						if oid != "" {
+							planByOID[oid] = pl
+						}
+					}
+				}
+			}
+		}
 		out := make([]cex.VenueOpenOrder, 0, len(state.OpenOrders))
 		for _, o := range state.OpenOrders {
 			px, _ := strconv.ParseFloat(strings.TrimSpace(o.LimitPrice), 64)
@@ -1164,13 +1262,30 @@ func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]c
 			if strings.EqualFold(o.Side, "a") || strings.EqualFold(o.Side, "sell") {
 				side = "sell"
 			}
+			oidStr := strconv.FormatUint(o.OrderID, 10)
+			tif := strings.TrimSpace(o.TimeInForce)
+			reduceOnly := o.ReduceOnly
+			ordType := strings.TrimSpace(o.OrderType)
+			if ordType == "" {
+				ordType = "limit"
+			}
+			if pl, ok := planByOID[oidStr]; ok {
+				if tif == "" && pl.TimeInForce != "" {
+					tif = pl.TimeInForce
+				}
+				if !reduceOnly && pl.ReduceOnly {
+					reduceOnly = true
+				}
+			}
 			out = append(out, cex.VenueOpenOrder{
 				Venue:         "hyperliquid",
-				OrderID:       strconv.FormatUint(o.OrderID, 10),
+				OrderID:       oidStr,
 				ClientOrderID: o.ClientOrderID,
 				Symbol:        o.Symbol,
 				Side:          side,
-				OrderType:     "limit",
+				OrderType:     ordType,
+				TimeInForce:   tif,
+				ReduceOnly:    reduceOnly,
 				Price:         px,
 				Quantity:      sz,
 				Status:        "open",
@@ -1448,7 +1563,7 @@ func (s *Store) CloseHyperliquidPosition(ctx context.Context, id string, req Hyp
 		ReduceOnly:    true,
 		TimeInForce:   "ioc",
 	}
-	if pErr := validateVenueAccountOrderPolicy(rec, ordReq, qty*effPx); pErr != nil {
+	if pErr := s.validateVenueAccountOrderPolicy(ctx, rec, ordReq, qty*effPx); pErr != nil {
 		return trade.LiveExecReceipt{}, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
 	}
 	return s.executeLiveHyperliquidOrder(ctx, ordReq, effPx)
@@ -1516,7 +1631,7 @@ func (s *Store) ReverseHyperliquidPosition(ctx context.Context, id string, req H
 		ReduceOnly:    false,
 		TimeInForce:   "ioc",
 	}
-	if pErr := validateVenueAccountOrderPolicy(rec, ordReq, openQty*effPx); pErr != nil {
+	if pErr := s.validateVenueAccountOrderPolicy(ctx, rec, ordReq, openQty*effPx); pErr != nil {
 		return closeRes, trade.LiveExecReceipt{}, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
 	}
 	openRes, oErr := s.executeLiveHyperliquidOrder(ctx, ordReq, effPx)

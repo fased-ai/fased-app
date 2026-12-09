@@ -228,6 +228,8 @@ type VenueOpenOrder struct {
 	Symbol        string  `json:"symbol"`
 	Side          string  `json:"side"`
 	OrderType     string  `json:"orderType"`
+	TimeInForce   string  `json:"timeInForce,omitempty"`
+	ReduceOnly    bool    `json:"reduceOnly,omitempty"`
 	Price         float64 `json:"price"`
 	Quantity      float64 `json:"quantity"`
 	Filled        float64 `json:"filled,omitempty"`

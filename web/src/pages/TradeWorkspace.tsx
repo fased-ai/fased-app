@@ -1376,6 +1376,16 @@ export function TradeWorkspace() {
           entryPrice: req.field === "entry" ? req.newPrice : orig.entryPrice,
           stopPrice: req.field === "stop" ? req.newPrice : orig.stopPrice,
           targetPrice: req.field === "target" ? req.newPrice : orig.targetPrice,
+          atrMultiplier: orig.atrMultiplier,
+          gridLower: orig.gridLower,
+          gridUpper: orig.gridUpper,
+          gridLevels: orig.gridLevels,
+          slices: orig.slices,
+          intervalSeconds: orig.intervalSeconds,
+          leverage: orig.leverage,
+          marginMode: orig.marginMode,
+          timeInForce: orig.timeInForce,
+          reduceOnly: orig.reduceOnly,
         };
         await submitTradeOrder(core, nextReq);
         await refreshTrade();
@@ -1397,6 +1407,9 @@ export function TradeWorkspace() {
           "hyperliquid-sign",
           acctId,
           async (stepUpToken) => {
+            const tifRaw = (req.timeInForce || "").trim().toLowerCase();
+            const tif: "Gtc" | "Ioc" | "Alo" =
+              tifRaw === "alo" ? "Alo" : tifRaw === "ioc" ? "Ioc" : "Gtc";
             await modifyHyperliquidOrder(
               core,
               acctId,
@@ -1406,7 +1419,8 @@ export function TradeWorkspace() {
                 side: req.side || "buy",
                 price: req.newPrice,
                 size: req.quantity,
-                timeInForce: "Gtc",
+                timeInForce: tif,
+                reduceOnly: req.reduceOnly,
               },
               stepUpToken,
             );
