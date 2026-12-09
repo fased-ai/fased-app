@@ -83,8 +83,8 @@ func TestWaveS1OwnerAuthNoAutoEnrollNoAppConfigureAndRateLimit(t *testing.T) {
 			t.Fatalf("attempt %d: expected ErrWrongPassword, got %v", i, err)
 		}
 	}
-	if _, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "execute", "w-1"); !errors.Is(err, ErrWrongPassword) {
-		t.Fatalf("expected rate-limited ErrWrongPassword even with valid password during lockout, got %v", err)
+	if _, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "execute", "w-1"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited even with valid password during lockout, got %v", err)
 	}
 }
 
