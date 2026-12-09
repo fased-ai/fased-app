@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	wsReadLimitBytes = 1 << 20 // 1 MiB max upstream WS frame
+	wsReadLimitBytes = 16 << 20 // 16 MiB max upstream WS frame (Coinbase level2_batch / OKX snapshots)
 	wsWriteTimeout   = 5 * time.Second
 )
 
@@ -25,7 +25,12 @@ type wsVenueAdapter interface {
 	unsubscribePayloads(canonSyms []string) [][]byte
 	pingPayload() []byte
 	pingInterval() time.Duration
-	handleFrame(raw []byte, emitTrade func(canonSym string, t TradeTick), emitBook func(canonSym string, snap OrderBookSnapshot))
+	handleFrame(
+		raw []byte,
+		emitTrade func(canonSym string, t TradeTick),
+		emitBook func(canonSym string, snap OrderBookSnapshot),
+		emitLiq func(ev LiquidationEvent),
+	)
 }
 
 func (h *FeedHub) endpointsForVenue(venue string) ([]string, bool) {
@@ -41,11 +46,16 @@ func (h *FeedHub) endpointsForVenue(venue string) ([]string, bool) {
 		return []string{"wss://api.hyperliquid-testnet.xyz/ws"}, false
 	case VenueBinance:
 		return []string{
+			"wss://fstream.binance.com/stream",
 			"wss://data-stream.binance.vision/stream",
 			"wss://stream.binance.com:9443/stream",
 		}, false
 	case VenueBybit:
 		return []string{"wss://stream.bybit.com/v5/public/linear"}, false
+	case VenueOKX:
+		return []string{"wss://ws.okx.com:8443/ws/v5/public"}, false
+	case VenueDeribit:
+		return []string{"wss://www.deribit.com/ws/api/v2"}, false
 	case VenueKraken:
 		return []string{"wss://ws.kraken.com/v2"}, false
 	case VenueCoinbase:
@@ -82,6 +92,8 @@ func (h *FeedHub) runVenueLoop(ctx context.Context, vr *venueRunner, seq uint64)
 		30 * time.Second,
 	}
 	attempt := 0
+	hadSession := false
+	var disconnectedAt time.Time
 
 	for {
 		if ctx.Err() != nil {
@@ -104,11 +116,13 @@ func (h *FeedHub) runVenueLoop(ctx context.Context, vr *venueRunner, seq uint64)
 		}
 
 		connectedAt := h.now()
-		_ = h.runVenueSession(ctx, vr)
+		_ = h.runVenueSession(ctx, vr, hadSession, disconnectedAt)
 		if ctx.Err() != nil {
 			return
 		}
-		if h.now().Sub(connectedAt) >= 15*time.Second {
+		hadSession = true
+		disconnectedAt = h.now()
+		if disconnectedAt.Sub(connectedAt) >= 15*time.Second {
 			attempt = 0
 		}
 		wait := backoffs[minInt(attempt, len(backoffs)-1)]
@@ -143,8 +157,8 @@ func (h *FeedHub) runSolanaPriceLoop(ctx context.Context, vr *venueRunner) {
 				continue
 			}
 			nowMs := h.now().UTC().UnixMilli()
-			updated, rolled := h.cache.AppendPriceTick(VenueSolana, mint, px, nowMs)
-			if !rolled || h.bus == nil {
+			updated, changed := h.cache.AppendPriceTick(VenueSolana, mint, px, nowMs)
+			if !changed || h.bus == nil {
 				continue
 			}
 			for iv, bar := range updated {
@@ -183,10 +197,10 @@ func (h *FeedHub) runSolanaPriceLoop(ctx context.Context, vr *venueRunner) {
 	}
 }
 
-func (h *FeedHub) dialVenue(ctx context.Context, venue string) (*websocket.Conn, error) {
+func (h *FeedHub) dialVenue(ctx context.Context, venue string) (*websocket.Conn, string, bool, error) {
 	urls, isOverride := h.endpointsForVenue(venue)
 	if len(urls) == 0 {
-		return nil, fmt.Errorf("no WebSocket endpoints configured for %q", venue)
+		return nil, "", isOverride, fmt.Errorf("no WebSocket endpoints configured for %q", venue)
 	}
 	var lastErr error
 	for _, rawURL := range urls {
@@ -206,54 +220,85 @@ func (h *FeedHub) dialVenue(ctx context.Context, venue string) (*websocket.Conn,
 		cancel()
 		if err == nil {
 			conn.SetReadLimit(wsReadLimitBytes)
-			return conn, nil
+			return conn, rawURL, isOverride, nil
 		}
 		lastErr = err
 	}
 	if lastErr == nil {
 		lastErr = errors.New("WebSocket dial failed")
 	}
-	return nil, lastErr
+	return nil, "", isOverride, lastErr
 }
 
 func newVenueAdapter(venue string, nowFn func() time.Time) wsVenueAdapter {
+	return (&FeedHub{now: nowFn}).newSessionAdapter(context.Background(), venue, "", false)
+}
+
+func (h *FeedHub) newSessionAdapter(
+	sessCtx context.Context,
+	venue string,
+	dialedURL string,
+	isOverride bool,
+) wsVenueAdapter {
 	switch venue {
 	case VenueHyperliquid, VenueHyperliquidTestnet:
-		return &hyperliquidWSAdapter{venue: venue, now: nowFn}
+		return &hyperliquidWSAdapter{venue: venue, now: h.now}
 	case VenueBinance:
-		return &binanceWSAdapter{now: nowFn}
+		return &binanceWSAdapter{
+			now:        h.now,
+			isFutures:  strings.Contains(dialedURL, "fstream.binance.com"),
+			isOverride: isOverride,
+			ctx:        sessCtx,
+			depthFn:    h.depthSnapshotFn,
+			books:      make(map[string]*binanceDiffBookState),
+		}
 	case VenueBybit:
 		return &bybitWSAdapter{
+			now:   h.now,
+			books: make(map[string]*l2BookState),
+		}
+	case VenueOKX:
+		return &okxWSAdapter{
+			now:   h.now,
+			books: make(map[string]*l2BookState),
+		}
+	case VenueDeribit:
+		return &deribitWSAdapter{
+			now:   h.now,
 			books: make(map[string]*l2BookState),
 		}
 	case VenueKraken:
 		return &krakenWSAdapter{
 			books: make(map[string]*l2BookState),
-			now:   nowFn,
+			now:   h.now,
 		}
 	case VenueCoinbase:
 		return &coinbaseWSAdapter{
-			now: nowFn,
+			now:   h.now,
+			books: make(map[string]*l2BookState),
 		}
 	default:
 		return nil
 	}
 }
 
-func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner) error {
-	conn, err := h.dialVenue(ctx, vr.venue)
+func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconnect bool, disconnectedAt time.Time) error {
+	conn, dialedURL, isOverride, err := h.dialVenue(ctx, vr.venue)
 	if err != nil {
 		return err
 	}
 	defer conn.CloseNow()
 
-	adapter := newVenueAdapter(vr.venue, h.now)
+	sessCtx, sessCancel := context.WithCancel(ctx)
+	defer sessCancel()
+
+	adapter := h.newSessionAdapter(sessCtx, vr.venue, dialedURL, isOverride)
 	if adapter == nil {
 		return fmt.Errorf("unsupported WS adapter %q", vr.venue)
 	}
 
-	sessCtx, sessCancel := context.WithCancel(ctx)
-	defer sessCancel()
+	readyCh := make(chan struct{})
+	var readyOnce sync.Once
 
 	// Dedicated writer owns all conn.Write calls and tracks active upstream subscriptions.
 	var writeWG sync.WaitGroup
@@ -313,6 +358,7 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner) error {
 			sessCancel()
 			return
 		}
+		readyOnce.Do(func() { close(readyCh) })
 
 		pingIv := adapter.pingInterval()
 		var pingC <-chan time.Time
@@ -347,11 +393,31 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner) error {
 		}
 	}()
 
+	if isReconnect && h.onReconnect != nil {
+		select {
+		case <-readyCh:
+			syms := h.snapshotDesiredSymbols(vr)
+			if len(syms) > 0 {
+				h.wg.Add(1)
+				go func(venue string, symbols []string, discAt time.Time) {
+					defer h.wg.Done()
+					healCtx, healCancel := context.WithTimeout(sessCtx, 15*time.Second)
+					defer healCancel()
+					h.onReconnect(healCtx, venue, symbols, discAt)
+				}(vr.venue, syms, disconnectedAt)
+			}
+		case <-sessCtx.Done():
+		}
+	}
+
 	emitTrade := func(canonSym string, t TradeTick) {
 		h.ingestTrade(vr.venue, canonSym, t)
 	}
 	emitBook := func(canonSym string, snap OrderBookSnapshot) {
 		h.ingestOrderBook(vr.venue, canonSym, snap)
+	}
+	emitLiq := func(ev LiquidationEvent) {
+		h.ingestLiquidation(ev)
 	}
 
 	var readErr error
@@ -364,13 +430,16 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner) error {
 		if msgType != websocket.MessageText && msgType != websocket.MessageBinary {
 			continue
 		}
-		adapter.handleFrame(raw, emitTrade, emitBook)
+		adapter.handleFrame(raw, emitTrade, emitBook, emitLiq)
 	}
 
 	sessCancel()
 	_ = conn.Close(websocket.StatusNormalClosure, "")
 	_ = conn.CloseNow()
 	writeWG.Wait()
+	if ba, ok := adapter.(*binanceWSAdapter); ok {
+		ba.wait()
+	}
 
 	select {
 	case wErr := <-writeErrCh:
@@ -425,7 +494,12 @@ func (a *hyperliquidWSAdapter) opPayloads(method string, canonSyms []string) [][
 	return out
 }
 
-func (a *hyperliquidWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTick), emitBook func(string, OrderBookSnapshot)) {
+func (a *hyperliquidWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	_ func(LiquidationEvent),
+) {
 	var env struct {
 		Channel string          `json:"channel"`
 		Data    json.RawMessage `json:"data"`
@@ -494,115 +568,13 @@ func (a *hyperliquidWSAdapter) handleFrame(raw []byte, emitTrade func(string, Tr
 	}
 }
 
-// --- Binance adapter ---
-
-type binanceWSAdapter struct {
-	now   func() time.Time
-	reqID int64
-}
-
-func (a *binanceWSAdapter) pingInterval() time.Duration { return 0 }
-func (a *binanceWSAdapter) pingPayload() []byte         { return nil }
-
-func (a *binanceWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
-	return a.opPayloads("SUBSCRIBE", canonSyms)
-}
-
-func (a *binanceWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
-	return a.opPayloads("UNSUBSCRIBE", canonSyms)
-}
-
-func (a *binanceWSAdapter) opPayloads(method string, canonSyms []string) [][]byte {
-	if len(canonSyms) == 0 {
-		return nil
-	}
-	params := make([]string, 0, len(canonSyms)*2)
-	for _, sym := range canonSyms {
-		lower := strings.ToLower(sym)
-		params = append(params, lower+"@trade", lower+"@depth20@100ms")
-	}
-	a.reqID++
-	raw, err := json.Marshal(map[string]any{
-		"method": method,
-		"params": params,
-		"id":     a.reqID,
-	})
-	if err != nil {
-		return nil
-	}
-	return [][]byte{raw}
-}
-
-func (a *binanceWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTick), emitBook func(string, OrderBookSnapshot)) {
-	var env struct {
-		Stream string          `json:"stream"`
-		Data   json.RawMessage `json:"data"`
-	}
-	payload := raw
-	streamSym := ""
-	if json.Unmarshal(raw, &env) == nil && env.Stream != "" && len(env.Data) > 0 {
-		payload = env.Data
-		if idx := strings.IndexByte(env.Stream, '@'); idx > 0 {
-			streamSym = strings.ToUpper(env.Stream[:idx])
-		}
-	}
-	if strings.Contains(env.Stream, "@trade") || (env.Stream == "" && strings.Contains(string(payload), `"e":"trade"`)) {
-		var tr struct {
-			Symbol       string `json:"s"`
-			TradeID      int64  `json:"t"`
-			Price        string `json:"p"`
-			Qty          string `json:"q"`
-			TradeTime    int64  `json:"T"`
-			IsBuyerMaker bool   `json:"m"`
-		}
-		if json.Unmarshal(payload, &tr) != nil {
-			return
-		}
-		px, okP := parseFloatStrict(tr.Price)
-		sz, okS := parseFloatStrict(tr.Qty)
-		if !okP || !okS || px <= 0 {
-			return
-		}
-		canon := strings.ToUpper(strings.TrimSpace(tr.Symbol))
-		if canon == "" {
-			canon = streamSym
-		}
-		if canon == "" {
-			return
-		}
-		side := "buy"
-		if tr.IsBuyerMaker {
-			side = "sell"
-		}
-		ts := tr.TradeTime
-		if ts <= 0 {
-			ts = a.now().UTC().UnixMilli()
-		}
-		emitTrade(canon, TradeTick{
-			ID:    strconv.FormatInt(tr.TradeID, 10),
-			Time:  ts,
-			Price: px,
-			Size:  sz,
-			Side:  side,
-		})
-		return
-	}
-	if strings.Contains(env.Stream, "@depth") || strings.Contains(string(payload), `"bids"`) {
-		if streamSym == "" {
-			return
-		}
-		snap, err := ParseBinanceDepth(payload, VenueBinance, streamSym, a.now().UTC().UnixMilli())
-		if err == nil {
-			emitBook(streamSym, snap)
-		}
-	}
-}
-
-// --- Shared mutable L2 orderbook delta helper (used by Bybit & Kraken adapters) ---
+// --- Shared mutable L2 orderbook delta helper (with snapshot-before-delta gate) ---
 
 type l2BookState struct {
-	bids map[float64]float64
-	asks map[float64]float64
+	bids        map[float64]float64
+	asks        map[float64]float64
+	initialized bool
+	lastSeq     int64
 }
 
 func newL2BookState() *l2BookState {
@@ -615,6 +587,29 @@ func newL2BookState() *l2BookState {
 func (b *l2BookState) reset() {
 	clear(b.bids)
 	clear(b.asks)
+	b.initialized = false
+	b.lastSeq = 0
+}
+
+func (b *l2BookState) resetSnapshot(seq int64) {
+	clear(b.bids)
+	clear(b.asks)
+	b.initialized = true
+	b.lastSeq = seq
+}
+
+func (b *l2BookState) seedSnapshotLevels(bids, asks []OrderBookLevel, seq int64) {
+	b.resetSnapshot(seq)
+	for _, lv := range bids {
+		if lv.Price > 0 && lv.Size > 0 {
+			b.bids[lv.Price] = lv.Size
+		}
+	}
+	for _, lv := range asks {
+		if lv.Price > 0 && lv.Size > 0 {
+			b.asks[lv.Price] = lv.Size
+		}
+	}
 }
 
 func (b *l2BookState) applyPairs(bidsPairs, asksPairs [][2]float64) {
@@ -679,9 +674,417 @@ func (b *l2BookState) snapshot(venue, symbol string, tsMs int64, maxLevels int) 
 	return buildOrderBookSnapshot(venue, symbol, tsMs, bids, asks, venue)
 }
 
-// --- Bybit v5 adapter ---
+func parseStringLevelPairs(pairs [][]string) [][2]float64 {
+	out := make([][2]float64, 0, len(pairs))
+	for _, p := range pairs {
+		if len(p) < 2 {
+			continue
+		}
+		px, okP := parseFloatStrict(p[0])
+		sz, okS := parseFloatStrict(p[1])
+		if !okP || !okS || px <= 0 {
+			continue
+		}
+		out = append(out, [2]float64{px, sz})
+	}
+	return out
+}
+
+// --- Binance Futures + Spot adapter (with REST depth snapshot gate & forceOrder liquidations) ---
+
+type binanceDepthDelta struct {
+	FirstID     int64
+	FinalID     int64
+	PrevFinalID int64
+	EventTimeMs int64
+	Bids        [][2]float64
+	Asks        [][2]float64
+}
+
+type binanceDiffBookState struct {
+	book        *l2BookState
+	pending     []binanceDepthDelta
+	syncing     bool
+	isFutures   bool
+	lastRetryAt time.Time
+}
+
+type binanceWSAdapter struct {
+	now        func() time.Time
+	isFutures  bool
+	isOverride bool
+	ctx        context.Context
+	depthFn    func(ctx context.Context, venue, symbol string, futures bool) (OrderBookSnapshot, int64, error)
+	reqID      int64
+	mu         sync.Mutex
+	books      map[string]*binanceDiffBookState
+	wg         sync.WaitGroup
+}
+
+func (a *binanceWSAdapter) pingInterval() time.Duration { return 0 }
+func (a *binanceWSAdapter) pingPayload() []byte         { return nil }
+func (a *binanceWSAdapter) wait()                       { a.wg.Wait() }
+
+func (a *binanceWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("SUBSCRIBE", canonSyms)
+}
+
+func (a *binanceWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("UNSUBSCRIBE", canonSyms)
+}
+
+func (a *binanceWSAdapter) opPayloads(method string, canonSyms []string) [][]byte {
+	if len(canonSyms) == 0 {
+		return nil
+	}
+	params := make([]string, 0, len(canonSyms)*4)
+	for _, sym := range canonSyms {
+		lower := strings.ToLower(sym)
+		switch {
+		case a.isOverride:
+			params = append(params, lower+"@trade", lower+"@depth@100ms", lower+"@forceOrder")
+		case a.isFutures:
+			params = append(params, lower+"@aggTrade", lower+"@depth@100ms", lower+"@forceOrder")
+		default:
+			params = append(params, lower+"@trade", lower+"@depth@100ms")
+		}
+	}
+	a.reqID++
+	raw, err := json.Marshal(map[string]any{
+		"method": method,
+		"params": params,
+		"id":     a.reqID,
+	})
+	if err != nil {
+		return nil
+	}
+	return [][]byte{raw}
+}
+
+func (a *binanceWSAdapter) ensureSnapshotAsync(
+	canon string,
+	futures bool,
+	emitBook func(string, OrderBookSnapshot),
+) {
+	if a.depthFn == nil {
+		return
+	}
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	a.mu.Lock()
+	if a.books == nil {
+		a.books = make(map[string]*binanceDiffBookState)
+	}
+	st, ok := a.books[canon]
+	if !ok {
+		st = &binanceDiffBookState{book: newL2BookState(), isFutures: futures}
+		a.books[canon] = st
+	}
+	now := time.Now()
+	if a.now != nil {
+		now = a.now()
+	}
+	if st.syncing || (!st.lastRetryAt.IsZero() && now.Sub(st.lastRetryAt) < time.Second) {
+		a.mu.Unlock()
+		return
+	}
+	st.syncing = true
+	st.lastRetryAt = now
+	a.mu.Unlock()
+
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		sCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		snap, lastUpdateID, err := a.depthFn(sCtx, VenueBinance, canon, futures)
+		cancel()
+
+		a.mu.Lock()
+		stCur := a.books[canon]
+		if stCur == nil {
+			a.mu.Unlock()
+			return
+		}
+		stCur.syncing = false
+		if err != nil || lastUpdateID <= 0 || (len(snap.Bids) == 0 && len(snap.Asks) == 0) {
+			a.mu.Unlock()
+			return
+		}
+		stCur.book.seedSnapshotLevels(snap.Bids, snap.Asks, lastUpdateID)
+		pending := stCur.pending
+		stCur.pending = nil
+		appliedAny := false
+		for _, ev := range pending {
+			if ev.FinalID < lastUpdateID {
+				continue
+			}
+			if !appliedAny && ev.FirstID > lastUpdateID+1 {
+				// Buffered deltas started too far ahead of REST snapshot; wait for fresher snapshot.
+				stCur.book.reset()
+				a.mu.Unlock()
+				return
+			}
+			if ev.FinalID <= stCur.book.lastSeq {
+				continue
+			}
+			stCur.book.applyPairs(ev.Bids, ev.Asks)
+			stCur.book.lastSeq = ev.FinalID
+			appliedAny = true
+		}
+		ts := snap.Time
+		if ts <= 0 && a.now != nil {
+			ts = a.now().UTC().UnixMilli()
+		}
+		outSnap := stCur.book.snapshot(VenueBinance, canon, ts, 25)
+		a.mu.Unlock()
+		emitBook(canon, outSnap)
+	}()
+}
+
+func (a *binanceWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	emitLiq func(LiquidationEvent),
+) {
+	var env struct {
+		Stream string          `json:"stream"`
+		Data   json.RawMessage `json:"data"`
+	}
+	payload := raw
+	streamSym := ""
+	if json.Unmarshal(raw, &env) == nil && env.Stream != "" && len(env.Data) > 0 {
+		payload = env.Data
+		if idx := strings.IndexByte(env.Stream, '@'); idx > 0 {
+			streamSym = strings.ToUpper(env.Stream[:idx])
+		}
+	}
+	payloadStr := string(payload)
+
+	// 1. Live forceOrder liquidations (Futures)
+	if strings.Contains(env.Stream, "@forceOrder") || strings.Contains(payloadStr, `"e":"forceOrder"`) {
+		var msg struct {
+			Event string `json:"e"`
+			Order struct {
+				Symbol string `json:"s"`
+				Side   string `json:"S"`
+				Price  string `json:"p"`
+				AvgPx  string `json:"ap"`
+				Qty    string `json:"q"`
+				Filled string `json:"z"`
+				LastQ  string `json:"l"`
+				Time   int64  `json:"T"`
+			} `json:"o"`
+			EventTime int64 `json:"E"`
+		}
+		if json.Unmarshal(payload, &msg) != nil || msg.Order.Symbol == "" {
+			return
+		}
+		px, okP := parseFloatStrict(firstNonEmptyStr(msg.Order.AvgPx, msg.Order.Price))
+		sz, okS := parseFloatStrict(firstNonEmptyStr(msg.Order.Filled, msg.Order.LastQ, msg.Order.Qty))
+		if !okP || !okS || px <= 0 || sz <= 0 {
+			return
+		}
+		liqSide := "long"
+		if strings.EqualFold(msg.Order.Side, "BUY") {
+			liqSide = "short"
+		}
+		ts := msg.Order.Time
+		if ts <= 0 {
+			ts = msg.EventTime
+		}
+		if ts <= 0 && a.now != nil {
+			ts = a.now().UTC().UnixMilli()
+		}
+		if emitLiq != nil {
+			emitLiq(LiquidationEvent{
+				Venue:       VenueBinance,
+				Symbol:      strings.ToUpper(strings.TrimSpace(msg.Order.Symbol)),
+				Base:        NormalizeBaseAsset(msg.Order.Symbol),
+				Time:        ts,
+				Side:        liqSide,
+				Price:       px,
+				Size:        sz,
+				NotionalUSD: px * sz,
+			})
+		}
+		return
+	}
+
+	// 2. Spot @trade or Futures @aggTrade
+	if strings.Contains(env.Stream, "@trade") || strings.Contains(env.Stream, "@aggTrade") ||
+		(env.Stream == "" && (strings.Contains(payloadStr, `"e":"trade"`) || strings.Contains(payloadStr, `"e":"aggTrade"`))) {
+		var tr struct {
+			Event        string `json:"e"`
+			Symbol       string `json:"s"`
+			TradeID      int64  `json:"t"`
+			AggID        int64  `json:"a"`
+			Price        string `json:"p"`
+			Qty          string `json:"q"`
+			TradeTime    int64  `json:"T"`
+			EventTime    int64  `json:"E"`
+			IsBuyerMaker bool   `json:"m"`
+		}
+		if json.Unmarshal(payload, &tr) != nil {
+			return
+		}
+		px, okP := parseFloatStrict(tr.Price)
+		sz, okS := parseFloatStrict(tr.Qty)
+		if !okP || !okS || px <= 0 {
+			return
+		}
+		canon := strings.ToUpper(strings.TrimSpace(tr.Symbol))
+		if canon == "" {
+			canon = streamSym
+		}
+		if canon == "" {
+			return
+		}
+		side := "buy"
+		if tr.IsBuyerMaker {
+			side = "sell"
+		}
+		ts := tr.TradeTime
+		if ts <= 0 {
+			ts = tr.EventTime
+		}
+		if ts <= 0 && a.now != nil {
+			ts = a.now().UTC().UnixMilli()
+		}
+		tid := tr.TradeID
+		if tid == 0 {
+			tid = tr.AggID
+		}
+		emitTrade(canon, TradeTick{
+			ID:    strconv.FormatInt(tid, 10),
+			Time:  ts,
+			Price: px,
+			Size:  sz,
+			Side:  side,
+		})
+		return
+	}
+
+	// 3. Diff depth (@depth / depthUpdate) with REST snapshot-before-delta gate & pu continuity check
+	if strings.Contains(payloadStr, `"e":"depthUpdate"`) || (strings.Contains(env.Stream, "@depth") && strings.Contains(payloadStr, `"b"`)) {
+		var d struct {
+			Event       string     `json:"e"`
+			Symbol      string     `json:"s"`
+			EventTime   int64      `json:"E"`
+			FirstID     int64      `json:"U"`
+			FinalID     int64      `json:"u"`
+			PrevFinalID int64      `json:"pu"`
+			Bids        [][]string `json:"b"`
+			Asks        [][]string `json:"a"`
+		}
+		if json.Unmarshal(payload, &d) != nil {
+			return
+		}
+		canon := strings.ToUpper(strings.TrimSpace(d.Symbol))
+		if canon == "" {
+			canon = streamSym
+		}
+		if canon == "" {
+			return
+		}
+		ts := d.EventTime
+		if ts <= 0 && a.now != nil {
+			ts = a.now().UTC().UnixMilli()
+		}
+		evt := binanceDepthDelta{
+			FirstID:     d.FirstID,
+			FinalID:     d.FinalID,
+			PrevFinalID: d.PrevFinalID,
+			EventTimeMs: ts,
+			Bids:        parseStringLevelPairs(d.Bids),
+			Asks:        parseStringLevelPairs(d.Asks),
+		}
+		futures := a.isFutures || d.PrevFinalID > 0
+
+		a.mu.Lock()
+		if a.books == nil {
+			a.books = make(map[string]*binanceDiffBookState)
+		}
+		st, ok := a.books[canon]
+		if !ok {
+			st = &binanceDiffBookState{book: newL2BookState(), isFutures: futures}
+			a.books[canon] = st
+		}
+		if !st.book.initialized {
+			if len(st.pending) < 256 {
+				st.pending = append(st.pending, evt)
+			}
+			a.mu.Unlock()
+			a.ensureSnapshotAsync(canon, futures, emitBook)
+			return
+		}
+		if evt.FinalID > 0 && st.book.lastSeq > 0 && evt.FinalID <= st.book.lastSeq {
+			a.mu.Unlock()
+			return
+		}
+		seqGap := false
+		if futures {
+			if st.book.lastSeq > 0 && evt.PrevFinalID > 0 && evt.PrevFinalID != st.book.lastSeq {
+				seqGap = true
+			}
+		} else {
+			if st.book.lastSeq > 0 && evt.FirstID > st.book.lastSeq+1 {
+				seqGap = true
+			}
+		}
+		if seqGap {
+			st.book.reset()
+			st.pending = append(st.pending[:0], evt)
+			a.mu.Unlock()
+			a.ensureSnapshotAsync(canon, futures, emitBook)
+			return
+		}
+		st.book.applyPairs(evt.Bids, evt.Asks)
+		if evt.FinalID > 0 {
+			st.book.lastSeq = evt.FinalID
+		}
+		snap := st.book.snapshot(VenueBinance, canon, ts, 25)
+		a.mu.Unlock()
+		emitBook(canon, snap)
+		return
+	}
+
+	// 4. Full partial snapshot fallback (@depth20@100ms, Spot legacy / mock servers)
+	if strings.Contains(env.Stream, "@depth") || strings.Contains(payloadStr, `"bids"`) {
+		if streamSym == "" {
+			return
+		}
+		nowMs := time.Now().UTC().UnixMilli()
+		if a.now != nil {
+			nowMs = a.now().UTC().UnixMilli()
+		}
+		snap, lastID, err := ParseBinanceDepthWithSeq(payload, VenueBinance, streamSym, nowMs)
+		if err == nil {
+			a.mu.Lock()
+			if a.books == nil {
+				a.books = make(map[string]*binanceDiffBookState)
+			}
+			st, ok := a.books[streamSym]
+			if !ok {
+				st = &binanceDiffBookState{book: newL2BookState()}
+				a.books[streamSym] = st
+			}
+			st.book.seedSnapshotLevels(snap.Bids, snap.Asks, lastID)
+			a.mu.Unlock()
+			emitBook(streamSym, snap)
+		}
+	}
+}
+
+// --- Bybit v5 adapter (snapshot-before-delta gate + allLiquidation) ---
 
 type bybitWSAdapter struct {
+	now   func() time.Time
 	books map[string]*l2BookState
 }
 
@@ -700,9 +1103,9 @@ func (a *bybitWSAdapter) opPayloads(op string, canonSyms []string) [][]byte {
 	if len(canonSyms) == 0 {
 		return nil
 	}
-	args := make([]string, 0, len(canonSyms)*2)
+	args := make([]string, 0, len(canonSyms)*3)
 	for _, sym := range canonSyms {
-		args = append(args, "publicTrade."+sym, "orderbook.50."+sym)
+		args = append(args, "publicTrade."+sym, "orderbook.50."+sym, "allLiquidation."+sym)
 	}
 	raw, err := json.Marshal(map[string]any{
 		"op":   op,
@@ -714,23 +1117,12 @@ func (a *bybitWSAdapter) opPayloads(op string, canonSyms []string) [][]byte {
 	return [][]byte{raw}
 }
 
-func parseStringLevelPairs(pairs [][]string) [][2]float64 {
-	out := make([][2]float64, 0, len(pairs))
-	for _, p := range pairs {
-		if len(p) < 2 {
-			continue
-		}
-		px, okP := parseFloatStrict(p[0])
-		sz, okS := parseFloatStrict(p[1])
-		if !okP || !okS || px <= 0 {
-			continue
-		}
-		out = append(out, [2]float64{px, sz})
-	}
-	return out
-}
-
-func (a *bybitWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTick), emitBook func(string, OrderBookSnapshot)) {
+func (a *bybitWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	emitLiq func(LiquidationEvent),
+) {
 	var env struct {
 		Topic string          `json:"topic"`
 		Type  string          `json:"type"`
@@ -772,29 +1164,474 @@ func (a *bybitWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTic
 		}
 		return
 	}
+	if strings.HasPrefix(env.Topic, "allLiquidation.") {
+		if emitLiq == nil {
+			return
+		}
+		type bybitLiqRow struct {
+			Time   int64  `json:"T"`
+			Symbol string `json:"s"`
+			Side   string `json:"S"`
+			Size   string `json:"v"`
+			Price  string `json:"p"`
+		}
+		var rows []bybitLiqRow
+		if err := json.Unmarshal(env.Data, &rows); err != nil {
+			var single bybitLiqRow
+			if json.Unmarshal(env.Data, &single) == nil && single.Symbol != "" {
+				rows = []bybitLiqRow{single}
+			}
+		}
+		fallbackSym := strings.TrimPrefix(env.Topic, "allLiquidation.")
+		for _, r := range rows {
+			sym := firstNonEmptyStr(r.Symbol, fallbackSym)
+			px, okP := parseFloatStrict(r.Price)
+			sz, okS := parseFloatStrict(r.Size)
+			if !okP || !okS || px <= 0 || sz <= 0 || sym == "" {
+				continue
+			}
+			// On Bybit allLiquidation, "Buy" closes a short (short liquidated), "Sell" closes a long (long liquidated).
+			liqSide := "long"
+			if strings.EqualFold(r.Side, "Buy") {
+				liqSide = "short"
+			}
+			ts := r.Time
+			if ts <= 0 {
+				ts = env.Ts
+			}
+			if ts <= 0 && a.now != nil {
+				ts = a.now().UTC().UnixMilli()
+			}
+			emitLiq(LiquidationEvent{
+				Venue:       VenueBybit,
+				Symbol:      strings.ToUpper(sym),
+				Base:        NormalizeBaseAsset(sym),
+				Time:        ts,
+				Side:        liqSide,
+				Price:       px,
+				Size:        sz,
+				NotionalUSD: px * sz,
+			})
+		}
+		return
+	}
 	if strings.HasPrefix(env.Topic, "orderbook.") {
 		var d struct {
-			S string     `json:"s"`
-			B [][]string `json:"b"`
-			A [][]string `json:"a"`
+			S   string     `json:"s"`
+			B   [][]string `json:"b"`
+			A   [][]string `json:"a"`
+			U   int64      `json:"u"`
+			Seq int64      `json:"seq"`
 		}
 		if json.Unmarshal(env.Data, &d) != nil || d.S == "" {
 			return
+		}
+		if a.books == nil {
+			a.books = make(map[string]*l2BookState)
 		}
 		state, ok := a.books[d.S]
 		if !ok {
 			state = newL2BookState()
 			a.books[d.S] = state
 		}
-		if env.Type == "snapshot" {
-			state.reset()
+		seq := d.Seq
+		if seq <= 0 {
+			seq = d.U
+		}
+		if env.Type == "snapshot" || d.U == 1 {
+			state.resetSnapshot(seq)
+		} else if !state.initialized {
+			// Drop deltas arriving before initial snapshot.
+			return
+		} else if seq > 0 && state.lastSeq > 0 && seq < state.lastSeq {
+			return
+		} else if seq > state.lastSeq {
+			state.lastSeq = seq
 		}
 		state.applyPairs(parseStringLevelPairs(d.B), parseStringLevelPairs(d.A))
 		emitBook(d.S, state.snapshot(VenueBybit, d.S, env.Ts, 25))
 	}
 }
 
-// --- Kraken v2 adapter ---
+// --- OKX v5 public WS adapter (trades, seqId-gated books, liquidation-orders) ---
+
+type okxWSAdapter struct {
+	now   func() time.Time
+	books map[string]*l2BookState
+}
+
+func (a *okxWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
+func (a *okxWSAdapter) pingPayload() []byte         { return []byte("ping") }
+
+func (a *okxWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("subscribe", canonSyms)
+}
+
+func (a *okxWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("unsubscribe", canonSyms)
+}
+
+func (a *okxWSAdapter) opPayloads(op string, canonSyms []string) [][]byte {
+	if len(canonSyms) == 0 {
+		return nil
+	}
+	args := make([]map[string]string, 0, len(canonSyms)*2+1)
+	for _, sym := range canonSyms {
+		instID := venueQuerySymbol(VenueOKX, sym)
+		args = append(args,
+			map[string]string{"channel": "trades", "instId": instID},
+			map[string]string{"channel": "books", "instId": instID},
+		)
+	}
+	if op == "subscribe" {
+		args = append(args, map[string]string{"channel": "liquidation-orders", "instType": "SWAP"})
+	}
+	raw, err := json.Marshal(map[string]any{
+		"op":   op,
+		"args": args,
+	})
+	if err != nil {
+		return nil
+	}
+	return [][]byte{raw}
+}
+
+func (a *okxWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	emitLiq func(LiquidationEvent),
+) {
+	if strings.TrimSpace(string(raw)) == "pong" {
+		return
+	}
+	var env struct {
+		Arg struct {
+			Channel string `json:"channel"`
+			InstID  string `json:"instId"`
+		} `json:"arg"`
+		Action string          `json:"action"`
+		Data   json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Arg.Channel == "" || len(env.Data) == 0 {
+		return
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	if a.now != nil {
+		nowMs = a.now().UTC().UnixMilli()
+	}
+
+	switch env.Arg.Channel {
+	case "trades":
+		var rows []struct {
+			InstID  string `json:"instId"`
+			TradeID string `json:"tradeId"`
+			Px      string `json:"px"`
+			Sz      string `json:"sz"`
+			Side    string `json:"side"`
+			Ts      string `json:"ts"`
+		}
+		if json.Unmarshal(env.Data, &rows) != nil {
+			return
+		}
+		for _, r := range rows {
+			inst := firstNonEmptyStr(r.InstID, env.Arg.InstID)
+			px, okP := parseFloatStrict(r.Px)
+			sz, okS := parseFloatStrict(r.Sz)
+			if !okP || !okS || px <= 0 || inst == "" {
+				continue
+			}
+			ts, _ := strconv.ParseInt(strings.TrimSpace(r.Ts), 10, 64)
+			if ts <= 0 {
+				ts = nowMs
+			}
+			side := "buy"
+			if strings.EqualFold(r.Side, "sell") {
+				side = "sell"
+			}
+			emitTrade(inst, TradeTick{
+				ID:    r.TradeID,
+				Time:  ts,
+				Price: px,
+				Size:  sz,
+				Side:  side,
+			})
+		}
+
+	case "books":
+		var rows []struct {
+			Bids      [][]string `json:"bids"`
+			Asks      [][]string `json:"asks"`
+			Ts        string     `json:"ts"`
+			SeqID     int64      `json:"seqId"`
+			PrevSeqID int64      `json:"prevSeqId"`
+		}
+		if json.Unmarshal(env.Data, &rows) != nil || env.Arg.InstID == "" {
+			return
+		}
+		if a.books == nil {
+			a.books = make(map[string]*l2BookState)
+		}
+		state, ok := a.books[env.Arg.InstID]
+		if !ok {
+			state = newL2BookState()
+			a.books[env.Arg.InstID] = state
+		}
+		for _, d := range rows {
+			ts, _ := strconv.ParseInt(strings.TrimSpace(d.Ts), 10, 64)
+			if ts <= 0 {
+				ts = nowMs
+			}
+			if env.Action == "snapshot" || (env.Action == "" && !state.initialized && d.PrevSeqID <= 0) {
+				state.resetSnapshot(d.SeqID)
+			} else {
+				if !state.initialized {
+					continue
+				}
+				if d.PrevSeqID > 0 && state.lastSeq > 0 && d.PrevSeqID != state.lastSeq {
+					// Sequence gap detected; clear initialized state so updates do not corrupt book.
+					state.reset()
+					continue
+				}
+				if d.SeqID > 0 {
+					state.lastSeq = d.SeqID
+				}
+			}
+			state.applyPairs(parseStringLevelPairs(d.Bids), parseStringLevelPairs(d.Asks))
+			emitBook(env.Arg.InstID, state.snapshot(VenueOKX, env.Arg.InstID, ts, 25))
+		}
+
+	case "liquidation-orders":
+		if emitLiq == nil {
+			return
+		}
+		var rows []struct {
+			InstID  string `json:"instId"`
+			Details []struct {
+				Side    string `json:"side"`
+				PosSide string `json:"posSide"`
+				BkPx    string `json:"bkPx"`
+				Sz      string `json:"sz"`
+				Ts      string `json:"ts"`
+			} `json:"details"`
+		}
+		if json.Unmarshal(env.Data, &rows) != nil {
+			return
+		}
+		for _, r := range rows {
+			inst := firstNonEmptyStr(r.InstID, env.Arg.InstID)
+			if inst == "" {
+				continue
+			}
+			for _, det := range r.Details {
+				px, okP := parseFloatStrict(det.BkPx)
+				sz, okS := parseFloatStrict(det.Sz)
+				if !okP || !okS || px <= 0 || sz <= 0 {
+					continue
+				}
+				ts, _ := strconv.ParseInt(strings.TrimSpace(det.Ts), 10, 64)
+				if ts <= 0 {
+					ts = nowMs
+				}
+				liqSide := "long"
+				if strings.EqualFold(det.PosSide, "short") || (det.PosSide == "" && strings.EqualFold(det.Side, "buy")) {
+					liqSide = "short"
+				}
+				emitLiq(LiquidationEvent{
+					Venue:       VenueOKX,
+					Symbol:      inst,
+					Base:        NormalizeBaseAsset(inst),
+					Time:        ts,
+					Side:        liqSide,
+					Price:       px,
+					Size:        sz,
+					NotionalUSD: px * sz,
+				})
+			}
+		}
+	}
+}
+
+// --- Deribit v2 WS adapter (JSON-RPC 2.0 book.<instr>.100ms & trades.<instr>.100ms) ---
+
+type deribitWSAdapter struct {
+	now   func() time.Time
+	reqID int64
+	books map[string]*l2BookState
+}
+
+func (a *deribitWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
+func (a *deribitWSAdapter) pingPayload() []byte {
+	a.reqID++
+	b, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      a.reqID,
+		"method":  "public/test",
+	})
+	return b
+}
+
+func (a *deribitWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("public/subscribe", canonSyms)
+}
+
+func (a *deribitWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("public/unsubscribe", canonSyms)
+}
+
+func (a *deribitWSAdapter) opPayloads(method string, canonSyms []string) [][]byte {
+	if len(canonSyms) == 0 {
+		return nil
+	}
+	channels := make([]string, 0, len(canonSyms)*2)
+	for _, sym := range canonSyms {
+		instr := venueQuerySymbol(VenueDeribit, sym)
+		channels = append(channels, "trades."+instr+".100ms", "book."+instr+".100ms")
+	}
+	a.reqID++
+	raw, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      a.reqID,
+		"method":  method,
+		"params": map[string]any{
+			"channels": channels,
+		},
+	})
+	if err != nil {
+		return nil
+	}
+	return [][]byte{raw}
+}
+
+func parseDeribitBookLevels(rows [][]any) [][2]float64 {
+	out := make([][2]float64, 0, len(rows))
+	for _, r := range rows {
+		switch len(r) {
+		case 2:
+			px, okP := parseFloatStrict(r[0])
+			amt, okS := parseFloatStrict(r[1])
+			if okP && okS && px > 0 {
+				out = append(out, [2]float64{px, amt})
+			}
+		case 3:
+			action, _ := r[0].(string)
+			px, okP := parseFloatStrict(r[1])
+			amt, okS := parseFloatStrict(r[2])
+			if !okP || px <= 0 {
+				continue
+			}
+			if strings.EqualFold(action, "delete") {
+				amt = 0
+			} else if !okS {
+				continue
+			}
+			out = append(out, [2]float64{px, amt})
+		}
+	}
+	return out
+}
+
+func (a *deribitWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	_ func(LiquidationEvent),
+) {
+	var env struct {
+		Method string `json:"method"`
+		Params struct {
+			Channel string          `json:"channel"`
+			Data    json.RawMessage `json:"data"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Method != "subscription" || len(env.Params.Data) == 0 {
+		return
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	if a.now != nil {
+		nowMs = a.now().UTC().UnixMilli()
+	}
+
+	if strings.HasPrefix(env.Params.Channel, "trades.") {
+		var rows []struct {
+			TradeID        string  `json:"trade_id"`
+			InstrumentName string  `json:"instrument_name"`
+			Price          float64 `json:"price"`
+			Amount         float64 `json:"amount"`
+			Direction      string  `json:"direction"`
+			Timestamp      int64   `json:"timestamp"`
+		}
+		if json.Unmarshal(env.Params.Data, &rows) != nil {
+			return
+		}
+		for _, r := range rows {
+			if !isFinitePositive(r.Price) || !isFinitePositive(r.Amount) || r.InstrumentName == "" {
+				continue
+			}
+			ts := r.Timestamp
+			if ts <= 0 {
+				ts = nowMs
+			}
+			side := "buy"
+			if strings.EqualFold(r.Direction, "sell") {
+				side = "sell"
+			}
+			emitTrade(r.InstrumentName, TradeTick{
+				ID:    r.TradeID,
+				Time:  ts,
+				Price: r.Price,
+				Size:  r.Amount,
+				Side:  side,
+			})
+		}
+		return
+	}
+
+	if strings.HasPrefix(env.Params.Channel, "book.") {
+		var d struct {
+			Type           string  `json:"type"`
+			InstrumentName string  `json:"instrument_name"`
+			Timestamp      int64   `json:"timestamp"`
+			ChangeID       int64   `json:"change_id"`
+			PrevChangeID   int64   `json:"prev_change_id"`
+			Bids           [][]any `json:"bids"`
+			Asks           [][]any `json:"asks"`
+		}
+		if json.Unmarshal(env.Params.Data, &d) != nil || d.InstrumentName == "" {
+			return
+		}
+		if a.books == nil {
+			a.books = make(map[string]*l2BookState)
+		}
+		state, ok := a.books[d.InstrumentName]
+		if !ok {
+			state = newL2BookState()
+			a.books[d.InstrumentName] = state
+		}
+		if d.Type == "snapshot" {
+			state.resetSnapshot(d.ChangeID)
+		} else {
+			if !state.initialized {
+				return
+			}
+			if d.PrevChangeID > 0 && state.lastSeq > 0 && d.PrevChangeID != state.lastSeq {
+				state.reset()
+				return
+			}
+			if d.ChangeID > 0 {
+				state.lastSeq = d.ChangeID
+			}
+		}
+		ts := d.Timestamp
+		if ts <= 0 {
+			ts = nowMs
+		}
+		state.applyPairs(parseDeribitBookLevels(d.Bids), parseDeribitBookLevels(d.Asks))
+		emitBook(d.InstrumentName, state.snapshot(VenueDeribit, d.InstrumentName, ts, 25))
+	}
+}
+
+// --- Kraken v2 adapter (snapshot-before-delta gated) ---
 
 type krakenWSAdapter struct {
 	books map[string]*l2BookState
@@ -874,7 +1711,12 @@ func parseKrakenTimestampMs(raw string, fallbackMs int64) int64 {
 	return fallbackMs
 }
 
-func (a *krakenWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTick), emitBook func(string, OrderBookSnapshot)) {
+func (a *krakenWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	_ func(LiquidationEvent),
+) {
 	var env struct {
 		Channel string          `json:"channel"`
 		Type    string          `json:"type"`
@@ -930,6 +1772,9 @@ func (a *krakenWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTi
 		if json.Unmarshal(env.Data, &rows) != nil {
 			return
 		}
+		if a.books == nil {
+			a.books = make(map[string]*l2BookState)
+		}
 		for _, r := range rows {
 			if r.Symbol == "" {
 				continue
@@ -941,7 +1786,10 @@ func (a *krakenWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTi
 				a.books[canon] = state
 			}
 			if env.Type == "snapshot" {
-				state.reset()
+				state.resetSnapshot(0)
+			} else if !state.initialized {
+				// Gate updates on snapshot.
+				continue
 			}
 			bidsPairs := make([][2]float64, 0, len(r.Bids))
 			for _, b := range r.Bids {
@@ -957,10 +1805,11 @@ func (a *krakenWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTi
 	}
 }
 
-// ---- Coinbase Exchange WebSocket adapter (wss://ws-feed.exchange.coinbase.com) ----
+// ---- Coinbase Exchange WebSocket adapter (level2_batch + matches, zero fake Size:1 book) ----
 
 type coinbaseWSAdapter struct {
-	now func() time.Time
+	now   func() time.Time
+	books map[string]*l2BookState
 }
 
 func (a *coinbaseWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
@@ -978,7 +1827,7 @@ func (a *coinbaseWSAdapter) opPayloads(op string, canonSyms []string) [][]byte {
 	b, err := json.Marshal(map[string]any{
 		"type":        op,
 		"product_ids": canonSyms,
-		"channels":    []string{"ticker"},
+		"channels":    []string{"level2_batch", "matches"},
 	})
 	if err != nil {
 		return nil
@@ -989,38 +1838,106 @@ func (a *coinbaseWSAdapter) opPayloads(op string, canonSyms []string) [][]byte {
 func (a *coinbaseWSAdapter) pingPayload() []byte         { return nil }
 func (a *coinbaseWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
 
-func (a *coinbaseWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTick), emitBook func(string, OrderBookSnapshot)) {
+func (a *coinbaseWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	_ func(LiquidationEvent),
+) {
 	var msg struct {
-		Type      string `json:"type"`
-		ProductID string `json:"product_id"`
-		Price     string `json:"price"`
-		BestBid   string `json:"best_bid"`
-		BestAsk   string `json:"best_ask"`
-		LastSize  string `json:"last_size"`
-		Side      string `json:"side"`
-		TradeID   int64  `json:"trade_id"`
-		Time      string `json:"time"`
+		Type      string     `json:"type"`
+		ProductID string     `json:"product_id"`
+		Bids      [][]string `json:"bids"`
+		Asks      [][]string `json:"asks"`
+		Changes   [][]string `json:"changes"`
+		Price     string     `json:"price"`
+		Size      string     `json:"size"`
+		LastSize  string     `json:"last_size"`
+		BestBid   string     `json:"best_bid"`
+		Side      string     `json:"side"`
+		TradeID   int64      `json:"trade_id"`
+		Time      string     `json:"time"`
 	}
-	if json.Unmarshal(raw, &msg) != nil || msg.Type != "ticker" || msg.ProductID == "" {
+	if json.Unmarshal(raw, &msg) != nil || msg.ProductID == "" {
 		return
 	}
-	nowMs := a.now().UTC().UnixMilli()
+	nowMs := time.Now().UTC().UnixMilli()
+	if a.now != nil {
+		nowMs = a.now().UTC().UnixMilli()
+	}
 	tsMs := parseKrakenTimestampMs(msg.Time, nowMs)
 	if tsMs > nowMs+1000 {
 		tsMs = nowMs
 	}
-	px, okP := parseFloatStrict(msg.Price)
-	if !okP || !isFinitePositive(px) {
-		bid, okB := parseFloatStrict(msg.BestBid)
-		ask, okA := parseFloatStrict(msg.BestAsk)
-		if okB && okA && bid > 0 && ask >= bid {
-			px = (bid + ask) / 2
+
+	switch msg.Type {
+	case "snapshot":
+		if a.books == nil {
+			a.books = make(map[string]*l2BookState)
 		}
-	}
-	if isFinitePositive(px) {
+		state, ok := a.books[msg.ProductID]
+		if !ok {
+			state = newL2BookState()
+			a.books[msg.ProductID] = state
+		}
+		state.resetSnapshot(0)
+		state.applyPairs(parseStringLevelPairs(msg.Bids), parseStringLevelPairs(msg.Asks))
+		emitBook(msg.ProductID, state.snapshot(VenueCoinbase, msg.ProductID, tsMs, 25))
+
+	case "l2update":
+		if a.books == nil {
+			return
+		}
+		state, ok := a.books[msg.ProductID]
+		if !ok || !state.initialized {
+			return
+		}
+		var bidsPairs, asksPairs [][2]float64
+		for _, ch := range msg.Changes {
+			if len(ch) < 3 {
+				continue
+			}
+			px, okP := parseFloatStrict(ch[1])
+			sz, okS := parseFloatStrict(ch[2])
+			if !okP || !okS || px <= 0 {
+				continue
+			}
+			if strings.EqualFold(ch[0], "buy") {
+				bidsPairs = append(bidsPairs, [2]float64{px, sz})
+			} else if strings.EqualFold(ch[0], "sell") {
+				asksPairs = append(asksPairs, [2]float64{px, sz})
+			}
+		}
+		if len(bidsPairs) == 0 && len(asksPairs) == 0 {
+			return
+		}
+		state.applyPairs(bidsPairs, asksPairs)
+		emitBook(msg.ProductID, state.snapshot(VenueCoinbase, msg.ProductID, tsMs, 25))
+
+	case "match", "last_match":
+		px, okP := parseFloatStrict(msg.Price)
+		sz, okS := parseFloatStrict(msg.Size)
+		if !okP || !okS || px <= 0 || sz <= 0 {
+			return
+		}
+		side := "sell"
+		// Coinbase Exchange `matches`: maker side = "sell" means taker lifted ask ("buy").
+		if strings.EqualFold(msg.Side, "sell") {
+			side = "buy"
+		}
+		emitTrade(msg.ProductID, TradeTick{
+			ID:    strconv.FormatInt(msg.TradeID, 10),
+			Time:  tsMs,
+			Price: px,
+			Size:  sz,
+			Side:  side,
+		})
+
+	case "ticker":
+		px, okP := parseFloatStrict(msg.Price)
 		sz, okS := parseFloatStrict(msg.LastSize)
-		if !okS || !isFiniteNonNeg(sz) {
-			sz = 0
+		if !okP || !okS || px <= 0 || sz <= 0 {
+			return
 		}
 		side := "buy"
 		if strings.EqualFold(msg.Side, "sell") {
@@ -1032,20 +1949,6 @@ func (a *coinbaseWSAdapter) handleFrame(raw []byte, emitTrade func(string, Trade
 			Price: px,
 			Size:  sz,
 			Side:  side,
-		})
-	}
-	bid, okB := parseFloatStrict(msg.BestBid)
-	ask, okA := parseFloatStrict(msg.BestAsk)
-	if okB && okA && isFinitePositive(bid) && isFinitePositive(ask) && ask >= bid {
-		emitBook(msg.ProductID, OrderBookSnapshot{
-			Venue:    VenueCoinbase,
-			Symbol:   msg.ProductID,
-			Time:     tsMs,
-			Bids:     []OrderBookLevel{{Price: bid, Size: 1, Total: 1}},
-			Asks:     []OrderBookLevel{{Price: ask, Size: 1, Total: 1}},
-			Spread:   ask - bid,
-			MidPrice: (bid + ask) / 2,
-			Source:   "live-ws",
 		})
 	}
 }

@@ -8,11 +8,31 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+type venueMarketKey struct {
+	Venue      string
+	MarketType string
+}
+
+func inferTradeMarketType(venue, symbol string) string {
+	switch venue {
+	case VenueCoinbase, VenueKraken:
+		return "spot"
+	case VenueBinance:
+		if strings.Contains(strings.ToUpper(symbol), "PERP") {
+			return "perp"
+		}
+		return "spot"
+	default:
+		return "perp"
+	}
+}
 
 func isFiniteFloat(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
@@ -62,29 +82,116 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 		}
 		wg.Wait()
 
-		// Incorporate any recorded trades & liquidations inside the window to enrich USD CVD and liq totals.
+		// Incorporate recorded + live-cached trades & liquidations inside the window to enrich USD CVD and liq totals.
 		fromMs := (nowSec - windowSec) * 1000
-		recTrades, _ := s.store.QueryRecordedTrades(ctx, "", "", base, fromMs, nowSec*1000, 2000)
-		recLiqs, _ := s.store.QueryRecordedLiquidations(ctx, "", base, fromMs, nowSec*1000, 500)
-
-		buyByVenue := make(map[string]float64)
-		sellByVenue := make(map[string]float64)
+		toMs := nowSec * 1000
+		var recTrades []RecordedTrade
+		if s.store != nil {
+			recTrades, _ = s.store.QueryRecordedTrades(ctx, "", "", base, fromMs, toMs, 4000)
+		}
+		seenTradeKey := make(map[string]bool, len(recTrades)+128)
+		buyByVenue := make(map[venueMarketKey]float64)
+		sellByVenue := make(map[venueMarketKey]float64)
 		for _, tr := range recTrades {
+			k := fmt.Sprintf("%s|%s|%d|%s|%.6f|%.6f", tr.Venue, tr.Symbol, tr.TimeMs, tr.TradeID, tr.Price, tr.Size)
+			if seenTradeKey[k] {
+				continue
+			}
+			seenTradeKey[k] = true
+			vmKey := venueMarketKey{Venue: tr.Venue, MarketType: inferTradeMarketType(tr.Venue, tr.Symbol)}
+			ntl := tr.NotionalUSD
+			if ntl <= 0 {
+				ntl = tr.Price * tr.Size
+			}
 			if strings.EqualFold(tr.Side, "buy") {
-				buyByVenue[tr.Venue] += tr.NotionalUSD
+				buyByVenue[vmKey] += ntl
 			} else {
-				sellByVenue[tr.Venue] += tr.NotionalUSD
+				sellByVenue[vmKey] += ntl
 			}
 		}
+
+		// Collect live trades & liquidations from in-memory FeedCache too (even when Rec 24/7 is off).
+		var cachedAllTrades []RecordedTrade
+		if s.cache != nil {
+			for i := range results {
+				leg := &results[i]
+				mtype := leg.MarketType
+				if mtype == "" {
+					mtype = "perp"
+				}
+				liveTicks := s.cache.TradesInRange(leg.Venue, leg.Symbol, fromMs, toMs)
+				vmKey := venueMarketKey{Venue: leg.Venue, MarketType: mtype}
+				recMType := inferTradeMarketType(leg.Venue, leg.Symbol)
+				if vmKey.MarketType != recMType {
+					continue
+				}
+				for _, t := range liveTicks {
+					k := fmt.Sprintf("%s|%s|%d|%s|%.6f|%.6f", leg.Venue, leg.Symbol, t.Time, t.ID, t.Price, t.Size)
+					if seenTradeKey[k] {
+						continue
+					}
+					seenTradeKey[k] = true
+					ntl := t.Price * t.Size
+					if ntl <= 0 {
+						continue
+					}
+					if strings.EqualFold(t.Side, "buy") {
+						buyByVenue[vmKey] += ntl
+					} else {
+						sellByVenue[vmKey] += ntl
+					}
+					cachedAllTrades = append(cachedAllTrades, RecordedTrade{
+						Venue:       leg.Venue,
+						Symbol:      leg.Symbol,
+						Base:        base,
+						TimeMs:      t.Time,
+						TradeID:     t.ID,
+						Price:       t.Price,
+						Size:        t.Size,
+						NotionalUSD: ntl,
+						Side:        t.Side,
+					})
+				}
+			}
+		}
+
+		var recLiqs []LiquidationEvent
+		if s.store != nil {
+			recLiqs, _ = s.store.QueryRecordedLiquidations(ctx, "", base, fromMs, toMs, 500)
+		}
+		var liveLiqs []LiquidationEvent
+		if s.cache != nil {
+			liveLiqs = s.cache.GetLiquidations(base, "", fromMs, toMs, 500)
+		}
+		allLiqs := make([]LiquidationEvent, 0, len(recLiqs)+len(liveLiqs))
+		seenLiq := make(map[string]bool, len(recLiqs)+len(liveLiqs))
 		longLiqByVenue := make(map[string]float64)
 		shortLiqByVenue := make(map[string]float64)
-		for _, liq := range recLiqs {
-			if strings.EqualFold(liq.Side, "long") {
-				longLiqByVenue[liq.Venue] += liq.NotionalUSD
-			} else {
-				shortLiqByVenue[liq.Venue] += liq.NotionalUSD
+		addLiqs := func(list []LiquidationEvent) {
+			for _, liq := range list {
+				key := liq.ID
+				if key == "" {
+					key = fmt.Sprintf("%s:%s:%d:%s:%.6f:%.6f", liq.Venue, liq.Symbol, liq.Time, liq.Side, liq.Price, liq.Size)
+				}
+				if seenLiq[key] {
+					continue
+				}
+				seenLiq[key] = true
+				ntl := liq.NotionalUSD
+				if ntl <= 0 {
+					ntl = liq.Price * liq.Size
+				}
+				liq.NotionalUSD = ntl
+				allLiqs = append(allLiqs, liq)
+				if strings.EqualFold(liq.Side, "long") {
+					longLiqByVenue[liq.Venue] += ntl
+				} else {
+					shortLiqByVenue[liq.Venue] += ntl
+				}
 			}
 		}
+		addLiqs(recLiqs)
+		addLiqs(liveLiqs)
 
 		var totalBuy, totalSell, spotCVD, perpCVD, totalOI, weightedFundingNum, totalLongLiq, totalShortLiq float64
 		activeCount := 0
@@ -96,15 +203,20 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 			if leg.MarketType == "" {
 				leg.MarketType = "perp"
 			}
-			if b := buyByVenue[leg.Venue]; b > 0 {
+			vmKey := venueMarketKey{Venue: leg.Venue, MarketType: leg.MarketType}
+			if b := buyByVenue[vmKey]; b > 0 {
 				leg.BuyUSD += b
 			}
-			if sl := sellByVenue[leg.Venue]; sl > 0 {
+			if sl := sellByVenue[vmKey]; sl > 0 {
 				leg.SellUSD += sl
 			}
-			leg.CVDUSD = leg.BuyUSD - leg.SellUSD
-			leg.LongLiqUSD += longLiqByVenue[leg.Venue]
-			leg.ShortLiqUSD += shortLiqByVenue[leg.Venue]
+			leg.CVDUSD = round2(leg.BuyUSD - leg.SellUSD)
+			leg.BuyUSD = round2(leg.BuyUSD)
+			leg.SellUSD = round2(leg.SellUSD)
+			if leg.MarketType != "spot" {
+				leg.LongLiqUSD += longLiqByVenue[leg.Venue]
+				leg.ShortLiqUSD += shortLiqByVenue[leg.Venue]
+			}
 
 			if leg.MarketType == "spot" {
 				spotCVD += leg.CVDUSD
@@ -129,8 +241,11 @@ func (s *Service) GetCrossExchangeComposite(ctx context.Context, rawBase string,
 			fundingWeighted = weightedFundingNum / totalOI
 		}
 
-		// Build synchronized composite history from recorded derivatives + fallback candles.
-		history := s.buildCompositeHistory(ctx, base, nowSec, windowSec, totalOI, fundingWeighted, totalBuy-totalSell, spotCVD, perpCVD, totalLongLiq, totalShortLiq)
+		// Build synchronized composite history from real exchange/recorded OI, funding, taker volume, and liquidations.
+		allTrades := make([]RecordedTrade, 0, len(recTrades)+len(cachedAllTrades))
+		allTrades = append(allTrades, recTrades...)
+		allTrades = append(allTrades, cachedAllTrades...)
+		history := s.buildCompositeHistory(ctx, base, nowSec, windowSec, totalOI, fundingWeighted, results, allTrades, allLiqs)
 
 		snap := CompositeSnapshot{
 			Base:                  base,
@@ -192,20 +307,28 @@ func parseF64(raw string) float64 {
 }
 
 func (s *Service) getRawUpstream(ctx context.Context, rawURL string) (int, []byte, error) {
+	u, err := validateUpstreamURL(rawURL)
+	if err != nil {
+		return 0, nil, err
+	}
+	if cdErr := s.client.checkCooldown(u.Hostname()); cdErr != nil {
+		return http.StatusTooManyRequests, nil, cdErr
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return 0, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", defaultUserAgent)
-	if _, err := validateUpstreamURL(rawURL); err != nil {
-		return 0, nil, err
-	}
 	resp, err := s.client.http.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == 418 {
+		rlErr := s.client.recordRateLimit(u.Hostname(), resp.Header.Get("Retry-After"))
+		return resp.StatusCode, nil, rlErr
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBodyBytes+1))
 	if err != nil {
 		return resp.StatusCode, nil, err
@@ -255,8 +378,36 @@ func (s *Service) fetchBinanceFuturesLeg(ctx context.Context, base string) Venue
 	}
 	if leg.MarkPrice > 0 {
 		leg.Status = "ok"
+		if c4, rawK, e4 := s.getRawUpstream(ctx, "https://fapi.binance.com/fapi/v1/klines?symbol="+sym+"&interval=5m&limit=12"); e4 == nil && c4 == http.StatusOK {
+			buyUSD, sellUSD := parseBinanceTakerKlineTotals(rawK)
+			leg.BuyUSD += buyUSD
+			leg.SellUSD += sellUSD
+		}
 	}
 	return leg
+}
+
+func parseBinanceTakerKlineTotals(raw []byte) (buyUSD, sellUSD float64) {
+	var rows [][]any
+	if json.Unmarshal(raw, &rows) != nil {
+		return 0, 0
+	}
+	for _, r := range rows {
+		if len(r) < 11 {
+			continue
+		}
+		totalQuote, _ := parseFloatStrict(r[7])
+		takerBuyQuote, _ := parseFloatStrict(r[10])
+		if totalQuote <= 0 || takerBuyQuote < 0 {
+			continue
+		}
+		if takerBuyQuote > totalQuote {
+			takerBuyQuote = totalQuote
+		}
+		buyUSD += takerBuyQuote
+		sellUSD += totalQuote - takerBuyQuote
+	}
+	return buyUSD, sellUSD
 }
 
 func (s *Service) fetchBybitLinearLeg(ctx context.Context, base string) VenueCompositeLeg {
@@ -422,6 +573,21 @@ func (s *Service) fetchDeribitPerpLeg(ctx context.Context, base string) VenueCom
 func (s *Service) fetchBinanceSpotLeg(ctx context.Context, base string) VenueCompositeLeg {
 	sym := base + "USDT"
 	leg := VenueCompositeLeg{Venue: VenueBinance, Symbol: sym, MarketType: "spot", Status: "unavailable"}
+	if rawK, kErr := s.client.getBinance(ctx, fmt.Sprintf("/api/v3/klines?symbol=%s&interval=5m&limit=12", url.QueryEscape(sym))); kErr == nil {
+		var rows [][]any
+		if json.Unmarshal(rawK, &rows) == nil && len(rows) > 0 {
+			buyUSD, sellUSD := parseBinanceTakerKlineTotals(rawK)
+			lastClose, _ := parseFloatStrict(rows[len(rows)-1][4])
+			if lastClose > 0 {
+				leg.MarkPrice = lastClose
+				leg.BuyUSD = round2(buyUSD)
+				leg.SellUSD = round2(sellUSD)
+				leg.CVDUSD = round2(buyUSD - sellUSD)
+				leg.Status = "ok"
+				return leg
+			}
+		}
+	}
 	raw, err := s.client.getBinance(ctx, fmt.Sprintf("/api/v3/trades?symbol=%s&limit=60", url.QueryEscape(sym)))
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "451") || strings.Contains(strings.ToLower(err.Error()), "restricted") {
@@ -489,67 +655,410 @@ func (s *Service) fetchCoinbaseSpotLeg(ctx context.Context, base string) VenueCo
 	return leg
 }
 
+type takerBar struct {
+	TimeSec int64
+	BuyUSD  float64
+	SellUSD float64
+}
+
+func (s *Service) fetchHistoricalExchangeSeries(
+	ctx context.Context,
+	base string,
+	fromSec, toSec, bucketSec int64,
+) (derivPoints []DerivativeSnapshot, spotBars []takerBar, perpBars []takerBar) {
+	sym := base + "USDT"
+	okxSym := base + "-USDT-SWAP"
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	// 1. Binance Futures taker klines (perp CVD history) & Spot taker klines (spot CVD history)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://fapi.binance.com/fapi/v1/klines?symbol=%s&interval=5m&limit=24", url.QueryEscape(sym))); err == nil && code == http.StatusOK {
+			bars := parseBinanceTakerKlineSeries(raw, fromSec, toSec)
+			if len(bars) > 0 {
+				mu.Lock()
+				perpBars = append(perpBars, bars...)
+				mu.Unlock()
+			}
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if raw, err := s.client.getBinance(ctx, fmt.Sprintf("/api/v3/klines?symbol=%s&interval=5m&limit=24", url.QueryEscape(sym))); err == nil {
+			bars := parseBinanceTakerKlineSeries(raw, fromSec, toSec)
+			if len(bars) > 0 {
+				mu.Lock()
+				spotBars = append(spotBars, bars...)
+				mu.Unlock()
+			}
+		}
+	}()
+
+	// 2. Binance Futures historical OI + funding
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var out []DerivativeSnapshot
+		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://fapi.binance.com/futures/data/openInterestHist?symbol=%s&period=5m&limit=24", url.QueryEscape(sym))); err == nil && code == http.StatusOK {
+			var rows []struct {
+				SumOpenInterestValue string `json:"sumOpenInterestValue"`
+				Timestamp            int64  `json:"timestamp"`
+			}
+			if json.Unmarshal(raw, &rows) == nil {
+				for _, r := range rows {
+					ts := r.Timestamp / 1000
+					oi := parseF64(r.SumOpenInterestValue)
+					if ts >= fromSec && ts <= toSec+bucketSec && oi > 0 {
+						out = append(out, DerivativeSnapshot{Venue: VenueBinance, Symbol: sym, Base: base, Time: ts, OpenInterestUSD: oi, Status: "ok"})
+					}
+				}
+			}
+		}
+		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://fapi.binance.com/fapi/v1/fundingRate?symbol=%s&limit=16", url.QueryEscape(sym))); err == nil && code == http.StatusOK {
+			var rows []struct {
+				FundingTime int64  `json:"fundingTime"`
+				FundingRate string `json:"fundingRate"`
+			}
+			if json.Unmarshal(raw, &rows) == nil {
+				for _, r := range rows {
+					ts := r.FundingTime / 1000
+					if ts >= fromSec && ts <= toSec+bucketSec {
+						out = append(out, DerivativeSnapshot{Venue: VenueBinance, Symbol: sym, Base: base, Time: ts, FundingRate: parseF64(r.FundingRate), Status: "ok"})
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			mu.Lock()
+			derivPoints = append(derivPoints, out...)
+			mu.Unlock()
+		}
+	}()
+
+	// 3. Bybit Linear historical OI
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var out []DerivativeSnapshot
+		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://api.bybit.com/v5/market/open-interest?category=linear&symbol=%s&intervalTime=5min&limit=24", url.QueryEscape(sym))); err == nil && code == http.StatusOK {
+			var resp struct {
+				Result struct {
+					List []struct {
+						OpenInterest string `json:"openInterest"`
+						Timestamp    string `json:"timestamp"`
+					} `json:"list"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(raw, &resp) == nil {
+				for _, r := range resp.Result.List {
+					tsMs, _ := strconv.ParseInt(strings.TrimSpace(r.Timestamp), 10, 64)
+					oi := parseF64(r.OpenInterest)
+					if tsMs/1000 >= fromSec && oi > 0 {
+						out = append(out, DerivativeSnapshot{Venue: VenueBybit, Symbol: sym, Base: base, Time: tsMs / 1000, OpenInterestUSD: oi, Status: "ok"})
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			mu.Lock()
+			derivPoints = append(derivPoints, out...)
+			mu.Unlock()
+		}
+	}()
+
+	// 4. OKX Swap historical funding & OI
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var out []DerivativeSnapshot
+		if code, raw, err := s.getRawUpstream(ctx, fmt.Sprintf("https://www.okx.com/api/v5/public/funding-rate-history?instId=%s&limit=16", url.QueryEscape(okxSym))); err == nil && code == http.StatusOK {
+			var resp struct {
+				Data []struct {
+					FundingRate string `json:"fundingRate"`
+					FundingTime string `json:"fundingTime"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(raw, &resp) == nil {
+				for _, r := range resp.Data {
+					tsMs, _ := strconv.ParseInt(strings.TrimSpace(r.FundingTime), 10, 64)
+					if tsMs/1000 >= fromSec {
+						out = append(out, DerivativeSnapshot{Venue: VenueOKX, Symbol: okxSym, Base: base, Time: tsMs / 1000, FundingRate: parseF64(r.FundingRate), Status: "ok"})
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			mu.Lock()
+			derivPoints = append(derivPoints, out...)
+			mu.Unlock()
+		}
+	}()
+
+	// 5. Hyperliquid funding history
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		reqBody, _ := json.Marshal(map[string]any{
+			"type":      "fundingHistory",
+			"coin":      base,
+			"startTime": fromSec * 1000,
+		})
+		if raw, err := s.client.postJSON(ctx, "https://api.hyperliquid.xyz/info", reqBody); err == nil {
+			var rows []struct {
+				Coin        string `json:"coin"`
+				FundingRate string `json:"fundingRate"`
+				Time        int64  `json:"time"`
+			}
+			if json.Unmarshal(raw, &rows) == nil {
+				var out []DerivativeSnapshot
+				for _, r := range rows {
+					if r.Time/1000 >= fromSec {
+						out = append(out, DerivativeSnapshot{Venue: VenueHyperliquid, Symbol: base, Base: base, Time: r.Time / 1000, FundingRate: parseF64(r.FundingRate) * 8, Status: "ok"})
+					}
+				}
+				if len(out) > 0 {
+					mu.Lock()
+					derivPoints = append(derivPoints, out...)
+					mu.Unlock()
+				}
+			}
+		}
+	}()
+
+	wg.Wait()
+	return derivPoints, spotBars, perpBars
+}
+
+func parseBinanceTakerKlineSeries(raw []byte, fromSec, toSec int64) []takerBar {
+	var rows [][]any
+	if json.Unmarshal(raw, &rows) != nil {
+		return nil
+	}
+	out := make([]takerBar, 0, len(rows))
+	for _, r := range rows {
+		if len(r) < 11 {
+			continue
+		}
+		openMs, _ := parseFloatStrict(r[0])
+		ts := int64(openMs) / 1000
+		if ts < fromSec || (toSec > 0 && ts > toSec) {
+			continue
+		}
+		totalQuote, _ := parseFloatStrict(r[7])
+		takerBuyQuote, _ := parseFloatStrict(r[10])
+		if totalQuote <= 0 || takerBuyQuote < 0 {
+			continue
+		}
+		if takerBuyQuote > totalQuote {
+			takerBuyQuote = totalQuote
+		}
+		out = append(out, takerBar{
+			TimeSec: ts,
+			BuyUSD:  takerBuyQuote,
+			SellUSD: totalQuote - takerBuyQuote,
+		})
+	}
+	return out
+}
+
 func (s *Service) buildCompositeHistory(
 	ctx context.Context,
 	base string,
 	nowSec, windowSec int64,
-	curOI, curFunding, curCVD, curSpotCVD, curPerpCVD, curLongLiq, curShortLiq float64,
+	curOI, curFunding float64,
+	legs []VenueCompositeLeg,
+	trades []RecordedTrade,
+	liqs []LiquidationEvent,
 ) []CompositePoint {
-	derivs, _ := s.store.QueryRecordedDerivatives(ctx, "", base, nowSec-windowSec, nowSec, 600)
-	if len(derivs) >= 2 {
-		bucketSec := max(int64(60), windowSec/48)
-		byBucket := make(map[int64][]DerivativeSnapshot)
-		var keys []int64
-		for _, d := range derivs {
-			bk := (d.Time / bucketSec) * bucketSec
-			if _, ok := byBucket[bk]; !ok {
-				keys = append(keys, bk)
-			}
-			byBucket[bk] = append(byBucket[bk], d)
+	fromSec := nowSec - windowSec
+	bucketSec := max(int64(60), windowSec/48)
+
+	var derivs []DerivativeSnapshot
+	if s.store != nil {
+		derivs, _ = s.store.QueryRecordedDerivatives(ctx, "", base, fromSec, nowSec, 2000)
+	}
+	var spotBars, perpBars []takerBar
+	// Count distinct recorded buckets first; backfill historical series from exchanges when thin.
+	distinctRecBuckets := make(map[int64]bool)
+	for _, d := range derivs {
+		distinctRecBuckets[(d.Time/bucketSec)*bucketSec] = true
+	}
+	if len(distinctRecBuckets) < 4 {
+		hCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		histDerivs, sBars, pBars := s.fetchHistoricalExchangeSeries(hCtx, base, fromSec, nowSec, bucketSec)
+		cancel()
+		derivs = append(derivs, histDerivs...)
+		spotBars = sBars
+		perpBars = pBars
+	}
+
+	// Deduplicate derivatives per (venue, symbol) within each time bucket so multi-sample intervals don't double-count OI.
+	byBucketDerivs := make(map[int64]map[string]DerivativeSnapshot)
+	spotDeltaByBucket := make(map[int64]float64)
+	perpDeltaByBucket := make(map[int64]float64)
+	longLiqByBucket := make(map[int64]float64)
+	shortLiqByBucket := make(map[int64]float64)
+	bucketSet := make(map[int64]bool)
+
+	for _, d := range derivs {
+		bk := (d.Time / bucketSec) * bucketSec
+		if bk <= 0 {
+			continue
 		}
-		pts := make([]CompositePoint, 0, len(keys))
-		for i := 0; i < len(keys); i++ {
-			bk := keys[i]
-			var oiSum, fNum float64
-			for _, d := range byBucket[bk] {
-				oiSum += d.OpenInterestUSD
-				fNum += d.FundingRate * d.OpenInterestUSD
-			}
-			fr := 0.0
-			if oiSum > 0 {
-				fr = fNum / oiSum
-			}
-			ratio := float64(i+1) / float64(len(keys))
-			pts = append(pts, CompositePoint{
-				Time:            bk,
-				CVDUSD:          round2(curCVD * ratio),
-				SpotCVDUSD:      round2(curSpotCVD * ratio),
-				PerpCVDUSD:      round2(curPerpCVD * ratio),
-				OpenInterestUSD: round2(oiSum),
-				FundingRate:     fr,
-			})
+		bucketSet[bk] = true
+		m := byBucketDerivs[bk]
+		if m == nil {
+			m = make(map[string]DerivativeSnapshot)
+			byBucketDerivs[bk] = m
 		}
-		if len(pts) > 0 {
-			last := &pts[len(pts)-1]
-			last.CVDUSD = round2(curCVD)
-			last.SpotCVDUSD = round2(curSpotCVD)
-			last.PerpCVDUSD = round2(curPerpCVD)
-			last.LongLiqUSD = round2(curLongLiq)
-			last.ShortLiqUSD = round2(curShortLiq)
-			return pts
+		k := d.Venue + "|" + d.Symbol
+		prev, exists := m[k]
+		if !exists || d.Time >= prev.Time {
+			// Merge partial historical OI vs funding records for the same venue cleanly.
+			merged := d
+			if exists {
+				if merged.OpenInterestUSD <= 0 {
+					merged.OpenInterestUSD = prev.OpenInterestUSD
+				}
+				if merged.FundingRate == 0 {
+					merged.FundingRate = prev.FundingRate
+				}
+			}
+			m[k] = merged
 		}
 	}
-	return []CompositePoint{{
-		Time:            (nowSec / 60) * 60,
-		CVDUSD:          round2(curCVD),
-		SpotCVDUSD:      round2(curSpotCVD),
-		PerpCVDUSD:      round2(curPerpCVD),
-		DeltaUSD:        round2(curCVD),
-		OpenInterestUSD: round2(curOI),
-		FundingRate:     curFunding,
-		LongLiqUSD:      round2(curLongLiq),
-		ShortLiqUSD:     round2(curShortLiq),
-	}}
+
+	for _, b := range spotBars {
+		bk := (b.TimeSec / bucketSec) * bucketSec
+		bucketSet[bk] = true
+		spotDeltaByBucket[bk] += b.BuyUSD - b.SellUSD
+	}
+	for _, b := range perpBars {
+		bk := (b.TimeSec / bucketSec) * bucketSec
+		bucketSet[bk] = true
+		perpDeltaByBucket[bk] += b.BuyUSD - b.SellUSD
+	}
+	for _, tr := range trades {
+		bk := ((tr.TimeMs / 1000) / bucketSec) * bucketSec
+		if bk <= 0 {
+			continue
+		}
+		bucketSet[bk] = true
+		delta := tr.NotionalUSD
+		if delta <= 0 {
+			delta = tr.Price * tr.Size
+		}
+		if !strings.EqualFold(tr.Side, "buy") {
+			delta = -delta
+		}
+		if inferTradeMarketType(tr.Venue, tr.Symbol) == "spot" {
+			spotDeltaByBucket[bk] += delta
+		} else {
+			perpDeltaByBucket[bk] += delta
+		}
+	}
+	for _, liq := range liqs {
+		bk := ((liq.Time / 1000) / bucketSec) * bucketSec
+		if bk <= 0 {
+			continue
+		}
+		bucketSet[bk] = true
+		ntl := liq.NotionalUSD
+		if ntl <= 0 {
+			ntl = liq.Price * liq.Size
+		}
+		if strings.EqualFold(liq.Side, "long") {
+			longLiqByBucket[bk] += ntl
+		} else {
+			shortLiqByBucket[bk] += ntl
+		}
+	}
+
+	curBk := (nowSec / bucketSec) * bucketSec
+	bucketSet[curBk] = true
+
+	keys := make([]int64, 0, len(bucketSet))
+	for bk := range bucketSet {
+		keys = append(keys, bk)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+
+	var cumSpot, cumPerp float64
+	pts := make([]CompositePoint, 0, len(keys))
+	for _, bk := range keys {
+		var oiSum, fNum, fOI float64
+		for _, d := range byBucketDerivs[bk] {
+			oiSum += d.OpenInterestUSD
+			if d.OpenInterestUSD > 0 {
+				fNum += d.FundingRate * d.OpenInterestUSD
+				fOI += d.OpenInterestUSD
+			}
+		}
+		fr := 0.0
+		if fOI > 0 {
+			fr = fNum / fOI
+		} else if len(byBucketDerivs[bk]) > 0 {
+			// Fallback simple mean if funding history lacks per-point OI weights.
+			var fSum float64
+			var fCnt int
+			for _, d := range byBucketDerivs[bk] {
+				if d.FundingRate != 0 {
+					fSum += d.FundingRate
+					fCnt++
+				}
+			}
+			if fCnt > 0 {
+				fr = fSum / float64(fCnt)
+			}
+		}
+		if bk == curBk {
+			if curOI > 0 {
+				oiSum = curOI
+			}
+			if curFunding != 0 {
+				fr = curFunding
+			}
+		}
+		sDelta := spotDeltaByBucket[bk]
+		pDelta := perpDeltaByBucket[bk]
+		cumSpot += sDelta
+		cumPerp += pDelta
+		pts = append(pts, CompositePoint{
+			Time:            bk,
+			CVDUSD:          round2(cumSpot + cumPerp),
+			SpotCVDUSD:      round2(cumSpot),
+			PerpCVDUSD:      round2(cumPerp),
+			DeltaUSD:        round2(sDelta + pDelta),
+			OpenInterestUSD: round2(oiSum),
+			FundingRate:     fr,
+			LongLiqUSD:      round2(longLiqByBucket[bk]),
+			ShortLiqUSD:     round2(shortLiqByBucket[bk]),
+		})
+	}
+	if len(pts) == 1 {
+		var sLeg, pLeg float64
+		for _, l := range legs {
+			if l.MarketType == "spot" {
+				sLeg += l.CVDUSD
+			} else {
+				pLeg += l.CVDUSD
+			}
+		}
+		if pts[0].SpotCVDUSD == 0 {
+			pts[0].SpotCVDUSD = round2(sLeg)
+		}
+		if pts[0].PerpCVDUSD == 0 {
+			pts[0].PerpCVDUSD = round2(pLeg)
+		}
+		if pts[0].CVDUSD == 0 {
+			pts[0].CVDUSD = round2(sLeg + pLeg)
+			pts[0].DeltaUSD = round2(sLeg + pLeg)
+		}
+	}
+	return pts
 }
 
 func buildFixtureComposite(base string, windowSec, nowSec int64) CompositeSnapshot {

@@ -12,23 +12,39 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-const marketDataDirName = "marketdata"
+const (
+	marketDataDirName        = "marketdata"
+	defaultMaxOpenPartitions = 16
+)
+
+type partitionHandle struct {
+	key        string
+	isRecorder bool
+	db         *sql.DB
+	refs       int
+	lastUsed   uint64
+	closing    bool
+}
 
 // Store manages isolated marketdata metadata and monthly SQLite partitions
 // under <dataDir>/marketdata/ without touching core.sqlite or agents.sqlite.
 type Store struct {
-	dir           string
-	now           func() time.Time
-	mu            sync.RWMutex
-	metaDB        *sql.DB
-	partitions    map[string]*sql.DB
-	recPartitions map[string]*sql.DB
-	closed        bool
+	dir               string
+	now               func() time.Time
+	mu                sync.RWMutex
+	metaDB            *sql.DB
+	partitions        map[string]*partitionHandle
+	recPartitions     map[string]*partitionHandle
+	maxOpenPartitions int
+	lruSeq            uint64
+	recIDSeq          atomic.Uint64
+	closed            bool
 }
 
 func sqliteFileURI(path string) string {
@@ -75,11 +91,12 @@ func NewStore(dataDir string, nowFn func() time.Time) (*Store, error) {
 		return nil, fmt.Errorf("open meta.sqlite: %w", err)
 	}
 	s := &Store{
-		dir:           dir,
-		now:           nowFn,
-		metaDB:        metaDB,
-		partitions:    make(map[string]*sql.DB),
-		recPartitions: make(map[string]*sql.DB),
+		dir:               dir,
+		now:               nowFn,
+		metaDB:            metaDB,
+		partitions:        make(map[string]*partitionHandle),
+		recPartitions:     make(map[string]*partitionHandle),
+		maxOpenPartitions: defaultMaxOpenPartitions,
 	}
 	if err := s.initMetaSchema(); err != nil {
 		_ = metaDB.Close()
@@ -197,16 +214,90 @@ func partitionFileName(monthKey string) string {
 	return fmt.Sprintf("candles_%s.sqlite", monthKey)
 }
 
-func (s *Store) getPartitionDB(monthKey string, create bool) (*sql.DB, error) {
+// SetMaxOpenPartitions overrides the combined monthly+daily partition LRU handle cap (used in tests).
+func (s *Store) SetMaxOpenPartitions(n int) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.maxOpenPartitions = max(1, n)
+	toClose := s.evictOverflowLocked()
+	s.mu.Unlock()
+	for _, db := range toClose {
+		_ = db.Close()
+	}
+}
+
+// OpenPartitionCount reports the current number of cached open candle + recorder SQLite handles.
+func (s *Store) OpenPartitionCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.partitions) + len(s.recPartitions)
+}
+
+func (s *Store) evictOverflowLocked() []*sql.DB {
+	maxOpen := s.maxOpenPartitions
+	if maxOpen <= 0 {
+		maxOpen = defaultMaxOpenPartitions
+	}
+	var toClose []*sql.DB
+	for len(s.partitions)+len(s.recPartitions) > maxOpen {
+		var victim *partitionHandle
+		for _, h := range s.partitions {
+			if h == nil || h.refs > 0 || h.closing {
+				continue
+			}
+			if victim == nil || h.lastUsed < victim.lastUsed {
+				victim = h
+			}
+		}
+		for _, h := range s.recPartitions {
+			if h == nil || h.refs > 0 || h.closing {
+				continue
+			}
+			if victim == nil || h.lastUsed < victim.lastUsed {
+				victim = h
+			}
+		}
+		if victim == nil {
+			break
+		}
+		if victim.isRecorder {
+			delete(s.recPartitions, victim.key)
+		} else {
+			delete(s.partitions, victim.key)
+		}
+		victim.closing = true
+		if victim.db != nil {
+			toClose = append(toClose, victim.db)
+			victim.db = nil
+		}
+	}
+	return toClose
+}
+
+func (s *Store) borrowPartitionDB(monthKey string, create bool) (*partitionHandle, error) {
+	s.mu.Lock()
 	if s.closed {
+		s.mu.Unlock()
 		return nil, errors.New("marketdata store closed")
 	}
-	if db, ok := s.partitions[monthKey]; ok {
-		return db, nil
+	if s.partitions == nil {
+		s.partitions = make(map[string]*partitionHandle)
+	}
+	if h, ok := s.partitions[monthKey]; ok && h != nil && !h.closing && h.db != nil {
+		h.refs++
+		s.lruSeq++
+		h.lastUsed = s.lruSeq
+		s.mu.Unlock()
+		return h, nil
 	}
 	path := filepath.Join(s.dir, partitionFileName(monthKey))
+	s.mu.Unlock()
+
 	if !create {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			return nil, nil
@@ -237,8 +328,61 @@ CREATE TABLE IF NOT EXISTS candles (
 		_ = db.Close()
 		return nil, err
 	}
-	s.partitions[monthKey] = db
-	return db, nil
+
+	var closeDup *sql.DB
+	var toClose []*sql.DB
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = db.Close()
+		return nil, errors.New("marketdata store closed")
+	}
+	if s.partitions == nil {
+		s.partitions = make(map[string]*partitionHandle)
+	}
+	if existing, ok := s.partitions[monthKey]; ok && existing != nil && !existing.closing && existing.db != nil {
+		existing.refs++
+		s.lruSeq++
+		existing.lastUsed = s.lruSeq
+		closeDup = db
+		s.mu.Unlock()
+		_ = closeDup.Close()
+		return existing, nil
+	}
+	s.lruSeq++
+	h := &partitionHandle{
+		key:      monthKey,
+		db:       db,
+		refs:     1,
+		lastUsed: s.lruSeq,
+	}
+	s.partitions[monthKey] = h
+	toClose = s.evictOverflowLocked()
+	s.mu.Unlock()
+	for _, cdb := range toClose {
+		_ = cdb.Close()
+	}
+	return h, nil
+}
+
+func (s *Store) releasePartitionDB(h *partitionHandle) {
+	if s == nil || h == nil {
+		return
+	}
+	var toClose []*sql.DB
+	s.mu.Lock()
+	if h.refs > 0 {
+		h.refs--
+	}
+	if h.closing && h.refs <= 0 && h.db != nil {
+		toClose = append(toClose, h.db)
+		h.db = nil
+	}
+	toClose = append(toClose, s.evictOverflowLocked()...)
+	s.mu.Unlock()
+	for _, db := range toClose {
+		_ = db.Close()
+	}
 }
 
 // UpsertCandles persists standard OHLCV candles into their UTC monthly partitions.
@@ -255,12 +399,13 @@ func (s *Store) UpsertCandles(ctx context.Context, venue, symbol, interval strin
 		key := partitionKeyForTime(c.Time)
 		grouped[key] = append(grouped[key], c)
 	}
-	for monthKey, batch := range grouped {
-		db, err := s.getPartitionDB(monthKey, true)
+	upsertBatch := func(monthKey string, batch []Candle) error {
+		h, err := s.borrowPartitionDB(monthKey, true)
 		if err != nil {
 			return err
 		}
-		tx, err := db.BeginTx(ctx, nil)
+		defer s.releasePartitionDB(h)
+		tx, err := h.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
@@ -292,7 +437,10 @@ ON CONFLICT(venue, symbol, interval, ts_sec) DO UPDATE SET
 			_ = tx.Rollback()
 			return err
 		}
-		if err := tx.Commit(); err != nil {
+		return tx.Commit()
+	}
+	for monthKey, batch := range grouped {
+		if err := upsertBatch(monthKey, batch); err != nil {
 			return err
 		}
 	}
@@ -301,7 +449,9 @@ ON CONFLICT(venue, symbol, interval, ts_sec) DO UPDATE SET
 
 // QueryCandles loads cached candles across existing monthly partitions ordered ascending by time.
 func (s *Store) QueryCandles(ctx context.Context, venue, symbol, interval string, fromSec, toSec int64, limit int) ([]Candle, error) {
-	if limit <= 0 || limit > maxCandlesLimit {
+	if limit <= 0 {
+		limit = 200
+	} else if limit > maxCandlesLimit {
 		limit = maxCandlesLimit
 	}
 	entries, err := os.ReadDir(s.dir)
@@ -318,53 +468,61 @@ func (s *Store) QueryCandles(ctx context.Context, venue, symbol, interval string
 			}
 		}
 	}
-	sort.Strings(monthKeys)
+	// Walk newest -> oldest so SQL DESC LIMIT stops as soon as `limit` bars are collected.
+	sort.Sort(sort.Reverse(sort.StringSlice(monthKeys)))
 
-	var out []Candle
-	for _, key := range monthKeys {
-		if !partitionOverlapsWindow(key, fromSec, toSec) {
-			continue
+	out := make([]Candle, 0, min(limit, 512))
+	queryOnePartition := func(key string, remaining int) error {
+		h, err := s.borrowPartitionDB(key, false)
+		if err != nil || h == nil {
+			return err
 		}
-		db, err := s.getPartitionDB(key, false)
-		if err != nil {
-			return nil, err
-		}
-		if db == nil {
-			continue
-		}
+		defer s.releasePartitionDB(h)
 		var rows *sql.Rows
 		if toSec > 0 {
-			rows, err = db.QueryContext(ctx, `
+			rows, err = h.db.QueryContext(ctx, `
 SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ? AND ts_sec <= ?
-ORDER BY ts_sec ASC
-`, venue, symbol, interval, fromSec, toSec)
+ORDER BY ts_sec DESC
+LIMIT ?
+`, venue, symbol, interval, fromSec, toSec, remaining)
 		} else {
-			rows, err = db.QueryContext(ctx, `
+			rows, err = h.db.QueryContext(ctx, `
 SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ?
-ORDER BY ts_sec ASC
-`, venue, symbol, interval, fromSec)
+ORDER BY ts_sec DESC
+LIMIT ?
+`, venue, symbol, interval, fromSec, remaining)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for rows.Next() {
 			var c Candle
 			if scanErr := rows.Scan(&c.Time, &c.Open, &c.High, &c.Low, &c.Close, &c.Volume, &c.BuyVolume, &c.SellVolume, &c.Trades); scanErr != nil {
 				_ = rows.Close()
-				return nil, scanErr
+				return scanErr
 			}
 			out = append(out, c)
 		}
-		if err := rows.Close(); err != nil {
+		return rows.Close()
+	}
+
+	for _, key := range monthKeys {
+		if len(out) >= limit {
+			break
+		}
+		if !partitionOverlapsWindow(key, fromSec, toSec) {
+			continue
+		}
+		if err := queryOnePartition(key, limit-len(out)); err != nil {
 			return nil, err
 		}
 	}
-	if len(out) > limit {
-		out = out[len(out)-limit:]
+	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+		out[l], out[r] = out[r], out[l]
 	}
 	return out, nil
 }
@@ -415,9 +573,13 @@ func (s *Store) PruneOldPartitions(maxAgeDays int) (int, error) {
 		if !monthEnd.Before(cutoff) {
 			continue
 		}
-		if db, ok := s.partitions[key]; ok {
-			_ = db.Close()
+		if h, ok := s.partitions[key]; ok {
 			delete(s.partitions, key)
+			h.closing = true
+			if h.refs <= 0 && h.db != nil {
+				_ = h.db.Close()
+				h.db = nil
+			}
 		}
 
 		base := filepath.Join(s.dir, name)
@@ -830,11 +992,6 @@ ORDER BY updated_at DESC, symbol ASC, interval ASC
 
 // DeleteCustomFeed deletes an imported OHLCV feed summary and any cached candles for (venue, symbol, interval).
 func (s *Store) DeleteCustomFeed(ctx context.Context, venue, symbol, interval string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.metaDB == nil {
-		return errors.New("marketdata store closed")
-	}
 	v := strings.TrimSpace(venue)
 	if v == "" {
 		v = VenueCustom
@@ -844,15 +1001,38 @@ func (s *Store) DeleteCustomFeed(ctx context.Context, venue, symbol, interval st
 	if sym == "" || iv == "" {
 		return errors.New("venue, symbol, and interval are required")
 	}
+	s.mu.Lock()
+	if s.closed || s.metaDB == nil {
+		s.mu.Unlock()
+		return errors.New("marketdata store closed")
+	}
 	res, err := s.metaDB.ExecContext(ctx, `DELETE FROM custom_feeds WHERE venue = ? AND symbol = ? AND interval = ?`, v, sym, iv)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		s.mu.Unlock()
 		return errors.New("custom feed not found")
 	}
-	for _, db := range s.partitions {
-		_, _ = db.ExecContext(ctx, `DELETE FROM candles WHERE venue = ? AND symbol = ? AND interval = ?`, v, sym, iv)
+	s.mu.Unlock()
+
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasPrefix(name, "candles_") || !strings.HasSuffix(name, ".sqlite") {
+			continue
+		}
+		monthKey := strings.TrimSuffix(strings.TrimPrefix(name, "candles_"), ".sqlite")
+		h, bErr := s.borrowPartitionDB(monthKey, false)
+		if bErr != nil || h == nil {
+			continue
+		}
+		_, _ = h.db.ExecContext(ctx, `DELETE FROM candles WHERE venue = ? AND symbol = ? AND interval = ?`, v, sym, iv)
+		s.releasePartitionDB(h)
 	}
 	return nil
 }
@@ -860,29 +1040,46 @@ func (s *Store) DeleteCustomFeed(ctx context.Context, venue, symbol, interval st
 // Close deterministically closes all SQLite partitions and meta.sqlite.
 func (s *Store) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return nil
 	}
 	s.closed = true
-	var errs []error
-	for key, db := range s.partitions {
-		if err := db.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close partition %s: %w", key, err))
-		}
+	var toClose []*sql.DB
+	for key, h := range s.partitions {
 		delete(s.partitions, key)
-	}
-	for key, db := range s.recPartitions {
-		if err := db.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close recorder partition %s: %w", key, err))
+		if h != nil {
+			h.closing = true
+			if h.refs <= 0 && h.db != nil {
+				toClose = append(toClose, h.db)
+				h.db = nil
+			}
 		}
-		delete(s.recPartitions, key)
 	}
-	if s.metaDB != nil {
-		if err := s.metaDB.Close(); err != nil {
+	for key, h := range s.recPartitions {
+		delete(s.recPartitions, key)
+		if h != nil {
+			h.closing = true
+			if h.refs <= 0 && h.db != nil {
+				toClose = append(toClose, h.db)
+				h.db = nil
+			}
+		}
+	}
+	metaDB := s.metaDB
+	s.metaDB = nil
+	s.mu.Unlock()
+
+	var errs []error
+	for _, db := range toClose {
+		if err := db.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if metaDB != nil {
+		if err := metaDB.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close meta.sqlite: %w", err))
 		}
-		s.metaDB = nil
 	}
 	return errors.Join(errs...)
 }

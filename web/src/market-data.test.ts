@@ -90,7 +90,7 @@ describe("market-data workspace config and helpers", () => {
     expect(formatCompactVolume(2_500_000)).toBe("2.50M");
     expect(formatCompactVolume(Number.NaN)).toBe("0");
     expect(DOM_SUPPORTED_VENUES.has("solana")).toBe(false);
-    expect(DOM_SUPPORTED_VENUES.has("kraken")).toBe(false);
+    expect(DOM_SUPPORTED_VENUES.has("kraken")).toBe(true);
     expect(TAPE_SUPPORTED_VENUES.has("kraken")).toBe(true);
   });
 

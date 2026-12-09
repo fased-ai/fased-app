@@ -117,6 +117,15 @@ func NewService(cfg Config) (*Service, error) {
 		hlCoinFn: func(hCtx context.Context, venue, sym string) string {
 			return svc.resolveHyperliquidCoinForVenue(hCtx, venue, sym)
 		},
+		depthSnapshotFn: func(dCtx context.Context, venue, sym string, futures bool) (OrderBookSnapshot, int64, error) {
+			if svc.client == nil || venue != VenueBinance {
+				return OrderBookSnapshot{}, 0, errors.New("depth snapshot unavailable")
+			}
+			return svc.client.fetchBinanceDepthSnapshot(dCtx, sym, 100, futures, svc.now().UTC().UnixMilli())
+		},
+		onReconnect: func(rCtx context.Context, venue string, syms []string, discAt time.Time) {
+			svc.healReconnectGap(rCtx, venue, syms, discAt)
+		},
 	})
 	// Zero-by-default: only auto-resume recorder if the owner previously enabled it in meta.sqlite.
 	if rCfg, err := store.GetRecorderConfig(context.Background()); err == nil && rCfg.Enabled && len(rCfg.Symbols) > 0 {
@@ -163,6 +172,74 @@ func (s *Service) AcquireFeed(venue, symbol string) func() {
 		return func() {}
 	}
 	return s.hub.Acquire(venue, symbol)
+}
+
+// AcquireLiquidations reference-counts live liquidation WS feeds for a base asset across supported venues.
+func (s *Service) AcquireLiquidations(rawBase string) func() {
+	if s == nil || s.hub == nil {
+		return func() {}
+	}
+	return s.hub.AcquireLiquidations(rawBase)
+}
+
+func (s *Service) healReconnectGap(ctx context.Context, venue string, symbols []string, disconnectedAt time.Time) {
+	if s == nil || s.fixtureMode || s.client == nil || len(symbols) == 0 {
+		return
+	}
+	now := s.now().UTC()
+	nowSec := now.Unix()
+	nowMs := now.UnixMilli()
+	fromSec := nowSec - 900
+	if !disconnectedAt.IsZero() && disconnectedAt.Unix()-120 < fromSec {
+		fromSec = disconnectedAt.Unix() - 120
+	}
+	if fromSec < nowSec-7200 {
+		fromSec = nowSec - 7200
+	}
+	for _, sym := range symbols {
+		if ctx.Err() != nil {
+			return
+		}
+		if candles, err := s.client.fetchCandles(ctx, venue, sym, "1m", fromSec, nowSec, 120); err == nil && len(candles) > 0 {
+			if clean, sErr := sanitizeCandles(candles); sErr == nil && len(clean) > 0 {
+				var merged []Candle
+				if s.cache != nil {
+					merged = s.cache.UpsertCandles(venue, sym, "1m", clean)
+				}
+				if s.store != nil {
+					_ = s.store.UpsertCandles(ctx, venue, sym, "1m", clean)
+				}
+				tip := clean[len(clean)-1]
+				if len(merged) > 0 {
+					tip = merged[len(merged)-1]
+				}
+				s.bus.Publish(Event{
+					Type:      "candle",
+					Venue:     venue,
+					Symbol:    sym,
+					Interval:  "1m",
+					Style:     StyleStandard,
+					Timestamp: nowMs,
+					Payload:   tip,
+				})
+			}
+		}
+		if ticks, err := s.client.fetchTrades(ctx, venue, sym, 100); err == nil && len(ticks) > 0 && s.cache != nil {
+			s.cache.AppendTrades(venue, sym, ticks)
+		}
+		if book, err := s.client.fetchOrderBook(ctx, venue, sym, 25, nowMs); err == nil && (len(book.Bids) > 0 || len(book.Asks) > 0) {
+			if s.cache != nil {
+				s.cache.SetOrderBook(venue, sym, book)
+			}
+			s.bus.Publish(Event{
+				Type:      "orderbook",
+				Venue:     venue,
+				Symbol:    sym,
+				Timestamp: nowMs,
+				Payload:   book,
+			})
+		}
+	}
 }
 
 // ActiveFeedConnections returns the number of active upstream WebSocket workers.
@@ -675,8 +752,10 @@ func (s *Service) GetCandlesWithOptions(ctx context.Context, q CandleQuery) (Can
 	}
 	opts.Style = style
 	limit := q.Limit
-	if limit <= 0 || limit > maxCandlesLimit {
+	if limit <= 0 {
 		limit = 200
+	} else if limit > maxCandlesLimit {
+		limit = maxCandlesLimit
 	}
 
 	stepSec, _ := IntervalSeconds(iv)
@@ -1042,8 +1121,10 @@ func (s *Service) GetFootprint(ctx context.Context, venue, symbol, interval stri
 
 // GetFootprintWithTickMult computes footprint bars with an optional integer tick aggregation multiplier (1..10).
 func (s *Service) GetFootprintWithTickMult(ctx context.Context, venue, symbol, interval string, stepSize float64, tickMult, limit int) (FootprintSeries, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 48
+	} else if limit > 200 {
+		limit = 200
 	}
 	if tickMult < 1 || tickMult > 10 {
 		tickMult = 1
@@ -1066,7 +1147,8 @@ func (s *Service) GetFootprintWithTickMult(ctx context.Context, venue, symbol, i
 				ringTicks = s.cache.TradesInRange(candles.Venue, candles.Symbol, startMs, endMs)
 			}
 			if s.store != nil {
-				if rec, rErr := s.store.QueryRecordedTrades(ctx, candles.Venue, candles.Symbol, "", startMs, endMs, 4000); rErr == nil {
+				recSym := firstNonEmptyStr(venueQuerySymbol(candles.Venue, candles.Symbol), candles.Symbol)
+				if rec, rErr := s.store.QueryRecordedTrades(ctx, candles.Venue, recSym, "", startMs, endMs, 4000); rErr == nil {
 					for _, rt := range rec {
 						recTicks = append(recTicks, TradeTick{
 							ID:    rt.TradeID,

@@ -735,9 +735,16 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 				return errors.New("market data service unavailable")
 			}
 			ch, unsub := svc.Subscribe(marketdata.Filter{Type: parsed.kind, Symbol: parsed.symbol})
+			var releaseLiq func()
+			if parsed.kind == "liquidation" {
+				releaseLiq = svc.AcquireLiquidations(parsed.symbol)
+			}
 			subWG.Add(1)
 			go func() {
 				defer subWG.Done()
+				if releaseLiq != nil {
+					defer releaseLiq()
+				}
 				defer unsub()
 				if parsed.kind == "composite" {
 					initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)

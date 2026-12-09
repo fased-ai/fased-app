@@ -34,19 +34,21 @@ func (vr *venueRunner) poke() {
 }
 
 // FeedHub manages strictly lazy, reference-counted upstream exchange WebSocket
-// connections and feeds real-time ticks/depth into FeedCache and Bus.
+// connections and feeds real-time ticks/depth/liquidations into FeedCache and Bus.
 type FeedHub struct {
-	fixtureMode    bool
-	cache          *FeedCache
-	bus            *Bus
-	now            func() time.Time
-	wsEndpoints    map[string]string
-	idleGrace      time.Duration
-	emitInterval   time.Duration
-	solanaPollFreq time.Duration
-	solanaPriceFn  func(context.Context, string) (float64, bool)
-	hlCoinFn       func(context.Context, string, string) string
-	wsHTTP         *http.Client
+	fixtureMode     bool
+	cache           *FeedCache
+	bus             *Bus
+	now             func() time.Time
+	wsEndpoints     map[string]string
+	idleGrace       time.Duration
+	emitInterval    time.Duration
+	solanaPollFreq  time.Duration
+	solanaPriceFn   func(context.Context, string) (float64, bool)
+	hlCoinFn        func(context.Context, string, string) string
+	depthSnapshotFn func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
+	onReconnect     func(context.Context, string, []string, time.Time)
+	wsHTTP          *http.Client
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -59,16 +61,18 @@ type FeedHub struct {
 }
 
 type hubOptions struct {
-	fixtureMode    bool
-	cache          *FeedCache
-	bus            *Bus
-	now            func() time.Time
-	wsEndpoints    map[string]string
-	idleGrace      time.Duration
-	emitInterval   time.Duration
-	solanaPollFreq time.Duration
-	solanaPriceFn  func(context.Context, string) (float64, bool)
-	hlCoinFn       func(context.Context, string, string) string
+	fixtureMode     bool
+	cache           *FeedCache
+	bus             *Bus
+	now             func() time.Time
+	wsEndpoints     map[string]string
+	idleGrace       time.Duration
+	emitInterval    time.Duration
+	solanaPollFreq  time.Duration
+	solanaPriceFn   func(context.Context, string) (float64, bool)
+	hlCoinFn        func(context.Context, string, string) string
+	depthSnapshotFn func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
+	onReconnect     func(context.Context, string, []string, time.Time)
 }
 
 func newFeedHub(opts hubOptions) *FeedHub {
@@ -99,30 +103,58 @@ func newFeedHub(opts hubOptions) *FeedHub {
 	}
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	return &FeedHub{
-		fixtureMode:    opts.fixtureMode,
-		cache:          opts.cache,
-		bus:            opts.bus,
-		now:            opts.now,
-		wsEndpoints:    copiedOverrides,
-		idleGrace:      idle,
-		emitInterval:   emitIv,
-		solanaPollFreq: solPoll,
-		solanaPriceFn:  opts.solanaPriceFn,
-		hlCoinFn:       opts.hlCoinFn,
-		wsHTTP:         newUpstreamWSHttpClient(),
-		rootCtx:        rootCtx,
-		rootCancel:     rootCancel,
-		venues:         make(map[string]*venueRunner),
-		lastEmit:       make(map[string]time.Time),
+		fixtureMode:     opts.fixtureMode,
+		cache:           opts.cache,
+		bus:             opts.bus,
+		now:             opts.now,
+		wsEndpoints:     copiedOverrides,
+		idleGrace:       idle,
+		emitInterval:    emitIv,
+		solanaPollFreq:  solPoll,
+		solanaPriceFn:   opts.solanaPriceFn,
+		hlCoinFn:        opts.hlCoinFn,
+		depthSnapshotFn: opts.depthSnapshotFn,
+		onReconnect:     opts.onReconnect,
+		wsHTTP:          newUpstreamWSHttpClient(),
+		rootCtx:         rootCtx,
+		rootCancel:      rootCancel,
+		venues:          make(map[string]*venueRunner),
+		lastEmit:        make(map[string]time.Time),
 	}
 }
 
 func supportsWSFeed(venue string) bool {
 	switch venue {
-	case VenueHyperliquid, VenueHyperliquidTestnet, VenueBinance, VenueBybit, VenueKraken, VenueCoinbase, VenueSolana:
+	case VenueHyperliquid, VenueHyperliquidTestnet, VenueBinance, VenueBybit, VenueOKX, VenueDeribit, VenueKraken, VenueCoinbase, VenueSolana:
 		return true
 	default:
 		return false
+	}
+}
+
+// AcquireLiquidations reference-counts live liquidation WS subscriptions across supported
+// public derivatives venues (Binance Futures, Bybit Linear, OKX Swap) for a base asset.
+// Note: Hyperliquid does not expose an unauthenticated global liquidation WS channel.
+func (h *FeedHub) AcquireLiquidations(rawBase string) func() {
+	if h == nil || h.fixtureMode {
+		return func() {}
+	}
+	base := NormalizeBaseAsset(rawBase)
+	if base == "" {
+		return func() {}
+	}
+	releases := []func(){
+		h.Acquire(VenueBinance, base+"USDT"),
+		h.Acquire(VenueBybit, base+"USDT"),
+		h.Acquire(VenueOKX, base+"-USDT-SWAP"),
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for _, rel := range releases {
+				rel()
+			}
+		})
 	}
 }
 
@@ -385,6 +417,31 @@ func (h *FeedHub) ingestOrderBook(venue, canonSym string, snap OrderBookSnapshot
 			Symbol:    canonSym,
 			Timestamp: h.now().UTC().UnixMilli(),
 			Payload:   snap,
+		})
+	}
+}
+
+func (h *FeedHub) ingestLiquidation(ev LiquidationEvent) {
+	if !isFinitePositive(ev.Price) || !isFinitePositive(ev.Size) {
+		return
+	}
+	ev.Base = NormalizeBaseAsset(firstNonEmptyStr(ev.Base, ev.Symbol))
+	if ev.Time <= 0 {
+		ev.Time = h.now().UTC().UnixMilli()
+	}
+	if ev.NotionalUSD <= 0 {
+		ev.NotionalUSD = ev.Price * ev.Size
+	}
+	if h.cache != nil {
+		h.cache.AppendLiquidation(ev)
+	}
+	if h.bus != nil {
+		h.bus.Publish(Event{
+			Type:      "liquidation",
+			Venue:     ev.Venue,
+			Symbol:    ev.Base,
+			Timestamp: ev.Time,
+			Payload:   ev,
 		})
 	}
 }

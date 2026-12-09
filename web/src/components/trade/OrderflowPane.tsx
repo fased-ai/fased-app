@@ -19,6 +19,7 @@ import {
   formatCompactVolume,
   formatMarketPrice,
   isActiveTradeVenue,
+  RECORDER_STATUS_CHANGED_EVENT,
   TAPE_SUPPORTED_VENUES,
   updateRecorderConfig,
   venueDisplayName,
@@ -145,6 +146,34 @@ export function OrderflowPane({
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
   }, [crosshairBus, syncCrosshair, effectiveTab]);
+
+  useEffect(() => {
+    if (core.mode !== "ready") {
+      setRecorder(null);
+      return;
+    }
+    let mounted = true;
+    const onRecorderChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<RecorderStatus | undefined>).detail;
+      if (detail) {
+        if (mounted) setRecorder(detail);
+        return;
+      }
+      fetchRecorderStatus(core)
+        .then((st) => {
+          if (mounted) setRecorder(st);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener(RECORDER_STATUS_CHANGED_EVENT, onRecorderChanged);
+    return () => {
+      mounted = false;
+      window.removeEventListener(
+        RECORDER_STATUS_CHANGED_EVENT,
+        onRecorderChanged,
+      );
+    };
+  }, [core.mode, core.request]);
 
   // Reset symbol-scoped panes immediately whenever the target symbol/venue/expiry changes
   // so stale data from a prior symbol is never rendered under the new header.
@@ -477,13 +506,14 @@ export function OrderflowPane({
     return Math.max(bidMax, askMax, 1);
   }, [book]);
 
+  const matchRecordedTarget = (s: { venue: string; symbol: string }) =>
+    s.venue.trim().toLowerCase() === candleVenue.trim().toLowerCase() &&
+    (s.symbol.trim().toLowerCase() === symbol.trim().toLowerCase() ||
+      baseAssetFromSymbol(s.symbol) === baseAsset);
+
   const isSymbolRecorded = Boolean(
     recorder?.config.enabled &&
-    recorder.config.symbols.some(
-      (s) =>
-        s.venue.toLowerCase() === candleVenue.toLowerCase() &&
-        s.symbol.toLowerCase() === symbol.toLowerCase(),
-    ),
+    recorder.config.symbols.some((s) => matchRecordedTarget(s)),
   );
 
   async function toggleSymbolRecording() {
@@ -493,19 +523,9 @@ export function OrderflowPane({
       const current = recorder ?? (await fetchRecorderStatus(core));
       const existing = current.config.symbols;
       const target = { venue: candleVenue, symbol, base: baseAsset };
-      const exists = existing.some(
-        (s) =>
-          s.venue.toLowerCase() === candleVenue.toLowerCase() &&
-          s.symbol.toLowerCase() === symbol.toLowerCase(),
-      );
+      const exists = existing.some((s) => matchRecordedTarget(s));
       const nextSymbols = isSymbolRecorded
-        ? existing.filter(
-            (s) =>
-              !(
-                s.venue.toLowerCase() === candleVenue.toLowerCase() &&
-                s.symbol.toLowerCase() === symbol.toLowerCase()
-              ),
-          )
+        ? existing.filter((s) => !matchRecordedTarget(s))
         : exists
           ? existing
           : [...existing, target];

@@ -1,0 +1,75 @@
+package core
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/marketdata"
+)
+
+func TestPR5C1RecorderAutoResumeStartup(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "state")
+	assets := fstest.MapFS{"index.html": {Data: []byte("<html>ok</html>")}}
+
+	// 1. Fresh directory with NO recorder config keeps zero-by-default (marketDataSvc stays lazy nil).
+	srv1, err := Start(ctx, dir, "127.0.0.1:0", "", assets)
+	if err != nil {
+		t.Fatalf("Start #1: %v", err)
+	}
+	if srv1.Store.loadedMarketDataService() != nil {
+		_ = srv1.Close(ctx)
+		t.Fatalf("expected marketDataSvc nil when recorder disabled by default")
+	}
+
+	// Enable 24/7 recorder via marketDataService and persist to meta.sqlite.
+	svc1, err := srv1.Store.marketDataService()
+	if err != nil || svc1 == nil {
+		_ = srv1.Close(ctx)
+		t.Fatalf("expected marketDataService initialization: err=%v", err)
+	}
+	st, err := svc1.UpdateRecorderConfig(ctx, marketdata.RecorderConfig{
+		Enabled:             true,
+		Symbols:             []marketdata.RecorderTarget{{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", Base: "BTC"}},
+		SnapshotIntervalSec: 5,
+		RetentionDays:       14,
+		MaxDiskMB:           128,
+		RecordTrades:        true,
+		RecordOrderbook:     false,
+		RecordDerivatives:   false,
+		RecordLiquidations:  true,
+	})
+	if err != nil || !st.Running {
+		_ = srv1.Close(ctx)
+		t.Fatalf("UpdateRecorderConfig: err=%v status=%+v", err, st)
+	}
+	closeCtx, cancel1 := context.WithTimeout(ctx, 5*time.Second)
+	if err := srv1.Close(closeCtx); err != nil {
+		cancel1()
+		t.Fatalf("Close #1: %v", err)
+	}
+	cancel1()
+
+	// 2. Restart on same dir: resumeMarketRecorderIfEnabled wakes marketDataSvc & resumes recorder automatically.
+	srv2, err := Start(ctx, dir, "127.0.0.1:0", "", assets)
+	if err != nil {
+		t.Fatalf("Start #2: %v", err)
+	}
+	defer func() {
+		c2, cancel2 := context.WithTimeout(ctx, 5*time.Second)
+		_ = srv2.Close(c2)
+		cancel2()
+	}()
+
+	svc2 := srv2.Store.loadedMarketDataService()
+	if svc2 == nil {
+		t.Fatalf("expected resumeMarketRecorderIfEnabled to initialize marketDataSvc on restart")
+	}
+	st2, err := svc2.RecorderStatus(ctx)
+	if err != nil || !st2.Enabled || !st2.Running {
+		t.Fatalf("expected recorder enabled & running after restart, got err=%v enabled=%v running=%v", err, st2.Enabled, st2.Running)
+	}
+}

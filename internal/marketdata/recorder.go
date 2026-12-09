@@ -3,7 +3,13 @@ package marketdata
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
+)
+
+const (
+	maxPendingRecTrades = 4096
+	maxPendingRecLiqs   = 1024
 )
 
 type recorderRuntime struct {
@@ -12,6 +18,7 @@ type recorderRuntime struct {
 	startedAt   int64
 	lastFlushAt int64
 	lastPruneAt int64
+	lastError   string
 	cancel      context.CancelFunc
 	done        chan struct{}
 }
@@ -29,6 +36,7 @@ func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 	startedAt := s.rec.startedAt
 	lastFlushAt := s.rec.lastFlushAt
 	lastPruneAt := s.rec.lastPruneAt
+	lastError := s.rec.lastError
 	s.rec.mu.Unlock()
 
 	return RecorderStatus{
@@ -44,6 +52,7 @@ func (s *Service) RecorderStatus(ctx context.Context) (RecorderStatus, error) {
 		TotalLiquidations: liqs,
 		LastFlushAt:       lastFlushAt,
 		LastPruneAt:       lastPruneAt,
+		LastError:         lastError,
 		Config:            cfg,
 	}, nil
 }
@@ -107,13 +116,14 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 	s.rec.done = done
 	s.rec.running = true
 	s.rec.startedAt = s.now().UTC().Unix()
+	s.rec.lastError = ""
 	s.rec.mu.Unlock()
 
 	go func() {
 		defer close(done)
 
 		// Acquire lazy WS feeds for all configured symbols.
-		releases := make([]func(), 0, len(cfg.Symbols))
+		releases := make([]func(), 0, len(cfg.Symbols)+len(cfg.Symbols))
 		targetSet := make(map[string]RecorderTarget, len(cfg.Symbols))
 		baseSet := make(map[string]bool)
 		for _, t := range cfg.Symbols {
@@ -122,6 +132,11 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			targetSet[t.Venue+":"+t.Symbol] = t
 			baseSet[NormalizeBaseAsset(firstNonEmptyStr(t.Base, t.Symbol))] = true
 			releases = append(releases, s.AcquireFeed(t.Venue, t.Symbol))
+		}
+		if cfg.RecordLiquidations {
+			for base := range baseSet {
+				releases = append(releases, s.AcquireLiquidations(base))
+			}
 		}
 		defer func() {
 			for _, rel := range releases {
@@ -160,90 +175,132 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			fCtx, fCancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer fCancel()
 			flushed := false
+			var lastErrMsg string
 			if len(pendingTrades) > 0 {
 				if err := s.store.InsertRecordedTrades(fCtx, pendingTrades); err == nil {
 					flushed = true
+					pendingTrades = pendingTrades[:0]
+				} else {
+					lastErrMsg = err.Error()
+					if len(pendingTrades) > maxPendingRecTrades {
+						pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
+					}
 				}
-				pendingTrades = pendingTrades[:0]
 			}
 			if len(pendingLiqs) > 0 {
 				if err := s.store.InsertRecordedLiquidations(fCtx, pendingLiqs); err == nil {
 					flushed = true
+					pendingLiqs = pendingLiqs[:0]
+				} else {
+					if lastErrMsg == "" {
+						lastErrMsg = err.Error()
+					}
+					if len(pendingLiqs) > maxPendingRecLiqs {
+						pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
+					}
 				}
-				pendingLiqs = pendingLiqs[:0]
 			}
-			if flushed {
+			if flushed || lastErrMsg != "" {
 				s.rec.mu.Lock()
-				s.rec.lastFlushAt = s.now().UTC().Unix()
+				if flushed {
+					s.rec.lastFlushAt = s.now().UTC().Unix()
+					if lastErrMsg == "" {
+						s.rec.lastError = ""
+					}
+				}
+				if lastErrMsg != "" {
+					s.rec.lastError = lastErrMsg
+				}
 				s.rec.mu.Unlock()
 			}
 		}
 
-		captureSnapshots := func() {
-			if !cfg.RecordOrderbook {
-				return
-			}
-			sCtx, sCancel := context.WithTimeout(ctx, 6*time.Second)
-			defer sCancel()
-			anySaved := false
-			for _, t := range cfg.Symbols {
-				book, err := s.GetOrderBook(sCtx, t.Venue, t.Symbol, 25)
-				if err != nil {
-					continue
-				}
-				if err := s.store.InsertRecordedBookSnapshot(sCtx, book); err == nil {
-					anySaved = true
-				}
-			}
-			if anySaved {
-				s.rec.mu.Lock()
-				s.rec.lastFlushAt = s.now().UTC().Unix()
-				s.rec.mu.Unlock()
-			}
-		}
+		var bgWG sync.WaitGroup
+		var snapBusy atomic.Bool
+		var derivBusy atomic.Bool
+		defer bgWG.Wait()
 
-		captureDerivatives := func() {
-			if !cfg.RecordDerivatives {
+		spawnCaptureSnapshots := func() {
+			if !cfg.RecordOrderbook || !snapBusy.CompareAndSwap(false, true) {
 				return
 			}
-			dCtx, dCancel := context.WithTimeout(ctx, 8*time.Second)
-			defer dCancel()
-			var derivBatch []DerivativeSnapshot
-			for base := range baseSet {
-				comp, err := s.GetCrossExchangeComposite(dCtx, base, 3600)
-				if err != nil {
-					continue
-				}
-				for _, leg := range comp.Venues {
-					if leg.Status != "ok" {
+			bgWG.Add(1)
+			go func() {
+				defer bgWG.Done()
+				defer snapBusy.Store(false)
+				sCtx, sCancel := context.WithTimeout(ctx, 6*time.Second)
+				defer sCancel()
+				anySaved := false
+				for _, t := range cfg.Symbols {
+					if sCtx.Err() != nil {
+						return
+					}
+					book, err := s.GetOrderBook(sCtx, t.Venue, t.Symbol, 25)
+					if err != nil {
 						continue
 					}
-					derivBatch = append(derivBatch, DerivativeSnapshot{
-						Venue:           leg.Venue,
-						Symbol:          leg.Symbol,
-						Base:            comp.Base,
-						Time:            comp.UpdatedAt,
-						MarkPrice:       leg.MarkPrice,
-						IndexPrice:      leg.MarkPrice,
-						FundingRate:     leg.FundingRate,
-						OpenInterestUSD: leg.OpenInterestUSD,
-						Volume24hUSD:    leg.Volume24hUSD,
-						Status:          leg.Status,
-					})
+					if err := s.store.InsertRecordedBookSnapshot(sCtx, book); err == nil {
+						anySaved = true
+					}
 				}
-			}
-			if len(derivBatch) > 0 && cfg.RecordDerivatives {
-				if err := s.store.InsertRecordedDerivatives(dCtx, derivBatch); err == nil {
+				if anySaved {
 					s.rec.mu.Lock()
 					s.rec.lastFlushAt = s.now().UTC().Unix()
 					s.rec.mu.Unlock()
 				}
-			}
+			}()
 		}
 
-		// Perform an immediate initial capture so status counters & heatmap populate right away.
-		captureSnapshots()
-		captureDerivatives()
+		spawnCaptureDerivatives := func() {
+			if !cfg.RecordDerivatives || !derivBusy.CompareAndSwap(false, true) {
+				return
+			}
+			bgWG.Add(1)
+			go func() {
+				defer bgWG.Done()
+				defer derivBusy.Store(false)
+				dCtx, dCancel := context.WithTimeout(ctx, 8*time.Second)
+				defer dCancel()
+				var derivBatch []DerivativeSnapshot
+				for base := range baseSet {
+					if dCtx.Err() != nil {
+						return
+					}
+					comp, err := s.GetCrossExchangeComposite(dCtx, base, 3600)
+					if err != nil {
+						continue
+					}
+					for _, leg := range comp.Venues {
+						if leg.Status != "ok" {
+							continue
+						}
+						derivBatch = append(derivBatch, DerivativeSnapshot{
+							Venue:           leg.Venue,
+							Symbol:          leg.Symbol,
+							Base:            comp.Base,
+							Time:            comp.UpdatedAt,
+							MarkPrice:       leg.MarkPrice,
+							IndexPrice:      leg.MarkPrice,
+							FundingRate:     leg.FundingRate,
+							OpenInterestUSD: leg.OpenInterestUSD,
+							Volume24hUSD:    leg.Volume24hUSD,
+							Status:          leg.Status,
+						})
+					}
+				}
+				if len(derivBatch) > 0 && cfg.RecordDerivatives {
+					if err := s.store.InsertRecordedDerivatives(dCtx, derivBatch); err == nil {
+						s.rec.mu.Lock()
+						s.rec.lastFlushAt = s.now().UTC().Unix()
+						s.rec.mu.Unlock()
+					}
+				}
+			}()
+		}
+
+		// Perform an immediate initial capture off the event loop so WS ingestion never stalls.
+		spawnCaptureSnapshots()
+		spawnCaptureDerivatives()
 
 		for {
 			select {
@@ -293,6 +350,9 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 							})
 						}
 					}
+					if len(pendingTrades) > maxPendingRecTrades {
+						pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
+					}
 					if len(pendingTrades) >= 200 {
 						flushBuffers()
 					}
@@ -302,6 +362,9 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					}
 					if liq, ok := ev.Payload.(LiquidationEvent); ok {
 						pendingLiqs = append(pendingLiqs, liq)
+						if len(pendingLiqs) > maxPendingRecLiqs {
+							pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
+						}
 						if len(pendingLiqs) >= 50 {
 							flushBuffers()
 						}
@@ -310,9 +373,9 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 			case <-flushTicker.C:
 				flushBuffers()
 			case <-snapTicker.C:
-				captureSnapshots()
+				spawnCaptureSnapshots()
 			case <-derivTicker.C:
-				captureDerivatives()
+				spawnCaptureDerivatives()
 			case <-pruneTicker.C:
 				_, _ = s.store.PruneRecorderPartitions(cfg.RetentionDays, int64(cfg.MaxDiskMB)*1024*1024)
 				s.rec.mu.Lock()
