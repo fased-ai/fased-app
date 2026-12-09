@@ -788,7 +788,6 @@ function useWorkspaceState() {
       window.clearInterval(timer);
     };
   }, [core.mode, core.instanceId, core.request]);
-  const [setupOpen, setSetupOpen] = useState(false);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(
     () => settingsTabFromHash(window.location.hash),
   );
@@ -1004,8 +1003,6 @@ function useWorkspaceState() {
       state,
       dispatch,
       route,
-      setupOpen,
-      setSetupOpen,
       settingsModalTab,
       settingsDataSubTab,
       openSettingsModal,
@@ -1057,7 +1054,6 @@ function useWorkspaceState() {
       state,
       dispatch,
       route,
-      setupOpen,
       settingsModalTab,
       settingsDataSubTab,
       openSettingsModal,
