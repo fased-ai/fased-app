@@ -14,7 +14,6 @@ import {
   Download,
   Play,
   Plus,
-  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -31,6 +30,7 @@ import {
   type LabScript,
 } from "../../quantlab-desk";
 import { venueDisplayName } from "../../market-data";
+import { HubRegistryBar } from "./HubRegistryControls";
 import {
   buildPlotPolyline,
   exportScriptToHub,
@@ -38,10 +38,11 @@ import {
   isIndicatorHubPackage,
   isIndicatorScript,
   listHubPackages,
+  listHubSources,
   parseScriptBundle,
   serializeScriptBundle,
-  syncHubCatalog,
   type HubPackage,
+  type HubSource,
 } from "../../hub-library";
 
 const INDICATOR_VENUES = ["hyperliquid", "solana"] as const;
@@ -123,6 +124,10 @@ export function TradeIndicatorsTab({
   const [searchQuery, setSearchQuery] = useState("");
   const [scripts, setScripts] = useState<LabScript[]>([]);
   const [hubPackages, setHubPackages] = useState<HubPackage[]>([]);
+  const [hubSources, setHubSources] = useState<HubSource[]>([]);
+  const [lastPublishedPkg, setLastPublishedPkg] = useState<HubPackage | null>(
+    null,
+  );
 
   const [selectedScriptId, setSelectedScriptId] = useState("");
   const [scriptIdInput, setScriptIdInput] = useState("custom-vwap-bands");
@@ -169,7 +174,7 @@ export function TradeIndicatorsTab({
     const curCore = coreRef.current;
     if (curCore.mode !== "ready") return;
     try {
-      const [scRes, hubRes] = await Promise.all([
+      const [scRes, hubRes, srcRes] = await Promise.all([
         listLabScripts(curCore),
         listHubPackages(curCore).catch(() => ({
           wenHeld: true,
@@ -177,11 +182,16 @@ export function TradeIndicatorsTab({
           packages: [] as HubPackage[],
           fixtureMode: false,
         })),
+        listHubSources(curCore).catch(() => ({
+          sources: [] as HubSource[],
+          count: 0,
+        })),
       ]);
       const allScripts = scRes.scripts ?? [];
       setScripts(allScripts);
       onScriptsChangedRef.current?.(allScripts);
       setHubPackages(hubRes.packages ?? []);
+      setHubSources(srcRes.sources ?? []);
       const indicators = allScripts.filter(isIndicatorScript);
       if (indicators.length > 0 && !selectedScriptIdRef.current) {
         selectIndicator(
@@ -324,27 +334,13 @@ export function TradeIndicatorsTab({
         description: scriptDescInput.trim() || undefined,
         category: "indicator",
       });
+      setLastPublishedPkg(pkg);
       await loadData();
       setNotice(`${t("Published to Hub")}: ${pkg.id}`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to publish to Hub"),
       );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function onSyncHub() {
-    if (core.mode !== "ready") return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await syncHubCatalog(core);
-      setHubPackages(res.packages ?? []);
-      setNotice(`${t("Sync Hub")}: ${res.total}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Hub sync failed"));
     } finally {
       setBusy(false);
     }
@@ -595,18 +591,18 @@ export function TradeIndicatorsTab({
             </div>
           ) : (
             <div className="trd-scroll-list">
-              <div className="trd-hub-bar">
-                <span className="subtle mono">{`${indicatorHubPackages.length} ${t("Verified")}`}</span>
-                <button
-                  type="button"
-                  className="trade-mini-btn"
-                  disabled={busy || core.mode !== "ready"}
-                  onClick={() => void onSyncHub()}
-                >
-                  <RefreshCw size={12} aria-hidden="true" />
-                  <span>{t("Sync Hub")}</span>
-                </button>
-              </div>
+              <HubRegistryBar
+                core={core}
+                count={indicatorHubPackages.length}
+                sources={hubSources}
+                busy={busy}
+                lastPublished={lastPublishedPkg}
+                onSyncComplete={(pkgs) => setHubPackages(pkgs)}
+                onSourcesChanged={loadData}
+                onBusy={setBusy}
+                onError={setError}
+                onNotice={setNotice}
+              />
               {indicatorHubPackages.map((pkg) => (
                 <div key={pkg.id} className="trd-list-row">
                   <button
@@ -624,7 +620,7 @@ export function TradeIndicatorsTab({
                     {pkg.name}
                   </button>
                   <div className="subtle mono trd-pkg-sub">
-                    {`${pkg.authorName || pkg.id} · v${pkg.version}`}
+                    {`${pkg.authorName || pkg.id} · v${pkg.version} · ${pkg.authorPubKeyHex.slice(0, 8)}`}
                   </div>
                   <div className="trd-row-meta">
                     <span className="trade-source-pill">

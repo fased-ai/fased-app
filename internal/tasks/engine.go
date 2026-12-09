@@ -410,6 +410,9 @@ func (e *Engine) InstantiateTemplate(ctx context.Context, templateID string, ove
 		def.Attachments.AIProvider = overrides.Attachments.AIProvider
 		def.Attachments.AIModel = overrides.Attachments.AIModel
 	}
+	if overrides.WorkflowGraph != nil {
+		def.WorkflowGraph = overrides.WorkflowGraph
+	}
 	if overrides.Constraints != (TaskConstraints{}) {
 		def.Constraints = overrides.Constraints
 	}

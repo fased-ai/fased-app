@@ -338,32 +338,39 @@ export function VisualFlowCanvas({
               venue: task.executionBinding?.venue || "hyperliquid",
               symbol: task.executionBinding?.symbol || "BTC",
             }
-          : tpl.kind === "condition"
-            ? { minUrgency: 0.7 }
-            : tpl.kind === "ai_governor"
-              ? {
-                  provider: tpl.subtype === "grok_sentiment" ? "xai" : "auto",
-                  model: tpl.subtype === "grok_sentiment" ? "grok-3" : "",
-                  prompt: "Evaluate market regime, orderflow, and risk.",
-                }
-              : tpl.kind === "action" && tpl.subtype === "grid_ladder"
-                ? {
-                    lowerPrice: 0,
-                    upperPrice: 0,
-                    levels: 6,
-                    totalUsd: 1000,
-                    side: "neutral",
-                  }
-                : tpl.kind === "action" && tpl.subtype === "dca_buy"
-                  ? { amountUsd: 100, dipPct: 2.0, maxOrders: 5 }
-                  : tpl.kind === "action" && tpl.subtype === "twap_order"
+          : tpl.kind === "condition" && tpl.subtype === "dip_filter"
+            ? { dipPct: 2.0 }
+            : tpl.kind === "condition" && tpl.subtype === "fasedscript"
+              ? { scriptId: task.attachments?.scriptId || "ema-rsi-trend" }
+              : tpl.kind === "condition"
+                ? { minUrgency: 0.7 }
+                : tpl.kind === "action" && tpl.subtype === "trade_order"
+                  ? { side: "buy", notionalUsd: 250, orderType: "market" }
+                  : tpl.kind === "ai_governor"
                     ? {
-                        side: "buy",
-                        totalUsd: 500,
-                        slices: 6,
-                        durationMin: 30,
+                        provider:
+                          tpl.subtype === "grok_sentiment" ? "xai" : "auto",
+                        model: tpl.subtype === "grok_sentiment" ? "grok-3" : "",
+                        prompt: "Evaluate market regime, orderflow, and risk.",
                       }
-                    : undefined,
+                    : tpl.kind === "action" && tpl.subtype === "grid_ladder"
+                      ? {
+                          lowerPrice: 0,
+                          upperPrice: 0,
+                          levels: 6,
+                          totalUsd: 1000,
+                          side: "neutral",
+                        }
+                      : tpl.kind === "action" && tpl.subtype === "dca_buy"
+                        ? { amountUsd: 100, dipPct: 2.0, maxOrders: 5 }
+                        : tpl.kind === "action" && tpl.subtype === "twap_order"
+                          ? {
+                              side: "buy",
+                              totalUsd: 500,
+                              slices: 6,
+                              durationMin: 30,
+                            }
+                          : undefined,
     };
 
     mutateGraph((prev) => {
@@ -933,24 +940,105 @@ export function VisualFlowCanvas({
               </>
             )}
 
-            {selectedNode.kind === "condition" && (
-              <label className="tsk-insp-field">
-                <span>{t("Min urgency")}</span>
-                <input
-                  type="number"
-                  step="0.05"
-                  min="0"
-                  max="1"
-                  value={Number(selectedNode.config?.minUrgency ?? 0.7)}
-                  onChange={(e) =>
-                    updateSelectedNodeConfig(
-                      "minUrgency",
-                      Number(e.target.value) || 0,
-                    )
-                  }
-                />
-              </label>
-            )}
+            {selectedNode.kind === "condition" &&
+              selectedNode.subtype === "dip_filter" && (
+                <label className="tsk-insp-field">
+                  <span>{t("Dip %")}</span>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.1"
+                    max="50"
+                    value={Number(selectedNode.config?.dipPct ?? 2.0)}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig(
+                        "dipPct",
+                        Number(e.target.value) || 0.5,
+                      )
+                    }
+                  />
+                </label>
+              )}
+
+            {selectedNode.kind === "condition" &&
+              selectedNode.subtype === "fasedscript" && (
+                <label className="tsk-insp-field">
+                  <span>{t("Script ID")}</span>
+                  <input
+                    type="text"
+                    placeholder="ema-rsi-trend"
+                    value={String(selectedNode.config?.scriptId ?? "")}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig("scriptId", e.target.value)
+                    }
+                  />
+                </label>
+              )}
+
+            {selectedNode.kind === "condition" &&
+              selectedNode.subtype !== "dip_filter" &&
+              selectedNode.subtype !== "fasedscript" && (
+                <label className="tsk-insp-field">
+                  <span>{t("Min urgency")}</span>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0"
+                    max="1"
+                    value={Number(selectedNode.config?.minUrgency ?? 0.7)}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig(
+                        "minUrgency",
+                        Number(e.target.value) || 0,
+                      )
+                    }
+                  />
+                </label>
+              )}
+
+            {selectedNode.kind === "action" &&
+              selectedNode.subtype === "trade_order" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Side")}</span>
+                    <select
+                      value={String(selectedNode.config?.side ?? "buy")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("side", e.target.value)
+                      }
+                    >
+                      <option value="buy">{t("Buy")}</option>
+                      <option value="sell">{t("Sell")}</option>
+                    </select>
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Notional USD")}</span>
+                    <input
+                      type="number"
+                      min="10"
+                      value={Number(selectedNode.config?.notionalUsd ?? 250)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "notionalUsd",
+                          Number(e.target.value) || 250,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Order type")}</span>
+                    <select
+                      value={String(selectedNode.config?.orderType ?? "market")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("orderType", e.target.value)
+                      }
+                    >
+                      <option value="market">{t("Market")}</option>
+                      <option value="limit">{t("Limit")}</option>
+                    </select>
+                  </label>
+                </>
+              )}
 
             {selectedNode.kind === "ai_governor" && (
               <>

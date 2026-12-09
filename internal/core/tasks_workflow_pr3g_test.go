@@ -43,8 +43,16 @@ func TestPR3GWorkflowGridDCATWAPAndGrokNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executeTaskWorkflowGraph(grid_ladder) failed: %v", err)
 	}
-	if out.ActionTaken != "grid_ladder_plan" || !out.SignalEmitted {
+	if (out.ActionTaken != "grid_ladder_routed" && out.ActionTaken != "grid_ladder_evaluated") || !out.SignalEmitted {
 		t.Fatalf("unexpected grid output: %+v", out)
+	}
+	ts, tsErr := s.tradeService()
+	if tsErr != nil {
+		t.Fatal(tsErr)
+	}
+	snap, snapErr := ts.GetSnapshot(ctx)
+	if snapErr != nil || len(snap.Plans) == 0 || snap.Plans[0].Strategy != "grid" {
+		t.Fatalf("expected routed grid order plan in trade snapshot, got %+v err=%v", snap.Plans, snapErr)
 	}
 	var parsed struct {
 		Context struct {
@@ -92,7 +100,7 @@ func TestPR3GWorkflowGridDCATWAPAndGrokNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executeTaskWorkflowGraph(multi) failed: %v", err)
 	}
-	if multiOut.ActionTaken != "twap_slice_plan" || !multiOut.SignalEmitted {
+	if (multiOut.ActionTaken != "twap_order_routed" && multiOut.ActionTaken != "twap_order_evaluated") || !multiOut.SignalEmitted {
 		t.Fatalf("unexpected multi action output: %+v", multiOut)
 	}
 }

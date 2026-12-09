@@ -274,6 +274,76 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, 200, pkg)
 		return true
 
+	case "/api/v1/hub/sources":
+		rt, err := h.store.ensureStage6Runtime()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return true
+		}
+		switch r.Method {
+		case http.MethodGet:
+			sources, err := rt.hub.ListSources(r.Context())
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"sources": sources, "count": len(sources)})
+			return true
+		case http.MethodPost:
+			if !h.mutation(w, r) || !h.csrf(w, r, token) {
+				return true
+			}
+			var req struct {
+				ID       string `json:"id,omitempty"`
+				Name     string `json:"name,omitempty"`
+				IndexURL string `json:"indexUrl"`
+				Enabled  *bool  `json:"enabled,omitempty"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return true
+			}
+			enabled := true
+			if req.Enabled != nil {
+				enabled = *req.Enabled
+			}
+			cloudStateMu.Lock()
+			allowLoopback := h.store.providerFixture || cloudAllowLoopbackForTest[h.store]
+			cloudStateMu.Unlock()
+			src, sErr := rt.hub.UpsertSource(r.Context(), req.ID, req.Name, req.IndexURL, enabled, allowLoopback)
+			if sErr != nil {
+				writeError(w, 400, sErr.Error())
+				return true
+			}
+			writeJSON(w, 200, src)
+			return true
+		case http.MethodDelete:
+			if !h.mutation(w, r) || !h.csrf(w, r, token) {
+				return true
+			}
+			sourceID := strings.TrimSpace(r.URL.Query().Get("id"))
+			if sourceID == "" && r.ContentLength > 0 {
+				var body struct {
+					ID string `json:"id"`
+				}
+				if decodeJSON(w, r, &body) {
+					sourceID = strings.TrimSpace(body.ID)
+				}
+			}
+			if delErr := rt.hub.DeleteSource(r.Context(), sourceID); delErr != nil {
+				code := 400
+				if errors.Is(delErr, hub.ErrPackageNotFound) {
+					code = 404
+				}
+				writeError(w, code, delErr.Error())
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"deleted": sourceID})
+			return true
+		default:
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+
 	case "/api/v1/hub/sync":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -282,7 +352,15 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		if !h.mutation(w, r) || !h.csrf(w, r, token) {
 			return true
 		}
-		res, syncErr := h.store.syncRemoteHubCatalog(r.Context())
+		var req struct {
+			SourceURL string `json:"sourceUrl,omitempty"`
+		}
+		if r.ContentLength > 0 {
+			if !decodeJSON(w, r, &req) {
+				return true
+			}
+		}
+		res, syncErr := h.store.syncRemoteHubCatalog(r.Context(), req.SourceURL)
 		if syncErr != nil {
 			writeError(w, 502, syncErr.Error())
 			return true
@@ -1079,11 +1157,13 @@ func (s *Store) exportScriptAsHubPackage(ctx context.Context, scriptID, authorNa
 
 type HubSyncResult struct {
 	Endpoint string        `json:"endpoint"`
-	Mode     string        `json:"mode"` // remote | local_fixture
+	Mode     string        `json:"mode"` // remote | github | github_offline | local_fixture
 	Total    int           `json:"total"`
 	Synced   int           `json:"synced"`
 	Skipped  int           `json:"skipped"`
 	Rejected int           `json:"rejected"`
+	Warning  string        `json:"warning,omitempty"`
+	Sources  []hub.Source  `json:"sources,omitempty"`
 	Packages []hub.Package `json:"packages"`
 }
 
@@ -1115,54 +1195,9 @@ func (s *Store) publishHubPackageRemote(ctx context.Context, pkg hub.Package) er
 	})
 }
 
-func (s *Store) syncRemoteHubCatalog(ctx context.Context) (HubSyncResult, error) {
-	rt, err := s.ensureStage6Runtime()
-	if err != nil {
-		return HubSyncResult{}, err
-	}
-	cloudStateMu.Lock()
-	st := s.loadCloudStateLocked()
-	useRemote := s.cloudUseRemoteLocked()
-	cloudStateMu.Unlock()
-
-	if !useRemote {
-		view, lErr := rt.hub.List(ctx)
-		if lErr != nil {
-			return HubSyncResult{}, lErr
-		}
-		return HubSyncResult{
-			Endpoint: st.Config.APIBaseURL,
-			Mode:     "local_fixture",
-			Total:    len(view.Packages),
-			Synced:   0,
-			Skipped:  len(view.Packages),
-			Rejected: 0,
-			Packages: view.Packages,
-		}, nil
-	}
-
-	remotePkgs, err := cloud.FetchRemoteHubCatalog(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL)
-	if err != nil {
-		return HubSyncResult{}, err
-	}
-	synced, skipped, rejected := 0, 0, 0
-	for _, rp := range remotePkgs {
-		_, pubErr := rt.hub.Publish(ctx, hub.PublishRequest{
-			ID:               rp.ID,
-			Name:             rp.Name,
-			Kind:             rp.Kind,
-			Version:          rp.Version,
-			AuthorPubKeyHex:  rp.AuthorPubKeyHex,
-			AuthorName:       rp.AuthorName,
-			Description:      rp.Description,
-			Category:         rp.Category,
-			PriceMonthlyUSD:  rp.PriceMonthlyUSD,
-			PriceMonthlyFCOD: rp.PriceMonthlyFCOD,
-			PlatformFeePct:   rp.PlatformFeePct,
-			Verified4Gate:    rp.Verified4Gate,
-			Payload:          rp.Payload,
-			SignatureHex:     rp.SignatureHex,
-		})
+func (s *Store) importHubRequests(ctx context.Context, rt *stage6Runtime, reqs []hub.PublishRequest) (synced, skipped, rejected int) {
+	for _, rp := range reqs {
+		_, pubErr := rt.hub.Publish(ctx, rp)
 		if pubErr == nil {
 			synced++
 		} else if errors.Is(pubErr, hub.ErrAuthorMismatch) {
@@ -1172,17 +1207,151 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context) (HubSyncResult, error)
 			rejected++
 		}
 	}
+	return synced, skipped, rejected
+}
+
+func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string) (HubSyncResult, error) {
+	rt, err := s.ensureStage6Runtime()
+	if err != nil {
+		return HubSyncResult{}, err
+	}
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	testRemote := cloudAllowLoopbackForTest[s]
+	cloudStateMu.Unlock()
+	httpClient := s.cloudHTTPClient()
+	allowLoopback := s.providerFixture || testRemote
+
+	cleanCustom := strings.TrimSpace(customSourceURL)
+	if cleanCustom != "" {
+		repo, idxURL, normErr := hub.NormalizeHubSourceURL(cleanCustom, allowLoopback)
+		if normErr != nil {
+			return HubSyncResult{}, normErr
+		}
+		pkgs, fetchErr := hub.FetchGitHubHubIndex(ctx, httpClient, idxURL)
+		if fetchErr != nil {
+			return HubSyncResult{}, fetchErr
+		}
+		synced, skipped, rejected := s.importHubRequests(ctx, rt, pkgs)
+		if repo != "" {
+			if savedSrc, uErr := rt.hub.UpsertSource(ctx, "", repo, cleanCustom, true, allowLoopback); uErr == nil {
+				rt.hub.RecordSourceSync(ctx, savedSrc.ID, "ok", synced)
+			}
+		}
+		view, lErr := rt.hub.List(ctx)
+		if lErr != nil {
+			return HubSyncResult{}, lErr
+		}
+		sources, _ := rt.hub.ListSources(ctx)
+		return HubSyncResult{
+			Endpoint: idxURL,
+			Mode:     "github",
+			Total:    len(pkgs),
+			Synced:   synced,
+			Skipped:  skipped,
+			Rejected: rejected,
+			Sources:  sources,
+			Packages: view.Packages,
+		}, nil
+	}
+
+	if useRemote {
+		remotePkgs, rErr := cloud.FetchRemoteHubCatalog(ctx, httpClient, st.Config.APIBaseURL)
+		if rErr == nil {
+			reqs := make([]hub.PublishRequest, 0, len(remotePkgs))
+			for _, rp := range remotePkgs {
+				reqs = append(reqs, hub.PublishRequest{
+					ID:               rp.ID,
+					Name:             rp.Name,
+					Kind:             rp.Kind,
+					Version:          rp.Version,
+					AuthorPubKeyHex:  rp.AuthorPubKeyHex,
+					AuthorName:       rp.AuthorName,
+					Description:      rp.Description,
+					Category:         rp.Category,
+					PriceMonthlyUSD:  rp.PriceMonthlyUSD,
+					PriceMonthlyFCOD: rp.PriceMonthlyFCOD,
+					PlatformFeePct:   rp.PlatformFeePct,
+					Verified4Gate:    rp.Verified4Gate,
+					Payload:          rp.Payload,
+					SignatureHex:     rp.SignatureHex,
+				})
+			}
+			synced, skipped, rejected := s.importHubRequests(ctx, rt, reqs)
+			view, lErr := rt.hub.List(ctx)
+			if lErr != nil {
+				return HubSyncResult{}, lErr
+			}
+			sources, _ := rt.hub.ListSources(ctx)
+			return HubSyncResult{
+				Endpoint: st.Config.APIBaseURL,
+				Mode:     "remote",
+				Total:    len(remotePkgs),
+				Synced:   synced,
+				Skipped:  skipped,
+				Rejected: rejected,
+				Sources:  sources,
+				Packages: view.Packages,
+			}, nil
+		}
+		if testRemote {
+			return HubSyncResult{}, rErr
+		}
+	}
+
+	// Sync configured GitHub/HTTPS signed registries (starting with fased-ai/fased-hub).
+	sources, _ := rt.hub.ListSources(ctx)
+	var (
+		totalFetched int
+		synced       int
+		skipped      int
+		rejected     int
+		okSources    int
+		warnings     []string
+		lastEndpoint = hub.DefaultGitHubHubURL
+	)
+	for _, src := range sources {
+		if !src.Enabled {
+			continue
+		}
+		lastEndpoint = src.IndexURL
+		pkgs, fErr := hub.FetchGitHubHubIndex(ctx, httpClient, src.IndexURL)
+		if fErr != nil {
+			rt.hub.RecordSourceSync(ctx, src.ID, sanitizeDiagValue(fErr.Error(), 120), 0)
+			warnings = append(warnings, fmt.Sprintf("%s: %v", src.Name, fErr))
+			continue
+		}
+		okSources++
+		totalFetched += len(pkgs)
+		sy, sk, rj := s.importHubRequests(ctx, rt, pkgs)
+		synced += sy
+		skipped += sk
+		rejected += rj
+		rt.hub.RecordSourceSync(ctx, src.ID, "ok", sy)
+	}
 	view, lErr := rt.hub.List(ctx)
 	if lErr != nil {
 		return HubSyncResult{}, lErr
 	}
+	sources, _ = rt.hub.ListSources(ctx)
+	mode := "github"
+	if okSources == 0 {
+		mode = "github_offline"
+		if totalFetched == 0 {
+			totalFetched = len(view.Packages)
+			skipped = len(view.Packages)
+		}
+	}
 	return HubSyncResult{
-		Endpoint: st.Config.APIBaseURL,
-		Mode:     "remote",
-		Total:    len(remotePkgs),
+		Endpoint: lastEndpoint,
+		Mode:     mode,
+		Total:    totalFetched,
 		Synced:   synced,
 		Skipped:  skipped,
 		Rejected: rejected,
+		Warning:  strings.Join(warnings, "; "),
+		Sources:  sources,
 		Packages: view.Packages,
 	}, nil
 }

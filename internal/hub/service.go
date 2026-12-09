@@ -274,3 +274,66 @@ func (s *Service) Install(ctx context.Context, packageID string) (Package, error
 	pkg.Installed = true
 	return pkg, nil
 }
+
+// ListSources returns configured GitHub/HTTPS Community Hub package registries.
+func (s *Service) ListSources(ctx context.Context) ([]Source, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("hub service closed")
+	}
+	return s.store.listSources(ctx)
+}
+
+// UpsertSource validates and saves or toggles a GitHub/HTTPS Community Hub registry.
+func (s *Service) UpsertSource(ctx context.Context, id, name, rawSource string, enabled bool, allowLoopback bool) (Source, error) {
+	if s == nil || s.store == nil {
+		return Source{}, errors.New("hub service closed")
+	}
+	repo, indexURL, err := NormalizeHubSourceURL(rawSource, allowLoopback)
+	if err != nil {
+		return Source{}, err
+	}
+	cleanID := slugifySourceID(strings.TrimSpace(id))
+	if strings.TrimSpace(id) == "" {
+		cleanID = slugifySourceID(repo + "-" + indexURL)
+		if repo != "" {
+			cleanID = slugifySourceID(strings.ReplaceAll(repo, "/", "-"))
+		}
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = repo
+	}
+	if cleanName == "" {
+		cleanName = indexURL
+	}
+	if len(cleanName) > 80 {
+		cleanName = cleanName[:80]
+	}
+	return s.store.upsertSource(ctx, Source{
+		ID:       cleanID,
+		Name:     cleanName,
+		Repo:     repo,
+		IndexURL: indexURL,
+		Enabled:  enabled,
+	})
+}
+
+// DeleteSource deletes a custom Hub registry (built-in official source cannot be removed).
+func (s *Service) DeleteSource(ctx context.Context, id string) error {
+	if s == nil || s.store == nil {
+		return errors.New("hub service closed")
+	}
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	if cleanID == "" {
+		return errors.New("source id required")
+	}
+	return s.store.deleteSource(ctx, cleanID)
+}
+
+// RecordSourceSync persists the last sync timestamp, outcome status, and imported package count.
+func (s *Service) RecordSourceSync(ctx context.Context, id, status string, count int) {
+	if s == nil || s.store == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	s.store.recordSourceSync(ctx, strings.ToLower(strings.TrimSpace(id)), s.now().UTC().Unix(), strings.TrimSpace(status), count)
+}

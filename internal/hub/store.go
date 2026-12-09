@@ -70,6 +70,17 @@ CREATE TABLE IF NOT EXISTS hub_packages(
 	installed INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS hub_sources(
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	repo TEXT NOT NULL DEFAULT '',
+	index_url TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	built_in INTEGER NOT NULL DEFAULT 0,
+	last_synced_at INTEGER NOT NULL DEFAULT 0,
+	last_status TEXT NOT NULL DEFAULT '',
+	last_count INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_hub_packages_created ON hub_packages(created_at DESC);
 `
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
@@ -88,6 +99,11 @@ CREATE INDEX IF NOT EXISTS idx_hub_packages_created ON hub_packages(created_at D
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
+	// Seed canonical official GitHub Hub registry if not yet present.
+	_, _ = db.ExecContext(ctx, `
+INSERT OR IGNORE INTO hub_sources(id, name, repo, index_url, enabled, built_in)
+VALUES(?, ?, ?, ?, 1, 1)
+`, DefaultGitHubHubSourceID, DefaultGitHubHubName, DefaultGitHubHubRepo, DefaultGitHubHubURL)
 	return &store{dir: dir, db: db, now: nowFn}, nil
 }
 
@@ -204,4 +220,97 @@ func (s *store) markInstalled(ctx context.Context, id string) error {
 		return ErrPackageNotFound
 	}
 	return nil
+}
+
+func (s *store) listSources(ctx context.Context) ([]Source, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, name, repo, index_url, enabled, built_in, last_synced_at, last_status, last_count
+FROM hub_sources ORDER BY built_in DESC, id ASC
+`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Source{}
+	for rows.Next() {
+		var src Source
+		var en, bi int
+		if err := rows.Scan(&src.ID, &src.Name, &src.Repo, &src.IndexURL, &en, &bi, &src.LastSyncedAt, &src.LastStatus, &src.LastCount); err != nil {
+			return nil, err
+		}
+		src.Enabled = en == 1
+		src.BuiltIn = bi == 1
+		out = append(out, src)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) upsertSource(ctx context.Context, src Source) (Source, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var existingBuiltIn int
+	err := s.db.QueryRowContext(ctx, `SELECT built_in FROM hub_sources WHERE id = ?`, src.ID).Scan(&existingBuiltIn)
+	if err == nil {
+		src.BuiltIn = existingBuiltIn == 1
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Source{}, err
+	}
+	en, bi := 0, 0
+	if src.Enabled {
+		en = 1
+	}
+	if src.BuiltIn {
+		bi = 1
+	}
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO hub_sources(id, name, repo, index_url, enabled, built_in)
+VALUES(?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	name = excluded.name,
+	repo = excluded.repo,
+	index_url = excluded.index_url,
+	enabled = excluded.enabled
+`, src.ID, src.Name, src.Repo, src.IndexURL, en, bi)
+	if err != nil {
+		return Source{}, err
+	}
+	var out Source
+	var outEn, outBi int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT id, name, repo, index_url, enabled, built_in, last_synced_at, last_status, last_count
+FROM hub_sources WHERE id = ?
+`, src.ID).Scan(&out.ID, &out.Name, &out.Repo, &out.IndexURL, &outEn, &outBi, &out.LastSyncedAt, &out.LastStatus, &out.LastCount); err != nil {
+		return Source{}, err
+	}
+	out.Enabled = outEn == 1
+	out.BuiltIn = outBi == 1
+	return out, nil
+}
+
+func (s *store) deleteSource(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var builtIn int
+	err := s.db.QueryRowContext(ctx, `SELECT built_in FROM hub_sources WHERE id = ?`, id).Scan(&builtIn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPackageNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if builtIn == 1 {
+		return errors.New("built-in official hub source cannot be deleted")
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM hub_sources WHERE id = ? AND built_in = 0`, id)
+	return err
+}
+
+func (s *store) recordSourceSync(ctx context.Context, id string, syncedAt int64, status string, count int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.db.ExecContext(ctx, `
+UPDATE hub_sources SET last_synced_at = ?, last_status = ?, last_count = ? WHERE id = ?
+`, syncedAt, status, count, id)
 }

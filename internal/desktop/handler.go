@@ -1058,7 +1058,9 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/hub/packages", "/api/v1/swarm/status":
 		return method == http.MethodGet
-	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/export-task", "/api/v1/hub/sync":
+	case "/api/v1/hub/sources":
+		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
+	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/export-task", "/api/v1/hub/export-script", "/api/v1/hub/sync":
 		return method == http.MethodPost
 	case "/api/v1/swarm/config":
 		return method == http.MethodPut
@@ -1635,6 +1637,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/defi/pools":
 		for key := range q {
 			if key != "category" && key != "q" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/hub/sources":
+		for key := range q {
+			if key != "id" {
 				return false
 			}
 		}

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildGitHubHubSubmissionUrl,
   buildPlotPolyline,
   buildStrategyTaskDraft,
+  formatSignedHubPackageJson,
   intervalToSeconds,
   isIndicatorHubPackage,
   isIndicatorScript,
@@ -113,5 +115,33 @@ describe("hub-library helpers", () => {
       execMode: "hybrid",
       approvalPolicy: "semi_auto",
     });
+  });
+
+  it("formats signed Hub packages and GitHub PR submission URLs cleanly", () => {
+    const pkg = {
+      id: "hub-vwap-sigma-bands",
+      name: "VWAP Sigma Volatility Bands",
+      kind: "fasedscript",
+      version: "1.0.0",
+      authorPubKeyHex: "abcdef0123456789",
+      authorName: "Chart Quant",
+      description: "Band check",
+      category: "indicator",
+      verified4Gate: true,
+      payload: 'plot("V", vwap(), "accent", "overlay");',
+      payloadSha256: "deadbeef",
+      signatureHex: "cafebabe",
+      verified: true,
+      installed: false,
+      createdAt: 1796000000,
+    };
+    const jsonText = formatSignedHubPackageJson(pkg);
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    expect(parsed.signatureHex).toBe("cafebabe");
+    expect(parsed.authorPubKeyHex).toBe("abcdef0123456789");
+
+    const prUrl = buildGitHubHubSubmissionUrl(pkg);
+    expect(prUrl).toContain("github.com/fased-ai/fased-hub/new/main");
+    expect(prUrl).toContain("packages%2Fscripts%2Fhub-vwap-sigma-bands.json");
   });
 });
