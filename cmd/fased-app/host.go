@@ -60,11 +60,15 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	installRuntime := f.Bool("install-runtime", false, "authorize the OS package manager to install missing desktop runtime libraries")
 	prepareHost := f.Bool("prepare-host", false, "authorize Linux OS prerequisites and the verified restrictive sandbox policy")
 	upgrade := f.Bool("upgrade", false, "replace an existing verified Local installation in place while preserving instance state")
+	purge := f.Bool("purge", false, "permanently delete instance state directory on uninstall")
 	if err = f.Parse(remaining); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
+	}
+	if *purge && command != "uninstall" {
+		return errors.New("--purge is only supported with uninstall")
 	}
 	if *packageSHA256 != "" && (command != "install" || *packageDir == "") {
 		return errors.New("--bundle-sha256 requires install --bundle")
@@ -238,6 +242,22 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			if e := removeCommand(filepath.Join(manifest.Root, localinstall.EngineName()), manifest.Root, manifest.Data, false); e != nil {
 				return e
 			}
+		}
+		if *purge {
+			cleanData, aErr := filepath.Abs(*data)
+			if aErr != nil {
+				return aErr
+			}
+			cleanData = filepath.Clean(cleanData)
+			home, _ := os.UserHomeDir()
+			if cleanData == string(filepath.Separator) || (home != "" && cleanData == filepath.Clean(home)) || len(cleanData) < 5 {
+				return fmt.Errorf("refusing to purge unsafe data directory %q", cleanData)
+			}
+			if rmErr := os.RemoveAll(cleanData); rmErr != nil {
+				return rmErr
+			}
+			fmt.Fprintln(out, "Application removed and instance data purged:", cleanData)
+			return nil
 		}
 		fmt.Fprintln(out, "Application removed. Instance data was preserved:", *data)
 		return nil

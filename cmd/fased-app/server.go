@@ -39,28 +39,57 @@ type serverInitPlan struct {
 	SignerServiceUnit string            `json:"signerServiceUnit,omitempty"`
 	CompanionFile     string            `json:"companionFile,omitempty"`
 	CompanionBody     string            `json:"companionBody,omitempty"`
+	ProxySecretFile   string            `json:"proxySecretFile,omitempty"`
 	Commands          []string          `json:"commands"`
 	WrittenFiles      map[string]string `json:"writtenFiles,omitempty"`
 }
 
 type serverConfig struct {
-	Version        int    `json:"version"`
-	Hardened       bool   `json:"hardened,omitempty"`
-	ServiceManager string `json:"serviceManager,omitempty"`
-	Transport      string `json:"transport"`
-	Listen         string `json:"listen"`
-	PublicOrigin   string `json:"publicOrigin,omitempty"`
-	DataDir        string `json:"dataDir"`
-	SignerDataDir  string `json:"signerDataDir,omitempty"`
-	BinaryPath     string `json:"binaryPath"`
-	UnitPath       string `json:"unitPath"`
-	SignerUnitPath string `json:"signerUnitPath,omitempty"`
-	SocketPath     string `json:"socketPath,omitempty"`
-	CredDir        string `json:"credDir,omitempty"`
-	CompanionPath  string `json:"companionPath,omitempty"`
+	Version         int    `json:"version"`
+	Hardened        bool   `json:"hardened,omitempty"`
+	ServiceManager  string `json:"serviceManager,omitempty"`
+	Transport       string `json:"transport"`
+	Listen          string `json:"listen"`
+	PublicOrigin    string `json:"publicOrigin,omitempty"`
+	DataDir         string `json:"dataDir"`
+	SignerDataDir   string `json:"signerDataDir,omitempty"`
+	BinaryPath      string `json:"binaryPath"`
+	UnitPath        string `json:"unitPath"`
+	SignerUnitPath  string `json:"signerUnitPath,omitempty"`
+	SocketPath      string `json:"socketPath,omitempty"`
+	CredDir         string `json:"credDir,omitempty"`
+	CompanionPath   string `json:"companionPath,omitempty"`
+	ProxySecretFile string `json:"proxySecretFile,omitempty"`
 }
 
-const serverConfigFile = "server-config.json"
+const (
+	serverConfigFile       = "server-config.json"
+	serverProxySecretFile  = "proxy-secret"
+	proxySecretPlaceholder = "<FASED_PROXY_SECRET>"
+)
+
+func transportUsesReverseProxy(transport string) bool {
+	return transport == "domain" || transport == "cloudflare"
+}
+
+func ensureServerProxySecretFile(path string, uid, gid int) (string, error) {
+	if existing, err := loadProxySharedSecretFile(path); err == nil && len(existing) >= 16 {
+		return existing, nil
+	}
+	raw := make([]byte, 32)
+	if _, err := randReadProxySecret(raw); err != nil {
+		return "", err
+	}
+	defer clear(raw)
+	secret := fmt.Sprintf("%x", raw)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	if err := writeHardenedFileAtomic(path, []byte(secret+"\n"), 0o600, uid, gid); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
 
 var (
 	serverSystemctl           = runSystemctlUser
@@ -285,6 +314,7 @@ func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, 
 	var publicOrigin string
 	var companionFile string
 	var companionBody string
+	var proxySecretPath string
 	var commands []string
 
 	switch transport {
@@ -306,9 +336,15 @@ func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, 
 			return serverInitPlan{}, oErr
 		}
 		publicOrigin = origin
+		proxySecretPath = filepath.Join(absData, serverProxySecretFile)
 		companionFile = "cloudflared.yml"
 		companionBody = fmt.Sprintf(
-			"ingress:\n  - hostname: %s\n    service: http://%s\n  - service: http_status:404\n",
+			"# Fased requires X-Fased-Proxy-Secret on proxied requests (secret file: %s).\n"+
+				"# In Cloudflare Dashboard -> Rules -> Transform Rules -> Modify Request Header,\n"+
+				"# add static header: X-Fased-Proxy-Secret = %s\n"+
+				"ingress:\n  - hostname: %s\n    service: http://%s\n  - service: http_status:404\n",
+			proxySecretPath,
+			proxySecretPlaceholder,
 			strings.TrimPrefix(origin, "https://"),
 			normListen,
 		)
@@ -326,15 +362,17 @@ func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, 
 			return serverInitPlan{}, oErr
 		}
 		publicOrigin = origin
+		proxySecretPath = filepath.Join(absData, serverProxySecretFile)
 		companionFile = "Caddyfile"
 		companionBody = fmt.Sprintf(
-			"%s {\n\treverse_proxy %s\n}\n",
+			"%s {\n\treverse_proxy %s {\n\t\theader_up X-Fased-Proxy-Secret %s\n\t}\n}\n",
 			strings.TrimPrefix(origin, "https://"),
 			normListen,
+			proxySecretPlaceholder,
 		)
 		if manager == "systemd" {
 			commands = append(commands,
-				"sudo install -m 0644 Caddyfile /etc/caddy/Caddyfile",
+				"sudo install -m 0640 -o root -g caddy Caddyfile /etc/caddy/Caddyfile",
 				"sudo systemctl reload caddy",
 			)
 		} else {
@@ -359,6 +397,9 @@ func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, 
 	if publicOrigin != "" {
 		serveArgs = append(serveArgs, "--public-origin", publicOrigin)
 	}
+	if proxySecretPath != "" {
+		serveArgs = append(serveArgs, "--proxy-secret-file", proxySecretPath)
+	}
 	execArgs := append([]string{binPath}, serveArgs...)
 	serviceFile := serverServiceFileName(manager)
 	var serviceUnit string
@@ -373,16 +414,17 @@ func buildServerInitPlanForManager(transport, domain, listen, dataDir, binPath, 
 
 	commands = append(commands, fmt.Sprintf("%s pair --data-dir %s", binPath, absData))
 	return serverInitPlan{
-		ServiceManager: manager,
-		ServiceFile:    serviceFile,
-		Transport:      transport,
-		Listen:         normListen,
-		DataDir:        absData,
-		PublicOrigin:   publicOrigin,
-		ServiceUnit:    serviceUnit,
-		CompanionFile:  companionFile,
-		CompanionBody:  companionBody,
-		Commands:       commands,
+		ServiceManager:  manager,
+		ServiceFile:     serviceFile,
+		Transport:       transport,
+		Listen:          normListen,
+		DataDir:         absData,
+		PublicOrigin:    publicOrigin,
+		ServiceUnit:     serviceUnit,
+		CompanionFile:   companionFile,
+		CompanionBody:   companionBody,
+		ProxySecretFile: proxySecretPath,
+		Commands:        commands,
 	}, nil
 }
 
@@ -448,6 +490,9 @@ func buildUserServiceUnit(plan serverInitPlan, binPath, encryptedCredPath string
 	}
 	if plan.PublicOrigin != "" {
 		execArgs = append(execArgs, "--public-origin", plan.PublicOrigin)
+	}
+	if plan.ProxySecretFile != "" {
+		execArgs = append(execArgs, "--proxy-secret-file", plan.ProxySecretFile)
 	}
 	home, _ := os.UserHomeDir()
 	inHome := home != "" && (strings.HasPrefix(plan.DataDir, home+string(os.PathSeparator)) || strings.HasPrefix(binPath, home+string(os.PathSeparator)))
@@ -758,6 +803,14 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 		return err
 	}
 
+	if transportUsesReverseProxy(plan.Transport) && plan.ProxySecretFile != "" {
+		secret, sErr := ensureServerProxySecretFile(plan.ProxySecretFile, -1, -1)
+		if sErr != nil {
+			return sErr
+		}
+		plan.CompanionBody = strings.ReplaceAll(plan.CompanionBody, proxySecretPlaceholder, secret)
+	}
+
 	companionPath := ""
 	if plan.CompanionFile != "" && plan.CompanionBody != "" {
 		serverSubdir := filepath.Join(absData, "server")
@@ -773,7 +826,8 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 			case "cloudflared.yml":
 				plan.Commands[i] = strings.ReplaceAll(c, "cloudflared.yml", companionPath)
 			case "Caddyfile":
-				updated := strings.ReplaceAll(c, "install -m 0644 Caddyfile ", "install -m 0644 "+companionPath+" ")
+				updated := strings.ReplaceAll(c, "install -m 0640 -o root -g caddy Caddyfile ", "install -m 0640 -o root -g caddy "+companionPath+" ")
+				updated = strings.ReplaceAll(updated, "install -m 0644 Caddyfile ", "install -m 0644 "+companionPath+" ")
 				updated = strings.ReplaceAll(updated, "--config Caddyfile", "--config "+companionPath)
 				plan.Commands[i] = updated
 			}
@@ -781,15 +835,16 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 	}
 
 	cfg := serverConfig{
-		Version:        1,
-		ServiceManager: manager,
-		Transport:      plan.Transport,
-		Listen:         plan.Listen,
-		PublicOrigin:   plan.PublicOrigin,
-		DataDir:        absData,
-		BinaryPath:     resolvedBin,
-		UnitPath:       unitPath,
-		CompanionPath:  companionPath,
+		Version:         1,
+		ServiceManager:  manager,
+		Transport:       plan.Transport,
+		Listen:          plan.Listen,
+		PublicOrigin:    plan.PublicOrigin,
+		DataDir:         absData,
+		BinaryPath:      resolvedBin,
+		UnitPath:        unitPath,
+		CompanionPath:   companionPath,
+		ProxySecretFile: plan.ProxySecretFile,
 	}
 	if err = core.WritePrivateJSON(filepath.Join(absData, serverConfigFile), cfg); err != nil {
 		return err

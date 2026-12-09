@@ -40,14 +40,17 @@ const (
 )
 
 type hardenedUnitSpec struct {
-	Transport     string
-	Listen        string
-	AppDataDir    string
-	SignerDataDir string
-	PublicOrigin  string
-	BinaryPath    string
-	CredDir       string
+	Transport       string
+	Listen          string
+	AppDataDir      string
+	SignerDataDir   string
+	PublicOrigin    string
+	BinaryPath      string
+	CredDir         string
+	ProxySecretFile string
 }
+
+var randReadProxySecret = rand.Read
 
 var (
 	serverSystemctlSystem       = runSystemctlSystem
@@ -446,6 +449,9 @@ func buildHardenedAppUnit(spec hardenedUnitSpec) string {
 	if spec.PublicOrigin != "" {
 		execArgs = append(execArgs, "--public-origin", spec.PublicOrigin)
 	}
+	if spec.ProxySecretFile != "" {
+		execArgs = append(execArgs, "--proxy-secret-file", spec.ProxySecretFile)
+	}
 	execArgs = append(execArgs, "--require-password", "--custody-socket", hardenedAppSocket, "--custody-bootstrap-token-file", filepath.Join(spec.AppDataDir, hardenedAppBootstrapTokenFile))
 	credPath := filepath.Join(spec.CredDir, providersecrets.CredentialName)
 	return fmt.Sprintf(`[Unit]
@@ -656,13 +662,14 @@ func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDa
 		binPath = hardenedDefaultBinary
 	}
 	spec := hardenedUnitSpec{
-		Transport:     basePlan.Transport,
-		Listen:        basePlan.Listen,
-		AppDataDir:    basePlan.DataDir,
-		SignerDataDir: absSigner,
-		PublicOrigin:  basePlan.PublicOrigin,
-		BinaryPath:    binPath,
-		CredDir:       absCred,
+		Transport:       basePlan.Transport,
+		Listen:          basePlan.Listen,
+		AppDataDir:      basePlan.DataDir,
+		SignerDataDir:   absSigner,
+		PublicOrigin:    basePlan.PublicOrigin,
+		BinaryPath:      binPath,
+		CredDir:         absCred,
+		ProxySecretFile: basePlan.ProxySecretFile,
 	}
 	basePlan.Hardened = true
 	basePlan.ServiceFile = hardenedAppUnitName
@@ -672,9 +679,19 @@ func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDa
 	basePlan.SignerServiceUnit = buildHardenedSignerUnit(spec)
 	basePlan.ServiceUnit = buildHardenedAppUnit(spec)
 	if basePlan.Transport == "domain" && basePlan.PublicOrigin != "" {
-		host := strings.TrimPrefix(basePlan.PublicOrigin, "https://")
+		companionTarget := filepath.Join(basePlan.DataDir, "server", "Caddyfile")
 		basePlan.Commands = []string{
-			fmt.Sprintf("%s {\n\treverse_proxy %s\n}", host, basePlan.Listen),
+			fmt.Sprintf("sudo install -m 0640 -o root -g caddy %s /etc/caddy/Caddyfile", companionTarget),
+			"sudo systemctl reload caddy",
+			fmt.Sprintf("sudo -u fased-app HOME=%s %s pair --data-dir %s", basePlan.DataDir, binPath, basePlan.DataDir),
+		}
+	}
+	if basePlan.Transport == "cloudflare" && basePlan.PublicOrigin != "" {
+		companionTarget := filepath.Join(basePlan.DataDir, "server", "cloudflared.yml")
+		basePlan.Commands = []string{
+			"cloudflared tunnel create fased",
+			fmt.Sprintf("cloudflared tunnel route dns fased %s", strings.TrimPrefix(basePlan.PublicOrigin, "https://")),
+			fmt.Sprintf("cloudflared tunnel --config %s run fased", companionTarget),
 			fmt.Sprintf("sudo -u fased-app HOME=%s %s pair --data-dir %s", basePlan.DataDir, binPath, basePlan.DataDir),
 		}
 	}
@@ -823,13 +840,14 @@ func installHardenedServer(
 	legacyCfgPath := filepath.Join(absData, serverConfigFile)
 
 	unitSpec := hardenedUnitSpec{
-		Transport:     plan.Transport,
-		Listen:        plan.Listen,
-		AppDataDir:    absData,
-		SignerDataDir: absSignerData,
-		PublicOrigin:  plan.PublicOrigin,
-		BinaryPath:    resolvedBin,
-		CredDir:       absCredDir,
+		Transport:       plan.Transport,
+		Listen:          plan.Listen,
+		AppDataDir:      absData,
+		SignerDataDir:   absSignerData,
+		PublicOrigin:    plan.PublicOrigin,
+		BinaryPath:      resolvedBin,
+		CredDir:         absCredDir,
+		ProxySecretFile: plan.ProxySecretFile,
 	}
 
 	prevSignerUnit, hadSignerUnit, err := readFileIfExists(signerUnitPath)
@@ -940,6 +958,19 @@ func installHardenedServer(
 	if err = ensureHardenedPrivateDir(absData); err != nil {
 		return rollbackUpgrade(err)
 	}
+	if transportUsesReverseProxy(plan.Transport) && plan.ProxySecretFile != "" {
+		appUID, appGID := -1, -1
+		if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+			if u, g, lErr := lookupLinuxUserGroup("fased-app"); lErr == nil {
+				appUID, appGID = u, g
+			}
+		}
+		secret, sErr := ensureServerProxySecretFile(plan.ProxySecretFile, appUID, appGID)
+		if sErr != nil {
+			return rollbackUpgrade(sErr)
+		}
+		plan.CompanionBody = strings.ReplaceAll(plan.CompanionBody, proxySecretPlaceholder, secret)
+	}
 	if err = os.WriteFile(signerUnitPath, []byte(plan.SignerServiceUnit), 0644); err != nil {
 		return rollbackUpgrade(err)
 	}
@@ -969,20 +1000,21 @@ func installHardenedServer(
 	}
 
 	cfg := serverConfig{
-		Version:        1,
-		Hardened:       true,
-		ServiceManager: manager,
-		Transport:      plan.Transport,
-		Listen:         plan.Listen,
-		PublicOrigin:   plan.PublicOrigin,
-		DataDir:        absData,
-		SignerDataDir:  absSignerData,
-		BinaryPath:     resolvedBin,
-		UnitPath:       appUnitPath,
-		SignerUnitPath: signerUnitPath,
-		SocketPath:     hardenedAppSocket,
-		CredDir:        absCredDir,
-		CompanionPath:  companionPath,
+		Version:         1,
+		Hardened:        true,
+		ServiceManager:  manager,
+		Transport:       plan.Transport,
+		Listen:          plan.Listen,
+		PublicOrigin:    plan.PublicOrigin,
+		DataDir:         absData,
+		SignerDataDir:   absSignerData,
+		BinaryPath:      resolvedBin,
+		UnitPath:        appUnitPath,
+		SignerUnitPath:  signerUnitPath,
+		SocketPath:      hardenedAppSocket,
+		CredDir:         absCredDir,
+		CompanionPath:   companionPath,
+		ProxySecretFile: plan.ProxySecretFile,
 	}
 	if cfgPath != legacyCfgPath {
 		if err = os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
@@ -1072,6 +1104,9 @@ func installHardenedServer(
 		if cfg.CompanionPath != "" {
 			payload["companionPath"] = cfg.CompanionPath
 		}
+		if cfg.ProxySecretFile != "" {
+			payload["proxySecretFile"] = cfg.ProxySecretFile
+		}
 		return json.NewEncoder(out).Encode(payload)
 	}
 
@@ -1139,6 +1174,43 @@ func uninstallHardenedServer(ctx context.Context, cfg *serverConfig, absData, ab
 		}
 		if cfg != nil && cfg.BinaryPath != "" {
 			cleanupPurgedServerArtifacts(cfg.BinaryPath)
+		}
+		if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+			if tsBin, tsErr := exec.LookPath("tailscale"); tsErr == nil {
+				_ = exec.CommandContext(ctx, tsBin, "serve", "--https=443", "off").Run()
+			}
+			_ = resetHardenedFirewallAndSSH(ctx)
+			for _, etcFile := range []string{
+				filepath.Join(hardenedServerConfigDir, serverConfigFile),
+				filepath.Join(hardenedServerConfigDir, "app.env"),
+				filepath.Join(hardenedServerConfigDir, serverProxySecretFile),
+				hardenedFasedNftablesPath,
+				hardenedNftablesBackupPath,
+			} {
+				_ = os.Remove(etcFile)
+			}
+			_ = os.Remove(hardenedServerConfigDir)
+			_ = os.Remove(hardenedInstallLogPath)
+			binPath := hardenedDefaultBinary
+			if cfg != nil && strings.TrimSpace(cfg.BinaryPath) != "" {
+				binPath = cfg.BinaryPath
+			}
+			cleanBin := filepath.Clean(binPath)
+			if cleanBin == hardenedDefaultBinary || strings.HasPrefix(cleanBin, "/usr/local/bin/") {
+				fasedLink := filepath.Join(filepath.Dir(cleanBin), "fased")
+				if fi, lErr := os.Lstat(fasedLink); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+					if target, rErr := os.Readlink(fasedLink); rErr == nil {
+						if !filepath.IsAbs(target) {
+							target = filepath.Join(filepath.Dir(fasedLink), target)
+						}
+						if filepath.Clean(target) == cleanBin {
+							_ = os.Remove(fasedLink)
+						}
+					}
+				}
+				_ = os.Remove(cleanBin)
+			}
+			_ = serverSystemctlSystem(ctx, "daemon-reload")
 		}
 		purged = true
 	}

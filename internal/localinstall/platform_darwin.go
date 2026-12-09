@@ -74,7 +74,14 @@ func definition(p Paths, o Options) ([]byte, error) {
 	x += "</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>3</integer><key>Umask</key><integer>63</integer><key>ProcessType</key><string>Background</string><key>StandardOutPath</key><string>" + logPath + "</string><key>StandardErrorPath</key><string>" + logPath + "</string></dict></plist>"
 	return []byte(x), nil
 }
-func domain() string { return "gui/" + strconv.Itoa(os.Getuid()) }
+func domain(ctx context.Context) string {
+	uid := strconv.Itoa(os.Getuid())
+	gui := "gui/" + uid
+	if _, err := launch(ctx, "print", gui); err == nil {
+		return gui
+	}
+	return "user/" + uid
+}
 func launch(ctx context.Context, args ...string) (string, error) {
 	b, e := exec.CommandContext(ctx, "/bin/launchctl", args...).CombinedOutput()
 	if e != nil {
@@ -83,7 +90,7 @@ func launch(ctx context.Context, args ...string) (string, error) {
 	return string(b), nil
 }
 func loaded(ctx context.Context, m Manifest) (bool, error) {
-	b, err := launch(ctx, "print", domain()+"/"+label)
+	b, err := launch(ctx, "print", domain(ctx)+"/"+label)
 	if err != nil {
 		return false, nil
 	}
@@ -132,11 +139,11 @@ func start(ctx context.Context, m Manifest) error {
 		func(c context.Context) (bool, error) { return loaded(c, m) },
 		func(c context.Context) bool { return coreAlive(c, m.Data) },
 		func(c context.Context) error {
-			_, err := launch(c, "kickstart", "-k", domain()+"/"+label)
+			_, err := launch(c, "kickstart", "-k", domain(c)+"/"+label)
 			return err
 		},
 		func(c context.Context) error {
-			_, err := launch(c, "bootstrap", domain(), filepath.Join(m.Root, definitionName))
+			_, err := launch(c, "bootstrap", domain(c), filepath.Join(m.Root, definitionName))
 			return err
 		},
 		sleepContext,
@@ -148,7 +155,7 @@ func stop(ctx context.Context, m Manifest) error {
 		func(c context.Context) (bool, error) { return loaded(c, m) },
 		func(c context.Context) bool { return coreAlive(c, m.Data) },
 		func(c context.Context) error {
-			_, err := launch(c, "bootout", domain()+"/"+label)
+			_, err := launch(c, "bootout", domain(c)+"/"+label)
 			return err
 		},
 		sleepContext,

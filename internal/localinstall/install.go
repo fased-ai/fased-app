@@ -635,11 +635,17 @@ func Uninstall(ctx context.Context, paths Paths) error {
 	if err != nil {
 		return err
 	}
-	lock, err := core.LockInstance(filepath.Join(m.Root, "install.lock"))
+	lockPath := filepath.Join(m.Root, "install.lock")
+	lock, err := core.LockInstance(lockPath)
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	lockClosed := false
+	defer func() {
+		if !lockClosed {
+			_ = lock.Close()
+		}
+	}()
 	if m.Phase != "removing" {
 		if err = verify(m); err != nil {
 			return err
@@ -675,7 +681,14 @@ func Uninstall(ctx context.Context, paths Paths) error {
 			return err
 		}
 	}
-	return os.Remove(filepath.Join(m.Root, "install.json"))
+	if err = os.Remove(filepath.Join(m.Root, "install.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	_ = lock.Close()
+	lockClosed = true
+	_ = os.Remove(lockPath)
+	_ = os.Remove(m.Root)
+	return nil
 }
 
 func removeInstalledFile(path string) error {

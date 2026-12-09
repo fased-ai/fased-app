@@ -67,7 +67,6 @@ if [[ $purge == 1 ]]; then
 fi
 if [[ $action == uninstall ]]; then
   [[ $profile == server || $profile == local ]] || die '--uninstall requires --local or --server.'
-  [[ $purge == 0 || $profile == server ]] || die '--purge is only supported with --server --uninstall.'
 fi
 if [[ $no_autostart == 1 ]]; then
   [[ $action == install && $profile != server && $profile != connect ]] || die '--no-autostart is only supported with --local install.'
@@ -150,6 +149,11 @@ fi
 
 if [[ $action != install ]]; then
   installed_bin=''
+  if [[ $profile == server && $hardened == 0 && $os_name == linux ]]; then
+    if [[ -x /usr/local/bin/fased-app && ( -f /etc/fased/server-config.json || -f /etc/systemd/system/fased-app.service ) ]]; then
+      hardened=1
+    fi
+  fi
   if [[ $profile == server && $hardened == 1 ]]; then
     installed_bin='/usr/local/bin/fased-app'
     [[ -x $installed_bin ]] || die 'No installed hardened Fased server binary was found.'
@@ -175,10 +179,15 @@ if [[ $action != install ]]; then
       installed_bin="$app_root/fased-app"
     elif [[ -z $profile && $action == status && -x "$server_root/fased-app" ]]; then
       exec "$server_root/fased-app" server status
+    elif [[ -z $profile && $action == status && $os_name == linux && -x /usr/local/bin/fased-app && ( -f /etc/fased/server-config.json || -f /etc/systemd/system/fased-app.service ) ]]; then
+      if [[ $(id -u) != 0 ]]; then exec sudo /usr/local/bin/fased-app server status --hardened; fi
+      exec /usr/local/bin/fased-app server status --hardened
     fi
     [[ -n $installed_bin ]] || die 'No installed Fased Local binary was found.'
     case "$action" in
-      uninstall) exec "$installed_bin" uninstall ;;
+      uninstall)
+        if [[ $purge == 1 ]]; then exec "$installed_bin" uninstall --purge; fi
+        exec "$installed_bin" uninstall ;;
       open) exec "$installed_bin" open ;;
       start|stop|status) exec "$installed_bin" service "$action" ;;
     esac
@@ -364,8 +373,14 @@ case "$profile" in
       fi
       printf '\n%s\n' "$(wiz_paint '\033[38;2;229;71;106m\033[1m' '╭─ FASED IS READY ─────────────────────────────────────────────╮')" >&2
       printf '  %s\n' "$(wiz_paint '\033[97m\033[1m' "URL:  http://$listen")" >&2
+      if [[ $os_name == darwin && $opened_browser == 0 ]]; then
+        printf '  %s\n' "$(wiz_paint '\033[2m' "Tip:  Run 'fased open' to launch an authenticated local browser session.")" >&2
+      fi
+      if [[ ":${PATH:-}:" != *":$bin_dir:"* ]]; then
+        printf '  %s\n' "$(wiz_paint '\033[33m' "PATH: Add $bin_dir to your PATH to run 'fased' directly.")" >&2
+      fi
       printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'WHAT HAPPENS NEXT:')" >&2
-      printf '  1. Create your Owner Password (6+ chars) & optional Passkey\n' >&2
+      printf '  1. Create your Owner Password (8+ chars) & optional Passkey\n' >&2
       printf '  2. Add a wallet & Solana RPC in Wallets, or explore Trade & News\n' >&2
       printf '  3. Signed automatic updates are ON (Settings -> Updates)\n' >&2
       printf '\n  %s\n' "$(wiz_paint '\033[97m\033[1m' 'HELPER COMMANDS:')" >&2
@@ -373,7 +388,7 @@ case "$profile" in
       printf '  • Service status:   fased status\n' >&2
       printf '  • Full diagnostics: fased doctor\n' >&2
       printf '  • Manual update:    fased update self\n' >&2
-      printf '  • Uninstall cleanly: fased uninstall\n' >&2
+      printf '  • Uninstall cleanly: fased uninstall (--purge deletes state)\n' >&2
       printf '%s\n\n' "$(wiz_paint '\033[38;2;229;71;106m' '╰──────────────────────────────────────────────────────────────╯')" >&2
     fi
     ;;
