@@ -334,6 +334,15 @@ func (s *Server) startAgentTasks() {
 						mdCh = nil
 						continue
 					}
+					if ev.Type == "candle" || ev.Type == "trade" {
+						if tickPx, tickTs := extractMarketEventTick(ev); tickPx > 0 {
+							if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
+								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
+								_, _ = ts.ProcessTick(tickCtx, ev.Venue, ev.Symbol, tickPx, tickTs)
+								stopTick()
+							}
+						}
+					}
 					if ev.Type == "candle" || ev.Type == "drawing" {
 						scheduleDebounce(&mdDebounce, &mdDebCh)
 					}
@@ -475,52 +484,6 @@ func (s *Server) startAgentTasks() {
 					return
 				case <-ticker.C:
 					runSync()
-				}
-			}
-		}()
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer recoverBackgroundPanic("desk-mark-positions")
-			deskDB := filepath.Join(s.Store.dir, "desk", "desk.sqlite")
-			hasDesk := func() bool {
-				s.Store.deskMu.Lock()
-				initialized := s.Store.deskSvc != nil
-				s.Store.deskMu.Unlock()
-				if initialized {
-					return true
-				}
-				_, statErr := os.Stat(deskDB)
-				return statErr == nil
-			}
-			for !hasDesk() {
-				notifyCh := s.Store.busNotifyChannel()
-				if hasDesk() {
-					break
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-notifyCh:
-				}
-			}
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					svc, err := s.Store.deskService()
-					if err != nil {
-						continue
-					}
-					markCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-					if _, mErr := svc.MarkPositions(markCtx); mErr != nil && !errors.Is(mErr, context.Canceled) {
-						coreLogger.Warn("desk mark positions held", "err", sanitizeDiagValue(mErr.Error(), 200))
-					}
-					stop()
 				}
 			}
 		}()
@@ -787,4 +750,39 @@ func (s *Server) ConfigureProxySharedSecret(secret string) {
 	if h, ok := s.HTTP.Handler.(*HTTPHandler); ok {
 		h.SetProxySharedSecret(secret)
 	}
+}
+
+func extractMarketEventTick(ev marketdata.Event) (float64, int64) {
+	ts := ev.Timestamp
+	var px float64
+	switch v := ev.Payload.(type) {
+	case marketdata.Candle:
+		px = v.Close
+		if v.Time > 0 {
+			ts = v.Time
+		}
+	case *marketdata.Candle:
+		if v != nil {
+			px = v.Close
+			if v.Time > 0 {
+				ts = v.Time
+			}
+		}
+	case marketdata.TradeTick:
+		px = v.Price
+		if v.Time > 0 {
+			ts = v.Time
+		}
+	case *marketdata.TradeTick:
+		if v != nil {
+			px = v.Price
+			if v.Time > 0 {
+				ts = v.Time
+			}
+		}
+	}
+	if ts > 1_000_000_000_000 {
+		ts /= 1000
+	}
+	return px, ts
 }

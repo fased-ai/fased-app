@@ -56,10 +56,10 @@ import {
 import {
   evaluateLabIndicator,
   type LabScript,
-  type PaperPosition,
   type ScriptPlotSeries,
   type ScriptSignalMarker,
 } from "../../quantlab-desk";
+import type { TradePaperPosition } from "../../trade-engine";
 import { isIndicatorScript } from "../../hub-library";
 import type { UniversalTask } from "../../tasks";
 import { buildChartTaskOverlays } from "./task-chart-overlays";
@@ -197,7 +197,7 @@ export function ChartTile({
   crosshairBus,
   syncCrosshair = true,
   labScripts = [],
-  deskPositions = [],
+  paperPositions = [],
   tradePlans = [],
   venuePositions = [],
   venueOrders = [],
@@ -224,7 +224,7 @@ export function ChartTile({
   accountEquityUsd = 10000,
   onCloseVenuePosition,
   onReverseVenuePosition,
-  onCloseDeskPosition,
+  onClosePaperPosition,
   onClearOverlays,
   onOpenIndicators,
   onOpenCopilotChat,
@@ -251,7 +251,7 @@ export function ChartTile({
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
   labScripts?: LabScript[];
-  deskPositions?: PaperPosition[];
+  paperPositions?: TradePaperPosition[];
   tradePlans?: TradeOrderPlan[];
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
@@ -284,7 +284,7 @@ export function ChartTile({
   accountEquityUsd?: number;
   onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
-  onCloseDeskPosition?: (id: string) => void;
+  onClosePaperPosition?: (id: string) => void;
   onClearOverlays?: () => void;
   onOpenIndicators?: () => void;
   onOpenCopilotChat?: (title: string, prompt: string) => void;
@@ -712,17 +712,18 @@ export function ChartTile({
     );
   }, [tile.coinId, tile.symbol, tile.venue, venuePositions]);
 
-  const tileDeskPos = useMemo(() => {
+  const tilePaperPos = useMemo(() => {
     if (tileLivePos) return null;
     return (
-      deskPositions.find(
+      paperPositions.find(
         (p) =>
-          p.status === "OPEN" &&
+          p.status === "open" &&
+          p.quantity > 0 &&
           p.venue.trim().toLowerCase() === tile.venue.trim().toLowerCase() &&
           matchInstrumentSymbol(tile.venue, tile.symbol, p.symbol, tile.coinId),
       ) ?? null
     );
-  }, [deskPositions, tile.coinId, tile.symbol, tile.venue, tileLivePos]);
+  }, [paperPositions, tile.coinId, tile.symbol, tile.venue, tileLivePos]);
 
   const formatTileAxisVal = (val: number) =>
     priceMode === "mcap" ? formatCompactMarketCap(val) : formatMarketPrice(val);
@@ -2659,7 +2660,7 @@ export function ChartTile({
         </div>
       )}
 
-      {!isFootprint && (tileLivePos || tileDeskPos) && (
+      {!isFootprint && (tileLivePos || tilePaperPos) && (
         <div
           className="trade-pos-strip"
           data-testid={`chart-pos-strip-${tile.id}`}
@@ -2754,25 +2755,26 @@ export function ChartTile({
                 )}
               </div>
             </>
-          ) : tileDeskPos ? (
+          ) : tilePaperPos ? (
             <>
               <span
                 className={`trade-source-pill ${
-                  tileDeskPos.side === "buy" || tileDeskPos.side === "long"
-                    ? "is-ok"
-                    : "is-danger"
+                  tilePaperPos.side === "buy" ? "is-ok" : "is-danger"
                 }`}
               >
-                {tileDeskPos.side.toUpperCase()} {tileDeskPos.quantity}
+                {tilePaperPos.side.toUpperCase()} {tilePaperPos.quantity}
+                {tilePaperPos.leverage > 1
+                  ? ` · ${tilePaperPos.leverage}x`
+                  : ""}
               </span>
               <span className="mono subtle">
-                {t("Entry")} {formatMarketPrice(tileDeskPos.entryPrice)}
+                {t("Entry")} {formatMarketPrice(tilePaperPos.entryPrice)}
               </span>
               <strong
-                className={`mono ${tileDeskPos.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                className={`mono ${tilePaperPos.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
               >
-                {tileDeskPos.unrealizedPnlUsd >= 0 ? "+" : "-"}$
-                {Math.abs(tileDeskPos.unrealizedPnlUsd).toFixed(2)}
+                {tilePaperPos.unrealizedPnlUsd >= 0 ? "+" : "-"}$
+                {Math.abs(tilePaperPos.unrealizedPnlUsd).toFixed(2)}
               </strong>
               <div className="trade-pos-strip-actions">
                 {onQuickSide && (
@@ -2803,11 +2805,11 @@ export function ChartTile({
                     </button>
                   </>
                 )}
-                {onCloseDeskPosition && (
+                {onClosePaperPosition && (
                   <button
                     type="button"
                     className="trade-danger-btn"
-                    onClick={() => onCloseDeskPosition(tileDeskPos.id)}
+                    onClick={() => onClosePaperPosition(tilePaperPos.id)}
                   >
                     {t("Close")}
                   </button>
@@ -3273,8 +3275,8 @@ export function ChartTile({
               livePositionSummary={
                 tileLivePos
                   ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
-                  : tileDeskPos
-                    ? `${tileDeskPos.side.toUpperCase()} ${tileDeskPos.quantity} @ ${tileDeskPos.entryPrice}`
+                  : tilePaperPos
+                    ? `${tilePaperPos.side.toUpperCase()} ${tilePaperPos.quantity} @ ${tilePaperPos.entryPrice}`
                     : undefined
               }
               onClose={() => setCopilotOpen(false)}
@@ -3474,7 +3476,7 @@ export function ChartTile({
               scriptSignals={displayScript.signals}
               comparePoints={alignedCompare?.points}
               compareLabel={tile.compareOverlay?.label}
-              deskPositions={deskPositions}
+              paperPositions={paperPositions}
               tradePlans={tradePlans}
               venuePositions={venuePositions}
               venueOrders={venueOrders}

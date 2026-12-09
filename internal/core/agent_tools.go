@@ -14,7 +14,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/fasedscript"
-	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -628,18 +627,6 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
-				Name:        "get_desk_state",
-				Tier:        toolTierRead,
-				Description: "Inspect Multi-Seat Trading Desk control state, kill switches, hard risk limits, seat policies, isolated paper account equity, open paper positions, pending PM tickets, cooldown bench, and decay report.",
-				Parameters: map[string]any{
-					"type":       "object",
-					"properties": map[string]any{},
-				},
-			},
-			execute: toolGetDeskState,
-		},
-		{
-			spec: AgentToolSpec{
 				Name:        "list_desk_journal",
 				Tier:        toolTierRead,
 				Description: "Read Multi-Seat Trading Desk Trade Journal entries with optional symbol, outcome, and limit filters.",
@@ -860,26 +847,6 @@ func agentV2ToolRegistry() []agentToolEntry {
 			},
 			preview: previewDraftEventTrigger,
 			execute: executeDraftEventTrigger,
-		},
-		{
-			spec: AgentToolSpec{
-				Name:        "run_desk_cycle",
-				Tier:        toolTierAction,
-				Description: "Run one 8-Seat Trading Desk evaluation cycle strictly in Paper or Shadow mode. Requires owner approval.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"venue":    map[string]any{"type": "string", "description": "Venue slug (default hyperliquid)."},
-						"symbol":   map[string]any{"type": "string", "description": "Ticker symbol (default BTC)."},
-						"interval": map[string]any{"type": "string", "description": "Candle interval (default 1h)."},
-						"scriptId": map[string]any{"type": "string", "description": "FasedScript ID (default ema-rsi-trend)."},
-						"mode":     map[string]any{"type": "string", "description": "Desk mode: shadow or paper only."},
-						"limit":    map[string]any{"type": "integer", "description": "Candle lookback count (30-1000, default 120)."},
-					},
-				},
-			},
-			preview: previewRunDeskCycle,
-			execute: executeRunDeskCycle,
 		},
 		{
 			spec: AgentToolSpec{
@@ -2079,130 +2046,6 @@ func executeDraftEventTrigger(ctx context.Context, s *Store, _ string, rawArgs j
 		"action":        saved.Action.Type,
 		"liveExecution": false,
 	}, nil
-}
-
-type runDeskCycleArgs struct {
-	Venue    string `json:"venue"`
-	Symbol   string `json:"symbol"`
-	Interval string `json:"interval"`
-	ScriptID string `json:"scriptId"`
-	Mode     string `json:"mode"`
-	Limit    int    `json:"limit"`
-}
-
-func parseRunDeskCycleArgs(raw json.RawMessage) (desk.CycleRequest, error) {
-	var a runDeskCycleArgs
-	if err := decodeToolArgs(raw, &a); err != nil {
-		return desk.CycleRequest{}, err
-	}
-	venueRaw := strings.TrimSpace(a.Venue)
-	if venueRaw == "" {
-		venueRaw = marketdata.VenueHyperliquid
-	}
-	venue, err := marketdata.NormalizeVenue(venueRaw)
-	if err != nil {
-		return desk.CycleRequest{}, err
-	}
-	symRaw := strings.TrimSpace(a.Symbol)
-	if symRaw == "" {
-		symRaw = "BTC"
-	}
-	symbol, err := marketdata.NormalizeSymbol(symRaw)
-	if err != nil {
-		return desk.CycleRequest{}, err
-	}
-	ivRaw := strings.TrimSpace(a.Interval)
-	if ivRaw == "" {
-		ivRaw = "1h"
-	}
-	interval, err := marketdata.NormalizeInterval(ivRaw)
-	if err != nil {
-		return desk.CycleRequest{}, err
-	}
-	scriptID := strings.TrimSpace(a.ScriptID)
-	if scriptID == "" {
-		scriptID = "ema-rsi-trend"
-	} else {
-		scriptID, err = quantlab.ValidateSafeID(scriptID)
-		if err != nil {
-			return desk.CycleRequest{}, err
-		}
-	}
-	mode, err := desk.NormalizeMode(a.Mode)
-	if err != nil {
-		return desk.CycleRequest{}, err
-	}
-	limit := a.Limit
-	if limit <= 0 {
-		limit = 120
-	} else if limit < 30 {
-		limit = 30
-	} else if limit > 1000 {
-		limit = 1000
-	}
-	return desk.CycleRequest{
-		Venue:    venue,
-		Symbol:   symbol,
-		Interval: interval,
-		ScriptID: scriptID,
-		Mode:     mode,
-		Limit:    limit,
-	}, nil
-}
-
-func previewRunDeskCycle(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
-	req, err := parseRunDeskCycleArgs(rawArgs)
-	if err != nil {
-		return approvalDraft{}, err
-	}
-	payload, _ := json.Marshal(req)
-	return approvalDraft{
-		Title:       fmt.Sprintf("Run %s Desk cycle: %s %s (%s)", req.Mode, req.Venue, req.Symbol, req.Interval),
-		Summary:     fmt.Sprintf("script=%s limit=%d | paper/shadow only (no live execution)", req.ScriptID, req.Limit),
-		PayloadJSON: string(payload),
-	}, nil
-}
-
-func executeRunDeskCycle(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
-	req, err := parseRunDeskCycleArgs(rawArgs)
-	if err != nil {
-		return nil, err
-	}
-	ds, err := s.deskService()
-	if err != nil {
-		return nil, err
-	}
-	res, err := ds.RunCycle(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	artifacts := make([]map[string]any, 0, len(res.Artifacts))
-	for _, art := range res.Artifacts {
-		artifacts = append(artifacts, map[string]any{
-			"seat":    art.Seat,
-			"verdict": art.Verdict,
-			"summary": art.Summary,
-		})
-	}
-	out := map[string]any{
-		"id":            res.ID,
-		"mode":          res.Mode,
-		"venue":         res.Venue,
-		"symbol":        res.Symbol,
-		"interval":      res.Interval,
-		"scriptId":      res.ScriptID,
-		"finalStatus":   res.FinalStatus,
-		"riskCheck":     res.RiskCheck,
-		"artifacts":     artifacts,
-		"liveExecution": false,
-	}
-	if res.Ticket != nil {
-		out["ticketId"] = res.Ticket.ID
-	}
-	if res.Position != nil {
-		out["positionId"] = res.Position.ID
-	}
-	return out, nil
 }
 
 func parseSaveDeskLessonArgs(raw json.RawMessage) (desk.LessonInput, error) {

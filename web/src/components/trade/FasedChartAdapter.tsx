@@ -15,13 +15,9 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { ChartEventPin } from "../../news";
-import type { TradeOrderPlan } from "../../trade-engine";
+import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
 import type { CrosshairBus } from "../../stream-store";
-import type {
-  PaperPosition,
-  ScriptPlotSeries,
-  ScriptSignalMarker,
-} from "../../quantlab-desk";
+import type { ScriptPlotSeries, ScriptSignalMarker } from "../../quantlab-desk";
 import {
   computeFibLevels,
   formatCompactMarketCap,
@@ -209,7 +205,7 @@ export function FasedChartAdapter({
   scriptSignals,
   comparePoints,
   compareLabel,
-  deskPositions,
+  paperPositions,
   tradePlans,
   venuePositions,
   venueOrders,
@@ -268,7 +264,7 @@ export function FasedChartAdapter({
   scriptSignals?: ScriptSignalMarker[];
   comparePoints?: { time: number; value: number }[];
   compareLabel?: string;
-  deskPositions?: PaperPosition[];
+  paperPositions?: TradePaperPosition[];
   tradePlans?: TradeOrderPlan[];
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
@@ -1922,9 +1918,14 @@ export function FasedChartAdapter({
       );
     }
 
-    for (const pos of deskPositions ?? []) {
-      if (pos.status !== "OPEN" || !symMatch(pos.symbol, pos.venue)) continue;
-      const isBuy = pos.side === "buy" || pos.side === "long";
+    for (const pos of paperPositions ?? []) {
+      if (
+        pos.status !== "open" ||
+        pos.quantity <= 0 ||
+        !symMatch(pos.symbol, pos.venue)
+      )
+        continue;
+      const isBuy = pos.side === "buy";
       priceLinesRef.current.push(
         cSeries.createPriceLine({
           price: pos.entryPrice,
@@ -1932,13 +1933,25 @@ export function FasedChartAdapter({
           lineWidth: 2,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
-          title: `DESK ${pos.side.toUpperCase()} (${pos.quantity})`,
+          title: `PAPER ${pos.side.toUpperCase()} (${pos.quantity})`,
         }),
       );
-      if (pos.stopPrice > 0) {
+      if (pos.liquidationPrice > 0) {
         priceLinesRef.current.push(
           cSeries.createPriceLine({
-            price: pos.stopPrice,
+            price: pos.liquidationPrice,
+            color: p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: `LIQ ${pos.symbol}`,
+          }),
+        );
+      }
+      if ((pos.stopPrice ?? 0) > 0) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: pos.stopPrice!,
             color: p.coral,
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
@@ -1947,10 +1960,10 @@ export function FasedChartAdapter({
           }),
         );
       }
-      if (pos.targetPrice > 0) {
+      if ((pos.targetPrice ?? 0) > 0) {
         priceLinesRef.current.push(
           cSeries.createPriceLine({
-            price: pos.targetPrice,
+            price: pos.targetPrice!,
             color: p.cyan,
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
@@ -2242,7 +2255,7 @@ export function FasedChartAdapter({
     calendarEvents,
     candles,
     coinId,
-    deskPositions,
+    paperPositions,
     drawings,
     estimatedLiqMap,
     paperOrders,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -94,6 +96,70 @@ func (s *Store) tradeService() (*trade.Service, error) {
 				Untrusted:   false,
 			})
 		},
+		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) {
+			ds, dErr := s.deskService()
+			if dErr != nil || ds == nil {
+				return
+			}
+			qty := pos.Quantity
+			if qty <= 0 {
+				qty = 0
+			}
+			riskUSD := math.Max(1.0, pos.EntryPrice*qty*0.02)
+			if pos.StopPrice > 0 && pos.EntryPrice > 0 && qty > 0 {
+				riskUSD = math.Max(1.0, math.Abs(pos.EntryPrice-pos.StopPrice)*qty)
+			}
+			netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
+			pnlR := 0.0
+			if riskUSD > 0 {
+				pnlR = netPnL / riskUSD
+			}
+			outcome := desk.OutcomeClosedFlat
+			if netPnL > 0.0001 {
+				outcome = desk.OutcomeClosedWin
+			} else if netPnL < -0.0001 {
+				outcome = desk.OutcomeClosedLoss
+			}
+			createdMs := pos.OpenedAt
+			if createdMs > 0 && createdMs < 1_000_000_000_000 {
+				createdMs *= 1000
+			}
+			updatedMs := pos.ClosedAt
+			if updatedMs <= 0 {
+				updatedMs = pos.UpdatedAt
+			}
+			if updatedMs > 0 && updatedMs < 1_000_000_000_000 {
+				updatedMs *= 1000
+			}
+			_, _ = ds.UpsertExternalJournalEntry(ctx, desk.JournalEntry{
+				ID:           "paper_" + pos.ID,
+				CycleID:      "paper_engine",
+				TicketID:     pos.ID,
+				Seat:         desk.SeatID("paper"),
+				Source:       "paper",
+				Venue:        pos.Venue,
+				Symbol:       strings.ToUpper(pos.Symbol),
+				ScriptID:     "paper",
+				Side:         strings.ToUpper(pos.Side),
+				Mode:         "paper",
+				Outcome:      outcome,
+				Score:        8.0,
+				EntryPrice:   pos.EntryPrice,
+				StopPrice:    pos.StopPrice,
+				TargetPrice:  pos.TargetPrice,
+				ExitPrice:    exitPrice,
+				Quantity:     qty,
+				RiskUSD:      riskUSD,
+				FeeUSD:       pos.FeesUSD,
+				PnLUSD:       netPnL,
+				PnLR:         pnlR,
+				ExpectedAvgR: pnlR,
+				SetupTag:     "paper",
+				Reason:       nonEmpty(reason, "Paper position closed"),
+				CreatedAt:    createdMs,
+				UpdatedAt:    updatedMs,
+			})
+		},
 	})
 	if err != nil {
 		s.tradeMu.Unlock()
@@ -159,11 +225,6 @@ func (s *Store) isExternalKillActiveForTrade(ctx context.Context) bool {
 	}
 	if autoSvc := s.loadedOrExistingAutomationService(); autoSvc != nil {
 		if st, err := autoSvc.GetState(ctx); err == nil && st.KillSwitchActive {
-			return true
-		}
-	}
-	if ds := s.loadedOrExistingDeskService(); ds != nil {
-		if ds.IsKillSwitchActive(ctx) {
 			return true
 		}
 	}
@@ -254,7 +315,6 @@ func (s *Store) syncGlobalKill(ctx context.Context, active bool, reason, actor s
 	}
 	if active {
 		_ = s.syncCustodyGlobalFreeze(ctx, true, reason, actor)
-		s.syncDeskKill(ctx, reason, actor)
 		s.syncTasksKill(ctx, true, reason, actor)
 		if autoSvc, aErr := s.automationService(); aErr == nil {
 			_, _ = autoSvc.SetState(ctx, automation.StateActionKill, reason, actor)
@@ -267,9 +327,6 @@ func (s *Store) syncGlobalKill(ctx context.Context, active bool, reason, actor s
 	s.syncTasksKill(ctx, false, reason, actor)
 	if autoSvc := s.loadedOrExistingAutomationService(); autoSvc != nil {
 		_, _ = autoSvc.SetState(ctx, automation.StateActionUnkill, reason, actor)
-	}
-	if ds := s.loadedOrExistingDeskService(); ds != nil {
-		_, _ = ds.SetControl(ctx, "unkill", "CONFIRM", reason, actor)
 	}
 	return ts.SetKillSwitch(ctx, false, reason, actor)
 }
@@ -552,6 +609,108 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 	case rel == "jupiter/quote":
 		h.handleJupiterQuoteAPI(w, r, token, "")
 
+	case rel == "paper/account":
+		if r.Method != http.MethodPut {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var upd trade.PaperAccountUpdate
+		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &upd) {
+			return
+		}
+		acc, err := svc.UpdatePaperAccount(ctx, upd)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, acc)
+
+	case rel == "paper/reset":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			InitialCapitalUSD float64 `json:"initialCapitalUsd"`
+		}
+		if r.ContentLength > 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+		}
+		acc, err := svc.ResetPaperAccount(ctx, in.InitialCapitalUSD)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, acc)
+
+	case rel == "paper/mark":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		updated, err := svc.MarkPaperPositions(ctx)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		snap, sErr := svc.GetSnapshot(ctx)
+		if sErr != nil {
+			writeJSON(w, 200, map[string]any{"marked": updated})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"marked": updated, "paperAccount": snap.PaperAccount, "paperPositions": snap.PaperPositions})
+
+	case strings.HasPrefix(rel, "paper/positions/") && strings.HasSuffix(rel, "/close"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "paper/positions/"), "/close")
+		var in struct {
+			Quantity float64 `json:"quantity"`
+		}
+		if r.ContentLength > 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+		}
+		pos, err := svc.ClosePaperPosition(ctx, id, in.Quantity)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, pos)
+
+	case strings.HasPrefix(rel, "paper/positions/") && strings.HasSuffix(rel, "/reverse"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "paper/positions/"), "/reverse")
+		pos, err := svc.ReversePaperPosition(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, pos)
+
 	case rel == "solana/triggers" || strings.HasPrefix(rel, "solana/triggers/"):
 		h.handleSolanaTriggersAPI(w, r, token, rel, svc)
 
@@ -717,16 +876,9 @@ func toolGetKillSwitchStatus(ctx context.Context, s *Store, _ string, rawArgs js
 			autoKill = st.KillSwitchActive
 		}
 	}
-	var deskKill bool
-	if ds := s.loadedOrExistingDeskService(); ds != nil {
-		if snap, err := ds.GetSnapshot(ctx); err == nil {
-			deskKill = snap.Control.KillSwitchActive
-		}
-	}
 	return map[string]any{
 		"globalKillActive":     globalActive,
 		"automationKillActive": autoKill,
-		"deskKillActive":       deskKill,
 		"tradeKill":            tradeKill,
 	}, nil
 }

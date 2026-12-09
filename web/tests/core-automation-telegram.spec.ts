@@ -115,7 +115,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
   await dlg
     .getByLabel("Trigger kind", { exact: true })
     .selectOption("fasedscript");
-  await dlg.getByLabel("Action", { exact: true }).selectOption("desk_cycle");
+  await dlg.getByLabel("Action", { exact: true }).selectOption("paper_alert");
   await dlg.getByLabel("Interval", { exact: true }).selectOption("1h");
   await dlg.getByRole("button", { name: "Save trigger", exact: true }).click();
   await expect(dlg).toHaveCount(0);

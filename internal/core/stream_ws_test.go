@@ -21,7 +21,7 @@ func httpToWSURL(raw string) string {
 }
 
 func TestStreamWSTicketSecurityTopicsAndShutdown(t *testing.T) {
-	t.Parallel()
+	// Do not run in parallel: asserts a strict < 2s wall-clock Server.Close SLA.
 	dir := fixtureDir(t)
 	server, err := StartAgentFixture(t.Context(), dir, "127.0.0.1:0", "", nil)
 	if err != nil {
@@ -66,8 +66,11 @@ func TestStreamWSTicketSecurityTopicsAndShutdown(t *testing.T) {
 	}
 	ticketResp.Body.Close()
 
-	// 2. Reject cross-origin WS upgrade cleanly with 403.
+	// 2. Reject cross-origin WS upgrade cleanly with 403 (disable keep-alives so no idle HTTP socket lingers into Shutdown).
+	noKeepAliveClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	defer noKeepAliveClient.CloseIdleConnections()
 	if _, resp, dialErr := websocket.Dial(t.Context(), httpToWSURL(server.URL)+"/api/v1/stream", &websocket.DialOptions{
+		HTTPClient:   noKeepAliveClient,
 		Subprotocols: []string{"fased.stream.v1", "fased.ticket." + ticketPayload.Ticket},
 		HTTPHeader:   http.Header{"Origin": []string{"https://evil.example"}},
 	}); dialErr == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
@@ -76,6 +79,7 @@ func TestStreamWSTicketSecurityTopicsAndShutdown(t *testing.T) {
 
 	// 3. Reject missing Origin without Bearer header.
 	if _, resp, dialErr := websocket.Dial(t.Context(), httpToWSURL(server.URL)+"/api/v1/stream", &websocket.DialOptions{
+		HTTPClient:   noKeepAliveClient,
 		Subprotocols: []string{"fased.stream.v1", "fased.ticket." + ticketPayload.Ticket},
 	}); dialErr == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 missing-Origin without Bearer WS rejection, got resp=%v err=%v", resp, dialErr)
@@ -83,6 +87,7 @@ func TestStreamWSTicketSecurityTopicsAndShutdown(t *testing.T) {
 
 	// 4. Reject unauthenticated WS upgrade cleanly with 401.
 	if _, resp, dialErr := websocket.Dial(t.Context(), httpToWSURL(server.URL)+"/api/v1/stream", &websocket.DialOptions{
+		HTTPClient:   noKeepAliveClient,
 		Subprotocols: []string{"fased.stream.v1"},
 		HTTPHeader:   http.Header{"Origin": []string{server.URL}},
 	}); dialErr == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
@@ -103,6 +108,7 @@ func TestStreamWSTicketSecurityTopicsAndShutdown(t *testing.T) {
 
 	// Ticket must be strictly single-use (replay must fail 401).
 	if _, replayResp, replayErr := websocket.Dial(t.Context(), httpToWSURL(server.URL)+"/api/v1/stream", &websocket.DialOptions{
+		HTTPClient:   noKeepAliveClient,
 		Subprotocols: []string{"fased.stream.v1", "fased.ticket." + ticketPayload.Ticket},
 		HTTPHeader:   http.Header{"Origin": []string{server.URL}},
 	}); replayErr == nil || replayResp == nil || replayResp.StatusCode != http.StatusUnauthorized {
@@ -202,6 +208,7 @@ func TestStreamWSTicketSecurityTopicsAndShutdown(t *testing.T) {
 	}
 
 	// Verify Server.Close terminates cleanly even while WS connection remains open!
+	http.DefaultClient.CloseIdleConnections()
 	closeStart := time.Now()
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer closeCancel()

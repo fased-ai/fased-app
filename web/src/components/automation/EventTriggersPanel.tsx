@@ -118,7 +118,6 @@ export function EventTriggersPanel({
   const [drawings, setDrawings] = useState<ChartDrawing[]>([]);
   const [labScripts, setLabScripts] = useState<LabScript[]>([]);
   const [actionType, setActionType] = useState<TriggerActionType>("notify");
-  const [deskMode, setDeskMode] = useState<"shadow" | "paper">("paper");
   const [severity, setSeverity] = useState<NotificationSeverity>("warn");
   const [cooldown, setCooldown] = useState("300");
   const [sendTelegram, setSendTelegram] = useState(true);
@@ -143,7 +142,6 @@ export function EventTriggersPanel({
     setScriptId("ema-rsi-trend");
     setDrawingId("");
     setActionType("notify");
-    setDeskMode("paper");
     setSeverity("warn");
     setCooldown("300");
     setSendTelegram(true);
@@ -195,7 +193,6 @@ export function EventTriggersPanel({
       );
       setDrawingId(tr.condition.drawingId || "");
       setActionType(tr.action.type || "notify");
-      setDeskMode(tr.action.deskMode || "paper");
       setSeverity(tr.action.severity || "warn");
       setCooldown(String(tr.cooldownSeconds || 300));
       setSendTelegram(Boolean(tr.action.sendTelegram));
@@ -391,11 +388,6 @@ export function EventTriggersPanel({
         condition,
         action: {
           type: actionType,
-          deskMode: actionType === "desk_cycle" ? deskMode : undefined,
-          scriptId:
-            actionType === "desk_cycle"
-              ? scriptId.trim() || "ema-rsi-trend"
-              : undefined,
           severity,
           sendTelegram,
           sendWebhook,
@@ -787,8 +779,6 @@ export function EventTriggersPanel({
           setKind={setKind}
           actionType={actionType}
           setActionType={setActionType}
-          deskMode={deskMode}
-          setDeskMode={setDeskMode}
           scriptId={scriptId}
           setScriptId={setScriptId}
           labScripts={labScripts}

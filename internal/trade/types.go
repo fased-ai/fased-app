@@ -39,6 +39,11 @@ const (
 	StrategyGrid        = "grid"
 	StrategyDCA         = "dca"
 	StrategyTWAP        = "twap"
+	StrategyStopMarket  = "stop_market"
+	StrategyStopLimit   = "stop_limit"
+	StrategyOCO         = "oco"
+	StrategyScaled      = "scaled"
+	StrategyTrailingPct = "trailing_pct"
 
 	SideBuy  = "buy"
 	SideSell = "sell"
@@ -71,6 +76,11 @@ var (
 		StrategyGrid:        true,
 		StrategyDCA:         true,
 		StrategyTWAP:        true,
+		StrategyStopMarket:  true,
+		StrategyStopLimit:   true,
+		StrategyOCO:         true,
+		StrategyScaled:      true,
+		StrategyTrailingPct: true,
 	}
 )
 
@@ -92,6 +102,7 @@ type OrderRequest struct {
 	StopPrice       float64 `json:"stopPrice,omitempty"`
 	TargetPrice     float64 `json:"targetPrice,omitempty"`
 	ATRMultiplier   float64 `json:"atrMultiplier,omitempty"`
+	TrailPercent    float64 `json:"trailPercent,omitempty"`
 	GridLower       float64 `json:"gridLower,omitempty"`
 	GridUpper       float64 `json:"gridUpper,omitempty"`
 	GridLevels      int     `json:"gridLevels,omitempty"`
@@ -143,6 +154,9 @@ type OrderPlan struct {
 	StopPrice         float64   `json:"stopPrice,omitempty"`
 	TargetPrice       float64   `json:"targetPrice,omitempty"`
 	TrailingStopPrice float64   `json:"trailingStopPrice,omitempty"`
+	TrailPercent      float64   `json:"trailPercent,omitempty"`
+	TrailPeakPrice    float64   `json:"trailPeakPrice,omitempty"`
+	StopTriggered     bool      `json:"stopTriggered,omitempty"`
 	ATRMultiplier     float64   `json:"atrMultiplier,omitempty"`
 	GridLower         float64   `json:"gridLower,omitempty"`
 	GridUpper         float64   `json:"gridUpper,omitempty"`
@@ -155,6 +169,7 @@ type OrderPlan struct {
 	SlicesFilled      int       `json:"slicesFilled,omitempty"`
 	IntervalSeconds   int       `json:"intervalSeconds,omitempty"`
 	MarkPrice         float64   `json:"markPrice,omitempty"`
+	FeeUSD            float64   `json:"feeUsd,omitempty"`
 	UnrealizedPnLUSD  float64   `json:"unrealizedPnlUsd"`
 	RealizedPnLUSD    float64   `json:"realizedPnlUsd"`
 	AgentNote         string    `json:"agentNote,omitempty"`
@@ -183,15 +198,99 @@ type KillState struct {
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
+// PaperAccount stores unified multi-venue paper trading balances, margin metrics, and execution assumptions.
+type PaperAccount struct {
+	InitialCapitalUSD  float64 `json:"initialCapitalUsd"`
+	CashUSD            float64 `json:"cashUsd"`
+	EquityUSD          float64 `json:"equityUsd"`
+	UsedMarginUSD      float64 `json:"usedMarginUsd"`
+	FreeMarginUSD      float64 `json:"freeMarginUsd"`
+	UnrealizedPnLUSD   float64 `json:"unrealizedPnlUsd"`
+	RealizedPnLUSD     float64 `json:"realizedPnlUsd"`
+	TotalFeesUSD       float64 `json:"totalFeesUsd"`
+	TotalFundingUSD    float64 `json:"totalFundingUsd"`
+	MarginRatioPct     float64 `json:"marginRatioPct"`
+	OpenPositionsCount int     `json:"openPositionsCount"`
+	MakerFeeBps        float64 `json:"makerFeeBps"`
+	TakerFeeBps        float64 `json:"takerFeeBps"`
+	SlippageBps        float64 `json:"slippageBps"`
+	DefaultLeverage    uint32  `json:"defaultLeverage"`
+	DefaultMarginMode  string  `json:"defaultMarginMode"`
+	FundingRate8hBps   float64 `json:"fundingRate8hBps"`
+	LastFundingAt      int64   `json:"lastFundingAt"`
+	ResetAt            int64   `json:"resetAt"`
+	UpdatedAt          int64   `json:"updatedAt"`
+}
+
+// PaperAccountUpdate updates configurable paper account parameters via PUT /api/v1/trade/paper/account.
+type PaperAccountUpdate struct {
+	InitialCapitalUSD *float64 `json:"initialCapitalUsd,omitempty"`
+	MakerFeeBps       *float64 `json:"makerFeeBps,omitempty"`
+	TakerFeeBps       *float64 `json:"takerFeeBps,omitempty"`
+	SlippageBps       *float64 `json:"slippageBps,omitempty"`
+	DefaultLeverage   *uint32  `json:"defaultLeverage,omitempty"`
+	DefaultMarginMode *string  `json:"defaultMarginMode,omitempty"`
+	FundingRate8hBps  *float64 `json:"fundingRate8hBps,omitempty"`
+}
+
+// PaperPosition tracks a single netted open/closed/liquidated paper position in trade.sqlite.
+type PaperPosition struct {
+	ID                   string  `json:"id"`
+	Venue                string  `json:"venue"`
+	Symbol               string  `json:"symbol"`
+	Side                 string  `json:"side"`
+	Status               string  `json:"status"`
+	MarginMode           string  `json:"marginMode"`
+	Leverage             uint32  `json:"leverage"`
+	Quantity             float64 `json:"quantity"`
+	EntryPrice           float64 `json:"entryPrice"`
+	MarkPrice            float64 `json:"markPrice"`
+	IsolatedMarginUSD    float64 `json:"isolatedMarginUsd"`
+	MaintenanceMarginUSD float64 `json:"maintenanceMarginUsd"`
+	LiquidationPrice     float64 `json:"liquidationPrice"`
+	UnrealizedPnLUSD     float64 `json:"unrealizedPnlUsd"`
+	RealizedPnLUSD       float64 `json:"realizedPnlUsd"`
+	FeesUSD              float64 `json:"feesUsd"`
+	FundingUSD           float64 `json:"fundingUsd"`
+	StopPrice            float64 `json:"stopPrice,omitempty"`
+	TargetPrice          float64 `json:"targetPrice,omitempty"`
+	OpenedAt             int64   `json:"openedAt"`
+	ClosedAt             int64   `json:"closedAt,omitempty"`
+	UpdatedAt            int64   `json:"updatedAt"`
+}
+
+// PaperFill records an executed paper fill in the ledger.
+type PaperFill struct {
+	ID             string  `json:"id"`
+	PlanID         string  `json:"planId,omitempty"`
+	PositionID     string  `json:"positionId,omitempty"`
+	Venue          string  `json:"venue"`
+	Symbol         string  `json:"symbol"`
+	Side           string  `json:"side"`
+	Strategy       string  `json:"strategy"`
+	Liquidity      string  `json:"liquidity"`
+	Quantity       float64 `json:"quantity"`
+	Price          float64 `json:"price"`
+	NotionalUSD    float64 `json:"notionalUsd"`
+	FeeUSD         float64 `json:"feeUsd"`
+	RealizedPnLUSD float64 `json:"realizedPnlUsd"`
+	ReduceOnly     bool    `json:"reduceOnly,omitempty"`
+	Note           string  `json:"note,omitempty"`
+	CreatedAt      int64   `json:"createdAt"`
+}
+
 // Snapshot summarizes current trade engine controls, policy, and recent plans.
 type Snapshot struct {
-	ExecutionProfile string      `json:"executionProfile"`
-	Simulated        bool        `json:"simulated"`
-	KillSwitchActive bool        `json:"killSwitchActive"`
-	KillReason       string      `json:"killReason,omitempty"`
-	Policy           RiskPolicy  `json:"policy"`
-	ActiveCount      int         `json:"activeCount"`
-	Plans            []OrderPlan `json:"plans"`
+	ExecutionProfile string          `json:"executionProfile"`
+	Simulated        bool            `json:"simulated"`
+	KillSwitchActive bool            `json:"killSwitchActive"`
+	KillReason       string          `json:"killReason,omitempty"`
+	Policy           RiskPolicy      `json:"policy"`
+	ActiveCount      int             `json:"activeCount"`
+	Plans            []OrderPlan     `json:"plans"`
+	PaperAccount     *PaperAccount   `json:"paperAccount,omitempty"`
+	PaperPositions   []PaperPosition `json:"paperPositions,omitempty"`
+	PaperFills       []PaperFill     `json:"paperFills,omitempty"`
 }
 
 // EvaluateSummary reports outcomes of an EvaluateActive sweep.
@@ -303,8 +402,8 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		source = SourceTrade
 	}
 	tif := strings.ToLower(strings.TrimSpace(req.TimeInForce))
-	if tif != "" && tif != "gtc" && tif != "ioc" && tif != "alo" {
-		return OrderRequest{}, fmt.Errorf("unsupported timeInForce %q (want gtc, ioc, or alo)", req.TimeInForce)
+	if tif != "" && tif != "gtc" && tif != "ioc" && tif != "fok" && tif != "alo" {
+		return OrderRequest{}, fmt.Errorf("unsupported timeInForce %q (want gtc, ioc, fok, or alo)", req.TimeInForce)
 	}
 	marginMode := strings.ToLower(strings.TrimSpace(req.MarginMode))
 	if marginMode != "" && marginMode != "isolated" && marginMode != "cross" {
@@ -320,7 +419,7 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 	if req.TriggerPrice != 0 && !isFinitePositive(req.TriggerPrice) {
 		return OrderRequest{}, errors.New("triggerPrice must be positive and finite")
 	}
-	if (tpsl != "") != (req.TriggerPrice > 0) {
+	if (strategy == StrategyMarket || strategy == StrategyLimit) && (tpsl != "") != (req.TriggerPrice > 0) {
 		return OrderRequest{}, errors.New("triggerPrice and tpsl must be specified together")
 	}
 	grouping := strings.TrimSpace(req.Grouping)
@@ -353,6 +452,7 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		EntryPrice:      req.EntryPrice,
 		StopPrice:       req.StopPrice,
 		TargetPrice:     req.TargetPrice,
+		TrailPercent:    req.TrailPercent,
 		Leverage:        req.Leverage,
 		TimeInForce:     tif,
 		ReduceOnly:      req.ReduceOnly,
@@ -422,6 +522,41 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		}
 		out.Slices = slices
 		out.IntervalSeconds = ivSec
+	case StrategyStopMarket:
+		if !isFinitePositive(out.TriggerPrice) {
+			return OrderRequest{}, errors.New("stop_market strategy requires positive triggerPrice")
+		}
+	case StrategyStopLimit:
+		if !isFinitePositive(out.TriggerPrice) || !isFinitePositive(out.EntryPrice) {
+			return OrderRequest{}, errors.New("stop_limit strategy requires positive triggerPrice and entryPrice")
+		}
+	case StrategyOCO:
+		if !isFinitePositive(out.StopPrice) || !isFinitePositive(out.TargetPrice) || out.StopPrice == out.TargetPrice {
+			return OrderRequest{}, errors.New("oco strategy requires distinct positive stopPrice and targetPrice")
+		}
+	case StrategyScaled:
+		if !isFinitePositive(req.GridLower) || !isFinitePositive(req.GridUpper) || req.GridUpper <= req.GridLower {
+			return OrderRequest{}, errors.New("scaled strategy requires finite positive gridLower < gridUpper")
+		}
+		levels := req.GridLevels
+		if levels == 0 {
+			levels = 4
+		}
+		if levels < 2 || levels > 20 {
+			return OrderRequest{}, errors.New("gridLevels must be between 2 and 20")
+		}
+		out.GridLower = req.GridLower
+		out.GridUpper = req.GridUpper
+		out.GridLevels = levels
+	case StrategyTrailingPct:
+		tp := req.TrailPercent
+		if tp == 0 {
+			tp = 2.0
+		}
+		if math.IsNaN(tp) || math.IsInf(tp, 0) || tp < 0.1 || tp > 50.0 {
+			return OrderRequest{}, errors.New("trailPercent must be between 0.1 and 50.0")
+		}
+		out.TrailPercent = tp
 	}
 	return out, nil
 }

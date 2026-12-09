@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildEquityPolyline,
-  deskStatusLabel,
   formatCurrencyUSD,
-  formatDecayStatus,
-  formatDeskOutcome,
   formatLessonCategory,
   formatPrice,
   formatRMultiple,
@@ -37,35 +34,7 @@ describe("quantlab-desk helpers", () => {
     expect(formatPrice(Number.NaN)).toBe("0.00");
   });
 
-  it("prioritizes kill switch and external kill switch over pause", () => {
-    expect(deskStatusLabel(null)).toBe("Active");
-    expect(
-      deskStatusLabel({
-        paused: true,
-        killSwitchActive: false,
-        externalKillActive: false,
-      }),
-    ).toBe("Paused");
-    expect(
-      deskStatusLabel({
-        paused: true,
-        killSwitchActive: true,
-        externalKillActive: false,
-      }),
-    ).toBe("Emergency stop");
-    expect(
-      deskStatusLabel({
-        paused: false,
-        killSwitchActive: false,
-        externalKillActive: true,
-      }),
-    ).toBe("Emergency stop");
-
-    expect(formatDecayStatus("WARMING_UP")).toBe("Warming up");
-    expect(formatDecayStatus("DECAYING")).toBe("Decaying");
-    expect(formatDeskOutcome("KILLED_BY_SKEPTIC")).toBe("Blocked by risk");
-    expect(formatDeskOutcome("PENDING_PM")).toBe("Pending review");
-    expect(formatDeskOutcome("SHADOWED")).toBe("Simulated");
+  it("formats script and lesson categories cleanly", () => {
     expect(formatScriptCategory("mean_reversion")).toBe("Mean reversion");
     expect(formatLessonCategory("skeptic")).toBe("Risk review");
   });

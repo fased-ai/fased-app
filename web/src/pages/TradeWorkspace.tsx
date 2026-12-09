@@ -48,13 +48,8 @@ import {
   updateDataPlugin,
 } from "../data-plugins";
 import {
-  approveDeskTicket,
-  closeDeskPosition,
   formatCurrencyUSD,
-  getDeskState,
   listLabScripts,
-  rejectDeskTicket,
-  type DeskSnapshot,
   type LabScript,
 } from "../quantlab-desk";
 import {
@@ -96,6 +91,7 @@ import {
 import {
   cancelSolanaTrigger,
   cancelTradeOrder,
+  closePaperPosition,
   consumeTradeSolanaHandoff,
   createSolanaTrigger,
   createTradeBot,
@@ -107,16 +103,20 @@ import {
   getTradeState,
   listSolanaTriggers,
   listTradeBots,
+  resetPaperAccount,
+  reversePaperPosition,
   setGlobalKillSwitch,
   setTradeBotStatus,
   setTradeSolanaHandoff,
   submitTradeOrder,
+  updatePaperAccount,
   updateSolanaTrigger,
   type CreateSolanaTriggerRequest,
   type SolanaTrigger,
   type TradeAccountOption,
   type TradeBot,
   type TradeOrderRequest,
+  type TradePaperAccountUpdate,
   type TradeSnapshot,
 } from "../trade-engine";
 import { listUniversalTasks, type UniversalTask } from "../tasks";
@@ -138,7 +138,6 @@ import {
 import { TradeIndicatorsTab } from "../components/trade/TradeIndicatorsTab";
 import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
 import { SolanaDeFiPanel } from "../components/trade/SolanaDeFiPanel";
-import { TradeDeskTab } from "../components/trade/TradeDeskTab";
 import { TradeJournalTab } from "../components/trade/TradeJournalTab";
 import {
   TradeWorkspaceCompactTabs,
@@ -213,8 +212,6 @@ export function TradeWorkspace() {
   );
   const [intelEvents, setIntelEvents] = useState<IntelEvent[]>([]);
   const [labScripts, setLabScripts] = useState<LabScript[]>([]);
-  const [desk, setDesk] = useState<DeskSnapshot | null>(null);
-  const [deskBusy, setDeskBusy] = useState(false);
   const [trade, setTrade] = useState<TradeSnapshot | null>(null);
   const [accounts, setAccounts] = useState<TradeAccountOption[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState("paper");
@@ -293,12 +290,10 @@ export function TradeWorkspace() {
   const configRef = useRef(config);
   configRef.current = config;
   const pluginsReqRef = useRef(0);
-  const deskReqRef = useRef(0);
   const tradeReqRef = useRef(0);
   const venueAcctReqRef = useRef(0);
   const quoteReqRef = useRef(0);
   const qtyInputRef = useRef<HTMLInputElement | null>(null);
-  const deskDirtyRef = useRef(false);
   const intelDirtyRef = useRef(false);
   const hiddenAtRef = useRef<number | null>(null);
   useEffect(() => {
@@ -409,16 +404,6 @@ export function TradeWorkspace() {
       setEnabledExchanges([]);
     }
   }, [core, refreshHlCatalog]);
-
-  const refreshDesk = useCallback(async () => {
-    if (core.mode !== "ready") return;
-    const epoch = ++deskReqRef.current;
-    try {
-      const next = await getDeskState(core);
-      if (!mountedRef.current || epoch !== deskReqRef.current) return;
-      setDesk(next);
-    } catch {}
-  }, [core.mode, core.request]);
 
   const refreshTradingTasks = useCallback(async () => {
     if (core.mode !== "ready") {
@@ -731,7 +716,6 @@ export function TradeWorkspace() {
   useEffect(() => {
     if (core.mode !== "ready") {
       setLabScripts([]);
-      setDesk(null);
       setTrade(null);
       setCustomFeeds([]);
       return;
@@ -761,7 +745,6 @@ export function TradeWorkspace() {
         }
       })
       .catch(() => {});
-    void refreshDesk();
     void refreshTrade();
     void refreshTradingTasks();
     void fetchCustomFeeds(core)
@@ -799,16 +782,15 @@ export function TradeWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [core.mode, core.request, refreshDesk, refreshTrade, refreshNonce]);
+  }, [core.mode, core.request, refreshTrade, refreshNonce]);
 
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
     let timer: number | undefined;
-    const triggerDeskRefresh = () => {
+    const triggerTradeRefresh = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;
-        void refreshDesk();
         void refreshTrade();
         void refreshTradingTasks();
         if (selectedVenueAccount?.id) {
@@ -816,13 +798,6 @@ export function TradeWorkspace() {
         }
       }, 150);
     };
-    const unsub = streamClient.subscribe("desk", () => {
-      if (typeof document !== "undefined" && document.hidden) {
-        deskDirtyRef.current = true;
-        return;
-      }
-      triggerDeskRefresh();
-    });
     const unsubTasks = streamClient.subscribe("tasks", () => {
       void refreshTradingTasks();
     });
@@ -838,23 +813,20 @@ export function TradeWorkspace() {
         hiddenAtRef.current !== null &&
         Date.now() - hiddenAtRef.current > 30_000;
       hiddenAtRef.current = null;
-      if (deskDirtyRef.current || wasHiddenLong) {
-        deskDirtyRef.current = false;
-        triggerDeskRefresh();
+      if (wasHiddenLong) {
+        triggerTradeRefresh();
       }
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVis);
-      unsub();
       unsubTasks();
       unsubAuto();
     };
   }, [
     streamClient,
     core.mode,
-    refreshDesk,
     refreshTrade,
     refreshTradingTasks,
     refreshVenueAccountState,
@@ -983,7 +955,6 @@ export function TradeWorkspace() {
       }
       if (msg.type === "refresh_orders") {
         void refreshTrade();
-        void refreshDesk();
         if (selectedVenueAccount?.id) {
           void refreshVenueAccountState(selectedVenueAccount.id);
         }
@@ -995,7 +966,6 @@ export function TradeWorkspace() {
       bus.close();
     };
   }, [
-    refreshDesk,
     refreshTrade,
     refreshVenueAccountState,
     selectedVenueAccount?.id,
@@ -1538,9 +1508,13 @@ export function TradeWorkspace() {
     navigate("trade");
   }
 
-  const openDeskPositions = useMemo(
-    () => (desk?.positions ?? []).filter((p) => p.status === "OPEN"),
-    [desk],
+  const paperAccount = trade?.paperAccount ?? null;
+  const openPaperPositions = useMemo(
+    () =>
+      (trade?.paperPositions ?? []).filter(
+        (p) => p.status === "open" && p.quantity > 0,
+      ),
+    [trade],
   );
   const activeOrdersCount = useMemo(
     () =>
@@ -1918,7 +1892,7 @@ export function TradeWorkspace() {
     try {
       if (active) {
         await setGlobalKillSwitch(core, true, "Owner halted trading in #trade");
-        await Promise.all([refreshTrade(), refreshDesk()]);
+        await refreshTrade();
         broadcastBusRef.current?.post({
           type: "refresh_orders",
           reason: "kill_switch",
@@ -1936,7 +1910,7 @@ export function TradeWorkspace() {
             "Owner resumed trading",
             stepUpToken,
           );
-          await Promise.all([refreshTrade(), refreshDesk()]);
+          await refreshTrade();
           broadcastBusRef.current?.post({
             type: "refresh_orders",
             reason: "kill_switch",
@@ -1957,45 +1931,61 @@ export function TradeWorkspace() {
     }
   }
 
-  async function handleApproveTicket(id: string) {
-    if (core.mode !== "ready" || deskBusy) return;
-    setDeskBusy(true);
+  async function handleClosePaperPosition(idOrSym: string, quantity?: number) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
     setTradeError("");
     try {
-      await approveDeskTicket(core, id);
-      await Promise.all([refreshDesk(), refreshTrade()]);
+      await closePaperPosition(core, idOrSym, quantity);
+      await refreshTrade();
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
-      setDeskBusy(false);
+      setTradeBusy(false);
     }
   }
 
-  async function handleRejectTicket(id: string) {
-    if (core.mode !== "ready" || deskBusy) return;
-    setDeskBusy(true);
+  async function handleReversePaperPosition(idOrSym: string) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
     setTradeError("");
     try {
-      await rejectDeskTicket(core, id, "Rejected in Trade");
-      await refreshDesk();
+      await reversePaperPosition(core, idOrSym);
+      await refreshTrade();
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
-      setDeskBusy(false);
+      setTradeBusy(false);
     }
   }
 
-  async function handleClosePosition(id: string) {
-    if (core.mode !== "ready" || deskBusy) return;
-    setDeskBusy(true);
+  async function handleUpdatePaperAccount(upd: TradePaperAccountUpdate) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
     setTradeError("");
     try {
-      await closeDeskPosition(core, id, { reason: "MANUAL_CLOSE" });
-      await refreshDesk();
+      await updatePaperAccount(core, upd);
+      await refreshTrade();
+      setTradeNotice(t("Paper settings saved"));
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
-      setDeskBusy(false);
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleResetPaperAccount(initialCapitalUsd?: number) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      await resetPaperAccount(core, initialCapitalUsd);
+      await refreshTrade();
+      setTradeNotice(t("Paper account reset"));
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Save failed"));
+    } finally {
+      setTradeBusy(false);
     }
   }
 
@@ -2146,15 +2136,15 @@ export function TradeWorkspace() {
   const hasLiveAccount = accounts.some((a) => a.executionMode === "live");
   const openPositionsTotal = selectedVenueAccount
     ? venuePositions.length
-    : openDeskPositions.length;
+    : openPaperPositions.length;
   const openOrdersTotal = selectedVenueAccount
     ? venueOrders.length + activeOrdersCount
     : activeOrdersCount;
   const activeBotsCount = bots.filter((b) => b.status === "running").length;
   const equityDisplay = selectedVenueAccount
     ? formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)
-    : desk
-      ? formatCurrencyUSD(desk.account.equityUsd)
+    : paperAccount
+      ? formatCurrencyUSD(paperAccount.equityUsd)
       : "—";
   const killActive = Boolean(trade?.killSwitchActive);
   const activeInstrument = useMemo(() => {
@@ -2261,7 +2251,6 @@ export function TradeWorkspace() {
       }
       setRefreshNonce((n) => n + 1);
       void refreshHlCatalog(true);
-      void refreshDesk();
       void refreshTrade();
       if (selectedVenueAccount?.id) {
         void refreshVenueAccountState(selectedVenueAccount.id);
@@ -2272,7 +2261,6 @@ export function TradeWorkspace() {
       window.removeEventListener("fased:workspace-refresh", onWorkspaceRefresh);
   }, [
     activeTile,
-    refreshDesk,
     refreshHlCatalog,
     refreshTrade,
     refreshVenueAccountState,
@@ -2559,8 +2547,8 @@ export function TradeWorkspace() {
             streamClient={streamClient}
             crosshairBus={crosshairBusRef.current ?? undefined}
             labScripts={labScripts}
-            desk={desk}
-            openDeskPositions={openDeskPositions}
+            paperAccount={paperAccount}
+            openPaperPositions={openPaperPositions}
             trade={trade}
             accounts={accounts}
             bots={bots}
@@ -2581,12 +2569,11 @@ export function TradeWorkspace() {
             prefillBracket={prefillBracket}
             accountEquityUsd={
               selectedVenueAccount?.accountValueUsd ||
-              desk?.account.equityUsd ||
+              paperAccount?.equityUsd ||
               10000
             }
             composerTab={composerTab}
             tradeBusy={tradeBusy}
-            deskBusy={deskBusy}
             tradeError={tradeError}
             tradeNotice={tradeNotice}
             agentProfiles={agents.profiles.map((p) => ({
@@ -2647,9 +2634,14 @@ export function TradeWorkspace() {
             }
             onCancelSolanaTrigger={(id) => void handleCancelSolanaTrigger(id)}
             onDeleteSolanaTrigger={(id) => void handleDeleteSolanaTrigger(id)}
-            onApproveTicket={(tkId) => void handleApproveTicket(tkId)}
-            onRejectTicket={(tkId) => void handleRejectTicket(tkId)}
-            onClosePosition={(posId) => void handleClosePosition(posId)}
+            onClosePaperPosition={(posId, qty) =>
+              void handleClosePaperPosition(posId, qty)
+            }
+            onReversePaperPosition={(posId) =>
+              void handleReversePaperPosition(posId)
+            }
+            onUpdatePaperAccount={handleUpdatePaperAccount}
+            onResetPaperAccount={handleResetPaperAccount}
             onBotAction={(bId, act) => void handleBotAction(bId, act)}
             onDeleteBot={(bId) => void handleDeleteBot(bId)}
             onChangeComposerTab={setComposerTab}
@@ -2697,34 +2689,6 @@ export function TradeWorkspace() {
           />
         )}
 
-        {(subTab === "strategies" || subTab === "desk") && (
-          <div
-            className="trd-strat-subtabs"
-            role="tablist"
-            aria-label={t("Strategies")}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === "strategies"}
-              className={subTab === "strategies" ? "is-selected" : ""}
-              onClick={() => navigate("trade/strategies")}
-            >
-              {t("Strategies")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="lab-tab-desk"
-              aria-selected={subTab === "desk"}
-              className={subTab === "desk" ? "is-selected" : ""}
-              onClick={() => navigate("trade/desk")}
-            >
-              {t("Desk")}
-            </button>
-          </div>
-        )}
-
         {subTab === "strategies" && (
           <TradeStrategiesTab
             defaultVenue={activeTile?.venue ?? "hyperliquid"}
@@ -2734,16 +2698,6 @@ export function TradeWorkspace() {
             onPlotOnChart={handlePlotStrategyOnChart}
             onOpenTasksTrigger={() => navigate("tasks")}
             onOpenTasks={() => navigate("tasks")}
-          />
-        )}
-
-        {subTab === "desk" && (
-          <TradeDeskTab
-            defaultVenue={activeTile?.venue ?? "hyperliquid"}
-            defaultSymbol={activeTile?.symbol ?? "BTC"}
-            defaultInterval={activeTile?.interval ?? "1h"}
-            scripts={labScripts}
-            onDeskChanged={setDesk}
           />
         )}
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/decision"
-	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -90,23 +89,8 @@ func (s *Store) automationService() (*automation.Service, error) {
 			}
 			return rec.Source, nil
 		},
-		OnDeskCycle: func(ctx context.Context, _ automation.Trigger, venue, symbol, interval, scriptID, mode string) (string, error) {
-			ds, dErr := s.deskService()
-			if dErr != nil {
-				return "", dErr
-			}
-			res, rErr := ds.RunCycle(ctx, desk.CycleRequest{
-				Venue:    venue,
-				Symbol:   symbol,
-				Interval: interval,
-				ScriptID: scriptID,
-				Mode:     mode,
-				Limit:    120,
-			})
-			if rErr != nil {
-				return "", rErr
-			}
-			return fmt.Sprintf("Desk cycle %s (%s): %s", res.ID, res.Mode, res.FinalStatus), nil
+		OnDeskCycle: func(_ context.Context, _ automation.Trigger, _, _, _, _, _ string) (string, error) {
+			return "", errors.New("paper desk cycles are retired; deploy a Strategy to Tasks")
 		},
 		OnAgentPrompt: func(ctx context.Context, tr automation.Trigger, prompt string, untrusted bool) {
 			s.dispatchAutomationAgentPrompt(ctx, tr, prompt, untrusted)
@@ -271,11 +255,6 @@ func (h *coreTelegramHooks) StatusSummary(ctx context.Context) (telegram.StatusS
 		approvals = nil
 	}
 	pendingCount := len(approvals)
-	if ds := h.store.loadedOrExistingDeskService(); ds != nil {
-		if tickets, tErr := ds.ListTickets(ctx, "PENDING_PM", 25); tErr == nil {
-			pendingCount += len(tickets)
-		}
-	}
 	return telegram.StatusSnapshot{
 		InstanceID:       h.store.instanceID,
 		AutomationState:  st,
@@ -310,18 +289,6 @@ func (h *coreTelegramHooks) ListPendingApprovals(ctx context.Context) ([]telegra
 			AllowButtons: allowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, apTainted),
 		})
 	}
-	if ds := h.store.loadedOrExistingDeskService(); ds != nil {
-		if tickets, tErr := ds.ListTickets(ctx, "PENDING_PM", 10); tErr == nil {
-			for _, tk := range tickets {
-				out = append(out, telegram.PendingApprovalBrief{
-					ID:       tk.ID,
-					ToolName: "desk_ticket",
-					Title:    fmt.Sprintf("Desk %s %s (%s)", strings.ToUpper(tk.Side), tk.Symbol, tk.Venue),
-					Summary:  fmt.Sprintf("qty %.4f @ %.4f · R:R %.2f · risk $%.2f", tk.Quantity, tk.EntryPrice, tk.RiskReward, tk.RiskUSD),
-				})
-			}
-		}
-	}
 	return out, nil
 }
 
@@ -350,31 +317,6 @@ func (h *coreTelegramHooks) ResolveApproval(ctx context.Context, id, decisionArg
 		}
 		return fmt.Sprintf("Approval %s marked %s (%s).", res.Approval.ID, res.Approval.Status, res.Approval.ToolName), nil
 	}
-	if ds := h.store.loadedOrExistingDeskService(); ds != nil {
-		if tickets, tErr := ds.ListTickets(ctx, "PENDING_PM", 50); tErr == nil {
-			for _, tk := range tickets {
-				if tk.ID != id {
-					continue
-				}
-				if decisionArg == "approve" {
-					pos, aErr := ds.ApproveTicket(ctx, id, "telegram")
-					if aErr != nil {
-						return "", aErr
-					}
-					return fmt.Sprintf("Desk ticket %s approved; opened %s %s (%s).", id, strings.ToUpper(pos.Side), pos.Symbol, pos.ID), nil
-				}
-				rejNote := strings.TrimSpace(note)
-				if rejNote == "" {
-					rejNote = "Rejected via Telegram"
-				}
-				rej, rErr := ds.RejectTicket(ctx, id, rejNote, "telegram")
-				if rErr != nil {
-					return "", rErr
-				}
-				return fmt.Sprintf("Desk ticket %s rejected (%s).", rej.ID, rej.Symbol), nil
-			}
-		}
-	}
 	return "", err
 }
 
@@ -393,11 +335,11 @@ func (h *coreTelegramHooks) BriefSummary(ctx context.Context) (string, error) {
 		fmt.Sprintf("Fased Brief (%s)", stateLabel),
 		fmt.Sprintf("Triggers: %d enabled | Unread: %d | Approvals: %d", snap.EnabledTriggers, snap.UnreadAlerts, snap.PendingApprovals),
 	}
-	if ds := h.store.loadedOrExistingDeskService(); ds != nil {
-		if dSnap, dErr := ds.GetSnapshot(ctx); dErr == nil {
+	if ts := h.store.loadedOrExistingTradeService(); ts != nil {
+		if tSnap, tErr := ts.GetSnapshot(ctx); tErr == nil && tSnap.PaperAccount != nil {
 			lines = append(lines, fmt.Sprintf(
-				"Desk (%s): Equity $%.2f | Realized $%.2f | Open: %d | Pending PM: %d",
-				dSnap.Limits.Mode, dSnap.Account.EquityUSD, dSnap.Account.RealizedPnLUSD, dSnap.Account.OpenPositions, dSnap.Account.PendingTickets,
+				"Paper: Equity $%.2f | Realized $%.2f | Open: %d | Active Plans: %d",
+				tSnap.PaperAccount.EquityUSD, tSnap.PaperAccount.RealizedPnLUSD, tSnap.PaperAccount.OpenPositionsCount, tSnap.ActiveCount,
 			))
 		}
 	}
@@ -405,22 +347,26 @@ func (h *coreTelegramHooks) BriefSummary(ctx context.Context) (string, error) {
 }
 
 func (h *coreTelegramHooks) PositionsSummary(ctx context.Context) (string, error) {
-	ds := h.store.loadedOrExistingDeskService()
-	if ds == nil {
-		return "No open desk positions.", nil
+	ts := h.store.loadedOrExistingTradeService()
+	if ts == nil {
+		return "No open paper positions.", nil
 	}
-	positions, err := ds.ListPositions(ctx, "OPEN", 10)
+	tSnap, err := ts.GetSnapshot(ctx)
 	if err != nil {
 		return "", err
 	}
-	if len(positions) == 0 {
-		return "No open desk positions.", nil
+	var open []string
+	for _, p := range tSnap.PaperPositions {
+		if p.Status == "open" && p.Quantity > 0 {
+			open = append(open, fmt.Sprintf("- %s %s (%s) %.4f @ %.4f | mark %.4f | uPnL $%.2f", strings.ToUpper(p.Side), p.Symbol, p.Venue, p.Quantity, p.EntryPrice, p.MarkPrice, p.UnrealizedPnLUSD))
+		}
 	}
-	lines := make([]string, 0, len(positions)+1)
-	lines = append(lines, fmt.Sprintf("Open Desk Positions (%d):", len(positions)))
-	for _, p := range positions {
-		lines = append(lines, fmt.Sprintf("- %s %s (%s) %.4f @ %.4f | mark %.4f | uPnL $%.2f", strings.ToUpper(p.Side), p.Symbol, p.Venue, p.Quantity, p.EntryPrice, p.MarkPrice, p.UnrealizedPnL))
+	if len(open) == 0 {
+		return "No open paper positions.", nil
 	}
+	lines := make([]string, 0, len(open)+1)
+	lines = append(lines, fmt.Sprintf("Open Paper Positions (%d):", len(open)))
+	lines = append(lines, open...)
 	return strings.Join(lines, "\n"), nil
 }
 

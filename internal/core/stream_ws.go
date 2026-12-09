@@ -261,7 +261,7 @@ func (h *HTTPHandler) streamTicketAPI(w http.ResponseWriter, r *http.Request, to
 
 type parsedStreamTopic struct {
 	raw      string
-	kind     string // "candle", "orderbook", "trade", "footprint", "intel", "automation", "desk"
+	kind     string // "candle", "orderbook", "trade", "footprint", "intel", "automation"
 	venue    string
 	symbol   string
 	interval string
@@ -271,7 +271,7 @@ type parsedStreamTopic struct {
 func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 	trimmed := strings.TrimSpace(raw)
 	switch trimmed {
-	case "intel", "automation", "desk", "swarm", "tasks", "mining", "mining:price":
+	case "intel", "automation", "swarm", "tasks", "mining", "mining:price":
 		return parsedStreamTopic{raw: trimmed, kind: trimmed}, nil
 	}
 	if strings.HasPrefix(trimmed, "task:") {
@@ -510,35 +510,6 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 			if sErr != nil {
 				stopEntry()
 				return errors.New("automation unavailable")
-			}
-			ch, unsub := svc.Subscribe()
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Type,
-							Timestamp: evt.Timestamp,
-							Payload:   evt,
-						})
-					}
-				}
-			}()
-		case "desk":
-			svc, sErr := h.store.deskService()
-			if sErr != nil {
-				stopEntry()
-				return errors.New("desk unavailable")
 			}
 			ch, unsub := svc.Subscribe()
 			subWG.Add(1)

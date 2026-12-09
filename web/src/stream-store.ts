@@ -505,15 +505,15 @@ export class FasedStreamClient {
 
   private getActiveSSETopics(): string[] {
     const out: string[] = [];
-    for (const topic of ["desk", "tasks", "intel", "automation"]) {
+    for (const topic of ["tasks", "intel", "automation"]) {
       if (this.topics.has(topic)) out.push(topic);
     }
     return out;
   }
 
   private buildDesiredSSEStreams(): Map<string, string> {
-    // Keep concurrent Wails SSE connections capped at 4 so #trade (market + desk +
-    // tasks + automation) stays active while keeping HTTP/1.1 slots free for REST.
+    // Keep concurrent Wails SSE connections capped at 4 so #trade (market + tasks +
+    // automation + intel) stays active while keeping HTTP/1.1 slots free for REST.
     const MAX_CONCURRENT_SSE = 4;
     const desired = new Map<string, string>();
     const hasMiningEvents = this.topics.has("mining");
@@ -532,7 +532,6 @@ export class FasedStreamClient {
     }
     const auxRoutes: Record<string, string> = {
       intel: "intel/stream",
-      desk: "desk/stream",
       automation: "automation/stream",
       tasks: "tasks/stream",
     };

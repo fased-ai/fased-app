@@ -7941,7 +7941,7 @@ export const pageCopy = {
     "UTC 时段热力图",
     "UTC 세션 히트맵",
   ],
-  "73 tools": ["73 инстр.", "73 herram.", "73 工具", "73 도구"],
+  "71 tools": ["71 инстр.", "71 herram.", "71 工具", "71 도구"],
   "Amount USD": ["Сумма USD", "Monto USD", "金额 USD", "금액 USD"],
   Auto: ["Авто", "Auto", "自动", "자동"],
   "Automate task": [
@@ -8422,4 +8422,59 @@ export const pageCopy = {
     "导入交易",
     "거래 가져오기",
   ],
+  "Paper settings saved": [
+    "Настройки Paper сохранены",
+    "Configuración Paper guardada",
+    "模拟账户设置已保存",
+    "모의 계좌 설정 저장됨",
+  ],
+  "Paper account reset": [
+    "Счёт Paper сброшен",
+    "Cuenta Paper reiniciada",
+    "模拟账户已重置",
+    "모의 계좌 초기화됨",
+  ],
+  "Paper settings": [
+    "Настройки Paper",
+    "Configuración Paper",
+    "模拟账户设置",
+    "모의 계좌 설정",
+  ],
+  "Free margin": [
+    "Свободная маржа",
+    "Margen libre",
+    "可用保证金",
+    "가용 증거금",
+  ],
+  "Starting capital": [
+    "Стартовый капитал",
+    "Capital inicial",
+    "初始资金",
+    "초기 자본",
+  ],
+  "Slippage (bps)": [
+    "Проскальз. (б.п.)",
+    "Deslizamiento (bps)",
+    "滑点 (bps)",
+    "슬리피지 (bps)",
+  ],
+  "Maker (bps)": [
+    "Мейкер (б.п.)",
+    "Maker (bps)",
+    "挂单费率 (bps)",
+    "메이커 (bps)",
+  ],
+  "Taker (bps)": [
+    "Тейкер (б.п.)",
+    "Taker (bps)",
+    "吃单费率 (bps)",
+    "테이커 (bps)",
+  ],
+  "Trigger price": [
+    "Триггер-цена",
+    "Precio de activación",
+    "触发价格",
+    "트리거 가격",
+  ],
+  "Trail %": ["Трейл %", "Trailing %", "追踪 %", "추적 %"],
 } satisfies Record<string, [string, string, string, string]>;

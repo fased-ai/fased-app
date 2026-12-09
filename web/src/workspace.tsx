@@ -158,13 +158,14 @@ function getRoute() {
     "lab/scripts": "trade/strategies",
     indicators: "trade/indicators",
     "lab/indicators": "trade/indicators",
-    "lab/desk": "trade/desk",
+    "lab/desk": "trade",
+    "trade/desk": "trade",
     "lab/journal": "trade/journal",
     strategies: "trade/strategies",
     pools: "trade/pools",
     defi: "trade/pools",
     quantlab: "trade/strategies",
-    desk: "trade/desk",
+    desk: "trade",
     hub: "overview",
     swarm: "overview",
     network: "overview",
@@ -178,7 +179,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(indicators|strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(indicators|strategies|pools|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route
