@@ -139,3 +139,35 @@ FROM security_audit_log ORDER BY id ASC
 	}
 	return count, rows.Err()
 }
+
+// ListSecurityAuditEntries returns the latest security audit entries ordered newest-first.
+func (s *Store) ListSecurityAuditEntries(ctx context.Context, limit int) ([]SecurityAuditEntry, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("core db unavailable")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	securityAuditMu.Lock()
+	defer securityAuditMu.Unlock()
+	if err := ensureSecurityAuditTable(ctx, s.db); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, created_at, event_type, actor, subject, outcome, detail, prev_hash, entry_hash
+FROM security_audit_log ORDER BY id DESC LIMIT ?
+`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SecurityAuditEntry, 0, limit)
+	for rows.Next() {
+		var e SecurityAuditEntry
+		if err := rows.Scan(&e.ID, &e.CreatedAt, &e.EventType, &e.Actor, &e.Subject, &e.Outcome, &e.Detail, &e.PrevHash, &e.EntryHash); err != nil {
+			return out, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

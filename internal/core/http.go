@@ -72,6 +72,7 @@ type HTTPHandler struct {
 	passkeyRegChallenges map[string]passkeyRegEntry
 	activeWSConns        atomic.Int32
 	activeSSEConns       atomic.Int32
+	startedAt            time.Time
 }
 
 func NewHTTPHandler(store *Store, baseURL, publicOrigin string, assets fs.FS) (*HTTPHandler, error) {
@@ -83,6 +84,7 @@ func NewHTTPHandler(store *Store, baseURL, publicOrigin string, assets fs.FS) (*
 		authSlots:        make(chan struct{}, 2),
 		aiSlots:          make(chan struct{}, 2),
 		instanceLocation: "local",
+		startedAt:        time.Now().UTC(),
 	}
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Scheme != "http" || !isLoopbackHost(base.Hostname()) {
@@ -621,6 +623,10 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/solana/") {
 			h.solanaTokensAPI(w, r, token)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/system/") {
+			h.systemAdminAPI(w, r, token)
 			return
 		}
 		if r.URL.Path == "/api/v1/tasks" || strings.HasPrefix(r.URL.Path, "/api/v1/tasks/") {

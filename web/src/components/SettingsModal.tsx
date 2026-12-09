@@ -97,6 +97,11 @@ const UpdateStatusPanel = lazy(() =>
     default: m.UpdateStatusPanel,
   })),
 );
+const SystemAdminPanel = lazy(() =>
+  import("./SystemAdminPanel").then((m) => ({
+    default: m.SystemAdminPanel,
+  })),
+);
 
 const SETTINGS_TABS: {
   id: SettingsTab;
@@ -106,7 +111,7 @@ const SETTINGS_TABS: {
 }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "providers", label: "AI Providers", icon: Plug, readyOnly: true },
-  { id: "agents", label: "Agents", icon: Bot },
+  { id: "agents", label: "Agents", icon: Bot, readyOnly: true },
   { id: "data", label: "Data & APIs", icon: Database, readyOnly: true },
   { id: "notifications", label: "Notifications", icon: Bell, readyOnly: true },
   { id: "instance", label: "Connection", icon: Server },
@@ -701,6 +706,8 @@ export function SettingsModal() {
                     onClose={() => setConnectAgentOpen(false)}
                   />
                 )}
+
+                <SystemAdminPanel />
 
                 <div className="settings-modal-card">
                   <div className="settings-modal-row">
