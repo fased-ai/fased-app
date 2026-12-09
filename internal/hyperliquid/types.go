@@ -67,6 +67,9 @@ type OpenOrder struct {
 	OrderID       uint64 `json:"orderId"`
 	Timestamp     int64  `json:"timestamp"`
 	ClientOrderID string `json:"clientOrderId,omitempty"`
+	OrderType     string `json:"orderType,omitempty"`
+	TimeInForce   string `json:"timeInForce,omitempty"`
+	ReduceOnly    bool   `json:"reduceOnly,omitempty"`
 }
 
 // AccountState summarizes Hyperliquid clearinghouse margin state and open orders.

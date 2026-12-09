@@ -1094,6 +1094,8 @@ export interface VenueOpenOrder {
   symbol: string;
   side: "buy" | "sell" | string;
   orderType: string;
+  timeInForce?: "Gtc" | "Ioc" | "Alo" | string;
+  reduceOnly?: boolean;
   price: number;
   quantity: number;
   filled?: number;

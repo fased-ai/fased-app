@@ -490,13 +490,16 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 		return AccountState{}, err
 	}
 	var ordersWire []struct {
-		Coin      string `json:"coin"`
-		Side      string `json:"side"`
-		LimitPx   string `json:"limitPx"`
-		Sz        string `json:"sz"`
-		Oid       uint64 `json:"oid"`
-		Timestamp int64  `json:"timestamp"`
-		Cloid     string `json:"cloid"`
+		Coin       string `json:"coin"`
+		Side       string `json:"side"`
+		LimitPx    string `json:"limitPx"`
+		Sz         string `json:"sz"`
+		Oid        uint64 `json:"oid"`
+		Timestamp  int64  `json:"timestamp"`
+		Cloid      string `json:"cloid"`
+		OrderType  string `json:"orderType"`
+		Tif        string `json:"tif"`
+		ReduceOnly bool   `json:"reduceOnly"`
 	}
 	if err := json.Unmarshal(rawOrders, &ordersWire); err != nil {
 		return AccountState{}, errors.New("malformed openOrders response")
@@ -528,6 +531,9 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 			OrderID:       o.Oid,
 			Timestamp:     o.Timestamp,
 			ClientOrderID: o.Cloid,
+			OrderType:     o.OrderType,
+			TimeInForce:   o.Tif,
+			ReduceOnly:    o.ReduceOnly,
 		})
 	}
 	return AccountState{

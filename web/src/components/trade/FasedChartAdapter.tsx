@@ -79,6 +79,8 @@ export interface ChartLineModifyRequest {
   side?: "buy" | "sell";
   quantity: number;
   symbol: string;
+  timeInForce?: "Gtc" | "Ioc" | "Alo" | string;
+  reduceOnly?: boolean;
   oldPrice: number;
   newPrice: number;
   isLive: boolean;
@@ -359,6 +361,8 @@ export function FasedChartAdapter({
       side?: "buy" | "sell";
       quantity: number;
       symbol: string;
+      timeInForce?: "Gtc" | "Ioc" | "Alo" | string;
+      reduceOnly?: boolean;
       isLive: boolean;
     }[]
   >([]);
@@ -982,6 +986,8 @@ export function FasedChartAdapter({
           side: item.side,
           quantity: item.quantity,
           symbol: item.symbol,
+          timeInForce: item.timeInForce,
+          reduceOnly: item.reduceOnly,
           oldPrice: origPrice,
           newPrice: item.currentPrice,
           isLive: item.isLive,
@@ -2013,6 +2019,8 @@ export function FasedChartAdapter({
         side: isBuy ? "buy" : "sell",
         quantity: vOrd.quantity,
         symbol: vOrd.symbol,
+        timeInForce: vOrd.timeInForce,
+        reduceOnly: vOrd.reduceOnly,
         isLive: true,
       });
     }
