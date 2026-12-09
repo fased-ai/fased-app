@@ -20,6 +20,7 @@ import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
 import { NotificationViewport } from "./components/NotificationViewport";
 import { CoreProvider } from "./core";
 import { CoreGate } from "./components/CoreGate";
+import { resolvePopoutFromHash } from "./trade-workspaces";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import {
   WorkspaceTelemetryProvider,
@@ -251,6 +252,20 @@ function WorkspaceShell() {
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
   );
+  const [isTradePopout, setIsTradePopout] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      Boolean(resolvePopoutFromHash(window.location.hash).popout),
+  );
+  useEffect(() => {
+    const sync = () =>
+      setIsTradePopout(
+        Boolean(resolvePopoutFromHash(window.location.hash).popout),
+      );
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, [section]);
   const wasOnlineRef = useRef(online);
   useEffect(() => {
     const onOnline = () => {
@@ -318,8 +333,11 @@ function WorkspaceShell() {
       >
         {t("Skip to workspace")}
       </a>
-      <div className="workspace-shell" data-theme-mode={resolvedTheme}>
-        <ShellNavigation online={online} />
+      <div
+        className={`workspace-shell ${isTradePopout ? "is-trade-popout" : ""}`}
+        data-theme-mode={resolvedTheme}
+      >
+        {!isTradePopout && <ShellNavigation online={online} />}
         <div className="shell-body">
           {!online && (
             <div className="storage-warning" role="status">
@@ -406,50 +424,52 @@ function WorkspaceShell() {
               </LocalizedErrorBoundary>
             )}
           </main>
-          <footer className="shell-footer" aria-label={t("Status")}>
-            <div className="shell-footer-left">
-              <StatusDotRail
-                items={
-                  [
-                    {
-                      id: "core",
-                      label: t("Core"),
-                      tone:
-                        !online || core.mode === "error"
-                          ? "danger"
+          {!isTradePopout && (
+            <footer className="shell-footer" aria-label={t("Status")}>
+              <div className="shell-footer-left">
+                <StatusDotRail
+                  items={
+                    [
+                      {
+                        id: "core",
+                        label: t("Core"),
+                        tone:
+                          !online || core.mode === "error"
+                            ? "danger"
+                            : core.mode === "ready"
+                              ? "ok"
+                              : "warn",
+                        dataLocation: core.connection?.location ?? "preview",
+                        dataStatus:
+                          !online || core.mode === "error"
+                            ? "offline"
+                            : core.mode === "ready"
+                              ? "live"
+                              : "preview",
+                        tooltip: !online
+                          ? `${t("Core")} · ${t("Offline")}`
                           : core.mode === "ready"
-                            ? "ok"
-                            : "warn",
-                      dataLocation: core.connection?.location ?? "preview",
-                      dataStatus:
-                        !online || core.mode === "error"
-                          ? "offline"
-                          : core.mode === "ready"
-                            ? "live"
-                            : "preview",
-                      tooltip: !online
-                        ? `${t("Core")} · ${t("Offline")}`
-                        : core.mode === "ready"
-                          ? `${t("Core")} · ${t(core.connection?.location === "remote" ? "Remote" : "Local")} ${t("Connected")}`
-                          : `${t("Core")} · ${t("Preview")}`,
-                      alertText:
-                        !online || core.mode === "error"
-                          ? t("Offline")
-                          : core.mode !== "ready"
-                            ? t("Preview")
-                            : undefined,
-                      onClick: () => openSettingsModal("instance"),
-                    },
-                  ] satisfies StatusDotItem[]
-                }
-              />
-              <div className="shell-footer-slot" ref={setLeftEl} />
-            </div>
-            <div className="shell-footer-right">
-              <div className="shell-footer-slot" ref={setRightEl} />
-              <ShellFooterVersion />
-            </div>
-          </footer>
+                            ? `${t("Core")} · ${t(core.connection?.location === "remote" ? "Remote" : "Local")} ${t("Connected")}`
+                            : `${t("Core")} · ${t("Preview")}`,
+                        alertText:
+                          !online || core.mode === "error"
+                            ? t("Offline")
+                            : core.mode !== "ready"
+                              ? t("Preview")
+                              : undefined,
+                        onClick: () => openSettingsModal("instance"),
+                      },
+                    ] satisfies StatusDotItem[]
+                  }
+                />
+                <div className="shell-footer-slot" ref={setLeftEl} />
+              </div>
+              <div className="shell-footer-right">
+                <div className="shell-footer-slot" ref={setRightEl} />
+                <ShellFooterVersion />
+              </div>
+            </footer>
+          )}
         </div>
       </div>
       <LocalizedErrorBoundary key="err-dialogs">

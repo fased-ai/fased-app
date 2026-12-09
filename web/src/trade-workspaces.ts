@@ -3,6 +3,7 @@ import {
   layoutTileCount,
   parseTradeWorkspaceConfig,
   TRADE_STORAGE_KEY,
+  type FreeformPaneId,
   type TradeWorkspaceConfig,
 } from "./market-data";
 
@@ -197,6 +198,44 @@ export function resolveWorkspaceFromHash(hash: string): string | null {
 
 export function buildWorkspaceHash(id: string): string {
   return `#trade?ws=${encodeURIComponent(id)}`;
+}
+
+const VALID_POPOUT_PANES = new Set<FreeformPaneId>([
+  "chart",
+  "ticket",
+  "positions",
+  "orderflow",
+  "watchlist",
+  "alerts",
+  "copilot",
+  "intel",
+  "objects",
+  "studio",
+]);
+
+export function resolvePopoutFromHash(hash: string): {
+  popout: FreeformPaneId | null;
+  tileId: string | null;
+} {
+  const qIndex = hash.indexOf("?");
+  if (qIndex < 0) return { popout: null, tileId: null };
+  const params = new URLSearchParams(hash.slice(qIndex + 1));
+  const rawPop = params.get("popout")?.trim() as FreeformPaneId | undefined;
+  const tileId = params.get("tile")?.trim() || null;
+  if (rawPop && VALID_POPOUT_PANES.has(rawPop)) {
+    return { popout: rawPop, tileId };
+  }
+  return { popout: null, tileId: null };
+}
+
+export function buildPopoutHash(
+  wsId: string,
+  paneId: FreeformPaneId,
+  tileId?: string | null,
+): string {
+  const q = new URLSearchParams({ ws: wsId, popout: paneId });
+  if (tileId) q.set("tile", tileId);
+  return `#trade?${q.toString()}`;
 }
 
 export function loadTradeWorkspaceStore(

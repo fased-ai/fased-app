@@ -507,6 +507,35 @@ export function syncDeskJournal(core: CoreRequestOnly) {
   return core.request<JournalSyncResponse>("desk/journal/sync", "POST");
 }
 
+export type CreateReplayJournalInput = {
+  id?: string;
+  source?: string;
+  venue?: string;
+  symbol: string;
+  side: "long" | "short" | "buy" | "sell";
+  entryPrice: number;
+  exitPrice?: number;
+  stopPrice?: number;
+  targetPrice?: number;
+  quantity: number;
+  feeUsd?: number;
+  pnlUsd: number;
+  pnlR?: number;
+  outcome?: string;
+  setupTag?: string;
+  tags?: string[];
+  reason?: string;
+  notes?: string;
+  lesson?: string;
+};
+
+export function saveReplayToJournal(
+  core: CoreRequestOnly,
+  payload: CreateReplayJournalInput,
+) {
+  return core.request<{ entry: JournalEntry }>("desk/journal", "POST", payload);
+}
+
 export function listDeskLessons(core: CoreRequestOnly, limit = 50) {
   return core.request<{ lessons: LessonRecord[]; count: number }>(
     `desk/lessons?limit=${encodeURIComponent(String(limit))}`,

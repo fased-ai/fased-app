@@ -1064,7 +1064,7 @@ func allowed(method, route string) bool {
 	case "/api/v1/lab/runs":
 		return method == http.MethodGet
 	case "/api/v1/desk/journal":
-		return method == http.MethodGet
+		return method == http.MethodGet || method == http.MethodPost
 	case "/api/v1/desk/lessons":
 		return method == http.MethodGet || method == http.MethodPut
 	case "/api/v1/execution/status", "/api/v1/vaults":

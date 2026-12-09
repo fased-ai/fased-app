@@ -799,6 +799,7 @@ func TestNativeDeskRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/positions/mark", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/positions/pos-1/close", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/desk/journal?symbol=BTC&outcome=SHADOW&source=csv&tag=breakout&limit=50", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/desk/journal", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/desk/journal?bad=1", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/journal/import", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/journal/sync", true},

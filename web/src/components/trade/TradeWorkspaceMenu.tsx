@@ -58,6 +58,11 @@ const FREEFORM_PANES: { id: FreeformPaneId; label: string }[] = [
   { id: "positions", label: "Positions" },
   { id: "orderflow", label: "Book & Tape" },
   { id: "watchlist", label: "Watchlist" },
+  { id: "alerts", label: "Alerts" },
+  { id: "copilot", label: "AI Copilot" },
+  { id: "intel", label: "Intel" },
+  { id: "objects", label: "Object Tree" },
+  { id: "studio", label: "Strategies & Journal" },
 ];
 
 export function TradeWorkspaceMenu({

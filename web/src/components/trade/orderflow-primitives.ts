@@ -8,8 +8,11 @@ import type {
   UTCTimestamp,
 } from "lightweight-charts";
 import type {
+  HeatmapLevel,
+  HeatmapSlice,
   LiquidationEvent,
   OptionsGEXSnapshot,
+  OrderBookSnapshot,
   OrderbookHeatmap,
   TPOSessionProfile,
 } from "../../market-data";
@@ -37,12 +40,87 @@ function readPrimitiveTheme(): ThemeColors {
   };
 }
 
+function snapHeatmapSliceTime(barTimes: number[], rawTime: number): number {
+  if (barTimes.length === 0) return rawTime;
+  if (rawTime <= barTimes[0]) return barTimes[0];
+  let lo = 0;
+  let hi = barTimes.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (barTimes[mid] <= rawTime) lo = mid;
+    else hi = mid - 1;
+  }
+  return barTimes[lo];
+}
+
+export function mergeBookSnapshotIntoHeatmap(
+  prev: OrderbookHeatmap | null,
+  snap: OrderBookSnapshot,
+  venue: string,
+  symbol: string,
+): OrderbookHeatmap {
+  const sec =
+    snap.time > 1_000_000_000_000
+      ? Math.floor(snap.time / 1000)
+      : Math.floor(snap.time || Date.now() / 1000);
+  const levels: HeatmapLevel[] = [];
+  let maxNotional = prev?.maxNotionalUsd ?? 0;
+  for (const b of snap.bids.slice(0, 16)) {
+    const notional = b.price * b.size;
+    if (notional > maxNotional) maxNotional = notional;
+    levels.push({
+      price: b.price,
+      bidUsd: notional,
+      askUsd: 0,
+      notionalUsd: notional,
+      side: "bid",
+    });
+  }
+  for (const a of snap.asks.slice(0, 16)) {
+    const notional = a.price * a.size;
+    if (notional > maxNotional) maxNotional = notional;
+    levels.push({
+      price: a.price,
+      bidUsd: 0,
+      askUsd: notional,
+      notionalUsd: notional,
+      side: "ask",
+    });
+  }
+  const nextSlice: HeatmapSlice = {
+    time: sec,
+    mid: snap.midPrice,
+    levels,
+  };
+  const baseSlices = prev?.slices ? [...prev.slices] : [];
+  const lastIdx = baseSlices.length - 1;
+  if (lastIdx >= 0 && baseSlices[lastIdx].time === sec) {
+    baseSlices[lastIdx] = nextSlice;
+  } else {
+    baseSlices.push(nextSlice);
+  }
+  const sliced = baseSlices.slice(-96);
+  return {
+    venue,
+    symbol,
+    from: sliced[0]?.time ?? sec,
+    to: sliced[sliced.length - 1]?.time ?? sec,
+    stepSize: prev?.stepSize ?? 0,
+    maxNotionalUsd: Math.max(maxNotional, 1),
+    slices: sliced,
+    source: snap.source || prev?.source || "ws",
+    fixture: snap.fixture,
+    updatedAt: Date.now(),
+  };
+}
+
 /**
  * Renders historical & live L2 orderbook resting liquidity directly behind candles.
  */
 export class HeatmapPrimitive implements ISeriesPrimitive<Time> {
   private _attached: SeriesAttachedParameter<Time> | null = null;
   private data: OrderbookHeatmap | null = null;
+  private barTimes: number[] = [];
   private readonly view: IPrimitivePaneView;
 
   constructor() {
@@ -85,7 +163,11 @@ export class HeatmapPrimitive implements ISeriesPrimitive<Time> {
           context.save();
           for (let i = 0; i < slices.length; i++) {
             const sl = slices[i];
-            const rawX = ts.timeToCoordinate(sl.time as UTCTimestamp);
+            let rawX = ts.timeToCoordinate(sl.time as UTCTimestamp);
+            if (rawX === null && self.barTimes.length > 0) {
+              const snapped = snapHeatmapSliceTime(self.barTimes, sl.time);
+              rawX = ts.timeToCoordinate(snapped as UTCTimestamp);
+            }
             const xCoord: number =
               rawX !== null
                 ? Number(rawX)
@@ -140,8 +222,9 @@ export class HeatmapPrimitive implements ISeriesPrimitive<Time> {
     this._attached = null;
   }
 
-  setData(data: OrderbookHeatmap | null) {
+  setData(data: OrderbookHeatmap | null, barTimes?: number[]) {
     this.data = data;
+    if (barTimes) this.barTimes = barTimes;
     this._attached?.requestUpdate();
   }
 

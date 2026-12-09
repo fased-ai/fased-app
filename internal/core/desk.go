@@ -60,27 +60,42 @@ func (h *HTTPHandler) deskAPI(w http.ResponseWriter, r *http.Request, token stri
 
 	switch {
 	case rel == "journal":
-		if r.Method != http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
+			limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			items, err := svc.ListJournalFiltered(ctx, desk.JournalFilter{
+				Symbol:  q.Get("symbol"),
+				Outcome: q.Get("outcome"),
+				Source:  q.Get("source"),
+				Tag:     q.Get("tag"),
+				Limit:   limit,
+			})
+			if err != nil {
+				writeError(w, 500, "trade journal unavailable")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"journal": items, "count": len(items)})
+		case http.MethodPost:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in desk.JournalCreateInput
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+			entry, err := svc.CreateJournalEntry(ctx, in)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 201, map[string]any{"entry": entry})
+		default:
 			writeError(w, 405, "method not allowed")
-			return
 		}
-		limit, err := queryPositiveInt(q.Get("limit"), 100, 500)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		items, err := svc.ListJournalFiltered(ctx, desk.JournalFilter{
-			Symbol:  q.Get("symbol"),
-			Outcome: q.Get("outcome"),
-			Source:  q.Get("source"),
-			Tag:     q.Get("tag"),
-			Limit:   limit,
-		})
-		if err != nil {
-			writeError(w, 500, "trade journal unavailable")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"journal": items, "count": len(items)})
 
 	case rel == "journal/import":
 		if r.Method != http.MethodPost {
