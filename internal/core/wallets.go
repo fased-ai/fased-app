@@ -415,7 +415,7 @@ func writeCustodyError(w http.ResponseWriter, err error) {
 		writeError(w, 403, err.Error())
 	case errors.Is(err, custody.ErrPolicyConflict), errors.Is(err, custody.ErrAmbiguousState):
 		writeError(w, 409, err.Error())
-	case strings.Contains(strings.ToLower(err.Error()), "quota exceeded") || strings.Contains(strings.ToLower(err.Error()), "rate limit"):
+	case errors.Is(err, custody.ErrRateLimited) || strings.Contains(strings.ToLower(err.Error()), "quota exceeded") || strings.Contains(strings.ToLower(err.Error()), "rate limit"):
 		writeError(w, 429, err.Error())
 	default:
 		writeError(w, 400, err.Error())

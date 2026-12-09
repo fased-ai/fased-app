@@ -92,6 +92,13 @@ type RateLimiter struct {
 
 // Allow consumes one attempt for key at now and returns false when limit attempts in the current minute are exhausted.
 func (l *RateLimiter) Allow(now time.Time, key string, limit int) bool {
+	ok, _ := l.AllowWait(now, key, limit)
+	return ok
+}
+
+// AllowWait consumes one attempt for key at now and returns whether it is permitted
+// alongside the remaining wait duration when denied.
+func (l *RateLimiter) AllowWait(now time.Time, key string, limit int) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.buckets == nil {
@@ -121,7 +128,7 @@ func (l *RateLimiter) Allow(now time.Time, key string, limit int) bool {
 				}
 			}
 			if evictKey == "" {
-				return false
+				return false, time.Minute
 			}
 			delete(l.buckets, evictKey)
 		}
@@ -136,13 +143,17 @@ func (l *RateLimiter) Allow(now time.Time, key string, limit int) bool {
 	w.lastSeen = now
 	if w.attempts >= limit {
 		w.locked = true
-		return false
+		wait := time.Minute - now.Sub(w.start)
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return false, wait
 	}
 	w.attempts++
 	if w.attempts >= limit {
 		w.locked = true
 	}
-	return true
+	return true, 0
 }
 
 // GlobalBackoff tracks instance-wide authentication failures across all source IPs
@@ -156,16 +167,27 @@ type GlobalBackoff struct {
 
 // Allow reports whether an unauthenticated login/claim attempt is permitted at now.
 func (g *GlobalBackoff) Allow(now time.Time) bool {
+	ok, _ := g.AllowWait(now)
+	return ok
+}
+
+// AllowWait reports whether an unauthenticated login/claim attempt is permitted at now
+// and returns the remaining lockout wait duration when denied.
+func (g *GlobalBackoff) AllowWait(now time.Time) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.blockedTill.IsZero() && now.Before(g.blockedTill) {
-		return false
+		wait := g.blockedTill.Sub(now)
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return false, wait
 	}
 	if !g.windowStart.IsZero() && now.Sub(g.windowStart) >= 5*time.Minute {
 		g.failures = 0
 		g.windowStart = time.Time{}
 	}
-	return true
+	return true, 0
 }
 
 // RecordFailure increments the global failure counter and applies progressive cooldowns

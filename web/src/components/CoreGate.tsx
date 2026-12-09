@@ -5,7 +5,7 @@ import logo from "../assets/fased-logo.svg";
 import logoLight from "../assets/fased-logo-light.svg";
 import { captureOwnerSetup } from "../owner-setup";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, KeyRound, ShieldCheck } from "../icons";
+import { ArrowRight, ExternalLink, KeyRound, ShieldCheck } from "../icons";
 import { useCore } from "../core";
 import {
   isWebAuthnAvailable,
@@ -16,6 +16,7 @@ import {
 import {
   defaultPasskeyLabel,
   isPasskeyOnboardingDismissed,
+  localhostPasskeyURL,
   markPasskeyOnboardingDismissed,
   shouldOfferPasskeyOnboarding,
 } from "./passkey-onboarding";
@@ -397,17 +398,10 @@ export function CoreGate({ children }: { children: ReactNode }) {
         "passkey-register",
         "*",
       );
-      const finishStep = await requestStepUpToken(
-        core,
-        passkeyPrompt.password,
-        "passkey-register",
-        "*",
-      );
       await registerOwnerPasskey(
         core,
         defaultPasskeyLabel(),
         beginStep.stepUpToken,
-        finishStep.stepUpToken,
       );
       markPasskeyOnboardingDismissed(passkeyPrompt.instanceId);
       setPasskeyPrompt(null);
@@ -582,7 +576,9 @@ export function CoreGate({ children }: { children: ReactNode }) {
             }}
           >
             <div className="settings-body">
-              <span className="pill">{uiText("Step 1 of 2")}</span>
+              {isWebAuthnAvailable() && (
+                <span className="pill">{uiText("Step 1 of 2")}</span>
+              )}
               <h1>{uiText("Create Owner Password")}</h1>
               <p className="field-note">
                 {needsRemotePasswordOnboarding
@@ -673,23 +669,41 @@ export function CoreGate({ children }: { children: ReactNode }) {
               className="settings-body"
               data-testid="passkey-onboarding-step"
             >
+              <span className="pill">{uiText("Step 2 of 2")}</span>
               <h1>{uiText("Add Passkey")}</h1>
+              <p className="field-note">
+                {uiText(
+                  "Unlock Fased and approve wallet actions with Touch ID, Face ID, Windows Hello, or a security key.",
+                )}
+              </p>
               {passkeyError && (
                 <p className="core-error" role="alert">
                   {passkeyError}
                 </p>
               )}
-              <button
-                type="button"
-                className="primary"
-                disabled={passkeyBusy}
-                onClick={() => void completePasskeyOnboarding()}
-              >
-                <KeyRound size={15} aria-hidden="true" />
-                <span>
-                  {passkeyBusy ? uiText("Checking…") : uiText("Add Passkey")}
-                </span>
-              </button>
+              {isWebAuthnAvailable() ? (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={passkeyBusy}
+                  onClick={() => void completePasskeyOnboarding()}
+                >
+                  <KeyRound size={15} aria-hidden="true" />
+                  <span>
+                    {passkeyBusy ? uiText("Checking…") : uiText("Add Passkey")}
+                  </span>
+                </button>
+              ) : (
+                localhostPasskeyURL(window.location) && (
+                  <a
+                    className="button secondary"
+                    href={localhostPasskeyURL(window.location)!}
+                  >
+                    <span>{uiText("Open localhost")}</span>
+                    <ExternalLink size={14} aria-hidden="true" />
+                  </a>
+                )
+              )}
               <button
                 type="button"
                 className="secondary"
@@ -1018,16 +1032,22 @@ export function CoreGate({ children }: { children: ReactNode }) {
                     : "current-password"
                 }
                 required
-                minLength={core.mode === "unclaimed" ? 12 : undefined}
+                minLength={core.mode === "unclaimed" ? 8 : undefined}
                 maxLength={1024}
+                placeholder={
+                  core.mode === "unclaimed"
+                    ? uiText("At least 8 characters")
+                    : undefined
+                }
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
               {core.error && (
                 <p className="core-error" role="alert">
-                  {core.mode === "unclaimed"
-                    ? uiText("Reopen Fased to finish setup.")
-                    : core.error}
+                  {core.error ||
+                    (core.mode === "unclaimed"
+                      ? uiText("Reopen Fased to finish setup.")
+                      : "")}
                 </p>
               )}
               <button
@@ -1041,6 +1061,20 @@ export function CoreGate({ children }: { children: ReactNode }) {
                     : uiText("Sign in")}
                 <ArrowRight size={15} />
               </button>
+              {core.mode === "locked" &&
+                core.passkeyLoginAvailable &&
+                isWebAuthnAvailable() && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={core.saving}
+                    data-testid="passkey-unlock-btn"
+                    onClick={() => void core.loginWithPasskey().catch(() => {})}
+                  >
+                    <KeyRound size={15} aria-hidden="true" />
+                    <span>{uiText("Unlock with Passkey")}</span>
+                  </button>
+                )}
               {core.mode === "locked" &&
                 core.pairingAvailable &&
                 (!core.remoteAccess || !core.remoteEnrolled) && (
@@ -1059,23 +1093,23 @@ export function CoreGate({ children }: { children: ReactNode }) {
               {core.mode === "locked" && (
                 <details>
                   <summary>{uiText("Recovery")}</summary>
-                  {handoff ? (
-                    <>
-                      <p>{uiText("Run on this instance")}</p>
-                      <pre
-                        style={{
-                          whiteSpace: "pre-wrap",
-                          overflowWrap: "anywhere",
-                        }}
-                      >
-                        <code>{recoveryCommands.join("\n")}</code>
-                      </pre>
-                    </>
-                  ) : (
-                    <p>
-                      {uiText("Use this installation’s recovery commands.")}
-                    </p>
-                  )}
+                  <>
+                    <p>{uiText("Run on this instance")}</p>
+                    <pre
+                      style={{
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                      }}
+                    >
+                      <code>
+                        {handoff
+                          ? recoveryCommands.join("\n")
+                          : core.connection?.location === "remote"
+                            ? "sudo systemctl stop fased-app fased-signer\nsudo fased-app recover --data-dir /var/lib/fased-app\nsudo systemctl start fased-signer fased-app"
+                            : "fased-app recover"}
+                      </code>
+                    </pre>
+                  </>
                 </details>
               )}
             </div>

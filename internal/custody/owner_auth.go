@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -184,6 +186,127 @@ WHERE id = 1`,
 	return nil
 }
 
+// RotateOwnerPassword verifies currentPassword inside fased-signer and atomically replaces the
+// enrolled Argon2id owner password verifier with newPassword, invalidating outstanding owner proofs.
+func (s *Service) RotateOwnerPassword(ctx context.Context, currentPassword, newPassword string) error {
+	if len(newPassword) > ownerMaxPassBytes {
+		return errors.New("owner password exceeds maximum length")
+	}
+	minChars := s.minOwnerPassChars()
+	if len(strings.TrimSpace(newPassword)) < minChars {
+		return fmt.Errorf("owner password must be at least %d characters", minChars)
+	}
+	if _, err := s.verifyOwnerPassword(ctx, currentPassword); err != nil {
+		return err
+	}
+	if err := s.acquireKDFSlot(ctx); err != nil {
+		return err
+	}
+	salt, err := vault.RandomBytes(16)
+	if err != nil {
+		s.releaseKDFSlot()
+		return err
+	}
+	// Derive outside s.mu so concurrent signer RPCs never stall.
+	derived := vault.DeriveKey(newPassword, salt, s.kdfTime, s.kdfMemory, s.kdfThreads)
+	s.releaseKDFSlot()
+	defer clear(derived)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errors.New("custody store closed")
+	}
+	enrolled, err := s.hasOwnerAuthLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if !enrolled {
+		return fmt.Errorf("%w: signer owner authorization not configured", ErrOwnerAuthRequired)
+	}
+	_, err = s.db.ExecContext(ctx, `
+UPDATE signer_meta
+SET owner_pw_salt = ?, owner_pw_hash = ?, owner_pw_time = ?, owner_pw_memory = ?, owner_pw_threads = ?
+WHERE id = 1`,
+		salt, derived, s.kdfTime, s.kdfMemory, s.kdfThreads,
+	)
+	if err != nil {
+		return err
+	}
+	s.proofMu.Lock()
+	clear(s.ownerProofs)
+	s.proofMu.Unlock()
+	_ = s.appendAuditExecLocked(ctx, s.db, "*", "signer_owner_auth_rotated", "owner", "Rotated Argon2id owner credential inside signer", "")
+	return nil
+}
+
+// RecoverOwnerPasswordOffline replaces the enrolled signer Argon2id owner password verifier while
+// fased-signer is stopped (enforced by acquiring the vault lock). Returns (false, nil) when no
+// signer vault or enrolled owner password exists under signerDataDir.
+func RecoverOwnerPasswordOffline(ctx context.Context, signerDataDir, newPassword string) (bool, error) {
+	if len(newPassword) > ownerMaxPassBytes || len(strings.TrimSpace(newPassword)) < ownerMinLocalPassChars {
+		return false, fmt.Errorf("owner password must be between %d and %d bytes", ownerMinLocalPassChars, ownerMaxPassBytes)
+	}
+	cleanDir := strings.TrimSpace(signerDataDir)
+	if cleanDir == "" {
+		return false, nil
+	}
+	vaultDir := filepath.Join(cleanDir, vaultDirName)
+	dbPath := filepath.Join(vaultDir, custodyDBName)
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	lockFile, err := acquireVaultLock(vaultDir)
+	if err != nil {
+		return false, fmt.Errorf("stop fased-signer before recovering signer password: %w", err)
+	}
+	defer releaseVaultLock(lockFile)
+
+	dsn := sqliteURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+
+	var existingSalt, existingHash []byte
+	err = db.QueryRowContext(ctx, `SELECT owner_pw_salt, owner_pw_hash FROM signer_meta WHERE id = 1`).Scan(&existingSalt, &existingHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(existingSalt) != 16 || len(existingHash) != 32 {
+		return false, nil
+	}
+
+	salt, err := vault.RandomBytes(16)
+	if err != nil {
+		return false, err
+	}
+	kdfT, kdfM, kdfP := vault.ProdKDFTime, vault.ProdKDFMemory, vault.ProdKDFThreads
+	if os.Getenv("FASED_FAST_TEST_KDF") == "1" {
+		kdfT, kdfM, kdfP = 1, 64, 1
+	}
+	derived := vault.DeriveKey(newPassword, salt, kdfT, kdfM, kdfP)
+	defer clear(derived)
+
+	if _, err := db.ExecContext(ctx, `
+UPDATE signer_meta
+SET owner_pw_salt = ?, owner_pw_hash = ?, owner_pw_time = ?, owner_pw_memory = ?, owner_pw_threads = ?
+WHERE id = 1`,
+		salt, derived, kdfT, kdfM, kdfP,
+	); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // AuthorizeOwnerAction verifies the owner password directly inside fased-signer and mints a
 // single-use, 90-second, action-and-wallet-scoped proof that is consumed on first use.
 func (s *Service) AuthorizeOwnerAction(ctx context.Context, password, action, walletID string) (string, time.Time, error) {
@@ -327,7 +450,7 @@ func (s *Service) checkOwnerAuthRateLocked(now time.Time) error {
 	s.authFailMu.Lock()
 	defer s.authFailMu.Unlock()
 	if now.Before(s.authLockUntil) {
-		return fmt.Errorf("%w: signer owner authorization temporarily rate-limited", ErrWrongPassword)
+		return fmt.Errorf("%w: signer owner authorization temporarily rate-limited", ErrRateLimited)
 	}
 	cutoff := now.Add(-time.Minute)
 	kept := s.authFailTimes[:0]
@@ -338,7 +461,7 @@ func (s *Service) checkOwnerAuthRateLocked(now time.Time) error {
 	}
 	s.authFailTimes = kept
 	if len(s.authFailTimes) >= ownerMaxFailsPerMn {
-		return fmt.Errorf("%w: signer owner authorization rate limit exceeded", ErrWrongPassword)
+		return fmt.Errorf("%w: signer owner authorization rate limit exceeded", ErrRateLimited)
 	}
 	return nil
 }
@@ -447,7 +570,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 
 func isWildcardAllowedOwnerAction(act string) bool {
 	switch act {
-	case "restore", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "hyperliquid-key":
+	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "hyperliquid-key":
 		return true
 	default:
 		return false

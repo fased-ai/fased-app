@@ -99,14 +99,15 @@ type PasskeyAssertFinishRequest struct {
 }
 
 type passkeyChallengeEntry struct {
-	kind          string // "register" | "assert"
-	rpID          string
-	origin        string
-	label         string
-	action        string
-	walletID      string
-	bindingDigest string
-	expiresAt     time.Time
+	kind               string // "register" | "assert"
+	rpID               string
+	origin             string
+	label              string
+	action             string
+	walletID           string
+	bindingDigest      string
+	ownerProofVerified bool
+	expiresAt          time.Time
 }
 
 type storedPasskeyPubKey struct {
@@ -185,6 +186,34 @@ func (s *Service) storePasskeyChallenge(challenge string, entry passkeyChallenge
 	}
 	s.passkeyChallenges[challenge] = entry
 	return nil
+}
+
+// MarkPasskeyRegisterChallengeAuthorized marks a pending register challenge as authorized
+// by a verified owner proof during /register/begin so /register/finish does not require a
+// duplicate Argon2id step-up before a 120s hardware ceremony completes.
+func (s *Service) MarkPasskeyRegisterChallengeAuthorized(challenge string) {
+	clean := strings.TrimSpace(challenge)
+	if clean == "" {
+		return
+	}
+	s.proofMu.Lock()
+	defer s.proofMu.Unlock()
+	if entry, ok := s.passkeyChallenges[clean]; ok && entry.kind == "register" {
+		entry.ownerProofVerified = true
+		s.passkeyChallenges[clean] = entry
+	}
+}
+
+func (s *Service) hasAuthorizedPasskeyRegisterChallenge(challenge string) bool {
+	clean := strings.TrimSpace(challenge)
+	if clean == "" {
+		return false
+	}
+	now := s.now().UTC()
+	s.proofMu.Lock()
+	defer s.proofMu.Unlock()
+	entry, ok := s.passkeyChallenges[clean]
+	return ok && entry.kind == "register" && entry.ownerProofVerified && now.Before(entry.expiresAt)
 }
 
 func (s *Service) consumePasskeyChallenge(challenge, wantKind string) (passkeyChallengeEntry, error) {
