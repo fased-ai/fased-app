@@ -259,13 +259,31 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
       exact: true,
     }),
   ).toBeVisible();
+  // PR 4D: GitHub registry panel lists fased-ai/fased-hub and Sync Hub works cleanly.
+  await page.getByTestId("hub-sources-toggle").click();
+  await expect(page.getByTestId("hub-sources-panel")).toContainText(
+    "fased-ai/fased-hub",
+  );
+  await page.getByTestId("hub-sync-btn").click();
+  await expect(page.getByRole("status")).toBeVisible();
+
   await page.getByTestId("strat-mode-library").click();
   await page
     .getByRole("button", { name: "EMA + RSI Momentum", exact: true })
     .click();
-  await page.getByTestId("strat-mode-workflow").click();
+  // PR 4D: Deploy as Task from Script Lab launches visual FasedScript workflow bound to the script.
+  await page.getByTestId("strat-deploy-workflow-btn").click();
+  await expect(page.locator(".tsk-canvas-viewport")).toBeVisible();
+  await expect(page.getByTestId("strat-wf-head-bar")).toContainText(
+    "EMA + RSI Momentum",
+  );
   await page.getByTestId("deploy-wf-wf-grid-mm").click();
   await expect(page.locator(".tsk-canvas-viewport")).toBeVisible();
+  await page.getByRole("button", { name: "Run Flow", exact: true }).click();
+  await expect(page.getByTestId("strat-wf-run-status")).toContainText(
+    "paper · active",
+    { timeout: 10000 },
+  );
   await page.getByTestId("strat-mode-script").click();
 
   await page.getByTestId("strat-automate-task-btn").click();

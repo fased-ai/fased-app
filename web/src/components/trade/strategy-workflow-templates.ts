@@ -43,6 +43,15 @@ export const STRATEGY_WORKFLOW_TEMPLATES: readonly StrategyWorkflowTemplate[] =
       macroBlackoutMin: 30,
     },
     {
+      id: "wf-fasedscript-live",
+      name: "FasedScript Signal Bot",
+      description:
+        "Evaluates FasedScript long/short signals with optional AI risk gate and real Paper/Live routing.",
+      scheduleKind: "interval",
+      intervalSec: 300,
+      execMode: "hybrid",
+    },
+    {
       id: "wf-grok-breakout",
       name: "Grok / LLM Sentiment Breakout",
       description:
@@ -58,6 +67,8 @@ export function buildStrategyWorkflowGraph(
   opts: {
     venue: string;
     symbol: string;
+    scriptId?: string;
+    scriptName?: string;
     lowerPrice?: number;
     upperPrice?: number;
     levels?: number;
@@ -65,8 +76,85 @@ export function buildStrategyWorkflowGraph(
 ): WorkflowGraph {
   const cleanVenue = opts.venue || "hyperliquid";
   const cleanSym = (opts.symbol || "BTC").toUpperCase();
+  const cleanScriptId = opts.scriptId?.trim() || "ema-rsi-trend";
+  const cleanScriptName = opts.scriptName?.trim() || cleanScriptId;
 
   switch (templateId) {
+    case "wf-fasedscript-live":
+      return {
+        version: 1,
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [
+          {
+            id: "trig",
+            kind: "trigger",
+            subtype: "interval",
+            label: "5m Signal Tick",
+            x: 40,
+            y: 80,
+          },
+          {
+            id: "feed",
+            kind: "data",
+            subtype: "market_candle",
+            label: `${cleanSym} Candles`,
+            x: 280,
+            y: 80,
+            config: { venue: cleanVenue, symbol: cleanSym, interval: "15m" },
+          },
+          {
+            id: "cond",
+            kind: "condition",
+            subtype: "fasedscript",
+            label: cleanScriptName.slice(0, 32),
+            x: 520,
+            y: 80,
+            config: {
+              scriptId: cleanScriptId,
+              venue: cleanVenue,
+              symbol: cleanSym,
+              interval: "15m",
+            },
+          },
+          {
+            id: "gov",
+            kind: "ai_governor",
+            subtype: "llm_eval",
+            label: "AI Risk Gate",
+            x: 760,
+            y: 80,
+            config: {
+              provider: "auto",
+              prompt: `Validate ${cleanSym} signal regime before routing.`,
+            },
+          },
+          {
+            id: "act",
+            kind: "action",
+            subtype: "trade_order",
+            label: "Route Order",
+            x: 1000,
+            y: 80,
+            config: { orderType: "market", notionalUsd: 250 },
+          },
+          {
+            id: "ref",
+            kind: "reflect",
+            subtype: "reflect_4gate",
+            label: "Self-Learn",
+            x: 1240,
+            y: 80,
+          },
+        ],
+        edges: [
+          { id: "e1", source: "trig", target: "feed", condition: "always" },
+          { id: "e2", source: "feed", target: "cond", condition: "on_success" },
+          { id: "e3", source: "cond", target: "gov", condition: "on_signal" },
+          { id: "e4", source: "gov", target: "act", condition: "on_signal" },
+          { id: "e5", source: "act", target: "ref", condition: "on_success" },
+        ],
+      };
+
     case "wf-smart-dca":
       return {
         version: 1,
@@ -92,11 +180,11 @@ export function buildStrategyWorkflowGraph(
           {
             id: "cond",
             kind: "condition",
-            subtype: "threshold",
+            subtype: "dip_filter",
             label: "Dip Filter",
             x: 520,
             y: 80,
-            config: { minUrgency: 0.5 },
+            config: { dipPct: 2.0 },
           },
           {
             id: "dca",

@@ -850,6 +850,18 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     category: "Logic",
   },
   {
+    kind: "condition",
+    subtype: "fasedscript",
+    label: "FasedScript Signal",
+    category: "Logic",
+  },
+  {
+    kind: "condition",
+    subtype: "dip_filter",
+    label: "Dip Filter",
+    category: "Logic",
+  },
+  {
     kind: "ai_governor",
     subtype: "llm_eval",
     label: "AI Governor",

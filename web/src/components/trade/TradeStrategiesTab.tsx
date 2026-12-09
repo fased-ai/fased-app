@@ -13,9 +13,9 @@ import {
   Check,
   Download,
   ExternalLink,
+  Pause,
   Play,
   Plus,
-  RefreshCw,
   Search,
   Shield,
   ShieldCheck,
@@ -45,16 +45,20 @@ import {
 import { venueDisplayName } from "../../market-data";
 import { TRIGGER_DRAFT_KEY, type TriggerDraftSeed } from "../../automation";
 import {
+  activateUniversalTask,
   createUniversalTask,
   getTaskDetail,
   listUniversalTasks,
+  pauseUniversalTask,
   runUniversalTaskNow,
   saveTaskGraph,
+  taskStatusLabel,
   type TaskRun,
   type UniversalTask,
   type WorkflowGraph,
 } from "../../tasks";
 import { VisualFlowCanvas } from "../tasks/VisualFlowCanvas";
+import { HubRegistryBar } from "./HubRegistryControls";
 import {
   buildStrategyWorkflowGraph,
   STRATEGY_WORKFLOW_TEMPLATES,
@@ -68,10 +72,11 @@ import {
   isIndicatorScript,
   isStrategyHubPackage,
   listHubPackages,
+  listHubSources,
   parseScriptBundle,
   serializeScriptBundle,
-  syncHubCatalog,
   type HubPackage,
+  type HubSource,
 } from "../../hub-library";
 
 const SCRIPT_CATEGORIES = [
@@ -121,6 +126,10 @@ export function TradeStrategiesTab({
   const [searchQuery, setSearchQuery] = useState("");
   const [scripts, setScripts] = useState<LabScript[]>([]);
   const [hubPackages, setHubPackages] = useState<HubPackage[]>([]);
+  const [hubSources, setHubSources] = useState<HubSource[]>([]);
+  const [lastPublishedPkg, setLastPublishedPkg] = useState<HubPackage | null>(
+    null,
+  );
   const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
   const [installedTaskNotice, setInstalledTaskNotice] = useState("");
 
@@ -165,7 +174,7 @@ export function TradeStrategiesTab({
     const curCore = coreRef.current;
     if (curCore.mode !== "ready") return;
     try {
-      const [scRes, runsRes, hubRes, taskRes] = await Promise.all([
+      const [scRes, runsRes, hubRes, srcRes, taskRes] = await Promise.all([
         listLabScripts(curCore),
         listLabRuns(curCore, 12),
         listHubPackages(curCore).catch(() => ({
@@ -173,6 +182,10 @@ export function TradeStrategiesTab({
           satStatus: "deferred_wen_hold",
           packages: [] as HubPackage[],
           fixtureMode: false,
+        })),
+        listHubSources(curCore).catch(() => ({
+          sources: [] as HubSource[],
+          count: 0,
         })),
         listUniversalTasks(curCore, { goal: "trading", limit: 15 }).catch(
           () => [] as UniversalTask[],
@@ -183,6 +196,7 @@ export function TradeStrategiesTab({
       onScriptsChangedRef.current?.(list);
       setRecentRuns(runsRes.runs ?? []);
       setHubPackages(hubRes.packages ?? []);
+      setHubSources(srcRes.sources ?? []);
       setTradingTasks(taskRes ?? []);
       const strategies = list.filter((s) => !isIndicatorScript(s));
       if (strategies.length > 0 && !selectedScriptIdRef.current) {
@@ -207,6 +221,8 @@ export function TradeStrategiesTab({
       opts?: {
         venue?: string;
         symbol?: string;
+        scriptId?: string;
+        scriptName?: string;
         lowerPrice?: number;
         upperPrice?: number;
         levels?: number;
@@ -223,7 +239,9 @@ export function TradeStrategiesTab({
       setNotice("");
       try {
         const created = await createUniversalTask(coreRef.current, {
-          name: `${useSymbol} ${tpl.name}`,
+          name: opts?.scriptName
+            ? `${opts.scriptName} · ${useSymbol}`
+            : `${useSymbol} ${tpl.name}`,
           goalDomain: "trading",
           goalObjective: tpl.description,
           scheduleKind: tpl.scheduleKind,
@@ -234,6 +252,9 @@ export function TradeStrategiesTab({
           execMode: tpl.execMode,
           approvalPolicy: "semi_auto",
           executionBinding: { venue: useVenue, symbol: useSymbol },
+          attachments: opts?.scriptId
+            ? { scriptId: opts.scriptId, strategyId: opts.scriptId }
+            : undefined,
           constraints: tpl.macroBlackoutMin
             ? { macroBlackoutMin: tpl.macroBlackoutMin, stopOnReversal: true }
             : { stopOnReversal: true },
@@ -243,6 +264,8 @@ export function TradeStrategiesTab({
         const graph = buildStrategyWorkflowGraph(tpl.id, {
           venue: useVenue,
           symbol: useSymbol,
+          scriptId: opts?.scriptId,
+          scriptName: opts?.scriptName,
           lowerPrice: opts?.lowerPrice,
           upperPrice: opts?.upperPrice,
           levels: opts?.levels,
@@ -342,6 +365,49 @@ export function TradeStrategiesTab({
       setBusy(false);
     }
   };
+
+  const handleToggleWorkflowTaskStatus = async (task: UniversalTask) => {
+    if (core.mode !== "ready") return;
+    setBusy(true);
+    setError("");
+    try {
+      if (task.status === "active") {
+        await pauseUniversalTask(core, task.id);
+        setNotice(`${t("Paused")}: ${task.name}`);
+      } else {
+        await activateUniversalTask(core, task.id);
+        setNotice(`${t("Active")}: ${task.name}`);
+      }
+      await loadLab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Error"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activeWorkflowTask = useMemo(
+    () => tradingTasks.find((tk) => tk.id === selectedWorkflowId) ?? null,
+    [tradingTasks, selectedWorkflowId],
+  );
+
+  const workflowOrderSummary = useMemo(() => {
+    if (!workflowLatestRun?.resultJson) return null;
+    try {
+      const parsed = JSON.parse(workflowLatestRun.resultJson) as {
+        context?: {
+          orderPlanId?: string;
+          orderStatus?: string;
+          executionMode?: string;
+        };
+      };
+      const ctx = parsed?.context;
+      if (!ctx?.orderPlanId) return null;
+      return `${ctx.executionMode || "paper"} · ${ctx.orderStatus || "active"} (${ctx.orderPlanId})`;
+    } catch {
+      return null;
+    }
+  }, [workflowLatestRun?.resultJson]);
 
   const strategyScripts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -526,27 +592,13 @@ export function TradeStrategiesTab({
         scriptId: targetId,
         category: scriptCatInput,
       });
+      setLastPublishedPkg(pkg);
       await loadLab();
       setNotice(`${t("Published to Hub")}: ${pkg.id}`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to publish to Hub"),
       );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function onSyncHub() {
-    if (core.mode !== "ready") return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await syncHubCatalog(core);
-      setHubPackages(res.packages ?? []);
-      setNotice(`${t("Sync Hub")}: ${res.total}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Hub sync failed"));
     } finally {
       setBusy(false);
     }
@@ -589,6 +641,7 @@ export function TradeStrategiesTab({
     setNotice("");
     try {
       const pkg = await exportTaskToHub(core, { taskId });
+      setLastPublishedPkg(pkg);
       await loadLab();
       setNotice(`${t("Published to Hub")}: ${pkg.id}`);
     } catch (err) {
@@ -687,6 +740,37 @@ export function TradeStrategiesTab({
     } catch {}
     if (onOpenTasks) onOpenTasks();
     else onOpenTasksTrigger();
+  }
+
+  async function handleDeployScriptWorkflow() {
+    if (core.mode !== "ready") return;
+    let activeScript = selectedScriptId;
+    const currentRec = scripts.find((s) => s.id === selectedScriptId);
+    const dirtyCustom =
+      !currentRec ||
+      (!currentRec.builtIn &&
+        (currentRec.source !== scriptSourceInput ||
+          currentRec.name !== scriptNameInput));
+    if (!activeScript || dirtyCustom) {
+      setBusy(true);
+      setError("");
+      try {
+        const saved = await saveCurrentScript();
+        if (saved) activeScript = saved.id;
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : t("Failed to save script"),
+        );
+        setBusy(false);
+        return;
+      }
+    }
+    await deployWorkflowTemplate("wf-fasedscript-live", {
+      venue,
+      symbol,
+      scriptId: activeScript || "ema-rsi-trend",
+      scriptName: scriptNameInput.trim() || activeScript || "FasedScript",
+    });
   }
 
   const equityPolyline = buildEquityPolyline(backtest?.equity ?? [], 360, 84);
@@ -789,14 +873,83 @@ export function TradeStrategiesTab({
             </div>
           </aside>
           <section className="trd-pane-card trd-workflow-canvas-host">
-            {tradingTasks.find((tk) => tk.id === selectedWorkflowId) ? (
-              <VisualFlowCanvas
-                task={tradingTasks.find((tk) => tk.id === selectedWorkflowId)!}
-                latestRun={workflowLatestRun}
-                busy={busy}
-                onSaveGraph={handleSaveWorkflowGraph}
-                onRunNow={handleRunWorkflowNow}
-              />
+            {activeWorkflowTask ? (
+              <>
+                <div
+                  className="trd-wf-head-bar"
+                  data-testid="strat-wf-head-bar"
+                >
+                  <div className="trd-pane-title-row">
+                    <strong>{activeWorkflowTask.name}</strong>
+                    <span className="trade-source-pill mono">
+                      {t(taskStatusLabel(activeWorkflowTask.status))}
+                    </span>
+                    <span className="trade-source-pill mono">
+                      {activeWorkflowTask.executionBinding?.accountId ||
+                        activeWorkflowTask.executionBinding?.walletHandle ||
+                        t("Paper")}
+                    </span>
+                    {workflowOrderSummary && (
+                      <span
+                        className="subtle mono"
+                        data-testid="strat-wf-run-status"
+                      >
+                        {workflowOrderSummary}
+                      </span>
+                    )}
+                  </div>
+                  <div className="trd-inline-actions">
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      data-testid="strat-wf-toggle-btn"
+                      disabled={busy || activeWorkflowTask.status === "killed"}
+                      onClick={() =>
+                        void handleToggleWorkflowTaskStatus(activeWorkflowTask)
+                      }
+                    >
+                      {activeWorkflowTask.status === "active" ? (
+                        <Pause size={12} aria-hidden="true" />
+                      ) : (
+                        <Play size={12} aria-hidden="true" />
+                      )}
+                      <span>
+                        {t(
+                          activeWorkflowTask.status === "active"
+                            ? "Pause"
+                            : "Activate",
+                        )}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void onShareTaskToHub(activeWorkflowTask.id)
+                      }
+                    >
+                      <Upload size={12} aria-hidden="true" />
+                      <span>{t("Share")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      onClick={() => (onOpenTasks ?? onOpenTasksTrigger)()}
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                      <span>{t("Tasks")}</span>
+                    </button>
+                  </div>
+                </div>
+                <VisualFlowCanvas
+                  task={activeWorkflowTask}
+                  latestRun={workflowLatestRun}
+                  busy={busy}
+                  onSaveGraph={handleSaveWorkflowGraph}
+                  onRunNow={handleRunWorkflowNow}
+                />
+              </>
             ) : (
               <div className="trade-pane-empty">
                 {t("Deploy a workflow template to start building.")}
@@ -920,18 +1073,18 @@ export function TradeStrategiesTab({
               </div>
             ) : (
               <div className="trd-scroll-list">
-                <div className="trd-hub-bar">
-                  <span className="subtle mono">{`${strategyHubPackages.length} ${t("Verified")}`}</span>
-                  <button
-                    type="button"
-                    className="trade-mini-btn"
-                    disabled={busy || core.mode !== "ready"}
-                    onClick={() => void onSyncHub()}
-                  >
-                    <RefreshCw size={12} aria-hidden="true" />
-                    <span>{t("Sync Hub")}</span>
-                  </button>
-                </div>
+                <HubRegistryBar
+                  core={core}
+                  count={strategyHubPackages.length}
+                  sources={hubSources}
+                  busy={busy}
+                  lastPublished={lastPublishedPkg}
+                  onSyncComplete={(pkgs) => setHubPackages(pkgs)}
+                  onSourcesChanged={loadLab}
+                  onBusy={setBusy}
+                  onError={setError}
+                  onNotice={setNotice}
+                />
                 {installedTaskNotice && (
                   <div className="trd-list-row is-selected">
                     <span className="subtle">{installedTaskNotice}</span>
@@ -964,7 +1117,7 @@ export function TradeStrategiesTab({
                       {pkg.name}
                     </button>
                     <div className="subtle mono trd-pkg-sub">
-                      {`${pkg.authorName || pkg.id} · v${pkg.version}`}
+                      {`${pkg.authorName || pkg.id} · v${pkg.version} · ${pkg.authorPubKeyHex.slice(0, 8)}`}
                     </div>
                     <div className="trd-row-meta">
                       <span className="trade-source-pill">
@@ -1156,6 +1309,16 @@ export function TradeStrategiesTab({
               >
                 <Zap size={13} aria-hidden="true" />
                 <span>{t("Create trigger")}</span>
+              </button>
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                data-testid="strat-deploy-workflow-btn"
+                disabled={busy || core.mode !== "ready"}
+                onClick={() => void handleDeployScriptWorkflow()}
+              >
+                <Zap size={13} aria-hidden="true" />
+                <span>{t("Deploy as Task")}</span>
               </button>
               <button
                 type="button"

@@ -1447,15 +1447,22 @@ func toolTasksLibraries(ctx context.Context, s *Store, _ string, _ json.RawMessa
 
 type draftTaskV2Args struct {
 	Name           string `json:"name"`
-	GoalDomain     string `json:"goalDomain"`
-	GoalObjective  string `json:"goalObjective"`
-	TemplateID     string `json:"templateId"`
-	ScheduleKind   string `json:"scheduleKind"`
-	IntervalSec    int64  `json:"intervalSec"`
-	ExecMode       string `json:"execMode"`
-	ApprovalPolicy string `json:"approvalPolicy"`
-	PersonaID      string `json:"personaId"`
-	StrategyID     string `json:"strategyId"`
+	GoalDomain     string               `json:"goalDomain"`
+	GoalObjective  string               `json:"goalObjective"`
+	TemplateID     string               `json:"templateId"`
+	ScheduleKind   string               `json:"scheduleKind"`
+	IntervalSec    int64                `json:"intervalSec"`
+	ExecMode       string               `json:"execMode"`
+	ApprovalPolicy string               `json:"approvalPolicy"`
+	PersonaID      string               `json:"personaId"`
+	StrategyID     string               `json:"strategyId"`
+	ScriptID       string               `json:"scriptId"`
+	Venue          string               `json:"venue"`
+	Symbol         string               `json:"symbol"`
+	AccountID      string               `json:"accountId"`
+	AIProvider     string               `json:"aiProvider"`
+	AIModel        string               `json:"aiModel"`
+	WorkflowGraph  *tasks.WorkflowGraph `json:"workflowGraph,omitempty"`
 }
 
 func parseDraftTaskV2Args(raw json.RawMessage) (draftTaskV2Args, error) {
@@ -1466,6 +1473,11 @@ func parseDraftTaskV2Args(raw json.RawMessage) (draftTaskV2Args, error) {
 	a.Name = strings.TrimSpace(a.Name)
 	if a.Name == "" {
 		return a, errors.New("task name is required")
+	}
+	if a.WorkflowGraph != nil {
+		if err := tasks.ValidateWorkflowGraph(a.WorkflowGraph); err != nil {
+			return a, err
+		}
 	}
 	return a, nil
 }
@@ -1506,13 +1518,22 @@ func executeDraftTaskV2(ctx context.Context, s *Store, threadID string, rawArgs 
 		ScheduleSpec:   tasks.ScheduleSpec{IntervalSec: a.IntervalSec},
 		ExecMode:       tasks.ExecMode(strings.TrimSpace(a.ExecMode)),
 		ApprovalPolicy: tasks.ApprovalPolicy(strings.TrimSpace(a.ApprovalPolicy)),
+		ExecutionBinding: tasks.ExecutionBinding{
+			Venue:     strings.TrimSpace(a.Venue),
+			Symbol:    strings.ToUpper(strings.TrimSpace(a.Symbol)),
+			AccountID: strings.TrimSpace(a.AccountID),
+		},
 		Attachments: tasks.TaskAttachments{
 			PersonaID:  a.PersonaID,
 			StrategyID: a.StrategyID,
+			ScriptID:   strings.TrimSpace(a.ScriptID),
+			AIProvider: strings.TrimSpace(a.AIProvider),
+			AIModel:    strings.TrimSpace(a.AIModel),
 		},
-		Status:     tasks.StatusDraft,
-		Tainted:    tainted,
-		CreatedVia: "chat",
+		WorkflowGraph: a.WorkflowGraph,
+		Status:        tasks.StatusDraft,
+		Tainted:       tainted,
+		CreatedVia:    "chat",
 	}
 	var created tasks.Task
 	if strings.TrimSpace(a.TemplateID) != "" {

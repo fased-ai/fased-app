@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/wenmining"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
@@ -197,13 +199,38 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
 				iv := nonEmpty(configString(node.Config, "interval"), "15m")
+				graphContext["venue"] = venue
+				graphContext["symbol"] = sym
+				graphContext["interval"] = iv
 				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
-					cs, cErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 20)
+					cs, cErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 48)
 					if cErr == nil && len(cs.Candles) > 0 {
 						last := cs.Candles[len(cs.Candles)-1]
+						recentHigh := cs.Candles[0].High
+						recentLow := cs.Candles[0].Low
+						for _, c := range cs.Candles[1:] {
+							if c.High > recentHigh {
+								recentHigh = c.High
+							}
+							if c.Low < recentLow {
+								recentLow = c.Low
+							}
+						}
+						dipFromHighPct := 0.0
+						if recentHigh > 0 && last.Close < recentHigh {
+							dipFromHighPct = ((recentHigh - last.Close) / recentHigh) * 100
+						}
+						changePct := 0.0
+						if cs.Candles[0].Close > 0 {
+							changePct = ((last.Close - cs.Candles[0].Close) / cs.Candles[0].Close) * 100
+						}
 						graphContext["lastPrice"] = last.Close
-						graphContext["symbol"] = sym
-						trace.Summary = fmt.Sprintf("%s %s %s close=%.4f", venue, sym, iv, last.Close)
+						graphContext["recentHigh"] = recentHigh
+						graphContext["recentLow"] = recentLow
+						graphContext["dipFromHighPct"] = dipFromHighPct
+						graphContext["changePct"] = changePct
+						graphContext["candleCount"] = len(cs.Candles)
+						trace.Summary = fmt.Sprintf("%s %s %s close=%.4f (dip %.2f%%)", venue, sym, iv, last.Close, dipFromHighPct)
 					} else {
 						trace.Summary = fmt.Sprintf("%s %s candles unavailable", venue, sym)
 					}
@@ -213,12 +240,15 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 			}
 
 		case tasks.NodeKindCondition:
+			condSub := strings.ToLower(strings.TrimSpace(node.Subtype))
+			scriptID := nonEmpty(configString(node.Config, "scriptId"), task.Attachments.ScriptID)
 			_, hasMinUrg := node.Config["minUrgency"]
+			_, hasDip := node.Config["dipPct"]
 			_, hasMinPrice := node.Config["minPrice"]
 			_, hasMaxPrice := node.Config["maxPrice"]
 			minUrg := configFloat(node.Config, "minUrgency", 0.70)
 			condPassed := false
-			if urg, ok := graphContext["topUrgency"].(float64); ok || hasMinUrg {
+			if urg, ok := graphContext["topUrgency"].(float64); (ok || hasMinUrg) && condSub != "dip_filter" && condSub != "fasedscript" {
 				if !ok {
 					urg = 0
 				}
@@ -231,16 +261,44 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Status = "skipped"
 					trace.Summary = fmt.Sprintf("Condition not met (urgency %.2f < %.2f)", urg, minUrg)
 				}
-			} else if task.Attachments.ScriptID != "" {
-				subOut, subErr := s.runTaskTradingCore(ctx, task)
-				if subErr != nil {
-					trace.Status = "failed"
-					trace.Summary = subErr.Error()
+			} else if condSub == "fasedscript" || (scriptID != "" && !hasDip && !hasMinPrice && !hasMaxPrice) {
+				if scriptID == "" {
+					trace.Status = "skipped"
+					trace.Summary = "FasedScript condition skipped (no scriptId)"
 				} else {
-					condPassed = subOut.SignalEmitted || subOut.ThresholdHit
-					finalOut.SignalEmitted = finalOut.SignalEmitted || subOut.SignalEmitted
-					finalOut.ThresholdHit = finalOut.ThresholdHit || subOut.ThresholdHit
-					trace.Summary = subOut.DecisionSummary
+					sigSide, matched, sigSummary, sErr := s.evalWorkflowFasedScriptCondition(ctx, task, node.Config, scriptID, graphContext)
+					if sErr != nil {
+						trace.Status = "failed"
+						trace.Summary = sErr.Error()
+					} else if matched {
+						condPassed = true
+						finalOut.SignalEmitted = true
+						finalOut.ThresholdHit = true
+						if sigSide != "" {
+							graphContext["signalSide"] = sigSide
+						}
+						graphContext["scriptId"] = scriptID
+						trace.Summary = sigSummary
+					} else {
+						trace.Status = "skipped"
+						graphContext["scriptId"] = scriptID
+						trace.Summary = sigSummary
+					}
+				}
+			} else if condSub == "dip_filter" || hasDip {
+				dipReq := configFloat(node.Config, "dipPct", 2.0)
+				dipSeen, _ := graphContext["dipFromHighPct"].(float64)
+				if _, hasCount := graphContext["candleCount"]; !hasCount {
+					trace.Status = "skipped"
+					trace.Summary = "Dip filter skipped (no candle history)"
+				} else if dipSeen >= dipReq {
+					condPassed = true
+					finalOut.SignalEmitted = true
+					finalOut.ThresholdHit = true
+					trace.Summary = fmt.Sprintf("Dip condition met (%.2f%% >= %.2f%%)", dipSeen, dipReq)
+				} else {
+					trace.Status = "skipped"
+					trace.Summary = fmt.Sprintf("Dip condition not met (%.2f%% < %.2f%%)", dipSeen, dipReq)
 				}
 			} else if lp, ok := graphContext["lastPrice"].(float64); (ok && (configFloat(node.Config, "minPrice", 0) > 0 || configFloat(node.Config, "maxPrice", 0) > 0)) || hasMinPrice || hasMaxPrice {
 				if !ok {
@@ -382,9 +440,52 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					})
 				}
 				graphContext["gridLevels"] = rungs
-				finalOut.ActionTaken = "grid_ladder_plan"
-				finalOut.SignalEmitted = true
-				trace.Summary = fmt.Sprintf("Grid %d levels [%.2f..%.2f] ($%.0f)", levels, lower, upper, totalUSD)
+				orderSide := trade.SideBuy
+				if bias == "short" || bias == "sell" {
+					orderSide = trade.SideSell
+				}
+				qty := totalUSD / math.Max(mid, 1e-6)
+				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
+					Venue:      venue,
+					Symbol:     sym,
+					Interval:   nonEmpty(configString(node.Config, "interval"), "15m"),
+					Strategy:   trade.StrategyGrid,
+					Side:       orderSide,
+					Quantity:   qty,
+					EntryPrice: mid,
+					GridLower:  lower,
+					GridUpper:  upper,
+					GridLevels: levels,
+				})
+				if rErr != nil {
+					trace.Status = "failed"
+					trace.Summary = rErr.Error()
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "grid_ladder_failed"
+					return finalOut, rErr
+				}
+				if pendingApproval {
+					finalOut.Status = "pending_approval"
+					finalOut.ActionTaken = "grid_ladder_pending_approval"
+					finalOut.ThresholdHit = true
+					graphContext["pendingOrder"] = map[string]any{"strategy": trade.StrategyGrid, "symbol": sym, "venue": venue, "lower": lower, "upper": upper, "levels": levels, "totalUsd": totalUSD}
+					trace.Summary = fmt.Sprintf("Grid %d levels [%.2f..%.2f] awaiting owner approval", levels, lower, upper)
+				} else if plan != nil {
+					graphContext["orderPlanId"] = plan.ID
+					graphContext["orderStatus"] = plan.Status
+					graphContext["executionMode"] = plan.ExecutionMode
+					graphContext["reusedActivePlan"] = reused
+					finalOut.SignalEmitted = true
+					if reused {
+						finalOut.ActionTaken = "grid_ladder_evaluated"
+						trace.Summary = fmt.Sprintf("Grid %s (%s): evaluated active plan %s (%d levels)", sym, plan.ExecutionMode, plan.ID, levels)
+					} else {
+						finalOut.ActionTaken = "grid_ladder_routed"
+						trace.Summary = fmt.Sprintf("Grid %d levels [%.2f..%.2f] ($%.0f) routed (%s: %s)", levels, lower, upper, totalUSD, plan.ExecutionMode, plan.ID)
+					}
+				}
 
 			case "dca_buy":
 				amtUSD := configFloat(node.Config, "amountUsd", 100)
@@ -396,18 +497,69 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				if maxOrders < 1 {
 					maxOrders = 1
 				}
+				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				refPrice, _ := graphContext["lastPrice"].(float64)
+				if refPrice <= 0 {
+					refPrice = 100
+				}
+				totalUSD := amtUSD * float64(maxOrders)
+				qty := totalUSD / refPrice
+				cadenceSec := int(task.ScheduleSpec.IntervalSec)
+				if cadenceSec < 60 {
+					cadenceSec = 60
+				}
 				graphContext["dcaPlan"] = map[string]any{
-					"symbol":    nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
+					"symbol":    sym,
 					"amountUsd": amtUSD,
 					"dipPct":    dipPct,
 					"maxOrders": maxOrders,
 				}
-				finalOut.ActionTaken = "dca_order_plan"
-				finalOut.SignalEmitted = true
-				trace.Summary = fmt.Sprintf("DCA $%.0f on -%.1f%% dip (max %d)", amtUSD, dipPct, maxOrders)
+				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
+					Venue:           venue,
+					Symbol:          sym,
+					Interval:        nonEmpty(configString(node.Config, "interval"), "15m"),
+					Strategy:        trade.StrategyDCA,
+					Side:            trade.SideBuy,
+					Quantity:        qty,
+					EntryPrice:      refPrice,
+					Slices:          maxOrders,
+					IntervalSeconds: cadenceSec,
+				})
+				if rErr != nil {
+					trace.Status = "failed"
+					trace.Summary = rErr.Error()
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "dca_order_failed"
+					return finalOut, rErr
+				}
+				if pendingApproval {
+					finalOut.Status = "pending_approval"
+					finalOut.ActionTaken = "dca_order_pending_approval"
+					finalOut.ThresholdHit = true
+					graphContext["pendingOrder"] = map[string]any{"strategy": trade.StrategyDCA, "symbol": sym, "venue": venue, "amountUsd": amtUSD, "maxOrders": maxOrders}
+					trace.Summary = fmt.Sprintf("DCA $%.0f on -%.1f%% dip awaiting owner approval", amtUSD, dipPct)
+				} else if plan != nil {
+					graphContext["orderPlanId"] = plan.ID
+					graphContext["orderStatus"] = plan.Status
+					graphContext["executionMode"] = plan.ExecutionMode
+					graphContext["slicesFilled"] = plan.SlicesFilled
+					graphContext["reusedActivePlan"] = reused
+					finalOut.SignalEmitted = true
+					if reused {
+						finalOut.ActionTaken = "dca_order_evaluated"
+						trace.Summary = fmt.Sprintf("DCA %s (%s): %d/%d slices filled (%s)", sym, plan.ExecutionMode, plan.SlicesFilled, plan.Slices, plan.ID)
+					} else {
+						finalOut.ActionTaken = "dca_order_routed"
+						trace.Summary = fmt.Sprintf("DCA $%.0f x %d routed (%s: %s)", amtUSD, maxOrders, plan.ExecutionMode, plan.ID)
+					}
+				}
 
 			case "twap_order":
 				side := strings.ToLower(nonEmpty(configString(node.Config, "side"), "buy"))
+				if side != trade.SideSell {
+					side = trade.SideBuy
+				}
 				totalUSD := configFloat(node.Config, "totalUsd", 500)
 				if totalUSD <= 0 {
 					totalUSD = 500
@@ -422,17 +574,125 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				if durationMin < 1 {
 					durationMin = 30
 				}
+				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				refPrice, _ := graphContext["lastPrice"].(float64)
+				if refPrice <= 0 {
+					refPrice = 100
+				}
+				qty := totalUSD / refPrice
+				sliceCadenceSec := max(30, (durationMin*60)/slices)
 				graphContext["twapPlan"] = map[string]any{
-					"symbol":      nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
+					"symbol":      sym,
 					"side":        side,
 					"totalUsd":    totalUSD,
 					"slices":      slices,
 					"sliceUsd":    totalUSD / float64(slices),
 					"durationMin": durationMin,
 				}
-				finalOut.ActionTaken = "twap_slice_plan"
-				finalOut.SignalEmitted = true
-				trace.Summary = fmt.Sprintf("TWAP %s $%.0f across %d slices / %dm", strings.ToUpper(side), totalUSD, slices, durationMin)
+				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
+					Venue:           venue,
+					Symbol:          sym,
+					Interval:        nonEmpty(configString(node.Config, "interval"), "15m"),
+					Strategy:        trade.StrategyTWAP,
+					Side:            side,
+					Quantity:        qty,
+					EntryPrice:      refPrice,
+					Slices:          slices,
+					IntervalSeconds: sliceCadenceSec,
+				})
+				if rErr != nil {
+					trace.Status = "failed"
+					trace.Summary = rErr.Error()
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "twap_order_failed"
+					return finalOut, rErr
+				}
+				if pendingApproval {
+					finalOut.Status = "pending_approval"
+					finalOut.ActionTaken = "twap_order_pending_approval"
+					finalOut.ThresholdHit = true
+					graphContext["pendingOrder"] = map[string]any{"strategy": trade.StrategyTWAP, "symbol": sym, "venue": venue, "side": side, "totalUsd": totalUSD, "slices": slices}
+					trace.Summary = fmt.Sprintf("TWAP %s $%.0f awaiting owner approval", strings.ToUpper(side), totalUSD)
+				} else if plan != nil {
+					graphContext["orderPlanId"] = plan.ID
+					graphContext["orderStatus"] = plan.Status
+					graphContext["executionMode"] = plan.ExecutionMode
+					graphContext["slicesFilled"] = plan.SlicesFilled
+					graphContext["reusedActivePlan"] = reused
+					finalOut.SignalEmitted = true
+					if reused {
+						finalOut.ActionTaken = "twap_order_evaluated"
+						trace.Summary = fmt.Sprintf("TWAP %s (%s): %d/%d slices filled (%s)", sym, plan.ExecutionMode, plan.SlicesFilled, plan.Slices, plan.ID)
+					} else {
+						finalOut.ActionTaken = "twap_order_routed"
+						trace.Summary = fmt.Sprintf("TWAP %s $%.0f (%d/%d slices) routed (%s: %s)", strings.ToUpper(side), totalUSD, plan.SlicesFilled, plan.Slices, plan.ExecutionMode, plan.ID)
+					}
+				}
+
+			case "trade_order":
+				_, hasNotional := node.Config["notionalUsd"]
+				_, hasSide := node.Config["side"]
+				sigSide, hasSignalSide := graphContext["signalSide"].(string)
+				if hasNotional || hasSide || (hasSignalSide && sigSide != "") {
+					side := strings.ToLower(nonEmpty(configString(node.Config, "side"), nonEmpty(sigSide, trade.SideBuy)))
+					if side != trade.SideSell {
+						side = trade.SideBuy
+					}
+					notionalUSD := configFloat(node.Config, "notionalUsd", 250)
+					if notionalUSD <= 0 {
+						notionalUSD = 250
+					}
+					orderType := strings.ToLower(nonEmpty(configString(node.Config, "orderType"), trade.StrategyMarket))
+					if orderType != trade.StrategyLimit {
+						orderType = trade.StrategyMarket
+					}
+					venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+					sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+					refPrice, _ := graphContext["lastPrice"].(float64)
+					if entryOv := configFloat(node.Config, "entryPrice", 0); entryOv > 0 {
+						refPrice = entryOv
+					}
+					if refPrice <= 0 {
+						refPrice = 100
+					}
+					qty := notionalUSD / refPrice
+					req := trade.OrderRequest{
+						Venue:    venue,
+						Symbol:   sym,
+						Interval: nonEmpty(configString(node.Config, "interval"), "15m"),
+						Strategy: orderType,
+						Side:     side,
+						Quantity: qty,
+					}
+					if orderType == trade.StrategyLimit {
+						req.EntryPrice = refPrice
+					}
+					plan, pendingApproval, _, rErr := s.routeWorkflowOrder(ctx, task, req)
+					if rErr != nil {
+						trace.Status = "failed"
+						trace.Summary = rErr.Error()
+						finalOut.Status = "failed"
+						finalOut.ActionTaken = "trade_order_failed"
+						return finalOut, rErr
+					}
+					if pendingApproval {
+						finalOut.Status = "pending_approval"
+						finalOut.ActionTaken = "trade_order_pending_approval"
+						finalOut.ThresholdHit = true
+						graphContext["pendingOrder"] = map[string]any{"strategy": orderType, "symbol": sym, "venue": venue, "side": side, "notionalUsd": notionalUSD}
+						trace.Summary = fmt.Sprintf("Order %s %s $%.0f awaiting owner approval", strings.ToUpper(side), sym, notionalUSD)
+					} else if plan != nil {
+						graphContext["orderPlanId"] = plan.ID
+						graphContext["orderStatus"] = plan.Status
+						graphContext["executionMode"] = plan.ExecutionMode
+						finalOut.SignalEmitted = true
+						finalOut.ActionTaken = "trade_order_routed"
+						trace.Summary = fmt.Sprintf("Order %s %s $%.0f (%s) routed: %s", strings.ToUpper(side), sym, notionalUSD, plan.ExecutionMode, plan.ID)
+					}
+					break
+				}
+				fallthrough
 
 			default:
 				// Strip workflow graph on cloned task so domain action executes the concrete strategy cleanly without recursion.
@@ -492,6 +752,111 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 	})
 	finalOut.ResultJSON = string(resB)
 	return finalOut, nil
+}
+
+func (s *Store) evalWorkflowFasedScriptCondition(ctx context.Context, task tasks.Task, cfg map[string]any, scriptID string, graphContext map[string]any) (string, bool, string, error) {
+	ql, err := s.quantLabService()
+	if err != nil {
+		return "", false, "", err
+	}
+	rec, found, err := ql.GetScript(ctx, scriptID)
+	if err != nil {
+		return "", false, "", err
+	}
+	if !found {
+		return "", false, "", fmt.Errorf("fasedscript %q not found", scriptID)
+	}
+	prog, err := fasedscript.Compile(rec.Source)
+	if err != nil {
+		return "", false, "", err
+	}
+	md, err := s.marketDataService()
+	if err != nil || md == nil {
+		return "", false, "Market service unavailable for script eval", nil
+	}
+	venue := nonEmpty(configString(cfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+	sym := nonEmpty(configString(cfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+	iv := nonEmpty(configString(cfg, "interval"), "15m")
+	cs, cErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 120)
+	if cErr != nil || len(cs.Candles) == 0 {
+		return "", false, fmt.Sprintf("No %s %s candles for %s", venue, sym, rec.Name), nil
+	}
+	res, err := prog.Eval(cs.Candles, nil)
+	if err != nil {
+		return "", false, "", err
+	}
+	last := len(cs.Candles) - 1
+	graphContext["lastPrice"] = cs.Candles[last].Close
+	graphContext["candleCount"] = len(cs.Candles)
+	if last < len(res.Strategy.Long) && res.Strategy.Long[last] {
+		return trade.SideBuy, true, fmt.Sprintf("%s triggered LONG on %s %s", rec.Name, sym, iv), nil
+	}
+	if last < len(res.Strategy.Short) && res.Strategy.Short[last] {
+		return trade.SideSell, true, fmt.Sprintf("%s triggered SHORT on %s %s", rec.Name, sym, iv), nil
+	}
+	for _, sig := range res.Signals {
+		if last >= len(sig.Bars) || !sig.Bars[last] {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(sig.Kind))
+		if k == "short" || k == "sell" || k == "bear" || k == "exit_long" {
+			return trade.SideSell, true, fmt.Sprintf("%s signal %q triggered on %s", rec.Name, sig.Kind, sym), nil
+		}
+		return trade.SideBuy, true, fmt.Sprintf("%s signal %q triggered on %s", rec.Name, sig.Kind, sym), nil
+	}
+	return "", false, fmt.Sprintf("%s evaluated %d bars (hold)", rec.Name, len(cs.Candles)), nil
+}
+
+func (s *Store) routeWorkflowOrder(ctx context.Context, task tasks.Task, req trade.OrderRequest) (*trade.OrderPlan, bool, bool, error) {
+	ts, err := s.tradeService()
+	if err != nil {
+		return nil, false, false, err
+	}
+	acctID := strings.TrimSpace(task.ExecutionBinding.AccountID)
+	walletHandle := strings.TrimSpace(task.ExecutionBinding.WalletHandle)
+	isLiveAcct := (acctID != "" && !strings.EqualFold(acctID, trade.ExecutionModePaper)) || walletHandle != ""
+	if isLiveAcct {
+		if task.Tainted || task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto {
+			return nil, true, false, nil
+		}
+		req.ExecutionMode = trade.ExecutionModeLive
+		req.AccountID = nonEmpty(acctID, walletHandle)
+	} else {
+		req.ExecutionMode = trade.ExecutionModePaper
+		req.AccountID = trade.ExecutionModePaper
+	}
+	req.Mode = trade.ModeBot
+	req.Source = trade.SourceBot
+	req.BotID = task.ID
+	if req.AgentNote == "" {
+		req.AgentNote = "Workflow task " + task.Name
+	}
+
+	if req.Strategy == trade.StrategyGrid || req.Strategy == trade.StrategyDCA || req.Strategy == trade.StrategyTWAP {
+		if snap, sErr := ts.GetSnapshot(ctx); sErr == nil {
+			for i := range snap.Plans {
+				p := snap.Plans[i]
+				if p.BotID == task.ID && p.Strategy == req.Strategy && p.Status == trade.StatusActive && strings.EqualFold(p.Symbol, req.Symbol) {
+					_, _ = ts.EvaluateActive(ctx)
+					if fresh, fErr := ts.GetSnapshot(ctx); fErr == nil {
+						for j := range fresh.Plans {
+							if fresh.Plans[j].ID == p.ID {
+								copyPlan := fresh.Plans[j]
+								return &copyPlan, false, true, nil
+							}
+						}
+					}
+					return &p, false, true, nil
+				}
+			}
+		}
+	}
+
+	plan, err := ts.SubmitOrder(ctx, req)
+	if err != nil {
+		return nil, false, false, err
+	}
+	return &plan, false, false, nil
 }
 
 func configString(m map[string]any, key string) string {

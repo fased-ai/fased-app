@@ -49,6 +49,18 @@ export type HubListView = {
   fixtureMode: boolean;
 };
 
+export type HubSource = {
+  id: string;
+  name: string;
+  repo?: string;
+  indexUrl: string;
+  enabled: boolean;
+  builtIn?: boolean;
+  lastSyncedAt?: number;
+  lastStatus?: string;
+  lastCount?: number;
+};
+
 export type HubSyncResult = {
   endpoint: string;
   mode: string;
@@ -56,6 +68,8 @@ export type HubSyncResult = {
   synced: number;
   skipped: number;
   rejected: number;
+  warning?: string;
+  sources?: HubSource[];
   packages: HubPackage[];
 };
 
@@ -72,8 +86,78 @@ export function listHubPackages(core: CoreRequester): Promise<HubListView> {
   return core.request<HubListView>("hub/packages");
 }
 
-export function syncHubCatalog(core: CoreRequester): Promise<HubSyncResult> {
-  return core.request<HubSyncResult>("hub/sync", "POST", {});
+export function listHubSources(
+  core: CoreRequester,
+): Promise<{ sources: HubSource[]; count: number }> {
+  return core.request<{ sources: HubSource[]; count: number }>("hub/sources");
+}
+
+export function saveHubSource(
+  core: CoreRequester,
+  input: {
+    id?: string;
+    name?: string;
+    indexUrl: string;
+    enabled?: boolean;
+  },
+): Promise<HubSource> {
+  return core.request<HubSource>("hub/sources", "POST", input);
+}
+
+export function deleteHubSource(
+  core: CoreRequester,
+  id: string,
+): Promise<{ deleted: string }> {
+  return core.request<{ deleted: string }>(
+    `hub/sources?id=${encodeURIComponent(id)}`,
+    "DELETE",
+  );
+}
+
+export function syncHubCatalog(
+  core: CoreRequester,
+  sourceUrl?: string,
+): Promise<HubSyncResult> {
+  return core.request<HubSyncResult>(
+    "hub/sync",
+    "POST",
+    sourceUrl?.trim() ? { sourceUrl: sourceUrl.trim() } : {},
+  );
+}
+
+export function formatSignedHubPackageJson(pkg: HubPackage): string {
+  return JSON.stringify(
+    {
+      id: pkg.id,
+      kind: pkg.kind,
+      name: pkg.name,
+      version: pkg.version,
+      authorName: pkg.authorName || "Community Author",
+      description: pkg.description || "",
+      category: pkg.category || "trading",
+      verified4Gate: Boolean(pkg.verified4Gate),
+      authorPubKeyHex: pkg.authorPubKeyHex,
+      payload: pkg.payload,
+      payloadSha256: pkg.payloadSha256,
+      signatureHex: pkg.signatureHex,
+    },
+    null,
+    2,
+  );
+}
+
+export function buildGitHubHubSubmissionUrl(
+  pkg: Pick<HubPackage, "id" | "kind" | "name">,
+): string {
+  const folder =
+    pkg.kind === "task_flow"
+      ? "workflows"
+      : pkg.kind === "wen_curve"
+        ? "curves"
+        : "scripts";
+  const filename = encodeURIComponent(`packages/${folder}/${pkg.id}.json`);
+  const summary = encodeURIComponent(`Add ${pkg.name} (${pkg.id})`);
+  return `https://github.com/fased-ai/fased-hub/new/main?filename=${filename}&message=${summary}`;
 }
 
 export function installHubPackage(
