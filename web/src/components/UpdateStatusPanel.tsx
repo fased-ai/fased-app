@@ -70,7 +70,7 @@ export function UpdateStatusPanel() {
               {uiText(". Refresh to check again.")}
             </p>
             <dl className="update-observations">
-              <dt>{uiText("Core metadata fence")}</dt>
+              <dt>{uiText("Core update state")}</dt>
               <dd>{view.core.phase}</dd>
               {view.core.intentId && (
                 <>
@@ -89,11 +89,11 @@ export function UpdateStatusPanel() {
               <dd>{view.signer.state}</dd>
               <dt>{uiText("Wallet lock")}</dt>
               <dd>{flag(view.signer.locked, "Locked", "Unlocked")}</dd>
-              <dt>{uiText("Signer update / storage hold")}</dt>
+              <dt>{uiText("Signer update hold")}</dt>
               <dd>
                 {flag(view.signer.updateHeld, "Reported", "Not reported")}
               </dd>
-              <dt>{uiText("Signer recovery hold")}</dt>
+              <dt>{uiText("Recovery required")}</dt>
               <dd>
                 {flag(view.signer.recoveryRequired, "Reported", "Not reported")}
               </dd>

@@ -992,6 +992,10 @@ func allowed(method, route string) bool {
 		return method == "GET"
 	case "/api/v1/updates/apply":
 		return method == "GET" || method == "POST"
+	case "/api/v1/system/doctor", "/api/v1/system/audit-log", "/api/v1/system/support-bundle":
+		return method == http.MethodGet
+	case "/api/v1/system/backup":
+		return method == http.MethodPost
 	case "/api/v1/setup":
 		return method == "GET" || method == "PUT"
 	case "/api/v1/auth/claim", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/lock", "/api/v1/auth/pair", "/api/v1/auth/password", "/api/v1/auth/password/change", "/api/v1/auth/step-up",
@@ -1144,7 +1148,8 @@ func needsExtendedTimeout(path string) bool {
 		strings.HasPrefix(path, "/api/v1/wallets/osint/") ||
 		strings.HasPrefix(path, "/api/v1/wallets/batch/") ||
 		path == "/api/v1/wallets/panic-evacuate" ||
-		path == "/api/v1/wallets/export/tax-csv"
+		path == "/api/v1/wallets/export/tax-csv" ||
+		strings.HasPrefix(path, "/api/v1/system/")
 }
 func fail(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1158,6 +1163,8 @@ func allowedPassthroughContentType(route, ct string) bool {
 		return strings.HasPrefix(ct, "text/plain")
 	case "/api/v1/wallets/export/tax-csv":
 		return strings.HasPrefix(ct, "text/csv")
+	case "/api/v1/system/backup":
+		return strings.HasPrefix(ct, "application/gzip")
 	case "/api/v1/market/points":
 		return strings.HasPrefix(ct, "application/json") ||
 			strings.HasPrefix(ct, "application/x-ndjson") ||
@@ -1170,13 +1177,16 @@ func allowedPassthroughContentType(route, ct string) bool {
 func responseLimit(route string) int64 {
 	// The agent view includes the bounded 512 KiB document plus JSON escaping,
 	// progress and view fields. Other routes keep their original small bound.
+	if route == "/api/v1/system/backup" {
+		return 64 * 1024 * 1024
+	}
 	if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents/v2/") {
 		return 4 * 1024 * 1024
 	}
-	if strings.HasPrefix(route, "/api/v1/lab/") {
+	if strings.HasPrefix(route, "/api/v1/lab/") || route == "/api/v1/system/support-bundle" {
 		return 2 * 1024 * 1024
 	}
-	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/data-plugins" || strings.HasPrefix(route, "/api/v1/data-plugins/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
+	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/evm/") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/data-plugins" || strings.HasPrefix(route, "/api/v1/data-plugins/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") || strings.HasPrefix(route, "/api/v1/system/") {
 		return 1 * 1024 * 1024
 	}
 	if route == "/api/v1/updates/desktop-release" || route == "/llms.txt" {
@@ -1206,6 +1216,20 @@ func allowedQuery(r *http.Request) bool {
 		}
 	}
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/system/audit-log":
+		for key := range q {
+			if key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/system/backup":
+		for key := range q {
+			if key != "envelope" {
+				return false
+			}
+		}
+		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/v2/usage":
 		for key := range q {
 			if key != "profileId" && key != "days" {

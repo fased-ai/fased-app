@@ -106,6 +106,8 @@ func (s *Service) startIdleLockWatcher() {
 	s.mu.Unlock()
 	go func() {
 		defer close(doneCh)
+		walTicker := time.NewTicker(15 * time.Minute)
+		defer walTicker.Stop()
 		for {
 			s.mu.Lock()
 			if s.closed {
@@ -124,6 +126,9 @@ func (s *Service) startIdleLockWatcher() {
 				case <-stopCh:
 					return
 				case <-resetCh:
+					continue
+				case <-walTicker.C:
+					s.checkpointCustodyWAL()
 					continue
 				}
 			}
@@ -145,10 +150,32 @@ func (s *Service) startIdleLockWatcher() {
 					default:
 					}
 				}
+			case <-walTicker.C:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				s.checkpointCustodyWAL()
 			case <-timer.C:
 			}
 		}
 	}()
+}
+
+func (s *Service) checkpointCustodyWAL() {
+	s.mu.Lock()
+	closed := s.closed
+	db := s.db
+	s.mu.Unlock()
+	if closed || db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var busy, logPages, checkpointed int
+	_ = db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
 }
 
 // GetVaultLockStatus reports whether the custody vault master key is locked in memory.

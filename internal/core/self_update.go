@@ -201,7 +201,7 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 		canApply = true
 	}
 
-	return &SelfUpdateController{
+	ctrl := &SelfUpdateController{
 		store:        store,
 		releaseCache: releaseCache,
 		runCtx:       runCtx,
@@ -213,6 +213,28 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 		canApply:     canApply,
 		reason:       reason,
 		phase:        "idle",
+	}
+	ctrl.confirmPendingUpdateStartup()
+	return ctrl
+}
+
+// confirmPendingUpdateStartup cleans up retained .prev binary backups once a newly swapped
+// process has booted cleanly and registered its self-update controller.
+func (c *SelfUpdateController) confirmPendingUpdateStartup() {
+	if c == nil || strings.TrimSpace(c.cfg.DataDir) == "" {
+		return
+	}
+	sentinel := filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json")
+	if _, err := os.Lstat(sentinel); err != nil {
+		return
+	}
+	_ = os.Remove(sentinel)
+	if c.exePath != "" {
+		_ = os.Remove(c.exePath + ".prev")
+	}
+	if c.targetDir != "" {
+		_ = os.Remove(filepath.Join(c.targetDir, "fased-signer.prev"))
+		_ = os.Remove(filepath.Join(c.targetDir, "fased-signer.exe.prev"))
 	}
 }
 
@@ -440,6 +462,7 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 		ManifestPubKey:   bytes.Clone(c.pubKey),
 		HTTPClient:       c.cfg.HTTPClient,
 		AllowCustomHosts: c.cfg.AllowCustomHosts,
+		KeepPrevBackup:   strings.TrimSpace(c.cfg.DataDir) != "",
 		BeforeSwap:       nil, // Never kill our own supervisor mid-swap from inside core.
 		VerifyNew:        c.cfg.VerifyNew,
 		AfterSwap:        afterSwapHook,
@@ -447,6 +470,13 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 
 	res, err := update.SelfUpdateCLI(applyCtx, opts)
 	nowMs := c.cfg.Now().UTC().UnixMilli()
+	if err == nil && res.Applied && strings.TrimSpace(c.cfg.DataDir) != "" {
+		_ = WritePrivateJSON(filepath.Join(strings.TrimSpace(c.cfg.DataDir), "update-pending.json"), map[string]any{
+			"previousVersion": c.cfg.CurrentVersion,
+			"targetVersion":   res.LatestVersion,
+			"swappedAt":       nowMs,
+		})
+	}
 
 	var scheduleRestart bool
 	c.mu.Lock()

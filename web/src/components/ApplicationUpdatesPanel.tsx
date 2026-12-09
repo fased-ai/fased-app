@@ -38,6 +38,8 @@ export function ApplicationUpdatesPanel() {
   );
   const [applyBusy, setApplyBusy] = useState(false);
   const [applyError, setApplyError] = useState("");
+  const [windowDirty, setWindowDirty] = useState(false);
+  const [windowSaved, setWindowSaved] = useState(false);
   const epoch = useRef(0);
   const pollTimer = useRef<number | null>(null);
 
@@ -521,6 +523,8 @@ export function ApplicationUpdatesPanel() {
                                   window: { ...window, days },
                                 },
                               });
+                              setWindowDirty(true);
+                              setWindowSaved(false);
                             }}
                           >
                             {t(day)}
@@ -536,7 +540,7 @@ export function ApplicationUpdatesPanel() {
                         <input
                           value={prefs.policy.window.timeZone}
                           disabled={busy}
-                          onChange={(e) =>
+                          onChange={(e) => {
                             setPrefs({
                               ...prefs,
                               policy: {
@@ -546,8 +550,10 @@ export function ApplicationUpdatesPanel() {
                                   timeZone: e.target.value,
                                 },
                               },
-                            })
-                          }
+                            });
+                            setWindowDirty(true);
+                            setWindowSaved(false);
+                          }}
                         />
                       </label>
                       <label>
@@ -556,7 +562,7 @@ export function ApplicationUpdatesPanel() {
                           type="time"
                           value={prefs.policy.window.start}
                           disabled={busy}
-                          onChange={(e) =>
+                          onChange={(e) => {
                             setPrefs({
                               ...prefs,
                               policy: {
@@ -566,8 +572,10 @@ export function ApplicationUpdatesPanel() {
                                   start: e.target.value,
                                 },
                               },
-                            })
-                          }
+                            });
+                            setWindowDirty(true);
+                            setWindowSaved(false);
+                          }}
                         />
                       </label>
                       <label>
@@ -576,7 +584,7 @@ export function ApplicationUpdatesPanel() {
                           type="time"
                           value={prefs.policy.window.end}
                           disabled={busy}
-                          onChange={(e) =>
+                          onChange={(e) => {
                             setPrefs({
                               ...prefs,
                               policy: {
@@ -586,16 +594,22 @@ export function ApplicationUpdatesPanel() {
                                   end: e.target.value,
                                 },
                               },
-                            })
-                          }
+                            });
+                            setWindowDirty(true);
+                            setWindowSaved(false);
+                          }}
                         />
                       </label>
                       <button
-                        className="secondary"
+                        className={windowDirty ? "primary" : "secondary"}
                         disabled={busy}
-                        onClick={() => void savePolicy(prefs.policy)}
+                        onClick={async () => {
+                          await savePolicy(prefs.policy);
+                          setWindowDirty(false);
+                          setWindowSaved(true);
+                        }}
                       >
-                        {t("Save")}
+                        {windowSaved && !windowDirty ? t("Saved") : t("Save")}
                       </button>
                     </div>
                   )}

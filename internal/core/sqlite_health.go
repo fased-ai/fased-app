@@ -218,6 +218,22 @@ func DiscoverOptionalStateSQLitePaths(dataDir string) []string {
 	return append(out, dynamic...)
 }
 
+const walTruncateThresholdBytes = 4 * 1024 * 1024
+
+func checkpointSQLiteDB(ctx context.Context, db *sql.DB, dbPath string) error {
+	if db == nil {
+		return nil
+	}
+	mode := "PASSIVE"
+	if dbPath != "" {
+		if walInfo, err := os.Lstat(dbPath + "-wal"); err == nil && walInfo.Mode().IsRegular() && walInfo.Size() >= walTruncateThresholdBytes {
+			mode = "TRUNCATE"
+		}
+	}
+	var busy, logPages, checkpointed int
+	return db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+mode+")").Scan(&busy, &logPages, &checkpointed)
+}
+
 func checkpointSQLitePathPassive(ctx context.Context, dbPath string) error {
 	info, err := os.Lstat(dbPath)
 	if err != nil {
@@ -240,21 +256,23 @@ func checkpointSQLitePathPassive(ctx context.Context, dbPath string) error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	var busy, logPages, checkpointed int
-	return db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed)
+	return checkpointSQLiteDB(ctx, db, dbPath)
 }
 
-// CheckpointWAL performs a non-blocking passive WAL checkpoint on core.sqlite,
-// agents.sqlite (when initialized), and any initialized engine SQLite stores
-// (including dynamic marketdata partitions) to keep WAL sidecars bounded over long runs.
+// CheckpointWAL performs WAL checkpointing on core.sqlite, agents.sqlite (when initialized),
+// and any initialized engine SQLite stores (including dynamic marketdata partitions), upgrading
+// to TRUNCATE whenever a WAL sidecar reaches 4 MiB so disk space stays bounded over long runs.
 func (s *Store) CheckpointWAL(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
 	var firstErr error
 	if s.db != nil {
-		var busy, logPages, checkpointed int
-		if err := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed); err != nil {
+		corePath := ""
+		if s.dir != "" {
+			corePath = filepath.Join(s.dir, "core.sqlite")
+		}
+		if err := checkpointSQLiteDB(ctx, s.db, corePath); err != nil {
 			firstErr = err
 		}
 	}
@@ -262,8 +280,11 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 	v2 := s.agentV2
 	s.agentV2Mu.Unlock()
 	if v2 != nil && v2.db != nil {
-		var busy, logPages, checkpointed int
-		if err := v2.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed); err != nil && firstErr == nil {
+		agentsPath := ""
+		if s.dir != "" {
+			agentsPath = filepath.Join(s.dir, "agents.sqlite")
+		}
+		if err := checkpointSQLiteDB(ctx, v2.db, agentsPath); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

@@ -37,12 +37,15 @@ func ordinaryUpdateCommand(args []string, _ *os.File, out, errOut io.Writer) err
 		args = args[1:]
 	}
 	switch action {
-	case "status", "check", "self":
+	case "status", "check", "self", "rollback":
 	default:
-		return errors.New("usage: fased update [status|check|self]")
+		return errors.New("usage: fased update [status|check|self|rollback]")
 	}
 	if action == "self" {
 		return selfUpdateCLICommand(args, out, errOut)
+	}
+	if action == "rollback" {
+		return rollbackCLICommand(args, out, errOut)
 	}
 	f := flag.NewFlagSet("update", flag.ContinueOnError)
 	f.SetOutput(errOut)
@@ -493,6 +496,8 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	pubkeyHex := f.String("pubkey-hex", "", "optional 64-hex Ed25519 manifest public key (only allowed when no compiled-in key is embedded)")
 	caCertPath := f.String("ca-cert", "", "path to TLS CA PEM certificate for --allow-loopback-mirror")
 	allowLoopbackMirror := f.Bool("allow-loopback-mirror", false, "allow HTTPS 127.0.0.1 release mirror pinned to --ca-cert and Ed25519 --pubkey-hex")
+	fromArchive := f.String("from-archive", "", "offline local .tar.gz/.zip CLI archive path (requires --archive-sha256)")
+	archiveSHA256 := f.String("archive-sha256", "", "expected 64-hex SHA-256 checksum for --from-archive")
 	jsonOut := f.Bool("json", false, "output JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -589,6 +594,8 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		CheckOnly:           *checkOnly,
 		AllowLoopbackMirror: *allowLoopbackMirror,
 		CACertPEM:           caPEM,
+		FromArchivePath:     strings.TrimSpace(*fromArchive),
+		FromArchiveSHA256:   strings.TrimSpace(*archiveSHA256),
 		VerifyNew:           verifySwappedBinaryVersion,
 	}
 	if !*noRestart && !*checkOnly {
@@ -651,6 +658,70 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		return nil
 	}
 	fmt.Fprintf(out, "Updated %s -> %s (%s)\n", res.CurrentVersion, res.LatestVersion, strings.Join(res.UpdatedBinaries, ", "))
+	return nil
+}
+
+func rollbackCLICommand(args []string, out, errOut io.Writer) error {
+	f := flag.NewFlagSet("update rollback", flag.ContinueOnError)
+	f.SetOutput(errOut)
+	baseDir, _ := defaultDir()
+	targetDir := f.String("target-dir", "", "directory containing fased-app binary (defaults to running executable directory)")
+	dataDir := f.String("data-dir", baseDir, "instance state directory for lifecycle restart and health verification")
+	noRestart := f.Bool("no-restart", false, "skip stopping and restarting any local/server service during rollback")
+	jsonOut := f.Bool("json", false, "output JSON")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return errors.New("unexpected update rollback arguments")
+	}
+	dir := strings.TrimSpace(*targetDir)
+	if dir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		dir = filepath.Dir(exe)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	var before func(context.Context) (bool, error)
+	var afterRollback func(context.Context, bool) error
+	if !*noRestart {
+		before, _, afterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir)
+	}
+	wasRunning := false
+	if before != nil {
+		var bErr error
+		wasRunning, bErr = before(ctx)
+		if bErr != nil {
+			return bErr
+		}
+	}
+	restored, err := update.RollbackCLIBinaries(dir, runtime.GOOS)
+	if err != nil {
+		if afterRollback != nil && wasRunning {
+			_ = afterRollback(ctx, true)
+		}
+		return err
+	}
+	_ = os.Remove(filepath.Join(strings.TrimSpace(*dataDir), "update-pending.json"))
+	if afterRollback != nil && wasRunning {
+		if rErr := afterRollback(ctx, true); rErr != nil {
+			return rErr
+		}
+	}
+	if *jsonOut {
+		return json.NewEncoder(out).Encode(map[string]any{
+			"rolledBack": true,
+			"restored":   restored,
+		})
+	}
+	fmt.Fprintf(out, "Rolled back binaries: %s\n", strings.Join(restored, ", "))
 	return nil
 }
 

@@ -70,6 +70,9 @@ type CLISelfUpdateOptions struct {
 	AllowCustomHosts    bool         // test-only override for httptest URLs
 	AllowLoopbackMirror bool         // allows https://127.0.0.1:<port>/... pinned exclusively to CACertPEM
 	CACertPEM           []byte       // required TLS root CA PEM when AllowLoopbackMirror is true
+	FromArchivePath     string       // optional local .tar.gz/.zip archive path for offline air-gapped updates
+	FromArchiveSHA256   string       // required 64-hex SHA-256 digest when FromArchivePath is set
+	KeepPrevBackup      bool         // keep .prev binary backup on disk after swap for post-restart verification/rollback
 	BeforeSwap          func(ctx context.Context) (wasRunning bool, err error)
 	VerifyNew           func(ctx context.Context, binaryPath string) error
 	AfterSwap           func(ctx context.Context, wasRunning bool, newVersion string, binaryDigests map[string]string) error
@@ -302,137 +305,206 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
-	pubKey := opts.ManifestPubKey
-	if len(pubKey) == 0 {
-		defKey, keyErr := DefaultManifestPubKey()
-		if keyErr != nil {
-			return CLISelfUpdateResult{}, keyErr
+
+	var (
+		manifest   DesktopManifest
+		res        CLISelfUpdateResult
+		assetName  string
+		archiveTmp string
+		removeTmp  bool
+		targetDir  string
+	)
+	if localArchive := strings.TrimSpace(opts.FromArchivePath); localArchive != "" {
+		wantSHA := strings.ToLower(strings.TrimSpace(opts.FromArchiveSHA256))
+		if len(wantSHA) != 64 {
+			return CLISelfUpdateResult{}, errors.New("--from-archive requires a 64-hex --archive-sha256 checksum")
 		}
-		pubKey = defKey
-	}
-	cli := opts.HTTPClient
-	if cli == nil {
-		var cliErr error
-		cli, cliErr = buildCLISelfUpdateClient(opts.AllowCustomHosts, opts.AllowLoopbackMirror, opts.CACertPEM)
-		if cliErr != nil {
-			return CLISelfUpdateResult{}, cliErr
+		if _, err := hex.DecodeString(wantSHA); err != nil {
+			return CLISelfUpdateResult{}, errors.New("--archive-sha256 must be valid 64-hex SHA-256")
 		}
-	}
-	metaCtx, metaCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer metaCancel()
-	manifestURL := strings.TrimSpace(opts.ManifestURL)
-	autoResolved := manifestURL == "" || manifestURL == DefaultDesktopManifestURL
-	if autoResolved {
-		resolved, err := resolveLatestDesktopManifestURL(metaCtx, cli, DefaultLatestReleaseURL)
+		info, err := os.Stat(localArchive)
 		if err != nil {
-			return CLISelfUpdateResult{}, fmt.Errorf("resolve latest desktop release: %w", err)
+			return CLISelfUpdateResult{}, fmt.Errorf("read local archive: %w", err)
 		}
-		manifestURL = resolved
-	}
+		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxArtifact {
+			return CLISelfUpdateResult{}, fmt.Errorf("local archive size %d out of bounds", info.Size())
+		}
+		f, err := os.Open(localArchive)
+		if err != nil {
+			return CLISelfUpdateResult{}, fmt.Errorf("open local archive: %w", err)
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, io.LimitReader(f, MaxArtifact+1))
+		_ = f.Close()
+		if copyErr != nil {
+			return CLISelfUpdateResult{}, fmt.Errorf("hash local archive: %w", copyErr)
+		}
+		gotSHA := hex.EncodeToString(h.Sum(nil))
+		if !strings.EqualFold(gotSHA, wantSHA) {
+			return CLISelfUpdateResult{}, errors.New("local CLI archive SHA-256 verification failed; aborting update")
+		}
+		assetName = filepath.Base(localArchive)
+		archiveTmp = localArchive
+		manifest.Version = "offline-archive"
+		res = CLISelfUpdateResult{
+			CurrentVersion:  strings.TrimSpace(opts.CurrentVersion),
+			LatestVersion:   "offline-archive",
+			UpdateAvailable: true,
+			AssetName:       assetName,
+			AssetSHA256:     gotSHA,
+		}
+		if opts.CheckOnly {
+			return res, nil
+		}
+		targetDir = strings.TrimSpace(opts.TargetDir)
+		if targetDir == "" {
+			return res, errors.New("target directory is required for CLI self-update")
+		}
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return res, err
+		}
+	} else {
+		pubKey := opts.ManifestPubKey
+		if len(pubKey) == 0 {
+			defKey, keyErr := DefaultManifestPubKey()
+			if keyErr != nil {
+				return CLISelfUpdateResult{}, keyErr
+			}
+			pubKey = defKey
+		}
+		cli := opts.HTTPClient
+		if cli == nil {
+			var cliErr error
+			cli, cliErr = buildCLISelfUpdateClient(opts.AllowCustomHosts, opts.AllowLoopbackMirror, opts.CACertPEM)
+			if cliErr != nil {
+				return CLISelfUpdateResult{}, cliErr
+			}
+		}
+		metaCtx, metaCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer metaCancel()
+		manifestURL := strings.TrimSpace(opts.ManifestURL)
+		autoResolved := manifestURL == "" || manifestURL == DefaultDesktopManifestURL
+		if autoResolved {
+			resolved, err := resolveLatestDesktopManifestURL(metaCtx, cli, DefaultLatestReleaseURL)
+			if err != nil {
+				return CLISelfUpdateResult{}, fmt.Errorf("resolve latest desktop release: %w", err)
+			}
+			manifestURL = resolved
+		}
 
-	rawManifest, status, err := safeDownloadBytes(metaCtx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
-	if err != nil && status == http.StatusNotFound && autoResolved && !strings.Contains(manifestURL, "-desktop/") {
-		legacyURL := strings.TrimSuffix(manifestURL, "/desktop-release-manifest.json") + "-desktop/desktop-release-manifest.json"
-		if legacyRaw, _, legacyErr := safeDownloadBytes(metaCtx, cli, legacyURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror); legacyErr == nil {
-			rawManifest = legacyRaw
-			manifestURL = legacyURL
-			err = nil
+		rawManifest, status, err := safeDownloadBytes(metaCtx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		if err != nil && status == http.StatusNotFound && autoResolved && !strings.Contains(manifestURL, "-desktop/") {
+			legacyURL := strings.TrimSuffix(manifestURL, "/desktop-release-manifest.json") + "-desktop/desktop-release-manifest.json"
+			if legacyRaw, _, legacyErr := safeDownloadBytes(metaCtx, cli, legacyURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror); legacyErr == nil {
+				rawManifest = legacyRaw
+				manifestURL = legacyURL
+				err = nil
+			}
 		}
-	}
-	if err != nil {
-		return CLISelfUpdateResult{}, fmt.Errorf("fetch release manifest: %w", err)
-	}
-	var sigRaw []byte
-	requireSig := RequireManifestSignature()
-	sigURL := strings.TrimSpace(opts.SignatureURL)
-	if requireSig || len(pubKey) > 0 || sigURL != "" {
-		if sigURL == "" {
-			sigURL = manifestURL + ".sig"
+		if err != nil {
+			return CLISelfUpdateResult{}, fmt.Errorf("fetch release manifest: %w", err)
 		}
-		sBytes, _, sErr := safeDownloadBytes(metaCtx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
-		if sErr != nil {
-			return CLISelfUpdateResult{}, fmt.Errorf("fetch manifest signature: %w", sErr)
+		var sigRaw []byte
+		requireSig := RequireManifestSignature()
+		sigURL := strings.TrimSpace(opts.SignatureURL)
+		if requireSig || len(pubKey) > 0 || sigURL != "" {
+			if sigURL == "" {
+				sigURL = manifestURL + ".sig"
+			}
+			sBytes, _, sErr := safeDownloadBytes(metaCtx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+			if sErr != nil {
+				return CLISelfUpdateResult{}, fmt.Errorf("fetch manifest signature: %w", sErr)
+			}
+			sigRaw = sBytes
 		}
-		sigRaw = sBytes
-	}
 
-	manifest, err := ParseVerifiedDesktopManifest(rawManifest, sigRaw, pubKey)
-	if err != nil {
-		return CLISelfUpdateResult{}, err
-	}
-	avail, err := DesktopUpdateAvailable(opts.CurrentVersion, manifest)
-	if err != nil {
-		trimmed := strings.TrimPrefix(strings.TrimSpace(opts.CurrentVersion), "v")
-		if base, _, ok := strings.Cut(trimmed, "-"); ok {
-			avail, err = DesktopUpdateAvailable(base, manifest)
-		}
+		manifest, err = ParseVerifiedDesktopManifest(rawManifest, sigRaw, pubKey)
 		if err != nil {
 			return CLISelfUpdateResult{}, err
 		}
-	}
-	res := CLISelfUpdateResult{
-		CurrentVersion:  strings.TrimSpace(opts.CurrentVersion),
-		LatestVersion:   manifest.Version,
-		ReleaseTag:      manifest.ReleaseTag,
-		UpdateAvailable: avail,
-		SignatureOK:     len(sigRaw) > 0 && len(pubKey) == ed25519.PublicKeySize,
-	}
-	assetName, asset, err := SelectCLIAsset(manifest, goos, goarch)
-	if err != nil {
-		return res, err
-	}
-	res.AssetName = assetName
-	res.AssetSHA256 = asset.SHA256
-	if !avail || opts.CheckOnly {
-		return res, nil
-	}
-	targetDir := strings.TrimSpace(opts.TargetDir)
-	if targetDir == "" {
-		return res, errors.New("target directory is required for CLI self-update")
-	}
+		avail, err := DesktopUpdateAvailable(opts.CurrentVersion, manifest)
+		if err != nil {
+			trimmed := strings.TrimPrefix(strings.TrimSpace(opts.CurrentVersion), "v")
+			if base, _, ok := strings.Cut(trimmed, "-"); ok {
+				avail, err = DesktopUpdateAvailable(base, manifest)
+			}
+			if err != nil {
+				return CLISelfUpdateResult{}, err
+			}
+		}
+		res = CLISelfUpdateResult{
+			CurrentVersion:  strings.TrimSpace(opts.CurrentVersion),
+			LatestVersion:   manifest.Version,
+			ReleaseTag:      manifest.ReleaseTag,
+			UpdateAvailable: avail,
+			SignatureOK:     len(sigRaw) > 0 && len(pubKey) == ed25519.PublicKeySize,
+		}
+		var asset DesktopAsset
+		assetName, asset, err = SelectCLIAsset(manifest, goos, goarch)
+		if err != nil {
+			return res, err
+		}
+		res.AssetName = assetName
+		res.AssetSHA256 = asset.SHA256
+		if !avail || opts.CheckOnly {
+			return res, nil
+		}
+		targetDir = strings.TrimSpace(opts.TargetDir)
+		if targetDir == "" {
+			return res, errors.New("target directory is required for CLI self-update")
+		}
 
-	rewriteToBase := opts.AllowCustomHosts || opts.AllowLoopbackMirror
-	// Cross-check SHA256SUMS.txt if present in manifest.
-	if sumsAsset, ok := manifest.Assets["SHA256SUMS.txt"]; ok {
-		sumsURL := sumsAsset.URL
+		rewriteToBase := opts.AllowCustomHosts || opts.AllowLoopbackMirror
+		// Cross-check SHA256SUMS.txt if present in manifest.
+		if sumsAsset, ok := manifest.Assets["SHA256SUMS.txt"]; ok {
+			sumsURL := sumsAsset.URL
+			if rewriteToBase {
+				sumsURL = rewriteAssetURLToBase(manifestURL, "SHA256SUMS.txt")
+			}
+			sumsCtx, sumsCancel := context.WithTimeout(ctx, 30*time.Second)
+			sumsRaw, _, sErr := safeDownloadBytes(sumsCtx, cli, sumsURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+			sumsCancel()
+			if sErr != nil {
+				return res, fmt.Errorf("fetch SHA256SUMS.txt: %w", sErr)
+			}
+			if !sha256HexEqual(sumsRaw, sumsAsset.SHA256) {
+				return res, errors.New("SHA256SUMS.txt digest mismatch against manifest")
+			}
+			if !checksumListContains(sumsRaw, assetName, asset.SHA256) {
+				return res, fmt.Errorf("SHA256SUMS.txt does not confirm %s (%s)", assetName, asset.SHA256)
+			}
+		}
+
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return res, err
+		}
+
+		assetURL := asset.URL
 		if rewriteToBase {
-			sumsURL = rewriteAssetURLToBase(manifestURL, "SHA256SUMS.txt")
+			assetURL = rewriteAssetURLToBase(manifestURL, assetName)
 		}
-		sumsCtx, sumsCancel := context.WithTimeout(ctx, 30*time.Second)
-		sumsRaw, _, sErr := safeDownloadBytes(sumsCtx, cli, sumsURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
-		sumsCancel()
-		if sErr != nil {
-			return res, fmt.Errorf("fetch SHA256SUMS.txt: %w", sErr)
+		dlCtx, dlCancel := context.WithTimeout(ctx, 5*time.Minute)
+		var gotBytes int64
+		var gotSHA string
+		archiveTmp, gotBytes, gotSHA, _, err = safeDownloadToTempFile(dlCtx, cli, assetURL, targetDir, MaxArtifact, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		dlCancel()
+		if err != nil {
+			return res, fmt.Errorf("download CLI archive %s: %w", assetName, err)
 		}
-		if !sha256HexEqual(sumsRaw, sumsAsset.SHA256) {
-			return res, errors.New("SHA256SUMS.txt digest mismatch against manifest")
+		removeTmp = true
+		if gotBytes != asset.Bytes {
+			_ = os.Remove(archiveTmp)
+			return res, fmt.Errorf("archive size mismatch: got %d want %d", gotBytes, asset.Bytes)
 		}
-		if !checksumListContains(sumsRaw, assetName, asset.SHA256) {
-			return res, fmt.Errorf("SHA256SUMS.txt does not confirm %s (%s)", assetName, asset.SHA256)
+		if !strings.EqualFold(gotSHA, strings.TrimSpace(asset.SHA256)) {
+			_ = os.Remove(archiveTmp)
+			return res, errors.New("CLI archive SHA-256 verification failed; aborting update")
 		}
 	}
-
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		return res, err
+	if removeTmp {
+		defer func() { _ = os.Remove(archiveTmp) }()
 	}
-
-	assetURL := asset.URL
-	if rewriteToBase {
-		assetURL = rewriteAssetURLToBase(manifestURL, assetName)
-	}
-	dlCtx, dlCancel := context.WithTimeout(ctx, 5*time.Minute)
-	archiveTmp, gotBytes, gotSHA, _, err := safeDownloadToTempFile(dlCtx, cli, assetURL, targetDir, MaxArtifact, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
-	dlCancel()
-	if err != nil {
-		return res, fmt.Errorf("download CLI archive %s: %w", assetName, err)
-	}
-	defer func() { _ = os.Remove(archiveTmp) }()
-	if gotBytes != asset.Bytes {
-		return res, fmt.Errorf("archive size mismatch: got %d want %d", gotBytes, asset.Bytes)
-	}
-	if !strings.EqualFold(gotSHA, strings.TrimSpace(asset.SHA256)) {
-		return res, errors.New("CLI archive SHA-256 verification failed; aborting update")
-	}
+	var err error
 
 	wantBins := map[string]bool{
 		cliBinaryName("fased-app", goos):    true,
@@ -574,15 +646,53 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		}
 	}
 
-	for _, entry := range swapped {
-		if entry.hadPrev {
-			_ = os.Remove(entry.prev)
+	if !opts.KeepPrevBackup {
+		for _, entry := range swapped {
+			if entry.hadPrev {
+				_ = os.Remove(entry.prev)
+			}
 		}
 	}
 	_ = syncDir(targetDir)
 	res.Applied = true
 	res.UpdatedBinaries = updated
 	return res, nil
+}
+
+// RollbackCLIBinaries atomically restores retained .prev binary backups inside targetDir.
+func RollbackCLIBinaries(targetDir, goos string) ([]string, error) {
+	dir := strings.TrimSpace(targetDir)
+	if dir == "" {
+		return nil, errors.New("target directory is required for rollback")
+	}
+	if strings.TrimSpace(goos) == "" {
+		goos = runtime.GOOS
+	}
+	isWindows := strings.EqualFold(goos, "windows")
+	var restored []string
+	for _, base := range []string{cliBinaryName("fased-app", goos), cliBinaryName("fased-signer", goos)} {
+		dst := filepath.Join(dir, base)
+		prev := dst + ".prev"
+		info, err := os.Lstat(prev)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return restored, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return restored, fmt.Errorf("refusing non-regular rollback backup %s", prev)
+		}
+		if err := restoreBackedUpBinary(prev, dst, isWindows); err != nil {
+			return restored, fmt.Errorf("restore %s: %w", base, err)
+		}
+		restored = append(restored, dst)
+	}
+	if len(restored) == 0 {
+		return nil, errors.New("no previous binary backup (.prev) found to roll back")
+	}
+	_ = syncDir(dir)
+	return restored, nil
 }
 
 func syncDir(dir string) error {

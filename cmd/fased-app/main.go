@@ -594,7 +594,7 @@ func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh ch
 			syncSiblingLibexecBinCopy(exePath, targetDir)
 			if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 				uCtx, uCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = exec.CommandContext(uCtx, "systemctl", "--user", "try-restart", "fased-signer.service").Run()
+				_ = exec.CommandContext(uCtx, "systemctl", "--user", "try-restart", "fased-signer.service", "fased-server-signer.service").Run()
 				uCancel()
 			}
 			return nil

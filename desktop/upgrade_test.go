@@ -63,4 +63,22 @@ func TestShouldAutoUpgradeDesktopBundle(t *testing.T) {
 	if shouldAutoUpgradeDesktopBundle(installed, downgrade) {
 		t.Fatal("expected semver downgrade to be refused")
 	}
+
+	// Prerelease of same base version must never overwrite a stable release.
+	stableInstalled := installed
+	stableInstalled.Version = "0.6.0"
+	prereleasePkg := unsignedUpgrade
+	prereleasePkg.Version = "0.6.0-rc1"
+	if shouldAutoUpgradeDesktopBundle(stableInstalled, prereleasePkg) {
+		t.Fatal("expected prerelease 0.6.0-rc1 to not overwrite stable 0.6.0")
+	}
+
+	// Stable release cleanly upgrades its own prerelease.
+	preInstalled := installed
+	preInstalled.Version = "0.6.0-rc1"
+	stablePkg := unsignedUpgrade
+	stablePkg.Version = "0.6.0"
+	if !shouldAutoUpgradeDesktopBundle(preInstalled, stablePkg) {
+		t.Fatal("expected stable 0.6.0 to upgrade prerelease 0.6.0-rc1")
+	}
 }
