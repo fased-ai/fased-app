@@ -71,6 +71,7 @@ import {
   candleCacheKey,
   candleSeriesCache,
   CHART_INTERVALS,
+  effectiveHyperliquidStreamVenue,
   fetchCandles,
   fetchCrossExchangeComposite,
   fetchEconomicCalendar,
@@ -186,6 +187,7 @@ export function ChartTile({
   isSoloHidden = false,
   showSymbolPicker = true,
   enabledVenues,
+  hlNetwork = "mainnet",
   hlInstruments = [],
   solanaBalance,
   customFeeds = [],
@@ -240,6 +242,7 @@ export function ChartTile({
   isSoloHidden?: boolean;
   showSymbolPicker?: boolean;
   enabledVenues?: string[];
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   solanaBalance?: WalletBalanceResult | null;
   customFeeds?: CustomFeedSummary[];
@@ -955,6 +958,7 @@ export function ChartTile({
     const controller = new AbortController();
     let mounted = true;
 
+    const isHlTile = tile.venue.trim().toLowerCase() === "hyperliquid";
     if (isFootprint) {
       setCandles([]);
       setSeriesMeta(null);
@@ -967,6 +971,7 @@ export function ChartTile({
         tile.interval,
         24,
         controller.signal,
+        { network: isHlTile ? hlNetwork : undefined },
       )
         .then((res) => {
           if (!mounted) return;
@@ -988,6 +993,7 @@ export function ChartTile({
         pool: isSolanaVenue ? tile.pool : undefined,
         mode: isSolanaVenue ? priceMode : undefined,
         provider: isSolanaVenue ? activeProvider : undefined,
+        network: isHlTile ? hlNetwork : undefined,
       };
       const cKey = candleCacheKey(
         tile.venue,
@@ -1081,6 +1087,7 @@ export function ChartTile({
     core,
     core.mode,
     core.request,
+    hlNetwork,
     isFootprint,
     isSolanaVenue,
     priceMode,
@@ -1096,13 +1103,14 @@ export function ChartTile({
 
   useEffect(() => {
     if (!streamClient || core.mode !== "ready" || !effectiveActive) return;
+    const streamVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
     const streamSymbol =
       tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
         ? tile.coinId
         : tile.symbol;
     if (isFootprint) {
       return streamClient.subscribe(
-        `footprint:${tile.venue}:${streamSymbol}:${tile.interval}`,
+        `footprint:${streamVenue}:${streamSymbol}:${tile.interval}`,
         (msg) => {
           const bar = msg.payload as FootprintBar | undefined;
           if (!bar || typeof bar.time !== "number") return;
@@ -1117,7 +1125,7 @@ export function ChartTile({
         },
       );
     }
-    const topic = `candle:${tile.venue}:${streamSymbol}:${tile.interval}:${tile.style}`;
+    const topic = `candle:${streamVenue}:${streamSymbol}:${tile.interval}:${tile.style}`;
     return streamClient.subscribe(topic, (msg) => {
       const payload = msg.payload as
         Candle | { candles?: Candle[] } | undefined;
@@ -1776,6 +1784,10 @@ export function ChartTile({
         pool: isSolanaVenue ? tile.pool : undefined,
         mode: isSolanaVenue ? priceMode : undefined,
         provider: isSolanaVenue ? activeProvider : undefined,
+        network:
+          tile.venue.trim().toLowerCase() === "hyperliquid"
+            ? hlNetwork
+            : undefined,
       },
     )
       .then((res) => {

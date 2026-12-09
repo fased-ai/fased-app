@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -20,10 +19,7 @@ type hlPerpDexEntry struct {
 	Index    int    `json:"-"`
 }
 
-func classifyHyperliquidCategory(dex, coin string, isSpot, isOutcome bool) string {
-	if isOutcome {
-		return "outcome"
-	}
+func classifyHyperliquidCategory(dex, coin string, isSpot bool) string {
 	if isSpot {
 		return "crypto"
 	}
@@ -77,15 +73,37 @@ func parseHyperliquidPerpDexs(raw []byte) ([]hlPerpDexEntry, error) {
 	return out, nil
 }
 
+func hlInfoURLForVenue(venue string) string {
+	if venue == VenueHyperliquidTestnet {
+		return "https://api.hyperliquid-testnet.xyz/info"
+	}
+	return "https://api.hyperliquid.xyz/info"
+}
+
+func hlCatalogCacheKey(venue string) string {
+	if venue == VenueHyperliquidTestnet {
+		return "hl:catalog:testnet"
+	}
+	return "hl:catalog"
+}
+
 func parseHyperliquidMetaAndAssetCtxs(raw []byte, nowSec int64) ([]Instrument, error) {
-	return parseHyperliquidPerpUniverseAndCtxs(raw, nowSec, "", 0)
+	return parseHyperliquidPerpUniverseAndCtxsForVenue(VenueHyperliquid, raw, nowSec, "", 0)
 }
 
 func parseHyperliquidHip3MetaAndAssetCtxs(dex string, dexIndex int, raw []byte, nowSec int64) ([]Instrument, error) {
-	return parseHyperliquidPerpUniverseAndCtxs(raw, nowSec, strings.TrimSpace(dex), dexIndex)
+	return parseHyperliquidPerpUniverseAndCtxsForVenue(VenueHyperliquid, raw, nowSec, strings.TrimSpace(dex), dexIndex)
 }
 
-func parseHyperliquidPerpUniverseAndCtxs(raw []byte, nowSec int64, dex string, dexIndex int) ([]Instrument, error) {
+func parseHyperliquidMetaAndAssetCtxsForVenue(venue string, raw []byte, nowSec int64) ([]Instrument, error) {
+	return parseHyperliquidPerpUniverseAndCtxsForVenue(venue, raw, nowSec, "", 0)
+}
+
+func parseHyperliquidHip3MetaAndAssetCtxsForVenue(venue, dex string, dexIndex int, raw []byte, nowSec int64) ([]Instrument, error) {
+	return parseHyperliquidPerpUniverseAndCtxsForVenue(venue, raw, nowSec, strings.TrimSpace(dex), dexIndex)
+}
+
+func parseHyperliquidPerpUniverseAndCtxsForVenue(venue string, raw []byte, nowSec int64, dex string, dexIndex int) ([]Instrument, error) {
 	var tuple [2]json.RawMessage
 	if err := json.Unmarshal(raw, &tuple); err != nil {
 		return nil, err
@@ -157,14 +175,14 @@ func parseHyperliquidPerpUniverseAndCtxs(raw []byte, nowSec int64, dex string, d
 		if isHip3 {
 			assetIdx = 100000 + dexIndex*10000 + i
 		}
-		cat := classifyHyperliquidCategory(dex, base, false, false)
+		cat := classifyHyperliquidCategory(dex, base, false)
 		assetClass := "crypto_perp"
 		if cat == "tradfi" {
 			assetClass = "tradfi_perp"
 		}
 		strict := !isHip3 || strings.EqualFold(dex, "xyz")
 		out = append(out, Instrument{
-			Venue:           VenueHyperliquid,
+			Venue:           venue,
 			Symbol:          coinID,
 			CoinID:          coinID,
 			Base:            base,
@@ -195,6 +213,10 @@ func parseHyperliquidPerpUniverseAndCtxs(raw []byte, nowSec int64, dex string, d
 }
 
 func parseHyperliquidSpotMetaAndAssetCtxs(raw []byte, nowSec int64) ([]Instrument, error) {
+	return parseHyperliquidSpotMetaAndAssetCtxsForVenue(VenueHyperliquid, raw, nowSec)
+}
+
+func parseHyperliquidSpotMetaAndAssetCtxsForVenue(venue string, raw []byte, nowSec int64) ([]Instrument, error) {
 	var tuple [2]json.RawMessage
 	if err := json.Unmarshal(raw, &tuple); err != nil {
 		return nil, err
@@ -285,7 +307,7 @@ func parseHyperliquidSpotMetaAndAssetCtxs(raw []byte, nowSec int64) ([]Instrumen
 			lotSize = math.Pow10(-szDec)
 		}
 		out = append(out, Instrument{
-			Venue:        VenueHyperliquid,
+			Venue:        venue,
 			Symbol:       displaySym,
 			CoinID:       coinID,
 			Base:         baseSym,
@@ -308,91 +330,6 @@ func parseHyperliquidSpotMetaAndAssetCtxs(raw []byte, nowSec int64) ([]Instrumen
 	return out, nil
 }
 
-func formatOutcomeDisplayName(rawName, desc, sideName string, outcomeID int) string {
-	sideClean := strings.TrimPrefix(strings.TrimSpace(sideName), "template:")
-	if sideClean == "" {
-		sideClean = "Outcome"
-	}
-	fields := make(map[string]string)
-	for _, part := range strings.Split(desc, "|") {
-		kv := strings.SplitN(part, ":", 2)
-		if len(kv) == 2 {
-			fields[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
-		}
-	}
-	title := strings.TrimPrefix(strings.TrimSpace(rawName), "template:")
-	switch {
-	case fields["perp"] != "" && fields["target"] != "":
-		title = fmt.Sprintf("%s > %s", fields["perp"], fields["target"])
-	case fields["perp"] != "" && fields["high"] != "" && fields["low"] != "":
-		title = fmt.Sprintf("%s %s-%s", fields["perp"], fields["low"], fields["high"])
-	case fields["participant"] != "":
-		title = fields["participant"]
-	case title == "":
-		title = fmt.Sprintf("OUTCOME-%d", outcomeID)
-	}
-	return fmt.Sprintf("%s (%s)", title, sideClean)
-}
-
-func parseHyperliquidOutcomeMeta(raw []byte, nowSec int64) ([]Instrument, error) {
-	var payload struct {
-		Outcomes []struct {
-			Outcome     int    `json:"outcome"`
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			QuoteToken  string `json:"quoteToken"`
-			SideSpecs   []struct {
-				Name string `json:"name"`
-			} `json:"sideSpecs"`
-		} `json:"outcomes"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	out := make([]Instrument, 0, len(payload.Outcomes)*2)
-	for _, o := range payload.Outcomes {
-		if o.Outcome <= 0 && o.Name == "" {
-			continue
-		}
-		quote := strings.TrimSpace(o.QuoteToken)
-		if quote == "" {
-			quote = "USDC"
-		}
-		sides := o.SideSpecs
-		if len(sides) == 0 {
-			sides = []struct {
-				Name string `json:"name"`
-			}{{Name: "Yes"}, {Name: "No"}}
-		}
-		for sideIdx, sp := range sides {
-			if sideIdx > 1 {
-				break
-			}
-			encoding := 10*o.Outcome + sideIdx
-			coinID := fmt.Sprintf("#%d", encoding)
-			label := formatOutcomeDisplayName(o.Name, o.Description, sp.Name, o.Outcome)
-			out = append(out, Instrument{
-				Venue:       VenueHyperliquid,
-				Symbol:      label,
-				CoinID:      coinID,
-				Base:        label,
-				Quote:       quote,
-				AssetClass:  "outcome",
-				Category:    "outcome",
-				Dex:         "out",
-				LotSize:     1,
-				MaxLeverage: 1,
-				SzDecimals:  0,
-				AssetIndex:  100_000_000 + encoding,
-				IsOutcome:   true,
-				Strict:      false,
-				UpdatedAt:   nowSec,
-			})
-		}
-	}
-	return out, nil
-}
-
 func fixtureHyperliquidCatalog(nowSec int64) []Instrument {
 	return []Instrument{
 		{Venue: VenueHyperliquid, Symbol: "BTC", CoinID: "BTC", Base: "BTC", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 1.0, LotSize: 0.00001, MaxLeverage: 40, MarkPrice: 96420, OraclePrice: 96410, PrevDayPrice: 94850, Change24hPct: 1.655, Volume24hUSD: 1_820_000_000, FundingRate: 0.0000125, Funding8hRate: 0.0001, OpenInterestUSD: 940_000_000, SzDecimals: 5, AssetIndex: 0, Strict: true, UpdatedAt: nowSec},
@@ -403,33 +340,47 @@ func fixtureHyperliquidCatalog(nowSec int64) []Instrument {
 		{Venue: VenueHyperliquid, Symbol: "kPEPE", CoinID: "kPEPE", Base: "kPEPE", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.0001, LotSize: 1, MaxLeverage: 10, MarkPrice: 0.02145, OraclePrice: 0.02144, PrevDayPrice: 0.0205, Change24hPct: 4.63, Volume24hUSD: 95_000_000, FundingRate: 0.00002, Funding8hRate: 0.00016, OpenInterestUSD: 42_000_000, SzDecimals: 0, AssetIndex: 12, Strict: true, UpdatedAt: nowSec},
 		{Venue: VenueHyperliquid, Symbol: "PURR/USDC", CoinID: "PURR/USDC", Base: "PURR", Quote: "USDC", AssetClass: "crypto_spot", Category: "crypto", LotSize: 1, MaxLeverage: 1, MarkPrice: 0.245, PrevDayPrice: 0.23, Change24hPct: 6.52, Volume24hUSD: 18_500_000, SzDecimals: 0, AssetIndex: 10000, IsSpot: true, Strict: true, UpdatedAt: nowSec},
 		{Venue: VenueHyperliquid, Symbol: "HYPE/USDC", CoinID: "@107", Base: "HYPE", Quote: "USDC", AssetClass: "crypto_spot", Category: "crypto", LotSize: 0.01, MaxLeverage: 1, MarkPrice: 26.4, PrevDayPrice: 25.1, Change24hPct: 5.18, Volume24hUSD: 240_000_000, SzDecimals: 2, AssetIndex: 10107, IsSpot: true, Strict: true, UpdatedAt: nowSec},
-		{Venue: VenueHyperliquid, Symbol: "BTC > 100000 (Yes)", CoinID: "#538920", Base: "BTC > 100000 (Yes)", Quote: "USDC", AssetClass: "outcome", Category: "outcome", Dex: "out", LotSize: 1, MaxLeverage: 1, MarkPrice: 0.54, PrevDayPrice: 0.50, Change24hPct: 8.0, Volume24hUSD: 4_200_000, OpenInterestUSD: 1_900_000, SzDecimals: 0, AssetIndex: 100538920, IsOutcome: true, Strict: false, UpdatedAt: nowSec},
 	}
 }
 
 func (s *Service) listHyperliquidInstruments(ctx context.Context) ([]Instrument, error) {
+	return s.listHyperliquidInstrumentsForVenue(ctx, VenueHyperliquid)
+}
+
+func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue string) ([]Instrument, error) {
+	if venue != VenueHyperliquidTestnet {
+		venue = VenueHyperliquid
+	}
 	nowSec := s.now().UTC().Unix()
 	if s.fixtureMode {
-		return fixtureHyperliquidCatalog(nowSec), nil
+		items := fixtureHyperliquidCatalog(nowSec)
+		if venue != VenueHyperliquid {
+			for i := range items {
+				items[i].Venue = venue
+			}
+		}
+		return items, nil
 	}
+	cacheKey := hlCatalogCacheKey(venue)
+	infoURL := hlInfoURLForVenue(venue)
 	if s.hlCatalogCache != nil {
-		if hit, ok := s.hlCatalogCache.get("hl:catalog"); ok && len(hit) > 0 {
+		if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
 			return hit, nil
 		}
 	}
-	res, err := s.flight.Do("hl:catalog", func() (any, error) {
+	res, err := s.flight.Do(cacheKey, func() (any, error) {
 		if s.hlCatalogCache != nil {
-			if hit, ok := s.hlCatalogCache.get("hl:catalog"); ok && len(hit) > 0 {
+			if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
 				return hit, nil
 			}
 		}
 		fCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		rawPerp, pErr := s.client.postJSON(fCtx, "https://api.hyperliquid.xyz/info", []byte(`{"type":"metaAndAssetCtxs"}`))
+		rawPerp, pErr := s.client.postJSON(fCtx, infoURL, []byte(`{"type":"metaAndAssetCtxs"}`))
 		if pErr != nil {
 			return nil, pErr
 		}
-		perps, pErr := parseHyperliquidMetaAndAssetCtxs(rawPerp, nowSec)
+		perps, pErr := parseHyperliquidMetaAndAssetCtxsForVenue(venue, rawPerp, nowSec)
 		if pErr != nil || len(perps) == 0 {
 			if pErr == nil {
 				pErr = errors.New("empty Hyperliquid perp catalog")
@@ -445,8 +396,8 @@ func (s *Service) listHyperliquidInstruments(ctx context.Context) ([]Instrument,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if rawSpot, sErr := s.client.postJSON(fCtx, "https://api.hyperliquid.xyz/info", []byte(`{"type":"spotMetaAndAssetCtxs"}`)); sErr == nil {
-				if spots, spErr := parseHyperliquidSpotMetaAndAssetCtxs(rawSpot, nowSec); spErr == nil && len(spots) > 0 {
+			if rawSpot, sErr := s.client.postJSON(fCtx, infoURL, []byte(`{"type":"spotMetaAndAssetCtxs"}`)); sErr == nil {
+				if spots, spErr := parseHyperliquidSpotMetaAndAssetCtxsForVenue(venue, rawSpot, nowSec); spErr == nil && len(spots) > 0 {
 					mu.Lock()
 					combined = append(combined, spots...)
 					mu.Unlock()
@@ -457,7 +408,7 @@ func (s *Service) listHyperliquidInstruments(ctx context.Context) ([]Instrument,
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rawDexs, dErr := s.client.postJSON(fCtx, "https://api.hyperliquid.xyz/info", []byte(`{"type":"perpDexs"}`))
+			rawDexs, dErr := s.client.postJSON(fCtx, infoURL, []byte(`{"type":"perpDexs"}`))
 			if dErr != nil {
 				return
 			}
@@ -472,8 +423,8 @@ func (s *Service) listHyperliquidInstruments(ctx context.Context) ([]Instrument,
 				go func() {
 					defer dexWg.Done()
 					body, _ := json.Marshal(map[string]any{"type": "metaAndAssetCtxs", "dex": d.Name})
-					if rawHip3, hErr := s.client.postJSON(fCtx, "https://api.hyperliquid.xyz/info", body); hErr == nil {
-						if hip3Items, hpErr := parseHyperliquidHip3MetaAndAssetCtxs(d.Name, d.Index, rawHip3, nowSec); hpErr == nil && len(hip3Items) > 0 {
+					if rawHip3, hErr := s.client.postJSON(fCtx, infoURL, body); hErr == nil {
+						if hip3Items, hpErr := parseHyperliquidHip3MetaAndAssetCtxsForVenue(venue, d.Name, d.Index, rawHip3, nowSec); hpErr == nil && len(hip3Items) > 0 {
 							mu.Lock()
 							combined = append(combined, hip3Items...)
 							mu.Unlock()
@@ -484,27 +435,12 @@ func (s *Service) listHyperliquidInstruments(ctx context.Context) ([]Instrument,
 			dexWg.Wait()
 		}()
 
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if rawOut, oErr := s.client.postJSON(fCtx, "https://api.hyperliquid.xyz/info", []byte(`{"type":"outcomeMeta"}`)); oErr == nil {
-				if outcomes, omErr := parseHyperliquidOutcomeMeta(rawOut, nowSec); omErr == nil && len(outcomes) > 0 {
-					if len(outcomes) > 64 {
-						outcomes = outcomes[:64]
-					}
-					mu.Lock()
-					combined = append(combined, outcomes...)
-					mu.Unlock()
-				}
-			}
-		}()
-
 		wg.Wait()
 		sort.SliceStable(combined, func(i, j int) bool {
 			return combined[i].Volume24hUSD > combined[j].Volume24hUSD
 		})
 		if s.hlCatalogCache != nil {
-			s.hlCatalogCache.set("hl:catalog", combined, hlCatalogTTL)
+			s.hlCatalogCache.set(cacheKey, combined, hlCatalogTTL)
 		}
 		return combined, nil
 	})
@@ -533,26 +469,34 @@ func matchHyperliquidInstrumentCoin(items []Instrument, clean string) (string, b
 	return "", false
 }
 
-// resolveHyperliquidCoin maps user inputs ("kpepe", "BTC-PERP", "BTC-USDC", "HYPE/USDC", "@107", "xyz:XYZ100", "#538920")
-// to the exact Hyperliquid upstream coin key ("kPEPE", "BTC", "@107", "xyz:XYZ100", "#538920").
+// resolveHyperliquidCoin maps user inputs ("kpepe", "BTC-PERP", "BTC-USDC", "HYPE/USDC", "@107", "xyz:XYZ100")
+// to the exact Hyperliquid upstream coin key ("kPEPE", "BTC", "@107", "xyz:XYZ100").
 func (s *Service) resolveHyperliquidCoin(ctx context.Context, symbol string) string {
+	return s.resolveHyperliquidCoinForVenue(ctx, VenueHyperliquid, symbol)
+}
+
+func (s *Service) resolveHyperliquidCoinForVenue(ctx context.Context, venue, symbol string) string {
+	if venue != VenueHyperliquidTestnet {
+		venue = VenueHyperliquid
+	}
 	clean := strings.TrimSpace(symbol)
-	if clean == "" || strings.HasPrefix(clean, "@") || strings.HasPrefix(clean, "#") {
+	if clean == "" || strings.HasPrefix(clean, "@") {
 		return clean
 	}
+	cacheKey := hlCatalogCacheKey(venue)
 	if s.hlCatalogCache != nil {
-		if hit, ok := s.hlCatalogCache.get("hl:catalog"); ok && len(hit) > 0 {
+		if hit, ok := s.hlCatalogCache.get(cacheKey); ok && len(hit) > 0 {
 			if coin, found := matchHyperliquidInstrumentCoin(hit, clean); found {
 				return coin
 			}
 		}
 	}
 	if strings.Contains(clean, "/") || strings.Contains(clean, ":") || strings.HasPrefix(strings.ToLower(clean), "k") {
-		if items, err := s.listHyperliquidInstruments(ctx); err == nil && len(items) > 0 {
+		if items, err := s.listHyperliquidInstrumentsForVenue(ctx, venue); err == nil && len(items) > 0 {
 			if coin, found := matchHyperliquidInstrumentCoin(items, clean); found {
 				return coin
 			}
 		}
 	}
-	return venueQuerySymbol(VenueHyperliquid, clean)
+	return venueQuerySymbol(venue, clean)
 }

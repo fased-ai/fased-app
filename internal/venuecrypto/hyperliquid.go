@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -12,7 +13,7 @@ const (
 	HyperliquidActivationEnabled = false
 
 	// HyperliquidMaxHardLeverage bounds maximum leverage any policy may permit.
-	HyperliquidMaxHardLeverage uint32 = 20
+	HyperliquidMaxHardLeverage uint32 = 50
 
 	// HyperliquidMaxHardNotionalMicroUSD bounds single-order notional to $100,000.00.
 	HyperliquidMaxHardNotionalMicroUSD uint64 = 100_000_000_000
@@ -78,10 +79,89 @@ type HyperliquidOrderIntent struct {
 	ExpiresAt           int64                    `json:"expiresAt"`
 }
 
+// HyperliquidBatchOrderIntent represents up to 20 orders in one atomic L1 action (e.g. normalTpsl, scale).
+type HyperliquidBatchOrderIntent struct {
+	Network             string                   `json:"network"`
+	Orders              []HyperliquidOrderIntent `json:"orders"`
+	Grouping            string                   `json:"grouping"` // "na" | "normalTpsl" | "positionTpsl"
+	BuilderAddress      string                   `json:"builderAddress,omitempty"`
+	BuilderFeeTenthsBps uint32                   `json:"builderFeeTenthsBps,omitempty"`
+	Nonce               uint64                   `json:"nonce"`
+	ExpiresAt           int64                    `json:"expiresAt"`
+}
+
 // HyperliquidModifyIntent represents a native Hyperliquid L1 modify-by-oid action.
 type HyperliquidModifyIntent struct {
 	OrderID uint64                 `json:"orderId"`
 	Order   HyperliquidOrderIntent `json:"order"`
+}
+
+// HyperliquidBatchModifyIntent represents up to 20 native order modifications in one L1 batchModify action.
+type HyperliquidBatchModifyIntent struct {
+	Network   string                    `json:"network"`
+	Modifies  []HyperliquidModifyIntent `json:"modifies"`
+	Nonce     uint64                    `json:"nonce"`
+	ExpiresAt int64                     `json:"expiresAt"`
+}
+
+// HyperliquidBatchCancelItem identifies one resting or trigger order to cancel in a batch.
+type HyperliquidBatchCancelItem struct {
+	Asset      string `json:"asset"`
+	AssetIndex uint32 `json:"assetIndex"`
+	OrderID    uint64 `json:"orderId"`
+}
+
+// HyperliquidBatchCancelIntent cancels 1..50 orders in one atomic L1 cancel action.
+type HyperliquidBatchCancelIntent struct {
+	Network   string                       `json:"network"`
+	Cancels   []HyperliquidBatchCancelItem `json:"cancels"`
+	Nonce     uint64                       `json:"nonce"`
+	ExpiresAt int64                        `json:"expiresAt"`
+}
+
+// HyperliquidUpdateIsolatedMarginIntent adjusts isolated margin (6-decimal USDC delta) on a perp position.
+type HyperliquidUpdateIsolatedMarginIntent struct {
+	Network       string `json:"network"`
+	Asset         string `json:"asset"`
+	AssetIndex    uint32 `json:"assetIndex"`
+	IsBuy         bool   `json:"isBuy"`
+	DeltaMicroUSD int64  `json:"ntli"`
+	Nonce         uint64 `json:"nonce"`
+	ExpiresAt     int64  `json:"expiresAt"`
+}
+
+// HyperliquidTwapOrderIntent schedules a native Hyperliquid L1 TWAP execution order.
+type HyperliquidTwapOrderIntent struct {
+	Network            string `json:"network"`
+	Asset              string `json:"asset"`
+	AssetIndex         uint32 `json:"assetIndex"`
+	IsBuy              bool   `json:"isBuy"`
+	Size               string `json:"size"`
+	ReferenceMarkPrice string `json:"referenceMarkPrice"`
+	ReduceOnly         bool   `json:"reduceOnly"`
+	DurationMinutes    uint32 `json:"minutes"`
+	Randomize          bool   `json:"randomize"`
+	Leverage           uint32 `json:"leverage,omitempty"`
+	Nonce              uint64 `json:"nonce"`
+	ExpiresAt          int64  `json:"expiresAt"`
+}
+
+// HyperliquidTwapCancelIntent cancels an active Hyperliquid L1 TWAP order by twapId.
+type HyperliquidTwapCancelIntent struct {
+	Network    string `json:"network"`
+	Asset      string `json:"asset"`
+	AssetIndex uint32 `json:"assetIndex"`
+	TwapID     uint64 `json:"twapId"`
+	Nonce      uint64 `json:"nonce"`
+	ExpiresAt  int64  `json:"expiresAt"`
+}
+
+// HyperliquidScheduleCancelIntent sets or clears Hyperliquid's dead-man's switch cancel timer.
+type HyperliquidScheduleCancelIntent struct {
+	Network   string `json:"network"`
+	TimeMs    uint64 `json:"time,omitempty"`
+	Nonce     uint64 `json:"nonce"`
+	ExpiresAt int64  `json:"expiresAt"`
 }
 
 // HyperliquidUpdateLeverageIntent represents an explicit leverage & margin-mode
@@ -241,11 +321,19 @@ func validHyperliquidAssetSymbol(sym string) bool {
 		return true
 	}
 	slashes := 0
+	colons := 0
 	for i := 0; i < len(sym); i++ {
 		c := sym[i]
 		if c == '/' {
 			slashes++
-			if slashes > 1 || i == 0 || i == len(sym)-1 {
+			if slashes > 1 || colons > 0 || i == 0 || i == len(sym)-1 {
+				return false
+			}
+			continue
+		}
+		if c == ':' {
+			colons++
+			if colons > 1 || slashes > 0 || i == 0 || i == len(sym)-1 {
 				return false
 			}
 			continue
@@ -511,6 +599,257 @@ func ValidateHyperliquidCancelIntentForProfile(intent HyperliquidCancelIntent, p
 	}
 	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
 		return errors.New("Hyperliquid cancel intent expired")
+	}
+	return nil
+}
+
+// ValidateHyperliquidBatchOrderIntentForProfile validates 1..20 atomic orders against policy bounds.
+func ValidateHyperliquidBatchOrderIntentForProfile(intent HyperliquidBatchOrderIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (uint64, error) {
+	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+		return 0, err
+	}
+	if intent.Network != policy.Network {
+		return 0, errors.New("Hyperliquid batch order network mismatch")
+	}
+	if len(intent.Orders) == 0 || len(intent.Orders) > 20 {
+		return 0, errors.New("Hyperliquid batch order requires 1..20 legs")
+	}
+	grouping := intent.Grouping
+	if grouping == "" {
+		grouping = "na"
+	}
+	if grouping != "na" && grouping != "normalTpsl" && grouping != "positionTpsl" {
+		return 0, errors.New("unsupported Hyperliquid order grouping")
+	}
+	if intent.Nonce == 0 || intent.Nonce <= lastNonce {
+		return 0, errors.New("Hyperliquid batch order nonce must be strictly increasing")
+	}
+	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
+		return 0, errors.New("Hyperliquid batch order intent expired")
+	}
+	var openNotional uint64
+	var maxLegNotional uint64
+	for i, leg := range intent.Orders {
+		if leg.Network == "" {
+			leg.Network = intent.Network
+		}
+		if leg.Nonce == 0 {
+			leg.Nonce = intent.Nonce
+		}
+		if leg.ExpiresAt == 0 {
+			leg.ExpiresAt = intent.ExpiresAt
+		}
+		if leg.Grouping == "" {
+			leg.Grouping = grouping
+		}
+		legNotional, err := ValidateHyperliquidOrderIntentForProfile(leg, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
+		if err != nil {
+			return 0, errors.New("batch leg " + strconv.Itoa(i) + ": " + err.Error())
+		}
+		if legNotional > maxLegNotional {
+			maxLegNotional = legNotional
+		}
+		if !leg.ReduceOnly {
+			openNotional += legNotional
+			if openNotional < legNotional {
+				return 0, errors.New("batch order notional overflows uint64")
+			}
+		}
+	}
+	effectiveNotional := openNotional
+	if effectiveNotional == 0 {
+		effectiveNotional = maxLegNotional
+	}
+	if effectiveNotional > policy.MaxNotionalMicroUSD {
+		return 0, errors.New("Hyperliquid batch order notional exceeds policy cap")
+	}
+	if intent.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled && maxOrderMicroUSD > 0 && effectiveNotional > maxOrderMicroUSD {
+		return 0, errors.New("Hyperliquid batch order notional exceeds mainnet-capped limit")
+	}
+	return effectiveNotional, nil
+}
+
+// ValidateHyperliquidBatchModifyIntentForProfile validates 1..20 native order modifications.
+func ValidateHyperliquidBatchModifyIntentForProfile(intent HyperliquidBatchModifyIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (uint64, error) {
+	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+		return 0, err
+	}
+	if intent.Network != policy.Network {
+		return 0, errors.New("Hyperliquid batch modify network mismatch")
+	}
+	if len(intent.Modifies) == 0 || len(intent.Modifies) > 20 {
+		return 0, errors.New("Hyperliquid batch modify requires 1..20 items")
+	}
+	if intent.Nonce == 0 || intent.Nonce <= lastNonce {
+		return 0, errors.New("Hyperliquid batch modify nonce must be strictly increasing")
+	}
+	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
+		return 0, errors.New("Hyperliquid batch modify intent expired")
+	}
+	var maxLeg uint64
+	for _, mod := range intent.Modifies {
+		if mod.Order.Network == "" {
+			mod.Order.Network = intent.Network
+		}
+		if mod.Order.Nonce == 0 {
+			mod.Order.Nonce = intent.Nonce
+		}
+		if mod.Order.ExpiresAt == 0 {
+			mod.Order.ExpiresAt = intent.ExpiresAt
+		}
+		n, err := ValidateHyperliquidModifyIntentForProfile(mod, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
+		if err != nil {
+			return 0, err
+		}
+		if n > maxLeg {
+			maxLeg = n
+		}
+	}
+	return maxLeg, nil
+}
+
+// ValidateHyperliquidBatchCancelIntentForProfile validates 1..50 cancel-by-oid items.
+func ValidateHyperliquidBatchCancelIntentForProfile(intent HyperliquidBatchCancelIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) error {
+	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+		return err
+	}
+	if intent.Network != policy.Network {
+		return errors.New("Hyperliquid batch cancel network mismatch")
+	}
+	if len(intent.Cancels) == 0 || len(intent.Cancels) > 50 {
+		return errors.New("Hyperliquid batch cancel requires 1..50 orders")
+	}
+	if intent.Nonce == 0 || intent.Nonce <= lastNonce {
+		return errors.New("Hyperliquid batch cancel nonce must be strictly increasing")
+	}
+	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
+		return errors.New("Hyperliquid batch cancel intent expired")
+	}
+	for _, item := range intent.Cancels {
+		if !assetSliceContains(policy.AllowedAssets, item.Asset) {
+			return errors.New("Hyperliquid cancel asset not allowlisted")
+		}
+		if item.AssetIndex > HyperliquidMaxAssetIndex || item.OrderID == 0 {
+			return errors.New("Hyperliquid cancel requires valid asset index and orderId")
+		}
+	}
+	return nil
+}
+
+// ValidateHyperliquidUpdateIsolatedMarginIntentForProfile validates isolated margin adjustments.
+func ValidateHyperliquidUpdateIsolatedMarginIntentForProfile(intent HyperliquidUpdateIsolatedMarginIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) error {
+	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+		return err
+	}
+	if intent.Network != policy.Network {
+		return errors.New("Hyperliquid isolated margin network mismatch")
+	}
+	if !assetSliceContains(policy.AllowedAssets, intent.Asset) {
+		return errors.New("Hyperliquid isolated margin asset not allowlisted")
+	}
+	if IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > HyperliquidMaxAssetIndex {
+		return errors.New("Hyperliquid updateIsolatedMargin requires perp asset index")
+	}
+	if intent.DeltaMicroUSD == 0 {
+		return errors.New("Hyperliquid isolated margin adjustment must be non-zero")
+	}
+	absDelta := intent.DeltaMicroUSD
+	if absDelta < 0 {
+		absDelta = -absDelta
+	}
+	if uint64(absDelta) > policy.MaxNotionalMicroUSD || uint64(absDelta) > HyperliquidMaxHardNotionalMicroUSD {
+		return errors.New("Hyperliquid isolated margin adjustment exceeds policy notional cap")
+	}
+	if intent.Nonce == 0 || intent.Nonce <= lastNonce {
+		return errors.New("Hyperliquid isolated margin nonce must be strictly increasing")
+	}
+	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
+		return errors.New("Hyperliquid isolated margin intent expired")
+	}
+	return nil
+}
+
+// ValidateHyperliquidTwapOrderIntentForProfile validates native TWAP order parameters against policy.
+func ValidateHyperliquidTwapOrderIntentForProfile(intent HyperliquidTwapOrderIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (uint64, error) {
+	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+		return 0, err
+	}
+	if intent.Network != policy.Network {
+		return 0, errors.New("Hyperliquid twap order network mismatch")
+	}
+	if !assetSliceContains(policy.AllowedAssets, intent.Asset) {
+		return 0, errors.New("Hyperliquid twap asset not allowlisted")
+	}
+	if intent.AssetIndex > HyperliquidMaxAssetIndex {
+		return 0, errors.New("Hyperliquid twap asset index out of range")
+	}
+	if IsHyperliquidSpotAssetIndex(intent.AssetIndex) && intent.ReduceOnly {
+		return 0, errors.New("Hyperliquid spot TWAP cannot set reduceOnly")
+	}
+	if intent.DurationMinutes < 5 || intent.DurationMinutes > 10080 {
+		return 0, errors.New("Hyperliquid TWAP duration must be between 5 and 10080 minutes")
+	}
+	if intent.Nonce == 0 || intent.Nonce <= lastNonce {
+		return 0, errors.New("Hyperliquid twap nonce must be strictly increasing")
+	}
+	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
+		return 0, errors.New("Hyperliquid twap intent expired")
+	}
+	notional, err := ComputeNotionalMicroUSD(intent.ReferenceMarkPrice, intent.Size)
+	if err != nil {
+		return 0, err
+	}
+	if notional > policy.MaxNotionalMicroUSD {
+		return 0, errors.New("Hyperliquid twap notional exceeds policy cap")
+	}
+	if intent.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled && maxOrderMicroUSD > 0 && notional > maxOrderMicroUSD {
+		return 0, errors.New("Hyperliquid twap notional exceeds mainnet-capped limit")
+	}
+	return notional, nil
+}
+
+// ValidateHyperliquidTwapCancelIntentForProfile validates native TWAP cancellation bounds.
+func ValidateHyperliquidTwapCancelIntentForProfile(intent HyperliquidTwapCancelIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) error {
+	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+		return err
+	}
+	if intent.Network != policy.Network {
+		return errors.New("Hyperliquid twap cancel network mismatch")
+	}
+	if !assetSliceContains(policy.AllowedAssets, intent.Asset) {
+		return errors.New("Hyperliquid twap cancel asset not allowlisted")
+	}
+	if intent.AssetIndex > HyperliquidMaxAssetIndex || intent.TwapID == 0 {
+		return errors.New("Hyperliquid twap cancel requires valid asset index and twapId")
+	}
+	if intent.Nonce == 0 || intent.Nonce <= lastNonce {
+		return errors.New("Hyperliquid twap cancel nonce must be strictly increasing")
+	}
+	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
+		return errors.New("Hyperliquid twap cancel intent expired")
+	}
+	return nil
+}
+
+// ValidateHyperliquidScheduleCancelIntentForProfile validates dead-man's switch scheduleCancel bounds.
+func ValidateHyperliquidScheduleCancelIntentForProfile(intent HyperliquidScheduleCancelIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) error {
+	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+		return err
+	}
+	if intent.Network != policy.Network {
+		return errors.New("Hyperliquid scheduleCancel network mismatch")
+	}
+	if intent.TimeMs > 0 {
+		nowMs := uint64(now) * 1000
+		if intent.TimeMs <= nowMs+5000 {
+			return errors.New("Hyperliquid scheduleCancel time must be at least 5 seconds in the future")
+		}
+	}
+	if intent.Nonce == 0 || intent.Nonce <= lastNonce {
+		return errors.New("Hyperliquid scheduleCancel nonce must be strictly increasing")
+	}
+	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
+		return errors.New("Hyperliquid scheduleCancel intent expired")
 	}
 	return nil
 }

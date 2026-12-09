@@ -152,6 +152,30 @@ func appendMsgpackValue(buf *bytes.Buffer, v any) error {
 		} else {
 			buf.WriteByte(0xc2)
 		}
+	case int64:
+		if val >= 0 {
+			appendMsgpackUint(buf, uint64(val))
+		} else if val >= -32 {
+			buf.WriteByte(byte(int8(val)))
+		} else if val >= -128 {
+			buf.WriteByte(0xd0)
+			buf.WriteByte(byte(int8(val)))
+		} else if val >= -32768 {
+			buf.WriteByte(0xd1)
+			var b [2]byte
+			binary.BigEndian.PutUint16(b[:], uint16(int16(val)))
+			buf.Write(b[:])
+		} else if val >= -2147483648 {
+			buf.WriteByte(0xd2)
+			var b [4]byte
+			binary.BigEndian.PutUint32(b[:], uint32(int32(val)))
+			buf.Write(b[:])
+		} else {
+			buf.WriteByte(0xd3)
+			var b [8]byte
+			binary.BigEndian.PutUint64(b[:], uint64(val))
+			buf.Write(b[:])
+		}
 	case uint8:
 		appendMsgpackUint(buf, uint64(val))
 	case uint32:
@@ -349,6 +373,157 @@ func EncodeHyperliquidCancelAction(intent HyperliquidCancelIntent) ([]byte, erro
 	})
 }
 
+// EncodeHyperliquidBatchOrderAction serializes 1..20 orders (normalTpsl/scale) in canonical L1 msgpack key order.
+func EncodeHyperliquidBatchOrderAction(intent HyperliquidBatchOrderIntent) ([]byte, error) {
+	if len(intent.Orders) == 0 {
+		return nil, errors.New("batch order requires at least 1 order")
+	}
+	orderItems := make([]any, 0, len(intent.Orders))
+	for _, leg := range intent.Orders {
+		kv, err := buildHyperliquidOrderWireKV(leg)
+		if err != nil {
+			return nil, err
+		}
+		orderItems = append(orderItems, kv)
+	}
+	grouping := intent.Grouping
+	if grouping == "" {
+		grouping = "na"
+	}
+	if grouping != "na" && grouping != "normalTpsl" && grouping != "positionTpsl" {
+		return nil, errors.New("unsupported Hyperliquid grouping")
+	}
+	actionKV := []msgpackKV{
+		{Key: "type", Val: "order"},
+		{Key: "orders", Val: orderItems},
+		{Key: "grouping", Val: grouping},
+	}
+	if strings.TrimSpace(intent.BuilderAddress) != "" && intent.BuilderFeeTenthsBps > 0 {
+		canonBuilder, err := ValidateEthereumAddress(intent.BuilderAddress)
+		if err != nil {
+			return nil, err
+		}
+		if intent.BuilderFeeTenthsBps > 100 {
+			return nil, errors.New("builderFeeTenthsBps exceeds Hyperliquid 0.10% perp cap (100)")
+		}
+		actionKV = append(actionKV, msgpackKV{
+			Key: "builder",
+			Val: []msgpackKV{
+				{Key: "b", Val: strings.ToLower(canonBuilder)},
+				{Key: "f", Val: intent.BuilderFeeTenthsBps},
+			},
+		})
+	}
+	return encodeHyperliquidMsgpack(actionKV)
+}
+
+// EncodeHyperliquidBatchModifyAction serializes 1..20 native modify items in canonical batchModify msgpack key order.
+func EncodeHyperliquidBatchModifyAction(intent HyperliquidBatchModifyIntent) ([]byte, error) {
+	if len(intent.Modifies) == 0 {
+		return nil, errors.New("batchModify requires at least 1 modify")
+	}
+	modItems := make([]any, 0, len(intent.Modifies))
+	for _, m := range intent.Modifies {
+		if m.OrderID == 0 {
+			return nil, errors.New("batchModify requires non-zero orderId")
+		}
+		if strings.TrimSpace(m.Order.BuilderAddress) != "" || m.Order.BuilderFeeTenthsBps > 0 {
+			return nil, errors.New("batchModify cannot include builder fee fields")
+		}
+		orderKV, err := buildHyperliquidOrderWireKV(m.Order)
+		if err != nil {
+			return nil, err
+		}
+		modItems = append(modItems, []msgpackKV{
+			{Key: "oid", Val: m.OrderID},
+			{Key: "order", Val: orderKV},
+		})
+	}
+	return encodeHyperliquidMsgpack([]msgpackKV{
+		{Key: "type", Val: "batchModify"},
+		{Key: "modifies", Val: modItems},
+	})
+}
+
+// EncodeHyperliquidBatchCancelAction serializes 1..50 cancel items in canonical cancel msgpack key order.
+func EncodeHyperliquidBatchCancelAction(intent HyperliquidBatchCancelIntent) ([]byte, error) {
+	if len(intent.Cancels) == 0 {
+		return nil, errors.New("batch cancel requires at least 1 item")
+	}
+	cancels := make([]any, 0, len(intent.Cancels))
+	for _, item := range intent.Cancels {
+		if item.OrderID == 0 {
+			return nil, errors.New("cancel requires non-zero orderId")
+		}
+		cancels = append(cancels, []msgpackKV{
+			{Key: "a", Val: item.AssetIndex},
+			{Key: "o", Val: item.OrderID},
+		})
+	}
+	return encodeHyperliquidMsgpack([]msgpackKV{
+		{Key: "type", Val: "cancel"},
+		{Key: "cancels", Val: cancels},
+	})
+}
+
+// EncodeHyperliquidUpdateIsolatedMarginAction serializes updateIsolatedMargin in canonical msgpack key order.
+func EncodeHyperliquidUpdateIsolatedMarginAction(intent HyperliquidUpdateIsolatedMarginIntent) ([]byte, error) {
+	if IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > HyperliquidMaxAssetIndex || intent.DeltaMicroUSD == 0 {
+		return nil, errors.New("updateIsolatedMargin requires valid perp assetIndex and non-zero ntli")
+	}
+	return encodeHyperliquidMsgpack([]msgpackKV{
+		{Key: "type", Val: "updateIsolatedMargin"},
+		{Key: "asset", Val: intent.AssetIndex},
+		{Key: "isBuy", Val: intent.IsBuy},
+		{Key: "ntli", Val: intent.DeltaMicroUSD},
+	})
+}
+
+// EncodeHyperliquidTwapOrderAction serializes twapOrder in canonical msgpack key order (a, b, s, r, m, t).
+func EncodeHyperliquidTwapOrderAction(intent HyperliquidTwapOrderIntent) ([]byte, error) {
+	szNorm, err := NormalizeHyperliquidDecimal(intent.Size)
+	if err != nil {
+		return nil, err
+	}
+	if intent.DurationMinutes < 5 || intent.DurationMinutes > 10080 {
+		return nil, errors.New("twapOrder duration minutes must be 5..10080")
+	}
+	return encodeHyperliquidMsgpack([]msgpackKV{
+		{Key: "type", Val: "twapOrder"},
+		{Key: "twap", Val: []msgpackKV{
+			{Key: "a", Val: intent.AssetIndex},
+			{Key: "b", Val: intent.IsBuy},
+			{Key: "s", Val: szNorm},
+			{Key: "r", Val: intent.ReduceOnly},
+			{Key: "m", Val: intent.DurationMinutes},
+			{Key: "t", Val: intent.Randomize},
+		}},
+	})
+}
+
+// EncodeHyperliquidTwapCancelAction serializes twapCancel in canonical msgpack key order (type, a, t).
+func EncodeHyperliquidTwapCancelAction(intent HyperliquidTwapCancelIntent) ([]byte, error) {
+	if intent.TwapID == 0 {
+		return nil, errors.New("twapCancel requires non-zero twapId")
+	}
+	return encodeHyperliquidMsgpack([]msgpackKV{
+		{Key: "type", Val: "twapCancel"},
+		{Key: "a", Val: intent.AssetIndex},
+		{Key: "t", Val: intent.TwapID},
+	})
+}
+
+// EncodeHyperliquidScheduleCancelAction serializes scheduleCancel in canonical msgpack key order.
+func EncodeHyperliquidScheduleCancelAction(intent HyperliquidScheduleCancelIntent) ([]byte, error) {
+	kvs := []msgpackKV{
+		{Key: "type", Val: "scheduleCancel"},
+	}
+	if intent.TimeMs > 0 {
+		kvs = append(kvs, msgpackKV{Key: "time", Val: intent.TimeMs})
+	}
+	return encodeHyperliquidMsgpack(kvs)
+}
+
 // HyperliquidActionConnectionID computes keccak256(msgpack(action) || uint64_be(nonce) || vaultFlag [|| vault20]).
 func HyperliquidActionConnectionID(actionMsgpack []byte, nonce uint64, vaultAddress string) ([32]byte, error) {
 	if len(actionMsgpack) == 0 || nonce == 0 {
@@ -508,4 +683,178 @@ func SignHyperliquidApproveBuilderFeeWithKey(privKeyHex, network, builderAddress
 		return "", "", 0, "", err
 	}
 	return "0x" + hex.EncodeToString(sig.R[:]), "0x" + hex.EncodeToString(sig.S[:]), sig.V, addr, nil
+}
+
+var (
+	eip712UsdClassTransferTypeHash = Keccak256([]byte("HyperliquidTransaction:UsdClassTransfer(string hyperliquidChain,string amount,bool toPerp,uint64 nonce)"))
+	eip712ApproveAgentTypeHash     = Keccak256([]byte("HyperliquidTransaction:ApproveAgent(string hyperliquidChain,address agentAddress,string agentName,uint64 nonce)"))
+)
+
+func verifyECDSAHexSignature(expectedSigner string, digest [32]byte, rHex, sHex string, v uint8) error {
+	canonSigner, err := ValidateEthereumAddress(expectedSigner)
+	if err != nil {
+		return err
+	}
+	rBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(rHex), "0x"))
+	if err != nil || len(rBytes) != 32 {
+		return errors.New("invalid signature r (expected 32-byte hex)")
+	}
+	sBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(sHex), "0x"))
+	if err != nil || len(sBytes) != 32 {
+		return errors.New("invalid signature s (expected 32-byte hex)")
+	}
+	if v == 0 || v == 1 {
+		v += 27
+	}
+	var sig ECDSASignature
+	copy(sig.R[:], rBytes)
+	copy(sig.S[:], sBytes)
+	sig.V = v
+	return VerifySecp256k1Signature(canonSigner, digest, sig)
+}
+
+func signECDSADigestHexWithKey(privKeyHex string, digest [32]byte) (string, string, uint8, string, error) {
+	rawHex := strings.TrimPrefix(strings.TrimSpace(privKeyHex), "0x")
+	priv, err := hex.DecodeString(rawHex)
+	if err != nil || len(priv) != 32 {
+		clear(priv)
+		return "", "", 0, "", errors.New("invalid secp256k1 private key hex")
+	}
+	defer clear(priv)
+	uncompressed, _, err := Secp256k1PublicKey(priv)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	addr, err := EthereumAddressFromPublicKey(uncompressed)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	sig, err := SignSecp256k1Digest(priv, digest)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	return "0x" + hex.EncodeToString(sig.R[:]), "0x" + hex.EncodeToString(sig.S[:]), sig.V, addr, nil
+}
+
+// HyperliquidUsdClassTransferStructHash computes the EIP-712 struct hash for HyperliquidTransaction:UsdClassTransfer.
+func HyperliquidUsdClassTransferStructHash(network, amount string, toPerp bool, nonce uint64) (EIP712Domain, [32]byte, error) {
+	if nonce == 0 {
+		return EIP712Domain{}, [32]byte{}, errors.New("usdClassTransfer requires non-zero nonce")
+	}
+	amtNorm, err := NormalizeHyperliquidDecimal(strings.TrimSpace(amount))
+	if err != nil {
+		return EIP712Domain{}, [32]byte{}, err
+	}
+	domain, chainName, err := HyperliquidUserSignedDomain(network)
+	if err != nil {
+		return EIP712Domain{}, [32]byte{}, err
+	}
+	chainHash := Keccak256([]byte(chainName))
+	amtHash := Keccak256([]byte(amtNorm))
+	var toPerpWord [32]byte
+	if toPerp {
+		toPerpWord[31] = 1
+	}
+	var nonceWord [32]byte
+	binary.BigEndian.PutUint64(nonceWord[24:], nonce)
+	structHash := Keccak256(
+		eip712UsdClassTransferTypeHash[:],
+		chainHash[:],
+		amtHash[:],
+		toPerpWord[:],
+		nonceWord[:],
+	)
+	return domain, structHash, nil
+}
+
+// HyperliquidUsdClassTransferDigest computes the EIP-712 digest for HyperliquidTransaction:UsdClassTransfer.
+func HyperliquidUsdClassTransferDigest(network, amount string, toPerp bool, nonce uint64) ([32]byte, error) {
+	domain, structHash, err := HyperliquidUsdClassTransferStructHash(network, amount, toPerp, nonce)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	domainSep, err := EIP712DomainSeparator(domain)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return EIP712Digest(domainSep, structHash), nil
+}
+
+// VerifyHyperliquidUsdClassTransferSignature verifies an external EIP-712 signature for usdClassTransfer.
+func VerifyHyperliquidUsdClassTransferSignature(expectedSigner, network, amount string, toPerp bool, nonce uint64, rHex, sHex string, v uint8) error {
+	digest, err := HyperliquidUsdClassTransferDigest(network, amount, toPerp, nonce)
+	if err != nil {
+		return err
+	}
+	return verifyECDSAHexSignature(expectedSigner, digest, rHex, sHex, v)
+}
+
+// SignHyperliquidUsdClassTransferWithKey signs UsdClassTransfer using a hex secp256k1 key and zeroizes it.
+func SignHyperliquidUsdClassTransferWithKey(privKeyHex, network, amount string, toPerp bool, nonce uint64) (string, string, uint8, string, error) {
+	digest, err := HyperliquidUsdClassTransferDigest(network, amount, toPerp, nonce)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	return signECDSADigestHexWithKey(privKeyHex, digest)
+}
+
+// HyperliquidApproveAgentStructHash computes the EIP-712 struct hash for HyperliquidTransaction:ApproveAgent.
+func HyperliquidApproveAgentStructHash(network, agentAddress, agentName string, nonce uint64) (EIP712Domain, [32]byte, error) {
+	if nonce == 0 {
+		return EIP712Domain{}, [32]byte{}, errors.New("approveAgent requires non-zero nonce")
+	}
+	canonAgent, err := ValidateEthereumAddress(agentAddress)
+	if err != nil {
+		return EIP712Domain{}, [32]byte{}, err
+	}
+	domain, chainName, err := HyperliquidUserSignedDomain(network)
+	if err != nil {
+		return EIP712Domain{}, [32]byte{}, err
+	}
+	chainHash := Keccak256([]byte(chainName))
+	agentRaw, _ := hex.DecodeString(canonAgent[2:])
+	var agentWord [32]byte
+	copy(agentWord[12:], agentRaw)
+	nameHash := Keccak256([]byte(strings.TrimSpace(agentName)))
+	var nonceWord [32]byte
+	binary.BigEndian.PutUint64(nonceWord[24:], nonce)
+	structHash := Keccak256(
+		eip712ApproveAgentTypeHash[:],
+		chainHash[:],
+		agentWord[:],
+		nameHash[:],
+		nonceWord[:],
+	)
+	return domain, structHash, nil
+}
+
+// HyperliquidApproveAgentDigest computes the EIP-712 digest for HyperliquidTransaction:ApproveAgent.
+func HyperliquidApproveAgentDigest(network, agentAddress, agentName string, nonce uint64) ([32]byte, error) {
+	domain, structHash, err := HyperliquidApproveAgentStructHash(network, agentAddress, agentName, nonce)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	domainSep, err := EIP712DomainSeparator(domain)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return EIP712Digest(domainSep, structHash), nil
+}
+
+// VerifyHyperliquidApproveAgentSignature verifies an external EIP-712 signature for approveAgent.
+func VerifyHyperliquidApproveAgentSignature(expectedSigner, network, agentAddress, agentName string, nonce uint64, rHex, sHex string, v uint8) error {
+	digest, err := HyperliquidApproveAgentDigest(network, agentAddress, agentName, nonce)
+	if err != nil {
+		return err
+	}
+	return verifyECDSAHexSignature(expectedSigner, digest, rHex, sHex, v)
+}
+
+// SignHyperliquidApproveAgentWithKey signs ApproveAgent using a hex secp256k1 key and zeroizes it.
+func SignHyperliquidApproveAgentWithKey(privKeyHex, network, agentAddress, agentName string, nonce uint64) (string, string, uint8, string, error) {
+	digest, err := HyperliquidApproveAgentDigest(network, agentAddress, agentName, nonce)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	return signECDSADigestHexWithKey(privKeyHex, digest)
 }

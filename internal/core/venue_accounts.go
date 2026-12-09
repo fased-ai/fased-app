@@ -53,35 +53,37 @@ type VenueAccountPolicy struct {
 
 // VenueAccountPublic is the safe API representation of a Hyperliquid API wallet or CEX API account.
 type VenueAccountPublic struct {
-	ID                          string             `json:"id"`
-	Name                        string             `json:"name"`
-	AccountType                 string             `json:"accountType"` // hyperliquid_api | cex_api
-	Venue                       string             `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit
-	Network                     string             `json:"network,omitempty"`
-	MainAddress                 string             `json:"mainAddress,omitempty"`
-	AgentAddress                string             `json:"agentAddress,omitempty"`
-	MaskedKey                   string             `json:"maskedKey,omitempty"`
-	HasCredentials              bool               `json:"hasCredentials"`
-	CustodyV2Managed            bool               `json:"custodyV2Managed,omitempty"`
-	WithdrawalsEnabled          bool               `json:"withdrawalsEnabled"`
-	BuilderFeeApproved          bool               `json:"builderFeeApproved,omitempty"`
-	BuilderFeeRatePct           string             `json:"builderFeeRatePct,omitempty"`
-	BuilderAddress              string             `json:"builderAddress,omitempty"`
-	ApprovedBuilderFeeTenthsBps uint64             `json:"approvedBuilderFeeTenthsBps,omitempty"`
-	AccountValueUSD             float64            `json:"accountValueUsd,omitempty"`
-	WithdrawableUSD             float64            `json:"withdrawableUsd,omitempty"`
-	MarginUsedUSD               float64            `json:"marginUsedUsd,omitempty"`
-	OpenPositions               int                `json:"openPositions,omitempty"`
-	OpenOrders                  int                `json:"openOrders,omitempty"`
-	BalanceFetchedAt            int64              `json:"balanceFetchedAt,omitempty"`
-	BrokerTagEnabled            bool               `json:"brokerTagEnabled,omitempty"`
-	BrokerRebateNote            string             `json:"brokerRebateNote,omitempty"`
-	LastConnectionOK            bool               `json:"lastConnectionOk,omitempty"`
-	LastConnectionNote          string             `json:"lastConnectionNote,omitempty"`
-	LastTestedAt                int64              `json:"lastTestedAt,omitempty"`
-	Policy                      VenueAccountPolicy `json:"policy"`
-	CreatedAt                   int64              `json:"createdAt"`
-	UpdatedAt                   int64              `json:"updatedAt"`
+	ID                          string                    `json:"id"`
+	Name                        string                    `json:"name"`
+	AccountType                 string                    `json:"accountType"` // hyperliquid_api | cex_api
+	Venue                       string                    `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit
+	Network                     string                    `json:"network,omitempty"`
+	MainAddress                 string                    `json:"mainAddress,omitempty"`
+	AgentAddress                string                    `json:"agentAddress,omitempty"`
+	VaultAddress                string                    `json:"vaultAddress,omitempty"`
+	SpotBalances                []hyperliquid.SpotBalance `json:"spotBalances,omitempty"`
+	MaskedKey                   string                    `json:"maskedKey,omitempty"`
+	HasCredentials              bool                      `json:"hasCredentials"`
+	CustodyV2Managed            bool                      `json:"custodyV2Managed,omitempty"`
+	WithdrawalsEnabled          bool                      `json:"withdrawalsEnabled"`
+	BuilderFeeApproved          bool                      `json:"builderFeeApproved,omitempty"`
+	BuilderFeeRatePct           string                    `json:"builderFeeRatePct,omitempty"`
+	BuilderAddress              string                    `json:"builderAddress,omitempty"`
+	ApprovedBuilderFeeTenthsBps uint64                    `json:"approvedBuilderFeeTenthsBps,omitempty"`
+	AccountValueUSD             float64                   `json:"accountValueUsd,omitempty"`
+	WithdrawableUSD             float64                   `json:"withdrawableUsd,omitempty"`
+	MarginUsedUSD               float64                   `json:"marginUsedUsd,omitempty"`
+	OpenPositions               int                       `json:"openPositions,omitempty"`
+	OpenOrders                  int                       `json:"openOrders,omitempty"`
+	BalanceFetchedAt            int64                     `json:"balanceFetchedAt,omitempty"`
+	BrokerTagEnabled            bool                      `json:"brokerTagEnabled,omitempty"`
+	BrokerRebateNote            string                    `json:"brokerRebateNote,omitempty"`
+	LastConnectionOK            bool                      `json:"lastConnectionOk,omitempty"`
+	LastConnectionNote          string                    `json:"lastConnectionNote,omitempty"`
+	LastTestedAt                int64                     `json:"lastTestedAt,omitempty"`
+	Policy                      VenueAccountPolicy        `json:"policy"`
+	CreatedAt                   int64                     `json:"createdAt"`
+	UpdatedAt                   int64                     `json:"updatedAt"`
 }
 
 // VenueBuilderFeeApproveRequest either prepares EIP-712 typed-data, verifies on-chain maxBuilderFee,
@@ -123,6 +125,7 @@ type CreateVenueAccountRequest struct {
 	Network            string             `json:"network,omitempty"`
 	MainAddress        string             `json:"mainAddress,omitempty"`
 	AgentAddress       string             `json:"agentAddress,omitempty"`
+	VaultAddress       string             `json:"vaultAddress,omitempty"`
 	APIKey             string             `json:"apiKey,omitempty"`
 	APISecret          string             `json:"apiSecret,omitempty"`
 	Passphrase         string             `json:"passphrase,omitempty"`
@@ -240,8 +243,8 @@ func normalizeVenuePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueA
 	if out.MaxDailyLossUSD <= 0 {
 		out.MaxDailyLossUSD = out.MaxOrderUSD
 	}
-	if out.MaxLeverage > 40 {
-		out.MaxLeverage = 40
+	if out.MaxLeverage > venuecrypto.HyperliquidMaxHardLeverage {
+		out.MaxLeverage = venuecrypto.HyperliquidMaxHardLeverage
 	}
 	if out.MarginMode != "cross" {
 		out.MarginMode = "isolated"
@@ -367,6 +370,13 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 			}
 			rec.AgentAddress = canonAgent
 		}
+		if strings.TrimSpace(req.VaultAddress) != "" {
+			canonVault, vErr := venuecrypto.ValidateEthereumAddress(req.VaultAddress)
+			if vErr != nil {
+				return VenueAccountPublic{}, errors.New("invalid Hyperliquid subaccount/vault 0x address")
+			}
+			rec.VaultAddress = canonVault
+		}
 		if rec.MainAddress == "" && rec.AgentAddress == "" && strings.TrimSpace(req.AgentPrivateKey) == "" {
 			return VenueAccountPublic{}, errors.New("Hyperliquid main address, agent 0x address, or agent private key required")
 		}
@@ -391,6 +401,7 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 				AccountID:                id,
 				MainAddress:              rec.MainAddress,
 				AgentAddress:             rec.AgentAddress,
+				VaultAddress:             rec.VaultAddress,
 				AgentPrivateKey:          strings.TrimSpace(req.AgentPrivateKey),
 				Network:                  rec.Network,
 				MaxNotionalMicroUSD:      maxNotionalMicro,
@@ -651,6 +662,7 @@ func (s *Store) MigrateLegacyHyperliquidAgentKeys(ctx context.Context) (int, err
 			AccountID:                list[i].ID,
 			MainAddress:              list[i].MainAddress,
 			AgentAddress:             list[i].AgentAddress,
+			VaultAddress:             list[i].VaultAddress,
 			AgentPrivateKey:          strings.TrimSpace(rawPriv),
 			Network:                  list[i].Network,
 			MaxNotionalMicroUSD:      maxNotionalMicro,
@@ -881,6 +893,11 @@ func (s *Store) validateVenueAccountOrderPolicy(ctx context.Context, rec venueAc
 // FetchVenueAccountBalance queries live Hyperliquid clearinghouseState or signed CEX balances
 // and persists the fresh equity/order/position snapshot.
 func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueAccountPublic, error) {
+	return s.FetchVenueAccountBalanceForVault(ctx, id, "")
+}
+
+// FetchVenueAccountBalanceForVault queries live Hyperliquid balance (optionally scoped to a subaccount/vault).
+func (s *Store) FetchVenueAccountBalanceForVault(ctx context.Context, id, vaultAddr string) (VenueAccountPublic, error) {
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
 		return VenueAccountPublic{}, err
@@ -954,9 +971,9 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 	if acct.AccountType != "hyperliquid_api" {
 		return acct, nil
 	}
-	queryAddr := nonEmpty(strings.TrimSpace(acct.MainAddress), strings.TrimSpace(acct.AgentAddress))
-	if queryAddr == "" {
-		return acct, errors.New("Hyperliquid address missing")
+	queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
+	if qErr != nil {
+		return acct, qErr
 	}
 	if s.providerFixture && s.stage4HyperliquidClient(acct.Network) == nil {
 		acct.AccountValueUSD = 1250.50
@@ -964,6 +981,7 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 		acct.MarginUsedUSD = 270.25
 		acct.OpenPositions = 1
 		acct.OpenOrders = 2
+		acct.SpotBalances = []hyperliquid.SpotBalance{{Coin: "USDC", Total: "420.50", Hold: "0.00"}}
 		acct.BalanceFetchedAt = now
 	} else {
 		cli, cErr := s.hyperliquidInfoClient(acct.Network)
@@ -979,6 +997,7 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 		acct.MarginUsedUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.TotalMargin), 64)
 		acct.OpenPositions = len(state.Positions)
 		acct.OpenOrders = len(state.OpenOrders)
+		acct.SpotBalances = state.SpotBalances
 		acct.BalanceFetchedAt = now
 
 		builderAddr := strings.TrimSpace(acct.BuilderAddress)
@@ -989,7 +1008,7 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 			}
 		}
 		if builderAddr != "" {
-			if approvedTenths, mErr := cli.FetchMaxBuilderFee(ctx, queryAddr, builderAddr); mErr == nil {
+			if approvedTenths, mErr := cli.FetchMaxBuilderFee(ctx, nonEmpty(strings.TrimSpace(acct.MainAddress), queryAddr), builderAddr); mErr == nil {
 				acct.ApprovedBuilderFeeTenthsBps = approvedTenths
 				if approvedTenths >= 30 {
 					acct.BuilderFeeApproved = true
@@ -997,6 +1016,12 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 			}
 		}
 	}
+	if strings.TrimSpace(vaultAddr) != "" && !strings.EqualFold(strings.TrimSpace(vaultAddr), strings.TrimSpace(acct.VaultAddress)) {
+		enrichVenueBrokerPublic(&acct)
+		return acct, nil
+	}
+
+	spotBalances := acct.SpotBalances
 
 	venueAccountsMu.Lock()
 	defer venueAccountsMu.Unlock()
@@ -1015,6 +1040,7 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 				fresh[i].UpdatedAt = now
 				_ = s.saveVenueAccountsLocked(fresh)
 				pub := fresh[i].VenueAccountPublic
+				pub.SpotBalances = spotBalances
 				enrichVenueBrokerPublic(&pub)
 				return pub, nil
 			}
@@ -1130,6 +1156,11 @@ func (s *Store) persistVenueProbeState(id string, probe cex.ConnectionProbeResul
 
 // FetchVenueAccountPositions returns live open positions for a Hyperliquid or CEX venue account.
 func (s *Store) FetchVenueAccountPositions(ctx context.Context, id string) ([]cex.VenuePosition, error) {
+	return s.FetchVenueAccountPositionsForVault(ctx, id, "")
+}
+
+// FetchVenueAccountPositionsForVault returns live open positions optionally scoped to a Hyperliquid subaccount/vault.
+func (s *Store) FetchVenueAccountPositionsForVault(ctx context.Context, id, vaultAddr string) ([]cex.VenuePosition, error) {
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
 		return nil, err
@@ -1149,9 +1180,9 @@ func (s *Store) FetchVenueAccountPositions(ctx context.Context, id string) ([]ce
 		}}, nil
 	}
 	if rec.AccountType == "hyperliquid_api" {
-		queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
-		if queryAddr == "" {
-			return []cex.VenuePosition{}, nil
+		queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
+		if qErr != nil {
+			return nil, qErr
 		}
 		cli, cErr := s.hyperliquidInfoClient(rec.Network)
 		if cErr != nil {
@@ -1207,6 +1238,11 @@ func (s *Store) FetchVenueAccountPositions(ctx context.Context, id string) ([]ce
 
 // FetchVenueAccountOpenOrders returns live resting open orders for a Hyperliquid or CEX venue account.
 func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]cex.VenueOpenOrder, error) {
+	return s.FetchVenueAccountOpenOrdersForVault(ctx, id, "")
+}
+
+// FetchVenueAccountOpenOrdersForVault returns live resting open orders optionally scoped to a Hyperliquid subaccount/vault.
+func (s *Store) FetchVenueAccountOpenOrdersForVault(ctx context.Context, id, vaultAddr string) ([]cex.VenueOpenOrder, error) {
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
 		return nil, err
@@ -1224,9 +1260,9 @@ func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]c
 		}}, nil
 	}
 	if rec.AccountType == "hyperliquid_api" {
-		queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
-		if queryAddr == "" {
-			return []cex.VenueOpenOrder{}, nil
+		queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
+		if qErr != nil {
+			return nil, qErr
 		}
 		cli, cErr := s.hyperliquidInfoClient(rec.Network)
 		if cErr != nil {
@@ -1305,6 +1341,11 @@ func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]c
 
 // FetchVenueAccountFills returns recent execution fills for a Hyperliquid API wallet.
 func (s *Store) FetchVenueAccountFills(ctx context.Context, id string) ([]hyperliquid.UserFill, error) {
+	return s.FetchVenueAccountFillsForVault(ctx, id, "")
+}
+
+// FetchVenueAccountFillsForVault returns recent execution fills optionally scoped to a Hyperliquid subaccount/vault.
+func (s *Store) FetchVenueAccountFillsForVault(ctx context.Context, id, vaultAddr string) ([]hyperliquid.UserFill, error) {
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
 		return nil, err
@@ -1319,9 +1360,9 @@ func (s *Store) FetchVenueAccountFills(ctx context.Context, id string) ([]hyperl
 	if rec.AccountType != "hyperliquid_api" {
 		return []hyperliquid.UserFill{}, nil
 	}
-	queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
-	if queryAddr == "" {
-		return []hyperliquid.UserFill{}, nil
+	queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
+	if qErr != nil {
+		return nil, qErr
 	}
 	cli, cErr := s.hyperliquidInfoClient(rec.Network)
 	if cErr != nil {
@@ -1332,6 +1373,11 @@ func (s *Store) FetchVenueAccountFills(ctx context.Context, id string) ([]hyperl
 
 // FetchVenueAccountFunding returns periodic funding payments for a Hyperliquid API wallet.
 func (s *Store) FetchVenueAccountFunding(ctx context.Context, id string) ([]hyperliquid.UserFunding, error) {
+	return s.FetchVenueAccountFundingForVault(ctx, id, "")
+}
+
+// FetchVenueAccountFundingForVault returns periodic funding payments optionally scoped to a Hyperliquid subaccount/vault.
+func (s *Store) FetchVenueAccountFundingForVault(ctx context.Context, id, vaultAddr string) ([]hyperliquid.UserFunding, error) {
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
 		return nil, err
@@ -1345,9 +1391,9 @@ func (s *Store) FetchVenueAccountFunding(ctx context.Context, id string) ([]hype
 	if rec.AccountType != "hyperliquid_api" {
 		return []hyperliquid.UserFunding{}, nil
 	}
-	queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
-	if queryAddr == "" {
-		return []hyperliquid.UserFunding{}, nil
+	queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
+	if qErr != nil {
+		return nil, qErr
 	}
 	cli, cErr := s.hyperliquidInfoClient(rec.Network)
 	if cErr != nil {
@@ -1358,6 +1404,11 @@ func (s *Store) FetchVenueAccountFunding(ctx context.Context, id string) ([]hype
 
 // FetchVenueAccountPortfolio returns equity & PnL history curves for a Hyperliquid API wallet.
 func (s *Store) FetchVenueAccountPortfolio(ctx context.Context, id string) ([]hyperliquid.PortfolioPeriod, error) {
+	return s.FetchVenueAccountPortfolioForVault(ctx, id, "")
+}
+
+// FetchVenueAccountPortfolioForVault returns equity & PnL history curves optionally scoped to a Hyperliquid subaccount/vault.
+func (s *Store) FetchVenueAccountPortfolioForVault(ctx context.Context, id, vaultAddr string) ([]hyperliquid.PortfolioPeriod, error) {
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
 		return nil, err
@@ -2133,7 +2184,11 @@ func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyperli
 }
 
 func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
+	if h.handleHyperliquidL1ExtendedRoute(w, r, token, rel) {
+		return
+	}
 	ctx := r.Context()
+	vaultAddr := strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
 	switch {
 	case rel == "venues":
 		switch r.Method {
@@ -2215,7 +2270,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/balance")
-		acct, err := h.store.FetchVenueAccountBalance(ctx, id)
+		acct, err := h.store.FetchVenueAccountBalanceForVault(ctx, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -2717,7 +2772,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/positions")
-		positions, err := h.store.FetchVenueAccountPositions(ctx, id)
+		positions, err := h.store.FetchVenueAccountPositionsForVault(ctx, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -2729,7 +2784,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/orders")
-		orders, err := h.store.FetchVenueAccountOpenOrders(ctx, id)
+		orders, err := h.store.FetchVenueAccountOpenOrdersForVault(ctx, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -2741,7 +2796,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/fills")
-		fills, err := h.store.FetchVenueAccountFills(ctx, id)
+		fills, err := h.store.FetchVenueAccountFillsForVault(ctx, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -2753,7 +2808,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/funding")
-		funding, err := h.store.FetchVenueAccountFunding(ctx, id)
+		funding, err := h.store.FetchVenueAccountFundingForVault(ctx, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -2765,7 +2820,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/portfolio")
-		periods, err := h.store.FetchVenueAccountPortfolio(ctx, id)
+		periods, err := h.store.FetchVenueAccountPortfolioForVault(ctx, id, vaultAddr)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return

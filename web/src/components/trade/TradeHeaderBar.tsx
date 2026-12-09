@@ -108,6 +108,7 @@ export function TradeHeaderBar({
   activeInstrument = null,
   activeSolanaMeta = null,
   enabledExchanges = [],
+  hlNetwork = "mainnet",
   hlInstruments = [],
   solanaBalance = null,
   customFeeds = [],
@@ -130,6 +131,7 @@ export function TradeHeaderBar({
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
   enabledExchanges?: string[];
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   solanaBalance?: WalletBalanceResult | null;
   customFeeds?: CustomFeedSummary[];
@@ -246,13 +248,19 @@ export function TradeHeaderBar({
                           : activeTile.symbol)
                       : activeTile.label || activeTile.symbol}
                 </strong>
-                {isHl &&
-                  activeInstrument?.dex &&
-                  !activeInstrument.isOutcome && (
-                    <span className="trd-hl-dex-pill mono">
-                      {activeInstrument.dex}
-                    </span>
-                  )}
+                {isHl && activeInstrument?.dex && (
+                  <span className="trd-hl-dex-pill mono">
+                    {activeInstrument.dex}
+                  </span>
+                )}
+                {isHl && hlNetwork === "testnet" && (
+                  <span
+                    className="wt-role-chip"
+                    data-testid="trade-hl-testnet-pill"
+                  >
+                    {t("Testnet")}
+                  </span>
+                )}
                 {isSol && activeSolanaMeta?.verified && (
                   <ShieldCheck
                     size={13}
@@ -306,29 +314,26 @@ export function TradeHeaderBar({
                 <b>${formatCompactVolume(vol24h)}</b>
               </span>
             )}
-            {isHl &&
-              activeInstrument &&
-              !activeInstrument.isSpot &&
-              !activeInstrument.isOutcome && (
-                <>
+            {isHl && activeInstrument && !activeInstrument.isSpot && (
+              <>
+                <span
+                  className="trd-ms-stat mono"
+                  data-testid="trade-hl-funding-stat"
+                >
+                  <span className="trd-ms-stat-lbl">{t("8h Funding")}</span>{" "}
+                  <b>{funding8hText}</b>
+                </span>
+                {typeof oiUsd === "number" && oiUsd > 0 && (
                   <span
                     className="trd-ms-stat mono"
-                    data-testid="trade-hl-funding-stat"
+                    data-testid="trade-hl-oi-stat"
                   >
-                    <span className="trd-ms-stat-lbl">{t("8h Funding")}</span>{" "}
-                    <b>{funding8hText}</b>
+                    <span className="trd-ms-stat-lbl">{t("OI")}</span>{" "}
+                    <b>${formatCompactVolume(oiUsd)}</b>
                   </span>
-                  {typeof oiUsd === "number" && oiUsd > 0 && (
-                    <span
-                      className="trd-ms-stat mono"
-                      data-testid="trade-hl-oi-stat"
-                    >
-                      <span className="trd-ms-stat-lbl">{t("OI")}</span>{" "}
-                      <b>${formatCompactVolume(oiUsd)}</b>
-                    </span>
-                  )}
-                </>
-              )}
+                )}
+              </>
+            )}
             {isSol && (
               <>
                 {typeof activeSolanaMeta?.marketCapUsd === "number" &&

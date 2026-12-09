@@ -60,6 +60,7 @@ export function TradeTerminalGrid({
   activeTile,
   visibleTiles,
   enabledExchanges,
+  hlNetwork = "mainnet",
   hlInstruments = [],
   activeInstrument = null,
   activeSolanaMeta = null,
@@ -85,9 +86,12 @@ export function TradeTerminalGrid({
   solanaBalance,
   selectedAccountId,
   selectedVenueAccount,
+  subAccounts = [],
+  selectedVaultAddress = "",
   venueAccounts = [],
   venuePositions,
   venueOrders,
+  spotBalances = [],
   intelEvents,
   showEvents,
   onToggleEvents,
@@ -118,8 +122,14 @@ export function TradeTerminalGrid({
   onEvaluateTrades,
   onCancelTrade,
   onCancelVenueOrder,
+  onCancelAllVenueOrders,
+  onUpdateIsolatedMargin,
+  onScheduleHyperliquidCancel,
   onCloseVenuePosition,
   onReverseVenuePosition,
+  onChangeVaultAddress,
+  onSubmitHyperliquidBatch,
+  onSubmitHyperliquidTwap,
   onPickPrice,
   onQuickSide,
   onPrefillBracketOrder,
@@ -160,6 +170,7 @@ export function TradeTerminalGrid({
   activeTile: ChartTileConfig | undefined;
   visibleTiles: ChartTileConfig[];
   enabledExchanges: string[] | null;
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
@@ -185,9 +196,12 @@ export function TradeTerminalGrid({
   solanaBalance: WalletBalanceResult | null;
   selectedAccountId: string;
   selectedVenueAccount: VenueAccountPublic | null | undefined;
+  subAccounts?: import("../../wallets").HyperliquidSubAccountSummary[];
+  selectedVaultAddress?: string;
   venueAccounts?: VenueAccountPublic[];
   venuePositions: VenuePosition[];
   venueOrders: VenueOpenOrder[];
+  spotBalances?: import("../../wallets").HyperliquidSpotBalance[];
   intelEvents: IntelEvent[];
   showEvents: boolean;
   onToggleEvents?: () => void;
@@ -229,8 +243,41 @@ export function TradeTerminalGrid({
   onEvaluateTrades: () => void;
   onCancelTrade: (plId: string) => void;
   onCancelVenueOrder: (acctId: string, ordId: string, sym: string) => void;
+  onCancelAllVenueOrders?: () => Promise<void> | void;
+  onUpdateIsolatedMargin?: (
+    pos: VenuePosition,
+    deltaUsd: number,
+  ) => Promise<void> | void;
+  onScheduleHyperliquidCancel?: (delaySec: number) => Promise<void> | void;
   onCloseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onChangeVaultAddress?: (vaultAddress: string) => void;
+  onSubmitHyperliquidBatch?: (req: {
+    grouping?: "na" | "normalTpsl" | "positionTpsl";
+    vaultAddress?: string;
+    orders: Array<{
+      symbol: string;
+      side: "buy" | "sell";
+      quantity: number;
+      price?: number;
+      orderType?: string;
+      leverage?: number;
+      marginMode?: "isolated" | "cross";
+      reduceOnly?: boolean;
+      timeInForce?: string;
+    }>;
+  }) => Promise<void> | void;
+  onSubmitHyperliquidTwap?: (req: {
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    minutes: number;
+    randomize?: boolean;
+    reduceOnly?: boolean;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+    vaultAddress?: string;
+  }) => Promise<void> | void;
   onPickPrice: (price: number, side?: "buy" | "sell") => void;
   onQuickSide?: (side: "buy" | "sell", price?: number) => void;
   onPrefillBracketOrder?: (req: {
@@ -399,6 +446,7 @@ export function TradeTerminalGrid({
             isSoloHidden={tileSoloHidden}
             showSymbolPicker={config.layout !== "1x1"}
             enabledVenues={enabledExchanges ?? undefined}
+            hlNetwork={hlNetwork}
             hlInstruments={hlInstruments}
             solanaBalance={solanaBalance}
             customFeeds={customFeeds}
@@ -469,8 +517,10 @@ export function TradeTerminalGrid({
         selectedVenueAccount={selectedVenueAccount ?? undefined}
         venuePositions={venuePositions}
         venueOrders={venueOrders}
+        spotBalances={spotBalances}
         orderflowTab={config.orderflowTab}
         enabledVenues={enabledExchanges ?? undefined}
+        hlNetwork={hlNetwork}
         hlInstruments={hlInstruments}
         streamClient={streamClient}
         crosshairBus={crosshairBus}
@@ -481,6 +531,9 @@ export function TradeTerminalGrid({
         onEvaluateTrades={onEvaluateTrades}
         onCancelTrade={onCancelTrade}
         onCancelVenueOrder={onCancelVenueOrder}
+        onCancelAllVenueOrders={onCancelAllVenueOrders}
+        onUpdateIsolatedMargin={onUpdateIsolatedMargin}
+        onScheduleHyperliquidCancel={onScheduleHyperliquidCancel}
         onPickPrice={onPickPrice}
         onToggleSolanaTrigger={onToggleSolanaTrigger}
         onCancelSolanaTrigger={onCancelSolanaTrigger}
@@ -547,6 +600,9 @@ export function TradeTerminalGrid({
           accounts={accounts}
           selectedAccountId={selectedAccountId}
           selectedVenueAccount={selectedVenueAccount ?? undefined}
+          subAccounts={subAccounts}
+          selectedVaultAddress={selectedVaultAddress}
+          onChangeVaultAddress={onChangeVaultAddress}
           venueAccounts={venueAccounts}
           solanaBalance={solanaBalance}
           initialSolanaMint={initialSolanaMint}
@@ -567,6 +623,8 @@ export function TradeTerminalGrid({
           onExecuteJupiterSwap={onExecuteJupiterSwap}
           onCreateSolanaTrigger={onCreateSolanaTrigger}
           onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
+          onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}
+          onSubmitHyperliquidTwap={onSubmitHyperliquidTwap}
           onUpdatePaperAccount={onUpdatePaperAccount}
           onResetPaperAccount={onResetPaperAccount}
         />
@@ -577,6 +635,7 @@ export function TradeTerminalGrid({
   const orderflowNode = activeTile ? (
     <OrderflowPane
       venue={activeTile.venue}
+      hlNetwork={hlNetwork}
       symbol={activeTile.symbol}
       interval={activeTile.interval}
       tab={config.orderflowTab}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
@@ -260,12 +261,25 @@ func (h *HTTPHandler) streamTicketAPI(w http.ResponseWriter, r *http.Request, to
 }
 
 type parsedStreamTopic struct {
-	raw      string
-	kind     string // "candle", "orderbook", "trade", "footprint", "intel", "automation"
-	venue    string
-	symbol   string
-	interval string
-	style    string
+	raw         string
+	kind        string // "candle", "orderbook", "trade", "footprint", "intel", "automation", "hl_user"
+	venue       string
+	symbol      string
+	interval    string
+	style       string
+	hlUserAcct  string
+	hlUserVault string
+}
+
+func joinHIP3TopicSymbol(parts []string) (string, error) {
+	if len(parts) == 0 || len(parts) > 2 {
+		return "", errors.New("invalid symbol segment in stream topic")
+	}
+	joined := strings.Join(parts, ":")
+	if strings.Count(joined, ":") > 1 {
+		return "", errors.New("invalid symbol format in stream topic")
+	}
+	return marketdata.NormalizeSymbol(joined)
 }
 
 func parseStreamTopic(raw string) (parsedStreamTopic, error) {
@@ -280,6 +294,26 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 			return parsedStreamTopic{}, errors.New("invalid task stream topic")
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "task", symbol: taskID}, nil
+	}
+	if strings.HasPrefix(trimmed, "hl_user:") {
+		rest := strings.TrimPrefix(trimmed, "hl_user:")
+		fields := strings.Split(rest, ":")
+		if len(fields) < 1 || len(fields) > 2 {
+			return parsedStreamTopic{}, errors.New("hl_user topic expects hl_user:<accountId>[:vaultAddress]")
+		}
+		acctID := strings.TrimSpace(fields[0])
+		if acctID == "" || strings.ContainsAny(acctID, " \t\r\n/") {
+			return parsedStreamTopic{}, errors.New("invalid hl_user accountId")
+		}
+		vaultAddr := ""
+		if len(fields) == 2 && strings.TrimSpace(fields[1]) != "" {
+			canonVault, vErr := venuecrypto.ValidateEthereumAddress(fields[1])
+			if vErr != nil {
+				return parsedStreamTopic{}, errors.New("invalid hl_user vaultAddress")
+			}
+			vaultAddr = canonVault
+		}
+		return parsedStreamTopic{raw: trimmed, kind: "hl_user", hlUserAcct: acctID, hlUserVault: vaultAddr}, nil
 	}
 	if strings.HasPrefix(trimmed, "composite:") || strings.HasPrefix(trimmed, "liquidation:") {
 		parts2 := strings.SplitN(trimmed, ":", 2)
@@ -298,39 +332,52 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 	if err != nil {
 		return parsedStreamTopic{}, err
 	}
-	sym, err := marketdata.NormalizeSymbol(parts[2])
-	if err != nil {
-		return parsedStreamTopic{}, err
-	}
 	switch kind {
 	case "candle":
-		if len(parts) < 4 || len(parts) > 5 {
+		if len(parts) < 4 || len(parts) > 6 {
 			return parsedStreamTopic{}, errors.New("candle topic expects candle:<venue>:<symbol>:<interval>[:style]")
 		}
-		iv, err := marketdata.NormalizeInterval(parts[3])
-		if err != nil {
-			return parsedStreamTopic{}, err
-		}
-		style := marketdata.StyleStandard
-		if len(parts) == 5 && strings.TrimSpace(parts[4]) != "" {
-			style, err = marketdata.NormalizeStyle(parts[4])
-			if err != nil {
-				return parsedStreamTopic{}, err
+		last := strings.TrimSpace(parts[len(parts)-1])
+		if len(parts) >= 5 && last != "" {
+			if st, stErr := marketdata.NormalizeStyle(last); stErr == nil {
+				if iv, ivErr := marketdata.NormalizeInterval(parts[len(parts)-2]); ivErr == nil {
+					sym, symErr := joinHIP3TopicSymbol(parts[2 : len(parts)-2])
+					if symErr != nil {
+						return parsedStreamTopic{}, symErr
+					}
+					return parsedStreamTopic{raw: trimmed, kind: "candle", venue: v, symbol: sym, interval: iv, style: st}, nil
+				}
 			}
 		}
-		return parsedStreamTopic{raw: trimmed, kind: "candle", venue: v, symbol: sym, interval: iv, style: style}, nil
+		iv, ivErr := marketdata.NormalizeInterval(last)
+		if ivErr != nil {
+			return parsedStreamTopic{}, ivErr
+		}
+		sym, symErr := joinHIP3TopicSymbol(parts[2 : len(parts)-1])
+		if symErr != nil {
+			return parsedStreamTopic{}, symErr
+		}
+		return parsedStreamTopic{raw: trimmed, kind: "candle", venue: v, symbol: sym, interval: iv, style: marketdata.StyleStandard}, nil
 	case "footprint":
-		if len(parts) != 4 {
+		if len(parts) < 4 || len(parts) > 5 {
 			return parsedStreamTopic{}, errors.New("footprint topic expects footprint:<venue>:<symbol>:<interval>")
 		}
-		iv, err := marketdata.NormalizeInterval(parts[3])
-		if err != nil {
-			return parsedStreamTopic{}, err
+		iv, ivErr := marketdata.NormalizeInterval(parts[len(parts)-1])
+		if ivErr != nil {
+			return parsedStreamTopic{}, ivErr
+		}
+		sym, symErr := joinHIP3TopicSymbol(parts[2 : len(parts)-1])
+		if symErr != nil {
+			return parsedStreamTopic{}, symErr
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "footprint", venue: v, symbol: sym, interval: iv}, nil
 	case "orderbook", "trade", "heatmap":
-		if len(parts) != 3 {
+		if len(parts) < 3 || len(parts) > 4 {
 			return parsedStreamTopic{}, errors.New("topic expects <kind>:<venue>:<symbol>")
+		}
+		sym, symErr := joinHIP3TopicSymbol(parts[2:])
+		if symErr != nil {
+			return parsedStreamTopic{}, symErr
 		}
 		return parsedStreamTopic{raw: trimmed, kind: kind, venue: v, symbol: sym}, nil
 	default:
@@ -649,6 +696,34 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 							Event:     evt.Type,
 							Timestamp: evt.Timestamp,
 							Payload:   evt.Envelope,
+						})
+					}
+				}
+			}()
+		case "hl_user":
+			ch, unsub, uErr := h.store.subscribeHyperliquidUserStream(subCtx, parsed.hlUserAcct, parsed.hlUserVault)
+			if uErr != nil {
+				stopEntry()
+				return uErr
+			}
+			subWG.Add(1)
+			go func() {
+				defer subWG.Done()
+				defer unsub()
+				for {
+					select {
+					case <-subCtx.Done():
+						return
+					case evt, ok := <-ch:
+						if !ok {
+							return
+						}
+						enqueue(streamOutboundFrame{
+							Type:      "event",
+							Topic:     parsed.raw,
+							Event:     evt.Channel,
+							Timestamp: evt.Timestamp,
+							Payload:   evt,
 						})
 					}
 				}

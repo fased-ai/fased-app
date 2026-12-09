@@ -53,33 +53,13 @@ func TestHyperliquidPR4AParsingAndCatalog(t *testing.T) {
 		}
 	})
 
-	t.Run("outcomeMeta HIP-4 encoding and display label", func(t *testing.T) {
-		raw := `{"outcomes":[{"outcome":53892,"name":"template:priceTouch","description":"perp:HYPE|target:80","quoteToken":"USDC","sideSpecs":[{"name":"template:Yes"},{"name":"template:No"}]}]}`
-		items, err := parseHyperliquidOutcomeMeta([]byte(raw), nowSec)
-		if err != nil {
-			t.Fatalf("parseHyperliquidOutcomeMeta: %v", err)
-		}
-		if len(items) != 2 {
-			t.Fatalf("expected 2 outcome sides, got %d", len(items))
-		}
-		if items[0].CoinID != "#538920" || items[0].AssetIndex != 100538920 || !items[0].IsOutcome || items[0].Category != "outcome" || items[0].Symbol != "HYPE > 80 (Yes)" {
-			t.Fatalf("unexpected outcome side 0: %+v", items[0])
-		}
-		if items[1].CoinID != "#538921" || items[1].AssetIndex != 100538921 || items[1].Symbol != "HYPE > 80 (No)" {
-			t.Fatalf("unexpected outcome side 1: %+v", items[1])
-		}
-	})
-
-	t.Run("symbol normalization preserves HIP-3, HIP-4, and -USDC", func(t *testing.T) {
+	t.Run("symbol normalization preserves HIP-3 and -USDC", func(t *testing.T) {
 		fixture := fixtureHyperliquidCatalog(nowSec)
 		if got, ok := matchHyperliquidInstrumentCoin(fixture, "BTC-USDC"); !ok || got != "BTC" {
 			t.Fatalf("BTC-USDC -> %q (%v)", got, ok)
 		}
 		if got, ok := matchHyperliquidInstrumentCoin(fixture, "xyz:XYZ100-USDC"); !ok || got != "xyz:XYZ100" {
 			t.Fatalf("xyz:XYZ100-USDC -> %q (%v)", got, ok)
-		}
-		if got, ok := matchHyperliquidInstrumentCoin(fixture, "#538920"); !ok || got != "#538920" {
-			t.Fatalf("#538920 -> %q (%v)", got, ok)
 		}
 		if got := venueQuerySymbol(VenueHyperliquid, "xyz:XYZ100-USDC"); got != "xyz:XYZ100" {
 			t.Fatalf("venueQuerySymbol(xyz:XYZ100-USDC) = %q", got)

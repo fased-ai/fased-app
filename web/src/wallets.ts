@@ -1035,6 +1035,27 @@ export interface VenueAccountPolicy {
   frozen: boolean;
 }
 
+export interface HyperliquidSpotBalance {
+  coin: string;
+  token?: number;
+  total: string;
+  hold: string;
+  entryNtl?: string;
+}
+
+export interface HyperliquidSubAccountSummary {
+  name: string;
+  subAccountUser: string;
+  master?: string;
+  accountValue?: string;
+  withdrawable?: string;
+}
+
+export interface HyperliquidTwapSliceFill {
+  fill: VenueUserFill;
+  twapId: number;
+}
+
 export interface VenueAccountPublic {
   id: string;
   name: string;
@@ -1043,6 +1064,8 @@ export interface VenueAccountPublic {
   network?: string;
   mainAddress?: string;
   agentAddress?: string;
+  vaultAddress?: string;
+  spotBalances?: HyperliquidSpotBalance[];
   maskedKey?: string;
   hasCredentials: boolean;
   custodyV2Managed?: boolean;
@@ -1136,6 +1159,7 @@ export interface CreateVenueAccountRequest {
   network?: string;
   mainAddress?: string;
   agentAddress?: string;
+  vaultAddress?: string;
   apiKey?: string;
   apiSecret?: string;
   passphrase?: string;
@@ -1312,9 +1336,13 @@ export async function deleteVenueAccount(
 export async function fetchVenueAccountBalance(
   core: CoreRequestOnly,
   id: string,
+  vaultAddress?: string,
 ): Promise<{ account: VenueAccountPublic }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
   return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/balance`,
+    `wallets/venues/${encodeURIComponent(id)}/balance${q}`,
     "GET",
   );
 }
@@ -1369,9 +1397,13 @@ export interface VenuePortfolioPeriod {
 export async function fetchVenueAccountPositions(
   core: CoreRequestOnly,
   id: string,
+  vaultAddress?: string,
 ): Promise<{ positions: VenuePosition[]; count: number }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
   return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/positions`,
+    `wallets/venues/${encodeURIComponent(id)}/positions${q}`,
     "GET",
   );
 }
@@ -1379,23 +1411,41 @@ export async function fetchVenueAccountPositions(
 export async function fetchVenueAccountOpenOrders(
   core: CoreRequestOnly,
   id: string,
+  vaultAddress?: string,
 ): Promise<{ orders: VenueOpenOrder[]; count: number }> {
-  return core.request(`wallets/venues/${encodeURIComponent(id)}/orders`, "GET");
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders${q}`,
+    "GET",
+  );
 }
 
 export async function fetchVenueAccountFills(
   core: CoreRequestOnly,
   id: string,
+  vaultAddress?: string,
 ): Promise<{ fills: VenueUserFill[]; count: number }> {
-  return core.request(`wallets/venues/${encodeURIComponent(id)}/fills`, "GET");
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/fills${q}`,
+    "GET",
+  );
 }
 
 export async function fetchVenueAccountFunding(
   core: CoreRequestOnly,
   id: string,
+  vaultAddress?: string,
 ): Promise<{ funding: VenueUserFunding[]; count: number }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
   return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/funding`,
+    `wallets/venues/${encodeURIComponent(id)}/funding${q}`,
     "GET",
   );
 }
@@ -1403,10 +1453,273 @@ export async function fetchVenueAccountFunding(
 export async function fetchVenueAccountPortfolio(
   core: CoreRequestOnly,
   id: string,
+  vaultAddress?: string,
 ): Promise<{ periods: VenuePortfolioPeriod[]; count: number }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
   return core.request(
-    `wallets/venues/${encodeURIComponent(id)}/portfolio`,
+    `wallets/venues/${encodeURIComponent(id)}/portfolio${q}`,
     "GET",
+  );
+}
+
+export async function fetchVenueAccountSpotBalances(
+  core: CoreRequestOnly,
+  id: string,
+  vaultAddress?: string,
+): Promise<{ balances: HyperliquidSpotBalance[]; count: number }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/spot-balances${q}`,
+    "GET",
+  );
+}
+
+export async function fetchVenueAccountSubAccounts(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ subaccounts: HyperliquidSubAccountSummary[]; count: number }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/subaccounts`,
+    "GET",
+  );
+}
+
+export async function fetchVenueAccountTwapSliceFills(
+  core: CoreRequestOnly,
+  id: string,
+  vaultAddress?: string,
+): Promise<{ fills: HyperliquidTwapSliceFill[]; count: number }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/twap/fills${q}`,
+    "GET",
+  );
+}
+
+export async function submitHyperliquidBatchOrder(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    grouping?: "na" | "normalTpsl" | "positionTpsl";
+    vaultAddress?: string;
+    orders: Array<{
+      symbol: string;
+      side: "buy" | "sell";
+      quantity: number;
+      price?: number;
+      orderType?: string;
+      leverage?: number;
+      marginMode?: "isolated" | "cross";
+      reduceOnly?: boolean;
+      timeInForce?: string;
+      triggerPrice?: number;
+      triggerIsMarket?: boolean;
+      tpsl?: "tp" | "sl";
+    }>;
+    prepare?: boolean;
+    prepareId?: string;
+  },
+  stepUpToken?: string,
+): Promise<Record<string, unknown>> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders/batch`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function submitHyperliquidBatchModify(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    vaultAddress?: string;
+    modifies: Array<{
+      orderId: number;
+      order: {
+        symbol: string;
+        side: "buy" | "sell";
+        price: number;
+        size: number;
+        reduceOnly?: boolean;
+        timeInForce?: string;
+        leverage?: number;
+        triggerPrice?: number;
+        triggerIsMarket?: boolean;
+        tpsl?: "tp" | "sl";
+      };
+    }>;
+    prepare?: boolean;
+    prepareId?: string;
+  },
+  stepUpToken?: string,
+): Promise<Record<string, unknown>> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders/batch-modify`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function cancelHyperliquidOrdersBatch(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    vaultAddress?: string;
+    cancels: Array<{ symbol: string; orderId: number }>;
+  },
+): Promise<{ cancelled: boolean; result: unknown }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders/batch-cancel`,
+    "POST",
+    req,
+  );
+}
+
+export async function updateHyperliquidIsolatedMargin(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    symbol: string;
+    side?: "long" | "short" | "buy" | "sell" | string;
+    deltaUsd: number;
+    vaultAddress?: string;
+    prepare?: boolean;
+    prepareId?: string;
+  },
+  stepUpToken?: string,
+): Promise<Record<string, unknown>> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/isolated-margin`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function submitHyperliquidTwapOrder(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    minutes: number;
+    randomize?: boolean;
+    reduceOnly?: boolean;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+    vaultAddress?: string;
+    prepare?: boolean;
+    prepareId?: string;
+  },
+  stepUpToken?: string,
+): Promise<Record<string, unknown>> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/twap`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function cancelHyperliquidTwapOrder(
+  core: CoreRequestOnly,
+  id: string,
+  twapId: number,
+  symbol: string,
+  vaultAddress?: string,
+): Promise<{ cancelled: boolean; twapId: number; result: unknown }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/twap/${encodeURIComponent(String(twapId))}/cancel`,
+    "POST",
+    { symbol, vaultAddress },
+  );
+}
+
+export async function scheduleHyperliquidCancel(
+  core: CoreRequestOnly,
+  id: string,
+  timeMs: number,
+  vaultAddress?: string,
+): Promise<{ scheduled: boolean; timeMs: number; result: unknown }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/schedule-cancel`,
+    "POST",
+    { timeMs, vaultAddress },
+  );
+}
+
+export async function executeHyperliquidUsdClassTransfer(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    amount: string;
+    toPerp: boolean;
+    useLocalWallet?: boolean;
+    evmWalletId?: string;
+    nonce?: number;
+    r?: string;
+    s?: string;
+    v?: number;
+  },
+  stepUpToken?: string,
+): Promise<{
+  submitted: boolean;
+  nonce?: number;
+  amount: string;
+  toPerp: boolean;
+  typedData?: Record<string, unknown>;
+  actionPayload?: Record<string, unknown>;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/usd-class-transfer`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function executeHyperliquidApproveAgent(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    agentAddress?: string;
+    agentName?: string;
+    useLocalWallet?: boolean;
+    evmWalletId?: string;
+    nonce?: number;
+    r?: string;
+    s?: string;
+    v?: number;
+  },
+  stepUpToken?: string,
+): Promise<{
+  submitted: boolean;
+  nonce?: number;
+  agentAddress: string;
+  agentName: string;
+  typedData?: Record<string, unknown>;
+  actionPayload?: Record<string, unknown>;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/approve-agent`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
   );
 }
 

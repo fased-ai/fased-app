@@ -153,8 +153,8 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(marketPicker).toContainText("XYZ100-USDC");
   await marketPicker.getByTestId("hl-tab-tradfi").click();
   await expect(marketPicker).toContainText("XYZ100-USDC");
-  await marketPicker.getByTestId("hl-tab-outcome").click();
-  await expect(marketPicker).toContainText("BTC > 100000");
+  await expect(marketPicker.getByTestId("hl-tab-outcome")).toHaveCount(0);
+  await expect(marketPicker.getByTestId("hl-tab-hip4")).toHaveCount(0);
   await marketPicker.getByTestId("hl-strict-toggle").click();
   await marketPicker.getByTestId("hl-strict-toggle").click();
   await marketPicker.getByTestId("hl-tab-perp").click();
@@ -750,5 +750,147 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
 
   expect(external).toEqual([]);
   expect(backfillCandles).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  const marketRequests: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  page.on("request", (req) => {
+    const parsed = new URL(req.url());
+    if (parsed.pathname.startsWith("/api/v1/market/")) {
+      marketRequests.push(parsed.pathname + parsed.search);
+    }
+  });
+
+  // Intercept live remote Hyperliquid info proxy calls on venue accounts so offline E2E avoids remote network hits.
+  await page.route("**/api/v1/wallets/venues/*/subaccounts*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        accountId: "hl-testnet-test",
+        subaccounts: [
+          {
+            name: "Alpha Sub",
+            subAccountUser: "0x2222222222222222222222222222222222222222",
+            master: "0x1111111111111111111111111111111111111111",
+            equity: "1250.50",
+            withdrawable: "1000.00",
+            positionsCount: 0,
+          },
+        ],
+      }),
+    });
+  });
+  await page.route(
+    "**/api/v1/wallets/venues/*/spot-balances*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          accountId: "hl-testnet-test",
+          balances: [
+            {
+              coin: "USDC",
+              token: 0,
+              total: "500.00",
+              hold: "0",
+              entryNtl: "500.00",
+            },
+          ],
+        }),
+      });
+    },
+  );
+  await page.route("**/api/v1/wallets/venues/*/positions*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        positions: [],
+        orders: [],
+        equity: "1250.50",
+        avail: "1000.00",
+      }),
+    });
+  });
+  await page.route("**/api/v1/wallets/venues/*/fills*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ fills: [], funding: [] }),
+    });
+  });
+  await page.route("**/api/v1/wallets/venues/*/twap/fills*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ fills: [] }),
+    });
+  });
+
+  // Connect a Hyperliquid Testnet API wallet in #wallets -> API Wallets.
+  await page.goto(`${url}/#wallets`);
+  await page.getByRole("tab", { name: /^API Wallets / }).click();
+  await page.getByRole("button", { name: "Hyperliquid API" }).click();
+  const connectDlg = page.getByRole("dialog", {
+    name: "Connect Hyperliquid API Wallet",
+  });
+  await expect(connectDlg).toBeVisible();
+  await connectDlg.getByLabel("Account name").fill("HL Testnet E2E");
+  await connectDlg.getByTestId("hl-network-testnet").click();
+  await connectDlg
+    .getByLabel("Main 0x address")
+    .fill("0x1111111111111111111111111111111111111111");
+  await connectDlg
+    .getByLabel("API / Agent 0x address")
+    .fill("0x3333333333333333333333333333333333333333");
+  await connectDlg.getByRole("button", { name: "Connect API wallet" }).click();
+  await expect(connectDlg).toBeHidden();
+
+  await expect(page.getByTestId("hl-perp-spot-btn")).toBeVisible();
+  await expect(page.getByTestId("hl-approve-agent-btn")).toBeVisible();
+  await expect(page.getByTestId("hl-subaccounts-btn")).toBeVisible();
+
+  // Switch to #trade and select the Testnet account.
+  await page.goto(`${url}/#trade`);
+  await expect(page.getByTestId("hl-tab-outcome")).toHaveCount(0);
+
+  const ticket = page.getByTestId("trade-ticket-pane");
+  await ticket.getByRole("button", { name: "Account", exact: true }).click();
+  await page.getByRole("button", { name: /HL Testnet E2E/ }).click();
+
+  await expect(page.getByTestId("trade-hl-testnet-pill")).toBeVisible();
+  await expect
+    .poll(() => marketRequests.some((u) => u.includes("network=testnet")))
+    .toBe(true);
+
+  await expect(page.getByTestId("trade-hl-subaccount-select")).toBeVisible();
+  await expect(page.getByTestId("trade-hl-dms-btn")).toBeVisible();
+
+  // Select TWAP from ticket More menu to verify native HL TWAP duration input.
+  await ticket.getByRole("button", { name: "More", exact: true }).click();
+  await ticket
+    .getByTestId("order-type-more-menu")
+    .getByRole("menuitem", { name: /^TWAP$/ })
+    .click();
+  await expect(page.getByTestId("trade-hl-twap-minutes")).toBeVisible();
+
+  // Verify Spot balances render cleanly in the Positions dock.
+  await expect(page.getByTestId("hl-spot-balance-USDC")).toBeVisible();
+
   expect(errors).toEqual([]);
 });

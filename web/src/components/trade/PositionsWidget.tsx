@@ -19,6 +19,7 @@ import {
   type TradeSnapshot,
 } from "../../trade-engine";
 import type {
+  HyperliquidSpotBalance,
   VenueAccountPublic,
   VenueOpenOrder,
   VenuePosition,
@@ -52,8 +53,10 @@ export function PositionsWidget({
   selectedVenueAccount = null,
   venuePositions = [],
   venueOrders = [],
+  spotBalances = [],
   orderflowTab = "dom",
   enabledVenues,
+  hlNetwork = "mainnet",
   hlInstruments = [],
   streamClient,
   crosshairBus,
@@ -64,6 +67,9 @@ export function PositionsWidget({
   onEvaluateTrades,
   onCancelTrade,
   onCancelVenueOrder,
+  onCancelAllVenueOrders,
+  onUpdateIsolatedMargin,
+  onScheduleHyperliquidCancel,
   onPickPrice,
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
@@ -87,8 +93,10 @@ export function PositionsWidget({
   selectedVenueAccount?: VenueAccountPublic | null;
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
+  spotBalances?: HyperliquidSpotBalance[];
   orderflowTab?: OrderflowTab;
   enabledVenues?: string[];
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
@@ -103,6 +111,12 @@ export function PositionsWidget({
     orderId: string,
     symbol: string,
   ) => void;
+  onCancelAllVenueOrders?: () => Promise<void> | void;
+  onUpdateIsolatedMargin?: (
+    pos: VenuePosition,
+    deltaUsd: number,
+  ) => Promise<void> | void;
+  onScheduleHyperliquidCancel?: (delaySec: number) => Promise<void> | void;
   onPickPrice?: (price: number, side: "buy" | "sell") => void;
   onToggleSolanaTrigger?: (id: string, nextStatus: "active" | "paused") => void;
   onCancelSolanaTrigger?: (id: string) => void;
@@ -120,6 +134,9 @@ export function PositionsWidget({
   const [reverseConfirmSym, setReverseConfirmSym] = useState<string | null>(
     null,
   );
+  const [marginEditSym, setMarginEditSym] = useState<string | null>(null);
+  const [marginDeltaInput, setMarginDeltaInput] = useState("25");
+  const [dmsActive, setDmsActive] = useState(false);
 
   const openPositions = paperPositions.filter(
     (p) => p.status === "open" && p.quantity > 0,
@@ -190,6 +207,35 @@ export function PositionsWidget({
         </div>
 
         <div className="trade-desk-actions">
+          {selectedVenueAccount?.accountType === "hyperliquid_api" &&
+            onScheduleHyperliquidCancel && (
+              <button
+                type="button"
+                className={`trade-mini-btn ${dmsActive ? "is-selected" : ""}`}
+                data-testid="trade-hl-dms-btn"
+                disabled={tradeBusy}
+                onClick={() => {
+                  const next = !dmsActive;
+                  setDmsActive(next);
+                  void onScheduleHyperliquidCancel(next ? 300 : 0);
+                }}
+              >
+                {dmsActive ? t("Clear DMS") : t("DMS 5m")}
+              </button>
+            )}
+          {tab === "plans" &&
+            venueOrders.length > 0 &&
+            onCancelAllVenueOrders && (
+              <button
+                type="button"
+                className="trade-danger-btn"
+                data-testid="trade-cancel-all-orders-btn"
+                disabled={tradeBusy}
+                onClick={() => void onCancelAllVenueOrders()}
+              >
+                {t("Cancel All")}
+              </button>
+            )}
           {tab === "bots" && onOpenBotComposer && (
             <button
               type="button"
@@ -305,6 +351,64 @@ export function PositionsWidget({
                 >
                   {formatCurrencyUSD(vp.unrealizedPnl)}
                 </span>
+                {vp.marginMode === "isolated" && onUpdateIsolatedMargin && (
+                  <>
+                    <button
+                      type="button"
+                      className={`trade-mini-btn ${marginEditSym === vp.symbol ? "is-selected" : ""}`}
+                      data-testid={`trade-iso-margin-btn-${vp.symbol}`}
+                      disabled={tradeBusy}
+                      onClick={() =>
+                        setMarginEditSym((cur) =>
+                          cur === vp.symbol ? null : vp.symbol,
+                        )
+                      }
+                    >
+                      ± Margin
+                    </button>
+                    {marginEditSym === vp.symbol && (
+                      <span className="wt-chip-group">
+                        <input
+                          type="number"
+                          min="1"
+                          step="5"
+                          style={{ width: 64 }}
+                          aria-label={t("Margin delta USD")}
+                          value={marginDeltaInput}
+                          onChange={(e) => setMarginDeltaInput(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          disabled={tradeBusy}
+                          onClick={() => {
+                            const d = Math.abs(Number(marginDeltaInput) || 0);
+                            if (d > 0) {
+                              void onUpdateIsolatedMargin(vp, d);
+                              setMarginEditSym(null);
+                            }
+                          }}
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          disabled={tradeBusy}
+                          onClick={() => {
+                            const d = Math.abs(Number(marginDeltaInput) || 0);
+                            if (d > 0) {
+                              void onUpdateIsolatedMargin(vp, -d);
+                              setMarginEditSym(null);
+                            }
+                          }}
+                        >
+                          -
+                        </button>
+                      </span>
+                    )}
+                  </>
+                )}
                 {onReverseVenuePosition && (
                   <button
                     type="button"
@@ -342,9 +446,27 @@ export function PositionsWidget({
               </div>
             </div>
           ))}
-          {openPositions.length === 0 && venuePositions.length === 0 && (
-            <p className="subtle">{t("No open positions")}</p>
-          )}
+          {openPositions.length === 0 &&
+            venuePositions.length === 0 &&
+            spotBalances.length === 0 && (
+              <p className="subtle">{t("No open positions")}</p>
+            )}
+          {spotBalances.length > 0 &&
+            spotBalances.map((sb) => (
+              <div
+                className="wt-hairline-row"
+                key={`hl-spot-${sb.coin}`}
+                data-testid={`hl-spot-balance-${sb.coin}`}
+              >
+                <span className="mono">
+                  <span className="trade-source-pill">{t("Spot")}</span>{" "}
+                  {`${sb.coin} · ${sb.total}`}
+                  {Number(sb.hold || "0") > 0
+                    ? ` (${t("Hold")} ${sb.hold})`
+                    : ""}
+                </span>
+              </div>
+            ))}
         </div>
       )}
 
@@ -357,6 +479,8 @@ export function PositionsWidget({
                   {venueDisplayName(vo.venue)}
                 </span>{" "}
                 {`${vo.symbol} · ${vo.orderType.toUpperCase()} ${t(vo.side === "buy" ? "Buy" : "Sell")} · ${vo.quantity}${vo.price > 0 ? ` @ ${formatPrice(vo.price)}` : ""}`}
+                {vo.timeInForce ? ` · ${vo.timeInForce}` : ""}
+                {vo.reduceOnly ? ` · ${t("RO")}` : ""}
               </span>
               {selectedVenueAccount && onCancelVenueOrder && (
                 <button
@@ -537,6 +661,7 @@ export function PositionsWidget({
       {tab === "orderflow" && (
         <OrderflowPane
           venue={venue}
+          hlNetwork={hlNetwork}
           symbol={symbol}
           interval={interval}
           tab={orderflowTab}

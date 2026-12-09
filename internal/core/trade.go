@@ -425,50 +425,107 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
 							prepPrice = 0
 						}
-						prepReq := HyperliquidOrderPrepareRequest{
-							Symbol:          norm.Symbol,
-							Side:            norm.Side,
-							Quantity:        prepQty,
-							Price:           prepPrice,
-							OrderType:       prepStrategy,
-							Strategy:        prepStrategy,
-							Leverage:        norm.Leverage,
-							MarginMode:      norm.MarginMode,
-							ReduceOnly:      norm.ReduceOnly,
-							TimeInForce:     norm.TimeInForce,
-							TriggerPrice:    norm.TriggerPrice,
-							TriggerIsMarket: norm.TriggerIsMarket,
-							TPSL:            norm.TPSL,
-							Grouping:        norm.Grouping,
-						}
-						wantFP := hlOrderRequestFingerprint(vRec.ID, hlPrepKindOrder, 0, prepReq)
-						prep, pOK := h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindOrder, norm.PrepareID, presented, wantFP)
-						if !pOK {
+						if (norm.TargetPrice > 0 || norm.StopPrice > 0) && norm.TPSL == "" {
+							oppSide := trade.SideSell
+							if norm.Side == trade.SideSell {
+								oppSide = trade.SideBuy
+							}
+							batchReq := HyperliquidBatchOrderRequest{
+								Grouping: "normalTpsl",
+								Orders: []HyperliquidOrderPrepareRequest{{
+									Symbol: norm.Symbol, Side: norm.Side, Quantity: prepQty, Price: prepPrice,
+									OrderType: prepStrategy, Strategy: prepStrategy, Leverage: norm.Leverage,
+									MarginMode: norm.MarginMode, ReduceOnly: norm.ReduceOnly, TimeInForce: norm.TimeInForce,
+								}},
+							}
+							if norm.TargetPrice > 0 {
+								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
+									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: norm.TargetPrice,
+									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
+									TriggerPrice: norm.TargetPrice, TriggerIsMarket: true, TPSL: "tp",
+								})
+							}
+							if norm.StopPrice > 0 {
+								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
+									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: norm.StopPrice,
+									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
+									TriggerPrice: norm.StopPrice, TriggerIsMarket: true, TPSL: "sl",
+								})
+							}
+							prep, _, bErr := h.store.prepareHLBatchOrderAction(ctx, sessHash, vRec.ID, batchReq, hasOwner)
+							if bErr != nil {
+								writeHyperliquidExecError(w, bErr)
+								return
+							}
 							if strings.TrimSpace(norm.PrepareID) != "" {
-								writeError(w, 400, "prepared action missing or expired; prepare again")
-								return
+								var ok bool
+								prep, ok = h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindBatchOrder, norm.PrepareID, presented, prep.RequestFingerprint)
+								if !ok {
+									writeError(w, 400, "prepared action missing or expired; prepare again")
+									return
+								}
+							} else {
+								h.store.storeHLPrepared(prep)
 							}
-							var pErr error
-							prep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, vRec.ID, prepReq, hlPrepKindOrder, 0, hasOwner, nil)
-							if pErr != nil {
-								writeHyperliquidExecError(w, pErr)
-								return
+							if prep.RequiresStepUp || (hasOwner && presented != "") {
+								if presented == "" {
+									writeHyperliquidStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+									return
+								}
+								var stepOK bool
+								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", vRec.ID, prep.BindingDigest)
+								if !stepOK {
+									return
+								}
 							}
-							h.store.storeHLPrepared(prep)
+							h.store.consumeHLPrepared(prep.ID)
+							orderCtx = withPreparedHLOrder(orderCtx, prep)
+						} else {
+							prepReq := HyperliquidOrderPrepareRequest{
+								Symbol:          norm.Symbol,
+								Side:            norm.Side,
+								Quantity:        prepQty,
+								Price:           prepPrice,
+								OrderType:       prepStrategy,
+								Strategy:        prepStrategy,
+								Leverage:        norm.Leverage,
+								MarginMode:      norm.MarginMode,
+								ReduceOnly:      norm.ReduceOnly,
+								TimeInForce:     norm.TimeInForce,
+								TriggerPrice:    norm.TriggerPrice,
+								TriggerIsMarket: norm.TriggerIsMarket,
+								TPSL:            norm.TPSL,
+								Grouping:        norm.Grouping,
+							}
+							wantFP := hlOrderRequestFingerprint(vRec.ID, hlPrepKindOrder, 0, prepReq)
+							prep, pOK := h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindOrder, norm.PrepareID, presented, wantFP)
+							if !pOK {
+								if strings.TrimSpace(norm.PrepareID) != "" {
+									writeError(w, 400, "prepared action missing or expired; prepare again")
+									return
+								}
+								var pErr error
+								prep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, vRec.ID, prepReq, hlPrepKindOrder, 0, hasOwner, nil)
+								if pErr != nil {
+									writeHyperliquidExecError(w, pErr)
+									return
+								}
+								h.store.storeHLPrepared(prep)
+							}
+							if prep.RequiresStepUp || (hasOwner && presented != "") {
+								if presented == "" {
+									writeHyperliquidStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
+									return
+								}
+								var stepOK bool
+								orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", vRec.ID, prep.BindingDigest)
+								if !stepOK {
+									return
+								}
+							}
+							h.store.consumeHLPrepared(prep.ID)
+							orderCtx = withPreparedHLOrder(orderCtx, prep)
 						}
-						if prep.RequiresStepUp || (hasOwner && presented != "") {
-							if presented == "" {
-								writeHyperliquidStepUpRequired(w, vRec.ID, prep.BindingDigest, prep.ID, prep.ExpiresAt.Unix())
-								return
-							}
-							var stepOK bool
-							orderCtx, stepOK = h.requireStepUpCtxBound(w, r, token, "hyperliquid-sign", vRec.ID, prep.BindingDigest)
-							if !stepOK {
-								return
-							}
-						}
-						h.store.consumeHLPrepared(prep.ID)
-						orderCtx = withPreparedHLOrder(orderCtx, prep)
 					} else {
 						estPx := norm.EntryPrice
 						if estPx <= 0 && norm.GridUpper > 0 && norm.GridLower > 0 {

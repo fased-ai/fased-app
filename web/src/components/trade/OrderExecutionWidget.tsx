@@ -21,6 +21,7 @@ import {
 import {
   BASE58_MINT_RE,
   SOLANA_COMMON_TOKENS,
+  type HyperliquidSubAccountSummary,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
@@ -93,6 +94,9 @@ export function OrderExecutionWidget({
   initialMode = "manual",
   selectedAccountId,
   selectedVenueAccount = null,
+  subAccounts = [],
+  selectedVaultAddress = "",
+  onChangeVaultAddress,
   venueAccounts = [],
   solanaBalance = null,
   initialSolanaMint = "",
@@ -109,6 +113,8 @@ export function OrderExecutionWidget({
   onExecuteJupiterSwap,
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
+  onSubmitHyperliquidBatch,
+  onSubmitHyperliquidTwap,
   onUpdatePaperAccount,
   onResetPaperAccount,
 }: {
@@ -127,6 +133,9 @@ export function OrderExecutionWidget({
   initialMode?: TradeMode;
   selectedAccountId?: string;
   selectedVenueAccount?: VenueAccountPublic | null;
+  subAccounts?: HyperliquidSubAccountSummary[];
+  selectedVaultAddress?: string;
+  onChangeVaultAddress?: (vaultAddr: string) => void;
   venueAccounts?: VenueAccountPublic[];
   solanaBalance?: WalletBalanceResult | null;
   initialSolanaMint?: string;
@@ -157,6 +166,32 @@ export function OrderExecutionWidget({
     symbol: string;
     leverage: number;
     marginMode: "isolated" | "cross";
+  }) => Promise<void> | void;
+  onSubmitHyperliquidBatch?: (req: {
+    grouping?: "na" | "normalTpsl" | "positionTpsl";
+    vaultAddress?: string;
+    orders: Array<{
+      symbol: string;
+      side: "buy" | "sell";
+      quantity: number;
+      price?: number;
+      orderType?: string;
+      leverage?: number;
+      marginMode?: "isolated" | "cross";
+      reduceOnly?: boolean;
+      timeInForce?: string;
+    }>;
+  }) => Promise<void> | void;
+  onSubmitHyperliquidTwap?: (req: {
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    minutes: number;
+    randomize?: boolean;
+    reduceOnly?: boolean;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+    vaultAddress?: string;
   }) => Promise<void> | void;
   onUpdatePaperAccount?: (upd: TradePaperAccountUpdate) => Promise<void>;
   onResetPaperAccount?: (initialCapitalUsd?: number) => Promise<void>;
@@ -194,6 +229,8 @@ export function OrderExecutionWidget({
   const [gridLevels, setGridLevels] = useState("4");
   const [slices, setSlices] = useState("4");
   const [cadence, setCadence] = useState("60");
+  const [twapMinutes, setTwapMinutes] = useState("30");
+  const [twapRandomize, setTwapRandomize] = useState(true);
   const [marginMode, setMarginMode] = useState<"isolated" | "cross">("cross");
   const [leverage, setLeverage] = useState("5");
   const [timeInForce, setTimeInForce] = useState<"Gtc" | "Ioc" | "Fok" | "Alo">(
@@ -348,29 +385,25 @@ export function OrderExecutionWidget({
       selectedAccount?.kind === "hardware");
   const isHlVenue = effectiveVenue === "hyperliquid";
   const isHlSpot = isHlVenue && Boolean(effectiveInstrument?.isSpot);
-  const isHlOutcome = isHlVenue && Boolean(effectiveInstrument?.isOutcome);
   const onlyIsolated = Boolean(effectiveInstrument?.onlyIsolated);
   const effectiveMaxLeverage = (() => {
     const acctMax = selectedVenueAccount?.policy.maxLeverage || 0;
     const instMax = effectiveInstrument?.maxLeverage || 0;
-    if (acctMax > 0 && instMax > 0) return Math.min(acctMax, instMax);
-    return acctMax || instMax || 20;
+    if (acctMax > 0 && instMax > 0) return Math.min(50, acctMax, instMax);
+    return Math.min(50, acctMax || instMax || 50);
   })();
-  const isHlPerpTicket =
-    !isSolanaWallet && isHlVenue && !isHlSpot && !isHlOutcome;
+  const isHlPerpTicket = !isSolanaWallet && isHlVenue && !isHlSpot;
   const isPaperPerpTicket =
     execMode === "paper" &&
     !isSolanaWallet &&
     effectiveVenue.trim().toLowerCase() !== "fred" &&
-    !isHlSpot &&
-    !isHlOutcome;
+    !isHlSpot;
   const showPerpControls = isHlPerpTicket || isPaperPerpTicket;
   const isPerpVenue =
     !isSolanaWallet &&
     execMode === "live" &&
     !selectedVenueAccount?.policy.spotOnly &&
     !isHlSpot &&
-    !isHlOutcome &&
     isHlVenue;
   const isLiveVenue = !isSolanaWallet && execMode === "live" && isHlVenue;
 
@@ -403,17 +436,13 @@ export function OrderExecutionWidget({
   }, [isHlVenue, qtyUnit]);
 
   const hlBaseUnit = useMemo(() => {
-    if (effectiveInstrument?.base && !effectiveInstrument.isOutcome) {
+    if (effectiveInstrument?.base) {
       return effectiveInstrument.base;
     }
     const raw = effectiveSymbol.trim();
     if (raw.includes(":")) return raw.split(":", 2)[1];
     return raw.replace(/-USDC$/i, "").replace(/-PERP$/i, "") || raw;
-  }, [
-    effectiveInstrument?.base,
-    effectiveInstrument?.isOutcome,
-    effectiveSymbol,
-  ]);
+  }, [effectiveInstrument?.base, effectiveSymbol]);
 
   const refMarkPrice = (() => {
     const ep = Number(entryPrice);
@@ -446,10 +475,9 @@ export function OrderExecutionWidget({
     : execMode === "paper" && paperAccount
       ? paperAccount.freeMarginUsd
       : (trade?.policy.maxOrderNotionalUsd ?? 10000);
-  const estMarginUsdc =
-    isHlSpot || isHlOutcome
-      ? computedNotionalUsdc
-      : computedNotionalUsdc / clampedLev;
+  const estMarginUsdc = isHlSpot
+    ? computedNotionalUsdc
+    : computedNotionalUsdc / clampedLev;
   const estLiqPrice =
     showPerpControls && refMarkPrice > 0 && clampedLev > 1
       ? side === "buy"
@@ -533,6 +561,65 @@ export function OrderExecutionWidget({
           ? Number(q.toFixed(Math.min(Math.max(szDec, 0), 6)))
           : q
         : 0;
+    if (isLiveVenue && strategy === "scaled" && onSubmitHyperliquidBatch) {
+      const lo = Number(gridLower);
+      const hi = Number(gridUpper);
+      const levels = Math.max(
+        2,
+        Math.min(20, Number.parseInt(gridLevels, 10) || 4),
+      );
+      if (
+        !Number.isFinite(lo) ||
+        !Number.isFinite(hi) ||
+        lo <= 0 ||
+        hi <= lo ||
+        normQty <= 0
+      ) {
+        return;
+      }
+      const perLeg = Number(
+        (normQty / levels).toFixed(Math.min(Math.max(szDec, 0), 6)),
+      );
+      const orders = Array.from({ length: levels }, (_, i) => {
+        const px = lo + ((hi - lo) * i) / (levels - 1);
+        return {
+          symbol: effectiveSymbol,
+          side,
+          quantity: perLeg,
+          price: Number(px.toPrecision(5)),
+          orderType: "limit",
+          leverage: isHlSpot ? 1 : clampedLev,
+          marginMode: onlyIsolated ? "isolated" : marginMode,
+          reduceOnly,
+          timeInForce: timeInForce === "Alo" ? "Alo" : "Gtc",
+        };
+      });
+      void onSubmitHyperliquidBatch({
+        grouping: "na",
+        vaultAddress: selectedVaultAddress || undefined,
+        orders,
+      });
+      return;
+    }
+    if (isLiveVenue && strategy === "twap" && onSubmitHyperliquidTwap) {
+      const mins = Math.max(
+        5,
+        Math.min(1440, Number.parseInt(twapMinutes, 10) || 30),
+      );
+      if (normQty <= 0) return;
+      void onSubmitHyperliquidTwap({
+        symbol: effectiveSymbol,
+        side,
+        quantity: normQty,
+        minutes: mins,
+        randomize: twapRandomize,
+        reduceOnly: isHlSpot ? false : reduceOnly,
+        leverage: isHlSpot ? 1 : clampedLev,
+        marginMode: onlyIsolated ? "isolated" : marginMode,
+        vaultAddress: selectedVaultAddress || undefined,
+      });
+      return;
+    }
     const req: TradeOrderRequest = {
       venue: activeRouteHl && crossHlMatch ? "hyperliquid" : venue,
       symbol: effectiveSymbol,
@@ -1006,6 +1093,27 @@ export function OrderExecutionWidget({
                   <span>{`${t("Equity")} ${formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)}`}</span>
                   <span>{`${t("Max lev")} ${selectedVenueAccount.policy.maxLeverage || 1}x`}</span>
                 </div>
+                {subAccounts.length > 0 && onChangeVaultAddress && (
+                  <label className="trd-subacct-select">
+                    <span className="wt-field-label">{t("Subaccount")}</span>
+                    <select
+                      aria-label={t("Subaccount")}
+                      data-testid="trade-hl-subaccount-select"
+                      value={selectedVaultAddress}
+                      onChange={(e) => onChangeVaultAddress(e.target.value)}
+                    >
+                      <option value="">{t("Master account")}</option>
+                      {subAccounts.map((sa) => (
+                        <option
+                          key={sa.subAccountUser}
+                          value={sa.subAccountUser}
+                        >
+                          {`${sa.name} (${shortAddress(sa.subAccountUser)})`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
             )}
 
@@ -1424,32 +1532,58 @@ export function OrderExecutionWidget({
                   </div>
                 )}
 
-                {(strategy === "dca" || strategy === "twap") && (
-                  <div className="trade-ticket-pair">
-                    <label>
-                      <span>{t("Slices")}</span>
-                      <input
-                        aria-label={t("Slices")}
-                        type="number"
-                        min="2"
-                        max="50"
-                        value={slices}
-                        onChange={(e) => setSlices(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      <span>{t("Cadence (sec)")}</span>
-                      <input
-                        aria-label={t("Cadence (sec)")}
-                        type="number"
-                        min="5"
-                        max="86400"
-                        value={cadence}
-                        onChange={(e) => setCadence(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                )}
+                {(strategy === "dca" || strategy === "twap") &&
+                  (isLiveVenue &&
+                  strategy === "twap" &&
+                  onSubmitHyperliquidTwap ? (
+                    <div className="trade-ticket-pair">
+                      <label>
+                        <span>{t("Duration (min)")}</span>
+                        <input
+                          aria-label={t("Duration (min)")}
+                          data-testid="trade-hl-twap-minutes"
+                          type="number"
+                          min="5"
+                          max="1440"
+                          value={twapMinutes}
+                          onChange={(e) => setTwapMinutes(e.target.value)}
+                        />
+                      </label>
+                      <label className="trd-check-row">
+                        <input
+                          type="checkbox"
+                          checked={twapRandomize}
+                          onChange={(e) => setTwapRandomize(e.target.checked)}
+                        />
+                        <span>{t("Randomize slices")}</span>
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="trade-ticket-pair">
+                      <label>
+                        <span>{t("Slices")}</span>
+                        <input
+                          aria-label={t("Slices")}
+                          type="number"
+                          min="2"
+                          max="50"
+                          value={slices}
+                          onChange={(e) => setSlices(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        <span>{t("Cadence (sec)")}</span>
+                        <input
+                          aria-label={t("Cadence (sec)")}
+                          type="number"
+                          min="5"
+                          max="86400"
+                          value={cadence}
+                          onChange={(e) => setCadence(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  ))}
 
                 {(isLiveVenue || showPerpControls) && (
                   <div
@@ -1489,7 +1623,10 @@ export function OrderExecutionWidget({
                     {showPerpControls && (
                       <div className="trd-lev-slider-wrap">
                         <div className="trd-lev-slider-head">
-                          <span>{t("Leverage")}</span>
+                          <span>
+                            {t("Leverage")}
+                            {isPerpVenue ? ` · ${t("Auto-synced")}` : ""}
+                          </span>
                           <strong className="mono">{`${clampedLev}x / ${effectiveMaxLeverage}x`}</strong>
                         </div>
                         <input

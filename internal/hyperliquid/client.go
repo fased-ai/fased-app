@@ -445,19 +445,7 @@ func (c *Client) FetchAllMarkets(ctx context.Context) (MarketSnapshot, error) {
 	return snap, nil
 }
 
-// FetchAccountState retrieves clearinghouseState and openOrders for a valid EIP-55 address.
-func (c *Client) FetchAccountState(ctx context.Context, address string) (AccountState, error) {
-	canon, err := venuecrypto.ValidateEthereumAddress(address)
-	if err != nil {
-		return AccountState{}, err
-	}
-	rawState, err := c.postJSON(ctx, "/info", map[string]any{
-		"type": "clearinghouseState",
-		"user": canon,
-	})
-	if err != nil {
-		return AccountState{}, err
-	}
+func parseAccountStateWire(canon string, rawState []byte, rawOrders []byte, dexName string) (AccountState, error) {
 	var stateWire struct {
 		MarginSummary struct {
 			AccountValue    string `json:"accountValue"`
@@ -482,27 +470,34 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 	if err := json.Unmarshal(rawState, &stateWire); err != nil {
 		return AccountState{}, errors.New("malformed clearinghouseState response")
 	}
-	rawOrders, err := c.postJSON(ctx, "/info", map[string]any{
-		"type": "openOrders",
-		"user": canon,
-	})
-	if err != nil {
-		return AccountState{}, err
-	}
 	var ordersWire []struct {
-		Coin       string `json:"coin"`
-		Side       string `json:"side"`
-		LimitPx    string `json:"limitPx"`
-		Sz         string `json:"sz"`
-		Oid        uint64 `json:"oid"`
-		Timestamp  int64  `json:"timestamp"`
-		Cloid      string `json:"cloid"`
-		OrderType  string `json:"orderType"`
-		Tif        string `json:"tif"`
-		ReduceOnly bool   `json:"reduceOnly"`
+		Coin             string `json:"coin"`
+		Side             string `json:"side"`
+		LimitPx          string `json:"limitPx"`
+		Sz               string `json:"sz"`
+		OrigSz           string `json:"origSz"`
+		Oid              uint64 `json:"oid"`
+		Timestamp        int64  `json:"timestamp"`
+		Cloid            string `json:"cloid"`
+		OrderType        string `json:"orderType"`
+		Tif              string `json:"tif"`
+		ReduceOnly       bool   `json:"reduceOnly"`
+		IsTrigger        bool   `json:"isTrigger"`
+		TriggerPx        string `json:"triggerPx"`
+		TriggerCondition string `json:"triggerCondition"`
+		IsPositionTpsl   bool   `json:"isPositionTpsl"`
 	}
-	if err := json.Unmarshal(rawOrders, &ordersWire); err != nil {
-		return AccountState{}, errors.New("malformed openOrders response")
+	if len(rawOrders) > 0 {
+		if err := json.Unmarshal(rawOrders, &ordersWire); err != nil {
+			return AccountState{}, errors.New("malformed openOrders response")
+		}
+	}
+	lowDex := strings.ToLower(strings.TrimSpace(dexName))
+	qualifyCoin := func(c string) string {
+		if lowDex != "" && !strings.Contains(c, ":") {
+			return lowDex + ":" + c
+		}
+		return c
 	}
 	positions := make([]Position, 0, len(stateWire.AssetPositions))
 	for _, ap := range stateWire.AssetPositions {
@@ -511,7 +506,7 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 			continue
 		}
 		positions = append(positions, Position{
-			Symbol:           p.Coin,
+			Symbol:           qualifyCoin(p.Coin),
 			Size:             p.Szi,
 			EntryPrice:       p.EntryPx,
 			PositionValue:    p.PositionValue,
@@ -524,16 +519,22 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 	openOrders := make([]OpenOrder, 0, len(ordersWire))
 	for _, o := range ordersWire {
 		openOrders = append(openOrders, OpenOrder{
-			Symbol:        o.Coin,
-			Side:          o.Side,
-			LimitPrice:    o.LimitPx,
-			Size:          o.Sz,
-			OrderID:       o.Oid,
-			Timestamp:     o.Timestamp,
-			ClientOrderID: o.Cloid,
-			OrderType:     o.OrderType,
-			TimeInForce:   o.Tif,
-			ReduceOnly:    o.ReduceOnly,
+			Symbol:           qualifyCoin(o.Coin),
+			Side:             o.Side,
+			LimitPrice:       o.LimitPx,
+			Size:             o.Sz,
+			OrigSize:         o.OrigSz,
+			OrderID:          o.Oid,
+			Timestamp:        o.Timestamp,
+			ClientOrderID:    o.Cloid,
+			OrderType:        o.OrderType,
+			TimeInForce:      o.Tif,
+			ReduceOnly:       o.ReduceOnly,
+			IsTrigger:        o.IsTrigger,
+			TriggerPrice:     o.TriggerPx,
+			TriggerCondition: o.TriggerCondition,
+			IsPositionTPSL:   o.IsPositionTpsl,
+			Dex:              lowDex,
 		})
 	}
 	return AccountState{
@@ -544,6 +545,179 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 		Positions:    positions,
 		OpenOrders:   openOrders,
 	}, nil
+}
+
+func (c *Client) fetchOrdersForDex(ctx context.Context, canon, dex string) ([]byte, error) {
+	req := map[string]any{"type": "frontendOpenOrders", "user": canon}
+	if strings.TrimSpace(dex) != "" {
+		req["dex"] = strings.TrimSpace(dex)
+	}
+	raw, err := c.postJSON(ctx, "/info", req)
+	if err == nil {
+		return raw, nil
+	}
+	fallback := map[string]any{"type": "openOrders", "user": canon}
+	if strings.TrimSpace(dex) != "" {
+		fallback["dex"] = strings.TrimSpace(dex)
+	}
+	return c.postJSON(ctx, "/info", fallback)
+}
+
+// FetchAccountStateForDex retrieves clearinghouseState and frontendOpenOrders for a specific dex (empty = core L1 perp).
+func (c *Client) FetchAccountStateForDex(ctx context.Context, address, dex string) (AccountState, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return AccountState{}, err
+	}
+	chReq := map[string]any{
+		"type": "clearinghouseState",
+		"user": canon,
+	}
+	if strings.TrimSpace(dex) != "" {
+		chReq["dex"] = strings.TrimSpace(dex)
+	}
+	rawState, err := c.postJSON(ctx, "/info", chReq)
+	if err != nil {
+		return AccountState{}, err
+	}
+	rawOrders, err := c.fetchOrdersForDex(ctx, canon, dex)
+	if err != nil {
+		return AccountState{}, err
+	}
+	return parseAccountStateWire(canon, rawState, rawOrders, dex)
+}
+
+// FetchAccountState retrieves clearinghouseState, frontendOpenOrders, spotClearinghouseState,
+// and active HIP-3 perpDex positions/orders for a valid EIP-55 address.
+func (c *Client) FetchAccountState(ctx context.Context, address string) (AccountState, error) {
+	st, err := c.FetchAccountStateForDex(ctx, address, "")
+	if err != nil {
+		return AccountState{}, err
+	}
+	if spots, sErr := c.FetchSpotClearinghouseState(ctx, address); sErr == nil && len(spots) > 0 {
+		st.SpotBalances = spots
+	}
+	if rawDexs, dErr := c.postJSON(ctx, "/info", map[string]any{"type": "perpDexs"}); dErr == nil {
+		var rawList []json.RawMessage
+		if json.Unmarshal(rawDexs, &rawList) == nil {
+			for i, rawEntry := range rawList {
+				trimmed := strings.TrimSpace(string(rawEntry))
+				if i == 0 || trimmed == "" || trimmed == "null" {
+					continue
+				}
+				var entry struct {
+					Name string `json:"name"`
+				}
+				if json.Unmarshal(rawEntry, &entry) != nil || strings.TrimSpace(entry.Name) == "" {
+					continue
+				}
+				if dexSt, dsErr := c.FetchAccountStateForDex(ctx, address, strings.TrimSpace(entry.Name)); dsErr == nil {
+					st.Positions = append(st.Positions, dexSt.Positions...)
+					st.OpenOrders = append(st.OpenOrders, dexSt.OpenOrders...)
+				}
+			}
+		}
+	}
+	return st, nil
+}
+
+// FetchSpotClearinghouseState queries POST /info {"type":"spotClearinghouseState"}.
+func (c *Client) FetchSpotClearinghouseState(ctx context.Context, address string) ([]SpotBalance, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type": "spotClearinghouseState",
+		"user": canon,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var wire struct {
+		Balances []SpotBalance `json:"balances"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil, errors.New("malformed spotClearinghouseState response")
+	}
+	return wire.Balances, nil
+}
+
+// FetchSubAccounts queries POST /info {"type":"subAccounts"} for a master L1 address.
+func (c *Client) FetchSubAccounts(ctx context.Context, masterAddress string) ([]SubAccountSummary, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(masterAddress)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type": "subAccounts",
+		"user": canon,
+	})
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return []SubAccountSummary{}, nil
+	}
+	var wire []struct {
+		Name               string `json:"name"`
+		SubAccountUser     string `json:"subAccountUser"`
+		Master             string `json:"master"`
+		ClearinghouseState *struct {
+			MarginSummary struct {
+				AccountValue    string `json:"accountValue"`
+				TotalMarginUsed string `json:"totalMarginUsed"`
+			} `json:"marginSummary"`
+			Withdrawable   string            `json:"withdrawable"`
+			AssetPositions []json.RawMessage `json:"assetPositions"`
+		} `json:"clearinghouseState"`
+		SpotState *struct {
+			Balances []SpotBalance `json:"balances"`
+		} `json:"spotState"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil, errors.New("malformed subAccounts response")
+	}
+	out := make([]SubAccountSummary, 0, len(wire))
+	for _, item := range wire {
+		sub := SubAccountSummary{
+			Name:           strings.TrimSpace(item.Name),
+			SubAccountUser: item.SubAccountUser,
+			Master:         item.Master,
+		}
+		if item.ClearinghouseState != nil {
+			sub.AccountValue = item.ClearinghouseState.MarginSummary.AccountValue
+			sub.TotalMargin = item.ClearinghouseState.MarginSummary.TotalMarginUsed
+			sub.Withdrawable = item.ClearinghouseState.Withdrawable
+			sub.OpenPositionsCnt = len(item.ClearinghouseState.AssetPositions)
+		}
+		if item.SpotState != nil {
+			sub.SpotBalances = item.SpotState.Balances
+		}
+		out = append(out, sub)
+	}
+	return out, nil
+}
+
+// FetchUserTwapSliceFills queries POST /info {"type":"userTwapSliceFills"}.
+func (c *Client) FetchUserTwapSliceFills(ctx context.Context, address string) ([]TwapSliceFill, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type": "userTwapSliceFills",
+		"user": canon,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []TwapSliceFill
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, errors.New("malformed userTwapSliceFills response")
+	}
+	return out, nil
 }
 
 // FetchUserFills retrieves recent execution fills via POST /info {"type":"userFills"}.
@@ -1348,4 +1522,561 @@ func (c *Client) ReconcileOrderByCloid(ctx context.Context, address, cloid strin
 		return ExchangeSubmissionResult{State: "unknown", ClientOrderID: canonCloid, Message: err.Error()}, err
 	}
 	return parseOrderStatusResponse(raw, 0, canonCloid)
+}
+
+func wrapSignedExchangeBody(actionObj map[string]any, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	if signed == nil {
+		return nil, errors.New("signed EIP-712 action required")
+	}
+	body := map[string]any{
+		"action": actionObj,
+		"nonce":  signed.Nonce,
+		"signature": map[string]any{
+			"r": signed.SignatureR,
+			"s": signed.SignatureS,
+			"v": signed.SignatureV,
+		},
+	}
+	if strings.TrimSpace(vaultAddress) != "" {
+		canonVault, err := venuecrypto.ValidateEthereumAddress(vaultAddress)
+		if err != nil {
+			return nil, err
+		}
+		body["vaultAddress"] = canonVault
+	}
+	return body, nil
+}
+
+// BuildBatchOrderWirePayload builds POST /exchange JSON for 1..20 batch orders (normalTpsl/scale).
+func BuildBatchOrderWirePayload(intent venuecrypto.HyperliquidBatchOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	if len(intent.Orders) == 0 {
+		return nil, errors.New("batch order requires at least 1 order")
+	}
+	orders := make([]any, 0, len(intent.Orders))
+	for _, leg := range intent.Orders {
+		obj, err := buildOrderWireObj(leg)
+		if err != nil {
+			return nil, err
+		}
+		orders = append(orders, obj)
+	}
+	grouping := intent.Grouping
+	if grouping == "" {
+		grouping = "na"
+	}
+	actionObj := map[string]any{
+		"type":     "order",
+		"orders":   orders,
+		"grouping": grouping,
+	}
+	if strings.TrimSpace(intent.BuilderAddress) != "" && intent.BuilderFeeTenthsBps > 0 {
+		canonBuilder, bErr := venuecrypto.ValidateEthereumAddress(intent.BuilderAddress)
+		if bErr != nil {
+			return nil, bErr
+		}
+		if intent.BuilderFeeTenthsBps > 100 {
+			return nil, errors.New("builderFeeTenthsBps exceeds Hyperliquid 0.10% perp cap (100)")
+		}
+		actionObj["builder"] = map[string]any{
+			"b": strings.ToLower(canonBuilder),
+			"f": intent.BuilderFeeTenthsBps,
+		}
+	}
+	return wrapSignedExchangeBody(actionObj, signed, vaultAddress)
+}
+
+// BuildBatchModifyWirePayload builds POST /exchange JSON for native batchModify.
+func BuildBatchModifyWirePayload(intent venuecrypto.HyperliquidBatchModifyIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	if len(intent.Modifies) == 0 {
+		return nil, errors.New("batchModify requires at least 1 modify")
+	}
+	modifies := make([]any, 0, len(intent.Modifies))
+	for _, m := range intent.Modifies {
+		if m.OrderID == 0 {
+			return nil, errors.New("batchModify requires non-zero orderId")
+		}
+		if strings.TrimSpace(m.Order.BuilderAddress) != "" || m.Order.BuilderFeeTenthsBps > 0 {
+			return nil, errors.New("batchModify payload cannot include builder fee fields")
+		}
+		obj, err := buildOrderWireObj(m.Order)
+		if err != nil {
+			return nil, err
+		}
+		modifies = append(modifies, map[string]any{
+			"oid":   m.OrderID,
+			"order": obj,
+		})
+	}
+	return wrapSignedExchangeBody(map[string]any{
+		"type":     "batchModify",
+		"modifies": modifies,
+	}, signed, vaultAddress)
+}
+
+// BuildBatchCancelWirePayload builds POST /exchange JSON for multi-order cancels.
+func BuildBatchCancelWirePayload(intent venuecrypto.HyperliquidBatchCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	if len(intent.Cancels) == 0 {
+		return nil, errors.New("batchCancel requires at least 1 cancel")
+	}
+	cancels := make([]any, 0, len(intent.Cancels))
+	for _, cItem := range intent.Cancels {
+		if cItem.OrderID == 0 {
+			return nil, errors.New("cancel requires non-zero orderId")
+		}
+		cancels = append(cancels, map[string]any{
+			"a": cItem.AssetIndex,
+			"o": cItem.OrderID,
+		})
+	}
+	return wrapSignedExchangeBody(map[string]any{
+		"type":    "cancel",
+		"cancels": cancels,
+	}, signed, vaultAddress)
+}
+
+// BuildUpdateIsolatedMarginWirePayload builds POST /exchange JSON for updateIsolatedMargin.
+func BuildUpdateIsolatedMarginWirePayload(intent venuecrypto.HyperliquidUpdateIsolatedMarginIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	return wrapSignedExchangeBody(map[string]any{
+		"type":  "updateIsolatedMargin",
+		"asset": intent.AssetIndex,
+		"isBuy": intent.IsBuy,
+		"ntli":  intent.DeltaMicroUSD,
+	}, signed, vaultAddress)
+}
+
+// BuildTwapOrderWirePayload builds POST /exchange JSON for native twapOrder.
+func BuildTwapOrderWirePayload(intent venuecrypto.HyperliquidTwapOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	sz, err := venuecrypto.NormalizeHyperliquidDecimal(intent.Size)
+	if err != nil {
+		return nil, err
+	}
+	return wrapSignedExchangeBody(map[string]any{
+		"type": "twapOrder",
+		"twap": map[string]any{
+			"a": intent.AssetIndex,
+			"b": intent.IsBuy,
+			"s": sz,
+			"r": intent.ReduceOnly,
+			"m": intent.DurationMinutes,
+			"t": intent.Randomize,
+		},
+	}, signed, vaultAddress)
+}
+
+// BuildTwapCancelWirePayload builds POST /exchange JSON for native twapCancel.
+func BuildTwapCancelWirePayload(intent venuecrypto.HyperliquidTwapCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	return wrapSignedExchangeBody(map[string]any{
+		"type": "twapCancel",
+		"a":    intent.AssetIndex,
+		"t":    intent.TwapID,
+	}, signed, vaultAddress)
+}
+
+// BuildScheduleCancelWirePayload builds POST /exchange JSON for scheduleCancel.
+func BuildScheduleCancelWirePayload(intent venuecrypto.HyperliquidScheduleCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+	action := map[string]any{
+		"type": "scheduleCancel",
+	}
+	if intent.TimeMs > 0 {
+		action["time"] = intent.TimeMs
+	}
+	return wrapSignedExchangeBody(action, signed, vaultAddress)
+}
+
+func parseBatchExchangeStatuses(raw []byte) (BatchOrderSubmissionResult, error) {
+	var envelope struct {
+		Status   string          `json:"status"`
+		Response json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return BatchOrderSubmissionResult{State: "unknown", Message: "malformed exchange response"}, err
+	}
+	if envelope.Status != "ok" {
+		msg := fmt.Sprintf("exchange status %q", envelope.Status)
+		var text string
+		if json.Unmarshal(envelope.Response, &text) == nil && text != "" {
+			msg = text
+		}
+		return BatchOrderSubmissionResult{State: "rejected", Message: msg}, fmt.Errorf("hyperliquid rejected: %s", msg)
+	}
+	var payload *struct {
+		Type string `json:"type"`
+		Data *struct {
+			Statuses []json.RawMessage `json:"statuses"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(envelope.Response, &payload); err == nil && payload != nil && payload.Type == "default" {
+		return BatchOrderSubmissionResult{State: "ok"}, nil
+	}
+	if payload == nil || payload.Data == nil || len(payload.Data.Statuses) == 0 {
+		return BatchOrderSubmissionResult{State: "ok"}, nil
+	}
+	out := BatchOrderSubmissionResult{
+		State:    "ok",
+		Statuses: make([]ExchangeSubmissionResult, 0, len(payload.Data.Statuses)),
+	}
+	for _, rawStatus := range payload.Data.Statuses {
+		var strStatus string
+		if json.Unmarshal(rawStatus, &strStatus) == nil {
+			trimmed := strings.TrimSpace(strStatus)
+			if strings.EqualFold(trimmed, "success") {
+				out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "cancelled", Message: "success"})
+			} else {
+				out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "rejected", Message: trimmed})
+			}
+			continue
+		}
+		var st struct {
+			Resting *struct {
+				Oid uint64 `json:"oid"`
+			} `json:"resting"`
+			Filled *struct {
+				Oid     uint64 `json:"oid"`
+				TotalSz string `json:"totalSz"`
+				AvgPx   string `json:"avgPx"`
+			} `json:"filled"`
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(rawStatus, &st) != nil {
+			out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "unknown"})
+			continue
+		}
+		switch {
+		case st.Error != "":
+			out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "rejected", Message: st.Error})
+		case st.Filled != nil:
+			out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "filled", OrderID: st.Filled.Oid, FilledSize: st.Filled.TotalSz, AvgPrice: st.Filled.AvgPx})
+		case st.Resting != nil:
+			out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "resting", OrderID: st.Resting.Oid})
+		default:
+			out.Statuses = append(out.Statuses, ExchangeSubmissionResult{State: "ok"})
+		}
+	}
+	return out, nil
+}
+
+// SubmitSignedBatchOrder submits 1..20 atomic orders (normalTpsl/scale) to POST /exchange.
+func (c *Client) SubmitSignedBatchOrder(ctx context.Context, intent venuecrypto.HyperliquidBatchOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (BatchOrderSubmissionResult, error) {
+	if err := c.canSubmit(intent.Network); err != nil {
+		return BatchOrderSubmissionResult{}, err
+	}
+	body, err := BuildBatchOrderWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return BatchOrderSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return BatchOrderSubmissionResult{State: "unknown", Message: err.Error()}, err
+	}
+	return parseBatchExchangeStatuses(raw)
+}
+
+// SubmitSignedBatchModify submits 1..20 order modifications to POST /exchange.
+func (c *Client) SubmitSignedBatchModify(ctx context.Context, intent venuecrypto.HyperliquidBatchModifyIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (BatchOrderSubmissionResult, error) {
+	if err := c.canSubmit(intent.Network); err != nil {
+		return BatchOrderSubmissionResult{}, err
+	}
+	body, err := BuildBatchModifyWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return BatchOrderSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return BatchOrderSubmissionResult{State: "unknown", Message: err.Error()}, err
+	}
+	return parseBatchExchangeStatuses(raw)
+}
+
+// SubmitSignedBatchCancel submits up to 50 order cancellations to POST /exchange.
+func (c *Client) SubmitSignedBatchCancel(ctx context.Context, intent venuecrypto.HyperliquidBatchCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (BatchOrderSubmissionResult, error) {
+	if err := c.canSubmit(intent.Network); err != nil {
+		return BatchOrderSubmissionResult{}, err
+	}
+	body, err := BuildBatchCancelWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return BatchOrderSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return BatchOrderSubmissionResult{State: "unknown", Message: err.Error()}, err
+	}
+	return parseBatchExchangeStatuses(raw)
+}
+
+// SubmitSignedUpdateIsolatedMargin submits updateIsolatedMargin to POST /exchange.
+func (c *Client) SubmitSignedUpdateIsolatedMargin(ctx context.Context, intent venuecrypto.HyperliquidUpdateIsolatedMarginIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+	if err := c.canSubmit(intent.Network); err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	body, err := BuildUpdateIsolatedMarginWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
+	}
+	return parseUpdateLeverageResponse(raw)
+}
+
+// SubmitSignedTwapOrder submits twapOrder to POST /exchange and extracts the running twapId.
+func (c *Client) SubmitSignedTwapOrder(ctx context.Context, intent venuecrypto.HyperliquidTwapOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+	if err := c.canSubmit(intent.Network); err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	body, err := BuildTwapOrderWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
+	}
+	var env struct {
+		Status   string          `json:"status"`
+		Response json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return ExchangeSubmissionResult{State: "unknown", Message: "malformed twapOrder response"}, err
+	}
+	if env.Status != "ok" {
+		msg := fmt.Sprintf("twapOrder status %q", env.Status)
+		var text string
+		if json.Unmarshal(env.Response, &text) == nil && text != "" {
+			msg = text
+		}
+		return ExchangeSubmissionResult{State: "rejected", Message: msg}, errors.New(msg)
+	}
+	var payload struct {
+		Data *struct {
+			Status *struct {
+				Running *struct {
+					TwapID uint64 `json:"twapId"`
+				} `json:"running"`
+				Error string `json:"error"`
+			} `json:"status"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(env.Response, &payload) == nil && payload.Data != nil && payload.Data.Status != nil {
+		if payload.Data.Status.Error != "" {
+			return ExchangeSubmissionResult{State: "rejected", Message: payload.Data.Status.Error}, errors.New(payload.Data.Status.Error)
+		}
+		if payload.Data.Status.Running != nil {
+			return ExchangeSubmissionResult{State: "running", TwapID: payload.Data.Status.Running.TwapID}, nil
+		}
+	}
+	return ExchangeSubmissionResult{State: "running"}, nil
+}
+
+// SubmitSignedTwapCancel submits twapCancel to POST /exchange.
+func (c *Client) SubmitSignedTwapCancel(ctx context.Context, intent venuecrypto.HyperliquidTwapCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+	if err := c.canSubmit(intent.Network); err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	body, err := BuildTwapCancelWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
+	}
+	res, err := parseUpdateLeverageResponse(raw)
+	if err == nil {
+		res.State = "cancelled"
+		res.TwapID = intent.TwapID
+	}
+	return res, err
+}
+
+// SubmitSignedScheduleCancel submits scheduleCancel to POST /exchange.
+func (c *Client) SubmitSignedScheduleCancel(ctx context.Context, intent venuecrypto.HyperliquidScheduleCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+	if err := c.canSubmit(intent.Network); err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	body, err := BuildScheduleCancelWirePayload(intent, signed, vaultAddress)
+	if err != nil {
+		return ExchangeSubmissionResult{}, err
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
+	}
+	return parseUpdateLeverageResponse(raw)
+}
+
+func userSignedChainParams(network string) (string, string, int) {
+	if strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		return "Testnet", "0x66eee", 421614
+	}
+	return "Mainnet", "0xa4b1", 42161
+}
+
+// BuildUsdClassTransferPayload builds the POST /exchange action payload for Perp <-> Spot USDC transfers.
+func BuildUsdClassTransferPayload(network, amount string, toPerp bool, nonce uint64) (map[string]any, error) {
+	amtNorm, err := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(amount))
+	if err != nil {
+		return nil, err
+	}
+	chain, sigChainID, _ := userSignedChainParams(network)
+	return map[string]any{
+		"type":             "usdClassTransfer",
+		"hyperliquidChain": chain,
+		"signatureChainId": sigChainID,
+		"amount":           amtNorm,
+		"toPerp":           toPerp,
+		"nonce":            nonce,
+	}, nil
+}
+
+// BuildUsdClassTransferTypedData returns EIP-712 typed data JSON for browser/EVM wallet signing of usdClassTransfer.
+func BuildUsdClassTransferTypedData(network, amount string, toPerp bool, nonce uint64) (map[string]any, error) {
+	amtNorm, err := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(amount))
+	if err != nil {
+		return nil, err
+	}
+	chain, _, chainID := userSignedChainParams(network)
+	return map[string]any{
+		"domain": map[string]any{
+			"name":              "HyperliquidSignTransaction",
+			"version":           "1",
+			"chainId":           chainID,
+			"verifyingContract": "0x0000000000000000000000000000000000000000",
+		},
+		"primaryType": "HyperliquidTransaction:UsdClassTransfer",
+		"types": map[string]any{
+			"EIP712Domain": []map[string]string{
+				{"name": "name", "type": "string"},
+				{"name": "version", "type": "string"},
+				{"name": "chainId", "type": "uint256"},
+				{"name": "verifyingContract", "type": "address"},
+			},
+			"HyperliquidTransaction:UsdClassTransfer": []map[string]string{
+				{"name": "hyperliquidChain", "type": "string"},
+				{"name": "amount", "type": "string"},
+				{"name": "toPerp", "type": "bool"},
+				{"name": "nonce", "type": "uint64"},
+			},
+		},
+		"message": map[string]any{
+			"hyperliquidChain": chain,
+			"amount":           amtNorm,
+			"toPerp":           toPerp,
+			"nonce":            nonce,
+		},
+	}, nil
+}
+
+// SubmitUsdClassTransfer submits a signed EIP-712 usdClassTransfer action to POST /exchange.
+func (c *Client) SubmitUsdClassTransfer(ctx context.Context, network, amount string, toPerp bool, nonce uint64, rHex, sHex string, v uint8) error {
+	if err := c.canSubmit(network); err != nil {
+		return err
+	}
+	action, err := BuildUsdClassTransferPayload(network, amount, toPerp, nonce)
+	if err != nil {
+		return err
+	}
+	if v == 0 || v == 1 {
+		v += 27
+	}
+	raw, err := c.postJSON(ctx, "/exchange", map[string]any{
+		"action": action,
+		"nonce":  nonce,
+		"signature": map[string]any{
+			"r": rHex,
+			"s": sHex,
+			"v": v,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = parseUpdateLeverageResponse(raw)
+	return err
+}
+
+// BuildApproveAgentPayload builds the POST /exchange action payload for approveAgent.
+func BuildApproveAgentPayload(network, agentAddress, agentName string, nonce uint64) (map[string]any, error) {
+	canonAgent, err := venuecrypto.ValidateEthereumAddress(agentAddress)
+	if err != nil {
+		return nil, err
+	}
+	chain, sigChainID, _ := userSignedChainParams(network)
+	action := map[string]any{
+		"type":             "approveAgent",
+		"hyperliquidChain": chain,
+		"signatureChainId": sigChainID,
+		"agentAddress":     strings.ToLower(canonAgent),
+		"nonce":            nonce,
+	}
+	if strings.TrimSpace(agentName) != "" {
+		action["agentName"] = strings.TrimSpace(agentName)
+	}
+	return action, nil
+}
+
+// BuildApproveAgentTypedData returns EIP-712 typed data JSON for browser/EVM wallet signing of approveAgent.
+func BuildApproveAgentTypedData(network, agentAddress, agentName string, nonce uint64) (map[string]any, error) {
+	canonAgent, err := venuecrypto.ValidateEthereumAddress(agentAddress)
+	if err != nil {
+		return nil, err
+	}
+	chain, _, chainID := userSignedChainParams(network)
+	return map[string]any{
+		"domain": map[string]any{
+			"name":              "HyperliquidSignTransaction",
+			"version":           "1",
+			"chainId":           chainID,
+			"verifyingContract": "0x0000000000000000000000000000000000000000",
+		},
+		"primaryType": "HyperliquidTransaction:ApproveAgent",
+		"types": map[string]any{
+			"EIP712Domain": []map[string]string{
+				{"name": "name", "type": "string"},
+				{"name": "version", "type": "string"},
+				{"name": "chainId", "type": "uint256"},
+				{"name": "verifyingContract", "type": "address"},
+			},
+			"HyperliquidTransaction:ApproveAgent": []map[string]string{
+				{"name": "hyperliquidChain", "type": "string"},
+				{"name": "agentAddress", "type": "address"},
+				{"name": "agentName", "type": "string"},
+				{"name": "nonce", "type": "uint64"},
+			},
+		},
+		"message": map[string]any{
+			"hyperliquidChain": chain,
+			"agentAddress":     strings.ToLower(canonAgent),
+			"agentName":        strings.TrimSpace(agentName),
+			"nonce":            nonce,
+		},
+	}, nil
+}
+
+// SubmitApproveAgent submits a signed EIP-712 approveAgent action to POST /exchange.
+func (c *Client) SubmitApproveAgent(ctx context.Context, network, agentAddress, agentName string, nonce uint64, rHex, sHex string, v uint8) error {
+	if err := c.canSubmit(network); err != nil {
+		return err
+	}
+	action, err := BuildApproveAgentPayload(network, agentAddress, agentName, nonce)
+	if err != nil {
+		return err
+	}
+	if v == 0 || v == 1 {
+		v += 27
+	}
+	raw, err := c.postJSON(ctx, "/exchange", map[string]any{
+		"action": action,
+		"nonce":  nonce,
+		"signature": map[string]any{
+			"r": rHex,
+			"s": sHex,
+			"v": v,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = parseUpdateLeverageResponse(raw)
+	return err
 }

@@ -28,30 +28,40 @@ const (
 type hlPreparedKind string
 
 const (
-	hlPrepKindOrder       hlPreparedKind = "order"
-	hlPrepKindModify      hlPreparedKind = "modify"
-	hlPrepKindLeverage    hlPreparedKind = "leverage"
-	hlPrepKindClose       hlPreparedKind = "close"
-	hlPrepKindReverseOpen hlPreparedKind = "reverse_open"
+	hlPrepKindOrder          hlPreparedKind = "order"
+	hlPrepKindBatchOrder     hlPreparedKind = "batch_order"
+	hlPrepKindModify         hlPreparedKind = "modify"
+	hlPrepKindBatchModify    hlPreparedKind = "batch_modify"
+	hlPrepKindLeverage       hlPreparedKind = "leverage"
+	hlPrepKindIsolatedMargin hlPreparedKind = "isolated_margin"
+	hlPrepKindTwapOrder      hlPreparedKind = "twap"
+	hlPrepKindClose          hlPreparedKind = "close"
+	hlPrepKindReverseOpen    hlPreparedKind = "reverse_open"
 )
 
 type hlPreparedAction struct {
-	ID                 string
-	SessionHash        string
-	AccountID          string
-	Kind               hlPreparedKind
-	RequestFingerprint string
-	BindingDigest      string
-	RequiresStepUp     bool
-	IsFixture          bool
-	ExpiresAt          time.Time
-	OrderIntent        venuecrypto.HyperliquidOrderIntent
-	ModifyIntent       venuecrypto.HyperliquidModifyIntent
-	LeverageIntent     venuecrypto.HyperliquidUpdateLeverageIntent
-	Policy             venuecrypto.HyperliquidPolicy
-	Preview            *hyperliquid.OrderPreview
-	CloseReceipt       *trade.LiveExecReceipt
-	FallbackPrice      float64
+	ID                   string
+	SessionHash          string
+	AccountID            string
+	Kind                 hlPreparedKind
+	RequestFingerprint   string
+	BindingDigest        string
+	RequiresStepUp       bool
+	IsFixture            bool
+	ExpiresAt            time.Time
+	OrderIntent          venuecrypto.HyperliquidOrderIntent
+	BatchOrderIntent     venuecrypto.HyperliquidBatchOrderIntent
+	ModifyIntent         venuecrypto.HyperliquidModifyIntent
+	BatchModifyIntent    venuecrypto.HyperliquidBatchModifyIntent
+	LeverageIntent       venuecrypto.HyperliquidUpdateLeverageIntent
+	IsolatedMarginIntent venuecrypto.HyperliquidUpdateIsolatedMarginIntent
+	TwapOrderIntent      venuecrypto.HyperliquidTwapOrderIntent
+	Policy               venuecrypto.HyperliquidPolicy
+	Preview              *hyperliquid.OrderPreview
+	CloseReceipt         *trade.LiveExecReceipt
+	FallbackPrice        float64
+	ReserveLevNonce      uint64
+	TargetMarginMode     string
 }
 
 type preparedHLContextKey struct{}
@@ -197,6 +207,8 @@ func fixtureHyperliquidMarketSnapshot(network string) hyperliquid.MarketSnapshot
 			{AssetIndex: 1, Symbol: "ETH", CoinID: "ETH", SzDecimals: 4, MaxLeverage: 25, MarkPrice: "3420.5"},
 			{AssetIndex: 5, Symbol: "SOL", CoinID: "SOL", SzDecimals: 2, MaxLeverage: 20, MarkPrice: "214.8"},
 			{AssetIndex: 12, Symbol: "kPEPE", CoinID: "kPEPE", SzDecimals: 0, MaxLeverage: 10, OnlyIsolated: true, MarkPrice: "0.02145"},
+			{AssetIndex: 110000, Symbol: "xyz:XYZ100", CoinID: "xyz:XYZ100", SzDecimals: 4, MaxLeverage: 30, OnlyIsolated: true, MarkPrice: "26659"},
+			{AssetIndex: 110002, Symbol: "xyz:NVDA", CoinID: "xyz:NVDA", SzDecimals: 3, MaxLeverage: 10, OnlyIsolated: true, MarkPrice: "130.75"},
 			{AssetIndex: 10000, Symbol: "PURR/USDC", CoinID: "PURR/USDC", IsSpot: true, SzDecimals: 0, MaxLeverage: 1, MarkPrice: "0.245"},
 			{AssetIndex: 10107, Symbol: "HYPE/USDC", CoinID: "@107", IsSpot: true, SzDecimals: 2, MaxLeverage: 1, MarkPrice: "26.4"},
 		},
@@ -527,6 +539,9 @@ func (s *Store) executePreparedHLLeverage(ctx context.Context, prep *hlPreparedA
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedUpdateLeverage(subCtx, prep.LeverageIntent, &signed, prep.Policy.VaultAddress)
 	cancelSub()
+	if subErr == nil {
+		s.recordHyperliquidLeverageSynced(prep.AccountID, prep.Policy.VaultAddress, prep.LeverageIntent.Asset, prep.LeverageIntent.Leverage, prep.LeverageIntent.IsCross)
+	}
 	return res, subErr
 }
 
@@ -650,9 +665,15 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 		return nil, "", cErr
 	}
 	nowSec := s.now().UTC().Unix()
-	policy, nonce, err := s.hlPolicyForVenueRecord(ctx, cs, rec, mkt.Symbol, nowSec)
+	policy, baseNonce, err := s.hlPolicyForVenueRecord(ctx, cs, rec, mkt.Symbol, nowSec)
 	if err != nil {
 		return nil, "", err
+	}
+	levNonce := uint64(0)
+	nonce := baseNonce
+	if !isSpot && kind != hlPrepKindModify && s.needsHyperliquidLeverageSync(rec.ID, policy.VaultAddress, mkt.Symbol, lev, req.MarginMode) {
+		levNonce = baseNonce
+		nonce = baseNonce + 1
 	}
 	cloidStr := strings.TrimSpace(req.ClientOrderID)
 	if cloidStr == "" && kind != hlPrepKindModify {
@@ -717,6 +738,8 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 		Preview:            &preview,
 		CloseReceipt:       closeRec,
 		FallbackPrice:      px,
+		ReserveLevNonce:    levNonce,
+		TargetMarginMode:   req.MarginMode,
 	}
 	if kind == hlPrepKindModify {
 		prep.ModifyIntent = venuecrypto.HyperliquidModifyIntent{
@@ -756,6 +779,15 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 	client, err := s.resolveHyperliquidExecClient(prep.Policy.Network)
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
+	}
+	if prep.ReserveLevNonce > 0 && prep.OrderIntent.Leverage > 0 {
+		if rec, rErr := s.loadVenueAccountRecord(prep.AccountID); rErr == nil {
+			mktMeta := hyperliquid.MarketMeta{
+				AssetIndex: prep.OrderIntent.AssetIndex,
+				Symbol:     prep.OrderIntent.Asset,
+			}
+			_ = s.ensureHyperliquidLeverageSynced(ctx, client, cs, rec, mktMeta, prep.OrderIntent.Leverage, prep.TargetMarginMode, prep.Policy.VaultAddress, prep.IsFixture, prep.ReserveLevNonce)
+		}
 	}
 	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
 	signed, sErr := cs.SignHyperliquidOrder(signCtx, prep.AccountID, prep.OrderIntent, prep.Policy)
