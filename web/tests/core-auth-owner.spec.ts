@@ -734,9 +734,9 @@ test("installation connection rejects Remote tunnels without changing Local data
   await page.goto(url + "/#settings/connection");
   await page.getByText("Connect to Remote", { exact: true }).click();
   const connect = page.getByRole("button", { name: "Connect", exact: true });
-  await expect(connect).toHaveCSS("background-color", "rgb(212, 54, 90)");
+  await expect(connect).toHaveCSS("background-color", "rgb(241, 245, 249)");
   await connect.hover();
-  await expect(connect).toHaveCSS("background-color", "rgb(194, 43, 78)");
+  await expect(connect).toHaveCSS("background-color", "rgb(226, 232, 240)");
   await page.getByLabel("Instance URL").fill("http://untrusted.example");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("HTTPS");
