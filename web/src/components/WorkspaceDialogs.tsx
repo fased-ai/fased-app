@@ -15,6 +15,11 @@ const KeyboardShortcutsModal = lazy(() =>
     default: m.KeyboardShortcutsModal,
   })),
 );
+const CommandPaletteModal = lazy(() =>
+  import("./CommandPaletteModal").then((m) => ({
+    default: m.CommandPaletteModal,
+  })),
+);
 export function WorkspaceDialogs() {
   const { t: uiText } = useUI();
   const {
@@ -25,6 +30,7 @@ export function WorkspaceDialogs() {
     openSettingsModal,
     closeSettingsModal,
     shortcutsOpen,
+    commandPaletteOpen,
     providersOpen,
     setProvidersOpen,
     profileOpen,
@@ -106,6 +112,11 @@ export function WorkspaceDialogs() {
       {shortcutsOpen && (
         <Suspense fallback={null}>
           <KeyboardShortcutsModal />
+        </Suspense>
+      )}
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal />
         </Suspense>
       )}
       {profileOpen && (

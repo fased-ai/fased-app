@@ -109,8 +109,14 @@ function hasPendingTriggerDraft(): boolean {
 
 export function TasksWorkspace() {
   const { t } = useUI();
-  const { core, streamClient, openSettingsModal, agents, launchChatPrompt } =
-    useWorkspace();
+  const {
+    core,
+    streamClient,
+    openSettingsModal,
+    setNoticesOpen,
+    agents,
+    launchChatPrompt,
+  } = useWorkspace();
 
   const reqCore = useMemo(
     () => ({
@@ -1272,6 +1278,7 @@ export function TasksWorkspace() {
                     : autoPaused
                       ? t("Paused")
                       : undefined,
+                  onClick: () => openSettingsModal("notifications"),
                 },
               ]}
             />
@@ -1284,9 +1291,14 @@ export function TasksWorkspace() {
           </>
         }
         right={
-          <span className="wt-tbar-item f-mono">
+          <button
+            type="button"
+            className="wt-tbar-btn f-mono"
+            onClick={() => setNoticesOpen(true)}
+            title={t("Notifications")}
+          >
             {t("Alerts")} <b>{unreadAlerts}</b>
-          </span>
+          </button>
         }
       />
 

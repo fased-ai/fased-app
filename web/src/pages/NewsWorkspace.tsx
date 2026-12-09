@@ -172,9 +172,13 @@ export function NewsWorkspace() {
 
   useEffect(() => {
     const onPluginsChanged = () => void loadAllRef.current();
+    const onManualRefresh = () => void loadAllRef.current();
     window.addEventListener(DATA_PLUGINS_CHANGED_EVENT, onPluginsChanged);
-    return () =>
+    window.addEventListener("fased:workspace-refresh", onManualRefresh);
+    return () => {
       window.removeEventListener(DATA_PLUGINS_CHANGED_EVENT, onPluginsChanged);
+      window.removeEventListener("fased:workspace-refresh", onManualRefresh);
+    };
   }, []);
 
   useEffect(() => {
@@ -748,6 +752,7 @@ export function NewsWorkspace() {
                         ? `${t("Feeds")} · ${activeFeedCount} ${t("Active")}`
                         : `${t("Feeds")} · ${t("No feeds")}`,
                   alertText: activeFeedCount === 0 ? t("No feeds") : undefined,
+                  onClick: () => openSettingsModal("data", "macro"),
                 },
               ]}
             />

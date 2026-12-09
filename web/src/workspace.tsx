@@ -36,6 +36,7 @@ import {
   normalizeNotificationPreferences,
   resolveDismissDurationMs,
   resolveEffectiveNotificationStyle,
+  resolveNotificationSource,
   resolveNotificationTone,
   saveCachedNotificationPreferences,
   serverNotificationToPush,
@@ -636,6 +637,7 @@ function useWorkspaceState() {
       const payload = msg.payload as
         | {
             type?: string;
+            source?: string;
             notification?: NotificationItem;
           }
         | undefined;
@@ -645,8 +647,18 @@ function useWorkspaceState() {
         return;
       }
       if (payload.type === "notifications_cleared") {
-        setLiveNotices([]);
-        setLiveUnreadCount(0);
+        const clearedSource = (payload.source || "").trim();
+        if (clearedSource) {
+          const next = liveNoticesRef.current.filter(
+            (n) =>
+              resolveNotificationSource(n.source, n.kind) !== clearedSource,
+          );
+          setLiveNotices(next);
+          setLiveUnreadCount(next.filter((n) => !n.read).length);
+        } else {
+          setLiveNotices([]);
+          setLiveUnreadCount(0);
+        }
         return;
       }
       const ntf = payload.notification;
@@ -847,7 +859,9 @@ function useWorkspaceState() {
     setProvidersPreset(null);
   }, []);
   const [noticesOpen, setNoticesOpen] = useState(false);
+  const [noticeLimit, setNoticeLimit] = useState(50);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [pendingChatPrompt, setPendingChatPrompt] =
     useState<PendingChatPrompt | null>(null);
@@ -858,17 +872,28 @@ function useWorkspaceState() {
     state.profiles.find((p) => p.id === state.selectedProfile) ??
     state.profiles[0];
   const [section, tab = "overview"] = route.split("/");
-  const refreshLiveNotices = useCallback(async () => {
-    if (core.mode !== "ready") return;
-    if (typeof document !== "undefined" && document.hidden) return;
-    try {
-      const res = await listNotifications(core, { limit: 50 });
-      setLiveNotices(res.notifications ?? []);
-      setLiveUnreadCount(res.unreadCount ?? 0);
-    } catch {
-      // Non-fatal: keep last known notification state.
-    }
-  }, [core.mode, core.request]);
+  const refreshLiveNotices = useCallback(
+    async (limitOverride?: number) => {
+      if (core.mode !== "ready") return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const limit = limitOverride ?? noticeLimit;
+      try {
+        const res = await listNotifications(core, { limit });
+        setLiveNotices(res.notifications ?? []);
+        setLiveUnreadCount(res.unreadCount ?? 0);
+      } catch {
+        // Non-fatal: keep last known notification state.
+      }
+    },
+    [core.mode, core.request, noticeLimit],
+  );
+  const loadMoreLiveNotices = useCallback(async () => {
+    const nextLimit = Math.min(200, noticeLimit + 50);
+    setNoticeLimit(nextLimit);
+    await refreshLiveNotices(nextLimit);
+  }, [noticeLimit, refreshLiveNotices]);
+  const canLoadMoreNotices =
+    liveNotices.length >= noticeLimit && noticeLimit < 200;
   useEffect(() => {
     if (core.mode !== "ready") {
       setLiveNotices((prev) => (prev.length === 0 ? prev : []));
@@ -920,11 +945,11 @@ function useWorkspaceState() {
   const clearLiveNotices = useCallback(
     async (source?: NotificationSource) => {
       if (source) {
-        setLiveNotices((prev) => {
-          const next = prev.filter((n) => n.source !== source);
-          setLiveUnreadCount(next.filter((n) => !n.read).length);
-          return next;
-        });
+        const next = liveNoticesRef.current.filter(
+          (n) => resolveNotificationSource(n.source, n.kind) !== source,
+        );
+        setLiveNotices(next);
+        setLiveUnreadCount(next.filter((n) => !n.read).length);
       } else {
         setLiveNotices([]);
         setLiveUnreadCount(0);
@@ -935,6 +960,25 @@ function useWorkspaceState() {
       } catch {
         // Non-fatal.
       }
+    },
+    [core.mode, core.request],
+  );
+  const markSourceLiveNoticesRead = useCallback(
+    async (source: NotificationSource) => {
+      if (core.mode !== "ready") return;
+      const targets = liveNoticesRef.current.filter(
+        (n) =>
+          !n.read && resolveNotificationSource(n.source, n.kind) === source,
+      );
+      if (targets.length === 0) return;
+      const targetIds = new Set(targets.map((t) => t.id));
+      setLiveNotices((prev) =>
+        prev.map((n) => (targetIds.has(n.id) ? { ...n, read: true } : n)),
+      );
+      setLiveUnreadCount((c) => Math.max(0, c - targets.length));
+      await Promise.allSettled(
+        targets.map((n) => markNotificationsRead(core, { id: n.id })),
+      );
     },
     [core.mode, core.request],
   );
@@ -1018,6 +1062,8 @@ function useWorkspaceState() {
       setNoticesOpen,
       shortcutsOpen,
       setShortcutsOpen,
+      commandPaletteOpen,
+      setCommandPaletteOpen,
       profileOpen,
       setProfileOpen,
       setToast,
@@ -1030,7 +1076,10 @@ function useWorkspaceState() {
       liveNotices,
       markAllLiveNoticesRead,
       markLiveNoticeRead,
+      markSourceLiveNoticesRead,
       clearLiveNotices,
+      loadMoreLiveNotices,
+      canLoadMoreNotices,
       notificationPrefs,
       updateNotificationPrefs,
       overlayQueue,
@@ -1067,6 +1116,7 @@ function useWorkspaceState() {
       clearProvidersPreset,
       noticesOpen,
       shortcutsOpen,
+      commandPaletteOpen,
       profileOpen,
       setToast,
       profileName,
@@ -1077,7 +1127,10 @@ function useWorkspaceState() {
       liveNotices,
       markAllLiveNoticesRead,
       markLiveNoticeRead,
+      markSourceLiveNoticesRead,
       clearLiveNotices,
+      loadMoreLiveNotices,
+      canLoadMoreNotices,
       notificationPrefs,
       updateNotificationPrefs,
       overlayQueue,

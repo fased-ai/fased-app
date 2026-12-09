@@ -89,6 +89,8 @@ function WorkspaceShell() {
     setNoticesOpen,
     shortcutsOpen,
     setShortcutsOpen,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
     settingsModalTab,
     openSettingsModal,
     pushNotification,
@@ -98,6 +100,18 @@ function WorkspaceShell() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === "k"
+      ) {
+        e.preventDefault();
+        gChordActiveRef.current = false;
+        setNoticesOpen(false);
+        setShortcutsOpen(false);
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -109,6 +123,9 @@ function WorkspaceShell() {
 
       if (e.key === "Escape") {
         gChordActiveRef.current = false;
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+        }
         if (shortcutsOpen) {
           setShortcutsOpen(false);
         }
@@ -121,11 +138,18 @@ function WorkspaceShell() {
         e.preventDefault();
         gChordActiveRef.current = false;
         setNoticesOpen(false);
+        setCommandPaletteOpen(false);
         setShortcutsOpen((prev) => !prev);
         return;
       }
 
-      if (shortcutsOpen || settingsModalTab) return;
+      if (
+        shortcutsOpen ||
+        settingsModalTab ||
+        noticesOpen ||
+        commandPaletteOpen
+      )
+        return;
 
       const lower = e.key.toLowerCase();
 
@@ -171,7 +195,11 @@ function WorkspaceShell() {
           return;
         }
 
-        if (section === "overview" && !e.shiftKey && lower === "r") {
+        if (
+          (section === "overview" || section === "news") &&
+          !e.shiftKey &&
+          lower === "r"
+        ) {
           e.preventDefault();
           window.dispatchEvent(new CustomEvent("fased:workspace-refresh"));
           return;

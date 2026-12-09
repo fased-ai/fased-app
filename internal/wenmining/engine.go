@@ -160,11 +160,12 @@ type wsWatcherHandle struct {
 
 // MiningEvent is fanned out to WebSocket "mining" listeners and the Tasks Engine event bus.
 type MiningEvent struct {
-	Event     string `json:"event"` // round.opened | round.reveal_window | round.settled | stake.matured | manifest.updated | round.updated | commit.submitted | reveal.submitted | claim.submitted | stake.updated | session.updated
-	Cluster   string `json:"cluster"`
-	RoundSlot uint64 `json:"roundSlot,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
-	Timestamp int64  `json:"timestamp"`
+	Event        string `json:"event"` // round.opened | round.reveal_window | round.settled | stake.matured | manifest.updated | round.updated | commit.submitted | reveal.submitted | claim.submitted | stake.updated | session.updated
+	Cluster      string `json:"cluster"`
+	RoundSlot    uint64 `json:"roundSlot,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"`
+	Participated bool   `json:"participated,omitempty"`
+	Timestamp    int64  `json:"timestamp"`
 }
 
 func NewEngine(cfg Config) (*Engine, error) {

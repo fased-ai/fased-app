@@ -227,6 +227,7 @@ func (s *Service) ClearNotifications(ctx context.Context, source string) (int, e
 	}
 	s.bus.Publish(StreamEvent{
 		Type:      "notifications_cleared",
+		Source:    strings.TrimSpace(source),
 		Timestamp: s.now().UTC().UnixMilli(),
 	})
 	return deleted, nil

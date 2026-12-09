@@ -7,6 +7,7 @@ import {
   Globe2,
   Pickaxe,
   Plus,
+  RefreshCw,
   Shield,
   TrendingUp,
   Wallet,
@@ -153,7 +154,8 @@ function formatAge(tsSeconds: number): string {
 
 export function Overview() {
   const { t } = useUI();
-  const { core, streamClient, navigate, openSettingsModal } = useWorkspace();
+  const { core, streamClient, navigate, openSettingsModal, setNoticesOpen } =
+    useWorkspace();
   const isReady = core.mode === "ready";
 
   const [loadError, setLoadError] = useState("");
@@ -550,6 +552,18 @@ export function Overview() {
         <div className="wt-subbar-actions dash-head-actions">
           <button
             type="button"
+            className="wt-icon-btn"
+            aria-label={t("Refresh")}
+            title={t("Refresh")}
+            onClick={() => {
+              lastBalanceFetchRef.current = 0;
+              reload();
+            }}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             className="wt-btn-soft dash-action-btn"
             onClick={() => navigate("tasks")}
           >
@@ -819,9 +833,15 @@ export function Overview() {
                     <span className="dash-auto-meta">
                       <Bell size={13} aria-hidden="true" />
                       <strong>{t(automationLabel)}</strong>
-                      <small>
-                        {t("{count} unread", { count: unreadAlerts })}
-                      </small>
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => setNoticesOpen(true)}
+                      >
+                        <small>
+                          {t("{count} unread", { count: unreadAlerts })}
+                        </small>
+                      </button>
                     </span>
                     <button
                       type="button"
@@ -969,26 +989,46 @@ export function Overview() {
                 },
               ]}
             />
-            <span className="wt-tbar-item f-mono">
+            <button
+              type="button"
+              className="wt-tbar-btn f-mono"
+              onClick={() => navigate("wallets/overview")}
+            >
               {t("Wallets")} <b>{wallets.length}</b>
-            </span>
-            <span className="wt-tbar-item f-mono">
+            </button>
+            <button
+              type="button"
+              className="wt-tbar-btn f-mono"
+              onClick={() => navigate("tasks")}
+            >
               {t("Tasks")} <b>{`${activeTasksCount}/${tasks.length}`}</b>
-            </span>
-            <span className="wt-tbar-item f-mono">
+            </button>
+            <button
+              type="button"
+              className="wt-tbar-btn f-mono"
+              onClick={() => navigate("news")}
+            >
               {t("News")} <b>{headlines.length}</b>
-            </span>
+            </button>
           </>
         }
         right={
           <>
-            <span className="wt-tbar-item f-mono">
+            <button
+              type="button"
+              className="wt-tbar-btn f-mono"
+              onClick={() => navigate("wallets/overview")}
+            >
               {t("Portfolio")} <b>{formatSol(totalSol)}</b>
-            </span>
+            </button>
             {round && (
-              <span className="wt-tbar-item f-mono">
+              <button
+                type="button"
+                className="wt-tbar-btn f-mono"
+                onClick={() => navigate("mine")}
+              >
                 <b>#{round.roundSlot}</b>
-              </span>
+              </button>
             )}
           </>
         }

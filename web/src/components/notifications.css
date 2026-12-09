@@ -592,6 +592,45 @@
   color: var(--wt-muted);
 }
 
+.f-inbox-tab-badge {
+  margin-left: 4px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--shell-accent);
+}
+
+.f-inbox-unread-toggle {
+  margin-left: auto;
+  border: 0;
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-size: 11px;
+  background: transparent;
+  color: var(--wt-muted);
+  cursor: pointer;
+}
+
+.f-inbox-unread-toggle.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.f-inbox-load-more {
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.f-inbox-load-more:hover {
+  background: var(--wt-raised-2);
+}
+
 /* Settings -> Notifications Engine Matrix */
 .f-ntf-global-grid {
   display: grid;

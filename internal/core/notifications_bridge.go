@@ -214,7 +214,12 @@ func (s *Store) handleTaskNotificationEvent(ctx context.Context, ev tasks.TaskEv
 
 func (s *Store) handleMiningNotificationEvent(ctx context.Context, ev wenmining.MiningEvent) {
 	switch ev.Event {
-	case "round.reveal_window", "round.settled", "stake.matured", "news.shock":
+	case "round.reveal_window", "round.settled":
+		// Avoid spamming the inbox every 10-minute idle round when no local wallet participated.
+		if !ev.Participated {
+			return
+		}
+	case "stake.matured", "news.shock":
 	default:
 		return
 	}

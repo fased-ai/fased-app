@@ -3877,6 +3877,7 @@ export function TradeWorkspace() {
                         : t("Paper mode")
                   }`,
                   alertText: killActive ? t("Kill switch") : undefined,
+                  onClick: () => navigate("wallets/api"),
                 },
               ]}
             />
@@ -3903,9 +3904,13 @@ export function TradeWorkspace() {
               {t("Equity")} <b>{equityDisplay}</b>
             </span>
             {enabledExchanges !== null && (
-              <span className="wt-tbar-item f-mono">
+              <button
+                type="button"
+                className="wt-tbar-btn f-mono"
+                onClick={() => openSettingsModal("data")}
+              >
                 {t("Feeds")} <b>{enabledExchanges.length}</b>
-              </span>
+              </button>
             )}
           </>
         }

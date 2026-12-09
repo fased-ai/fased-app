@@ -27,9 +27,14 @@ export function ShellFooterVersion() {
         </button>
       )}
       {core.version && (
-        <span className="shell-footer-version" title={`Fased v${core.version}`}>
+        <button
+          type="button"
+          className="shell-footer-version"
+          title={`Fased v${core.version} · ${t("Updates")}`}
+          onClick={() => openSettingsModal("updates")}
+        >
           v{core.version}
-        </span>
+        </button>
       )}
     </span>
   );

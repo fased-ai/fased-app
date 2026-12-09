@@ -647,6 +647,27 @@ type walletSweepResult struct {
 	runtimePaused bool
 }
 
+func (e *Engine) hasRoundParticipation(ctx context.Context, cluster string, roundSlot uint64) bool {
+	if e == nil || e.db == nil || roundSlot == 0 {
+		return false
+	}
+	normCluster := normalizeCluster(cluster)
+	var exists int
+	if err := e.db.QueryRowContext(ctx,
+		`SELECT 1 FROM mining_entries WHERE cluster = ? AND round_slot = ? LIMIT 1`,
+		normCluster, int64(roundSlot),
+	).Scan(&exists); err == nil && exists == 1 {
+		return true
+	}
+	if err := e.db.QueryRowContext(ctx,
+		`SELECT 1 FROM mining_pending_commits WHERE cluster = ? AND round_slot = ? LIMIT 1`,
+		normCluster, int64(roundSlot),
+	).Scan(&exists); err == nil && exists == 1 {
+		return true
+	}
+	return false
+}
+
 func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet custody.WalletPublic, nowSec int64) walletSweepResult {
 	var res walletSweepResult
 	wid := wallet.ID
@@ -668,18 +689,21 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 	})
 	if round.RemainingSec <= 60 {
 		e.emitUniqueEvent(fmt.Sprintf("reveal:%s:%d", cluster, round.RoundSlot), MiningEvent{
-			Event:     "round.reveal_window",
-			Cluster:   cluster,
-			RoundSlot: round.RoundSlot,
+			Event:        "round.reveal_window",
+			Cluster:      cluster,
+			RoundSlot:    round.RoundSlot,
+			Participated: e.hasRoundParticipation(ctx, cluster, round.RoundSlot),
 		})
 	}
 	if round.RoundSlot > 1 && !e.fixture {
 		// Reuse snap.LiveRaceRound (slot-1) already fetched by readSnapshot; only query slot-2 if not already emitted/settled.
 		if snap.LiveRaceRound != nil && snap.LiveRaceRound.Stage >= 3 {
-			e.emitUniqueEvent(fmt.Sprintf("settled:%s:%d", cluster, round.RoundSlot-1), MiningEvent{
-				Event:     "round.settled",
-				Cluster:   cluster,
-				RoundSlot: round.RoundSlot - 1,
+			prev1 := round.RoundSlot - 1
+			e.emitUniqueEvent(fmt.Sprintf("settled:%s:%d", cluster, prev1), MiningEvent{
+				Event:        "round.settled",
+				Cluster:      cluster,
+				RoundSlot:    prev1,
+				Participated: e.hasRoundParticipation(ctx, cluster, prev1),
 			})
 		}
 		if round.RoundSlot > 2 {
@@ -693,9 +717,10 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 				if e.db.QueryRowContext(ctx, `SELECT stage FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND round_slot = ?`,
 					normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, int64(prev2)).Scan(&settledStage) == nil && settledStage >= 3 {
 					e.emitUniqueEvent(evKey, MiningEvent{
-						Event:     "round.settled",
-						Cluster:   cluster,
-						RoundSlot: prev2,
+						Event:        "round.settled",
+						Cluster:      cluster,
+						RoundSlot:    prev2,
+						Participated: e.hasRoundParticipation(ctx, cluster, prev2),
 					})
 				} else {
 					tombKey := fmt.Sprintf("%s:%s:%s:%d", normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, prev2)
@@ -716,9 +741,10 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 								if len(raws[0]) == onchain.WENMiningSpaceRound {
 									if prevRk, dErr := onchain.DecodeWENMiningRound(raws[0]); dErr == nil && prevRk.Stage >= 3 {
 										e.emitUniqueEvent(evKey, MiningEvent{
-											Event:     "round.settled",
-											Cluster:   cluster,
-											RoundSlot: prev2,
+											Event:        "round.settled",
+											Cluster:      cluster,
+											RoundSlot:    prev2,
+											Participated: e.hasRoundParticipation(ctx, cluster, prev2),
 										})
 									}
 								} else if len(raws[0]) == 0 {

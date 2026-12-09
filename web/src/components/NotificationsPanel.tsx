@@ -49,7 +49,7 @@ export function NotificationsPanel() {
   const [tgEnabled, setTgEnabled] = useState(false);
   const [tgToken, setTgToken] = useState("");
   const [chatIdsText, setChatIdsText] = useState("");
-  const [minUrgency, setMinUrgency] = useState("0.7");
+  const [minUrgencyPct, setMinUrgencyPct] = useState("70");
   const [notifyApproval, setNotifyApproval] = useState(true);
   const [notifyKill, setNotifyKill] = useState(true);
   const [tgBusy, setTgBusy] = useState(false);
@@ -82,7 +82,7 @@ export function NotificationsPanel() {
         setTg(tgRes);
         setTgEnabled(tgRes.enabled);
         setChatIdsText(formatChatIdsInput(tgRes.allowedChatIds));
-        setMinUrgency(String(tgRes.minUrgency ?? 0.7));
+        setMinUrgencyPct(String(Math.round((tgRes.minUrgency ?? 0.7) * 100)));
         setNotifyApproval(tgRes.notifyOnApproval);
         setNotifyKill(tgRes.notifyOnKillSwitch);
         if (tgRes.allowedChatIds?.[0]) {
@@ -115,7 +115,8 @@ export function NotificationsPanel() {
         botToken: clearToken ? undefined : tgToken.trim() || undefined,
         clearToken,
         allowedChatIds: chatIds,
-        minUrgency: Number(minUrgency) || 0,
+        minUrgency:
+          Math.max(0, Math.min(100, Number(minUrgencyPct) || 0)) / 100,
         notifyOnApproval: notifyApproval,
         notifyOnKillSwitch: notifyKill,
       });
@@ -562,26 +563,32 @@ export function NotificationsPanel() {
                     ))}
                     {meta.id === "news" && (
                       <label className="settings-checkbox-label">
-                        <span>{t("Min urgency")}</span>
+                        <span>{t("Min urgency (%)")}</span>
                         <input
                           type="number"
-                          step="0.05"
+                          step="5"
                           min="0"
-                          max="1"
+                          max="100"
                           style={{ width: 68 }}
-                          value={String(pref.minUrgency ?? 0.75)}
-                          onChange={(e) =>
+                          value={String(
+                            Math.round((pref.minUrgency ?? 0.75) * 100),
+                          )}
+                          onChange={(e) => {
+                            const pct = Math.max(
+                              0,
+                              Math.min(100, Number(e.target.value) || 0),
+                            );
                             void updateNotificationPrefs({
                               ...notificationPrefs,
                               engines: {
                                 ...notificationPrefs.engines,
                                 news: {
                                   ...pref,
-                                  minUrgency: Number(e.target.value) || 0,
+                                  minUrgency: pct / 100,
                                 },
                               },
-                            })
-                          }
+                            });
+                          }}
                         />
                       </label>
                     )}
@@ -659,13 +666,13 @@ export function NotificationsPanel() {
             />
             <input
               type="number"
-              step="0.05"
+              step="5"
               min="0"
-              max="1"
-              aria-label={t("Min urgency")}
-              value={minUrgency}
+              max="100"
+              aria-label={t("Min urgency (%)")}
+              value={minUrgencyPct}
               disabled={tgBusy}
-              onChange={(e) => setMinUrgency(e.target.value)}
+              onChange={(e) => setMinUrgencyPct(e.target.value)}
             />
           </div>
           <div className="settings-mcp-form-actions">
