@@ -25,6 +25,10 @@ type providerV2Prompt struct {
 	Instructions string
 	Messages     []AgentV2Message
 	Tools        []AgentToolSpec
+	ThreadID     string
+	ProfileID    string
+	MessageID    string
+	TurnTainted  bool
 }
 
 type providerToolCall struct {
@@ -35,19 +39,26 @@ type providerToolCall struct {
 }
 
 type providerTurnResult struct {
-	ResponseID   string
-	Text         string
-	Reasoning    string
-	ToolCalls    []providerToolCall
-	InputTokens  int64
-	OutputTokens int64
-	CachedTokens int64
-	FinishReason string
+	ResponseID       string
+	Text             string
+	Reasoning        string
+	ToolCalls        []providerToolCall
+	CLIToolCalls     []AgentToolCall
+	CLIApprovals     []AgentApproval
+	AwaitingApproval bool
+	InputTokens      int64
+	OutputTokens     int64
+	CachedTokens     int64
+	FinishReason     string
 }
 
 type providerStreamCallbacks struct {
 	onTextDelta     func(string)
 	onThinkingDelta func(string)
+	onToolCall      func(*AgentToolCall)
+	onToolResult    func(*AgentToolCall)
+	onApproval      func(*AgentApproval)
+	onTainted       func(string)
 }
 
 func resolveAgentV2Provider(ctx context.Context, s *Store, explicitRef, threadRef, explicitModel, threadModel, profileID string) (resolvedAgentProvider, error) {

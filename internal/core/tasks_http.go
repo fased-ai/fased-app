@@ -1526,6 +1526,167 @@ func executeDraftTaskV2(ctx context.Context, s *Store, threadID string, rawArgs 
 	return map[string]any{"status": "draft_saved", "task": created}, nil
 }
 
+func toolTasksRuns(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+	eng, err := s.tasksEngine()
+	if err != nil {
+		return nil, err
+	}
+	var args struct {
+		TaskID string `json:"taskId"`
+		Limit  int    `json:"limit"`
+	}
+	if len(rawArgs) > 0 {
+		_ = json.Unmarshal(rawArgs, &args)
+	}
+	taskID := strings.TrimSpace(args.TaskID)
+	if taskID == "" {
+		return nil, errors.New("taskId is required")
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	runs, err := eng.Store().ListRuns(ctx, taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"taskId": taskID, "runs": runs, "count": len(runs)}, nil
+}
+
+type draftTaskControlArgs struct {
+	TaskID string `json:"taskId"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+
+func parseDraftTaskControlArgs(raw json.RawMessage) (draftTaskControlArgs, error) {
+	var a draftTaskControlArgs
+	if err := decodeToolArgs(raw, &a); err != nil {
+		return a, err
+	}
+	a.TaskID = strings.TrimSpace(a.TaskID)
+	a.Action = strings.ToLower(strings.TrimSpace(a.Action))
+	a.Reason = strings.TrimSpace(a.Reason)
+	if a.TaskID == "" {
+		return a, errors.New("taskId is required")
+	}
+	switch a.Action {
+	case "activate", "pause", "stop", "run_now":
+	default:
+		return a, errors.New("action must be activate, pause, stop, or run_now")
+	}
+	return a, nil
+}
+
+func previewDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
+	a, err := parseDraftTaskControlArgs(rawArgs)
+	if err != nil {
+		return approvalDraft{}, err
+	}
+	eng, err := s.tasksEngine()
+	if err != nil {
+		return approvalDraft{}, err
+	}
+	tk, err := eng.Store().GetTask(ctx, a.TaskID)
+	if err != nil {
+		return approvalDraft{}, err
+	}
+	payload, _ := json.Marshal(a)
+	summary := fmt.Sprintf("%s task %q (%s)", strings.ToUpper(a.Action), tk.Name, tk.ID)
+	if a.Reason != "" {
+		summary += " — " + a.Reason
+	}
+	return approvalDraft{
+		Title:       "Task Control: " + tk.Name,
+		Summary:     summary,
+		PayloadJSON: string(payload),
+	}, nil
+}
+
+func executeDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+	a, err := parseDraftTaskControlArgs(rawArgs)
+	if err != nil {
+		return nil, err
+	}
+	eng, err := s.tasksEngine()
+	if err != nil {
+		return nil, err
+	}
+	why := nonEmpty(a.Reason, "agent approved action")
+	switch a.Action {
+	case "activate":
+		tk, err := eng.Activate(ctx, a.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "activated", "task": tk}, nil
+	case "pause":
+		tk, err := eng.Pause(ctx, a.TaskID, why)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "paused", "task": tk}, nil
+	case "stop":
+		tk, err := eng.StopTask(ctx, a.TaskID, why)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "stopped", "task": tk}, nil
+	case "run_now":
+		run, err := eng.RunTaskNow(ctx, a.TaskID, tasks.RunInput{TriggerSource: "agent_approved"})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "triggered", "run": run}, nil
+	default:
+		return nil, errors.New("unsupported task action")
+	}
+}
+
+type draftKillSwitchArgs struct {
+	Engaged bool   `json:"engaged"`
+	Reason  string `json:"reason"`
+}
+
+func previewDraftKillSwitch(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
+	var a draftKillSwitchArgs
+	if err := decodeToolArgs(rawArgs, &a); err != nil {
+		return approvalDraft{}, err
+	}
+	a.Reason = strings.TrimSpace(a.Reason)
+	payload, _ := json.Marshal(a)
+	title := "Engage Emergency Stop"
+	summary := "Halt trading orders, tasks, and automated strategies immediately"
+	if !a.Engaged {
+		title = "Clear Emergency Stop"
+		summary = "Re-enable Trade and Task execution kill switch"
+	}
+	if a.Reason != "" {
+		summary += " — " + a.Reason
+	}
+	return approvalDraft{
+		Title:       title,
+		Summary:     summary,
+		PayloadJSON: string(payload),
+	}, nil
+}
+
+func executeDraftKillSwitch(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+	var a draftKillSwitchArgs
+	if err := decodeToolArgs(rawArgs, &a); err != nil {
+		return nil, err
+	}
+	why := nonEmpty(strings.TrimSpace(a.Reason), "agent_approved")
+	ks, err := s.syncGlobalKill(ctx, a.Engaged, why, "agent_approved")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": "updated", "killSwitch": ks}, nil
+}
+
 func (h *HTTPHandler) tasksStreamSSE(w http.ResponseWriter, r *http.Request, token string, eng *tasks.Engine) {
 	streamCtx, releaseStream, ok := h.acquireSSEStream(w, r, token)
 	if !ok {

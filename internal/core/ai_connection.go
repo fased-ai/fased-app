@@ -60,6 +60,7 @@ type AIConnectionView struct {
 	LaunchArgs                    string              `json:"launchArgs,omitempty"`
 	AccentColor                   string              `json:"accentColor,omitempty"`
 	CLIVersion                    string              `json:"cliVersion,omitempty"`
+	MCPBridgeEnabled              bool                `json:"mcpBridgeEnabled,omitempty"`
 	PlanUse                       bool                `json:"planUse"`
 	PlanPaused                    bool                `json:"planPaused"`
 	PlanFailure                   string              `json:"planFailure,omitempty"`
@@ -109,6 +110,7 @@ type providerState struct {
 	cliCache        []HostCLIStatus
 	cliCacheAt      time.Time
 	cliProbing      bool
+	cliInstalling   bool
 	// Closed in every runtime constructor. Only controlled tests set this field.
 	apiCredentials bool
 	nextEpoch      uint64
@@ -337,6 +339,7 @@ func (s *Store) aiConnectionLocked(refs ...string) (v AIConnectionView, err erro
 		}
 		if v.CredentialMode == "cli" {
 			v.AuthMethod = "cli"
+			v.MCPBridgeEnabled = true
 			if state := s.provider.accounts[v.Ref]; state != nil {
 				if cred, ok := parseCLIProviderCredential(state.key); ok {
 					v.Binary = cred.Binary

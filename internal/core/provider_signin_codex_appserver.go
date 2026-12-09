@@ -27,6 +27,7 @@ type codexAppServerTurnRequest struct {
 	Model        string
 	SystemPrompt string
 	Prompt       string
+	MCPURL       string
 	ExtraArgs    []string
 	ExtraEnv     []string
 	OnTextDelta  func(string)
@@ -64,6 +65,7 @@ type codexAppServerKey struct {
 	binaryPath string
 	configDir  string
 	shadowHome string
+	mcpURL     string
 	launchArgs string
 }
 
@@ -510,6 +512,7 @@ func runCodexAppServerTurn(ctx context.Context, runner providerCLIRunner, req co
 		binaryPath: req.Cred.BinaryPath,
 		configDir:  req.Cred.ConfigDir,
 		shadowHome: req.Cred.ShadowHome,
+		mcpURL:     req.MCPURL,
 		launchArgs: strings.Join(req.ExtraArgs, "\x00"),
 	}
 

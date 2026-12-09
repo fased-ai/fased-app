@@ -2458,4 +2458,8 @@ export const trCopy: Record<string, string> = {
   Last: "Son",
   "Uploading...": "Yükleniyor...",
   "Upload to SQLite": "SQLite veritabanına yükle",
+  "Install CLI": "CLI yükle",
+  "Installing...": "Yükleniyor...",
+  "MCP Tools": "MCP Araçları",
+  "Local data & Tasks": "Yerel veriler ve Görevler",
 };

@@ -8206,4 +8206,18 @@ export const pageCopy = {
     "保存到 SQLite",
     "SQLite에 저장",
   ],
+  "Install CLI": ["Установить CLI", "Instalar CLI", "安装 CLI", "CLI 설치"],
+  "Installing...": [
+    "Установка...",
+    "Instalando...",
+    "正在安装...",
+    "설치 중...",
+  ],
+  "MCP Tools": ["Инструменты MCP", "Herramientas MCP", "MCP 工具", "MCP 도구"],
+  "Local data & Tasks": [
+    "Локальные данные и задачи",
+    "Datos locales y tareas",
+    "本地数据与任务",
+    "로컬 데이터 및 작업",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

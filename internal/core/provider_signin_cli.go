@@ -35,6 +35,7 @@ type HostCLIStatus struct {
 	Authenticated  bool     `json:"authenticated"`
 	Account        string   `json:"account,omitempty"`
 	SupportsDevice bool     `json:"supportsDevice"`
+	CanAutoInstall bool     `json:"canAutoInstall,omitempty"`
 	LoginCommand   string   `json:"loginCommand"`
 	InstallHint    string   `json:"installHint"`
 	Models         []string `json:"models,omitempty"`
@@ -265,7 +266,15 @@ func sanitizedCLIEnv() []string {
 }
 
 func (osCLIRunner) LookPath(binary string) (string, error) {
-	return exec.LookPath(binary)
+	if p, err := exec.LookPath(binary); err == nil && p != "" {
+		return p, nil
+	}
+	if !strings.ContainsAny(binary, "/\\") {
+		if p := findCLIInManagedDirs(binary); p != "" {
+			return p, nil
+		}
+	}
+	return "", exec.ErrNotFound
 }
 
 func (osCLIRunner) Run(ctx context.Context, binary string, args []string, stdin string) ([]byte, []byte, int, error) {
@@ -472,6 +481,7 @@ func probeSingleCLIWithShadow(ctx context.Context, runner providerCLIRunner, spe
 		InstallHint:    spec.InstallHint,
 		Models:         append([]string(nil), spec.Models...),
 	}
+	canNPM := npmAvailable(runner)
 	lookupTarget := spec.Binary
 	if customBinaryPath != "" {
 		if !providers.ValidCustomCLIBinaryPathForVendor(customBinaryPath, spec.Binary) {
@@ -486,6 +496,9 @@ func probeSingleCLIWithShadow(ctx context.Context, runner providerCLIRunner, spe
 		}
 	}
 	if err != nil || binPath == "" {
+		if customBinaryPath == "" && cliInstallNPMPackage(spec.Binary) != "" && canNPM {
+			status.CanAutoInstall = true
+		}
 		return status
 	}
 	status.Installed = true
@@ -586,6 +599,7 @@ func runParallelCLIProbe(ctx context.Context, runner providerCLIRunner) []HostCL
 
 func fastInitialCLIStatuses(runner providerCLIRunner) []HostCLIStatus {
 	out := make([]HostCLIStatus, len(supportedCLIProviders))
+	canNPM := npmAvailable(runner)
 	for i, spec := range supportedCLIProviders {
 		transport := spec.Transport
 		if transport == "" {
@@ -609,6 +623,9 @@ func fastInitialCLIStatuses(runner providerCLIRunner) []HostCLIStatus {
 		} else if p, err := runner.LookPath(spec.Binary); err == nil && p != "" {
 			st.Installed = true
 			st.BinaryPath = p
+		}
+		if !st.Installed && cliInstallNPMPackage(spec.Binary) != "" && canNPM {
+			st.CanAutoInstall = true
 		}
 		out[i] = st
 	}
@@ -846,6 +863,9 @@ func (s *Store) changeProviderCLI(ctx context.Context, c AIConnectionCommand) (A
 
 	case "cli-auth-cancel":
 		return s.cancelProviderCLIAuth(c)
+
+	case "cli-install":
+		return s.installCLIViaNPM(ctx, c)
 
 	case "cli-connect":
 		if !s.cliSubscriptionsAvailable() {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +42,7 @@ func formatCLIPrompt(prompt providerV2Prompt) (systemPrompt string, conversation
 	return sys, strings.TrimSpace(b.String())
 }
 
-func cliExecArgs(provider, binary, model, sysPrompt string) ([]string, string, error) {
+func cliExecArgs(provider, binary, model, sysPrompt, mcpConfigPath string, mcpArgs []string) ([]string, string, error) {
 	switch provider {
 	case "anthropic":
 		args := []string{
@@ -52,6 +53,9 @@ func cliExecArgs(provider, binary, model, sysPrompt string) ([]string, string, e
 			"--no-session-persistence",
 			"--strict-mcp-config",
 			"--tools", "",
+		}
+		if mcpConfigPath != "" {
+			args = append(args, "--mcp-config", mcpConfigPath, "--allowedTools", "mcp__"+cliMCPServerName+"__*")
 		}
 		if model != "" {
 			args = append(args, "--model", model)
@@ -72,11 +76,17 @@ func cliExecArgs(provider, binary, model, sysPrompt string) ([]string, string, e
 		if model != "" {
 			args = append(args, "-m", model)
 		}
+		if len(mcpArgs) > 0 {
+			args = append(args, mcpArgs...)
+		}
 		args = append(args, "-")
 		return args, binary, nil
 
 	case "google":
 		args := []string{"-o", "stream-json"}
+		if len(mcpArgs) > 0 {
+			args = append(args, mcpArgs...)
+		}
 		if model != "" {
 			args = append(args, "-m", model)
 		}
@@ -94,7 +104,7 @@ func cliExecArgs(provider, binary, model, sysPrompt string) ([]string, string, e
 	}
 }
 
-func parseClaudeStreamLine(line string, fullText *strings.Builder, result *providerTurnResult, cb providerStreamCallbacks) (errMsg string) {
+func parseClaudeStreamLine(line string, fullText *strings.Builder, result *providerTurnResult, cb providerStreamCallbacks, needParaBreak *bool) (errMsg string) {
 	var ev struct {
 		Type    string `json:"type"`
 		IsError bool   `json:"is_error"`
@@ -123,10 +133,23 @@ func parseClaudeStreamLine(line string, fullText *strings.Builder, result *provi
 	}
 	switch ev.Type {
 	case "stream_event":
+		if ev.Event.Type == "message_start" && fullText.Len() > 0 && needParaBreak != nil {
+			*needParaBreak = true
+		}
 		if ev.Event.Type == "content_block_delta" && ev.Event.Delta.Type == "text_delta" && ev.Event.Delta.Text != "" {
-			fullText.WriteString(ev.Event.Delta.Text)
+			delta := ev.Event.Delta.Text
+			if needParaBreak != nil && *needParaBreak {
+				*needParaBreak = false
+				if !strings.HasSuffix(fullText.String(), "\n") && !strings.HasPrefix(delta, "\n") {
+					fullText.WriteString("\n\n")
+					if cb.onTextDelta != nil {
+						cb.onTextDelta("\n\n")
+					}
+				}
+			}
+			fullText.WriteString(delta)
 			if cb.onTextDelta != nil {
-				cb.onTextDelta(ev.Event.Delta.Text)
+				cb.onTextDelta(delta)
 			}
 		}
 	case "assistant":
@@ -294,12 +317,58 @@ func streamProviderCLIV2(ctx context.Context, s *Store, target resolvedAgentProv
 		return providerTurnResult{}, errors.New("CLI subscription account is locked or unavailable")
 	}
 
-	return streamCLIWithCred(ctx, runner, target, cred, prompt, cb)
+	var lease *cliMCPTurnLease
+	if len(prompt.Tools) > 0 && s != nil {
+		bridge, bErr := s.ensureCLIMCPBridge()
+		if bErr == nil && bridge != nil {
+			lease = bridge.registerTurn(ctx, prompt, cb)
+			defer lease.Release()
+		}
+	}
+
+	res, err := streamCLIWithCred(ctx, runner, target, cred, prompt, lease, cb)
+	if lease != nil {
+		calls, approvals, awaiting := lease.Snapshot()
+		res.CLIToolCalls = calls
+		res.CLIApprovals = approvals
+		res.AwaitingApproval = awaiting
+	}
+	return res, err
 }
 
-func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target resolvedAgentProvider, cred cliProviderCredential, prompt providerV2Prompt, cb providerStreamCallbacks) (providerTurnResult, error) {
+func codexMCPConfigArgs(baseURL string) []string {
+	if baseURL == "" {
+		return nil
+	}
+	return []string{
+		"-c", fmt.Sprintf("mcp_servers.%s.url=%q", cliMCPServerName, baseURL),
+		"-c", fmt.Sprintf("mcp_servers.%s.bearer_token_env_var=%q", cliMCPServerName, cliMCPBearerEnvVar),
+		"-c", fmt.Sprintf("mcp_servers.%s.enabled=true", cliMCPServerName),
+	}
+}
+
+func writeCLIMCPTempConfig(filename string, payload any) (dir string, filePath string, err error) {
+	dir, err = os.MkdirTemp("", "fased-cli-mcp-*")
+	if err != nil {
+		return "", "", err
+	}
+	_ = os.Chmod(dir, 0o700)
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	filePath = filepath.Join(dir, filename)
+	if err := os.WriteFile(filePath, encoded, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", err
+	}
+	return dir, filePath, nil
+}
+
+func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target resolvedAgentProvider, cred cliProviderCredential, prompt providerV2Prompt, lease *cliMCPTurnLease, cb providerStreamCallbacks) (providerTurnResult, error) {
 	if cred.Binary == "antigravity" {
-		return streamAntigravityACPV2(ctx, runner, target, cred, prompt, cb)
+		return streamAntigravityACPV2(ctx, runner, target, cred, prompt, lease, cb)
 	}
 
 	lookupTarget := cred.Binary
@@ -320,6 +389,13 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 	}
 
 	sysPrompt, conversation := formatCLIPrompt(prompt)
+	if note := cliMCPSystemPromptNote(lease != nil && len(lease.allowedTools) > 0); note != "" {
+		if sysPrompt != "" {
+			sysPrompt += "\n\n" + note
+		} else {
+			sysPrompt = note
+		}
+	}
 	if target.Provider != "anthropic" && sysPrompt != "" {
 		conversation = "System instructions:\n" + sysPrompt + "\n\n" + conversation
 		sysPrompt = ""
@@ -329,13 +405,65 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 		return providerTurnResult{}, err
 	}
 	extraEnv := cliConfigEnvWithShadow(cred.Provider, cred.Binary, cred.ConfigDir, cred.ShadowHome)
+	var mcpConfigPath string
+	var mcpArgs []string
+	var mcpURL string
+	if lease != nil && lease.bridge != nil && len(lease.allowedTools) > 0 {
+		switch cred.Binary {
+		case "claude":
+			mcpDir, cfgPath, wErr := writeCLIMCPTempConfig("mcp.json", map[string]any{
+				"mcpServers": map[string]any{
+					cliMCPServerName: map[string]any{
+						"type": "http",
+						"url":  lease.TurnURL(),
+						"headers": map[string]string{
+							"Authorization": fmt.Sprintf("Bearer ${%s}", cliMCPBearerEnvVar),
+						},
+					},
+				},
+			})
+			if wErr == nil {
+				defer os.RemoveAll(mcpDir)
+				mcpConfigPath = cfgPath
+				extraEnv = append(extraEnv, cliMCPBearerEnvVar+"="+lease.bridge.Token())
+			}
+		case "codex":
+			mcpURL = lease.bridge.BaseURL()
+			mcpArgs = codexMCPConfigArgs(mcpURL)
+			extraEnv = append(extraEnv, cliMCPBearerEnvVar+"="+lease.bridge.Token())
+		case "gemini":
+			mcpDir, cfgPath, wErr := writeCLIMCPTempConfig("settings.json", map[string]any{
+				"mcpServers": map[string]any{
+					cliMCPServerName: map[string]any{
+						"httpUrl": lease.TurnURL(),
+						"headers": map[string]string{
+							"Authorization": "Bearer " + lease.bridge.Token(),
+						},
+						"trust": true,
+					},
+				},
+			})
+			if wErr == nil {
+				defer os.RemoveAll(mcpDir)
+				mcpArgs = []string{"--allowed-mcp-server-names", cliMCPServerName}
+				extraEnv = append(extraEnv, "GEMINI_CLI_SYSTEM_SETTINGS_PATH="+cfgPath)
+			}
+		}
+	}
+
 	if cred.Binary == "codex" {
+		if lease != nil && lease.bridge != nil {
+			lease.bridge.setDefaultTurn(lease)
+			defer lease.bridge.clearDefaultTurn(lease.id)
+		}
+		codexExtraArgs := append(append([]string(nil), extraArgs...), mcpArgs...)
 		appRes, used, appErr := runCodexAppServerTurn(ctx, runner, codexAppServerTurnRequest{
 			BinPath:     binPath,
 			Cred:        cred,
 			Model:       target.Model,
 			Prompt:      conversation,
-			ExtraArgs:   extraArgs,
+			MCPURL:      mcpURL,
+			ExtraArgs:   codexExtraArgs,
 			ExtraEnv:    extraEnv,
 			OnTextDelta: cb.onTextDelta,
 		})
@@ -360,7 +488,7 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 		}
 	}
 
-	args, _, err := cliExecArgs(cred.Provider, binPath, target.Model, sysPrompt)
+	args, _, err := cliExecArgs(cred.Provider, binPath, target.Model, sysPrompt, mcpConfigPath, mcpArgs)
 	if err != nil {
 		return providerTurnResult{}, err
 	}
@@ -410,6 +538,7 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 	var turnResult providerTurnResult
 	var streamErrMsg string
 	codexSeen := map[string]string{}
+	var claudeParaBreak bool
 
 	if stdout != nil {
 		defer stdout.Close()
@@ -419,7 +548,7 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 			line := scanner.Text()
 			switch cred.Provider {
 			case "anthropic":
-				if msg := parseClaudeStreamLine(line, &fullText, &turnResult, cb); msg != "" {
+				if msg := parseClaudeStreamLine(line, &fullText, &turnResult, cb, &claudeParaBreak); msg != "" {
 					streamErrMsg = msg
 				}
 			case "openai":
@@ -490,7 +619,7 @@ func appendSafeCLIExecArgs(provider string, base, extra []string) []string {
 	return out
 }
 
-func streamAntigravityACPV2(ctx context.Context, runner providerCLIRunner, target resolvedAgentProvider, cred cliProviderCredential, prompt providerV2Prompt, cb providerStreamCallbacks) (providerTurnResult, error) {
+func streamAntigravityACPV2(ctx context.Context, runner providerCLIRunner, target resolvedAgentProvider, cred cliProviderCredential, prompt providerV2Prompt, lease *cliMCPTurnLease, cb providerStreamCallbacks) (providerTurnResult, error) {
 	interactive, ok := runner.(interactiveCLIRunner)
 	if !ok {
 		return providerTurnResult{}, errors.New("Antigravity ACP requires interactive stdio support")
@@ -612,9 +741,20 @@ func streamAntigravityACPV2(ctx context.Context, runner providerCLIRunner, targe
 		return providerTurnResult{}, errors.New("Antigravity ACP initialize error: " + sanitizeDiagValue(initResp.Error.Message, 160))
 	}
 
+	acpMCPServers := []any{}
+	if lease != nil && lease.bridge != nil && len(lease.allowedTools) > 0 {
+		acpMCPServers = append(acpMCPServers, map[string]any{
+			"type": "http",
+			"name": cliMCPServerName,
+			"url":  lease.TurnURL(),
+			"headers": []map[string]string{
+				{"name": "Authorization", "value": "Bearer " + lease.bridge.Token()},
+			},
+		})
+	}
 	sessResp, err := conn.call(execCtx, "session/new", map[string]any{
 		"cwd":        cwd,
-		"mcpServers": []any{},
+		"mcpServers": acpMCPServers,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -654,6 +794,13 @@ func streamAntigravityACPV2(ctx context.Context, runner providerCLIRunner, targe
 	}
 
 	sysPrompt, conversation := formatCLIPrompt(prompt)
+	if note := cliMCPSystemPromptNote(lease != nil && len(lease.allowedTools) > 0); note != "" {
+		if sysPrompt != "" {
+			sysPrompt += "\n\n" + note
+		} else {
+			sysPrompt = note
+		}
+	}
 	combinedPrompt := conversation
 	if sysPrompt != "" {
 		combinedPrompt = "System instructions:\n" + sysPrompt + "\n\n" + conversation

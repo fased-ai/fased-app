@@ -139,6 +139,7 @@ export type HostCLIStatus = {
   authenticated: boolean;
   account?: string;
   supportsDevice: boolean;
+  canAutoInstall?: boolean;
   loginCommand: string;
   installHint: string;
   models?: string[];
@@ -169,6 +170,7 @@ export type Connection = {
   launchArgs?: string;
   accentColor?: string;
   cliVersion?: string;
+  mcpBridgeEnabled?: boolean;
   planUse?: boolean;
   planPaused?: boolean;
   planFailure?: string;
