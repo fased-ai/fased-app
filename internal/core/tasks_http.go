@@ -1446,7 +1446,7 @@ func toolTasksLibraries(ctx context.Context, s *Store, _ string, _ json.RawMessa
 }
 
 type draftTaskV2Args struct {
-	Name           string `json:"name"`
+	Name           string               `json:"name"`
 	GoalDomain     string               `json:"goalDomain"`
 	GoalObjective  string               `json:"goalObjective"`
 	TemplateID     string               `json:"templateId"`

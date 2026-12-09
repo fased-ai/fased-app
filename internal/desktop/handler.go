@@ -1641,6 +1641,13 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/hub/sources":
+		for key := range q {
+			if key != "id" {
+				return false
+			}
+		}
+		return true
 	case r.Method == http.MethodPost && StreamingRoute(r.URL.Path):
 		for key, values := range q {
 			if key != "stream" || (values[0] != "0" && values[0] != "1") {
