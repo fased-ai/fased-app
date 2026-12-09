@@ -157,6 +157,12 @@ type BriefHooks interface {
 	PositionsSummary(ctx context.Context) (string, error)
 }
 
+// TradeControlHooks is optionally implemented by ControllerHooks providers to support /pnl and /close.
+type TradeControlHooks interface {
+	PnLSummary(ctx context.Context) (string, error)
+	ClosePosition(ctx context.Context, symbol, scope string, confirmed bool) (string, error)
+}
+
 // TaskHooks is optionally implemented by ControllerHooks providers to control Universal Tasks.
 type TaskHooks interface {
 	ListTasksSummary(ctx context.Context) (string, error)

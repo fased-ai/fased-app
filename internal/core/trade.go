@@ -97,6 +97,12 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			})
 		},
 		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) {
+			netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
+			if pos.TaskID != "" {
+				if tEng, tErr := s.tasksEngine(); tErr == nil && tEng != nil {
+					_ = tEng.Store().RecordTaskRunPnL(ctx, pos.TaskID, int64(math.Round(netPnL*1_000_000)), fmt.Sprintf("%s %s %s closed @ %.4f ($%.2f)", pos.Venue, pos.Symbol, strings.ToUpper(pos.Side), exitPrice, netPnL))
+				}
+			}
 			ds, dErr := s.deskService()
 			if dErr != nil || ds == nil {
 				return
@@ -109,7 +115,6 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			if pos.StopPrice > 0 && pos.EntryPrice > 0 && qty > 0 {
 				riskUSD = math.Max(1.0, math.Abs(pos.EntryPrice-pos.StopPrice)*qty)
 			}
-			netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
 			pnlR := 0.0
 			if riskUSD > 0 {
 				pnlR = netPnL / riskUSD

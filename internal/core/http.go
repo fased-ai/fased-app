@@ -202,6 +202,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			cloudWakeupHook(h, w, r)
 			return
 		}
+	case "/api/v1/webhooks/tradingview":
+		h.handleTradingViewWebhook(w, r)
+		return
 	case "/api/v1/auth/remote-setup":
 		h.remotePackageSetupAPI(w, r)
 		return

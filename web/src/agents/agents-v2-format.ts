@@ -62,6 +62,7 @@ const toolLabels: Record<string, string> = {
   draft_task: "Draft task",
   draft_swap: "Swap draft",
   draft_strategy: "Strategy draft",
+  workflow_trade_order: "Workflow order",
 };
 
 export function formatToolLabel(toolName: string): string {
@@ -404,6 +405,35 @@ export function formatApprovalFields(
     return payloadJson ? [{ label: "Payload", value: payloadJson }] : [];
   }
   if (!obj) return [];
+
+  if (toolName === "workflow_trade_order") {
+    const fields: ApprovalField[] = [];
+    if (obj.taskName || obj.taskId) {
+      fields.push({
+        label: "Task",
+        value: String(obj.taskName || obj.taskId),
+      });
+    }
+    if (obj.venue) fields.push({ label: "Venue", value: String(obj.venue) });
+    if (obj.symbol) fields.push({ label: "Symbol", value: String(obj.symbol) });
+    if (obj.strategy)
+      fields.push({ label: "Strategy", value: String(obj.strategy) });
+    if (obj.side)
+      fields.push({ label: "Side", value: String(obj.side).toUpperCase() });
+    if (typeof obj.quantity === "number" && obj.quantity > 0)
+      fields.push({ label: "Quantity", value: String(obj.quantity) });
+    if (typeof obj.entryPrice === "number" && obj.entryPrice > 0)
+      fields.push({
+        label: "Entry price",
+        value: formatUSDCompact(obj.entryPrice),
+      });
+    if (typeof obj.notionalUsd === "number" && obj.notionalUsd > 0)
+      fields.push({
+        label: "Notional USD",
+        value: formatUSDCompact(obj.notionalUsd),
+      });
+    return fields;
+  }
 
   if (toolName === "draft_swap") {
     const from = String(obj.fromToken ?? "");

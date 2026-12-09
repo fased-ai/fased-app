@@ -42,6 +42,7 @@ type WorkflowEdge struct {
 	ID         string            `json:"id"`
 	Source     string            `json:"source"`
 	Target     string            `json:"target"`
+	SourcePort string            `json:"sourcePort,omitempty"` // "" | out | true | false
 	Condition  EdgeCondition     `json:"condition"`
 	Label      string            `json:"label,omitempty"`
 	PayloadMap map[string]string `json:"payloadMap,omitempty"`
@@ -158,8 +159,18 @@ func ValidateWorkflowGraph(g *WorkflowGraph) error {
 		if e.Source == e.Target {
 			return fmt.Errorf("workflow edge %q cannot self-loop on %q", e.ID, e.Source)
 		}
+		e.SourcePort = strings.TrimSpace(strings.ToLower(e.SourcePort))
+		switch e.SourcePort {
+		case "", "out", "true", "false":
+		default:
+			return fmt.Errorf("invalid workflow edge sourcePort %q", e.SourcePort)
+		}
 		if e.Condition == "" {
-			e.Condition = EdgeOnSuccess
+			if e.SourcePort == "false" {
+				e.Condition = EdgeOnFalse
+			} else {
+				e.Condition = EdgeOnSuccess
+			}
 		}
 		if !ValidEdgeCondition(e.Condition) {
 			return fmt.Errorf("invalid workflow edge condition %q", e.Condition)

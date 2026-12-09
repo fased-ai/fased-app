@@ -420,6 +420,24 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 			writeError(w, 405, "method not allowed")
 		}
 
+	case rel == "/approvals":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		limit := 50
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
+				limit = n
+			}
+		}
+		items, err := h.store.ListPendingApprovals(r.Context(), limit)
+		if err != nil {
+			writeError(w, 500, "approvals unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"approvals": items, "count": len(items)})
+
 	case strings.HasPrefix(rel, "/approvals/"):
 		approvalID := strings.TrimPrefix(rel, "/approvals/")
 		if approvalID == "" || strings.Contains(approvalID, "/") {

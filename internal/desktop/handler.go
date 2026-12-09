@@ -578,7 +578,7 @@ func allowedAgentsV2(method, route string) bool {
 	}
 	rel := strings.TrimPrefix(route, "/api/v1/agents/v2/")
 	switch rel {
-	case "tools", "usage", "task-threads":
+	case "tools", "usage", "task-threads", "approvals":
 		return method == http.MethodGet
 	case "profiles":
 		return method == http.MethodGet || method == http.MethodPost
@@ -728,7 +728,7 @@ func allowed(method, route string) bool {
 	}
 	if strings.HasPrefix(route, "/api/v1/tasks/") {
 		rel := strings.TrimPrefix(route, "/api/v1/tasks/")
-		if rel == "libraries" || rel == "edges" || rel == "stream" {
+		if rel == "libraries" || rel == "edges" || rel == "stream" || rel == "pulses" {
 			return method == http.MethodGet
 		}
 		if rel == "from-template" || rel == "swarm" || rel == "kill-all" {
@@ -1065,9 +1065,9 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/automation/state":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/automation/triggers", "/api/v1/automation/webhook", "/api/v1/automation/telegram":
+	case "/api/v1/automation/triggers", "/api/v1/automation/webhook", "/api/v1/automation/inbound-webhook", "/api/v1/automation/telegram":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/automation/evaluate", "/api/v1/automation/notifications/read", "/api/v1/automation/webhook/test", "/api/v1/automation/telegram/test", "/api/v1/automation/telegram/simulate":
+	case "/api/v1/automation/evaluate", "/api/v1/automation/notifications/read", "/api/v1/automation/webhook/test", "/api/v1/automation/inbound-webhook/rotate", "/api/v1/automation/telegram/test", "/api/v1/automation/telegram/simulate":
 		return method == http.MethodPost
 	case "/api/v1/automation/notifications":
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
@@ -1247,6 +1247,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/v2/usage":
 		for key := range q {
 			if key != "profileId" && key != "days" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/v2/approvals":
+		for key := range q {
+			if key != "status" && key != "limit" {
 				return false
 			}
 		}
@@ -1530,6 +1537,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks":
 		for key := range q {
 			if key != "goal" && key != "status" && key != "q" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/pulses":
+		for key := range q {
+			if key != "goal" && key != "limit" {
 				return false
 			}
 		}

@@ -133,16 +133,44 @@ func resolveAgentV2Provider(ctx context.Context, s *Store, explicitRef, threadRe
 		}, nil
 	}
 
-	// Priority 1: explicit connectionRef from request.
-	if ref := strings.TrimSpace(explicitRef); ref != "" {
-		if !validConnectionRef(ref) {
+	// Priority 1: explicit connectionRef (or provider brand name e.g. "xai", "openai") from request.
+	if ref := strings.TrimSpace(explicitRef); ref != "" && !strings.EqualFold(ref, "auto") {
+		if validConnectionRef(ref) {
+			v, err := s.AIConnection(ref)
+			if err == nil && v.Ref == ref {
+				if v.Locked || v.Disabled || v.PlanPaused {
+					return resolvedAgentProvider{}, errors.New("selected AI provider is locked or unavailable; unlock or reconnect it in Providers")
+				}
+				return buildResolved(v)
+			}
+		} else if strings.ContainsAny(ref, ":/\\ \t\n.") || len(ref) > 32 {
 			return resolvedAgentProvider{}, errors.New("invalid AI connection reference")
 		}
-		v, err := s.AIConnection(ref)
-		if err != nil || v.Ref != ref || v.Locked || v.Disabled || v.PlanPaused {
-			return resolvedAgentProvider{}, errors.New("selected AI provider is locked or unavailable; unlock or reconnect it in Providers")
+		// Brand name fallback (e.g. "xai", "openai") when ref is not an explicit saved connection ID.
+		if all, aErr := s.AIConnection(); aErr == nil {
+			for _, c := range all.Connections {
+				if strings.EqualFold(c.Provider, ref) && !c.Locked && !c.Disabled && !c.PlanPaused {
+					return buildResolved(c)
+				}
+			}
 		}
-		return buildResolved(v)
+		if s.providerFixture && s.agentV2TransportOverride == nil && !strings.Contains(ref, ":") {
+			model := strings.TrimSpace(explicitModel)
+			if model == "" {
+				model = strings.TrimSpace(threadModel)
+			}
+			if model == "" {
+				model = "fixture-v2"
+			}
+			return resolvedAgentProvider{
+				Provider:   strings.ToLower(ref),
+				Name:       "Fixture",
+				AuthMethod: "fixture",
+				Model:      model,
+				Fixture:    true,
+			}, nil
+		}
+		return resolvedAgentProvider{}, errors.New("selected AI provider is locked or unavailable; unlock or reconnect it in Providers")
 	}
 
 	// Priority 2: thread or profile affinity if still unlocked and active.
@@ -1427,7 +1455,9 @@ func runFixtureProviderV2(_ context.Context, prompt providerV2Prompt, cb provide
 	}
 
 	reply := "Fixture response ready. Ask about wallets, status, or propose a draft swap."
-	if strings.Contains(lastUser, "render visual") || strings.Contains(lastUser, "visual report") {
+	if strings.Contains(strings.ToLower(prompt.Instructions), "autonomous desk governor") {
+		reply = "APPROVE: Fixture risk governor verified context and constraints."
+	} else if strings.Contains(lastUser, "render visual") || strings.Contains(lastUser, "visual report") {
 		reply = "Visual snapshot ready:\n\n```fased-visual\n{\"type\":\"metrics\",\"title\":\"Portfolio Snapshot\",\"items\":[{\"label\":\"SOL\",\"value\":\"$184.20\",\"delta\":\"+4.2%\",\"tone\":\"positive\"},{\"label\":\"USDC\",\"value\":\"$1,250.00\"}]}\n```\n\n```fased-html\n<section><h4>Fee Breakdown</h4><p>Priority fee: <strong>0.0002 SOL</strong></p><script>window.__fasedXss=1</script><a href=\"javascript:alert(1)\">blocked</a></section>\n```"
 	}
 	for _, chunk := range splitFixtureChunks(reply, 18) {

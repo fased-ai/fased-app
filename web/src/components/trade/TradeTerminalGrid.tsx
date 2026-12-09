@@ -114,6 +114,8 @@ export function TradeTerminalGrid({
   bots,
   solanaTriggers,
   tradingTasks = [],
+  tasksPulseNonce = 0,
+  pendingApprovalCount = 0,
   solanaBalance,
   solanaPnL = null,
   allSolanaWallets = [],
@@ -267,6 +269,8 @@ export function TradeTerminalGrid({
   bots: TradeBot[];
   solanaTriggers: SolanaTrigger[];
   tradingTasks?: UniversalTask[];
+  tasksPulseNonce?: number;
+  pendingApprovalCount?: number;
   solanaBalance: WalletBalanceResult | null;
   solanaPnL?: WalletSolanaPnLResponse | null;
   allSolanaWallets?: WalletPublic[];
@@ -1251,6 +1255,8 @@ export function TradeTerminalGrid({
           drawingsLocked={drawingsLocked}
           drawingsHidden={drawingsHidden}
           tradingTasks={tradingTasks}
+          tasksPulseNonce={tasksPulseNonce}
+          pendingApprovalCount={pendingApprovalCount}
           wsStore={wsStore}
           layout={config.layout}
           layoutPreset={layoutPreset}

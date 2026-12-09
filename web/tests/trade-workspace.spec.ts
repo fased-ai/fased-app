@@ -470,6 +470,10 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(rightIntel.getByTestId("intel-view-hl")).toBeVisible();
   await rightIntel.getByTestId("intel-subtab-macro").click();
   await expect(rightIntel).toContainText("CPIAUCSL");
+  await page.getByTestId("right-dock-tab-alerts").click();
+  await expect(page.getByTestId("right-panel-alerts")).toBeVisible();
+  await expect(page.getByTestId("right-pending-approvals")).toBeVisible();
+  await expect(page.getByTestId("right-task-pulses-list")).toBeVisible();
   await page.getByTestId("right-dock-tab-trade").click();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-chart").click();

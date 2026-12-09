@@ -166,7 +166,10 @@ function resolveInitialGraph(task: UniversalTask): WorkflowGraph {
         ...n,
         config: n.config ? { ...n.config } : undefined,
       })),
-      edges: task.workflowGraph.edges.map((e) => ({ ...e })),
+      edges: task.workflowGraph.edges.map((e) => ({
+        ...e,
+        payloadMap: e.payloadMap ? { ...e.payloadMap } : undefined,
+      })),
       viewport: {
         x: task.workflowGraph.viewport?.x ?? 0,
         y: task.workflowGraph.viewport?.y ?? 0,
@@ -584,14 +587,18 @@ export function VisualFlowCanvas({
     setSelectedNodeId("");
   }
 
-  function updateSelectedEdgeCondition(condition: EdgeCondition) {
+  function updateSelectedEdge(patch: Partial<WorkflowEdge>) {
     if (!selectedEdge) return;
     mutateGraph((prev) => ({
       ...prev,
       edges: prev.edges.map((e) =>
-        e.id === selectedEdge.id ? { ...e, condition } : e,
+        e.id === selectedEdge.id ? { ...e, ...patch } : e,
       ),
     }));
+  }
+
+  function updateSelectedEdgeCondition(condition: EdgeCondition) {
+    updateSelectedEdge({ condition });
   }
 
   function removeSelectedEdge() {
@@ -812,7 +819,15 @@ export function VisualFlowCanvas({
                   setSelectedNodeId("");
                 }}
               >
+                {edge.sourcePort === "true"
+                  ? `${t("True")} · `
+                  : edge.sourcePort === "false"
+                    ? `${t("False")} · `
+                    : ""}
                 {t(taskEdgeConditionLabel(edge.condition))}
+                {edge.payloadMap && Object.keys(edge.payloadMap).length > 0
+                  ? ` (${Object.keys(edge.payloadMap).length})`
+                  : ""}
               </button>
             );
           })}
@@ -960,19 +975,54 @@ export function VisualFlowCanvas({
                 </label>
               )}
 
-            {selectedNode.kind === "condition" &&
-              selectedNode.subtype === "fasedscript" && (
+            {selectedNode.kind === "trigger" &&
+              selectedNode.subtype === "webhook" && (
                 <label className="tsk-insp-field">
-                  <span>{t("Script ID")}</span>
+                  <span>{t("Event filter")}</span>
                   <input
                     type="text"
-                    placeholder="ema-rsi-trend"
-                    value={String(selectedNode.config?.scriptId ?? "")}
+                    placeholder="webhook.tradingview"
+                    value={String(
+                      selectedNode.config?.eventFilter ?? "webhook.tradingview",
+                    )}
                     onChange={(e) =>
-                      updateSelectedNodeConfig("scriptId", e.target.value)
+                      updateSelectedNodeConfig("eventFilter", e.target.value)
                     }
                   />
                 </label>
+              )}
+
+            {selectedNode.kind === "condition" &&
+              selectedNode.subtype === "fasedscript" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Script ID")}</span>
+                    <input
+                      type="text"
+                      placeholder="ema-rsi-trend"
+                      value={String(selectedNode.config?.scriptId ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("scriptId", e.target.value)
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Eval mode")}</span>
+                    <select
+                      value={String(
+                        selectedNode.config?.evalMode ?? "bar_close",
+                      )}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("evalMode", e.target.value)
+                      }
+                    >
+                      <option value="bar_close">
+                        {t("Bar close (non-repainting)")}
+                      </option>
+                      <option value="live_tick">{t("Live tick")}</option>
+                    </select>
+                  </label>
+                </>
               )}
 
             {selectedNode.kind === "condition" &&
@@ -1071,11 +1121,21 @@ export function VisualFlowCanvas({
                 </label>
                 <label className="tsk-insp-field">
                   <span>{t("Prompt")}</span>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={3}
                     value={String(selectedNode.config?.prompt ?? "")}
                     onChange={(e) =>
                       updateSelectedNodeConfig("prompt", e.target.value)
+                    }
+                  />
+                </label>
+                <label className="tsk-insp-field">
+                  <span>{t("Fail closed")}</span>
+                  <input
+                    type="checkbox"
+                    checked={selectedNode.config?.failClosed !== false}
+                    onChange={(e) =>
+                      updateSelectedNodeConfig("failClosed", e.target.checked)
                     }
                   />
                 </label>
@@ -1316,11 +1376,97 @@ export function VisualFlowCanvas({
               >
                 <option value="on_signal">{t("When signal fires")}</option>
                 <option value="on_success">{t("On success")}</option>
+                <option value="on_false">{t("On false (else)")}</option>
                 <option value="on_threshold">{t("On threshold")}</option>
                 <option value="on_failure">{t("On failure")}</option>
                 <option value="always">{t("Always")}</option>
               </select>
             </label>
+            <label className="tsk-insp-field">
+              <span>{t("Branch / Port")}</span>
+              <select
+                value={selectedEdge.sourcePort ?? ""}
+                onChange={(e) =>
+                  updateSelectedEdge({
+                    sourcePort: (e.target.value || undefined) as
+                      "out" | "true" | "false" | undefined,
+                  })
+                }
+              >
+                <option value="">{t("Auto")}</option>
+                <option value="true">{t("True")}</option>
+                <option value="false">{t("False")}</option>
+              </select>
+            </label>
+            <div className="tsk-insp-field">
+              <span>{t("Payload map")}</span>
+              <div className="tsk-payload-map-list">
+                {Object.entries(selectedEdge.payloadMap ?? {}).map(
+                  ([k, expr], idx) => (
+                    <div key={`${k}-${idx}`} className="tsk-payload-map-row">
+                      <input
+                        type="text"
+                        aria-label={t("Field key")}
+                        placeholder="key"
+                        value={k}
+                        onChange={(e) => {
+                          const next = { ...(selectedEdge.payloadMap ?? {}) };
+                          const val = next[k] ?? "";
+                          delete next[k];
+                          const nextKey = e.target.value.trim();
+                          if (nextKey) next[nextKey] = val;
+                          updateSelectedEdge({
+                            payloadMap:
+                              Object.keys(next).length > 0 ? next : undefined,
+                          });
+                        }}
+                      />
+                      <input
+                        type="text"
+                        aria-label={t("JSONPath")}
+                        placeholder="$.signalSide"
+                        value={expr}
+                        onChange={(e) => {
+                          const next = {
+                            ...(selectedEdge.payloadMap ?? {}),
+                            [k]: e.target.value,
+                          };
+                          updateSelectedEdge({ payloadMap: next });
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-label={t("Remove")}
+                        onClick={() => {
+                          const next = { ...(selectedEdge.payloadMap ?? {}) };
+                          delete next[k];
+                          updateSelectedEdge({
+                            payloadMap:
+                              Object.keys(next).length > 0 ? next : undefined,
+                          });
+                        }}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ),
+                )}
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  onClick={() => {
+                    const cur = selectedEdge.payloadMap ?? {};
+                    const key = `field_${Object.keys(cur).length + 1}`;
+                    updateSelectedEdge({
+                      payloadMap: { ...cur, [key]: "$.summary" },
+                    });
+                  }}
+                >
+                  {t("Add")}
+                </button>
+              </div>
+            </div>
           </div>
           <div className="tsk-canvas-insp-actions">
             <button

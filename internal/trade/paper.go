@@ -87,6 +87,7 @@ type paperCloseEvent struct {
 
 type paperFillSpec struct {
 	PlanID            string
+	TaskID            string
 	Venue             string
 	Symbol            string
 	Side              string
@@ -279,6 +280,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		uPnL := calcUnrealizedPnL(spec.Side, execQty, execPrice, spec.RefPrice)
 		newPos := PaperPosition{
 			ID:                   posID,
+			TaskID:               spec.TaskID,
 			Venue:                spec.Venue,
 			Symbol:               spec.Symbol,
 			Side:                 spec.Side,
@@ -330,6 +332,9 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			existing.MaintenanceMarginUSD = roundUSD((totalQty * avgEntry) * maintenanceMarginRate(effLev))
 			existing.UnrealizedPnLUSD = calcUnrealizedPnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
 			existing.FeesUSD = roundUSD6(existing.FeesUSD + fee)
+			if existing.TaskID == "" && spec.TaskID != "" {
+				existing.TaskID = spec.TaskID
+			}
 			if spec.StopPrice > 0 {
 				existing.StopPrice = spec.StopPrice
 			}
@@ -420,6 +425,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 					mm := roundUSD((remOpenQty * execPrice) * maintenanceMarginRate(lev))
 					newPos := PaperPosition{
 						ID:                   newPosID,
+						TaskID:               spec.TaskID,
 						Venue:                spec.Venue,
 						Symbol:               spec.Symbol,
 						Side:                 spec.Side,
@@ -1224,6 +1230,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 	applyAndTrack := func(side string, qty, px float64, isMaker, reduceOnly bool, attachStop, attachTarget float64, note string) (paperFillResult, error) {
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
 			PlanID:      plan.ID,
+			TaskID:      plan.BotID,
 			Venue:       plan.Venue,
 			Symbol:      plan.Symbol,
 			Side:        side,
@@ -1430,6 +1437,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 	fillPaper := func(side string, qty, px float64, isMaker, reduceOnly bool, stopPx, targetPx float64, note string) (paperFillResult, bool) {
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
 			PlanID:      p.ID,
+			TaskID:      p.BotID,
 			Venue:       p.Venue,
 			Symbol:      p.Symbol,
 			Side:        side,

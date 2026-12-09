@@ -106,12 +106,14 @@ func ExecuteCommand(ctx context.Context, hooks ControllerHooks, allowed []int64,
 			Authorized: true,
 			Command:    cmd,
 			Text: strings.Join([]string{
-				"Fased Telegram Controller (read-only / paper mode):",
+				"Fased Telegram Controller:",
 				"/status - Automation & workspace summary",
-				"/brief - Trading desk & automation brief",
-				"/positions - Open paper/shadow desk positions",
+				"/brief - Trading & automation brief",
+				"/positions - Open paper & live Hyperliquid positions",
+				"/pnl - Paper & live PnL + task daily risk",
+				"/close <symbol|all> [paper|live] [CONFIRM] - Close open position(s)",
 				"/alerts [n] - Recent alerts",
-				"/approvals - Pending Agent & Desk approvals",
+				"/approvals - Pending Agent & Workflow approvals",
 				"/approve <id> [note] - Approve pending non-secret action",
 				"/reject <id> [note] - Reject pending action",
 				"/pause [reason] - Pause event triggers",
@@ -274,6 +276,44 @@ func ExecuteCommand(ctx context.Context, hooks ControllerHooks, allowed []int64,
 		text, err := bh.PositionsSummary(ctx)
 		if err != nil {
 			return CommandReply{Authorized: true, Command: cmd, Text: "Positions error: " + err.Error()}
+		}
+		return CommandReply{Authorized: true, Command: cmd, Text: text}
+
+	case "pnl":
+		th, ok := hooks.(TradeControlHooks)
+		if !ok {
+			return CommandReply{Authorized: true, Command: cmd, Text: "PnL summary unavailable."}
+		}
+		text, err := th.PnLSummary(ctx)
+		if err != nil {
+			return CommandReply{Authorized: true, Command: cmd, Text: "PnL error: " + err.Error()}
+		}
+		return CommandReply{Authorized: true, Command: cmd, Text: text}
+
+	case "close":
+		th, ok := hooks.(TradeControlHooks)
+		if !ok {
+			return CommandReply{Authorized: true, Command: cmd, Text: "Position close unavailable."}
+		}
+		fields := strings.Fields(args)
+		if len(fields) == 0 {
+			return CommandReply{Authorized: true, Command: cmd, Text: "Usage: /close <symbol|all> [paper|live] [CONFIRM]"}
+		}
+		symbol := strings.TrimSpace(fields[0])
+		scope := "paper"
+		confirmed := false
+		for _, tok := range fields[1:] {
+			lower := strings.ToLower(strings.TrimSpace(tok))
+			switch {
+			case lower == "paper" || lower == "live":
+				scope = lower
+			case tok == "CONFIRM":
+				confirmed = true
+			}
+		}
+		text, err := th.ClosePosition(ctx, symbol, scope, confirmed)
+		if err != nil {
+			return CommandReply{Authorized: true, Command: cmd, Text: "Close refused: " + err.Error()}
 		}
 		return CommandReply{Authorized: true, Command: cmd, Text: text}
 

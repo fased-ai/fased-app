@@ -60,6 +60,12 @@ func (s *Store) loadedTasksEngine() *tasks.Engine {
 	return eng
 }
 
+func (s *Store) currentTasksEngine() *tasks.Engine {
+	tasksEngineMu.Lock()
+	defer tasksEngineMu.Unlock()
+	return tasksEngines[s]
+}
+
 func (s *Store) tasksEngine() (*tasks.Engine, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")
@@ -92,6 +98,46 @@ func (s *Store) tasksEngine() (*tasks.Engine, error) {
 		NotifyHook:   s.dispatchTaskNotifications,
 		ReflectHook: func(rCtx context.Context, task tasks.Task, _ tasks.TaskRun) {
 			_, _ = s.EvaluateTaskReflection(rCtx, task.ID)
+		},
+		RiskChecker: func(rCtx context.Context, task tasks.Task) (bool, string) {
+			if task.GoalDomain != tasks.GoalTrading || (task.Constraints.DailyLossCapUSD <= 0 && task.ReflectionPolicy.MaxDrawdownPct <= 0) {
+				return false, ""
+			}
+			ts, err := s.tradeService()
+			if err != nil || ts == nil {
+				return false, ""
+			}
+			snap, err := ts.GetSnapshot(rCtx)
+			if err != nil {
+				return false, ""
+			}
+			var openDrawdownUSD float64
+			for _, pos := range snap.PaperPositions {
+				if pos.Status == "open" && pos.TaskID == task.ID && pos.UnrealizedPnLUSD < 0 {
+					openDrawdownUSD += -pos.UnrealizedPnLUSD
+				}
+			}
+			if task.Constraints.DailyLossCapUSD > 0 {
+				nowUTC := s.now().UTC()
+				dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
+				realizedLossUSD := float64(0)
+				if curEng := s.currentTasksEngine(); curEng != nil {
+					if m, mErr := curEng.Store().DailyLossMicroUSD(rCtx, task.ID, dayStart); mErr == nil {
+						realizedLossUSD = float64(m) / 1e6
+					}
+				}
+				if realizedLossUSD+openDrawdownUSD >= task.Constraints.DailyLossCapUSD {
+					return true, fmt.Sprintf("realized+unrealized loss $%.2f reached daily cap $%.2f", realizedLossUSD+openDrawdownUSD, task.Constraints.DailyLossCapUSD)
+				}
+			}
+			if task.ReflectionPolicy.MaxDrawdownPct > 0 && snap.PaperAccount != nil && snap.PaperAccount.InitialCapitalUSD > 0 {
+				ddUSD := math.Max(0, openDrawdownUSD)
+				ddPct := (ddUSD / snap.PaperAccount.InitialCapitalUSD) * 100
+				if ddPct >= task.ReflectionPolicy.MaxDrawdownPct {
+					return true, fmt.Sprintf("open drawdown %.2f%% reached limit %.2f%%", ddPct, task.ReflectionPolicy.MaxDrawdownPct)
+				}
+			}
+			return false, ""
 		},
 	})
 	if err != nil {
@@ -958,6 +1004,20 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		default:
 			writeError(w, 405, "method not allowed")
 		}
+
+	case rel == "pulses":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		pulses, err := eng.Store().ListRecentPulses(ctx, strings.TrimSpace(q.Get("goal")), limit)
+		if err != nil {
+			writeError(w, 500, "failed to load task pulses")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"pulses": pulses})
 
 	case rel == "libraries":
 		if r.Method != http.MethodGet {

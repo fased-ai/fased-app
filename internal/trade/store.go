@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS paper_account(
 
 CREATE TABLE IF NOT EXISTS paper_positions(
 	id TEXT PRIMARY KEY,
+	task_id TEXT NOT NULL DEFAULT '',
 	venue TEXT NOT NULL,
 	symbol TEXT NOT NULL,
 	side TEXT NOT NULL,
@@ -177,6 +178,7 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
+	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN task_id TEXT NOT NULL DEFAULT ''`)
 	if err := os.Chmod(dbPath, 0o600); err != nil && !os.IsNotExist(err) {
 		_ = db.Close()
 		return nil, err
@@ -463,11 +465,12 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO paper_positions (
-			id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+			id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 			isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			task_id = CASE WHEN excluded.task_id <> '' THEN excluded.task_id ELSE paper_positions.task_id END,
 			side = excluded.side,
 			status = excluded.status,
 			margin_mode = excluded.margin_mode,
@@ -486,7 +489,7 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 			target_price = excluded.target_price,
 			closed_at = excluded.closed_at,
 			updated_at = excluded.updated_at`,
-		pos.ID, pos.Venue, pos.Symbol, pos.Side, pos.Status, pos.MarginMode, int64(pos.Leverage),
+		pos.ID, pos.TaskID, pos.Venue, pos.Symbol, pos.Side, pos.Status, pos.MarginMode, int64(pos.Leverage),
 		pos.Quantity, pos.EntryPrice, pos.MarkPrice, pos.IsolatedMarginUSD, pos.MaintenanceMarginUSD,
 		pos.LiquidationPrice, pos.UnrealizedPnLUSD, pos.RealizedPnLUSD, pos.FeesUSD, pos.FundingUSD,
 		pos.StopPrice, pos.TargetPrice, pos.OpenedAt, pos.ClosedAt, pos.UpdatedAt,
@@ -498,7 +501,7 @@ func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, 
 	var pos PaperPosition
 	var levInt int64
 	err := scanner.Scan(
-		&pos.ID, &pos.Venue, &pos.Symbol, &pos.Side, &pos.Status, &pos.MarginMode, &levInt,
+		&pos.ID, &pos.TaskID, &pos.Venue, &pos.Symbol, &pos.Side, &pos.Status, &pos.MarginMode, &levInt,
 		&pos.Quantity, &pos.EntryPrice, &pos.MarkPrice, &pos.IsolatedMarginUSD, &pos.MaintenanceMarginUSD,
 		&pos.LiquidationPrice, &pos.UnrealizedPnLUSD, &pos.RealizedPnLUSD, &pos.FeesUSD, &pos.FundingUSD,
 		&pos.StopPrice, &pos.TargetPrice, &pos.OpenedAt, &pos.ClosedAt, &pos.UpdatedAt,
@@ -520,7 +523,7 @@ func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition,
 		return PaperPosition{}, false, errors.New("trade store closed")
 	}
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+		SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 		       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
 		FROM paper_positions WHERE id = ?`, strings.TrimSpace(id),
@@ -542,7 +545,7 @@ func (s *store) getOpenPaperPositionByKey(ctx context.Context, venue, symbol str
 		return PaperPosition{}, false, errors.New("trade store closed")
 	}
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+		SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 		       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
 		FROM paper_positions
@@ -576,7 +579,7 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 	cleanStatus := strings.TrimSpace(status)
 	if cleanStatus != "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+			SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
 			FROM paper_positions WHERE status = ? ORDER BY updated_at DESC, id ASC LIMIT ?`,
@@ -584,7 +587,7 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 		)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
+			SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
 			FROM paper_positions ORDER BY (CASE WHEN status = 'open' THEN 0 ELSE 1 END), updated_at DESC, id ASC LIMIT ?`,

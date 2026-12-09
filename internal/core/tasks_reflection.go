@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,20 +77,122 @@ func (s *Store) dispatchTaskNotifications(ctx context.Context, task tasks.Task, 
 	})
 }
 
+type wfNodeState struct {
+	executed   bool
+	unreached  bool
+	failed     bool
+	condPassed bool
+	sigEmitted bool
+	thrHit     bool
+	outJSON    string
+}
+
+func matchesWorkflowEdge(e tasks.WorkflowEdge, srcNode, dstNode tasks.WorkflowNode, st wfNodeState) bool {
+	if st.unreached {
+		return false
+	}
+	isGate := srcNode.Kind == tasks.NodeKindCondition || srcNode.Kind == tasks.NodeKindAIGovernor
+	port := strings.ToLower(strings.TrimSpace(e.SourcePort))
+	if e.Condition == tasks.EdgeOnFalse || port == "false" {
+		return st.executed && !st.failed && !st.condPassed
+	}
+	if port == "true" {
+		return st.executed && !st.failed && st.condPassed
+	}
+	switch e.Condition {
+	case tasks.EdgeAlways:
+		if isGate && dstNode.Kind == tasks.NodeKindAction && !st.condPassed {
+			return false
+		}
+		return st.executed || st.failed
+	case tasks.EdgeOnFailure:
+		return st.failed
+	case tasks.EdgeOnSignal:
+		return st.executed && !st.failed && st.condPassed && st.sigEmitted
+	case tasks.EdgeOnThreshold:
+		return st.executed && !st.failed && st.condPassed && st.thrHit
+	case tasks.EdgeOnSuccess, "":
+		return st.executed && !st.failed && (!isGate || st.condPassed)
+	default:
+		return false
+	}
+}
+
+func cloneNodeConfig(cfg map[string]any) map[string]any {
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeWebhookEventIntoContext(graphContext map[string]any, rawEventJSON string) {
+	if strings.TrimSpace(rawEventJSON) == "" {
+		return
+	}
+	var evMap map[string]any
+	if json.Unmarshal([]byte(rawEventJSON), &evMap) != nil || len(evMap) == 0 {
+		return
+	}
+	graphContext["webhook"] = evMap
+	for _, k := range []string{"symbol", "venue", "side", "signalSide", "interval", "notionalUsd", "qty", "amountUsd"} {
+		if v, ok := evMap[k]; ok && v != nil {
+			if s, okStr := v.(string); !okStr || strings.TrimSpace(s) != "" {
+				graphContext[k] = v
+			}
+		}
+	}
+	if px, ok := evMap["price"].(float64); ok && px > 0 {
+		graphContext["lastPrice"] = px
+	} else if px, ok := evMap["lastPrice"].(float64); ok && px > 0 {
+		graphContext["lastPrice"] = px
+	}
+	if msg, ok := evMap["message"].(string); ok && strings.TrimSpace(msg) != "" {
+		graphContext["webhookMessage"] = strings.TrimSpace(msg)
+	}
+}
+
 // executeTaskWorkflowGraph runs a task's visual n8n-style WorkflowGraph in deterministic topological order
-// and emits structured nodeTraces inside ResultJSON alongside the aggregated RunOutput.
+// with real per-edge condition/branch routing, PayloadMap projection, fail-closed AI governor gating,
+// bar-close FasedScript dedupe, and live node pulses.
 func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
 	ordered, err := tasks.TopologicalOrder(task.WorkflowGraph)
 	if err != nil {
 		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
 	}
+	eng, _ := s.tasksEngine()
+	nodeByID := make(map[string]tasks.WorkflowNode, len(ordered))
+	inEdges := make(map[string][]tasks.WorkflowEdge, len(ordered))
+	for _, n := range ordered {
+		nodeByID[n.ID] = n
+	}
+	if task.WorkflowGraph != nil {
+		for _, e := range task.WorkflowGraph.Edges {
+			inEdges[e.Target] = append(inEdges[e.Target], e)
+		}
+	}
+
 	traces := make([]tasks.NodeTrace, 0, len(ordered))
+	nodeStates := make(map[string]wfNodeState, len(ordered))
 	var finalOut tasks.RunOutput
 	finalOut.Status = "completed"
 	var summaries []string
 	graphContext := map[string]any{
 		"trigger": input.TriggerSource,
 		"topic":   input.EventTopic,
+	}
+	mergeWebhookEventIntoContext(graphContext, input.EventPayloadJSON)
+
+	publishPulse := func(tr tasks.NodeTrace) {
+		if eng != nil {
+			trCopy := tr
+			eng.PublishEvent(tasks.TaskEvent{
+				Event:     "task.node.completed",
+				TaskID:    task.ID,
+				NodeTrace: &trCopy,
+				Reason:    input.RunID,
+			})
+		}
 	}
 
 	for _, node := range ordered {
@@ -101,9 +204,57 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 			Label:   node.Label,
 			Status:  "completed",
 		}
+		effectiveCfg := cloneNodeConfig(node.Config)
+
+		if edges := inEdges[node.ID]; len(edges) > 0 {
+			matchedAny := false
+			for _, e := range edges {
+				srcNode := nodeByID[e.Source]
+				srcState := nodeStates[e.Source]
+				if !matchesWorkflowEdge(e, srcNode, node, srcState) {
+					continue
+				}
+				matchedAny = true
+				if len(e.PayloadMap) > 0 && strings.TrimSpace(srcState.outJSON) != "" {
+					if pmB, pmErr := json.Marshal(e.PayloadMap); pmErr == nil {
+						mappedStr := tasks.EvalPayloadMap(string(pmB), srcState.outJSON)
+						var mapped map[string]any
+						if json.Unmarshal([]byte(mappedStr), &mapped) == nil {
+							for k, v := range mapped {
+								graphContext[k] = v
+								effectiveCfg[k] = v
+							}
+						}
+					}
+				}
+			}
+			if !matchedAny {
+				trace.Status = "skipped"
+				trace.Summary = "Skipped (branch not taken)"
+				trace.DurationMs = time.Since(nStart).Milliseconds()
+				traces = append(traces, trace)
+				nodeStates[node.ID] = wfNodeState{unreached: true}
+				publishPulse(trace)
+				continue
+			}
+		}
+
+		st := wfNodeState{executed: true, condPassed: true}
+
 		switch node.Kind {
 		case tasks.NodeKindTrigger:
-			trace.Summary = fmt.Sprintf("Triggered via %s", nonEmpty(input.TriggerSource, string(task.ScheduleKind)))
+			st.sigEmitted = true
+			if strings.EqualFold(strings.TrimSpace(node.Subtype), "webhook") {
+				sym, _ := graphContext["symbol"].(string)
+				side, _ := graphContext["side"].(string)
+				if sym != "" || side != "" {
+					trace.Summary = fmt.Sprintf("TradingView webhook: %s %s", strings.ToUpper(side), strings.ToUpper(sym))
+				} else {
+					trace.Summary = fmt.Sprintf("Triggered via webhook (%s)", nonEmpty(input.TriggerSource, "webhook"))
+				}
+			} else {
+				trace.Summary = fmt.Sprintf("Triggered via %s", nonEmpty(input.TriggerSource, string(task.ScheduleKind)))
+			}
 
 		case tasks.NodeKindData:
 			switch strings.ToLower(strings.TrimSpace(node.Subtype)) {
@@ -118,6 +269,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 						trace.Summary = fmt.Sprintf("%d urgent catalysts (top: %s %.0f%%)", len(evs), evs[0].Sentiment, evs[0].Urgency*100)
 						if evs[0].Urgency >= 0.75 {
 							finalOut.ThresholdHit = true
+							st.thrHit = true
 						}
 					} else {
 						trace.Summary = "No urgent catalysts in window"
@@ -136,8 +288,8 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Summary = "WEN mining round feed unavailable"
 				}
 			case "orderflow_composite":
-				base := marketdata.NormalizeBaseAsset(nonEmpty(configString(node.Config, "base"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")))
-				winSec := int64(configFloat(node.Config, "windowSec", 3600))
+				base := marketdata.NormalizeBaseAsset(nonEmpty(configString(effectiveCfg, "base"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")))
+				winSec := int64(configFloat(effectiveCfg, "windowSec", 3600))
 				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
 					comp, cErr := md.GetCrossExchangeComposite(ctx, base, winSec)
 					if cErr == nil {
@@ -155,10 +307,10 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Summary = fmt.Sprintf("Composite orderflow %s ready", base)
 				}
 			case "liquidation_feed":
-				base := marketdata.NormalizeBaseAsset(nonEmpty(configString(node.Config, "base"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")))
-				minLiq := configFloat(node.Config, "minNotionalUsd", 100000)
+				base := marketdata.NormalizeBaseAsset(nonEmpty(configString(effectiveCfg, "base"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")))
+				minLiq := configFloat(effectiveCfg, "minNotionalUsd", 100000)
 				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
-					liqs, lErr := md.GetLiquidations(ctx, base, configString(node.Config, "venue"), 0, 0, 50)
+					liqs, lErr := md.GetLiquidations(ctx, base, configString(effectiveCfg, "venue"), 0, 0, 50)
 					if lErr == nil {
 						var totalUSD float64
 						for _, lq := range liqs {
@@ -168,6 +320,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 						graphContext["liqNotionalUsd"] = totalUSD
 						if totalUSD >= minLiq {
 							finalOut.ThresholdHit = true
+							st.thrHit = true
 						}
 						trace.Summary = fmt.Sprintf("%s liquidations: %d prints ($%.0f notional)", base, len(liqs), totalUSD)
 					} else {
@@ -177,9 +330,9 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Summary = fmt.Sprintf("Liquidation feed %s ready", base)
 				}
 			case "tpo_profile":
-				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
-				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-				iv := nonEmpty(configString(node.Config, "interval"), "30m")
+				venue := nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				iv := nonEmpty(configString(effectiveCfg, "interval"), "30m")
 				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
 					tpo, tErr := md.ComputeTPOProfile(ctx, venue, sym, iv, 48)
 					if tErr == nil {
@@ -196,9 +349,9 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Summary = fmt.Sprintf("TPO profile %s %s ready", venue, sym)
 				}
 			default:
-				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
-				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-				iv := nonEmpty(configString(node.Config, "interval"), "15m")
+				venue := nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				iv := nonEmpty(configString(effectiveCfg, "interval"), "15m")
 				graphContext["venue"] = venue
 				graphContext["symbol"] = sym
 				graphContext["interval"] = iv
@@ -241,12 +394,12 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 
 		case tasks.NodeKindCondition:
 			condSub := strings.ToLower(strings.TrimSpace(node.Subtype))
-			scriptID := nonEmpty(configString(node.Config, "scriptId"), task.Attachments.ScriptID)
-			_, hasMinUrg := node.Config["minUrgency"]
-			_, hasDip := node.Config["dipPct"]
-			_, hasMinPrice := node.Config["minPrice"]
-			_, hasMaxPrice := node.Config["maxPrice"]
-			minUrg := configFloat(node.Config, "minUrgency", 0.70)
+			scriptID := nonEmpty(configString(effectiveCfg, "scriptId"), task.Attachments.ScriptID)
+			_, hasMinUrg := effectiveCfg["minUrgency"]
+			_, hasDip := effectiveCfg["dipPct"]
+			_, hasMinPrice := effectiveCfg["minPrice"]
+			_, hasMaxPrice := effectiveCfg["maxPrice"]
+			minUrg := configFloat(effectiveCfg, "minUrgency", 0.70)
 			condPassed := false
 			if urg, ok := graphContext["topUrgency"].(float64); (ok || hasMinUrg) && condSub != "dip_filter" && condSub != "fasedscript" {
 				if !ok {
@@ -266,9 +419,11 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Status = "skipped"
 					trace.Summary = "FasedScript condition skipped (no scriptId)"
 				} else {
-					sigSide, matched, sigSummary, sErr := s.evalWorkflowFasedScriptCondition(ctx, task, node.Config, scriptID, graphContext)
+					dedupeSignals := input.TriggerSource != "manual"
+					sigSide, matched, sigSummary, sErr := s.evalWorkflowFasedScriptCondition(ctx, task, node.ID, effectiveCfg, scriptID, dedupeSignals, graphContext)
 					if sErr != nil {
 						trace.Status = "failed"
+						st.failed = true
 						trace.Summary = sErr.Error()
 					} else if matched {
 						condPassed = true
@@ -286,7 +441,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					}
 				}
 			} else if condSub == "dip_filter" || hasDip {
-				dipReq := configFloat(node.Config, "dipPct", 2.0)
+				dipReq := configFloat(effectiveCfg, "dipPct", 2.0)
 				dipSeen, _ := graphContext["dipFromHighPct"].(float64)
 				if _, hasCount := graphContext["candleCount"]; !hasCount {
 					trace.Status = "skipped"
@@ -300,13 +455,13 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Status = "skipped"
 					trace.Summary = fmt.Sprintf("Dip condition not met (%.2f%% < %.2f%%)", dipSeen, dipReq)
 				}
-			} else if lp, ok := graphContext["lastPrice"].(float64); (ok && (configFloat(node.Config, "minPrice", 0) > 0 || configFloat(node.Config, "maxPrice", 0) > 0)) || hasMinPrice || hasMaxPrice {
+			} else if lp, ok := graphContext["lastPrice"].(float64); (ok && (configFloat(effectiveCfg, "minPrice", 0) > 0 || configFloat(effectiveCfg, "maxPrice", 0) > 0)) || hasMinPrice || hasMaxPrice {
 				if !ok {
 					trace.Status = "skipped"
 					trace.Summary = "Price condition not met (no market price)"
 				} else {
-					minP := configFloat(node.Config, "minPrice", 0)
-					maxP := configFloat(node.Config, "maxPrice", 0)
+					minP := configFloat(effectiveCfg, "minPrice", 0)
+					maxP := configFloat(effectiveCfg, "maxPrice", 0)
 					condPassed = (minP <= 0 || lp >= minP) && (maxP <= 0 || lp <= maxP)
 					if condPassed {
 						finalOut.SignalEmitted = true
@@ -322,14 +477,17 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				finalOut.SignalEmitted = true
 				trace.Summary = "Condition evaluated (signal passed)"
 			}
-			graphContext["conditionFailed"] = !condPassed
+			st.condPassed = condPassed
+			st.sigEmitted = condPassed
+			st.thrHit = condPassed
 
 		case tasks.NodeKindAIGovernor:
 			if task.ExecMode == tasks.ExecStandalone {
 				trace.Status = "skipped"
 				trace.Summary = "Skipped (Standalone zero-AI mode)"
+				st.condPassed = true
+				st.sigEmitted = true
 			} else {
-				eng, _ := s.tasksEngine()
 				var personas []tasks.TaskPersona
 				var skills []tasks.TaskSkill
 				if eng != nil {
@@ -351,19 +509,30 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					}
 				}
 				govTask := task
-				if pOv := configString(node.Config, "provider"); pOv != "" {
+				if pOv := configString(effectiveCfg, "provider"); pOv != "" {
 					govTask.Attachments.AIProvider = pOv
 				}
-				if mOv := configString(node.Config, "model"); mOv != "" {
+				if mOv := configString(effectiveCfg, "model"); mOv != "" {
 					govTask.Attachments.AIModel = mOv
 				}
-				if prOv := configString(node.Config, "prompt"); prOv != "" {
+				if prOv := configString(effectiveCfg, "prompt"); prOv != "" {
 					govTask.Attachments.PromptTemplate = prOv
 				}
-				govOut, gErr := s.runTaskAIGovernor(ctx, govTask, personas, skills, finalOut, input)
+				failClosed := configBoolDefault(effectiveCfg, "failClosed", true)
+				govInput := input
+				if ctxBytes, cErr := json.Marshal(graphContext); cErr == nil && len(ctxBytes) > 2 {
+					govInput.ParentOutputJSON = string(ctxBytes)
+				}
+				govOut, gErr := s.runTaskAIGovernorWithOptions(ctx, govTask, personas, skills, finalOut, govInput, failClosed)
 				if gErr != nil {
 					trace.Status = "failed"
 					trace.Summary = gErr.Error()
+					st.failed = true
+					st.condPassed = false
+					if failClosed {
+						finalOut.RecommendPause = true
+						finalOut.PauseReason = gErr.Error()
+					}
 				} else {
 					finalOut.TokensIn += govOut.TokensIn
 					finalOut.TokensOut += govOut.TokensOut
@@ -372,36 +541,43 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					if govOut.PauseReason != "" {
 						finalOut.PauseReason = govOut.PauseReason
 					}
+					st.condPassed = !govOut.RecommendPause
+					st.sigEmitted = st.condPassed
+					st.thrHit = govOut.ThresholdHit || govOut.RecommendPause
+					if !st.condPassed {
+						trace.Status = "skipped"
+					}
 					if govTask.Attachments.AIProvider != "" || govTask.Attachments.AIModel != "" {
 						graphContext["aiProvider"] = nonEmpty(govTask.Attachments.AIProvider, "auto")
 						graphContext["aiModel"] = govTask.Attachments.AIModel
+					}
+					graphContext["aiDecision"] = map[string]any{
+						"approved": !govOut.RecommendPause,
+						"summary":  govOut.DecisionSummary,
+						"reason":   govOut.PauseReason,
 					}
 					trace.Summary = govOut.DecisionSummary
 				}
 			}
 
 		case tasks.NodeKindAction:
-			if failed, _ := graphContext["conditionFailed"].(bool); failed {
-				trace.Status = "skipped"
-				trace.Summary = "Skipped (upstream condition not met)"
-				break
-			}
 			if finalOut.RecommendPause {
 				trace.Status = "skipped"
 				trace.Summary = nonEmpty(finalOut.PauseReason, "Skipped (AI governor vetoed action)")
+				st.condPassed = false
 				break
 			}
 			actionSub := strings.ToLower(strings.TrimSpace(node.Subtype))
 			switch actionSub {
 			case "grid_ladder":
 				lp, _ := graphContext["lastPrice"].(float64)
-				lower := configFloat(node.Config, "lowerPrice", 0)
-				upper := configFloat(node.Config, "upperPrice", 0)
+				lower := configFloat(effectiveCfg, "lowerPrice", 0)
+				upper := configFloat(effectiveCfg, "upperPrice", 0)
 				if lower <= 0 || upper <= lower || lp <= 0 {
 					if resolvedPx, rErr := s.resolveWorkflowRefPrice(ctx,
-						nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid")),
-						nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")),
-						nonEmpty(configString(node.Config, "interval"), "15m"),
+						nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid")),
+						nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")),
+						nonEmpty(configString(effectiveCfg, "interval"), "15m"),
 						graphContext,
 					); rErr == nil && resolvedPx > 0 {
 						lp = resolvedPx
@@ -421,17 +597,17 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					finalOut.ActionTaken = "grid_ladder_failed"
 					return finalOut, errors.New(errMsg)
 				}
-				levels := int(math.Round(configFloat(node.Config, "levels", 6)))
+				levels := int(math.Round(configFloat(effectiveCfg, "levels", 6)))
 				if levels < 2 {
 					levels = 2
 				} else if levels > 20 {
 					levels = 20
 				}
-				totalUSD := configFloat(node.Config, "totalUsd", 1000)
+				totalUSD := configFloat(effectiveCfg, "totalUsd", 1000)
 				if totalUSD <= 0 {
 					totalUSD = 1000
 				}
-				bias := strings.ToLower(nonEmpty(configString(node.Config, "side"), "neutral"))
+				bias := strings.ToLower(nonEmpty(configString(effectiveCfg, "side"), "neutral"))
 				mid := (lower + upper) / 2.0
 				if lp > 0 {
 					mid = lp
@@ -457,12 +633,12 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					orderSide = trade.SideSell
 				}
 				qty := totalUSD / math.Max(mid, 1e-6)
-				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
-				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
+				venue := nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				plan, approvalID, reused, rErr := s.routeWorkflowOrderWithApproval(ctx, task, input.RunID, node.ID, trade.OrderRequest{
 					Venue:      venue,
 					Symbol:     sym,
-					Interval:   nonEmpty(configString(node.Config, "interval"), "15m"),
+					Interval:   nonEmpty(configString(effectiveCfg, "interval"), "15m"),
 					Strategy:   trade.StrategyGrid,
 					Side:       orderSide,
 					Quantity:   qty,
@@ -478,11 +654,12 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					finalOut.ActionTaken = "grid_ladder_failed"
 					return finalOut, rErr
 				}
-				if pendingApproval {
+				if approvalID != "" {
 					finalOut.Status = "pending_approval"
 					finalOut.ActionTaken = "grid_ladder_pending_approval"
 					finalOut.ThresholdHit = true
-					graphContext["pendingOrder"] = map[string]any{"strategy": trade.StrategyGrid, "symbol": sym, "venue": venue, "lower": lower, "upper": upper, "levels": levels, "totalUsd": totalUSD}
+					st.thrHit = true
+					graphContext["pendingOrder"] = map[string]any{"approvalId": approvalID, "strategy": trade.StrategyGrid, "symbol": sym, "venue": venue, "lower": lower, "upper": upper, "levels": levels, "totalUsd": totalUSD}
 					trace.Summary = fmt.Sprintf("Grid %d levels [%.2f..%.2f] awaiting owner approval", levels, lower, upper)
 				} else if plan != nil {
 					graphContext["orderPlanId"] = plan.ID
@@ -490,6 +667,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					graphContext["executionMode"] = plan.ExecutionMode
 					graphContext["reusedActivePlan"] = reused
 					finalOut.SignalEmitted = true
+					st.sigEmitted = true
 					if reused {
 						finalOut.ActionTaken = "grid_ladder_evaluated"
 						trace.Summary = fmt.Sprintf("Grid %s (%s): evaluated active plan %s (%d levels)", sym, plan.ExecutionMode, plan.ID, levels)
@@ -500,18 +678,18 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				}
 
 			case "dca_buy":
-				amtUSD := configFloat(node.Config, "amountUsd", 100)
+				amtUSD := configFloat(effectiveCfg, "amountUsd", 100)
 				if amtUSD <= 0 {
 					amtUSD = 100
 				}
-				dipPct := configFloat(node.Config, "dipPct", 2.0)
-				maxOrders := int(math.Round(configFloat(node.Config, "maxOrders", 5)))
+				dipPct := configFloat(effectiveCfg, "dipPct", 2.0)
+				maxOrders := int(math.Round(configFloat(effectiveCfg, "maxOrders", 5)))
 				if maxOrders < 1 {
 					maxOrders = 1
 				}
-				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
-				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-				iv := nonEmpty(configString(node.Config, "interval"), "15m")
+				venue := nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				iv := nonEmpty(configString(effectiveCfg, "interval"), "15m")
 				refPrice, pxErr := s.resolveWorkflowRefPrice(ctx, venue, sym, iv, graphContext)
 				if pxErr != nil {
 					trace.Status = "failed"
@@ -532,7 +710,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					"dipPct":    dipPct,
 					"maxOrders": maxOrders,
 				}
-				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
+				plan, approvalID, reused, rErr := s.routeWorkflowOrderWithApproval(ctx, task, input.RunID, node.ID, trade.OrderRequest{
 					Venue:           venue,
 					Symbol:          sym,
 					Interval:        iv,
@@ -550,11 +728,12 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					finalOut.ActionTaken = "dca_order_failed"
 					return finalOut, rErr
 				}
-				if pendingApproval {
+				if approvalID != "" {
 					finalOut.Status = "pending_approval"
 					finalOut.ActionTaken = "dca_order_pending_approval"
 					finalOut.ThresholdHit = true
-					graphContext["pendingOrder"] = map[string]any{"strategy": trade.StrategyDCA, "symbol": sym, "venue": venue, "amountUsd": amtUSD, "maxOrders": maxOrders}
+					st.thrHit = true
+					graphContext["pendingOrder"] = map[string]any{"approvalId": approvalID, "strategy": trade.StrategyDCA, "symbol": sym, "venue": venue, "amountUsd": amtUSD, "maxOrders": maxOrders}
 					trace.Summary = fmt.Sprintf("DCA $%.0f on -%.1f%% dip awaiting owner approval", amtUSD, dipPct)
 				} else if plan != nil {
 					graphContext["orderPlanId"] = plan.ID
@@ -563,6 +742,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					graphContext["slicesFilled"] = plan.SlicesFilled
 					graphContext["reusedActivePlan"] = reused
 					finalOut.SignalEmitted = true
+					st.sigEmitted = true
 					if reused {
 						finalOut.ActionTaken = "dca_order_evaluated"
 						trace.Summary = fmt.Sprintf("DCA %s (%s): %d/%d slices filled (%s)", sym, plan.ExecutionMode, plan.SlicesFilled, plan.Slices, plan.ID)
@@ -573,27 +753,27 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				}
 
 			case "twap_order":
-				side := strings.ToLower(nonEmpty(configString(node.Config, "side"), "buy"))
+				side := strings.ToLower(nonEmpty(configString(effectiveCfg, "side"), "buy"))
 				if side != trade.SideSell {
 					side = trade.SideBuy
 				}
-				totalUSD := configFloat(node.Config, "totalUsd", 500)
+				totalUSD := configFloat(effectiveCfg, "totalUsd", 500)
 				if totalUSD <= 0 {
 					totalUSD = 500
 				}
-				slices := int(math.Round(configFloat(node.Config, "slices", 6)))
+				slices := int(math.Round(configFloat(effectiveCfg, "slices", 6)))
 				if slices < 2 {
 					slices = 2
 				} else if slices > 24 {
 					slices = 24
 				}
-				durationMin := int(math.Round(configFloat(node.Config, "durationMin", 30)))
+				durationMin := int(math.Round(configFloat(effectiveCfg, "durationMin", 30)))
 				if durationMin < 1 {
 					durationMin = 30
 				}
-				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
-				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-				iv := nonEmpty(configString(node.Config, "interval"), "15m")
+				venue := nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				iv := nonEmpty(configString(effectiveCfg, "interval"), "15m")
 				refPrice, pxErr := s.resolveWorkflowRefPrice(ctx, venue, sym, iv, graphContext)
 				if pxErr != nil {
 					trace.Status = "failed"
@@ -612,7 +792,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					"sliceUsd":    totalUSD / float64(slices),
 					"durationMin": durationMin,
 				}
-				plan, pendingApproval, reused, rErr := s.routeWorkflowOrder(ctx, task, trade.OrderRequest{
+				plan, approvalID, reused, rErr := s.routeWorkflowOrderWithApproval(ctx, task, input.RunID, node.ID, trade.OrderRequest{
 					Venue:           venue,
 					Symbol:          sym,
 					Interval:        iv,
@@ -630,11 +810,12 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					finalOut.ActionTaken = "twap_order_failed"
 					return finalOut, rErr
 				}
-				if pendingApproval {
+				if approvalID != "" {
 					finalOut.Status = "pending_approval"
 					finalOut.ActionTaken = "twap_order_pending_approval"
 					finalOut.ThresholdHit = true
-					graphContext["pendingOrder"] = map[string]any{"strategy": trade.StrategyTWAP, "symbol": sym, "venue": venue, "side": side, "totalUsd": totalUSD, "slices": slices}
+					st.thrHit = true
+					graphContext["pendingOrder"] = map[string]any{"approvalId": approvalID, "strategy": trade.StrategyTWAP, "symbol": sym, "venue": venue, "side": side, "totalUsd": totalUSD, "slices": slices}
 					trace.Summary = fmt.Sprintf("TWAP %s $%.0f awaiting owner approval", strings.ToUpper(side), totalUSD)
 				} else if plan != nil {
 					graphContext["orderPlanId"] = plan.ID
@@ -643,6 +824,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					graphContext["slicesFilled"] = plan.SlicesFilled
 					graphContext["reusedActivePlan"] = reused
 					finalOut.SignalEmitted = true
+					st.sigEmitted = true
 					if reused {
 						finalOut.ActionTaken = "twap_order_evaluated"
 						trace.Summary = fmt.Sprintf("TWAP %s (%s): %d/%d slices filled (%s)", sym, plan.ExecutionMode, plan.SlicesFilled, plan.Slices, plan.ID)
@@ -653,26 +835,26 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				}
 
 			case "trade_order":
-				_, hasNotional := node.Config["notionalUsd"]
-				_, hasSide := node.Config["side"]
+				_, hasNotional := effectiveCfg["notionalUsd"]
+				_, hasSide := effectiveCfg["side"]
 				sigSide, hasSignalSide := graphContext["signalSide"].(string)
 				if hasNotional || hasSide || (hasSignalSide && sigSide != "") {
-					side := strings.ToLower(nonEmpty(configString(node.Config, "side"), nonEmpty(sigSide, trade.SideBuy)))
+					side := strings.ToLower(nonEmpty(configString(effectiveCfg, "side"), nonEmpty(sigSide, trade.SideBuy)))
 					if side != trade.SideSell {
 						side = trade.SideBuy
 					}
-					notionalUSD := configFloat(node.Config, "notionalUsd", 250)
+					notionalUSD := configFloat(effectiveCfg, "notionalUsd", 250)
 					if notionalUSD <= 0 {
 						notionalUSD = 250
 					}
-					orderType := strings.ToLower(nonEmpty(configString(node.Config, "orderType"), trade.StrategyMarket))
+					orderType := strings.ToLower(nonEmpty(configString(effectiveCfg, "orderType"), trade.StrategyMarket))
 					if orderType != trade.StrategyLimit {
 						orderType = trade.StrategyMarket
 					}
-					venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
-					sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
-					iv := nonEmpty(configString(node.Config, "interval"), "15m")
-					refPrice := configFloat(node.Config, "entryPrice", 0)
+					venue := nonEmpty(configString(effectiveCfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+					sym := nonEmpty(configString(effectiveCfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+					iv := nonEmpty(configString(effectiveCfg, "interval"), "15m")
+					refPrice := configFloat(effectiveCfg, "entryPrice", 0)
 					if refPrice <= 0 {
 						var pxErr error
 						refPrice, pxErr = s.resolveWorkflowRefPrice(ctx, venue, sym, iv, graphContext)
@@ -696,7 +878,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					if orderType == trade.StrategyLimit {
 						req.EntryPrice = refPrice
 					}
-					plan, pendingApproval, _, rErr := s.routeWorkflowOrder(ctx, task, req)
+					plan, approvalID, _, rErr := s.routeWorkflowOrderWithApproval(ctx, task, input.RunID, node.ID, req)
 					if rErr != nil {
 						trace.Status = "failed"
 						trace.Summary = rErr.Error()
@@ -704,17 +886,19 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 						finalOut.ActionTaken = "trade_order_failed"
 						return finalOut, rErr
 					}
-					if pendingApproval {
+					if approvalID != "" {
 						finalOut.Status = "pending_approval"
 						finalOut.ActionTaken = "trade_order_pending_approval"
 						finalOut.ThresholdHit = true
-						graphContext["pendingOrder"] = map[string]any{"strategy": orderType, "symbol": sym, "venue": venue, "side": side, "notionalUsd": notionalUSD}
+						st.thrHit = true
+						graphContext["pendingOrder"] = map[string]any{"approvalId": approvalID, "strategy": orderType, "symbol": sym, "venue": venue, "side": side, "notionalUsd": notionalUSD}
 						trace.Summary = fmt.Sprintf("Order %s %s $%.0f awaiting owner approval", strings.ToUpper(side), sym, notionalUSD)
 					} else if plan != nil {
 						graphContext["orderPlanId"] = plan.ID
 						graphContext["orderStatus"] = plan.Status
 						graphContext["executionMode"] = plan.ExecutionMode
 						finalOut.SignalEmitted = true
+						st.sigEmitted = true
 						finalOut.ActionTaken = "trade_order_routed"
 						trace.Summary = fmt.Sprintf("Order %s %s $%.0f (%s) routed: %s", strings.ToUpper(side), sym, notionalUSD, plan.ExecutionMode, plan.ID)
 					}
@@ -736,6 +920,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					finalOut.ActionTaken = "workflow_graph_failed"
 					finalOut.DecisionSummary = fmt.Sprintf("Node %s failed: %v", node.Label, aErr)
 					finalOut.ResultJSON = string(b)
+					publishPulse(trace)
 					return finalOut, aErr
 				}
 				finalOut.ActionTaken = nonEmpty(actOut.ActionTaken, "workflow_action")
@@ -743,18 +928,33 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				finalOut.ThresholdHit = finalOut.ThresholdHit || actOut.ThresholdHit
 				finalOut.PnLMicroUSD += actOut.PnLMicroUSD
 				finalOut.SatEarnedAtoms += actOut.SatEarnedAtoms
+				st.sigEmitted = actOut.SignalEmitted
+				st.thrHit = actOut.ThresholdHit
 				trace.Summary = nonEmpty(actOut.DecisionSummary, "Action executed")
 			}
 
 		case tasks.NodeKindNotify:
 			finalOut.ThresholdHit = true
-			if len(task.ExecutionBinding.NotificationChannels) == 0 {
+			st.thrHit = true
+			msgBody := configString(effectiveCfg, "message")
+			if msgBody == "" {
+				msgBody = nonEmpty(strings.Join(summaries, " -> "), node.Label)
+			}
+			if len(task.ExecutionBinding.NotificationChannels) == 0 || len(inEdges[node.ID]) > 0 {
 				tCopy := task
-				tCopy.ExecutionBinding.NotificationChannels = []string{"inbox"}
+				if len(tCopy.ExecutionBinding.NotificationChannels) == 0 {
+					tCopy.ExecutionBinding.NotificationChannels = []string{"inbox"}
+				}
+				notifID := input.RunID
+				if notifID == "" {
+					notifID = fmt.Sprintf("notif_%d", s.now().UnixNano())
+				}
 				s.dispatchTaskNotifications(ctx, tCopy, tasks.TaskRun{
+					ID:              notifID,
 					Status:          "completed",
-					DecisionSummary: nonEmpty(strings.Join(summaries, " -> "), node.Label),
+					DecisionSummary: msgBody,
 					SignalEmitted:   true,
+					ThresholdHit:    true,
 				})
 			}
 			trace.Summary = "Notification queued"
@@ -765,6 +965,21 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 
 		trace.DurationMs = time.Since(nStart).Milliseconds()
 		traces = append(traces, trace)
+		nodeOutMap := make(map[string]any, len(graphContext)+5)
+		for k, v := range graphContext {
+			nodeOutMap[k] = v
+		}
+		nodeOutMap["nodeId"] = node.ID
+		nodeOutMap["status"] = trace.Status
+		nodeOutMap["summary"] = trace.Summary
+		nodeOutMap["condPassed"] = st.condPassed
+		nodeOutMap["signalEmitted"] = st.sigEmitted
+		nodeOutMap["thresholdHit"] = st.thrHit
+		if outB, oErr := json.Marshal(nodeOutMap); oErr == nil {
+			st.outJSON = string(outB)
+		}
+		nodeStates[node.ID] = st
+		publishPulse(trace)
 		if trace.Summary != "" {
 			summaries = append(summaries, fmt.Sprintf("%s: %s", node.Label, trace.Summary))
 		}
@@ -782,7 +997,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 	return finalOut, nil
 }
 
-func (s *Store) evalWorkflowFasedScriptCondition(ctx context.Context, task tasks.Task, cfg map[string]any, scriptID string, graphContext map[string]any) (string, bool, string, error) {
+func (s *Store) evalWorkflowFasedScriptCondition(ctx context.Context, task tasks.Task, nodeID string, cfg map[string]any, scriptID string, dedupeSignals bool, graphContext map[string]any) (string, bool, string, error) {
 	ql, err := s.quantLabService()
 	if err != nil {
 		return "", false, "", err
@@ -805,50 +1020,336 @@ func (s *Store) evalWorkflowFasedScriptCondition(ctx context.Context, task tasks
 	venue := nonEmpty(configString(cfg, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 	sym := nonEmpty(configString(cfg, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
 	iv := nonEmpty(configString(cfg, "interval"), "15m")
-	cs, cErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, 120)
+	limit := int(math.Round(configFloat(cfg, "limit", 200)))
+	if limit < 60 {
+		limit = 200
+	} else if limit > 5000 {
+		limit = 5000
+	}
+	cs, cErr := md.GetCandles(ctx, venue, sym, iv, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
 	if cErr != nil || len(cs.Candles) == 0 {
 		return "", false, fmt.Sprintf("No %s %s candles for %s", venue, sym, rec.Name), nil
 	}
-	res, err := prog.Eval(cs.Candles, nil)
+	candles := cs.Candles
+	evalMode := strings.ToLower(nonEmpty(configString(cfg, "evalMode"), "bar_close"))
+	ivSec, _ := fasedscript.IntervalSeconds(iv)
+	if evalMode != "live_tick" && ivSec > 0 && len(candles) >= 2 {
+		lastTime := candles[len(candles)-1].Time
+		if s.now().Unix() < lastTime+ivSec {
+			// Evaluate strictly on the last closed bar to eliminate intra-bar signal repainting.
+			candles = candles[:len(candles)-1]
+		}
+	}
+	res, err := prog.Eval(candles, nil)
 	if err != nil {
 		return "", false, "", err
 	}
-	last := len(cs.Candles) - 1
-	graphContext["lastPrice"] = cs.Candles[last].Close
-	graphContext["candleCount"] = len(cs.Candles)
-	if last < len(res.Strategy.Long) && res.Strategy.Long[last] {
-		return trade.SideBuy, true, fmt.Sprintf("%s triggered LONG on %s %s", rec.Name, sym, iv), nil
-	}
-	if last < len(res.Strategy.Short) && res.Strategy.Short[last] {
-		return trade.SideSell, true, fmt.Sprintf("%s triggered SHORT on %s %s", rec.Name, sym, iv), nil
-	}
-	for _, sig := range res.Signals {
-		if last >= len(sig.Bars) || !sig.Bars[last] {
-			continue
+	last := len(candles) - 1
+	barTime := candles[last].Time
+	graphContext["lastPrice"] = candles[last].Close
+	graphContext["candleCount"] = len(candles)
+	graphContext["barTime"] = barTime
+	graphContext["evalMode"] = evalMode
+
+	sigSide, sigKind, sigSummary := "", "", ""
+	switch {
+	case last < len(res.Strategy.Long) && res.Strategy.Long[last]:
+		sigSide, sigKind = trade.SideBuy, "long"
+		sigSummary = fmt.Sprintf("%s triggered LONG on %s %s (bar %d)", rec.Name, sym, iv, barTime)
+	case last < len(res.Strategy.Short) && res.Strategy.Short[last]:
+		sigSide, sigKind = trade.SideSell, "short"
+		sigSummary = fmt.Sprintf("%s triggered SHORT on %s %s (bar %d)", rec.Name, sym, iv, barTime)
+	case last < len(res.Strategy.ExitLong) && res.Strategy.ExitLong[last]:
+		sigSide, sigKind = trade.SideSell, "exit_long"
+		sigSummary = fmt.Sprintf("%s triggered EXIT_LONG on %s %s (bar %d)", rec.Name, sym, iv, barTime)
+	case last < len(res.Strategy.ExitShort) && res.Strategy.ExitShort[last]:
+		sigSide, sigKind = trade.SideBuy, "exit_short"
+		sigSummary = fmt.Sprintf("%s triggered EXIT_SHORT on %s %s (bar %d)", rec.Name, sym, iv, barTime)
+	default:
+		for _, sig := range res.Signals {
+			if last >= len(sig.Bars) || !sig.Bars[last] {
+				continue
+			}
+			k := strings.ToLower(strings.TrimSpace(sig.Kind))
+			sigKind = k
+			if k == "short" || k == "sell" || k == "bear" || k == "exit_long" {
+				sigSide = trade.SideSell
+			} else {
+				sigSide = trade.SideBuy
+			}
+			sigSummary = fmt.Sprintf("%s signal %q triggered on %s (bar %d)", rec.Name, sig.Kind, sym, barTime)
+			break
 		}
-		k := strings.ToLower(strings.TrimSpace(sig.Kind))
-		if k == "short" || k == "sell" || k == "bear" || k == "exit_long" {
-			return trade.SideSell, true, fmt.Sprintf("%s signal %q triggered on %s", rec.Name, sig.Kind, sym), nil
-		}
-		return trade.SideBuy, true, fmt.Sprintf("%s signal %q triggered on %s", rec.Name, sig.Kind, sym), nil
 	}
-	return "", false, fmt.Sprintf("%s evaluated %d bars (hold)", rec.Name, len(cs.Candles)), nil
+	if sigKind == "" {
+		return "", false, fmt.Sprintf("%s evaluated %d closed bars (hold)", rec.Name, len(candles)), nil
+	}
+	if dedupeSignals {
+		if eng, eErr := s.tasksEngine(); eErr == nil && eng != nil {
+			claimed, dErr := eng.Store().ClaimTaskSignal(ctx, task.ID, nonEmpty(nodeID, "fasedscript"), barTime, sigKind)
+			if dErr == nil && !claimed {
+				return "", false, fmt.Sprintf("%s bar-close %s @ %d already executed (deduped)", rec.Name, sigKind, barTime), nil
+			}
+		}
+	}
+	return sigSide, true, sigSummary, nil
+}
+
+type workflowOrderApprovalPayload struct {
+	TaskID          string  `json:"taskId"`
+	TaskName        string  `json:"taskName"`
+	RunID           string  `json:"runId,omitempty"`
+	NodeID          string  `json:"nodeId,omitempty"`
+	Venue           string  `json:"venue"`
+	Symbol          string  `json:"symbol"`
+	Interval        string  `json:"interval"`
+	AccountID       string  `json:"accountId,omitempty"`
+	WalletHandle    string  `json:"walletHandle,omitempty"`
+	Strategy        string  `json:"strategy"`
+	Side            string  `json:"side"`
+	Quantity        float64 `json:"quantity"`
+	EntryPrice      float64 `json:"entryPrice,omitempty"`
+	NotionalUSD     float64 `json:"notionalUsd,omitempty"`
+	GridLower       float64 `json:"gridLower,omitempty"`
+	GridUpper       float64 `json:"gridUpper,omitempty"`
+	GridLevels      int     `json:"gridLevels,omitempty"`
+	Slices          int     `json:"slices,omitempty"`
+	IntervalSeconds int     `json:"intervalSeconds,omitempty"`
+}
+
+func (s *Store) ensureTaskApprovalThread(ctx context.Context, profileID string, task tasks.Task) (AgentThread, error) {
+	v2, err := s.ensureAgentV2(ctx)
+	if err != nil {
+		return AgentThread{}, err
+	}
+	profileID = s.validProfileOrDefault(ctx, profileID)
+	taskRef := nonEmpty(task.ID, "workflow-orders")
+	var existingID string
+	err = v2.db.QueryRowContext(ctx, `
+SELECT id FROM threads
+WHERE profile_id=? AND source_kind='task' AND source_ref=? AND archived=0
+ORDER BY updated_at DESC LIMIT 1`, profileID, taskRef).Scan(&existingID)
+	if err == nil && existingID != "" {
+		return s.getThreadRow(ctx, v2, existingID)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AgentThread{}, err
+	}
+	th, err := s.CreateThread(ctx, profileID, nonEmpty(task.Name, "Task Approvals"), "", "")
+	if err != nil {
+		return AgentThread{}, err
+	}
+	if _, err := v2.db.ExecContext(ctx, `UPDATE threads SET source_kind='task', source_ref=? WHERE id=?`, taskRef, th.ID); err != nil {
+		return AgentThread{}, err
+	}
+	th.SourceKind = "task"
+	th.SourceRef = taskRef
+	return th, nil
+}
+
+func (s *Store) queueWorkflowOrderApproval(ctx context.Context, task tasks.Task, runID, nodeID string, req trade.OrderRequest) (AgentApproval, error) {
+	profileID := defaultMCPProfileID(ctx, s)
+	th, err := s.ensureTaskApprovalThread(ctx, profileID, task)
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	notional := req.Quantity * req.EntryPrice
+	payload := workflowOrderApprovalPayload{
+		TaskID:          task.ID,
+		TaskName:        task.Name,
+		RunID:           runID,
+		NodeID:          nodeID,
+		Venue:           req.Venue,
+		Symbol:          req.Symbol,
+		Interval:        req.Interval,
+		AccountID:       req.AccountID,
+		WalletHandle:    task.ExecutionBinding.WalletHandle,
+		Strategy:        req.Strategy,
+		Side:            req.Side,
+		Quantity:        req.Quantity,
+		EntryPrice:      req.EntryPrice,
+		NotionalUSD:     notional,
+		GridLower:       req.GridLower,
+		GridUpper:       req.GridUpper,
+		GridLevels:      req.GridLevels,
+		Slices:          req.Slices,
+		IntervalSeconds: req.IntervalSeconds,
+	}
+	rawArgs, _ := json.Marshal(payload)
+	summary := fmt.Sprintf("Workflow %s: %s %s %s (qty %.4f, ~$%.2f on %s)",
+		nonEmpty(task.Name, task.ID), strings.ToUpper(req.Strategy), strings.ToUpper(req.Side),
+		req.Symbol, req.Quantity, notional, nonEmpty(req.Venue, "hyperliquid"))
+	if req.GridLevels > 0 {
+		summary = fmt.Sprintf("Workflow %s: GRID %s [%.2f..%.2f] %d levels (~$%.2f)",
+			nonEmpty(task.Name, task.ID), req.Symbol, req.GridLower, req.GridUpper, req.GridLevels, notional)
+	}
+	msg, err := s.AppendMessage(ctx, AgentV2Message{
+		ThreadID: th.ID,
+		Role:     "assistant",
+		Content:  summary,
+		Status:   "awaiting_approval",
+	})
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	callID, err := randomToken()
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	tc, err := s.CreateToolCall(ctx, AgentToolCall{
+		ThreadID:  th.ID,
+		MessageID: msg.ID,
+		CallID:    "wf_" + callID,
+		ToolName:  "workflow_trade_order",
+		Tier:      toolTierAction,
+		ArgsJSON:  string(rawArgs),
+		Status:    "awaiting_approval",
+	})
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	ap, err := s.CreateApproval(ctx, AgentApproval{
+		ThreadID:    th.ID,
+		MessageID:   msg.ID,
+		ToolCallID:  tc.ID,
+		ToolName:    "workflow_trade_order",
+		Title:       fmt.Sprintf("Approve Workflow %s %s", strings.ToUpper(req.Strategy), req.Symbol),
+		Summary:     summary,
+		PayloadJSON: string(rawArgs),
+		Status:      "pending",
+	})
+	if err != nil {
+		return AgentApproval{}, err
+	}
+	if task.Tainted {
+		s.MarkApprovalTainted(ctx, ap.ID)
+	}
+	if eng, eErr := s.tasksEngine(); eErr == nil && eng != nil {
+		eng.PublishEvent(tasks.TaskEvent{
+			Event:      "task.approval.created",
+			TaskID:     task.ID,
+			ApprovalID: ap.ID,
+			Reason:     summary,
+		})
+	}
+	s.notifyApprovalRequired(ctx, ap.ID, ap.Title, ap.Summary, allowTelegramButtonsForApproval(ap.ToolName, ap.PayloadJSON, task.Tainted))
+	return ap, nil
+}
+
+func (s *Store) executeWorkflowOrderApproval(ctx context.Context, approvalID string, rawArgs json.RawMessage) (any, error) {
+	var p workflowOrderApprovalPayload
+	if err := json.Unmarshal(rawArgs, &p); err != nil {
+		return nil, err
+	}
+	if s.isGlobalKillActive(ctx) {
+		return nil, errors.New("kill switch active; cannot execute workflow order")
+	}
+	ts, err := s.tradeService()
+	if err != nil {
+		return nil, err
+	}
+	eng, _ := s.tasksEngine()
+	if eng != nil && p.TaskID != "" {
+		if t, tErr := eng.Store().GetTask(ctx, p.TaskID); tErr == nil && t.Constraints.DailyLossCapUSD > 0 {
+			nowUTC := s.now().UTC()
+			dayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC).Unix()
+			if lossMicro, lErr := eng.Store().DailyLossMicroUSD(ctx, t.ID, dayStart); lErr == nil && lossMicro >= int64(t.Constraints.DailyLossCapUSD*1_000_000) {
+				return nil, fmt.Errorf("task daily loss cap reached ($%.2f / $%.2f)", float64(lossMicro)/1e6, t.Constraints.DailyLossCapUSD)
+			}
+		}
+	}
+	req := trade.OrderRequest{
+		Venue:           p.Venue,
+		Symbol:          p.Symbol,
+		Interval:        nonEmpty(p.Interval, "15m"),
+		ExecutionMode:   trade.ExecutionModeLive,
+		AccountID:       nonEmpty(p.AccountID, p.WalletHandle),
+		Strategy:        p.Strategy,
+		Side:            p.Side,
+		Quantity:        p.Quantity,
+		EntryPrice:      p.EntryPrice,
+		GridLower:       p.GridLower,
+		GridUpper:       p.GridUpper,
+		GridLevels:      p.GridLevels,
+		Slices:          p.Slices,
+		IntervalSeconds: p.IntervalSeconds,
+		Mode:            trade.ModeBot,
+		Source:          trade.SourceBot,
+		BotID:           p.TaskID,
+		AgentNote:       "Approved workflow " + nonEmpty(p.TaskName, p.TaskID),
+	}
+	plan, subErr := ts.SubmitOrder(ctx, req)
+	if subErr != nil {
+		if eng != nil {
+			_ = eng.Store().UpdateRunStatusAndSummary(ctx, p.RunID, "failed", "Approved order execution failed: "+subErr.Error())
+			eng.PublishEvent(tasks.TaskEvent{
+				Event:      "task.approval.resolved",
+				TaskID:     p.TaskID,
+				ApprovalID: approvalID,
+				Reason:     "failed",
+			})
+		}
+		return nil, subErr
+	}
+	summary := fmt.Sprintf("Approved & routed %s %s %s (%s: %s)", strings.ToUpper(plan.Strategy), strings.ToUpper(plan.Side), plan.Symbol, plan.ExecutionMode, plan.ID)
+	if eng != nil {
+		_ = eng.Store().UpdateRunStatusAndSummary(ctx, p.RunID, "completed", summary)
+		eng.PublishEvent(tasks.TaskEvent{
+			Event:      "task.approval.resolved",
+			TaskID:     p.TaskID,
+			ApprovalID: approvalID,
+			Reason:     "approved",
+		})
+	}
+	return map[string]any{
+		"status":     "executed",
+		"approvalId": approvalID,
+		"planId":     plan.ID,
+		"summary":    summary,
+	}, nil
+}
+
+func (s *Store) rejectWorkflowOrderApproval(ctx context.Context, approvalID string, rawArgs json.RawMessage, note string) {
+	var p workflowOrderApprovalPayload
+	if json.Unmarshal(rawArgs, &p) != nil {
+		return
+	}
+	eng, _ := s.tasksEngine()
+	if eng != nil {
+		reason := nonEmpty(strings.TrimSpace(note), "Rejected by owner")
+		_ = eng.Store().UpdateRunStatusAndSummary(ctx, p.RunID, "rejected", "Order approval rejected: "+reason)
+		eng.PublishEvent(tasks.TaskEvent{
+			Event:      "task.approval.resolved",
+			TaskID:     p.TaskID,
+			ApprovalID: approvalID,
+			Reason:     "rejected",
+		})
+	}
 }
 
 func (s *Store) routeWorkflowOrder(ctx context.Context, task tasks.Task, req trade.OrderRequest) (*trade.OrderPlan, bool, bool, error) {
+	plan, approvalID, reused, err := s.routeWorkflowOrderWithApproval(ctx, task, "", "", req)
+	return plan, approvalID != "", reused, err
+}
+
+func (s *Store) routeWorkflowOrderWithApproval(ctx context.Context, task tasks.Task, runID, nodeID string, req trade.OrderRequest) (*trade.OrderPlan, string, bool, error) {
 	ts, err := s.tradeService()
 	if err != nil {
-		return nil, false, false, err
+		return nil, "", false, err
 	}
 	acctID := strings.TrimSpace(task.ExecutionBinding.AccountID)
 	walletHandle := strings.TrimSpace(task.ExecutionBinding.WalletHandle)
 	isLiveAcct := (acctID != "" && !strings.EqualFold(acctID, trade.ExecutionModePaper)) || walletHandle != ""
 	if isLiveAcct {
-		if task.Tainted || task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto {
-			return nil, true, false, nil
-		}
 		req.ExecutionMode = trade.ExecutionModeLive
 		req.AccountID = nonEmpty(acctID, walletHandle)
+		if task.Tainted || task.ApprovalPolicy == tasks.ApprovalManual || task.ApprovalPolicy == tasks.ApprovalSemiAuto {
+			ap, apErr := s.queueWorkflowOrderApproval(ctx, task, runID, nodeID, req)
+			if apErr != nil {
+				return nil, "", false, apErr
+			}
+			return nil, ap.ID, false, nil
+		}
 	} else {
 		req.ExecutionMode = trade.ExecutionModePaper
 		req.AccountID = trade.ExecutionModePaper
@@ -870,11 +1371,11 @@ func (s *Store) routeWorkflowOrder(ctx context.Context, task tasks.Task, req tra
 						for j := range fresh.Plans {
 							if fresh.Plans[j].ID == p.ID {
 								copyPlan := fresh.Plans[j]
-								return &copyPlan, false, true, nil
+								return &copyPlan, "", true, nil
 							}
 						}
 					}
-					return &p, false, true, nil
+					return &p, "", true, nil
 				}
 			}
 		}
@@ -882,9 +1383,32 @@ func (s *Store) routeWorkflowOrder(ctx context.Context, task tasks.Task, req tra
 
 	plan, err := ts.SubmitOrder(ctx, req)
 	if err != nil {
-		return nil, false, false, err
+		return nil, "", false, err
 	}
-	return &plan, false, false, nil
+	return &plan, "", false, nil
+}
+
+func configBoolDefault(m map[string]any, key string, fallback bool) bool {
+	if m == nil {
+		return fallback
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return fallback
+	}
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		low := strings.ToLower(strings.TrimSpace(b))
+		if low == "true" || low == "1" || low == "yes" {
+			return true
+		}
+		if low == "false" || low == "0" || low == "no" {
+			return false
+		}
+	}
+	return fallback
 }
 
 func configString(m map[string]any, key string) string {
@@ -1277,8 +1801,13 @@ func (s *Store) EvaluateTaskReflection(ctx context.Context, taskID string) (Refl
 }
 
 // runTaskAIGovernorLive executes a real Agent V2 LLM evaluation with Persona, Skills, and durable
-// TaskLessons injected, enforcing service quotas + usage accounting, with deterministic offline fallback.
+// TaskLessons injected, enforcing service quotas + usage accounting, failing closed by default when unavailable/vetoed.
 func (s *Store) runTaskAIGovernorLive(ctx context.Context, task tasks.Task, personas []tasks.TaskPersona, skills []tasks.TaskSkill, domainOut tasks.RunOutput, input tasks.RunInput) (tasks.RunOutput, error) {
+	failClosed := task.GoalDomain == tasks.GoalTrading || task.GoalDomain == tasks.GoalMining || task.HasLiveWalletBinding()
+	return s.runTaskAIGovernorWithOptions(ctx, task, personas, skills, domainOut, input, failClosed)
+}
+
+func (s *Store) runTaskAIGovernorWithOptions(ctx context.Context, task tasks.Task, personas []tasks.TaskPersona, skills []tasks.TaskSkill, domainOut tasks.RunOutput, input tasks.RunInput, failClosed bool) (tasks.RunOutput, error) {
 	personaName := "Default Analyst"
 	personaPrompt := "You are a disciplined autonomous desk governor. Never loosen spend caps or bypass risk checks."
 	if len(personas) > 0 {
@@ -1307,7 +1836,7 @@ func (s *Store) runTaskAIGovernorLive(ctx context.Context, task tasks.Task, pers
 
 	var sysB strings.Builder
 	sysB.WriteString(personaPrompt)
-	sysB.WriteString("\nRespond concisely (<= 2 sentences) with an actionable decision. Prefix with PAUSE: only if risk reversal requires halting the task.")
+	sysB.WriteString("\nYou act as the autonomous desk governor. Respond with EITHER `APPROVE: <concise rationale>` OR `PAUSE: <concise risk veto>` in <= 2 sentences.")
 	if len(skillNotes) > 0 {
 		sysB.WriteString("\nAttached Skills:\n")
 		sysB.WriteString(strings.Join(skillNotes, "\n"))
@@ -1317,8 +1846,9 @@ func (s *Store) runTaskAIGovernorLive(ctx context.Context, task tasks.Task, pers
 		sysB.WriteString(strings.Join(lessonLines, "\n"))
 	}
 
-	userMsg := fmt.Sprintf("Task: %s (domain=%s, rev=v%d, trigger=%s)\nObjective: %s\nDomain Output: %s\nParent Payload: %s",
+	userMsg := fmt.Sprintf("Task: %s (domain=%s, rev=v%d, trigger=%s, venue=%s, symbol=%s)\nObjective: %s\nDomain Output: %s\nWorkflow Context: %s",
 		task.Name, task.GoalDomain, max(1, task.ActiveRevision), input.TriggerSource,
+		nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"),
 		nonEmpty(task.GoalObjective, "Monitor and execute safely"),
 		nonEmpty(domainOut.DecisionSummary, "none"),
 		nonEmpty(input.ParentOutputJSON, "none"))
@@ -1326,8 +1856,7 @@ func (s *Store) runTaskAIGovernorLive(ctx context.Context, task tasks.Task, pers
 		userMsg += "\nCustom Instructions: " + strings.TrimSpace(task.Attachments.PromptTemplate)
 	}
 
-	// Attempt live/fixture Agent V2 LLM call (respecting ServiceQuota + RecordServiceUsage inside streamProviderV2).
-	target, rErr := resolveAgentV2Provider(ctx, s, "", "", task.Attachments.AIModel, "", "")
+	target, rErr := resolveAgentV2Provider(ctx, s, task.Attachments.AIProvider, "", task.Attachments.AIModel, "", "")
 	if rErr == nil {
 		turnRes, pErr := streamProviderV2(ctx, s, target, providerV2Prompt{
 			Instructions: sysB.String(),
@@ -1340,25 +1869,37 @@ func (s *Store) runTaskAIGovernorLive(ctx context.Context, task tasks.Task, pers
 			if len(cleanText) > 360 {
 				cleanText = cleanText[:360]
 			}
-			recommendPause := strings.HasPrefix(strings.ToUpper(cleanText), "PAUSE:")
+			approved, explicitDecision := parseAIGovernorVerdict(cleanText)
+			recommendPause := !approved
+			if !explicitDecision && failClosed {
+				recommendPause = true
+			}
 			pauseReason := ""
+			actionTaken := "ai_governor_llm"
 			if recommendPause {
-				pauseReason = strings.TrimSpace(cleanText[len("PAUSE:"):])
+				actionTaken = "ai_governor_veto"
+				if explicitDecision {
+					pauseReason = trimAIGovernorPrefix(cleanText)
+				} else {
+					pauseReason = "AI governor returned unparseable verdict (fail-closed)"
+				}
 			}
 			costMicro := int64(math.Round(float64(turnRes.InputTokens)*3.0 + float64(turnRes.OutputTokens)*15.0))
 			b, _ := json.Marshal(map[string]any{
-				"persona":  personaName,
-				"provider": target.Provider,
-				"model":    target.Model,
-				"skills":   skillNames,
-				"lessons":  len(lessonLines),
-				"tainted":  task.Tainted,
-				"trigger":  input.TriggerSource,
-				"liveLlm":  true,
+				"persona":    personaName,
+				"provider":   target.Provider,
+				"model":      target.Model,
+				"skills":     skillNames,
+				"lessons":    len(lessonLines),
+				"tainted":    task.Tainted,
+				"trigger":    input.TriggerSource,
+				"liveLlm":    true,
+				"failClosed": failClosed,
+				"approved":   !recommendPause,
 			})
 			return tasks.RunOutput{
 				Status:          "completed",
-				ActionTaken:     "ai_governor_llm",
+				ActionTaken:     actionTaken,
 				DecisionSummary: fmt.Sprintf("[%s · %s] %s", personaName, nonEmpty(target.Model, target.Provider), cleanText),
 				SignalEmitted:   domainOut.SignalEmitted || !recommendPause,
 				ThresholdHit:    domainOut.ThresholdHit || recommendPause,
@@ -1370,22 +1911,52 @@ func (s *Store) runTaskAIGovernorLive(ctx context.Context, task tasks.Task, pers
 				ResultJSON:      string(b),
 			}, nil
 		}
+		if pErr != nil {
+			rErr = pErr
+		} else {
+			rErr = errors.New("AI governor returned empty response")
+		}
 	}
 
-	// Deterministic offline fallback when no AI provider is configured or reachable.
-	summary := fmt.Sprintf("[%s] Evaluated %s (%s); skills=%s; lessons=%d",
+	if failClosed {
+		errMsg := "AI governor unavailable (fail-closed)"
+		if rErr != nil {
+			errMsg = fmt.Sprintf("AI governor fail-closed: %v", rErr)
+		}
+		b, _ := json.Marshal(map[string]any{
+			"persona":    personaName,
+			"skills":     skillNames,
+			"lessons":    len(lessonLines),
+			"tainted":    task.Tainted,
+			"trigger":    input.TriggerSource,
+			"liveLlm":    false,
+			"failClosed": true,
+			"approved":   false,
+		})
+		return tasks.RunOutput{
+			Status:          "failed",
+			ActionTaken:     "ai_governor_blocked",
+			DecisionSummary: fmt.Sprintf("[%s] %s", personaName, errMsg),
+			ThresholdHit:    true,
+			RecommendPause:  true,
+			PauseReason:     errMsg,
+			ResultJSON:      string(b),
+		}, errors.New(errMsg)
+	}
+
+	// Deterministic pass-through only when node explicitly sets failClosed: false.
+	summary := fmt.Sprintf("[%s] Evaluated %s (%s); skills=%s; lessons=%d [fail-open fallback]",
 		personaName, task.Name, nonEmpty(domainOut.DecisionSummary, "objective check"),
 		nonEmpty(strings.Join(skillNames, ", "), "none"), len(lessonLines))
-	if task.Tainted {
-		summary += " [tainted-context-guarded]"
-	}
 	b, _ := json.Marshal(map[string]any{
-		"persona": personaName,
-		"skills":  skillNames,
-		"lessons": len(lessonLines),
-		"tainted": task.Tainted,
-		"trigger": input.TriggerSource,
-		"liveLlm": false,
+		"persona":    personaName,
+		"skills":     skillNames,
+		"lessons":    len(lessonLines),
+		"tainted":    task.Tainted,
+		"trigger":    input.TriggerSource,
+		"liveLlm":    false,
+		"failClosed": false,
+		"approved":   true,
 	})
 	return tasks.RunOutput{
 		Status:          "completed",
@@ -1395,6 +1966,48 @@ func (s *Store) runTaskAIGovernorLive(ctx context.Context, task tasks.Task, pers
 		ThresholdHit:    domainOut.ThresholdHit,
 		ResultJSON:      string(b),
 	}, nil
+}
+
+func parseAIGovernorVerdict(text string) (approved bool, explicit bool) {
+	trimmed := strings.TrimSpace(text)
+	upper := strings.ToUpper(trimmed)
+	for _, p := range []string{"PAUSE:", "VETO:", "REJECT:", "BLOCK:"} {
+		if strings.HasPrefix(upper, p) {
+			return false, true
+		}
+	}
+	for _, p := range []string{"APPROVE:", "PROCEED:", "ALLOW:"} {
+		if strings.HasPrefix(upper, p) {
+			return true, true
+		}
+	}
+	var js struct {
+		Decision string `json:"decision"`
+		Approved *bool  `json:"approved"`
+	}
+	if strings.HasPrefix(trimmed, "{") && json.Unmarshal([]byte(trimmed), &js) == nil {
+		if js.Approved != nil {
+			return *js.Approved, true
+		}
+		d := strings.ToLower(strings.TrimSpace(js.Decision))
+		if d == "approve" || d == "proceed" || d == "allow" {
+			return true, true
+		}
+		if d == "pause" || d == "veto" || d == "reject" || d == "block" {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func trimAIGovernorPrefix(text string) string {
+	upper := strings.ToUpper(strings.TrimSpace(text))
+	for _, p := range []string{"PAUSE:", "VETO:", "REJECT:", "BLOCK:"} {
+		if strings.HasPrefix(upper, p) {
+			return strings.TrimSpace(text[len(p):])
+		}
+	}
+	return strings.TrimSpace(text)
 }
 
 func toolTasksReflections(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {

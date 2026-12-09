@@ -13,6 +13,7 @@ import (
 
 // RunInput provides execution context to DomainRunner and AIGovernor.
 type RunInput struct {
+	RunID            string `json:"runId,omitempty"`
 	TriggerSource    string `json:"triggerSource"`
 	ParentRunID      string `json:"parentRunId,omitempty"`
 	ParentOutputJSON string `json:"parentOutputJson,omitempty"`
@@ -63,6 +64,7 @@ type Config struct {
 	ReflectHook     ReflectHook
 	IsKillActive    func(ctx context.Context) bool
 	IsMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
+	RiskChecker     func(ctx context.Context, task Task) (bool, string)
 }
 
 // Engine schedules, executes, chains, and monitors tasks across all Fased domains.
@@ -75,6 +77,7 @@ type Engine struct {
 	reflectHook     ReflectHook
 	isKillActive    func(ctx context.Context) bool
 	isMacroBlackout func(ctx context.Context, windowMin int) (bool, string)
+	riskChecker     func(ctx context.Context, task Task) (bool, string)
 
 	killed atomic.Bool
 
@@ -150,6 +153,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		reflectHook:     cfg.ReflectHook,
 		isKillActive:    cfg.IsKillActive,
 		isMacroBlackout: cfg.IsMacroBlackout,
+		riskChecker:     cfg.RiskChecker,
 		subs:            make(map[uint64]chan TaskEvent),
 		inFlight:        make(map[string]context.CancelFunc),
 		lastEmit:        make(map[string]time.Time),
@@ -317,6 +321,18 @@ func (e *Engine) Subscribe() (<-chan TaskEvent, func()) {
 		}
 		e.subMu.Unlock()
 	}
+}
+
+// SetRiskChecker configures a dynamic risk/drawdown check evaluated before every task execution.
+func (e *Engine) SetRiskChecker(fn func(ctx context.Context, task Task) (bool, string)) {
+	e.loopMu.Lock()
+	e.riskChecker = fn
+	e.loopMu.Unlock()
+}
+
+// PublishEvent broadcasts a live TaskEvent to all active stream subscribers.
+func (e *Engine) PublishEvent(ev TaskEvent) {
+	e.publish(ev)
 }
 
 func (e *Engine) publish(ev TaskEvent) {
@@ -694,6 +710,26 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		}
 	}
 
+	e.loopMu.Lock()
+	rc := e.riskChecker
+	e.loopMu.Unlock()
+	if rc != nil {
+		if blocked, reason := rc(ctx, t); blocked {
+			if strings.TrimSpace(reason) == "" {
+				reason = "risk drawdown breaker triggered"
+			}
+			_, _ = e.Pause(ctx, t.ID, reason)
+			_, _ = e.store.AddLesson(ctx, TaskLesson{
+				TaskID:          t.ID,
+				Category:        "risk",
+				Severity:        "critical",
+				Lesson:          "Auto-paused: " + reason,
+				RevisionVersion: t.ActiveRevision,
+			})
+			return TaskRun{}, errors.New(reason)
+		}
+	}
+
 	if input.TriggerSource == "" {
 		input.TriggerSource = "manual"
 	}
@@ -753,6 +789,8 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	}()
 
 	started := e.now()
+	input.RunID = runID
+	e.publish(TaskEvent{Event: "task.run.started", TaskID: t.ID, Task: &t, Reason: input.TriggerSource})
 	_, _ = e.store.AppendLog(ctx, TaskLog{
 		TaskID: t.ID, RunID: runID, Seq: 1,
 		Level: "info", Stage: string(t.ExecMode),
