@@ -281,9 +281,9 @@ func TestPR5B1FundingAccrualAndSpotExemption(t *testing.T) {
 	zero := 0.0
 	fr := 10.0 // 10 bps per 8h -> 5 bps per 4h = $5 on $10,000 notional
 	if _, err := svc.UpdatePaperAccount(t.Context(), PaperAccountUpdate{
-		MakerFeeBps:     &zero,
-		TakerFeeBps:     &zero,
-		SlippageBps:     &zero,
+		MakerFeeBps:      &zero,
+		TakerFeeBps:      &zero,
+		SlippageBps:      &zero,
 		FundingRate8hBps: &fr,
 	}); err != nil {
 		t.Fatalf("UpdatePaperAccount: %v", err)

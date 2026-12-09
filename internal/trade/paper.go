@@ -1894,4 +1894,3 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 
 	return p, changed, lossDelta, completed, triggered, alert, closes
 }
-
