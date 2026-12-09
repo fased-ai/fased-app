@@ -154,9 +154,64 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     .click();
   await expect(killBar).toContainText("Active");
 
-  // 4. Switch to Journal tab: verify journal entries + custom lesson add/delete.
+  // 4. Switch to Journal tab: verify Tradervue analytics, CSV import, annotation edit, sync, chart replay & lessons.
   await page.getByTestId("lab-tab-journal").click();
   await expect(page.getByTestId("desk-journal-list")).toContainText("BTC");
+  await expect(page.getByTestId("journal-kpi-strip")).toBeVisible();
+  await expect(page.getByTestId("journal-equity-card")).toBeVisible();
+  await expect(page.getByTestId("journal-calendar-card")).toBeVisible();
+  await expect(page.getByTestId("journal-attribution-card")).toBeVisible();
+
+  await page.getByTestId("journal-import-btn").click();
+  await expect(page.getByTestId("journal-csv-modal")).toBeVisible();
+  await page
+    .getByTestId("journal-csv-payload")
+    .fill(
+      [
+        "time,coin,dir,px,sz,closedPnl,fee,setup,tags,notes",
+        "2026-12-06 10:00:00,BTC-USDC,Close Long,48200.5,0.5,420.25,4.10,vwap-breakout,trend,Open drive",
+        "2026-12-07 14:30:00,SOL-USDC,Close Short,192.0,10,-115.50,1.20,mean-rev,fade,Stopped above VWAP",
+      ].join("\n"),
+    );
+  await page.getByTestId("journal-csv-submit").click();
+  await expect(page.getByTestId("desk-journal-list")).toContainText("mean-rev");
+  await expect(
+    page
+      .getByTestId("journal-equity-card")
+      .getByRole("img", { name: "Equity & drawdown" }),
+  ).toBeVisible();
+
+  await page
+    .getByTestId("journal-attribution-card")
+    .getByRole("tab", { name: "Tags", exact: true })
+    .click();
+  await expect(page.getByTestId("journal-attribution-card")).toContainText(
+    "trend",
+  );
+  await page
+    .getByTestId("journal-attribution-card")
+    .getByRole("tab", { name: "Sources", exact: true })
+    .click();
+  await expect(page.getByTestId("journal-attribution-card")).toContainText(
+    "csv",
+  );
+
+  await page
+    .getByTestId("desk-journal-list")
+    .getByRole("button", { name: /Edit SOL/ })
+    .first()
+    .click();
+  await page.getByTestId("journal-edit-setup").fill("orb-reclaim");
+  await page.getByTestId("journal-edit-tags").fill("a-plus, solana-perp");
+  await page.getByTestId("journal-edit-notes").fill("Verified PR 4E note");
+  await page.getByTestId("journal-edit-save").click();
+  await expect(page.getByTestId("desk-journal-list")).toContainText(
+    "Verified PR 4E note",
+  );
+
+  await page.getByTestId("journal-sync-btn").click();
+  await expect(page.getByRole("status")).toContainText("Synced fills");
+
   await page
     .getByLabel("Rule", { exact: true })
     .fill("Stay flat during FOMC window");
@@ -170,6 +225,13 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     })
     .click();
   await expect(lessonsList).not.toContainText("Stay flat during FOMC window");
+
+  await page
+    .getByTestId("desk-journal-list")
+    .getByRole("button", { name: "Chart SOL", exact: true })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/#trade$/);
 
   // 5. Verify #desk deep-link opens Paper Desk tab directly (#trade/desk).
   await page.goto(`${url}/#desk`);

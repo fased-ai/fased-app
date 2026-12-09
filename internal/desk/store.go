@@ -23,7 +23,7 @@ const (
 	deskDirName        = "desk"
 	deskDBName         = "desk.sqlite"
 	maxCyclesRetained  = 200
-	maxJournalRetained = 500
+	maxJournalRetained = 2500
 	maxLessonsRetained = 100
 )
 
@@ -214,6 +214,15 @@ CREATE TABLE IF NOT EXISTS desk_bench(
 			_ = db.Close()
 			return nil, altErr
 		}
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE desk_journal ADD COLUMN source TEXT NOT NULL DEFAULT 'desk'`,
+		`ALTER TABLE desk_journal ADD COLUMN setup_tag TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE desk_journal ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE desk_journal ADD COLUMN notes TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE desk_journal ADD COLUMN fee_usd REAL NOT NULL DEFAULT 0`,
+	} {
+		_, _ = db.ExecContext(ctx, stmt)
 	}
 
 	s := &store{dir: dir, db: db, now: nowFn}
@@ -619,11 +628,17 @@ func (s *store) listPositions(ctx context.Context, status string, limit int) ([]
 }
 
 func (s *store) appendJournal(ctx context.Context, j JournalEntry) error {
+	if strings.TrimSpace(j.Source) == "" {
+		j.Source = "desk"
+	}
+	j.SetupTag = normalizeSingleTag(j.SetupTag)
+	j.Tags = normalizeTags(j.Tags)
+	tagsRaw, _ := json.Marshal(j.Tags)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT OR REPLACE INTO desk_journal(id, cycle_id, ticket_id, seat, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, reason, lesson, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.RiskUSD, j.PnLUSD, j.PnLR, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.Reason, j.Lesson, j.CreatedAt, j.UpdatedAt,
+		`INSERT OR REPLACE INTO desk_journal(id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, string(tagsRaw), j.Reason, j.Notes, j.Lesson, j.CreatedAt, j.UpdatedAt,
 	); err != nil {
 		return err
 	}
@@ -632,6 +647,92 @@ func (s *store) appendJournal(ctx context.Context, j JournalEntry) error {
 		maxJournalRetained,
 	)
 	return nil
+}
+
+func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool, error) {
+	if strings.TrimSpace(j.ID) == "" {
+		return false, errors.New("journal entry id required")
+	}
+	if strings.TrimSpace(j.Source) == "" {
+		j.Source = "csv"
+	}
+	j.SetupTag = normalizeSingleTag(j.SetupTag)
+	j.Tags = normalizeTags(j.Tags)
+	j.Notes = strings.TrimSpace(j.Notes)
+	if len(j.Notes) > 1024 {
+		j.Notes = j.Notes[:1024]
+	}
+	tagsRaw, _ := json.Marshal(j.Tags)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var existingID string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM desk_journal WHERE id = ?`, j.ID).Scan(&existingID)
+	inserted := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !inserted {
+		return false, err
+	}
+	if inserted {
+		if _, err := s.db.ExecContext(ctx,
+			`INSERT INTO desk_journal(id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, string(tagsRaw), j.Reason, j.Notes, j.Lesson, j.CreatedAt, j.UpdatedAt,
+		); err != nil {
+			return false, err
+		}
+		_, _ = s.db.ExecContext(ctx,
+			`DELETE FROM desk_journal WHERE id IN (SELECT id FROM desk_journal ORDER BY created_at DESC LIMIT -1 OFFSET ?)`,
+			maxJournalRetained,
+		)
+		return true, nil
+	}
+	// Existing external entry: refresh execution numbers only while preserving user-edited setup/tags/notes.
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE desk_journal SET outcome=?, exit_price=?, quantity=?, fee_usd=?, pnl_usd=?, pnl_r=?, reason=CASE WHEN ?='' THEN reason ELSE ? END, updated_at=? WHERE id=?`,
+		j.Outcome, j.ExitPrice, j.Quantity, j.FeeUSD, j.PnLUSD, j.PnLR, j.Reason, j.Reason, j.UpdatedAt, j.ID,
+	); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (s *store) annotateJournal(ctx context.Context, id string, in JournalAnnotateInput, now int64) (JournalEntry, error) {
+	cleanID := strings.TrimSpace(id)
+	if !safeSlugPattern.MatchString(cleanID) {
+		return JournalEntry{}, fmt.Errorf("invalid journal entry id %q", id)
+	}
+	setup := normalizeSingleTag(in.SetupTag)
+	tags := normalizeTags(in.Tags)
+	tagsRaw, _ := json.Marshal(tags)
+	notes := strings.TrimSpace(in.Notes)
+	if len(notes) > 1024 {
+		notes = notes[:1024]
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE desk_journal SET setup_tag=?, tags_json=?, notes=?, updated_at=? WHERE id=?`,
+		setup, string(tagsRaw), notes, now, cleanID,
+	)
+	if err != nil {
+		return JournalEntry{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return JournalEntry{}, ErrNotFound
+	}
+	var j JournalEntry
+	var seatStr, tagsJSON string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, created_at, updated_at FROM desk_journal WHERE id=?`,
+		cleanID,
+	).Scan(&j.ID, &j.CycleID, &j.TicketID, &seatStr, &j.Source, &j.Venue, &j.Symbol, &j.ScriptID, &j.Side, &j.Mode, &j.Outcome, &j.Score, &j.EntryPrice, &j.StopPrice, &j.TargetPrice, &j.ExitPrice, &j.Quantity, &j.RiskUSD, &j.FeeUSD, &j.PnLUSD, &j.PnLR, &j.ExpectedAvgR, &j.RiskCheck, &j.SkepticVerdict, &j.SetupTag, &tagsJSON, &j.Reason, &j.Notes, &j.Lesson, &j.CreatedAt, &j.UpdatedAt)
+	if err != nil {
+		return JournalEntry{}, err
+	}
+	j.Seat = SeatID(seatStr)
+	_ = json.Unmarshal([]byte(tagsJSON), &j.Tags)
+	return j, nil
 }
 
 func (s *store) updateJournalOutcomeByTicket(ctx context.Context, ticketID, outcome string, exitPrice, pnlUSD, pnlR float64, reason, lesson string, updatedAt int64) error {
@@ -644,23 +745,33 @@ func (s *store) updateJournalOutcomeByTicket(ctx context.Context, ticketID, outc
 	return err
 }
 
-func (s *store) listJournal(ctx context.Context, symbol, outcome string, limit int) ([]JournalEntry, error) {
+func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]JournalEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if limit <= 0 || limit > 250 {
+	limit := filter.Limit
+	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
 	var conds []string
 	var args []any
-	if strings.TrimSpace(symbol) != "" {
+	if strings.TrimSpace(filter.Symbol) != "" {
 		conds = append(conds, `UPPER(symbol)=?`)
-		args = append(args, strings.ToUpper(strings.TrimSpace(symbol)))
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Symbol)))
 	}
-	if strings.TrimSpace(outcome) != "" {
+	if strings.TrimSpace(filter.Outcome) != "" {
 		conds = append(conds, `UPPER(outcome)=?`)
-		args = append(args, strings.ToUpper(strings.TrimSpace(outcome)))
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.Outcome)))
 	}
-	query := `SELECT id, cycle_id, ticket_id, seat, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, reason, lesson, created_at, updated_at FROM desk_journal`
+	if strings.TrimSpace(filter.Source) != "" {
+		conds = append(conds, `LOWER(source)=?`)
+		args = append(args, strings.ToLower(strings.TrimSpace(filter.Source)))
+	}
+	cleanTag := normalizeSingleTag(filter.Tag)
+	if cleanTag != "" {
+		conds = append(conds, `(LOWER(setup_tag)=? OR LOWER(tags_json) LIKE ?)`)
+		args = append(args, cleanTag, `%"`+cleanTag+`"%`)
+	}
+	query := `SELECT id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, created_at, updated_at FROM desk_journal`
 	if len(conds) > 0 {
 		query += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
@@ -674,11 +785,12 @@ func (s *store) listJournal(ctx context.Context, symbol, outcome string, limit i
 	out := make([]JournalEntry, 0, limit)
 	for rows.Next() {
 		var j JournalEntry
-		var seatStr string
-		if err := rows.Scan(&j.ID, &j.CycleID, &j.TicketID, &seatStr, &j.Venue, &j.Symbol, &j.ScriptID, &j.Side, &j.Mode, &j.Outcome, &j.Score, &j.EntryPrice, &j.StopPrice, &j.TargetPrice, &j.ExitPrice, &j.Quantity, &j.RiskUSD, &j.PnLUSD, &j.PnLR, &j.ExpectedAvgR, &j.RiskCheck, &j.SkepticVerdict, &j.Reason, &j.Lesson, &j.CreatedAt, &j.UpdatedAt); err != nil {
+		var seatStr, tagsJSON string
+		if err := rows.Scan(&j.ID, &j.CycleID, &j.TicketID, &seatStr, &j.Source, &j.Venue, &j.Symbol, &j.ScriptID, &j.Side, &j.Mode, &j.Outcome, &j.Score, &j.EntryPrice, &j.StopPrice, &j.TargetPrice, &j.ExitPrice, &j.Quantity, &j.RiskUSD, &j.FeeUSD, &j.PnLUSD, &j.PnLR, &j.ExpectedAvgR, &j.RiskCheck, &j.SkepticVerdict, &j.SetupTag, &tagsJSON, &j.Reason, &j.Notes, &j.Lesson, &j.CreatedAt, &j.UpdatedAt); err != nil {
 			return nil, err
 		}
 		j.Seat = SeatID(seatStr)
+		_ = json.Unmarshal([]byte(tagsJSON), &j.Tags)
 		out = append(out, j)
 	}
 	return out, rows.Err()

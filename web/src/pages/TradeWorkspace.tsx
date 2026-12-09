@@ -2750,7 +2750,24 @@ export function TradeWorkspace() {
         )}
 
         {subTab === "journal" && (
-          <TradeJournalTab defaultSymbol={activeTile?.symbol ?? "BTC"} />
+          <TradeJournalTab
+            defaultSymbol={activeTile?.symbol ?? "BTC"}
+            onReplayOnChart={(venue, symbol) => {
+              setConfig((prev) => ({
+                ...prev,
+                tiles: prev.tiles.map((tile) =>
+                  tile.id === prev.activeTileId
+                    ? {
+                        ...tile,
+                        venue: venue || tile.venue,
+                        symbol: symbol || tile.symbol,
+                      }
+                    : tile,
+                ),
+              }));
+              navigate("trade");
+            }}
+          />
         )}
       </div>
 

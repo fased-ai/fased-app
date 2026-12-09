@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/desk"
 )
 
 func TestDeskHTTPMCPEndpointsAndKillSwitchSync(t *testing.T) {
@@ -185,5 +187,52 @@ func TestDeskHTTPMCPEndpointsAndKillSwitchSync(t *testing.T) {
 	delLesson.Body.Close()
 	if delLesson.StatusCode != http.StatusOK {
 		t.Fatalf("DELETE /api/v1/desk/lessons/test-lesson expected 200, got %d", delLesson.StatusCode)
+	}
+}
+
+func TestDeskJournalImportAnnotateAndSync(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	s.providerFixture = true
+
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	// PR 4E: CSV import, tag/note PATCH annotation, filtered listing, and unified Trade/HL ledger sync.
+	impResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/desk/journal/import", ts.URL, token, csrf, `{"venue":"hyperliquid","setupTag":"breakout","tags":["impulse"],"csv":"time,symbol,side,entry,qty,pnl,fee\n2026-12-05 12:00:00,BTC,buy,48000,0.2,350,2.5\n2026-12-06 14:00:00,ETH,sell,3100,1.0,-120,1.2\n"}`, "application/json")
+	impRaw, _ := io.ReadAll(impResp.Body)
+	impResp.Body.Close()
+	if impResp.StatusCode != http.StatusOK || !strings.Contains(string(impRaw), `"imported":2`) {
+		t.Fatalf("POST /api/v1/desk/journal/import failed (%d): %s", impResp.StatusCode, impRaw)
+	}
+	var impOut desk.JournalImportResult
+	if err := json.Unmarshal(impRaw, &impOut); err != nil || len(impOut.Entries) != 2 {
+		t.Fatalf("decode import result: %s err=%v", impRaw, err)
+	}
+
+	patchResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/desk/journal/"+impOut.Entries[0].ID, ts.URL, token, csrf, `{"setupTag":"orb-long","tags":["a-plus","btc"],"notes":"Clean breakout"}`, "application/json")
+	patchRaw, _ := io.ReadAll(patchResp.Body)
+	patchResp.Body.Close()
+	if patchResp.StatusCode != http.StatusOK || !strings.Contains(string(patchRaw), `"setupTag":"orb-long"`) {
+		t.Fatalf("PATCH /api/v1/desk/journal/{id} failed (%d): %s", patchResp.StatusCode, patchRaw)
+	}
+
+	fltResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/desk/journal?source=csv&tag=a-plus&limit=20", "", token, "", "", "application/json")
+	fltRaw, _ := io.ReadAll(fltResp.Body)
+	fltResp.Body.Close()
+	if fltResp.StatusCode != http.StatusOK || !strings.Contains(string(fltRaw), `"count":1`) {
+		t.Fatalf("GET /api/v1/desk/journal filtered failed (%d): %s", fltResp.StatusCode, fltRaw)
+	}
+
+	// Place a filled paper trade order and verify POST /api/v1/desk/journal/sync pulls it into the ledger.
+	ordResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, `{"venue":"hyperliquid","symbol":"BTC","strategy":"market","side":"buy","quantity":0.1}`, "application/json")
+	ordResp.Body.Close()
+	if ordResp.StatusCode != http.StatusOK && ordResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/trade/orders failed (%d)", ordResp.StatusCode)
+	}
+	syncResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/desk/journal/sync", ts.URL, token, csrf, `{}`, "application/json")
+	syncRaw, _ := io.ReadAll(syncResp.Body)
+	syncResp.Body.Close()
+	if syncResp.StatusCode != http.StatusOK || !strings.Contains(string(syncRaw), `"source":"trade"`) {
+		t.Fatalf("POST /api/v1/desk/journal/sync failed (%d): %s", syncResp.StatusCode, syncRaw)
 	}
 }
