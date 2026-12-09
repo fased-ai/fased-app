@@ -49,6 +49,7 @@ export function TradeTerminalGrid({
   t,
   config,
   layoutPreset,
+  workspaceId = "default",
   freeform = false,
   freeformResetNonce = 0,
   freeformFocusPane = null,
@@ -148,6 +149,7 @@ export function TradeTerminalGrid({
   t: (key: string) => string;
   config: TradeWorkspaceConfig;
   layoutPreset: "default" | "flipped" | "pro";
+  workspaceId?: string;
   freeform?: boolean;
   freeformResetNonce?: number;
   freeformFocusPane?: { id: FreeformPaneId; nonce: number } | null;
@@ -617,6 +619,8 @@ export function TradeTerminalGrid({
           }
         >
           <TradeFreeformDock
+            key={workspaceId}
+            workspaceId={workspaceId}
             titles={freeformTitles}
             savedLayout={config.freeformLayout}
             resetNonce={freeformResetNonce}

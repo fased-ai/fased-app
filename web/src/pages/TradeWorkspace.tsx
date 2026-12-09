@@ -66,6 +66,7 @@ import {
   clearInstrumentsCache,
   deleteDrawing,
   ensureTilesForLayout,
+  fetchCustomFeeds,
   fetchDrawings,
   fetchInstruments,
   fetchWatchlists,
@@ -73,6 +74,7 @@ import {
   isReferenceOnlyVenue,
   layoutTileCount,
   matchInstrumentSymbol,
+  mergePlotStrategyIndicators,
   PRIMARY_CHART_INTERVALS,
   saveDrawing,
   SOL_NATIVE_MINT,
@@ -80,6 +82,7 @@ import {
   venueDisplayName,
   type ChartDrawing,
   type ChartTileConfig,
+  type CustomFeedSummary,
   type FreeformPaneId,
   type Instrument,
   type Interval,
@@ -235,6 +238,7 @@ export function TradeWorkspace() {
   const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
   const [venueOrders, setVenueOrders] = useState<VenueOpenOrder[]>([]);
   const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
+  const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
   const [solanaMetaByMint, setSolanaMetaByMint] = useState<
     Record<string, SolanaTokenMeta>
   >({});
@@ -729,6 +733,7 @@ export function TradeWorkspace() {
       setLabScripts([]);
       setDesk(null);
       setTrade(null);
+      setCustomFeeds([]);
       return;
     }
     let cancelled = false;
@@ -759,6 +764,11 @@ export function TradeWorkspace() {
     void refreshDesk();
     void refreshTrade();
     void refreshTradingTasks();
+    void fetchCustomFeeds(core)
+      .then((feeds) => {
+        if (!cancelled) setCustomFeeds(feeds ?? []);
+      })
+      .catch(() => {});
     void fetchDrawings(core)
       .then((serverDrawings) => {
         if (cancelled) return;
@@ -789,7 +799,7 @@ export function TradeWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [core.mode, core.request, refreshDesk, refreshTrade]);
+  }, [core.mode, core.request, refreshDesk, refreshTrade, refreshNonce]);
 
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
@@ -1101,15 +1111,24 @@ export function TradeWorkspace() {
     newPrice: number,
   ) {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
-    let updatedDrawing: ChartDrawing | null = null;
+    const existing = (configRef.current.drawingsBySymbol?.[ovKey] ?? []).find(
+      (d) => d.id === drawingId,
+    );
+    const updatedDrawing: ChartDrawing | null = existing
+      ? {
+          ...existing,
+          venue: tile.venue,
+          symbol: tile.symbol,
+          interval: tile.interval,
+          p1: { ...existing.p1, price: newPrice },
+        }
+      : null;
     setConfig((prev) => {
       const curMap = prev.drawingsBySymbol ?? {};
       const list = curMap[ovKey] ?? [];
-      const nextList = list.map((d) => {
-        if (d.id !== drawingId) return d;
-        updatedDrawing = { ...d, p1: { ...d.p1, price: newPrice } };
-        return updatedDrawing;
-      });
+      const nextList = list.map((d) =>
+        d.id === drawingId ? { ...d, p1: { ...d.p1, price: newPrice } } : d,
+      );
       return { ...prev, drawingsBySymbol: { ...curMap, [ovKey]: nextList } };
     });
     if (core.mode === "ready" && updatedDrawing) {
@@ -1508,6 +1527,10 @@ export function TradeWorkspace() {
               symbol,
               interval: interval as Interval,
               scriptId,
+              indicators: mergePlotStrategyIndicators(
+                tile.indicators,
+                scriptId,
+              ),
             }
           : tile,
       ),
@@ -2333,6 +2356,7 @@ export function TradeWorkspace() {
         activeSolanaMeta={activeSolanaMeta}
         enabledExchanges={chartVenueChoices}
         hlInstruments={hlInstruments}
+        customFeeds={customFeeds}
         solanaBalance={solanaBalance}
         showReferenceFeeds={Boolean(config.showReferenceFeeds)}
         onToggleReferenceFeeds={(show) =>
@@ -2507,6 +2531,7 @@ export function TradeWorkspace() {
             t={t}
             config={config}
             layoutPreset={preferences.layoutPreset}
+            workspaceId={activeWorkspace.id}
             freeform={Boolean(config.freeform)}
             freeformResetNonce={freeformResetNonce}
             freeformFocusPane={freeformFocusPane}
@@ -2522,6 +2547,7 @@ export function TradeWorkspace() {
             hlInstruments={hlInstruments}
             activeInstrument={activeInstrument}
             activeSolanaMeta={activeSolanaMeta}
+            customFeeds={customFeeds}
             activeByokProviders={activeByokProviders}
             activeSolanaWalletId={activeSolanaWalletId}
             swapMarkerRefreshNonce={swapMarkerRefreshNonce}

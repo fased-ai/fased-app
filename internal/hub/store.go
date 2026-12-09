@@ -96,6 +96,7 @@ CREATE INDEX IF NOT EXISTS idx_hub_packages_created ON hub_packages(created_at D
 		`ALTER TABLE hub_packages ADD COLUMN price_monthly_fcod REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE hub_packages ADD COLUMN platform_fee_pct INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE hub_packages ADD COLUMN verified_4gate INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE hub_packages ADD COLUMN trust_tier TEXT NOT NULL DEFAULT ''`,
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
@@ -136,9 +137,13 @@ func (s *store) savePackage(ctx context.Context, pkg Package) error {
 	if pkg.Verified4Gate {
 		v4g = 1
 	}
+	trustTier := strings.TrimSpace(pkg.TrustTier)
+	if trustTier == "" {
+		trustTier = TrustTierSelfSigned
+	}
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO hub_packages(id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO hub_packages(id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	kind = excluded.kind,
@@ -151,13 +156,14 @@ ON CONFLICT(id) DO UPDATE SET
 	price_monthly_fcod = excluded.price_monthly_fcod,
 	platform_fee_pct = excluded.platform_fee_pct,
 	verified_4gate = excluded.verified_4gate,
+	trust_tier = excluded.trust_tier,
 	payload = excluded.payload,
 	payload_sha256 = excluded.payload_sha256,
 	signature_hex = excluded.signature_hex,
 	sat_bond_amount = excluded.sat_bond_amount,
 	sat_bond_status = excluded.sat_bond_status,
 	verified = excluded.verified
-`, pkg.ID, pkg.Name, pkg.Kind, pkg.Version, pkg.AuthorPubKeyHex, pkg.AuthorName, pkg.Description, pkg.Category, pkg.PriceMonthlyUSD, pkg.PriceMonthlyFCOD, pkg.PlatformFeePct, v4g, pkg.Payload, pkg.PayloadSHA256, pkg.SignatureHex, pkg.SATBond.AmountSAT, pkg.SATBond.Status, ver, inst, pkg.CreatedAt)
+`, pkg.ID, pkg.Name, pkg.Kind, pkg.Version, pkg.AuthorPubKeyHex, pkg.AuthorName, pkg.Description, pkg.Category, pkg.PriceMonthlyUSD, pkg.PriceMonthlyFCOD, pkg.PlatformFeePct, v4g, trustTier, pkg.Payload, pkg.PayloadSHA256, pkg.SignatureHex, pkg.SATBond.AmountSAT, pkg.SATBond.Status, ver, inst, pkg.CreatedAt)
 	return err
 }
 
@@ -165,7 +171,7 @@ func (s *store) listPackages(ctx context.Context) ([]Package, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
+SELECT id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
 FROM hub_packages ORDER BY created_at DESC, id ASC
 `)
 	if err != nil {
@@ -176,12 +182,15 @@ FROM hub_packages ORDER BY created_at DESC, id ASC
 	for rows.Next() {
 		var p Package
 		var ver, inst, v4g int
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.TrustTier, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.Verified = ver == 1
 		p.Installed = inst == 1
 		p.Verified4Gate = v4g == 1
+		if strings.TrimSpace(p.TrustTier) == "" {
+			p.TrustTier = TrustTierSelfSigned
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -193,9 +202,9 @@ func (s *store) getPackage(ctx context.Context, id string) (Package, error) {
 	var p Package
 	var ver, inst, v4g int
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
+SELECT id, name, kind, version, author_pubkey_hex, author_name, description, category, price_monthly_usd, price_monthly_fcod, platform_fee_pct, verified_4gate, trust_tier, payload, payload_sha256, signature_hex, sat_bond_amount, sat_bond_status, verified, installed, created_at
 FROM hub_packages WHERE id = ?
-`, id).Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt)
+`, id).Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.AuthorPubKeyHex, &p.AuthorName, &p.Description, &p.Category, &p.PriceMonthlyUSD, &p.PriceMonthlyFCOD, &p.PlatformFeePct, &v4g, &p.TrustTier, &p.Payload, &p.PayloadSHA256, &p.SignatureHex, &p.SATBond.AmountSAT, &p.SATBond.Status, &ver, &inst, &p.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Package{}, ErrPackageNotFound
 	}
@@ -205,6 +214,9 @@ FROM hub_packages WHERE id = ?
 	p.Verified = ver == 1
 	p.Installed = inst == 1
 	p.Verified4Gate = v4g == 1
+	if strings.TrimSpace(p.TrustTier) == "" {
+		p.TrustTier = TrustTierSelfSigned
+	}
 	return p, nil
 }
 

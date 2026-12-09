@@ -65,6 +65,7 @@ import type { UniversalTask } from "../../tasks";
 import { buildChartTaskOverlays } from "./task-chart-overlays";
 import {
   ALL_CHART_VENUES,
+  axisPriceToUnitPrice,
   baseAssetFromSymbol,
   CANDLE_STYLES,
   candleCacheKey,
@@ -427,6 +428,8 @@ export function ChartTile({
   replayActiveRef.current = replayActive;
   const seriesMetaRef = useRef(seriesMeta);
   seriesMetaRef.current = seriesMeta;
+  const accountEquityUsdRef = useRef(accountEquityUsd);
+  accountEquityUsdRef.current = accountEquityUsd;
   const volLabelRef = useRef(t("Vol"));
   volLabelRef.current = t("Vol");
   const historyLoadingRef = useRef(false);
@@ -723,6 +726,65 @@ export function ChartTile({
 
   const formatTileAxisVal = (val: number) =>
     priceMode === "mcap" ? formatCompactMarketCap(val) : formatMarketPrice(val);
+
+  const toUnitPrice = (axisVal: number) =>
+    axisPriceToUnitPrice(
+      axisVal,
+      isSolanaVenue,
+      priceMode,
+      seriesMetaRef.current?.supply ?? 0,
+    );
+
+  const handleAddDrawingWithAlert = (d: ChartDrawing) => {
+    if (onAddDrawing) onAddDrawing(d);
+    else {
+      onChangeTile({
+        ...tile,
+        drawings: [...tile.drawings, d].slice(-32),
+      });
+    }
+    if (d.kind === "alert_line") {
+      const unitThreshold = toUnitPrice(d.p1.price);
+      const isAbove =
+        latest && Number.isFinite(latest.close)
+          ? d.p1.price >= latest.close
+          : true;
+      if (core.mode === "ready") {
+        void saveEventTrigger(core, {
+          id: `alert-${d.id}`.slice(0, 64),
+          name: `${tile.symbol} @ ${formatMarketPrice(unitThreshold)}`.slice(
+            0,
+            64,
+          ),
+          kind: "price",
+          enabled: true,
+          cooldownSeconds: 300,
+          condition: {
+            venue: tile.venue,
+            symbol: tile.symbol,
+            interval: tile.interval,
+            comparator: isAbove ? "cross_above" : "cross_below",
+            threshold: unitThreshold,
+          },
+          action: {
+            type: "notify",
+            sendTelegram: true,
+            severity: "warn",
+          },
+        })
+          .then(() => {
+            onNotifyBanner?.(
+              `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(d.p1.price)}`,
+            );
+          })
+          .catch(() => {});
+      } else {
+        onNotifyBanner?.(
+          `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(d.p1.price)}`,
+        );
+      }
+    }
+  };
 
   const activePool = useMemo(() => {
     if (!solanaPools.length) return null;
@@ -1507,8 +1569,8 @@ export function ChartTile({
     setReplayActive(false);
     setReplayPlaying(false);
     setReplayIndex(0);
-    setReplaySim(createReplaySimState(accountEquityUsd));
-  }, [tile.venue, tile.symbol, tile.interval, isFootprint, accountEquityUsd]);
+    setReplaySim(createReplaySimState(accountEquityUsdRef.current));
+  }, [tile.venue, tile.symbol, tile.interval, isFootprint]);
 
   useEffect(() => {
     if (
@@ -2633,14 +2695,24 @@ export function ChartTile({
                     <button
                       type="button"
                       className="trade-mini-btn"
-                      onClick={() => onQuickSide("buy", latest?.close)}
+                      onClick={() =>
+                        onQuickSide(
+                          "buy",
+                          latest ? toUnitPrice(latest.close) : undefined,
+                        )
+                      }
                     >
                       {t("Buy")}
                     </button>
                     <button
                       type="button"
                       className="trade-mini-btn"
-                      onClick={() => onQuickSide("sell", latest?.close)}
+                      onClick={() =>
+                        onQuickSide(
+                          "sell",
+                          latest ? toUnitPrice(latest.close) : undefined,
+                        )
+                      }
                     >
                       {t("Sell")}
                     </button>
@@ -2708,14 +2780,24 @@ export function ChartTile({
                     <button
                       type="button"
                       className="trade-mini-btn"
-                      onClick={() => onQuickSide("buy", latest?.close)}
+                      onClick={() =>
+                        onQuickSide(
+                          "buy",
+                          latest ? toUnitPrice(latest.close) : undefined,
+                        )
+                      }
                     >
                       {t("Buy")}
                     </button>
                     <button
                       type="button"
                       className="trade-mini-btn"
-                      onClick={() => onQuickSide("sell", latest?.close)}
+                      onClick={() =>
+                        onQuickSide(
+                          "sell",
+                          latest ? toUnitPrice(latest.close) : undefined,
+                        )
+                      }
                     >
                       {t("Sell")}
                     </button>
@@ -3449,52 +3531,7 @@ export function ChartTile({
                   time: ctx.time,
                 });
               }}
-              onAddDrawing={(d: ChartDrawing) => {
-                if (onAddDrawing) onAddDrawing(d);
-                else {
-                  onChangeTile({
-                    ...tile,
-                    drawings: [...tile.drawings, d].slice(-32),
-                  });
-                }
-                if (d.kind === "alert_line") {
-                  const isAbove =
-                    latest && Number.isFinite(latest.close)
-                      ? d.p1.price >= latest.close
-                      : true;
-                  if (core.mode === "ready") {
-                    void saveEventTrigger(core, {
-                      id: `alert-${d.id}`.slice(0, 64),
-                      name: `${tile.symbol} @ ${d.p1.price}`.slice(0, 64),
-                      kind: "price",
-                      enabled: true,
-                      cooldownSeconds: 300,
-                      condition: {
-                        venue: tile.venue,
-                        symbol: tile.symbol,
-                        interval: tile.interval,
-                        comparator: isAbove ? "cross_above" : "cross_below",
-                        threshold: d.p1.price,
-                      },
-                      action: {
-                        type: "notify",
-                        sendTelegram: true,
-                        severity: "warn",
-                      },
-                    })
-                      .then(() => {
-                        onNotifyBanner?.(
-                          `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
-                        );
-                      })
-                      .catch(() => {});
-                  } else {
-                    onNotifyBanner?.(
-                      `${t("Alert armed")}: ${tile.symbol} @ ${d.p1.price}`,
-                    );
-                  }
-                }
-              }}
+              onAddDrawing={handleAddDrawingWithAlert}
               onAddPaperOrder={(o: PaperOrderPreview) => {
                 if (onAddPaperOrder) onAddPaperOrder(o);
                 else {
@@ -3551,7 +3588,7 @@ export function ChartTile({
                         className="trd-ctx-item wt-pos"
                         role="menuitem"
                         onClick={() => {
-                          onQuickSide("buy", canvasCtxMenu.price!);
+                          onQuickSide("buy", toUnitPrice(canvasCtxMenu.price!));
                           setCanvasCtxMenu(null);
                         }}
                       >
@@ -3562,7 +3599,10 @@ export function ChartTile({
                         className="trd-ctx-item wt-neg"
                         role="menuitem"
                         onClick={() => {
-                          onQuickSide("sell", canvasCtxMenu.price!);
+                          onQuickSide(
+                            "sell",
+                            toUnitPrice(canvasCtxMenu.price!),
+                          );
                           setCanvasCtxMenu(null);
                         }}
                       >
@@ -3589,12 +3629,7 @@ export function ChartTile({
                           price: canvasCtxMenu.price!,
                         },
                       };
-                      if (onAddDrawing) onAddDrawing(d);
-                      else
-                        onChangeTile({
-                          ...tile,
-                          drawings: [...tile.drawings, d].slice(-32),
-                        });
+                      handleAddDrawingWithAlert(d);
                       setCanvasCtxMenu(null);
                     }}
                   >
@@ -3618,12 +3653,7 @@ export function ChartTile({
                           price: canvasCtxMenu.price!,
                         },
                       };
-                      if (onAddDrawing) onAddDrawing(d);
-                      else
-                        onChangeTile({
-                          ...tile,
-                          drawings: [...tile.drawings, d].slice(-32),
-                        });
+                      handleAddDrawingWithAlert(d);
                       setCanvasCtxMenu(null);
                     }}
                   >

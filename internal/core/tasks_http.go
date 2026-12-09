@@ -76,8 +76,12 @@ func (s *Store) tasksEngine() (*tasks.Engine, error) {
 		DataDir:      s.dir,
 		Now:          s.now,
 		IsKillActive: s.isGlobalKillActive,
-		IsMacroBlackout: func(_ context.Context, windowMin int) (bool, string) {
-			blocked, ev := marketdata.ActiveMacroBlackout(s.now().UTC(), windowMin)
+		IsMacroBlackout: func(bCtx context.Context, windowMin int) (bool, string) {
+			md, err := s.marketDataService()
+			if err != nil || md == nil {
+				return false, ""
+			}
+			blocked, ev := md.ActiveMacroBlackout(bCtx, windowMin)
 			if !blocked {
 				return false, ""
 			}

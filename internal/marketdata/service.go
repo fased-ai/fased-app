@@ -51,6 +51,7 @@ type Service struct {
 	optionsGexCache  *ttlCache[OptionsGEXSnapshot]
 	hlIntelCache     *ttlCache[HyperliquidIntelSnapshot]
 	defiLlamaCache   *ttlCache[DeFiLlamaIntelSnapshot]
+	calendarCache    *ttlCache[EconomicCalendarSnapshot]
 	perpsMatrixCache *ttlCache[PerpsMatrixSnapshot]
 	screenerCache    *ttlCache[ScreenerHeatmapSnapshot]
 	liqMapCache      *ttlCache[EstimatedLiqMapSnapshot]
@@ -95,6 +96,7 @@ func NewService(cfg Config) (*Service, error) {
 		optionsGexCache:  newTTLCache[OptionsGEXSnapshot](32, nowFn),
 		hlIntelCache:     newTTLCache[HyperliquidIntelSnapshot](16, nowFn),
 		defiLlamaCache:   newTTLCache[DeFiLlamaIntelSnapshot](8, nowFn),
+		calendarCache:    newTTLCache[EconomicCalendarSnapshot](8, nowFn),
 		perpsMatrixCache: newTTLCache[PerpsMatrixSnapshot](16, nowFn),
 		screenerCache:    newTTLCache[ScreenerHeatmapSnapshot](8, nowFn),
 		liqMapCache:      newTTLCache[EstimatedLiqMapSnapshot](64, nowFn),

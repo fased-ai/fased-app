@@ -12,18 +12,28 @@ import (
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
-// CanonicalManifestBytes builds the canonical Ed25519 message covered by SignatureHex.
+// CanonicalManifestBytes builds the canonical Ed25519 v2 manifest message covered by SignatureHex,
+// binding identity, author, category, pricing/fee terms, 4-Gate claim, and payload SHA-256.
 func CanonicalManifestBytes(pkg Package) []byte {
 	payloadHash := pkg.PayloadSHA256
 	if payloadHash == "" {
 		payloadHash = HashPayload(pkg.Payload)
 	}
 	return []byte(fmt.Sprintf(
-		"fased-hub-v1|%s|%s|%s|%s|%s",
+		"fased-hub-v2|%s|%s|%s|%s|%s|%s|%s|%.6f|%.6f|%d|%t|%d|%s|%s",
 		pkg.ID,
 		pkg.Kind,
 		pkg.Version,
 		pkg.Name,
+		strings.TrimSpace(pkg.AuthorName),
+		strings.ToLower(strings.TrimSpace(pkg.AuthorPubKeyHex)),
+		strings.ToLower(strings.TrimSpace(pkg.Category)),
+		pkg.PriceMonthlyUSD,
+		pkg.PriceMonthlyFCOD,
+		pkg.PlatformFeePct,
+		pkg.Verified4Gate,
+		pkg.SATBond.AmountSAT,
+		pkg.SATBond.Status,
 		payloadHash,
 	))
 }
@@ -107,5 +117,8 @@ func VerifyPackage(pkg *Package) error {
 		}
 	}
 	pkg.Verified = true
+	if strings.TrimSpace(pkg.TrustTier) == "" {
+		pkg.TrustTier = TrustTierSelfSigned
+	}
 	return nil
 }

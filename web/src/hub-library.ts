@@ -31,6 +31,7 @@ export type HubPackage = {
   priceMonthlyFcod?: number;
   platformFeePct?: number;
   verified4Gate?: boolean;
+  trustTier?: string;
   payload: string;
   payloadSha256: string;
   signatureHex: string;

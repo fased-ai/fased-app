@@ -173,6 +173,7 @@ plot("Lower Band", basis - mult * dev, "danger", "overlay");`,
 		if err := VerifyPackage(&samples[i]); err != nil {
 			return err
 		}
+		samples[i].TrustTier = TrustTierBuiltin
 		if err := s.store.savePackage(ctx, samples[i]); err != nil {
 			return err
 		}
@@ -227,6 +228,7 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
+	pkg.TrustTier = TrustTierSelfSigned
 	// TOFU author-key pinning: refuse re-publishing an existing package ID under a different Ed25519 key.
 	if existing, gErr := s.store.getPackage(ctx, pkg.ID); gErr == nil {
 		if !strings.EqualFold(existing.AuthorPubKeyHex, pkg.AuthorPubKeyHex) {
@@ -252,6 +254,7 @@ func (s *Service) GetVerified(ctx context.Context, packageID string) (Package, e
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
+	pkg.TrustTier = TrustTierSelfSigned
 	return pkg, nil
 }
 
@@ -268,6 +271,7 @@ func (s *Service) Install(ctx context.Context, packageID string) (Package, error
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
+	pkg.TrustTier = TrustTierSelfSigned
 	if err := s.store.markInstalled(ctx, cleanID); err != nil {
 		return Package{}, err
 	}

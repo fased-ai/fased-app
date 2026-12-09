@@ -55,12 +55,11 @@ func buildUnsignedDeFiTxForWallet(t *testing.T, ownerBase58 string, progIDs []st
 func TestSolanaDeFiPrepareAndExecuteSignedFlow(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t)
-	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	srv, err := StartAgentFixture(t.Context(), dir, "127.0.0.1:0", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer srv.Close(context.Background())
-	srv.Store.providerFixture = true
 	token := claimFixture(t, srv.Store)
 	csrf := csrfToken(token)
 	h := srv.HTTP.Handler.(*HTTPHandler)

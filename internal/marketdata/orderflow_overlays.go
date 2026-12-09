@@ -56,17 +56,34 @@ func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string,
 	snaps, _ := s.store.QueryRecordedBookSnapshots(ctx, v, sym, fromSec, toSec, limit)
 	source := "recorder-sqlite"
 	if len(snaps) == 0 {
-		// Synthesize evolution aligned to recent candles + current L2 depth so the heatmap overlay renders cleanly immediately.
-		series, err := s.GetCandles(ctx, v, sym, "15m", TransformOptions{Style: StyleStandard}, min(limit, 64))
-		if err != nil {
-			return OrderbookHeatmap{}, err
-		}
-		book, _ := s.GetOrderBook(ctx, v, sym, 24)
-		snaps = synthesizeHeatmapSnapshots(v, sym, series.Candles, book)
 		if s.fixtureMode {
+			series, err := s.GetCandles(ctx, v, sym, "15m", TransformOptions{Style: StyleStandard}, min(limit, 64))
+			if err != nil {
+				return OrderbookHeatmap{}, err
+			}
+			book, _ := s.GetOrderBook(ctx, v, sym, 24)
+			snaps = synthesizeHeatmapSnapshots(v, sym, series.Candles, book)
 			source = "fixture"
 		} else {
-			source = "live-orderbook"
+			book, bErr := s.GetOrderBook(ctx, v, sym, 24)
+			if bErr == nil && (len(book.Bids) > 0 || len(book.Asks) > 0) {
+				if book.Time == 0 {
+					book.Time = nowSec * 1000
+				}
+				snaps = []OrderBookSnapshot{book}
+				source = "live-l2-snapshot"
+			} else {
+				return OrderbookHeatmap{
+					Venue:     v,
+					Symbol:    sym,
+					From:      fromSec,
+					To:        toSec,
+					Slices:    []HeatmapSlice{},
+					Source:    "recorder-idle",
+					Fixture:   false,
+					UpdatedAt: nowSec,
+				}, nil
+			}
 		}
 	}
 

@@ -1124,9 +1124,11 @@ export function TradeStrategiesTab({
                         <ShieldCheck size={11} aria-hidden="true" />
                         {pkg.kind === "task_flow"
                           ? t("Workflow")
-                          : pkg.verified4Gate
-                            ? t("4-Gate")
-                            : t("Verified")}
+                          : pkg.trustTier === "builtin"
+                            ? t("Built-in")
+                            : pkg.verified4Gate
+                              ? t("4-Gate · Signed")
+                              : t("Self-signed")}
                       </span>
                       <button
                         type="button"

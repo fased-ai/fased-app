@@ -143,6 +143,7 @@ function buildDefaultFreeformLayout(
 }
 
 export function TradeFreeformDock({
+  workspaceId,
   titles,
   panes,
   savedLayout,
@@ -150,6 +151,7 @@ export function TradeFreeformDock({
   focusPaneReq = null,
   onSaveLayout,
 }: {
+  workspaceId: string;
   titles: Record<FreeformPaneId, string>;
   panes: Record<FreeformPaneId, ReactNode>;
   savedLayout?: Record<string, unknown> | null;
@@ -159,6 +161,7 @@ export function TradeFreeformDock({
 }) {
   const apiRef = useRef<DockviewApi | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const isRestoringRef = useRef(false);
   const onSaveRef = useRef(onSaveLayout);
   onSaveRef.current = onSaveLayout;
   const titlesRef = useRef(titles);
@@ -235,6 +238,7 @@ export function TradeFreeformDock({
   function handleReady(event: DockviewReadyEvent) {
     const api = event.api;
     apiRef.current = api;
+    isRestoringRef.current = true;
     const isCompact = typeof window !== "undefined" && window.innerWidth <= 768;
 
     let restored = false;
@@ -256,14 +260,20 @@ export function TradeFreeformDock({
     if (!restored) {
       buildDefaultFreeformLayout(api, titlesRef.current, isCompact);
     }
+    window.setTimeout(() => {
+      if (apiRef.current === api) {
+        isRestoringRef.current = false;
+      }
+    }, 0);
 
     const scheduleSave = () => {
+      if (isRestoringRef.current) return;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
-        if (apiRef.current !== api) return;
+        if (apiRef.current !== api || isRestoringRef.current) return;
         try {
           onSaveRef.current(api.toJSON() as unknown as Record<string, unknown>);
         } catch {
@@ -277,7 +287,11 @@ export function TradeFreeformDock({
 
   return (
     <FreeformPaneContext.Provider value={memoPanes}>
-      <div className="trd-freeform-host" data-testid="trade-freeform-dock">
+      <div
+        className="trd-freeform-host"
+        data-testid="trade-freeform-dock"
+        data-workspace-id={workspaceId}
+      >
         <DockviewReact
           theme={FASED_DOCKVIEW_THEME}
           components={PANEL_COMPONENTS}
