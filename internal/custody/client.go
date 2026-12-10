@@ -875,12 +875,31 @@ func (c *SocketClient) DeleteHyperliquidAgentKey(ctx context.Context, accountID 
 	return resp.Deleted, err
 }
 
+type hlSignedWithLeverageResp struct {
+	venuecrypto.HyperliquidSignedAction
+	SignedLeverage *venuecrypto.HyperliquidSignedAction `json:"signedLeverage,omitempty"`
+}
+
+func hlSignedLeverageOrNil(sync *HyperliquidLeverageSync) *venuecrypto.HyperliquidSignedAction {
+	if sync == nil {
+		return nil
+	}
+	return sync.Signed
+}
+
 func (c *SocketClient) SignHyperliquidOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-order", map[string]any{
-		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	body := map[string]any{"intent": intent, "policy": policy}
+	levSync := HyperliquidLeverageSyncFromCtx(ctx)
+	if levSync != nil {
+		body["syncLeverage"] = levSync.Intent
+	}
+	var out hlSignedWithLeverageResp
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-order", body, &out)
+	if err == nil && levSync != nil && out.SignedLeverage != nil {
+		levSync.Signed = out.SignedLeverage
+		levSync.Intent.Nonce = out.SignedLeverage.Nonce
+	}
+	return out.HyperliquidSignedAction, err
 }
 
 func (c *SocketClient) SignHyperliquidModify(ctx context.Context, accountID string, intent venuecrypto.HyperliquidModifyIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
@@ -908,11 +927,18 @@ func (c *SocketClient) SignHyperliquidUpdateLeverage(ctx context.Context, accoun
 }
 
 func (c *SocketClient) SignHyperliquidBatchOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidBatchOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-batch-order", map[string]any{
-		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	body := map[string]any{"intent": intent, "policy": policy}
+	levSync := HyperliquidLeverageSyncFromCtx(ctx)
+	if levSync != nil {
+		body["syncLeverage"] = levSync.Intent
+	}
+	var out hlSignedWithLeverageResp
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-batch-order", body, &out)
+	if err == nil && levSync != nil && out.SignedLeverage != nil {
+		levSync.Signed = out.SignedLeverage
+		levSync.Intent.Nonce = out.SignedLeverage.Nonce
+	}
+	return out.HyperliquidSignedAction, err
 }
 
 func (c *SocketClient) SignHyperliquidBatchModify(ctx context.Context, accountID string, intent venuecrypto.HyperliquidBatchModifyIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
@@ -940,11 +966,18 @@ func (c *SocketClient) SignHyperliquidUpdateIsolatedMargin(ctx context.Context, 
 }
 
 func (c *SocketClient) SignHyperliquidTwapOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidTwapOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
-	var out venuecrypto.HyperliquidSignedAction
-	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-twap-order", map[string]any{
-		"intent": intent, "policy": policy,
-	}, &out)
-	return out, err
+	body := map[string]any{"intent": intent, "policy": policy}
+	levSync := HyperliquidLeverageSyncFromCtx(ctx)
+	if levSync != nil {
+		body["syncLeverage"] = levSync.Intent
+	}
+	var out hlSignedWithLeverageResp
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-twap-order", body, &out)
+	if err == nil && levSync != nil && out.SignedLeverage != nil {
+		levSync.Signed = out.SignedLeverage
+		levSync.Intent.Nonce = out.SignedLeverage.Nonce
+	}
+	return out.HyperliquidSignedAction, err
 }
 
 func (c *SocketClient) SignHyperliquidTwapCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidTwapCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
@@ -984,6 +1017,12 @@ func (c *SocketClient) UnlockVault(ctx context.Context, password string) (VaultL
 func (c *SocketClient) SetIdleLockMinutes(ctx context.Context, minutes int, actor string) (VaultLockStatus, error) {
 	var out VaultLockStatus
 	err := c.do(ctx, http.MethodPut, "/v1/vault/idle-lock", map[string]any{"idleLockMinutes": minutes, "actor": actor}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor string) (SecurityStatus, error) {
+	var out SecurityStatus
+	err := c.do(ctx, http.MethodPut, "/v1/vault/mainnet-live", map[string]any{"enabled": enabled, "actor": actor}, &out)
 	return out, err
 }
 

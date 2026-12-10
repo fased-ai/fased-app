@@ -87,6 +87,7 @@ var (
 // OrderRequest defines a unified multi-strategy order request across paper and gated live accounts.
 type OrderRequest struct {
 	Venue           string  `json:"venue"`
+	MarketVenue     string  `json:"marketVenue,omitempty"`
 	Symbol          string  `json:"symbol"`
 	Interval        string  `json:"interval,omitempty"`
 	Mode            string  `json:"mode,omitempty"`
@@ -126,6 +127,8 @@ type OrderRequest struct {
 type OrderPlan struct {
 	ID                string    `json:"id"`
 	Venue             string    `json:"venue"`
+	MarketVenue       string    `json:"marketVenue,omitempty"`
+	ExchangeManaged   bool      `json:"exchangeManaged,omitempty"`
 	Symbol            string    `json:"symbol"`
 	Interval          string    `json:"interval"`
 	Mode              string    `json:"mode"`
@@ -442,6 +445,7 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 
 	out := OrderRequest{
 		Venue:           venue,
+		MarketVenue:     strings.ToLower(strings.TrimSpace(req.MarketVenue)),
 		Symbol:          symbol,
 		Interval:        iv,
 		Mode:            mode,

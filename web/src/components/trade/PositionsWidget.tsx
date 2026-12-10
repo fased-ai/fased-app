@@ -138,6 +138,8 @@ export function PositionsWidget({
   venueOrders = [],
   spotBalances = [],
   activeMarkPrice = 0,
+  activeVenue = "",
+  activeSymbol = "",
   venueFills = [],
   venueFunding = [],
   venueTwapFills = [],
@@ -178,6 +180,8 @@ export function PositionsWidget({
   venueOrders?: VenueOpenOrder[];
   spotBalances?: HyperliquidSpotBalance[];
   activeMarkPrice?: number;
+  activeVenue?: string;
+  activeSymbol?: string;
   venueFills?: VenueUserFill[];
   venueFunding?: VenueUserFunding[];
   venueTwapFills?: HyperliquidTwapSliceFill[];
@@ -249,6 +253,7 @@ export function PositionsWidget({
   const [orderEditPrice, setOrderEditPrice] = useState("");
   const [orderEditQty, setOrderEditQty] = useState("");
   const [dmsActive, setDmsActive] = useState(false);
+  const [confirmCancelAll, setConfirmCancelAll] = useState(false);
 
   function selectTab(next: BottomDockTab) {
     setTab(next);
@@ -548,18 +553,40 @@ export function PositionsWidget({
             )}
           {tab === "orders" &&
             openOrderCount > 0 &&
-            (onCancelAllOrders ||
-              onCancelAllVenueOrdersCompat(venueOrders)) && (
+            onCancelAllOrders &&
+            (confirmCancelAll ? (
+              <div className="trd-dock-row-actions">
+                <button
+                  type="button"
+                  className="trade-danger-btn"
+                  data-testid="trade-cancel-all-confirm-btn"
+                  disabled={tradeBusy}
+                  onClick={() => {
+                    setConfirmCancelAll(false);
+                    void onCancelAllOrders();
+                  }}
+                >
+                  {t("Confirm")}
+                </button>
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  onClick={() => setConfirmCancelAll(false)}
+                >
+                  {t("Cancel")}
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
                 className="trade-danger-btn"
                 data-testid="trade-cancel-all-orders-btn"
                 disabled={tradeBusy}
-                onClick={() => void onCancelAllOrders?.()}
+                onClick={() => setConfirmCancelAll(true)}
               >
                 {t("Cancel All")}
               </button>
-            )}
+            ))}
           <button
             type="button"
             className="icon-button"
@@ -928,13 +955,36 @@ export function PositionsWidget({
                 const cancelKey =
                   row.kind === "venue" ? row.raw.orderId : row.raw.id;
                 const isCancelling = Boolean(pendingCancelIds?.has(cancelKey));
-                const chaseMark =
-                  livePriceStore.getPrice(row.venue, row.symbol, {
+                const rowVenueLow = row.venue.trim().toLowerCase();
+                const rowMatchesActive =
+                  rowVenueLow === activeVenue.trim().toLowerCase() &&
+                  row.symbol.trim().toUpperCase() ===
+                    activeSymbol.trim().toUpperCase();
+                const chaseQuote = livePriceStore.getEntry(
+                  row.venue,
+                  row.symbol,
+                  {
                     network:
-                      row.venue.trim().toLowerCase() === "hyperliquid"
-                        ? hlNetwork
-                        : undefined,
-                  }) || activeMarkPrice;
+                      rowVenueLow === "hyperliquid" ? hlNetwork : undefined,
+                  },
+                );
+                // Strictly resolve price for row.symbol — NEVER fall back to activeMarkPrice of another symbol!
+                const chaseBbo =
+                  row.side === "buy"
+                    ? (chaseQuote?.bid && chaseQuote.bid > 0
+                        ? chaseQuote.bid
+                        : 0) ||
+                      (chaseQuote?.price && chaseQuote.price > 0
+                        ? chaseQuote.price
+                        : 0) ||
+                      (rowMatchesActive ? activeMarkPrice : 0)
+                    : (chaseQuote?.ask && chaseQuote.ask > 0
+                        ? chaseQuote.ask
+                        : 0) ||
+                      (chaseQuote?.price && chaseQuote.price > 0
+                        ? chaseQuote.price
+                        : 0) ||
+                      (rowMatchesActive ? activeMarkPrice : 0);
                 return (
                   <tr key={row.key}>
                     <td className="mono">
@@ -962,30 +1012,45 @@ export function PositionsWidget({
                           selectedVenueAccount &&
                           onModifyVenueOrder && (
                             <>
-                              {chaseMark > 0 && (
+                              {chaseBbo > 0 && (
                                 <button
                                   type="button"
                                   className="trade-mini-btn"
                                   data-testid={`order-chase-btn-${row.raw.orderId}`}
                                   disabled={tradeBusy || isCancelling}
                                   onClick={() => {
-                                    const liveMark =
-                                      livePriceStore.getPrice(
-                                        row.venue,
-                                        row.symbol,
-                                        {
-                                          network:
-                                            row.venue.trim().toLowerCase() ===
-                                            "hyperliquid"
-                                              ? hlNetwork
-                                              : undefined,
-                                        },
-                                      ) || chaseMark;
-                                    const step = liveMark * 0.0001;
-                                    const bboPx =
-                                      row.side === "buy"
-                                        ? Math.max(step, liveMark - step)
-                                        : liveMark + step;
+                                    const freshQuote = livePriceStore.getEntry(
+                                      row.venue,
+                                      row.symbol,
+                                      {
+                                        network:
+                                          rowVenueLow === "hyperliquid"
+                                            ? hlNetwork
+                                            : undefined,
+                                      },
+                                    );
+                                    let bboPx = 0;
+                                    if (
+                                      row.side === "buy" &&
+                                      freshQuote?.bid &&
+                                      freshQuote.bid > 0
+                                    ) {
+                                      bboPx = freshQuote.bid;
+                                    } else if (
+                                      row.side === "sell" &&
+                                      freshQuote?.ask &&
+                                      freshQuote.ask > 0
+                                    ) {
+                                      bboPx = freshQuote.ask;
+                                    } else {
+                                      const liveMark =
+                                        freshQuote?.price || chaseBbo;
+                                      const step = liveMark * 0.0001;
+                                      bboPx =
+                                        row.side === "buy"
+                                          ? Math.max(step, liveMark - step)
+                                          : liveMark + step;
+                                    }
                                     const px = Number(bboPx.toPrecision(5));
                                     if (px > 0 && row.size > 0) {
                                       void onModifyVenueOrder(
@@ -1639,10 +1704,6 @@ export function PositionsWidget({
       </div>
     </div>
   );
-}
-
-function onCancelAllVenueOrdersCompat(orders: readonly VenueOpenOrder[]) {
-  return orders.length > 0;
 }
 
 function useMemoFillRows(

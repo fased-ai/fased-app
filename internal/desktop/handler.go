@@ -1029,7 +1029,7 @@ func allowed(method, route string) bool {
 		return method == "POST"
 	case "/api/v1/auth/passkeys", "/api/v1/auth/sessions":
 		return method == "GET"
-	case "/api/v1/auth/session-lock":
+	case "/api/v1/auth/session-lock", "/api/v1/security/mainnet-live":
 		return method == "GET" || method == "PUT"
 	case "/api/v1/mcp/tokens":
 		return method == "GET" || method == "POST"

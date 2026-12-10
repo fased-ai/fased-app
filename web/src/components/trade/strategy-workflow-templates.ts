@@ -76,6 +76,7 @@ export function buildStrategyWorkflowGraph(
   opts: {
     venue: string;
     symbol: string;
+    interval?: string;
     scriptId?: string;
     scriptName?: string;
     lowerPrice?: number;
@@ -84,7 +85,17 @@ export function buildStrategyWorkflowGraph(
   },
 ): WorkflowGraph {
   const cleanVenue = opts.venue || "hyperliquid";
-  const cleanSym = (opts.symbol || "BTC").toUpperCase();
+  const rawSym = (opts.symbol || "BTC").trim();
+  const cleanSym =
+    cleanVenue.trim().toLowerCase() === "solana"
+      ? rawSym
+      : rawSym.includes(":")
+        ? (() => {
+            const [dex, coin] = rawSym.split(":", 2);
+            return `${dex.toLowerCase()}:${(coin || "").toUpperCase()}`;
+          })()
+        : rawSym.toUpperCase();
+  const cleanInterval = opts.interval?.trim() || "15m";
   const cleanScriptId = opts.scriptId?.trim() || "ema-rsi-trend";
   const cleanScriptName = opts.scriptName?.trim() || cleanScriptId;
 
@@ -109,7 +120,11 @@ export function buildStrategyWorkflowGraph(
             label: `${cleanSym} Candles`,
             x: 280,
             y: 80,
-            config: { venue: cleanVenue, symbol: cleanSym, interval: "15m" },
+            config: {
+              venue: cleanVenue,
+              symbol: cleanSym,
+              interval: cleanInterval,
+            },
           },
           {
             id: "cond",
@@ -122,7 +137,7 @@ export function buildStrategyWorkflowGraph(
               scriptId: cleanScriptId,
               venue: cleanVenue,
               symbol: cleanSym,
-              interval: "15m",
+              interval: cleanInterval,
               evalMode: "bar_close",
             },
           },

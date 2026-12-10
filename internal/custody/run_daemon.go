@@ -40,6 +40,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..8 allowed in single-UID local mode; multi-UID remote always enforces 8)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
 	allowMainnetCustody := flags.Bool("allow-mainnet-custody", false, "explicitly unlock non-WEN Mainnet native custody signing inside fased-signer")
+	forbidMainnetCustody := flags.Bool("forbid-mainnet-custody", false, "hard-lock non-WEN Mainnet native custody signing off inside fased-signer (overrides vault toggle)")
 	fixtureRPC := flags.Bool("fixture-rpc", false, "development-only fixture RPC mode for isolated local testing")
 	parentPID := flags.Int("parent-pid", 0, "optional supervising parent PID; daemon exits cleanly if parent terminates")
 	if err := flags.Parse(args); err != nil {
@@ -126,6 +127,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		MinOwnerPassChars:       effectiveMinOwnerPass,
 		AllowLoopbackRPC:        *allowLoopbackRPC,
 		AllowMainnetCustody:     *allowMainnetCustody,
+		ForbidMainnetCustody:    *forbidMainnetCustody,
 		FixtureMode:             *fixtureRPC,
 		FastKDF:                 *fixtureRPC,
 		SocketPath:              effectiveSocketPath,

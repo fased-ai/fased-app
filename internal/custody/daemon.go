@@ -91,6 +91,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/vault/lock", ss.handleVaultLock)
 	mux.HandleFunc("/v1/vault/unlock", ss.handleVaultUnlock)
 	mux.HandleFunc("/v1/vault/idle-lock", ss.handleVaultIdleLock)
+	mux.HandleFunc("/v1/vault/mainnet-live", ss.handleVaultMainnetLive)
 	mux.HandleFunc("/v1/audit/verify", ss.handleVerifyAudit)
 	mux.HandleFunc("/v1/owner/status", ss.handleOwnerStatus)
 	mux.HandleFunc("/v1/owner/configure", ss.handleOwnerConfigure)
@@ -375,6 +376,33 @@ func (s *SocketServer) handleVaultIdleLock(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeSockJSON(w, http.StatusOK, st)
+}
+
+func (s *SocketServer) handleVaultMainnetLive(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.requireOwnerProof(w, r, "custody-mainnet-toggle", "*") {
+		return
+	}
+	var req struct {
+		Enabled bool   `json:"enabled"`
+		Actor   string `json:"actor"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	sec, err := s.svc.SetMainnetLiveEnabled(r.Context(), req.Enabled, req.Actor)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	sec.ProcessIsolated = true
+	sec.SocketPath = s.sockPath
+	sec.AllowedPeerUID = s.allowedPeerUID
+	writeSockJSON(w, http.StatusOK, sec)
 }
 
 func (s *SocketServer) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -1078,8 +1106,9 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 	switch parts[1] {
 	case "sign-order":
 		var req struct {
-			Intent venuecrypto.HyperliquidOrderIntent `json:"intent"`
-			Policy venuecrypto.HyperliquidPolicy      `json:"policy"`
+			Intent       venuecrypto.HyperliquidOrderIntent           `json:"intent"`
+			Policy       venuecrypto.HyperliquidPolicy                `json:"policy"`
+			SyncLeverage *venuecrypto.HyperliquidUpdateLeverageIntent `json:"syncLeverage,omitempty"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
@@ -1100,12 +1129,21 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 				return
 			}
 		}
-		out, err := s.svc.SignHyperliquidOrder(r.Context(), accountID, req.Intent, req.Policy)
+		callCtx := r.Context()
+		var levSync *HyperliquidLeverageSync
+		if req.SyncLeverage != nil {
+			levSync = &HyperliquidLeverageSync{Intent: *req.SyncLeverage}
+			callCtx = WithHyperliquidLeverageSync(callCtx, levSync)
+		}
+		out, err := s.svc.SignHyperliquidOrder(callCtx, accountID, req.Intent, req.Policy)
 		if err != nil {
 			writeSockErr(w, err)
 			return
 		}
-		writeSockJSON(w, http.StatusOK, out)
+		writeSockJSON(w, http.StatusOK, hlSignedWithLeverageResp{
+			HyperliquidSignedAction: out,
+			SignedLeverage:          hlSignedLeverageOrNil(levSync),
+		})
 	case "sign-modify":
 		var req struct {
 			Intent venuecrypto.HyperliquidModifyIntent `json:"intent"`
@@ -1172,8 +1210,9 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 		writeSockJSON(w, http.StatusOK, out)
 	case "sign-batch-order":
 		var req struct {
-			Intent venuecrypto.HyperliquidBatchOrderIntent `json:"intent"`
-			Policy venuecrypto.HyperliquidPolicy           `json:"policy"`
+			Intent       venuecrypto.HyperliquidBatchOrderIntent      `json:"intent"`
+			Policy       venuecrypto.HyperliquidPolicy                `json:"policy"`
+			SyncLeverage *venuecrypto.HyperliquidUpdateLeverageIntent `json:"syncLeverage,omitempty"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
@@ -1200,12 +1239,21 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 				return
 			}
 		}
-		out, err := s.svc.SignHyperliquidBatchOrder(r.Context(), accountID, req.Intent, req.Policy)
+		callCtx := r.Context()
+		var levSync *HyperliquidLeverageSync
+		if req.SyncLeverage != nil {
+			levSync = &HyperliquidLeverageSync{Intent: *req.SyncLeverage}
+			callCtx = WithHyperliquidLeverageSync(callCtx, levSync)
+		}
+		out, err := s.svc.SignHyperliquidBatchOrder(callCtx, accountID, req.Intent, req.Policy)
 		if err != nil {
 			writeSockErr(w, err)
 			return
 		}
-		writeSockJSON(w, http.StatusOK, out)
+		writeSockJSON(w, http.StatusOK, hlSignedWithLeverageResp{
+			HyperliquidSignedAction: out,
+			SignedLeverage:          hlSignedLeverageOrNil(levSync),
+		})
 	case "sign-batch-modify":
 		var req struct {
 			Intent venuecrypto.HyperliquidBatchModifyIntent `json:"intent"`
@@ -1278,8 +1326,9 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 		writeSockJSON(w, http.StatusOK, out)
 	case "sign-twap-order":
 		var req struct {
-			Intent venuecrypto.HyperliquidTwapOrderIntent `json:"intent"`
-			Policy venuecrypto.HyperliquidPolicy          `json:"policy"`
+			Intent       venuecrypto.HyperliquidTwapOrderIntent       `json:"intent"`
+			Policy       venuecrypto.HyperliquidPolicy                `json:"policy"`
+			SyncLeverage *venuecrypto.HyperliquidUpdateLeverageIntent `json:"syncLeverage,omitempty"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
@@ -1301,12 +1350,21 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 				return
 			}
 		}
-		out, err := s.svc.SignHyperliquidTwapOrder(r.Context(), accountID, req.Intent, req.Policy)
+		callCtx := r.Context()
+		var levSync *HyperliquidLeverageSync
+		if req.SyncLeverage != nil {
+			levSync = &HyperliquidLeverageSync{Intent: *req.SyncLeverage}
+			callCtx = WithHyperliquidLeverageSync(callCtx, levSync)
+		}
+		out, err := s.svc.SignHyperliquidTwapOrder(callCtx, accountID, req.Intent, req.Policy)
 		if err != nil {
 			writeSockErr(w, err)
 			return
 		}
-		writeSockJSON(w, http.StatusOK, out)
+		writeSockJSON(w, http.StatusOK, hlSignedWithLeverageResp{
+			HyperliquidSignedAction: out,
+			SignedLeverage:          hlSignedLeverageOrNil(levSync),
+		})
 	case "sign-twap-cancel":
 		var req struct {
 			Intent venuecrypto.HyperliquidTwapCancelIntent `json:"intent"`

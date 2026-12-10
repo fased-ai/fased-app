@@ -147,7 +147,8 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	custodyOwnerSocket := flags.String("custody-owner-socket", "", "optional Local-only owner Unix socket path of fased-signer for initial local owner auth enrollment")
 	custodyBootstrapTokenFile := flags.String("custody-bootstrap-token-file", "", "optional 0600 one-time bootstrap token file for initial remote signer owner auth enrollment")
 	proxySecretFile := flags.String("proxy-secret-file", strings.TrimSpace(os.Getenv("FASED_PROXY_SECRET_FILE")), "optional file containing shared X-Fased-Proxy-Secret for trusted loopback reverse proxy")
-	allowLiveCustody := flags.Bool("allow-live-custody", false, "explicitly enable Mainnet-Beta native Custody V2 signing & broadcast (default false)")
+	allowLiveCustody := flags.Bool("allow-live-custody", false, "explicitly enable Mainnet-Beta native Custody V2 signing & broadcast (default false; can also be enabled per-vault in Settings -> Security)")
+	forbidLiveCustody := flags.Bool("forbid-live-custody", false, "hard-lock Mainnet native Custody V2 signing off (overrides vault toggle and --allow-live-custody)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
 	defaultInsecureDevKEK := !onchain.IsReleaseBuild() && strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1"
 	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", defaultInsecureDevKEK, "development/CI-only flag allowing local signer-daemon plaintext KEK fallback when OS keychain is unavailable")
@@ -277,7 +278,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		if *requireSandbox && *installationRoot != "" {
 			source = "local"
 		}
-		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, *custodyBootstrapTokenFile, proxySecret, out, core.TestnetExecutionConfig{
+		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *forbidLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, *custodyBootstrapTokenFile, proxySecret, out, core.TestnetExecutionConfig{
 			Profile:          *executionProfile,
 			MainnetPolicy:    mainnetPolicy,
 			AgentVaultID:     *agentVaultID,
@@ -457,10 +458,10 @@ func loadProxySharedSecretFile(path string) (string, error) {
 }
 
 func serve(dir, listen, publicOrigin string, out io.Writer) error {
-	return serveInstalledRuntimeWithStage4("", dir, listen, publicOrigin, "local", "", "", 0, false, false, false, false, false, "", "", "", "", out, core.TestnetExecutionConfig{})
+	return serveInstalledRuntimeWithStage4("", dir, listen, publicOrigin, "local", "", "", 0, false, false, false, false, false, false, "", "", "", "", out, core.TestnetExecutionConfig{})
 }
 
-func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
+func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, forbidLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, custodyBootstrapTokenFile, proxySecret string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.Start
 	if fixture {
 		if installationRoot == "" || source != location || (source != "local" && source != "remote") {
@@ -490,9 +491,10 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	} else if location == "local" && !fixture {
 		supCtx, supCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		sup, sErr := startLocalSignerSupervisor(supCtx, dir, localSignerOptions{
-			AllowInsecureDevKEK: allowInsecureDevKEK,
-			AllowLoopbackRPC:    allowLoopbackRPC,
-			AllowMainnetCustody: allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped,
+			AllowInsecureDevKEK:  allowInsecureDevKEK,
+			AllowLoopbackRPC:     allowLoopbackRPC,
+			AllowMainnetCustody:  !forbidLiveCustody && (allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped),
+			ForbidMainnetCustody: forbidLiveCustody,
 		})
 		supCancel()
 		if sErr != nil {
@@ -514,7 +516,9 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	if strings.TrimSpace(proxySecret) != "" {
 		server.ConfigureProxySharedSecret(proxySecret)
 	}
-	if allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped {
+	if forbidLiveCustody {
+		server.Store.ConfigureForbidLiveCustody(true)
+	} else if allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped {
 		server.Store.ConfigureLiveCustody(true)
 	}
 	if err = server.ConfigureConnectionWithTransport(location, remoteTransport, ownerUID); err == nil {

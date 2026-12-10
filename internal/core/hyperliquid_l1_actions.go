@@ -346,6 +346,20 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 	fpParts = append(fpParts, accountID, "batch_order", grouping, strings.ToLower(vaultAddr))
 	seenAssets := map[string]bool{}
 	sched := onchain.EffectiveHyperliquidBuilderFee(rec.Network, s.ActiveFeeTier(ctx))
+	hasRestingLeg := false
+	levNonce := uint64(0)
+	orderNonce := baseNonce
+	if firstMkt, ok := findHyperliquidMarketMeta(snap, req.Orders[0].Symbol); ok {
+		firstSpot := firstMkt.IsSpot || venuecrypto.IsHyperliquidSpotAssetIndex(firstMkt.AssetIndex)
+		firstLev := req.Orders[0].Leverage
+		if firstLev == 0 {
+			firstLev = 1
+		}
+		if !firstSpot && s.needsHyperliquidLeverageSync(rec.ID, vaultAddr, firstMkt.Symbol, firstLev, req.Orders[0].MarginMode) {
+			levNonce = baseNonce
+			orderNonce = baseNonce + 1
+		}
+	}
 
 	for _, leg := range req.Orders {
 		mkt, ok := findHyperliquidMarketMeta(snap, leg.Symbol)
@@ -393,7 +407,13 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 		}
 		markPx, _ := strconv.ParseFloat(strings.TrimSpace(mkt.MarkPrice), 64)
 		px := leg.Price
-		if px <= 0 {
+		if trig != nil && leg.TriggerIsMarket && leg.TriggerPrice > 0 && (px <= 0 || math.Abs(px-leg.TriggerPrice) <= 1e-12) {
+			if side == trade.SideBuy {
+				px = leg.TriggerPrice * 1.015
+			} else {
+				px = leg.TriggerPrice * 0.985
+			}
+		} else if px <= 0 {
 			anchorPx := markPx
 			if trig != nil && leg.TriggerIsMarket && leg.TriggerPrice > 0 {
 				anchorPx = leg.TriggerPrice
@@ -419,6 +439,9 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 			if strings.EqualFold(leg.OrderType, "market") || strings.EqualFold(leg.Strategy, "market") {
 				tif = "Ioc"
 			}
+		}
+		if !strings.EqualFold(tif, "Ioc") {
+			hasRestingLeg = true
 		}
 		sizeStr, szErr := formatHyperliquidSize(leg.Quantity, mkt.SzDecimals)
 		if szErr != nil {
@@ -455,17 +478,20 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 			Trigger:            trig,
 			ClientOrderID:      cloid,
 			Leverage:           lev,
-			Nonce:              baseNonce,
+			Nonce:              orderNonce,
 			ExpiresAt:          nowSec + 60,
 		}
 		intents = append(intents, intent)
-		fpParts = append(fpParts, mkt.Symbol, side, sizeStr, pxStr, tif, tpsl)
+		fpParts = append(fpParts, mkt.Symbol, side, sizeStr, strconv.FormatFloat(leg.Price, 'f', -1, 64), strconv.FormatFloat(leg.TriggerPrice, 'f', -1, 64), tif, tpsl)
+	}
+	if hasRestingLeg {
+		policy.MaxOrderPriceBpsDeviation = 5000
 	}
 	batchIntent := venuecrypto.HyperliquidBatchOrderIntent{
 		Network:   policy.Network,
 		Orders:    intents,
 		Grouping:  grouping,
-		Nonce:     baseNonce,
+		Nonce:     orderNonce,
 		ExpiresAt: nowSec + 60,
 	}
 	if sched.Enabled && sched.BuilderAddress != "" && sched.FeeTenthsBps > 0 {
@@ -486,6 +512,7 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 		ExpiresAt:          s.now().Add(hlPreparedTTL),
 		BatchOrderIntent:   batchIntent,
 		Policy:             policy,
+		ReserveLevNonce:    levNonce,
 		TargetMarginMode:   req.Orders[0].MarginMode,
 	}
 	return prep, fp, nil
@@ -510,11 +537,41 @@ func (s *Store) executePreparedHLBatchOrder(ctx context.Context, prep *hlPrepare
 	if err != nil {
 		return hyperliquid.BatchOrderSubmissionResult{}, err
 	}
+	var levSync *custody.HyperliquidLeverageSync
+	if prep.ReserveLevNonce > 0 && len(prep.BatchOrderIntent.Orders) > 0 {
+		first := prep.BatchOrderIntent.Orders[0]
+		if first.Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(first.AssetIndex) {
+			isCross := strings.EqualFold(strings.TrimSpace(prep.TargetMarginMode), "cross")
+			levSync = &custody.HyperliquidLeverageSync{
+				Intent: venuecrypto.HyperliquidUpdateLeverageIntent{
+					Network:    prep.Policy.Network,
+					Asset:      first.Asset,
+					AssetIndex: first.AssetIndex,
+					Leverage:   first.Leverage,
+					IsCross:    isCross,
+					Nonce:      prep.ReserveLevNonce,
+					ExpiresAt:  s.now().UTC().Unix() + 60,
+				},
+			}
+		}
+	}
 	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+	if levSync != nil {
+		signCtx = custody.WithHyperliquidLeverageSync(signCtx, levSync)
+	}
 	signed, sErr := cs.SignHyperliquidBatchOrder(signCtx, prep.AccountID, prep.BatchOrderIntent, prep.Policy)
 	cancelSign()
 	if sErr != nil {
 		return hyperliquid.BatchOrderSubmissionResult{}, sErr
+	}
+	if levSync != nil && levSync.Signed != nil {
+		levCtx, cancelLev := context.WithTimeout(ctx, 5*time.Second)
+		_, levErr := client.SubmitSignedUpdateLeverage(levCtx, levSync.Intent, levSync.Signed, prep.Policy.VaultAddress)
+		cancelLev()
+		if levErr != nil {
+			return hyperliquid.BatchOrderSubmissionResult{}, fmt.Errorf("sync Hyperliquid leverage (%s %dx): %w", levSync.Intent.Asset, levSync.Intent.Leverage, levErr)
+		}
+		s.recordHyperliquidLeverageSynced(prep.AccountID, prep.Policy.VaultAddress, levSync.Intent.Asset, levSync.Intent.Leverage, levSync.Intent.IsCross)
 	}
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedBatchOrder(subCtx, prep.BatchOrderIntent, &signed, prep.Policy.VaultAddress)
@@ -719,6 +776,9 @@ func (s *Store) prepareHLBatchModifyAction(ctx context.Context, sessionHash, acc
 			}
 		}
 		tif := nonEmpty(strings.TrimSpace(m.Order.TimeInForce), "Gtc")
+		if !strings.EqualFold(tif, "Ioc") {
+			policy.MaxOrderPriceBpsDeviation = 5000
+		}
 		notionalMicro, nErr := venuecrypto.ComputeNotionalMicroUSD(pxStr, sizeStr)
 		if nErr != nil {
 			return nil, "", nErr
@@ -1028,17 +1088,38 @@ func (s *Store) executePreparedHLTwapOrder(ctx context.Context, prep *hlPrepared
 	if err != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, err
 	}
-	if prep.ReserveLevNonce > 0 && prep.TwapOrderIntent.Leverage > 0 {
-		if rec, rErr := s.loadVenueAccountRecord(prep.AccountID); rErr == nil {
-			mktMeta := hyperliquid.MarketMeta{AssetIndex: prep.TwapOrderIntent.AssetIndex, Symbol: prep.TwapOrderIntent.Asset}
-			_ = s.ensureHyperliquidLeverageSynced(ctx, client, cs, rec, mktMeta, prep.TwapOrderIntent.Leverage, prep.TargetMarginMode, prep.Policy.VaultAddress, false, prep.ReserveLevNonce)
+	var levSync *custody.HyperliquidLeverageSync
+	if prep.ReserveLevNonce > 0 && prep.TwapOrderIntent.Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(prep.TwapOrderIntent.AssetIndex) {
+		isCross := strings.EqualFold(strings.TrimSpace(prep.TargetMarginMode), "cross")
+		levSync = &custody.HyperliquidLeverageSync{
+			Intent: venuecrypto.HyperliquidUpdateLeverageIntent{
+				Network:    prep.Policy.Network,
+				Asset:      prep.TwapOrderIntent.Asset,
+				AssetIndex: prep.TwapOrderIntent.AssetIndex,
+				Leverage:   prep.TwapOrderIntent.Leverage,
+				IsCross:    isCross,
+				Nonce:      prep.ReserveLevNonce,
+				ExpiresAt:  s.now().UTC().Unix() + 60,
+			},
 		}
 	}
 	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+	if levSync != nil {
+		signCtx = custody.WithHyperliquidLeverageSync(signCtx, levSync)
+	}
 	signed, sErr := cs.SignHyperliquidTwapOrder(signCtx, prep.AccountID, prep.TwapOrderIntent, prep.Policy)
 	cancelSign()
 	if sErr != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, sErr
+	}
+	if levSync != nil && levSync.Signed != nil {
+		levCtx, cancelLev := context.WithTimeout(ctx, 5*time.Second)
+		_, levErr := client.SubmitSignedUpdateLeverage(levCtx, levSync.Intent, levSync.Signed, prep.Policy.VaultAddress)
+		cancelLev()
+		if levErr != nil {
+			return hyperliquid.ExchangeSubmissionResult{}, fmt.Errorf("sync Hyperliquid leverage (%s %dx): %w", levSync.Intent.Asset, levSync.Intent.Leverage, levErr)
+		}
+		s.recordHyperliquidLeverageSynced(prep.AccountID, prep.Policy.VaultAddress, levSync.Intent.Asset, levSync.Intent.Leverage, levSync.Intent.IsCross)
 	}
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedTwapOrder(subCtx, prep.TwapOrderIntent, &signed, prep.Policy.VaultAddress)
@@ -1463,33 +1544,35 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
 		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", id)
-		prep, _, err := h.store.prepareHLBatchOrderAction(ctx, sessHash, id, req, hasOwner)
-		if err != nil {
-			writeHyperliquidExecError(w, err)
-			return true
+		var (
+			execPrep *hlPreparedAction
+			pOK      bool
+		)
+		if !req.Prepare && (strings.TrimSpace(req.PrepareID) != "" || presented != "") {
+			execPrep, pOK = h.store.lookupHLPrepared(sessHash, id, hlPrepKindBatchOrder, req.PrepareID, presented, "")
 		}
-		if req.Prepare {
-			h.store.storeHLPrepared(prep)
-			writeJSON(w, 200, map[string]any{
-				"prepareId":      prep.ID,
-				"bindingDigest":  prep.BindingDigest,
-				"requiresStepUp": prep.RequiresStepUp,
-				"expiresAt":      prep.ExpiresAt.Unix(),
-				"intent":         prep.BatchOrderIntent,
-			})
-			return true
-		}
-		var execPrep *hlPreparedAction
-		if strings.TrimSpace(req.PrepareID) != "" {
-			var ok bool
-			execPrep, ok = h.store.lookupHLPrepared(sessHash, id, hlPrepKindBatchOrder, req.PrepareID, presented, prep.RequestFingerprint)
-			if !ok {
+		if !pOK {
+			if !req.Prepare && strings.TrimSpace(req.PrepareID) != "" {
 				writeError(w, 400, "prepared batch action missing or expired; prepare again")
 				return true
 			}
-		} else {
+			prep, _, err := h.store.prepareHLBatchOrderAction(ctx, sessHash, id, req, hasOwner)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			h.store.storeHLPrepared(prep)
+			if req.Prepare {
+				writeJSON(w, 200, map[string]any{
+					"prepareId":      prep.ID,
+					"bindingDigest":  prep.BindingDigest,
+					"requiresStepUp": prep.RequiresStepUp,
+					"expiresAt":      prep.ExpiresAt.Unix(),
+					"intent":         prep.BatchOrderIntent,
+				})
+				return true
+			}
 			execPrep = prep
-			h.store.storeHLPrepared(execPrep)
 		}
 		execCtx := ctx
 		if execPrep.RequiresStepUp || (hasOwner && presented != "") {
@@ -1531,32 +1614,35 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
 		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", id)
-		prep, _, err := h.store.prepareHLBatchModifyAction(ctx, sessHash, id, req, hasOwner)
-		if err != nil {
-			writeHyperliquidExecError(w, err)
-			return true
+		var (
+			execPrep *hlPreparedAction
+			pOK      bool
+		)
+		if !req.Prepare && (strings.TrimSpace(req.PrepareID) != "" || presented != "") {
+			execPrep, pOK = h.store.lookupHLPrepared(sessHash, id, hlPrepKindBatchModify, req.PrepareID, presented, "")
 		}
-		if req.Prepare {
-			h.store.storeHLPrepared(prep)
-			writeJSON(w, 200, map[string]any{
-				"prepareId":      prep.ID,
-				"bindingDigest":  prep.BindingDigest,
-				"requiresStepUp": prep.RequiresStepUp,
-				"expiresAt":      prep.ExpiresAt.Unix(),
-				"intent":         prep.BatchModifyIntent,
-			})
-			return true
-		}
-		execPrep := prep
-		if strings.TrimSpace(req.PrepareID) != "" {
-			var ok bool
-			execPrep, ok = h.store.lookupHLPrepared(sessHash, id, hlPrepKindBatchModify, req.PrepareID, presented, prep.RequestFingerprint)
-			if !ok {
+		if !pOK {
+			if !req.Prepare && strings.TrimSpace(req.PrepareID) != "" {
 				writeError(w, 400, "prepared batch modify missing or expired; prepare again")
 				return true
 			}
-		} else {
-			h.store.storeHLPrepared(execPrep)
+			prep, _, err := h.store.prepareHLBatchModifyAction(ctx, sessHash, id, req, hasOwner)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			h.store.storeHLPrepared(prep)
+			if req.Prepare {
+				writeJSON(w, 200, map[string]any{
+					"prepareId":      prep.ID,
+					"bindingDigest":  prep.BindingDigest,
+					"requiresStepUp": prep.RequiresStepUp,
+					"expiresAt":      prep.ExpiresAt.Unix(),
+					"intent":         prep.BatchModifyIntent,
+				})
+				return true
+			}
+			execPrep = prep
 		}
 		execCtx := ctx
 		if execPrep.RequiresStepUp || (hasOwner && presented != "") {
@@ -1622,32 +1708,35 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
 		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", id)
-		prep, _, err := h.store.prepareHLIsolatedMarginAction(ctx, sessHash, id, req, hasOwner)
-		if err != nil {
-			writeHyperliquidExecError(w, err)
-			return true
+		var (
+			execPrep *hlPreparedAction
+			pOK      bool
+		)
+		if !req.Prepare && (strings.TrimSpace(req.PrepareID) != "" || presented != "") {
+			execPrep, pOK = h.store.lookupHLPrepared(sessHash, id, hlPrepKindIsolatedMargin, req.PrepareID, presented, "")
 		}
-		if req.Prepare {
-			h.store.storeHLPrepared(prep)
-			writeJSON(w, 200, map[string]any{
-				"prepareId":      prep.ID,
-				"bindingDigest":  prep.BindingDigest,
-				"requiresStepUp": prep.RequiresStepUp,
-				"expiresAt":      prep.ExpiresAt.Unix(),
-				"intent":         prep.IsolatedMarginIntent,
-			})
-			return true
-		}
-		execPrep := prep
-		if strings.TrimSpace(req.PrepareID) != "" {
-			var ok bool
-			execPrep, ok = h.store.lookupHLPrepared(sessHash, id, hlPrepKindIsolatedMargin, req.PrepareID, presented, prep.RequestFingerprint)
-			if !ok {
+		if !pOK {
+			if !req.Prepare && strings.TrimSpace(req.PrepareID) != "" {
 				writeError(w, 400, "prepared isolated margin action missing or expired; prepare again")
 				return true
 			}
-		} else {
-			h.store.storeHLPrepared(execPrep)
+			prep, _, err := h.store.prepareHLIsolatedMarginAction(ctx, sessHash, id, req, hasOwner)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			h.store.storeHLPrepared(prep)
+			if req.Prepare {
+				writeJSON(w, 200, map[string]any{
+					"prepareId":      prep.ID,
+					"bindingDigest":  prep.BindingDigest,
+					"requiresStepUp": prep.RequiresStepUp,
+					"expiresAt":      prep.ExpiresAt.Unix(),
+					"intent":         prep.IsolatedMarginIntent,
+				})
+				return true
+			}
+			execPrep = prep
 		}
 		execCtx := ctx
 		if execPrep.RequiresStepUp || (hasOwner && presented != "") {
@@ -1689,32 +1778,35 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
 		presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", id)
-		prep, _, err := h.store.prepareHLTwapOrderAction(ctx, sessHash, id, req, hasOwner)
-		if err != nil {
-			writeHyperliquidExecError(w, err)
-			return true
+		var (
+			execPrep *hlPreparedAction
+			pOK      bool
+		)
+		if !req.Prepare && (strings.TrimSpace(req.PrepareID) != "" || presented != "") {
+			execPrep, pOK = h.store.lookupHLPrepared(sessHash, id, hlPrepKindTwapOrder, req.PrepareID, presented, "")
 		}
-		if req.Prepare {
-			h.store.storeHLPrepared(prep)
-			writeJSON(w, 200, map[string]any{
-				"prepareId":      prep.ID,
-				"bindingDigest":  prep.BindingDigest,
-				"requiresStepUp": prep.RequiresStepUp,
-				"expiresAt":      prep.ExpiresAt.Unix(),
-				"intent":         prep.TwapOrderIntent,
-			})
-			return true
-		}
-		execPrep := prep
-		if strings.TrimSpace(req.PrepareID) != "" {
-			var ok bool
-			execPrep, ok = h.store.lookupHLPrepared(sessHash, id, hlPrepKindTwapOrder, req.PrepareID, presented, prep.RequestFingerprint)
-			if !ok {
+		if !pOK {
+			if !req.Prepare && strings.TrimSpace(req.PrepareID) != "" {
 				writeError(w, 400, "prepared TWAP order missing or expired; prepare again")
 				return true
 			}
-		} else {
-			h.store.storeHLPrepared(execPrep)
+			prep, _, err := h.store.prepareHLTwapOrderAction(ctx, sessHash, id, req, hasOwner)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			h.store.storeHLPrepared(prep)
+			if req.Prepare {
+				writeJSON(w, 200, map[string]any{
+					"prepareId":      prep.ID,
+					"bindingDigest":  prep.BindingDigest,
+					"requiresStepUp": prep.RequiresStepUp,
+					"expiresAt":      prep.ExpiresAt.Unix(),
+					"intent":         prep.TwapOrderIntent,
+				})
+				return true
+			}
+			execPrep = prep
 		}
 		execCtx := ctx
 		if execPrep.RequiresStepUp || (hasOwner && presented != "") {

@@ -200,7 +200,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		resolvedWallet = &resolved
 	}
 	if !s.isTradingVenueEnabled(req.Venue) {
-		return trade.LiveExecReceipt{}, fmt.Errorf("trading is disabled for venue %q; enable Trading in Settings -> Data & Feeds", req.Venue)
+		return trade.LiveExecReceipt{}, fmt.Errorf("trading is disabled for venue %q; enable Trading in Data & APIs", req.Venue)
 	}
 	rt := s.stage4Runtime()
 	hasProfile := rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped)
@@ -212,7 +212,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		} else if s.liveCustodyEnabled() {
 			hlCustodyAllowed = true
 		} else {
-			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; start with --allow-live-custody (and --allow-mainnet-custody on fased-signer) or switch to Paper / Testnet", custody.ErrPolicyDenied)
+			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; enable Live Mainnet Trading in Settings -> Security or switch to Paper / Testnet", custody.ErrPolicyDenied)
 		}
 	}
 	if !hasProfile && !hlCustodyAllowed && !(resolvedWallet != nil && s.liveCustodyEnabled()) {
@@ -621,7 +621,7 @@ func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, 
 			})
 			return pooledHLExecCustodyMainnet, pooledHLExecCustodyMainnetErr
 		}
-		return nil, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; start with --allow-live-custody or switch to Paper / Testnet", custody.ErrPolicyDenied)
+		return nil, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; enable Live Mainnet Trading in Settings -> Security or switch to Paper / Testnet", custody.ErrPolicyDenied)
 	}
 	pooledHLExecTestnetOnce.Do(func() {
 		pooledHLExecTestnet, pooledHLExecTestnetErr = hyperliquid.NewTestnetExecutionClient()
@@ -630,10 +630,11 @@ func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, 
 }
 
 func (s *Store) resolveHyperliquidCustodyV2Account(ctx context.Context, accountID string) (*venueAccountRecord, custody.Backend, bool) {
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(accountID)), "venue:") {
+	cleanID := strings.TrimPrefix(strings.TrimSpace(accountID), "@")
+	if !strings.HasPrefix(strings.ToLower(cleanID), "venue:") {
 		return nil, nil, false
 	}
-	vRec, err := s.loadVenueAccountRecord(accountID)
+	vRec, err := s.loadVenueAccountRecord(cleanID)
 	if err != nil || vRec.AccountType != "hyperliquid_api" {
 		return nil, nil, false
 	}
@@ -784,9 +785,10 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 				filledPx = effPrice
 			}
 			return trade.LiveExecReceipt{
-				VenueOrderID: strconv.FormatUint(oid, 10),
-				FilledPrice:  filledPx,
-				Immediate:    state == "filled",
+				VenueOrderID:    strconv.FormatUint(oid, 10),
+				FilledPrice:     filledPx,
+				Immediate:       state == "filled",
+				ExchangeManaged: true,
 			}, nil
 		}
 		prepSz, pErr := strconv.ParseFloat(strings.TrimSpace(prep.OrderIntent.Size), 64)
@@ -863,9 +865,6 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if vErr != nil {
 			return trade.LiveExecReceipt{}, vErr
 		}
-		if !isSpot && mktMeta.Symbol != "" {
-			_ = s.ensureHyperliquidLeverageSynced(ctx, client, cs, *vRec, mktMeta, lev, req.MarginMode, vaultAddr, false, 0)
-		}
 		var trig *venuecrypto.HyperliquidOrderTrigger
 		effTriggerPx := req.TriggerPrice
 		effTriggerIsMarket := req.TriggerIsMarket
@@ -920,14 +919,14 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			}
 			if req.TargetPrice > 0 {
 				batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-					Symbol: canonAsset, Side: oppSide, Quantity: req.Quantity, Price: req.TargetPrice,
+					Symbol: canonAsset, Side: oppSide, Quantity: req.Quantity, Price: 0,
 					OrderType: "trigger", Leverage: lev, ReduceOnly: true, TimeInForce: "Gtc",
 					TriggerPrice: req.TargetPrice, TriggerIsMarket: true, TPSL: "tp",
 				})
 			}
 			if req.StopPrice > 0 {
 				batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-					Symbol: canonAsset, Side: oppSide, Quantity: req.Quantity, Price: req.StopPrice,
+					Symbol: canonAsset, Side: oppSide, Quantity: req.Quantity, Price: 0,
 					OrderType: "trigger", Leverage: lev, ReduceOnly: true, TimeInForce: "Gtc",
 					TriggerPrice: req.StopPrice, TriggerIsMarket: true, TPSL: "sl",
 				})
@@ -953,9 +952,10 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 				}
 			}
 			return trade.LiveExecReceipt{
-				VenueOrderID: strconv.FormatUint(oid, 10),
-				FilledPrice:  filledPx,
-				Immediate:    state == "filled",
+				VenueOrderID:    strconv.FormatUint(oid, 10),
+				FilledPrice:     filledPx,
+				Immediate:       state == "filled",
+				ExchangeManaged: true,
 			}, nil
 		}
 		draft := hyperliquid.OrderDraft{
@@ -994,6 +994,10 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			previewNonce = 1
 		}
 		lastNonce := previewNonce - 1
+		collarBps := uint32(500)
+		if !strings.EqualFold(tif, "Ioc") {
+			collarBps = 5000
+		}
 		policy := venuecrypto.HyperliquidPolicy{
 			Version:                   1,
 			Network:                   vRec.Network,
@@ -1001,7 +1005,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			AllowedAssets:             []string{canonAsset},
 			MaxLeverage:               maxLev,
 			MaxNotionalMicroUSD:       maxNotional,
-			MaxOrderPriceBpsDeviation: 500,
+			MaxOrderPriceBpsDeviation: collarBps,
 			ExpiresAt:                 now + 300,
 		}
 		cappedProfile, previewMaxOrder := s.stage4MainnetCapped()
@@ -1021,13 +1025,44 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if pErr != nil {
 			return trade.LiveExecReceipt{}, pErr
 		}
-		// Let the custody signer mint max(nowMs, lastNonce+1) atomically in a single IPC hop.
+		// Let the custody signer mint max(nowMs, lastNonce+1) atomically in a single IPC hop,
+		// bundling leverage/margin-mode sync when needed so leverage never silently fails.
 		preview.Intent.Nonce = 0
+		var levSync *custody.HyperliquidLeverageSync
+		if !isSpot && mktMeta.Symbol != "" && s.needsHyperliquidLeverageSync(vRec.ID, vaultAddr, mktMeta.Symbol, lev, req.MarginMode) {
+			isCrossSync := strings.EqualFold(strings.TrimSpace(req.MarginMode), "cross")
+			if mktMeta.OnlyIsolated {
+				isCrossSync = false
+			}
+			levSync = &custody.HyperliquidLeverageSync{
+				Intent: venuecrypto.HyperliquidUpdateLeverageIntent{
+					Network:    policy.Network,
+					Asset:      mktMeta.Symbol,
+					AssetIndex: mktMeta.AssetIndex,
+					Leverage:   lev,
+					IsCross:    isCrossSync,
+					Nonce:      0,
+					ExpiresAt:  now + 60,
+				},
+			}
+		}
 		signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+		if levSync != nil {
+			signCtx = custody.WithHyperliquidLeverageSync(signCtx, levSync)
+		}
 		signed, sErr := cs.SignHyperliquidOrder(signCtx, vRec.ID, preview.Intent, policy)
 		cancelSign()
 		if sErr != nil {
 			return trade.LiveExecReceipt{}, sErr
+		}
+		if levSync != nil && levSync.Signed != nil {
+			levCtx, cancelLev := context.WithTimeout(ctx, 5*time.Second)
+			_, levErr := client.SubmitSignedUpdateLeverage(levCtx, levSync.Intent, levSync.Signed, policy.VaultAddress)
+			cancelLev()
+			if levErr != nil {
+				return trade.LiveExecReceipt{}, fmt.Errorf("sync Hyperliquid leverage (%s %dx): %w", levSync.Intent.Asset, levSync.Intent.Leverage, levErr)
+			}
+			s.recordHyperliquidLeverageSynced(vRec.ID, policy.VaultAddress, levSync.Intent.Asset, levSync.Intent.Leverage, levSync.Intent.IsCross)
 		}
 		subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 		res, subErr := client.SubmitSignedOrder(subCtx, preview.Intent, &signed, policy.VaultAddress)

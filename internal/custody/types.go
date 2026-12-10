@@ -382,18 +382,21 @@ type VaultLockStatus struct {
 
 // SecurityStatus reports the signer process isolation, master-key protection & vault lock posture.
 type SecurityStatus struct {
-	ProcessIsolated   bool   `json:"processIsolated"`
-	KEKProtection     string `json:"kekProtection"` // systemd-creds | os-keychain | file-dev-only
-	OwnerAuthEnforced bool   `json:"ownerAuthEnforced"`
-	PasskeyCount      int    `json:"passkeyCount"`
-	PasskeyEnabled    bool   `json:"passkeyEnabled"`
-	VaultLocked       bool   `json:"vaultLocked"`
-	IdleLockMinutes   int    `json:"idleLockMinutes"`
-	LastActivityAt    int64  `json:"lastActivityAt,omitempty"`
-	AuditCount        int    `json:"auditCount"`
-	AuditAnchorValid  bool   `json:"auditAnchorValid"`
-	SocketPath        string `json:"socketPath,omitempty"`
-	AllowedPeerUID    int    `json:"allowedPeerUid,omitempty"`
+	ProcessIsolated      bool   `json:"processIsolated"`
+	KEKProtection        string `json:"kekProtection"` // systemd-creds | os-keychain | file-dev-only
+	OwnerAuthEnforced    bool   `json:"ownerAuthEnforced"`
+	PasskeyCount         int    `json:"passkeyCount"`
+	PasskeyEnabled       bool   `json:"passkeyEnabled"`
+	VaultLocked          bool   `json:"vaultLocked"`
+	IdleLockMinutes      int    `json:"idleLockMinutes"`
+	LastActivityAt       int64  `json:"lastActivityAt,omitempty"`
+	MainnetLiveEnabled   bool   `json:"mainnetLiveEnabled"`
+	MainnetLiveSource    string `json:"mainnetLiveSource,omitempty"` // cli | vault | disabled | forbidden
+	MainnetLiveForbidden bool   `json:"mainnetLiveForbidden,omitempty"`
+	AuditCount           int    `json:"auditCount"`
+	AuditAnchorValid     bool   `json:"auditAnchorValid"`
+	SocketPath           string `json:"socketPath,omitempty"`
+	AllowedPeerUID       int    `json:"allowedPeerUid,omitempty"`
 }
 
 // WalletAccountsRPCResult returns read-only account state decoded via the wallet's encrypted RPC.

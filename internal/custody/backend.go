@@ -18,6 +18,7 @@ type Backend interface {
 	LockVault(ctx context.Context, reason, actor string) (VaultLockStatus, error)
 	UnlockVault(ctx context.Context, password string) (VaultLockStatus, error)
 	SetIdleLockMinutes(ctx context.Context, minutes int, actor string) (VaultLockStatus, error)
+	SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor string) (SecurityStatus, error)
 	HasOwnerAuth(ctx context.Context) (bool, error)
 	ConfigureOwnerAuth(ctx context.Context, password string) error
 	RotateOwnerPassword(ctx context.Context, currentPassword, newPassword string) error

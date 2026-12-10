@@ -68,7 +68,20 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		case "maxBuilderFee":
 			respBody = `30`
 		case "candleSnapshot":
-			respBody = `[{"t":1770000000000,"T":1770003599999,"o":"130.5","h":"131.0","l":"130.0","c":"130.75","v":"1000","n":10}]`
+			reqObj, _ := payload["req"].(map[string]any)
+			coin, _ := reqObj["coin"].(string)
+			px := "130.75"
+			switch strings.ToUpper(strings.TrimSpace(coin)) {
+			case "BTC":
+				px = "96420"
+			case "ETH":
+				px = "3420.5"
+			case "SOL":
+				px = "214.8"
+			case "XYZ:XYZ100":
+				px = "26659"
+			}
+			respBody = `[{"t":1770000000000,"T":1770003599999,"o":"` + px + `","h":"` + px + `","l":"` + px + `","c":"` + px + `","v":"1000","n":10}]`
 		default:
 			respBody = `{}`
 		}
@@ -99,8 +112,21 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			respBody = string(b)
 		case "cancel":
 			respBody = `{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`
-		case "modify":
+		case "modify", "batchModify", "updateIsolatedMargin":
 			respBody = `{"status":"ok","response":{"type":"default"}}`
+		case "twapOrder":
+			b, _ := json.Marshal(map[string]any{
+				"status": "ok",
+				"response": map[string]any{
+					"type": "twapOrder",
+					"data": map[string]any{
+						"status": map[string]any{
+							"running": map[string]any{"twapId": oid},
+						},
+					},
+				},
+			})
+			respBody = string(b)
 		case "updateLeverage":
 			respBody = `{"status":"ok","response":{"type":"default"}}`
 		case "approveBuilderFee":

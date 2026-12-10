@@ -332,6 +332,7 @@ export function TradeStrategiesTab({
       opts?: {
         venue?: string;
         symbol?: string;
+        interval?: string;
         scriptId?: string;
         scriptName?: string;
         lowerPrice?: number;
@@ -350,7 +351,16 @@ export function TradeStrategiesTab({
         STRATEGY_WORKFLOW_TEMPLATES.find((t) => t.id === effectiveTplId) ??
         STRATEGY_WORKFLOW_TEMPLATES[0];
       const useVenue = opts?.venue || venue || "hyperliquid";
-      const useSymbol = (opts?.symbol || symbol || "BTC").toUpperCase();
+      const rawUseSym = (opts?.symbol || symbol || "BTC").trim();
+      const useSymbol =
+        useVenue.trim().toLowerCase() === "solana"
+          ? rawUseSym
+          : rawUseSym.includes(":")
+            ? (() => {
+                const [dex, coin] = rawUseSym.split(":", 2);
+                return `${dex.toLowerCase()}:${(coin || "").toUpperCase()}`;
+              })()
+            : rawUseSym.toUpperCase();
       const schedKind =
         opts?.triggerMode === "webhook" ? "event" : tpl.scheduleKind;
       const schedSpec =
@@ -404,6 +414,7 @@ export function TradeStrategiesTab({
         const graph = buildStrategyWorkflowGraph(effectiveTplId, {
           venue: useVenue,
           symbol: useSymbol,
+          interval: opts?.interval || interval,
           scriptId: opts?.scriptId,
           scriptName: opts?.scriptName,
           lowerPrice: opts?.lowerPrice,
@@ -932,8 +943,25 @@ export function TradeStrategiesTab({
       symbol,
       interval,
     });
+    const wfGraph = buildStrategyWorkflowGraph("wf-fasedscript-live", {
+      venue,
+      symbol,
+      interval,
+      scriptId: activeScript || "ema-rsi-trend",
+      scriptName: scriptNameInput.trim() || activeScript || "FasedScript",
+    });
+    const selAcc = tradeAccounts.find((a) => a.id === deployAccountId);
+    const isLiveAcc = Boolean(selAcc && selAcc.executionMode === "live");
+    const enrichedSeed = {
+      ...seed,
+      walletHandle: isLiveAcc ? deployAccountId : undefined,
+      workflowGraph: wfGraph,
+    };
     try {
-      sessionStorage.setItem("fased.task.draft.v1", JSON.stringify(seed));
+      sessionStorage.setItem(
+        "fased.task.draft.v1",
+        JSON.stringify(enrichedSeed),
+      );
     } catch {}
     setDeployOpen(false);
     if (onOpenTasks) onOpenTasks();
@@ -968,14 +996,13 @@ export function TradeStrategiesTab({
     await deployWorkflowTemplate("wf-fasedscript-live", {
       venue,
       symbol,
+      interval,
       scriptId: activeScript || "ema-rsi-trend",
       scriptName: scriptNameInput.trim() || activeScript || "FasedScript",
       accountId:
         isLiveAcc && selAcc?.kind !== "solana" ? deployAccountId : undefined,
       walletHandle:
-        isLiveAcc && selAcc?.kind === "solana"
-          ? deployAccountId.replace(/^@wallet:/, "")
-          : undefined,
+        isLiveAcc && selAcc?.kind === "solana" ? deployAccountId : undefined,
       triggerMode: deployTrigger,
       dailyLossCapUsd: deployLossCap,
     });

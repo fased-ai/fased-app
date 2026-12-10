@@ -3276,9 +3276,23 @@ export function FasedChartAdapter({
         });
       }
       if (pl.strategy === "twap" && (pl.slices ?? 0) > 0) {
-        const createdSec = pl.createdAt
-          ? Math.floor(new Date(pl.createdAt).getTime() / 1000)
-          : Math.floor(Date.now() / 1000);
+        let createdSec = Math.floor(Date.now() / 1000);
+        const rawCreated: unknown = pl.createdAt;
+        if (typeof rawCreated === "number" && Number.isFinite(rawCreated)) {
+          createdSec =
+            rawCreated > 1e12
+              ? Math.floor(rawCreated / 1000)
+              : Math.floor(rawCreated);
+        } else if (typeof rawCreated === "string" && rawCreated.trim()) {
+          const parsed = Number(rawCreated);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            createdSec =
+              parsed > 1e12 ? Math.floor(parsed / 1000) : Math.floor(parsed);
+          } else {
+            const ms = new Date(rawCreated).getTime();
+            if (Number.isFinite(ms)) createdSec = Math.floor(ms / 1000);
+          }
+        }
         derivedTwaps.push({
           id: pl.id,
           symbol: pl.symbol,

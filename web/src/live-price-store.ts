@@ -3,6 +3,8 @@ import type { Instrument } from "./market-data";
 
 export interface LivePriceEntry {
   price: number;
+  bid?: number;
+  ask?: number;
   prevDayPrice?: number;
   change24hPct?: number;
   fundingRate?: number;
@@ -241,6 +243,8 @@ class LivePriceStore {
     if (
       prev &&
       prev.price === patch.price &&
+      prev.bid === (patch.bid ?? prev.bid) &&
+      prev.ask === (patch.ask ?? prev.ask) &&
       prev.prevDayPrice === prevDay &&
       prev.change24hPct === change24hPct &&
       prev.fundingRate === (patch.fundingRate ?? prev.fundingRate) &&
@@ -252,6 +256,8 @@ class LivePriceStore {
     }
     const next: LivePriceEntry = {
       price: patch.price,
+      bid: patch.bid ?? prev?.bid,
+      ask: patch.ask ?? prev?.ask,
       prevDayPrice: prevDay,
       change24hPct,
       fundingRate: patch.fundingRate ?? prev?.fundingRate,
@@ -270,6 +276,8 @@ class LivePriceStore {
     price: number,
     opts?: LivePriceLookupOpts & {
       source?: LivePriceEntry["source"];
+      bid?: number;
+      ask?: number;
       change24hPct?: number;
       prevDayPrice?: number;
       updatedAt?: number;
@@ -279,6 +287,8 @@ class LivePriceStore {
     if (!venueKey || !symbol) return;
     const touched = this.writeEntry(venueKey, symbol, opts?.coinId, {
       price,
+      bid: opts?.bid,
+      ask: opts?.ask,
       change24hPct: opts?.change24hPct,
       prevDayPrice: opts?.prevDayPrice,
       source: opts?.source ?? "trade",

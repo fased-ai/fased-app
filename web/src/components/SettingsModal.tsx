@@ -26,10 +26,17 @@ import {
 } from "../icons";
 import { AppearanceSettings, useUI } from "../ui-preferences";
 import { resolveMcpDisplayOrigin } from "../desktop-runtime";
+import {
+  fetchMainnetLiveStatus,
+  updateMainnetLiveStatus,
+  type MainnetLiveStatus,
+} from "../wallets";
 import { useWorkspace, type SettingsTab } from "../workspace";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import { KeyboardShortcutsContent } from "./KeyboardShortcutsModal";
 import { Dialog } from "./shared";
+import { StepUpModal } from "./wallets/StepUpModal";
+import { useWalletStepUp } from "./wallets/useWalletStepUp";
 
 const ApplicationUpdatesPanel = lazy(() =>
   import("./ApplicationUpdatesPanel").then((m) => ({
@@ -110,6 +117,20 @@ export function SettingsModal() {
   const [updateRecoveryOpen, setUpdateRecoveryOpen] = useState(false);
   const [sessionLockBusy, setSessionLockBusy] = useState(false);
   const [sessionLockError, setSessionLockError] = useState("");
+  const [mainnetLive, setMainnetLive] = useState<MainnetLiveStatus | null>(
+    null,
+  );
+  const [mainnetLiveBusy, setMainnetLiveBusy] = useState(false);
+  const [mainnetLiveError, setMainnetLiveError] = useState("");
+  const [mainnetConfirmOpen, setMainnetConfirmOpen] = useState(false);
+  const [mainnetConfirmChecked, setMainnetConfirmChecked] = useState(false);
+  const mainnetStepUp = useWalletStepUp({
+    core,
+    ownerPasswordSet: core.passwordAvailable,
+    setBusy: setMainnetLiveBusy,
+    setError: setMainnetLiveError,
+    t,
+  });
   const [pwFormOpen, setPwFormOpen] = useState(false);
   const [pwChangeOpen, setPwChangeOpen] = useState(false);
   const [currentOwnerPw, setCurrentOwnerPw] = useState("");
@@ -146,6 +167,25 @@ export function SettingsModal() {
       setActiveTab(settingsModalTab);
     }
   }, [settingsModalTab, core.mode]);
+
+  useEffect(() => {
+    if (
+      !settingsModalTab ||
+      activeTab !== "security" ||
+      core.mode !== "ready"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void fetchMainnetLiveStatus(core)
+      .then((res) => {
+        if (!cancelled) setMainnetLive(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsModalTab, activeTab, core.mode, core.request]);
 
   useEffect(() => {
     if (
@@ -326,6 +366,156 @@ export function SettingsModal() {
                     {sessionLockError && (
                       <p className="field-error" role="alert">
                         {sessionLockError}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {core.mode === "ready" && (
+                  <div
+                    className="settings-modal-card"
+                    data-testid="mainnet-live-settings-card"
+                  >
+                    <div className="settings-modal-row">
+                      <strong>{t("Live Mainnet Trading")}</strong>
+                      <div className="settings-actions">
+                        <span
+                          className={`pill ${mainnetLive?.mainnetLiveEnabled ? "is-ok" : ""}`}
+                          data-testid="mainnet-live-status-pill"
+                        >
+                          {mainnetLive?.mainnetLiveForbidden
+                            ? t("Locked by CLI")
+                            : mainnetLive?.mainnetLiveEnabled
+                              ? mainnetLive.mainnetLiveSource === "cli"
+                                ? t("Enabled (CLI)")
+                                : t("Enabled")
+                              : t("Locked")}
+                        </span>
+                        {!mainnetLive?.mainnetLiveForbidden &&
+                          mainnetLive?.mainnetLiveSource !== "cli" &&
+                          (mainnetLive?.mainnetLiveEnabled ? (
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={mainnetLiveBusy}
+                              data-testid="mainnet-live-disable-btn"
+                              onClick={() => {
+                                setMainnetLiveError("");
+                                void mainnetStepUp
+                                  .runWithStepUp(
+                                    "custody-mainnet-toggle",
+                                    "*",
+                                    async (tok) => {
+                                      const next =
+                                        await updateMainnetLiveStatus(
+                                          core,
+                                          false,
+                                          tok,
+                                        );
+                                      setMainnetLive(next);
+                                      window.dispatchEvent(
+                                        new Event("fased:mainnet-live-changed"),
+                                      );
+                                    },
+                                  )
+                                  .catch((err) =>
+                                    setMainnetLiveError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : t("Update failed"),
+                                    ),
+                                  );
+                              }}
+                            >
+                              {t("Lock Mainnet")}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={mainnetLiveBusy}
+                              data-testid="mainnet-live-enable-btn"
+                              onClick={() => {
+                                setMainnetLiveError("");
+                                setMainnetConfirmChecked(false);
+                                setMainnetConfirmOpen((v) => !v);
+                              }}
+                            >
+                              {t("Enable Live Mainnet")}
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                    {mainnetConfirmOpen && !mainnetLive?.mainnetLiveEnabled && (
+                      <div
+                        className="settings-form-stack"
+                        data-testid="mainnet-live-confirm-box"
+                      >
+                        <label className="settings-modal-row">
+                          <input
+                            type="checkbox"
+                            checked={mainnetConfirmChecked}
+                            data-testid="mainnet-live-ack-checkbox"
+                            onChange={(e) =>
+                              setMainnetConfirmChecked(e.target.checked)
+                            }
+                          />
+                          <span>
+                            {t(
+                              "I understand real Mainnet funds can be executed within my wallet limits.",
+                            )}
+                          </span>
+                        </label>
+                        <div className="settings-actions">
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={mainnetLiveBusy || !mainnetConfirmChecked}
+                            data-testid="mainnet-live-confirm-btn"
+                            onClick={() => {
+                              setMainnetLiveError("");
+                              void mainnetStepUp
+                                .runWithStepUp(
+                                  "custody-mainnet-toggle",
+                                  "*",
+                                  async (tok) => {
+                                    const next = await updateMainnetLiveStatus(
+                                      core,
+                                      true,
+                                      tok,
+                                    );
+                                    setMainnetLive(next);
+                                    setMainnetConfirmOpen(false);
+                                    setMainnetConfirmChecked(false);
+                                    window.dispatchEvent(
+                                      new Event("fased:mainnet-live-changed"),
+                                    );
+                                  },
+                                )
+                                .catch((err) =>
+                                  setMainnetLiveError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : t("Update failed"),
+                                  ),
+                                );
+                            }}
+                          >
+                            {t("Confirm")}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => setMainnetConfirmOpen(false)}
+                          >
+                            {t("Cancel")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {mainnetLiveError && (
+                      <p className="field-error" role="alert">
+                        {mainnetLiveError}
                       </p>
                     )}
                   </div>
@@ -796,6 +986,23 @@ export function SettingsModal() {
           </Suspense>
         </div>
       </div>
+      <StepUpModal
+        mode={mainnetStepUp.stepUpMode}
+        busy={mainnetLiveBusy}
+        password={mainnetStepUp.stepUpPassword}
+        confirmPassword={mainnetStepUp.stepUpPasswordConfirm}
+        error={mainnetStepUp.stepUpError}
+        securityPosture={null}
+        passkeyEnabled={false}
+        summary={mainnetStepUp.stepUpSummary}
+        technicalDetails={mainnetStepUp.stepUpTechDetails}
+        onPasswordChange={mainnetStepUp.setStepUpPassword}
+        onConfirmPasswordChange={mainnetStepUp.setStepUpPasswordConfirm}
+        onSubmit={mainnetStepUp.handleSubmitStepUp}
+        onSubmitPasskey={mainnetStepUp.handleSubmitPasskeyStepUp}
+        onClose={mainnetStepUp.closeStepUpModal}
+        t={t}
+      />
     </Dialog>
   );
 }

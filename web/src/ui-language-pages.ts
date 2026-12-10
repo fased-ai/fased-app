@@ -10171,4 +10171,46 @@ export const pageCopy = {
     "同步新闻源以生成来源延迟与交叉印证指标。",
     "피드를 동기화하면 소스 지연 및 교차 확인 지표가 집계됩니다.",
   ],
+  "Live Mainnet Trading": [
+    "Реальная торговля в Mainnet",
+    "Trading real en Mainnet",
+    "主网实盘交易",
+    "메인넷 실거래",
+  ],
+  "Locked by CLI": [
+    "Заблокировано CLI",
+    "Bloqueado por CLI",
+    "CLI 已锁定",
+    "CLI에서 잠김",
+  ],
+  "Enabled (CLI)": [
+    "Включено (CLI)",
+    "Activado (CLI)",
+    "已启用（CLI）",
+    "활성화됨 (CLI)",
+  ],
+  "Update failed": [
+    "Ошибка обновления",
+    "Error de actualización",
+    "更新失败",
+    "업데이트 실패",
+  ],
+  "Lock Mainnet": [
+    "Заблокировать Mainnet",
+    "Bloquear Mainnet",
+    "锁定主网",
+    "메인넷 잠금",
+  ],
+  "Enable Live Mainnet": [
+    "Включить Mainnet",
+    "Activar Mainnet",
+    "启用主网实盘",
+    "메인넷 실거래 활성화",
+  ],
+  "I understand real Mainnet funds can be executed within my wallet limits.": [
+    "Я понимаю, что реальные средства в Mainnet могут использоваться в пределах лимитов кошелька.",
+    "Entiendo que se pueden ejecutar fondos reales en Mainnet dentro de los límites de mi cartera.",
+    "我了解主网真实资金可在我的钱包限额内执行交易。",
+    "지갑 한도 내에서 실제 메인넷 자금이 집행될 수 있음을 이해합니다.",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

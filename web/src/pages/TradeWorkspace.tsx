@@ -57,6 +57,7 @@ import {
   type VenueUserFill,
   type VenueUserFunding,
   type WalletBalanceResult,
+  fetchMainnetLiveStatus,
   type WalletSolanaPnLResponse,
 } from "../wallets";
 import {
@@ -279,6 +280,9 @@ export function TradeWorkspace() {
   const [tradeError, setTradeError] = useState("");
   const [tradeNotice, setTradeNotice] = useState("");
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
+  const [mainnetLiveEnabled, setMainnetLiveEnabled] = useState<boolean | null>(
+    null,
+  );
   const [solanaWallets, setSolanaWallets] = useState<SolanaWallet[]>([]);
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
@@ -1253,6 +1257,16 @@ export function TradeWorkspace() {
         }
       })
       .catch(() => {});
+    const loadMainnetStatus = () => {
+      void fetchMainnetLiveStatus(core)
+        .then((res) => {
+          if (!cancelled)
+            setMainnetLiveEnabled(Boolean(res.mainnetLiveEnabled));
+        })
+        .catch(() => {});
+    };
+    loadMainnetStatus();
+    window.addEventListener("fased:mainnet-live-changed", loadMainnetStatus);
     void refreshTrade();
     void refreshTradingTasks();
     void fetchCustomFeeds(core)
@@ -1289,6 +1303,10 @@ export function TradeWorkspace() {
       .catch(() => {});
     return () => {
       cancelled = true;
+      window.removeEventListener(
+        "fased:mainnet-live-changed",
+        loadMainnetStatus,
+      );
     };
   }, [core.mode, core.request, refreshTrade, refreshNonce]);
 
@@ -2290,12 +2308,16 @@ export function TradeWorkspace() {
     ) {
       return;
     }
+    const restingOrders = venueOrders.filter(
+      (o) => !o.isTrigger && !o.isPositionTpsl,
+    );
+    if (restingOrders.length === 0) return;
     setTradeBusy(true);
     setTradeError("");
     try {
       await cancelHyperliquidOrdersBatch(core, selectedVenueAccount.id, {
         vaultAddress: activeHlVault || undefined,
-        cancels: venueOrders
+        cancels: restingOrders
           .map((o) => ({
             symbol: o.symbol,
             orderId: Number.parseInt(o.orderId, 10) || 0,
@@ -2967,19 +2989,23 @@ export function TradeWorkspace() {
     if (core.mode !== "ready" || tradeBusy) return;
     if (selectedVenueAccount && venueOrders.length > 0) {
       await handleCancelAllVenueOrders();
+      return;
     }
-    const activePaperPlans = (trade?.plans ?? []).filter(
+    // Cancel strictly resting limit orders in Open Orders; never silently wipe TP/SL triggers or active algos.
+    const restingPaperLimits = (trade?.plans ?? []).filter(
       (pl) =>
-        pl.status === "active" ||
-        pl.status === "pending" ||
-        pl.status === "queued",
+        (pl.status === "active" ||
+          pl.status === "pending" ||
+          pl.status === "queued") &&
+        pl.strategy === "limit" &&
+        !(pl.triggerPrice && pl.triggerPrice > 0),
     );
-    if (activePaperPlans.length === 0) return;
+    if (restingPaperLimits.length === 0) return;
     setTradeBusy(true);
     setTradeError("");
     try {
       await Promise.all(
-        activePaperPlans.map((pl) => cancelTradeOrder(core, pl.id)),
+        restingPaperLimits.map((pl) => cancelTradeOrder(core, pl.id)),
       );
       setTradeNotice(t("Cancelled open orders"));
       await refreshTrade();
@@ -3087,7 +3113,10 @@ export function TradeWorkspace() {
         );
         await refreshTrade();
       };
-      if (req.engine === "onchain_jupiter_v1") {
+      if (
+        req.engine === "onchain_jupiter_v1" ||
+        req.engine === "onchain_jupiter_recurring"
+      ) {
         await stepUp.runWithStepUp(
           "trigger-order",
           req.walletId,
@@ -3143,7 +3172,11 @@ export function TradeWorkspace() {
         await cancelSolanaTrigger(core, id, stepUp);
         await refreshTrade();
       };
-      if (target?.engine === "onchain_jupiter_v1" && target.walletId) {
+      if (
+        (target?.engine === "onchain_jupiter_v1" ||
+          target?.engine === "onchain_jupiter_recurring") &&
+        target.walletId
+      ) {
         await stepUp.runWithStepUp(
           "trigger-order",
           target.walletId,
@@ -3809,6 +3842,24 @@ export function TradeWorkspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, [activeTile, preferences.shortcuts.trade]);
 
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    let active = true;
+    const load = () => {
+      fetchWatchlists(core)
+        .then((res) => {
+          if (active) setWatchlists(res);
+        })
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener("fased:watchlists-updated", load);
+    return () => {
+      active = false;
+      window.removeEventListener("fased:watchlists-updated", load);
+    };
+  }, [core.mode, core.request]);
+
   if (core.mode !== "ready") {
     return (
       <section className="wt wt-pane-shell trd-shell" aria-label={t("Trade")}>
@@ -3842,24 +3893,6 @@ export function TradeWorkspace() {
           : x.symbol.toLowerCase() === activeTile.symbol.toLowerCase()),
     ),
   );
-
-  useEffect(() => {
-    if (core.mode !== "ready") return;
-    let active = true;
-    const load = () => {
-      fetchWatchlists(core)
-        .then((res) => {
-          if (active) setWatchlists(res);
-        })
-        .catch(() => {});
-    };
-    load();
-    window.addEventListener("fased:watchlists-updated", load);
-    return () => {
-      active = false;
-      window.removeEventListener("fased:watchlists-updated", load);
-    };
-  }, [core.mode, core.request]);
 
   async function handleToggleWatchlist() {
     if (!activeTile || core.mode !== "ready" || watchlistBusy) return;
@@ -4278,6 +4311,8 @@ export function TradeWorkspace() {
             setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
           }
           onOpenDataApis={() => navigate("data/exchanges")}
+          mainnetLiveEnabled={mainnetLiveEnabled}
+          onOpenSecuritySettings={() => openSettingsModal("security")}
           onRefreshTasks={() => void refreshTradingTasks()}
           onOpenTasksWorkspace={() => navigate("tasks")}
           onOpenStrategies={() => navigate("strategies")}

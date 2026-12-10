@@ -198,20 +198,87 @@ func (s *Store) ConfigureLiveCustody(enabled bool) {
 	s.allowLiveCustody = enabled
 }
 
+// ConfigureForbidLiveCustody hard-locks Mainnet live custody off at the Core process level,
+// overriding both --allow-live-custody and the signer vault toggle.
+func (s *Store) ConfigureForbidLiveCustody(forbid bool) {
+	if s == nil {
+		return
+	}
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	s.forbidLiveCustody = forbid
+}
+
+func (s *Store) setCachedSignerMainnetLive(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.custodyMu.Lock()
+	s.signerMainnetLive = enabled
+	s.signerMainnetCheckedAt = s.now()
+	s.custodyMu.Unlock()
+}
+
+func (s *Store) readSignerMainnetLiveCached() bool {
+	if s == nil {
+		return false
+	}
+	now := s.now()
+	s.custodyMu.Lock()
+	if !s.signerMainnetCheckedAt.IsZero() && now.Sub(s.signerMainnetCheckedAt) < 5*time.Second {
+		val := s.signerMainnetLive
+		s.custodyMu.Unlock()
+		return val
+	}
+	var existing custody.Backend
+	if s.custodyClient != nil {
+		existing = s.custodyClient
+	} else if s.custodySvc != nil {
+		existing = s.custodySvc
+	}
+	sockPath := strings.TrimSpace(s.custodySocketPath)
+	s.custodyMu.Unlock()
+	if existing == nil && sockPath != "" {
+		if cli, err := custody.NewSocketClient(sockPath); err == nil {
+			s.custodyMu.Lock()
+			if s.custodyClient == nil {
+				s.custodyClient = cli
+			}
+			existing = s.custodyClient
+			s.custodyMu.Unlock()
+		}
+	}
+	if existing == nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	sec, sErr := existing.SecurityStatus(probeCtx)
+	cancel()
+	if sErr != nil {
+		return false
+	}
+	s.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
+	return sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden
+}
+
 func (s *Store) liveCustodyEnabled() bool {
 	if s == nil {
 		return false
 	}
 	s.custodyMu.Lock()
+	forbid := s.forbidLiveCustody
 	enabled := s.allowLiveCustody
 	s.custodyMu.Unlock()
+	if forbid {
+		return false
+	}
 	if enabled {
 		return true
 	}
 	if rt := s.stage4Runtime(); rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 		return true
 	}
-	return false
+	return s.readSignerMainnetLiveCached()
 }
 
 func (s *Store) checkMainnetCustodyAllowed(ctx context.Context, svc custody.Backend, walletID string) error {
@@ -223,7 +290,7 @@ func (s *Store) checkMainnetCustodyAllowed(ctx context.Context, svc custody.Back
 		return nil
 	}
 	if (w.Custody == custody.CustodyNativeSigner || w.Custody == custody.CustodyHardware) && w.RPC.Cluster == "mainnet-beta" {
-		return fmt.Errorf("%w: mainnet custody execution is locked while --execution-profile=off (start with --allow-live-custody or --execution-profile=mainnet-capped)", custody.ErrPolicyDenied)
+		return fmt.Errorf("%w: mainnet custody execution is locked (enable Live Mainnet Trading in Settings -> Security or start with --allow-live-custody)", custody.ErrPolicyDenied)
 	}
 	return nil
 }
@@ -308,23 +375,26 @@ func (s *Store) custodyService() (*custody.Service, error) {
 	if s == nil || s.dir == "" {
 		return nil, errors.New("workspace store unavailable")
 	}
-	allowMainnet := s.liveCustodyEnabled()
+	rt := s.stage4Runtime()
 	s.custodyMu.Lock()
 	defer s.custodyMu.Unlock()
 	if s.custodySvc != nil {
 		return s.custodySvc, nil
 	}
+	forbidMainnet := s.forbidLiveCustody
+	allowMainnet := !forbidMainnet && (s.allowLiveCustody || (rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped))
 	svc, err := custody.NewService(custody.Config{
-		DataDir:             s.dir,
-		FixtureMode:         s.providerFixture,
-		FastKDF:             s.providerFixture,
-		AllowMainnetCustody: allowMainnet,
-		MinOwnerPassChars:   6,
-		RPCTransport:        s.marketDataTransport,
-		OnRPCUsage:          s.recordSolanaRPCUsage,
-		CheckRPCQuota:       s.checkSolanaRPCQuota,
-		SOLPriceUSD:         s.liveSOLPriceUSD,
-		Now:                 s.now,
+		DataDir:              s.dir,
+		FixtureMode:          s.providerFixture,
+		FastKDF:              s.providerFixture,
+		AllowMainnetCustody:  allowMainnet,
+		ForbidMainnetCustody: forbidMainnet,
+		MinOwnerPassChars:    6,
+		RPCTransport:         s.marketDataTransport,
+		OnRPCUsage:           s.recordSolanaRPCUsage,
+		CheckRPCQuota:        s.checkSolanaRPCQuota,
+		SOLPriceUSD:          s.liveSOLPriceUSD,
+		Now:                  s.now,
 	})
 	if err != nil {
 		return nil, err
@@ -1785,5 +1855,83 @@ func (h *HTTPHandler) handleVaultLockAPI(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		writeJSON(w, 200, map[string]any{"vaultLock": st})
+	}
+}
+
+func (h *HTTPHandler) securityMainnetLiveAPI(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	token := h.session(r)
+	if !h.ownerSession(r, token) {
+		writeError(w, 401, "owner authentication required")
+		return
+	}
+	svc, err := h.store.custodyBackend()
+	if err != nil || svc == nil {
+		writeError(w, 503, "custody signer unavailable")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		sec, sErr := svc.SecurityStatus(ctx)
+		if sErr != nil {
+			writeCustodyError(w, sErr)
+			return
+		}
+		h.store.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
+		h.store.custodyMu.Lock()
+		forbidCore := h.store.forbidLiveCustody
+		h.store.custodyMu.Unlock()
+		forbidden := forbidCore || sec.MainnetLiveForbidden
+		enabled := !forbidden && h.store.liveCustodyEnabled()
+		source := sec.MainnetLiveSource
+		if forbidden {
+			source = "forbidden"
+		} else if enabled && source == "disabled" {
+			source = "cli"
+		}
+		writeJSON(w, 200, map[string]any{
+			"mainnetLiveEnabled":   enabled,
+			"mainnetLiveSource":    source,
+			"mainnetLiveForbidden": forbidden,
+			"security":             sec,
+		})
+	case http.MethodPut:
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		h.store.custodyMu.Lock()
+		forbidCore := h.store.forbidLiveCustody
+		h.store.custodyMu.Unlock()
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		if forbidCore && in.Enabled {
+			writeError(w, 403, "mainnet custody execution is locked by --forbid-live-custody")
+			return
+		}
+		authCtx, stepOK := h.requireStepUpCtx(w, r, token, "custody-mainnet-toggle", "*")
+		if !stepOK {
+			return
+		}
+		sec, sErr := svc.SetMainnetLiveEnabled(authCtx, in.Enabled, "owner")
+		if sErr != nil {
+			writeCustodyError(w, sErr)
+			return
+		}
+		h.store.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
+		h.store.RecordSecurityAudit(ctx, "security.mainnet_live.updated", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("enabled=%t source=%s", sec.MainnetLiveEnabled, sec.MainnetLiveSource))
+		execStatus := h.store.executionStatus(ctx)
+		writeJSON(w, 200, map[string]any{
+			"mainnetLiveEnabled":   !forbidCore && h.store.liveCustodyEnabled(),
+			"mainnetLiveSource":    sec.MainnetLiveSource,
+			"mainnetLiveForbidden": forbidCore || sec.MainnetLiveForbidden,
+			"security":             sec,
+			"execution":            execStatus,
+		})
+	default:
+		writeError(w, 405, "method not allowed")
 	}
 }

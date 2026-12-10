@@ -18,12 +18,13 @@ import (
 )
 
 type localSignerOptions struct {
-	AllowInsecureDevKEK bool
-	AllowMainnetCustody bool
-	AllowLoopbackRPC    bool
-	ExecutablePath      string
-	ArgsPrefix          []string
-	StartupTimeout      time.Duration
+	AllowInsecureDevKEK  bool
+	AllowMainnetCustody  bool
+	ForbidMainnetCustody bool
+	AllowLoopbackRPC     bool
+	ExecutablePath       string
+	ArgsPrefix           []string
+	StartupTimeout       time.Duration
 }
 
 type localSignerSupervisor struct {
@@ -94,7 +95,9 @@ func startLocalSignerSupervisor(ctx context.Context, dataDir string, opts localS
 		"--min-owner-password", "6",
 		"--parent-pid", strconv.Itoa(os.Getpid()),
 	)
-	if opts.AllowMainnetCustody {
+	if opts.ForbidMainnetCustody {
+		args = append(args, "--forbid-mainnet-custody")
+	} else if opts.AllowMainnetCustody {
 		args = append(args, "--allow-mainnet-custody")
 	}
 	if opts.AllowLoopbackRPC {

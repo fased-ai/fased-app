@@ -1950,7 +1950,7 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 			return VenueBuilderFeeApproveResponse{}, fmt.Errorf("EIP-712 signature verification failed: %w", err)
 		}
 		if !(s.providerFixture && s.stage4HyperliquidClient(acct.Network) == nil) {
-			cli, cErr := s.hyperliquidInfoClient(acct.Network)
+			cli, cErr := s.resolveHyperliquidExecClient(acct.Network)
 			if cErr != nil {
 				return VenueBuilderFeeApproveResponse{}, cErr
 			}

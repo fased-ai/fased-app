@@ -263,6 +263,11 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
   await notifPage.getByTestId("notifications-tab-webhooks").click();
   const inWhCard = notifPage.getByTestId("inbound-webhook-card");
   await expect(inWhCard).toBeVisible();
+  // Dismiss any persistent kill-switch toast overlay so it cannot cover buttons on narrow mobile viewports.
+  const overlayCloseBtns = page.locator(".f-ntf-pill-host .f-ntf-close");
+  while ((await overlayCloseBtns.count()) > 0) {
+    await overlayCloseBtns.first().click();
+  }
   await inWhCard.getByTestId("inbound-webhook-rotate-btn").click();
   await expect(
     inWhCard.getByTestId("inbound-webhook-secret-once"),

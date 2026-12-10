@@ -783,7 +783,7 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					return finalOut, pxErr
 				}
 				qty := totalUSD / refPrice
-				sliceCadenceSec := max(30, (durationMin*60)/slices)
+				sliceCadenceSec := max(60, (durationMin*60)/slices)
 				graphContext["twapPlan"] = map[string]any{
 					"symbol":      sym,
 					"side":        side,
