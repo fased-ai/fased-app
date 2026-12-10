@@ -99,11 +99,14 @@ function HeatmapCanvasView({
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (!rect || rect.width < 40) return;
-      setSize({
-        width: Math.floor(rect.width),
-        height: Math.max(220, Math.floor(rect.height)),
-      });
+      if (!rect || rect.width < 40 || rect.height < 40) return;
+      const nextW = Math.floor(rect.width);
+      const nextH = Math.max(220, Math.min(900, Math.floor(rect.height)));
+      setSize((prev) =>
+        prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH },
+      );
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -122,9 +125,15 @@ function HeatmapCanvasView({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const cs = getComputedStyle(canvas);
-    const bgColor = cs.getPropertyValue("--wt-panel").trim() || "transparent";
-    const greenColor = cs.getPropertyValue("--wt-green").trim() || "#16a34a";
-    const redColor = cs.getPropertyValue("--wt-red").trim() || "#dc2626";
+    const bgColor = cs.getPropertyValue("--wt-surface").trim() || "transparent";
+    const greenColor =
+      cs.getPropertyValue("--wt-ok-fill").trim() ||
+      cs.getPropertyValue("--wt-ok").trim() ||
+      "#2fb88c";
+    const redColor =
+      cs.getPropertyValue("--wt-danger-fill").trim() ||
+      cs.getPropertyValue("--wt-danger").trim() ||
+      "#e0566f";
     const accentColor =
       cs.getPropertyValue("--shell-accent").trim() || "#38bdf8";
     const textColor = cs.getPropertyValue("--wt-muted").trim() || "#94a3b8";
@@ -279,7 +288,7 @@ function HeatmapCanvasView({
   }
 
   return (
-    <div className="trd-hm-canvas-wrap" ref={wrapRef}>
+    <div className="trd-hm-canvas-wrap">
       <div className="trd-hm-readout mono">
         {hoverInfo ? (
           <>
@@ -303,20 +312,21 @@ function HeatmapCanvasView({
           </>
         )}
       </div>
-      <canvas
-        ref={canvasRef}
-        className="trd-hm-canvas"
-        data-testid="heatmap-canvas"
-        style={{ width: size.width, height: size.height }}
-        onMouseMove={(e) => setHoverInfo(resolvePointer(e))}
-        onMouseLeave={() => setHoverInfo(null)}
-        onClick={(e) => {
-          const hit = resolvePointer(e);
-          if (hit && hit.price > 0) {
-            onPickPrice?.(hit.price, hit.side === "bid" ? "buy" : "sell");
-          }
-        }}
-      />
+      <div className="trd-hm-stage" ref={wrapRef}>
+        <canvas
+          ref={canvasRef}
+          className="trd-hm-canvas"
+          data-testid="heatmap-canvas"
+          onMouseMove={(e) => setHoverInfo(resolvePointer(e))}
+          onMouseLeave={() => setHoverInfo(null)}
+          onClick={(e) => {
+            const hit = resolvePointer(e);
+            if (hit && hit.price > 0) {
+              onPickPrice?.(hit.price, hit.side === "bid" ? "buy" : "sell");
+            }
+          }}
+        />
+      </div>
     </div>
   );
 }

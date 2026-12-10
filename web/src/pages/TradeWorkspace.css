@@ -494,7 +494,9 @@
 .trd-tif-inline {
   margin-left: auto;
   height: 24px;
-  padding: 0 6px;
+  min-height: 24px;
+  line-height: 22px;
+  padding: 0 22px 0 8px;
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--wt-raised);
@@ -6779,10 +6781,19 @@
   background: var(--wt-raised);
 }
 
+.trd-hm-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 240px;
+  overflow: hidden;
+}
+
 .trd-hm-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
-  flex: 1 1 auto;
+  height: 100%;
   cursor: crosshair;
 }
 
