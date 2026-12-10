@@ -54,7 +54,7 @@ func ParseUserWSMessage(network, user string, raw []byte, nowMs int64) (UserStre
 		return UserStreamEvent{}, false
 	}
 	switch wire.Channel {
-	case "webData2", "orderUpdates", "userEvents", "user":
+	case "webData2", "orderUpdates", "userEvents", "user", "twapStates":
 		ch := wire.Channel
 		if ch == "user" {
 			ch = "userEvents"
@@ -183,6 +183,7 @@ func (u *UserStreamClient) runSession(ctx context.Context) error {
 		{"method": "subscribe", "subscription": map[string]any{"type": "webData2", "user": u.user}},
 		{"method": "subscribe", "subscription": map[string]any{"type": "orderUpdates", "user": u.user}},
 		{"method": "subscribe", "subscription": map[string]any{"type": "userEvents", "user": u.user}},
+		{"method": "subscribe", "subscription": map[string]any{"type": "twapStates", "user": u.user}},
 	}
 	for _, sub := range subs {
 		raw, _ := json.Marshal(sub)

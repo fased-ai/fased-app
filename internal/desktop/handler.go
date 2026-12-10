@@ -898,7 +898,7 @@ func allowed(method, route string) bool {
 					return method == http.MethodGet || method == http.MethodPost
 				case "positions", "orders", "fills", "funding", "portfolio", "spot-balances", "subaccounts":
 					return method == http.MethodGet
-				case "approve-builder-fee", "test", "leverage", "isolated-margin", "twap", "schedule-cancel", "usd-class-transfer", "approve-agent":
+				case "approve-builder-fee", "test", "leverage", "isolated-margin", "twap", "schedule-cancel", "usd-class-transfer", "approve-agent", "generate-agent", "withdraw", "deposit":
 					return method == http.MethodPost
 				default:
 					return false
@@ -907,7 +907,7 @@ func allowed(method, route string) bool {
 				if !validPathSegment(vParts[0]) {
 					return false
 				}
-				if method == http.MethodGet && vParts[1] == "twap" && vParts[2] == "fills" {
+				if method == http.MethodGet && vParts[1] == "twap" && (vParts[2] == "fills" || vParts[2] == "states") {
 					return true
 				}
 				return method == http.MethodPost &&

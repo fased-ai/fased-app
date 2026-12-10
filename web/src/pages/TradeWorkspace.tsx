@@ -7,6 +7,10 @@ import {
   StepUpModal,
   type SummaryRow,
 } from "../components/wallets/StepUpModal";
+import {
+  HyperliquidFundingModal,
+  type HyperliquidFundingTab,
+} from "../components/wallets/HyperliquidFundingModal";
 import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import { useWalletStepUp } from "../components/wallets/useWalletStepUp";
 import { X } from "../icons";
@@ -27,6 +31,7 @@ import {
   fetchVenueAccountSpotBalances,
   fetchVenueAccountSubAccounts,
   fetchVenueAccountTwapSliceFills,
+  fetchVenueAccountTwapStates,
   fetchWalletBalance,
   fetchWalletSolanaPnL,
   listVenueAccounts,
@@ -46,6 +51,7 @@ import {
   type HyperliquidSpotBalance,
   type HyperliquidSubAccountSummary,
   type HyperliquidTwapSliceFill,
+  type HyperliquidTwapState,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaTokenMeta,
@@ -295,6 +301,12 @@ export function TradeWorkspace() {
   const [venueTwapFills, setVenueTwapFills] = useState<
     HyperliquidTwapSliceFill[]
   >([]);
+  const [venueTwapStates, setVenueTwapStates] = useState<
+    HyperliquidTwapState[]
+  >([]);
+  const [hlDmsExpiresAtMs, setHlDmsExpiresAtMs] = useState(0);
+  const [hlFundingModalTab, setHlFundingModalTab] =
+    useState<HyperliquidFundingTab | null>(null);
   const [activeBottomDockTab, setActiveBottomDockTab] =
     useState<BottomDockTab>("positions");
   const [rightDock, setRightDock] = useState<RightDockState>(() =>
@@ -1037,12 +1049,18 @@ export function TradeWorkspace() {
           );
           if (mountedRef.current) setVenueFunding(res.funding ?? []);
         } else if (dockTab === "twap") {
-          const res = await fetchVenueAccountTwapSliceFills(
-            core,
-            acctId,
-            vault || undefined,
-          );
-          if (mountedRef.current) setVenueTwapFills(res.fills ?? []);
+          const [fillsRes, statesRes] = await Promise.all([
+            fetchVenueAccountTwapSliceFills(core, acctId, vault || undefined),
+            fetchVenueAccountTwapStates(core, acctId, vault || undefined).catch(
+              () => ({ twaps: [] as HyperliquidTwapState[], count: 0 }),
+            ),
+          ]);
+          if (mountedRef.current) {
+            setVenueTwapFills(fillsRes.fills ?? []);
+            if (statesRes.twaps.length > 0) {
+              setVenueTwapStates(statesRes.twaps);
+            }
+          }
         }
       } catch {
         /* keep latest cached venue history if transient network error */
@@ -1152,25 +1170,213 @@ export function TradeWorkspace() {
     ) {
       return;
     }
-    const topic = buildHyperliquidUserTopic(
-      selectedVenueAccount.id,
-      activeHlVault || undefined,
-    );
-    let timer: number | undefined;
-    const unsub = streamClient.subscribe(topic, () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        void refreshVenueAccountState(
-          selectedVenueAccount.id,
-          activeHlVault,
-        ).then(() => {
-          setOptimisticOrders([]);
+    const acctId = selectedVenueAccount.id;
+    const topic = buildHyperliquidUserTopic(acctId, activeHlVault || undefined);
+    let fallbackTimer: number | undefined;
+    const parseTwapPairs = (raw: unknown): HyperliquidTwapState[] | null => {
+      const pairs = Array.isArray(raw)
+        ? raw
+        : raw &&
+            typeof raw === "object" &&
+            Array.isArray((raw as { states?: unknown }).states)
+          ? (raw as { states: unknown[] }).states
+          : null;
+      if (!pairs) return null;
+      const out: HyperliquidTwapState[] = [];
+      for (const pair of pairs) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        const twapId = Number(pair[0]);
+        const st = pair[1] as Record<string, unknown> | null;
+        if (!Number.isFinite(twapId) || twapId <= 0 || !st) continue;
+        const coin = String(st.coin ?? "").trim();
+        if (!coin) continue;
+        out.push({
+          twapId,
+          coin,
+          user: st.user ? String(st.user) : undefined,
+          side: String(st.side ?? ""),
+          size: String(st.sz ?? st.size ?? "0"),
+          executedSize: String(st.executedSz ?? st.executedSize ?? "0"),
+          executedNtl: st.executedNtl ? String(st.executedNtl) : undefined,
+          minutes: Number(st.minutes ?? 0),
+          reduceOnly: Boolean(st.reduceOnly),
+          randomize: Boolean(st.randomize),
+          timestamp: Number(st.timestamp ?? Date.now()),
         });
-      }, 150);
+      }
+      return out;
+    };
+
+    const unsub = streamClient.subscribe(topic, (env) => {
+      const envelope = env as {
+        event?: string;
+        payload?: { channel?: string; data?: unknown };
+      };
+      const ch = envelope?.event || envelope?.payload?.channel || "";
+      const data = envelope?.payload?.data as
+        Record<string, unknown> | undefined;
+
+      // Consume webData2 & twapStates directly in RAM — zero REST storms!
+      if (ch === "webData2" && data && typeof data === "object") {
+        const chState = data.clearinghouseState as
+          | {
+              marginSummary?: {
+                accountValue?: string;
+                totalMarginUsed?: string;
+                totalNtlPos?: string;
+                totalRawUsd?: string;
+              };
+              crossMaintenanceMarginUsed?: string;
+              withdrawable?: string;
+              assetPositions?: Array<{
+                position?: {
+                  coin?: string;
+                  szi?: string;
+                  entryPx?: string;
+                  positionValue?: string;
+                  unrealizedPnl?: string;
+                  returnOnEquity?: string;
+                  liquidationPx?: string;
+                  marginUsed?: string;
+                  maxLeverage?: number;
+                  leverage?: { type?: string; value?: number };
+                  cumFunding?: { allTime?: string; sinceOpen?: string };
+                };
+              }>;
+            }
+          | undefined;
+        if (chState) {
+          const acctVal = Number(chState.marginSummary?.accountValue);
+          const marginUsed = Number(chState.marginSummary?.totalMarginUsed);
+          const withdrawable = Number(chState.withdrawable);
+          const totalNtl = Number(chState.marginSummary?.totalNtlPos);
+          const totalRaw = Number(chState.marginSummary?.totalRawUsd);
+          const maintMargin = Number(chState.crossMaintenanceMarginUsed);
+          if (Number.isFinite(acctVal)) {
+            setVenueAccounts((prev) =>
+              prev.map((a) =>
+                a.id !== acctId
+                  ? a
+                  : {
+                      ...a,
+                      accountValueUsd: acctVal,
+                      withdrawableUsd: Number.isFinite(withdrawable)
+                        ? withdrawable
+                        : a.withdrawableUsd,
+                      marginUsedUsd: Number.isFinite(marginUsed)
+                        ? marginUsed
+                        : a.marginUsedUsd,
+                      totalNtlPosUsd: Number.isFinite(totalNtl)
+                        ? totalNtl
+                        : a.totalNtlPosUsd,
+                      totalRawUsd: Number.isFinite(totalRaw)
+                        ? totalRaw
+                        : a.totalRawUsd,
+                      crossMaintenanceMarginUsedUsd: Number.isFinite(
+                        maintMargin,
+                      )
+                        ? maintMargin
+                        : a.crossMaintenanceMarginUsedUsd,
+                    },
+              ),
+            );
+          }
+          if (Array.isArray(chState.assetPositions)) {
+            const corePositions: VenuePosition[] = [];
+            for (const ap of chState.assetPositions) {
+              const p = ap?.position;
+              if (!p?.coin) continue;
+              const rawSz = Number(p.szi ?? 0);
+              if (!Number.isFinite(rawSz) || rawSz === 0) continue;
+              const sz = Math.abs(rawSz);
+              const posVal = Number(p.positionValue ?? 0);
+              corePositions.push({
+                venue: "hyperliquid",
+                symbol: p.coin,
+                side: rawSz > 0 ? "long" : "short",
+                quantity: sz,
+                entryPrice: Number(p.entryPx ?? 0),
+                markPrice: posVal > 0 && sz > 0 ? posVal / sz : 0,
+                liquidationPrice: Number(p.liquidationPx ?? 0) || undefined,
+                unrealizedPnl: Number(p.unrealizedPnl ?? 0),
+                leverage: Number(p.leverage?.value ?? 0) || undefined,
+                maxLeverage: Number(p.maxLeverage ?? 0) || undefined,
+                marginMode: p.leverage?.type || undefined,
+                marginUsed: Number(p.marginUsed ?? 0) || undefined,
+                returnOnEquity: Number(p.returnOnEquity ?? 0) || undefined,
+                cumFundingSinceOpen:
+                  Number(p.cumFunding?.sinceOpen ?? 0) || undefined,
+                cumFundingAllTime:
+                  Number(p.cumFunding?.allTime ?? 0) || undefined,
+              });
+            }
+            setVenuePositions((prev) => {
+              const hip3Prev = prev.filter((p) => p.symbol.includes(":"));
+              return [...corePositions, ...hip3Prev];
+            });
+          }
+        }
+        if (Array.isArray(data.openOrders)) {
+          const coreOrders: VenueOpenOrder[] = (
+            data.openOrders as Array<Record<string, unknown>>
+          )
+            .filter((o) => o && typeof o.coin === "string")
+            .map((o) => ({
+              venue: "hyperliquid",
+              orderId: String(o.oid ?? ""),
+              clientOrderId: o.cloid ? String(o.cloid) : undefined,
+              symbol: String(o.coin ?? ""),
+              side: String(o.side ?? "").toUpperCase() === "B" ? "buy" : "sell",
+              orderType: String(o.orderType ?? "Limit"),
+              timeInForce: o.tif ? String(o.tif) : undefined,
+              reduceOnly: Boolean(o.reduceOnly),
+              price: Number(o.limitPx ?? 0),
+              quantity: Number(o.sz ?? 0),
+              origSize: Number(o.origSz ?? o.sz ?? 0),
+              isTrigger: Boolean(o.isTrigger),
+              triggerPrice: Number(o.triggerPx ?? 0) || undefined,
+              triggerCondition: o.triggerCondition
+                ? String(o.triggerCondition)
+                : undefined,
+              isPositionTpsl: Boolean(o.isPositionTpsl),
+              status: "open",
+              createdAt: Number(o.timestamp ?? 0) || undefined,
+            }));
+          setVenueOrders((prev) => {
+            const hip3Prev = prev.filter((o) => o.symbol.includes(":"));
+            return [...coreOrders, ...hip3Prev];
+          });
+          setOptimisticOrders([]);
+        }
+        const spotState = data.spotState as
+          { balances?: HyperliquidSpotBalance[] } | undefined;
+        if (spotState && Array.isArray(spotState.balances)) {
+          setHlSpotBalances(spotState.balances);
+        }
+        if (data.twapStates !== undefined) {
+          const parsedTwaps = parseTwapPairs(data.twapStates);
+          if (parsedTwaps) setVenueTwapStates(parsedTwaps);
+        }
+        return;
+      }
+
+      if (ch === "twapStates") {
+        const parsedTwaps = parseTwapPairs(data);
+        if (parsedTwaps) setVenueTwapStates(parsedTwaps);
+        return;
+      }
+
+      if (ch === "orderUpdates" || ch === "userEvents") {
+        setOptimisticOrders([]);
+        if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+        fallbackTimer = window.setTimeout(() => {
+          fallbackTimer = undefined;
+          void refreshVenueAccountState(acctId, activeHlVault);
+        }, 1500);
+      }
     });
     return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
       unsub();
     };
   }, [
@@ -1180,6 +1386,54 @@ export function TradeWorkspace() {
     selectedVenueAccount?.accountType,
     activeHlVault,
     refreshVenueAccountState,
+  ]);
+
+  useEffect(() => {
+    setHlDmsExpiresAtMs(0);
+    setVenueTwapStates([]);
+  }, [selectedVenueAccount?.id, activeHlVault]);
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !selectedVenueAccount ||
+      selectedVenueAccount.accountType !== "hyperliquid_api" ||
+      hlDmsExpiresAtMs <= 0
+    ) {
+      return;
+    }
+    const acctId = selectedVenueAccount.id;
+    let renewing = false;
+    const timer = window.setInterval(() => {
+      if (renewing) return;
+      const remaining = hlDmsExpiresAtMs - Date.now();
+      if (remaining <= 60_000) {
+        renewing = true;
+        const nextExpiry = Date.now() + 300_000;
+        void scheduleHyperliquidCancel(
+          core,
+          acctId,
+          nextExpiry,
+          activeHlVault || undefined,
+        )
+          .then(() => {
+            if (mountedRef.current) setHlDmsExpiresAtMs(nextExpiry);
+          })
+          .catch(() => {
+            /* retry on next heartbeat tick */
+          })
+          .finally(() => {
+            renewing = false;
+          });
+      }
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [
+    core,
+    selectedVenueAccount?.id,
+    selectedVenueAccount?.accountType,
+    activeHlVault,
+    hlDmsExpiresAtMs,
   ]);
 
   useEffect(() => {
@@ -2386,9 +2640,10 @@ export function TradeWorkspace() {
         timeMs,
         activeHlVault || undefined,
       );
+      setHlDmsExpiresAtMs(timeMs > 0 ? timeMs : 0);
       setTradeNotice(
         timeMs > 0
-          ? t("Dead-man's switch updated")
+          ? t("Dead-man's switch armed (auto-renewing)")
           : t("Dead-man's switch cleared"),
       );
     } catch (err) {
@@ -4321,6 +4576,13 @@ export function TradeWorkspace() {
           venueFills={venueFills}
           venueFunding={venueFunding}
           venueTwapFills={venueTwapFills}
+          venueTwapStates={venueTwapStates}
+          dmsExpiresAtMs={hlDmsExpiresAtMs}
+          onOpenHlFunding={
+            selectedVenueAccount?.accountType === "hyperliquid_api"
+              ? (tab) => setHlFundingModalTab(tab)
+              : undefined
+          }
           onBottomDockTabChange={(tab) => setActiveBottomDockTab(tab)}
           onModifyVenueOrder={handleModifyVenueOrder}
           onCancelAllOrders={handleCancelAllOrders}
@@ -4481,6 +4743,36 @@ export function TradeWorkspace() {
           </>
         }
       />
+
+      {hlFundingModalTab && selectedVenueAccount && (
+        <HyperliquidFundingModal
+          core={core}
+          account={selectedVenueAccount}
+          initialTab={hlFundingModalTab}
+          runWithStepUp={async (action, walletId, summary, fn) => {
+            let result: Awaited<ReturnType<typeof fn>> | null = null;
+            const ok = await stepUp.runWithStepUp(
+              action,
+              walletId,
+              async (tok) => {
+                result = await fn(tok);
+              },
+              undefined,
+              undefined,
+              summary,
+            );
+            return ok ? result : null;
+          }}
+          onCompleted={(msg) => {
+            setTradeNotice(msg);
+            void refreshVenueAccountState(
+              selectedVenueAccount.id,
+              activeHlVault,
+            );
+          }}
+          onClose={() => setHlFundingModalTab(null)}
+        />
+      )}
 
       <StepUpModal
         mode={stepUp.stepUpMode}

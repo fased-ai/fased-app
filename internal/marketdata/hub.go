@@ -20,6 +20,7 @@ const (
 type venueRunner struct {
 	venue       string
 	refs        map[string]int
+	coinAliases map[string]map[string]int
 	allMidsRefs int
 	subscribed  map[string]bool
 	running     bool
@@ -60,6 +61,7 @@ type FeedHub struct {
 	solanaPollFreq  time.Duration
 	solanaPriceFn   func(context.Context, string) (float64, bool)
 	hlCoinFn        func(context.Context, string, string) string
+	hlDexNamesFn    func(context.Context, string) []string
 	depthSnapshotFn func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
 	onReconnect     func(context.Context, string, []string, time.Time)
 	wsHTTP          *http.Client
@@ -88,6 +90,7 @@ type hubOptions struct {
 	solanaPollFreq  time.Duration
 	solanaPriceFn   func(context.Context, string) (float64, bool)
 	hlCoinFn        func(context.Context, string, string) string
+	hlDexNamesFn    func(context.Context, string) []string
 	depthSnapshotFn func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
 	onReconnect     func(context.Context, string, []string, time.Time)
 }
@@ -138,6 +141,7 @@ func newFeedHub(opts hubOptions) *FeedHub {
 		solanaPollFreq:  solPoll,
 		solanaPriceFn:   opts.solanaPriceFn,
 		hlCoinFn:        opts.hlCoinFn,
+		hlDexNamesFn:    opts.hlDexNamesFn,
 		depthSnapshotFn: opts.depthSnapshotFn,
 		onReconnect:     opts.onReconnect,
 		wsHTTP:          newUpstreamWSHttpClient(),
@@ -203,7 +207,8 @@ func (h *FeedHub) Acquire(venue, symbol string) func() {
 	if err != nil {
 		return func() {}
 	}
-	canon := venueQuerySymbol(v, sym)
+	displaySym := venueQuerySymbol(v, sym)
+	canon := displaySym
 	if (v == VenueHyperliquid || v == VenueHyperliquidTestnet) && h.hlCoinFn != nil {
 		if resolved := h.hlCoinFn(h.rootCtx, v, sym); resolved != "" {
 			canon = resolved
@@ -218,12 +223,16 @@ func (h *FeedHub) Acquire(venue, symbol string) func() {
 	vr, ok := h.venues[v]
 	if !ok {
 		vr = &venueRunner{
-			venue:      v,
-			refs:       make(map[string]int),
-			subscribed: make(map[string]bool),
-			pokeCh:     make(chan struct{}, 1),
+			venue:       v,
+			refs:        make(map[string]int),
+			coinAliases: make(map[string]map[string]int),
+			subscribed:  make(map[string]bool),
+			pokeCh:      make(chan struct{}, 1),
 		}
 		h.venues[v] = vr
+	}
+	if vr.coinAliases == nil {
+		vr.coinAliases = make(map[string]map[string]int)
 	}
 	if vr.idleTimer != nil {
 		vr.idleTimer.Stop()
@@ -231,6 +240,10 @@ func (h *FeedHub) Acquire(venue, symbol string) func() {
 	}
 	prevRefs := vr.refs[canon]
 	vr.refs[canon] = prevRefs + 1
+	if vr.coinAliases[canon] == nil {
+		vr.coinAliases[canon] = make(map[string]int)
+	}
+	vr.coinAliases[canon][displaySym]++
 	if !vr.running {
 		ctx, cancel := context.WithCancel(h.rootCtx)
 		vr.cancel = cancel
@@ -250,12 +263,12 @@ func (h *FeedHub) Acquire(venue, symbol string) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			h.release(v, canon)
+			h.release(v, canon, displaySym)
 		})
 	}
 }
 
-func (h *FeedHub) release(venue, canon string) {
+func (h *FeedHub) release(venue, canon, displaySym string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -265,10 +278,23 @@ func (h *FeedHub) release(venue, canon string) {
 	if !ok {
 		return
 	}
+	if aliases := vr.coinAliases[canon]; aliases != nil {
+		if cnt := aliases[displaySym]; cnt <= 1 {
+			delete(aliases, displaySym)
+		} else {
+			aliases[displaySym] = cnt - 1
+		}
+		if len(aliases) == 0 {
+			delete(vr.coinAliases, canon)
+		}
+	}
 	cur := vr.refs[canon]
 	if cur <= 1 {
 		delete(vr.refs, canon)
 		delete(h.lastEmit, vKey(venue, canon))
+		if displaySym != "" && displaySym != canon {
+			delete(h.lastEmit, vKey(venue, displaySym))
+		}
 		vr.poke()
 	} else {
 		vr.refs[canon] = cur - 1
@@ -278,6 +304,27 @@ func (h *FeedHub) release(venue, canon string) {
 			h.stopIdleVenue(venue)
 		})
 	}
+}
+
+func (h *FeedHub) resolveEmitSymbols(venue, canonSym string) []string {
+	h.mu.Lock()
+	vr := h.venues[venue]
+	if vr == nil || len(vr.coinAliases) == 0 {
+		h.mu.Unlock()
+		return []string{canonSym}
+	}
+	aliases := vr.coinAliases[canonSym]
+	if len(aliases) == 0 {
+		h.mu.Unlock()
+		return []string{canonSym}
+	}
+	out := make([]string, 0, len(aliases))
+	for sym := range aliases {
+		out = append(out, sym)
+	}
+	h.mu.Unlock()
+	sort.Strings(out)
+	return out
 }
 
 // AcquireAllMids reference-counts a Hyperliquid allMids WebSocket subscription on
@@ -482,6 +529,13 @@ func (h *FeedHub) ingestTrade(venue, canonSym string, t TradeTick) {
 	if h.cache == nil {
 		return
 	}
+	targets := h.resolveEmitSymbols(venue, canonSym)
+	for _, targetSym := range targets {
+		h.ingestTradeForSymbol(venue, targetSym, t)
+	}
+}
+
+func (h *FeedHub) ingestTradeForSymbol(venue, canonSym string, t TradeTick) {
 	var updated [maxTrackedIntervals]IntervalCandle
 	nUpdated, ok := h.cache.AppendTradeInto(venue, canonSym, t, &updated)
 	if !ok {
@@ -540,6 +594,15 @@ func (h *FeedHub) ingestOrderBook(venue, canonSym string, snap OrderBookSnapshot
 	if h.cache == nil {
 		return
 	}
+	targets := h.resolveEmitSymbols(venue, canonSym)
+	for _, targetSym := range targets {
+		s := snap
+		s.Symbol = targetSym
+		h.ingestOrderBookForSymbol(venue, targetSym, s)
+	}
+}
+
+func (h *FeedHub) ingestOrderBookForSymbol(venue, canonSym string, snap OrderBookSnapshot) {
 	h.cache.SetOrderBook(venue, canonSym, snap)
 	if h.bus == nil {
 		return

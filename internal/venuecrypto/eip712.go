@@ -698,6 +698,7 @@ func SignHyperliquidApproveBuilderFeeWithKey(privKeyHex, network, builderAddress
 var (
 	eip712UsdClassTransferTypeHash = Keccak256([]byte("HyperliquidTransaction:UsdClassTransfer(string hyperliquidChain,string amount,bool toPerp,uint64 nonce)"))
 	eip712ApproveAgentTypeHash     = Keccak256([]byte("HyperliquidTransaction:ApproveAgent(string hyperliquidChain,address agentAddress,string agentName,uint64 nonce)"))
+	eip712WithdrawTypeHash         = Keccak256([]byte("HyperliquidTransaction:Withdraw(string hyperliquidChain,string destination,string amount,uint64 time)"))
 )
 
 func verifyECDSAHexSignature(expectedSigner string, digest [32]byte, rHex, sHex string, v uint8) error {
@@ -863,6 +864,69 @@ func VerifyHyperliquidApproveAgentSignature(expectedSigner, network, agentAddres
 // SignHyperliquidApproveAgentWithKey signs ApproveAgent using a hex secp256k1 key and zeroizes it.
 func SignHyperliquidApproveAgentWithKey(privKeyHex, network, agentAddress, agentName string, nonce uint64) (string, string, uint8, string, error) {
 	digest, err := HyperliquidApproveAgentDigest(network, agentAddress, agentName, nonce)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	return signECDSADigestHexWithKey(privKeyHex, digest)
+}
+
+// HyperliquidWithdrawStructHash computes the EIP-712 struct hash for HyperliquidTransaction:Withdraw (withdraw3).
+func HyperliquidWithdrawStructHash(network, destination, amount string, timeMs uint64) (EIP712Domain, [32]byte, error) {
+	if timeMs == 0 {
+		return EIP712Domain{}, [32]byte{}, errors.New("withdraw3 requires non-zero time")
+	}
+	canonDest, err := ValidateEthereumAddress(destination)
+	if err != nil {
+		return EIP712Domain{}, [32]byte{}, err
+	}
+	amtNorm, err := NormalizeHyperliquidDecimal(strings.TrimSpace(amount))
+	if err != nil {
+		return EIP712Domain{}, [32]byte{}, err
+	}
+	domain, chainName, err := HyperliquidUserSignedDomain(network)
+	if err != nil {
+		return EIP712Domain{}, [32]byte{}, err
+	}
+	chainHash := Keccak256([]byte(chainName))
+	destHash := Keccak256([]byte(strings.ToLower(canonDest)))
+	amtHash := Keccak256([]byte(amtNorm))
+	var timeWord [32]byte
+	binary.BigEndian.PutUint64(timeWord[24:], timeMs)
+	structHash := Keccak256(
+		eip712WithdrawTypeHash[:],
+		chainHash[:],
+		destHash[:],
+		amtHash[:],
+		timeWord[:],
+	)
+	return domain, structHash, nil
+}
+
+// HyperliquidWithdrawDigest computes the EIP-712 digest for HyperliquidTransaction:Withdraw (withdraw3).
+func HyperliquidWithdrawDigest(network, destination, amount string, timeMs uint64) ([32]byte, error) {
+	domain, structHash, err := HyperliquidWithdrawStructHash(network, destination, amount, timeMs)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	domainSep, err := EIP712DomainSeparator(domain)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return EIP712Digest(domainSep, structHash), nil
+}
+
+// VerifyHyperliquidWithdrawSignature verifies an external EIP-712 signature for Hyperliquid L1 withdraw3.
+func VerifyHyperliquidWithdrawSignature(expectedSigner, network, destination, amount string, timeMs uint64, rHex, sHex string, v uint8) error {
+	digest, err := HyperliquidWithdrawDigest(network, destination, amount, timeMs)
+	if err != nil {
+		return err
+	}
+	return verifyECDSAHexSignature(expectedSigner, digest, rHex, sHex, v)
+}
+
+// SignHyperliquidWithdrawWithKey signs Hyperliquid L1 withdraw3 using a hex secp256k1 key and zeroizes it.
+func SignHyperliquidWithdrawWithKey(privKeyHex, network, destination, amount string, timeMs uint64) (string, string, uint8, string, error) {
+	digest, err := HyperliquidWithdrawDigest(network, destination, amount, timeMs)
 	if err != nil {
 		return "", "", 0, "", err
 	}

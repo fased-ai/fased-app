@@ -1085,6 +1085,20 @@ export interface HyperliquidTwapSliceFill {
   twapId: number;
 }
 
+export interface HyperliquidTwapState {
+  twapId: number;
+  coin: string;
+  user?: string;
+  side: string;
+  size: string;
+  executedSize: string;
+  executedNtl?: string;
+  minutes: number;
+  reduceOnly?: boolean;
+  randomize?: boolean;
+  timestamp: number;
+}
+
 export interface VenueAccountPublic {
   id: string;
   name: string;
@@ -1106,6 +1120,9 @@ export interface VenueAccountPublic {
   accountValueUsd?: number;
   withdrawableUsd?: number;
   marginUsedUsd?: number;
+  totalNtlPosUsd?: number;
+  totalRawUsd?: number;
+  crossMaintenanceMarginUsedUsd?: number;
   openPositions?: number;
   openOrders?: number;
   balanceFetchedAt?: number;
@@ -1129,7 +1146,12 @@ export interface VenuePosition {
   liquidationPrice?: number;
   unrealizedPnl: number;
   leverage?: number;
+  maxLeverage?: number;
   marginMode?: string;
+  marginUsed?: number;
+  returnOnEquity?: number;
+  cumFundingSinceOpen?: number;
+  cumFundingAllTime?: number;
 }
 
 export interface LiveExecReceipt {
@@ -1199,6 +1221,7 @@ export interface CreateVenueAccountRequest {
   apiSecret?: string;
   passphrase?: string;
   agentPrivateKey?: string;
+  generateAgentKey?: boolean;
   withdrawalsEnabled?: boolean;
   builderFeeApproved?: boolean;
   policy: VenueAccountPolicy;
@@ -1210,7 +1233,7 @@ export interface HyperliquidBridgeQuoteRequest {
   amountHuman: string;
   destination: "hypercore" | "hyperevm";
   destinationAddress: string;
-  provider?: "relay" | "lifi";
+  provider?: "relay";
 }
 
 export interface HyperliquidBridgeQuoteResponse {
@@ -1537,6 +1560,20 @@ export async function fetchVenueAccountTwapSliceFills(
   );
 }
 
+export async function fetchVenueAccountTwapStates(
+  core: CoreRequestOnly,
+  id: string,
+  vaultAddress?: string,
+): Promise<{ twaps: HyperliquidTwapState[]; count: number }> {
+  const q = vaultAddress?.trim()
+    ? `?vaultAddress=${encodeURIComponent(vaultAddress.trim())}`
+    : "";
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/twap/states${q}`,
+    "GET",
+  );
+}
+
 export async function submitHyperliquidBatchOrder(
   core: CoreRequestOnly,
   id: string,
@@ -1751,6 +1788,89 @@ export async function executeHyperliquidApproveAgent(
 }> {
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/approve-agent`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function generateVenueAccountAgentKey(
+  core: CoreRequestOnly,
+  id: string,
+  stepUpToken?: string,
+): Promise<{ account: VenueAccountPublic; agentAddress: string }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/generate-agent`,
+    "POST",
+    {},
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function executeHyperliquidWithdraw(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    amount: string;
+    destination?: string;
+    allowCustomDestination?: boolean;
+    useLocalWallet?: boolean;
+    evmWalletId?: string;
+    timeMs?: number;
+    r?: string;
+    s?: string;
+    v?: number;
+  },
+  stepUpToken?: string,
+): Promise<{
+  submitted: boolean;
+  timeMs?: number;
+  amount: string;
+  destination: string;
+  mainAddress?: string;
+  network?: string;
+  typedData?: Record<string, unknown>;
+  actionPayload?: Record<string, unknown>;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/withdraw`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function executeHyperliquidArbitrumDeposit(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    amount: string;
+    useLocalWallet?: boolean;
+    evmWalletId?: string;
+    dryRun?: boolean;
+  },
+  stepUpToken?: string,
+): Promise<{
+  submitted: boolean;
+  dryRun?: boolean;
+  chainId: number;
+  chainHex?: string;
+  chainName: string;
+  usdcContract: string;
+  bridgeContract: string;
+  amountUsdc: string;
+  amountAtomic: string;
+  calldata?: string;
+  senderExpected?: string;
+  minUsdc?: number;
+  txHash?: string;
+  status?: string;
+}> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/deposit`,
     "POST",
     req,
     undefined,
@@ -2011,7 +2131,7 @@ export async function prepareHyperliquidBridgeDeposit(
     destination: "hypercore" | "hyperevm";
     destinationAddress: string;
     depositAddress: string;
-    provider?: "relay" | "lifi";
+    provider?: "relay";
   },
 ): Promise<{ review: WalletReview }> {
   return core.request("wallets/bridge/hyperliquid/prepare", "POST", req);
@@ -2546,7 +2666,7 @@ export async function quoteSolanaBridge(
     amountHuman: string;
     destinationChain: SolanaBridgeChain;
     destinationAddress: string;
-    provider?: "relay" | "lifi";
+    provider?: "relay";
   },
 ): Promise<SolanaBridgeQuoteResponse> {
   return core.request("wallets/bridge/quote", "POST", req);

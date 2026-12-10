@@ -53,37 +53,40 @@ type VenueAccountPolicy struct {
 
 // VenueAccountPublic is the safe API representation of a Hyperliquid API wallet or CEX API account.
 type VenueAccountPublic struct {
-	ID                          string                    `json:"id"`
-	Name                        string                    `json:"name"`
-	AccountType                 string                    `json:"accountType"` // hyperliquid_api | cex_api
-	Venue                       string                    `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit
-	Network                     string                    `json:"network,omitempty"`
-	MainAddress                 string                    `json:"mainAddress,omitempty"`
-	AgentAddress                string                    `json:"agentAddress,omitempty"`
-	VaultAddress                string                    `json:"vaultAddress,omitempty"`
-	SpotBalances                []hyperliquid.SpotBalance `json:"spotBalances,omitempty"`
-	MaskedKey                   string                    `json:"maskedKey,omitempty"`
-	HasCredentials              bool                      `json:"hasCredentials"`
-	CustodyV2Managed            bool                      `json:"custodyV2Managed,omitempty"`
-	WithdrawalsEnabled          bool                      `json:"withdrawalsEnabled"`
-	BuilderFeeApproved          bool                      `json:"builderFeeApproved,omitempty"`
-	BuilderFeeRatePct           string                    `json:"builderFeeRatePct,omitempty"`
-	BuilderAddress              string                    `json:"builderAddress,omitempty"`
-	ApprovedBuilderFeeTenthsBps uint64                    `json:"approvedBuilderFeeTenthsBps,omitempty"`
-	AccountValueUSD             float64                   `json:"accountValueUsd,omitempty"`
-	WithdrawableUSD             float64                   `json:"withdrawableUsd,omitempty"`
-	MarginUsedUSD               float64                   `json:"marginUsedUsd,omitempty"`
-	OpenPositions               int                       `json:"openPositions,omitempty"`
-	OpenOrders                  int                       `json:"openOrders,omitempty"`
-	BalanceFetchedAt            int64                     `json:"balanceFetchedAt,omitempty"`
-	BrokerTagEnabled            bool                      `json:"brokerTagEnabled,omitempty"`
-	BrokerRebateNote            string                    `json:"brokerRebateNote,omitempty"`
-	LastConnectionOK            bool                      `json:"lastConnectionOk,omitempty"`
-	LastConnectionNote          string                    `json:"lastConnectionNote,omitempty"`
-	LastTestedAt                int64                     `json:"lastTestedAt,omitempty"`
-	Policy                      VenueAccountPolicy        `json:"policy"`
-	CreatedAt                   int64                     `json:"createdAt"`
-	UpdatedAt                   int64                     `json:"updatedAt"`
+	ID                            string                    `json:"id"`
+	Name                          string                    `json:"name"`
+	AccountType                   string                    `json:"accountType"` // hyperliquid_api | cex_api
+	Venue                         string                    `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit
+	Network                       string                    `json:"network,omitempty"`
+	MainAddress                   string                    `json:"mainAddress,omitempty"`
+	AgentAddress                  string                    `json:"agentAddress,omitempty"`
+	VaultAddress                  string                    `json:"vaultAddress,omitempty"`
+	SpotBalances                  []hyperliquid.SpotBalance `json:"spotBalances,omitempty"`
+	MaskedKey                     string                    `json:"maskedKey,omitempty"`
+	HasCredentials                bool                      `json:"hasCredentials"`
+	CustodyV2Managed              bool                      `json:"custodyV2Managed,omitempty"`
+	WithdrawalsEnabled            bool                      `json:"withdrawalsEnabled"`
+	BuilderFeeApproved            bool                      `json:"builderFeeApproved,omitempty"`
+	BuilderFeeRatePct             string                    `json:"builderFeeRatePct,omitempty"`
+	BuilderAddress                string                    `json:"builderAddress,omitempty"`
+	ApprovedBuilderFeeTenthsBps   uint64                    `json:"approvedBuilderFeeTenthsBps,omitempty"`
+	AccountValueUSD               float64                   `json:"accountValueUsd,omitempty"`
+	WithdrawableUSD               float64                   `json:"withdrawableUsd,omitempty"`
+	MarginUsedUSD                 float64                   `json:"marginUsedUsd,omitempty"`
+	TotalNtlPosUSD                float64                   `json:"totalNtlPosUsd,omitempty"`
+	TotalRawUSD                   float64                   `json:"totalRawUsd,omitempty"`
+	CrossMaintenanceMarginUsedUSD float64                   `json:"crossMaintenanceMarginUsedUsd,omitempty"`
+	OpenPositions                 int                       `json:"openPositions,omitempty"`
+	OpenOrders                    int                       `json:"openOrders,omitempty"`
+	BalanceFetchedAt              int64                     `json:"balanceFetchedAt,omitempty"`
+	BrokerTagEnabled              bool                      `json:"brokerTagEnabled,omitempty"`
+	BrokerRebateNote              string                    `json:"brokerRebateNote,omitempty"`
+	LastConnectionOK              bool                      `json:"lastConnectionOk,omitempty"`
+	LastConnectionNote            string                    `json:"lastConnectionNote,omitempty"`
+	LastTestedAt                  int64                     `json:"lastTestedAt,omitempty"`
+	Policy                        VenueAccountPolicy        `json:"policy"`
+	CreatedAt                     int64                     `json:"createdAt"`
+	UpdatedAt                     int64                     `json:"updatedAt"`
 }
 
 // VenueBuilderFeeApproveRequest either prepares EIP-712 typed-data, verifies on-chain maxBuilderFee,
@@ -132,6 +135,7 @@ type CreateVenueAccountRequest struct {
 	APISecret          string             `json:"apiSecret,omitempty"`
 	Passphrase         string             `json:"passphrase,omitempty"`
 	AgentPrivateKey    string             `json:"agentPrivateKey,omitempty"`
+	GenerateAgentKey   bool               `json:"generateAgentKey,omitempty"`
 	WithdrawalsEnabled bool               `json:"withdrawalsEnabled,omitempty"`
 	BuilderFeeApproved bool               `json:"builderFeeApproved,omitempty"`
 	Policy             VenueAccountPolicy `json:"policy"`
@@ -461,10 +465,10 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 			}
 			rec.VaultAddress = canonVault
 		}
-		if rec.MainAddress == "" && rec.AgentAddress == "" && strings.TrimSpace(req.AgentPrivateKey) == "" {
+		if rec.MainAddress == "" && rec.AgentAddress == "" && strings.TrimSpace(req.AgentPrivateKey) == "" && !req.GenerateAgentKey {
 			return VenueAccountPublic{}, errors.New("Hyperliquid main address, agent 0x address, or agent private key required")
 		}
-		if strings.TrimSpace(req.AgentPrivateKey) != "" {
+		if strings.TrimSpace(req.AgentPrivateKey) != "" || req.GenerateAgentKey {
 			cs, csErr := s.custodyBackend()
 			if csErr != nil || cs == nil {
 				return VenueAccountPublic{}, errors.New("custody signer unavailable for Hyperliquid agent key sealing")
@@ -481,7 +485,7 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 			if !rec.WithdrawalsEnabled && (pol.ApprovalMode == "bounded_auto" || pol.ApprovalMode == "semi_auto") && maxNotionalMicro > 0 {
 				autoApproveMicro = maxNotionalMicro
 			}
-			hlPub, hErr := cs.RegisterHyperliquidAgentKey(ctx, custody.HyperliquidKeyRegisterRequest{
+			hlReq := custody.HyperliquidKeyRegisterRequest{
 				AccountID:                id,
 				MainAddress:              rec.MainAddress,
 				AgentAddress:             rec.AgentAddress,
@@ -493,7 +497,16 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 				MaxLeverage:              pol.MaxLeverage,
 				AllowedAssets:            normalizeHyperliquidPairAssets(pol.AllowedPairs),
 				AutoApproveMaxMicroUSD:   autoApproveMicro,
-			})
+			}
+			var (
+				hlPub custody.HyperliquidKeyPublic
+				hErr  error
+			)
+			if req.GenerateAgentKey && strings.TrimSpace(req.AgentPrivateKey) == "" {
+				hlPub, hErr = cs.GenerateHyperliquidAgentKey(ctx, hlReq)
+			} else {
+				hlPub, hErr = cs.RegisterHyperliquidAgentKey(ctx, hlReq)
+			}
 			if hErr != nil {
 				return VenueAccountPublic{}, hErr
 			}
@@ -1078,6 +1091,9 @@ func (s *Store) FetchVenueAccountBalanceForVault(ctx context.Context, id, vaultA
 		acct.AccountValueUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.AccountValue), 64)
 		acct.WithdrawableUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.Withdrawable), 64)
 		acct.MarginUsedUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.TotalMargin), 64)
+		acct.TotalNtlPosUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.TotalNtlPos), 64)
+		acct.TotalRawUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.TotalRawUsd), 64)
+		acct.CrossMaintenanceMarginUsedUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.CrossMaintenanceMarginUsed), 64)
 		acct.OpenPositions = len(state.Positions)
 		acct.OpenOrders = len(state.OpenOrders)
 		acct.SpotBalances = state.SpotBalances
@@ -1115,6 +1131,9 @@ func (s *Store) FetchVenueAccountBalanceForVault(ctx context.Context, id, vaultA
 				fresh[i].AccountValueUSD = acct.AccountValueUSD
 				fresh[i].WithdrawableUSD = acct.WithdrawableUSD
 				fresh[i].MarginUsedUSD = acct.MarginUsedUSD
+				fresh[i].TotalNtlPosUSD = acct.TotalNtlPosUSD
+				fresh[i].TotalRawUSD = acct.TotalRawUSD
+				fresh[i].CrossMaintenanceMarginUsedUSD = acct.CrossMaintenanceMarginUsedUSD
 				fresh[i].OpenPositions = acct.OpenPositions
 				fresh[i].OpenOrders = acct.OpenOrders
 				fresh[i].ApprovedBuilderFeeTenthsBps = acct.ApprovedBuilderFeeTenthsBps
@@ -1294,17 +1313,26 @@ func (s *Store) FetchVenueAccountPositionsForVault(ctx context.Context, id, vaul
 			if posVal > 0 && sz > 0 {
 				markPx = posVal / sz
 			}
+			marginUsed, _ := strconv.ParseFloat(strings.TrimSpace(p.MarginUsed), 64)
+			roe, _ := strconv.ParseFloat(strings.TrimSpace(p.ReturnOnEquity), 64)
+			fundOpen, _ := strconv.ParseFloat(strings.TrimSpace(p.CumFundingSinceOpen), 64)
+			fundAll, _ := strconv.ParseFloat(strings.TrimSpace(p.CumFundingAllTime), 64)
 			out = append(out, cex.VenuePosition{
-				Venue:            "hyperliquid",
-				Symbol:           p.Symbol,
-				Side:             side,
-				Quantity:         sz,
-				EntryPrice:       entryPx,
-				MarkPrice:        markPx,
-				LiquidationPrice: liqPx,
-				UnrealizedPnL:    upnl,
-				Leverage:         float64(p.Leverage),
-				MarginMode:       p.MarginMode,
+				Venue:               "hyperliquid",
+				Symbol:              p.Symbol,
+				Side:                side,
+				Quantity:            sz,
+				EntryPrice:          entryPx,
+				MarkPrice:           markPx,
+				LiquidationPrice:    liqPx,
+				UnrealizedPnL:       upnl,
+				Leverage:            float64(p.Leverage),
+				MaxLeverage:         float64(p.MaxLeverage),
+				MarginMode:          p.MarginMode,
+				MarginUsed:          marginUsed,
+				ReturnOnEquity:      roe,
+				CumFundingSinceOpen: fundOpen,
+				CumFundingAllTime:   fundAll,
 			})
 		}
 		return out, nil
@@ -2349,7 +2377,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			callCtx := ctx
-			if strings.TrimSpace(req.AgentPrivateKey) != "" && h.hasAnyOwnerAuth(ctx) {
+			if (strings.TrimSpace(req.AgentPrivateKey) != "" || req.GenerateAgentKey) && h.hasAnyOwnerAuth(ctx) {
 				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
 				if !ok {
 					return
@@ -3122,7 +3150,11 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+			stepAction, stepTarget := "hyperliquid-key", "*"
+			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
+				stepAction, stepTarget = "evm-sign", evmID
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
 			if !ok {
 				return
 			}

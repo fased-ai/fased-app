@@ -40,6 +40,7 @@ type Backend interface {
 	ExportEncryptedHDRootRecovery(ctx context.Context, hdRootID, passphrase, actor string) ([]byte, string, error)
 	ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, namePrefix string, count int, role, primaryRPCURL string) (rootID string, wallets []WalletPublic, err error)
 	RegisterHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error)
+	GenerateHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error)
 	UpdateHyperliquidAgentKeyPolicy(ctx context.Context, accountID string, req HyperliquidKeyPolicyUpdateRequest) (HyperliquidKeyPublic, error)
 	ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKeyPublic, error)
 	DeleteHyperliquidAgentKey(ctx context.Context, accountID string) (bool, error)

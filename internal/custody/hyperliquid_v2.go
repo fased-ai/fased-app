@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -125,6 +126,24 @@ func decodeSecp256k1PrivateKeyHex(raw string) ([]byte, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+// GenerateHyperliquidAgentKey generates a fresh secp256k1 agent key directly inside fased-signer's
+// encrypted vault so raw private key material never crosses IPC, Core JSON, or the browser.
+func (s *Service) GenerateHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error) {
+	priv := make([]byte, 32)
+	defer clear(priv)
+	for attempts := 0; attempts < 16; attempts++ {
+		if _, err := rand.Read(priv); err != nil {
+			return HyperliquidKeyPublic{}, fmt.Errorf("generate agent key entropy: %w", err)
+		}
+		if err := venuecrypto.ValidateSecp256k1PrivateKey(priv); err == nil {
+			req.AgentPrivateKey = hex.EncodeToString(priv)
+			req.AgentAddress = ""
+			return s.RegisterHyperliquidAgentKey(ctx, req)
+		}
+	}
+	return HyperliquidKeyPublic{}, errors.New("failed to generate valid secp256k1 agent key")
 }
 
 // RegisterHyperliquidAgentKey validates and seals a Hyperliquid secp256k1 API/Agent key inside fased-signer.
