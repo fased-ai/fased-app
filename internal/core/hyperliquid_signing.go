@@ -15,6 +15,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
@@ -820,7 +821,19 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 		return trade.LiveExecReceipt{}, subErr
 	}
 	if res.State != "" && res.State != "ok" && res.State != "resting" && res.State != "filled" {
-		return trade.LiveExecReceipt{}, fmt.Errorf("hyperliquid rejected order (%s): %s", res.State, res.Message)
+		errMsg := fmt.Sprintf("hyperliquid rejected order (%s): %s", res.State, res.Message)
+		s.recordTradeNotification(ctx, trade.TradeNotification{
+			Severity: "warn",
+			Tone:     "error",
+			Category: "reject",
+			EventKey: "rejections",
+			Sound:    "error",
+			Venue:    marketdata.VenueHyperliquid,
+			Symbol:   prep.OrderIntent.Asset,
+			Title:    fmt.Sprintf("Hyperliquid order rejected: %s", prep.OrderIntent.Asset),
+			Body:     errMsg,
+		})
+		return trade.LiveExecReceipt{}, errors.New(errMsg)
 	}
 	filledPx := prep.FallbackPrice
 	if res.AvgPrice != "" {
@@ -828,6 +841,26 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 			filledPx = parsed
 		}
 	}
+	sideWord := "SELL"
+	if prep.OrderIntent.IsBuy {
+		sideWord = "BUY"
+	}
+	statusWord := "submitted"
+	if res.State == "filled" {
+		statusWord = "filled"
+	}
+	s.recordTradeNotification(ctx, trade.TradeNotification{
+		Severity:  "info",
+		Tone:      "success",
+		Category:  "fill",
+		EventKey:  "fills",
+		Sound:     "fill",
+		Venue:     marketdata.VenueHyperliquid,
+		Symbol:    prep.OrderIntent.Asset,
+		Title:     fmt.Sprintf("Hyperliquid %s %s: %s", sideWord, statusWord, prep.OrderIntent.Asset),
+		Body:      fmt.Sprintf("%s @ %.4f (oid #%d)", prep.OrderIntent.Size, filledPx, res.OrderID),
+		DedupeKey: fmt.Sprintf("hl-ws:order:%d:%s", res.OrderID, strings.ToLower(res.State)),
+	})
 	return trade.LiveExecReceipt{
 		VenueOrderID: strconv.FormatUint(res.OrderID, 10),
 		FilledPrice:  filledPx,
@@ -860,6 +893,20 @@ func (s *Store) executePreparedHLModify(ctx context.Context, prep *hlPreparedAct
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedModify(subCtx, prep.ModifyIntent, &signed, prep.Policy.VaultAddress)
 	cancelSub()
+	if subErr == nil {
+		s.recordTradeNotification(ctx, trade.TradeNotification{
+			Severity:  "info",
+			Tone:      "info",
+			Category:  "order",
+			EventKey:  "fills",
+			Sound:     "fill",
+			Venue:     marketdata.VenueHyperliquid,
+			Symbol:    prep.ModifyIntent.Order.Asset,
+			Title:     fmt.Sprintf("Hyperliquid order modified: %s", prep.ModifyIntent.Order.Asset),
+			Body:      fmt.Sprintf("oid #%d → %s @ %s", prep.ModifyIntent.OrderID, prep.ModifyIntent.Order.Size, prep.ModifyIntent.Order.LimitPrice),
+			DedupeKey: fmt.Sprintf("hl-modify:%d:%s", prep.ModifyIntent.OrderID, prep.ModifyIntent.Order.LimitPrice),
+		})
+	}
 	return res, subErr
 }
 

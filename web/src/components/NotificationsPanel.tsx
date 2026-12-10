@@ -10,6 +10,7 @@ import {
   saveTelegramConfig,
   saveWebhookConfig,
   sendTelegramTest,
+  sendTestNotification,
   sendWebhookTest,
   simulateTelegramCommand,
   type InboundWebhookConfig,
@@ -91,6 +92,17 @@ export function NotificationsPanel({
     getOSNotificationPermission(),
   );
   const [osNote, setOsNote] = useState("");
+  const [engineTestNote, setEngineTestNote] = useState("");
+
+  useEffect(() => {
+    const syncPerm = () => setOsPerm(getOSNotificationPermission());
+    window.addEventListener("focus", syncPerm);
+    document.addEventListener("visibilitychange", syncPerm);
+    return () => {
+      window.removeEventListener("focus", syncPerm);
+      document.removeEventListener("visibilitychange", syncPerm);
+    };
+  }, []);
 
   useEffect(() => {
     if (core.mode !== "ready") return;
@@ -314,24 +326,58 @@ export function NotificationsPanel({
     );
   }
 
-  function handleTestEngine(src: NotificationSource) {
+  async function handleTestEngine(src: NotificationSource) {
     const label =
       ENGINE_NOTIFICATION_CATALOG.find((e) => e.id === src)?.label ?? src;
+    const actionRoute =
+      src === "wallets"
+        ? "wallets/overview"
+        : src === "system"
+          ? "notifications/inbox"
+          : src;
+    const soundKind =
+      src === "trade"
+        ? "reveal"
+        : src === "mine"
+          ? "win"
+          : src === "wallets"
+            ? "closing"
+            : "fill";
+    if (notificationPrefs.engines[src]?.channels.sound) {
+      playTradingSound(soundKind, "all", { force: true });
+    }
+    setEngineTestNote("");
+    if (core.mode === "ready") {
+      try {
+        await sendTestNotification(core, {
+          source: src,
+          severity: src === "news" || src === "wallets" ? "warn" : "info",
+          tone: src === "news" || src === "wallets" ? "warn" : "info",
+          sound: soundKind,
+          title: `${t(label)} · ${t("Test notification")}`,
+          body: `${t("Style")}: ${notificationPrefs.engines[src].style}`,
+          actionRoute,
+          actionLabel: t("Open"),
+        });
+        setEngineTestNote(`${t(label)}: ${t("Test notification")}`);
+        return;
+      } catch {
+        // Fall through to local preview toast if offline/fixture.
+      }
+    }
     pushNotification({
       source: src,
       tone: src === "news" || src === "wallets" ? "warn" : "info",
       title: `${t(label)} · ${t("Test notification")}`,
       detail: `${t("Style")}: ${notificationPrefs.engines[src].style}`,
-      actionRoute:
-        src === "wallets"
-          ? "wallets/overview"
-          : src === "system"
-            ? undefined
-            : src,
+      actionRoute,
       actionLabel: t("Open"),
-      sound: notificationPrefs.engines[src].channels.sound ? "fill" : undefined,
+      sound: notificationPrefs.engines[src].channels.sound
+        ? soundKind
+        : undefined,
       record: false,
     });
+    setEngineTestNote(`${t(label)}: ${t("Test notification")}`);
   }
 
   const showRules = section === "all" || section === "rules";
@@ -463,6 +509,11 @@ export function NotificationsPanel({
               {`${Object.values(notificationPrefs.engines).filter((e) => e.enabled).length} / ${ENGINE_NOTIFICATION_CATALOG.length}`}
             </span>
           </div>
+          {engineTestNote && (
+            <p className="subtle f-mono ntf-alerts-feedback" role="status">
+              {engineTestNote}
+            </p>
+          )}
 
           <div className="f-ntf-engine-list">
             {ENGINE_NOTIFICATION_CATALOG.map((meta) => {

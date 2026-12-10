@@ -5332,6 +5332,31 @@
   font-size: 12px;
 }
 
+.trd-alert-oneshot-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--wt-muted);
+  margin: 2px 0 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.trd-rpanel-link {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--wt-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.trd-rpanel-link:hover {
+  color: var(--shell-accent);
+}
+
 .trd-wl-section {
   display: flex;
   flex-direction: column;

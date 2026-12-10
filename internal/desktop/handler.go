@@ -1069,7 +1069,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPost
 	case "/api/v1/automation/triggers", "/api/v1/automation/webhook", "/api/v1/automation/inbound-webhook", "/api/v1/automation/telegram":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/automation/evaluate", "/api/v1/automation/notifications/read", "/api/v1/automation/webhook/test", "/api/v1/automation/inbound-webhook/rotate", "/api/v1/automation/telegram/test", "/api/v1/automation/telegram/simulate":
+	case "/api/v1/automation/evaluate", "/api/v1/automation/notifications/read", "/api/v1/automation/notifications/test", "/api/v1/automation/webhook/test", "/api/v1/automation/inbound-webhook/rotate", "/api/v1/automation/telegram/test", "/api/v1/automation/telegram/simulate":
 		return method == http.MethodPost
 	case "/api/v1/automation/notifications":
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete

@@ -28,6 +28,7 @@ import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { NotificationsPanel } from "../components/NotificationsPanel";
+import { PriceAlertsManager } from "../components/PriceAlertsManager";
 import { solscanTxUrl } from "../components/wallets/wallet-helpers";
 
 export type NotificationsPageTab = "inbox" | "rules" | "telegram" | "webhooks";
@@ -382,7 +383,10 @@ export function NotificationsWorkspace() {
               )}
             </>
           ) : (
-            <NotificationsPanel section={activeTab} />
+            <>
+              {activeTab === "rules" && <PriceAlertsManager />}
+              <NotificationsPanel section={activeTab} />
+            </>
           )}
         </div>
       </div>

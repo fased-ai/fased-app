@@ -2,12 +2,17 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -75,6 +80,7 @@ func (s *Store) subscribeHyperliquidUserStream(ctx context.Context, accountID, v
 		runCtx, cancel := context.WithCancel(context.Background())
 		runner.cancel = cancel
 		client, startErr := hyperliquid.StartUserStream(runCtx, netName, targetAddr, func(evt hyperliquid.UserStreamEvent) {
+			s.handleHyperliquidUserStreamNotifications(evt)
 			runner.mu.Lock()
 			for _, subCh := range runner.subs {
 				select {
@@ -159,6 +165,174 @@ func (s *Store) closeHLUserStreams() {
 		}
 		if cancel != nil {
 			cancel()
+		}
+	}
+}
+
+func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStreamEvent) {
+	if s == nil || len(evt.Data) == 0 {
+		return
+	}
+	venue := marketdata.VenueHyperliquid
+	if strings.EqualFold(evt.Network, "testnet") {
+		venue = marketdata.VenueHyperliquidTestnet
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	switch evt.Channel {
+	case "orderUpdates":
+		var updates []struct {
+			Order struct {
+				Coin    string `json:"coin"`
+				Side    string `json:"side"`
+				LimitPx string `json:"limitPx"`
+				Sz      string `json:"sz"`
+				OrigSz  string `json:"origSz"`
+				Oid     uint64 `json:"oid"`
+			} `json:"order"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(evt.Data, &updates); err != nil {
+			return
+		}
+		for _, u := range updates {
+			st := strings.TrimSpace(u.Status)
+			lowSt := strings.ToLower(st)
+			coin := strings.TrimSpace(u.Order.Coin)
+			if coin == "" {
+				continue
+			}
+			sideWord := "SELL"
+			if strings.EqualFold(u.Order.Side, "B") || strings.EqualFold(u.Order.Side, "buy") {
+				sideWord = "BUY"
+			}
+			sz := u.Order.OrigSz
+			if sz == "" {
+				sz = u.Order.Sz
+			}
+			dedupe := fmt.Sprintf("hl-ws:order:%d:%s", u.Order.Oid, lowSt)
+			switch {
+			case strings.Contains(lowSt, "liquidated"):
+				s.recordTradeNotification(ctx, trade.TradeNotification{
+					Severity:  "critical",
+					Tone:      "error",
+					Category:  "liquidation",
+					EventKey:  "liquidations",
+					Sound:     "error",
+					Venue:     venue,
+					Symbol:    coin,
+					Title:     fmt.Sprintf("Hyperliquid liquidation: %s", coin),
+					Body:      fmt.Sprintf("%s order #%d status: %s (%s @ %s)", sideWord, u.Order.Oid, st, sz, u.Order.LimitPx),
+					DedupeKey: dedupe,
+				})
+			case lowSt == "filled":
+				s.recordTradeNotification(ctx, trade.TradeNotification{
+					Severity:  "info",
+					Tone:      "success",
+					Category:  "fill",
+					EventKey:  "fills",
+					Sound:     "fill",
+					Venue:     venue,
+					Symbol:    coin,
+					Title:     fmt.Sprintf("Hyperliquid %s filled: %s", sideWord, coin),
+					Body:      fmt.Sprintf("%s @ %s (oid #%d)", sz, u.Order.LimitPx, u.Order.Oid),
+					DedupeKey: dedupe,
+				})
+			case strings.Contains(lowSt, "rejected") || strings.Contains(lowSt, "margincanceled"):
+				s.recordTradeNotification(ctx, trade.TradeNotification{
+					Severity:  "warn",
+					Tone:      "error",
+					Category:  "reject",
+					EventKey:  "rejections",
+					Sound:     "error",
+					Venue:     venue,
+					Symbol:    coin,
+					Title:     fmt.Sprintf("Hyperliquid order rejected: %s", coin),
+					Body:      fmt.Sprintf("%s %s @ %s (%s)", sideWord, sz, u.Order.LimitPx, st),
+					DedupeKey: dedupe,
+				})
+			case strings.Contains(lowSt, "canceled"):
+				s.recordTradeNotification(ctx, trade.TradeNotification{
+					Severity:  "info",
+					Tone:      "info",
+					Category:  "cancel",
+					EventKey:  "cancels",
+					Sound:     "fill",
+					Venue:     venue,
+					Symbol:    coin,
+					Title:     fmt.Sprintf("Hyperliquid order cancelled: %s", coin),
+					Body:      fmt.Sprintf("%s %s @ %s (%s, oid #%d)", sideWord, sz, u.Order.LimitPx, st, u.Order.Oid),
+					DedupeKey: dedupe,
+				})
+			}
+		}
+
+	case "userEvents":
+		var payload struct {
+			IsSnapshot bool `json:"isSnapshot"`
+			Fills      []struct {
+				Coin      string `json:"coin"`
+				Px        string `json:"px"`
+				Sz        string `json:"sz"`
+				Side      string `json:"side"`
+				ClosedPnl string `json:"closedPnl"`
+				Dir       string `json:"dir"`
+				Oid       uint64 `json:"oid"`
+				Tid       uint64 `json:"tid"`
+			} `json:"fills"`
+			Liquidation *struct {
+				Lid               uint64 `json:"lid"`
+				LiquidatedUser    string `json:"liquidated_user"`
+				LiquidatedNtlPos  string `json:"liquidated_ntl_pos"`
+				LiquidatedAcctPos string `json:"liquidated_account_value"`
+			} `json:"liquidation"`
+		}
+		if err := json.Unmarshal(evt.Data, &payload); err != nil || payload.IsSnapshot {
+			return
+		}
+		for _, f := range payload.Fills {
+			coin := strings.TrimSpace(f.Coin)
+			if coin == "" {
+				continue
+			}
+			sideWord := "SELL"
+			if strings.EqualFold(f.Side, "B") || strings.EqualFold(f.Side, "buy") {
+				sideWord = "BUY"
+			}
+			body := fmt.Sprintf("%s %s @ %s", sideWord, f.Sz, f.Px)
+			if pnl, err := strconv.ParseFloat(strings.TrimSpace(f.ClosedPnl), 64); err == nil && pnl != 0 {
+				body = fmt.Sprintf("%s (PnL $%.2f)", body, pnl)
+			}
+			if f.Dir != "" {
+				body = fmt.Sprintf("%s · %s", body, f.Dir)
+			}
+			s.recordTradeNotification(ctx, trade.TradeNotification{
+				Severity:  "info",
+				Tone:      "success",
+				Category:  "fill",
+				EventKey:  "fills",
+				Sound:     "fill",
+				Venue:     venue,
+				Symbol:    coin,
+				Title:     fmt.Sprintf("Hyperliquid fill: %s %s", sideWord, coin),
+				Body:      body,
+				DedupeKey: fmt.Sprintf("hl-ws:fill:%d:%d", f.Tid, f.Oid),
+			})
+		}
+		if payload.Liquidation != nil {
+			s.recordTradeNotification(ctx, trade.TradeNotification{
+				Severity:  "critical",
+				Tone:      "error",
+				Category:  "liquidation",
+				EventKey:  "liquidations",
+				Sound:     "error",
+				Venue:     venue,
+				Symbol:    "ACCOUNT",
+				Title:     "Hyperliquid liquidation event",
+				Body:      fmt.Sprintf("Liquidated notional $%s (account value $%s)", payload.Liquidation.LiquidatedNtlPos, payload.Liquidation.LiquidatedAcctPos),
+				DedupeKey: fmt.Sprintf("hl-ws:liq:%d", payload.Liquidation.Lid),
+			})
 		}
 	}
 }

@@ -158,11 +158,32 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
 
   let notifPage = await openNotificationsPage("rules");
   await expect(
+    notifPage.getByTestId("notifications-price-alerts-card"),
+  ).toBeVisible();
+  const priceAlertsCard = notifPage.getByTestId(
+    "notifications-price-alerts-card",
+  );
+  await priceAlertsCard
+    .getByLabel("Target price", { exact: true })
+    .fill("65432");
+  await priceAlertsCard
+    .getByTestId("notifications-price-alert-add-btn")
+    .click();
+  await expect(priceAlertsCard).toContainText("65432");
+  await expect(
     notifPage.getByTestId("notifications-global-card"),
   ).toBeVisible();
   await expect(
     notifPage.getByTestId("notifications-engines-card"),
   ).toBeVisible();
+  await notifPage
+    .getByTestId("notifications-engines-card")
+    .getByRole("button", { name: "Test", exact: true })
+    .first()
+    .click();
+  await expect(
+    notifPage.getByTestId("notifications-engines-card"),
+  ).toContainText("Test notification");
   await notifPage.getByTestId("notifications-tab-telegram").click();
   const tgCard = notifPage.getByTestId("telegram-card");
   await expect(tgCard).toBeVisible();

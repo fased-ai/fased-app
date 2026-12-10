@@ -200,6 +200,7 @@ type Trigger struct {
 	Name            string           `json:"name"`
 	Kind            string           `json:"kind"`
 	Enabled         bool             `json:"enabled"`
+	OneShot         bool             `json:"oneShot,omitempty"`
 	CooldownSeconds int              `json:"cooldownSeconds"`
 	Condition       TriggerCondition `json:"condition"`
 	Action          TriggerAction    `json:"action"`
@@ -218,6 +219,7 @@ type TriggerInput struct {
 	Name            string           `json:"name"`
 	Kind            string           `json:"kind"`
 	Enabled         *bool            `json:"enabled,omitempty"`
+	OneShot         bool             `json:"oneShot,omitempty"`
 	CooldownSeconds int              `json:"cooldownSeconds,omitempty"`
 	Condition       TriggerCondition `json:"condition"`
 	Action          TriggerAction    `json:"action"`
@@ -333,6 +335,32 @@ func NormalizeNotificationTone(tone, severity string) string {
 	}
 }
 
+// InferNotificationSound resolves a default audio cue when callers omit an explicit sound.
+func InferNotificationSound(sound, severity, tone, kind, category string) string {
+	s := strings.ToLower(strings.TrimSpace(sound))
+	if s != "" {
+		return s
+	}
+	sev := strings.ToLower(strings.TrimSpace(severity))
+	tn := strings.ToLower(strings.TrimSpace(tone))
+	k := strings.ToLower(strings.TrimSpace(kind))
+	cat := strings.ToLower(strings.TrimSpace(category))
+	switch {
+	case sev == SeverityCritical || tn == "error" || k == "kill_switch" || cat == "liquidation" || cat == "reject":
+		return "error"
+	case k == KindPrice || k == KindDrawingBreach || k == KindIndicator || k == KindFasedScript || cat == "trigger":
+		return "reveal"
+	case k == "approval" || cat == "approval":
+		return "closing"
+	case k == "trade" || cat == "fill" || cat == "stop" || cat == "order":
+		return "fill"
+	case tn == "success":
+		return "win"
+	default:
+		return "fill"
+	}
+}
+
 // DefaultNotificationPreferences returns canonical defaults across all 7 Fased engines.
 func DefaultNotificationPreferences() NotificationPreferences {
 	return NotificationPreferences{
@@ -359,7 +387,7 @@ func DefaultNotificationPreferences() NotificationPreferences {
 					InApp: true, Sound: true, OSPush: true, Telegram: true, Webhook: true,
 				},
 				Events: map[string]bool{
-					"fills": true, "stops": true, "approvals": true, "triggers": true,
+					"fills": true, "stops": true, "approvals": true, "triggers": true, "cancels": true, "rejections": true, "liquidations": true,
 				},
 			},
 			SourceNews: {
@@ -641,7 +669,15 @@ func NormalizeTriggerInput(in TriggerInput) (Trigger, error) {
 				return Trigger{}, errors.New("price threshold must be positive")
 			}
 			cond.Indicator = ""
-			cond.DrawingID = ""
+			if strings.TrimSpace(cond.DrawingID) != "" {
+				drawingID, dErr := ValidateSafeID(cond.DrawingID)
+				if dErr != nil {
+					return Trigger{}, errors.New("drawingId must be a valid identifier")
+				}
+				cond.DrawingID = drawingID
+			} else {
+				cond.DrawingID = ""
+			}
 		case KindIndicator:
 			ind := strings.ToLower(strings.TrimSpace(cond.Indicator))
 			if !validIndicators[ind] {
@@ -785,6 +821,7 @@ func NormalizeTriggerInput(in TriggerInput) (Trigger, error) {
 		Name:            name,
 		Kind:            kind,
 		Enabled:         enabled,
+		OneShot:         in.OneShot,
 		CooldownSeconds: cooldown,
 		Condition:       cond,
 		Action:          act,

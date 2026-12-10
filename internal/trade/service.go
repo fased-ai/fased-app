@@ -12,6 +12,20 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
+// TradeNotification describes a structured trading lifecycle alert emitted by Service.
+type TradeNotification struct {
+	Severity  string
+	Tone      string
+	Category  string
+	EventKey  string
+	Sound     string
+	Venue     string
+	Symbol    string
+	Title     string
+	Body      string
+	DedupeKey string
+}
+
 // Config wires injected market data, external kill check, live execution router, and alert callback for Service.
 type Config struct {
 	DataDir               string
@@ -26,6 +40,7 @@ type Config struct {
 	ScriptEvaluator       func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	AgentEvaluator        func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	OnAlert               func(ctx context.Context, severity, title, body string)
+	OnTradeNotification   func(ctx context.Context, n TradeNotification)
 	OnPaperPositionClosed func(ctx context.Context, pos PaperPosition, exitPrice float64, reason string)
 }
 
@@ -336,18 +351,79 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 
 	plan, pol, execReq, execRef, needsLiveExec, err := s.prepareSubmitOrder(ctx, pre)
 	if err != nil {
+		s.emitTradeAlert(ctx, tradeAlert{
+			severity: "warn",
+			tone:     "error",
+			category: "reject",
+			eventKey: "rejections",
+			sound:    "error",
+			venue:    req.Venue,
+			symbol:   req.Symbol,
+			title:    fmt.Sprintf("Order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
+			body:     err.Error(),
+		})
 		return OrderPlan{}, err
 	}
 	if needsLiveExec {
 		receipt, liveErr := s.cfg.LiveExecutor(ctx, execReq, execRef)
 		if liveErr != nil {
+			s.emitTradeAlert(ctx, tradeAlert{
+				severity: "warn",
+				tone:     "error",
+				category: "reject",
+				eventKey: "rejections",
+				sound:    "error",
+				venue:    req.Venue,
+				symbol:   req.Symbol,
+				title:    fmt.Sprintf("Live order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
+				body:     liveErr.Error(),
+			})
 			return OrderPlan{}, liveErr
 		}
 		applyLiveSubmitReceipt(&plan, pre, receipt)
-		return s.commitSubmittedOrder(ctx, plan, pre.notional)
+		savedPlan, cErr := s.commitSubmittedOrder(ctx, plan, pre.notional)
+		if cErr != nil {
+			return OrderPlan{}, cErr
+		}
+		statusWord := "submitted"
+		if savedPlan.Status == StatusFilled || savedPlan.Status == StatusCompleted || savedPlan.FilledQty > 0 {
+			statusWord = "filled"
+		}
+		px := savedPlan.AvgFillPrice
+		if px <= 0 {
+			px = savedPlan.EntryPrice
+		}
+		s.emitTradeAlert(ctx, tradeAlert{
+			severity:  "info",
+			tone:      "success",
+			category:  "fill",
+			eventKey:  "fills",
+			sound:     "fill",
+			venue:     savedPlan.Venue,
+			symbol:    savedPlan.Symbol,
+			title:     fmt.Sprintf("Live %s %s: %s", strings.ToUpper(savedPlan.Side), statusWord, savedPlan.Symbol),
+			body:      fmt.Sprintf("%s %.6g @ %.4f (%s)", savedPlan.Venue, savedPlan.Quantity, px, savedPlan.Strategy),
+			dedupeKey: "live-plan:" + savedPlan.ID + ":" + savedPlan.VenueOrderID,
+		})
+		return savedPlan, nil
 	}
 
-	return s.commitPreparedOrder(ctx, plan, pol, pre)
+	savedPlan, cErr := s.commitPreparedOrder(ctx, plan, pol, pre)
+	if cErr != nil {
+		s.emitTradeAlert(ctx, tradeAlert{
+			severity: "warn",
+			tone:     "error",
+			category: "reject",
+			eventKey: "rejections",
+			sound:    "error",
+			venue:    req.Venue,
+			symbol:   req.Symbol,
+			title:    fmt.Sprintf("Order rejected: %s %s", strings.ToUpper(req.Side), req.Symbol),
+			body:     cErr.Error(),
+		})
+		return OrderPlan{}, cErr
+	}
+	return savedPlan, nil
 }
 
 func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflight) (OrderPlan, RiskPolicy, OrderRequest, float64, bool, error) {
@@ -668,7 +744,44 @@ func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan, noti
 type tradeFeedKey struct{ v, sym, iv string }
 
 type tradeAlert struct {
-	title, body string
+	severity  string
+	tone      string
+	category  string
+	eventKey  string
+	sound     string
+	venue     string
+	symbol    string
+	title     string
+	body      string
+	dedupeKey string
+}
+
+func (s *Service) emitTradeAlert(ctx context.Context, a tradeAlert) {
+	if s == nil || strings.TrimSpace(a.title) == "" {
+		return
+	}
+	sev := strings.TrimSpace(a.severity)
+	if sev == "" {
+		sev = "info"
+	}
+	if s.cfg.OnTradeNotification != nil {
+		s.cfg.OnTradeNotification(ctx, TradeNotification{
+			Severity:  sev,
+			Tone:      a.tone,
+			Category:  a.category,
+			EventKey:  a.eventKey,
+			Sound:     a.sound,
+			Venue:     a.venue,
+			Symbol:    a.symbol,
+			Title:     a.title,
+			Body:      a.body,
+			DedupeKey: a.dedupeKey,
+		})
+		return
+	}
+	if s.cfg.OnAlert != nil {
+		s.cfg.OnAlert(ctx, sev, a.title, a.body)
+	}
 }
 
 func (s *Service) fetchCandlesMap(ctx context.Context, plans []OrderPlan) map[tradeFeedKey][]marketdata.Candle {
@@ -859,6 +972,17 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					if lErr != nil {
 						p.LastError = lErr.Error()
 						changed = true
+						alert = &tradeAlert{
+							severity: "warn",
+							tone:     "error",
+							category: "reject",
+							eventKey: "rejections",
+							sound:    "error",
+							venue:    p.Venue,
+							symbol:   p.Symbol,
+							title:    fmt.Sprintf("Bracket entry failed: %s", p.Symbol),
+							body:     lErr.Error(),
+						}
 						break
 					}
 					if receipt.FilledPrice > 0 {
@@ -875,6 +999,17 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				p.FilledQty = p.Quantity
 				p.AvgFillPrice = fillPx
 				changed = true
+				alert = &tradeAlert{
+					severity: "info",
+					tone:     "success",
+					category: "fill",
+					eventKey: "fills",
+					sound:    "fill",
+					venue:    p.Venue,
+					symbol:   p.Symbol,
+					title:    fmt.Sprintf("Bracket entry filled: %s %s", strings.ToUpper(p.Side), p.Symbol),
+					body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, p.FilledQty, fillPx),
+				}
 			}
 		}
 		if p.FilledQty > 0 {
@@ -925,9 +1060,24 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				}
 				triggered = true
 				changed = true
+				stopSev := "warn"
+				stopTone := "warn"
+				stopSound := "fill"
+				if hitReason == "Take profit" {
+					stopSev = "info"
+					stopTone = "success"
+					stopSound = "win"
+				}
 				alert = &tradeAlert{
-					title: fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
-					body:  fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, exitPrice, realized),
+					severity: stopSev,
+					tone:     stopTone,
+					category: "stop",
+					eventKey: "stops",
+					sound:    stopSound,
+					venue:    p.Venue,
+					symbol:   p.Symbol,
+					title:    fmt.Sprintf("%s %s bracket %s", hitReason, p.Symbol, p.Side),
+					body:     fmt.Sprintf("%s closed @ %.4f (PnL $%.2f)", p.Venue, exitPrice, realized),
 				}
 			} else {
 				uPnL := calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
@@ -972,8 +1122,15 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					triggered = true
 					changed = true
 					alert = &tradeAlert{
-						title: fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
-						body:  fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", exitPrice, realized),
+						severity: "warn",
+						tone:     "warn",
+						category: "stop",
+						eventKey: "stops",
+						sound:    "fill",
+						venue:    p.Venue,
+						symbol:   p.Symbol,
+						title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
+						body:     fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", exitPrice, realized),
 					}
 				} else {
 					cand := math.Max(p.EntryPrice*0.1, latest.Close-offset)
@@ -1017,6 +1174,17 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 					}
 					triggered = true
 					changed = true
+					alert = &tradeAlert{
+						severity: "warn",
+						tone:     "warn",
+						category: "stop",
+						eventKey: "stops",
+						sound:    "fill",
+						venue:    p.Venue,
+						symbol:   p.Symbol,
+						title:    fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
+						body:     fmt.Sprintf("Short exited @ %.4f (PnL $%.2f)", exitPrice, realized),
+					}
 				} else {
 					cand := latest.Close + offset
 					if p.TrailingStopPrice == 0 || cand < p.TrailingStopPrice {
@@ -1120,6 +1288,17 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 				} else {
 					p.UnrealizedPnLUSD = 0
 				}
+				alert = &tradeAlert{
+					severity: "info",
+					tone:     "success",
+					category: "fill",
+					eventKey: "fills",
+					sound:    "fill",
+					venue:    p.Venue,
+					symbol:   p.Symbol,
+					title:    fmt.Sprintf("Grid %s filled: %s (%d/%d)", strings.ToUpper(fillSide), p.Symbol, p.GridFills, p.GridLevels),
+					body:     fmt.Sprintf("%s %.6g @ %.4f", p.Venue, sliceQty, fillPx),
+				}
 				changed = true
 				break
 			}
@@ -1171,6 +1350,17 @@ func (s *Service) stepPlanUnlocked(ctx context.Context, p OrderPlan, candles []m
 			}
 			p.LastEvaluatedAt = nowSec
 			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
+			alert = &tradeAlert{
+				severity: "info",
+				tone:     "success",
+				category: "fill",
+				eventKey: "fills",
+				sound:    "fill",
+				venue:    p.Venue,
+				symbol:   p.Symbol,
+				title:    fmt.Sprintf("%s slice %d/%d filled: %s", strings.ToUpper(p.Strategy), p.SlicesFilled, p.Slices, p.Symbol),
+				body:     fmt.Sprintf("%s %s %.6g @ %.4f", p.Venue, strings.ToUpper(p.Side), execQty, fillPx),
+			}
 			changed = true
 		} else if p.FilledQty > 0 {
 			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
@@ -1202,20 +1392,36 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 	}
 
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
 	cur, err := s.store.getPlan(ctx, id)
 	if err != nil {
+		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
 	if cur.Status != StatusActive {
+		s.opMu.Unlock()
 		return OrderPlan{}, fmt.Errorf("plan %s cannot be cancelled in status %q", cur.ID, cur.Status)
 	}
 	cur.Status = StatusCancelled
 	cur.UpdatedAt = s.now().UTC().Unix()
 	if err := s.store.savePlan(ctx, cur); err != nil {
+		s.opMu.Unlock()
 		return OrderPlan{}, err
 	}
-	return cur, nil
+	cancelledPlan := cur
+	s.opMu.Unlock()
+	s.emitTradeAlert(ctx, tradeAlert{
+		severity:  "info",
+		tone:      "info",
+		category:  "cancel",
+		eventKey:  "cancels",
+		sound:     "fill",
+		venue:     cancelledPlan.Venue,
+		symbol:    cancelledPlan.Symbol,
+		title:     fmt.Sprintf("Order cancelled: %s %s", strings.ToUpper(cancelledPlan.Side), cancelledPlan.Symbol),
+		body:      fmt.Sprintf("%s %s plan %s cancelled", cancelledPlan.Venue, cancelledPlan.Strategy, cancelledPlan.ID),
+		dedupeKey: "cancel:" + cancelledPlan.ID,
+	})
+	return cancelledPlan, nil
 }
 
 // SetKillSwitch activates or clears the trade engine kill switch and halts all active plans immediately
@@ -1275,6 +1481,18 @@ func (s *Service) SetKillSwitch(ctx context.Context, active bool, reason, actor 
 			}
 			s.opMu.Unlock()
 		}
+	}
+	if active {
+		s.emitTradeAlert(ctx, tradeAlert{
+			severity:  "critical",
+			tone:      "error",
+			category:  "kill_switch",
+			eventKey:  "kill_switch",
+			sound:     "error",
+			title:     "Trading kill switch activated",
+			body:      fmt.Sprintf("Halted by %s: %s", cleanActor, cleanReason),
+			dedupeKey: fmt.Sprintf("trade-kill:%d", nowSec/60),
+		})
 	}
 	return ks, nil
 }

@@ -23,6 +23,7 @@ import {
   Zap,
 } from "../../icons";
 import {
+  deleteDrawing,
   formatCompactMarketCap,
   formatCompactVolume,
   formatHyperliquidDisplayPair,
@@ -30,6 +31,7 @@ import {
   formatMarketPrice,
   isReferenceOnlyVenue,
   matchInstrumentSymbol,
+  saveDrawing,
   venueDisplayName,
   type ChartDrawing,
   type ChartIndicatorEntry,
@@ -316,18 +318,28 @@ export function RightDockAlertsPanel({
   );
   const [comparator, setComparator] =
     useState<TriggerComparator>("cross_above");
+  const [oneShot, setOneShot] = useState(false);
   const [busy, setBusy] = useState(false);
   const [statusError, setStatusError] = useState("");
+  const [statusNotice, setStatusNotice] = useState("");
+  const [lastSeedSymbol, setLastSeedSymbol] = useState(activeSymbol);
 
   useEffect(() => {
     setTasksList(tradingTasks);
   }, [tradingTasks]);
 
   useEffect(() => {
+    if (activeSymbol !== lastSeedSymbol) {
+      setLastSeedSymbol(activeSymbol);
+      setAlertPrice(
+        currentPrice && currentPrice > 0 ? String(currentPrice) : "",
+      );
+      return;
+    }
     if (!alertPrice && currentPrice && currentPrice > 0) {
       setAlertPrice(String(currentPrice));
     }
-  }, [currentPrice, activeSymbol, alertPrice]);
+  }, [currentPrice, activeSymbol, alertPrice, lastSeedSymbol]);
 
   async function loadAlertsAndTasks() {
     if (core.mode !== "ready") return;
@@ -381,22 +393,38 @@ export function RightDockAlertsPanel({
     }
     setBusy(true);
     setStatusError("");
+    setStatusNotice("");
     try {
+      const drawId = `draw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       await saveEventTrigger(core, {
-        id: `alert-${Date.now().toString(36)}`,
-        name: `${activeSymbol} ${comparator === "cross_above" || comparator === "above" ? "≥" : "≤"} ${threshold}`,
+        id: `alert-${drawId}`.slice(0, 64),
+        name: `${activeSymbol} @ ${formatMarketPrice(threshold)}`.slice(0, 64),
         kind: "price",
         enabled: true,
+        oneShot,
         cooldownSeconds: 60,
         condition: {
           venue: activeVenue,
           symbol: activeSymbol,
           interval: activeInterval,
+          drawingId: drawId,
           comparator,
           threshold,
         },
-        action: { type: "notify", severity: "info" },
+        action: { type: "notify", sendTelegram: true, severity: "warn" },
       });
+      await saveDrawing(core, {
+        id: drawId,
+        venue: activeVenue,
+        symbol: activeSymbol,
+        interval: activeInterval,
+        kind: "alert_line",
+        p1: { time: Math.floor(Date.now() / 1000), price: threshold },
+        label: `ALERT ${formatMarketPrice(threshold)}`,
+      }).catch(() => {});
+      setStatusNotice(
+        `${t("Alert armed")}: ${activeSymbol} @ ${formatMarketPrice(threshold)}`,
+      );
       await loadAlertsAndTasks();
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : t("Save failed"));
@@ -404,6 +432,19 @@ export function RightDockAlertsPanel({
       setBusy(false);
     }
   }
+
+  const sortedTriggers = useMemo(() => {
+    const activeSymUpper = activeSymbol.toUpperCase();
+    return [...triggers].sort((a, b) => {
+      const aMatch =
+        (a.condition.symbol || "").toUpperCase() === activeSymUpper ? 0 : 1;
+      const bMatch =
+        (b.condition.symbol || "").toUpperCase() === activeSymUpper ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+  }, [triggers, activeSymbol]);
 
   async function runTaskMutation(fn: () => Promise<unknown>) {
     if (core.mode !== "ready" || busy) return;
@@ -467,32 +508,88 @@ export function RightDockAlertsPanel({
           <span>{t("Add")}</span>
         </button>
       </form>
+      <label className="trd-alert-oneshot-row">
+        <input
+          type="checkbox"
+          checked={oneShot}
+          onChange={(e) => setOneShot(e.target.checked)}
+        />
+        <span>One-shot</span>
+      </label>
 
       {statusError && (
         <p className="wt-neg trd-rpanel-msg" role="alert">
           {statusError}
         </p>
       )}
+      {statusNotice && !statusError && (
+        <p className="subtle mono trd-rpanel-msg" role="status">
+          {statusNotice}
+        </p>
+      )}
 
       <div className="wt-hairline-table trd-rpanel-list">
-        {triggers.slice(0, 12).map((trig) => (
+        {sortedTriggers.slice(0, 16).map((trig) => (
           <div className="wt-hairline-row trd-rpanel-row" key={trig.id}>
             <div className="trd-rpanel-row-main">
-              <strong className="mono">{trig.name}</strong>
+              <button
+                type="button"
+                className="trd-rpanel-link mono"
+                onClick={() =>
+                  onSelectTaskChart?.(
+                    trig.condition.venue || activeVenue,
+                    trig.condition.symbol || activeSymbol,
+                  )
+                }
+              >
+                <strong>{trig.name}</strong>
+              </button>
               <span className="subtle mono">
                 {trig.condition.symbol || activeSymbol}
+                {!trig.enabled ? " · Paused" : ""}
+                {trig.oneShot ? " · 1×" : ""}
                 {trig.lastFiredAt ? ` · ${t("Fired")}` : ""}
               </span>
             </div>
             <div className="trade-desk-actions">
               <button
                 type="button"
-                className="trade-mini-btn"
+                className="icon-button"
+                aria-label={trig.enabled ? "Pause" : "Resume"}
                 disabled={busy}
                 onClick={() =>
                   void runTaskMutation(() =>
-                    testEventTrigger(core, trig.id, true),
+                    saveEventTrigger(core, {
+                      id: trig.id,
+                      name: trig.name,
+                      kind: trig.kind,
+                      enabled: !trig.enabled,
+                      oneShot: trig.oneShot,
+                      cooldownSeconds: trig.cooldownSeconds,
+                      condition: trig.condition,
+                      action: trig.action,
+                    }),
                   )
+                }
+              >
+                {trig.enabled ? (
+                  <Pause size={12} aria-hidden="true" />
+                ) : (
+                  <Play size={12} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className="trade-mini-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runTaskMutation(async () => {
+                    const res = await testEventTrigger(core, trig.id, true);
+                    setStatusNotice(
+                      res.summary ||
+                        `${trig.name}: ${res.matched ? "Matched" : "Not met"}`,
+                    );
+                  })
                 }
               >
                 {t("Test")}
@@ -503,7 +600,15 @@ export function RightDockAlertsPanel({
                 aria-label={t("Delete alert")}
                 disabled={busy}
                 onClick={() =>
-                  void runTaskMutation(() => deleteEventTrigger(core, trig.id))
+                  void runTaskMutation(async () => {
+                    await deleteEventTrigger(core, trig.id);
+                    const dId =
+                      trig.condition.drawingId ||
+                      (trig.id.startsWith("alert-") ? trig.id.slice(6) : "");
+                    if (dId) {
+                      await deleteDrawing(core, dId).catch(() => {});
+                    }
+                  })
                 }
               >
                 <Trash2 size={12} aria-hidden="true" />

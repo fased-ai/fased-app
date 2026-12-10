@@ -636,9 +636,23 @@ function useWorkspaceState() {
             type?: string;
             source?: string;
             notification?: NotificationItem;
+            state?: { killSwitchActive?: boolean };
           }
         | undefined;
       if (!payload) return;
+      if (payload.type === "state_changed") {
+        if (payload.state && !payload.state.killSwitchActive) {
+          setOverlayQueue((prev) =>
+            prev.filter(
+              (x) =>
+                x.category !== "security" &&
+                x.category !== "kill_switch" &&
+                !x.title.toLowerCase().includes("kill switch"),
+            ),
+          );
+        }
+        return;
+      }
       if (payload.type === "preferences_updated") {
         void refreshNotificationPrefs();
         return;
@@ -661,7 +675,6 @@ function useWorkspaceState() {
       const ntf = payload.notification;
       if (!ntf?.id || !ntf.title) return;
 
-      const dedupeMatch = ntf.dedupeKey || ntf.id;
       const alreadyRenderedLocally =
         recentDedupeKeysRef.current.has(ntf.id) ||
         (ntf.dedupeKey
@@ -686,7 +699,6 @@ function useWorkspaceState() {
       });
 
       if (!alreadyRenderedLocally) {
-        recentDedupeKeysRef.current.set(dedupeMatch, Date.now());
         pushNotificationRef.current(serverNotificationToPush(ntf));
       }
     });

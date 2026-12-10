@@ -410,6 +410,77 @@ describe("FasedStreamClient and CrosshairBus", () => {
     }
   });
 
+  it("delivers multiple automation frames losslessly and immediately while hidden (OS Push/audio)", async () => {
+    const target = new EventTarget();
+    vi.stubGlobal("document", {
+      get visibilityState() {
+        return "hidden" as DocumentVisibilityState;
+      },
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
+    });
+    const handlers = new Map<string, (frame: SSEFrame) => void>();
+    const streamGet = vi
+      .fn()
+      .mockImplementation(
+        (
+          route: string,
+          opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
+        ) => {
+          handlers.set(route, opts.onEvent);
+          return new Promise<void>((resolve) => {
+            opts.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+        },
+      );
+    const client = new FasedStreamClient({
+      isWails: () => true,
+      createWebSocket: () => {
+        throw new Error("should not dial WS on Wails");
+      },
+    });
+    try {
+      client.setCore({ mode: "ready", request: vi.fn(), streamGet });
+      const seen: unknown[] = [];
+      const unsub = client.subscribe("automation", (m) => seen.push(m.payload));
+      await vi.runAllTicks();
+      await Promise.resolve();
+
+      expect(handlers.has("automation/stream")).toBe(true);
+      handlers.get("automation/stream")?.({
+        event: "notification",
+        data: JSON.stringify({
+          type: "notification",
+          notification: { id: "n1" },
+        }),
+      });
+      handlers.get("automation/stream")?.({
+        event: "notification",
+        data: JSON.stringify({
+          type: "notification",
+          notification: { id: "n2" },
+        }),
+      });
+      handlers.get("automation/stream")?.({
+        event: "trigger_fired",
+        data: JSON.stringify({ type: "trigger_fired", trigger: { id: "a1" } }),
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(seen).toEqual([
+        { type: "notification", notification: { id: "n1" } },
+        { type: "notification", notification: { id: "n2" } },
+        { type: "trigger_fired", trigger: { id: "a1" } },
+      ]);
+      unsub();
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("wires tasks/stream and composite/liquidation SSE subs on Wails desktop", async () => {
     const routes: string[] = [];
     const handlers = new Map<string, (frame: SSEFrame) => void>();
@@ -542,13 +613,13 @@ describe("FasedStreamClient and CrosshairBus", () => {
     await vi.advanceTimersByTimeAsync(50);
 
     // Mining events + mining:price share one mining/stream?mode=all slot,
-    // keeping total SSE slots at 4 (mining + market + tasks + intel) and deferring automation.
+    // keeping total SSE slots at 4 (mining + market + tasks + automation) and deferring intel.
     expect(active.size).toBe(4);
     expect(started).toContain("mining/stream?mode=all");
     expect(started.some((s) => s.startsWith("market/stream"))).toBe(true);
     expect(started).toContain("tasks/stream");
-    expect(started).toContain("intel/stream");
-    expect(started).not.toContain("automation/stream");
+    expect(started).toContain("automation/stream");
+    expect(started).not.toContain("intel/stream");
 
     // Simulate elevated backoff before ready frame and confirm ready resets retryAttempt to 0.
     (wailsClient as unknown as { retryAttempt: number }).retryAttempt = 5;
@@ -573,18 +644,18 @@ describe("FasedStreamClient and CrosshairBus", () => {
     expect(miningPrices).toEqual([{ priceUsd: 98100 }]);
     expect(miningEvents).toEqual([{ type: "round", roundId: 42 }]);
 
-    // Unsubscribing intel aborts only intel and promotes automation without disturbing tasks.
+    // Unsubscribing tasks aborts only tasks and promotes intel without disturbing automation.
     const abortsBefore = aborted.length;
-    uIntel();
+    uTasks();
     await vi.advanceTimersByTimeAsync(50);
-    expect(aborted.slice(abortsBefore)).toEqual(["intel/stream"]);
-    expect(active.has("tasks/stream")).toBe(true);
+    expect(aborted.slice(abortsBefore)).toEqual(["tasks/stream"]);
     expect(active.has("automation/stream")).toBe(true);
+    expect(active.has("intel/stream")).toBe(true);
 
     uMining();
     uPrice();
     uMarket();
-    uTasks();
+    uIntel();
     uAuto();
     wailsClient.dispose();
   });

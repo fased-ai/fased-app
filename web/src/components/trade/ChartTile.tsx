@@ -1024,33 +1024,38 @@ export function ChartTile({
     );
 
   const handleAddDrawingWithAlert = (d: ChartDrawing) => {
-    if (onAddDrawing) onAddDrawing(d);
+    const unitThreshold = toUnitPrice(d.p1.price);
+    const enrichedDrawing: ChartDrawing =
+      d.kind === "alert_line" && !d.label
+        ? { ...d, label: `ALERT ${formatMarketPrice(unitThreshold)}` }
+        : d;
+    if (onAddDrawing) onAddDrawing(enrichedDrawing);
     else {
       onChangeTile({
         ...tile,
-        drawings: [...tile.drawings, d].slice(-32),
+        drawings: [...tile.drawings, enrichedDrawing].slice(-32),
       });
     }
-    if (d.kind === "alert_line") {
-      const unitThreshold = toUnitPrice(d.p1.price);
+    if (enrichedDrawing.kind === "alert_line") {
       const isAbove =
         latest && Number.isFinite(latest.close)
-          ? d.p1.price >= latest.close
+          ? enrichedDrawing.p1.price >= latest.close
           : true;
       if (core.mode === "ready") {
         void saveEventTrigger(core, {
-          id: `alert-${d.id}`.slice(0, 64),
+          id: `alert-${enrichedDrawing.id}`.slice(0, 64),
           name: `${tile.symbol} @ ${formatMarketPrice(unitThreshold)}`.slice(
             0,
             64,
           ),
           kind: "price",
           enabled: true,
-          cooldownSeconds: 300,
+          cooldownSeconds: 60,
           condition: {
             venue: tile.venue,
             symbol: tile.symbol,
             interval: tile.interval,
+            drawingId: enrichedDrawing.id,
             comparator: isAbove ? "cross_above" : "cross_below",
             threshold: unitThreshold,
           },
@@ -1062,13 +1067,13 @@ export function ChartTile({
         })
           .then(() => {
             onNotifyBanner?.(
-              `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(d.p1.price)}`,
+              `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(enrichedDrawing.p1.price)}`,
             );
           })
           .catch(() => {});
       } else {
         onNotifyBanner?.(
-          `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(d.p1.price)}`,
+          `${t("Alert armed")}: ${tile.symbol} @ ${formatTileAxisVal(enrichedDrawing.p1.price)}`,
         );
       }
     }
