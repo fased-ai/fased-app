@@ -32,7 +32,6 @@ import type {
   CreateSolanaTriggerRequest,
   SolanaTrigger,
   TradeAccountOption,
-  TradeBot,
   TradeOrderRequest,
   TradePaperAccount,
   TradePaperAccountUpdate,
@@ -55,7 +54,6 @@ import type {
   WalletPublic,
   WalletSolanaPnLResponse,
 } from "../../wallets";
-import { BotAgentWidget } from "./BotAgentWidget";
 import { ChartCopilotPanel } from "./ChartCopilotPanel";
 import { ChartTile } from "./ChartTile";
 import type {
@@ -75,8 +73,6 @@ import {
   RightDockStudioPreviewPanel,
 } from "./TradeRightDockPanels";
 import { WatchlistPanel } from "./WatchlistPanel";
-
-export type ComposerTab = "manual" | "semi_auto" | "bot";
 
 const TradeFreeformDock = lazy(() => import("./TradeFreeformDock"));
 
@@ -115,7 +111,6 @@ export function TradeTerminalGrid({
   openPaperPositions,
   trade,
   accounts,
-  bots,
   solanaTriggers,
   tradingTasks = [],
   tasksPulseNonce = 0,
@@ -143,14 +138,12 @@ export function TradeTerminalGrid({
   prefillSide,
   prefillBracket,
   accountEquityUsd,
-  composerTab,
   rightDockTab,
   rightDockOpen,
   wsStore,
   tradeBusy,
   tradeError,
   tradeNotice,
-  agentProfiles,
   onSelectActiveTile,
   onUpdateTile,
   onAddDrawing,
@@ -206,7 +199,6 @@ export function TradeTerminalGrid({
   onResetPaperAccount,
   onBotAction,
   onDeleteBot,
-  onChangeComposerTab,
   onSelectRightDockTab,
   onToggleRightDockOpen,
   onSetLayout,
@@ -227,7 +219,6 @@ export function TradeTerminalGrid({
   onOpenCopilotChat,
   onOpenWorkflowGrid,
   onOpenUploadData,
-  onCreateBot,
   onAccountChange,
   onManageWallets,
   onClearJupiterQuote,
@@ -272,7 +263,6 @@ export function TradeTerminalGrid({
   openPaperPositions: TradePaperPosition[];
   trade: TradeSnapshot | null;
   accounts: TradeAccountOption[];
-  bots: TradeBot[];
   solanaTriggers: SolanaTrigger[];
   tradingTasks?: UniversalTask[];
   tasksPulseNonce?: number;
@@ -307,14 +297,12 @@ export function TradeTerminalGrid({
     nonce: number;
   } | null;
   accountEquityUsd?: number;
-  composerTab: ComposerTab;
   rightDockTab: RightDockTab;
   rightDockOpen: boolean;
   wsStore: TradeWorkspaceStore;
   tradeBusy: boolean;
   tradeError: string;
   tradeNotice: string;
-  agentProfiles: { id: string; name: string }[];
   onSelectActiveTile: (tileId: string) => void;
   onUpdateTile: (next: ChartTileConfig) => void;
   onAddDrawing: (tile: ChartTileConfig, d: ChartDrawing) => void;
@@ -434,7 +422,6 @@ export function TradeTerminalGrid({
   onResetPaperAccount?: (initialCapitalUsd?: number) => Promise<void>;
   onBotAction: (id: string, action: "start" | "pause" | "stop") => void;
   onDeleteBot: (id: string) => void;
-  onChangeComposerTab: (tab: ComposerTab) => void;
   onSelectRightDockTab: (tab: RightDockTab) => void;
   onToggleRightDockOpen: () => void;
   onSetLayout: (layout: TradeLayoutMode) => void;
@@ -458,17 +445,6 @@ export function TradeTerminalGrid({
     venue: string;
     symbol: string;
     interval: string;
-  }) => void;
-  onCreateBot: (req: {
-    name: string;
-    kind: "fasedscript" | "ai_agent";
-    accountId: string;
-    venue: string;
-    symbol: string;
-    interval: string;
-    scriptId?: string;
-    agentId?: string;
-    maxNotionalUsd: number;
   }) => void;
   onAccountChange: (nextId: string) => void;
   onManageWallets: () => void;
@@ -779,88 +755,50 @@ export function TradeTerminalGrid({
 
   const composerNode = activeTile ? (
     <div className="trd-composer-shell">
-      <div className="trd-composer-tabs">
-        <div className="wt-tabs-underline trd-tabs-flush" role="tablist">
-          {(
-            [
-              { id: "manual", label: "Manual" },
-              { id: "semi_auto", label: "Semi-Auto" },
-              { id: "bot", label: "Bot" },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={composerTab === tab.id}
-              className={composerTab === tab.id ? "is-selected" : ""}
-              onClick={() => onChangeComposerTab(tab.id)}
-            >
-              {t(tab.label)}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {composerTab === "bot" ? (
-        <BotAgentWidget
-          venue={activeTile.venue}
-          symbol={activeTile.symbol}
-          interval={activeTile.interval}
-          scripts={labScripts}
-          bots={bots}
-          accounts={accounts}
-          agentProfiles={agentProfiles}
-          busy={tradeBusy}
-          compactComposer={true}
-          onCreateBot={onCreateBot}
-        />
-      ) : (
-        <OrderExecutionWidget
-          venue={activeTile.venue}
-          symbol={activeTile.symbol}
-          interval={activeTile.interval}
-          activeInstrument={activeInstrument}
-          activeSolanaMeta={activeSolanaMeta}
-          hlInstruments={hlInstruments}
-          trade={trade}
-          paperAccount={paperAccount}
-          accounts={accounts}
-          selectedAccountId={selectedAccountId}
-          selectedVenueAccount={selectedVenueAccount ?? undefined}
-          subAccounts={subAccounts}
-          selectedVaultAddress={selectedVaultAddress}
-          onChangeVaultAddress={onChangeVaultAddress}
-          venueAccounts={venueAccounts}
-          spotBalances={spotBalances}
-          solanaBalance={solanaBalance}
-          allSolanaWallets={allSolanaWallets}
-          quickSellPreset={quickSellPreset}
-          initialSolanaMint={initialSolanaMint}
-          prefillPrice={prefillPrice}
-          prefillSide={prefillSide}
-          prefillBracket={prefillBracket}
-          qtyInputRef={qtyInputRef}
-          onAccountChange={onAccountChange}
-          onManageWallets={onManageWallets}
-          onSelectSolanaChartToken={onSelectSolanaChartToken}
-          busy={tradeBusy}
-          error={tradeError}
-          notice={tradeNotice}
-          initialMode={composerTab}
-          onClearJupiterQuote={onClearJupiterQuote}
-          onSubmitTrade={onSubmitTrade}
-          onQuoteJupiterSwap={onQuoteJupiterSwap}
-          onExecuteJupiterSwap={onExecuteJupiterSwap}
-          onBatchSolanaSwap={onBatchSolanaSwap}
-          onCreateSolanaTrigger={onCreateSolanaTrigger}
-          onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
-          onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}
-          onSubmitHyperliquidTwap={onSubmitHyperliquidTwap}
-          onUpdatePaperAccount={onUpdatePaperAccount}
-          onResetPaperAccount={onResetPaperAccount}
-        />
-      )}
+      <OrderExecutionWidget
+        venue={activeTile.venue}
+        symbol={activeTile.symbol}
+        interval={activeTile.interval}
+        activeInstrument={activeInstrument}
+        activeSolanaMeta={activeSolanaMeta}
+        hlInstruments={hlInstruments}
+        trade={trade}
+        paperAccount={paperAccount}
+        accounts={accounts}
+        selectedAccountId={selectedAccountId}
+        selectedVenueAccount={selectedVenueAccount ?? undefined}
+        subAccounts={subAccounts}
+        selectedVaultAddress={selectedVaultAddress}
+        onChangeVaultAddress={onChangeVaultAddress}
+        venueAccounts={venueAccounts}
+        spotBalances={spotBalances}
+        solanaBalance={solanaBalance}
+        allSolanaWallets={allSolanaWallets}
+        quickSellPreset={quickSellPreset}
+        initialSolanaMint={initialSolanaMint}
+        prefillPrice={prefillPrice}
+        prefillSide={prefillSide}
+        prefillBracket={prefillBracket}
+        qtyInputRef={qtyInputRef}
+        onAccountChange={onAccountChange}
+        onManageWallets={onManageWallets}
+        onOpenTasks={onOpenTasksWorkspace}
+        onSelectSolanaChartToken={onSelectSolanaChartToken}
+        busy={tradeBusy}
+        error={tradeError}
+        notice={tradeNotice}
+        onClearJupiterQuote={onClearJupiterQuote}
+        onSubmitTrade={onSubmitTrade}
+        onQuoteJupiterSwap={onQuoteJupiterSwap}
+        onExecuteJupiterSwap={onExecuteJupiterSwap}
+        onBatchSolanaSwap={onBatchSolanaSwap}
+        onCreateSolanaTrigger={onCreateSolanaTrigger}
+        onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
+        onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}
+        onSubmitHyperliquidTwap={onSubmitHyperliquidTwap}
+        onUpdatePaperAccount={onUpdatePaperAccount}
+        onResetPaperAccount={onResetPaperAccount}
+      />
     </div>
   ) : null;
 

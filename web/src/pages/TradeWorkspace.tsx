@@ -119,7 +119,6 @@ import {
   closePaperPosition,
   consumeTradeSolanaHandoff,
   createSolanaTrigger,
-  createTradeBot,
   deleteSolanaTrigger,
   deleteTradeBot,
   evaluateSolanaTriggers,
@@ -147,10 +146,7 @@ import { listAgentApprovals } from "../agents-v2";
 import { listUniversalTasks, type UniversalTask } from "../tasks";
 import { StatusDotRail } from "../components/StatusDotRail";
 import { TradeHeaderBar } from "../components/trade/TradeHeaderBar";
-import {
-  TradeTerminalGrid,
-  type ComposerTab,
-} from "../components/trade/TradeTerminalGrid";
+import { TradeTerminalGrid } from "../components/trade/TradeTerminalGrid";
 import type { ChartLineModifyRequest } from "../components/trade/FasedChartAdapter";
 import type { BottomDockTab } from "../components/trade/PositionsWidget";
 import {
@@ -229,7 +225,6 @@ export function TradeWorkspace() {
   const [userToggledFeeds, setUserToggledFeeds] = useState(false);
   const skipNextWsSaveRef = useRef(false);
   const [showEvents, setShowEvents] = useState(true);
-  const [composerTab, setComposerTab] = useState<ComposerTab>("manual");
   const [enabledExchanges, setEnabledExchanges] = useState<string[] | null>(
     null,
   );
@@ -1379,7 +1374,6 @@ export function TradeWorkspace() {
         return;
       }
       if (msg.type === "pick_price") {
-        setComposerTab("manual");
         openRightDockTab("trade");
         setPrefillPrice({
           price: msg.price,
@@ -3079,32 +3073,6 @@ export function TradeWorkspace() {
     }
   }
 
-  async function handleCreateBot(req: {
-    name: string;
-    kind: "fasedscript" | "ai_agent";
-    accountId: string;
-    venue: string;
-    symbol: string;
-    interval: string;
-    scriptId?: string;
-    agentId?: string;
-    maxNotionalUsd: number;
-  }) {
-    if (core.mode !== "ready" || tradeBusy) return;
-    setTradeBusy(true);
-    setTradeError("");
-    try {
-      await createTradeBot(core, req);
-      await refreshTrade();
-    } catch (err) {
-      setTradeError(
-        err instanceof Error ? err.message : t("Create bot failed"),
-      );
-    } finally {
-      setTradeBusy(false);
-    }
-  }
-
   async function handleBotAction(
     id: string,
     action: "start" | "pause" | "stop",
@@ -3410,7 +3378,6 @@ export function TradeWorkspace() {
       const lower = e.key.toLowerCase();
       if (lower === "b" || lower === "s") {
         e.preventDefault();
-        setComposerTab("manual");
         openRightDockTab("trade");
         setPrefillSide({
           side: lower === "b" ? "buy" : "sell",
@@ -3694,7 +3661,6 @@ export function TradeWorkspace() {
               : null
           }
           accounts={accounts}
-          bots={bots}
           solanaTriggers={solanaTriggers}
           tradingTasks={tradingTasks}
           tasksPulseNonce={tasksPulseNonce}
@@ -3724,14 +3690,9 @@ export function TradeWorkspace() {
             paperAccount?.equityUsd ||
             10000
           }
-          composerTab={composerTab}
           tradeBusy={tradeBusy}
           tradeError={tradeError}
           tradeNotice={tradeNotice}
-          agentProfiles={agents.profiles.map((p) => ({
-            id: p.id,
-            name: p.name,
-          }))}
           onSelectActiveTile={(tileId) =>
             setConfig((prev) =>
               prev.activeTileId === tileId
@@ -3853,7 +3814,6 @@ export function TradeWorkspace() {
           onCancelTwapOrder={handleCancelTwapOrder}
           onInstantSellSolanaToken={handleInstantSellSolanaToken}
           onPickPrice={(price, side) => {
-            setComposerTab("manual");
             openRightDockTab("trade");
             setPrefillPrice({ price, side, nonce: Date.now() });
             broadcastBusRef.current?.post({
@@ -3865,7 +3825,6 @@ export function TradeWorkspace() {
             });
           }}
           onQuickSide={(side, price) => {
-            setComposerTab("manual");
             openRightDockTab("trade");
             if (price && price > 0) {
               setPrefillPrice({ price, side, nonce: Date.now() });
@@ -3875,7 +3834,6 @@ export function TradeWorkspace() {
             qtyInputRef.current?.focus();
           }}
           onPrefillBracketOrder={(plan) => {
-            setComposerTab("manual");
             openRightDockTab("trade");
             setPrefillBracket({ ...plan, nonce: Date.now() });
             qtyInputRef.current?.focus();
@@ -3905,7 +3863,6 @@ export function TradeWorkspace() {
           onResetPaperAccount={handleResetPaperAccount}
           onBotAction={(bId, act) => void handleBotAction(bId, act)}
           onDeleteBot={(bId) => void handleDeleteBot(bId)}
-          onChangeComposerTab={setComposerTab}
           onOpenIndicators={() => navigate("strategies/indicators")}
           onOpenWorkflowGrid={() => navigate("strategies")}
           onOpenUploadData={(tgt) => setUploadModalTarget(tgt)}
@@ -3916,7 +3873,6 @@ export function TradeWorkspace() {
               prompt,
             })
           }
-          onCreateBot={(req) => void handleCreateBot(req)}
           onAccountChange={(nextId) => setSelectedAccountId(nextId)}
           onManageWallets={() =>
             navigate(

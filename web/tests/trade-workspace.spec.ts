@@ -176,11 +176,45 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-trade").click();
   }
-  await expect(page.getByTestId("trade-qty-unit-toggle")).toBeVisible();
-  await page.getByTestId("trade-qty-unit-toggle").click();
-  await expect(page.getByTestId("trade-qty-unit-toggle")).toContainText("USDC");
-  await page.getByTestId("trade-qty-unit-toggle").click();
+  // PR 5E.3: Legacy Semi-Auto/Bot tabs retired; Perp ticket auto-senses Long/Short, dual Base+USDC inputs, Limits popover & Automate.
+  await expect(
+    page.getByRole("tab", { name: "Semi-Auto", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Bot", exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByTestId("trade-market-kind-chip")).toHaveAttribute(
+    "data-market-kind",
+    "perp",
+  );
+  await expect(page.getByTestId("trade-side-toggle")).toHaveAttribute(
+    "data-market-kind",
+    "perp",
+  );
+  await expect(
+    page
+      .getByTestId("trade-side-toggle")
+      .getByRole("button", { name: "Long", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByTestId("trade-side-toggle")
+      .getByRole("button", { name: "Short", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByTestId("trade-qty-base-input")).toBeVisible();
+  await expect(page.getByTestId("trade-qty-usdc-input")).toBeVisible();
+  await page.getByTestId("trade-qty-usdc-input").fill("500");
+  await expect(page.getByTestId("trade-qty-base-input")).not.toHaveValue("0");
   await expect(page.getByTestId("trade-leverage-slider")).toBeVisible();
+  await expect(page.getByTestId("trade-opt-post")).toBeVisible();
+  await expect(page.getByTestId("trade-opt-reduce")).toBeVisible();
+  await expect(page.getByTestId("trade-opt-tpsl")).toBeVisible();
+  await page.getByTestId("trade-limits-btn").click();
+  await expect(page.getByTestId("trade-limits-popover")).toContainText(
+    "Max order",
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("trade-ticket-automate-btn")).toBeVisible();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-chart").click();
   }
@@ -203,6 +237,28 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(
     tile1.getByRole("button", { name: "MCap", exact: true }),
   ).toBeVisible();
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
+  // PR 5E.3: Solana in Paper mode auto-senses Spot (Buy/Sell, zero Perp controls).
+  await expect(page.getByTestId("trade-market-kind-chip")).toHaveAttribute(
+    "data-market-kind",
+    "spot",
+  );
+  await expect(
+    page
+      .getByTestId("trade-side-toggle")
+      .getByRole("button", { name: "Buy", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByTestId("trade-side-toggle")
+      .getByRole("button", { name: "Sell", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByTestId("trade-perp-controls")).toHaveCount(0);
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-chart").click();
+  }
   await tile1.getByRole("button", { name: "MCap", exact: true }).click();
   await expect(
     tile1.getByRole("button", { name: "MCap", exact: true }),
@@ -589,7 +645,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   }
   const ticketPane = page.getByTestId("trade-ticket-pane");
   await expect(ticketPane).toBeVisible();
-  await ticketPane.getByRole("button", { name: "Buy", exact: true }).click();
+  await ticketPane.getByRole("button", { name: "Long", exact: true }).click();
   await ticketPane.getByRole("button", { name: "Bracket" }).click();
   await ticketPane.getByLabel("Entry price", { exact: true }).fill("100");
   await ticketPane.getByLabel("Stop price", { exact: true }).fill("95");
@@ -1239,8 +1295,7 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
     swapComposer.getByLabel("Pay amount", { exact: true }),
   ).toHaveValue("2500");
 
-  // Semi-Auto -> On-Chain Jupiter DCA engine + Min/Max price bounds.
-  await page.getByRole("tab", { name: "Semi-Auto", exact: true }).click();
+  // On-Chain Jupiter DCA engine + Min/Max price bounds directly inside Solana ticket.
   await ticket.getByRole("tab", { name: "DCA", exact: true }).click();
   await page.getByTestId("sol-dca-engine-onchain").click();
   await expect(page.getByTestId("sol-dca-min-price")).toBeVisible();
