@@ -22,13 +22,23 @@ type resolvedAgentProvider struct {
 }
 
 type providerV2Prompt struct {
-	Instructions string
-	Messages     []AgentV2Message
-	Tools        []AgentToolSpec
-	ThreadID     string
-	ProfileID    string
-	MessageID    string
-	TurnTainted  bool
+	Instructions      string
+	Messages          []AgentV2Message
+	Tools             []AgentToolSpec
+	ThreadID          string
+	ProfileID         string
+	MessageID         string
+	TurnTainted       bool
+	CurrentTurnImages []AgentV2ImageAttachment
+}
+
+func lastUserMessageIdx(msgs []AgentV2Message) int {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" {
+			return i
+		}
+	}
+	return -1
 }
 
 type providerToolCall struct {
@@ -339,12 +349,22 @@ func safeCallID(tc AgentToolCall, idx int) string {
 
 func callResponsesV2(ctx context.Context, client *http.Client, target resolvedAgentProvider, prompt providerV2Prompt, cb providerStreamCallbacks) (providerTurnResult, error) {
 	input := make([]any, 0, len(prompt.Messages)*2)
-	for _, m := range prompt.Messages {
+	lastUserIdx := lastUserMessageIdx(prompt.Messages)
+	for idx, m := range prompt.Messages {
 		switch m.Role {
 		case "user":
+			parts := []any{map[string]string{"type": "input_text", "text": m.Content}}
+			if idx == lastUserIdx && len(prompt.CurrentTurnImages) > 0 {
+				for _, img := range prompt.CurrentTurnImages {
+					parts = append(parts, map[string]string{
+						"type":      "input_image",
+						"image_url": "data:" + img.MediaType + ";base64," + img.Data,
+					})
+				}
+			}
 			input = append(input, map[string]any{
 				"role":    "user",
-				"content": []any{map[string]string{"type": "input_text", "text": m.Content}},
+				"content": parts,
 			})
 		case "assistant":
 			if strings.TrimSpace(m.Content) != "" {
@@ -716,10 +736,24 @@ func callAnthropicV2(ctx context.Context, client *http.Client, target resolvedAg
 		merged = append(merged, antMsg{Role: role, Content: blocks})
 	}
 
-	for _, m := range prompt.Messages {
+	lastUserIdx := lastUserMessageIdx(prompt.Messages)
+	for idx, m := range prompt.Messages {
 		switch m.Role {
 		case "user":
-			appendRole("user", []map[string]any{{"type": "text", "text": m.Content}})
+			blocks := []map[string]any{{"type": "text", "text": m.Content}}
+			if idx == lastUserIdx && len(prompt.CurrentTurnImages) > 0 {
+				for _, img := range prompt.CurrentTurnImages {
+					blocks = append(blocks, map[string]any{
+						"type": "image",
+						"source": map[string]any{
+							"type":       "base64",
+							"media_type": img.MediaType,
+							"data":       img.Data,
+						},
+					})
+				}
+			}
+			appendRole("user", blocks)
 		case "assistant":
 			blocks := []map[string]any{}
 			if strings.TrimSpace(m.Content) != "" {
@@ -987,13 +1021,30 @@ func callCompatibleV2(ctx context.Context, client *http.Client, target resolvedA
 			"content": prompt.Instructions,
 		})
 	}
-	for _, m := range prompt.Messages {
+	lastUserIdx := lastUserMessageIdx(prompt.Messages)
+	for idx, m := range prompt.Messages {
 		switch m.Role {
 		case "user":
-			msgs = append(msgs, map[string]any{
-				"role":    "user",
-				"content": m.Content,
-			})
+			if idx == lastUserIdx && len(prompt.CurrentTurnImages) > 0 {
+				parts := []any{map[string]any{"type": "text", "text": m.Content}}
+				for _, img := range prompt.CurrentTurnImages {
+					parts = append(parts, map[string]any{
+						"type": "image_url",
+						"image_url": map[string]any{
+							"url": "data:" + img.MediaType + ";base64," + img.Data,
+						},
+					})
+				}
+				msgs = append(msgs, map[string]any{
+					"role":    "user",
+					"content": parts,
+				})
+			} else {
+				msgs = append(msgs, map[string]any{
+					"role":    "user",
+					"content": m.Content,
+				})
+			}
 		case "assistant":
 			entry := map[string]any{
 				"role": "assistant",
@@ -1455,7 +1506,9 @@ func runFixtureProviderV2(_ context.Context, prompt providerV2Prompt, cb provide
 	}
 
 	reply := "Fixture response ready. Ask about wallets, status, or propose a draft swap."
-	if strings.Contains(strings.ToLower(prompt.Instructions), "autonomous desk governor") {
+	if len(prompt.CurrentTurnImages) > 0 {
+		reply = fmt.Sprintf("Fixture vision inspected %d chart screenshot(s): key support/resistance and momentum context noted.", len(prompt.CurrentTurnImages))
+	} else if strings.Contains(strings.ToLower(prompt.Instructions), "autonomous desk governor") {
 		reply = "APPROVE: Fixture risk governor verified context and constraints."
 	} else if strings.Contains(lastUser, "render visual") || strings.Contains(lastUser, "visual report") {
 		reply = "Visual snapshot ready:\n\n```fased-visual\n{\"type\":\"metrics\",\"title\":\"Portfolio Snapshot\",\"items\":[{\"label\":\"SOL\",\"value\":\"$184.20\",\"delta\":\"+4.2%\",\"tone\":\"positive\"},{\"label\":\"USDC\",\"value\":\"$1,250.00\"}]}\n```\n\n```fased-html\n<section><h4>Fee Breakdown</h4><p>Priority fee: <strong>0.0002 SOL</strong></p><script>window.__fasedXss=1</script><a href=\"javascript:alert(1)\">blocked</a></section>\n```"

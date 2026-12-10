@@ -1,9 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { useAIConnection } from "../../ai-connection";
-import { createThreadV2, type SSEFrame } from "../../agents-v2";
-import { Grid2x2, MessageSquare, Send, Sparkles, X, Zap } from "../../icons";
+import {
+  createThreadV2,
+  getThreadV2,
+  type AgentApproval,
+  type AgentV2ImageAttachment,
+  type AgentV2Message,
+  type AgentV2SecretSubmission,
+  type SSEFrame,
+} from "../../agents-v2";
+import {
+  Camera,
+  Grid2x2,
+  MessageSquare,
+  RotateCcw,
+  Send,
+  Sparkles,
+  X,
+  Zap,
+} from "../../icons";
+import { ChatApprovalCard } from "../chat/ChatApprovalCard";
 import { MarkdownMessage } from "../chat/ChatMessageList";
 import { TRADE_WORKFLOW_SEED_KEY } from "./strategy-workflow-templates";
 import {
@@ -33,6 +51,35 @@ const QUICK_PROMPTS = [
   },
 ] as const;
 
+const COPILOT_THREADS_STORAGE_KEY = "fased.trade.copilot.threads.v1";
+
+function loadCopilotThreadMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(COPILOT_THREADS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveCopilotThreadId(threadKey: string, threadId: string) {
+  try {
+    const map = loadCopilotThreadMap();
+    if (threadId) {
+      map[threadKey] = threadId;
+    } else {
+      delete map[threadKey];
+    }
+    localStorage.setItem(COPILOT_THREADS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
 export function ChartCopilotPanel({
   tileId,
   venue,
@@ -50,6 +97,7 @@ export function ChartCopilotPanel({
   onPrefillBracketOrder,
   onOpenInChat,
   onOpenWorkflowGrid,
+  onCaptureChartImage,
 }: {
   tileId: string;
   venue: string;
@@ -73,16 +121,23 @@ export function ChartCopilotPanel({
   }) => void;
   onOpenInChat?: (title: string, prompt: string) => void;
   onOpenWorkflowGrid?: () => void;
+  onCaptureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
 }) {
   const { t } = useUI();
   const core = useCore();
   const { view: aiView } = useAIConnection();
   const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState<AgentV2Message[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<AgentApproval[]>([]);
+  const [resolvingApprovalId, setResolvingApprovalId] = useState("");
+  const [attachChart, setAttachChart] = useState(false);
+  const [lastChartLabel, setLastChartLabel] = useState("");
   const [reply, setReply] = useState("");
   const [statusError, setStatusError] = useState("");
   const [streaming, setStreaming] = useState(false);
   const threadIdRef = useRef<string>("");
   const abortRef = useRef<AbortController | null>(null);
+  const threadKey = `${(venue || "hyperliquid").toLowerCase()}:${(symbol || "BTC").toUpperCase()}`;
 
   const ctx = useMemo(
     () =>
@@ -107,14 +162,41 @@ export function ChartCopilotPanel({
     return null;
   }, [aiView]);
 
+  const refreshThreadDetail = useCallback(
+    async (tid: string) => {
+      if (core.mode !== "ready" || !tid) return;
+      try {
+        const detail = await getThreadV2(core, tid);
+        if (threadIdRef.current !== tid) return;
+        setMessages(detail.messages ?? []);
+        setPendingApprovals(detail.pendingApprovals ?? []);
+      } catch {
+        if (threadIdRef.current === tid) {
+          saveCopilotThreadId(threadKey, "");
+          threadIdRef.current = "";
+          setMessages([]);
+          setPendingApprovals([]);
+        }
+      }
+    },
+    [core, threadKey],
+  );
+
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    threadIdRef.current = "";
     setReply("");
     setStatusError("");
     setStreaming(false);
-  }, [venue, symbol, interval]);
+    const saved = loadCopilotThreadMap()[threadKey] || "";
+    threadIdRef.current = saved;
+    if (saved && core.mode === "ready") {
+      void refreshThreadDetail(saved);
+    } else {
+      setMessages([]);
+      setPendingApprovals([]);
+    }
+  }, [core.mode, refreshThreadDetail, threadKey]);
 
   useEffect(() => {
     return () => {
@@ -122,6 +204,18 @@ export function ChartCopilotPanel({
       abortRef.current = null;
     };
   }, []);
+
+  function handleNewChat() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    saveCopilotThreadId(threadKey, "");
+    threadIdRef.current = "";
+    setMessages([]);
+    setPendingApprovals([]);
+    setReply("");
+    setStatusError("");
+    setStreaming(false);
+  }
 
   async function runCopilotAsk(rawPrompt?: string) {
     if (streaming) return;
@@ -135,6 +229,18 @@ export function ChartCopilotPanel({
       scriptName,
       livePositionSummary,
     });
+    let images: AgentV2ImageAttachment[] | undefined;
+    if (attachChart && onCaptureChartImage) {
+      try {
+        const shot = await onCaptureChartImage();
+        if (shot) {
+          images = [shot];
+          setLastChartLabel(shot.label || `${symbol} ${interval}`);
+        }
+      } catch {
+        /* fallback to text-only if canvas screenshot unavailable */
+      }
+    }
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setStreaming(true);
@@ -150,6 +256,7 @@ export function ChartCopilotPanel({
         });
         tid = created.thread.id;
         threadIdRef.current = tid;
+        saveCopilotThreadId(threadKey, tid);
       }
       await core.stream(
         `agents/v2/threads/${encodeURIComponent(tid)}/messages`,
@@ -157,6 +264,77 @@ export function ChartCopilotPanel({
           content: prompt,
           connectionRef: activeConnection.ref,
           toolsEnabled: true,
+          ...(images ? { images } : {}),
+        },
+        {
+          signal: ctrl.signal,
+          onEvent: (frame: SSEFrame) => {
+            try {
+              const ev = JSON.parse(frame.data) as {
+                type?: string;
+                delta?: string;
+                error?: string;
+                approval?: AgentApproval;
+              };
+              const kind = ev.type || frame.event;
+              if (kind === "error" && ev.error) {
+                setStatusError(ev.error);
+              } else if (kind === "text_delta" && ev.delta) {
+                setReply((prev) => prev + ev.delta);
+              } else if (kind === "approval_required" && ev.approval) {
+                const nextAp = ev.approval;
+                setPendingApprovals((prev) =>
+                  prev.some((a) => a.id === nextAp.id)
+                    ? prev
+                    : [...prev, nextAp],
+                );
+              }
+            } catch {
+              /* ignore malformed keepalive */
+            }
+          },
+        },
+      );
+      if (!rawPrompt && q) setQuestion("");
+      if (tid) {
+        await refreshThreadDetail(tid);
+        setReply("");
+      }
+    } catch (err) {
+      if (!ctrl.signal.aborted) {
+        setStatusError(
+          err instanceof Error ? err.message : t("AI Copilot unavailable"),
+        );
+      }
+    } finally {
+      if (abortRef.current === ctrl) {
+        abortRef.current = null;
+      }
+      setStreaming(false);
+    }
+  }
+
+  async function handleDecideApproval(
+    approvalId: string,
+    decision: "approve" | "reject",
+    note: string,
+    secret?: AgentV2SecretSubmission,
+  ): Promise<boolean> {
+    if (core.mode !== "ready" || !threadIdRef.current) return false;
+    setResolvingApprovalId(approvalId);
+    setStatusError("");
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setStreaming(true);
+    setReply("");
+    try {
+      await core.stream(
+        `agents/v2/approvals/${encodeURIComponent(approvalId)}`,
+        {
+          decision,
+          ...(note.trim() ? { note: note.trim() } : {}),
+          ...(secret ? { secret } : {}),
+          resume: true,
         },
         {
           signal: ctrl.signal,
@@ -168,28 +346,30 @@ export function ChartCopilotPanel({
                 error?: string;
               };
               const kind = ev.type || frame.event;
-              if (kind === "error" && ev.error) {
-                setStatusError(ev.error);
-              } else if (kind === "text_delta" && ev.delta) {
+              if (kind === "error" && ev.error) setStatusError(ev.error);
+              else if (kind === "text_delta" && ev.delta)
                 setReply((prev) => prev + ev.delta);
-              }
             } catch {
-              /* ignore malformed keepalive */
+              /* ignore */
             }
           },
         },
       );
-      if (!rawPrompt && q) setQuestion("");
+      await refreshThreadDetail(threadIdRef.current);
+      setReply("");
+      return true;
     } catch (err) {
       if (!ctrl.signal.aborted) {
         setStatusError(
           err instanceof Error ? err.message : t("AI Copilot unavailable"),
         );
       }
+      return false;
     } finally {
       if (abortRef.current === ctrl) {
         abortRef.current = null;
       }
+      setResolvingApprovalId("");
       setStreaming(false);
     }
   }
@@ -293,12 +473,22 @@ export function ChartCopilotPanel({
             className="trade-source-pill mono"
             data-testid={`chart-copilot-tools-${tileId}`}
           >
-            {t("71 tools")}
+            {t("80 tools")}
           </span>
           <span className="subtle mono">{`${symbol} · ${interval}`}</span>
         </div>
         <div className="trd-copilot-head-right">
           <span className={`trd-copilot-bias ${biasClass}`}>{biasLabel}</span>
+          <button
+            type="button"
+            className="icon-button"
+            data-testid={`chart-copilot-new-${tileId}`}
+            aria-label={t("New chat")}
+            title={t("New chat")}
+            onClick={handleNewChat}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className="icon-button"
@@ -424,6 +614,19 @@ export function ChartCopilotPanel({
           void runCopilotAsk();
         }}
       >
+        {onCaptureChartImage && (
+          <button
+            type="button"
+            className={`icon-button${attachChart ? " is-active" : ""}`}
+            data-testid={`chart-copilot-vision-${tileId}`}
+            aria-label={t("Attach chart")}
+            aria-pressed={attachChart}
+            title={t("Attach chart")}
+            onClick={() => setAttachChart((v) => !v)}
+          >
+            <Camera size={13} aria-hidden="true" />
+          </button>
+        )}
         <input
           type="text"
           aria-label={t("AI Copilot")}
@@ -442,14 +645,65 @@ export function ChartCopilotPanel({
         </button>
       </form>
 
+      {(attachChart || lastChartLabel) && (
+        <div className="trd-copilot-vision-bar">
+          <span className="subtle mono">
+            {attachChart
+              ? `${t("Attach chart")}: ${symbol} ${interval}`
+              : `${t("Chart attached")}: ${lastChartLabel}`}
+          </span>
+        </div>
+      )}
+
       {statusError && (
         <div className="trd-copilot-error" role="status">
           {statusError}
         </div>
       )}
-      {(reply || streaming) && (
-        <div className="trd-copilot-reply">
-          {reply ? <MarkdownMessage text={reply} /> : t("Thinking")}
+
+      {pendingApprovals.length > 0 && (
+        <div className="trd-copilot-approvals">
+          {pendingApprovals.map((ap) => (
+            <ChatApprovalCard
+              key={ap.id}
+              approval={ap}
+              busy={resolvingApprovalId === ap.id}
+              onDecide={handleDecideApproval}
+            />
+          ))}
+        </div>
+      )}
+
+      {(messages.length > 0 || reply || streaming) && (
+        <div className="trd-copilot-thread">
+          {messages
+            .filter(
+              (m) =>
+                (m.role === "user" || m.role === "assistant") &&
+                m.content.trim().length > 0,
+            )
+            .slice(-6)
+            .map((m) => (
+              <div
+                key={m.id}
+                className={`trd-copilot-msg trd-copilot-msg-${m.role}`}
+              >
+                {m.role === "user" ? (
+                  <span className="mono">
+                    {m.content.length > 140
+                      ? `${m.content.slice(0, 140)}…`
+                      : m.content}
+                  </span>
+                ) : (
+                  <MarkdownMessage text={m.content} />
+                )}
+              </div>
+            ))}
+          {(reply || streaming) && (
+            <div className="trd-copilot-reply">
+              {reply ? <MarkdownMessage text={reply} /> : t("Thinking")}
+            </div>
+          )}
         </div>
       )}
     </aside>

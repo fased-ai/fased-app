@@ -104,11 +104,16 @@ func TestDeskJournalImportAnnotateAndSync(t *testing.T) {
 		t.Fatalf("GET /api/v1/desk/journal filtered failed (%d): %s", fltResp.StatusCode, fltRaw)
 	}
 
-	// Place a filled paper trade order and verify POST /api/v1/desk/journal/sync pulls it into the ledger.
+	// Place & close a paper trade order and verify POST /api/v1/desk/journal/sync pulls 1 clean closed paper round-trip without dupes.
 	ordResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, `{"venue":"hyperliquid","symbol":"BTC","strategy":"market","side":"buy","quantity":0.1}`, "application/json")
 	ordResp.Body.Close()
 	if ordResp.StatusCode != http.StatusOK && ordResp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /api/v1/trade/orders failed (%d)", ordResp.StatusCode)
+	}
+	closeResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/trade/orders", ts.URL, token, csrf, `{"venue":"hyperliquid","symbol":"BTC","strategy":"market","side":"sell","quantity":0.1,"reduceOnly":true}`, "application/json")
+	closeResp.Body.Close()
+	if closeResp.StatusCode != http.StatusOK && closeResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/trade/orders close failed (%d)", closeResp.StatusCode)
 	}
 	syncResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/desk/journal/sync", ts.URL, token, csrf, `{}`, "application/json")
 	syncRaw, _ := io.ReadAll(syncResp.Body)
@@ -117,11 +122,23 @@ func TestDeskJournalImportAnnotateAndSync(t *testing.T) {
 		t.Fatalf("POST /api/v1/desk/journal/sync failed (%d): %s", syncResp.StatusCode, syncRaw)
 	}
 
-	// Verify POST /api/v1/desk/journal creates a manual/replay journal entry directly.
+	// Verify POST /api/v1/desk/journal creates a manual/replay journal entry directly, and DELETE removes it cleanly.
 	createResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/desk/journal", ts.URL, token, csrf, `{"source":"replay","venue":"paper","symbol":"SOL","side":"long","entryPrice":150,"exitPrice":162,"stopPrice":145,"targetPrice":165,"quantity":10,"pnlUsd":120,"setupTag":"replay-session","notes":"Replay breakout trade"}`, "application/json")
 	createRaw, _ := io.ReadAll(createResp.Body)
 	createResp.Body.Close()
 	if createResp.StatusCode != http.StatusCreated || !strings.Contains(string(createRaw), `"source":"replay"`) || !strings.Contains(string(createRaw), `"outcome":"CLOSED_WIN"`) {
 		t.Fatalf("POST /api/v1/desk/journal failed (%d): %s", createResp.StatusCode, createRaw)
+	}
+	var createdOut struct {
+		Entry desk.JournalEntry `json:"entry"`
+	}
+	if err := json.Unmarshal(createRaw, &createdOut); err != nil || createdOut.Entry.ID == "" {
+		t.Fatalf("decode created journal entry: %s err=%v", createRaw, err)
+	}
+	delResp := doV2JSONRequest(t, http.MethodDelete, ts.URL+"/api/v1/desk/journal/"+createdOut.Entry.ID, ts.URL, token, csrf, "", "application/json")
+	delRaw, _ := io.ReadAll(delResp.Body)
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK || !strings.Contains(string(delRaw), `"deleted":true`) {
+		t.Fatalf("DELETE /api/v1/desk/journal/{id} failed (%d): %s", delResp.StatusCode, delRaw)
 	}
 }

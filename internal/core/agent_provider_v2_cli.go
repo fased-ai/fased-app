@@ -39,6 +39,9 @@ func formatCLIPrompt(prompt providerV2Prompt) (systemPrompt string, conversation
 			}
 		}
 	}
+	if len(prompt.CurrentTurnImages) > 0 {
+		b.WriteString(fmt.Sprintf("[Vision note: %d chart screenshot(s) attached; CLI transport is text-only, inspect market tools for live bar data.]\n", len(prompt.CurrentTurnImages)))
+	}
 	return sys, strings.TrimSpace(b.String())
 }
 

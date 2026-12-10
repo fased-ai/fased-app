@@ -371,8 +371,8 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claude RunAgentV2Turn: %v", err)
 	}
-	if claudeSawToolCount != 71 {
-		t.Fatalf("expected claude to see 71 MCP tools, got %d", claudeSawToolCount)
+	if claudeSawToolCount != 80 {
+		t.Fatalf("expected claude to see 80 MCP tools, got %d", claudeSawToolCount)
 	}
 	if !claudeRes.AwaitingApproval || gotDraftTaskApprovalID == "" {
 		t.Fatalf("expected awaiting approval & draftTaskApprovalID, got awaiting=%v id=%q", claudeRes.AwaitingApproval, gotDraftTaskApprovalID)
@@ -397,7 +397,7 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Codex RunAgentV2Turn: %v", err)
 	}
-	if codexSawToolCount != 71 || !codexRes.AwaitingApproval || gotKillApprovalID == "" {
+	if codexSawToolCount != 80 || !codexRes.AwaitingApproval || gotKillApprovalID == "" {
 		t.Fatalf("unexpected codex MCP result: tools=%d awaiting=%v killID=%q", codexSawToolCount, codexRes.AwaitingApproval, gotKillApprovalID)
 	}
 	if _, err := s.ResolveAgentV2Approval(t.Context(), gotKillApprovalID, "approve", "halt now", false, nil); err != nil {
@@ -407,7 +407,7 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 		t.Fatal("expected global kill switch engaged after approving draft_kill_switch")
 	}
 
-	// 3. Gemini CLI turn: sees 71 tools via GEMINI_CLI_SYSTEM_SETTINGS_PATH + --allowed-mcp-server-names fased.
+	// 3. Gemini CLI turn: sees 80 tools via GEMINI_CLI_SYSTEM_SETTINGS_PATH + --allowed-mcp-server-names fased.
 	geminiThread, err := s.CreateThread(t.Context(), "operator", "Gemini MCP", geminiConn.Ref, "")
 	if err != nil {
 		t.Fatal(err)
@@ -415,8 +415,8 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if _, err := s.RunAgentV2Turn(t.Context(), geminiThread.ID, AgentV2PromptInput{Content: "Check workspace"}, nil); err != nil {
 		t.Fatalf("Gemini RunAgentV2Turn: %v", err)
 	}
-	if geminiSawToolCount != 71 {
-		t.Fatalf("expected gemini to see 71 MCP tools, got %d", geminiSawToolCount)
+	if geminiSawToolCount != 80 {
+		t.Fatalf("expected gemini to see 80 MCP tools, got %d", geminiSawToolCount)
 	}
 
 	// 4. Side question (Tools: nil) must NOT receive Codex MCP flags.

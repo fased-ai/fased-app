@@ -818,6 +818,7 @@ func TestNativeDeskRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/journal/import", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/desk/journal/sync", true},
 		{http.MethodPatch, "http://wails.localhost/api/v1/desk/journal/j-1", true},
+		{http.MethodDelete, "http://wails.localhost/api/v1/desk/journal/j-1", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/desk/lessons?limit=20", true},
 		{http.MethodPut, "http://wails.localhost/api/v1/desk/lessons", true},
 		{http.MethodDelete, "http://wails.localhost/api/v1/desk/lessons/lesson-1", true},

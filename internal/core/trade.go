@@ -162,6 +162,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 				SetupTag:     "paper",
 				Reason:       nonEmpty(reason, "Paper position closed"),
 				CreatedAt:    createdMs,
+				ClosedAt:     updatedMs,
 				UpdatedAt:    updatedMs,
 			})
 		},

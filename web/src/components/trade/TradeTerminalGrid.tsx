@@ -58,7 +58,11 @@ import type {
 import { BotAgentWidget } from "./BotAgentWidget";
 import { ChartCopilotPanel } from "./ChartCopilotPanel";
 import { ChartTile } from "./ChartTile";
-import type { ChartLineModifyRequest } from "./FasedChartAdapter";
+import type {
+  ChartLineModifyRequest,
+  JournalReplayOverlayTrade,
+} from "./FasedChartAdapter";
+import type { AgentV2ImageAttachment } from "../../agents-v2";
 import { OrderExecutionWidget } from "./OrderExecutionWidget";
 import { OrderflowPane } from "./OrderflowPane";
 import { PositionsWidget, type BottomDockTab } from "./PositionsWidget";
@@ -188,6 +192,8 @@ export function TradeTerminalGrid({
   onNotifyBanner,
   backtestOverlay = null,
   onClearBacktestOverlay,
+  journalReplayOverlay = null,
+  onClearJournalReplayOverlay,
   onSelectSolanaChartToken,
   onQuickSellSolanaToken,
   onInstantSellSolanaToken,
@@ -411,6 +417,8 @@ export function TradeTerminalGrid({
     trades: import("../../quantlab-desk").TradeFill[];
   } | null;
   onClearBacktestOverlay?: () => void;
+  journalReplayOverlay?: JournalReplayOverlayTrade | null;
+  onClearJournalReplayOverlay?: () => void;
   onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onQuickSellSolanaToken?: (mint: string, pct: number) => void;
   onInstantSellSolanaToken?: (
@@ -513,6 +521,7 @@ export function TradeTerminalGrid({
     signals: ScriptSignalMarker[];
     livePositionSummary?: string;
     replayActive: boolean;
+    captureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
   } | null>(null);
   const activeTileIdRef = useRef(activeTile?.id);
   activeTileIdRef.current = activeTile?.id;
@@ -523,6 +532,7 @@ export function TradeTerminalGrid({
       signals: ScriptSignalMarker[];
       livePositionSummary?: string;
       replayActive: boolean;
+      captureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
     }) => {
       if (data.tileId !== activeTileIdRef.current) return;
       setActiveChartData((prev) =>
@@ -699,6 +709,8 @@ export function TradeTerminalGrid({
         onReplayCutoffChange={setReplayCutoffTime}
         backtestOverlay={backtestOverlay}
         onClearBacktestOverlay={onClearBacktestOverlay}
+        journalReplayOverlay={journalReplayOverlay}
+        onClearJournalReplayOverlay={onClearJournalReplayOverlay}
       />
     );
   };
@@ -943,6 +955,11 @@ export function TradeTerminalGrid({
       onPrefillBracketOrder={onPrefillBracketOrder}
       onOpenInChat={onOpenCopilotChat}
       onOpenWorkflowGrid={onOpenWorkflowGrid}
+      onCaptureChartImage={
+        activeChartData?.tileId === activeTile.id
+          ? activeChartData.captureChartImage
+          : undefined
+      }
     />
   ) : null;
 

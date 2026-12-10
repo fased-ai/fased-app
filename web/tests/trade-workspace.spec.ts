@@ -323,7 +323,13 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(copilotPanel).toBeVisible();
   await expect(
     copilotPanel.getByTestId("chart-copilot-tools-tile-1"),
-  ).toContainText("71 tools");
+  ).toContainText("80 tools");
+  await expect(
+    copilotPanel.getByTestId("chart-copilot-vision-tile-1"),
+  ).toBeVisible();
+  await expect(
+    copilotPanel.getByTestId("chart-copilot-new-tile-1"),
+  ).toBeVisible();
   await expect(
     copilotPanel.getByTestId("chart-copilot-automate-tile-1"),
   ).toBeVisible();

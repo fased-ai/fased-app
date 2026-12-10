@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { JournalEntry } from "../../quantlab-desk";
 import {
   buildEquityDrawdownSvg,
+  buildMonthCalendar,
   computeTradeJournalAnalytics,
+  exportJournalCsv,
+  formatJournalPrice,
   JOURNAL_CSV_TEMPLATE,
   normalizeJournalEntryOutcome,
 } from "./trade-journal-analytics";
@@ -159,5 +162,50 @@ describe("trade-journal-analytics", () => {
     expect(normalizeJournalEntryOutcome({ outcome: "", pnlUsd: -5 })).toBe(
       "LOSS",
     );
+  });
+
+  it("formats sub-penny prices, anchors drawdown pct, builds R/UTC stats, calendar, and CSV", () => {
+    expect(formatJournalPrice(0.00004215)).toBe("0.00004215");
+    expect(formatJournalPrice(0.0567)).toBe("0.0567");
+    expect(formatJournalPrice(47460.5)).toBe("47,460.50");
+
+    const singleLoss = computeTradeJournalAnalytics([
+      makeEntry({
+        id: "loss1",
+        outcome: "CLOSED_LOSS",
+        pnlUsd: -500,
+        pnlR: -1.25,
+        maeUsd: 550,
+        mfeUsd: 120,
+        createdAt: Date.UTC(2026, 11, 10, 14, 0, 0),
+      }),
+    ]);
+    expect(singleLoss.summary.maxDrawdownUsd).toBe(500);
+    expect(singleLoss.summary.maxDrawdownPct).toBeCloseTo(5, 3);
+    expect(singleLoss.summary.avgMaeUsd).toBe(550);
+    expect(singleLoss.summary.avgMfeUsd).toBe(120);
+    expect(
+      singleLoss.rHistogram.find((b) => b.label === "-2R..-1R")?.count,
+    ).toBe(1);
+    expect(singleLoss.byHourUtc[14]?.trades).toBe(1);
+
+    const cal = buildMonthCalendar(
+      [
+        makeEntry({
+          id: "c1",
+          pnlUsd: 350,
+          createdAt: Date.UTC(2026, 11, 15, 11, 0, 0),
+        }),
+      ],
+      2026,
+      11,
+    );
+    expect(cal.days).toHaveLength(42);
+    expect(cal.totalTrades).toBe(1);
+    expect(cal.totalPnlUsd).toBe(350);
+
+    const csv = exportJournalCsv([makeEntry({ id: "csv1", symbol: "SOL" })]);
+    expect(csv).toContain("time,closedAt,venue,symbol");
+    expect(csv).toContain("SOL");
   });
 });

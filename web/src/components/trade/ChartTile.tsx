@@ -161,7 +161,9 @@ import {
   FasedChartAdapter,
   type ChartAdapterHandle,
   type ChartLineModifyRequest,
+  type JournalReplayOverlayTrade,
 } from "./FasedChartAdapter";
+import type { AgentV2ImageAttachment } from "../../agents-v2";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 import { FootprintCanvas } from "./OrderflowPane";
 
@@ -267,6 +269,8 @@ export function ChartTile({
   onReplayCutoffChange,
   backtestOverlay = null,
   onClearBacktestOverlay,
+  journalReplayOverlay = null,
+  onClearJournalReplayOverlay,
 }: {
   tile: ChartTileConfig;
   active: boolean;
@@ -340,6 +344,7 @@ export function ChartTile({
     signals: ScriptSignalMarker[];
     livePositionSummary?: string;
     replayActive: boolean;
+    captureChartImage?: () => Promise<AgentV2ImageAttachment | null>;
   }) => void;
   onOpenNewsEvent?: (eventId: string) => void;
   onCreateTaskFromEvent?: (ev: IntelEvent) => void;
@@ -360,6 +365,8 @@ export function ChartTile({
     trades: import("../../quantlab-desk").TradeFill[];
   } | null;
   onClearBacktestOverlay?: () => void;
+  journalReplayOverlay?: JournalReplayOverlayTrade | null;
+  onClearJournalReplayOverlay?: () => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -713,6 +720,40 @@ export function ChartTile({
   }, [paperPositions, tile.coinId, tile.symbol, tile.venue, tileLivePos]);
 
   const overlayCount = activeDrawings.length + activeOrders.length;
+  const captureChartImageRef = useRef<
+    () => Promise<AgentV2ImageAttachment | null>
+  >(async () => null);
+  captureChartImageRef.current = async () => {
+    const srcCanvas = chartHandleRef.current?.takeScreenshot();
+    if (!srcCanvas || srcCanvas.width <= 0 || srcCanvas.height <= 0) {
+      return null;
+    }
+    const maxW = 1280;
+    const scale = srcCanvas.width > maxW ? maxW / srcCanvas.width : 1;
+    const w = Math.max(1, Math.round(srcCanvas.width * scale));
+    const h = Math.max(1, Math.round(srcCanvas.height * scale));
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = w;
+    outCanvas.height = h;
+    const ctx2d = outCanvas.getContext("2d");
+    if (!ctx2d) return null;
+    ctx2d.drawImage(srcCanvas, 0, 0, w, h);
+    let dataUri = outCanvas.toDataURL("image/jpeg", 0.84);
+    let mediaType = "image/jpeg";
+    if (dataUri.length > 1_200_000) {
+      dataUri = outCanvas.toDataURL("image/jpeg", 0.65);
+    }
+    const commaIdx = dataUri.indexOf(",");
+    const base64Data = commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
+    return {
+      mediaType,
+      data: base64Data,
+      label: `${tile.symbol} ${tile.interval}`,
+    };
+  };
+  const stableCaptureChartImage = useRef<
+    () => Promise<AgentV2ImageAttachment | null>
+  >(() => captureChartImageRef.current());
   const onActiveDataChangeRef = useRef(onActiveDataChange);
   onActiveDataChangeRef.current = onActiveDataChange;
   useEffect(() => {
@@ -728,6 +769,7 @@ export function ChartTile({
       signals: displayScript.signals,
       livePositionSummary: posSummary,
       replayActive,
+      captureChartImage: stableCaptureChartImage.current,
     });
   }, [
     active,
@@ -738,6 +780,31 @@ export function ChartTile({
     tilePaperPos,
     replayActive,
   ]);
+  const journalOverlayMatch = useMemo(() => {
+    if (!journalReplayOverlay) return null;
+    if (
+      journalReplayOverlay.venue &&
+      journalReplayOverlay.venue !== tile.venue
+    ) {
+      return null;
+    }
+    if (
+      journalReplayOverlay.symbol.toUpperCase() !== tile.symbol.toUpperCase()
+    ) {
+      return null;
+    }
+    return journalReplayOverlay;
+  }, [journalReplayOverlay, tile.symbol, tile.venue]);
+  useEffect(() => {
+    if (!journalOverlayMatch || displayCandles.length === 0) return;
+    const timer = window.setTimeout(() => {
+      chartHandleRef.current?.focusTimeRange(
+        journalOverlayMatch.createdAt,
+        journalOverlayMatch.closedAt || journalOverlayMatch.createdAt,
+      );
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [journalOverlayMatch, displayCandles.length]);
   const selectedDrawing = useMemo(
     () =>
       selectedDrawingId
@@ -4097,6 +4164,28 @@ export function ChartTile({
               </span>
             )}
           </div>
+          {!isFootprint && journalOverlayMatch && (
+            <div
+              className="trd-ind-legend"
+              data-testid={`chart-journal-replay-badge-${tile.id}`}
+            >
+              <div className="trd-ind-row">
+                <span className="trd-ind-name">
+                  {`${t("Replay")}: ${journalOverlayMatch.symbol} · ${journalOverlayMatch.side}`}
+                </span>
+                {onClearJournalReplayOverlay && (
+                  <button
+                    type="button"
+                    className="trd-ind-btn"
+                    aria-label={t("Clear")}
+                    onClick={onClearJournalReplayOverlay}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {!isFootprint &&
             backtestOverlay &&
             backtestOverlay.venue === tile.venue &&
@@ -4371,6 +4460,7 @@ export function ChartTile({
               onPrefillBracketOrder={onPrefillBracketOrder}
               onOpenInChat={onOpenCopilotChat}
               onOpenWorkflowGrid={onOpenWorkflowGrid}
+              onCaptureChartImage={stableCaptureChartImage.current}
             />
           )}
           {selectedPin && (
@@ -4575,6 +4665,7 @@ export function ChartTile({
                   ? backtestOverlay.trades
                   : []
               }
+              journalReplayTrade={journalOverlayMatch}
               comparePoints={alignedCompare?.points}
               compareLabel={tile.compareOverlay?.label}
               paperPositions={paperPositions}

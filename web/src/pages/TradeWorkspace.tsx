@@ -348,6 +348,10 @@ export function TradeWorkspace() {
     interval: string;
     trades: import("../quantlab-desk").TradeFill[];
   } | null>(null);
+  const [journalReplayOverlay, setJournalReplayOverlay] = useState<
+    | import("../components/trade/FasedChartAdapter").JournalReplayOverlayTrade
+    | null
+  >(null);
   const stepUp = useWalletStepUp({
     core,
     setBusy: setTradeBusy,
@@ -3732,6 +3736,8 @@ export function TradeWorkspace() {
             onNotifyBanner={(msg) => setTradeNotice(msg)}
             backtestOverlay={backtestOverlay}
             onClearBacktestOverlay={() => setBacktestOverlay(null)}
+            journalReplayOverlay={journalReplayOverlay}
+            onClearJournalReplayOverlay={() => setJournalReplayOverlay(null)}
             onSelectSolanaChartToken={handleSelectSolanaChartToken}
             onQuickSellSolanaToken={(mint, pct) => {
               openRightDockTab("trade");
@@ -3854,7 +3860,23 @@ export function TradeWorkspace() {
         {subTab === "journal" && (
           <TradeJournalTab
             defaultSymbol={activeTile?.symbol ?? "BTC"}
-            onReplayOnChart={(venue, symbol) => {
+            onReplayOnChart={(venue, symbol, entry) => {
+              if (entry) {
+                setJournalReplayOverlay({
+                  id: entry.id,
+                  venue: venue || entry.venue || "hyperliquid",
+                  symbol: symbol || entry.symbol,
+                  side: entry.side,
+                  entryPrice: entry.entryPrice,
+                  exitPrice: entry.exitPrice,
+                  stopPrice: entry.stopPrice,
+                  targetPrice: entry.targetPrice,
+                  pnlUsd: entry.pnlUsd,
+                  pnlR: entry.pnlR,
+                  createdAt: entry.createdAt,
+                  closedAt: entry.closedAt,
+                });
+              }
               setConfig((prev) => ({
                 ...prev,
                 tiles: prev.tiles.map((tile) =>

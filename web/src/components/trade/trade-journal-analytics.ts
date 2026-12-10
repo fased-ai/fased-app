@@ -16,10 +16,42 @@ export type TradeJournalSummary = {
   profitFactor: number | null;
   expectancyUsd: number;
   avgR: number;
+  avgMaeUsd: number;
+  avgMfeUsd: number;
+  longestWinStreak: number;
+  longestLossStreak: number;
   bestTradeUsd: number;
   worstTradeUsd: number;
   maxDrawdownUsd: number;
   maxDrawdownPct: number;
+};
+
+export type RHistogramBucket = {
+  label: string;
+  count: number;
+  netPnlUsd: number;
+};
+
+export type HourUtcBucket = {
+  hour: number;
+  label: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  netPnlUsd: number;
+};
+
+export type MonthCalendarDay = CalendarDayBucket & {
+  inMonth: boolean;
+};
+
+export type MonthCalendarGrid = {
+  year: number;
+  monthIndex: number;
+  label: string;
+  totalPnlUsd: number;
+  totalTrades: number;
+  days: MonthCalendarDay[];
 };
 
 export type EquityCurvePoint = {
@@ -57,6 +89,8 @@ export type TradeJournalAnalytics = {
   summary: TradeJournalSummary;
   equityCurve: EquityCurvePoint[];
   calendarDays: CalendarDayBucket[];
+  rHistogram: RHistogramBucket[];
+  byHourUtc: HourUtcBucket[];
   bySetup: AttributionRow[];
   byTag: AttributionRow[];
   bySymbol: AttributionRow[];
@@ -183,12 +217,30 @@ function finalizeBuckets(map: Map<string, Accumulator>): AttributionRow[] {
   });
 }
 
+export function formatJournalPrice(price: number): string {
+  if (!Number.isFinite(price) || price === 0) return "0";
+  const abs = Math.abs(price);
+  if (abs >= 1000) {
+    return price.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  }
+  if (abs >= 1) return price.toFixed(2);
+  if (abs >= 0.01) return price.toFixed(4);
+  const decimals = Math.min(10, Math.max(4, Math.floor(-Math.log10(abs)) + 4));
+  return price.toFixed(decimals).replace(/(\.\d*?[1-9])0+$/, "$1");
+}
+
 export function computeTradeJournalAnalytics(
   entries: JournalEntry[],
   anchorNowMs = Date.now(),
+  startingEquityUsd = 10000,
 ): TradeJournalAnalytics {
   const ordered = [...entries].sort(
-    (a, b) => (a.createdAt || a.updatedAt) - (b.createdAt || b.updatedAt),
+    (a, b) =>
+      (a.closedAt || a.createdAt || a.updatedAt) -
+      (b.closedAt || b.createdAt || b.updatedAt),
   );
 
   let closedCount = 0;
@@ -200,12 +252,41 @@ export function computeTradeJournalAnalytics(
   let grossLossUsd = 0;
   let totalFeesUsd = 0;
   let rSum = 0;
+  let maeSum = 0;
+  let maeCount = 0;
+  let mfeSum = 0;
+  let mfeCount = 0;
+  let curWinStreak = 0;
+  let curLossStreak = 0;
+  let longestWinStreak = 0;
+  let longestLossStreak = 0;
   let bestTradeUsd = 0;
   let worstTradeUsd = 0;
   let runningEquity = 0;
-  let peakEquity = 0;
+  const anchorEquity = startingEquityUsd > 0 ? startingEquityUsd : 10000;
+  let accountPeak = anchorEquity;
   let maxDrawdownUsd = 0;
   let maxDrawdownPct = 0;
+
+  const rBins: RHistogramBucket[] = [
+    { label: "< -2R", count: 0, netPnlUsd: 0 },
+    { label: "-2R..-1R", count: 0, netPnlUsd: 0 },
+    { label: "-1R..0R", count: 0, netPnlUsd: 0 },
+    { label: "0R..1R", count: 0, netPnlUsd: 0 },
+    { label: "1R..2R", count: 0, netPnlUsd: 0 },
+    { label: ">= 2R", count: 0, netPnlUsd: 0 },
+  ];
+  const hourBuckets: HourUtcBucket[] = Array.from(
+    { length: 24 },
+    (_, hour) => ({
+      hour,
+      label: `${String(hour).padStart(2, "0")}:00`,
+      trades: 0,
+      wins: 0,
+      losses: 0,
+      netPnlUsd: 0,
+    }),
+  );
 
   const equityCurve: EquityCurvePoint[] = [];
   const dayMap = new Map<
@@ -219,32 +300,76 @@ export function computeTradeJournalAnalytics(
 
   let latestTs = 0;
   for (const e of ordered) {
-    const ts = e.createdAt || e.updatedAt || anchorNowMs;
+    const ts = e.closedAt || e.createdAt || e.updatedAt || anchorNowMs;
     if (ts > latestTs) latestTs = ts;
-    const fee = Math.abs(e.feeUsd ?? 0);
+    const fee = e.feeUsd ?? 0;
     totalFeesUsd += fee;
     if (!isCountedClosedOutcome(e)) continue;
 
     closedCount += 1;
     const kind = normalizeJournalEntryOutcome(e);
-    if (kind === "WIN") wins += 1;
-    else if (kind === "LOSS") losses += 1;
-    else flats += 1;
+    if (kind === "WIN") {
+      wins += 1;
+      curWinStreak += 1;
+      curLossStreak = 0;
+      if (curWinStreak > longestWinStreak) longestWinStreak = curWinStreak;
+    } else if (kind === "LOSS") {
+      losses += 1;
+      curLossStreak += 1;
+      curWinStreak = 0;
+      if (curLossStreak > longestLossStreak) longestLossStreak = curLossStreak;
+    } else {
+      flats += 1;
+    }
 
     netPnlUsd += e.pnlUsd;
     if (e.pnlUsd > 0) grossProfitUsd += e.pnlUsd;
     if (e.pnlUsd < 0) grossLossUsd += Math.abs(e.pnlUsd);
-    rSum += e.pnlR || 0;
+    const r = e.pnlR || 0;
+    rSum += r;
+    if (
+      typeof e.maeUsd === "number" &&
+      Number.isFinite(e.maeUsd) &&
+      e.maeUsd > 0
+    ) {
+      maeSum += e.maeUsd;
+      maeCount += 1;
+    }
+    if (
+      typeof e.mfeUsd === "number" &&
+      Number.isFinite(e.mfeUsd) &&
+      e.mfeUsd > 0
+    ) {
+      mfeSum += e.mfeUsd;
+      mfeCount += 1;
+    }
+
+    const binIdx =
+      r < -2 ? 0 : r < -1 ? 1 : r < 0 ? 2 : r < 1 ? 3 : r < 2 ? 4 : 5;
+    rBins[binIdx].count += 1;
+    rBins[binIdx].netPnlUsd += e.pnlUsd;
+
+    const hr = new Date(ts).getUTCHours();
+    if (hourBuckets[hr]) {
+      hourBuckets[hr].trades += 1;
+      if (kind === "WIN") hourBuckets[hr].wins += 1;
+      if (kind === "LOSS") hourBuckets[hr].losses += 1;
+      hourBuckets[hr].netPnlUsd += e.pnlUsd;
+    }
+
     if (closedCount === 1 || e.pnlUsd > bestTradeUsd) bestTradeUsd = e.pnlUsd;
     if (closedCount === 1 || e.pnlUsd < worstTradeUsd) worstTradeUsd = e.pnlUsd;
 
     runningEquity += e.pnlUsd;
-    if (runningEquity > peakEquity) peakEquity = runningEquity;
-    const dd = peakEquity - runningEquity;
+    const accountCur = anchorEquity + runningEquity;
+    if (accountCur > accountPeak) accountPeak = accountCur;
+    const dd = Math.max(0, accountPeak - accountCur);
     if (dd > maxDrawdownUsd) {
       maxDrawdownUsd = dd;
-      const denom = Math.max(peakEquity, Math.abs(runningEquity), 1);
-      maxDrawdownPct = (dd / denom) * 100;
+    }
+    const ddPct = accountPeak > 0 ? (dd / accountPeak) * 100 : 0;
+    if (ddPct > maxDrawdownPct) {
+      maxDrawdownPct = ddPct;
     }
 
     const dayKey = formatUtcDateKey(ts);
@@ -345,6 +470,10 @@ export function computeTradeJournalAnalytics(
       profitFactor,
       expectancyUsd: closedCount > 0 ? netPnlUsd / closedCount : 0,
       avgR: closedCount > 0 ? rSum / closedCount : 0,
+      avgMaeUsd: maeCount > 0 ? maeSum / maeCount : 0,
+      avgMfeUsd: mfeCount > 0 ? mfeSum / mfeCount : 0,
+      longestWinStreak,
+      longestLossStreak,
       bestTradeUsd,
       worstTradeUsd,
       maxDrawdownUsd,
@@ -352,11 +481,138 @@ export function computeTradeJournalAnalytics(
     },
     equityCurve,
     calendarDays,
+    rHistogram: rBins,
+    byHourUtc: hourBuckets,
     bySetup: finalizeBuckets(setupMap),
     byTag: finalizeBuckets(tagMap),
     bySymbol: finalizeBuckets(symbolMap),
     bySource: finalizeBuckets(sourceMap),
   };
+}
+
+export function buildMonthCalendar(
+  entries: JournalEntry[],
+  year: number,
+  monthIndex: number,
+): MonthCalendarGrid {
+  const normalizedDate = new Date(Date.UTC(year, monthIndex, 1));
+  const y = normalizedDate.getUTCFullYear();
+  const m = normalizedDate.getUTCMonth();
+  const label = normalizedDate.toLocaleDateString("en-US", {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  const dayMap = new Map<
+    string,
+    { pnlUsd: number; count: number; wins: number; losses: number }
+  >();
+  let totalPnlUsd = 0;
+  let totalTrades = 0;
+
+  for (const e of entries) {
+    if (!isCountedClosedOutcome(e)) continue;
+    const ts = e.closedAt || e.createdAt || e.updatedAt || 0;
+    if (!ts) continue;
+    const d = new Date(ts);
+    const key = formatUtcDateKey(ts);
+    const bucket = dayMap.get(key) ?? {
+      pnlUsd: 0,
+      count: 0,
+      wins: 0,
+      losses: 0,
+    };
+    bucket.pnlUsd += e.pnlUsd;
+    bucket.count += 1;
+    const kind = normalizeJournalEntryOutcome(e);
+    if (kind === "WIN") bucket.wins += 1;
+    else if (kind === "LOSS") bucket.losses += 1;
+    dayMap.set(key, bucket);
+    if (d.getUTCFullYear() === y && d.getUTCMonth() === m) {
+      totalPnlUsd += e.pnlUsd;
+      totalTrades += 1;
+    }
+  }
+
+  const firstWeekdayMon0 = (normalizedDate.getUTCDay() + 6) % 7;
+  const gridStartMs = Date.UTC(y, m, 1 - firstWeekdayMon0);
+  const days: MonthCalendarDay[] = [];
+  for (let i = 0; i < 42; i++) {
+    const dayMs = gridStartMs + i * 86_400_000;
+    const dt = new Date(dayMs);
+    const key = formatUtcDateKey(dayMs);
+    const b = dayMap.get(key);
+    days.push({
+      date: key,
+      dayOfMonth: key.slice(8),
+      inMonth: dt.getUTCFullYear() === y && dt.getUTCMonth() === m,
+      pnlUsd: b?.pnlUsd ?? 0,
+      count: b?.count ?? 0,
+      wins: b?.wins ?? 0,
+      losses: b?.losses ?? 0,
+    });
+  }
+  return {
+    year: y,
+    monthIndex: m,
+    label,
+    totalPnlUsd,
+    totalTrades,
+    days,
+  };
+}
+
+function escapeCsvField(raw: string): string {
+  if (/[",\n\r]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+export function exportJournalCsv(entries: JournalEntry[]): string {
+  const header =
+    "time,closedAt,venue,symbol,side,outcome,entryPrice,exitPrice,quantity,pnlUsd,pnlR,feeUsd,maeUsd,mfeUsd,setupTag,tags,notes,lesson";
+  const rows = entries.map((e) => {
+    const tIso = e.createdAt ? new Date(e.createdAt).toISOString() : "";
+    const cIso = e.closedAt ? new Date(e.closedAt).toISOString() : "";
+    return [
+      tIso,
+      cIso,
+      e.venue || "",
+      e.symbol || "",
+      e.side || "",
+      e.outcome || "",
+      String(e.entryPrice ?? 0),
+      String(e.exitPrice ?? 0),
+      String(e.quantity ?? 0),
+      String(e.pnlUsd ?? 0),
+      String(e.pnlR ?? 0),
+      String(e.feeUsd ?? 0),
+      String(e.maeUsd ?? 0),
+      String(e.mfeUsd ?? 0),
+      e.setupTag || "",
+      (e.tags ?? []).join(", "),
+      e.notes || "",
+      e.lesson || "",
+    ]
+      .map(escapeCsvField)
+      .join(",");
+  });
+  return [header, ...rows].join("\n");
+}
+
+export function downloadJournalCsv(entries: JournalEntry[]) {
+  if (typeof document === "undefined" || typeof URL === "undefined") return;
+  const csv = exportJournalCsv(entries);
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = `fased-journal-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
 export function buildEquityDrawdownSvg(

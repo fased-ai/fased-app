@@ -1241,6 +1241,7 @@ func agentV2ToolRegistry() []agentToolEntry {
 			execute: executeDraftKillSwitch,
 		},
 	}
+	entries = append(entries, pr5d4AgentToolEntries()...)
 	return append(entries, wenMiningAgentToolEntries()...)
 }
 
