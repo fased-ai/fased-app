@@ -228,6 +228,13 @@ SET lane = CASE WHEN lane = '' THEN ? ELSE lane END,
     poll_interval_sec = CASE WHEN poll_interval_sec = 0 THEN ? ELSE poll_interval_sec END
 WHERE id = ? AND built_in = 1
 `, lane, src.PackID, tier, src.SourceType, risk, src.PollIntervalSec, src.ID)
+		if src.ID == "kalshi-open" {
+			_, _ = s.db.Exec(`
+UPDATE intel_sources
+SET endpoint = ?
+WHERE id = 'kalshi-open' AND built_in = 1 AND endpoint = 'https://api.elections.kalshi.com/trade-api/v2/markets?status=open&limit=40'
+`, src.Endpoint)
+		}
 	}
 	return nil
 }

@@ -177,4 +177,8 @@ func TestDeriveCancelAndSyncL2LiveHTTP(t *testing.T) {
 	if err != nil || !ok2 || got2.Status != "cancelled" {
 		t.Fatalf("GetOrder after update: ok=%v got=%+v err=%v", ok2, got2, err)
 	}
+	byPrefixed, err := st.ListOrders(t.Context(), "poly-m1", 10)
+	if err != nil || len(byPrefixed) != 1 || byPrefixed[0].ID != saved.ID {
+		t.Fatalf("ListOrders(poly-m1) should match m1: %+v err=%v", byPrefixed, err)
+	}
 }

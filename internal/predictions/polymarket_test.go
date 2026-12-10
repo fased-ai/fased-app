@@ -168,3 +168,63 @@ func TestPolymarketClientGammaCLOBAndSQLiteStore(t *testing.T) {
 		t.Fatalf("ListOrders unexpected: %+v err=%v", list, err)
 	}
 }
+
+func TestFetchGammaMarketStripsPolyHyphenAndFallsBackToSlug(t *testing.T) {
+	var seenPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPaths = append(seenPaths, r.URL.RequestURI())
+		switch r.URL.RequestURI() {
+		case "/markets/3215012":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":               "3215012",
+				"slug":             "fed-no-change-jan-2027",
+				"question":         "Will there be no change in Fed interest rates?",
+				"description":      "Resolves to YES if the Federal Reserve FOMC holds rates unchanged.",
+				"resolutionSource": "https://www.federalreserve.gov",
+				"endDate":          time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339),
+				"active":           true,
+				"closed":           false,
+				"liquidity":        "326062.64",
+				"clobTokenIds":     `["101","102"]`,
+				"outcomePrices":    `["0.32","0.68"]`,
+			})
+		case "/markets?slug=fed-fallback-slug":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"id":               "999001",
+				"slug":             "fed-fallback-slug",
+				"question":         "Fallback slug market?",
+				"description":      "Resolves via official SEC filing.",
+				"resolutionSource": "https://www.sec.gov",
+				"endDate":          time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339),
+				"active":           true,
+				"closed":           false,
+				"outcomePrices":    `["0.40","0.60"]`,
+			}})
+		default:
+			w.WriteHeader(422)
+		}
+	}))
+	defer srv.Close()
+
+	cli := NewPolymarketClient(ClientConfig{
+		GammaBase:  srv.URL,
+		CLOBBase:   srv.URL,
+		HTTPClient: srv.Client(),
+	})
+
+	book1, err := cli.FetchMarketBook(t.Context(), "poly-3215012", "fed-no-change-jan-2027")
+	if err != nil {
+		t.Fatalf("FetchMarketBook(poly-3215012): %v (paths=%v)", err, seenPaths)
+	}
+	if book1.MarketID != "3215012" || book1.LiquidityUSD < 326000 {
+		t.Fatalf("unexpected book1: %+v", book1)
+	}
+
+	book2, err := cli.FetchMarketBook(t.Context(), "poly-9999999", "fed-fallback-slug")
+	if err != nil {
+		t.Fatalf("FetchMarketBook(slug fallback): %v (paths=%v)", err, seenPaths)
+	}
+	if book2.MarketID != "999001" {
+		t.Fatalf("unexpected fallback book2: %+v", book2)
+	}
+}
