@@ -100,6 +100,8 @@ describe("market-data workspace config and helpers", () => {
     expect(DOM_SUPPORTED_VENUES.has("solana")).toBe(false);
     expect(DOM_SUPPORTED_VENUES.has("kraken")).toBe(true);
     expect(TAPE_SUPPORTED_VENUES.has("kraken")).toBe(true);
+    expect(DOM_SUPPORTED_VENUES.has("lighter")).toBe(true);
+    expect(TAPE_SUPPORTED_VENUES.has("lighter")).toBe(true);
   });
 
   it("seeds only active venues, exposes all 14 intervals, preserves base58 mint case, and round-trips Phase 1B tile fields", () => {

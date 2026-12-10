@@ -321,8 +321,8 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 			return parsedStreamTopic{}, errors.New("allmids topic expects allmids:<venue>")
 		}
 		v, vErr := marketdata.NormalizeVenue(parts2[1])
-		if vErr != nil || (v != marketdata.VenueHyperliquid && v != marketdata.VenueHyperliquidTestnet) {
-			return parsedStreamTopic{}, errors.New("allmids topic supports hyperliquid or hyperliquid_testnet")
+		if vErr != nil || (v != marketdata.VenueHyperliquid && v != marketdata.VenueHyperliquidTestnet && v != marketdata.VenueLighter) {
+			return parsedStreamTopic{}, errors.New("allmids topic supports hyperliquid, hyperliquid_testnet, or lighter")
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "allmids", venue: v}, nil
 	}

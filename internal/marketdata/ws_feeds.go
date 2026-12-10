@@ -44,6 +44,11 @@ func (h *FeedHub) endpointsForVenue(venue string) ([]string, bool) {
 		return []string{"wss://api.hyperliquid.xyz/ws"}, false
 	case VenueHyperliquidTestnet:
 		return []string{"wss://api.hyperliquid-testnet.xyz/ws"}, false
+	case VenueLighter:
+		return []string{
+			"wss://mainnet.zklighter.elliot.ai/stream?readonly=true",
+			"wss://mainnet.zklighter.elliot.ai/stream",
+		}, false
 	case VenueBinance:
 		return []string{
 			"wss://fstream.binance.com/stream",
@@ -286,6 +291,15 @@ func (h *FeedHub) newSessionAdapter(
 			now:   h.now,
 			books: make(map[string]*l2BookState),
 		}
+	case VenueLighter:
+		return &lighterWSAdapter{
+			ctx:        sessCtx,
+			now:        h.now,
+			marketIDFn: h.lighterMarketIDFn,
+			books:      make(map[string]*l2BookState),
+			idToSym:    make(map[int]string),
+			symToID:    make(map[string]int),
+		}
 	default:
 		return nil
 	}
@@ -384,6 +398,30 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 					allMidsActive = false
 				}
 			}
+			if ltAdapter, isLT := adapter.(*lighterWSAdapter); isLT {
+				wantMids := h.wantsAllMids(vr)
+				if wantMids && !allMidsActive {
+					for _, payload := range ltAdapter.allMidsPayloads("subscribe") {
+						wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+						err := conn.Write(wCtx, websocket.MessageText, payload)
+						cancel()
+						if err != nil {
+							return err
+						}
+					}
+					allMidsActive = true
+				} else if !wantMids && allMidsActive {
+					for _, payload := range ltAdapter.allMidsPayloads("unsubscribe") {
+						wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+						err := conn.Write(wCtx, websocket.MessageText, payload)
+						cancel()
+						if err != nil {
+							return err
+						}
+					}
+					allMidsActive = false
+				}
+			}
 			return nil
 		}
 
@@ -456,6 +494,16 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 	if hlAdapter, isHL := adapter.(*hyperliquidWSAdapter); isHL {
 		hlAdapter.onAllMids = func(mids map[string]float64) {
 			h.ingestAllMids(vr.venue, mids)
+		}
+	}
+	if ltAdapter, isLT := adapter.(*lighterWSAdapter); isLT {
+		ltAdapter.onAllMids = func(mids map[string]float64) {
+			h.ingestAllMids(vr.venue, mids)
+		}
+		ltAdapter.onMarketStats = func(canonSym string, stats LighterMarketStats) {
+			if h.onLighterStats != nil {
+				h.onLighterStats(canonSym, stats)
+			}
 		}
 	}
 
@@ -2048,5 +2096,478 @@ func (a *coinbaseWSAdapter) handleFrame(
 			Size:  sz,
 			Side:  side,
 		})
+	}
+}
+
+// --- Lighter adapter (order_book/{id}, trade/{id}, market_stats/{id}, market_stats/all) ---
+
+type lighterWSAdapter struct {
+	ctx           context.Context
+	now           func() time.Time
+	marketIDFn    func(ctx context.Context, symbol string) (int, error)
+	onAllMids     func(map[string]float64)
+	onMarketStats func(canonSym string, stats LighterMarketStats)
+
+	mu      sync.Mutex
+	books   map[string]*l2BookState
+	idToSym map[int]string
+	symToID map[string]int
+}
+
+func (a *lighterWSAdapter) pingPayload() []byte {
+	return []byte(`{"type":"ping"}`)
+}
+
+func (a *lighterWSAdapter) pingInterval() time.Duration {
+	return 45 * time.Second
+}
+
+func (a *lighterWSAdapter) allMidsPayloads(action string) [][]byte {
+	if action != "unsubscribe" {
+		action = "subscribe"
+	}
+	raw, _ := json.Marshal(map[string]string{
+		"type":    action,
+		"channel": "market_stats/all",
+	})
+	return [][]byte{raw}
+}
+
+func (a *lighterWSAdapter) resolveMarketID(canon string) (int, bool) {
+	key := strings.ToUpper(strings.TrimSpace(canon))
+	if key == "" {
+		return 0, false
+	}
+	a.mu.Lock()
+	if id, ok := a.symToID[key]; ok {
+		a.mu.Unlock()
+		return id, true
+	}
+	a.mu.Unlock()
+
+	if a.marketIDFn == nil {
+		return 0, false
+	}
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	rCtx, cancel := context.WithTimeout(parent, 5*time.Second)
+	id, err := a.marketIDFn(rCtx, key)
+	cancel()
+	if err != nil {
+		return 0, false
+	}
+	a.mu.Lock()
+	if a.symToID == nil {
+		a.symToID = make(map[string]int)
+	}
+	if a.idToSym == nil {
+		a.idToSym = make(map[int]string)
+	}
+	a.symToID[key] = id
+	a.idToSym[id] = key
+	a.mu.Unlock()
+	return id, true
+}
+
+func (a *lighterWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
+	out := make([][]byte, 0, len(canonSyms)*3)
+	for _, rawSym := range canonSyms {
+		id, ok := a.resolveMarketID(rawSym)
+		if !ok {
+			continue
+		}
+		for _, ch := range []string{
+			fmt.Sprintf("order_book/%d", id),
+			fmt.Sprintf("trade/%d", id),
+			fmt.Sprintf("market_stats/%d", id),
+		} {
+			b, _ := json.Marshal(map[string]string{
+				"type":    "subscribe",
+				"channel": ch,
+			})
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (a *lighterWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	out := make([][]byte, 0, len(canonSyms)*3)
+	for _, rawSym := range canonSyms {
+		key := strings.ToUpper(strings.TrimSpace(rawSym))
+		a.mu.Lock()
+		id, ok := a.symToID[key]
+		if ok {
+			delete(a.symToID, key)
+			if cur, exists := a.idToSym[id]; exists && cur == key {
+				delete(a.idToSym, id)
+			}
+		}
+		delete(a.books, key)
+		a.mu.Unlock()
+		if !ok {
+			continue
+		}
+		for _, ch := range []string{
+			fmt.Sprintf("order_book/%d", id),
+			fmt.Sprintf("trade/%d", id),
+			fmt.Sprintf("market_stats/%d", id),
+		} {
+			b, _ := json.Marshal(map[string]string{
+				"type":    "unsubscribe",
+				"channel": ch,
+			})
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func parseLighterChannelMarketID(channel string) (int, bool) {
+	c := strings.TrimSpace(channel)
+	idx := strings.LastIndexAny(c, ":/")
+	if idx < 0 || idx+1 >= len(c) {
+		return 0, false
+	}
+	id, err := strconv.Atoi(strings.TrimSpace(c[idx+1:]))
+	if err != nil || id < 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+func normalizeLighterTimestampMs(raw int64, nowFn func() time.Time) int64 {
+	if raw > 0 {
+		if raw < 1_000_000_000_000 {
+			return raw * 1000
+		}
+		return raw
+	}
+	if nowFn != nil {
+		return nowFn().UTC().UnixMilli()
+	}
+	return time.Now().UTC().UnixMilli()
+}
+
+type lighterWSMarketStatsWire struct {
+	Symbol             string `json:"symbol"`
+	MarketID           int    `json:"market_id"`
+	IndexPrice         any    `json:"index_price"`
+	MarkPrice          any    `json:"mark_price"`
+	MidPrice           any    `json:"mid_price"`
+	LastTradePrice     any    `json:"last_trade_price"`
+	OpenInterest       any    `json:"open_interest"`
+	OpenInterestUSD    any    `json:"open_interest_usd"`
+	CurrentFundingRate any    `json:"current_funding_rate"`
+	FundingRate        any    `json:"funding_rate"`
+	DailyQuoteTokenVol any    `json:"daily_quote_token_volume"`
+	DailyPriceChange   any    `json:"daily_price_change"`
+}
+
+func (a *lighterWSAdapter) handleFrame(
+	raw []byte,
+	emitTrade func(string, TradeTick),
+	emitBook func(string, OrderBookSnapshot),
+	emitLiq func(LiquidationEvent),
+) {
+	var msg struct {
+		Type      string `json:"type"`
+		Channel   string `json:"channel"`
+		Timestamp int64  `json:"timestamp"`
+		OrderBook struct {
+			Offset        int64 `json:"offset"`
+			LastUpdatedAt int64 `json:"last_updated_at"`
+			Asks          []struct {
+				Price any `json:"price"`
+				Size  any `json:"size"`
+			} `json:"asks"`
+			Bids []struct {
+				Price any `json:"price"`
+				Size  any `json:"size"`
+			} `json:"bids"`
+		} `json:"order_book"`
+		Trades []struct {
+			TradeID      int64  `json:"trade_id"`
+			TradeIDStr   string `json:"trade_id_str"`
+			Type         string `json:"type"`
+			MarketID     int    `json:"market_id"`
+			MarketSymbol string `json:"market_symbol"`
+			Size         any    `json:"size"`
+			Price        any    `json:"price"`
+			IsMakerAsk   bool   `json:"is_maker_ask"`
+			Timestamp    int64  `json:"timestamp"`
+		} `json:"trades"`
+		LiquidationTrades []struct {
+			TradeID      int64  `json:"trade_id"`
+			TradeIDStr   string `json:"trade_id_str"`
+			Type         string `json:"type"`
+			MarketID     int    `json:"market_id"`
+			MarketSymbol string `json:"market_symbol"`
+			Size         any    `json:"size"`
+			Price        any    `json:"price"`
+			IsMakerAsk   bool   `json:"is_maker_ask"`
+			Timestamp    int64  `json:"timestamp"`
+		} `json:"liquidation_trades"`
+		MarketStats json.RawMessage `json:"market_stats"`
+	}
+	if json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+
+	switch msg.Type {
+	case "subscribed/order_book", "update/order_book":
+		marketID, okID := parseLighterChannelMarketID(msg.Channel)
+		if !okID {
+			return
+		}
+		a.mu.Lock()
+		canon, okSym := a.idToSym[marketID]
+		if !okSym || canon == "" {
+			a.mu.Unlock()
+			return
+		}
+		if a.books == nil {
+			a.books = make(map[string]*l2BookState)
+		}
+		state, exists := a.books[canon]
+		if !exists {
+			state = newL2BookState()
+			a.books[canon] = state
+		}
+		isSnap := msg.Type == "subscribed/order_book"
+		if isSnap {
+			state.resetSnapshot(msg.OrderBook.Offset)
+		} else if !state.initialized {
+			a.mu.Unlock()
+			return
+		}
+		bids := make([][2]float64, 0, len(msg.OrderBook.Bids))
+		for _, lv := range msg.OrderBook.Bids {
+			px, okP := parseFloatStrict(lv.Price)
+			sz, okS := parseFloatStrict(lv.Size)
+			if !okP || !okS || px <= 0 || sz < 0 {
+				continue
+			}
+			bids = append(bids, [2]float64{px, sz})
+		}
+		asks := make([][2]float64, 0, len(msg.OrderBook.Asks))
+		for _, lv := range msg.OrderBook.Asks {
+			px, okP := parseFloatStrict(lv.Price)
+			sz, okS := parseFloatStrict(lv.Size)
+			if !okP || !okS || px <= 0 || sz < 0 {
+				continue
+			}
+			asks = append(asks, [2]float64{px, sz})
+		}
+		state.applyPairs(bids, asks)
+		tsRaw := msg.OrderBook.LastUpdatedAt
+		if tsRaw <= 0 {
+			tsRaw = msg.Timestamp
+		}
+		tsMs := normalizeLighterTimestampMs(tsRaw, a.now)
+		snap := state.snapshot(VenueLighter, canon, tsMs, 25)
+		a.mu.Unlock()
+		emitBook(canon, snap)
+
+	case "update/trade":
+		// Emit live trade & liquidation ticks on incremental updates only (skip initial snapshot replay).
+		chID, hasChID := parseLighterChannelMarketID(msg.Channel)
+		resolveSym := func(tMarketID int, marketSym string) string {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if s, ok := a.idToSym[tMarketID]; ok && s != "" {
+				return s
+			}
+			if hasChID {
+				if s, ok := a.idToSym[chID]; ok && s != "" {
+					return s
+				}
+			}
+			return normalizeLighterSymbol(marketSym)
+		}
+		seenLiq := make(map[string]struct{})
+		for i, t := range msg.Trades {
+			px, okP := parseFloatStrict(t.Price)
+			sz, okS := parseFloatStrict(t.Size)
+			if !okP || !okS || px <= 0 || sz <= 0 {
+				continue
+			}
+			canon := resolveSym(t.MarketID, t.MarketSymbol)
+			if canon == "" {
+				continue
+			}
+			side := "sell"
+			if t.IsMakerAsk {
+				side = "buy"
+			}
+			tsMs := normalizeLighterTimestampMs(t.Timestamp, a.now)
+			tid := strings.TrimSpace(t.TradeIDStr)
+			if tid == "" && t.TradeID > 0 {
+				tid = strconv.FormatInt(t.TradeID, 10)
+			}
+			if tid == "" {
+				tid = fmt.Sprintf("lt-%d-%d", tsMs, i)
+			}
+			emitTrade(canon, TradeTick{
+				ID:    tid,
+				Time:  tsMs,
+				Price: px,
+				Size:  sz,
+				Side:  side,
+			})
+			if strings.EqualFold(t.Type, "liquidation") && emitLiq != nil {
+				seenLiq[tid] = struct{}{}
+				liqSide := "long"
+				if side == "buy" {
+					liqSide = "short"
+				}
+				emitLiq(LiquidationEvent{
+					Venue:       VenueLighter,
+					Symbol:      canon,
+					Base:        NormalizeBaseAsset(canon),
+					Time:        tsMs,
+					Side:        liqSide,
+					Price:       px,
+					Size:        sz,
+					NotionalUSD: px * sz,
+				})
+			}
+		}
+		if emitLiq != nil {
+			for i, t := range msg.LiquidationTrades {
+				px, okP := parseFloatStrict(t.Price)
+				sz, okS := parseFloatStrict(t.Size)
+				if !okP || !okS || px <= 0 || sz <= 0 {
+					continue
+				}
+				tsMs := normalizeLighterTimestampMs(t.Timestamp, a.now)
+				tid := strings.TrimSpace(t.TradeIDStr)
+				if tid == "" && t.TradeID > 0 {
+					tid = strconv.FormatInt(t.TradeID, 10)
+				}
+				if tid == "" {
+					tid = fmt.Sprintf("lt-liq-%d-%d", tsMs, i)
+				}
+				if _, dup := seenLiq[tid]; dup {
+					continue
+				}
+				canon := resolveSym(t.MarketID, t.MarketSymbol)
+				if canon == "" {
+					continue
+				}
+				liqSide := "long"
+				if t.IsMakerAsk {
+					liqSide = "short"
+				}
+				emitLiq(LiquidationEvent{
+					Venue:       VenueLighter,
+					Symbol:      canon,
+					Base:        NormalizeBaseAsset(canon),
+					Time:        tsMs,
+					Side:        liqSide,
+					Price:       px,
+					Size:        sz,
+					NotionalUSD: px * sz,
+				})
+			}
+		}
+
+	case "subscribed/market_stats", "update/market_stats":
+		if len(msg.MarketStats) == 0 {
+			return
+		}
+		var list []lighterWSMarketStatsWire
+		// market_stats/all delivers a map keyed by market_id; single-market channels deliver one object.
+		var single lighterWSMarketStatsWire
+		if json.Unmarshal(msg.MarketStats, &single) == nil && (single.Symbol != "" || single.MarkPrice != nil || single.LastTradePrice != nil) {
+			list = append(list, single)
+		} else {
+			var byID map[string]lighterWSMarketStatsWire
+			if json.Unmarshal(msg.MarketStats, &byID) == nil {
+				for _, item := range byID {
+					list = append(list, item)
+				}
+			}
+		}
+		if len(list) == 0 {
+			return
+		}
+		tsMs := normalizeLighterTimestampMs(msg.Timestamp, a.now)
+		mids := make(map[string]float64, len(list))
+		for _, item := range list {
+			markPx, _ := parseFloatStrict(item.MarkPrice)
+			indexPx, _ := parseFloatStrict(item.IndexPrice)
+			midPx, _ := parseFloatStrict(item.MidPrice)
+			lastPx, _ := parseFloatStrict(item.LastTradePrice)
+			vol24h, _ := parseFloatStrict(item.DailyQuoteTokenVol)
+			chg24h, _ := parseFloatStrict(item.DailyPriceChange)
+			oiUSD, _ := parseFloatStrict(item.OpenInterestUSD)
+			if oiUSD <= 0 {
+				if oiBase, okOI := parseFloatStrict(item.OpenInterest); okOI && oiBase > 0 {
+					ref := markPx
+					if ref <= 0 {
+						ref = lastPx
+					}
+					oiUSD = oiBase * ref
+				}
+			}
+			funding, okF := parseFloatStrict(item.CurrentFundingRate)
+			if !okF {
+				funding, _ = parseFloatStrict(item.FundingRate)
+			}
+
+			normSym := normalizeLighterSymbol(item.Symbol)
+			a.mu.Lock()
+			mappedSym := a.idToSym[item.MarketID]
+			a.mu.Unlock()
+
+			primarySym := normSym
+			if primarySym == "" {
+				primarySym = mappedSym
+			}
+			if primarySym == "" {
+				continue
+			}
+			stats := LighterMarketStats{
+				MarketID:        item.MarketID,
+				Symbol:          primarySym,
+				MarkPrice:       markPx,
+				IndexPrice:      indexPx,
+				MidPrice:        midPx,
+				LastTradePrice:  lastPx,
+				Change24hPct:    chg24h,
+				Volume24hUSD:    vol24h,
+				OpenInterestUSD: oiUSD,
+				FundingRate:     funding,
+				UpdatedAtSec:    tsMs / 1000,
+			}
+			if a.onMarketStats != nil {
+				a.onMarketStats(primarySym, stats)
+				if mappedSym != "" && mappedSym != primarySym {
+					a.onMarketStats(mappedSym, stats)
+				}
+			}
+			bestMid := midPx
+			if bestMid <= 0 {
+				bestMid = markPx
+			}
+			if bestMid <= 0 {
+				bestMid = lastPx
+			}
+			if bestMid <= 0 {
+				bestMid = indexPx
+			}
+			if bestMid > 0 {
+				mids[primarySym] = bestMid
+				if mappedSym != "" && mappedSym != primarySym {
+					mids[mappedSym] = bestMid
+				}
+			}
+		}
+		if len(mids) > 0 && a.onAllMids != nil {
+			a.onAllMids(mids)
+		}
 	}
 }

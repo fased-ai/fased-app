@@ -1067,6 +1067,7 @@ export function isActiveTradeVenue(venue: string): boolean {
 
 export const DOM_SUPPORTED_VENUES = new Set([
   "hyperliquid",
+  "lighter",
   "binance",
   "bybit",
   "okx",
@@ -1076,6 +1077,7 @@ export const DOM_SUPPORTED_VENUES = new Set([
 ]);
 export const TAPE_SUPPORTED_VENUES = new Set([
   "hyperliquid",
+  "lighter",
   "solana",
   "binance",
   "bybit",

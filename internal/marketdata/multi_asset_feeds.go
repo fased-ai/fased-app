@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,9 +16,120 @@ import (
 
 const (
 	lighterOrderBookDetailsURL = "https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails"
+	lighterOrderBookOrdersURL  = "https://mainnet.zklighter.elliot.ai/api/v1/orderBookOrders"
+	lighterRecentTradesURL     = "https://mainnet.zklighter.elliot.ai/api/v1/recentTrades"
 	lighterCandlesBaseURL      = "https://mainnet.zklighter.elliot.ai/api/v1/candles"
 	yahooChartBaseURL          = "https://query1.finance.yahoo.com/v8/finance/chart/"
 )
+
+// LighterMarketStats holds real-time funding, open interest, and price telemetry
+// streamed from Lighter market_stats/{market_id} or market_stats/all channels.
+type LighterMarketStats struct {
+	Symbol          string
+	MarketID        int
+	MarkPrice       float64
+	IndexPrice      float64
+	MidPrice        float64
+	LastTradePrice  float64
+	FundingRate     float64
+	OpenInterestUSD float64
+	Volume24hUSD    float64
+	Change24hPct    float64
+	UpdatedAtSec    int64
+}
+
+var lighterSymbolAliases = map[string]string{
+	// Precious metals & commodities
+	"XAUUSD":  "XAU",
+	"XAU/USD": "XAU",
+	"GOLD":    "XAU",
+	"XAGUSD":  "XAG",
+	"XAG/USD": "XAG",
+	"SILVER":  "XAG",
+	"XPTUSD":  "XPT",
+	"XPDUSD":  "XPD",
+	"XCUUSD":  "XCU",
+	"COPPER":  "XCU",
+	"USOIL":   "WTI",
+	"CRUDE":   "WTI",
+	"OIL":     "WTI",
+	"CL":      "WTI",
+	"UKOIL":   "BRENT",
+	"NATGAS":  "NGAS",
+	// Indices
+	"SPX500": "SPX",
+	"US500":  "SPX",
+	"SP500":  "SPX",
+	"NDQ":    "NDX",
+	"NAS100": "NDX",
+	"US100":  "NDX",
+	"USTEC":  "NDX",
+	"US30":   "DJI",
+	"DOW":    "DJI",
+	// Forex slash / dash variants
+	"EUR/USD": "EURUSD",
+	"EUR-USD": "EURUSD",
+	"GBP/USD": "GBPUSD",
+	"GBP-USD": "GBPUSD",
+	"USD/JPY": "USDJPY",
+	"USD-JPY": "USDJPY",
+	"AUD/USD": "AUDUSD",
+	"AUD-USD": "AUDUSD",
+	"USD/CHF": "USDCHF",
+	"USD-CHF": "USDCHF",
+	"USD/CAD": "USDCAD",
+	"USD-CAD": "USDCAD",
+	"NZD/USD": "NZDUSD",
+	"NZD-USD": "NZDUSD",
+	"EUR/GBP": "EURGBP",
+	"EUR-GBP": "EURGBP",
+	"EUR/JPY": "EURJPY",
+	"EUR-JPY": "EURJPY",
+	"GBP/JPY": "GBPJPY",
+	"GBP-JPY": "GBPJPY",
+	"USD/KRW": "USDKRW",
+	"USD-KRW": "USDKRW",
+	"USD/CNH": "USDCNH",
+	"USD-CNH": "USDCNH",
+}
+
+// normalizeLighterSymbol resolves common broker/chart symbol aliases (e.g. XAUUSD, GOLD,
+// EUR/USD, USOIL, SPX500, NDQ, BTC-USDC, BTCUSDT, BTC-PERP) to Lighter's canonical symbol.
+func normalizeLighterSymbol(raw string) string {
+	up := strings.ToUpper(strings.TrimSpace(raw))
+	if up == "" {
+		return ""
+	}
+	if colon := strings.IndexByte(up, ':'); colon > 0 && colon < len(up)-1 {
+		up = strings.TrimSpace(up[colon+1:])
+	}
+	if mapped, ok := lighterSymbolAliases[up]; ok {
+		return mapped
+	}
+	for _, suf := range []string{"-USDC", "/USDC", "-USDT", "/USDT", "-PERP", "/PERP", ".P"} {
+		if len(up) > len(suf) && strings.HasSuffix(up, suf) {
+			up = up[:len(up)-len(suf)]
+			break
+		}
+	}
+	if mapped, ok := lighterSymbolAliases[up]; ok {
+		return mapped
+	}
+	// Preserve 6-char FX pairs (EURUSD, GBPUSD, AUDUSD, NZDUSD) without stripping USD.
+	if _, isMajor := curatedLighterMajors[up]; isMajor {
+		return up
+	}
+	for _, suf := range []string{"USDT", "USDC", "-USD", "/USD"} {
+		if len(up) > len(suf)+1 && strings.HasSuffix(up, suf) {
+			cand := up[:len(up)-len(suf)]
+			if mapped, ok := lighterSymbolAliases[cand]; ok {
+				return mapped
+			}
+			return cand
+		}
+	}
+	return up
+}
 
 type curatedAssetMeta struct {
 	AssetClass string
@@ -184,10 +296,15 @@ type lighterOrderBookDetail struct {
 	MarketID              int     `json:"market_id"`
 	MarketType            string  `json:"market_type"`
 	Status                string  `json:"status"`
+	MarkPrice             string  `json:"mark_price"`
+	IndexPrice            string  `json:"index_price"`
 	LastTradePrice        float64 `json:"last_trade_price"`
 	DailyPriceChange      float64 `json:"daily_price_change"`
 	DailyQuoteTokenVolume float64 `json:"daily_quote_token_volume"`
 	OpenInterest          float64 `json:"open_interest"`
+	OpenInterestUSD       string  `json:"open_interest_usd"`
+	FundingRate           string  `json:"funding_rate"`
+	CurrentFundingRate    string  `json:"current_funding_rate"`
 	SizeDecimals          int     `json:"size_decimals"`
 	PriceDecimals         int     `json:"price_decimals"`
 	DefaultInitialMargin  int     `json:"default_initial_margin_fraction"`
@@ -216,6 +333,11 @@ func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[s
 			continue
 		}
 		px := row.LastTradePrice
+		if mp, ok := parseFloatStrict(row.MarkPrice); ok && mp > 0 {
+			if px <= 0 {
+				px = mp
+			}
+		}
 		chg := row.DailyPriceChange
 		prev := 0.0
 		if px > 0 && chg > -99.9 {
@@ -237,8 +359,16 @@ func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[s
 			lot = math.Pow10(-row.SizeDecimals)
 		}
 		oiUSD := 0.0
-		if row.OpenInterest > 0 && px > 0 {
+		if parsedOI, ok := parseFloatStrict(row.OpenInterestUSD); ok && parsedOI > 0 {
+			oiUSD = parsedOI
+		} else if row.OpenInterest > 0 && px > 0 {
 			oiUSD = row.OpenInterest * px
+		}
+		funding := 0.0
+		if fr, ok := parseFloatStrict(row.FundingRate); ok {
+			funding = fr
+		} else if fr, ok := parseFloatStrict(row.CurrentFundingRate); ok {
+			funding = fr
 		}
 		instruments = append(instruments, Instrument{
 			Venue:           VenueLighter,
@@ -255,6 +385,7 @@ func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[s
 			Change24hPct:    chg,
 			Volume24hUSD:    row.DailyQuoteTokenVolume,
 			OpenInterestUSD: oiUSD,
+			FundingRate:     funding,
 			SzDecimals:      row.SizeDecimals,
 			AssetIndex:      row.MarketID,
 			UpdatedAt:       nowSec,
@@ -410,9 +541,22 @@ func (c *upstreamClient) fetchLighterCatalog(ctx context.Context, nowSec int64) 
 }
 
 func (c *upstreamClient) resolveLighterMarketID(ctx context.Context, sym string) (int, error) {
-	up := strings.ToUpper(strings.TrimSpace(sym))
+	rawUp := strings.ToUpper(strings.TrimSpace(sym))
+	norm := normalizeLighterSymbol(sym)
+	lookup := func(idMap map[string]int) (int, bool) {
+		if id, ok := idMap[rawUp]; ok {
+			return id, true
+		}
+		if norm != "" && norm != rawUp {
+			if id, ok := idMap[norm]; ok {
+				return id, true
+			}
+		}
+		return 0, false
+	}
+
 	c.lighterMu.RLock()
-	id, ok := c.lighterIDs[up]
+	id, ok := lookup(c.lighterIDs)
 	fresh := !c.lighterAt.IsZero() && c.nowTime().Sub(c.lighterAt) < 10*time.Minute
 	c.lighterMu.RUnlock()
 	if ok && fresh {
@@ -425,10 +569,166 @@ func (c *upstreamClient) resolveLighterMarketID(ctx context.Context, sym string)
 		}
 		return 0, err
 	}
-	if found, exists := idMap[up]; exists {
+	if found, exists := lookup(idMap); exists {
 		return found, nil
 	}
 	return 0, fmt.Errorf("lighter market %q not found", sym)
+}
+
+// ParseLighterOrderBook aggregates Lighter /api/v1/orderBookOrders individual orders into
+// sorted top-of-book L2 depth levels.
+func ParseLighterOrderBook(raw []byte, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	var doc struct {
+		Code int `json:"code"`
+		Asks []struct {
+			Price               string `json:"price"`
+			RemainingBaseAmount string `json:"remaining_base_amount"`
+			Size                string `json:"size"`
+		} `json:"asks"`
+		Bids []struct {
+			Price               string `json:"price"`
+			RemainingBaseAmount string `json:"remaining_base_amount"`
+			Size                string `json:"size"`
+		} `json:"bids"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return OrderBookSnapshot{}, fmt.Errorf("decode lighter orderBookOrders: %w", err)
+	}
+	agg := func(rows []struct {
+		Price               string `json:"price"`
+		RemainingBaseAmount string `json:"remaining_base_amount"`
+		Size                string `json:"size"`
+	}, descending bool) []OrderBookLevel {
+		byPx := make(map[float64]float64, len(rows))
+		for _, r := range rows {
+			px, okP := parseFloatStrict(r.Price)
+			szStr := r.RemainingBaseAmount
+			if strings.TrimSpace(szStr) == "" {
+				szStr = r.Size
+			}
+			sz, okS := parseFloatStrict(szStr)
+			if !okP || !okS || px <= 0 || sz <= 0 {
+				continue
+			}
+			byPx[px] += sz
+		}
+		out := make([]OrderBookLevel, 0, len(byPx))
+		for px, sz := range byPx {
+			out = append(out, OrderBookLevel{Price: px, Size: sz})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if descending {
+				return out[i].Price > out[j].Price
+			}
+			return out[i].Price < out[j].Price
+		})
+		if len(out) > limit {
+			out = out[:limit]
+		}
+		var running float64
+		for i := range out {
+			running += out[i].Size
+			out[i].Total = running
+		}
+		return out
+	}
+	bids := agg(doc.Bids, true)
+	asks := agg(doc.Asks, false)
+	if len(bids) == 0 && len(asks) == 0 {
+		return OrderBookSnapshot{}, errors.New("lighter orderBookOrders returned empty book")
+	}
+	return buildOrderBookSnapshot(VenueLighter, symbol, nowMs, bids, asks, VenueLighter), nil
+}
+
+// ParseLighterTrades decodes Lighter /api/v1/recentTrades responses into ascending TradeTicks.
+func ParseLighterTrades(raw []byte) ([]TradeTick, error) {
+	var doc struct {
+		Code   int `json:"code"`
+		Trades []struct {
+			TradeID    int64  `json:"trade_id"`
+			TradeIDStr string `json:"trade_id_str"`
+			Price      string `json:"price"`
+			Size       string `json:"size"`
+			IsMakerAsk bool   `json:"is_maker_ask"`
+			Timestamp  int64  `json:"timestamp"`
+		} `json:"trades"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("decode lighter recentTrades: %w", err)
+	}
+	out := make([]TradeTick, 0, len(doc.Trades))
+	for _, r := range doc.Trades {
+		px, okP := parseFloatStrict(r.Price)
+		sz, okS := parseFloatStrict(r.Size)
+		if !okP || !okS || px <= 0 || sz <= 0 {
+			continue
+		}
+		side := "sell"
+		if r.IsMakerAsk {
+			side = "buy"
+		}
+		id := strings.TrimSpace(r.TradeIDStr)
+		if id == "" && r.TradeID > 0 {
+			id = strconv.FormatInt(r.TradeID, 10)
+		}
+		ts := r.Timestamp
+		if ts > 0 && ts < 1_000_000_000_000 {
+			ts *= 1000
+		}
+		out = append(out, TradeTick{
+			ID:    id,
+			Time:  ts,
+			Price: px,
+			Size:  sz,
+			Side:  side,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Time != out[j].Time {
+			return out[i].Time < out[j].Time
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (c *upstreamClient) fetchLighterOrderBook(ctx context.Context, symbol string, limit int, nowMs int64) (OrderBookSnapshot, error) {
+	marketID, err := c.resolveLighterMarketID(ctx, symbol)
+	if err != nil {
+		return OrderBookSnapshot{}, err
+	}
+	orderLimit := limit * 4
+	if orderLimit < 50 {
+		orderLimit = 50
+	}
+	if orderLimit > 250 {
+		orderLimit = 250
+	}
+	u := fmt.Sprintf("%s?market_id=%d&limit=%d", lighterOrderBookOrdersURL, marketID, orderLimit)
+	raw, err := c.get(ctx, u)
+	if err != nil {
+		return OrderBookSnapshot{}, err
+	}
+	return ParseLighterOrderBook(raw, normalizeLighterSymbol(symbol), limit, nowMs)
+}
+
+func (c *upstreamClient) fetchLighterTrades(ctx context.Context, symbol string, limit int) ([]TradeTick, error) {
+	marketID, err := c.resolveLighterMarketID(ctx, symbol)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	u := fmt.Sprintf("%s?market_id=%d&limit=%d", lighterRecentTradesURL, marketID, limit)
+	raw, err := c.get(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return ParseLighterTrades(raw)
 }
 
 func (c *upstreamClient) fetchLighterCandles(ctx context.Context, symbol, interval string, startSec, endSec int64, limit int) ([]Candle, error) {
@@ -441,6 +741,10 @@ func (c *upstreamClient) fetchLighterCandles(ctx context.Context, symbol, interv
 	if stepSec <= 0 {
 		stepSec = 3600
 	}
+	wantStep, _ := IntervalSeconds(interval)
+	if wantStep <= 0 {
+		wantStep = stepSec
+	}
 	if endSec <= 0 {
 		endSec = c.nowTime().UTC().Unix()
 	}
@@ -450,20 +754,74 @@ func (c *upstreamClient) fetchLighterCandles(ctx context.Context, symbol, interv
 	if limit > 500 {
 		limit = 500
 	}
+	ratio := int(wantStep / stepSec)
+	if ratio < 1 {
+		ratio = 1
+	}
 	if startSec <= 0 || startSec >= endSec {
-		startSec = endSec - int64(limit)*stepSec
+		startSec = endSec - int64(limit)*wantStep
 	}
-	u := fmt.Sprintf("%s?market_id=%d&resolution=%s&start_timestamp=%d&end_timestamp=%d&count_back=%d",
-		lighterCandlesBaseURL, marketID, url.QueryEscape(res), startSec*1000, endSec*1000, limit)
-	raw, err := c.get(ctx, u)
+	// Lighter caps each /api/v1/candles call at 500 raw bars; paginate backward when resampling
+	// requires > 500 base bars (e.g., 3m/10m/30m/2h/8h/12h/1w).
+	const lighterPageCap = 500
+	const maxPages = 4
+	needRaw := limit * ratio
+	if ratio > 1 {
+		needRaw += ratio
+	}
+	if needRaw > lighterPageCap*maxPages {
+		needRaw = lighterPageCap * maxPages
+	}
+
+	collected := make([]Candle, 0, minInt(needRaw, lighterPageCap))
+	cursorEnd := endSec
+	for page := 0; page < maxPages; page++ {
+		rem := needRaw - len(collected)
+		if rem <= 0 {
+			break
+		}
+		pageCount := rem
+		if pageCount > lighterPageCap {
+			pageCount = lighterPageCap
+		}
+		pageStart := startSec
+		if minStart := cursorEnd - int64(pageCount)*stepSec; minStart > pageStart {
+			pageStart = minStart
+		}
+		if pageStart >= cursorEnd {
+			pageStart = cursorEnd - int64(pageCount)*stepSec
+		}
+		u := fmt.Sprintf("%s?market_id=%d&resolution=%s&start_timestamp=%d&end_timestamp=%d&count_back=%d",
+			lighterCandlesBaseURL, marketID, url.QueryEscape(res), pageStart*1000, cursorEnd*1000, pageCount)
+		raw, gErr := c.get(ctx, u)
+		if gErr != nil {
+			if page == 0 {
+				return nil, gErr
+			}
+			break
+		}
+		batch, pErr := ParseLighterCandles(raw)
+		if pErr != nil {
+			if page == 0 {
+				return nil, pErr
+			}
+			break
+		}
+		if len(batch) == 0 {
+			break
+		}
+		collected = append(batch, collected...)
+		earliest := batch[0].Time
+		if len(batch) < lighterPageCap || earliest <= startSec || earliest >= cursorEnd {
+			break
+		}
+		cursorEnd = earliest - stepSec
+	}
+
+	bars, err := sanitizeCandles(collected)
 	if err != nil {
 		return nil, err
 	}
-	bars, err := ParseLighterCandles(raw)
-	if err != nil {
-		return nil, err
-	}
-	wantStep, _ := IntervalSeconds(interval)
 	if wantStep > stepSec && len(bars) > 0 {
 		bars = resampleCandles(bars, wantStep)
 	}
@@ -544,13 +902,52 @@ func fixtureYahooInstruments(nowSec int64) []Instrument {
 	return out
 }
 
+func (s *Service) applyLighterLiveStatsOverlay(items []Instrument) []Instrument {
+	if s == nil || len(items) == 0 {
+		return items
+	}
+	s.lighterStatsMu.RLock()
+	if len(s.lighterLiveStats) == 0 {
+		s.lighterStatsMu.RUnlock()
+		return items
+	}
+	out := make([]Instrument, len(items))
+	copy(out, items)
+	for i := range out {
+		if st, ok := s.lighterLiveStats[out[i].Symbol]; ok {
+			if st.MarkPrice > 0 {
+				out[i].MarkPrice = st.MarkPrice
+			} else if st.LastTradePrice > 0 {
+				out[i].MarkPrice = st.LastTradePrice
+			}
+			if st.FundingRate != 0 {
+				out[i].FundingRate = st.FundingRate
+			}
+			if st.OpenInterestUSD > 0 {
+				out[i].OpenInterestUSD = st.OpenInterestUSD
+			}
+			if st.Volume24hUSD > 0 {
+				out[i].Volume24hUSD = st.Volume24hUSD
+			}
+			if st.Change24hPct != 0 {
+				out[i].Change24hPct = st.Change24hPct
+			}
+			if st.UpdatedAtSec > out[i].UpdatedAt {
+				out[i].UpdatedAt = st.UpdatedAtSec
+			}
+		}
+	}
+	s.lighterStatsMu.RUnlock()
+	return out
+}
+
 func (s *Service) listLighterInstruments(ctx context.Context) ([]Instrument, error) {
 	nowSec := s.now().UTC().Unix()
 	if s.fixtureMode {
 		return fixtureLighterInstruments(nowSec), nil
 	}
 	if cached, ok := s.lighterCatalogCache.get("lighter"); ok && len(cached) > 0 {
-		return cached, nil
+		return s.applyLighterLiveStatsOverlay(cached), nil
 	}
 	val, err := s.flight.Do("catalog:lighter", func() (any, error) {
 		if cached, ok := s.lighterCatalogCache.get("lighter"); ok && len(cached) > 0 {
@@ -563,12 +960,23 @@ func (s *Service) listLighterInstruments(ctx context.Context) ([]Instrument, err
 			return nil, err
 		}
 		s.lighterCatalogCache.set("lighter", items, 60*time.Second)
+		s.lighterStatsMu.Lock()
+		s.lighterLastGood = append([]Instrument(nil), items...)
+		s.lighterStatsMu.Unlock()
 		return items, nil
 	})
 	if err != nil {
-		return fixtureLighterInstruments(nowSec), nil
+		// Never fabricate fake fixture prices on upstream errors in live mode;
+		// serve real last-known live catalog if previously fetched, else return the honest error.
+		s.lighterStatsMu.RLock()
+		lastGood := append([]Instrument(nil), s.lighterLastGood...)
+		s.lighterStatsMu.RUnlock()
+		if len(lastGood) > 0 {
+			return s.applyLighterLiveStatsOverlay(lastGood), nil
+		}
+		return nil, err
 	}
-	return val.([]Instrument), nil
+	return s.applyLighterLiveStatsOverlay(val.([]Instrument)), nil
 }
 
 func (s *Service) listYahooInstruments(ctx context.Context) ([]Instrument, error) {
@@ -635,10 +1043,19 @@ func (s *Service) listYahooInstruments(ctx context.Context) ([]Instrument, error
 			return nil, errors.New("yahoo benchmark quotes unavailable")
 		}
 		s.yahooCatalogCache.set("yahoo", out, 60*time.Second)
+		s.lighterStatsMu.Lock()
+		s.yahooLastGood = append([]Instrument(nil), out...)
+		s.lighterStatsMu.Unlock()
 		return out, nil
 	})
 	if err != nil {
-		return fixtureYahooInstruments(nowSec), nil
+		s.lighterStatsMu.RLock()
+		lastGood := append([]Instrument(nil), s.yahooLastGood...)
+		s.lighterStatsMu.RUnlock()
+		if len(lastGood) > 0 {
+			return lastGood, nil
+		}
+		return nil, err
 	}
 	return val.([]Instrument), nil
 }
