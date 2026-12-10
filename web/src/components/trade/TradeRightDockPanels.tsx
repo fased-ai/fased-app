@@ -1,12 +1,10 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useCore } from "../../core";
 import { useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
 import {
   Activity,
   Bell,
-  ChevronDown,
-  ChevronRight,
   Database,
   Eye,
   EyeOff,
@@ -31,7 +29,6 @@ import {
   formatHyperliquidFunding8h,
   formatMarketPrice,
   isReferenceOnlyVenue,
-  matchInstrumentSymbol,
   saveDrawing,
   venueDisplayName,
   type ChartDrawing,
@@ -86,49 +83,10 @@ import {
 } from "../../quantlab-desk";
 import { isIndicatorScript } from "../../hub-library";
 import { WatchlistPanel } from "./WatchlistPanel";
-import { TRADFI_INDICES_PRESETS } from "./pr5c2-helpers";
 
 const MarketIntelPanel = lazy(() =>
   import("./MarketIntelPanel").then((m) => ({ default: m.MarketIntelPanel })),
 );
-
-const RightDockIndexPriceCell = memo(function RightDockIndexPriceCell({
-  venue,
-  symbol,
-  coinId,
-  fallbackPrice,
-  fallbackChangePct,
-  hlNetwork,
-}: {
-  venue: string;
-  symbol: string;
-  coinId?: string;
-  fallbackPrice?: number;
-  fallbackChangePct?: number;
-  hlNetwork: "mainnet" | "testnet";
-}) {
-  const quote = useLivePrice(venue, symbol, {
-    coinId,
-    network:
-      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
-  });
-  const price = quote?.price ?? fallbackPrice ?? 0;
-  const chg = quote?.change24hPct ?? fallbackChangePct;
-  if (!(price > 0)) {
-    return <span className="subtle">{symbol}</span>;
-  }
-  return (
-    <>
-      <span>{formatMarketPrice(price)}</span>
-      {typeof chg === "number" && Number.isFinite(chg) && (
-        <span className={chg >= 0 ? "wt-pos" : "wt-neg"}>
-          {chg >= 0 ? "+" : ""}
-          {chg.toFixed(2)}%
-        </span>
-      )}
-    </>
-  );
-});
 
 export function RightDockWatchlistPanel({
   activeTile,
@@ -150,8 +108,6 @@ export function RightDockWatchlistPanel({
   onSwitchToTrade: () => void;
 }) {
   const { t } = useUI();
-  const [cryptoOpen, setCryptoOpen] = useState(true);
-  const [indicesOpen, setIndicesOpen] = useState(true);
 
   const venue = activeTile?.venue ?? "hyperliquid";
   const symbol = activeTile?.symbol ?? "BTC";
@@ -169,6 +125,14 @@ export function RightDockWatchlistPanel({
   const changePct =
     activeLiveQuote?.change24hPct ??
     (isSol ? activeSolanaMeta?.change24hPct : activeInstrument?.change24hPct);
+  const prevDay =
+    activeLiveQuote?.prevDayPrice ?? activeInstrument?.prevDayPrice;
+  const absDelta =
+    displayPrice && displayPrice > 0 && prevDay && prevDay > 0
+      ? displayPrice - prevDay
+      : null;
+  const volUsd =
+    activeLiveQuote?.volume24hUsd ?? activeInstrument?.volume24hUsd;
   const displayTitle = isHl
     ? formatHyperliquidDisplayPair(activeInstrument || symbol)
     : isSol
@@ -176,103 +140,18 @@ export function RightDockWatchlistPanel({
       : activeTile?.label || symbol;
 
   return (
-    <div className="trd-rpanel-scroll" data-testid="right-panel-watchlist">
-      <div className="trd-wl-section">
-        <button
-          type="button"
-          className="trd-wl-sec-head"
-          aria-expanded={cryptoOpen}
-          onClick={() => setCryptoOpen((v) => !v)}
-        >
-          {cryptoOpen ? (
-            <ChevronDown size={13} aria-hidden="true" />
-          ) : (
-            <ChevronRight size={13} aria-hidden="true" />
-          )}
-          <span>{t("Crypto")}</span>
-        </button>
-        {cryptoOpen && (
-          <WatchlistPanel
-            activeVenue={venue}
-            activeSymbol={symbol}
-            enabledVenues={enabledExchanges}
-            hlNetwork={hlNetwork}
-            hlInstruments={hlInstruments}
-            onSelectItem={onSelectItem}
-          />
-        )}
-      </div>
-
-      <div className="trd-wl-section">
-        <button
-          type="button"
-          className="trd-wl-sec-head"
-          aria-expanded={indicesOpen}
-          onClick={() => setIndicesOpen((v) => !v)}
-        >
-          {indicesOpen ? (
-            <ChevronDown size={13} aria-hidden="true" />
-          ) : (
-            <ChevronRight size={13} aria-hidden="true" />
-          )}
-          <span>{t("Indices & Macro")}</span>
-        </button>
-        {indicesOpen && (
-          <div
-            className="wt-hairline-table trd-wl-indices-list"
-            data-testid="watchlist-indices-list"
-          >
-            {TRADFI_INDICES_PRESETS.map((preset) => {
-              const liveInst =
-                preset.venue === "hyperliquid"
-                  ? ((hlInstruments ?? []).find((it) =>
-                      matchInstrumentSymbol(
-                        "hyperliquid",
-                        preset.symbol,
-                        it.symbol,
-                        undefined,
-                        it.coinId,
-                      ),
-                    ) ?? null)
-                  : null;
-              const isSelected =
-                normVenue === preset.venue &&
-                symbol.toLowerCase() === preset.symbol.toLowerCase();
-              return (
-                <button
-                  key={`${preset.venue}:${preset.symbol}`}
-                  type="button"
-                  className={`wt-hairline-row trd-wl-index-row ${isSelected ? "is-selected" : ""}`}
-                  data-testid={`watchlist-index-${preset.symbol}`}
-                  onClick={() =>
-                    onSelectItem({
-                      venue: preset.venue,
-                      symbol: preset.symbol,
-                      label: preset.label,
-                      interval: preset.venue === "fred" ? "1d" : "1h",
-                    })
-                  }
-                >
-                  <span className="trd-wl-index-left">
-                    <strong>{preset.label}</strong>
-                    <span className="trade-source-pill">{preset.tag}</span>
-                  </span>
-                  <span className="mono trd-wl-index-right">
-                    <RightDockIndexPriceCell
-                      venue={preset.venue}
-                      symbol={preset.symbol}
-                      coinId={liveInst?.coinId}
-                      fallbackPrice={liveInst?.markPrice}
-                      fallbackChangePct={liveInst?.change24hPct}
-                      hlNetwork={hlNetwork}
-                    />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+    <div
+      className="trd-rpanel-scroll trd-rpanel-watchlist"
+      data-testid="right-panel-watchlist"
+    >
+      <WatchlistPanel
+        activeVenue={venue}
+        activeSymbol={symbol}
+        enabledVenues={enabledExchanges}
+        hlNetwork={hlNetwork}
+        hlInstruments={hlInstruments}
+        onSelectItem={onSelectItem}
+      />
 
       <div className="trd-wl-detail-card" data-testid="watchlist-symbol-detail">
         <div className="trd-wl-detail-top">
@@ -293,17 +172,28 @@ export function RightDockWatchlistPanel({
           </button>
         </div>
         <div className="trd-wl-detail-metrics mono">
-          <span>
+          <strong className="trd-wl-detail-price">
             {displayPrice
               ? `${isSol ? "$" : ""}${formatMarketPrice(displayPrice)}`
               : "—"}
-          </span>
+          </strong>
+          {absDelta !== null && (
+            <span className={absDelta >= 0 ? "wt-pos" : "wt-neg"}>
+              {absDelta >= 0 ? "+" : "-"}
+              {formatMarketPrice(Math.abs(absDelta))}
+            </span>
+          )}
           {typeof changePct === "number" && Number.isFinite(changePct) && (
             <span className={changePct >= 0 ? "wt-pos" : "wt-neg"}>
               {changePct >= 0 ? "+" : ""}
               {changePct.toFixed(2)}%
             </span>
           )}
+          {volUsd && volUsd > 0 ? (
+            <span className="subtle">
+              {t("Vol")} ${formatCompactVolume(volUsd)}
+            </span>
+          ) : null}
           {isHl && activeInstrument && !activeInstrument.isSpot && (
             <span className="subtle">
               {t("8h")}: {formatHyperliquidFunding8h(activeInstrument)}

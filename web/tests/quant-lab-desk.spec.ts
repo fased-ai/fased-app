@@ -190,7 +190,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-trade").click();
   }
-  await page.locator('.trd-composer-foot button[type="submit"]').click();
+  await page.getByTestId("trade-submit-buy-btn").click();
 
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-positions").click();

@@ -126,14 +126,29 @@ func TestWave3WatchlistsDrawingsBusAndParamHelpers(t *testing.T) {
 		t.Fatalf("ListWatchlists after seed mismatch: %+v err=%v", wls, err)
 	}
 	savedWL, err := svc.SaveWatchlist(ctx, Watchlist{
-		ID:   "swing",
-		Name: "Swing Desk",
+		ID:       "swing",
+		Name:     "Swing Desk",
+		Sections: []string{"Crypto", "Stocks"},
 		Items: []WatchlistItem{
-			{Venue: VenueHyperliquid, Symbol: "SOL", Interval: "15m", Style: StyleStandard},
+			{Venue: VenueHyperliquid, Symbol: "SOL", Interval: "15m", Style: StyleStandard, Section: "Crypto"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:NVDA", Label: "NVDA", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
 		},
 	})
-	if err != nil || savedWL.ID != "swing" {
+	if err != nil || savedWL.ID != "swing" || len(savedWL.Sections) != 2 || savedWL.Items[1].Section != "Stocks" {
 		t.Fatalf("SaveWatchlist failed: %+v err=%v", savedWL, err)
+	}
+	reloadedWLs, err := svc.ListWatchlists(ctx)
+	if err != nil {
+		t.Fatalf("ListWatchlists reload: %v", err)
+	}
+	var gotSwing Watchlist
+	for _, wl := range reloadedWLs {
+		if wl.ID == "swing" {
+			gotSwing = wl
+		}
+	}
+	if len(gotSwing.Sections) != 2 || gotSwing.Sections[1] != "Stocks" || len(gotSwing.Items) != 2 || gotSwing.Items[1].Section != "Stocks" {
+		t.Fatalf("reloaded categorized watchlist mismatch: %+v", gotSwing)
 	}
 	if deleted, err := svc.DeleteWatchlist(ctx, "swing"); err != nil || !deleted {
 		t.Fatalf("DeleteWatchlist = (%v, %v), want (true, nil)", deleted, err)

@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   CHART_INTERVALS,
   computeFibLevels,
+  DEFAULT_WATCHLIST_ITEMS,
+  DEFAULT_WATCHLIST_SECTIONS,
   defaultTradeWorkspaceConfig,
   DOM_SUPPORTED_VENUES,
   ensureTilesForLayout,
   formatCompactVolume,
   formatMarketPrice,
+  inferWatchlistSection,
   isActiveTradeVenue,
   layoutTileCount,
   parseTradeWorkspaceConfig,
@@ -160,5 +163,26 @@ describe("market-data workspace config and helpers", () => {
     expect(roundTrip.tiles[1].provider).toBe("birdeye");
     expect(roundTrip.tiles[1].showSwapMarkers).toBe(false);
     expect(roundTrip.tiles[1].interval).toBe("1w");
+  });
+
+  it("categorizes default and custom watchlist items cleanly across asset classes", () => {
+    expect(DEFAULT_WATCHLIST_SECTIONS).toEqual([
+      "Crypto",
+      "Indices",
+      "Stocks",
+      "Commodities",
+      "Forex",
+    ]);
+    expect(DEFAULT_WATCHLIST_ITEMS.length).toBeGreaterThanOrEqual(15);
+    expect(inferWatchlistSection("hyperliquid", "BTC")).toBe("Crypto");
+    expect(inferWatchlistSection("hyperliquid", "xyz:SP500")).toBe("Indices");
+    expect(inferWatchlistSection("hyperliquid", "xyz:XYZ100")).toBe("Indices");
+    expect(inferWatchlistSection("hyperliquid", "xyz:NVDA")).toBe("Stocks");
+    expect(inferWatchlistSection("hyperliquid", "xyz:GOLD")).toBe(
+      "Commodities",
+    );
+    expect(inferWatchlistSection("hyperliquid", "xyz:CL")).toBe("Commodities");
+    expect(inferWatchlistSection("hyperliquid", "xyz:EUR")).toBe("Forex");
+    expect(inferWatchlistSection("hyperliquid", "BTC", "Swing")).toBe("Swing");
   });
 });

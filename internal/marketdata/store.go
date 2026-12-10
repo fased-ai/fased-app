@@ -235,6 +235,7 @@ CREATE TABLE IF NOT EXISTS custom_feeds (
 	for _, stmt := range []string{
 		`ALTER TABLE chart_drawings ADD COLUMN p3_time INTEGER;`,
 		`ALTER TABLE chart_drawings ADD COLUMN p3_price REAL;`,
+		`ALTER TABLE watchlists ADD COLUMN sections_json TEXT NOT NULL DEFAULT '[]';`,
 	} {
 		if _, mErr := s.metaDB.Exec(stmt); mErr != nil && !strings.Contains(strings.ToLower(mErr.Error()), "duplicate column") {
 			return mErr
@@ -673,7 +674,7 @@ func (s *Store) ListWatchlists(ctx context.Context) ([]Watchlist, error) {
 		return nil, errors.New("marketdata store closed")
 	}
 	rows, err := s.metaReaderLocked().QueryContext(ctx, `
-SELECT id, name, items_json, created_at, updated_at
+SELECT id, name, items_json, COALESCE(sections_json, '[]'), created_at, updated_at
 FROM watchlists
 ORDER BY updated_at DESC, id ASC
 `)
@@ -685,12 +686,15 @@ ORDER BY updated_at DESC, id ASC
 	out := []Watchlist{}
 	for rows.Next() {
 		var w Watchlist
-		var rawItems string
-		if err := rows.Scan(&w.ID, &w.Name, &rawItems, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		var rawItems, rawSections string
+		if err := rows.Scan(&w.ID, &w.Name, &rawItems, &rawSections, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(rawItems), &w.Items); err != nil {
 			w.Items = []WatchlistItem{}
+		}
+		if strings.TrimSpace(rawSections) != "" && rawSections != "[]" {
+			_ = json.Unmarshal([]byte(rawSections), &w.Sections)
 		}
 		out = append(out, w)
 	}
@@ -712,19 +716,28 @@ func (s *Store) SaveWatchlist(ctx context.Context, w Watchlist) (Watchlist, erro
 	if err != nil {
 		return Watchlist{}, err
 	}
+	sectionsList := clean.Sections
+	if sectionsList == nil {
+		sectionsList = []string{}
+	}
+	sectionsBytes, err := json.Marshal(sectionsList)
+	if err != nil {
+		return Watchlist{}, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.metaDB == nil {
 		return Watchlist{}, errors.New("marketdata store closed")
 	}
 	_, err = s.metaDB.ExecContext(ctx, `
-INSERT INTO watchlists (id, name, items_json, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO watchlists (id, name, items_json, sections_json, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name=excluded.name,
 	items_json=excluded.items_json,
+	sections_json=excluded.sections_json,
 	updated_at=excluded.updated_at
-`, clean.ID, clean.Name, string(itemsBytes), clean.CreatedAt, clean.UpdatedAt)
+`, clean.ID, clean.Name, string(itemsBytes), string(sectionsBytes), clean.CreatedAt, clean.UpdatedAt)
 	if err != nil {
 		return Watchlist{}, err
 	}

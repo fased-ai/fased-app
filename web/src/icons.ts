@@ -36,6 +36,7 @@ export {
   ExternalLink,
   Eye,
   EyeOff,
+  FolderPlus,
   Globe2,
   Grid2x2,
   GripHorizontal,

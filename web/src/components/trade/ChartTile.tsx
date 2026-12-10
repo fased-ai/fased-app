@@ -475,6 +475,7 @@ export function ChartTile({
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [editingIndId, setEditingIndId] = useState<string | null>(null);
   const [indicatorsHidden, setIndicatorsHidden] = useState(false);
+  const [indLegendCollapsed, setIndLegendCollapsed] = useState(false);
   const [showTechnicals, setShowTechnicals] = useState(false);
   const [drawingStage, setDrawingStage] = useState<0 | 1 | 2>(0);
   const [isHoveringChart, setIsHoveringChart] = useState(false);
@@ -4502,100 +4503,128 @@ export function ChartTile({
             )}
           {!isFootprint && !showTechnicals && activeIndicators.length > 0 && (
             <div
-              className={`trd-ind-legend ${indicatorsHidden ? "is-all-hidden" : ""}`}
+              className={`trd-ind-legend ${indicatorsHidden ? "is-all-hidden" : ""} ${indLegendCollapsed ? "is-collapsed" : ""}`}
               data-testid={`chart-indicator-legend-${tile.id}`}
             >
-              {activeIndicators.map((ind) => {
-                const sc = labScripts.find((s) => s.id === ind.scriptId);
-                const ev = evalByScript[ind.scriptId];
-                const lastPlotVal = (() => {
-                  const vals = ev?.plots?.[0]?.values;
-                  if (!vals) return null;
-                  for (let i = vals.length - 1; i >= 0; i--) {
-                    if (
-                      typeof vals[i] === "number" &&
-                      Number.isFinite(vals[i]!)
-                    ) {
-                      return vals[i]!;
+              <button
+                type="button"
+                className="trd-ind-collapse-btn mono"
+                data-testid={`chart-ind-legend-toggle-${tile.id}`}
+                aria-expanded={!indLegendCollapsed}
+                aria-label={
+                  indLegendCollapsed
+                    ? t("Expand indicators")
+                    : t("Collapse indicators")
+                }
+                title={
+                  indLegendCollapsed
+                    ? t("Expand indicators")
+                    : t("Collapse indicators")
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIndLegendCollapsed((v) => !v);
+                }}
+              >
+                {indLegendCollapsed ? (
+                  <ChevronRight size={11} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={11} aria-hidden="true" />
+                )}
+                <span>{activeIndicators.length}</span>
+              </button>
+              {!indLegendCollapsed &&
+                activeIndicators.map((ind) => {
+                  const sc = labScripts.find((s) => s.id === ind.scriptId);
+                  const ev = evalByScript[ind.scriptId];
+                  const lastPlotVal = (() => {
+                    const vals = ev?.plots?.[0]?.values;
+                    if (!vals) return null;
+                    for (let i = vals.length - 1; i >= 0; i--) {
+                      if (
+                        typeof vals[i] === "number" &&
+                        Number.isFinite(vals[i]!)
+                      ) {
+                        return vals[i]!;
+                      }
                     }
-                  }
-                  return null;
-                })();
-                return (
-                  <div
-                    key={ind.scriptId}
-                    className={`trd-ind-row ${!ind.visible ? "is-hidden" : ""}`}
-                  >
-                    <span className="trd-ind-name">
-                      {sc?.name || ind.scriptId}
-                    </span>
-                    {lastPlotVal !== null && (
-                      <span className="trd-ind-val mono">
-                        {formatMarketPrice(lastPlotVal)}
+                    return null;
+                  })();
+                  return (
+                    <div
+                      key={ind.scriptId}
+                      className={`trd-ind-row ${!ind.visible ? "is-hidden" : ""}`}
+                    >
+                      <span className="trd-ind-name">
+                        {sc?.name || ind.scriptId}
                       </span>
-                    )}
-                    <div className="trd-ind-actions">
-                      <button
-                        type="button"
-                        className="trd-ind-btn"
-                        data-testid={`ind-toggle-${ind.scriptId}`}
-                        aria-label={
-                          ind.visible
-                            ? t("Hide indicator")
-                            : t("Show indicator")
-                        }
-                        aria-pressed={!ind.visible}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setTileIndicators(
-                            activeIndicators.map((item) =>
-                              item.scriptId === ind.scriptId
-                                ? { ...item, visible: !item.visible }
-                                : item,
-                            ),
-                          );
-                        }}
-                      >
-                        {ind.visible ? (
-                          <Eye size={12} aria-hidden="true" />
-                        ) : (
-                          <EyeOff size={12} aria-hidden="true" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className={`trd-ind-btn ${editingIndId === ind.scriptId ? "is-selected" : ""}`}
-                        data-testid={`ind-edit-${ind.scriptId}`}
-                        aria-label={t("Settings")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingIndId((prev) =>
-                            prev === ind.scriptId ? null : ind.scriptId,
-                          );
-                        }}
-                      >
-                        <Settings size={12} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="trd-ind-btn"
-                        data-testid={`ind-remove-${ind.scriptId}`}
-                        aria-label={t("Remove indicator")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setTileIndicators(
-                            activeIndicators.filter(
-                              (item) => item.scriptId !== ind.scriptId,
-                            ),
-                          );
-                        }}
-                      >
-                        <X size={12} aria-hidden="true" />
-                      </button>
+                      {lastPlotVal !== null && (
+                        <span className="trd-ind-val mono">
+                          {formatMarketPrice(lastPlotVal)}
+                        </span>
+                      )}
+                      <div className="trd-ind-actions">
+                        <button
+                          type="button"
+                          className="trd-ind-btn"
+                          data-testid={`ind-toggle-${ind.scriptId}`}
+                          aria-label={
+                            ind.visible
+                              ? t("Hide indicator")
+                              : t("Show indicator")
+                          }
+                          aria-pressed={!ind.visible}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTileIndicators(
+                              activeIndicators.map((item) =>
+                                item.scriptId === ind.scriptId
+                                  ? { ...item, visible: !item.visible }
+                                  : item,
+                              ),
+                            );
+                          }}
+                        >
+                          {ind.visible ? (
+                            <Eye size={12} aria-hidden="true" />
+                          ) : (
+                            <EyeOff size={12} aria-hidden="true" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className={`trd-ind-btn ${editingIndId === ind.scriptId ? "is-selected" : ""}`}
+                          data-testid={`ind-edit-${ind.scriptId}`}
+                          aria-label={t("Settings")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingIndId((prev) =>
+                              prev === ind.scriptId ? null : ind.scriptId,
+                            );
+                          }}
+                        >
+                          <Settings size={12} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="trd-ind-btn"
+                          data-testid={`ind-remove-${ind.scriptId}`}
+                          aria-label={t("Remove indicator")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTileIndicators(
+                              activeIndicators.filter(
+                                (item) => item.scriptId !== ind.scriptId,
+                              ),
+                            );
+                          }}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
               {editingIndId &&
                 (() => {
                   const indEntry = activeIndicators.find(
