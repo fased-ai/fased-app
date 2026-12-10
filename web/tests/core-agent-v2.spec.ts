@@ -256,10 +256,7 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
     providers.getByRole("region", { name: "Models", exact: true }),
   ).toContainText("Gemini 3.8 Flash", { timeout: 12000 });
 
-  await page
-    .getByRole("dialog", { name: /Settings/ })
-    .getByRole("button", { name: "Close dialog" })
-    .click();
+  await page.goto(url + "/#chat");
 
   const composerForm = page.locator("form.cht-composer");
   const replyModel = composerForm.getByLabel("Reply model", { exact: true });
