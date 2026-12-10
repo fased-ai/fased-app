@@ -1357,6 +1357,65 @@ export function VisualFlowCanvas({
                 </>
               )}
 
+            {selectedNode.kind === "action" &&
+              selectedNode.subtype === "polymarket_order" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Market ID")}</span>
+                    <input
+                      type="text"
+                      placeholder="poly_fed_cut"
+                      value={String(selectedNode.config?.marketId ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("marketId", e.target.value)
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Outcome")}</span>
+                    <select
+                      value={String(selectedNode.config?.outcome ?? "YES")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("outcome", e.target.value)
+                      }
+                    >
+                      <option value="YES">YES</option>
+                      <option value="NO">NO</option>
+                    </select>
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Notional USD")}</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={Number(selectedNode.config?.notionalUsd ?? 50)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "notionalUsd",
+                          Number(e.target.value) || 50,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Max spread %")}</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="25"
+                      value={Number(selectedNode.config?.maxSpreadPct ?? 8)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "maxSpreadPct",
+                          Number(e.target.value) || 8,
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
             {selectedNode.kind === "ai_governor" &&
               selectedNode.subtype !== "news_thesis" && (
                 <>

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/predictions"
 	"github.com/fased-ai/fased-app/internal/tasks"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/worldintel"
@@ -333,12 +334,31 @@ func (s *Store) evalNewsDataNode(ctx context.Context, node tasks.WorkflowNode, c
 		graphContext["predictionLiquidity"] = picked.Liquidity
 		graphContext["predictionVolume24h"] = picked.Volume24h
 		graphContext["predictionEndDate"] = picked.EndDate
+		graphContext["predictionSlug"] = picked.Slug
 		spreadPct := 0.0
 		for _, arb := range list.Arbitrage {
 			if arb.PolymarketID == picked.ID || arb.KalshiID == picked.ID {
 				spreadPct = arb.SpreadPct
 				graphContext["predictionSpreadPct"] = arb.SpreadPct
 				break
+			}
+		}
+		// Hydrate verbatim Polymarket resolution rules + skeptic audit whenever Polymarket is selected.
+		if strings.EqualFold(picked.Venue, worldintel.VenuePolymarket) {
+			if prt, pErr := s.predictionsService(); pErr == nil && prt != nil {
+				if book, bErr := prt.client.FetchMarketBook(ctx, picked.ID, picked.Slug); bErr == nil {
+					audit := predictions.AuditResolutionRules(book, predictions.RuleAuditOptions{}, s.now().UTC())
+					graphContext["rulesPrimary"] = book.RulesPrimary
+					graphContext["resolutionSource"] = book.ResolutionSource
+					graphContext["endDateIso"] = book.EndDateISO
+					graphContext["yesTokenId"] = book.YesTokenID
+					graphContext["noTokenId"] = book.NoTokenID
+					graphContext["negRisk"] = book.NegRisk
+					graphContext["umaStatus"] = book.UMAStatus
+					graphContext["ruleAuditPassed"] = audit.Passed
+					graphContext["ruleAuditVerdict"] = audit.Verdict
+					graphContext["ruleAuditSummary"] = audit.Summary
+				}
 			}
 		}
 		return spreadPct >= 0.05, fmt.Sprintf("Prediction book [%s]: Yes=%.1f%% No=%.1f%% liq=$%.0f", picked.Venue, picked.YesProb*100, picked.NoProb*100, picked.Liquidity)
@@ -729,6 +749,75 @@ func (s *Store) evalNewsRiskActionNode(ctx context.Context, node tasks.WorkflowN
 		graphContext["flattenedSymbols"] = flattened
 		return "risk_action_flatten_symbol", "", fmt.Sprintf("Flattened %d reduce-only position(s): %s", len(flattened), strings.Join(flattened, ", ")), nil
 	}
+}
+
+func (s *Store) evalPolymarketOrderNode(ctx context.Context, node tasks.WorkflowNode, cfg map[string]any, task tasks.Task, input tasks.RunInput, graphContext map[string]any) (actionTaken string, rejectCode string, summary string, err error) {
+	marketID := nonEmpty(configString(cfg, "marketId"), contextString(graphContext, "predictionMarketId"))
+	slug := nonEmpty(configString(cfg, "slug"), contextString(graphContext, "predictionSlug"))
+	if marketID == "" && slug == "" {
+		return "", tasks.RejectRuleAudit, tasks.FormatRejection(tasks.RejectRuleAudit, "polymarket_order requires marketId or slug"), nil
+	}
+	outcome := strings.ToUpper(nonEmpty(configString(cfg, "outcome"), "YES"))
+	if outcome != "NO" {
+		outcome = "YES"
+	}
+	side := strings.ToLower(nonEmpty(configString(cfg, "side"), "buy"))
+	if side != "sell" {
+		side = "buy"
+	}
+	notional := configFloat(cfg, "notionalUsd", 50)
+	if notional <= 0 {
+		notional = 50
+	}
+	limitPx := configFloat(cfg, "limitPrice", 0)
+	maxSpread := configFloat(cfg, "maxSpreadPct", 8.0)
+
+	// Fail-safe Paper-first default; live execution requires explicit EVM wallet binding AND auto approval (non-tainted).
+	execMode := strings.ToLower(strings.TrimSpace(configString(cfg, "executionMode")))
+	walletID := nonEmpty(configString(cfg, "walletId"), strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@evm:"))
+	if execMode == "" {
+		if walletID != "" && strings.HasPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@evm:") && !task.Tainted && task.ApprovalPolicy == tasks.ApprovalAuto {
+			execMode = "live"
+		} else {
+			execMode = "paper"
+		}
+	}
+	if execMode == "live" && (task.Tainted || task.ApprovalPolicy != tasks.ApprovalAuto) {
+		return "", tasks.RejectRuleAudit, tasks.FormatRejection(tasks.RejectRuleAudit, "live polymarket_order requires non-tainted auto approval policy; switch to paper or approve manually"), nil
+	}
+
+	reqAudit := true
+	rec, oErr := s.ExecutePolymarketOrder(ctx, predictions.OrderRequest{
+		MarketID:         marketID,
+		Slug:             slug,
+		Question:         contextString(graphContext, "predictionQuestion"),
+		Outcome:          outcome,
+		Side:             side,
+		NotionalUSD:      notional,
+		LimitPrice:       limitPx,
+		ExecutionMode:    execMode,
+		WalletID:         walletID,
+		Network:          nonEmpty(configString(cfg, "network"), "polygon"),
+		StoryID:          contextString(graphContext, "storyId"),
+		ClusterKey:       contextString(graphContext, "clusterKey"),
+		TaskID:           task.ID,
+		RequireRuleAudit: &reqAudit,
+		MaxSpreadPct:     maxSpread,
+		AllowSubjective:  configBoolDefault(cfg, "allowSubjective", false),
+	})
+	if oErr != nil {
+		if errors.Is(oErr, ErrPolymarketRuleVeto) {
+			return "", tasks.RejectRuleAudit, tasks.FormatRejection(tasks.RejectRuleAudit, rec.RuleAudit.Summary), nil
+		}
+		if errors.Is(oErr, trade.ErrStoryRiskRejected) {
+			return "", tasks.RejectStoryRiskCap, tasks.FormatRejection(tasks.RejectStoryRiskCap, oErr.Error()), nil
+		}
+		return "", "", "", oErr
+	}
+	graphContext["polymarketOrderId"] = rec.ID
+	graphContext["polymarketOrderStatus"] = rec.Status
+	graphContext["ruleAuditPassed"] = rec.RuleAudit.Passed
+	return "polymarket_order_" + rec.Status, "", fmt.Sprintf("Polymarket %s %s $%.2f @ %.2f (%s: %s)", strings.ToUpper(side), outcome, rec.NotionalUSD, rec.LimitPrice, rec.ExecutionMode, rec.ID), nil
 }
 
 func (s *Store) evalNewsReflectNode(ctx context.Context, cfg map[string]any, task tasks.Task, graphContext map[string]any) string {

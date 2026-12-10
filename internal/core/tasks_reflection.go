@@ -679,6 +679,40 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					trace.Summary = sum
 				}
 
+			case tasks.SubtypePolymarketOrder:
+				actTaken, rejCode, sum, pErr := s.evalPolymarketOrderNode(ctx, node, effectiveCfg, task, input, graphContext)
+				if pErr != nil {
+					trace.Status = "failed"
+					trace.Summary = pErr.Error()
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "polymarket_order_failed"
+					return finalOut, pErr
+				}
+				if rejCode != "" {
+					trace.Status = "skipped"
+					trace.Summary = sum
+					st.condPassed = false
+					rej := tasks.WorkflowRejection{
+						Code:      rejCode,
+						NodeID:    node.ID,
+						NodeLabel: node.Label,
+						Reason:    sum,
+					}
+					if firstRejection == nil {
+						rejCopy := rej
+						firstRejection = &rejCopy
+					}
+					recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+				} else {
+					anyActionExecuted = true
+					finalOut.SignalEmitted = true
+					finalOut.ThresholdHit = true
+					finalOut.ActionTaken = nonEmpty(actTaken, "polymarket_order")
+					st.sigEmitted = true
+					st.thrHit = true
+					trace.Summary = sum
+				}
+
 			case "grid_ladder":
 				lp, _ := graphContext["lastPrice"].(float64)
 				lower := configFloat(effectiveCfg, "lowerPrice", 0)

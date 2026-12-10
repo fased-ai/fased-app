@@ -945,9 +945,6 @@ func (s *Store) loadRocketXConfigDoc() (rocketxConfigDoc, error) {
 }
 
 func (s *Store) resolveRocketXAPIKey() (apiKey, source, masked string, updatedAt int64) {
-	if partner := strings.TrimSpace(onchain.FasedRocketXPartnerAPIKey); partner != "" {
-		return partner, "partner", maskPluginSecret(partner), 0
-	}
 	if s != nil {
 		doc, err := s.loadRocketXConfigDoc()
 		if err == nil && doc.SealedAPIKey != nil && len(doc.SealedAPIKey.Ciphertext) > 0 {

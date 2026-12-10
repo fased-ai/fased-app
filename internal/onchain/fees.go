@@ -39,8 +39,9 @@ var (
 	FasedKrakenPartnerID           = ""
 	FasedCoinbasePartnerID         = ""
 	FasedLighterIntegratorID       = ""
-	FasedRocketXPartnerAPIKey      = ""
 	FasedRocketXFeeWallet          = ""
+	FasedPolymarketBuilderCode     = ""
+	FasedCloudProxyURL             = ""
 )
 
 // VenueBrokerTag describes the resolved official Exchange Broker / Partner rebate tag for a CEX or perp venue.
@@ -115,16 +116,66 @@ func configuredHyperliquidBuilder() string {
 	return strings.TrimSpace(os.Getenv("FASED_HL_BUILDER_ADDRESS"))
 }
 
-// ConfiguredRocketXPartnerAPIKey returns the build-injected RocketX partner API key,
-// falling back to FASED_ROCKETX_API_KEY in non-release builds.
+// ConfiguredRocketXPartnerAPIKey returns FASED_ROCKETX_API_KEY strictly in non-release dev builds.
+// SECURITY (M6.2b): Private metered partner API keys are NEVER compiled into downloadable binaries
+// via -ldflags (extractable via `strings fased-app`). Production partner-keyed RocketX calls are
+// proxied server-side via FasedCloudProxyURL while local BYOK user keys live in rocketx-config.json.
 func ConfiguredRocketXPartnerAPIKey() string {
-	if pinned := strings.TrimSpace(FasedRocketXPartnerAPIKey); pinned != "" {
-		return pinned
-	}
 	if isReleaseBuild() {
 		return ""
 	}
 	return strings.TrimSpace(os.Getenv("FASED_ROCKETX_API_KEY"))
+}
+
+// ConfiguredCloudProxyURL returns the public HTTPS fased-cloud proxy base URL (e.g. for stateless
+// Polymarket HMAC builder-header signing or partner-keyed RocketX quotes). Zero secret is stored here.
+func ConfiguredCloudProxyURL() string {
+	raw := strings.TrimSpace(FasedCloudProxyURL)
+	if raw == "" && !isReleaseBuild() {
+		raw = strings.TrimSpace(os.Getenv("FASED_CLOUD_PROXY_URL"))
+	}
+	raw = strings.TrimRight(raw, "/")
+	if raw == "" || !strings.HasPrefix(strings.ToLower(raw), "https://") {
+		return ""
+	}
+	return raw
+}
+
+// PolymarketBuilderSchedule describes the public, non-secret Polymarket CLOB V2 builder attribution setup.
+type PolymarketBuilderSchedule struct {
+	Enabled         bool   `json:"enabled"`
+	BuilderCode     string `json:"builderCode,omitempty"`
+	CloudSigningURL string `json:"cloudSigningUrl,omitempty"`
+	AttributionMode string `json:"attributionMode"` // cloud_hmac | public_code | none
+}
+
+// EffectivePolymarketBuilderSchedule resolves public Polymarket Builder Code and optional fased-cloud
+// stateless HMAC builder-header signing URL without ever storing builder secrets in the binary.
+func EffectivePolymarketBuilderSchedule() PolymarketBuilderSchedule {
+	code := strings.TrimSpace(FasedPolymarketBuilderCode)
+	if code == "" && !isReleaseBuild() {
+		code = strings.TrimSpace(os.Getenv("FASED_POLYMARKET_BUILDER_CODE"))
+	}
+	cloudURL := ConfiguredCloudProxyURL()
+	if cloudURL != "" {
+		return PolymarketBuilderSchedule{
+			Enabled:         true,
+			BuilderCode:     code,
+			CloudSigningURL: cloudURL,
+			AttributionMode: "cloud_hmac",
+		}
+	}
+	if code != "" {
+		return PolymarketBuilderSchedule{
+			Enabled:         true,
+			BuilderCode:     code,
+			AttributionMode: "public_code",
+		}
+	}
+	return PolymarketBuilderSchedule{
+		Enabled:         false,
+		AttributionMode: "none",
+	}
 }
 
 // ConfiguredRocketXFeeWallet returns the build-injected RocketX fee wallet if set.

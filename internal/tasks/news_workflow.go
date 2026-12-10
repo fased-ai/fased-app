@@ -19,6 +19,7 @@ const (
 	SubtypeOrderflowConfirm  = "orderflow_confirm"
 	SubtypeNewsThesis        = "news_thesis"
 	SubtypeRiskAction        = "risk_action"
+	SubtypePolymarketOrder   = "polymarket_order"
 	SubtypeNewsOutcomeEval   = "news_outcome_eval"
 )
 
@@ -35,6 +36,7 @@ const (
 	RejectAIThesisVeto        = "ai_thesis_veto"
 	RejectStoryRiskCap        = "story_risk_cap"
 	RejectNoExposure          = "no_exposure"
+	RejectRuleAudit           = "rule_audit"
 )
 
 // WorkflowRejection captures a deterministic, single-line rejection reason emitted by a DAG gate or risk lock.

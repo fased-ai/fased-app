@@ -234,3 +234,42 @@ func TestVenueBrokerTagReleasePinningAndFormatting(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: release build accepted env OKX broker tag: %+v", bt)
 	}
 }
+
+func TestPolymarketBuilderScheduleAndM62bNoBinaryRocketXSecret(t *testing.T) {
+	origRel := FasedReleaseBuild
+	origPoly := FasedPolymarketBuilderCode
+	origCloud := FasedCloudProxyURL
+	t.Cleanup(func() {
+		FasedReleaseBuild = origRel
+		FasedPolymarketBuilderCode = origPoly
+		FasedCloudProxyURL = origCloud
+	})
+
+	// Release builds must never accept env-injected RocketX API keys.
+	FasedReleaseBuild = "true"
+	t.Setenv("FASED_ROCKETX_API_KEY", "should-be-ignored-in-release")
+	if got := ConfiguredRocketXPartnerAPIKey(); got != "" {
+		t.Fatalf("SECURITY FAILURE: release build returned RocketX env secret: %q", got)
+	}
+
+	// Public Polymarket builder code works cleanly in release builds.
+	FasedPolymarketBuilderCode = "0x0000000000000000000000000000000000000000000000000000000000fased1"
+	FasedCloudProxyURL = ""
+	sched := EffectivePolymarketBuilderSchedule()
+	if !sched.Enabled || sched.AttributionMode != "public_code" || sched.BuilderCode != FasedPolymarketBuilderCode {
+		t.Fatalf("unexpected public_code polymarket schedule: %+v", sched)
+	}
+
+	// Optional HTTPS fased-cloud proxy upgrades attribution mode to stateless remote cloud_hmac.
+	FasedCloudProxyURL = "https://cloud.fased.ai"
+	schedCloud := EffectivePolymarketBuilderSchedule()
+	if !schedCloud.Enabled || schedCloud.AttributionMode != "cloud_hmac" || schedCloud.CloudSigningURL != "https://cloud.fased.ai" {
+		t.Fatalf("unexpected cloud_hmac polymarket schedule: %+v", schedCloud)
+	}
+
+	// Non-HTTPS proxy URLs must be rejected fail-closed.
+	FasedCloudProxyURL = "http://insecure.example.com"
+	if got := ConfiguredCloudProxyURL(); got != "" {
+		t.Fatalf("expected non-https cloud proxy URL rejected, got %q", got)
+	}
+}
