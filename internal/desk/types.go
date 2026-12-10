@@ -22,6 +22,10 @@ const (
 	OutcomeClosedWin  = "CLOSED_WIN"
 	OutcomeClosedLoss = "CLOSED_LOSS"
 	OutcomeClosedFlat = "CLOSED_FLAT"
+
+	maxJournalScreenshots      = 4
+	maxJournalScreenshotBytes  = 256 * 1024
+	maxJournalScreenshotsTotal = 800 * 1024
 )
 
 // JournalEntry captures every closed/filled trade execution, synced fill, or imported broker record.
@@ -47,6 +51,8 @@ type JournalEntry struct {
 	FeeUSD         float64  `json:"feeUsd,omitempty"`
 	PnLUSD         float64  `json:"pnlUsd"`
 	PnLR           float64  `json:"pnlR"`
+	MAEUSD         float64  `json:"maeUsd,omitempty"`
+	MFEUSD         float64  `json:"mfeUsd,omitempty"`
 	ExpectedAvgR   float64  `json:"expectedAvgR"`
 	RiskCheck      string   `json:"riskCheck"`
 	SkepticVerdict string   `json:"skepticVerdict"`
@@ -55,7 +61,9 @@ type JournalEntry struct {
 	Reason         string   `json:"reason,omitempty"`
 	Notes          string   `json:"notes,omitempty"`
 	Lesson         string   `json:"lesson,omitempty"`
+	Screenshots    []string `json:"screenshots,omitempty"`
 	CreatedAt      int64    `json:"createdAt"`
+	ClosedAt       int64    `json:"closedAt,omitempty"`
 	UpdatedAt      int64    `json:"updatedAt"`
 }
 
@@ -68,11 +76,25 @@ type JournalFilter struct {
 	Limit   int    `json:"limit,omitempty"`
 }
 
-// JournalAnnotateInput updates user setup classification, strategy tags, and review notes.
+// JournalAnnotateInput updates user setup classification, tags, notes, lesson, metrics, or screenshots.
 type JournalAnnotateInput struct {
-	SetupTag string   `json:"setupTag,omitempty"`
-	Tags     []string `json:"tags,omitempty"`
-	Notes    string   `json:"notes,omitempty"`
+	SetupTag    string    `json:"setupTag,omitempty"`
+	Tags        []string  `json:"tags,omitempty"`
+	Notes       string    `json:"notes,omitempty"`
+	Lesson      *string   `json:"lesson,omitempty"`
+	EntryPrice  *float64  `json:"entryPrice,omitempty"`
+	ExitPrice   *float64  `json:"exitPrice,omitempty"`
+	StopPrice   *float64  `json:"stopPrice,omitempty"`
+	TargetPrice *float64  `json:"targetPrice,omitempty"`
+	Quantity    *float64  `json:"quantity,omitempty"`
+	FeeUSD      *float64  `json:"feeUsd,omitempty"`
+	PnLUSD      *float64  `json:"pnlUsd,omitempty"`
+	PnLR        *float64  `json:"pnlR,omitempty"`
+	MAEUSD      *float64  `json:"maeUsd,omitempty"`
+	MFEUSD      *float64  `json:"mfeUsd,omitempty"`
+	Outcome     *string   `json:"outcome,omitempty"`
+	ClosedAt    *int64    `json:"closedAt,omitempty"`
+	Screenshots *[]string `json:"screenshots,omitempty"`
 }
 
 // JournalCreateInput persists a manual or Bar Replay trade entry directly into the Trade Journal ledger.
@@ -82,6 +104,7 @@ type JournalCreateInput struct {
 	Venue       string   `json:"venue,omitempty"`
 	Symbol      string   `json:"symbol"`
 	Side        string   `json:"side"`
+	Mode        string   `json:"mode,omitempty"`
 	EntryPrice  float64  `json:"entryPrice"`
 	ExitPrice   float64  `json:"exitPrice,omitempty"`
 	StopPrice   float64  `json:"stopPrice,omitempty"`
@@ -90,12 +113,17 @@ type JournalCreateInput struct {
 	FeeUSD      float64  `json:"feeUsd,omitempty"`
 	PnLUSD      float64  `json:"pnlUsd"`
 	PnLR        float64  `json:"pnlR,omitempty"`
+	MAEUSD      float64  `json:"maeUsd,omitempty"`
+	MFEUSD      float64  `json:"mfeUsd,omitempty"`
 	Outcome     string   `json:"outcome,omitempty"`
 	SetupTag    string   `json:"setupTag,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	Reason      string   `json:"reason,omitempty"`
 	Notes       string   `json:"notes,omitempty"`
 	Lesson      string   `json:"lesson,omitempty"`
+	Screenshots []string `json:"screenshots,omitempty"`
+	CreatedAt   int64    `json:"createdAt,omitempty"`
+	ClosedAt    int64    `json:"closedAt,omitempty"`
 }
 
 // JournalImportInput submits Hyperliquid or generic broker CSV trade history into the unified ledger.
@@ -188,4 +216,37 @@ func roundPrice(v float64) float64 {
 	exp := int(math.Floor(math.Log10(av)))
 	scale := math.Pow10(5 - exp)
 	return math.Round(v*scale) / scale
+}
+
+// NormalizeScreenshots validates up to 4 bounded inline PNG/JPEG/WebP data URLs.
+func NormalizeScreenshots(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > maxJournalScreenshots {
+		return nil, fmt.Errorf("at most %d screenshots allowed per journal entry", maxJournalScreenshots)
+	}
+	out := make([]string, 0, len(raw))
+	totalBytes := 0
+	for _, item := range raw {
+		clean := strings.TrimSpace(item)
+		if clean == "" {
+			continue
+		}
+		lower := strings.ToLower(clean)
+		if !strings.HasPrefix(lower, "data:image/png;base64,") &&
+			!strings.HasPrefix(lower, "data:image/jpeg;base64,") &&
+			!strings.HasPrefix(lower, "data:image/webp;base64,") {
+			return nil, errors.New("screenshots must be PNG, JPEG, or WebP data URLs")
+		}
+		if len(clean) > maxJournalScreenshotBytes {
+			return nil, errors.New("journal screenshot exceeds 256 KiB limit")
+		}
+		totalBytes += len(clean)
+		if totalBytes > maxJournalScreenshotsTotal {
+			return nil, errors.New("combined journal screenshots exceed 800 KiB limit")
+		}
+		out = append(out, clean)
+	}
+	return out, nil
 }

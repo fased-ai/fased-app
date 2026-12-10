@@ -293,7 +293,11 @@ export type JournalEntry = {
   reason?: string;
   notes?: string;
   lesson?: string;
+  maeUsd?: number;
+  mfeUsd?: number;
+  screenshots?: string[];
   createdAt: number;
+  closedAt?: number;
   updatedAt: number;
 };
 
@@ -560,15 +564,42 @@ export function listDeskJournal(
   );
 }
 
+export type JournalAnnotateInput = {
+  setupTag?: string;
+  tags?: string[];
+  notes?: string;
+  lesson?: string;
+  entryPrice?: number;
+  exitPrice?: number;
+  stopPrice?: number;
+  targetPrice?: number;
+  quantity?: number;
+  feeUsd?: number;
+  pnlUsd?: number;
+  pnlR?: number;
+  maeUsd?: number;
+  mfeUsd?: number;
+  outcome?: string;
+  closedAt?: number;
+  screenshots?: string[];
+};
+
 export function annotateDeskJournal(
   core: CoreRequestOnly,
   id: string,
-  payload: { setupTag?: string; tags?: string[]; notes?: string },
+  payload: JournalAnnotateInput,
 ) {
   return core.request<JournalEntry>(
     `desk/journal/${encodeURIComponent(id)}`,
     "PATCH",
     payload,
+  );
+}
+
+export function deleteDeskJournalEntry(core: CoreRequestOnly, id: string) {
+  return core.request<{ deleted: boolean; id: string }>(
+    `desk/journal/${encodeURIComponent(id)}`,
+    "DELETE",
   );
 }
 
@@ -591,6 +622,7 @@ export type CreateReplayJournalInput = {
   id?: string;
   source?: string;
   venue?: string;
+  mode?: string;
   symbol: string;
   side: "long" | "short" | "buy" | "sell";
   entryPrice: number;
@@ -601,12 +633,17 @@ export type CreateReplayJournalInput = {
   feeUsd?: number;
   pnlUsd: number;
   pnlR?: number;
+  maeUsd?: number;
+  mfeUsd?: number;
   outcome?: string;
   setupTag?: string;
   tags?: string[];
   reason?: string;
   notes?: string;
   lesson?: string;
+  createdAt?: number;
+  closedAt?: number;
+  screenshots?: string[];
 };
 
 export function saveReplayToJournal(
@@ -615,6 +652,8 @@ export function saveReplayToJournal(
 ) {
   return core.request<{ entry: JournalEntry }>("desk/journal", "POST", payload);
 }
+
+export const createDeskJournalEntry = saveReplayToJournal;
 
 export function listDeskLessons(core: CoreRequestOnly, limit = 50) {
   return core.request<{ lessons: LessonRecord[]; count: number }>(

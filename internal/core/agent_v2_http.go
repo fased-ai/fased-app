@@ -577,7 +577,7 @@ func (h *HTTPHandler) agentV2MessagesAPI(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var in AgentV2PromptInput
-	if !decodeV2JSON(w, r, &in, 48*1024) {
+	if !decodeV2JSON(w, r, &in, 3*1024*1024) {
 		return
 	}
 	content := strings.TrimSpace(in.Content)

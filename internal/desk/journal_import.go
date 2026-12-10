@@ -109,10 +109,26 @@ func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput)
 		venue = "paper"
 	}
 	pnlUSD := finiteFloat(in.PnLUSD)
-	feeUSD := math.Abs(finiteFloat(in.FeeUSD))
+	feeUSD := finiteFloat(in.FeeUSD)
 	outcome := strings.ToUpper(strings.TrimSpace(in.Outcome))
 	if outcome == "" {
 		outcome = classifyClosedOutcome(pnlUSD)
+	}
+	createdAt := in.CreatedAt
+	if createdAt <= 0 {
+		createdAt = now
+	}
+	closedAt := in.ClosedAt
+	if closedAt <= 0 {
+		closedAt = createdAt
+	}
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		mode = "paper"
+	}
+	shots, err := NormalizeScreenshots(in.Screenshots)
+	if err != nil {
+		return JournalEntry{}, err
 	}
 	entry := JournalEntry{
 		ID:          id,
@@ -123,7 +139,7 @@ func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput)
 		Symbol:      symbol,
 		ScriptID:    source,
 		Side:        side,
-		Mode:        "paper",
+		Mode:        mode,
 		Outcome:     outcome,
 		EntryPrice:  roundPrice(entryPx),
 		ExitPrice:   roundPrice(finiteFloat(in.ExitPrice)),
@@ -133,12 +149,16 @@ func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput)
 		FeeUSD:      math.Round(feeUSD*10000) / 10000,
 		PnLUSD:      math.Round(pnlUSD*100) / 100,
 		PnLR:        math.Round(finiteFloat(in.PnLR)*100) / 100,
+		MAEUSD:      math.Round(math.Abs(finiteFloat(in.MAEUSD))*100) / 100,
+		MFEUSD:      math.Round(math.Abs(finiteFloat(in.MFEUSD))*100) / 100,
 		SetupTag:    normalizeSingleTag(in.SetupTag),
 		Tags:        normalizeTags(in.Tags),
 		Reason:      strings.TrimSpace(in.Reason),
 		Notes:       strings.TrimSpace(in.Notes),
 		Lesson:      strings.TrimSpace(in.Lesson),
-		CreatedAt:   now,
+		Screenshots: shots,
+		CreatedAt:   createdAt,
+		ClosedAt:    closedAt,
 		UpdatedAt:   now,
 	}
 	if _, err := s.store.upsertExternalJournal(ctx, entry); err != nil {

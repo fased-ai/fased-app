@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -112,6 +113,10 @@ CREATE TABLE IF NOT EXISTS desk_lessons(
 		`ALTER TABLE desk_journal ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE desk_journal ADD COLUMN notes TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE desk_journal ADD COLUMN fee_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE desk_journal ADD COLUMN closed_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE desk_journal ADD COLUMN mae_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE desk_journal ADD COLUMN mfe_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE desk_journal ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'`,
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
@@ -133,6 +138,26 @@ func newID(prefix string) string {
 	return prefix + "-" + hex.EncodeToString(raw[:])
 }
 
+func scanJournalRow(scan func(dest ...any) error) (JournalEntry, error) {
+	var j JournalEntry
+	var seatStr, tagsJSON, shotsJSON string
+	if err := scan(
+		&j.ID, &j.CycleID, &j.TicketID, &seatStr, &j.Source, &j.Venue, &j.Symbol, &j.ScriptID,
+		&j.Side, &j.Mode, &j.Outcome, &j.Score, &j.EntryPrice, &j.StopPrice, &j.TargetPrice, &j.ExitPrice,
+		&j.Quantity, &j.RiskUSD, &j.FeeUSD, &j.PnLUSD, &j.PnLR, &j.MAEUSD, &j.MFEUSD, &j.ExpectedAvgR,
+		&j.RiskCheck, &j.SkepticVerdict, &j.SetupTag, &tagsJSON, &j.Reason, &j.Notes, &j.Lesson,
+		&shotsJSON, &j.CreatedAt, &j.ClosedAt, &j.UpdatedAt,
+	); err != nil {
+		return JournalEntry{}, err
+	}
+	j.Seat = SeatID(seatStr)
+	_ = json.Unmarshal([]byte(tagsJSON), &j.Tags)
+	_ = json.Unmarshal([]byte(shotsJSON), &j.Screenshots)
+	return j, nil
+}
+
+const selectJournalColumns = `id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, mae_usd, mfe_usd, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, screenshots_json, created_at, closed_at, updated_at`
+
 func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool, error) {
 	if strings.TrimSpace(j.ID) == "" {
 		return false, errors.New("journal entry id required")
@@ -146,20 +171,25 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 	if len(j.Notes) > 1024 {
 		j.Notes = j.Notes[:1024]
 	}
+	shots, err := NormalizeScreenshots(j.Screenshots)
+	if err != nil {
+		return false, err
+	}
 	tagsRaw, _ := json.Marshal(j.Tags)
+	shotsRaw, _ := json.Marshal(shots)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var existingID string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM desk_journal WHERE id = ?`, j.ID).Scan(&existingID)
+	err = s.db.QueryRowContext(ctx, `SELECT id FROM desk_journal WHERE id = ?`, j.ID).Scan(&existingID)
 	inserted := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !inserted {
 		return false, err
 	}
 	if inserted {
 		if _, err := s.db.ExecContext(ctx,
-			`INSERT INTO desk_journal(id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, string(tagsRaw), j.Reason, j.Notes, j.Lesson, j.CreatedAt, j.UpdatedAt,
+			`INSERT INTO desk_journal(`+selectJournalColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.MAEUSD, j.MFEUSD, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, string(tagsRaw), j.Reason, j.Notes, j.Lesson, string(shotsRaw), j.CreatedAt, j.ClosedAt, j.UpdatedAt,
 		); err != nil {
 			return false, err
 		}
@@ -169,10 +199,10 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 		)
 		return true, nil
 	}
-	// Existing external entry: refresh execution numbers only while preserving user-edited setup/tags/notes.
+	// Existing external entry: refresh execution numbers only while preserving user-edited setup/tags/notes/lesson/screenshots.
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE desk_journal SET outcome=?, exit_price=?, quantity=?, fee_usd=?, pnl_usd=?, pnl_r=?, reason=CASE WHEN ?='' THEN reason ELSE ? END, updated_at=? WHERE id=?`,
-		j.Outcome, j.ExitPrice, j.Quantity, j.FeeUSD, j.PnLUSD, j.PnLR, j.Reason, j.Reason, j.UpdatedAt, j.ID,
+		`UPDATE desk_journal SET side=?, entry_price=?, exit_price=?, closed_at=CASE WHEN ?>0 THEN ? ELSE closed_at END, quantity=?, fee_usd=?, pnl_usd=?, pnl_r=?, mae_usd=?, mfe_usd=?, outcome=?, reason=CASE WHEN ?='' THEN reason ELSE ? END, updated_at=? WHERE id=?`,
+		j.Side, j.EntryPrice, j.ExitPrice, j.ClosedAt, j.ClosedAt, j.Quantity, j.FeeUSD, j.PnLUSD, j.PnLR, j.MAEUSD, j.MFEUSD, j.Outcome, j.Reason, j.Reason, j.UpdatedAt, j.ID,
 	); err != nil {
 		return false, err
 	}
@@ -184,39 +214,123 @@ func (s *store) annotateJournal(ctx context.Context, id string, in JournalAnnota
 	if !safeSlugPattern.MatchString(cleanID) {
 		return JournalEntry{}, fmt.Errorf("invalid journal entry id %q", id)
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := scanJournalRow(s.db.QueryRowContext(ctx, `SELECT `+selectJournalColumns+` FROM desk_journal WHERE id=?`, cleanID).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return JournalEntry{}, ErrNotFound
+	}
+	if err != nil {
+		return JournalEntry{}, err
+	}
+
 	setup := normalizeSingleTag(in.SetupTag)
 	tags := normalizeTags(in.Tags)
-	tagsRaw, _ := json.Marshal(tags)
 	notes := strings.TrimSpace(in.Notes)
 	if len(notes) > 1024 {
 		notes = notes[:1024]
 	}
+	lesson := cur.Lesson
+	if in.Lesson != nil {
+		lesson = strings.TrimSpace(*in.Lesson)
+		if len(lesson) > 1024 {
+			lesson = lesson[:1024]
+		}
+	}
+	entryPx := cur.EntryPrice
+	if in.EntryPrice != nil {
+		if finiteFloat(*in.EntryPrice) <= 0 {
+			return JournalEntry{}, errors.New("entryPrice must be positive")
+		}
+		entryPx = roundPrice(*in.EntryPrice)
+	}
+	exitPx := cur.ExitPrice
+	if in.ExitPrice != nil {
+		exitPx = roundPrice(max(0, finiteFloat(*in.ExitPrice)))
+	}
+	stopPx := cur.StopPrice
+	if in.StopPrice != nil {
+		stopPx = roundPrice(max(0, finiteFloat(*in.StopPrice)))
+	}
+	targetPx := cur.TargetPrice
+	if in.TargetPrice != nil {
+		targetPx = roundPrice(max(0, finiteFloat(*in.TargetPrice)))
+	}
+	qty := cur.Quantity
+	if in.Quantity != nil {
+		if finiteFloat(*in.Quantity) <= 0 {
+			return JournalEntry{}, errors.New("quantity must be positive")
+		}
+		qty = roundPrice(*in.Quantity)
+	}
+	feeUSD := cur.FeeUSD
+	if in.FeeUSD != nil {
+		feeUSD = math.Round(finiteFloat(*in.FeeUSD)*10000) / 10000
+	}
+	pnlUSD := cur.PnLUSD
+	if in.PnLUSD != nil {
+		pnlUSD = math.Round(finiteFloat(*in.PnLUSD)*100) / 100
+	}
+	pnlR := cur.PnLR
+	if in.PnLR != nil {
+		pnlR = math.Round(finiteFloat(*in.PnLR)*100) / 100
+	}
+	maeUSD := cur.MAEUSD
+	if in.MAEUSD != nil {
+		maeUSD = math.Round(math.Abs(finiteFloat(*in.MAEUSD))*100) / 100
+	}
+	mfeUSD := cur.MFEUSD
+	if in.MFEUSD != nil {
+		mfeUSD = math.Round(math.Abs(finiteFloat(*in.MFEUSD))*100) / 100
+	}
+	closedAt := cur.ClosedAt
+	if in.ClosedAt != nil && *in.ClosedAt > 0 {
+		closedAt = *in.ClosedAt
+	}
+	outcome := cur.Outcome
+	if in.Outcome != nil && strings.TrimSpace(*in.Outcome) != "" {
+		outcome = strings.ToUpper(strings.TrimSpace(*in.Outcome))
+	} else if in.PnLUSD != nil {
+		outcome = classifyClosedOutcome(pnlUSD)
+	}
+	shots := cur.Screenshots
+	if in.Screenshots != nil {
+		validatedShots, sErr := NormalizeScreenshots(*in.Screenshots)
+		if sErr != nil {
+			return JournalEntry{}, sErr
+		}
+		shots = validatedShots
+	}
 
+	tagsRaw, _ := json.Marshal(tags)
+	shotsRaw, _ := json.Marshal(shots)
+
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE desk_journal SET setup_tag=?, tags_json=?, notes=?, lesson=?, entry_price=?, exit_price=?, stop_price=?, target_price=?, quantity=?, fee_usd=?, pnl_usd=?, pnl_r=?, mae_usd=?, mfe_usd=?, outcome=?, closed_at=?, screenshots_json=?, updated_at=? WHERE id=?`,
+		setup, string(tagsRaw), notes, lesson, entryPx, exitPx, stopPx, targetPx, qty, feeUSD, pnlUSD, pnlR, maeUSD, mfeUSD, outcome, closedAt, string(shotsRaw), now, cleanID,
+	); err != nil {
+		return JournalEntry{}, err
+	}
+	return scanJournalRow(s.db.QueryRowContext(ctx, `SELECT `+selectJournalColumns+` FROM desk_journal WHERE id=?`, cleanID).Scan)
+}
+
+func (s *store) deleteJournal(ctx context.Context, id string) error {
+	cleanID := strings.TrimSpace(id)
+	if !safeSlugPattern.MatchString(cleanID) {
+		return fmt.Errorf("invalid journal entry id %q", id)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE desk_journal SET setup_tag=?, tags_json=?, notes=?, updated_at=? WHERE id=?`,
-		setup, string(tagsRaw), notes, now, cleanID,
-	)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM desk_journal WHERE id=?`, cleanID)
 	if err != nil {
-		return JournalEntry{}, err
+		return err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return JournalEntry{}, ErrNotFound
+		return ErrNotFound
 	}
-	var j JournalEntry
-	var seatStr, tagsJSON string
-	err = s.db.QueryRowContext(ctx,
-		`SELECT id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, created_at, updated_at FROM desk_journal WHERE id=?`,
-		cleanID,
-	).Scan(&j.ID, &j.CycleID, &j.TicketID, &seatStr, &j.Source, &j.Venue, &j.Symbol, &j.ScriptID, &j.Side, &j.Mode, &j.Outcome, &j.Score, &j.EntryPrice, &j.StopPrice, &j.TargetPrice, &j.ExitPrice, &j.Quantity, &j.RiskUSD, &j.FeeUSD, &j.PnLUSD, &j.PnLR, &j.ExpectedAvgR, &j.RiskCheck, &j.SkepticVerdict, &j.SetupTag, &tagsJSON, &j.Reason, &j.Notes, &j.Lesson, &j.CreatedAt, &j.UpdatedAt)
-	if err != nil {
-		return JournalEntry{}, err
-	}
-	j.Seat = SeatID(seatStr)
-	_ = json.Unmarshal([]byte(tagsJSON), &j.Tags)
-	return j, nil
+	return nil
 }
 
 func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]JournalEntry, error) {
@@ -245,7 +359,7 @@ func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]Journa
 		conds = append(conds, `(LOWER(setup_tag)=? OR LOWER(tags_json) LIKE ?)`)
 		args = append(args, cleanTag, `%"`+cleanTag+`"%`)
 	}
-	query := `SELECT id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, created_at, updated_at FROM desk_journal`
+	query := `SELECT ` + selectJournalColumns + ` FROM desk_journal`
 	if len(conds) > 0 {
 		query += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
@@ -258,13 +372,10 @@ func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]Journa
 	defer rows.Close()
 	out := make([]JournalEntry, 0, limit)
 	for rows.Next() {
-		var j JournalEntry
-		var seatStr, tagsJSON string
-		if err := rows.Scan(&j.ID, &j.CycleID, &j.TicketID, &seatStr, &j.Source, &j.Venue, &j.Symbol, &j.ScriptID, &j.Side, &j.Mode, &j.Outcome, &j.Score, &j.EntryPrice, &j.StopPrice, &j.TargetPrice, &j.ExitPrice, &j.Quantity, &j.RiskUSD, &j.FeeUSD, &j.PnLUSD, &j.PnLR, &j.ExpectedAvgR, &j.RiskCheck, &j.SkepticVerdict, &j.SetupTag, &tagsJSON, &j.Reason, &j.Notes, &j.Lesson, &j.CreatedAt, &j.UpdatedAt); err != nil {
-			return nil, err
+		j, sErr := scanJournalRow(rows.Scan)
+		if sErr != nil {
+			return nil, sErr
 		}
-		j.Seat = SeatID(seatStr)
-		_ = json.Unmarshal([]byte(tagsJSON), &j.Tags)
 		out = append(out, j)
 	}
 	return out, rows.Err()

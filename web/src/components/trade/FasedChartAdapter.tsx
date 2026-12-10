@@ -73,10 +73,26 @@ import {
   type MeasureDelta,
 } from "./drawing-tools";
 
+export type JournalReplayOverlayTrade = {
+  id: string;
+  venue: string;
+  symbol: string;
+  side: string;
+  entryPrice: number;
+  exitPrice?: number;
+  stopPrice?: number;
+  targetPrice?: number;
+  pnlUsd: number;
+  pnlR: number;
+  createdAt: number;
+  closedAt?: number;
+};
+
 export type ChartAdapterHandle = {
   updateCandle: (c: Candle) => void;
   resetView: () => void;
   takeScreenshot: () => HTMLCanvasElement | null;
+  focusTimeRange: (fromSec: number, toSec: number) => void;
 };
 
 export interface ChartLineModifyRequest {
@@ -311,6 +327,7 @@ export function FasedChartAdapter({
   scriptPlots,
   scriptSignals,
   backtestTrades = [],
+  journalReplayTrade = null,
   comparePoints,
   compareLabel,
   paperPositions,
@@ -377,6 +394,7 @@ export function FasedChartAdapter({
   scriptPlots?: ScriptPlotSeries[];
   scriptSignals?: ScriptSignalMarker[];
   backtestTrades?: TradeFill[];
+  journalReplayTrade?: JournalReplayOverlayTrade | null;
   comparePoints?: { time: number; value: number }[];
   compareLabel?: string;
   paperPositions?: TradePaperPosition[];
@@ -1765,6 +1783,37 @@ export function FasedChartAdapter({
           return null;
         }
       },
+      focusTimeRange: (fromSec: number, toSec: number) => {
+        const list = candlesRef.current;
+        if (!list.length) return;
+        const norm = (ts: number) =>
+          ts > 1_000_000_000_000 ? Math.floor(ts / 1000) : Math.floor(ts);
+        let a = norm(fromSec);
+        let b = norm(toSec || fromSec);
+        if (b < a) [a, b] = [b, a];
+        const minBar = list[0].time;
+        const maxBar = list[list.length - 1].time;
+        const barStep =
+          list.length > 1
+            ? Math.max(
+                60,
+                list[list.length - 1].time - list[list.length - 2].time,
+              )
+            : 3600;
+        const span = Math.max(b - a, barStep * 20);
+        const pad = Math.max(barStep * 10, Math.round(span * 0.25));
+        const fromClamped = Math.max(minBar, a - pad);
+        const toClamped = Math.min(maxBar, b + pad);
+        if (toClamped > fromClamped) {
+          userInteractedRef.current = true;
+          try {
+            chart.timeScale().setVisibleRange({
+              from: fromClamped as UTCTimestamp,
+              to: toClamped as UTCTimestamp,
+            });
+          } catch {}
+        }
+      },
       updateCandle: (c: Candle) => {
         const activeSeries = candleSeriesRef.current;
         if (!activeSeries) return;
@@ -2188,7 +2237,11 @@ export function FasedChartAdapter({
     const btTrades = backtestTrades ?? [];
     if (
       !candles.length ||
-      (!eventPins.length && !hasSignals && !swapList.length && !btTrades.length)
+      (!eventPins.length &&
+        !hasSignals &&
+        !swapList.length &&
+        !btTrades.length &&
+        !journalReplayTrade)
     ) {
       markersPlugin.setMarkers([]);
       return;
@@ -2271,6 +2324,41 @@ export function FasedChartAdapter({
         }
       }
     }
+    if (journalReplayTrade && sortedBars.length > 0) {
+      const sideRaw = (journalReplayTrade.side || "").toLowerCase();
+      const isLong = sideRaw.includes("buy") || sideRaw.includes("long");
+      const normSec = (v: number) =>
+        v > 1_000_000_000_000 ? Math.floor(v / 1000) : Math.floor(v);
+      const entrySec = normSec(journalReplayTrade.createdAt || 0);
+      const exitSec = normSec(
+        journalReplayTrade.closedAt || journalReplayTrade.createdAt || 0,
+      );
+      if (entrySec > 0) {
+        const eBar = findNearestBarForTime(sortedBars, entrySec);
+        if (eBar) {
+          markers.push({
+            time: eBar.time as UTCTimestamp,
+            position: isLong ? "belowBar" : "aboveBar",
+            shape: isLong ? "arrowUp" : "arrowDown",
+            color: isLong ? p.cyan : p.coral,
+            text: isLong ? "IN LONG" : "IN SHORT",
+          });
+        }
+      }
+      if ((journalReplayTrade.exitPrice ?? 0) > 0 && exitSec > 0) {
+        const xBar = findNearestBarForTime(sortedBars, exitSec);
+        if (xBar) {
+          const sign = journalReplayTrade.pnlUsd >= 0 ? "+" : "-";
+          markers.push({
+            time: xBar.time as UTCTimestamp,
+            position: isLong ? "aboveBar" : "belowBar",
+            shape: isLong ? "arrowDown" : "arrowUp",
+            color: journalReplayTrade.pnlUsd >= 0 ? p.ok : p.danger,
+            text: `OUT ${sign}$${Math.abs(journalReplayTrade.pnlUsd).toFixed(0)}`,
+          });
+        }
+      }
+    }
     if (swapList.length > 0 && sortedBars.length > 0) {
       const minBarTime = sortedBars[0].time;
       const maxBarTime = sortedBars[sortedBars.length - 1].time;
@@ -2324,6 +2412,7 @@ export function FasedChartAdapter({
     scriptSignals,
     scriptTimes,
     backtestTrades,
+    journalReplayTrade,
     showSwapMarkers,
     solanaMarkers,
     seriesSwapNonce,
@@ -3035,6 +3124,62 @@ export function FasedChartAdapter({
         );
       }
     }
+    if (journalReplayTrade) {
+      const replayMult =
+        venue.trim().toLowerCase() === "solana" &&
+        priceMode === "mcap" &&
+        supply > 0
+          ? supply
+          : 1;
+      if (journalReplayTrade.entryPrice > 0) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: journalReplayTrade.entryPrice * replayMult,
+            color: p.cyan,
+            lineWidth: 2,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `REPLAY IN ${formatMarketPrice(journalReplayTrade.entryPrice)}`,
+          }),
+        );
+      }
+      if ((journalReplayTrade.exitPrice ?? 0) > 0) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: (journalReplayTrade.exitPrice ?? 0) * replayMult,
+            color: journalReplayTrade.pnlUsd >= 0 ? p.ok : p.danger,
+            lineWidth: 2,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: `REPLAY OUT ${formatMarketPrice(journalReplayTrade.exitPrice ?? 0)}`,
+          }),
+        );
+      }
+      if ((journalReplayTrade.stopPrice ?? 0) > 0) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: (journalReplayTrade.stopPrice ?? 0) * replayMult,
+            color: p.danger,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "REPLAY SL",
+          }),
+        );
+      }
+      if ((journalReplayTrade.targetPrice ?? 0) > 0) {
+        priceLinesRef.current.push(
+          cSeries.createPriceLine({
+            price: (journalReplayTrade.targetPrice ?? 0) * replayMult,
+            color: p.ok,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: "REPLAY TP",
+          }),
+        );
+      }
+    }
     drawingsOverlayRef.current?.setState({
       drawings,
       selectedId: selectedDrawingId ?? null,
@@ -3063,6 +3208,7 @@ export function FasedChartAdapter({
     showCrossVenueOrders,
     solanaMarkers,
     solanaTriggers,
+    journalReplayTrade,
     supply,
     symbol,
     taskOverlays,

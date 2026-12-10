@@ -56,6 +56,12 @@ export type AgentApproval = {
   decidedAt?: number;
 };
 
+export type AgentV2ImageAttachment = {
+  mediaType: string;
+  data: string;
+  label?: string;
+};
+
 export type AgentV2Message = {
   id: string;
   threadId: string;

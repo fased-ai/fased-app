@@ -231,6 +231,45 @@ type ValidateRequest struct {
 	Config   BacktestConfig `json:"config"`
 }
 
+// OptimizeRequest runs a bounded full-range parameter grid sweep for a FasedScript.
+type OptimizeRequest struct {
+	ScriptID  string         `json:"scriptId,omitempty"`
+	Source    string         `json:"source,omitempty"`
+	Objective string         `json:"objective,omitempty"` // sharpe | return | profit_factor | calmar
+	Config    BacktestConfig `json:"config"`
+}
+
+// OptimizeCell captures one evaluated cell from OptimizeParameters.
+type OptimizeCell struct {
+	Params       map[string]float64 `json:"params"`
+	Score        float64            `json:"score"`
+	Sharpe       float64            `json:"sharpe"`
+	ReturnPct    float64            `json:"returnPct"`
+	ProfitFactor float64            `json:"profitFactor"`
+	DrawdownPct  float64            `json:"drawdownPct"`
+	WinRatePct   float64            `json:"winRatePct"`
+	Trades       int                `json:"trades"`
+}
+
+// OptimizeResult summarizes a bounded parameter optimization sweep.
+type OptimizeResult struct {
+	ScriptID    string             `json:"scriptId,omitempty"`
+	ScriptName  string             `json:"scriptName,omitempty"`
+	Objective   string             `json:"objective"`
+	Config      BacktestConfig     `json:"config"`
+	TestedCells int                `json:"testedCells"`
+	AxisX       string             `json:"axisX,omitempty"`
+	AxisY       string             `json:"axisY,omitempty"`
+	XValues     []float64          `json:"xValues,omitempty"`
+	YValues     []float64          `json:"yValues,omitempty"`
+	BestParams  map[string]float64 `json:"bestParams"`
+	BestMetrics BacktestMetrics    `json:"bestMetrics"`
+	BestScore   float64            `json:"bestScore"`
+	TopCells    []OptimizeCell     `json:"topCells"`
+	BarCount    int                `json:"barCount"`
+	DurationMs  int64              `json:"durationMs"`
+}
+
 // HistogramBucket captures frequency counts across permutation Sharpe bins.
 type HistogramBucket struct {
 	From  float64 `json:"from"`

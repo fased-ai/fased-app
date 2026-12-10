@@ -3,7 +3,9 @@ package quantlab
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -273,4 +275,124 @@ func (s *Service) RunValidation(ctx context.Context, req ValidateRequest) (Valid
 		Report:     rec.Report,
 		DurationMs: rec.DurationMs,
 	})
+}
+
+func scoreOptimizeObjective(objective string, m BacktestMetrics) float64 {
+	var raw float64
+	switch objective {
+	case "return":
+		raw = m.TotalReturnPct
+	case "profit_factor":
+		raw = m.ProfitFactor
+	case "calmar":
+		dd := m.MaxDrawdownPct
+		if dd < 1 {
+			dd = 1
+		}
+		raw = m.TotalReturnPct / dd
+	default:
+		raw = m.AnnualizedSharpe
+	}
+	if math.IsNaN(raw) || math.IsInf(raw, 0) {
+		return -1e9
+	}
+	return raw
+}
+
+// OptimizeParameters runs a bounded parameter grid sweep across script inputs and ranks candidates by objective.
+func (s *Service) OptimizeParameters(ctx context.Context, req OptimizeRequest) (OptimizeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	optCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	objective := strings.ToLower(strings.TrimSpace(req.Objective))
+	switch objective {
+	case "", "sharpe":
+		objective = "sharpe"
+	case "return", "profit_factor", "calmar":
+	default:
+		return OptimizeResult{}, errors.New("objective must be sharpe, return, profit_factor, or calmar")
+	}
+
+	cfg, err := NormalizeBacktestConfig(req.Config)
+	if err != nil {
+		return OptimizeResult{}, err
+	}
+	scriptID, scriptName, prog, err := s.resolveProgram(optCtx, req.ScriptID, req.Source)
+	if err != nil {
+		return OptimizeResult{}, err
+	}
+	candles, err := s.fetchCandles(optCtx, cfg.Venue, cfg.Symbol, cfg.Interval, cfg.Limit, cfg.FromSec, cfg.ToSec)
+	if err != nil {
+		return OptimizeResult{}, err
+	}
+
+	start := time.Now()
+	spec := buildParamGridWithAxes(prog.Inputs, cfg.Params)
+	cells := make([]OptimizeCell, 0, len(spec.grid))
+	var (
+		hasBest     bool
+		bestScore   float64
+		bestParams  map[string]float64
+		bestMetrics BacktestMetrics
+	)
+	for _, params := range spec.grid {
+		if err := optCtx.Err(); err != nil {
+			return OptimizeResult{}, err
+		}
+		ev, eErr := prog.Eval(candles, params)
+		if eErr != nil {
+			continue
+		}
+		metrics, _, _ := Simulate(candles, ev.Strategy, cfg)
+		score := scoreOptimizeObjective(objective, metrics)
+		cells = append(cells, OptimizeCell{
+			Params:       params,
+			Score:        score,
+			Sharpe:       metrics.AnnualizedSharpe,
+			ReturnPct:    metrics.TotalReturnPct,
+			ProfitFactor: metrics.ProfitFactor,
+			DrawdownPct:  metrics.MaxDrawdownPct,
+			WinRatePct:   metrics.WinRatePct,
+			Trades:       metrics.TradeCount,
+		})
+		if !hasBest || score > bestScore {
+			hasBest = true
+			bestScore = score
+			bestParams = params
+			bestMetrics = metrics
+		}
+	}
+	if !hasBest {
+		return OptimizeResult{}, errors.New("no valid parameter combinations evaluated")
+	}
+	sort.Slice(cells, func(i, j int) bool {
+		if cells[i].Score != cells[j].Score {
+			return cells[i].Score > cells[j].Score
+		}
+		return cells[i].ReturnPct > cells[j].ReturnPct
+	})
+	top := cells
+	if len(top) > 10 {
+		top = top[:10]
+	}
+	return OptimizeResult{
+		ScriptID:    scriptID,
+		ScriptName:  scriptName,
+		Objective:   objective,
+		Config:      cfg,
+		TestedCells: len(cells),
+		AxisX:       spec.axisX,
+		AxisY:       spec.axisY,
+		XValues:     spec.xValues,
+		YValues:     spec.yValues,
+		BestParams:  bestParams,
+		BestMetrics: bestMetrics,
+		BestScore:   bestScore,
+		TopCells:    top,
+		BarCount:    len(candles),
+		DurationMs:  time.Since(start).Milliseconds(),
+	}, nil
 }

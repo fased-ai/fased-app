@@ -53,6 +53,11 @@ func (s *Service) ListJournalFiltered(ctx context.Context, filter JournalFilter)
 	return s.store.listJournal(ctx, filter)
 }
 
+// DeleteJournalEntry deletes a journal entry by ID (returns ErrNotFound when missing).
+func (s *Service) DeleteJournalEntry(ctx context.Context, id string) error {
+	return s.store.deleteJournal(ctx, id)
+}
+
 // ListLessons returns durable trading rules/lessons.
 func (s *Service) ListLessons(ctx context.Context, limit int) ([]LessonRecord, error) {
 	return s.store.listLessons(ctx, limit)

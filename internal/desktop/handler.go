@@ -557,9 +557,11 @@ func StreamingRoute(route string) bool {
 // the core's validated schema limits.
 func RequestBodyLimit(route string) int64 {
 	switch {
+	case strings.HasPrefix(route, "/api/v1/agents/v2/threads/") && strings.HasSuffix(route, "/messages"):
+		return 3 * 1024 * 1024
 	case route == "/api/v1/agents/v2/model-manifest":
 		return 640 * 1024
-	case route == "/api/v1/desk/journal/import":
+	case route == "/api/v1/desk/journal" || strings.HasPrefix(route, "/api/v1/desk/journal/"):
 		return 1024 * 1024
 	case route == "/api/v1/market/ingest":
 		return 512 * 1024
@@ -674,7 +676,7 @@ func allowed(method, route string) bool {
 		if rel == "import" || rel == "sync" {
 			return method == http.MethodPost
 		}
-		return method == http.MethodPatch && validPathSegment(rel)
+		return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(rel)
 	}
 	if strings.HasPrefix(route, "/api/v1/desk/lessons/") {
 		return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(route, "/api/v1/desk/lessons/"))

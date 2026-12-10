@@ -63,6 +63,15 @@ const toolLabels: Record<string, string> = {
   draft_swap: "Swap draft",
   draft_strategy: "Strategy draft",
   workflow_trade_order: "Workflow order",
+  optimize_strategy: "Optimize strategy",
+  analyze_journal: "Analyze journal",
+  get_sol_token_safety: "Solana token safety",
+  draft_live_trade_order: "Live trade order",
+  draft_trade_modify: "Modify HL order",
+  draft_trade_cancel: "Cancel order",
+  draft_position_close: "Close position",
+  draft_hl_leverage: "Set HL leverage",
+  edit_workflow_graph: "Edit workflow DAG",
 };
 
 export function formatToolLabel(toolName: string): string {
@@ -502,6 +511,111 @@ export function formatApprovalFields(
     if (obj.rpcEndpoint)
       fields.push({ label: "RPC", value: String(obj.rpcEndpoint) });
     if (obj.reason) fields.push({ label: "Reason", value: String(obj.reason) });
+    return fields;
+  }
+
+  if (
+    toolName === "draft_live_trade_order" ||
+    toolName === "draft_trade_order"
+  ) {
+    const fields: ApprovalField[] = [];
+    if (obj.accountId)
+      fields.push({ label: "Account", value: String(obj.accountId) });
+    if (obj.venue) fields.push({ label: "Venue", value: String(obj.venue) });
+    if (obj.symbol) fields.push({ label: "Symbol", value: String(obj.symbol) });
+    if (obj.strategy)
+      fields.push({ label: "Strategy", value: String(obj.strategy) });
+    if (obj.side)
+      fields.push({ label: "Side", value: String(obj.side).toUpperCase() });
+    if (typeof obj.quantity === "number" && obj.quantity > 0)
+      fields.push({ label: "Quantity", value: String(obj.quantity) });
+    if (typeof obj.entryPrice === "number" && obj.entryPrice > 0)
+      fields.push({
+        label: "Entry price",
+        value: formatUSDCompact(obj.entryPrice),
+      });
+    if (typeof obj.stopPrice === "number" && obj.stopPrice > 0)
+      fields.push({ label: "Stop", value: formatUSDCompact(obj.stopPrice) });
+    if (typeof obj.targetPrice === "number" && obj.targetPrice > 0)
+      fields.push({
+        label: "Target",
+        value: formatUSDCompact(obj.targetPrice),
+      });
+    if (typeof obj.leverage === "number" && obj.leverage > 0)
+      fields.push({ label: "Leverage", value: `${obj.leverage}x` });
+    return fields;
+  }
+
+  if (toolName === "draft_trade_modify") {
+    const fields: ApprovalField[] = [];
+    if (obj.accountId)
+      fields.push({ label: "Account", value: String(obj.accountId) });
+    if (obj.orderId)
+      fields.push({ label: "Order ID", value: `#${String(obj.orderId)}` });
+    if (obj.symbol) fields.push({ label: "Symbol", value: String(obj.symbol) });
+    if (obj.side)
+      fields.push({ label: "Side", value: String(obj.side).toUpperCase() });
+    if (typeof obj.price === "number" && obj.price > 0)
+      fields.push({ label: "New price", value: formatUSDCompact(obj.price) });
+    if (typeof obj.size === "number" && obj.size > 0)
+      fields.push({ label: "New size", value: String(obj.size) });
+    return fields;
+  }
+
+  if (toolName === "draft_trade_cancel") {
+    const fields: ApprovalField[] = [];
+    if (obj.planId)
+      fields.push({ label: "Plan ID", value: String(obj.planId) });
+    if (obj.triggerId)
+      fields.push({ label: "Trigger ID", value: String(obj.triggerId) });
+    if (obj.accountId)
+      fields.push({ label: "Account", value: String(obj.accountId) });
+    if (obj.symbol) fields.push({ label: "Symbol", value: String(obj.symbol) });
+    if (obj.orderId)
+      fields.push({ label: "Order ID", value: `#${String(obj.orderId)}` });
+    return fields;
+  }
+
+  if (toolName === "draft_position_close") {
+    const fields: ApprovalField[] = [];
+    if (obj.mode)
+      fields.push({ label: "Mode", value: String(obj.mode).toUpperCase() });
+    if (obj.accountId)
+      fields.push({ label: "Account", value: String(obj.accountId) });
+    if (obj.symbol || obj.positionId)
+      fields.push({
+        label: "Position",
+        value: String(obj.symbol || obj.positionId),
+      });
+    if (typeof obj.quantity === "number" && obj.quantity > 0)
+      fields.push({ label: "Close qty", value: String(obj.quantity) });
+    else fields.push({ label: "Close qty", value: "100%" });
+    return fields;
+  }
+
+  if (toolName === "draft_hl_leverage") {
+    const fields: ApprovalField[] = [];
+    if (obj.accountId)
+      fields.push({ label: "Account", value: String(obj.accountId) });
+    if (obj.symbol) fields.push({ label: "Symbol", value: String(obj.symbol) });
+    if (typeof obj.leverage === "number")
+      fields.push({ label: "Leverage", value: `${obj.leverage}x` });
+    if (obj.marginMode)
+      fields.push({ label: "Margin", value: String(obj.marginMode) });
+    return fields;
+  }
+
+  if (toolName === "edit_workflow_graph") {
+    const fields: ApprovalField[] = [];
+    if (obj.taskId) fields.push({ label: "Task", value: String(obj.taskId) });
+    if (obj.graph && typeof obj.graph === "object") {
+      const g = obj.graph as { nodes?: unknown[]; edges?: unknown[] };
+      fields.push({
+        label: "DAG size",
+        value: `${Array.isArray(g.nodes) ? g.nodes.length : 0} nodes · ${Array.isArray(g.edges) ? g.edges.length : 0} edges`,
+      });
+    }
+    if (obj.note) fields.push({ label: "Summary", value: String(obj.note) });
     return fields;
   }
 
