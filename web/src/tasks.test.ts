@@ -8,8 +8,10 @@ import {
   formatTaskSchedule,
   hasCycleInWorkflowGraph,
   needsStepUpToActivate,
+  NODE_PALETTE_TEMPLATES,
   nodeKindLabel,
   parseNodeTraces,
+  parseRunRejection,
   taskApprovalLabel,
   taskDomainLabel,
   taskEdgeConditionLabel,
@@ -127,5 +129,36 @@ describe("tasks formatters and defaults", () => {
     expect(traces).toHaveLength(1);
     expect(traces[0].durationMs).toBe(4);
     expect(parseNodeTraces("not-json")).toEqual([]);
+
+    const rej = parseRunRejection(
+      JSON.stringify({
+        rejection: {
+          code: "story_risk_cap",
+          nodeId: "ac_1",
+          nodeLabel: "Paper Buy BTC",
+          reason: "Blocked [story_risk_cap]: story exceeds $400 cap",
+        },
+      }),
+    );
+    expect(rej?.code).toBe("story_risk_cap");
+    expect(rej?.nodeId).toBe("ac_1");
+    expect(parseRunRejection('{"nodeTraces":[]}')).toBeNull();
+
+    const subtypes = new Set(NODE_PALETTE_TEMPLATES.map((n) => n.subtype));
+    for (const required of [
+      "news_event",
+      "prediction_shift",
+      "story_cluster",
+      "prediction_book",
+      "portfolio_exposure",
+      "news_gate",
+      "priced_in_guard",
+      "orderflow_confirm",
+      "news_thesis",
+      "risk_action",
+      "news_outcome_eval",
+    ]) {
+      expect(subtypes.has(required)).toBe(true);
+    }
   });
 });

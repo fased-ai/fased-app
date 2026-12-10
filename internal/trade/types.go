@@ -120,6 +120,8 @@ type OrderRequest struct {
 	VaultAddress    string  `json:"vaultAddress,omitempty"`
 	PrepareID       string  `json:"prepareId,omitempty"`
 	FastSwap        bool    `json:"fastSwap,omitempty"`
+	StoryID         string  `json:"storyId,omitempty"`
+	ClusterKey      string  `json:"clusterKey,omitempty"`
 	AgentNote       string  `json:"agentNote,omitempty"`
 }
 
@@ -178,6 +180,8 @@ type OrderPlan struct {
 	FeeUSD            float64   `json:"feeUsd,omitempty"`
 	UnrealizedPnLUSD  float64   `json:"unrealizedPnlUsd"`
 	RealizedPnLUSD    float64   `json:"realizedPnlUsd"`
+	StoryID           string    `json:"storyId,omitempty"`
+	ClusterKey        string    `json:"clusterKey,omitempty"`
 	AgentNote         string    `json:"agentNote,omitempty"`
 	LastError         string    `json:"lastError,omitempty"`
 	CreatedAt         int64     `json:"createdAt"`
@@ -187,13 +191,15 @@ type OrderPlan struct {
 
 // RiskPolicy enforces hard Go pre-trade bounds and daily loss/notional ceilings.
 type RiskPolicy struct {
-	MaxOrderNotionalUSD float64 `json:"maxOrderNotionalUsd"`
-	MaxDailyNotionalUSD float64 `json:"maxDailyNotionalUsd,omitempty"`
-	MaxDailyLossUSD     float64 `json:"maxDailyLossUsd"`
-	MaxOpenPlans        int     `json:"maxOpenPlans"`
-	DailyNotionalUSD    float64 `json:"dailyNotionalUsd,omitempty"`
-	DailyLossUSD        float64 `json:"dailyLossUsd"`
-	DailyLossDay        string  `json:"dailyLossDay,omitempty"`
+	MaxOrderNotionalUSD             float64 `json:"maxOrderNotionalUsd"`
+	MaxDailyNotionalUSD             float64 `json:"maxDailyNotionalUsd,omitempty"`
+	MaxDailyLossUSD                 float64 `json:"maxDailyLossUsd"`
+	MaxOpenPlans                    int     `json:"maxOpenPlans"`
+	MaxNotionalPerStoryUSD          float64 `json:"maxNotionalPerStoryUsd,omitempty"`
+	MaxCorrelatedClusterExposureUSD float64 `json:"maxCorrelatedClusterExposureUsd,omitempty"`
+	DailyNotionalUSD                float64 `json:"dailyNotionalUsd,omitempty"`
+	DailyLossUSD                    float64 `json:"dailyLossUsd"`
+	DailyLossDay                    string  `json:"dailyLossDay,omitempty"`
 }
 
 // KillState tracks the persistent trade engine halt state.
@@ -337,6 +343,12 @@ func ValidateRiskPolicy(p RiskPolicy) error {
 	if !isFiniteNonNeg(p.DailyLossUSD) || !isFiniteNonNeg(p.DailyNotionalUSD) {
 		return fmt.Errorf("%w: dailyLossUsd and dailyNotionalUsd must be finite non-negative", ErrRiskRejected)
 	}
+	if !isFiniteNonNeg(p.MaxNotionalPerStoryUSD) || p.MaxNotionalPerStoryUSD > 10_000_000 {
+		return fmt.Errorf("%w: maxNotionalPerStoryUsd must be between 0 and 10,000,000", ErrRiskRejected)
+	}
+	if !isFiniteNonNeg(p.MaxCorrelatedClusterExposureUSD) || p.MaxCorrelatedClusterExposureUSD > 25_000_000 {
+		return fmt.Errorf("%w: maxCorrelatedClusterExposureUsd must be between 0 and 25,000,000", ErrRiskRejected)
+	}
 	return nil
 }
 
@@ -471,7 +483,15 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		Grouping:        grouping,
 		VaultAddress:    strings.TrimSpace(req.VaultAddress),
 		PrepareID:       strings.TrimSpace(req.PrepareID),
+		StoryID:         strings.TrimSpace(req.StoryID),
+		ClusterKey:      strings.TrimSpace(req.ClusterKey),
 		AgentNote:       strings.TrimSpace(req.AgentNote),
+	}
+	if len(out.StoryID) > 96 {
+		out.StoryID = out.StoryID[:96]
+	}
+	if len(out.ClusterKey) > 96 {
+		out.ClusterKey = out.ClusterKey[:96]
 	}
 	if len(out.AgentNote) > 240 {
 		out.AgentNote = out.AgentNote[:240]
