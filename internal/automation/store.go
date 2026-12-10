@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS triggers(
 	name TEXT NOT NULL,
 	kind TEXT NOT NULL,
 	enabled INTEGER NOT NULL,
+	one_shot INTEGER NOT NULL DEFAULT 0,
 	cooldown_seconds INTEGER NOT NULL,
 	condition_json TEXT NOT NULL,
 	action_json TEXT NOT NULL,
@@ -187,6 +188,10 @@ CREATE TABLE IF NOT EXISTS kv_secrets(
 		return nil, err
 	}
 	if err := ensureNotificationColumns(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := ensureTriggerColumns(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -240,6 +245,31 @@ func ensureNotificationColumns(ctx context.Context, db *sql.DB) error {
 	}
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_notifications_dedupe ON notifications(dedupe_key, created_at DESC)`); err != nil {
 		return err
+	}
+	return nil
+}
+
+func ensureTriggerColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(triggers)`)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if sErr := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); sErr == nil {
+			existing[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	_ = rows.Close()
+	if !existing["one_shot"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE triggers ADD COLUMN one_shot INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -322,7 +352,7 @@ func (st *store) setState(ctx context.Context, action, reason, actor string) (Co
 
 func (st *store) listTriggers(ctx context.Context) ([]Trigger, error) {
 	rows, err := st.db.QueryContext(ctx,
-		`SELECT id, name, kind, enabled, cooldown_seconds, condition_json, action_json,
+		`SELECT id, name, kind, enabled, one_shot, cooldown_seconds, condition_json, action_json,
 		        last_evaluated_at, last_fired_at, last_value, last_fingerprint, fire_count, created_at, updated_at
 		 FROM triggers ORDER BY updated_at DESC, id ASC`,
 	)
@@ -334,16 +364,17 @@ func (st *store) listTriggers(ctx context.Context) ([]Trigger, error) {
 	out := []Trigger{}
 	for rows.Next() {
 		var tr Trigger
-		var enabledInt int
+		var enabledInt, oneShotInt int
 		var condJSON, actJSON string
 		if err := rows.Scan(
-			&tr.ID, &tr.Name, &tr.Kind, &enabledInt, &tr.CooldownSeconds,
+			&tr.ID, &tr.Name, &tr.Kind, &enabledInt, &oneShotInt, &tr.CooldownSeconds,
 			&condJSON, &actJSON, &tr.LastEvaluatedAt, &tr.LastFiredAt,
 			&tr.LastValue, &tr.LastFingerprint, &tr.FireCount, &tr.CreatedAt, &tr.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		tr.Enabled = enabledInt != 0
+		tr.OneShot = oneShotInt != 0
 		_ = json.Unmarshal([]byte(condJSON), &tr.Condition)
 		_ = json.Unmarshal([]byte(actJSON), &tr.Action)
 		out = append(out, tr)
@@ -357,14 +388,14 @@ func (st *store) getTrigger(ctx context.Context, id string) (Trigger, bool, erro
 		return Trigger{}, false, err
 	}
 	var tr Trigger
-	var enabledInt int
+	var enabledInt, oneShotInt int
 	var condJSON, actJSON string
 	err = st.db.QueryRowContext(ctx,
-		`SELECT id, name, kind, enabled, cooldown_seconds, condition_json, action_json,
+		`SELECT id, name, kind, enabled, one_shot, cooldown_seconds, condition_json, action_json,
 		        last_evaluated_at, last_fired_at, last_value, last_fingerprint, fire_count, created_at, updated_at
 		 FROM triggers WHERE id=?`, safeID,
 	).Scan(
-		&tr.ID, &tr.Name, &tr.Kind, &enabledInt, &tr.CooldownSeconds,
+		&tr.ID, &tr.Name, &tr.Kind, &enabledInt, &oneShotInt, &tr.CooldownSeconds,
 		&condJSON, &actJSON, &tr.LastEvaluatedAt, &tr.LastFiredAt,
 		&tr.LastValue, &tr.LastFingerprint, &tr.FireCount, &tr.CreatedAt, &tr.UpdatedAt,
 	)
@@ -375,6 +406,7 @@ func (st *store) getTrigger(ctx context.Context, id string) (Trigger, bool, erro
 		return Trigger{}, false, err
 	}
 	tr.Enabled = enabledInt != 0
+	tr.OneShot = oneShotInt != 0
 	_ = json.Unmarshal([]byte(condJSON), &tr.Condition)
 	_ = json.Unmarshal([]byte(actJSON), &tr.Action)
 	return tr, true, nil
@@ -391,13 +423,15 @@ func (st *store) saveTrigger(ctx context.Context, in TriggerInput) (Trigger, err
 
 	var exists bool
 	var existingCreated int64
+	var existingEnabled int
+	var existingCondJSON string
 	var lastEval, lastFire, fireCount int
 	var lastVal float64
 	var lastFP string
 	err = st.db.QueryRowContext(ctx,
-		`SELECT created_at, last_evaluated_at, last_fired_at, last_value, last_fingerprint, fire_count FROM triggers WHERE id=?`,
+		`SELECT created_at, enabled, condition_json, last_evaluated_at, last_fired_at, last_value, last_fingerprint, fire_count FROM triggers WHERE id=?`,
 		tr.ID,
-	).Scan(&existingCreated, &lastEval, &lastFire, &lastVal, &lastFP, &fireCount)
+	).Scan(&existingCreated, &existingEnabled, &existingCondJSON, &lastEval, &lastFire, &lastVal, &lastFP, &fireCount)
 	if err == nil {
 		exists = true
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -414,34 +448,51 @@ func (st *store) saveTrigger(ctx context.Context, in TriggerInput) (Trigger, err
 		}
 	}
 
+	condJSON, _ := json.Marshal(tr.Condition)
+	actJSON, _ := json.Marshal(tr.Action)
+
 	nowSec := st.now().UTC().Unix()
 	if exists {
 		tr.CreatedAt = existingCreated
-		tr.LastEvaluatedAt = int64(lastEval)
-		tr.LastFiredAt = int64(lastFire)
-		tr.LastValue = lastVal
-		tr.LastFingerprint = lastFP
 		tr.FireCount = fireCount
+		condChanged := strings.TrimSpace(existingCondJSON) != string(condJSON)
+		reEnabled := existingEnabled == 0 && tr.Enabled
+		if condChanged || reEnabled {
+			// Condition changed (e.g. dragged alert line or edited threshold) or re-armed:
+			// clear stale crossing/cooldown state so the alert evaluates cleanly from live price.
+			tr.LastEvaluatedAt = 0
+			tr.LastFiredAt = 0
+			tr.LastValue = 0
+			tr.LastFingerprint = ""
+		} else {
+			tr.LastEvaluatedAt = int64(lastEval)
+			tr.LastFiredAt = int64(lastFire)
+			tr.LastValue = lastVal
+			tr.LastFingerprint = lastFP
+		}
 	} else {
 		tr.CreatedAt = nowSec
 	}
 	tr.UpdatedAt = nowSec
 
-	condJSON, _ := json.Marshal(tr.Condition)
-	actJSON, _ := json.Marshal(tr.Action)
 	_, err = st.db.ExecContext(ctx,
-		`INSERT INTO triggers(id, name, kind, enabled, cooldown_seconds, condition_json, action_json,
+		`INSERT INTO triggers(id, name, kind, enabled, one_shot, cooldown_seconds, condition_json, action_json,
 		                      last_evaluated_at, last_fired_at, last_value, last_fingerprint, fire_count, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   name=excluded.name,
 		   kind=excluded.kind,
 		   enabled=excluded.enabled,
+		   one_shot=excluded.one_shot,
 		   cooldown_seconds=excluded.cooldown_seconds,
 		   condition_json=excluded.condition_json,
 		   action_json=excluded.action_json,
+		   last_evaluated_at=excluded.last_evaluated_at,
+		   last_fired_at=excluded.last_fired_at,
+		   last_value=excluded.last_value,
+		   last_fingerprint=excluded.last_fingerprint,
 		   updated_at=excluded.updated_at`,
-		tr.ID, tr.Name, tr.Kind, boolToInt(tr.Enabled), tr.CooldownSeconds,
+		tr.ID, tr.Name, tr.Kind, boolToInt(tr.Enabled), boolToInt(tr.OneShot), tr.CooldownSeconds,
 		string(condJSON), string(actJSON),
 		tr.LastEvaluatedAt, tr.LastFiredAt, tr.LastValue, tr.LastFingerprint, tr.FireCount,
 		tr.CreatedAt, tr.UpdatedAt,
@@ -456,8 +507,8 @@ func (st *store) updateTriggerRuntime(ctx context.Context, tr Trigger) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	_, err := st.db.ExecContext(ctx,
-		`UPDATE triggers SET last_evaluated_at=?, last_fired_at=?, last_value=?, last_fingerprint=?, fire_count=? WHERE id=?`,
-		tr.LastEvaluatedAt, tr.LastFiredAt, tr.LastValue, tr.LastFingerprint, tr.FireCount, tr.ID,
+		`UPDATE triggers SET enabled=?, last_evaluated_at=?, last_fired_at=?, last_value=?, last_fingerprint=?, fire_count=? WHERE id=?`,
+		boolToInt(tr.Enabled), tr.LastEvaluatedAt, tr.LastFiredAt, tr.LastValue, tr.LastFingerprint, tr.FireCount, tr.ID,
 	)
 	return err
 }

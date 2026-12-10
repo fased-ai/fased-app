@@ -123,6 +123,7 @@ export class FasedStreamClient {
   private pendingTrades = new Map<string, StreamEnvelope[]>();
   private flushTimer: number | null = null;
   private flushUsesRAF = false;
+  private backgroundFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private visibilityListenerAttached = false;
 
   private readonly createWebSocket: (
@@ -513,7 +514,7 @@ export class FasedStreamClient {
 
   private getActiveSSETopics(): string[] {
     const out: string[] = [];
-    for (const topic of ["tasks", "intel", "automation"]) {
+    for (const topic of ["tasks", "automation", "intel"]) {
       if (this.topics.has(topic)) out.push(topic);
     }
     return out;
@@ -677,22 +678,69 @@ export class FasedStreamClient {
       });
   }
 
+  private isOrderedTopic(topic: string): boolean {
+    return (
+      topic.startsWith("trade:") ||
+      topic === "automation" ||
+      topic.startsWith("hl_user:")
+    );
+  }
+
+  private isBackgroundImmediateTopic(topic: string): boolean {
+    return topic === "automation" || topic.startsWith("hl_user:");
+  }
+
   private enqueueFrame(topic: string, msg: StreamEnvelope): void {
     if (!this.topics.has(topic)) return;
-    if (topic.startsWith("trade:")) {
+    if (this.isOrderedTopic(topic)) {
       let list = this.pendingTrades.get(topic);
       if (!list) {
         list = [];
         this.pendingTrades.set(topic, list);
       }
       list.push(msg);
-      if (list.length > MAX_TRADE_BATCH_PER_FRAME) {
-        list.splice(0, list.length - MAX_TRADE_BATCH_PER_FRAME);
+      const cap = topic.startsWith("trade:") ? MAX_TRADE_BATCH_PER_FRAME : 256;
+      if (list.length > cap) {
+        list.splice(0, list.length - cap);
       }
     } else {
       this.pendingLatest.set(topic, msg);
     }
+    const isHidden =
+      typeof document !== "undefined" && document.visibilityState === "hidden";
+    if (isHidden && this.isBackgroundImmediateTopic(topic)) {
+      this.scheduleBackgroundFlush();
+      return;
+    }
     this.scheduleFlush();
+  }
+
+  private scheduleBackgroundFlush(): void {
+    if (this.backgroundFlushTimer !== null) return;
+    this.backgroundFlushTimer = setTimeout(() => {
+      this.backgroundFlushTimer = null;
+      this.flushBackgroundImmediate();
+    }, 0);
+  }
+
+  private flushBackgroundImmediate(): void {
+    if (this.disposed) return;
+    const immediateEntries: [string, StreamEnvelope[]][] = [];
+    for (const [topic, list] of this.pendingTrades.entries()) {
+      if (this.isBackgroundImmediateTopic(topic)) {
+        immediateEntries.push([topic, list]);
+        this.pendingTrades.delete(topic);
+      }
+    }
+    for (const [topic, list] of immediateEntries) {
+      const listeners = this.topics.get(topic);
+      if (!listeners) continue;
+      for (const msg of list) {
+        for (const fn of [...listeners]) {
+          fn(msg);
+        }
+      }
+    }
   }
 
   private scheduleFlush(): void {
@@ -718,6 +766,10 @@ export class FasedStreamClient {
   }
 
   private clearFlush(): void {
+    if (this.backgroundFlushTimer !== null) {
+      clearTimeout(this.backgroundFlushTimer);
+      this.backgroundFlushTimer = null;
+    }
     if (this.flushTimer === null) return;
     if (this.flushUsesRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this.flushTimer);

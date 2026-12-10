@@ -77,6 +77,11 @@ import {
   type LabScript,
 } from "../quantlab-desk";
 import {
+  deleteEventTrigger,
+  saveEventTrigger,
+  type EventTrigger,
+} from "../automation";
+import {
   ALL_CHART_VENUES,
   ALL_FEED_TOGGLE_VENUES,
   ACTIVE_TRADE_VENUES,
@@ -90,6 +95,7 @@ import {
   fetchDrawings,
   fetchInstruments,
   fetchWatchlists,
+  formatMarketPrice,
   isActiveTradeVenue,
   isReferenceOnlyVenue,
   layoutTileCount,
@@ -1217,8 +1223,81 @@ export function TradeWorkspace() {
     const unsubTasks = streamClient.subscribe("tasks", () => {
       void refreshTradingTasks();
     });
-    const unsubAuto = streamClient.subscribe("automation", () => {
+    const unsubAuto = streamClient.subscribe("automation", (msg) => {
       void refreshTradingTasks();
+      const payload = msg.payload as
+        { type?: string; trigger?: EventTrigger } | undefined;
+      if (!payload?.trigger) return;
+      const tr = payload.trigger;
+      const linkedDrawId =
+        tr.condition?.drawingId ||
+        (tr.id.startsWith("alert-") ? tr.id.slice(6) : "");
+      if (payload.type === "trigger_deleted") {
+        if (!linkedDrawId) return;
+        setConfig((prev) => {
+          const curMap = prev.drawingsBySymbol ?? {};
+          let changed = false;
+          const nextMap: Record<string, ChartDrawing[]> = {};
+          for (const [k, list] of Object.entries(curMap)) {
+            const filtered = list.filter((d) => d.id !== linkedDrawId);
+            if (filtered.length !== list.length) changed = true;
+            if (filtered.length > 0) nextMap[k] = filtered;
+          }
+          if (!changed) return prev;
+          return {
+            ...prev,
+            drawingsBySymbol: nextMap,
+            tiles: prev.tiles.map((item) => ({
+              ...item,
+              drawings: item.drawings.filter((d) => d.id !== linkedDrawId),
+            })),
+          };
+        });
+        return;
+      }
+      if (
+        (payload.type === "trigger_updated" ||
+          payload.type === "trigger_fired") &&
+        tr.kind === "price" &&
+        linkedDrawId &&
+        tr.condition?.venue &&
+        tr.condition?.symbol &&
+        typeof tr.condition.threshold === "number" &&
+        tr.condition.threshold > 0
+      ) {
+        const ovKey = symbolOverlayKey(tr.condition.venue, tr.condition.symbol);
+        const price = tr.condition.threshold;
+        const label = tr.enabled
+          ? `ALERT ${formatMarketPrice(price)}`
+          : `FIRED ${formatMarketPrice(price)}`;
+        setConfig((prev) => {
+          const curMap = prev.drawingsBySymbol ?? {};
+          const list = curMap[ovKey] ?? [];
+          const exists = list.some((d) => d.id === linkedDrawId);
+          const nextList = exists
+            ? list.map((d) =>
+                d.id === linkedDrawId
+                  ? { ...d, p1: { ...d.p1, price }, label }
+                  : d,
+              )
+            : [
+                ...list,
+                {
+                  id: linkedDrawId,
+                  venue: tr.condition.venue,
+                  symbol: tr.condition.symbol,
+                  interval: tr.condition.interval || "1h",
+                  kind: "alert_line" as const,
+                  p1: { time: Math.floor(Date.now() / 1000), price },
+                  label,
+                },
+              ].slice(-32);
+          return {
+            ...prev,
+            drawingsBySymbol: { ...curMap, [ovKey]: nextList },
+          };
+        });
+      }
     });
     const onVis = () => {
       if (document.hidden) {
@@ -1572,6 +1651,40 @@ export function TradeWorkspace() {
     }
   }
 
+  function syncAlertLineTrigger(tile: ChartTileConfig, drawing: ChartDrawing) {
+    if (core.mode !== "ready" || drawing.kind !== "alert_line") return;
+    const price = drawing.p1?.price;
+    if (!Number.isFinite(price) || price <= 0) return;
+    const refPx =
+      tile.venue === "solana"
+        ? activeSolanaMeta?.priceUsd
+        : activeInstrument?.markPrice;
+    const isAbove =
+      typeof refPx === "number" && Number.isFinite(refPx) && refPx > 0
+        ? price >= refPx
+        : true;
+    void saveEventTrigger(core, {
+      id: `alert-${drawing.id}`.slice(0, 64),
+      name: `${tile.symbol} @ ${formatMarketPrice(price)}`.slice(0, 64),
+      kind: "price",
+      enabled: true,
+      cooldownSeconds: 60,
+      condition: {
+        venue: tile.venue,
+        symbol: tile.symbol,
+        interval: tile.interval,
+        drawingId: drawing.id,
+        comparator: isAbove ? "cross_above" : "cross_below",
+        threshold: price,
+      },
+      action: {
+        type: "notify",
+        sendTelegram: true,
+        severity: "warn",
+      },
+    }).catch(() => {});
+  }
+
   function updateDrawingPrice(
     tile: ChartTileConfig,
     drawingId: string,
@@ -1581,6 +1694,10 @@ export function TradeWorkspace() {
     const current = configRef.current.drawingsBySymbol?.[ovKey] ?? [];
     pushDrawingHistory(ovKey, current);
     const existing = current.find((d) => d.id === drawingId);
+    const nextLabel =
+      existing?.kind === "alert_line"
+        ? `ALERT ${formatMarketPrice(newPrice)}`
+        : existing?.label;
     const updatedDrawing: ChartDrawing | null = existing
       ? {
           ...existing,
@@ -1588,18 +1705,31 @@ export function TradeWorkspace() {
           symbol: tile.symbol,
           interval: tile.interval,
           p1: { ...existing.p1, price: newPrice },
+          label: nextLabel,
         }
       : null;
     setConfig((prev) => {
       const curMap = prev.drawingsBySymbol ?? {};
       const list = curMap[ovKey] ?? [];
       const nextList = list.map((d) =>
-        d.id === drawingId ? { ...d, p1: { ...d.p1, price: newPrice } } : d,
+        d.id === drawingId
+          ? {
+              ...d,
+              p1: { ...d.p1, price: newPrice },
+              label:
+                d.kind === "alert_line"
+                  ? `ALERT ${formatMarketPrice(newPrice)}`
+                  : d.label,
+            }
+          : d,
       );
       return { ...prev, drawingsBySymbol: { ...curMap, [ovKey]: nextList } };
     });
     if (core.mode === "ready" && updatedDrawing) {
       void saveDrawing(core, updatedDrawing).catch(() => {});
+      if (updatedDrawing.kind === "alert_line") {
+        syncAlertLineTrigger(tile, updatedDrawing);
+      }
     }
   }
 
@@ -1613,6 +1743,13 @@ export function TradeWorkspace() {
       venue: tile.venue,
       symbol: tile.symbol,
       interval: tile.interval,
+      label:
+        nextDrawing.kind === "alert_line" &&
+        Number.isFinite(nextDrawing.p1?.price) &&
+        nextDrawing.p1.price > 0
+          ? nextDrawing.label?.trim() ||
+            `ALERT ${formatMarketPrice(nextDrawing.p1.price)}`
+          : nextDrawing.label,
     };
     setConfig((prev) => {
       const curMap = prev.drawingsBySymbol ?? {};
@@ -1624,6 +1761,9 @@ export function TradeWorkspace() {
     });
     if (core.mode === "ready") {
       void saveDrawing(core, enriched).catch(() => {});
+      if (enriched.kind === "alert_line") {
+        syncAlertLineTrigger(tile, enriched);
+      }
     }
   }
 
@@ -1631,6 +1771,7 @@ export function TradeWorkspace() {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
     const current =
       configRef.current.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+    const removed = current.find((d) => d.id === drawingId);
     pushDrawingHistory(ovKey, current);
     setConfig((prev) => {
       const curMap = prev.drawingsBySymbol ?? {};
@@ -1653,6 +1794,11 @@ export function TradeWorkspace() {
     });
     if (core.mode === "ready") {
       void deleteDrawing(core, drawingId).catch(() => {});
+      if (removed?.kind === "alert_line") {
+        void deleteEventTrigger(core, `alert-${drawingId}`.slice(0, 64)).catch(
+          () => {},
+        );
+      }
     }
   }
 
@@ -2202,7 +2348,15 @@ export function TradeWorkspace() {
       };
     });
     if (core.mode === "ready" && existing.length > 0) {
-      void Promise.allSettled(existing.map((d) => deleteDrawing(core, d.id)));
+      void Promise.allSettled(
+        existing.flatMap((d) => {
+          const ops: Promise<unknown>[] = [deleteDrawing(core, d.id)];
+          if (d.kind === "alert_line") {
+            ops.push(deleteEventTrigger(core, `alert-${d.id}`.slice(0, 64)));
+          }
+          return ops;
+        }),
+      );
     }
   }
 

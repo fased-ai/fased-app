@@ -69,6 +69,7 @@ export type EventTrigger = {
   name: string;
   kind: TriggerKind;
   enabled: boolean;
+  oneShot?: boolean;
   cooldownSeconds: number;
   condition: TriggerCondition;
   action: TriggerAction;
@@ -85,6 +86,7 @@ export type TriggerInput = {
   name: string;
   kind: TriggerKind;
   enabled?: boolean;
+  oneShot?: boolean;
   cooldownSeconds?: number;
   condition: TriggerCondition;
   action: TriggerAction;
@@ -412,6 +414,28 @@ export function createNotification(
 ) {
   return core.request<NotificationItem>(
     "automation/notifications",
+    "POST",
+    payload,
+  );
+}
+
+export function sendTestNotification(
+  core: CoreRequestOnly,
+  payload: {
+    source?: NotificationSource;
+    severity?: NotificationSeverity;
+    tone?: "success" | "info" | "warn" | "error";
+    sound?: string;
+    title?: string;
+    body?: string;
+    ticker?: string;
+    venue?: string;
+    actionRoute?: string;
+    actionLabel?: string;
+  } = {},
+) {
+  return core.request<NotificationItem>(
+    "automation/notifications/test",
     "POST",
     payload,
   );

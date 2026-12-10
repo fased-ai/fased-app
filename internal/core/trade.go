@@ -116,38 +116,15 @@ func (s *Store) tradeService() (*trade.Service, error) {
 		ScriptEvaluator: s.evaluateFasedScriptBot,
 		AgentEvaluator:  s.evaluateAIAgentBot,
 		OnAlert: func(ctx context.Context, severity, title, body string) {
-			autoSvc, aErr := s.automationService()
-			if aErr != nil {
-				return
-			}
-			urgency := 0.55
-			tone := "info"
-			sound := "fill"
-			if severity == "critical" {
-				urgency = 0.95
-				tone = "error"
-				sound = "error"
-			} else if severity == "warn" {
-				urgency = 0.75
-				tone = "warn"
-				sound = "closing"
-			}
-			_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
-				Source:      automation.SourceTrade,
-				Category:    "order",
-				EventKey:    "fills",
-				Kind:        "trade",
-				Severity:    severity,
-				Tone:        tone,
-				Sound:       sound,
-				Title:       title,
-				Body:        body,
-				ActionRoute: "trade",
-				ActionLabel: "Trade",
-				Urgency:     urgency,
-				Untrusted:   false,
+			s.recordTradeNotification(ctx, trade.TradeNotification{
+				Severity: severity,
+				Category: "order",
+				EventKey: "fills",
+				Title:    title,
+				Body:     body,
 			})
 		},
+		OnTradeNotification: s.recordTradeNotification,
 		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) {
 			netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
 			if pos.TaskID != "" {
@@ -251,6 +228,57 @@ func (s *Store) loadedOrExistingTradeService() *trade.Service {
 		return nil
 	}
 	return svc
+}
+
+func (s *Store) recordTradeNotification(ctx context.Context, n trade.TradeNotification) {
+	if s == nil || strings.TrimSpace(n.Title) == "" {
+		return
+	}
+	autoSvc, aErr := s.automationService()
+	if aErr != nil || autoSvc == nil {
+		return
+	}
+	sev := strings.ToLower(strings.TrimSpace(n.Severity))
+	if sev == "" {
+		sev = automation.SeverityInfo
+	}
+	urgency := 0.60
+	switch sev {
+	case automation.SeverityCritical:
+		urgency = 0.98
+	case automation.SeverityWarn:
+		urgency = 0.80
+	}
+	category := strings.TrimSpace(n.Category)
+	if category == "" {
+		category = "order"
+	}
+	eventKey := strings.TrimSpace(n.EventKey)
+	if eventKey == "" {
+		eventKey = "fills"
+	}
+	kind := "trade"
+	if category == "kill_switch" {
+		kind = "kill_switch"
+	}
+	_, _ = autoSvc.RecordNotification(ctx, automation.Notification{
+		Source:      automation.SourceTrade,
+		Category:    category,
+		EventKey:    eventKey,
+		Kind:        kind,
+		Severity:    sev,
+		Tone:        strings.TrimSpace(n.Tone),
+		Sound:       strings.TrimSpace(n.Sound),
+		Title:       strings.TrimSpace(n.Title),
+		Body:        strings.TrimSpace(n.Body),
+		Ticker:      strings.TrimSpace(n.Symbol),
+		Venue:       strings.TrimSpace(n.Venue),
+		ActionRoute: "trade",
+		ActionLabel: "Trade",
+		DedupeKey:   strings.TrimSpace(n.DedupeKey),
+		Urgency:     urgency,
+		Untrusted:   false,
+	})
 }
 
 func (s *Store) loadedOrExistingAutomationService() *automation.Service {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -193,14 +194,17 @@ func (s *Server) startAgentTasks() {
 			defer recoverBackgroundPanic("automation-evaluator")
 
 			var (
-				mdCh       <-chan marketdata.Event
-				mdUnsub    func()
-				wiCh       <-chan worldintel.StreamEvent
-				wiUnsub    func()
-				mdDebounce *time.Timer
-				mdDebCh    <-chan time.Time
-				wiDebounce *time.Timer
-				wiDebCh    <-chan time.Time
+				mdCh                <-chan marketdata.Event
+				mdUnsub             func()
+				wiCh                <-chan worldintel.StreamEvent
+				wiUnsub             func()
+				mdDebounce          *time.Timer
+				mdDebCh             <-chan time.Time
+				wiDebounce          *time.Timer
+				wiDebCh             <-chan time.Time
+				alertFeedLeases     = make(map[string]func())
+				alertReconcileCh    = make(chan struct{}, 1)
+				alertHookRegistered bool
 			)
 			defer func() {
 				if mdDebounce != nil {
@@ -214,6 +218,12 @@ func (s *Server) startAgentTasks() {
 				}
 				if wiUnsub != nil {
 					wiUnsub()
+				}
+				for k, rel := range alertFeedLeases {
+					if rel != nil {
+						rel()
+					}
+					delete(alertFeedLeases, k)
 				}
 			}()
 
@@ -319,7 +329,77 @@ func (s *Server) startAgentTasks() {
 				}
 			}
 
+			reconcileAlertFeeds := func() {
+				svc := activeService()
+				if svc == nil {
+					return
+				}
+				if !alertHookRegistered {
+					alertHookRegistered = true
+					svc.SetTriggersChangedHook(func() {
+						select {
+						case alertReconcileCh <- struct{}{}:
+						default:
+						}
+					})
+				}
+				if s.Store.providerFixture {
+					return
+				}
+				listCtx, cancelList := context.WithTimeout(ctx, 3*time.Second)
+				triggers, lErr := svc.ListTriggers(listCtx)
+				cancelList()
+				if lErr != nil {
+					return
+				}
+				wanted := make(map[string][2]string)
+				for _, tr := range triggers {
+					if !tr.Enabled {
+						continue
+					}
+					switch tr.Kind {
+					case automation.KindPrice, automation.KindIndicator, automation.KindDrawingBreach, automation.KindFasedScript:
+						v := strings.ToLower(strings.TrimSpace(tr.Condition.Venue))
+						sym := strings.TrimSpace(tr.Condition.Symbol)
+						if v != "" && sym != "" {
+							wanted[v+"|"+strings.ToUpper(sym)] = [2]string{v, sym}
+						}
+					}
+				}
+				for k, rel := range alertFeedLeases {
+					if _, keep := wanted[k]; !keep {
+						if rel != nil {
+							rel()
+						}
+						delete(alertFeedLeases, k)
+					}
+				}
+				if len(wanted) == 0 {
+					return
+				}
+				md, mErr := s.Store.marketDataService()
+				if mErr != nil || md == nil {
+					return
+				}
+				if mdUnsub == nil {
+					mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
+						{Type: "candle"},
+						{Type: "trade"},
+						{Type: "drawing"},
+					})
+				}
+				for k, pair := range wanted {
+					if _, held := alertFeedLeases[k]; held {
+						continue
+					}
+					if rel := md.AcquireFeed(pair[0], pair[1]); rel != nil {
+						alertFeedLeases[k] = rel
+					}
+				}
+			}
+
 			attachBuses()
+			reconcileAlertFeeds()
 			notifyCh := s.Store.busNotifyChannel()
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
@@ -330,7 +410,10 @@ func (s *Server) startAgentTasks() {
 					return
 				case <-notifyCh:
 					attachBuses()
+					reconcileAlertFeeds()
 					notifyCh = s.Store.busNotifyChannel()
+				case <-alertReconcileCh:
+					reconcileAlertFeeds()
 				case ev, ok := <-mdCh:
 					if !ok {
 						mdCh = nil
@@ -341,6 +424,11 @@ func (s *Server) startAgentTasks() {
 							if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
 								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
 								_, _ = ts.ProcessTick(tickCtx, ev.Venue, ev.Symbol, tickPx, tickTs)
+								stopTick()
+							}
+							if svc := activeService(); svc != nil {
+								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
+								_, _ = svc.EvaluateTick(tickCtx, ev.Venue, ev.Symbol, tickPx, time.Unix(tickTs, 0))
 								stopTick()
 							}
 						}
@@ -369,6 +457,7 @@ func (s *Server) startAgentTasks() {
 					runSweep(automation.KindNews, automation.KindPrediction)
 				case <-ticker.C:
 					attachBuses()
+					reconcileAlertFeeds()
 					runSweep()
 				}
 			}

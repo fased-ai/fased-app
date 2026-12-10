@@ -90,7 +90,10 @@ export const ENGINE_NOTIFICATION_CATALOG: EngineCatalogMeta[] = [
     events: [
       { key: "fills", label: "Orders & fills" },
       { key: "stops", label: "Stops & targets" },
-      { key: "approvals", label: "Desk approvals" },
+      { key: "cancels", label: "Cancels" },
+      { key: "rejections", label: "Rejections" },
+      { key: "liquidations", label: "Liquidations" },
+      { key: "approvals", label: "Approvals" },
       { key: "triggers", label: "Price & script alerts" },
     ],
   },
@@ -182,6 +185,9 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
       events: {
         fills: true,
         stops: true,
+        cancels: true,
+        rejections: true,
+        liquidations: true,
         approvals: true,
         triggers: true,
       },
@@ -516,6 +522,52 @@ export function resolveDismissDurationMs(
   return Math.round(base * mult);
 }
 
+function inferSoundForNotification(
+  n: NotificationItem,
+  tone: "success" | "info" | "warn" | "error",
+  severity: "info" | "warn" | "critical",
+): TradingSoundKind {
+  const explicit = (n.sound || "").trim().toLowerCase();
+  if (
+    explicit === "fill" ||
+    explicit === "live" ||
+    explicit === "closing" ||
+    explicit === "win" ||
+    explicit === "sweep" ||
+    explicit === "reveal" ||
+    explicit === "error"
+  ) {
+    return explicit;
+  }
+  const kind = (n.kind || "").toLowerCase();
+  const cat = (n.category || "").toLowerCase();
+  if (
+    severity === "critical" ||
+    tone === "error" ||
+    kind === "kill_switch" ||
+    cat === "liquidation" ||
+    cat === "reject"
+  ) {
+    return "error";
+  }
+  if (
+    kind === "price" ||
+    kind === "drawing_breach" ||
+    kind === "indicator" ||
+    kind === "fasedscript" ||
+    cat === "trigger"
+  ) {
+    return "reveal";
+  }
+  if (kind === "approval" || cat === "approval") {
+    return "closing";
+  }
+  if (tone === "success" && cat === "win") {
+    return "win";
+  }
+  return "fill";
+}
+
 export function serverNotificationToPush(
   n: NotificationItem,
 ): PushNotificationInput {
@@ -538,7 +590,7 @@ export function serverNotificationToPush(
     txSignature: n.txSignature || undefined,
     actionLabel: n.actionLabel || undefined,
     actionRoute: n.actionRoute || undefined,
-    sound: (n.sound as TradingSoundKind | undefined) || undefined,
+    sound: inferSoundForNotification(n, tone, severity),
     urgency: n.urgency,
     dedupeKey: n.dedupeKey || n.id,
     record: false,

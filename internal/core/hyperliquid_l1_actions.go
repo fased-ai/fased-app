@@ -15,6 +15,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
@@ -479,6 +480,33 @@ func (s *Store) executePreparedHLBatchOrder(ctx context.Context, prep *hlPrepare
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedBatchOrder(subCtx, prep.BatchOrderIntent, &signed, prep.Policy.VaultAddress)
 	cancelSub()
+	if subErr == nil && len(prep.BatchOrderIntent.Orders) > 0 {
+		sym := prep.BatchOrderIntent.Orders[0].Asset
+		s.recordTradeNotification(ctx, trade.TradeNotification{
+			Severity: "info",
+			Tone:     "success",
+			Category: "fill",
+			EventKey: "fills",
+			Sound:    "fill",
+			Venue:    marketdata.VenueHyperliquid,
+			Symbol:   sym,
+			Title:    fmt.Sprintf("Hyperliquid batch order submitted: %s (%d legs)", sym, len(prep.BatchOrderIntent.Orders)),
+			Body:     fmt.Sprintf("Grouping: %s · State: %s", prep.BatchOrderIntent.Grouping, res.State),
+		})
+	} else if subErr != nil && len(prep.BatchOrderIntent.Orders) > 0 {
+		sym := prep.BatchOrderIntent.Orders[0].Asset
+		s.recordTradeNotification(ctx, trade.TradeNotification{
+			Severity: "warn",
+			Tone:     "error",
+			Category: "reject",
+			EventKey: "rejections",
+			Sound:    "error",
+			Venue:    marketdata.VenueHyperliquid,
+			Symbol:   sym,
+			Title:    fmt.Sprintf("Hyperliquid batch order rejected: %s", sym),
+			Body:     subErr.Error(),
+		})
+	}
 	return res, subErr
 }
 
@@ -559,6 +587,19 @@ func (s *Store) CancelHyperliquidOrdersBatch(ctx context.Context, id string, req
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedBatchCancel(subCtx, intent, &signed, policy.VaultAddress)
 	cancelSub()
+	if subErr == nil && len(items) > 0 {
+		s.recordTradeNotification(ctx, trade.TradeNotification{
+			Severity: "info",
+			Tone:     "info",
+			Category: "cancel",
+			EventKey: "cancels",
+			Sound:    "fill",
+			Venue:    marketdata.VenueHyperliquid,
+			Symbol:   items[0].Asset,
+			Title:    fmt.Sprintf("Hyperliquid orders cancelled (%d)", len(items)),
+			Body:     fmt.Sprintf("%s batch cancel state: %s", items[0].Asset, res.State),
+		})
+	}
 	return res, subErr
 }
 
@@ -963,6 +1004,23 @@ func (s *Store) executePreparedHLTwapOrder(ctx context.Context, prep *hlPrepared
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedTwapOrder(subCtx, prep.TwapOrderIntent, &signed, prep.Policy.VaultAddress)
 	cancelSub()
+	if subErr == nil {
+		sideWord := "SELL"
+		if prep.TwapOrderIntent.IsBuy {
+			sideWord = "BUY"
+		}
+		s.recordTradeNotification(ctx, trade.TradeNotification{
+			Severity: "info",
+			Tone:     "success",
+			Category: "order",
+			EventKey: "fills",
+			Sound:    "fill",
+			Venue:    marketdata.VenueHyperliquid,
+			Symbol:   prep.TwapOrderIntent.Asset,
+			Title:    fmt.Sprintf("Hyperliquid TWAP started: %s %s", sideWord, prep.TwapOrderIntent.Asset),
+			Body:     fmt.Sprintf("Size %s over %dm (twapId #%d)", prep.TwapOrderIntent.Size, prep.TwapOrderIntent.DurationMinutes, res.TwapID),
+		})
+	}
 	return res, subErr
 }
 
@@ -1017,6 +1075,19 @@ func (s *Store) CancelHyperliquidTwapOrder(ctx context.Context, id, symbol, vaul
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedTwapCancel(subCtx, intent, &signed, policy.VaultAddress)
 	cancelSub()
+	if subErr == nil {
+		s.recordTradeNotification(ctx, trade.TradeNotification{
+			Severity: "info",
+			Tone:     "info",
+			Category: "cancel",
+			EventKey: "cancels",
+			Sound:    "fill",
+			Venue:    marketdata.VenueHyperliquid,
+			Symbol:   mkt.Symbol,
+			Title:    fmt.Sprintf("Hyperliquid TWAP cancelled: %s", mkt.Symbol),
+			Body:     fmt.Sprintf("twapId #%d cancelled", twapID),
+		})
+	}
 	return res, subErr
 }
 

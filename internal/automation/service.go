@@ -24,20 +24,21 @@ import (
 
 // Config parameterizes the event-driven automation and notification Service.
 type Config struct {
-	DataDir          string
-	FixtureMode      bool
-	Now              func() time.Time
-	SecretSource     providersecrets.Source
-	HTTPTransport    http.RoundTripper // Tests only.
-	MarketReader     func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
-	DrawingReader    func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error)
-	IntelEvents      func(ctx context.Context, filter worldintel.EventFilter) ([]worldintel.IntelEvent, error)
-	IntelPredictions func(ctx context.Context, filter worldintel.PredictionFilter) (worldintel.PredictionList, error)
-	Scorer           func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error)
-	ScriptReader     func(ctx context.Context, scriptID string) (string, error)
-	OnDeskCycle      func(ctx context.Context, tr Trigger, venue, symbol, interval, scriptID, mode string) (string, error)
-	OnAgentPrompt    func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
-	OnNotify         func(ctx context.Context, n Notification) string
+	DataDir           string
+	FixtureMode       bool
+	Now               func() time.Time
+	SecretSource      providersecrets.Source
+	HTTPTransport     http.RoundTripper // Tests only.
+	MarketReader      func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
+	DrawingReader     func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error)
+	IntelEvents       func(ctx context.Context, filter worldintel.EventFilter) ([]worldintel.IntelEvent, error)
+	IntelPredictions  func(ctx context.Context, filter worldintel.PredictionFilter) (worldintel.PredictionList, error)
+	Scorer            func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error)
+	ScriptReader      func(ctx context.Context, scriptID string) (string, error)
+	OnDeskCycle       func(ctx context.Context, tr Trigger, venue, symbol, interval, scriptID, mode string) (string, error)
+	OnAgentPrompt     func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
+	OnNotify          func(ctx context.Context, n Notification) string
+	OnTriggersChanged func()
 }
 
 const notificationPrefsKey = "notification_preferences_v1"
@@ -45,23 +46,25 @@ const notificationPrefsKey = "notification_preferences_v1"
 // Service manages event-driven triggers, pause/kill-switch controls, bounded
 // notifications, encrypted webhook/telegram KV storage, and live SSE broadcasts.
 type Service struct {
-	store            *store
-	bus              *Bus
-	webhookClient    *http.Client
-	fixtureMode      bool
-	now              func() time.Time
-	cfg              Config
-	notifyMu         sync.RWMutex
-	onNotify         func(ctx context.Context, n Notification) string
-	prefsMu          sync.RWMutex
-	prefsLoaded      bool
-	cachedPrefs      NotificationPreferences
-	promptMu         sync.RWMutex
-	onAgentPrompt    func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
-	promptBudgetMu   sync.Mutex
-	promptWindowHour int64
-	promptHourCount  int
-	promptInFlight   bool
+	store             *store
+	bus               *Bus
+	webhookClient     *http.Client
+	fixtureMode       bool
+	now               func() time.Time
+	cfg               Config
+	notifyMu          sync.RWMutex
+	onNotify          func(ctx context.Context, n Notification) string
+	prefsMu           sync.RWMutex
+	prefsLoaded       bool
+	cachedPrefs       NotificationPreferences
+	promptMu          sync.RWMutex
+	onAgentPrompt     func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
+	triggersChangedMu sync.RWMutex
+	onTriggersChanged func()
+	promptBudgetMu    sync.Mutex
+	promptWindowHour  int64
+	promptHourCount   int
+	promptInFlight    bool
 }
 
 // NewService opens isolated <dataDir>/automation/automation.sqlite storage.
@@ -75,15 +78,32 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	return &Service{
-		store:         st,
-		bus:           NewBus(),
-		webhookClient: newWebhookHTTPClient(cfg.HTTPTransport),
-		fixtureMode:   cfg.FixtureMode,
-		now:           nowFn,
-		cfg:           cfg,
-		onNotify:      cfg.OnNotify,
-		onAgentPrompt: cfg.OnAgentPrompt,
+		store:             st,
+		bus:               NewBus(),
+		webhookClient:     newWebhookHTTPClient(cfg.HTTPTransport),
+		fixtureMode:       cfg.FixtureMode,
+		now:               nowFn,
+		cfg:               cfg,
+		onNotify:          cfg.OnNotify,
+		onAgentPrompt:     cfg.OnAgentPrompt,
+		onTriggersChanged: cfg.OnTriggersChanged,
 	}, nil
+}
+
+// SetTriggersChangedHook registers a callback invoked whenever triggers are created, updated, deleted, or auto-disabled.
+func (s *Service) SetTriggersChangedHook(fn func()) {
+	s.triggersChangedMu.Lock()
+	defer s.triggersChangedMu.Unlock()
+	s.onTriggersChanged = fn
+}
+
+func (s *Service) notifyTriggersChanged() {
+	s.triggersChangedMu.RLock()
+	fn := s.onTriggersChanged
+	s.triggersChangedMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // SetNotifyHook registers or updates the downstream notification delivery hook.
@@ -201,12 +221,38 @@ func (s *Service) ListTriggers(ctx context.Context) ([]Trigger, error) {
 
 // SaveTrigger validates and upserts an event-driven trigger.
 func (s *Service) SaveTrigger(ctx context.Context, in TriggerInput) (Trigger, error) {
-	return s.store.saveTrigger(ctx, in)
+	saved, err := s.store.saveTrigger(ctx, in)
+	if err != nil {
+		return Trigger{}, err
+	}
+	s.bus.Publish(StreamEvent{
+		Type:      "trigger_updated",
+		Timestamp: s.now().UTC().UnixMilli(),
+		Trigger:   &saved,
+	})
+	s.notifyTriggersChanged()
+	return saved, nil
 }
 
 // DeleteTrigger deletes a configured trigger by ID.
 func (s *Service) DeleteTrigger(ctx context.Context, id string) (bool, error) {
-	return s.store.deleteTrigger(ctx, id)
+	deleted, err := s.store.deleteTrigger(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		safeID, _ := ValidateSafeID(id)
+		if safeID == "" {
+			safeID = strings.TrimSpace(id)
+		}
+		s.bus.Publish(StreamEvent{
+			Type:      "trigger_deleted",
+			Timestamp: s.now().UTC().UnixMilli(),
+			Trigger:   &Trigger{ID: safeID},
+		})
+		s.notifyTriggersChanged()
+	}
+	return deleted, nil
 }
 
 // ListNotifications returns filtered recent alerts plus unread count.
@@ -280,6 +326,7 @@ func (s *Service) SaveNotificationPreferences(ctx context.Context, in Notificati
 func (s *Service) RecordNotification(ctx context.Context, n Notification) (Notification, error) {
 	n.Source = InferNotificationSource(n.Source, n.Kind)
 	n.Tone = NormalizeNotificationTone(n.Tone, n.Severity)
+	n.Sound = InferNotificationSound(n.Sound, n.Severity, n.Tone, n.Kind, n.Category)
 
 	prefs, pErr := s.GetNotificationPreferences(ctx)
 	enginePref, hasEnginePref := prefs.Engines[n.Source]
@@ -311,6 +358,43 @@ func (s *Service) RecordNotification(ctx context.Context, n Notification) (Notif
 
 	if pErr == nil && hasEnginePref && strings.TrimSpace(n.TriggerID) == "" && n.Kind != "kill_switch" && n.Kind != "approval" && !prefs.DND {
 		if enginePref.Channels.Telegram || enginePref.Channels.Webhook {
+			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook); status != "" {
+				saved.DeliveryStatus = status
+				_ = s.store.updateNotificationDelivery(ctx, saved.ID, status)
+			}
+		}
+	}
+	return saved, nil
+}
+
+// RecordTestNotification records and broadcasts an explicit user-triggered test notification
+// bypassing DND/engine suppression so end-to-end delivery (WS/SSE, toast, audio, inbox, outbound) can be verified.
+func (s *Service) RecordTestNotification(ctx context.Context, n Notification) (Notification, error) {
+	n.Source = InferNotificationSource(n.Source, n.Kind)
+	if strings.TrimSpace(n.Kind) == "" {
+		n.Kind = "test"
+	}
+	if strings.TrimSpace(n.Category) == "" {
+		n.Category = "test"
+	}
+	if strings.TrimSpace(n.Severity) == "" {
+		n.Severity = SeverityInfo
+	}
+	n.Tone = NormalizeNotificationTone(n.Tone, n.Severity)
+	n.Sound = InferNotificationSound(n.Sound, n.Severity, n.Tone, n.Kind, n.Category)
+	n.DedupeKey = "" // Test notifications are never deduplicated.
+
+	saved, _, err := s.store.insertNotification(ctx, n)
+	if err != nil {
+		return Notification{}, err
+	}
+	s.bus.Publish(StreamEvent{
+		Type:         "notification",
+		Timestamp:    s.now().UTC().UnixMilli(),
+		Notification: &saved,
+	})
+	if prefs, pErr := s.GetNotificationPreferences(ctx); pErr == nil {
+		if enginePref, ok := prefs.Engines[n.Source]; ok && (enginePref.Channels.Telegram || enginePref.Channels.Webhook) {
 			if status := s.dispatchOutbound(ctx, saved, enginePref.Channels.Telegram, enginePref.Channels.Webhook); status != "" {
 				saved.DeliveryStatus = status
 				_ = s.store.updateNotificationDelivery(ctx, saved.ID, status)
@@ -516,6 +600,149 @@ func (s *Service) evaluateFiltered(ctx context.Context, kinds map[string]bool) (
 	return sweep, nil
 }
 
+func normalizeAlertSymbolMatch(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	for _, suffix := range []string{"-USDC", "-USD", "-PERP", "/USDC", "/USD", "USDT"} {
+		if strings.HasSuffix(s, suffix) && len(s) > len(suffix) {
+			s = strings.TrimSuffix(s, suffix)
+			break
+		}
+	}
+	return s
+}
+
+func venueMatchesTrigger(tickVenue, condVenue string) bool {
+	tv := strings.ToLower(strings.TrimSpace(tickVenue))
+	cv := strings.ToLower(strings.TrimSpace(condVenue))
+	if tv == cv {
+		return true
+	}
+	// Treat hyperliquid & hyperliquid_testnet interchangeably only when identical; exact match otherwise.
+	return false
+}
+
+// EvaluateTick evaluates enabled price and horizontal drawing triggers in real time on every incoming trade tick.
+func (s *Service) EvaluateTick(ctx context.Context, venue, symbol string, price float64, ts time.Time) (int, error) {
+	if s == nil || s.store == nil || math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 {
+		return 0, nil
+	}
+	state, err := s.store.getState(ctx)
+	if err != nil || state.KillSwitchActive || state.Paused {
+		return 0, err
+	}
+	triggers, err := s.store.listTriggers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tickSym := normalizeAlertSymbolMatch(symbol)
+	nowSec := s.now().UTC().Unix()
+	if !ts.IsZero() {
+		if tsSec := ts.UTC().Unix(); tsSec > 0 {
+			nowSec = tsSec
+		}
+	}
+
+	firedCount := 0
+	for _, tr := range triggers {
+		if !tr.Enabled || (tr.Kind != KindPrice && tr.Kind != KindDrawingBreach) {
+			continue
+		}
+		if !venueMatchesTrigger(venue, tr.Condition.Venue) {
+			continue
+		}
+		if !strings.EqualFold(tr.Condition.Symbol, symbol) && normalizeAlertSymbolMatch(tr.Condition.Symbol) != tickSym {
+			continue
+		}
+
+		threshold := tr.Condition.Threshold
+		titleLabel := fmt.Sprintf("Price %.4f", price)
+		drawingKind := ""
+		if tr.Kind == KindDrawingBreach {
+			if s.cfg.DrawingReader == nil {
+				continue
+			}
+			drawing, found, dErr := s.cfg.DrawingReader(ctx, tr.Condition.DrawingID)
+			if dErr != nil || !found {
+				continue
+			}
+			levelCur, ok := marketdata.EvaluateDrawingPrice(drawing, nowSec)
+			if !ok || levelCur <= 0 {
+				continue
+			}
+			threshold = levelCur
+			drawingKind = drawing.Kind
+			label := drawing.Label
+			if label == "" {
+				label = drawing.ID
+			}
+			titleLabel = label
+		}
+		if threshold <= 0 {
+			continue
+		}
+
+		hasPrev := tr.LastEvaluatedAt > 0 && tr.LastValue > 0 && !math.IsNaN(tr.LastValue) && !math.IsInf(tr.LastValue, 0)
+		prevVal := tr.LastValue
+		isCrossingComp := tr.Condition.Comparator == CompCrossAbove || tr.Condition.Comparator == CompCrossBelow || tr.Condition.Comparator == CompPctChangeGTE
+		if !hasPrev && isCrossingComp {
+			// Seed baseline price on first live tick so the next crossing tick fires cleanly.
+			tr.LastEvaluatedAt = nowSec
+			tr.LastValue = price
+			_ = s.store.updateTriggerRuntime(ctx, tr)
+			continue
+		}
+		if !hasPrev {
+			prevVal = price
+		}
+
+		matched := CompareMetric(tr.Condition.Comparator, price, prevVal, threshold)
+		if !matched {
+			tr.LastEvaluatedAt = nowSec
+			tr.LastValue = price
+			_ = s.store.updateTriggerRuntime(ctx, tr)
+			continue
+		}
+
+		bucket := int64(tr.CooldownSeconds)
+		if bucket < 1 {
+			bucket = 1
+		}
+		fp := hashFingerprint(fmt.Sprintf("tick:%s:%s:%s:%s:%d", tr.Kind, tr.Condition.Venue, tr.Condition.Symbol, tr.Condition.Comparator, nowSec/bucket))
+		ev := conditionEval{
+			matched:     true,
+			metric:      price,
+			fingerprint: fp,
+			ticker:      tr.Condition.Symbol,
+			venue:       tr.Condition.Venue,
+			urgency:     severityUrgency(tr.Action.Severity),
+			untrusted:   false,
+			meta: map[string]any{
+				"venue":      tr.Condition.Venue,
+				"symbol":     tr.Condition.Symbol,
+				"comparator": tr.Condition.Comparator,
+				"threshold":  threshold,
+				"current":    price,
+				"previous":   prevVal,
+				"drawingId":  tr.Condition.DrawingID,
+				"tickTs":     nowSec,
+			},
+		}
+		if tr.Kind == KindDrawingBreach {
+			ev.title = fmt.Sprintf("%s: %s %s breached %s", tr.Name, tr.Condition.Venue, tr.Condition.Symbol, titleLabel)
+			ev.body = fmt.Sprintf("Live price %.4f %s %s level %.4f (prev %.4f)", price, tr.Condition.Comparator, drawingKind, threshold, prevVal)
+		} else {
+			ev.title = fmt.Sprintf("%s: %s %s %s", tr.Name, tr.Condition.Venue, tr.Condition.Symbol, titleLabel)
+			ev.body = fmt.Sprintf("Live price %.4f %s threshold %.4f (prev %.4f)", price, tr.Condition.Comparator, threshold, prevVal)
+		}
+
+		res, fErr := s.finalizeTriggerMatch(ctx, tr, ev, false, false)
+		if fErr == nil && res.Fired {
+			firedCount++
+		}
+	}
+	return firedCount, nil
+}
+
 type conditionEval struct {
 	matched     bool
 	metric      float64
@@ -534,6 +761,10 @@ func (s *Service) evaluateTrigger(ctx context.Context, tr Trigger, dryRun, ignor
 	if err != nil {
 		return EvalResult{TriggerID: tr.ID, Summary: err.Error()}, err
 	}
+	return s.finalizeTriggerMatch(ctx, tr, ev, dryRun, ignoreCooldown)
+}
+
+func (s *Service) finalizeTriggerMatch(ctx context.Context, tr Trigger, ev conditionEval, dryRun, ignoreCooldown bool) (EvalResult, error) {
 	res := EvalResult{
 		TriggerID:   tr.ID,
 		Matched:     ev.matched,
@@ -630,6 +861,10 @@ func (s *Service) evaluateTrigger(ctx context.Context, tr Trigger, dryRun, ignor
 	case SourceTrade:
 		trigRoute = "trade"
 	}
+	trigSound := "reveal"
+	if tr.Action.Severity == SeverityCritical {
+		trigSound = "error"
+	}
 	metaBytes, _ := json.Marshal(ev.meta)
 	ntf, err := s.RecordNotification(ctx, Notification{
 		TriggerID:    tr.ID,
@@ -639,6 +874,7 @@ func (s *Service) evaluateTrigger(ctx context.Context, tr Trigger, dryRun, ignor
 		EventKey:     "triggers",
 		Kind:         tr.Kind,
 		Severity:     tr.Action.Severity,
+		Sound:        trigSound,
 		Title:        title,
 		Body:         body,
 		Ticker:       ev.ticker,
@@ -659,13 +895,21 @@ func (s *Service) evaluateTrigger(ctx context.Context, tr Trigger, dryRun, ignor
 		_ = s.store.updateNotificationDelivery(ctx, ntf.ID, status)
 	}
 
-	// Persist LastFiredAt/FireCount before running synchronous LLM triage so a
-	// slow or timed-out prompt cannot leave the trigger un-updated and re-fire every sweep.
+	// Persist LastFiredAt/FireCount (and auto-disable one-shot triggers) before running
+	// synchronous LLM triage so a slow or timed-out prompt cannot re-fire every sweep.
 	tr.LastFiredAt = nowSec
 	tr.LastFingerprint = ev.fingerprint
 	tr.FireCount++
+	disabledByOneShot := false
+	if tr.OneShot {
+		tr.Enabled = false
+		disabledByOneShot = true
+	}
 	if err := s.store.updateTriggerRuntime(ctx, tr); err != nil {
 		return res, err
+	}
+	if disabledByOneShot {
+		s.notifyTriggersChanged()
 	}
 
 	if tr.Action.Type == ActionAgentPrompt || tr.Action.Type == ActionPaperAlert {
@@ -797,13 +1041,28 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		latest := candles[len(candles)-1]
 		prev := candles[len(candles)-2]
 
-		var curVal, prevVal float64
+		var curVal, prevVal, evalVal float64
 		var metricLabel string
 		var ok bool
 		if tr.Kind == KindPrice {
 			curVal = latest.Close
 			prevVal = prev.Close
-			metricLabel = fmt.Sprintf("Price %.4f", curVal)
+			if tr.LastEvaluatedAt > 0 && tr.LastValue > 0 && !math.IsNaN(tr.LastValue) && !math.IsInf(tr.LastValue, 0) {
+				prevVal = tr.LastValue
+			}
+			// Check intra-bar wicks (High/Low) in addition to Close so spike touches trigger cleanly.
+			evalVal = curVal
+			switch cond.Comparator {
+			case CompAbove, CompCrossAbove:
+				if latest.High > evalVal {
+					evalVal = latest.High
+				}
+			case CompBelow, CompCrossBelow:
+				if latest.Low > 0 && latest.Low < evalVal {
+					evalVal = latest.Low
+				}
+			}
+			metricLabel = fmt.Sprintf("Price %.4f", evalVal)
 			ok = true
 		} else {
 			switch cond.Indicator {
@@ -823,18 +1082,19 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 				curVal, prevVal, ok = ComputeCVDDelta(candles, 10)
 				metricLabel = fmt.Sprintf("CVD %.2f", curVal)
 			}
+			evalVal = curVal
 		}
 		if !ok {
 			return conditionEval{}, errors.New("insufficient data for indicator")
 		}
-		matched := CompareMetric(cond.Comparator, curVal, prevVal, cond.Threshold)
+		matched := CompareMetric(cond.Comparator, evalVal, prevVal, cond.Threshold)
 		fp := hashFingerprint(fmt.Sprintf("%s:%s:%s:%s:%d", tr.Kind, cond.Venue, cond.Symbol, cond.Indicator, latest.Time))
 		return conditionEval{
 			matched:     matched,
 			metric:      curVal,
 			fingerprint: fp,
 			title:       fmt.Sprintf("%s: %s %s %s", tr.Name, cond.Venue, cond.Symbol, metricLabel),
-			body:        fmt.Sprintf("%s %s threshold %.4f (prev %.4f, current %.4f)", metricLabel, cond.Comparator, cond.Threshold, prevVal, curVal),
+			body:        fmt.Sprintf("%s %s threshold %.4f (prev %.4f, current %.4f)", metricLabel, cond.Comparator, cond.Threshold, prevVal, evalVal),
 			ticker:      cond.Symbol,
 			venue:       cond.Venue,
 			urgency:     severityUrgency(tr.Action.Severity),
@@ -846,7 +1106,8 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 				"indicator":  cond.Indicator,
 				"comparator": cond.Comparator,
 				"threshold":  cond.Threshold,
-				"current":    curVal,
+				"current":    evalVal,
+				"close":      curVal,
 				"previous":   prevVal,
 				"candleTime": latest.Time,
 			},
@@ -886,7 +1147,22 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		if !ok2 {
 			levelPrev = levelCur
 		}
-		matched := CompareMetric(cond.Comparator, latest.Close-levelCur, prev.Close-levelPrev, 0)
+		prevPx := prev.Close
+		if tr.LastEvaluatedAt > 0 && tr.LastValue > 0 && !math.IsNaN(tr.LastValue) && !math.IsInf(tr.LastValue, 0) {
+			prevPx = tr.LastValue
+		}
+		evalPx := latest.Close
+		switch cond.Comparator {
+		case CompAbove, CompCrossAbove:
+			if latest.High > evalPx {
+				evalPx = latest.High
+			}
+		case CompBelow, CompCrossBelow:
+			if latest.Low > 0 && latest.Low < evalPx {
+				evalPx = latest.Low
+			}
+		}
+		matched := CompareMetric(cond.Comparator, evalPx-levelCur, prevPx-levelPrev, 0)
 		fp := hashFingerprint(fmt.Sprintf("%s:%s:%s:%s:%s:%d", tr.Kind, cond.Venue, cond.Symbol, cond.DrawingID, cond.Comparator, latest.Time))
 		label := drawing.Label
 		if label == "" {
@@ -897,7 +1173,7 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 			metric:      latest.Close,
 			fingerprint: fp,
 			title:       fmt.Sprintf("%s: %s %s breached %s", tr.Name, cond.Venue, cond.Symbol, label),
-			body:        fmt.Sprintf("Price %.4f %s %s level %.4f (prev %.4f vs %.4f)", latest.Close, cond.Comparator, drawing.Kind, levelCur, prev.Close, levelPrev),
+			body:        fmt.Sprintf("Price %.4f %s %s level %.4f (prev %.4f vs %.4f)", evalPx, cond.Comparator, drawing.Kind, levelCur, prevPx, levelPrev),
 			ticker:      cond.Symbol,
 			venue:       cond.Venue,
 			urgency:     severityUrgency(tr.Action.Severity),

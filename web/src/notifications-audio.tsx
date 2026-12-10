@@ -30,6 +30,7 @@ export function formatAlertAge(atMs: number, nowMs = Date.now()): string {
 }
 
 const IMPORTANT_KINDS = new Set<TradingSoundKind>([
+  "fill",
   "win",
   "closing",
   "reveal",
@@ -38,6 +39,23 @@ const IMPORTANT_KINDS = new Set<TradingSoundKind>([
 
 let sharedAudioCtx: AudioContext | null = null;
 let lastPlayedAtMs = 0;
+let unlockBound = false;
+
+function bindAudioGestureUnlock(): void {
+  if (unlockBound || typeof window === "undefined") return;
+  unlockBound = true;
+  const unlock = () => {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === "running") {
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+    }
+  };
+  window.addEventListener("pointerdown", unlock, true);
+  window.addEventListener("keydown", unlock, true);
+}
+
+bindAudioGestureUnlock();
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -101,28 +119,39 @@ export function playTradingSound(
     }
   };
 
-  if (kind === "fill") {
-    scheduleTone(659.25, 0, 0.075, 0.055, "triangle");
-    scheduleTone(987.77, 0.055, 0.11, 0.06, "sine");
-  } else if (kind === "live") {
-    scheduleTone(523.25, 0, 0.09, 0.04, "sine");
-  } else if (kind === "closing") {
-    scheduleTone(783.99, 0, 0.09, 0.05, "sine");
-    scheduleTone(783.99, 0.13, 0.11, 0.055, "sine");
-  } else if (kind === "win") {
-    scheduleTone(523.25, 0, 0.11, 0.05, "sine");
-    scheduleTone(659.25, 0.08, 0.12, 0.055, "sine");
-    scheduleTone(783.99, 0.16, 0.22, 0.065, "triangle");
-  } else if (kind === "sweep") {
-    scheduleTone(659.25, 0, 0.09, 0.045, "sine");
-    scheduleTone(523.25, 0.08, 0.14, 0.045, "sine");
-  } else if (kind === "reveal") {
-    scheduleTone(880, 0, 0.13, 0.085, "sine");
-    scheduleTone(1174.66, 0.13, 0.18, 0.09, "sine");
-  } else if (kind === "error") {
-    scheduleTone(260, 0, 0.11, 0.055, "triangle");
-    scheduleTone(195, 0.09, 0.16, 0.055, "triangle");
+  const playNow = () => {
+    if (kind === "fill") {
+      scheduleTone(659.25, 0, 0.075, 0.055, "triangle");
+      scheduleTone(987.77, 0.055, 0.11, 0.06, "sine");
+    } else if (kind === "live") {
+      scheduleTone(523.25, 0, 0.09, 0.04, "sine");
+    } else if (kind === "closing") {
+      scheduleTone(783.99, 0, 0.09, 0.05, "sine");
+      scheduleTone(783.99, 0.13, 0.11, 0.055, "sine");
+    } else if (kind === "win") {
+      scheduleTone(523.25, 0, 0.11, 0.05, "sine");
+      scheduleTone(659.25, 0.08, 0.12, 0.055, "sine");
+      scheduleTone(783.99, 0.16, 0.22, 0.065, "triangle");
+    } else if (kind === "sweep") {
+      scheduleTone(659.25, 0, 0.09, 0.045, "sine");
+      scheduleTone(523.25, 0.08, 0.14, 0.045, "sine");
+    } else if (kind === "reveal") {
+      scheduleTone(880, 0, 0.13, 0.085, "sine");
+      scheduleTone(1174.66, 0.13, 0.18, 0.09, "sine");
+    } else if (kind === "error") {
+      scheduleTone(260, 0, 0.11, 0.055, "triangle");
+      scheduleTone(195, 0.09, 0.16, 0.055, "triangle");
+    }
+  };
+
+  if (ctx.state === "suspended") {
+    void ctx
+      .resume()
+      .then(() => playNow())
+      .catch(() => {});
+    return;
   }
+  playNow();
 }
 
 /** Resolves a unified icon + semantic color tone for alerts history and live notifications. */

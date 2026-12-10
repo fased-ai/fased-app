@@ -933,6 +933,80 @@ func (h *HTTPHandler) automationAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, map[string]int{"updated": updated})
 
+	case rel == "notifications/test":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		var in struct {
+			Source      string `json:"source"`
+			Severity    string `json:"severity"`
+			Tone        string `json:"tone"`
+			Sound       string `json:"sound"`
+			Title       string `json:"title"`
+			Body        string `json:"body"`
+			Ticker      string `json:"ticker"`
+			Venue       string `json:"venue"`
+			ActionRoute string `json:"actionRoute"`
+			ActionLabel string `json:"actionLabel"`
+		}
+		if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") && r.ContentLength != 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+				return
+			}
+		}
+		src := automation.InferNotificationSource(in.Source, "test")
+		title := strings.TrimSpace(in.Title)
+		if title == "" {
+			title = fmt.Sprintf("Test notification (%s)", src)
+		}
+		body := strings.TrimSpace(in.Body)
+		if body == "" {
+			body = "Live delivery check via notification stream, audio, and inbox."
+		}
+		actionRoute := strings.TrimSpace(in.ActionRoute)
+		if actionRoute == "" {
+			switch src {
+			case automation.SourceTrade:
+				actionRoute = "trade"
+			case automation.SourceMine:
+				actionRoute = "mine"
+			case automation.SourceTasks:
+				actionRoute = "tasks"
+			case automation.SourceNews:
+				actionRoute = "news"
+			case automation.SourceWallets:
+				actionRoute = "wallets"
+			case automation.SourceChat:
+				actionRoute = "chat"
+			default:
+				actionRoute = "notifications/inbox"
+			}
+		}
+		saved, err := autoSvc.RecordTestNotification(ctx, automation.Notification{
+			Source:      src,
+			Category:    "test",
+			Kind:        "test",
+			Severity:    in.Severity,
+			Tone:        in.Tone,
+			Sound:       in.Sound,
+			Title:       title,
+			Body:        body,
+			Ticker:      strings.TrimSpace(in.Ticker),
+			Venue:       strings.TrimSpace(in.Venue),
+			ActionRoute: actionRoute,
+			ActionLabel: strings.TrimSpace(in.ActionLabel),
+			Urgency:     0.8,
+		})
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, saved)
+
 	case rel == "webhook":
 		switch r.Method {
 		case http.MethodGet:
