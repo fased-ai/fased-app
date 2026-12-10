@@ -23,6 +23,23 @@ import {
 } from "./drawing-tools";
 import { getDrawingStyle, resolveDrawingSwatchColor } from "./drawing-styles";
 
+export interface PlanGridLadderOverlay {
+  id: string;
+  label: string;
+  levels: Array<{ price: number; side: "buy" | "sell" }>;
+}
+
+export interface PlanTwapOverlay {
+  id: string;
+  symbol: string;
+  side: "buy" | "sell";
+  createdAtSec: number;
+  intervalSec: number;
+  slices: number;
+  slicesFilled: number;
+  avgFillPrice?: number;
+}
+
 export interface ChartDrawingsOverlayState {
   drawings: ChartDrawing[];
   selectedId: string | null;
@@ -30,6 +47,7 @@ export interface ChartDrawingsOverlayState {
     kind: DrawingToolMode;
     p1: DrawingTimePoint;
     p2: DrawingTimePoint;
+    p3?: DrawingTimePoint;
   } | null;
   measureBox: { p1: DrawingTimePoint; p2: DrawingTimePoint } | null;
   candles: Candle[];
@@ -37,6 +55,8 @@ export interface ChartDrawingsOverlayState {
   calendarEvents?: EconomicCalendarEvent[];
   estimatedLiqMap?: EstimatedLiqMapSnapshot | null;
   taskOverlays?: ChartTaskOverlay[];
+  planGridLadders?: PlanGridLadderOverlay[];
+  planTwapOverlays?: PlanTwapOverlay[];
 }
 
 type OverlayTheme = {
@@ -242,9 +262,9 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             context.restore();
           }
 
-          // 0c. Render live rubber-band ghost preview while actively placing a two-point tool.
+          // 0c. Render live rubber-band ghost preview while actively placing a two/three-point tool.
           if (st.ghostDraft) {
-            const { kind, p1, p2 } = st.ghostDraft;
+            const { kind, p1, p2, p3 } = st.ghostDraft;
             const x1 = ts.timeToCoordinate(p1.time as UTCTimestamp);
             const y1 = series.priceToCoordinate(p1.price);
             const x2 = ts.timeToCoordinate(p2.time as UTCTimestamp);
@@ -257,7 +277,41 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               context.save();
               context.setLineDash([5, 4]);
               context.lineWidth = 1.5;
-              if (kind === "rect") {
+              if (kind === "channel" && p3) {
+                const x3 = ts.timeToCoordinate(p3.time as UTCTimestamp);
+                const y3 = series.priceToCoordinate(p3.price);
+                const nx3 = x3 !== null ? Number(x3) : nx2;
+                const ny3 = y3 !== null ? Number(y3) : ny2;
+                const dx = nx2 - nx1;
+                const frac = Math.abs(dx) > 1 ? (nx3 - nx1) / dx : 0.5;
+                const baseYAt3 = ny1 + (ny2 - ny1) * frac;
+                const dyOff = ny3 - baseYAt3;
+                const py1 = ny1 + dyOff;
+                const py2 = ny2 + dyOff;
+                context.fillStyle = colors.cyan;
+                context.globalAlpha = 0.12;
+                context.beginPath();
+                context.moveTo(nx1, ny1);
+                context.lineTo(nx2, ny2);
+                context.lineTo(nx2, py2);
+                context.lineTo(nx1, py1);
+                context.closePath();
+                context.fill();
+                context.globalAlpha = 0.92;
+                context.strokeStyle = colors.cyan;
+                context.beginPath();
+                context.moveTo(nx1, ny1);
+                context.lineTo(nx2, ny2);
+                context.moveTo(nx1, py1);
+                context.lineTo(nx2, py2);
+                context.stroke();
+                context.setLineDash([]);
+                context.beginPath();
+                context.arc(nx3, ny3, 4, 0, Math.PI * 2);
+                context.fillStyle = colors.cyan;
+                context.globalAlpha = 1;
+                context.fill();
+              } else if (kind === "rect") {
                 const rx = Math.min(nx1, nx2);
                 const ry = Math.min(ny1, ny2);
                 const rw = Math.max(2, Math.abs(nx2 - nx1));
@@ -661,6 +715,132 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
                 pillW - 12,
               );
               context.restore();
+            }
+          }
+
+          // 7. Render Active Grid Trade Plan full ladders (all 2..20 rungs).
+          if (st.planGridLadders && st.planGridLadders.length > 0) {
+            for (const grid of st.planGridLadders) {
+              const midIdx = Math.floor(grid.levels.length / 2);
+              for (let gi = 0; gi < grid.levels.length; gi += 1) {
+                const lvl = grid.levels[gi];
+                const gy = series.priceToCoordinate(lvl.price);
+                if (gy === null || Number(gy) < 0 || Number(gy) > h) continue;
+                const yNum = Number(gy);
+                const strokeCol =
+                  lvl.side === "buy" ? colors.ok : colors.danger;
+                context.save();
+                context.strokeStyle = strokeCol;
+                context.globalAlpha =
+                  gi === 0 || gi === grid.levels.length - 1 ? 0.72 : 0.44;
+                context.lineWidth =
+                  gi === 0 || gi === grid.levels.length - 1 ? 1.2 : 1;
+                context.setLineDash([4, 4]);
+                context.beginPath();
+                context.moveTo(0, yNum);
+                context.lineTo(w, yNum);
+                context.stroke();
+                context.setLineDash([]);
+                if (gi === midIdx) {
+                  context.font =
+                    "600 9.5px ui-monospace, SFMono-Regular, monospace";
+                  const tagW = context.measureText(grid.label).width + 10;
+                  const tagX = Math.max(4, w - tagW - 6);
+                  drawRoundedRect(context, tagX, yNum - 8, tagW, 15, 3);
+                  context.fillStyle = colors.surface;
+                  context.globalAlpha = 0.92;
+                  context.fill();
+                  context.strokeStyle = colors.cyan;
+                  context.lineWidth = 0.9;
+                  context.stroke();
+                  context.fillStyle = colors.text;
+                  context.textBaseline = "middle";
+                  context.fillText(grid.label, tagX + 5, yNum - 0.5);
+                }
+                context.restore();
+              }
+            }
+          }
+
+          // 8. Render Active TWAP slice ticks & progress pill.
+          if (st.planTwapOverlays && st.planTwapOverlays.length > 0) {
+            const list = st.candles;
+            const lastBar = list.length > 0 ? list[list.length - 1] : null;
+            const prevBar = list.length > 1 ? list[list.length - 2] : null;
+            const stepSec =
+              lastBar && prevBar && lastBar.time > prevBar.time
+                ? lastBar.time - prevBar.time
+                : 3600;
+            const lastX = lastBar
+              ? ts.timeToCoordinate(lastBar.time as UTCTimestamp)
+              : null;
+            const prevX = prevBar
+              ? ts.timeToCoordinate(prevBar.time as UTCTimestamp)
+              : null;
+            const pxPerSec =
+              lastX !== null && prevX !== null && stepSec > 0
+                ? Math.max(0.0001, (Number(lastX) - Number(prevX)) / stepSec)
+                : 0;
+            for (const tw of st.planTwapOverlays) {
+              const sideCol = tw.side === "buy" ? colors.ok : colors.danger;
+              const maxSlices = Math.min(24, Math.max(2, tw.slices));
+              for (let si = 0; si < maxSlices; si += 1) {
+                const sliceTs = tw.createdAtSec + si * tw.intervalSec;
+                let sx = ts.timeToCoordinate(sliceTs as UTCTimestamp);
+                if (sx === null && lastBar && lastX !== null && pxPerSec > 0) {
+                  const proj =
+                    Number(lastX) + (sliceTs - lastBar.time) * pxPerSec;
+                  if (proj >= 0 && proj <= w) {
+                    sx = proj as unknown as typeof sx;
+                  }
+                }
+                if (sx === null) continue;
+                const xNum = Number(sx);
+                if (xNum < 0 || xNum > w) continue;
+                const filled = si < tw.slicesFilled;
+                context.save();
+                context.strokeStyle = filled ? sideCol : colors.warn;
+                context.globalAlpha = filled ? 0.65 : 0.35;
+                context.lineWidth = 1;
+                if (!filled) context.setLineDash([2, 3]);
+                context.beginPath();
+                context.moveTo(xNum, h - 18);
+                context.lineTo(xNum, h);
+                context.stroke();
+                context.restore();
+              }
+              if ((tw.avgFillPrice ?? 0) > 0) {
+                const ay = series.priceToCoordinate(tw.avgFillPrice!);
+                if (ay !== null && Number(ay) >= 0 && Number(ay) <= h) {
+                  const yNum = Number(ay);
+                  const pill = `TWAP ${tw.side === "buy" ? "B" : "S"} ${tw.slicesFilled}/${tw.slices}`;
+                  context.save();
+                  context.strokeStyle = sideCol;
+                  context.globalAlpha = 0.7;
+                  context.lineWidth = 1;
+                  context.setLineDash([6, 3]);
+                  context.beginPath();
+                  context.moveTo(0, yNum);
+                  context.lineTo(w, yNum);
+                  context.stroke();
+                  context.setLineDash([]);
+                  context.font =
+                    "600 9.5px ui-monospace, SFMono-Regular, monospace";
+                  const tagW = context.measureText(pill).width + 10;
+                  const tagX = Math.max(4, w - tagW - 6);
+                  drawRoundedRect(context, tagX, yNum - 8, tagW, 15, 3);
+                  context.fillStyle = colors.surface;
+                  context.globalAlpha = 0.92;
+                  context.fill();
+                  context.strokeStyle = sideCol;
+                  context.lineWidth = 0.9;
+                  context.stroke();
+                  context.fillStyle = sideCol;
+                  context.textBaseline = "middle";
+                  context.fillText(pill, tagX + 5, yNum - 0.5);
+                  context.restore();
+                }
+              }
             }
           }
 

@@ -97,6 +97,7 @@ import {
   mergePlotStrategyIndicators,
   PRIMARY_CHART_INTERVALS,
   saveDrawing,
+  saveWatchlist,
   SOL_NATIVE_MINT,
   symbolOverlayKey,
   venueDisplayName,
@@ -111,6 +112,7 @@ import {
   type TradeLayoutMode,
   type TradeLinkGroup,
   type TradeWorkspaceConfig,
+  type Watchlist,
   type WatchlistItem,
 } from "../market-data";
 import {
@@ -293,6 +295,8 @@ export function TradeWorkspace() {
   const [drawingHistoryTick, setDrawingHistoryTick] = useState(0);
   const [activeHlVault, setActiveHlVault] = useState("");
   const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
+  const [watchlists, setWatchlists] = useState<Watchlist[]>([]);
+  const [watchlistBusy, setWatchlistBusy] = useState(false);
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
   const [solanaMetaByMint, setSolanaMetaByMint] = useState<
     Record<string, SolanaTokenMeta>
@@ -3427,6 +3431,76 @@ export function TradeWorkspace() {
     );
   }
 
+  const activeWatchlist = watchlists[0] ?? {
+    id: "core-desk",
+    name: "Core Desk",
+    items: [],
+  };
+  const isActiveWatchlisted = Boolean(
+    activeTile &&
+    activeWatchlist.items.some(
+      (x) =>
+        x.venue.toLowerCase() === activeTile.venue.toLowerCase() &&
+        (activeTile.venue.toLowerCase() === "solana"
+          ? x.symbol === activeTile.symbol
+          : x.symbol.toLowerCase() === activeTile.symbol.toLowerCase()),
+    ),
+  );
+
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    let active = true;
+    const load = () => {
+      fetchWatchlists(core)
+        .then((res) => {
+          if (active) setWatchlists(res);
+        })
+        .catch(() => {});
+    };
+    load();
+    window.addEventListener("fased:watchlists-updated", load);
+    return () => {
+      active = false;
+      window.removeEventListener("fased:watchlists-updated", load);
+    };
+  }, [core.mode, core.request]);
+
+  async function handleToggleWatchlist() {
+    if (!activeTile || core.mode !== "ready" || watchlistBusy) return;
+    setWatchlistBusy(true);
+    try {
+      const venueLow = activeTile.venue.toLowerCase();
+      const sym = activeTile.symbol;
+      const matches = (x: WatchlistItem) =>
+        x.venue.toLowerCase() === venueLow &&
+        (venueLow === "solana"
+          ? x.symbol === sym
+          : x.symbol.toLowerCase() === sym.toLowerCase());
+      const nextItems = isActiveWatchlisted
+        ? activeWatchlist.items.filter((x) => !matches(x))
+        : [
+            ...activeWatchlist.items.filter((x) => !matches(x)),
+            {
+              venue: activeTile.venue,
+              symbol: sym,
+              label: activeTile.label,
+              interval: activeTile.interval,
+              style: activeTile.style,
+            },
+          ];
+      const saved = await saveWatchlist(core, {
+        ...activeWatchlist,
+        items: nextItems,
+      });
+      setWatchlists((prev) => [saved, ...prev.slice(1)]);
+      window.dispatchEvent(new Event("fased:watchlists-updated"));
+    } catch {
+      /* ignore */
+    } finally {
+      setWatchlistBusy(false);
+    }
+  }
+
   return (
     <section className="wt wt-pane-shell trd-shell" aria-label={t("Trade")}>
       {!popoutPane && (
@@ -3448,6 +3522,8 @@ export function TradeWorkspace() {
           onToggleReferenceFeeds={(show) =>
             setConfig((prev) => ({ ...prev, showReferenceFeeds: show }))
           }
+          isWatchlisted={isActiveWatchlisted}
+          onToggleWatchlist={() => void handleToggleWatchlist()}
           feedsActive={feedsActive}
           feedsBusy={feedsBusy}
           workspaceMenu={

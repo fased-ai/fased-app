@@ -140,10 +140,34 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
   await page.keyboard.press("Escape");
 
-  // Switch chart style to Renko on tile-1 via Style popover (never shows raw "fixture" badge).
+  // PR 5E.4: Clean market pill (no green dot / exchange clutter) + Watchlist star toggle + Technicals view.
+  const pickerBtn = page.getByTestId("trade-market-picker-btn");
+  await expect(pickerBtn.locator(".wt-dot-ok, .wt-dot-muted")).toHaveCount(0);
+  await expect(pickerBtn).not.toContainText("Hyperliquid");
+  const starBtn = page.getByTestId("trade-watchlist-star-btn");
+  await expect(starBtn).toBeVisible();
+  const wasStarred = (await starBtn.getAttribute("aria-pressed")) === "true";
+  await starBtn.click();
+  await expect(starBtn).toHaveAttribute(
+    "aria-pressed",
+    wasStarred ? "false" : "true",
+  );
+  await starBtn.click();
+  await expect(starBtn).toHaveAttribute(
+    "aria-pressed",
+    wasStarred ? "true" : "false",
+  );
+
+  // Switch chart style to Technicals then Renko on tile-1 via Style popover (never shows raw "fixture" badge).
+  await tile1.getByRole("button", { name: "Style", exact: true }).click();
+  await tile1.getByTestId("chart-series-style-technicals-tile-1").click();
+  await expect(tile1.getByTestId("chart-technicals-tile-1")).toBeVisible();
   await tile1.getByRole("button", { name: "Style", exact: true }).click();
   await tile1.getByRole("button", { name: "Renko", exact: true }).click();
   await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("fixture");
+  await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText(
+    "Hyperliquid",
+  );
 
   // Searchable Hyperliquid catalog picker: verify BTC-USDC, HIP-3 XYZ100-USDC, tabs, Strict toggle, Spot HYPE/USDC & kPEPE exact case.
   await page.getByTestId("trade-market-picker-btn").click();
@@ -296,6 +320,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     "true",
   );
   await tile1.getByTestId("draw-tool-hline-tile-1").click();
+  await expect(tile1.getByTestId("chart-draw-hint-tile-1")).toBeVisible();
   const chartHost = tile1.locator(".trade-chart-host");
   await chartHost.scrollIntoViewIfNeeded();
   await chartHost.click({ position: { x: 90, y: 130 } });
@@ -426,9 +451,16 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .filter({ hasText: /EMA/i })
     .first()
     .click();
+  await page.keyboard.press("Escape");
   await expect(
     tile1.getByTestId("chart-strategies-btn-tile-1"),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
+  const hideAllBtn = tile1.getByTestId("chart-hide-indicators-tile-1");
+  await expect(hideAllBtn).toBeVisible();
+  await hideAllBtn.click();
+  await expect(hideAllBtn).toHaveAttribute("aria-pressed", "true");
+  await hideAllBtn.click();
+  await expect(hideAllBtn).toHaveAttribute("aria-pressed", "false");
   const legend = tile1.getByTestId("chart-indicator-legend-tile-1");
   await expect(legend).toBeVisible();
   await legend.getByTestId("ind-toggle-ema-rsi-trend").click();
@@ -443,7 +475,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     .locator('[role="menuitemcheckbox"][aria-checked="false"]')
     .first()
     .click();
-  await tile1.getByTestId("chart-strategies-btn-tile-1").click();
+  await page.keyboard.press("Escape");
   await expect(legend.locator(".trd-ind-row")).toHaveCount(2);
   await legend.getByTestId("ind-remove-ema-rsi-trend").click();
   await expect(legend.locator(".trd-ind-row")).toHaveCount(1);

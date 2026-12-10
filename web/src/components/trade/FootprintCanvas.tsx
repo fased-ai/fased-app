@@ -602,7 +602,7 @@ export function FootprintCanvas({
           className="trd-fp-tooltip mono"
           data-testid="footprint-hover-tooltip"
           style={{
-            left: `${Math.min(Math.max(8, hoverInfo.x + 10), 180)}px`,
+            left: `${Math.min(Math.max(8, hoverInfo.x + 10), Math.max(8, (viewMetricsRef.current?.plotW ?? 300) - 150))}px`,
             top: `${Math.max(8, hoverInfo.y - 46)}px`,
           }}
         >
