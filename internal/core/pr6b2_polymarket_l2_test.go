@@ -259,8 +259,8 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 		t.Fatalf("expected 403 on l2-derive without step-up, got %d", code)
 	}
 
-	// 3. POST l2-derive WITH step-up -> 200 derived=true
-	suTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-order", ew.ID, "")
+	// 3. POST l2-derive WITH step-up ("evm-sign" matching fased-signer daemon_evm.go) -> 200 derived=true
+	suTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "evm-sign", ew.ID, "")
 	code, body = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/l2-derive", ts.URL, token, csrf, suTok, map[string]any{
 		"walletId": ew.ID,
 		"network":  "polygon",
@@ -299,5 +299,46 @@ func TestPR6B2PolymarketL2HTTPRoutesAndStepUp(t *testing.T) {
 	})
 	if code != 200 || !strings.Contains(string(syncBody), `"openCount"`) {
 		t.Fatalf("orders/sync: %d %s", code, syncBody)
+	}
+
+	// 6. GET readiness before approval -> 200 ready=false, missingApprovals=6
+	code, rBody := doPR5G1Req(t, http.MethodGet, ts.URL+"/api/v1/predictions/polymarket/readiness?walletId="+ew.ID+"&network=polygon&negRisk=true", ts.URL, token, csrf, "", nil)
+	if code != 200 || !strings.Contains(string(rBody), `"ready":false`) || !strings.Contains(string(rBody), `"missingApprovals":6`) {
+		t.Fatalf("expected 200 ready=false missingApprovals=6, got %d %s", code, rBody)
+	}
+
+	// 7. POST approve WITHOUT step-up -> 403
+	code, _ = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{
+		"walletId": ew.ID,
+		"network":  "polygon",
+	})
+	if code != 403 {
+		t.Fatalf("expected 403 on approve without step-up, got %d", code)
+	}
+
+	// 8. POST approve dryRun WITHOUT step-up -> 200 simulated (does not flip ready)
+	code, dryBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, "", map[string]any{
+		"walletId": ew.ID,
+		"network":  "polygon",
+		"dryRun":   true,
+	})
+	if code != 200 || !strings.Contains(string(dryBody), `"simulated"`) || !strings.Contains(string(dryBody), `"ready":false`) {
+		t.Fatalf("expected 200 dryRun simulated + ready=false, got %d %s", code, dryBody)
+	}
+
+	// 9. POST approve WITH "polymarket-approve" step-up -> 200 confirmed + ready=true
+	approveSu := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "polymarket-approve", ew.ID, "")
+	code, appBody := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/predictions/polymarket/approve", ts.URL, token, csrf, approveSu, map[string]any{
+		"walletId": ew.ID,
+		"network":  "polygon",
+	})
+	if code != 200 || !strings.Contains(string(appBody), `"submitted":6`) || !strings.Contains(string(appBody), `"ready":true`) || !strings.Contains(string(appBody), `"usdcApproved":true`) || !strings.Contains(string(appBody), `"ctfApproved":true`) {
+		t.Fatalf("expected 200 submitted=6 ready=true, got %d %s", code, appBody)
+	}
+
+	// 10. GET readiness after approval -> 200 ready=true, missingApprovals=0
+	code, rBody2 := doPR5G1Req(t, http.MethodGet, ts.URL+"/api/v1/predictions/polymarket/readiness?walletId="+ew.ID+"&network=polygon&negRisk=true&force=true", ts.URL, token, csrf, "", nil)
+	if code != 200 || !strings.Contains(string(rBody2), `"ready":true`) || !strings.Contains(string(rBody2), `"missingApprovals":0`) {
+		t.Fatalf("expected 200 ready=true missingApprovals=0, got %d %s", code, rBody2)
 	}
 }

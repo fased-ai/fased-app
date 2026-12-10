@@ -438,3 +438,168 @@ func (s *Store) SyncPolymarketOpenOrders(ctx context.Context, walletID, network 
 		Orders:       localOrders,
 	}, nil
 }
+
+// CheckPolymarketPolygonReadiness checks a Custody V2 EVM wallet's Polygon balances (POL, USDC.e, Native USDC)
+// and Polymarket CLOB V2 contract allowances (CTF Exchange, NegRisk Exchange, NegRisk Adapter).
+func (s *Store) CheckPolymarketPolygonReadiness(ctx context.Context, walletID, network string, negRisk, force bool) (predictions.PolygonReadiness, error) {
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return predictions.PolygonReadiness{}, errors.New("walletId (Custody V2 EVM wallet) is required")
+	}
+	normNet, chainID, err := polymarketNetworkChainID(network)
+	if err != nil {
+		return predictions.PolygonReadiness{}, err
+	}
+	rt, err := s.predictionsService()
+	if err != nil {
+		return predictions.PolygonReadiness{}, err
+	}
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return predictions.PolygonReadiness{}, errors.New("custody signer unavailable for Polymarket readiness check")
+	}
+	ew, err := cs.GetEVMWallet(ctx, walletID)
+	if err != nil {
+		return predictions.PolygonReadiness{}, fmt.Errorf("EVM wallet lookup failed: %w", err)
+	}
+	res, err := rt.client.CheckPolygonReadiness(ctx, ew.ID, ew.Address, normNet, "", negRisk, force)
+	if err != nil {
+		return predictions.PolygonReadiness{}, err
+	}
+	if s.providerFixture {
+		s.predictionsL2Mu.Lock()
+		approved := rt.fixtureApproved != nil && rt.fixtureApproved[polymarketL2Key(ew.ID, chainID)]
+		s.predictionsL2Mu.Unlock()
+		if approved {
+			res.AllowanceCTF = 1_000_000
+			res.AllowanceNegRisk = 1_000_000
+			res.AllowanceAdapter = 1_000_000
+			res.USDCApproved = true
+			res.CTFApproved = true
+			res.CTFExchangeApproved = true
+			res.NegRiskExchangeChecked = true
+			res.NegRiskAdapterApproved = true
+			res.NegRiskReady = true
+			res.MissingApprovals = 0
+			res.Ready = res.HasGas
+		}
+	}
+	return res, nil
+}
+
+// ApprovePolymarketContracts executes strictly-pinned one-time Polygon USDC.e & CTF Exchange approvals
+// inside fased-signer for a Custody V2 EVM trading wallet and refreshes its Polygon readiness state.
+func (s *Store) ApprovePolymarketContracts(
+	ctx context.Context,
+	walletID, network string,
+	includeNegRisk *bool,
+	maxApprovalUSD float64,
+	dryRun bool,
+) (custody.PolymarketApprovalResult, predictions.PolygonReadiness, error) {
+	if !dryRun && s.isGlobalKillActive(ctx) {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, errors.New("global kill switch is active; Polymarket contract approvals halted")
+	}
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, errors.New("walletId (Custody V2 EVM wallet) is required")
+	}
+	normNet, chainID, err := polymarketNetworkChainID(network)
+	if err != nil {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, err
+	}
+	rt, err := s.predictionsService()
+	if err != nil {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, err
+	}
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, errors.New("custody signer unavailable for Polymarket approvals")
+	}
+	ew, err := cs.GetEVMWallet(ctx, walletID)
+	if err != nil {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, fmt.Errorf("EVM wallet lookup failed: %w", err)
+	}
+	if ew.Role == custody.EVMRoleWatch || ew.Role == custody.EVMRoleVault {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, custody.ErrRoleDenied
+	}
+	if ew.Policy.Archived || ew.Policy.Frozen {
+		return custody.PolymarketApprovalResult{}, predictions.PolygonReadiness{}, custody.ErrPolicyDenied
+	}
+
+	incNeg := true
+	if includeNegRisk != nil {
+		incNeg = *includeNegRisk
+	}
+
+	if s.providerFixture {
+		key := polymarketL2Key(ew.ID, chainID)
+		s.predictionsL2Mu.Lock()
+		if rt.fixtureApproved == nil {
+			rt.fixtureApproved = make(map[string]bool)
+		}
+		already := rt.fixtureApproved[key]
+		if !dryRun {
+			rt.fixtureApproved[key] = true
+		}
+		s.predictionsL2Mu.Unlock()
+
+		state := "confirmed"
+		if dryRun {
+			state = "simulated"
+		}
+		if already {
+			state = "already_approved"
+		}
+		pairs := []struct{ kind, contract, spender, label string }{
+			{"usdc_approve", predictions.PolygonUSDCE, predictions.MainnetCTFExchange, "USDC.e -> CTF Exchange"},
+			{"ctf_set_approval_for_all", predictions.PolygonCTF, predictions.MainnetCTFExchange, "CTF -> CTF Exchange"},
+		}
+		if incNeg {
+			pairs = append(pairs,
+				struct{ kind, contract, spender, label string }{"usdc_approve", predictions.PolygonUSDCE, predictions.MainnetNegRiskCTFExchange, "USDC.e -> NegRisk Exchange"},
+				struct{ kind, contract, spender, label string }{"usdc_approve", predictions.PolygonUSDCE, predictions.MainnetNegRiskAdapter, "USDC.e -> NegRisk Adapter"},
+				struct{ kind, contract, spender, label string }{"ctf_set_approval_for_all", predictions.PolygonCTF, predictions.MainnetNegRiskCTFExchange, "CTF -> NegRisk Exchange"},
+				struct{ kind, contract, spender, label string }{"ctf_set_approval_for_all", predictions.PolygonCTF, predictions.MainnetNegRiskAdapter, "CTF -> NegRisk Adapter"},
+			)
+		}
+		out := custody.PolymarketApprovalResult{
+			WalletID: ew.ID,
+			Address:  ew.Address,
+			Network:  normNet,
+			ChainID:  chainID,
+			Results:  make([]custody.PolymarketApprovalTx, 0, len(pairs)),
+		}
+		for i, p := range pairs {
+			txHash := ""
+			if state == "confirmed" {
+				txHash = fmt.Sprintf("0xfixturepolyapprove%046d", i+1)
+				out.Submitted++
+			} else if state == "already_approved" {
+				out.Skipped++
+			}
+			out.Results = append(out.Results, custody.PolymarketApprovalTx{
+				Kind:     p.kind,
+				Contract: p.contract,
+				Spender:  p.spender,
+				Label:    p.label,
+				TxHash:   txHash,
+				State:    state,
+			})
+		}
+		readiness, _ := s.CheckPolymarketPolygonReadiness(ctx, ew.ID, normNet, incNeg, true)
+		return out, readiness, nil
+	}
+
+	res, err := cs.ApprovePolymarketContracts(ctx, ew.ID, custody.PolymarketApprovalRequest{
+		Network:        normNet,
+		IncludeNegRisk: includeNegRisk,
+		MaxApprovalUSD: maxApprovalUSD,
+		DryRun:         dryRun,
+	}, "owner")
+	if err != nil {
+		return res, predictions.PolygonReadiness{}, err
+	}
+	rt.client.InvalidateReadinessCache(ew.Address)
+	readiness, _ := s.CheckPolymarketPolygonReadiness(ctx, ew.ID, normNet, incNeg, true)
+	return res, readiness, nil
+}

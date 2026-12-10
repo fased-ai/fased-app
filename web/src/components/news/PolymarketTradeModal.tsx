@@ -6,21 +6,26 @@ import {
   KeyRound,
   RefreshCw,
   Shield,
+  ShieldCheck,
+  Wallet,
   X,
   Zap,
 } from "../../icons";
 import type { PredictionMarket } from "../../news";
 import {
+  approvePolymarketContracts,
   cancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketBook,
   fetchPolymarketL2Status,
   fetchPolymarketOrders,
+  fetchPolymarketReadiness,
   submitPolymarketOrder,
   syncPolymarketOrders,
   type PolymarketBookResponse,
   type PolymarketL2Status,
   type PolymarketOrderRecord,
+  type PolymarketPolygonReadiness,
 } from "../../predictions";
 import { useUI } from "../../ui-preferences";
 import { StepUpModal } from "../wallets/StepUpModal";
@@ -58,6 +63,11 @@ export function PolymarketTradeModal({
   const [limitPrice, setLimitPrice] = useState("");
   const [walletId, setWalletId] = useState("");
   const [l2Status, setL2Status] = useState<PolymarketL2Status | null>(null);
+  const [readiness, setReadiness] = useState<PolymarketPolygonReadiness | null>(
+    null,
+  );
+  const [loadingReadiness, setLoadingReadiness] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [derivingL2, setDerivingL2] = useState(false);
   const [syncingOrders, setSyncingOrders] = useState(false);
   const [cancellingId, setCancellingId] = useState("");
@@ -98,23 +108,35 @@ export function PolymarketTradeModal({
     };
   }, [core, market]);
 
+  const isNegRisk = Boolean(data?.book?.negRisk);
+
   useEffect(() => {
     if (!market || execMode !== "live" || !walletId) {
       setL2Status(null);
+      setReadiness(null);
+      setLoadingReadiness(false);
       return;
     }
     let cancelled = false;
-    fetchPolymarketL2Status(core, walletId, "polygon")
-      .then((res) => {
-        if (!cancelled) setL2Status(res.status ?? null);
+    setLoadingReadiness(true);
+    Promise.all([
+      fetchPolymarketL2Status(core, walletId, "polygon").catch(() => null),
+      fetchPolymarketReadiness(core, walletId, "polygon", isNegRisk).catch(
+        () => null,
+      ),
+    ])
+      .then(([l2Res, readyRes]) => {
+        if (cancelled) return;
+        setL2Status(l2Res?.status ?? null);
+        setReadiness(readyRes?.readiness ?? null);
       })
-      .catch(() => {
-        if (!cancelled) setL2Status(null);
+      .finally(() => {
+        if (!cancelled) setLoadingReadiness(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [core, execMode, market, walletId]);
+  }, [core, execMode, isNegRisk, market, walletId]);
 
   if (!market) return null;
 
@@ -131,6 +153,61 @@ export function PolymarketTradeModal({
         ? (book?.noBestAsk ?? market.noProb)
         : (book?.noBestBid ?? market.noProb);
 
+  async function handleRefreshReadiness() {
+    if (!walletId) return;
+    setLoadingReadiness(true);
+    setError("");
+    try {
+      const res = await fetchPolymarketReadiness(
+        core,
+        walletId,
+        "polygon",
+        Boolean(book?.negRisk),
+        true,
+      );
+      setReadiness(res.readiness ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingReadiness(false);
+    }
+  }
+
+  async function handleApproveContracts() {
+    if (!walletId) {
+      setError(t("Select an EVM trading wallet for live execution."));
+      return;
+    }
+    setApproving(true);
+    setError("");
+    setNotice("");
+    try {
+      await stepUp.runWithStepUp(
+        "polymarket-approve",
+        walletId,
+        async (token) => {
+          const res = await approvePolymarketContracts(
+            core,
+            {
+              walletId,
+              network: "polygon",
+              includeNegRisk: true,
+            },
+            token,
+          );
+          setReadiness(res.readiness ?? null);
+          setNotice(
+            `${t("Polygon approvals submitted")}: ${res.approval.submitted} (${res.approval.skipped})`,
+          );
+        },
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApproving(false);
+    }
+  }
+
   async function handleDeriveL2() {
     if (!walletId) {
       setError(t("Select an EVM trading wallet for live execution."));
@@ -140,20 +217,16 @@ export function PolymarketTradeModal({
     setError("");
     setNotice("");
     try {
-      await stepUp.runWithStepUp(
-        "polymarket-order",
-        walletId,
-        async (token) => {
-          const res = await derivePolymarketL2Creds(
-            core,
-            walletId,
-            "polygon",
-            token,
-          );
-          setL2Status(res.status);
-          setNotice(t("CLOB Key Ready"));
-        },
-      );
+      await stepUp.runWithStepUp("evm-sign", walletId, async (token) => {
+        const res = await derivePolymarketL2Creds(
+          core,
+          walletId,
+          "polygon",
+          token,
+        );
+        setL2Status(res.status);
+        setNotice(t("CLOB Key Ready"));
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -242,22 +315,24 @@ export function PolymarketTradeModal({
           setError(t("Select an EVM trading wallet for live execution."));
           return;
         }
-        await stepUp.runWithStepUp(
-          "polymarket-order",
-          walletId,
-          async (token) => {
-            const res = await submitPolymarketOrder(core, payload, token);
-            setNotice(
-              `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice.toFixed(2)} (${res.order.status})`,
-            );
-            const refreshed = await fetchPolymarketOrders(
+        await stepUp.runWithStepUp("evm-sign", walletId, async (token) => {
+          const res = await submitPolymarketOrder(core, payload, token);
+          setNotice(
+            `${res.order.side.toUpperCase()} ${res.order.outcome} $${res.order.notionalUsd.toFixed(2)} @ ${res.order.limitPrice.toFixed(2)} (${res.order.status})`,
+          );
+          const [refreshed, readyRes] = await Promise.all([
+            fetchPolymarketOrders(core, payload.marketId, 10),
+            fetchPolymarketReadiness(
               core,
-              payload.marketId,
-              10,
-            );
-            setOrders(refreshed.orders ?? []);
-          },
-        );
+              walletId,
+              "polygon",
+              Boolean(book?.negRisk),
+              true,
+            ).catch(() => null),
+          ]);
+          setOrders(refreshed.orders ?? []);
+          if (readyRes?.readiness) setReadiness(readyRes.readiness);
+        });
       } else {
         const res = await submitPolymarketOrder(core, payload);
         setNotice(
@@ -461,40 +536,135 @@ export function PolymarketTradeModal({
                     </select>
                   </label>
                   {walletId && (
-                    <div className="nws-poly-l2-row nws-poly-field-wide">
-                      {l2Status?.derived ? (
-                        <>
-                          <span className="f-pill is-ok">
-                            <Check size={11} aria-hidden="true" />
-                            <span>{t("CLOB Key Ready")}</span>
-                          </span>
-                          {l2Status.apiKeyMasked && (
-                            <span className="f-mono nws-poly-l2-mask">
-                              {l2Status.apiKeyMasked}
+                    <>
+                      <div className="nws-poly-l2-row nws-poly-field-wide">
+                        <div className="nws-poly-bal-group f-mono">
+                          <Wallet size={12} aria-hidden="true" />
+                          {loadingReadiness && !readiness ? (
+                            <span className="nws-poly-l2-hint">
+                              {t("Checking Polygon…")}
                             </span>
+                          ) : readiness ? (
+                            <>
+                              <span>
+                                USDC.e ${readiness.usdceBalance.toFixed(2)}
+                              </span>
+                              <span>POL {readiness.polBalance.toFixed(3)}</span>
+                              {!readiness.hasGas && (
+                                <span className="f-pill is-warn">
+                                  {t("Low POL gas")}
+                                </span>
+                              )}
+                              {side === "buy" &&
+                                Number(notionalUsd) > 0 &&
+                                readiness.usdceBalance <
+                                  Number(notionalUsd) && (
+                                  <span className="f-pill is-warn">
+                                    {t("Insufficient USDC.e")}
+                                  </span>
+                                )}
+                              {readiness.usdceBalance < 1 &&
+                                (readiness.nativeUsdcBalance ?? 0) >= 1 && (
+                                  <span className="f-pill is-warn">
+                                    {t("Swap USDC → USDC.e")} ($
+                                    {(readiness.nativeUsdcBalance ?? 0).toFixed(
+                                      2,
+                                    )}
+                                    )
+                                  </span>
+                                )}
+                            </>
+                          ) : (
+                            <span className="nws-poly-l2-hint">Polygon</span>
                           )}
-                        </>
-                      ) : (
-                        <>
-                          <span className="nws-poly-l2-hint">
-                            {t("CLOB L2 API key required")}
-                          </span>
-                          <button
-                            type="button"
-                            className="wt-btn-soft"
-                            disabled={derivingL2 || submitting}
-                            onClick={() => void handleDeriveL2()}
-                          >
-                            <KeyRound size={12} aria-hidden="true" />
-                            <span>
-                              {derivingL2
-                                ? t("Deriving…")
-                                : t("Derive CLOB Key")}
+                        </div>
+                        <button
+                          type="button"
+                          className="f-icon-btn nws-poly-mini-refresh"
+                          aria-label={t("Refresh balances")}
+                          title={t("Refresh balances")}
+                          disabled={loadingReadiness}
+                          onClick={() => void handleRefreshReadiness()}
+                        >
+                          <RefreshCw size={11} aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      <div className="nws-poly-l2-row nws-poly-field-wide">
+                        {readiness?.usdcApproved && readiness?.ctfApproved ? (
+                          <>
+                            <span className="f-pill is-ok">
+                              <Check size={11} aria-hidden="true" />
+                              <span>{t("Approvals Ready")}</span>
                             </span>
-                          </button>
-                        </>
-                      )}
-                    </div>
+                            <span className="f-mono nws-poly-l2-mask">
+                              {readiness.negRiskReady ? "CTF + NegRisk" : "CTF"}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="nws-poly-l2-hint">
+                              {t("Approvals needed")}
+                              {readiness
+                                ? ` (${readiness.missingApprovals})`
+                                : ""}
+                            </span>
+                            <button
+                              type="button"
+                              className="wt-btn-soft"
+                              disabled={
+                                approving ||
+                                submitting ||
+                                (readiness != null && !readiness.hasGas)
+                              }
+                              onClick={() => void handleApproveContracts()}
+                            >
+                              <ShieldCheck size={12} aria-hidden="true" />
+                              <span>
+                                {approving
+                                  ? t("Approving…")
+                                  : t("Approve USDC.e & CTF")}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="nws-poly-l2-row nws-poly-field-wide">
+                        {l2Status?.derived ? (
+                          <>
+                            <span className="f-pill is-ok">
+                              <Check size={11} aria-hidden="true" />
+                              <span>{t("CLOB Key Ready")}</span>
+                            </span>
+                            {l2Status.apiKeyMasked && (
+                              <span className="f-mono nws-poly-l2-mask">
+                                {l2Status.apiKeyMasked}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span className="nws-poly-l2-hint">
+                              {t("CLOB L2 API key required")}
+                            </span>
+                            <button
+                              type="button"
+                              className="wt-btn-soft"
+                              disabled={derivingL2 || submitting}
+                              onClick={() => void handleDeriveL2()}
+                            >
+                              <KeyRound size={12} aria-hidden="true" />
+                              <span>
+                                {derivingL2
+                                  ? t("Deriving…")
+                                  : t("Derive CLOB Key")}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </>
                   )}
                 </>
               )}
@@ -510,8 +680,13 @@ export function PolymarketTradeModal({
                 disabled={
                   submitting ||
                   derivingL2 ||
+                  approving ||
                   (audit != null && !audit.passed) ||
-                  (execMode === "live" && (!walletId || !l2Status?.derived))
+                  (execMode === "live" &&
+                    (!walletId ||
+                      !l2Status?.derived ||
+                      (readiness != null &&
+                        (!readiness.usdcApproved || !readiness.ctfApproved))))
                 }
                 onClick={() => void handleSubmit()}
               >

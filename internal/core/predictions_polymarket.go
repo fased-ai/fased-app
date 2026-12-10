@@ -21,8 +21,9 @@ import (
 )
 
 type predictionsRuntime struct {
-	client *predictions.PolymarketClient
-	store  *predictions.Store
+	client          *predictions.PolymarketClient
+	store           *predictions.Store
+	fixtureApproved map[string]bool
 }
 
 func (p *predictionsRuntime) Close() error {
@@ -296,7 +297,11 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		return
 	}
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/predictions/"), "/")
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	reqTimeout := 20 * time.Second
+	if rel == "polymarket/approve" {
+		reqTimeout = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
 	defer cancel()
 
 	switch rel {
@@ -369,7 +374,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		}
 		execCtx := ctx
 		if strings.EqualFold(strings.TrimSpace(req.ExecutionMode), "live") {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "polymarket-order", nonEmpty(strings.TrimSpace(req.WalletID), "*"))
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "evm-sign", nonEmpty(strings.TrimSpace(req.WalletID), "*"))
 			if !ok {
 				return
 			}
@@ -434,7 +439,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			writeError(w, 400, "invalid JSON payload")
 			return
 		}
-		authCtx, ok := h.requireStepUpCtx(w, r, token, "polymarket-order", nonEmpty(strings.TrimSpace(req.WalletID), "*"))
+		authCtx, ok := h.requireStepUpCtx(w, r, token, "evm-sign", nonEmpty(strings.TrimSpace(req.WalletID), "*"))
 		if !ok {
 			return
 		}
@@ -511,6 +516,67 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 		writeJSON(w, 200, map[string]any{
 			"sync":   res,
 			"orders": res.Orders,
+		})
+
+	case "polymarket/readiness":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		q := r.URL.Query()
+		negRisk := strings.EqualFold(strings.TrimSpace(q.Get("negRisk")), "true") || strings.TrimSpace(q.Get("negRisk")) == "1"
+		force := strings.EqualFold(strings.TrimSpace(q.Get("force")), "true") || strings.TrimSpace(q.Get("force")) == "1"
+		readiness, err := h.store.CheckPolymarketPolygonReadiness(ctx, q.Get("walletId"), q.Get("network"), negRisk, force)
+		if err != nil {
+			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
+				writeCustodyError(w, err)
+				return
+			}
+			if strings.Contains(err.Error(), "required") || strings.Contains(err.Error(), "unsupported") {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeError(w, 502, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"readiness": readiness})
+
+	case "polymarket/approve":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var req struct {
+			WalletID       string  `json:"walletId"`
+			Network        string  `json:"network"`
+			IncludeNegRisk *bool   `json:"includeNegRisk,omitempty"`
+			MaxApprovalUSD float64 `json:"maxApprovalUsd,omitempty"`
+			DryRun         bool    `json:"dryRun,omitempty"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+			writeError(w, 400, "invalid JSON payload")
+			return
+		}
+		execCtx := ctx
+		if !req.DryRun {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "polymarket-approve", nonEmpty(strings.TrimSpace(req.WalletID), "*"))
+			if !ok {
+				return
+			}
+			execCtx = authCtx
+		}
+		result, readiness, err := h.store.ApprovePolymarketContracts(execCtx, req.WalletID, req.Network, req.IncludeNegRisk, req.MaxApprovalUSD, req.DryRun)
+		if err != nil {
+			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
+				writeCustodyError(w, err)
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"approval":  result,
+			"readiness": readiness,
 		})
 
 	default:

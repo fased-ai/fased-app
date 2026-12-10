@@ -1152,6 +1152,14 @@ func (c *SocketClient) SignEVMTypedData(ctx context.Context, walletID string, re
 	return out, err
 }
 
+func (c *SocketClient) ApprovePolymarketContracts(ctx context.Context, walletID string, req PolymarketApprovalRequest, actor string) (PolymarketApprovalResult, error) {
+	var out PolymarketApprovalResult
+	err := c.do(ctx, http.MethodPost, "/v1/evm/wallets/"+url.PathEscape(walletID)+"/polymarket-approve", map[string]any{
+		"request": req, "actor": actor,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) ListEVMLedger(ctx context.Context, walletID string, limit int) ([]EVMLedgerEntry, error) {
 	var resp struct {
 		Entries []EVMLedgerEntry `json:"entries"`

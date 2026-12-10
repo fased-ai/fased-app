@@ -3086,4 +3086,13 @@ export const trCopy: Record<string, string> = {
   "Sync open orders": "Açık emirleri eşitle",
   "Open orders synced": "Açık emirler eşitlendi",
   "Order cancelled": "Emir iptal edildi",
+  "Checking Polygon…": "Polygon kontrol ediliyor…",
+  "Low POL gas": "Düşük POL gazı",
+  "Insufficient USDC.e": "Yetersiz USDC.e",
+  "Swap USDC → USDC.e": "USDC → USDC.e takas et",
+  "Approvals Ready": "Onaylar Hazır",
+  "Approvals needed": "Onay gerekli",
+  "Approve USDC.e & CTF": "USDC.e ve CTF Onayla",
+  "Approving…": "Onaylanıyor…",
+  "Polygon approvals submitted": "Polygon onayları gönderildi",
 };

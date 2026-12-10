@@ -10675,4 +10675,53 @@ export const pageCopy = {
     "订单已取消",
     "주문이 취소되었습니다",
   ],
+  "Checking Polygon…": [
+    "Проверка Polygon…",
+    "Comprobando Polygon…",
+    "正在检查 Polygon…",
+    "Polygon 확인 중…",
+  ],
+  "Low POL gas": [
+    "Мало POL для газа",
+    "Poco POL para gas",
+    "POL Gas 余额不足",
+    "POL 가스 부족",
+  ],
+  "Insufficient USDC.e": [
+    "Недостаточно USDC.e",
+    "USDC.e insuficiente",
+    "USDC.e 余额不足",
+    "USDC.e 잔액 부족",
+  ],
+  "Swap USDC → USDC.e": [
+    "Обменяйте USDC → USDC.e",
+    "Cambiar USDC → USDC.e",
+    "兑换 USDC → USDC.e",
+    "USDC → USDC.e 스왑",
+  ],
+  "Approvals Ready": [
+    "Разрешения готовы",
+    "Aprobaciones listas",
+    "合约授权就绪",
+    "컨트랙트 승인 완료",
+  ],
+  "Approvals needed": [
+    "Нужны разрешения",
+    "Se requieren aprobaciones",
+    "需要合约授权",
+    "컨트랙트 승인 필요",
+  ],
+  "Approve USDC.e & CTF": [
+    "Одобрить USDC.e и CTF",
+    "Aprobar USDC.e y CTF",
+    "授权 USDC.e 与 CTF",
+    "USDC.e 및 CTF 승인",
+  ],
+  "Approving…": ["Одобрение…", "Aprobando…", "正在授权…", "승인 중…"],
+  "Polygon approvals submitted": [
+    "Разрешения Polygon отправлены",
+    "Aprobaciones en Polygon enviadas",
+    "Polygon 授权已提交",
+    "Polygon 승인 제출됨",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

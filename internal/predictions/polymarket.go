@@ -154,8 +154,9 @@ type PolymarketClient struct {
 	fixtureMode bool
 	now         func() time.Time
 
-	mu    sync.RWMutex
-	cache map[string]cachedBook
+	mu             sync.RWMutex
+	cache          map[string]cachedBook
+	readinessCache map[string]cachedReadiness
 }
 
 // ClientConfig configures PolymarketClient.
