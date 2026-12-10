@@ -1552,7 +1552,7 @@ export const SOL_NATIVE_MINT = "So11111111111111111111111111111111111111112";
 
 function stripHyperliquidSuffix(raw: string): string {
   const trimmed = raw.trim();
-  for (const suf of ["-PERP", "-perp", "-USD", "-usd"]) {
+  for (const suf of ["-PERP", "-perp", "-USDC", "-usdc", "-USD", "-usd"]) {
     if (trimmed.length > suf.length && trimmed.endsWith(suf)) {
       return trimmed.slice(0, -suf.length);
     }
@@ -1560,11 +1560,24 @@ function stripHyperliquidSuffix(raw: string): string {
   return trimmed;
 }
 
+export function effectiveHyperliquidTileCoinId(
+  tile: Pick<ChartTileConfig, "venue" | "symbol" | "coinId">,
+): string | undefined {
+  if (tile.venue.trim().toLowerCase() !== "hyperliquid") return undefined;
+  const cid = tile.coinId?.trim();
+  if (!cid) return undefined;
+  if (cid.startsWith("@")) return cid;
+  const symBase = stripHyperliquidSuffix(tile.symbol).toUpperCase();
+  const cidBase = stripHyperliquidSuffix(cid).toUpperCase();
+  return symBase && cidBase === symBase ? cid : undefined;
+}
+
 export function matchInstrumentSymbol(
   venue: string,
   tileSymbol: string,
   targetSymbol: string,
   tileCoinId?: string,
+  targetCoinId?: string,
 ): boolean {
   const v = venue.trim().toLowerCase();
   const a = tileSymbol.trim();
@@ -1578,10 +1591,14 @@ export function matchInstrumentSymbol(
   const aBase = stripHyperliquidSuffix(a).toUpperCase();
   const bBase = stripHyperliquidSuffix(b).toUpperCase();
   if (aBase === bBase) return true;
-  if (tileCoinId) {
-    const cid = stripHyperliquidSuffix(tileCoinId).toUpperCase();
-    if (cid === bBase) return true;
-  }
+  const cid = tileCoinId
+    ? stripHyperliquidSuffix(tileCoinId).toUpperCase()
+    : "";
+  const tcid = targetCoinId
+    ? stripHyperliquidSuffix(targetCoinId).toUpperCase()
+    : "";
+  if (cid && (cid === bBase || (tcid && cid === tcid))) return true;
+  if (tcid && aBase === tcid) return true;
   return false;
 }
 
@@ -2285,6 +2302,7 @@ export async function fetchTPOProfile(
   interval = "30m",
   limit = 48,
   signal?: AbortSignal,
+  opts?: { network?: "mainnet" | "testnet" },
 ): Promise<TPOSessionProfile> {
   if (client.mode !== "ready") {
     return {
@@ -2306,8 +2324,15 @@ export async function fetchTPOProfile(
       updatedAt: 0,
     };
   }
+  const q = new URLSearchParams({
+    venue,
+    symbol,
+    interval,
+    limit: String(limit),
+  });
+  if (opts?.network === "testnet") q.set("network", "testnet");
   return client.request<TPOSessionProfile>(
-    `market/tpo?venue=${encodeURIComponent(venue)}&symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`,
+    `market/tpo?${q.toString()}`,
     "GET",
     undefined,
     signal,

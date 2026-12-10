@@ -87,6 +87,7 @@ import {
   effectiveHyperliquidStreamVenue,
   fetchCandles,
   fetchCrossExchangeComposite,
+  effectiveHyperliquidTileCoinId,
   fetchEconomicCalendar,
   fetchEstimatedLiqMap,
   fetchFootprint,
@@ -690,6 +691,8 @@ export function ChartTile({
     };
     return [...activeOrders, replayPreview];
   }, [activeOrders, replayActive, replaySim.position, tile.id]);
+  const safeCoinId = effectiveHyperliquidTileCoinId(tile);
+
   const tileLivePos = useMemo(() => {
     if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
     return (
@@ -700,11 +703,11 @@ export function ChartTile({
             "hyperliquid",
             tile.symbol,
             p.symbol,
-            tile.coinId,
+            safeCoinId,
           ),
       ) ?? null
     );
-  }, [tile.coinId, tile.symbol, tile.venue, venuePositions]);
+  }, [safeCoinId, tile.symbol, tile.venue, venuePositions]);
 
   const tilePaperPos = useMemo(() => {
     if (tileLivePos) return null;
@@ -714,10 +717,10 @@ export function ChartTile({
           p.status === "open" &&
           p.quantity > 0 &&
           p.venue.trim().toLowerCase() === tile.venue.trim().toLowerCase() &&
-          matchInstrumentSymbol(tile.venue, tile.symbol, p.symbol, tile.coinId),
+          matchInstrumentSymbol(tile.venue, tile.symbol, p.symbol, safeCoinId),
       ) ?? null
     );
-  }, [paperPositions, tile.coinId, tile.symbol, tile.venue, tileLivePos]);
+  }, [paperPositions, safeCoinId, tile.symbol, tile.venue, tileLivePos]);
 
   const overlayCount = activeDrawings.length + activeOrders.length;
   const captureChartImageRef = useRef<
@@ -949,7 +952,7 @@ export function ChartTile({
     }
     return null;
   }, [activeDrawings, accountEquityUsd, rrRiskPct]);
-  const seriesKey = `${tile.venue}:${tile.symbol}:${tile.interval}:${tile.style}:${tile.pool ?? ""}:${priceMode}:${activeProvider}`;
+  const seriesKey = `${tile.venue}:${hlNetwork}:${tile.symbol}:${safeCoinId ?? ""}:${tile.interval}:${tile.style}:${tile.pool ?? ""}:${priceMode}:${activeProvider}`;
 
   const matchedHlInstrument = useMemo(() => {
     if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
@@ -959,11 +962,12 @@ export function ChartTile({
           "hyperliquid",
           tile.symbol,
           it.symbol,
-          tile.coinId || it.coinId,
+          safeCoinId,
+          it.coinId,
         ),
       ) ?? null
     );
-  }, [hlInstruments, tile.coinId, tile.symbol, tile.venue]);
+  }, [hlInstruments, safeCoinId, tile.symbol, tile.venue]);
 
   const crossVenueHlMatch = useMemo(
     () =>
@@ -1282,10 +1286,7 @@ export function ChartTile({
         setSourceLabel("loading");
       }
 
-      const targetSymbol =
-        tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
-          ? tile.coinId
-          : tile.symbol;
+      const targetSymbol = safeCoinId || tile.symbol;
 
       fetchCandles(
         core,
@@ -1339,7 +1340,7 @@ export function ChartTile({
     isSolanaVenue,
     priceMode,
     refreshNonce,
-    tile.coinId,
+    safeCoinId,
     tile.interval,
     tile.pool,
     tile.style,
@@ -1351,10 +1352,7 @@ export function ChartTile({
   useEffect(() => {
     if (!streamClient || core.mode !== "ready" || !effectiveActive) return;
     const streamVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
-    const streamSymbol =
-      tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
-        ? tile.coinId
-        : tile.symbol;
+    const streamSymbol = safeCoinId || tile.symbol;
     if (isFootprint) {
       return streamClient.subscribe(
         `footprint:${streamVenue}:${streamSymbol}:${tile.interval}`,
@@ -1446,8 +1444,9 @@ export function ChartTile({
     streamClient,
     core.mode,
     isSolanaVenue,
+    hlNetwork,
     priceMode,
-    tile.coinId,
+    safeCoinId,
     tile.venue,
     tile.symbol,
     tile.interval,
@@ -1568,10 +1567,7 @@ export function ChartTile({
       return;
     }
     const streamVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
-    const streamSymbol =
-      tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
-        ? tile.coinId
-        : tile.symbol;
+    const streamSymbol = safeCoinId || tile.symbol;
     let lastHmWsAt = 0;
     return streamClient.subscribe(
       `heatmap:${streamVenue}:${streamSymbol}`,
@@ -1596,7 +1592,7 @@ export function ChartTile({
     effectiveActive,
     tile.venue,
     tile.symbol,
-    tile.coinId,
+    safeCoinId,
     hlNetwork,
   ]);
 
@@ -1607,7 +1603,17 @@ export function ChartTile({
     }
     const controller = new AbortController();
     let mounted = true;
-    fetchTPOProfile(core, tile.venue, tile.symbol, "30m", 48, controller.signal)
+    fetchTPOProfile(
+      core,
+      tile.venue,
+      safeCoinId || tile.symbol,
+      "30m",
+      48,
+      controller.signal,
+      tile.venue.trim().toLowerCase() === "hyperliquid"
+        ? { network: hlNetwork }
+        : undefined,
+    )
       .then((res) => {
         if (mounted) setTpoProfile(res);
       })
@@ -1618,7 +1624,17 @@ export function ChartTile({
       mounted = false;
       controller.abort();
     };
-  }, [core.mode, core.request, showTPO, isFootprint, tile.venue, tile.symbol]);
+  }, [
+    core.mode,
+    core.request,
+    showTPO,
+    isFootprint,
+    effectiveActive,
+    tile.venue,
+    tile.symbol,
+    safeCoinId,
+    hlNetwork,
+  ]);
 
   useEffect(() => {
     if (
@@ -2206,10 +2222,7 @@ export function ChartTile({
     historyAbortRef.current?.abort();
     const ac = new AbortController();
     historyAbortRef.current = ac;
-    const targetSymbol =
-      tile.venue.trim().toLowerCase() === "hyperliquid" && tile.coinId
-        ? tile.coinId
-        : tile.symbol;
+    const targetSymbol = safeCoinId || tile.symbol;
     void fetchCandles(
       core,
       tile.venue,
@@ -4637,7 +4650,7 @@ export function ChartTile({
               seriesKey={seriesKey}
               venue={tile.venue}
               symbol={tile.symbol}
-              coinId={tile.coinId}
+              coinId={safeCoinId}
               priceMode={priceMode}
               supply={seriesMeta?.supply ?? 0}
               seriesStyle={tile.seriesStyle ?? "candles"}

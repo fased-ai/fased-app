@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { updateDataPlugin } from "./data-plugins";
 import {
   CandleSeriesCache,
+  effectiveHyperliquidTileCoinId,
   formatCompactMarketCap,
   matchInstrumentSymbol,
   mergeCandlesAscending,
@@ -23,11 +24,53 @@ describe("trade chart helpers and Phase 1B client contracts", () => {
   it("matches Hyperliquid and Solana instrument symbols accurately", () => {
     expect(matchInstrumentSymbol("hyperliquid", "BTC", "BTC-PERP")).toBe(true);
     expect(matchInstrumentSymbol("hyperliquid", "BTC-USD", "btc")).toBe(true);
+    expect(matchInstrumentSymbol("hyperliquid", "BTC-USDC", "BTC")).toBe(true);
     expect(matchInstrumentSymbol("hyperliquid", "kPEPE", "kpepe")).toBe(true);
     expect(
       matchInstrumentSymbol("hyperliquid", "HYPE/USDC", "@107", "@107"),
     ).toBe(true);
+    expect(
+      matchInstrumentSymbol(
+        "hyperliquid",
+        "xyz:XYZ100",
+        "xyz:ANT",
+        undefined,
+        "xyz:ANT",
+      ),
+    ).toBe(false);
+    expect(
+      matchInstrumentSymbol(
+        "hyperliquid",
+        "xyz:XYZ100",
+        "xyz:XYZ100",
+        undefined,
+        "xyz:XYZ100",
+      ),
+    ).toBe(true);
     expect(matchInstrumentSymbol("hyperliquid", "BTC", "ETH")).toBe(false);
+
+    // Guard against poisoned stale coinId carried over from a previous symbol.
+    expect(
+      effectiveHyperliquidTileCoinId({
+        venue: "hyperliquid",
+        symbol: "xyz:XYZ100",
+        coinId: "xyz:ANT",
+      }),
+    ).toBeUndefined();
+    expect(
+      effectiveHyperliquidTileCoinId({
+        venue: "hyperliquid",
+        symbol: "xyz:XYZ100",
+        coinId: "xyz:XYZ100",
+      }),
+    ).toBe("xyz:XYZ100");
+    expect(
+      effectiveHyperliquidTileCoinId({
+        venue: "hyperliquid",
+        symbol: "HYPE/USDC",
+        coinId: "@107",
+      }),
+    ).toBe("@107");
 
     expect(matchInstrumentSymbol("solana", "SOL", SOL_NATIVE_MINT)).toBe(true);
     const mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";

@@ -101,6 +101,7 @@ export function OrderExecutionWidget({
   selectedVaultAddress = "",
   onChangeVaultAddress,
   venueAccounts = [],
+  spotBalances = [],
   solanaBalance = null,
   allSolanaWallets = [],
   quickSellPreset = null,
@@ -143,6 +144,7 @@ export function OrderExecutionWidget({
   selectedVaultAddress?: string;
   onChangeVaultAddress?: (vaultAddr: string) => void;
   venueAccounts?: VenueAccountPublic[];
+  spotBalances?: import("../../wallets").HyperliquidSpotBalance[];
   solanaBalance?: WalletBalanceResult | null;
   allSolanaWallets?: WalletPublic[];
   quickSellPreset?: { mint: string; pct: number; nonce: number } | null;
@@ -485,13 +487,38 @@ export function OrderExecutionWidget({
         ? enteredQty
         : 0
       : computedBaseQty * refMarkPrice;
-  const availableUsdc = selectedVenueAccount
-    ? selectedVenueAccount.withdrawableUsd ||
-      selectedVenueAccount.accountValueUsd ||
-      0
-    : execMode === "paper" && paperAccount
-      ? paperAccount.freeMarginUsd
-      : (trade?.policy.maxOrderNotionalUsd ?? 10000);
+  const spotQuoteAvailUsdc = useMemo(() => {
+    if (!isHlSpot || !selectedVenueAccount) return null;
+    const row = spotBalances.find(
+      (b) => b.coin.trim().toUpperCase() === "USDC",
+    );
+    if (!row) return 0;
+    return Math.max(0, (Number(row.total) || 0) - (Number(row.hold) || 0));
+  }, [isHlSpot, selectedVenueAccount, spotBalances]);
+
+  const spotBaseAvail = useMemo(() => {
+    if (!isHlSpot || !selectedVenueAccount) return null;
+    const want = hlBaseUnit.trim().toUpperCase();
+    const row = spotBalances.find((b) => b.coin.trim().toUpperCase() === want);
+    if (!row) return 0;
+    return Math.max(0, (Number(row.total) || 0) - (Number(row.hold) || 0));
+  }, [hlBaseUnit, isHlSpot, selectedVenueAccount, spotBalances]);
+
+  const availableUsdc =
+    isHlSpot && selectedVenueAccount
+      ? (spotQuoteAvailUsdc ?? 0)
+      : selectedVenueAccount
+        ? selectedVenueAccount.withdrawableUsd ||
+          selectedVenueAccount.accountValueUsd ||
+          0
+        : execMode === "paper" && paperAccount
+          ? paperAccount.freeMarginUsd
+          : (trade?.policy.maxOrderNotionalUsd ?? 10000);
+  const useSpotBaseSizing =
+    isHlSpot &&
+    Boolean(selectedVenueAccount) &&
+    side === "sell" &&
+    spotBaseAvail !== null;
   const estMarginUsdc = isHlSpot
     ? computedNotionalUsdc
     : computedNotionalUsdc / clampedLev;
@@ -1319,13 +1346,33 @@ export function OrderExecutionWidget({
                         : t("Quantity")}
                     </span>
                     <div className="wt-chip-group">
-                      {isHlVenue && refMarkPrice > 0 && availableUsdc > 0
+                      {isHlVenue &&
+                      refMarkPrice > 0 &&
+                      (useSpotBaseSizing
+                        ? (spotBaseAvail ?? 0) > 0
+                        : availableUsdc > 0)
                         ? [0.25, 0.5, 0.75, 1].map((pct) => (
                             <button
                               key={pct}
                               type="button"
                               className="trade-mini-btn"
                               onClick={() => {
+                                const dec = Math.min(
+                                  Math.max(
+                                    effectiveInstrument?.szDecimals ?? 4,
+                                    0,
+                                  ),
+                                  6,
+                                );
+                                if (useSpotBaseSizing) {
+                                  const b = (spotBaseAvail ?? 0) * pct;
+                                  setQty(
+                                    qtyUnit === "usdc"
+                                      ? (b * refMarkPrice).toFixed(2)
+                                      : b.toFixed(dec),
+                                  );
+                                  return;
+                                }
                                 const maxNotional =
                                   availableUsdc *
                                   pct *
@@ -1334,13 +1381,6 @@ export function OrderExecutionWidget({
                                   setQty(maxNotional.toFixed(2));
                                 } else {
                                   const b = maxNotional / refMarkPrice;
-                                  const dec = Math.min(
-                                    Math.max(
-                                      effectiveInstrument?.szDecimals ?? 4,
-                                      0,
-                                    ),
-                                    6,
-                                  );
                                   setQty(b.toFixed(dec));
                                 }
                               }}
@@ -1417,7 +1457,55 @@ export function OrderExecutionWidget({
                   strategy === "twap") && (
                   <div className="wt-inline-fields">
                     <label>
-                      <span>{t("Entry price")}</span>
+                      <span className="wt-amount-top">
+                        <span>{t("Entry price")}</span>
+                        {effectiveInstrument?.markPrice &&
+                          effectiveInstrument.markPrice > 0 && (
+                            <span className="wt-chip-group">
+                              <button
+                                type="button"
+                                className="trade-mini-btn"
+                                data-testid="trade-bbo-btn"
+                                onClick={() => {
+                                  const px = effectiveInstrument.markPrice!;
+                                  const step =
+                                    effectiveInstrument.tickSize &&
+                                    effectiveInstrument.tickSize > 0
+                                      ? effectiveInstrument.tickSize
+                                      : px * 0.0001;
+                                  const bboPx =
+                                    side === "buy"
+                                      ? Math.max(step, px - step)
+                                      : px + step;
+                                  setEntryPrice(
+                                    Number(bboPx.toPrecision(5)).toString(),
+                                  );
+                                  if (strategy === "limit") {
+                                    setTimeInForce("Alo");
+                                  }
+                                }}
+                              >
+                                BBO
+                              </button>
+                              <button
+                                type="button"
+                                className="trade-mini-btn"
+                                data-testid="trade-mid-btn"
+                                onClick={() =>
+                                  setEntryPrice(
+                                    Number(
+                                      effectiveInstrument.markPrice!.toPrecision(
+                                        5,
+                                      ),
+                                    ).toString(),
+                                  )
+                                }
+                              >
+                                Mid
+                              </button>
+                            </span>
+                          )}
+                      </span>
                       <input
                         aria-label={t("Entry price")}
                         type="number"
@@ -1835,7 +1923,9 @@ export function OrderExecutionWidget({
                       <div>
                         <span>{t("Available")}</span>
                         <strong className="mono">
-                          {`${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`}
+                          {useSpotBaseSizing
+                            ? `${(spotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
+                            : `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`}
                           {selectedVenueAccount?.brokerTagEnabled
                             ? ` · ${t("Partner")}`
                             : ""}

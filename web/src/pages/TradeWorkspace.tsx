@@ -84,6 +84,7 @@ import {
   candleSeriesCache,
   clearInstrumentsCache,
   deleteDrawing,
+  effectiveHyperliquidTileCoinId,
   ensureTilesForLayout,
   fetchCustomFeeds,
   fetchDrawings,
@@ -670,6 +671,20 @@ export function TradeWorkspace() {
                       ...tile,
                       ...(parsed.venue ? { venue: parsed.venue } : {}),
                       ...(parsed.symbol ? { symbol: parsed.symbol } : {}),
+                      coinId:
+                        (parsed.venue || tile.venue) === tile.venue &&
+                        (parsed.symbol || tile.symbol) === tile.symbol
+                          ? tile.coinId
+                          : undefined,
+                      label:
+                        (parsed.symbol || tile.symbol) === tile.symbol
+                          ? tile.label
+                          : undefined,
+                      pool:
+                        (parsed.venue || tile.venue) === tile.venue &&
+                        (parsed.symbol || tile.symbol) === tile.symbol
+                          ? tile.pool
+                          : undefined,
                       ...(parsed.interval &&
                       PRIMARY_CHART_INTERVALS.includes(
                         parsed.interval as Interval,
@@ -707,6 +722,20 @@ export function TradeWorkspace() {
                         ...tile,
                         ...(parsed.venue ? { venue: parsed.venue } : {}),
                         ...(parsed.symbol ? { symbol: parsed.symbol } : {}),
+                        coinId:
+                          (parsed.venue || tile.venue) === tile.venue &&
+                          (parsed.symbol || tile.symbol) === tile.symbol
+                            ? tile.coinId
+                            : undefined,
+                        label:
+                          (parsed.symbol || tile.symbol) === tile.symbol
+                            ? tile.label
+                            : undefined,
+                        pool:
+                          (parsed.venue || tile.venue) === tile.venue &&
+                          (parsed.symbol || tile.symbol) === tile.symbol
+                            ? tile.pool
+                            : undefined,
                       }
                     : tile,
                 ),
@@ -756,6 +785,9 @@ export function TradeWorkspace() {
                   ...tile,
                   venue: newsHandoff.venue || tile.venue,
                   symbol: newsHandoff.symbol,
+                  coinId: undefined,
+                  label: undefined,
+                  pool: undefined,
                 }
               : tile,
           ),
@@ -782,6 +814,9 @@ export function TradeWorkspace() {
                   ...tile,
                   venue: "solana",
                   symbol: handoff.symbol || tile.symbol,
+                  coinId: undefined,
+                  label: undefined,
+                  pool: undefined,
                 }
               : tile,
           ),
@@ -1672,6 +1707,7 @@ export function TradeWorkspace() {
             {
               symbol: pos.symbol,
               ...(isPartial ? { quantity } : {}),
+              ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
             },
             stepUpToken,
           );
@@ -1726,7 +1762,10 @@ export function TradeWorkspace() {
           const out = await reverseHyperliquidPosition(
             core,
             acctId,
-            { symbol: pos.symbol },
+            {
+              symbol: pos.symbol,
+              ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
+            },
             stepUpToken,
           );
           if (!out.reversed && out.nextStepUp) {
@@ -1748,7 +1787,11 @@ export function TradeWorkspace() {
                 await reverseHyperliquidPosition(
                   core,
                   acctId,
-                  { symbol: pos.symbol, prepareId: leg2.prepareId },
+                  {
+                    symbol: pos.symbol,
+                    prepareId: leg2.prepareId,
+                    ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
+                  },
                   openTok,
                 );
                 setTradeNotice(`${t("Reversed")} ${pos.symbol}`);
@@ -1806,7 +1849,15 @@ export function TradeWorkspace() {
         "hyperliquid-sign",
         acctId,
         async (stepUpToken) => {
-          await updateHyperliquidLeverage(core, acctId, req, stepUpToken);
+          await updateHyperliquidLeverage(
+            core,
+            acctId,
+            {
+              ...req,
+              ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
+            },
+            stepUpToken,
+          );
           setTradeNotice(
             `${t("Leverage updated")}: ${req.symbol} ${req.leverage}x (${req.marginMode})`,
           );
@@ -1838,6 +1889,9 @@ export function TradeWorkspace() {
       marginMode?: "isolated" | "cross";
       reduceOnly?: boolean;
       timeInForce?: string;
+      triggerPrice?: number;
+      triggerIsMarket?: boolean;
+      tpsl?: "tp" | "sl";
     }>;
   }) {
     if (core.mode !== "ready" || !selectedVenueAccount || tradeBusy) return;
@@ -2066,6 +2120,7 @@ export function TradeWorkspace() {
                 size: req.quantity,
                 timeInForce: tif,
                 reduceOnly: req.reduceOnly,
+                ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
               },
               stepUpToken,
             );
@@ -2155,10 +2210,28 @@ export function TradeWorkspace() {
 
   function loadWatchlistItem(item: WatchlistItem) {
     if (!activeTile) return;
+    const isHl = item.venue.trim().toLowerCase() === "hyperliquid";
+    const matchedHl = isHl
+      ? hlInstruments.find((it) =>
+          matchInstrumentSymbol(
+            "hyperliquid",
+            item.symbol,
+            it.symbol,
+            undefined,
+            it.coinId,
+          ),
+        )
+      : undefined;
     updateTile({
       ...activeTile,
       venue: item.venue,
       symbol: item.symbol,
+      coinId: matchedHl?.coinId,
+      label: item.label || undefined,
+      pool: undefined,
+      ...(item.venue.trim().toLowerCase() !== "solana"
+        ? { priceMode: undefined }
+        : {}),
       interval:
         (item.interval as ChartTileConfig["interval"]) || activeTile.interval,
       style: (item.style as ChartTileConfig["style"]) || activeTile.style,
@@ -2236,7 +2309,11 @@ export function TradeWorkspace() {
         stepAction,
         stepTarget,
         async (stepUpToken) => {
-          await submitTradeOrder(core, req, stepUpToken);
+          const payloadReq: TradeOrderRequest =
+            isHlCustodyLive && activeHlVault && !req.vaultAddress
+              ? { ...req, vaultAddress: activeHlVault }
+              : req;
+          await submitTradeOrder(core, payloadReq, stepUpToken);
           await refreshTrade();
           if (selectedVenueAccount) {
             await refreshVenueAccountState(selectedVenueAccount.id);
@@ -2268,7 +2345,13 @@ export function TradeWorkspace() {
     setTradeBusy(true);
     setTradeError("");
     try {
-      await cancelVenueAccountOrder(core, acctId, orderId, sym);
+      await cancelVenueAccountOrder(
+        core,
+        acctId,
+        orderId,
+        sym,
+        activeHlVault || undefined,
+      );
       await refreshVenueAccountState(acctId);
       broadcastBusRef.current?.post({
         type: "refresh_orders",
@@ -2305,6 +2388,9 @@ export function TradeWorkspace() {
         "hyperliquid-sign",
         acctId,
         async (stepUpToken) => {
+          const tifRaw = (order.timeInForce || "").trim().toLowerCase();
+          const tif: "Gtc" | "Ioc" | "Alo" =
+            tifRaw === "alo" ? "Alo" : tifRaw === "ioc" ? "Ioc" : "Gtc";
           await modifyHyperliquidOrder(
             core,
             acctId,
@@ -2314,7 +2400,9 @@ export function TradeWorkspace() {
               side: order.side === "sell" ? "sell" : "buy",
               price: nextPrice,
               size: nextSize,
+              timeInForce: tif,
               reduceOnly: order.reduceOnly,
+              ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
             },
             stepUpToken,
           );
@@ -2360,6 +2448,9 @@ export function TradeWorkspace() {
         marginMode?: "isolated" | "cross";
         reduceOnly?: boolean;
         timeInForce?: string;
+        triggerPrice?: number;
+        triggerIsMarket?: boolean;
+        tpsl?: "tp" | "sl";
       }> = [];
       if (pos.tpPrice && pos.tpPrice > 0) {
         batchOrders.push({
@@ -2367,9 +2458,14 @@ export function TradeWorkspace() {
           side: closeSide,
           quantity: pos.quantity,
           price: pos.tpPrice,
-          orderType: "limit",
+          orderType: "trigger",
+          leverage: pos.leverage,
+          marginMode: pos.marginMode,
           reduceOnly: true,
           timeInForce: "Gtc",
+          triggerPrice: pos.tpPrice,
+          triggerIsMarket: true,
+          tpsl: "tp",
         });
       }
       if (pos.slPrice && pos.slPrice > 0) {
@@ -2378,8 +2474,14 @@ export function TradeWorkspace() {
           side: closeSide,
           quantity: pos.quantity,
           price: pos.slPrice,
-          orderType: "stop_market",
+          orderType: "trigger",
+          leverage: pos.leverage,
+          marginMode: pos.marginMode,
           reduceOnly: true,
+          timeInForce: "Gtc",
+          triggerPrice: pos.slPrice,
+          triggerIsMarket: true,
+          tpsl: "sl",
         });
       }
       if (batchOrders.length > 0) {
@@ -3142,13 +3244,15 @@ export function TradeWorkspace() {
     ) {
       return null;
     }
+    const safeActiveCoinId = effectiveHyperliquidTileCoinId(activeTile);
     return (
       hlInstruments.find((it) =>
         matchInstrumentSymbol(
           "hyperliquid",
           activeTile.symbol,
           it.symbol,
-          activeTile.coinId || it.coinId,
+          safeActiveCoinId,
+          it.coinId,
         ),
       ) ?? null
     );
@@ -3578,8 +3682,17 @@ export function TradeWorkspace() {
           crosshairBus={crosshairBusRef.current ?? undefined}
           labScripts={labScripts}
           paperAccount={paperAccount}
-          openPaperPositions={openPaperPositions}
-          trade={trade}
+          openPaperPositions={selectedVenueAccount ? [] : openPaperPositions}
+          trade={
+            trade
+              ? {
+                  ...trade,
+                  plans: selectedVenueAccount
+                    ? trade.plans.filter((p) => !p.simulated)
+                    : trade.plans.filter((p) => p.simulated),
+                }
+              : null
+          }
           accounts={accounts}
           bots={bots}
           solanaTriggers={solanaTriggers}
@@ -3596,8 +3709,8 @@ export function TradeWorkspace() {
           selectedVaultAddress={activeHlVault}
           onChangeVaultAddress={setActiveHlVault}
           venueAccounts={venueAccounts}
-          venuePositions={venuePositions}
-          venueOrders={venueOrders}
+          venuePositions={selectedVenueAccount ? venuePositions : []}
+          venueOrders={selectedVenueAccount ? venueOrders : []}
           spotBalances={hlSpotBalances}
           intelEvents={intelEvents}
           showEvents={showEvents}

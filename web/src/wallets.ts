@@ -1738,11 +1738,12 @@ export async function cancelVenueAccountOrder(
   id: string,
   orderId: string,
   symbol: string,
+  vaultAddress?: string,
 ): Promise<{ cancelled?: boolean; canceled?: boolean; orderId: string }> {
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/orders/${encodeURIComponent(orderId)}/cancel`,
     "POST",
-    { symbol },
+    vaultAddress ? { symbol, vaultAddress } : { symbol },
   );
 }
 
@@ -1761,6 +1762,7 @@ export async function updateHyperliquidLeverage(
     symbol: string;
     leverage: number;
     marginMode: "isolated" | "cross";
+    vaultAddress?: string;
     prepare?: boolean;
     prepareId?: string;
   },
@@ -1801,6 +1803,7 @@ export async function prepareHyperliquidOrder(
     triggerIsMarket?: boolean;
     tpsl?: "tp" | "sl";
     grouping?: "na" | "normalTpsl" | "positionTpsl";
+    vaultAddress?: string;
   },
 ): Promise<{
   prepareId: string;
@@ -1845,6 +1848,7 @@ export async function modifyHyperliquidOrder(
     triggerPrice?: number;
     triggerIsMarket?: boolean;
     tpsl?: "tp" | "sl";
+    vaultAddress?: string;
     clientOrderId?: string;
     prepare?: boolean;
     prepareId?: string;
@@ -1874,6 +1878,7 @@ export async function closeHyperliquidPosition(
     symbol: string;
     quantity?: number;
     slippageBps?: number;
+    vaultAddress?: string;
     prepare?: boolean;
     prepareId?: string;
   },
@@ -1895,6 +1900,7 @@ export async function reverseHyperliquidPosition(
     symbol: string;
     quantity?: number;
     slippageBps?: number;
+    vaultAddress?: string;
     prepare?: boolean;
     prepareId?: string;
   },

@@ -80,11 +80,12 @@ func preparedHLOrderFromCtx(ctx context.Context) (*hlPreparedAction, bool) {
 
 // HyperliquidLeverageRequest configures leverage & margin mode on a Hyperliquid perpetual market.
 type HyperliquidLeverageRequest struct {
-	Symbol     string `json:"symbol"`
-	Leverage   uint32 `json:"leverage"`
-	MarginMode string `json:"marginMode"` // isolated | cross
-	Prepare    bool   `json:"prepare,omitempty"`
-	PrepareID  string `json:"prepareId,omitempty"`
+	Symbol       string `json:"symbol"`
+	Leverage     uint32 `json:"leverage"`
+	MarginMode   string `json:"marginMode"` // isolated | cross
+	VaultAddress string `json:"vaultAddress,omitempty"`
+	Prepare      bool   `json:"prepare,omitempty"`
+	PrepareID    string `json:"prepareId,omitempty"`
 }
 
 // HyperliquidOrderPrepareRequest prepares a Hyperliquid perp or spot order (limit, market, or trigger TP/SL)
@@ -104,6 +105,7 @@ type HyperliquidOrderPrepareRequest struct {
 	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
 	TPSL            string  `json:"tpsl,omitempty"`     // tp | sl
 	Grouping        string  `json:"grouping,omitempty"` // na | normalTpsl | positionTpsl
+	VaultAddress    string  `json:"vaultAddress,omitempty"`
 	ClientOrderID   string  `json:"clientOrderId,omitempty"`
 }
 
@@ -119,6 +121,7 @@ type HyperliquidModifyOrderRequest struct {
 	TriggerPrice    float64 `json:"triggerPrice,omitempty"`
 	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
 	TPSL            string  `json:"tpsl,omitempty"` // tp | sl
+	VaultAddress    string  `json:"vaultAddress,omitempty"`
 	ClientOrderID   string  `json:"clientOrderId,omitempty"`
 	Prepare         bool    `json:"prepare,omitempty"`
 	PrepareID       string  `json:"prepareId,omitempty"`
@@ -155,13 +158,14 @@ func hlOrderRequestFingerprint(accountID string, kind hlPreparedKind, oid uint64
 		strconv.FormatBool(req.TriggerIsMarket),
 		strings.ToLower(strings.TrimSpace(req.TPSL)),
 		strings.ToLower(strings.TrimSpace(req.Grouping)),
+		strings.ToLower(strings.TrimSpace(req.VaultAddress)),
 	)
 }
 
 func hlLeverageRequestFingerprint(accountID string, req HyperliquidLeverageRequest, defaultMarginMode string) string {
 	normSym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(req.Symbol), "-PERP"), "-perp")
 	mm := nonEmpty(strings.ToLower(strings.TrimSpace(req.MarginMode)), nonEmpty(strings.ToLower(strings.TrimSpace(defaultMarginMode)), "isolated"))
-	return hlFingerprint(accountID, "lev", strings.ToUpper(normSym), strconv.FormatUint(uint64(req.Leverage), 10), mm)
+	return hlFingerprint(accountID, "lev", strings.ToUpper(normSym), strconv.FormatUint(uint64(req.Leverage), 10), mm, strings.ToLower(strings.TrimSpace(req.VaultAddress)))
 }
 
 // formatHyperliquidPrice formats a Hyperliquid perp or spot price without scientific notation,
@@ -492,6 +496,13 @@ func (s *Store) prepareHLLeverageAction(ctx context.Context, sessionHash, accoun
 	if err != nil {
 		return nil, "", err
 	}
+	if strings.TrimSpace(req.VaultAddress) != "" {
+		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, rec, req.VaultAddress)
+		if vErr != nil {
+			return nil, "", vErr
+		}
+		policy.VaultAddress = vaultAddr
+	}
 	intent := venuecrypto.HyperliquidUpdateLeverageIntent{
 		Network:    rec.Network,
 		Asset:      mkt.Symbol,
@@ -668,6 +679,13 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 	policy, baseNonce, err := s.hlPolicyForVenueRecord(ctx, cs, rec, mkt.Symbol, nowSec)
 	if err != nil {
 		return nil, "", err
+	}
+	if strings.TrimSpace(req.VaultAddress) != "" {
+		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, rec, req.VaultAddress)
+		if vErr != nil {
+			return nil, "", vErr
+		}
+		policy.VaultAddress = vaultAddr
 	}
 	levNonce := uint64(0)
 	nonce := baseNonce

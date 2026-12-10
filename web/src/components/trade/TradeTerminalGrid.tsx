@@ -748,6 +748,7 @@ export function TradeTerminalGrid({
         venuePositions={venuePositions}
         venueOrders={venueOrders}
         spotBalances={spotBalances}
+        activeMarkPrice={activeInstrument?.markPrice ?? 0}
         venueFills={venueFills}
         venueFunding={venueFunding}
         venueTwapFills={venueTwapFills}
@@ -831,6 +832,7 @@ export function TradeTerminalGrid({
           selectedVaultAddress={selectedVaultAddress}
           onChangeVaultAddress={onChangeVaultAddress}
           venueAccounts={venueAccounts}
+          spotBalances={spotBalances}
           solanaBalance={solanaBalance}
           allSolanaWallets={allSolanaWallets}
           quickSellPreset={quickSellPreset}

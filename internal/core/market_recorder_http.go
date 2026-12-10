@@ -32,6 +32,21 @@ func isScopedMarketReadPath(method, path string) bool {
 	}
 }
 
+func resolveRecorderVenue(rawVenue, network string) (enableCheckVenue string, effectiveVenue string) {
+	v := strings.TrimSpace(rawVenue)
+	if v == "" {
+		return "", ""
+	}
+	low := strings.ToLower(v)
+	if low == marketdata.VenueHyperliquid && strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		return marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet
+	}
+	if low == marketdata.VenueHyperliquidTestnet {
+		return marketdata.VenueHyperliquid, marketdata.VenueHyperliquidTestnet
+	}
+	return v, v
+}
+
 func queryOptionalInt64(raw string) (int64, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -59,8 +74,9 @@ func (h *HTTPHandler) marketRecorderAPI(
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		venue := strings.TrimSpace(q.Get("venue"))
-		if venue != "" && !h.store.isMarketVenueEnabled(venue) {
+		rawVenue := strings.TrimSpace(q.Get("venue"))
+		checkVenue, venue := resolveRecorderVenue(rawVenue, q.Get("network"))
+		if checkVenue != "" && !h.store.isMarketVenueEnabled(checkVenue) {
 			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
@@ -126,11 +142,12 @@ func (h *HTTPHandler) marketRecorderAPI(
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		venue := strings.TrimSpace(q.Get("venue"))
-		if venue == "" {
-			venue = marketdata.VenueHyperliquid
+		rawVenue := strings.TrimSpace(q.Get("venue"))
+		if rawVenue == "" {
+			rawVenue = marketdata.VenueHyperliquid
 		}
-		if !h.store.isMarketVenueEnabled(venue) {
+		checkVenue, venue := resolveRecorderVenue(rawVenue, q.Get("network"))
+		if !h.store.isMarketVenueEnabled(checkVenue) {
 			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
@@ -161,11 +178,12 @@ func (h *HTTPHandler) marketRecorderAPI(
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		venue := strings.TrimSpace(q.Get("venue"))
-		if venue == "" {
-			venue = marketdata.VenueHyperliquid
+		rawVenue := strings.TrimSpace(q.Get("venue"))
+		if rawVenue == "" {
+			rawVenue = marketdata.VenueHyperliquid
 		}
-		if !h.store.isMarketVenueEnabled(venue) {
+		checkVenue, venue := resolveRecorderVenue(rawVenue, q.Get("network"))
+		if !h.store.isMarketVenueEnabled(checkVenue) {
 			writeError(w, http.StatusPreconditionFailed, "data source disabled; enable in Settings -> Data & Feeds")
 			return
 		}
@@ -202,7 +220,7 @@ func (h *HTTPHandler) marketRecorderAPI(
 			return
 		}
 		base := marketdata.NormalizeBaseAsset(q.Get("base"))
-		venue := strings.TrimSpace(q.Get("venue"))
+		_, venue := resolveRecorderVenue(strings.TrimSpace(q.Get("venue")), q.Get("network"))
 		liqs, err := svc.GetLiquidations(ctx, base, venue, fromMs, toMs, limit)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
