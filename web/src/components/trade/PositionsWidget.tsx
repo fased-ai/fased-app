@@ -81,6 +81,7 @@ export function PositionsWidget({
   venuePositions = [],
   venueOrders = [],
   spotBalances = [],
+  activeMarkPrice = 0,
   venueFills = [],
   venueFunding = [],
   venueTwapFills = [],
@@ -117,6 +118,7 @@ export function PositionsWidget({
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
   spotBalances?: HyperliquidSpotBalance[];
+  activeMarkPrice?: number;
   venueFills?: VenueUserFill[];
   venueFunding?: VenueUserFunding[];
   venueTwapFills?: HyperliquidTwapSliceFill[];
@@ -851,6 +853,31 @@ export function PositionsWidget({
                         selectedVenueAccount &&
                         onModifyVenueOrder && (
                           <>
+                            {activeMarkPrice > 0 && (
+                              <button
+                                type="button"
+                                className="trade-mini-btn"
+                                data-testid={`order-chase-btn-${row.raw.orderId}`}
+                                disabled={tradeBusy}
+                                onClick={() => {
+                                  const step = activeMarkPrice * 0.0001;
+                                  const bboPx =
+                                    row.side === "buy"
+                                      ? Math.max(step, activeMarkPrice - step)
+                                      : activeMarkPrice + step;
+                                  const px = Number(bboPx.toPrecision(5));
+                                  if (px > 0 && row.size > 0) {
+                                    void onModifyVenueOrder(
+                                      row.raw,
+                                      px,
+                                      row.size,
+                                    );
+                                  }
+                                }}
+                              >
+                                Chase
+                              </button>
+                            )}
                             <button
                               type="button"
                               className={`trade-mini-btn ${orderEditId === row.raw.orderId ? "is-selected" : ""}`}

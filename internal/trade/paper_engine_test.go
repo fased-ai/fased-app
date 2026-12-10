@@ -458,17 +458,40 @@ func TestPR5B1MultiVenuePaperAndLiveFailClosed(t *testing.T) {
 		}
 	}
 
-	// Live fails closed for paper-only strategies & FOK.
+	// Live Hyperliquid unlocks native Stop Market & Stop Limit trigger orders.
+	for _, tc := range []struct {
+		req          OrderRequest
+		wantIsMarket bool
+	}{
+		{
+			req:          OrderRequest{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyStopMarket, Side: SideBuy, Quantity: 1, TriggerPrice: 105},
+			wantIsMarket: true,
+		},
+		{
+			req:          OrderRequest{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyStopLimit, Side: SideBuy, Quantity: 1, TriggerPrice: 105, EntryPrice: 104},
+			wantIsMarket: false,
+		},
+	} {
+		plan, err := svc.SubmitOrder(t.Context(), tc.req)
+		if err != nil {
+			t.Fatalf("expected live Hyperliquid %s to succeed, got %v", tc.req.Strategy, err)
+		}
+		if plan.TriggerPrice != 105 || plan.TriggerIsMarket != tc.wantIsMarket || plan.TPSL != "sl" {
+			t.Fatalf("unexpected live HL trigger plan for %s: %+v", tc.req.Strategy, plan)
+		}
+	}
+
+	// Live fails closed for non-HL stop orders, paper-only strategies & FOK.
 	for _, req := range []OrderRequest{
-		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyStopMarket, Side: SideBuy, Quantity: 1, TriggerPrice: 105},
-		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyStopLimit, Side: SideBuy, Quantity: 1, TriggerPrice: 105, EntryPrice: 104},
+		{Venue: marketdata.VenueBinance, Symbol: "BTCUSDT", ExecutionMode: ExecutionModeLive, AccountID: "venue:bn_1", Strategy: StrategyStopMarket, Side: SideBuy, Quantity: 1, TriggerPrice: 105},
+		{Venue: marketdata.VenueBinance, Symbol: "BTCUSDT", ExecutionMode: ExecutionModeLive, AccountID: "venue:bn_1", Strategy: StrategyStopLimit, Side: SideBuy, Quantity: 1, TriggerPrice: 105, EntryPrice: 104},
 		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyOCO, Side: SideSell, Quantity: 1, StopPrice: 95, TargetPrice: 110},
 		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyScaled, Side: SideBuy, Quantity: 1, GridLower: 90, GridUpper: 95},
 		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyTrailingPct, Side: SideSell, Quantity: 1, TrailPercent: 2},
 		{Venue: marketdata.VenueHyperliquid, Symbol: "BTC", ExecutionMode: ExecutionModeLive, AccountID: "venue:hl_1", Strategy: StrategyLimit, Side: SideBuy, Quantity: 1, EntryPrice: 95, TimeInForce: "Fok"},
 	} {
 		if _, err := svc.SubmitOrder(t.Context(), req); err == nil {
-			t.Fatalf("expected fail-closed live rejection for %s / %s", req.Strategy, req.TimeInForce)
+			t.Fatalf("expected fail-closed live rejection for %s:%s / %s", req.Venue, req.Strategy, req.TimeInForce)
 		}
 	}
 }

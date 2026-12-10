@@ -116,6 +116,7 @@ type OrderRequest struct {
 	TriggerIsMarket bool    `json:"triggerIsMarket,omitempty"`
 	TPSL            string  `json:"tpsl,omitempty"`
 	Grouping        string  `json:"grouping,omitempty"`
+	VaultAddress    string  `json:"vaultAddress,omitempty"`
 	PrepareID       string  `json:"prepareId,omitempty"`
 	AgentNote       string  `json:"agentNote,omitempty"`
 }
@@ -147,6 +148,7 @@ type OrderPlan struct {
 	TriggerIsMarket   bool      `json:"triggerIsMarket,omitempty"`
 	TPSL              string    `json:"tpsl,omitempty"`
 	Grouping          string    `json:"grouping,omitempty"`
+	VaultAddress      string    `json:"vaultAddress,omitempty"`
 	Quantity          float64   `json:"quantity"`
 	FilledQty         float64   `json:"filledQty"`
 	AvgFillPrice      float64   `json:"avgFillPrice,omitempty"`
@@ -462,6 +464,7 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		TriggerIsMarket: req.TriggerIsMarket,
 		TPSL:            tpsl,
 		Grouping:        grouping,
+		VaultAddress:    strings.TrimSpace(req.VaultAddress),
 		PrepareID:       strings.TrimSpace(req.PrepareID),
 		AgentNote:       strings.TrimSpace(req.AgentNote),
 	}

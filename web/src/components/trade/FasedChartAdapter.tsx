@@ -2616,7 +2616,7 @@ export function FasedChartAdapter({
         }
         return false;
       }
-      if (!targetSym || !symbol) return true;
+      if (!targetSym || !symbol) return false;
       return matchInstrumentSymbol(venue, symbol, targetSym, coinId);
     };
 
@@ -2925,10 +2925,7 @@ export function FasedChartAdapter({
     }
 
     for (const pl of tradePlans ?? []) {
-      if (
-        (pl.status !== "active" && pl.status !== "filled") ||
-        !symMatch(pl.symbol, pl.venue)
-      ) {
+      if (pl.status !== "active" || !symMatch(pl.symbol, pl.venue)) {
         continue;
       }
       const isBuy = pl.side === "buy";

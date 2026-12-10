@@ -185,6 +185,7 @@ export function RightDockWatchlistPanel({
                         "hyperliquid",
                         preset.symbol,
                         it.symbol,
+                        undefined,
                         it.coinId,
                       ),
                     ) ?? null)

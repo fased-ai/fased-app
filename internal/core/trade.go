@@ -21,6 +21,24 @@ import (
 
 var errGlobalKillSwitchActive = errors.New("global kill switch is active")
 
+type tradeMarketVenueKey struct{}
+
+func withTradeMarketVenue(ctx context.Context, venue string) context.Context {
+	if strings.TrimSpace(venue) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, tradeMarketVenueKey{}, strings.TrimSpace(venue))
+}
+
+func tradeMarketVenueFromCtx(ctx context.Context, fallback string) string {
+	if ctx != nil {
+		if v, ok := ctx.Value(tradeMarketVenueKey{}).(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return fallback
+}
+
 func init() {
 	tradeGlobalKillActiveHook = func(ctx context.Context, s *Store) bool {
 		return s.isGlobalKillActive(ctx)
@@ -46,11 +64,45 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			if mErr != nil {
 				return nil, mErr
 			}
-			series, cErr := md.GetCandles(ctx, venue, symbol, interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
+			effVenue := venue
+			if strings.EqualFold(venue, marketdata.VenueHyperliquid) {
+				effVenue = tradeMarketVenueFromCtx(ctx, venue)
+			}
+			series, cErr := md.GetCandles(ctx, effVenue, symbol, interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
 			if cErr != nil {
 				return nil, cErr
 			}
 			return series.Candles, nil
+		},
+		FundingRateReader: func(ctx context.Context, venue, symbol string) (float64, bool) {
+			md := s.loadedMarketDataService()
+			if md == nil {
+				return 0, false
+			}
+			effVenue := venue
+			if strings.EqualFold(venue, marketdata.VenueHyperliquid) {
+				effVenue = tradeMarketVenueFromCtx(ctx, venue)
+			}
+			instruments, iErr := md.ListInstruments(ctx, effVenue)
+			if iErr != nil || len(instruments) == 0 {
+				return 0, false
+			}
+			want := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(symbol), "-PERP"), "-USD"), "-USDC"))
+			for _, inst := range instruments {
+				cand := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(inst.Symbol), "-PERP"), "-USD"), "-USDC"))
+				base := strings.ToUpper(strings.TrimSpace(inst.Base))
+				if cand == want || base == want || strings.EqualFold(inst.Symbol, symbol) {
+					rate8h := inst.Funding8hRate
+					if rate8h == 0 && inst.FundingRate != 0 {
+						rate8h = inst.FundingRate * 8.0
+					}
+					if !math.IsNaN(rate8h) && !math.IsInf(rate8h, 0) && rate8h != 0 {
+						return rate8h * 10000.0, true
+					}
+					return 0, false
+				}
+			}
+			return 0, false
 		},
 		ExternalKillActive: s.isExternalKillActiveForTrade,
 		ExecutionProfile: func() string {
@@ -405,8 +457,13 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						writeHyperliquidExecError(w, gErr)
 						return
 					}
+					if strings.EqualFold(vRec.Network, "testnet") {
+						orderCtx = withTradeMarketVenue(orderCtx, marketdata.VenueHyperliquidTestnet)
+					}
 					needsImmediateLive := norm.Strategy == trade.StrategyMarket ||
 						norm.Strategy == trade.StrategyLimit ||
+						norm.Strategy == trade.StrategyStopMarket ||
+						norm.Strategy == trade.StrategyStopLimit ||
 						norm.Strategy == trade.StrategyTrailingATR ||
 						norm.Strategy == trade.StrategyDCA ||
 						norm.Strategy == trade.StrategyTWAP ||
@@ -417,6 +474,9 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						presented := h.presentedStepUpDigest(r, token, "hyperliquid-sign", vRec.ID)
 						prepQty := norm.Quantity
 						prepStrategy := norm.Strategy
+						prepTriggerPrice := norm.TriggerPrice
+						prepTriggerIsMarket := norm.TriggerIsMarket
+						prepTPSL := norm.TPSL
 						if norm.Strategy == trade.StrategyDCA || norm.Strategy == trade.StrategyTWAP {
 							slices := norm.Slices
 							if slices <= 0 {
@@ -426,22 +486,36 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 							prepStrategy = trade.StrategyMarket
 						} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
 							prepStrategy = trade.StrategyMarket
+						} else if norm.Strategy == trade.StrategyStopMarket || norm.Strategy == trade.StrategyStopLimit {
+							prepStrategy = "trigger"
+							if prepTriggerPrice <= 0 && norm.StopPrice > 0 {
+								prepTriggerPrice = norm.StopPrice
+							}
+							prepTriggerIsMarket = norm.Strategy == trade.StrategyStopMarket
+							if strings.TrimSpace(prepTPSL) == "" {
+								prepTPSL = "sl"
+							}
 						}
 						prepPrice := norm.EntryPrice
 						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
 							prepPrice = 0
 						}
-						if (norm.TargetPrice > 0 || norm.StopPrice > 0) && norm.TPSL == "" {
+						if prepStrategy == "trigger" && prepTriggerIsMarket && prepPrice <= 0 {
+							prepPrice = prepTriggerPrice
+						}
+						if (norm.TargetPrice > 0 || norm.StopPrice > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit {
 							oppSide := trade.SideSell
 							if norm.Side == trade.SideSell {
 								oppSide = trade.SideBuy
 							}
 							batchReq := HyperliquidBatchOrderRequest{
-								Grouping: "normalTpsl",
+								Grouping:     "normalTpsl",
+								VaultAddress: norm.VaultAddress,
 								Orders: []HyperliquidOrderPrepareRequest{{
 									Symbol: norm.Symbol, Side: norm.Side, Quantity: prepQty, Price: prepPrice,
 									OrderType: prepStrategy, Strategy: prepStrategy, Leverage: norm.Leverage,
 									MarginMode: norm.MarginMode, ReduceOnly: norm.ReduceOnly, TimeInForce: norm.TimeInForce,
+									VaultAddress: norm.VaultAddress,
 								}},
 							}
 							if norm.TargetPrice > 0 {
@@ -498,10 +572,11 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 								MarginMode:      norm.MarginMode,
 								ReduceOnly:      norm.ReduceOnly,
 								TimeInForce:     norm.TimeInForce,
-								TriggerPrice:    norm.TriggerPrice,
-								TriggerIsMarket: norm.TriggerIsMarket,
-								TPSL:            norm.TPSL,
+								TriggerPrice:    prepTriggerPrice,
+								TriggerIsMarket: prepTriggerIsMarket,
+								TPSL:            prepTPSL,
 								Grouping:        norm.Grouping,
+								VaultAddress:    norm.VaultAddress,
 							}
 							wantFP := hlOrderRequestFingerprint(vRec.ID, hlPrepKindOrder, 0, prepReq)
 							prep, pOK := h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindOrder, norm.PrepareID, presented, wantFP)

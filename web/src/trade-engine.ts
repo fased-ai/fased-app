@@ -48,6 +48,7 @@ export interface TradeOrderRequest {
   triggerIsMarket?: boolean;
   tpsl?: "tp" | "sl";
   grouping?: "na" | "normalTpsl" | "positionTpsl";
+  vaultAddress?: string;
   prepareId?: string;
   agentNote?: string;
 }

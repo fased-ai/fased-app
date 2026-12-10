@@ -648,8 +648,58 @@ export function VenueAccountsPanel({
     setBusy(true);
     setError("");
     setNotice("");
+    const signApproveWithBrowserWallet = async () => {
+      const prep = await executeHyperliquidApproveAgent(core, acct.id, {
+        agentAddress: acct.agentAddress,
+        agentName: acct.name,
+        useLocalWallet: false,
+      });
+      if (prep.submitted) {
+        setNotice(
+          `${t("Agent approved on Hyperliquid")}: ${prep.agentName || acct.name}`,
+        );
+        return;
+      }
+      const eth = (
+        window as unknown as {
+          ethereum?: {
+            request: (arg: {
+              method: string;
+              params?: unknown[];
+            }) => Promise<unknown>;
+          };
+        }
+      ).ethereum;
+      if (!eth || !acct.mainAddress || !prep.typedData) {
+        throw new Error(
+          t("Enable Custody EVM signer or connect a browser wallet"),
+        );
+      }
+      const sigHex = (await eth.request({
+        method: "eth_signTypedData_v4",
+        params: [acct.mainAddress, JSON.stringify(prep.typedData)],
+      })) as string;
+      const clean = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
+      const r = `0x${clean.slice(0, 64)}`;
+      const s = `0x${clean.slice(64, 128)}`;
+      let v = Number.parseInt(clean.slice(128, 130), 16);
+      if (v < 27) v += 27;
+      const sub = await executeHyperliquidApproveAgent(core, acct.id, {
+        agentAddress: prep.agentAddress || acct.agentAddress,
+        agentName: prep.agentName || acct.name,
+        nonce: prep.nonce,
+        r,
+        s,
+        v,
+      });
+      if (sub.submitted) {
+        setNotice(
+          `${t("Agent approved on Hyperliquid")}: ${sub.agentName || acct.name}`,
+        );
+      }
+    };
     try {
-      const run = async (stepUpToken?: string) => {
+      const runLocal = async (stepUpToken?: string) => {
         const res = await executeHyperliquidApproveAgent(
           core,
           acct.id,
@@ -664,10 +714,22 @@ export function VenueAccountsPanel({
           setNotice(`${t("Agent approved on Hyperliquid")}: ${res.agentName}`);
         }
       };
-      if (runWithStepUp) {
-        await runWithStepUp("hyperliquid-key", "*", run);
-      } else {
-        await run();
+      try {
+        if (runWithStepUp) {
+          await runWithStepUp("hyperliquid-key", "*", runLocal);
+        } else {
+          await runLocal();
+        }
+      } catch (localErr) {
+        const msg = localErr instanceof Error ? localErr.message : "";
+        if (
+          msg.toLowerCase().includes("no custody v2 evm wallet") ||
+          msg.toLowerCase().includes("custody")
+        ) {
+          await signApproveWithBrowserWallet();
+        } else {
+          throw localErr;
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Approve Agent failed"));

@@ -258,6 +258,7 @@ func (s *Server) startAgentTasks() {
 					if md := s.Store.loadedMarketDataService(); md != nil {
 						mdCh, mdUnsub = md.SubscribeMulti([]marketdata.Filter{
 							{Type: "candle"},
+							{Type: "trade"},
 							{Type: "drawing"},
 						})
 					}

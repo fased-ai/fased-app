@@ -704,7 +704,11 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 		if assetID == nil {
 			return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
 		}
-		cancelNonce, vaultAddr := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
+		cancelNonce, _ := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
+		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, *vRec, plan.VaultAddress)
+		if vErr != nil {
+			return vErr
+		}
 		policy := venuecrypto.HyperliquidPolicy{
 			Version:      1,
 			Network:      vRec.Network,
@@ -829,7 +833,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			v := false
 			isCross = &v
 		}
-		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, *vRec, "")
+		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, *vRec, req.VaultAddress)
 		if vErr != nil {
 			return trade.LiveExecReceipt{}, vErr
 		}
@@ -837,15 +841,33 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			_ = s.ensureHyperliquidLeverageSynced(ctx, client, cs, *vRec, mktMeta, lev, req.MarginMode, vaultAddr, false, 0)
 		}
 		var trig *venuecrypto.HyperliquidOrderTrigger
-		if req.TriggerPrice > 0 && req.TPSL != "" {
+		effTriggerPx := req.TriggerPrice
+		effTriggerIsMarket := req.TriggerIsMarket
+		effTPSL := strings.ToLower(strings.TrimSpace(req.TPSL))
+		if req.Strategy == trade.StrategyStopMarket || req.Strategy == trade.StrategyStopLimit {
+			if effTriggerPx <= 0 && req.StopPrice > 0 {
+				effTriggerPx = req.StopPrice
+			}
+			effTriggerIsMarket = req.Strategy == trade.StrategyStopMarket
+			if effTPSL == "" {
+				effTPSL = "sl"
+			}
+		}
+		if effTriggerPx > 0 && effTPSL != "" {
 			trig = &venuecrypto.HyperliquidOrderTrigger{
-				IsMarket:     req.TriggerIsMarket,
-				TriggerPrice: formatHyperliquidPrice(req.TriggerPrice, szDecimals, isSpot),
-				TPSL:         strings.ToLower(strings.TrimSpace(req.TPSL)),
+				IsMarket:     effTriggerIsMarket,
+				TriggerPrice: formatHyperliquidPrice(effTriggerPx, szDecimals, isSpot),
+				TPSL:         effTPSL,
 			}
 		}
 		limitPxVal := effPrice
-		if tif == "Ioc" && limitPxVal > 0 && req.Strategy == trade.StrategyMarket {
+		if trig != nil && effTriggerIsMarket && effTriggerPx > 0 {
+			if req.Side == trade.SideBuy {
+				limitPxVal = effTriggerPx * 1.015
+			} else {
+				limitPxVal = effTriggerPx * 0.985
+			}
+		} else if tif == "Ioc" && limitPxVal > 0 && req.Strategy == trade.StrategyMarket {
 			if req.Side == trade.SideBuy {
 				limitPxVal = limitPxVal * 1.015
 			} else {
@@ -856,7 +878,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if szErr != nil {
 			return trade.LiveExecReceipt{}, szErr
 		}
-		if !isSpot && (req.TargetPrice > 0 || req.StopPrice > 0) && req.TPSL == "" {
+		if !isSpot && (req.TargetPrice > 0 || req.StopPrice > 0) && effTPSL == "" && req.Strategy != trade.StrategyStopMarket && req.Strategy != trade.StrategyStopLimit {
 			oppSide := trade.SideSell
 			if req.Side == trade.SideSell {
 				oppSide = trade.SideBuy
@@ -931,7 +953,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if vRec.Policy.MaxOrderUSD > 0 {
 			maxNotional = uint64(vRec.Policy.MaxOrderUSD * 1_000_000)
 		}
-		orderNonce, vaultAddr := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
+		orderNonce, _ := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
 		if orderNonce == 0 {
 			orderNonce = 1
 		}

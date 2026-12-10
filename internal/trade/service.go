@@ -417,6 +417,7 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		TriggerIsMarket: req.TriggerIsMarket,
 		TPSL:            req.TPSL,
 		Grouping:        req.Grouping,
+		VaultAddress:    req.VaultAddress,
 		Quantity:        req.Quantity,
 		EntryPrice:      req.EntryPrice,
 		StopPrice:       req.StopPrice,
@@ -443,8 +444,24 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		}
 		plan.Simulated = false
 		switch req.Strategy {
-		case StrategyStopMarket, StrategyStopLimit, StrategyOCO, StrategyScaled, StrategyTrailingPct:
-			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode; live venue support lands in PR 5B.2/5B.3", req.Strategy)
+		case StrategyStopMarket, StrategyStopLimit:
+			if !strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) {
+				return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode and live Hyperliquid only", req.Strategy)
+			}
+			execReq := req
+			if execReq.TriggerPrice <= 0 && execReq.StopPrice > 0 {
+				execReq.TriggerPrice = execReq.StopPrice
+			}
+			execReq.TriggerIsMarket = req.Strategy == StrategyStopMarket
+			if strings.TrimSpace(execReq.TPSL) == "" {
+				execReq.TPSL = "sl"
+			}
+			plan.TriggerPrice = execReq.TriggerPrice
+			plan.TriggerIsMarket = execReq.TriggerIsMarket
+			plan.TPSL = execReq.TPSL
+			return plan, pol, execReq, pre.refPrice, true, nil
+		case StrategyOCO, StrategyScaled, StrategyTrailingPct:
+			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("strategy %q is currently available in Paper mode; live venue support is not enabled", req.Strategy)
 		case StrategyMarket, StrategyLimit:
 			return plan, pol, req, pre.refPrice, true, nil
 		case StrategyBracket:
