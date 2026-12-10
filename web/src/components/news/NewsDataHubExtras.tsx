@@ -270,6 +270,19 @@ export function NewsDataHubExtras({
             <label className="nws-hub-check">
               <input
                 type="checkbox"
+                checked={Boolean(triageCfg.autoTriage)}
+                onChange={(e) =>
+                  setTriageCfg({
+                    ...triageCfg,
+                    autoTriage: e.target.checked,
+                  })
+                }
+              />
+              <span>{t("Auto-triage breaking")}</span>
+            </label>
+            <label className="nws-hub-check">
+              <input
+                type="checkbox"
                 checked={triageCfg.escalateToCloud}
                 onChange={(e) =>
                   setTriageCfg({

@@ -277,6 +277,36 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 				if !eng.HasActiveEventTasks(bridgeCtx) {
 					continue
 				}
+				if ev.Type == "odds_shift" && ev.Prediction != nil {
+					if b, err := json.Marshal(map[string]any{
+						"id":       ev.Prediction.ID,
+						"marketId": ev.Prediction.ID,
+						"venue":    ev.Prediction.Venue,
+						"slug":     ev.Prediction.Slug,
+						"title":    ev.Prediction.Question,
+						"yesProb":  ev.Prediction.YesProb,
+						"noProb":   ev.Prediction.NoProb,
+						"deltaPct": ev.Prediction.Change24h,
+					}); err == nil {
+						eng.EmitEvent(bridgeCtx, "prediction.odds_shift", string(b))
+						eng.EmitEvent(bridgeCtx, "world.prediction", string(b))
+					}
+				} else if ev.Story != nil && (ev.Lane == worldintel.LaneFast || ev.Story.Importance >= 65) {
+					if b, err := json.Marshal(map[string]any{
+						"storyId":      ev.Story.StoryID,
+						"title":        ev.Story.Title,
+						"category":     ev.Story.Category,
+						"catalyst":     ev.Story.Catalyst,
+						"importance":   ev.Story.Importance,
+						"credibility":  ev.Story.Credibility,
+						"sentiment":    ev.Story.Sentiment,
+						"tickers":      ev.Story.Tickers,
+						"lane":         ev.Story.Lane,
+						"receivedAtMs": ev.Story.ReceivedAtMs,
+					}); err == nil {
+						eng.EmitEvent(bridgeCtx, "news.fast", string(b))
+					}
+				}
 				if ev.Event != nil && ev.Event.Urgency >= 0.7 {
 					if b, err := json.Marshal(map[string]any{
 						"id":        ev.Event.ID,
@@ -288,7 +318,7 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					}); err == nil {
 						eng.EmitEvent(bridgeCtx, "world.urgent", string(b))
 					}
-				} else if ev.Prediction != nil {
+				} else if ev.Prediction != nil && ev.Type != "odds_shift" {
 					if b, err := json.Marshal(map[string]any{
 						"id":    ev.Prediction.ID,
 						"venue": ev.Prediction.Venue,

@@ -51,13 +51,14 @@ import {
   type PredictionVenueFilter,
 } from "../components/news/NewsReaderPane";
 import { NewsPulseBoard } from "../components/news/NewsPulseBoard";
+import { NewsEventStudyPanel } from "../components/news/NewsEventStudyPanel";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
 import { MarketIntelPanel } from "../components/trade/MarketIntelPanel";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
 
-type WireTab = "wire" | "pulse" | "macro" | "intel" | "predictions";
+type WireTab = "wire" | "pulse" | "macro" | "intel" | "predictions" | "study";
 
 function readPortfolioTickers(): Set<string> {
   const out = new Set<string>(["BTC", "ETH", "SOL", "HYPE", "NVDA", "SPY"]);
@@ -113,7 +114,9 @@ export function NewsWorkspace() {
           ? "pulse"
           : route === "news/predictions"
             ? "predictions"
-            : "wire",
+            : route === "news/study"
+              ? "study"
+              : "wire",
   );
   const [activeCluster, setActiveCluster] = useState("");
   const [predVenue, setPredVenue] = useState<PredictionVenueFilter>("");
@@ -146,6 +149,8 @@ export function NewsWorkspace() {
       setWireTab("pulse");
     } else if (route === "news/predictions") {
       setWireTab("predictions");
+    } else if (route === "news/study") {
+      setWireTab("study");
     }
   }, [route]);
 
@@ -598,6 +603,7 @@ export function NewsWorkspace() {
 
   const isZeroState =
     wireTab !== "intel" &&
+    wireTab !== "study" &&
     activeFeedCount === 0 &&
     filteredEvents.length === 0 &&
     (predictions?.markets?.length ?? 0) === 0;
@@ -720,6 +726,19 @@ export function NewsWorkspace() {
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="news-tab-study"
+              aria-selected={wireTab === "study"}
+              className={`wt-subbar-tab ${wireTab === "study" ? "is-active" : ""}`}
+              onClick={() => {
+                setWireTab("study");
+                if (route !== "news/study") navigate("news/study");
+              }}
+            >
+              <span>{t("Event Study")}</span>
+            </button>
           </div>
         </div>
         <div className="wt-subbar-actions nws-rail-actions">
@@ -776,6 +795,8 @@ export function NewsWorkspace() {
               onSelectSymbol={(v, sym) => openTickerChart(sym, undefined, v)}
             />
           </div>
+        ) : wireTab === "study" ? (
+          <NewsEventStudyPanel core={reqCore} t={t} />
         ) : wireTab === "pulse" ? (
           <NewsPulseBoard
             t={t}

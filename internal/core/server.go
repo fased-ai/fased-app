@@ -650,6 +650,13 @@ func (s *Server) startAgentTasks() {
 				}
 			}
 		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer recoverBackgroundPanic("worldintel-live-lanes")
+			s.Store.runWorldIntelLiveLanes(ctx)
+		}()
 	}
 
 	wg.Add(1)

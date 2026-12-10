@@ -398,7 +398,9 @@ type PushEngine struct {
 	wantedDIDs map[string]bool
 
 	mu      sync.Mutex
+	parent  context.Context
 	cancel  context.CancelFunc
+	active  map[string]context.CancelFunc
 	wg      sync.WaitGroup
 	running bool
 }
@@ -418,6 +420,7 @@ func NewPushEngine(svc *Service, dialer PushDialer, wantedDIDs []string) *PushEn
 		svc:        svc,
 		dialer:     dialer,
 		wantedDIDs: dids,
+		active:     make(map[string]context.CancelFunc),
 	}
 }
 
@@ -425,6 +428,17 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 	return func(ctx context.Context, src SourceConfig) (PushFrameReader, error) {
 		if _, err := ValidateSourceEndpoint(src.Endpoint, src.Kind, src.AllowLocalhost); err != nil {
 			return nil, err
+		}
+		var alpacaKey, alpacaSecret string
+		if src.Kind == KindAlpacaNewsWS {
+			if svc == nil || svc.byokCreds == nil {
+				return nil, fmt.Errorf("%w: alpaca", ErrBYOKNotConfigured)
+			}
+			var ok bool
+			alpacaKey, alpacaSecret, ok = svc.byokCreds("alpaca")
+			if !ok || strings.TrimSpace(alpacaKey) == "" || strings.TrimSpace(alpacaSecret) == "" {
+				return nil, fmt.Errorf("%w: alpaca", ErrBYOKNotConfigured)
+			}
 		}
 		httpCli := svc.publicClient
 		if httpCli == nil {
@@ -438,6 +452,25 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 			return nil, err
 		}
 		conn.SetReadLimit(pushWSReadLimitBytes)
+		if src.Kind == KindAlpacaNewsWS {
+			authMsg, _ := json.Marshal(map[string]string{
+				"action": "auth",
+				"key":    strings.TrimSpace(alpacaKey),
+				"secret": strings.TrimSpace(alpacaSecret),
+			})
+			if wErr := conn.Write(ctx, websocket.MessageText, authMsg); wErr != nil {
+				_ = conn.Close(websocket.StatusInternalError, "auth write failed")
+				return nil, wErr
+			}
+			subMsg, _ := json.Marshal(map[string]any{
+				"action": "subscribe",
+				"news":   []string{"*"},
+			})
+			if wErr := conn.Write(ctx, websocket.MessageText, subMsg); wErr != nil {
+				_ = conn.Close(websocket.StatusInternalError, "subscribe write failed")
+				return nil, wErr
+			}
+		}
 		return &wsConnReader{conn: conn}, nil
 	}
 }
@@ -450,22 +483,66 @@ func (e *PushEngine) Start(parent context.Context, sources []SourceConfig) error
 		return errors.New("push engine already running")
 	}
 	ctx, cancel := context.WithCancel(parent)
+	e.parent = ctx
 	e.cancel = cancel
 	e.running = true
+	if e.active == nil {
+		e.active = make(map[string]context.CancelFunc)
+	}
 	e.mu.Unlock()
+	e.SyncSources(ctx, sources)
+	return nil
+}
 
+// SyncSources hot-reloads active WebSocket streams: starts newly enabled WS sources and stops disabled ones.
+func (e *PushEngine) SyncSources(parent context.Context, sources []SourceConfig) {
+	e.mu.Lock()
+	if !e.running {
+		ctx, cancel := context.WithCancel(parent)
+		e.parent = ctx
+		e.cancel = cancel
+		e.running = true
+	}
+	if e.active == nil {
+		e.active = make(map[string]context.CancelFunc)
+	}
+	baseCtx := e.parent
+
+	desired := make(map[string]SourceConfig)
 	for _, src := range sources {
-		if !src.Enabled || !wsSourceKinds[src.Kind] {
+		if src.Enabled && wsSourceKinds[src.Kind] {
+			desired[src.ID] = src
+		}
+	}
+	// Stop streams that were disabled or removed.
+	for id, stopFn := range e.active {
+		if _, ok := desired[id]; !ok {
+			stopFn()
+			delete(e.active, id)
+		}
+	}
+	// Launch newly enabled streams.
+	for id, src := range desired {
+		if _, exists := e.active[id]; exists {
 			continue
 		}
+		srcCtx, srcCancel := context.WithCancel(baseCtx)
+		e.active[id] = srcCancel
 		sCopy := src
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
-			e.runSourceLoop(ctx, sCopy)
+			e.runSourceLoop(srcCtx, sCopy)
 		}()
 	}
-	return nil
+	e.mu.Unlock()
+}
+
+// ActiveStreamCount reports how many fast-lane WebSocket listeners are currently active.
+func (e *PushEngine) ActiveStreamCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.active)
 }
 
 // Stop cancels all push goroutines and waits deterministically for clean shutdown.
@@ -478,6 +555,11 @@ func (e *PushEngine) Stop() {
 	cancel := e.cancel
 	e.running = false
 	e.cancel = nil
+	e.parent = nil
+	for id, stopFn := range e.active {
+		stopFn()
+		delete(e.active, id)
+	}
 	e.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -495,12 +577,18 @@ func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
 		reader, err := e.dialer(dialCtx, src)
 		cancelDial()
 		if err != nil {
-			if !sleepWithContext(ctx, backoff) {
+			wait := backoff
+			if errors.Is(err, ErrBYOKNotConfigured) {
+				wait = 5 * time.Minute
+			}
+			if !sleepWithContext(ctx, wait) {
 				return
 			}
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
+			if !errors.Is(err, ErrBYOKNotConfigured) {
+				backoff *= 2
+				if backoff > 30*time.Second {
+					backoff = 30 * time.Second
+				}
 			}
 			continue
 		}
