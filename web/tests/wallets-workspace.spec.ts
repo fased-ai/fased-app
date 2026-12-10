@@ -320,12 +320,27 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       page.getByRole("heading", { name: "Wallets", level: 1, exact: true }),
     ).toBeVisible();
 
-    // Top nav highlights icon-only Wallets button with zero desktop More dropdown.
+    // Top nav highlights icon-only Wallets button and exposes decoupled hubs under More.
     const walletsPill = page.locator(".shell-wallets-pill");
     if (await walletsPill.isVisible()) {
       await expect(walletsPill).toHaveAttribute("data-active", "true");
       await expect(walletsPill).toHaveText("");
-      await expect(page.locator(".shell-more-toggle")).toHaveCount(0);
+      const moreToggle = page.locator(".shell-more-toggle");
+      await expect(moreToggle).toBeVisible();
+      await moreToggle.click();
+      const moreMenu = page.locator("#shell-more-menu");
+      await expect(moreMenu).toBeVisible();
+      await expect(
+        moreMenu.getByRole("link", { name: "Data & APIs", exact: true }),
+      ).toBeVisible();
+      await expect(
+        moreMenu.getByRole("link", { name: /Notifications/ }),
+      ).toBeVisible();
+      await expect(
+        moreMenu.getByRole("link", { name: "Agents", exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(moreMenu).toHaveCount(0);
     }
 
     // Zero legacy Host Signer / developer jargon on a clean workspace.
