@@ -769,12 +769,21 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 	}
 	previewSnap := snap
 	previewPolicy := policy
+	useCustodyV2Mainnet := policy.Network == "mainnet" && !previewMainnetCapped && s.liveCustodyEnabled() && !(s.providerFixture && (isFixture || fixtureFallback))
 	if s.providerFixture && (isFixture || fixtureFallback) && policy.Network == "mainnet" && !venuecrypto.HyperliquidActivationEnabled && !previewMainnetCapped {
 		previewSnap.Network = "testnet"
 		previewPolicy.Network = "testnet"
 	}
 	lastNonce := nonce - 1
-	preview, _, pErr := hyperliquid.PreviewOrderForProfile(previewSnap, previewPolicy, draft, lastNonce, nonce, nowSec, previewMainnetCapped, previewMaxOrder)
+	var (
+		preview hyperliquid.OrderPreview
+		pErr    error
+	)
+	if useCustodyV2Mainnet {
+		preview, _, pErr = hyperliquid.PreviewOrderForCustodyV2(previewSnap, previewPolicy, draft, lastNonce, nonce, nowSec)
+	} else {
+		preview, _, pErr = hyperliquid.PreviewOrderForProfile(previewSnap, previewPolicy, draft, lastNonce, nonce, nowSec, previewMainnetCapped, previewMaxOrder)
+	}
 	if pErr != nil {
 		return nil, "", pErr
 	}

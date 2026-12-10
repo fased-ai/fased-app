@@ -316,11 +316,13 @@ func (s *Store) executionStatus(ctx context.Context) ExecutionStatusView {
 	}
 	rt := s.stage4Runtime()
 	if rt == nil || (rt.profile != venuecrypto.ExecutionProfileTestnet && rt.profile != venuecrypto.ExecutionProfileMainnetCapped) {
+		view.HyperliquidTestnet = s.custodyHyperliquidReady(ctx, "testnet")
 		if s.liveCustodyEnabled() {
 			view.Available = true
 			view.WalletSigner = true
 			view.FinancialExecution = true
 			view.MainnetLocked = false
+			view.HyperliquidMainnet = s.custodyHyperliquidReady(ctx, "mainnet")
 		}
 		return view
 	}

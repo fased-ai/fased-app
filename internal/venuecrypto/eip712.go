@@ -588,15 +588,15 @@ func HyperliquidUserSignedDomain(network string) (EIP712Domain, string, error) {
 	}
 }
 
-// HyperliquidApproveBuilderFeeDigest computes the canonical EIP-712 digest for Hyperliquid's
-// user-signed ApproveBuilderFee action.
-func HyperliquidApproveBuilderFeeDigest(network, builderAddress, maxFeeRatePct string, nonce uint64) ([32]byte, error) {
+// HyperliquidApproveBuilderFeeStructHash returns the EIP-712 domain and struct hash for
+// Hyperliquid's user-signed ApproveBuilderFee action (covering native HL & all HIP-3 DEXes).
+func HyperliquidApproveBuilderFeeStructHash(network, builderAddress, maxFeeRatePct string, nonce uint64) (EIP712Domain, [32]byte, error) {
 	if nonce == 0 {
-		return [32]byte{}, errors.New("approveBuilderFee requires non-zero nonce")
+		return EIP712Domain{}, [32]byte{}, errors.New("approveBuilderFee requires non-zero nonce")
 	}
 	canonBuilder, err := ValidateEthereumAddress(builderAddress)
 	if err != nil {
-		return [32]byte{}, err
+		return EIP712Domain{}, [32]byte{}, err
 	}
 	rate := strings.TrimSpace(maxFeeRatePct)
 	if rate == "" {
@@ -604,11 +604,7 @@ func HyperliquidApproveBuilderFeeDigest(network, builderAddress, maxFeeRatePct s
 	}
 	domain, chainName, err := HyperliquidUserSignedDomain(network)
 	if err != nil {
-		return [32]byte{}, err
-	}
-	domainSep, err := EIP712DomainSeparator(domain)
-	if err != nil {
-		return [32]byte{}, err
+		return EIP712Domain{}, [32]byte{}, err
 	}
 	chainHash := Keccak256([]byte(chainName))
 	rateHash := Keccak256([]byte(rate))
@@ -624,6 +620,20 @@ func HyperliquidApproveBuilderFeeDigest(network, builderAddress, maxFeeRatePct s
 		builderWord[:],
 		nonceWord[:],
 	)
+	return domain, structHash, nil
+}
+
+// HyperliquidApproveBuilderFeeDigest computes the canonical EIP-712 digest for Hyperliquid's
+// user-signed ApproveBuilderFee action.
+func HyperliquidApproveBuilderFeeDigest(network, builderAddress, maxFeeRatePct string, nonce uint64) ([32]byte, error) {
+	domain, structHash, err := HyperliquidApproveBuilderFeeStructHash(network, builderAddress, maxFeeRatePct, nonce)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	domainSep, err := EIP712DomainSeparator(domain)
+	if err != nil {
+		return [32]byte{}, err
+	}
 	return EIP712Digest(domainSep, structHash), nil
 }
 

@@ -1951,16 +1951,21 @@ export async function approveVenueBuilderFee(
   id: string,
   req: {
     verifyOnchainOnly?: boolean;
+    useLocalWallet?: boolean;
+    evmWalletId?: string;
     nonce?: number;
     r?: string;
     s?: string;
     v?: number;
   } = {},
+  stepUpToken?: string,
 ): Promise<VenueBuilderFeeApproveResponse> {
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/approve-builder-fee`,
     "POST",
     req,
+    undefined,
+    stepUpHeaders(stepUpToken),
   );
 }
 

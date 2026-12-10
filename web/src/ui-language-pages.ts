@@ -9910,4 +9910,34 @@ export const pageCopy = {
     "토큰 카테고리",
   ],
   "Price / 24h": ["Цена / 24ч", "Precio / 24h", "价格 / 24h", "가격 / 24시간"],
+  "Builder fee": [
+    "Комиссия билдера",
+    "Comisión de builder",
+    "Builder 费率",
+    "빌더 수수료",
+  ],
+  "Covers native Perps, Spot & all HIP-3 (xyz) markets": [
+    "Покрывает бессрочные, спот и все HIP-3 (xyz) рынки",
+    "Cubre futuros perpetuos, spot y todos los mercados HIP-3 (xyz)",
+    "涵盖原生永续、现货及所有 HIP-3 (xyz) 市场",
+    "네이티브 무기한, 현물 및 모든 HIP-3 (xyz) 마켓에 적용",
+  ],
+  "Builder fee approved": [
+    "Комиссия билдера одобрена",
+    "Comisión de builder aprobada",
+    "Builder 费率已批准",
+    "빌더 수수료 승인됨",
+  ],
+  "Builder fee verified": [
+    "Комиссия билдера подтверждена",
+    "Comisión de builder verificada",
+    "Builder 费率已验证",
+    "빌더 수수료 확인됨",
+  ],
+  "Could not verify builder fee": [
+    "Не удалось проверить комиссию билдера",
+    "No se pudo verificar la comisión de builder",
+    "无法验证 Builder 费率",
+    "빌더 수수료를 확인할 수 없습니다",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

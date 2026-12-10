@@ -371,16 +371,26 @@ func ValidateHyperliquidPolicy(p HyperliquidPolicy, now int64) error {
 	return ValidateHyperliquidPolicyForProfile(p, now, false, 0)
 }
 
+// ValidateHyperliquidPolicyForCustodyV2 validates a Hyperliquid policy for Custody V2
+// managed accounts, allowing mainnet strictly within per-account signer policy bounds.
+func ValidateHyperliquidPolicyForCustodyV2(p HyperliquidPolicy, now int64) error {
+	return validateHyperliquidPolicyInternal(p, now, false, 0, true)
+}
+
 // ValidateHyperliquidPolicyForProfile validates a Hyperliquid policy, allowing mainnet when
 // HyperliquidActivationEnabled or explicit mainnetCapped mode is active within hard caps.
 func ValidateHyperliquidPolicyForProfile(p HyperliquidPolicy, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) error {
+	return validateHyperliquidPolicyInternal(p, now, mainnetCapped, maxOrderMicroUSD, false)
+}
+
+func validateHyperliquidPolicyInternal(p HyperliquidPolicy, now int64, mainnetCapped bool, maxOrderMicroUSD uint64, custodyV2Mainnet bool) error {
 	if p.Version != 1 {
 		return errors.New("unsupported Hyperliquid policy version")
 	}
 	if p.Network != "testnet" && p.Network != "mainnet" {
 		return errors.New("Hyperliquid policy network must be testnet or mainnet")
 	}
-	if p.Network == "mainnet" && !HyperliquidActivationEnabled && !mainnetCapped {
+	if p.Network == "mainnet" && !HyperliquidActivationEnabled && !mainnetCapped && !custodyV2Mainnet {
 		return ErrUnavailable
 	}
 	if len(p.AllowedAssets) == 0 || len(p.AllowedAssets) > 32 {
@@ -400,7 +410,7 @@ func ValidateHyperliquidPolicyForProfile(p HyperliquidPolicy, now int64, mainnet
 	if p.MaxNotionalMicroUSD < 1_000_000 || p.MaxNotionalMicroUSD > HyperliquidMaxHardNotionalMicroUSD {
 		return errors.New("Hyperliquid notional cap out of bounds")
 	}
-	if p.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled {
+	if p.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled && !custodyV2Mainnet {
 		if maxOrderMicroUSD == 0 || maxOrderMicroUSD > hyperliquidMainnetCappedMaxOrderHardCap {
 			return errors.New("mainnet-capped per-order ceiling invalid for Hyperliquid policy")
 		}
@@ -428,9 +438,19 @@ func ValidateHyperliquidOrderIntent(intent HyperliquidOrderIntent, policy Hyperl
 	return ValidateHyperliquidOrderIntentForProfile(intent, policy, lastNonce, now, false, 0)
 }
 
+// ValidateHyperliquidOrderIntentForCustodyV2 validates an order intent under Custody V2
+// signer policy bounds (without legacy Stage-4 $250 capped ceilings).
+func ValidateHyperliquidOrderIntentForCustodyV2(intent HyperliquidOrderIntent, policy HyperliquidPolicy, lastNonce uint64, now int64) (uint64, error) {
+	return validateHyperliquidOrderIntentInternal(intent, policy, lastNonce, now, false, 0, true)
+}
+
 // ValidateHyperliquidOrderIntentForProfile validates an order intent with optional mainnet-capped profile allowance.
 func ValidateHyperliquidOrderIntentForProfile(intent HyperliquidOrderIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (uint64, error) {
-	if err := ValidateHyperliquidPolicyForProfile(policy, now, mainnetCapped, maxOrderMicroUSD); err != nil {
+	return validateHyperliquidOrderIntentInternal(intent, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD, false)
+}
+
+func validateHyperliquidOrderIntentInternal(intent HyperliquidOrderIntent, policy HyperliquidPolicy, lastNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64, custodyV2Mainnet bool) (uint64, error) {
+	if err := validateHyperliquidPolicyInternal(policy, now, mainnetCapped, maxOrderMicroUSD, custodyV2Mainnet); err != nil {
 		return 0, err
 	}
 	if intent.Network != policy.Network {

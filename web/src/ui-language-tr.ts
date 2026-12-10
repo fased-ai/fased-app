@@ -2875,4 +2875,10 @@ export const trCopy: Record<string, string> = {
   Memes: "Meme Tokenlar",
   "Token category": "Token kategorisi",
   "Price / 24h": "Fiyat / 24s",
+  "Builder fee": "Builder ücreti",
+  "Covers native Perps, Spot & all HIP-3 (xyz) markets":
+    "Yerel sürekli, spot ve tüm HIP-3 (xyz) piyasalarını kapsar",
+  "Builder fee approved": "Builder ücreti onaylandı",
+  "Builder fee verified": "Builder ücreti doğrulandı",
+  "Could not verify builder fee": "Builder ücreti doğrulanamadı",
 };

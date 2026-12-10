@@ -540,6 +540,19 @@ export function VenueAccountsPanel({
           return;
         }
       }
+      // Try 1-click local Custody V2 EVM wallet if mainAddress matches, else verify on-chain.
+      try {
+        const localRes = await approveVenueBuilderFee(core, acct.id, {
+          useLocalWallet: true,
+        });
+        onChanged(
+          accounts.map((a) => (a.id === acct.id ? localRes.account : a)),
+        );
+        if (localRes.message) setNotice(localRes.message);
+        return;
+      } catch {
+        // Fall back to read-only on-chain verification if no matching local EVM wallet.
+      }
       const res = await approveVenueBuilderFee(core, acct.id, {
         verifyOnchainOnly: true,
       });
@@ -1007,6 +1020,7 @@ export function VenueAccountsPanel({
           type="button"
           className="wt-btn-soft"
           disabled={busy}
+          title={t("Covers native Perps, Spot & all HIP-3 (xyz) markets")}
           onClick={() => void handleApproveBuilderFee(selected)}
         >
           {selected.builderFeeApproved

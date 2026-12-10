@@ -27,15 +27,18 @@ import (
 
 // TradeAccountOption describes a selectable execution account surfaced to the #trade ticket and bot runner.
 type TradeAccountOption struct {
-	ID            string `json:"id"`
-	Label         string `json:"label"`
-	Kind          string `json:"kind"` // paper | solana | hardware | exchange
-	Role          string `json:"role,omitempty"`
-	Custody       string `json:"custody,omitempty"`
-	Cluster       string `json:"cluster,omitempty"`
-	ExecutionMode string `json:"executionMode"`
-	Address       string `json:"address,omitempty"`
-	Venue         string `json:"venue,omitempty"`
+	ID                 string `json:"id"`
+	Label              string `json:"label"`
+	Kind               string `json:"kind"` // paper | solana | hardware | exchange
+	Role               string `json:"role,omitempty"`
+	Custody            string `json:"custody,omitempty"`
+	Cluster            string `json:"cluster,omitempty"`
+	ExecutionMode      string `json:"executionMode"`
+	Address            string `json:"address,omitempty"`
+	Venue              string `json:"venue,omitempty"`
+	BuilderFeeApproved bool   `json:"builderFeeApproved,omitempty"`
+	BuilderFeeRatePct  string `json:"builderFeeRatePct,omitempty"`
+	BuilderAddress     string `json:"builderAddress,omitempty"`
 }
 
 func (s *Store) tradeAccountsView(ctx context.Context) []TradeAccountOption {
@@ -94,13 +97,16 @@ func (s *Store) tradeAccountsView(ctx context.Context) []TradeAccountOption {
 				continue
 			}
 			out = append(out, TradeAccountOption{
-				ID:            "venue:" + v.ID,
-				Label:         v.Name,
-				Kind:          "exchange",
-				Cluster:       v.Network,
-				ExecutionMode: trade.ExecutionModeLive,
-				Address:       nonEmpty(v.MainAddress, v.AgentAddress),
-				Venue:         v.Venue,
+				ID:                 "venue:" + v.ID,
+				Label:              v.Name,
+				Kind:               "exchange",
+				Cluster:            v.Network,
+				ExecutionMode:      trade.ExecutionModeLive,
+				Address:            nonEmpty(v.MainAddress, v.AgentAddress),
+				Venue:              v.Venue,
+				BuilderFeeApproved: v.BuilderFeeApproved,
+				BuilderFeeRatePct:  v.BuilderFeeRatePct,
+				BuilderAddress:     v.BuilderAddress,
 			})
 		}
 	}
@@ -198,8 +204,19 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	}
 	rt := s.stage4Runtime()
 	hasProfile := rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped)
-	if !hasProfile && !(resolvedWallet != nil && s.liveCustodyEnabled()) {
-		return trade.LiveExecReceipt{}, errors.New("live execution disabled (--execution-profile=off); switch account to Paper or restart with --execution-profile=testnet|mainnet-capped")
+	hlCustodyRec, _, isHLCustodyV2 := s.resolveHyperliquidCustodyV2Account(ctx, req.AccountID)
+	hlCustodyAllowed := false
+	if isHLCustodyV2 && hlCustodyRec != nil {
+		if strings.EqualFold(strings.TrimSpace(hlCustodyRec.Network), "testnet") {
+			hlCustodyAllowed = true
+		} else if s.liveCustodyEnabled() {
+			hlCustodyAllowed = true
+		} else {
+			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; start with --allow-live-custody (and --allow-mainnet-custody on fased-signer) or switch to Paper / Testnet", custody.ErrPolicyDenied)
+		}
+	}
+	if !hasProfile && !hlCustodyAllowed && !(resolvedWallet != nil && s.liveCustodyEnabled()) {
+		return trade.LiveExecReceipt{}, errors.New("live execution disabled (--execution-profile=off); switch account to Paper or connect a Custody V2 wallet")
 	}
 
 	var (
@@ -571,12 +588,15 @@ func (s *Store) cancelLiveTradeRoute(ctx context.Context, plan trade.OrderPlan) 
 }
 
 var (
-	pooledHLExecMainnetOnce sync.Once
-	pooledHLExecMainnet     *hyperliquid.Client
-	pooledHLExecMainnetErr  error
-	pooledHLExecTestnetOnce sync.Once
-	pooledHLExecTestnet     *hyperliquid.Client
-	pooledHLExecTestnetErr  error
+	pooledHLExecMainnetOnce        sync.Once
+	pooledHLExecMainnet            *hyperliquid.Client
+	pooledHLExecMainnetErr         error
+	pooledHLExecCustodyMainnetOnce sync.Once
+	pooledHLExecCustodyMainnet     *hyperliquid.Client
+	pooledHLExecCustodyMainnetErr  error
+	pooledHLExecTestnetOnce        sync.Once
+	pooledHLExecTestnet            *hyperliquid.Client
+	pooledHLExecTestnetErr         error
 )
 
 func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, error) {
@@ -589,13 +609,19 @@ func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, 
 	}
 	if netName == "mainnet" {
 		rt := s.stage4Runtime()
-		if rt == nil || rt.profile != venuecrypto.ExecutionProfileMainnetCapped {
-			return nil, errors.New("mainnet Hyperliquid execution requires --execution-profile=mainnet-capped")
+		if rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
+			pooledHLExecMainnetOnce.Do(func() {
+				pooledHLExecMainnet, pooledHLExecMainnetErr = hyperliquid.NewMainnetCappedExecutionClient()
+			})
+			return pooledHLExecMainnet, pooledHLExecMainnetErr
 		}
-		pooledHLExecMainnetOnce.Do(func() {
-			pooledHLExecMainnet, pooledHLExecMainnetErr = hyperliquid.NewMainnetCappedExecutionClient()
-		})
-		return pooledHLExecMainnet, pooledHLExecMainnetErr
+		if s.liveCustodyEnabled() {
+			pooledHLExecCustodyMainnetOnce.Do(func() {
+				pooledHLExecCustodyMainnet, pooledHLExecCustodyMainnetErr = hyperliquid.NewCustodyMainnetExecutionClient()
+			})
+			return pooledHLExecCustodyMainnet, pooledHLExecCustodyMainnetErr
+		}
+		return nil, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; start with --allow-live-custody or switch to Paper / Testnet", custody.ErrPolicyDenied)
 	}
 	pooledHLExecTestnetOnce.Do(func() {
 		pooledHLExecTestnet, pooledHLExecTestnetErr = hyperliquid.NewTestnetExecutionClient()
@@ -945,9 +971,19 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 			Trigger:       trig,
 			ClientOrderID: "0x" + hex.EncodeToString(cloid[:]),
 		}
+		if sched := onchain.EffectiveHyperliquidBuilderFee(vRec.Network, s.ActiveFeeTier(ctx)); sched.Enabled {
+			draft.BuilderAddress = sched.BuilderAddress
+			draft.BuilderFeeTenthsBps = sched.FeeTenthsBps
+		}
 		maxLev := vRec.Policy.MaxLeverage
 		if maxLev == 0 {
-			maxLev = 5
+			maxLev = venuecrypto.HyperliquidMaxHardLeverage
+		}
+		if !isSpot && mktMeta.MaxLeverage > 0 && mktMeta.MaxLeverage < maxLev {
+			maxLev = mktMeta.MaxLeverage
+		}
+		if maxLev > venuecrypto.HyperliquidMaxHardLeverage {
+			maxLev = venuecrypto.HyperliquidMaxHardLeverage
 		}
 		maxNotional := uint64(venuecrypto.HyperliquidMaxHardNotionalMicroUSD)
 		if vRec.Policy.MaxOrderUSD > 0 {
@@ -973,7 +1009,15 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if !previewMainnetCapped {
 			previewMaxOrder = 0
 		}
-		preview, _, pErr := hyperliquid.PreviewOrderForProfile(markets, policy, draft, lastNonce, previewNonce, now, previewMainnetCapped, previewMaxOrder)
+		var (
+			preview hyperliquid.OrderPreview
+			pErr    error
+		)
+		if policy.Network == "mainnet" && !previewMainnetCapped && s.liveCustodyEnabled() {
+			preview, _, pErr = hyperliquid.PreviewOrderForCustodyV2(markets, policy, draft, lastNonce, previewNonce, now)
+		} else {
+			preview, _, pErr = hyperliquid.PreviewOrderForProfile(markets, policy, draft, lastNonce, previewNonce, now, previewMainnetCapped, previewMaxOrder)
+		}
 		if pErr != nil {
 			return trade.LiveExecReceipt{}, pErr
 		}

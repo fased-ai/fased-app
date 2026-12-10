@@ -60,8 +60,18 @@ func PreviewOrder(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy,
 	return PreviewOrderForProfile(snapshot, policy, req, lastNonce, nextNonce, now, false, 0)
 }
 
+// PreviewOrderForCustodyV2 validates an operator OrderDraft under Custody V2 wallet policy
+// bounds (allowing mainnet when authorized by Custody V2 + owner step-up).
+func PreviewOrderForCustodyV2(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64) (OrderPreview, venuecrypto.HyperliquidOrderIntent, error) {
+	return previewOrderInternal(snapshot, policy, req, lastNonce, nextNonce, now, false, 0, true)
+}
+
 // PreviewOrderForProfile validates an operator OrderDraft with optional mainnet-capped ceilings.
 func PreviewOrderForProfile(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (OrderPreview, venuecrypto.HyperliquidOrderIntent, error) {
+	return previewOrderInternal(snapshot, policy, req, lastNonce, nextNonce, now, mainnetCapped, maxOrderMicroUSD, false)
+}
+
+func previewOrderInternal(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64, custodyV2Mainnet bool) (OrderPreview, venuecrypto.HyperliquidOrderIntent, error) {
 	market, ok := findMarket(snapshot, req.Asset)
 	if !ok {
 		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("unknown Hyperliquid perpetual market")
@@ -172,9 +182,17 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy venuecrypto.Hyperliq
 		Nonce:               nextNonce,
 		ExpiresAt:           expiresAt,
 	}
-	notional, err := venuecrypto.ValidateHyperliquidOrderIntentForProfile(intent, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
-	if err != nil {
-		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
+	var (
+		notional uint64
+		vErr     error
+	)
+	if custodyV2Mainnet {
+		notional, vErr = venuecrypto.ValidateHyperliquidOrderIntentForCustodyV2(intent, policy, lastNonce, now)
+	} else {
+		notional, vErr = venuecrypto.ValidateHyperliquidOrderIntentForProfile(intent, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
+	}
+	if vErr != nil {
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, vErr
 	}
 	packed, err := venuecrypto.EncodeHyperliquidOrderAction(intent)
 	if err != nil {
