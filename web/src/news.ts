@@ -293,6 +293,8 @@ export type SourceScorecard = {
 
 export type Stage2TriageConfig = {
   enabled: boolean;
+  autoTriage?: boolean;
+  maxAutoTriagePerHour?: number;
   localEnabled: boolean;
   localEndpoint?: string;
   localModel?: string;
@@ -300,6 +302,78 @@ export type Stage2TriageConfig = {
   escalateThreshold: number;
   stage1MinImportance: number;
   stage1MinCredibility: number;
+};
+
+export type NewsEventStudyRequest = {
+  venue?: string;
+  symbol: string;
+  interval?: string;
+  category?: string;
+  catalyst?: string;
+  ticker?: string;
+  limit?: number;
+  slippageBps?: number;
+  feeBps?: number;
+};
+
+export type EventStudyHorizonStats = {
+  horizon: string;
+  horizonSec: number;
+  samples: number;
+  hitRatePct: number;
+  avgReturnBps: number;
+  medianReturnBps: number;
+  avgNetReturnBps: number;
+  avgMaeBps: number;
+  avgMfeBps: number;
+};
+
+export type EventStudySample = {
+  storyId: string;
+  title?: string;
+  catalyst?: string;
+  direction: number;
+  receivedAtSec: number;
+  entryBarTime: number;
+  entryPrice: number;
+  returnsBps: Record<string, number>;
+  netReturnsBps: Record<string, number>;
+};
+
+export type NewsEventStudyReport = {
+  venue: string;
+  symbol: string;
+  interval: string;
+  zeroLookaheadVerified: boolean;
+  totalEvents: number;
+  evaluatedEvents: number;
+  skippedNoTimestampCount: number;
+  skippedNoCandleCount: number;
+  roundTripCostBps: number;
+  brierScore?: number;
+  brierSamples?: number;
+  horizons: EventStudyHorizonStats[];
+  samples: EventStudySample[];
+  generatedAt: number;
+};
+
+export type NewsOutcomeCheckpoint = {
+  storyId: string;
+  sourceId?: string;
+  symbol: string;
+  venue: string;
+  direction: number;
+  entryPrice: number;
+  entryYesProb?: number;
+  entryAt: number;
+  eval15mDone: boolean;
+  eval4hDone: boolean;
+  eval24hDone: boolean;
+  ret15mBps?: number;
+  ret4hBps?: number;
+  ret24hBps?: number;
+  brierScore?: number;
+  updatedAt: number;
 };
 
 export type XBudgetSnapshot = {
@@ -482,7 +556,7 @@ export function consumeTradeNewsHandoff(): TradeNewsHandoff | null {
   return null;
 }
 
-type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
+export type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
 
 export const NEWS_CATEGORIES: { id: string; label: string }[] = [
   { id: "", label: "All" },
@@ -862,6 +936,23 @@ export function saveTriageConfig(
 
 export function fetchXListStatus(core: CoreRequestOnly) {
   return core.request<XListStatus>("intel/x-list");
+}
+
+export function runNewsEventStudy(
+  core: CoreRequestOnly,
+  req: NewsEventStudyRequest,
+) {
+  return core.request<NewsEventStudyReport>(
+    "lab/news-event-study",
+    "POST",
+    req,
+  );
+}
+
+export function fetchNewsOutcomes(core: CoreRequestOnly, limit = 50) {
+  return core.request<{ outcomes: NewsOutcomeCheckpoint[]; count: number }>(
+    `intel/outcomes?limit=${encodeURIComponent(String(limit))}`,
+  );
 }
 
 export function saveXListConfig(

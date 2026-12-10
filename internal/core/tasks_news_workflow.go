@@ -849,6 +849,35 @@ func (s *Store) evalNewsReflectNode(ctx context.Context, cfg map[string]any, tas
 			eval["brierScore"] = math.Round(brier*10000) / 10000
 		}
 	}
+	// Schedule real delayed +15m / +4h / +24h forward-return checkpoint in worldintel.
+	if storyID != "" && sym != "" {
+		px := entryPx
+		if px <= 0 {
+			if cp, ok := eval["currentPrice"].(float64); ok && cp > 0 {
+				px = cp
+			}
+		}
+		if px > 0 {
+			if wi, wErr := s.worldIntelService(); wErr == nil && wi != nil {
+				dir := 1
+				if strings.EqualFold(contextString(graphContext, "sentiment"), "bearish") {
+					dir = -1
+				}
+				yp, _ := contextFloat(graphContext, "yesProb")
+				_ = wi.EnqueueOutcomeCheckpoint(ctx, worldintel.OutcomeCheckpointInput{
+					StoryID:      storyID,
+					SourceID:     contextString(graphContext, "sourceId"),
+					Symbol:       sym,
+					Venue:        venue,
+					Direction:    dir,
+					EntryPrice:   px,
+					EntryYesProb: yp,
+					EntryAt:      s.now().UTC().Unix(),
+				})
+				eval["delayedCheckpointScheduled"] = true
+			}
+		}
+	}
 	graphContext["newsOutcomeEval"] = eval
 	return fmt.Sprintf("News outcome checkpoint logged (story=%s, symbol=%s)", nonEmpty(storyID, "none"), nonEmpty(sym, "ALL"))
 }

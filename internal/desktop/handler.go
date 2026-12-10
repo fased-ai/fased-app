@@ -1070,7 +1070,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/mcp/clients":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/stream":
+	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/stream":
 		return method == http.MethodGet
 	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
 		return method == http.MethodGet || method == http.MethodPut
@@ -1480,6 +1480,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/pulse":
 		for key := range q {
 			if key != "hours" && key != "category" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/outcomes":
+		for key := range q {
+			if key != "limit" {
 				return false
 			}
 		}

@@ -11,6 +11,7 @@ import {
   fetchIntelPulse,
   fetchIntelSources,
   fetchIntelStories,
+  fetchNewsOutcomes,
   fetchPredictions,
   fetchSourceScorecards,
   fetchTriageConfig,
@@ -24,6 +25,7 @@ import {
   NEWS_CATEGORIES,
   NEWS_REGIONS,
   newsPriorityLabel,
+  runNewsEventStudy,
   saveIntelSource,
   saveTriageConfig,
   saveXListConfig,
@@ -228,6 +230,12 @@ describe("news helpers and API wrappers", () => {
     await fetchXListStatus(core);
     await saveXListConfig(core, { listId: "1900", dailyPostLimit: 500 });
     await auditXListMembership(core);
+    await runNewsEventStudy(core, {
+      venue: "hyperliquid",
+      symbol: "BTC",
+      interval: "5m",
+    });
+    await fetchNewsOutcomes(core, 25);
 
     const calls = request.mock.calls.map((c) => [c[0], c[1] ?? "GET"]);
     expect(calls).toEqual([
@@ -245,6 +253,8 @@ describe("news helpers and API wrappers", () => {
       ["intel/x-list", "GET"],
       ["intel/x-list", "PUT"],
       ["intel/x-list/audit", "POST"],
+      ["lab/news-event-study", "POST"],
+      ["intel/outcomes?limit=25", "GET"],
     ]);
   });
 });

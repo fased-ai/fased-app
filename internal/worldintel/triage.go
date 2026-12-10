@@ -27,6 +27,8 @@ const (
 // Zero LLM calls are made unless Enabled is explicitly turned on by the user.
 type Stage2Config struct {
 	Enabled              bool   `json:"enabled"`
+	AutoTriage           bool   `json:"autoTriage"`
+	MaxAutoTriagePerHour int    `json:"maxAutoTriagePerHour,omitempty"`
 	LocalEnabled         bool   `json:"localEnabled"`
 	LocalEndpoint        string `json:"localEndpoint,omitempty"`
 	LocalModel           string `json:"localModel,omitempty"`
@@ -40,6 +42,8 @@ type Stage2Config struct {
 func DefaultStage2Config() Stage2Config {
 	return Stage2Config{
 		Enabled:              false,
+		AutoTriage:           false,
+		MaxAutoTriagePerHour: 30,
 		LocalEnabled:         true,
 		LocalEndpoint:        defaultLocalTriageEndpoint,
 		LocalModel:           defaultLocalTriageModel,
@@ -62,6 +66,11 @@ func ValidateStage2Config(in Stage2Config) (Stage2Config, error) {
 	}
 	if out.EscalateThreshold <= 0 || out.EscalateThreshold > 100 {
 		out.EscalateThreshold = defaultEscalateThreshold
+	}
+	if out.MaxAutoTriagePerHour <= 0 {
+		out.MaxAutoTriagePerHour = 30
+	} else if out.MaxAutoTriagePerHour > 120 {
+		out.MaxAutoTriagePerHour = 120
 	}
 	out.LocalEndpoint = strings.TrimSpace(out.LocalEndpoint)
 	out.LocalModel = strings.TrimSpace(out.LocalModel)

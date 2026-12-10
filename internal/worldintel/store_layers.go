@@ -133,7 +133,10 @@ CREATE TABLE IF NOT EXISTS news_engine_settings (
 );
 `
 	_, err := db.Exec(ddl)
-	return err
+	if err != nil {
+		return err
+	}
+	return initOutcomeCheckpointsTable(db)
 }
 
 func (s *store) upsertRawItems(ctx context.Context, items []RawNewsItem, nowMs int64) error {

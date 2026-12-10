@@ -25,6 +25,12 @@ const (
 // ErrNotModified indicates a conditional GET (ETag / If-Modified-Since) returned HTTP 304.
 var ErrNotModified = errors.New("upstream feed not modified")
 
+// ErrBYOKNotConfigured indicates an opt-in BYOK feed lacks a configured API key in #data.
+var ErrBYOKNotConfigured = errors.New("BYOK credentials not configured")
+
+// BYOKCredentialFunc resolves optional sealed BYOK API credentials by provider ID ("alpaca", "finnhub", "cryptopanic").
+type BYOKCredentialFunc func(provider string) (apiKey, apiSecret string, ok bool)
+
 type fetchOutcome struct {
 	Body         []byte
 	ETag         string
@@ -138,17 +144,48 @@ func fetchSourceBytes(ctx context.Context, client *http.Client, override http.Ro
 }
 
 func fetchSourceConditional(ctx context.Context, client *http.Client, override http.RoundTripper, src SourceConfig, breakers *hostBreakerRegistry, now time.Time) (fetchOutcome, error) {
+	return fetchSourceConditionalWithAuth(ctx, client, override, src, breakers, now, nil)
+}
+
+func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, override http.RoundTripper, src SourceConfig, breakers *hostBreakerRegistry, now time.Time, byokFn BYOKCredentialFunc) (fetchOutcome, error) {
 	if _, err := ValidateSourceEndpoint(src.Endpoint, src.Kind, src.AllowLocalhost); err != nil {
 		return fetchOutcome{}, err
 	}
+	reqURL := src.Endpoint
+	var extraHeaders map[string]string
 	var host string
-	if parsed, pErr := url.Parse(src.Endpoint); pErr == nil {
+	if parsed, pErr := url.Parse(reqURL); pErr == nil {
 		host = strings.ToLower(parsed.Hostname())
+		switch src.Kind {
+		case KindFinnhub:
+			if byokFn != nil {
+				apiKey, _, ok := byokFn("finnhub")
+				if !ok || strings.TrimSpace(apiKey) == "" {
+					return fetchOutcome{}, fmt.Errorf("%w: finnhub", ErrBYOKNotConfigured)
+				}
+				if host == "finnhub.io" || strings.HasSuffix(host, ".finnhub.io") {
+					extraHeaders = map[string]string{"X-Finnhub-Token": strings.TrimSpace(apiKey)}
+				}
+			}
+		case KindCryptoPanic:
+			if byokFn != nil {
+				apiKey, _, ok := byokFn("cryptopanic")
+				if !ok || strings.TrimSpace(apiKey) == "" {
+					return fetchOutcome{}, fmt.Errorf("%w: cryptopanic", ErrBYOKNotConfigured)
+				}
+				if host == "cryptopanic.com" || strings.HasSuffix(host, ".cryptopanic.com") {
+					q := parsed.Query()
+					q.Set("auth_token", strings.TrimSpace(apiKey))
+					parsed.RawQuery = q.Encode()
+					reqURL = parsed.String()
+				}
+			}
+		}
 	}
 	if err := breakers.check(host, now); err != nil {
 		return fetchOutcome{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.Endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return fetchOutcome{}, err
 	}
@@ -158,6 +195,9 @@ func fetchSourceConditional(ctx context.Context, client *http.Client, override h
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "application/json, application/xml, application/rss+xml, application/atom+xml, text/xml;q=0.9")
+	for hk, hv := range extraHeaders {
+		req.Header.Set(hk, hv)
+	}
 	if strings.TrimSpace(src.ETag) != "" {
 		req.Header.Set("If-None-Match", strings.TrimSpace(src.ETag))
 	}

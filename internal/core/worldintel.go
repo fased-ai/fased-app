@@ -49,6 +49,7 @@ func (s *Store) worldIntelService() (*worldintel.Service, error) {
 		MarketSnapshot: func(ctx context.Context, symbols []string) map[string]worldintel.TickerMarketSnap {
 			return s.worldIntelMarketSnapshots(ctx, symbols)
 		},
+		BYOKCredentials: s.worldIntelBYOKCredentials,
 	})
 	if err != nil {
 		return nil, err
@@ -185,6 +186,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 				return
 			}
 			h.store.syncWorldIntelSourceState(saved.ID, saved)
+			h.store.notifyWorldIntelConfigChanged()
 			writeJSON(w, 200, saved)
 		default:
 			writeError(w, 405, "method not allowed")
@@ -208,6 +210,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 404, "intel source not found")
 			return
 		}
+		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
 
 	case rel == "sync":
@@ -384,6 +387,7 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		for _, src := range updated {
 			h.store.syncWorldIntelSourceState(src.ID, src)
 		}
+		h.store.notifyWorldIntelConfigChanged()
 		packs, _ := svc.ListSourcePacksWithStatus(ctx)
 		writeJSON(w, 200, map[string]any{
 			"packId":  packID,
@@ -403,6 +407,23 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		writeJSON(w, 200, map[string]any{"scorecards": cards, "count": len(cards)})
+
+	case rel == "outcomes":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		limit, err := queryPositiveInt(q.Get("limit"), 50, 200)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		outcomes, err := svc.ListOutcomeCheckpoints(ctx, limit)
+		if err != nil {
+			writeError(w, 500, "news outcomes unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"outcomes": outcomes, "count": len(outcomes)})
 
 	case rel == "triage-config":
 		switch r.Method {
@@ -799,6 +820,7 @@ func (h *HTTPHandler) worldIntelXListConfigAPI(ctx context.Context, w http.Respo
 			writeError(w, 500, "failed to save X list config")
 			return
 		}
+		h.store.notifyWorldIntelConfigChanged()
 		writeJSON(w, 200, buildStatus(stored))
 
 	default:

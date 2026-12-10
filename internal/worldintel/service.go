@@ -26,29 +26,35 @@ type Config struct {
 	Scorer          Scorer             // Optional TypeSafe Jev scorer; falls back deterministically.
 	MarketSnapshot  MarketSnapshotFunc // Optional live market price/24h snapshot for 4D sentiment.
 	CloudTriage     CloudTriageFunc    // Optional high-materiality cloud LLM escalation callback.
+	BYOKCredentials BYOKCredentialFunc // Optional sealed BYOK API credential resolver (alpaca/finnhub/cryptopanic).
 }
 
 // Service manages clean-room global news/geo/seismic/prediction feeds, scoring,
 // cluster correlation, and live SSE broadcast without vendoring AGPL code.
 type Service struct {
-	store           *store
-	bus             *Bus
-	ring            *storyRing
-	breakers        *hostBreakerRegistry
-	oddsTracker     *OddsVelocityTracker
-	fixtureMode     bool
-	now             func() time.Time
-	httpTransport   http.RoundTripper
-	localTriageWire http.RoundTripper
-	publicClient    *http.Client
-	localClient     *http.Client
-	scorer          Scorer
-	marketSnapshot  MarketSnapshotFunc
-	cloudTriage     CloudTriageFunc
-	stage2Mu        sync.RWMutex
-	stage2Cfg       Stage2Config
-	seedMu          sync.Mutex
-	seeded          bool
+	store            *store
+	bus              *Bus
+	ring             *storyRing
+	breakers         *hostBreakerRegistry
+	oddsTracker      *OddsVelocityTracker
+	fixtureMode      bool
+	now              func() time.Time
+	httpTransport    http.RoundTripper
+	localTriageWire  http.RoundTripper
+	publicClient     *http.Client
+	localClient      *http.Client
+	scorer           Scorer
+	marketSnapshot   MarketSnapshotFunc
+	cloudTriage      CloudTriageFunc
+	byokCreds        BYOKCredentialFunc
+	stage2Mu         sync.RWMutex
+	stage2Cfg        Stage2Config
+	autoTriageMu     sync.Mutex
+	autoTriageCh     chan string
+	autoTriageCancel context.CancelFunc
+	autoTriageWg     sync.WaitGroup
+	seedMu           sync.Mutex
+	seeded           bool
 }
 
 // NewService opens isolated <dataDir>/worldintel/intel.sqlite storage.
@@ -87,12 +93,14 @@ func NewService(cfg Config) (*Service, error) {
 		scorer:          cfg.Scorer,
 		marketSnapshot:  cfg.MarketSnapshot,
 		cloudTriage:     cfg.CloudTriage,
+		byokCreds:       cfg.BYOKCredentials,
 		stage2Cfg:       stage2,
 	}, nil
 }
 
-// Close closes the pub/sub bus, idle HTTP connections, and SQLite handles cleanly.
+// Close closes the pub/sub bus, auto-triage worker, idle HTTP connections, and SQLite handles cleanly.
 func (s *Service) Close() error {
+	s.stopAutoTriageWorker()
 	if s.bus != nil {
 		s.bus.Close()
 	}
@@ -825,7 +833,12 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 						client = s.localClient
 					}
 					var outcome fetchOutcome
-					outcome, err = fetchSourceConditional(srcCtx, client, s.httpTransport, src, s.breakers, nowTime)
+					outcome, err = fetchSourceConditionalWithAuth(srcCtx, client, s.httpTransport, src, s.breakers, nowTime, s.byokCreds)
+					if errors.Is(err, ErrBYOKNotConfigured) && trimmedID == "" {
+						// Opt-in BYOK feed inside an enabled pack without a configured key yet: skip cleanly without tripping errors.
+						cancel()
+						continue
+					}
 					if errors.Is(err, ErrNotModified) {
 						err = nil
 						if outcome.ETag != "" || outcome.LastModified != "" {
@@ -921,7 +934,9 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 			copyPred := preds[i]
 			s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &copyPred})
 			if shiftEv, ok := s.oddsTracker.Observe(copyPred, nowMs); ok && shiftEv != nil {
-				shifts = append(shifts, *shiftEv)
+				shiftCopy := *shiftEv
+				s.bus.Publish(StreamEvent{Type: "odds_shift", Lane: LaneFast, Timestamp: nowSec, Event: &shiftCopy, Prediction: &copyPred})
+				shifts = append(shifts, shiftCopy)
 			}
 		}
 		evCount := 0
@@ -951,7 +966,9 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 			copyPred := preds[i]
 			s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &copyPred})
 			if shiftEv, ok := s.oddsTracker.Observe(copyPred, nowMs); ok && shiftEv != nil {
-				shifts = append(shifts, *shiftEv)
+				shiftCopy := *shiftEv
+				s.bus.Publish(StreamEvent{Type: "odds_shift", Lane: LaneFast, Timestamp: nowSec, Event: &shiftCopy, Prediction: &copyPred})
+				shifts = append(shifts, shiftCopy)
 			}
 		}
 		evCount := 0
@@ -1185,5 +1202,7 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 			Story:     storyPtr,
 		})
 	}
+	// Trigger non-blocking Stage-2 auto-triage and delayed +15m/+4h/+24h outcome checkpoints for qualifying stories.
+	s.maybeScheduleStoryFollowups(ctx, src, stories, nowSec)
 	return len(scored), 0, nil
 }

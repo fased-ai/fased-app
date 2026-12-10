@@ -15,8 +15,8 @@ func CuratedSourcePacks() []SourcePack {
 			ID:          "crypto-fast-lane",
 			Name:        "Crypto Fast Lane",
 			Category:    CategoryCrypto,
-			Description: "Tree of Alpha WS push stream, CoinDesk, The Block, and GlobeNewswire crypto wires.",
-			SourceIDs:   []string{"treeofalpha-ws", "coindesk-rss", "theblock-rss", "globenewswire-crypto"},
+			Description: "Tree of Alpha WS push stream, CoinDesk, The Block, GlobeNewswire, and CryptoPanic (BYOK).",
+			SourceIDs:   []string{"treeofalpha-ws", "coindesk-rss", "theblock-rss", "globenewswire-crypto", "cryptopanic"},
 		},
 		{
 			ID:          "sec-filings",
@@ -29,8 +29,8 @@ func CuratedSourcePacks() []SourcePack {
 			ID:          "equities-wires",
 			Name:        "Equities & Corporate Wires",
 			Category:    CategoryEquities,
-			Description: "Business Wire corporate press releases, Bluesky Jetstream journalists, and Alpaca Benzinga News WS (BYOK).",
-			SourceIDs:   []string{"businesswire-finance", "bluesky-jetstream"},
+			Description: "Business Wire corporate press releases, Bluesky Jetstream journalists, Finnhub & Alpaca Benzinga News WS (BYOK).",
+			SourceIDs:   []string{"businesswire-finance", "bluesky-jetstream", "alpaca-news-ws", "finnhub-news"},
 		},
 		{
 			ID:          "geo-energy",

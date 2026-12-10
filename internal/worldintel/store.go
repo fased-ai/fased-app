@@ -340,8 +340,31 @@ func (s *store) saveSource(ctx context.Context, in SourceInput) (SourceConfig, e
 		return SourceConfig{}, fmt.Errorf("intel source limit (%d) reached", maxSources)
 	}
 
-	var builtInInt int
-	_ = s.db.QueryRowContext(ctx, `SELECT built_in FROM intel_sources WHERE id = ?`, norm.ID).Scan(&builtInInt)
+	var (
+		builtInInt                                         int
+		prevLane, prevPackID, prevSourceType, prevPropRisk string
+		prevTier, prevPollSec                              int
+	)
+	_ = s.db.QueryRowContext(ctx, `SELECT built_in, lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec FROM intel_sources WHERE id = ?`, norm.ID).
+		Scan(&builtInInt, &prevLane, &prevPackID, &prevTier, &prevSourceType, &prevPropRisk, &prevPollSec)
+	if strings.TrimSpace(in.Lane) == "" && prevLane != "" {
+		norm.Lane = prevLane
+	}
+	if strings.TrimSpace(in.PackID) == "" && prevPackID != "" {
+		norm.PackID = prevPackID
+	}
+	if in.Tier == 0 && prevTier > 0 {
+		norm.Tier = prevTier
+	}
+	if strings.TrimSpace(in.SourceType) == "" && prevSourceType != "" {
+		norm.SourceType = prevSourceType
+	}
+	if strings.TrimSpace(in.PropagandaRisk) == "" && prevPropRisk != "" {
+		norm.PropagandaRisk = prevPropRisk
+	}
+	if in.PollIntervalSec == 0 && prevPollSec > 0 {
+		norm.PollIntervalSec = prevPollSec
+	}
 
 	enInt, allowInt := 0, 0
 	if *norm.Enabled {
