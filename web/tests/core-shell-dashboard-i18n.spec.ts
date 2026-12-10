@@ -219,7 +219,9 @@ test("ordinary customer pages exclude test tools and connect Dashboard accounts"
   for (const [name, route] of [
     ["dashboard", "overview"],
     ["providers", "providers"],
-    ["agents", "settings/agents"],
+    ["data", "data/exchanges"],
+    ["notifications", "notifications/inbox"],
+    ["agents", "chat/agents"],
     ["chat", "chat"],
     ["tasks", "tasks"],
     ["news", "news"],
@@ -279,9 +281,8 @@ test("unified bottom-left Settings modal switches tabs cleanly without overflow"
   await expect(dialog).toBeVisible();
 
   for (const tabName of [
-    "AI Providers",
-    "Agents",
-    "Connection",
+    "Shortcuts",
+    "Security",
     "Updates",
     "System",
     "General",

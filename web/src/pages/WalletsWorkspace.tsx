@@ -776,7 +776,7 @@ export function WalletsWorkspace() {
                   data-tooltip={t("Data & APIs")}
                   aria-label={t("Data & APIs")}
                   data-testid="wallets-data-apis-btn"
-                  onClick={() => openSettingsModal("data", "solana")}
+                  onClick={() => navigate("data/solana")}
                 >
                   <Database size={14} aria-hidden="true" />
                 </button>

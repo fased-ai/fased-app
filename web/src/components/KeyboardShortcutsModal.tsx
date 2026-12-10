@@ -95,9 +95,13 @@ function KeyCombo({ keys }: { keys: readonly string[] }) {
   );
 }
 
-export function KeyboardShortcutsModal() {
+export function KeyboardShortcutsContent({
+  embedded = false,
+}: {
+  embedded?: boolean;
+} = {}) {
   const { preferences, update, t } = useUI();
-  const { section, setShortcutsOpen } = useWorkspace();
+  const { section } = useWorkspace();
   const [activeTab, setActiveTab] = useState<PageShortcutTab>(() =>
     defaultTabForSection(section),
   );
@@ -106,104 +110,114 @@ export function KeyboardShortcutsModal() {
   const pageEnabled = preferences.shortcuts[activeTab];
 
   return (
+    <div
+      className={`shortcuts-modal-body${embedded ? " is-embedded" : ""}`}
+      data-testid="keyboard-shortcuts-content"
+    >
+      <section className="shortcuts-modal-section">
+        <div className="shortcuts-modal-head">
+          <strong>{t("Global")}</strong>
+          <button
+            type="button"
+            className="appearance-switch-btn"
+            role="switch"
+            aria-checked={globalEnabled}
+            onClick={() =>
+              update({
+                shortcuts: {
+                  ...preferences.shortcuts,
+                  global: !globalEnabled,
+                },
+              })
+            }
+          >
+            <span>{globalEnabled ? t("Enabled") : t("Disabled")}</span>
+            <span
+              className={`appearance-switch-track${globalEnabled ? " is-on" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+        <dl
+          className={`shortcuts-modal-list${globalEnabled ? "" : " is-muted"}`}
+        >
+          {GLOBAL_SHORTCUTS.map((item) => (
+            <div key={item.label} className="shortcuts-modal-row">
+              <dt>{t(item.label)}</dt>
+              <dd>
+                <KeyCombo keys={item.keys} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section className="shortcuts-modal-section">
+        <div className="shortcuts-modal-head">
+          <div
+            className="segmented-control appearance-segmented shortcuts-modal-tabs"
+            role="tablist"
+            aria-label={t("Workspace")}
+          >
+            {WORKSPACE_TABS.map((tabItem) => (
+              <button
+                key={tabItem.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tabItem.id}
+                onClick={() => setActiveTab(tabItem.id)}
+              >
+                {t(tabItem.label)}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="appearance-switch-btn"
+            role="switch"
+            aria-checked={pageEnabled}
+            onClick={() =>
+              update({
+                shortcuts: {
+                  ...preferences.shortcuts,
+                  [activeTab]: !pageEnabled,
+                },
+              })
+            }
+          >
+            <span>{pageEnabled ? t("Enabled") : t("Disabled")}</span>
+            <span
+              className={`appearance-switch-track${pageEnabled ? " is-on" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+        <dl className={`shortcuts-modal-list${pageEnabled ? "" : " is-muted"}`}>
+          {WORKSPACE_SHORTCUTS[activeTab].map((item) => (
+            <div key={item.label} className="shortcuts-modal-row">
+              <dt>{t(item.label)}</dt>
+              <dd>
+                <KeyCombo keys={item.keys} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </div>
+  );
+}
+
+export function KeyboardShortcutsModal() {
+  const { t } = useUI();
+  const { setShortcutsOpen } = useWorkspace();
+
+  return (
     <Dialog
       title={t("Keyboard shortcuts")}
       className="shortcuts-modal"
       onClose={() => setShortcutsOpen(false)}
     >
-      <div className="shortcuts-modal-body">
-        <section className="shortcuts-modal-section">
-          <div className="shortcuts-modal-head">
-            <strong>{t("Global")}</strong>
-            <button
-              type="button"
-              className="appearance-switch-btn"
-              role="switch"
-              aria-checked={globalEnabled}
-              onClick={() =>
-                update({
-                  shortcuts: {
-                    ...preferences.shortcuts,
-                    global: !globalEnabled,
-                  },
-                })
-              }
-            >
-              <span>{globalEnabled ? t("Enabled") : t("Disabled")}</span>
-              <span
-                className={`appearance-switch-track${globalEnabled ? " is-on" : ""}`}
-                aria-hidden="true"
-              />
-            </button>
-          </div>
-          <dl
-            className={`shortcuts-modal-list${globalEnabled ? "" : " is-muted"}`}
-          >
-            {GLOBAL_SHORTCUTS.map((item) => (
-              <div key={item.label} className="shortcuts-modal-row">
-                <dt>{t(item.label)}</dt>
-                <dd>
-                  <KeyCombo keys={item.keys} />
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-
-        <section className="shortcuts-modal-section">
-          <div className="shortcuts-modal-head">
-            <div
-              className="segmented-control appearance-segmented shortcuts-modal-tabs"
-              role="tablist"
-              aria-label={t("Workspace")}
-            >
-              {WORKSPACE_TABS.map((tabItem) => (
-                <button
-                  key={tabItem.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tabItem.id}
-                  onClick={() => setActiveTab(tabItem.id)}
-                >
-                  {t(tabItem.label)}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="appearance-switch-btn"
-              role="switch"
-              aria-checked={pageEnabled}
-              onClick={() =>
-                update({
-                  shortcuts: {
-                    ...preferences.shortcuts,
-                    [activeTab]: !pageEnabled,
-                  },
-                })
-              }
-            >
-              <span>{pageEnabled ? t("Enabled") : t("Disabled")}</span>
-              <span
-                className={`appearance-switch-track${pageEnabled ? " is-on" : ""}`}
-                aria-hidden="true"
-              />
-            </button>
-          </div>
-          <dl
-            className={`shortcuts-modal-list${pageEnabled ? "" : " is-muted"}`}
-          >
-            {WORKSPACE_SHORTCUTS[activeTab].map((item) => (
-              <div key={item.label} className="shortcuts-modal-row">
-                <dt>{t(item.label)}</dt>
-                <dd>
-                  <KeyCombo keys={item.keys} />
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      </div>
+      <KeyboardShortcutsContent />
     </Dialog>
   );
 }

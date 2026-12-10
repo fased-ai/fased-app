@@ -376,7 +376,6 @@ export function MineWorkspace() {
     streamClient,
     navigate,
     tab,
-    openSettingsModal,
     settingsModalTab,
     shortcutsOpen,
     pushNotification,
@@ -6227,7 +6226,7 @@ export function MineWorkspace() {
                 type="button"
                 className={`wrx-tel-item wrx-tel-quota${heliusQuota.warning80Pct ? " is-warn" : ""}`}
                 title={`Solana RPC credits today (${heliusQuota.creditsToday.toLocaleString()}${heliusQuota.dailyCreditBudget ? ` / ${heliusQuota.dailyCreditBudget.toLocaleString()}` : ""}) — open Quotas`}
-                onClick={() => openSettingsModal("data")}
+                onClick={() => navigate("data/exchanges")}
               >
                 RPC{" "}
                 {heliusQuota.creditsToday >= 1000

@@ -41,7 +41,14 @@ import {
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 
-export function NotificationsPanel() {
+export type NotificationsPanelSection =
+  "all" | "rules" | "telegram" | "webhooks";
+
+export function NotificationsPanel({
+  section = "all",
+}: {
+  section?: NotificationsPanelSection;
+} = {}) {
   const { t } = useUI();
   const { core, notificationPrefs, updateNotificationPrefs, pushNotification } =
     useWorkspace();
@@ -327,287 +334,179 @@ export function NotificationsPanel() {
     });
   }
 
+  const showRules = section === "all" || section === "rules";
+  const showTelegram = section === "all" || section === "telegram";
+  const showWebhooks = section === "all" || section === "webhooks";
+
   return (
     <>
-      <div
-        className="settings-modal-card"
-        data-testid="notifications-global-card"
-      >
-        <div className="settings-modal-row">
-          <strong>{t("Global alert controls")}</strong>
-          <label className="settings-checkbox-label">
-            <input
-              type="checkbox"
-              checked={notificationPrefs.dnd}
-              onChange={(e) =>
-                void updateNotificationPrefs({
-                  ...notificationPrefs,
-                  dnd: e.target.checked,
-                })
-              }
-            />
-            {t("Do not disturb")}
-          </label>
-        </div>
-
-        <div className="f-ntf-global-grid">
-          <div className="settings-field">
-            <span>{t("Sound mode")}</span>
-            <div className="settings-mcp-form-actions">
-              {(
-                [
-                  ["all", "All cues"],
-                  ["important", "Key alerts"],
-                  ["muted", "Muted"],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={
-                    notificationPrefs.soundMode === mode
-                      ? "primary"
-                      : "secondary"
-                  }
-                  onClick={() => {
-                    void updateNotificationPrefs({
-                      ...notificationPrefs,
-                      soundMode: mode,
-                    });
-                    if (mode !== "muted") {
-                      playTradingSound("fill", mode, { force: true });
-                    }
-                  }}
-                >
-                  {t(label)}
-                </button>
-              ))}
-              <button
-                type="button"
-                className="secondary"
-                onClick={() =>
-                  playTradingSound(
-                    "win",
-                    notificationPrefs.soundMode === "muted"
-                      ? "all"
-                      : notificationPrefs.soundMode,
-                    { force: true },
-                  )
+      {showRules && (
+        <div
+          className="settings-modal-card"
+          data-testid="notifications-global-card"
+        >
+          <div className="settings-modal-row">
+            <strong>{t("Global alert controls")}</strong>
+            <label className="settings-checkbox-label">
+              <input
+                type="checkbox"
+                checked={notificationPrefs.dnd}
+                onChange={(e) =>
+                  void updateNotificationPrefs({
+                    ...notificationPrefs,
+                    dnd: e.target.checked,
+                  })
                 }
-              >
-                {t("Test chime")}
-              </button>
-            </div>
+              />
+              {t("Do not disturb")}
+            </label>
           </div>
 
-          <label className="settings-field">
-            <span>{t("Max simultaneous toasts")}</span>
-            <select
-              aria-label={t("Max simultaneous toasts")}
-              value={String(notificationPrefs.maxVisibleToasts)}
-              onChange={(e) =>
-                void updateNotificationPrefs({
-                  ...notificationPrefs,
-                  maxVisibleToasts: Number(e.target.value) || 4,
-                })
-              }
-            >
-              <option value="2">2</option>
-              <option value="3">3</option>
-              <option value="4">4</option>
-            </select>
-          </label>
+          <div className="f-ntf-global-grid">
+            <div className="settings-field">
+              <span>{t("Sound mode")}</span>
+              <div className="settings-mcp-form-actions">
+                {(
+                  [
+                    ["all", "All cues"],
+                    ["important", "Key alerts"],
+                    ["muted", "Muted"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={
+                      notificationPrefs.soundMode === mode
+                        ? "primary"
+                        : "secondary"
+                    }
+                    onClick={() => {
+                      void updateNotificationPrefs({
+                        ...notificationPrefs,
+                        soundMode: mode,
+                      });
+                      if (mode !== "muted") {
+                        playTradingSound("fill", mode, { force: true });
+                      }
+                    }}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() =>
+                    playTradingSound(
+                      "win",
+                      notificationPrefs.soundMode === "muted"
+                        ? "all"
+                        : notificationPrefs.soundMode,
+                      { force: true },
+                    )
+                  }
+                >
+                  {t("Test chime")}
+                </button>
+              </div>
+            </div>
 
-          <label className="settings-field">
-            <span>{t("Auto-dismiss")}</span>
-            <select
-              aria-label={t("Auto-dismiss")}
-              value={notificationPrefs.dismissPreset}
-              onChange={(e) =>
-                void updateNotificationPrefs({
-                  ...notificationPrefs,
-                  dismissPreset: e.target
-                    .value as typeof notificationPrefs.dismissPreset,
-                })
-              }
-            >
-              <option value="short">{t("Short")}</option>
-              <option value="normal">{t("Normal")}</option>
-              <option value="long">{t("Long")}</option>
-            </select>
-          </label>
-        </div>
-      </div>
-
-      <div
-        className="settings-modal-card"
-        data-testid="notifications-engines-card"
-      >
-        <div className="settings-modal-row">
-          <strong>{t("Engines & services")}</strong>
-          <span className="pill">
-            {`${Object.values(notificationPrefs.engines).filter((e) => e.enabled).length} / ${ENGINE_NOTIFICATION_CATALOG.length}`}
-          </span>
-        </div>
-
-        <div className="f-ntf-engine-list">
-          {ENGINE_NOTIFICATION_CATALOG.map((meta) => {
-            const pref = notificationPrefs.engines[meta.id];
-            const isExpanded = expandedEngine === meta.id;
-            const channelDefs = [
-              {
-                key: "inApp" as const,
-                label: t("In-app overlay"),
-                icon: Bell,
-              },
-              {
-                key: "sound" as const,
-                label: t("Sound"),
-                icon: Volume2,
-              },
-              {
-                key: "osPush" as const,
-                label: t("Browser notifications"),
-                icon: Monitor,
-              },
-              {
-                key: "telegram" as const,
-                label: t("Telegram"),
-                icon: Send,
-              },
-              {
-                key: "webhook" as const,
-                label: t("Webhook"),
-                icon: Webhook,
-              },
-            ];
-            return (
-              <div
-                key={meta.id}
-                className="f-ntf-engine-item"
-                data-testid={`engine-notify-${meta.id}`}
+            <label className="settings-field">
+              <span>{t("Max simultaneous toasts")}</span>
+              <select
+                aria-label={t("Max simultaneous toasts")}
+                value={String(notificationPrefs.maxVisibleToasts)}
+                onChange={(e) =>
+                  void updateNotificationPrefs({
+                    ...notificationPrefs,
+                    maxVisibleToasts: Number(e.target.value) || 4,
+                  })
+                }
               >
-                <div className="f-ntf-engine-row">
-                  <div className="f-ntf-engine-lead">
-                    <label className="settings-checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={pref.enabled}
-                        onChange={(e) =>
-                          void updateNotificationPrefs({
-                            ...notificationPrefs,
-                            engines: {
-                              ...notificationPrefs.engines,
-                              [meta.id]: {
-                                ...pref,
-                                enabled: e.target.checked,
-                              },
-                            },
-                          })
-                        }
-                      />
-                      <strong>{t(meta.label)}</strong>
-                    </label>
-                  </div>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </label>
 
-                  <div className="f-ntf-engine-controls">
-                    <select
-                      className="f-ntf-style-select"
-                      aria-label={`${t(meta.label)} ${t("Alert style")}`}
-                      value={pref.style}
-                      disabled={!pref.enabled}
-                      onChange={(e) =>
-                        void updateNotificationPrefs({
-                          ...notificationPrefs,
-                          engines: {
-                            ...notificationPrefs.engines,
-                            [meta.id]: {
-                              ...pref,
-                              style: e.target.value as NotificationStyle,
-                            },
-                          },
-                        })
-                      }
-                    >
-                      <option value="toast">{t("Toast")}</option>
-                      <option value="ticker">{t("Top ticker")}</option>
-                      <option value="pill">{t("Compact pill")}</option>
-                      <option value="action_card">{t("Action card")}</option>
-                      <option value="banner">{t("Banner")}</option>
-                      <option value="inbox">{t("Inbox only")}</option>
-                      <option value="off">{t("Off")}</option>
-                    </select>
+            <label className="settings-field">
+              <span>{t("Auto-dismiss")}</span>
+              <select
+                aria-label={t("Auto-dismiss")}
+                value={notificationPrefs.dismissPreset}
+                onChange={(e) =>
+                  void updateNotificationPrefs({
+                    ...notificationPrefs,
+                    dismissPreset: e.target
+                      .value as typeof notificationPrefs.dismissPreset,
+                  })
+                }
+              >
+                <option value="short">{t("Short")}</option>
+                <option value="normal">{t("Normal")}</option>
+                <option value="long">{t("Long")}</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
 
-                    <div className="f-ntf-ch-group" role="group">
-                      {channelDefs.map((ch) => {
-                        const Icon = ch.icon;
-                        const active = pref.channels[ch.key];
-                        return (
-                          <button
-                            key={ch.key}
-                            type="button"
-                            className="f-ntf-ch-btn"
-                            disabled={!pref.enabled}
-                            aria-pressed={active}
-                            aria-label={`${t(meta.label)} · ${ch.label}`}
-                            title={ch.label}
-                            onClick={() =>
-                              void updateNotificationPrefs({
-                                ...notificationPrefs,
-                                engines: {
-                                  ...notificationPrefs.engines,
-                                  [meta.id]: {
-                                    ...pref,
-                                    channels: {
-                                      ...pref.channels,
-                                      [ch.key]: !active,
-                                    },
-                                  },
-                                },
-                              })
-                            }
-                          >
-                            <Icon size={13} aria-hidden="true" />
-                          </button>
-                        );
-                      })}
-                    </div>
+      {showRules && (
+        <div
+          className="settings-modal-card"
+          data-testid="notifications-engines-card"
+        >
+          <div className="settings-modal-row">
+            <strong>{t("Engines & services")}</strong>
+            <span className="pill">
+              {`${Object.values(notificationPrefs.engines).filter((e) => e.enabled).length} / ${ENGINE_NOTIFICATION_CATALOG.length}`}
+            </span>
+          </div>
 
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={!pref.enabled}
-                      onClick={() => handleTestEngine(meta.id)}
-                    >
-                      {t("Test")}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      aria-expanded={isExpanded}
-                      aria-label={`${t(meta.label)} ${t("Event filters")}`}
-                      onClick={() =>
-                        setExpandedEngine(isExpanded ? null : meta.id)
-                      }
-                    >
-                      {isExpanded ? (
-                        <ChevronDown size={14} aria-hidden="true" />
-                      ) : (
-                        <ChevronRight size={14} aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {isExpanded && (
-                  <div className="f-ntf-events-grid">
-                    {meta.events.map((ev) => (
-                      <label key={ev.key} className="settings-checkbox-label">
+          <div className="f-ntf-engine-list">
+            {ENGINE_NOTIFICATION_CATALOG.map((meta) => {
+              const pref = notificationPrefs.engines[meta.id];
+              const isExpanded = expandedEngine === meta.id;
+              const channelDefs = [
+                {
+                  key: "inApp" as const,
+                  label: t("In-app overlay"),
+                  icon: Bell,
+                },
+                {
+                  key: "sound" as const,
+                  label: t("Sound"),
+                  icon: Volume2,
+                },
+                {
+                  key: "osPush" as const,
+                  label: t("Browser notifications"),
+                  icon: Monitor,
+                },
+                {
+                  key: "telegram" as const,
+                  label: t("Telegram"),
+                  icon: Send,
+                },
+                {
+                  key: "webhook" as const,
+                  label: t("Webhook"),
+                  icon: Webhook,
+                },
+              ];
+              return (
+                <div
+                  key={meta.id}
+                  className="f-ntf-engine-item"
+                  data-testid={`engine-notify-${meta.id}`}
+                >
+                  <div className="f-ntf-engine-row">
+                    <div className="f-ntf-engine-lead">
+                      <label className="settings-checkbox-label">
                         <input
                           type="checkbox"
-                          checked={pref.events[ev.key] !== false}
-                          disabled={!pref.enabled}
+                          checked={pref.enabled}
                           onChange={(e) =>
                             void updateNotificationPrefs({
                               ...notificationPrefs,
@@ -615,478 +514,605 @@ export function NotificationsPanel() {
                                 ...notificationPrefs.engines,
                                 [meta.id]: {
                                   ...pref,
-                                  events: {
-                                    ...pref.events,
-                                    [ev.key]: e.target.checked,
-                                  },
+                                  enabled: e.target.checked,
                                 },
                               },
                             })
                           }
                         />
-                        {t(ev.label)}
+                        <strong>{t(meta.label)}</strong>
                       </label>
-                    ))}
-                    {meta.id === "news" && (
-                      <label className="settings-checkbox-label">
-                        <span>{t("Min urgency (%)")}</span>
-                        <input
-                          type="number"
-                          step="5"
-                          min="0"
-                          max="100"
-                          style={{ width: 68 }}
-                          value={String(
-                            Math.round((pref.minUrgency ?? 0.75) * 100),
-                          )}
-                          onChange={(e) => {
-                            const pct = Math.max(
-                              0,
-                              Math.min(100, Number(e.target.value) || 0),
-                            );
-                            void updateNotificationPrefs({
-                              ...notificationPrefs,
-                              engines: {
-                                ...notificationPrefs.engines,
-                                news: {
-                                  ...pref,
-                                  minUrgency: pct / 100,
-                                },
+                    </div>
+
+                    <div className="f-ntf-engine-controls">
+                      <select
+                        className="f-ntf-style-select"
+                        aria-label={`${t(meta.label)} ${t("Alert style")}`}
+                        value={pref.style}
+                        disabled={!pref.enabled}
+                        onChange={(e) =>
+                          void updateNotificationPrefs({
+                            ...notificationPrefs,
+                            engines: {
+                              ...notificationPrefs.engines,
+                              [meta.id]: {
+                                ...pref,
+                                style: e.target.value as NotificationStyle,
                               },
-                            });
-                          }}
-                        />
-                      </label>
-                    )}
+                            },
+                          })
+                        }
+                      >
+                        <option value="toast">{t("Toast")}</option>
+                        <option value="ticker">{t("Top ticker")}</option>
+                        <option value="pill">{t("Compact pill")}</option>
+                        <option value="action_card">{t("Action card")}</option>
+                        <option value="banner">{t("Banner")}</option>
+                        <option value="inbox">{t("Inbox only")}</option>
+                        <option value="off">{t("Off")}</option>
+                      </select>
+
+                      <div className="f-ntf-ch-group" role="group">
+                        {channelDefs.map((ch) => {
+                          const Icon = ch.icon;
+                          const active = pref.channels[ch.key];
+                          return (
+                            <button
+                              key={ch.key}
+                              type="button"
+                              className="f-ntf-ch-btn"
+                              disabled={!pref.enabled}
+                              aria-pressed={active}
+                              aria-label={`${t(meta.label)} · ${ch.label}`}
+                              title={ch.label}
+                              onClick={() =>
+                                void updateNotificationPrefs({
+                                  ...notificationPrefs,
+                                  engines: {
+                                    ...notificationPrefs.engines,
+                                    [meta.id]: {
+                                      ...pref,
+                                      channels: {
+                                        ...pref.channels,
+                                        [ch.key]: !active,
+                                      },
+                                    },
+                                  },
+                                })
+                              }
+                            >
+                              <Icon size={13} aria-hidden="true" />
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={!pref.enabled}
+                        onClick={() => handleTestEngine(meta.id)}
+                      >
+                        {t("Test")}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-expanded={isExpanded}
+                        aria-label={`${t(meta.label)} ${t("Event filters")}`}
+                        onClick={() =>
+                          setExpandedEngine(isExpanded ? null : meta.id)
+                        }
+                      >
+                        {isExpanded ? (
+                          <ChevronDown size={14} aria-hidden="true" />
+                        ) : (
+                          <ChevronRight size={14} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
+
+                  {isExpanded && (
+                    <div className="f-ntf-events-grid">
+                      {meta.events.map((ev) => (
+                        <label key={ev.key} className="settings-checkbox-label">
+                          <input
+                            type="checkbox"
+                            checked={pref.events[ev.key] !== false}
+                            disabled={!pref.enabled}
+                            onChange={(e) =>
+                              void updateNotificationPrefs({
+                                ...notificationPrefs,
+                                engines: {
+                                  ...notificationPrefs.engines,
+                                  [meta.id]: {
+                                    ...pref,
+                                    events: {
+                                      ...pref.events,
+                                      [ev.key]: e.target.checked,
+                                    },
+                                  },
+                                },
+                              })
+                            }
+                          />
+                          {t(ev.label)}
+                        </label>
+                      ))}
+                      {meta.id === "news" && (
+                        <label className="settings-checkbox-label">
+                          <span>{t("Min urgency (%)")}</span>
+                          <input
+                            type="number"
+                            step="5"
+                            min="0"
+                            max="100"
+                            style={{ width: 68 }}
+                            value={String(
+                              Math.round((pref.minUrgency ?? 0.75) * 100),
+                            )}
+                            onChange={(e) => {
+                              const pct = Math.max(
+                                0,
+                                Math.min(100, Number(e.target.value) || 0),
+                              );
+                              void updateNotificationPrefs({
+                                ...notificationPrefs,
+                                engines: {
+                                  ...notificationPrefs.engines,
+                                  news: {
+                                    ...pref,
+                                    minUrgency: pct / 100,
+                                  },
+                                },
+                              });
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {showTelegram && (
+        <div className="settings-modal-card" data-testid="telegram-card">
+          <div className="settings-modal-row">
+            <strong>{t("Telegram bot")}</strong>
+            <span className="pill">
+              {tg?.enabled ? t("Enabled") : t("Disabled")}
+            </span>
+          </div>
+
+          <dl className="settings-detail-kv">
+            <div>
+              <dt>{t("Bot token")}</dt>
+              <dd>{tg?.hasBotToken ? t("Saved") : t("Not set")}</dd>
+            </div>
+            <div>
+              <dt>{t("Allowed chat IDs")}</dt>
+              <dd className="mono">
+                {tg?.allowedChatIds?.length
+                  ? formatChatIdsInput(tg.allowedChatIds)
+                  : t("None")}
+              </dd>
+            </div>
+            <div>
+              <dt>{t("Min urgency")}</dt>
+              <dd className="mono">
+                {`${Math.round((tg?.minUrgency ?? 0.7) * 100)}%`}
+              </dd>
+            </div>
+          </dl>
+
+          <form
+            className="settings-mcp-form"
+            aria-label={t("Telegram bot")}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitTelegram(false);
+            }}
+          >
+            <label className="settings-checkbox-label">
+              <input
+                type="checkbox"
+                checked={tgEnabled}
+                disabled={tgBusy}
+                onChange={(e) => setTgEnabled(e.target.checked)}
+              />
+              {t("Enable Telegram bot")}
+            </label>
+            <div className="settings-inline-form">
+              <input
+                type="password"
+                autoComplete="off"
+                aria-label={t("Bot token")}
+                placeholder={t("Bot token")}
+                value={tgToken}
+                disabled={tgBusy}
+                onChange={(e) => setTgToken(e.target.value)}
+              />
+              <input
+                type="text"
+                aria-label={t("Allowed chat IDs")}
+                placeholder="777001"
+                value={chatIdsText}
+                disabled={tgBusy}
+                onChange={(e) => setChatIdsText(e.target.value)}
+              />
+              <input
+                type="number"
+                step="5"
+                min="0"
+                max="100"
+                aria-label={t("Min urgency (%)")}
+                value={minUrgencyPct}
+                disabled={tgBusy}
+                onChange={(e) => setMinUrgencyPct(e.target.value)}
+              />
+            </div>
+            <div className="settings-mcp-form-actions">
+              <label className="settings-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={notifyApproval}
+                  disabled={tgBusy}
+                  onChange={(e) => setNotifyApproval(e.target.checked)}
+                />
+                {t("Approval alerts")}
+              </label>
+              <label className="settings-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={notifyKill}
+                  disabled={tgBusy}
+                  onChange={(e) => setNotifyKill(e.target.checked)}
+                />
+                {t("Kill switch alerts")}
+              </label>
+              <button type="submit" className="primary" disabled={tgBusy}>
+                {t("Save")}
+              </button>
+              {tg?.hasBotToken && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={tgBusy}
+                  onClick={() => void submitTelegram(true)}
+                >
+                  {t("Clear token")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary"
+                disabled={tgBusy}
+                onClick={() => void handleSendTest()}
+              >
+                {t("Send test")}
+              </button>
+            </div>
+          </form>
+
+          <form
+            className="settings-inline-form"
+            aria-label={t("Command simulator")}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSimulateCommand();
+            }}
+          >
+            <input
+              type="text"
+              aria-label={t("Simulator chat ID")}
+              placeholder="777001"
+              value={simChatId}
+              disabled={tgBusy}
+              onChange={(e) => setSimChatId(e.target.value)}
+            />
+            <input
+              type="text"
+              aria-label={t("Telegram command")}
+              placeholder="/status"
+              value={simCmd}
+              disabled={tgBusy}
+              onChange={(e) => setSimCmd(e.target.value)}
+            />
+            <button type="submit" className="secondary" disabled={tgBusy}>
+              {t("Run command")}
+            </button>
+          </form>
+
+          {simReply && (
+            <div
+              className="settings-mcp-server-row"
+              data-testid="telegram-sim-result"
+            >
+              <div className="settings-mcp-server-badges">
+                <span className="pill">
+                  {simReply.authorized ? t("Authorized") : t("Rejected")}
+                </span>
+                {simReply.command && (
+                  <code className="mono">{`/${simReply.command}`}</code>
                 )}
               </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="settings-modal-card" data-testid="telegram-card">
-        <div className="settings-modal-row">
-          <strong>{t("Telegram bot")}</strong>
-          <span className="pill">
-            {tg?.enabled ? t("Enabled") : t("Disabled")}
-          </span>
-        </div>
-
-        <dl className="settings-detail-kv">
-          <div>
-            <dt>{t("Bot token")}</dt>
-            <dd>{tg?.hasBotToken ? t("Saved") : t("Not set")}</dd>
-          </div>
-          <div>
-            <dt>{t("Allowed chat IDs")}</dt>
-            <dd className="mono">
-              {tg?.allowedChatIds?.length
-                ? formatChatIdsInput(tg.allowedChatIds)
-                : t("None")}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("Min urgency")}</dt>
-            <dd className="mono">
-              {`${Math.round((tg?.minUrgency ?? 0.7) * 100)}%`}
-            </dd>
-          </div>
-        </dl>
-
-        <form
-          className="settings-mcp-form"
-          aria-label={t("Telegram bot")}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submitTelegram(false);
-          }}
-        >
-          <label className="settings-checkbox-label">
-            <input
-              type="checkbox"
-              checked={tgEnabled}
-              disabled={tgBusy}
-              onChange={(e) => setTgEnabled(e.target.checked)}
-            />
-            {t("Enable Telegram bot")}
-          </label>
-          <div className="settings-inline-form">
-            <input
-              type="password"
-              autoComplete="off"
-              aria-label={t("Bot token")}
-              placeholder={t("Bot token")}
-              value={tgToken}
-              disabled={tgBusy}
-              onChange={(e) => setTgToken(e.target.value)}
-            />
-            <input
-              type="text"
-              aria-label={t("Allowed chat IDs")}
-              placeholder="777001"
-              value={chatIdsText}
-              disabled={tgBusy}
-              onChange={(e) => setChatIdsText(e.target.value)}
-            />
-            <input
-              type="number"
-              step="5"
-              min="0"
-              max="100"
-              aria-label={t("Min urgency (%)")}
-              value={minUrgencyPct}
-              disabled={tgBusy}
-              onChange={(e) => setMinUrgencyPct(e.target.value)}
-            />
-          </div>
-          <div className="settings-mcp-form-actions">
-            <label className="settings-checkbox-label">
-              <input
-                type="checkbox"
-                checked={notifyApproval}
-                disabled={tgBusy}
-                onChange={(e) => setNotifyApproval(e.target.checked)}
-              />
-              {t("Approval alerts")}
-            </label>
-            <label className="settings-checkbox-label">
-              <input
-                type="checkbox"
-                checked={notifyKill}
-                disabled={tgBusy}
-                onChange={(e) => setNotifyKill(e.target.checked)}
-              />
-              {t("Kill switch alerts")}
-            </label>
-            <button type="submit" className="primary" disabled={tgBusy}>
-              {t("Save")}
-            </button>
-            {tg?.hasBotToken && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={tgBusy}
-                onClick={() => void submitTelegram(true)}
-              >
-                {t("Clear token")}
-              </button>
-            )}
-            <button
-              type="button"
-              className="secondary"
-              disabled={tgBusy}
-              onClick={() => void handleSendTest()}
-            >
-              {t("Send test")}
-            </button>
-          </div>
-        </form>
-
-        <form
-          className="settings-inline-form"
-          aria-label={t("Command simulator")}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSimulateCommand();
-          }}
-        >
-          <input
-            type="text"
-            aria-label={t("Simulator chat ID")}
-            placeholder="777001"
-            value={simChatId}
-            disabled={tgBusy}
-            onChange={(e) => setSimChatId(e.target.value)}
-          />
-          <input
-            type="text"
-            aria-label={t("Telegram command")}
-            placeholder="/status"
-            value={simCmd}
-            disabled={tgBusy}
-            onChange={(e) => setSimCmd(e.target.value)}
-          />
-          <button type="submit" className="secondary" disabled={tgBusy}>
-            {t("Run command")}
-          </button>
-        </form>
-
-        {simReply && (
-          <div
-            className="settings-mcp-server-row"
-            data-testid="telegram-sim-result"
-          >
-            <div className="settings-mcp-server-badges">
-              <span className="pill">
-                {simReply.authorized ? t("Authorized") : t("Rejected")}
-              </span>
-              {simReply.command && (
-                <code className="mono">{`/${simReply.command}`}</code>
-              )}
-            </div>
-            <div className="settings-mcp-tools">{simReply.text}</div>
-          </div>
-        )}
-
-        {tg?.recentDeliveries?.length ? (
-          <div
-            className="settings-mcp-server-list"
-            data-testid="telegram-deliveries"
-          >
-            {tg.recentDeliveries.slice(0, 4).map((d) => (
-              <div key={d.id} className="settings-mcp-server-row">
-                <div className="settings-mcp-server-meta">
-                  <strong>{d.title}</strong>
-                  <code className="mono">{String(d.chatId)}</code>
-                  <span className="pill">{d.status}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {tgError && <p role="alert">{tgError}</p>}
-      </div>
-
-      <div className="settings-modal-card" data-testid="webhook-card">
-        <div className="settings-modal-row">
-          <strong>{t("Webhook delivery")}</strong>
-          <span className="pill">
-            {wh?.enabled ? t("Enabled") : t("Disabled")}
-          </span>
-        </div>
-
-        <form
-          className="settings-mcp-form"
-          aria-label={t("Webhook delivery")}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submitWebhook(false);
-          }}
-        >
-          <label className="settings-checkbox-label">
-            <input
-              type="checkbox"
-              checked={whEnabled}
-              disabled={whBusy}
-              onChange={(e) => setWhEnabled(e.target.checked)}
-            />
-            {t("Enable webhook")}
-          </label>
-          <div className="settings-inline-form">
-            <input
-              type="url"
-              aria-label={t("Webhook URL")}
-              placeholder="https://hooks.example.com/fased"
-              value={whEndpoint}
-              disabled={whBusy}
-              onChange={(e) => setWhEndpoint(e.target.value)}
-            />
-            <input
-              type="password"
-              autoComplete="off"
-              aria-label={t("Signing secret")}
-              placeholder={t("Signing secret")}
-              value={whSecret}
-              disabled={whBusy}
-              onChange={(e) => setWhSecret(e.target.value)}
-            />
-          </div>
-          <div className="settings-mcp-form-actions">
-            <button type="submit" className="primary" disabled={whBusy}>
-              {t("Save")}
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              disabled={whBusy || !wh?.endpoint}
-              onClick={() => void handleWebhookTest()}
-            >
-              {t("Test webhook")}
-            </button>
-            {wh?.hasSecret && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={whBusy}
-                onClick={() => void submitWebhook(true)}
-              >
-                {t("Clear secret")}
-              </button>
-            )}
-            {wh?.lastStatus && (
-              <span className="pill mono">{wh.lastStatus}</span>
-            )}
-          </div>
-        </form>
-
-        {whError && <p role="alert">{whError}</p>}
-      </div>
-
-      <div className="settings-modal-card" data-testid="inbound-webhook-card">
-        <div className="settings-modal-row">
-          <strong>{t("Inbound Webhook (TradingView)")}</strong>
-          <span className="pill">
-            {inWh?.enabled ? t("Enabled") : t("Disabled")}
-          </span>
-        </div>
-
-        <form
-          className="settings-mcp-form"
-          aria-label={t("Inbound Webhook (TradingView)")}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submitInboundWebhook();
-          }}
-        >
-          <label className="settings-checkbox-label">
-            <input
-              type="checkbox"
-              data-testid="inbound-webhook-enable-toggle"
-              checked={inWhEnabled}
-              disabled={inWhBusy}
-              onChange={(e) => setInWhEnabled(e.target.checked)}
-            />
-            {t("Enable inbound webhook")}
-          </label>
-          <div className="settings-inline-form">
-            <select
-              aria-label={t("Default venue")}
-              value={inWhVenue}
-              disabled={inWhBusy}
-              onChange={(e) => setInWhVenue(e.target.value)}
-            >
-              <option value="hyperliquid">Hyperliquid</option>
-              <option value="solana">Solana</option>
-              <option value="binance">Binance</option>
-              <option value="bybit">Bybit</option>
-            </select>
-            <input
-              type="text"
-              aria-label={t("Allowed symbols")}
-              placeholder="BTC, ETH, SOL"
-              value={inWhSymbols}
-              disabled={inWhBusy}
-              onChange={(e) => setInWhSymbols(e.target.value)}
-            />
-          </div>
-          <div className="settings-mcp-form-actions">
-            <button
-              type="submit"
-              className="primary"
-              data-testid="inbound-webhook-save-btn"
-              disabled={inWhBusy}
-            >
-              {t("Save")}
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              data-testid="inbound-webhook-rotate-btn"
-              disabled={inWhBusy}
-              onClick={() => void handleRotateInboundSecret()}
-            >
-              {t("Rotate secret")}
-            </button>
-            {inWh?.secretMasked && (
-              <span className="pill mono">{inWh.secretMasked}</span>
-            )}
-            {inWh && inWh.receivedCount > 0 && (
-              <span className="pill mono">{`${inWh.receivedCount} ${t("Received")}`}</span>
-            )}
-          </div>
-        </form>
-
-        <div className="settings-mcp-tools">
-          <div className="settings-modal-row">
-            <code className="mono">{`${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/tradingview`}</code>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() =>
-                copyInboundText(
-                  "url",
-                  `${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/tradingview`,
-                )
-              }
-            >
-              {inWhCopied === "url" ? t("Copied") : t("Copy")}
-            </button>
-          </div>
-          {inWhSecretOnce && (
-            <div
-              className="settings-modal-row"
-              data-testid="inbound-webhook-secret-once"
-            >
-              <code className="mono">{inWhSecretOnce}</code>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => copyInboundText("secret", inWhSecretOnce)}
-              >
-                {inWhCopied === "secret" ? t("Copied") : t("Copy")}
-              </button>
+              <div className="settings-mcp-tools">{simReply.text}</div>
             </div>
           )}
-          <code className="mono">
-            {`{"ticker":"{{ticker}}","action":"{{strategy.order.action}}","price":{{close}},"notionalUsd":250,"alertId":"{{timenow}}","secret":"<token>"}`}
-          </code>
-        </div>
 
-        {inWhError && <p role="alert">{inWhError}</p>}
-      </div>
+          {tg?.recentDeliveries?.length ? (
+            <div
+              className="settings-mcp-server-list"
+              data-testid="telegram-deliveries"
+            >
+              {tg.recentDeliveries.slice(0, 4).map((d) => (
+                <div key={d.id} className="settings-mcp-server-row">
+                  <div className="settings-mcp-server-meta">
+                    <strong>{d.title}</strong>
+                    <code className="mono">{String(d.chatId)}</code>
+                    <span className="pill">{d.status}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
 
-      <div className="settings-modal-card" data-testid="browser-push-card">
-        <div className="settings-modal-row">
-          <strong>{t("Browser notifications")}</strong>
-          <span className="pill">
-            {osPerm === "granted"
-              ? t("Granted")
-              : osPerm === "denied"
-                ? t("Denied")
-                : osPerm === "unsupported"
-                  ? t("Unsupported")
-                  : t("Disabled")}
-          </span>
+          {tgError && <p role="alert">{tgError}</p>}
         </div>
-        <div className="settings-mcp-form-actions">
-          <label className="settings-checkbox-label">
-            <input
-              type="checkbox"
-              checked={osNotifyEnabled}
-              disabled={!isOSNotificationSupported()}
-              onChange={(e) =>
-                void handleToggleOSNotifications(e.target.checked)
-              }
-            />
-            {t("Browser notifications")}
-          </label>
-          <label className="settings-checkbox-label">
-            <input
-              type="checkbox"
-              checked={notificationPrefs.osPushOnlyWhenHidden}
-              onChange={(e) =>
-                void updateNotificationPrefs({
-                  ...notificationPrefs,
-                  osPushOnlyWhenHidden: e.target.checked,
-                })
-              }
-            />
-            {t("Only when unfocused")}
-          </label>
-          <button
-            type="button"
-            className="secondary"
-            disabled={!isOSNotificationSupported() || osPerm !== "granted"}
-            onClick={handleTestOSNotification}
+      )}
+
+      {showWebhooks && (
+        <div className={section === "webhooks" ? "hub-two-col" : undefined}>
+          <div className="settings-modal-card" data-testid="webhook-card">
+            <div className="settings-modal-row">
+              <strong>{t("Webhook delivery")}</strong>
+              <span className="pill">
+                {wh?.enabled ? t("Enabled") : t("Disabled")}
+              </span>
+            </div>
+
+            <form
+              className="settings-mcp-form"
+              aria-label={t("Webhook delivery")}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitWebhook(false);
+              }}
+            >
+              <label className="settings-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={whEnabled}
+                  disabled={whBusy}
+                  onChange={(e) => setWhEnabled(e.target.checked)}
+                />
+                {t("Enable webhook")}
+              </label>
+              <div className="settings-inline-form">
+                <input
+                  type="url"
+                  aria-label={t("Webhook URL")}
+                  placeholder="https://hooks.example.com/fased"
+                  value={whEndpoint}
+                  disabled={whBusy}
+                  onChange={(e) => setWhEndpoint(e.target.value)}
+                />
+                <input
+                  type="password"
+                  autoComplete="off"
+                  aria-label={t("Signing secret")}
+                  placeholder={t("Signing secret")}
+                  value={whSecret}
+                  disabled={whBusy}
+                  onChange={(e) => setWhSecret(e.target.value)}
+                />
+              </div>
+              <div className="settings-mcp-form-actions">
+                <button type="submit" className="primary" disabled={whBusy}>
+                  {t("Save")}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={whBusy || !wh?.endpoint}
+                  onClick={() => void handleWebhookTest()}
+                >
+                  {t("Test webhook")}
+                </button>
+                {wh?.hasSecret && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={whBusy}
+                    onClick={() => void submitWebhook(true)}
+                  >
+                    {t("Clear secret")}
+                  </button>
+                )}
+                {wh?.lastStatus && (
+                  <span className="pill mono">{wh.lastStatus}</span>
+                )}
+              </div>
+            </form>
+
+            {whError && <p role="alert">{whError}</p>}
+          </div>
+
+          <div
+            className="settings-modal-card"
+            data-testid="inbound-webhook-card"
           >
-            {t("Test notification")}
-          </button>
-          {osNote && <span className="pill">{osNote}</span>}
+            <div className="settings-modal-row">
+              <strong>{t("Inbound Webhook (TradingView)")}</strong>
+              <span className="pill">
+                {inWh?.enabled ? t("Enabled") : t("Disabled")}
+              </span>
+            </div>
+
+            <form
+              className="settings-mcp-form"
+              aria-label={t("Inbound Webhook (TradingView)")}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitInboundWebhook();
+              }}
+            >
+              <label className="settings-checkbox-label">
+                <input
+                  type="checkbox"
+                  data-testid="inbound-webhook-enable-toggle"
+                  checked={inWhEnabled}
+                  disabled={inWhBusy}
+                  onChange={(e) => setInWhEnabled(e.target.checked)}
+                />
+                {t("Enable inbound webhook")}
+              </label>
+              <div className="settings-inline-form">
+                <select
+                  aria-label={t("Default venue")}
+                  value={inWhVenue}
+                  disabled={inWhBusy}
+                  onChange={(e) => setInWhVenue(e.target.value)}
+                >
+                  <option value="hyperliquid">Hyperliquid</option>
+                  <option value="solana">Solana</option>
+                  <option value="binance">Binance</option>
+                  <option value="bybit">Bybit</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label={t("Allowed symbols")}
+                  placeholder="BTC, ETH, SOL"
+                  value={inWhSymbols}
+                  disabled={inWhBusy}
+                  onChange={(e) => setInWhSymbols(e.target.value)}
+                />
+              </div>
+              <div className="settings-mcp-form-actions">
+                <button
+                  type="submit"
+                  className="primary"
+                  data-testid="inbound-webhook-save-btn"
+                  disabled={inWhBusy}
+                >
+                  {t("Save")}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  data-testid="inbound-webhook-rotate-btn"
+                  disabled={inWhBusy}
+                  onClick={() => void handleRotateInboundSecret()}
+                >
+                  {t("Rotate secret")}
+                </button>
+                {inWh?.secretMasked && (
+                  <span className="pill mono">{inWh.secretMasked}</span>
+                )}
+                {inWh && inWh.receivedCount > 0 && (
+                  <span className="pill mono">{`${inWh.receivedCount} ${t("Received")}`}</span>
+                )}
+              </div>
+            </form>
+
+            <div className="settings-mcp-tools">
+              <div className="settings-modal-row">
+                <code className="mono">{`${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/tradingview`}</code>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() =>
+                    copyInboundText(
+                      "url",
+                      `${typeof window !== "undefined" ? window.location.origin : ""}/api/v1/webhooks/tradingview`,
+                    )
+                  }
+                >
+                  {inWhCopied === "url" ? t("Copied") : t("Copy")}
+                </button>
+              </div>
+              {inWhSecretOnce && (
+                <div
+                  className="settings-modal-row"
+                  data-testid="inbound-webhook-secret-once"
+                >
+                  <code className="mono">{inWhSecretOnce}</code>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => copyInboundText("secret", inWhSecretOnce)}
+                  >
+                    {inWhCopied === "secret" ? t("Copied") : t("Copy")}
+                  </button>
+                </div>
+              )}
+              <code className="mono">
+                {`{"ticker":"{{ticker}}","action":"{{strategy.order.action}}","price":{{close}},"notionalUsd":250,"alertId":"{{timenow}}","secret":"<token>"}`}
+              </code>
+            </div>
+
+            {inWhError && <p role="alert">{inWhError}</p>}
+          </div>
         </div>
-      </div>
+      )}
+
+      {showRules && (
+        <div className="settings-modal-card" data-testid="browser-push-card">
+          <div className="settings-modal-row">
+            <strong>{t("Browser notifications")}</strong>
+            <span className="pill">
+              {osPerm === "granted"
+                ? t("Granted")
+                : osPerm === "denied"
+                  ? t("Denied")
+                  : osPerm === "unsupported"
+                    ? t("Unsupported")
+                    : t("Disabled")}
+            </span>
+          </div>
+          <div className="settings-mcp-form-actions">
+            <label className="settings-checkbox-label">
+              <input
+                type="checkbox"
+                checked={osNotifyEnabled}
+                disabled={!isOSNotificationSupported()}
+                onChange={(e) =>
+                  void handleToggleOSNotifications(e.target.checked)
+                }
+              />
+              {t("Browser notifications")}
+            </label>
+            <label className="settings-checkbox-label">
+              <input
+                type="checkbox"
+                checked={notificationPrefs.osPushOnlyWhenHidden}
+                onChange={(e) =>
+                  void updateNotificationPrefs({
+                    ...notificationPrefs,
+                    osPushOnlyWhenHidden: e.target.checked,
+                  })
+                }
+              />
+              {t("Only when unfocused")}
+            </label>
+            <button
+              type="button"
+              className="secondary"
+              disabled={!isOSNotificationSupported() || osPerm !== "granted"}
+              onClick={handleTestOSNotification}
+            >
+              {t("Test notification")}
+            </button>
+            {osNote && <span className="pill">{osNote}</span>}
+          </div>
+        </div>
+      )}
     </>
   );
 }

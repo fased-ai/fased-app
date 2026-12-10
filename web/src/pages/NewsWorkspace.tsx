@@ -397,7 +397,7 @@ export function NewsWorkspace() {
           <button
             type="button"
             className="primary"
-            onClick={() => openSettingsModal("instance")}
+            onClick={() => openSettingsModal("security")}
           >
             {t("Connect")}
           </button>
@@ -420,7 +420,7 @@ export function NewsWorkspace() {
           <button
             type="button"
             className="wt-btn-rose-sm"
-            onClick={() => openSettingsModal("data", "macro")}
+            onClick={() => navigate("data/macro")}
           >
             <Database size={14} aria-hidden="true" />
             <span>{t("Enable feeds in Settings")}</span>
@@ -490,7 +490,7 @@ export function NewsWorkspace() {
             data-testid="news-data-apis-btn"
             title={t("Data & APIs")}
             aria-label={t("Data & APIs")}
-            onClick={() => openSettingsModal("data", "macro")}
+            onClick={() => navigate("data/macro")}
           >
             <Database size={14} aria-hidden="true" />
           </button>
@@ -703,7 +703,7 @@ export function NewsWorkspace() {
                     <button
                       type="button"
                       className="wt-btn-soft"
-                      onClick={() => openSettingsModal("data")}
+                      onClick={() => navigate("data/macro")}
                     >
                       {t("Manage sources")}
                     </button>
@@ -752,7 +752,7 @@ export function NewsWorkspace() {
                         ? `${t("Feeds")} · ${activeFeedCount} ${t("Active")}`
                         : `${t("Feeds")} · ${t("No feeds")}`,
                   alertText: activeFeedCount === 0 ? t("No feeds") : undefined,
-                  onClick: () => openSettingsModal("data", "macro"),
+                  onClick: () => navigate("data/macro"),
                 },
               ]}
             />

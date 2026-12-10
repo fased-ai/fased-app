@@ -3,6 +3,7 @@ import {
   Bell,
   CandlestickChart,
   Clock3,
+  Database,
   LayoutDashboard,
   LockKeyhole,
   LogOut,
@@ -40,6 +41,7 @@ function isRouteActive(route: string, path: string): boolean {
   if (route === path) return true;
   if (path === "mine" && route.startsWith("mine/")) return true;
   if (path === "trade" && route.startsWith("trade/")) return true;
+  if (path === "chat" && route.startsWith("chat/")) return true;
   return false;
 }
 
@@ -228,6 +230,10 @@ export function ShellNavigation(_props: { online?: boolean }) {
                 <Wallet size={17} aria-hidden="true" />
                 <span>{t("Wallets")}</span>
               </a>
+              <a href="#data/ai" onClick={closeMobileMenu}>
+                <Database size={17} aria-hidden="true" />
+                <span>{t("Data & APIs")}</span>
+              </a>
               <button
                 type="button"
                 onClick={() => {
@@ -332,7 +338,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
                 ? t("Session auto-lock: Never")
                 : `${t("Session Auto-Lock")}: ${formatAutoLockCountdown(autoLockRemainingSec ?? autoLockMinutes * 60)}`
             }
-            onClick={() => openSettingsModal("general")}
+            onClick={() => openSettingsModal("security")}
           >
             <LockKeyhole size={12} aria-hidden="true" />
             {autoLockRemainingSec !== null && (

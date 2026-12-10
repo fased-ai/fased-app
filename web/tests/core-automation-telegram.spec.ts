@@ -146,22 +146,25 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     "Active",
   );
 
-  // 2. Settings -> Notifications: save Telegram token (masked), test ping, command simulator, clear token.
-  const openNotificationsTab = async () => {
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: /Settings \// });
-    await expect(dialog).toBeVisible();
-    await dialog
-      .locator(".settings-modal-tabs")
-      .getByRole("button", { name: "Notifications", exact: true })
-      .click();
-    return dialog;
+  // 2. Full-screen Notifications page (#notifications): Rules, Telegram bot + command simulator, and Inbound/Outbound Webhooks.
+  const openNotificationsPage = async (
+    sub: "inbox" | "rules" | "telegram" | "webhooks" = "rules",
+  ) => {
+    await page.goto(`${url}/#notifications/${sub}`);
+    const pageRoot = page.getByTestId("notifications-workspace");
+    await expect(pageRoot).toBeVisible();
+    return pageRoot;
   };
 
-  let dialog = await openNotificationsTab();
-  await expect(dialog.getByTestId("notifications-global-card")).toBeVisible();
-  await expect(dialog.getByTestId("notifications-engines-card")).toBeVisible();
-  const tgCard = dialog.getByTestId("telegram-card");
+  let notifPage = await openNotificationsPage("rules");
+  await expect(
+    notifPage.getByTestId("notifications-global-card"),
+  ).toBeVisible();
+  await expect(
+    notifPage.getByTestId("notifications-engines-card"),
+  ).toBeVisible();
+  await notifPage.getByTestId("notifications-tab-telegram").click();
+  const tgCard = notifPage.getByTestId("telegram-card");
   await expect(tgCard).toBeVisible();
 
   const tgSecret = "123456789:TelegramSecretTokenValue_9988776655";
@@ -236,7 +239,8 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     .click();
   await expect(tgCard).toContainText("Not set");
 
-  const inWhCard = dialog.getByTestId("inbound-webhook-card");
+  await notifPage.getByTestId("notifications-tab-webhooks").click();
+  const inWhCard = notifPage.getByTestId("inbound-webhook-card");
   await expect(inWhCard).toBeVisible();
   await inWhCard.getByTestId("inbound-webhook-rotate-btn").click();
   await expect(
@@ -245,9 +249,6 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
   await inWhCard.getByTestId("inbound-webhook-enable-toggle").check();
   await inWhCard.getByTestId("inbound-webhook-save-btn").click();
   await expect(inWhCard).toContainText("Enabled");
-
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
 
   // 3. Overview live Automation & Alerts card.
   await page.goto(`${url}/#overview`);
@@ -291,24 +292,26 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
       `[${theme}] Triggers overflow on mobile=${isMobile}`,
     ).toBeLessThanOrEqual(1);
 
-    dialog = await openNotificationsTab();
-    await expect(dialog.getByTestId("telegram-card")).toBeVisible();
-    await expect(dialog.getByTestId("webhook-card")).toBeVisible();
-    const dlgReport = await auditPageAccessibility(page, {
+    notifPage = await openNotificationsPage("telegram");
+    await expect(notifPage.getByTestId("telegram-card")).toBeVisible();
+    await notifPage.getByTestId("notifications-tab-webhooks").click();
+    await expect(notifPage.getByTestId("webhook-card")).toBeVisible();
+    const ntfReport = await auditPageAccessibility(page, {
       checkContrast: true,
     });
     expect(
-      dlgReport.violations,
-      `[${theme}] Notifications settings a11y violations:\n${JSON.stringify(dlgReport.violations, null, 2)}`,
+      ntfReport.violations,
+      `[${theme}] Notifications page a11y violations:\n${JSON.stringify(ntfReport.violations, null, 2)}`,
     ).toEqual([]);
-    const dlgOverflow = await dialog.evaluate(
-      (el) => el.scrollWidth - el.clientWidth,
+    const ntfOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
     );
     expect(
-      dlgOverflow,
-      `[${theme}] Notifications dialog overflow on mobile=${isMobile}`,
+      ntfOverflow,
+      `[${theme}] Notifications page overflow on mobile=${isMobile}`,
     ).toBeLessThanOrEqual(1);
-    await page.keyboard.press("Escape");
   }
 
   expect(external).toEqual([]);

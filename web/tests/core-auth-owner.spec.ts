@@ -513,7 +513,7 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
   } else {
     await page.locator('footer [data-status-id="core"]').click();
   }
-  const instance = page.getByRole("dialog", { name: /Settings \/ Connection/ });
+  const instance = page.getByRole("dialog", { name: /Settings \/ Security/ });
   await expect(instance.getByText("Local", { exact: true })).toBeVisible();
   await expect(
     instance.getByRole("button", { name: /Remote Always-on/ }),
@@ -565,7 +565,7 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     await page.locator('footer [data-status-id="core"]').click();
   }
   const connDialog = page.getByRole("dialog", {
-    name: /Settings \/ Connection/,
+    name: /Settings \/ Security/,
   });
   await expect(connDialog.getByText("Local", { exact: true })).toBeVisible();
   await expect(

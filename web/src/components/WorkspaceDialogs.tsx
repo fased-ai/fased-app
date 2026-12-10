@@ -26,8 +26,8 @@ export function WorkspaceDialogs() {
     state,
     core,
     agents,
+    route,
     settingsModalTab,
-    openSettingsModal,
     closeSettingsModal,
     shortcutsOpen,
     commandPaletteOpen,
@@ -88,7 +88,7 @@ export function WorkspaceDialogs() {
         setResumeAgent(false);
         if (resumeAgentsTab) {
           setResumeAgentsTab(false);
-          openSettingsModal("agents");
+          navigate("chat/agents");
         }
         setProfileOpen(true);
         void refreshConnections();
@@ -98,7 +98,7 @@ export function WorkspaceDialogs() {
     providersOpen,
     resumeAgent,
     resumeAgentsTab,
-    openSettingsModal,
+    navigate,
     refreshConnections,
     setProfileOpen,
   ]);
@@ -241,7 +241,7 @@ export function WorkspaceDialogs() {
                     disabled={agents.busy}
                     onClick={() => {
                       setResumeAgent(true);
-                      setResumeAgentsTab(settingsModalTab === "agents");
+                      setResumeAgentsTab(route === "chat/agents");
                       setProfileOpen(false);
                       setProvidersOpen(true);
                     }}

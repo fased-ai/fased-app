@@ -59,6 +59,16 @@ const ChatWorkspace = lazy(() =>
     default: m.ChatWorkspace,
   })),
 );
+const DataApisWorkspace = lazy(() =>
+  import("./pages/DataApisWorkspace").then((m) => ({
+    default: m.DataApisWorkspace,
+  })),
+);
+const NotificationsWorkspace = lazy(() =>
+  import("./pages/NotificationsWorkspace").then((m) => ({
+    default: m.NotificationsWorkspace,
+  })),
+);
 
 function WorkspaceToast() {
   const { t } = useUI();
@@ -344,6 +354,8 @@ function WorkspaceShell() {
       chat: t("Chat"),
       agents: t("Chat"),
       wallets: t("Wallets"),
+      data: t("Data & APIs"),
+      notifications: t("Notifications"),
     };
     const label = labels[section] || "";
     document.title = label ? `Fased · ${label}` : "Fased";
@@ -441,6 +453,24 @@ function WorkspaceShell() {
                   <Wallets />
                 </Suspense>
               </LocalizedErrorBoundary>
+            ) : section === "data" ? (
+              <LocalizedErrorBoundary key="err-data">
+                <Suspense
+                  key="data"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <DataApisWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
+            ) : section === "notifications" ? (
+              <LocalizedErrorBoundary key="err-notifications">
+                <Suspense
+                  key="notifications"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <NotificationsWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
             ) : (
               <LocalizedErrorBoundary key="err-fallback-overview">
                 <Suspense
@@ -485,7 +515,7 @@ function WorkspaceShell() {
                             : core.mode !== "ready"
                               ? t("Preview")
                               : undefined,
-                        onClick: () => openSettingsModal("instance"),
+                        onClick: () => openSettingsModal("security"),
                       },
                     ] satisfies StatusDotItem[]
                   }

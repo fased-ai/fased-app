@@ -55,14 +55,7 @@ export type AppUpdateSummary = {
   latestVersion: string;
 };
 export type SettingsTab =
-  | "general"
-  | "providers"
-  | "agents"
-  | "data"
-  | "notifications"
-  | "instance"
-  | "updates"
-  | "diagnostics";
+  "general" | "shortcuts" | "security" | "updates" | "diagnostics";
 
 export function settingsTabFromHash(rawHash: string): SettingsTab | null {
   const clean = rawHash.replace(/^#/, "").split("?")[0] ?? "";
@@ -70,23 +63,12 @@ export function settingsTabFromHash(rawHash: string): SettingsTab | null {
     case "settings":
     case "settings/general":
       return "general";
-    case "settings/providers":
-    case "providers":
-      return "providers";
-    case "settings/agents":
-    case "agents/settings":
-    case "agents":
-      return "agents";
-    case "settings/data":
-      return "data";
-    case "settings/cloud":
-    case "settings/api":
-      return "agents";
-    case "settings/notifications":
-      return "notifications";
+    case "settings/shortcuts":
+      return "shortcuts";
+    case "settings/security":
     case "settings/instance":
     case "settings/connection":
-      return "instance";
+      return "security";
     case "settings/updates":
       return "updates";
     case "settings/diagnostics":
@@ -136,6 +118,17 @@ function getRoute() {
   if (!raw || settingsTabFromHash(raw) !== null) return "overview";
   const aliases: Record<string, string> = {
     dashboard: "overview",
+    providers: "data/ai",
+    "settings/providers": "data/ai",
+    data: "data/ai",
+    "settings/data": "data/exchanges",
+    notifications: "notifications/inbox",
+    "settings/notifications": "notifications/rules",
+    agents: "chat/agents",
+    "agents/settings": "chat/agents",
+    "settings/agents": "chat/agents",
+    "settings/cloud": "chat/agents",
+    "settings/api": "chat/agents",
     "agents/chat": "chat",
     "agents/review": "chat",
     intel: "news",
@@ -182,7 +175,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(indicators|strategies|journal|intel))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(indicators|strategies|journal|intel))?|tasks|news|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route
@@ -805,17 +798,9 @@ function useWorkspaceState() {
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(
     () => settingsTabFromHash(window.location.hash),
   );
-  const [settingsDataSubTab, setSettingsDataSubTab] =
-    useState<string>("exchanges");
-  const openSettingsModal = useCallback(
-    (tab: SettingsTab = "general", subTab?: string) => {
-      if (tab === "data" && subTab) {
-        setSettingsDataSubTab(subTab);
-      }
-      setSettingsModalTab(tab);
-    },
-    [],
-  );
+  const openSettingsModal = useCallback((tab: SettingsTab = "general") => {
+    setSettingsModalTab(tab);
+  }, []);
   const closeSettingsModal = useCallback(() => {
     setSettingsModalTab(null);
     if (settingsTabFromHash(window.location.hash) !== null) {
@@ -826,7 +811,7 @@ function useWorkspaceState() {
       );
     }
   }, []);
-  const providersOpen = settingsModalTab === "providers";
+  const providersOpen = route === "data/ai";
   const [providersPreset, setProvidersPreset] =
     useState<ProvidersPreset | null>(null);
   const navigate = useCallback((path: string) => {
@@ -841,19 +826,19 @@ function useWorkspaceState() {
   const setProvidersOpen = useCallback(
     (open: boolean) => {
       if (open) {
-        openSettingsModal("providers");
-      } else {
-        closeSettingsModal();
+        navigate("data/ai");
+      } else if (routeRef.current.startsWith("data/")) {
+        navigate("overview");
       }
     },
-    [openSettingsModal, closeSettingsModal],
+    [navigate],
   );
   const openProvidersWith = useCallback(
     (preset?: ProvidersPreset) => {
       setProvidersPreset(preset ?? null);
-      openSettingsModal("providers");
+      navigate("data/ai");
     },
-    [openSettingsModal],
+    [navigate],
   );
   const clearProvidersPreset = useCallback(() => {
     setProvidersPreset(null);
@@ -1050,7 +1035,6 @@ function useWorkspaceState() {
       dispatch,
       route,
       settingsModalTab,
-      settingsDataSubTab,
       openSettingsModal,
       closeSettingsModal,
       providersOpen,
@@ -1106,7 +1090,6 @@ function useWorkspaceState() {
       dispatch,
       route,
       settingsModalTab,
-      settingsDataSubTab,
       openSettingsModal,
       closeSettingsModal,
       providersOpen,

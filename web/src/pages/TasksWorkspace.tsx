@@ -112,6 +112,7 @@ export function TasksWorkspace() {
   const {
     core,
     streamClient,
+    navigate,
     openSettingsModal,
     setNoticesOpen,
     agents,
@@ -933,7 +934,7 @@ export function TasksWorkspace() {
           <button
             type="button"
             className="primary"
-            onClick={() => openSettingsModal("instance")}
+            onClick={() => openSettingsModal("security")}
           >
             {t("Connect")}
           </button>
@@ -1017,7 +1018,7 @@ export function TasksWorkspace() {
             className="f-icon-btn"
             aria-label={t("Notification settings")}
             title={t("Notification settings")}
-            onClick={() => openSettingsModal("notifications")}
+            onClick={() => navigate("notifications/rules")}
           >
             <Settings size={14} aria-hidden="true" />
           </button>
@@ -1278,7 +1279,7 @@ export function TasksWorkspace() {
                     : autoPaused
                       ? t("Paused")
                       : undefined,
-                  onClick: () => openSettingsModal("notifications"),
+                  onClick: () => navigate("notifications/rules"),
                 },
               ]}
             />

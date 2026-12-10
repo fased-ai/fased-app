@@ -92,13 +92,15 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
   await page.getByRole("tab", { name: /News Wire/ }).click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
   await page.getByTestId("news-data-apis-btn").click();
-  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
-  await expect(settingsDialog).toBeVisible();
-  await expect(
-    settingsDialog.getByTestId("data-hub-tab-macro"),
-  ).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press("Escape");
-  await expect(settingsDialog).toHaveCount(0);
+  await expect(page).toHaveURL(/#data\/macro$/);
+  const dataHub = page.getByTestId("data-apis-hub");
+  await expect(dataHub).toBeVisible();
+  await expect(dataHub.getByTestId("data-hub-tab-macro")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.goto(`${url}/#news`);
+  await expect(page.getByTestId("intel-events-list")).toBeVisible();
 
   // 4. Verify live "Create Task" handoff from News reader into #tasks Universal Task composer.
   await page

@@ -3312,7 +3312,7 @@ export function TradeWorkspace() {
           <button
             type="button"
             className="primary"
-            onClick={() => openSettingsModal("instance")}
+            onClick={() => openSettingsModal("security")}
           >
             {t("Connect")}
           </button>
@@ -3336,7 +3336,7 @@ export function TradeWorkspace() {
           customFeeds={customFeeds}
           solanaBalance={solanaBalance}
           activeSolanaAudit={activeSolanaAudit}
-          onOpenDataApis={() => openSettingsModal("data", "exchanges")}
+          onOpenDataApis={() => navigate("data/exchanges")}
           showReferenceFeeds={Boolean(config.showReferenceFeeds)}
           onToggleReferenceFeeds={(show) =>
             setConfig((prev) => ({ ...prev, showReferenceFeeds: show }))
@@ -3690,7 +3690,7 @@ export function TradeWorkspace() {
             onApplyTemplate={(tplId) =>
               setWsStore((prev) => applyTemplateAsWorkspace(prev, tplId))
             }
-            onOpenDataApis={() => openSettingsModal("data", "exchanges")}
+            onOpenDataApis={() => navigate("data/exchanges")}
             onRefreshTasks={() => void refreshTradingTasks()}
             onOpenTasksWorkspace={() => navigate("tasks")}
             onOpenStrategies={() => navigate("trade/strategies")}
@@ -3942,7 +3942,7 @@ export function TradeWorkspace() {
               <button
                 type="button"
                 className="wt-tbar-btn f-mono"
-                onClick={() => openSettingsModal("data")}
+                onClick={() => navigate("data/exchanges")}
               >
                 {t("Feeds")} <b>{enabledExchanges.length}</b>
               </button>

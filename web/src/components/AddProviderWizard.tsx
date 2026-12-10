@@ -42,7 +42,7 @@ export function AddProviderWizard({
 }) {
   const { t } = useUI();
   const { view: root, setView, core } = useAIConnection();
-  const { openSettingsModal } = useWorkspace();
+  const { navigate } = useWorkspace();
 
   const [step, setStep] = useState<WizardStep>(initialStep);
   const [showMore, setShowMore] = useState(false);
@@ -189,7 +189,7 @@ export function AddProviderWizard({
     });
     if (res) {
       onClose();
-      openSettingsModal("providers");
+      navigate("data/ai");
     }
   }
 
@@ -251,7 +251,7 @@ export function AddProviderWizard({
     });
     if (res) {
       onClose();
-      openSettingsModal("providers");
+      navigate("data/ai");
     }
   }
 

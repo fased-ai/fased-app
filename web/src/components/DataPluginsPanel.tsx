@@ -50,17 +50,23 @@ function normalizeSubTab(raw?: string): DataHubSubTab {
 
 export function DataPluginsPanel({
   initialSubTab = "exchanges",
+  controlledSubTab,
+  hideSubTabs = false,
   onOpenWalletsUsage,
 }: {
   initialSubTab?: string;
+  controlledSubTab?: DataHubSubTab;
+  hideSubTabs?: boolean;
   onOpenWalletsUsage?: () => void;
 }) {
   const { t } = useUI();
   const core = useCore();
 
-  const [subTab, setSubTab] = useState<DataHubSubTab>(() =>
-    normalizeSubTab(initialSubTab),
+  const [internalSubTab, setInternalSubTab] = useState<DataHubSubTab>(() =>
+    normalizeSubTab(controlledSubTab ?? initialSubTab),
   );
+  const subTab: DataHubSubTab = controlledSubTab ?? internalSubTab;
+  const setSubTab = setInternalSubTab;
   const [plugins, setPlugins] = useState<DataPluginView[]>([]);
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
   const [summary, setSummary] = useState<DataPluginsSummary>({
@@ -91,10 +97,14 @@ export function DataPluginsPanel({
   });
 
   useEffect(() => {
-    setSubTab(normalizeSubTab(initialSubTab));
+    if (controlledSubTab) {
+      setInternalSubTab(controlledSubTab);
+    } else {
+      setInternalSubTab(normalizeSubTab(initialSubTab));
+    }
     setSelectedId("");
     setAddingCustom(false);
-  }, [initialSubTab]);
+  }, [controlledSubTab, initialSubTab]);
 
   const load = useCallback(async () => {
     if (core.mode !== "ready") return;
@@ -316,30 +326,42 @@ export function DataPluginsPanel({
   }
 
   return (
-    <div className="data-plugins-panel" data-testid="data-apis-hub">
+    <div
+      className="data-plugins-panel"
+      data-testid={hideSubTabs ? undefined : "data-apis-hub"}
+    >
       <div className="settings-modal-row">
-        <div className="appearance-segmented" role="tablist">
-          {SUB_TABS.map((item) => {
-            const count = tabCounts[item.id];
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                data-testid={`data-hub-tab-${item.id}`}
-                aria-selected={subTab === item.id}
-                className={subTab === item.id ? "active" : undefined}
-                onClick={() => {
-                  setSubTab(item.id);
-                  setSelectedId("");
-                  setAddingCustom(false);
-                }}
-              >
-                {t(item.label)} {count > 0 ? `(${count})` : ""}
-              </button>
-            );
-          })}
-        </div>
+        {!hideSubTabs ? (
+          <div className="appearance-segmented" role="tablist">
+            {SUB_TABS.map((item) => {
+              const count = tabCounts[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  data-testid={`data-hub-tab-${item.id}`}
+                  aria-selected={subTab === item.id}
+                  className={subTab === item.id ? "active" : undefined}
+                  onClick={() => {
+                    setSubTab(item.id);
+                    setSelectedId("");
+                    setAddingCustom(false);
+                  }}
+                >
+                  {t(item.label)} {count > 0 ? `(${count})` : ""}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <strong>
+            {t(
+              SUB_TABS.find((item) => item.id === subTab)?.label ??
+                "Data & APIs",
+            )}
+          </strong>
+        )}
         <div className="agent-actions">
           <button
             type="button"

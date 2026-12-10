@@ -11,45 +11,29 @@ import type {
   ModelManifestStatus,
 } from "../agents/agents-v2-types";
 import {
+  ArrowUpRight,
   Bell,
   Bot,
   Check,
   Copy,
   Database,
+  KeyRound,
   Monitor,
   Plug,
   RefreshCw,
-  Server,
+  ShieldCheck,
   SlidersHorizontal,
 } from "../icons";
 import { AppearanceSettings, useUI } from "../ui-preferences";
 import { resolveMcpDisplayOrigin } from "../desktop-runtime";
-import {
-  useWorkspace,
-  useWorkspaceDrafts,
-  type SettingsTab,
-} from "../workspace";
+import { useWorkspace, type SettingsTab } from "../workspace";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
+import { KeyboardShortcutsContent } from "./KeyboardShortcutsModal";
 import { Dialog } from "./shared";
 
-const AIConnectionSettings = lazy(() =>
-  import("../pages/AIConnection").then((m) => ({
-    default: m.AIConnectionSettings,
-  })),
-);
-const AgentProfileSettings = lazy(() =>
-  import("../pages/AgentProfileSettings").then((m) => ({
-    default: m.AgentProfileSettings,
-  })),
-);
 const ApplicationUpdatesPanel = lazy(() =>
   import("./ApplicationUpdatesPanel").then((m) => ({
     default: m.ApplicationUpdatesPanel,
-  })),
-);
-const LocalMcpAccessSection = lazy(() =>
-  import("./LocalMcpAccessSection").then((m) => ({
-    default: m.LocalMcpAccessSection,
   })),
 );
 const ConnectAgentModal = lazy(() =>
@@ -57,19 +41,9 @@ const ConnectAgentModal = lazy(() =>
     default: m.ConnectAgentModal,
   })),
 );
-const DataPluginsPanel = lazy(() =>
-  import("./DataPluginsPanel").then((m) => ({
-    default: m.DataPluginsPanel,
-  })),
-);
 const IntegrationsPanel = lazy(() =>
   import("./IntegrationsPanel").then((m) => ({
     default: m.IntegrationsPanel,
-  })),
-);
-const NotificationsPanel = lazy(() =>
-  import("./NotificationsPanel").then((m) => ({
-    default: m.NotificationsPanel,
   })),
 );
 const PasskeysSettingsSection = lazy(() =>
@@ -85,11 +59,6 @@ const RemoteDevices = lazy(() =>
 const ActiveSessionsCard = lazy(() =>
   import("./RemoteDevices").then((m) => ({
     default: m.ActiveSessionsCard,
-  })),
-);
-const ServiceQuotasSection = lazy(() =>
-  import("./ServiceQuotasSection").then((m) => ({
-    default: m.ServiceQuotasSection,
   })),
 );
 const UpdateStatusPanel = lazy(() =>
@@ -110,11 +79,8 @@ const SETTINGS_TABS: {
   readyOnly?: boolean;
 }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
-  { id: "providers", label: "AI Providers", icon: Plug, readyOnly: true },
-  { id: "agents", label: "Agents", icon: Bot, readyOnly: true },
-  { id: "data", label: "Data & APIs", icon: Database, readyOnly: true },
-  { id: "notifications", label: "Notifications", icon: Bell, readyOnly: true },
-  { id: "instance", label: "Connection", icon: Server },
+  { id: "shortcuts", label: "Shortcuts", icon: KeyRound },
+  { id: "security", label: "Security", icon: ShieldCheck },
   { id: "updates", label: "Updates", icon: RefreshCw },
   { id: "diagnostics", label: "System", icon: Monitor, readyOnly: true },
 ];
@@ -123,21 +89,17 @@ export function SettingsModal() {
   const { t } = useUI();
   const {
     core,
-    agents,
     settingsModalTab,
-    settingsDataSubTab,
     openSettingsModal,
     closeSettingsModal,
     navigate,
-    setShortcutsOpen,
   } = useWorkspace();
-  const { setAgentSettingsDrafts } = useWorkspaceDrafts();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(
     settingsModalTab ?? "general",
   );
   const paneRef = useRef<HTMLDivElement>(null);
-  const tabsNavRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const [mcp, setMcp] = useState<MCPDiscovery | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
   const [connectAgentOpen, setConnectAgentOpen] = useState(false);
@@ -162,10 +124,13 @@ export function SettingsModal() {
     if (paneRef.current) {
       paneRef.current.scrollTop = 0;
     }
-    const activeBtn = tabsNavRef.current?.querySelector<HTMLButtonElement>(
+    const activeBtn = navRef.current?.querySelector<HTMLButtonElement>(
       'button[aria-current="page"]',
     );
-    activeBtn?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+    activeBtn?.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+    });
   }, [activeTab]);
 
   useEffect(() => {
@@ -217,16 +182,20 @@ export function SettingsModal() {
     openSettingsModal(id);
   }
 
+  function jumpToHub(route: string) {
+    closeSettingsModal();
+    navigate(route);
+  }
+
   return (
     <Dialog
-      wide
       className="settings-modal"
       title={`${t("Settings")} / ${t(currentTabMeta.label)}`}
       onClose={closeSettingsModal}
     >
       <div className="settings-modal-layout">
         <aside className="settings-modal-nav" aria-label={t("Settings")}>
-          <nav ref={tabsNavRef} className="settings-modal-tabs">
+          <nav ref={navRef} className="settings-modal-tabs">
             {availableTabs.map((tab) => (
               <button
                 key={tab.id}
@@ -239,20 +208,52 @@ export function SettingsModal() {
               </button>
             ))}
           </nav>
+
+          {core.mode === "ready" && (
+            <div className="settings-modal-links">
+              <button
+                type="button"
+                className="settings-modal-link-btn"
+                onClick={() => jumpToHub("data/ai")}
+              >
+                <Database size={14} aria-hidden="true" />
+                <span>{t("Data & APIs")}</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="settings-modal-link-btn"
+                onClick={() => jumpToHub("notifications/inbox")}
+              >
+                <Bell size={14} aria-hidden="true" />
+                <span>{t("Notifications")}</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="settings-modal-link-btn"
+                onClick={() => jumpToHub("chat/agents")}
+              >
+                <Bot size={14} aria-hidden="true" />
+                <span>{t("Agents")}</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </aside>
 
         <div ref={paneRef} className="settings-modal-pane">
           <Suspense fallback={<p role="status">{t("Loading")}</p>}>
             {activeTab === "general" && (
+              <div className="settings-modal-card">
+                <AppearanceSettings />
+              </div>
+            )}
+
+            {activeTab === "shortcuts" && <KeyboardShortcutsContent embedded />}
+
+            {activeTab === "security" && (
               <>
-                <div className="settings-modal-card">
-                  <AppearanceSettings
-                    onOpenShortcuts={() => {
-                      closeSettingsModal();
-                      setShortcutsOpen(true);
-                    }}
-                  />
-                </div>
                 {core.mode === "ready" && (
                   <div className="settings-modal-card">
                     <div className="settings-modal-row">
@@ -283,7 +284,7 @@ export function SettingsModal() {
                       </div>
                     </div>
                     <div
-                      className="segmented-control"
+                      className="segmented-control appearance-segmented"
                       role="group"
                       aria-label={t("Session Auto-Lock")}
                     >
@@ -322,11 +323,6 @@ export function SettingsModal() {
                         </button>
                       ))}
                     </div>
-                    <p className="field-note">
-                      {t(
-                        "Locks the browser UI only. Background mining, auto-reveal, auto-claim, and tasks keep running.",
-                      )}
-                    </p>
                     {sessionLockError && (
                       <p className="field-error" role="alert">
                         {sessionLockError}
@@ -334,6 +330,7 @@ export function SettingsModal() {
                     )}
                   </div>
                 )}
+
                 {core.mode === "ready" && (
                   <div
                     className="settings-modal-card"
@@ -362,153 +359,142 @@ export function SettingsModal() {
                             {t("Change password")}
                           </button>
                         )}
+                        {!core.passwordAvailable && !pwFormOpen && (
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => {
+                              setPwError("");
+                              setPwSaved(false);
+                              setPwFormOpen(true);
+                            }}
+                          >
+                            {t("Set password")}
+                          </button>
+                        )}
                       </div>
                     </div>
-                    {core.passwordAvailable ? (
-                      pwChangeOpen ? (
-                        <form
-                          className="settings-form-stack"
-                          data-testid="owner-password-change-form"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            setPwError("");
-                            setPwSaved(false);
-                            if (newOwnerPw.length < minOwnerPwLen) {
+
+                    {core.passwordAvailable && pwChangeOpen && (
+                      <form
+                        className="settings-form-stack"
+                        data-testid="owner-password-change-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          setPwError("");
+                          setPwSaved(false);
+                          if (newOwnerPw.length < minOwnerPwLen) {
+                            setPwError(
+                              minOwnerPwLen >= 8
+                                ? t("Use at least 8 characters.")
+                                : t("Use at least 6 characters."),
+                            );
+                            return;
+                          }
+                          if (newOwnerPw !== confirmOwnerPw) {
+                            setPwError(t("Passwords do not match."));
+                            return;
+                          }
+                          setPwBusy(true);
+                          void core
+                            .changeOwnerPassword(currentOwnerPw, newOwnerPw)
+                            .then(() => {
+                              setCurrentOwnerPw("");
+                              setNewOwnerPw("");
+                              setConfirmOwnerPw("");
+                              setPwChangeOpen(false);
+                              setPwSaved(true);
+                            })
+                            .catch((err) =>
                               setPwError(
-                                minOwnerPwLen >= 8
-                                  ? t("Use at least 8 characters.")
-                                  : t("Use at least 6 characters."),
-                              );
-                              return;
-                            }
-                            if (newOwnerPw !== confirmOwnerPw) {
-                              setPwError(t("Passwords do not match."));
-                              return;
-                            }
-                            setPwBusy(true);
-                            void core
-                              .changeOwnerPassword(currentOwnerPw, newOwnerPw)
-                              .then(() => {
-                                setCurrentOwnerPw("");
-                                setNewOwnerPw("");
-                                setConfirmOwnerPw("");
-                                setPwChangeOpen(false);
-                                setPwSaved(true);
-                              })
-                              .catch((err) =>
-                                setPwError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : t("Failed to change owner password."),
-                                ),
-                              )
-                              .finally(() => setPwBusy(false));
-                          }}
-                        >
-                          <label htmlFor="settings-owner-password-current">
-                            {t("Current password")}
-                          </label>
-                          <input
-                            id="settings-owner-password-current"
-                            type="password"
-                            autoFocus
-                            autoComplete="current-password"
-                            required
-                            maxLength={1024}
-                            value={currentOwnerPw}
-                            onChange={(e) => {
-                              setCurrentOwnerPw(e.target.value);
-                              setPwError("");
-                            }}
-                          />
-                          <label htmlFor="settings-owner-password-new">
-                            {t("New owner password")}
-                          </label>
-                          <input
-                            id="settings-owner-password-new"
-                            type="password"
-                            autoComplete="new-password"
-                            minLength={minOwnerPwLen}
-                            maxLength={1024}
-                            required
-                            value={newOwnerPw}
-                            onChange={(e) => {
-                              setNewOwnerPw(e.target.value);
-                              setPwError("");
-                            }}
-                          />
-                          <label htmlFor="settings-owner-password-new-confirm">
-                            {t("Confirm Owner Password")}
-                          </label>
-                          <input
-                            id="settings-owner-password-new-confirm"
-                            type="password"
-                            autoComplete="new-password"
-                            minLength={minOwnerPwLen}
-                            maxLength={1024}
-                            required
-                            value={confirmOwnerPw}
-                            onChange={(e) => {
-                              setConfirmOwnerPw(e.target.value);
-                              setPwError("");
-                            }}
-                          />
-                          {pwError && (
-                            <p className="field-error" role="alert">
-                              {pwError}
-                            </p>
-                          )}
-                          <div className="settings-actions">
-                            <button
-                              type="submit"
-                              className="primary"
-                              disabled={pwBusy}
-                            >
-                              {pwBusy ? t("Saving…") : t("Change password")}
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary"
-                              disabled={pwBusy}
-                              onClick={() => {
-                                setPwChangeOpen(false);
-                                setCurrentOwnerPw("");
-                                setNewOwnerPw("");
-                                setConfirmOwnerPw("");
-                                setPwError("");
-                              }}
-                            >
-                              {t("Cancel")}
-                            </button>
-                          </div>
-                        </form>
-                      ) : (
-                        <p className="field-note">
-                          {t(
-                            "Protects Fased unlock, Passkey enrollment, and wallet custody.",
-                          )}
-                        </p>
-                      )
-                    ) : !pwFormOpen ? (
-                      <div className="settings-actions">
-                        <p className="field-note">
-                          {t(
-                            "Set an Owner Password to protect unlock and wallet custody.",
-                          )}
-                        </p>
-                        <button
-                          type="button"
-                          className="secondary"
-                          onClick={() => {
+                                err instanceof Error
+                                  ? err.message
+                                  : t("Failed to change owner password."),
+                              ),
+                            )
+                            .finally(() => setPwBusy(false));
+                        }}
+                      >
+                        <label htmlFor="settings-owner-password-current">
+                          {t("Current password")}
+                        </label>
+                        <input
+                          id="settings-owner-password-current"
+                          type="password"
+                          autoFocus
+                          autoComplete="current-password"
+                          required
+                          maxLength={1024}
+                          value={currentOwnerPw}
+                          onChange={(e) => {
+                            setCurrentOwnerPw(e.target.value);
                             setPwError("");
-                            setPwSaved(false);
-                            setPwFormOpen(true);
                           }}
-                        >
-                          {t("Set password")}
-                        </button>
-                      </div>
-                    ) : (
+                        />
+                        <label htmlFor="settings-owner-password-new">
+                          {t("New owner password")}
+                        </label>
+                        <input
+                          id="settings-owner-password-new"
+                          type="password"
+                          autoComplete="new-password"
+                          minLength={minOwnerPwLen}
+                          maxLength={1024}
+                          required
+                          value={newOwnerPw}
+                          onChange={(e) => {
+                            setNewOwnerPw(e.target.value);
+                            setPwError("");
+                          }}
+                        />
+                        <label htmlFor="settings-owner-password-new-confirm">
+                          {t("Confirm Owner Password")}
+                        </label>
+                        <input
+                          id="settings-owner-password-new-confirm"
+                          type="password"
+                          autoComplete="new-password"
+                          minLength={minOwnerPwLen}
+                          maxLength={1024}
+                          required
+                          value={confirmOwnerPw}
+                          onChange={(e) => {
+                            setConfirmOwnerPw(e.target.value);
+                            setPwError("");
+                          }}
+                        />
+                        {pwError && (
+                          <p className="field-error" role="alert">
+                            {pwError}
+                          </p>
+                        )}
+                        <div className="settings-actions">
+                          <button
+                            type="submit"
+                            className="primary"
+                            disabled={pwBusy}
+                          >
+                            {pwBusy ? t("Saving…") : t("Change password")}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={pwBusy}
+                            onClick={() => {
+                              setPwChangeOpen(false);
+                              setCurrentOwnerPw("");
+                              setNewOwnerPw("");
+                              setConfirmOwnerPw("");
+                              setPwError("");
+                            }}
+                          >
+                            {t("Cancel")}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {!core.passwordAvailable && pwFormOpen && (
                       <form
                         className="settings-form-stack"
                         onSubmit={(e) => {
@@ -605,85 +591,25 @@ export function SettingsModal() {
                         </div>
                       </form>
                     )}
+
                     {pwSaved && (
                       <p className="field-note">{t("Owner Password saved.")}</p>
                     )}
                   </div>
                 )}
+
                 {core.mode === "ready" && (
                   <PasskeysSettingsSection core={core} t={t} />
                 )}
-              </>
-            )}
 
-            {activeTab === "providers" && core.mode === "ready" && (
-              <>
-                <AIConnectionSettings embedded />
-                <ServiceQuotasSection
-                  core={core}
-                  category="ai_provider"
-                  t={t}
-                />
-              </>
-            )}
-
-            {activeTab === "agents" && core.mode === "ready" && (
-              <>
-                {agents.error && (
-                  <p className="storage-warning" role="alert">
-                    {agents.error}{" "}
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => {
-                        if (agents.activeProfile) {
-                          const key = `${core.instanceId}:${agents.profileId}`;
-                          setAgentSettingsDrafts((drafts) => {
-                            if (!drafts.has(key)) return drafts;
-                            const next = new Map(drafts);
-                            next.delete(key);
-                            return next;
-                          });
-                        }
-                        void agents.refresh().catch(() => {});
-                      }}
-                    >
-                      {t("Refresh records")}
-                    </button>
-                  </p>
-                )}
-                {agents.activeProfile ? (
-                  <AgentProfileSettings key={agents.profileId} embedded />
-                ) : (
-                  <p role="status">{t("Loading")}</p>
-                )}
-                <LocalMcpAccessSection core={core} />
-              </>
-            )}
-
-            {activeTab === "data" && core.mode === "ready" && (
-              <DataPluginsPanel
-                initialSubTab={settingsDataSubTab}
-                onOpenWalletsUsage={() => {
-                  closeSettingsModal();
-                  navigate("wallets/usage");
-                }}
-              />
-            )}
-
-            {activeTab === "instance" && (
-              <>
                 <div className="settings-modal-card">
                   <InstanceSummary />
                   <RemoteConnection />
                 </div>
-                <ActiveSessionsCard />
-                <RemoteDevices />
-              </>
-            )}
 
-            {activeTab === "notifications" && core.mode === "ready" && (
-              <NotificationsPanel />
+                {core.mode === "ready" && <ActiveSessionsCard />}
+                {core.mode === "ready" && <RemoteDevices />}
+              </>
             )}
 
             {activeTab === "updates" && (

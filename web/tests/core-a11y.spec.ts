@@ -77,14 +77,7 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
     const initialBox = await settingsDialog.boundingBox();
     expect(initialBox).not.toBeNull();
 
-    for (const tabName of [
-      "Agents",
-      "Data & APIs",
-      "Notifications",
-      "Connection",
-      "Updates",
-      "System",
-    ]) {
+    for (const tabName of ["Shortcuts", "Security", "Updates", "System"]) {
       const tabBtn = settingsDialog.getByRole("button", {
         name: tabName,
         exact: true,
@@ -119,19 +112,32 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
       ).toEqual([]);
     }
 
-    await settingsDialog
-      .getByRole("button", { name: "AI Providers", exact: true })
-      .click();
-    await expect(
-      settingsDialog.getByRole("button", { name: "Add provider", exact: true }),
-    ).toBeVisible();
-    modalReport = await auditPageAccessibility(page, { checkContrast: true });
-    expect(
-      modalReport.violations,
-      `[${theme}] Settings Providers modal violations:\n${JSON.stringify(modalReport.violations, null, 2)}`,
-    ).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(settingsDialog).toHaveCount(0);
 
-    await settingsDialog
+    // Audit full-screen Data & APIs (AI Providers), Notifications, and Chat Agents pages + Add provider wizard.
+    for (const hubRoute of [
+      "data/ai",
+      "data/exchanges",
+      "notifications/inbox",
+      "chat/agents",
+    ]) {
+      await page.goto(`${url}/#${hubRoute}`);
+      await expect(page.locator("#main-content")).toBeVisible();
+      const hubReport = await auditPageAccessibility(page, {
+        checkContrast: true,
+      });
+      expect(
+        hubReport.violations,
+        `[${theme}] #${hubRoute} a11y violations:\n${JSON.stringify(hubReport.violations, null, 2)}`,
+      ).toEqual([]);
+    }
+
+    await page.goto(`${url}/#data/ai`);
+    await expect(
+      page.getByRole("button", { name: "Add provider", exact: true }),
+    ).toBeVisible();
+    await page
       .getByRole("button", { name: "Add provider", exact: true })
       .click();
     const wizardDialog = page.getByRole("dialog", {
@@ -149,8 +155,6 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
 
     await page.keyboard.press("Escape");
     await expect(wizardDialog).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(settingsDialog).toHaveCount(0);
   }
 
   // Verify keyboard activation + Escape focus restoration on Settings trigger.
