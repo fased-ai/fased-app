@@ -1,15 +1,29 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
-import { Database, Plus, Trash2 } from "../../icons";
+import {
+  ChevronDown,
+  ChevronRight,
+  Database,
+  FolderPlus,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from "../../icons";
 import { Dialog } from "../shared";
-import { useLivePrice } from "../../live-price-store";
+import { livePriceStore, useLivePrice } from "../../live-price-store";
 import {
   ACTIVE_CHART_VENUES,
   CHART_INTERVALS,
+  DEFAULT_WATCHLIST_ITEMS,
+  DEFAULT_WATCHLIST_SECTIONS,
   fetchCustomFeeds,
   fetchWatchlists,
+  formatCompactVolume,
   formatMarketPrice,
+  inferWatchlistSection,
   ingestCustomCandles,
   isActiveTradeVenue,
   matchInstrumentSymbol,
@@ -22,7 +36,12 @@ import {
   type Watchlist,
   type WatchlistItem,
 } from "../../market-data";
-import { BASE58_MINT_RE } from "../../wallets";
+import {
+  BASE58_MINT_RE,
+  lookupSolanaTokenMeta,
+  type SolanaTokenMeta,
+} from "../../wallets";
+import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 
 const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
@@ -31,19 +50,58 @@ const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
   { id: "solana", label: "Solana" },
 ];
 
-const WatchlistPriceBadge = memo(function WatchlistPriceBadge({
+function slugifySection(name: string): string {
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "section"
+  );
+}
+
+function formatSignedDelta(delta: number): string {
+  const abs = Math.abs(delta);
+  const sign = delta >= 0 ? "+" : "-";
+  return `${sign}${formatMarketPrice(abs)}`;
+}
+
+function displayWatchlistSymbol(
+  item: WatchlistItem,
+  solMeta?: SolanaTokenMeta,
+): string {
+  if (item.venue === "solana") {
+    if (solMeta?.symbol) return solMeta.symbol;
+    if (item.label) return item.label;
+    return BASE58_MINT_RE.test(item.symbol)
+      ? shortAddress(item.symbol)
+      : item.symbol;
+  }
+  if (item.label) return item.label;
+  const raw = item.symbol.trim();
+  if (raw.includes(":")) return raw.split(":", 2)[1];
+  return raw;
+}
+
+const WatchlistRowMetrics = memo(function WatchlistRowMetrics({
   venue,
   symbol,
   coinId,
   fallbackPrice,
+  fallbackPrevDay,
   fallbackChangePct,
+  fallbackVolumeUsd,
+  colMode,
   hlNetwork,
 }: {
   venue: string;
   symbol: string;
   coinId?: string;
   fallbackPrice?: number;
-  fallbackChangePct?: number;
+  fallbackPrevDay?: number;
+  fallbackChangePct?: number | null;
+  fallbackVolumeUsd?: number;
+  colMode: "chg" | "vol";
   hlNetwork: "mainnet" | "testnet";
 }) {
   const quote = useLivePrice(venue, symbol, {
@@ -52,24 +110,61 @@ const WatchlistPriceBadge = memo(function WatchlistPriceBadge({
       venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
   });
   const price = quote?.price ?? fallbackPrice ?? 0;
-  if (!(price > 0)) return null;
-  const chg = quote?.change24hPct ?? fallbackChangePct;
+  const chgPct =
+    quote?.change24hPct !== undefined
+      ? quote.change24hPct
+      : (fallbackChangePct ?? undefined);
+  const prevDay =
+    quote?.prevDayPrice ??
+    fallbackPrevDay ??
+    (price > 0 &&
+    typeof chgPct === "number" &&
+    Number.isFinite(chgPct) &&
+    chgPct > -99.9
+      ? price / (1 + chgPct / 100)
+      : undefined);
+  const absDelta =
+    price > 0 && prevDay && prevDay > 0 ? price - prevDay : undefined;
+  const volUsd = quote?.volume24hUsd ?? fallbackVolumeUsd;
   const isSol = venue.trim().toLowerCase() === "solana";
+  const pctClass =
+    typeof chgPct === "number" && Number.isFinite(chgPct)
+      ? chgPct >= 0
+        ? "wt-pos"
+        : "wt-neg"
+      : "subtle";
+  const deltaClass =
+    typeof absDelta === "number" && Number.isFinite(absDelta)
+      ? absDelta >= 0
+        ? "wt-pos"
+        : "wt-neg"
+      : "subtle";
+
   return (
     <>
-      {" · "}
-      <span className="mono">
-        {isSol ? `$${formatMarketPrice(price)}` : formatMarketPrice(price)}
+      <span className="trd-wl-col-last mono">
+        {price > 0
+          ? isSol
+            ? `$${formatMarketPrice(price)}`
+            : formatMarketPrice(price)
+          : "—"}
       </span>
-      {typeof chg === "number" && Number.isFinite(chg) && (
-        <>
-          {" "}
-          <span className={`mono ${chg >= 0 ? "wt-pos" : "wt-neg"}`}>
-            {chg >= 0 ? "+" : ""}
-            {chg.toFixed(1)}%
-          </span>
-        </>
+      {colMode === "vol" ? (
+        <span className="trd-wl-col-mid mono subtle">
+          {volUsd && volUsd > 0 ? `$${formatCompactVolume(volUsd)}` : "—"}
+        </span>
+      ) : (
+        <span className={`trd-wl-col-mid mono ${deltaClass}`}>
+          {typeof absDelta === "number" && Number.isFinite(absDelta)
+            ? formatSignedDelta(absDelta)
+            : "—"}
+        </span>
       )}
+      <span className={`trd-wl-col-pct mono ${pctClass}`}>
+        {typeof chgPct === "number" && Number.isFinite(chgPct)
+          ? `${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%`
+          : "—"}
+      </span>
     </>
   );
 });
@@ -98,14 +193,27 @@ export function WatchlistPanel({
   const core = useCore();
   const [lists, setLists] = useState<Watchlist[]>([]);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [sectionModalOpen, setSectionModalOpen] = useState(false);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [venue, setVenue] = useState<Venue>("hyperliquid");
   const [symbol, setSymbol] = useState("");
+  const [itemLabel, setItemLabel] = useState("");
+  const [itemSection, setItemSection] = useState("Crypto");
   const [interval, setInterval] = useState<Interval>("1h");
+  const [newSectionName, setNewSectionName] = useState("");
+  const [renamingSection, setRenamingSection] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [collapsedSections, setCollapsedSections] = useState<
+    Record<string, boolean>
+  >({});
+  const [colMode, setColMode] = useState<"chg" | "vol">("chg");
   const [filterQuery, setFilterQuery] = useState("");
   const [venueFilter, setVenueFilter] = useState<"all" | Venue>("all");
   const [saving, setSaving] = useState(false);
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
+  const [solMetaMap, setSolMetaMap] = useState<Record<string, SolanaTokenMeta>>(
+    {},
+  );
   const [csvSymbol, setCsvSymbol] = useState("CUSTOM1");
   const [csvInterval, setCsvInterval] = useState("1h");
   const [csvText, setCsvText] = useState("");
@@ -144,22 +252,133 @@ export function WatchlistPanel({
   const current: Watchlist = lists[0] ?? {
     id: "core-desk",
     name: "Core Desk",
-    items: [],
+    sections: [...DEFAULT_WATCHLIST_SECTIONS],
+    items: DEFAULT_WATCHLIST_ITEMS.map((x) => ({ ...x })),
   };
 
-  const visibleItems = current.items.filter((item) => {
-    if (venueFilter !== "all" && item.venue !== venueFilter) return false;
-    const q = filterQuery.trim().toLowerCase();
-    if (
-      q &&
-      !item.symbol.toLowerCase().includes(q) &&
-      !item.venue.toLowerCase().includes(q) &&
-      !venueDisplayName(item.venue).toLowerCase().includes(q)
-    ) {
-      return false;
+  // Hydrate Solana Base58 mint metadata (logo, symbol, live price, 24h%) for watchlist rows.
+  const solanaMintsKey = useMemo(() => {
+    const mints = current.items
+      .filter((it) => it.venue === "solana" && BASE58_MINT_RE.test(it.symbol))
+      .map((it) => it.symbol);
+    return Array.from(new Set(mints)).sort().join(",");
+  }, [current.items]);
+
+  useEffect(() => {
+    if (core.mode !== "ready" || !solanaMintsKey) return;
+    const mints = solanaMintsKey.split(",").filter(Boolean);
+    if (mints.length === 0) return;
+    let alive = true;
+    void lookupSolanaTokenMeta(coreRef.current, mints)
+      .then((res) => {
+        if (!alive || !res?.tokens) return;
+        setSolMetaMap((prev) => ({ ...prev, ...res.tokens }));
+        for (const [mint, meta] of Object.entries(res.tokens)) {
+          if (meta?.priceUsd && meta.priceUsd > 0) {
+            livePriceStore.updatePrice("solana", mint, meta.priceUsd, {
+              change24hPct: meta.change24hPct ?? undefined,
+              source: "rest",
+            });
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [core.mode, solanaMintsKey]);
+
+  const orderedSections = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const pushSec = (raw: string) => {
+      const s = raw.trim();
+      if (!s) return;
+      const low = s.toLowerCase();
+      if (seen.has(low)) return;
+      seen.add(low);
+      out.push(s);
+    };
+    const explicit = current.sections ?? [];
+    for (const s of explicit) pushSec(s);
+    for (const it of current.items) {
+      pushSec(inferWatchlistSection(it.venue, it.symbol, it.section));
     }
-    return true;
-  });
+    if (out.length === 0) {
+      for (const s of DEFAULT_WATCHLIST_SECTIONS) pushSec(s);
+    }
+    return out;
+  }, [current.items, current.sections]);
+
+  const visibleItems = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    return current.items.filter((item) => {
+      if (venueFilter !== "all" && item.venue !== venueFilter) return false;
+      if (!q) return true;
+      const solMeta = solMetaMap[item.symbol];
+      const disp = displayWatchlistSymbol(item, solMeta).toLowerCase();
+      const sec = inferWatchlistSection(
+        item.venue,
+        item.symbol,
+        item.section,
+      ).toLowerCase();
+      return (
+        disp.includes(q) ||
+        item.symbol.toLowerCase().includes(q) ||
+        item.venue.toLowerCase().includes(q) ||
+        venueDisplayName(item.venue).toLowerCase().includes(q) ||
+        sec.includes(q)
+      );
+    });
+  }, [current.items, filterQuery, solMetaMap, venueFilter]);
+
+  const groupedSections = useMemo(() => {
+    const q = filterQuery.trim();
+    const map = new Map<string, WatchlistItem[]>();
+    for (const sec of orderedSections) {
+      map.set(sec.toLowerCase(), []);
+    }
+    for (const it of visibleItems) {
+      const sec = inferWatchlistSection(it.venue, it.symbol, it.section);
+      const key = sec.toLowerCase();
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(it);
+    }
+    return orderedSections
+      .map((name) => ({
+        name,
+        items: map.get(name.toLowerCase()) ?? [],
+      }))
+      .filter(
+        (grp) =>
+          grp.items.length > 0 ||
+          (!q &&
+            venueFilter === "all" &&
+            (current.sections ?? []).includes(grp.name)),
+      );
+  }, [
+    current.sections,
+    filterQuery,
+    orderedSections,
+    venueFilter,
+    visibleItems,
+  ]);
+
+  async function persistWatchlist(next: Watchlist) {
+    setSaving(true);
+    setError("");
+    try {
+      const saved = await saveWatchlist(core, next);
+      setLists([saved, ...lists.slice(1)]);
+      window.dispatchEvent(new Event("fased:watchlists-updated"));
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Save failed"));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function addItem(e: React.FormEvent) {
     e.preventDefault();
@@ -172,59 +391,130 @@ export function WatchlistPanel({
       const matched = hlInstruments.find(
         (it) =>
           it.symbol.toLowerCase() === rawSym.toLowerCase() ||
-          (it.coinId && it.coinId.toLowerCase() === rawSym.toLowerCase()),
+          (it.coinId && it.coinId.toLowerCase() === rawSym.toLowerCase()) ||
+          it.symbol.toLowerCase() === `xyz:${rawSym.toLowerCase()}`,
       );
       sym = matched
         ? matched.symbol
-        : /^k[A-Za-z0-9]+$/.test(rawSym)
-          ? `k${rawSym.slice(1).toUpperCase()}`
-          : rawSym.toUpperCase();
+        : rawSym.includes(":")
+          ? rawSym
+          : /^k[A-Za-z0-9]+$/.test(rawSym)
+            ? `k${rawSym.slice(1).toUpperCase()}`
+            : rawSym.toUpperCase();
     } else {
       sym = rawSym.toUpperCase();
     }
-    setSaving(true);
-    setError("");
-    try {
-      const next: Watchlist = {
-        ...current,
-        items: [
-          ...current.items.filter(
-            (x) => !(x.venue === venue && x.symbol === sym),
-          ),
-          { venue, symbol: sym, interval, style: "standard" },
-        ],
-      };
-      const saved = await saveWatchlist(core, next);
-      setLists([saved, ...lists.slice(1)]);
-      window.dispatchEvent(new Event("fased:watchlists-updated"));
+    const targetSection =
+      itemSection.trim() || inferWatchlistSection(venue, sym);
+    const nextSections = orderedSections.some(
+      (s) => s.toLowerCase() === targetSection.toLowerCase(),
+    )
+      ? orderedSections
+      : [...orderedSections, targetSection];
+    const ok = await persistWatchlist({
+      ...current,
+      sections: nextSections,
+      items: [
+        ...current.items.filter(
+          (x) =>
+            !(
+              x.venue === venue &&
+              (venue === "solana"
+                ? x.symbol === sym
+                : x.symbol.toLowerCase() === sym.toLowerCase())
+            ),
+        ),
+        {
+          venue,
+          symbol: sym,
+          label: itemLabel.trim() || undefined,
+          interval,
+          style: "standard",
+          section: targetSection,
+        },
+      ],
+    });
+    if (ok) {
       setSymbol("");
+      setItemLabel("");
       setAddModalOpen(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Save failed"));
-    } finally {
-      setSaving(false);
     }
   }
 
   async function removeItem(item: WatchlistItem) {
     if (saving) return;
-    setSaving(true);
-    setError("");
-    try {
-      const next: Watchlist = {
-        ...current,
-        items: current.items.filter(
-          (x) => !(x.venue === item.venue && x.symbol === item.symbol),
-        ),
-      };
-      const saved = await saveWatchlist(core, next);
-      setLists([saved, ...lists.slice(1)]);
-      window.dispatchEvent(new Event("fased:watchlists-updated"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("Save failed"));
-    } finally {
-      setSaving(false);
+    await persistWatchlist({
+      ...current,
+      sections: orderedSections,
+      items: current.items.filter(
+        (x) => !(x.venue === item.venue && x.symbol === item.symbol),
+      ),
+    });
+  }
+
+  async function handleAddSection(e: React.FormEvent) {
+    e.preventDefault();
+    const sec = newSectionName.trim();
+    if (!sec || saving) return;
+    if (orderedSections.some((s) => s.toLowerCase() === sec.toLowerCase())) {
+      setSectionModalOpen(false);
+      setNewSectionName("");
+      return;
     }
+    const ok = await persistWatchlist({
+      ...current,
+      sections: [...orderedSections, sec],
+      items: current.items,
+    });
+    if (ok) {
+      setNewSectionName("");
+      setSectionModalOpen(false);
+    }
+  }
+
+  async function handleRenameSection(oldName: string) {
+    const nextName = renameDraft.trim();
+    setRenamingSection(null);
+    if (!nextName || nextName === oldName || saving) return;
+    const nextSections = orderedSections.map((s) =>
+      s.toLowerCase() === oldName.toLowerCase() ? nextName : s,
+    );
+    const nextItems = current.items.map((it) => {
+      const sec = inferWatchlistSection(it.venue, it.symbol, it.section);
+      return sec.toLowerCase() === oldName.toLowerCase()
+        ? { ...it, section: nextName }
+        : it;
+    });
+    await persistWatchlist({
+      ...current,
+      sections: nextSections,
+      items: nextItems,
+    });
+  }
+
+  async function handleDeleteSection(secName: string) {
+    if (saving) return;
+    const low = secName.toLowerCase();
+    const nextSections = orderedSections.filter((s) => s.toLowerCase() !== low);
+    const nextItems = current.items.filter(
+      (it) =>
+        inferWatchlistSection(it.venue, it.symbol, it.section).toLowerCase() !==
+        low,
+    );
+    await persistWatchlist({
+      ...current,
+      sections: nextSections,
+      items: nextItems,
+    });
+  }
+
+  async function handleResetDefaults() {
+    if (saving) return;
+    await persistWatchlist({
+      ...current,
+      sections: [...DEFAULT_WATCHLIST_SECTIONS],
+      items: DEFAULT_WATCHLIST_ITEMS.map((x) => ({ ...x })),
+    });
   }
 
   async function importCsvFeed(e: React.FormEvent) {
@@ -270,11 +560,39 @@ export function WatchlistPanel({
           <button
             type="button"
             className="icon-button"
+            data-testid="watchlist-add-btn"
             aria-label={t("Add to watchlist")}
             title={t("Add to watchlist")}
-            onClick={() => setAddModalOpen(true)}
+            onClick={() => {
+              setItemSection(orderedSections[0] || "Crypto");
+              setAddModalOpen(true);
+            }}
           >
             <Plus size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            data-testid="watchlist-add-section-btn"
+            aria-label={t("Add category")}
+            title={t("Add category")}
+            onClick={() => {
+              setNewSectionName("");
+              setSectionModalOpen(true);
+            }}
+          >
+            <FolderPlus size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            data-testid="watchlist-reset-btn"
+            aria-label={t("Reset default watchlist")}
+            title={t("Reset default watchlist")}
+            disabled={saving}
+            onClick={() => void handleResetDefaults()}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -286,7 +604,7 @@ export function WatchlistPanel({
               setCsvModalOpen(true);
             }}
           >
-            <Database size={14} aria-hidden="true" />
+            <Database size={13} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -299,22 +617,34 @@ export function WatchlistPanel({
           value={filterQuery}
           onChange={(e) => setFilterQuery(e.target.value)}
         />
-        <div
-          className="trd-chip-row"
-          role="group"
-          aria-label={t("Filter markets")}
-        >
-          {FILTER_VENUES.map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              className={`trd-chip ${venueFilter === chip.id ? "is-selected" : ""}`}
-              aria-pressed={venueFilter === chip.id}
-              onClick={() => setVenueFilter(chip.id)}
-            >
-              {chip.id === "all" ? t("All") : chip.label}
-            </button>
-          ))}
+        <div className="trd-wl-filter-row">
+          <div
+            className="trd-chip-row"
+            role="group"
+            aria-label={t("Filter markets")}
+          >
+            {FILTER_VENUES.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                className={`trd-chip ${venueFilter === chip.id ? "is-selected" : ""}`}
+                aria-pressed={venueFilter === chip.id}
+                onClick={() => setVenueFilter(chip.id)}
+              >
+                {chip.id === "all" ? t("All") : chip.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="trd-chip mono"
+            data-testid="watchlist-col-toggle"
+            aria-label={t("Toggle Chg or Volume column")}
+            title={t("Toggle Chg or Volume column")}
+            onClick={() => setColMode((m) => (m === "chg" ? "vol" : "chg"))}
+          >
+            {colMode === "chg" ? t("Chg") : t("Vol")}
+          </button>
         </div>
       </div>
 
@@ -324,72 +654,219 @@ export function WatchlistPanel({
         </div>
       )}
 
-      <ul className="trd-watchlist-items">
-        {visibleItems.map((item) => {
-          const isActive =
-            item.venue === activeVenue &&
-            matchInstrumentSymbol(item.venue, item.symbol, activeSymbol);
-          const hlMatch =
-            item.venue === "hyperliquid"
-              ? hlInstruments.find((it) =>
-                  matchInstrumentSymbol(
-                    "hyperliquid",
-                    it.symbol,
-                    item.symbol,
-                    it.coinId,
-                  ),
-                )
-              : undefined;
-          const displayLabel =
-            item.label ||
-            (item.venue === "solana" && BASE58_MINT_RE.test(item.symbol)
-              ? shortAddress(item.symbol)
-              : item.symbol);
+      <div
+        className="trd-wl-col-head"
+        data-testid="watchlist-table-head"
+        aria-hidden="true"
+      >
+        <span>{t("Symbol")}</span>
+        <span className="trd-wl-col-last">{t("Last")}</span>
+        <span className="trd-wl-col-mid">
+          {colMode === "vol" ? t("Vol") : t("Chg")}
+        </span>
+        <span className="trd-wl-col-pct">{t("Chg%")}</span>
+      </div>
+
+      <div className="trd-wl-sections" data-testid="watchlist-sections">
+        {groupedSections.map((group) => {
+          const isCollapsed = Boolean(collapsedSections[group.name]);
+          const slug = slugifySection(group.name);
           return (
-            <li
-              key={`${item.venue}:${item.symbol}`}
-              className={isActive ? "is-active" : ""}
+            <div
+              key={group.name}
+              className="trd-wl-group"
+              data-testid={`watchlist-section-${slug}`}
             >
-              <button
-                type="button"
-                className="trade-watchlist-pick"
-                data-symbol={item.symbol}
-                onClick={() => onSelectItem(item)}
-              >
-                <strong>{displayLabel}</strong>
-                <span>
-                  {venueDisplayName(item.venue)} · {item.interval || "1h"}
-                  <WatchlistPriceBadge
-                    venue={item.venue}
-                    symbol={item.symbol}
-                    coinId={hlMatch?.coinId}
-                    fallbackPrice={hlMatch?.markPrice}
-                    fallbackChangePct={hlMatch?.change24hPct}
-                    hlNetwork={hlNetwork}
-                  />
-                </span>
-              </button>
-              <button
-                type="button"
-                className="icon-button trd-watch-del"
-                aria-label={`${t("Remove")} ${displayLabel}`}
-                onClick={() => void removeItem(item)}
-              >
-                <Trash2 size={13} aria-hidden="true" />
-              </button>
-            </li>
+              <div className="trd-wl-group-head">
+                {renamingSection === group.name ? (
+                  <form
+                    className="trd-wl-rename-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleRenameSection(group.name);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      aria-label={t("Category name")}
+                      value={renameDraft}
+                      maxLength={48}
+                      autoFocus
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={() => void handleRenameSection(group.name)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setRenamingSection(null);
+                      }}
+                    />
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className="trd-wl-sec-head"
+                    aria-expanded={!isCollapsed}
+                    onClick={() =>
+                      setCollapsedSections((prev) => ({
+                        ...prev,
+                        [group.name]: !prev[group.name],
+                      }))
+                    }
+                  >
+                    {isCollapsed ? (
+                      <ChevronRight size={12} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={12} aria-hidden="true" />
+                    )}
+                    <span>{group.name}</span>
+                    <span className="trd-wl-sec-count mono">
+                      {group.items.length}
+                    </span>
+                  </button>
+                )}
+                <div className="trd-wl-sec-actions">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`${t("Add to")} ${group.name}`}
+                    title={`${t("Add to")} ${group.name}`}
+                    onClick={() => {
+                      setItemSection(group.name);
+                      setAddModalOpen(true);
+                    }}
+                  >
+                    <Plus size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`${t("Rename")} ${group.name}`}
+                    title={`${t("Rename")} ${group.name}`}
+                    onClick={() => {
+                      setRenamingSection(group.name);
+                      setRenameDraft(group.name);
+                    }}
+                  >
+                    <Pencil size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    data-testid={`watchlist-del-section-${slug}`}
+                    aria-label={`${t("Delete")} ${group.name}`}
+                    title={`${t("Delete")} ${group.name}`}
+                    disabled={saving}
+                    onClick={() => void handleDeleteSection(group.name)}
+                  >
+                    <Trash2 size={11} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {!isCollapsed && (
+                <ul className="trd-watchlist-items trd-wl-table">
+                  {group.items.map((item) => {
+                    const isActive =
+                      item.venue === activeVenue &&
+                      matchInstrumentSymbol(
+                        item.venue,
+                        item.symbol,
+                        activeSymbol,
+                      );
+                    const hlMatch =
+                      item.venue === "hyperliquid"
+                        ? hlInstruments.find((it) =>
+                            matchInstrumentSymbol(
+                              "hyperliquid",
+                              it.symbol,
+                              item.symbol,
+                              it.coinId,
+                            ),
+                          )
+                        : undefined;
+                    const solMeta =
+                      item.venue === "solana"
+                        ? solMetaMap[item.symbol]
+                        : undefined;
+                    const displayLabel = displayWatchlistSymbol(item, solMeta);
+                    return (
+                      <li
+                        key={`${item.venue}:${item.symbol}`}
+                        className={isActive ? "is-active" : ""}
+                      >
+                        <button
+                          type="button"
+                          className="trade-watchlist-pick trd-wl-row-grid"
+                          data-symbol={item.symbol}
+                          onClick={() => onSelectItem(item)}
+                        >
+                          <span className="trd-wl-col-sym">
+                            {item.venue === "solana" && (
+                              <TokenAvatar
+                                mint={item.symbol}
+                                symbol={displayLabel}
+                                logoUri={solMeta?.logoUri}
+                                size={20}
+                              />
+                            )}
+                            <strong title={item.symbol}>{displayLabel}</strong>
+                            {item.venue !== "hyperliquid" && (
+                              <span className="trd-wl-venue-mini">
+                                {item.venue === "solana"
+                                  ? "SOL"
+                                  : venueDisplayName(item.venue).slice(0, 3)}
+                              </span>
+                            )}
+                          </span>
+                          <WatchlistRowMetrics
+                            venue={item.venue}
+                            symbol={item.symbol}
+                            coinId={hlMatch?.coinId}
+                            fallbackPrice={
+                              item.venue === "solana"
+                                ? solMeta?.priceUsd
+                                : hlMatch?.markPrice
+                            }
+                            fallbackPrevDay={hlMatch?.prevDayPrice}
+                            fallbackChangePct={
+                              item.venue === "solana"
+                                ? solMeta?.change24hPct
+                                : hlMatch?.change24hPct
+                            }
+                            fallbackVolumeUsd={hlMatch?.volume24hUsd}
+                            colMode={colMode}
+                            hlNetwork={hlNetwork}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button trd-watch-del"
+                          aria-label={`${t("Remove")} ${displayLabel}`}
+                          onClick={() => void removeItem(item)}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {group.items.length === 0 && (
+                    <li className="trd-watch-empty">
+                      <span className="subtle">{t("None")}</span>
+                    </li>
+                  )}
+                </ul>
+              )}
+            </div>
           );
         })}
-        {visibleItems.length === 0 && (
-          <li className="trd-watch-empty">
+        {groupedSections.length === 0 && (
+          <div className="trd-watch-empty">
             <span className="subtle">{t("None")}</span>
-          </li>
+          </div>
         )}
-      </ul>
+      </div>
 
       {customFeeds.length > 0 && (
         <div className="trd-custom-feeds">
-          <span className="trd-section-label">{t("Custom feeds")}</span>
+          <span className="wt-field-label">{t("Custom CSV")}</span>
           <ul className="trd-watchlist-items">
             {customFeeds.map((feed) => (
               <li key={`${feed.symbol}:${feed.interval}`}>
@@ -406,8 +883,8 @@ export function WatchlistPanel({
                   }
                 >
                   <strong>{feed.symbol}</strong>
-                  <span>
-                    {t("Custom")} · {feed.interval} · {feed.barCount}
+                  <span className="mono">
+                    {feed.interval} · {feed.barCount}
                   </span>
                 </button>
               </li>
@@ -418,12 +895,12 @@ export function WatchlistPanel({
 
       {addModalOpen && (
         <Dialog
-          title={t("Add to watchlist")}
           onClose={() => setAddModalOpen(false)}
+          title={t("Add to watchlist")}
         >
-          <form className="wt-form-stack" onSubmit={(e) => void addItem(e)}>
-            <div className="wt-field">
-              <span>{t("Venue")}</span>
+          <form className="trd-modal-form" onSubmit={(e) => void addItem(e)}>
+            <div className="trd-modal-field">
+              <span className="wt-field-label">{t("Venue")}</span>
               <div
                 className="trd-chip-row"
                 role="group"
@@ -442,87 +919,182 @@ export function WatchlistPanel({
                 ))}
               </div>
             </div>
-            <label className="wt-field">
-              <span>{t("Symbol")}</span>
-              <input
-                aria-label={t("Add ticker")}
-                placeholder="BTC"
-                value={symbol}
-                onChange={(e) => setSymbol(e.target.value)}
-                autoFocus
-                required
-              />
-            </label>
-            <label className="wt-field">
-              <span>{t("Interval")}</span>
+            <label className="trd-modal-field">
+              <span className="wt-field-label">{t("Category")}</span>
               <select
-                aria-label={t("Interval")}
-                value={interval}
-                onChange={(e) => setInterval(e.target.value as Interval)}
+                aria-label={t("Category")}
+                value={itemSection}
+                onChange={(e) => setItemSection(e.target.value)}
               >
-                {CHART_INTERVALS.map((iv) => (
-                  <option key={iv} value={iv}>
-                    {iv}
+                {orderedSections.map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec}
                   </option>
                 ))}
               </select>
             </label>
-            <button
-              type="submit"
-              className="wt-btn-rose"
-              disabled={saving || !symbol.trim()}
-            >
-              {t("Add")}
-            </button>
+            <label className="trd-modal-field">
+              <span className="wt-field-label">{t("Symbol")}</span>
+              <input
+                type="text"
+                aria-label={t("Add ticker")}
+                placeholder={
+                  venue === "solana"
+                    ? t("Solana token mint address")
+                    : "BTC, xyz:NVDA, xyz:GOLD"
+                }
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value)}
+                autoFocus
+              />
+            </label>
+            <div className="trd-modal-field-row">
+              <label className="trd-modal-field">
+                <span className="wt-field-label">{t("Label")}</span>
+                <input
+                  type="text"
+                  aria-label={t("Label")}
+                  placeholder={t("Optional")}
+                  value={itemLabel}
+                  onChange={(e) => setItemLabel(e.target.value)}
+                />
+              </label>
+              <label className="trd-modal-field">
+                <span className="wt-field-label">{t("Interval")}</span>
+                <select
+                  aria-label={t("Interval")}
+                  value={interval}
+                  onChange={(e) => setInterval(e.target.value as Interval)}
+                >
+                  {CHART_INTERVALS.map((iv) => (
+                    <option key={iv} value={iv}>
+                      {iv}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="trd-modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setAddModalOpen(false)}
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                type="submit"
+                className="primary"
+                disabled={saving || !symbol.trim()}
+              >
+                {t("Add")}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {sectionModalOpen && (
+        <Dialog
+          onClose={() => setSectionModalOpen(false)}
+          title={t("Add category")}
+        >
+          <form
+            className="trd-modal-form"
+            onSubmit={(e) => void handleAddSection(e)}
+          >
+            <label className="trd-modal-field">
+              <span className="wt-field-label">{t("Category name")}</span>
+              <input
+                type="text"
+                aria-label={t("Category name")}
+                placeholder="Indices, Stocks, Commodities, Forex..."
+                maxLength={48}
+                value={newSectionName}
+                onChange={(e) => setNewSectionName(e.target.value)}
+                autoFocus
+              />
+            </label>
+            <div className="trd-modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setSectionModalOpen(false)}
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                type="submit"
+                className="primary"
+                disabled={saving || !newSectionName.trim()}
+              >
+                {t("Add")}
+              </button>
+            </div>
           </form>
         </Dialog>
       )}
 
       {csvModalOpen && (
-        <Dialog title={t("Import CSV")} onClose={() => setCsvModalOpen(false)}>
+        <Dialog onClose={() => setCsvModalOpen(false)} title={t("Import CSV")}>
           <form
-            className="wt-form-stack"
+            className="trd-modal-form"
             onSubmit={(e) => void importCsvFeed(e)}
           >
-            <div className="trade-ticket-pair">
-              <label className="wt-field">
-                <span>{t("Symbol")}</span>
+            <div className="trd-modal-field-row">
+              <label className="trd-modal-field">
+                <span className="wt-field-label">{t("Symbol")}</span>
                 <input
-                  aria-label={t("Symbol")}
+                  type="text"
+                  aria-label={t("Custom symbol")}
                   value={csvSymbol}
                   onChange={(e) => setCsvSymbol(e.target.value)}
-                  required
                 />
               </label>
-              <label className="wt-field">
-                <span>{t("Interval")}</span>
-                <input
+              <label className="trd-modal-field">
+                <span className="wt-field-label">{t("Interval")}</span>
+                <select
                   aria-label={t("Interval")}
                   value={csvInterval}
                   onChange={(e) => setCsvInterval(e.target.value)}
-                  required
-                />
+                >
+                  {CHART_INTERVALS.map((iv) => (
+                    <option key={iv} value={iv}>
+                      {iv}
+                    </option>
+                  ))}
+                </select>
               </label>
             </div>
-            <label className="wt-field">
-              <span>{t("CSV OHLCV")}</span>
+            <label className="trd-modal-field">
+              <span className="wt-field-label">OHLCV CSV</span>
               <textarea
-                aria-label={t("CSV OHLCV")}
+                aria-label={t("OHLCV CSV rows")}
                 rows={5}
-                placeholder="time,open,high,low,close,volume"
+                placeholder={
+                  "time,open,high,low,close,volume\n1710000000,100,105,99,104,250"
+                }
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
-                required
               />
             </label>
-            {csvStatus && <span className="subtle">{csvStatus}</span>}
-            <button
-              type="submit"
-              className="wt-btn-rose"
-              disabled={saving || !csvText.trim()}
-            >
-              {t("Import")}
-            </button>
+            {csvStatus && <div className="subtle mono">{csvStatus}</div>}
+            <div className="trd-modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setCsvModalOpen(false)}
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                type="submit"
+                className="primary"
+                disabled={saving || !csvText.trim()}
+              >
+                {t("Import")}
+              </button>
+            </div>
           </form>
         </Dialog>
       )}

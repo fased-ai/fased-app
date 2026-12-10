@@ -609,9 +609,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(page.getByTestId("trade-ref-collapsed-card")).toBeVisible();
   await expect(page.getByTestId("trade-exec-via-hl-btn")).toBeVisible();
   await page.getByTestId("trade-exec-via-hl-btn").click();
-  await expect(
-    page.getByTestId("trade-ticket-pane").locator('button[type="submit"]'),
-  ).toContainText("BTC (HL)");
+  await expect(page.getByTestId("trade-hl-route-pill")).toContainText(
+    "BTC (HL)",
+  );
 
   await page.getByTestId("trade-market-picker-btn").click();
   const refPicker = page.getByTestId("market-picker-popover");
@@ -654,12 +654,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   }
   const ticketPane = page.getByTestId("trade-ticket-pane");
   await expect(ticketPane).toBeVisible();
-  await ticketPane.getByRole("button", { name: "Long", exact: true }).click();
   await ticketPane.getByRole("button", { name: "Bracket" }).click();
   await ticketPane.getByLabel("Entry price", { exact: true }).fill("100");
   await ticketPane.getByLabel("Stop price", { exact: true }).fill("95");
   await ticketPane.getByLabel("Target price", { exact: true }).fill("115");
-  await ticketPane.locator('button[type="submit"]').click();
+  await ticketPane.getByTestId("trade-submit-buy-btn").click();
 
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-positions").click();
@@ -753,12 +752,46 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   }
   await expect(watchlistPanel).toBeVisible();
   await expect(
-    watchlistPanel.getByTestId("watchlist-indices-list"),
+    watchlistPanel.getByTestId("watchlist-table-head"),
+  ).toBeVisible();
+  await expect(
+    watchlistPanel.getByTestId("watchlist-section-indices"),
+  ).toBeVisible();
+  await expect(
+    watchlistPanel.getByTestId("watchlist-section-stocks"),
+  ).toBeVisible();
+  await expect(
+    watchlistPanel.getByTestId("watchlist-section-commodities"),
+  ).toBeVisible();
+  await expect(
+    watchlistPanel.getByTestId("watchlist-section-forex"),
   ).toBeVisible();
   const watchlist = watchlistPanel.getByRole("complementary", {
     name: "Watchlist",
     exact: true,
   });
+  await watchlist.getByTestId("watchlist-col-toggle").click();
+  await expect(watchlist.getByTestId("watchlist-table-head")).toContainText(
+    "Vol",
+  );
+  await watchlist.getByTestId("watchlist-col-toggle").click();
+  await expect(watchlist.getByTestId("watchlist-table-head")).toContainText(
+    "Chg",
+  );
+  // Add & remove a custom watchlist category.
+  await watchlist.getByTestId("watchlist-add-section-btn").click();
+  const catDialog = page.getByRole("dialog", {
+    name: "Add category",
+    exact: true,
+  });
+  await catDialog.getByLabel("Category name", { exact: true }).fill("DeFi");
+  await catDialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(catDialog).toHaveCount(0);
+  await expect(watchlist.getByTestId("watchlist-section-defi")).toBeVisible();
+  await watchlist.getByTestId("watchlist-del-section-defi").click({
+    force: true,
+  });
+  await expect(watchlist.getByTestId("watchlist-section-defi")).toHaveCount(0);
   await expect(
     watchlist.getByRole("button", { name: "Hyperliquid", exact: true }),
   ).toBeVisible();

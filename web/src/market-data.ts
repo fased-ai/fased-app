@@ -298,15 +298,243 @@ export type WatchlistItem = {
   label?: string;
   interval?: Interval | string;
   style?: CandleStyle | string;
+  section?: string;
 };
 
 export type Watchlist = {
   id: string;
   name: string;
+  sections?: string[];
   items: WatchlistItem[];
   createdAt?: number;
   updatedAt?: number;
 };
+
+export const DEFAULT_WATCHLIST_SECTIONS: readonly string[] = [
+  "Crypto",
+  "Indices",
+  "Stocks",
+  "Commodities",
+  "Forex",
+];
+
+export const DEFAULT_WATCHLIST_ITEMS: readonly WatchlistItem[] = [
+  {
+    venue: "hyperliquid",
+    symbol: "BTC",
+    label: "BTC",
+    interval: "1h",
+    style: "standard",
+    section: "Crypto",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "ETH",
+    label: "ETH",
+    interval: "1h",
+    style: "standard",
+    section: "Crypto",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "SOL",
+    label: "SOL",
+    interval: "15m",
+    style: "standard",
+    section: "Crypto",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "ZEC",
+    label: "ZEC",
+    interval: "1h",
+    style: "standard",
+    section: "Crypto",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "HYPE",
+    label: "HYPE",
+    interval: "1h",
+    style: "standard",
+    section: "Crypto",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "XRP",
+    label: "XRP",
+    interval: "1h",
+    style: "standard",
+    section: "Crypto",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:SP500",
+    label: "SP500",
+    interval: "1h",
+    style: "standard",
+    section: "Indices",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:XYZ100",
+    label: "NDX 100",
+    interval: "1h",
+    style: "standard",
+    section: "Indices",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:NVDA",
+    label: "NVDA",
+    interval: "1h",
+    style: "standard",
+    section: "Stocks",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:AAPL",
+    label: "AAPL",
+    interval: "1h",
+    style: "standard",
+    section: "Stocks",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:TSLA",
+    label: "TSLA",
+    interval: "1h",
+    style: "standard",
+    section: "Stocks",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:MSFT",
+    label: "MSFT",
+    interval: "1h",
+    style: "standard",
+    section: "Stocks",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:GOOGL",
+    label: "GOOGL",
+    interval: "1h",
+    style: "standard",
+    section: "Stocks",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:GOLD",
+    label: "GOLD",
+    interval: "1h",
+    style: "standard",
+    section: "Commodities",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:SILVER",
+    label: "SILVER",
+    interval: "1h",
+    style: "standard",
+    section: "Commodities",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:CL",
+    label: "USOIL",
+    interval: "1h",
+    style: "standard",
+    section: "Commodities",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:EUR",
+    label: "EURUSD",
+    interval: "1h",
+    style: "standard",
+    section: "Forex",
+  },
+  {
+    venue: "hyperliquid",
+    symbol: "xyz:JPY",
+    label: "USDJPY",
+    interval: "1h",
+    style: "standard",
+    section: "Forex",
+  },
+];
+
+const WL_INDEX_SYMS = new Set([
+  "SP500",
+  "XYZ100",
+  "US500",
+  "SPX",
+  "NDX",
+  "NDQ",
+  "QQQ",
+  "DJI",
+  "VIX",
+  "DXY",
+  "US10Y",
+  "EWY",
+  "SOXL",
+  "SOXS",
+]);
+const WL_COMMODITY_SYMS = new Set([
+  "GOLD",
+  "SILVER",
+  "XAU",
+  "XAG",
+  "CL",
+  "WTI",
+  "USOIL",
+  "BRENTOIL",
+  "NATGAS",
+  "COPPER",
+  "PLATINUM",
+  "PALLADIUM",
+  "URANIUM",
+  "ALUMINIUM",
+]);
+const WL_FOREX_SYMS = new Set([
+  "EUR",
+  "JPY",
+  "GBP",
+  "CHF",
+  "AUD",
+  "CAD",
+  "NZD",
+  "EURUSD",
+  "GBPUSD",
+  "USDJPY",
+  "USDCHF",
+  "AUDUSD",
+  "USDCAD",
+  "NZDUSD",
+]);
+
+export function inferWatchlistSection(
+  venue: string,
+  symbol: string,
+  explicitSection?: string,
+): string {
+  const trimmed = (explicitSection ?? "").trim();
+  if (trimmed) return trimmed;
+  const v = venue.trim().toLowerCase();
+  if (v === "fred") return "Indices";
+  if (v === "solana") return "Crypto";
+  const raw = symbol.trim();
+  const hasDex = raw.includes(":");
+  const base = (hasDex ? raw.split(":", 2)[1] : raw)
+    .toUpperCase()
+    .replace(/[-/](USDC|USDT|USD|PERP)$/i, "");
+  if (WL_INDEX_SYMS.has(base)) return "Indices";
+  if (WL_COMMODITY_SYMS.has(base)) return "Commodities";
+  if (WL_FOREX_SYMS.has(base)) return "Forex";
+  if (hasDex && raw.toLowerCase().startsWith("xyz:")) return "Stocks";
+  return "Crypto";
+}
 
 export type TradeLayoutMode = "1x1" | "1x2" | "2x1" | "2x2" | "3x3" | "4x4";
 export type OrderflowTab =

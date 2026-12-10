@@ -93,6 +93,8 @@ import {
   backfillMarketCandles,
   candleSeriesCache,
   clearInstrumentsCache,
+  DEFAULT_WATCHLIST_ITEMS,
+  DEFAULT_WATCHLIST_SECTIONS,
   deleteDrawing,
   effectiveHyperliquidTileCoinId,
   ensureTilesForLayout,
@@ -102,6 +104,7 @@ import {
   fetchInstruments,
   fetchWatchlists,
   formatMarketPrice,
+  inferWatchlistSection,
   isActiveTradeVenue,
   isReferenceOnlyVenue,
   layoutTileCount,
@@ -3731,7 +3734,8 @@ export function TradeWorkspace() {
   const activeWatchlist = watchlists[0] ?? {
     id: "core-desk",
     name: "Core Desk",
-    items: [],
+    sections: [...DEFAULT_WATCHLIST_SECTIONS],
+    items: DEFAULT_WATCHLIST_ITEMS.map((x) => ({ ...x })),
   };
   const isActiveWatchlisted = Boolean(
     activeTile &&
@@ -3780,9 +3784,13 @@ export function TradeWorkspace() {
             {
               venue: activeTile.venue,
               symbol: sym,
-              label: activeTile.label,
+              label:
+                venueLow === "solana"
+                  ? activeSolanaMeta?.symbol || activeTile.label
+                  : activeTile.label,
               interval: activeTile.interval,
               style: activeTile.style,
+              section: inferWatchlistSection(activeTile.venue, sym),
             },
           ];
       const saved = await saveWatchlist(core, {

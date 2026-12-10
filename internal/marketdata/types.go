@@ -350,12 +350,14 @@ type WatchlistItem struct {
 	Label    string `json:"label,omitempty"`
 	Interval string `json:"interval,omitempty"`
 	Style    string `json:"style,omitempty"`
+	Section  string `json:"section,omitempty"`
 }
 
-// Watchlist persists a user's saved symbol collection.
+// Watchlist persists a user's saved symbol collection with optional user-defined sections.
 type Watchlist struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
+	Sections  []string        `json:"sections,omitempty"`
 	Items     []WatchlistItem `json:"items"`
 	CreatedAt int64           `json:"createdAt"`
 	UpdatedAt int64           `json:"updatedAt"`
@@ -487,6 +489,27 @@ func ValidateWatchlist(w Watchlist) (Watchlist, error) {
 		CreatedAt: w.CreatedAt,
 		UpdatedAt: w.UpdatedAt,
 	}
+	if len(w.Sections) > 0 {
+		seenSec := make(map[string]struct{}, len(w.Sections))
+		for _, rawSec := range w.Sections {
+			sec := strings.TrimSpace(rawSec)
+			if sec == "" {
+				continue
+			}
+			if len(sec) > 48 {
+				sec = sec[:48]
+			}
+			low := strings.ToLower(sec)
+			if _, ok := seenSec[low]; ok {
+				continue
+			}
+			seenSec[low] = struct{}{}
+			out.Sections = append(out.Sections, sec)
+			if len(out.Sections) >= 24 {
+				break
+			}
+		}
+	}
 	for _, it := range w.Items {
 		v, err := NormalizeVenue(it.Venue)
 		if err != nil {
@@ -518,12 +541,17 @@ func ValidateWatchlist(w Watchlist) (Watchlist, error) {
 		if len(label) > 64 {
 			label = label[:64]
 		}
+		sec := strings.TrimSpace(it.Section)
+		if len(sec) > 48 {
+			sec = sec[:48]
+		}
 		out.Items = append(out.Items, WatchlistItem{
 			Venue:    v,
 			Symbol:   sym,
 			Label:    label,
 			Interval: iv,
 			Style:    st,
+			Section:  sec,
 		})
 	}
 	return out, nil

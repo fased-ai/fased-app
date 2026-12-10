@@ -145,13 +145,28 @@ func (s *Service) SeedDefaultWatchlists(ctx context.Context) error {
 		return nil
 	}
 	_, err = s.store.SaveWatchlist(ctx, Watchlist{
-		ID:   "core-desk",
-		Name: "Core Desk",
+		ID:       "core-desk",
+		Name:     "Core Desk",
+		Sections: []string{"Crypto", "Indices", "Stocks", "Commodities", "Forex"},
 		Items: []WatchlistItem{
-			{Venue: VenueHyperliquid, Symbol: "BTC", Label: "BTC Perp", Interval: "1h", Style: StyleStandard},
-			{Venue: VenueHyperliquid, Symbol: "ETH", Label: "ETH Perp", Interval: "1h", Style: StyleStandard},
-			{Venue: VenueHyperliquid, Symbol: "SOL", Label: "SOL Perp", Interval: "15m", Style: StyleHeikinAshi},
-			{Venue: VenueBinance, Symbol: "BTCUSDT", Label: "BTC Spot", Interval: "1h", Style: StyleStandard},
+			{Venue: VenueHyperliquid, Symbol: "BTC", Label: "BTC", Interval: "1h", Style: StyleStandard, Section: "Crypto"},
+			{Venue: VenueHyperliquid, Symbol: "ETH", Label: "ETH", Interval: "1h", Style: StyleStandard, Section: "Crypto"},
+			{Venue: VenueHyperliquid, Symbol: "SOL", Label: "SOL", Interval: "15m", Style: StyleStandard, Section: "Crypto"},
+			{Venue: VenueHyperliquid, Symbol: "ZEC", Label: "ZEC", Interval: "1h", Style: StyleStandard, Section: "Crypto"},
+			{Venue: VenueHyperliquid, Symbol: "HYPE", Label: "HYPE", Interval: "1h", Style: StyleStandard, Section: "Crypto"},
+			{Venue: VenueHyperliquid, Symbol: "XRP", Label: "XRP", Interval: "1h", Style: StyleStandard, Section: "Crypto"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:SP500", Label: "SP500", Interval: "1h", Style: StyleStandard, Section: "Indices"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:XYZ100", Label: "NDX 100", Interval: "1h", Style: StyleStandard, Section: "Indices"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:NVDA", Label: "NVDA", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:AAPL", Label: "AAPL", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:TSLA", Label: "TSLA", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:MSFT", Label: "MSFT", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:GOOGL", Label: "GOOGL", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:GOLD", Label: "GOLD", Interval: "1h", Style: StyleStandard, Section: "Commodities"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:SILVER", Label: "SILVER", Interval: "1h", Style: StyleStandard, Section: "Commodities"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:CL", Label: "USOIL", Interval: "1h", Style: StyleStandard, Section: "Commodities"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:EUR", Label: "EURUSD", Interval: "1h", Style: StyleStandard, Section: "Forex"},
+			{Venue: VenueHyperliquid, Symbol: "xyz:JPY", Label: "USDJPY", Interval: "1h", Style: StyleStandard, Section: "Forex"},
 		},
 	})
 	return err
