@@ -5,6 +5,7 @@ import {
   ExternalLink,
   MessageSquare,
   RefreshCw,
+  Sparkles,
   Zap,
 } from "../icons";
 import { safeHttpsHref } from "../agents-v2";
@@ -13,22 +14,34 @@ import { parseTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "../market-data";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import {
+  baseTickerFromSymbol,
   buildIntelChatPrompt,
   consumeNewsFocusEvent,
   fetchIntelMap,
+  fetchIntelPulse,
+  fetchIntelStories,
   fetchPredictions,
+  formatCatalystLabel,
+  formatCompactUSD,
+  formatMarketEndDate,
   formatProbPct,
   formatRelativeTime,
+  formatSignedDeltaPct,
   newsPriorityLabel,
   setTradeNewsHandoff,
   syncIntelSources,
+  triageIntelStory,
+  venueDisplayName,
   type IntelEvent,
   type IntelMapSummary,
+  type NewsAnalysis,
   type PredictionArbitrage,
   type PredictionList,
+  type PulseSnapshot,
 } from "../news";
 import {
   NewsFilterRail,
+  type DeskPreset,
   type SortMode,
   type TimeWindowHours,
 } from "../components/news/NewsFilterRail";
@@ -36,12 +49,27 @@ import {
   NewsReaderPane,
   type PredictionVenueFilter,
 } from "../components/news/NewsReaderPane";
+import { NewsPulseBoard } from "../components/news/NewsPulseBoard";
 import { MarketIntelPanel } from "../components/trade/MarketIntelPanel";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
 
-type WireTab = "wire" | "macro" | "intel";
+type WireTab = "wire" | "pulse" | "macro" | "intel" | "predictions";
+
+function readPortfolioTickers(): Set<string> {
+  const out = new Set<string>(["BTC", "ETH", "SOL", "HYPE", "NVDA", "SPY"]);
+  try {
+    const parsed = parseTradeWorkspaceConfig(
+      localStorage.getItem(TRADE_STORAGE_KEY),
+    );
+    for (const tile of parsed.tiles ?? []) {
+      const base = baseTickerFromSymbol(tile.symbol || "");
+      if (base) out.add(base);
+    }
+  } catch {}
+  return out;
+}
 
 export function NewsWorkspace() {
   const { t } = useUI();
@@ -65,8 +93,11 @@ export function NewsWorkspace() {
     [core.mode, core.instanceId, core.request, core.stream],
   );
 
-  const [category, setCategory] = useState("");
+  const [deskPreset, setDeskPreset] = useState<DeskPreset>("all");
+  const [categories, setCategories] = useState<string[]>([]);
   const [region, setRegion] = useState("");
+  const [catalyst, setCatalyst] = useState("");
+  const [excludeNoise, setExcludeNoise] = useState(false);
   const [hours, setHours] = useState<TimeWindowHours>(72);
   const [sortMode, setSortMode] = useState<SortMode>("latest");
   const [query, setQuery] = useState("");
@@ -76,24 +107,41 @@ export function NewsWorkspace() {
       ? "intel"
       : route === "news/macro"
         ? "macro"
-        : "wire",
+        : route === "news/pulse"
+          ? "pulse"
+          : route === "news/predictions"
+            ? "predictions"
+            : "wire",
   );
   const [activeCluster, setActiveCluster] = useState("");
   const [predVenue, setPredVenue] = useState<PredictionVenueFilter>("");
 
   const [busy, setBusy] = useState(false);
+  const [analyzingStory, setAnalyzingStory] = useState(false);
   const [error, setError] = useState("");
   const [activeFeedCount, setActiveFeedCount] = useState<number | null>(null);
 
   const [mapSummary, setMapSummary] = useState<IntelMapSummary | null>(null);
+  const [pulseSnapshot, setPulseSnapshot] = useState<PulseSnapshot | null>(
+    null,
+  );
+  const [analysesByStory, setAnalysesByStory] = useState<
+    Record<string, NewsAnalysis>
+  >({});
   const [predictions, setPredictions] = useState<PredictionList | null>(null);
   const [selectedId, setSelectedId] = useState(() => consumeNewsFocusEvent());
+
+  const singleCategoryParam = categories.length === 1 ? categories[0] : "";
 
   useEffect(() => {
     if (route === "news/intel") {
       setWireTab("intel");
     } else if (route === "news/macro") {
       setWireTab("macro");
+    } else if (route === "news/pulse") {
+      setWireTab("pulse");
+    } else if (route === "news/predictions") {
+      setWireTab("predictions");
     }
   }, [route]);
 
@@ -102,7 +150,9 @@ export function NewsWorkspace() {
       const focused = consumeNewsFocusEvent();
       if (focused) {
         setSelectedId(focused);
-        setCategory("");
+        setDeskPreset("all");
+        setCategories([]);
+        setCatalyst("");
         setRegion("");
         setQuery("");
         setWireTab("wire");
@@ -133,12 +183,25 @@ export function NewsWorkspace() {
     setError("");
     setBusy(true);
     try {
-      const [mapRes, plugRes] = await Promise.all([
-        fetchIntelMap(reqCore, { category, hours }),
+      const [mapRes, plugRes, pulseRes, storiesRes] = await Promise.all([
+        fetchIntelMap(reqCore, { category: singleCategoryParam, hours }),
         fetchDataPlugins(reqCore),
+        fetchIntelPulse(reqCore, {
+          hours: Math.min(168, Math.max(1, hours)),
+          category: singleCategoryParam,
+        }).catch(() => null),
+        fetchIntelStories(reqCore, {
+          category: singleCategoryParam,
+          hours,
+          limit: 120,
+        }).catch(() => null),
       ]);
       if (!mountedRef.current || epoch !== mapReqRef.current) return;
       setMapSummary(mapRes);
+      if (pulseRes) setPulseSnapshot(pulseRes);
+      if (storiesRes?.analyses) {
+        setAnalysesByStory((prev) => ({ ...prev, ...storiesRes.analyses }));
+      }
       const count =
         (plugRes.summary?.activeNews ?? 0) +
         (plugRes.summary?.activePredictions ?? 0);
@@ -151,7 +214,7 @@ export function NewsWorkspace() {
         setBusy(false);
       }
     }
-  }, [reqCore, category, hours, t]);
+  }, [reqCore, singleCategoryParam, hours, t]);
 
   const loadPredictions = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
@@ -159,7 +222,7 @@ export function NewsWorkspace() {
     setError("");
     try {
       const predRes = await fetchPredictions(reqCore, {
-        category,
+        category: singleCategoryParam,
         q: debouncedQuery,
         limit: 60,
       });
@@ -169,7 +232,7 @@ export function NewsWorkspace() {
       if (!mountedRef.current || epoch !== predReqRef.current) return;
       setError(err instanceof Error ? err.message : t("Failed to load news"));
     }
-  }, [reqCore, category, debouncedQuery, t]);
+  }, [reqCore, singleCategoryParam, debouncedQuery, t]);
 
   const loadAll = useCallback(async () => {
     await Promise.all([loadMapAndPlugins(), loadPredictions()]);
@@ -229,6 +292,7 @@ export function NewsWorkspace() {
   }, [streamClient, reqCore.mode]);
 
   const rawEvents = mapSummary?.events ?? [];
+  const portfolioTickers = useMemo(() => readPortfolioTickers(), []);
 
   function sentimentText(sentiment: string): string {
     if (sentiment === "bullish") return t("Bullish");
@@ -242,46 +306,127 @@ export function NewsWorkspace() {
     return "is-neutral";
   }
 
+  function handleSelectDeskPreset(preset: DeskPreset) {
+    setDeskPreset(preset);
+    setActiveCluster("");
+    switch (preset) {
+      case "all":
+        setCategories([]);
+        setCatalyst("");
+        break;
+      case "portfolio":
+        setCategories([]);
+        setCatalyst("");
+        break;
+      case "macro":
+        setCategories(["macro", "policy"]);
+        setCatalyst("");
+        break;
+      case "crypto":
+        setCategories(["crypto"]);
+        setCatalyst("");
+        break;
+      case "equities":
+        setCategories(["equities"]);
+        setCatalyst("");
+        break;
+      case "geo":
+        setCategories(["geopolitics", "conflict", "energy"]);
+        setCatalyst("");
+        break;
+      case "exploits":
+        setCategories([]);
+        setCatalyst("exploit");
+        break;
+    }
+  }
+
+  function handleToggleCategory(catId: string) {
+    setDeskPreset("all");
+    if (!catId) {
+      setCategories([]);
+      return;
+    }
+    setCategories((prev) =>
+      prev.includes(catId) ? prev.filter((c) => c !== catId) : [...prev, catId],
+    );
+  }
+
   const filteredEvents = useMemo(() => {
     const qLower = query.trim().toLowerCase();
     const filtered = rawEvents.filter((ev) => {
+      if (categories.length > 0 && !categories.includes(ev.category)) {
+        return false;
+      }
+      if (catalyst && ev.catalyst !== catalyst) return false;
+      if (excludeNoise && (ev.isOpinion || ev.isHistorical)) return false;
+      if (deskPreset === "portfolio") {
+        const hasPortfolioTicker = (ev.tickers ?? []).some((tk) =>
+          portfolioTickers.has(tk.toUpperCase()),
+        );
+        if (!hasPortfolioTicker && ev.category !== "macro") return false;
+      }
       if (region && ev.region !== region) return false;
       if (qLower) {
         const hay =
-          `${ev.title} ${ev.summary ?? ""} ${ev.sourceName} ${(ev.tickers ?? []).join(" ")}`.toLowerCase();
+          `${ev.title} ${ev.summary ?? ""} ${ev.sourceName} ${ev.catalyst ?? ""} ${(ev.tickers ?? []).join(" ")}`.toLowerCase();
         if (!hay.includes(qLower)) return false;
       }
       return true;
     });
     return [...filtered].sort((a, b) => {
       if (sortMode === "priority") {
+        const impA = a.importance ?? Math.round(a.urgency * 100);
+        const impB = b.importance ?? Math.round(b.urgency * 100);
+        if (impB !== impA) return impB - impA;
         if (b.urgency !== a.urgency) return b.urgency - a.urgency;
         return b.publishedAt - a.publishedAt;
       }
       if (b.publishedAt !== a.publishedAt) return b.publishedAt - a.publishedAt;
       return b.urgency - a.urgency;
     });
-  }, [rawEvents, region, query, sortMode]);
+  }, [
+    rawEvents,
+    categories,
+    catalyst,
+    excludeNoise,
+    deskPreset,
+    portfolioTickers,
+    region,
+    query,
+    sortMode,
+  ]);
 
   const macroAndFilings = useMemo(
     () =>
       filteredEvents.filter(
-        (ev) => ev.category === "macro" || ev.category === "policy",
+        (ev) =>
+          ev.category === "macro" ||
+          ev.category === "policy" ||
+          ev.catalyst === "sec_8k" ||
+          ev.catalyst === "central_bank" ||
+          ev.catalyst === "macro_print",
       ),
     [filteredEvents],
   );
 
-  const shownRows = wireTab === "wire" ? filteredEvents : macroAndFilings;
+  const shownRows = wireTab === "macro" ? macroAndFilings : filteredEvents;
 
   // Auto-select first visible headline so the right reader pane never jumps vertically.
   const selectedEvent = useMemo<IntelEvent | null>(() => {
     if (shownRows.length === 0) return null;
     if (selectedId) {
-      const match = shownRows.find((ev) => ev.id === selectedId);
+      const match = shownRows.find(
+        (ev) => ev.id === selectedId || ev.storyId === selectedId,
+      );
       if (match) return match;
     }
     return shownRows[0] ?? null;
   }, [shownRows, selectedId]);
+
+  const selectedAnalysis = selectedEvent?.storyId
+    ? (analysesByStory[selectedEvent.storyId] ?? null)
+    : null;
 
   const sentimentPulse = useMemo(() => {
     let bullish = 0;
@@ -350,6 +495,22 @@ export function NewsWorkspace() {
       title: ev.title,
       prompt: buildIntelChatPrompt(ev),
     });
+  }
+
+  async function handleAnalyzeStoryId(storyId: string) {
+    if (!storyId || analyzingStory || reqCore.mode !== "ready") return;
+    setAnalyzingStory(true);
+    setError("");
+    try {
+      const analysis = await triageIntelStory(reqCore, storyId, false);
+      if (!mountedRef.current) return;
+      setAnalysesByStory((prev) => ({ ...prev, [storyId]: analysis }));
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setError(err instanceof Error ? err.message : t("Story analysis failed"));
+    } finally {
+      if (mountedRef.current) setAnalyzingStory(false);
+    }
   }
 
   function createAlertFromEvent(ev: IntelEvent) {
@@ -456,7 +617,14 @@ export function NewsWorkspace() {
     );
   }
 
-  const hasFilters = Boolean(category || region || query.trim());
+  const hasFilters = Boolean(
+    categories.length > 0 ||
+    region ||
+    catalyst ||
+    excludeNoise ||
+    deskPreset !== "all" ||
+    query.trim(),
+  );
 
   return (
     <section className="wt-pane-shell nws-shell" aria-label={t("News")}>
@@ -485,11 +653,29 @@ export function NewsWorkspace() {
             <button
               type="button"
               role="tab"
+              data-testid="news-tab-pulse"
+              aria-selected={wireTab === "pulse"}
+              className={`wt-subbar-tab ${wireTab === "pulse" ? "is-active" : ""}`}
+              onClick={() => {
+                setWireTab("pulse");
+                if (route !== "news/pulse") navigate("news/pulse");
+              }}
+            >
+              <span>{t("Pulse")}</span>
+              {(pulseSnapshot?.fastLaneCount ?? 0) > 0 && (
+                <span className="f-tab-count f-mono">
+                  {pulseSnapshot!.fastLaneCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={wireTab === "macro"}
               className={`wt-subbar-tab ${wireTab === "macro" ? "is-active" : ""}`}
               onClick={() => {
                 setWireTab("macro");
-                if (route !== "news") navigate("news");
+                if (route !== "news/macro") navigate("news/macro");
               }}
             >
               <span>{t("Macro & Filings")}</span>
@@ -511,6 +697,24 @@ export function NewsWorkspace() {
               }}
             >
               <span>{t("Market Intel")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="news-tab-predictions"
+              aria-selected={wireTab === "predictions"}
+              className={`wt-subbar-tab ${wireTab === "predictions" ? "is-active" : ""}`}
+              onClick={() => {
+                setWireTab("predictions");
+                if (route !== "news/predictions") navigate("news/predictions");
+              }}
+            >
+              <span>{t("Predictions")}</span>
+              {(predictions?.markets?.length ?? 0) > 0 && (
+                <span className="f-tab-count f-mono">
+                  {predictions!.markets.length}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -568,6 +772,145 @@ export function NewsWorkspace() {
               onSelectSymbol={(v, sym) => openTickerChart(sym, undefined, v)}
             />
           </div>
+        ) : wireTab === "pulse" ? (
+          <NewsPulseBoard
+            t={t}
+            pulse={pulseSnapshot}
+            busy={busy}
+            onSelectTicker={(sym, tone) => openTickerChart(sym, tone)}
+            onSelectCatalyst={(cat) => {
+              setCatalyst(cat);
+              setWireTab("wire");
+              if (route !== "news") navigate("news");
+            }}
+            onSelectStory={(storyId) => {
+              setSelectedId(storyId);
+              setWireTab("wire");
+              if (route !== "news") navigate("news");
+            }}
+            onAnalyzeStory={(storyId) => {
+              setSelectedId(storyId);
+              setWireTab("wire");
+              if (route !== "news") navigate("news");
+              void handleAnalyzeStoryId(storyId);
+            }}
+            onCreateTaskFromArbitrage={createTaskFromArbitrage}
+          />
+        ) : wireTab === "predictions" ? (
+          <div
+            className="f-panel nws-pred-full"
+            data-testid="news-predictions-full"
+          >
+            <div className="nws-markets-head">
+              <h2 className="nws-card-heading">{t("Prediction Markets")}</h2>
+              <div
+                className="f-seg nws-venue-seg"
+                role="group"
+                aria-label={t("Prediction venue")}
+              >
+                {(
+                  [
+                    ["", "All"],
+                    ["polymarket", "Polymarket"],
+                    ["kalshi", "Kalshi"],
+                  ] as const
+                ).map(([v, lbl]) => (
+                  <button
+                    key={v || "all"}
+                    type="button"
+                    aria-pressed={predVenue === v}
+                    onClick={() => setPredVenue(v)}
+                  >
+                    {v === "" ? t(lbl) : lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {(predictions?.arbitrage?.length ?? 0) > 0 && (
+              <div className="nws-pred-arb-grid">
+                {predictions!.arbitrage.map((arb) => (
+                  <article className="nws-arb-card" key={arb.id}>
+                    <div className="nws-mkt-top">
+                      <strong>{arb.topic}</strong>
+                      <span className="f-pill is-warn f-mono">
+                        {t("Spread")} {arb.spreadPct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="nws-mkt-meta f-mono">
+                      <span className="f-pill">
+                        Polymarket {formatProbPct(arb.polymarketProb)}
+                      </span>
+                      <span className="f-pill">
+                        Kalshi {formatProbPct(arb.kalshiProb)}
+                      </span>
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        onClick={() => createTaskFromArbitrage(arb)}
+                      >
+                        <Zap size={11} aria-hidden="true" />
+                        <span>{t("Create Task")}</span>
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+            <div className="nws-pred-grid">
+              {visibleMarkets.map((mkt) => {
+                const delta = formatSignedDeltaPct(mkt.change24h);
+                const end = formatMarketEndDate(mkt.endDate);
+                const href = safeHttpsHref(mkt.url);
+                return (
+                  <article className="nws-mkt-card" key={mkt.id}>
+                    <div className="nws-mkt-top">
+                      {href ? (
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="nws-mkt-link"
+                        >
+                          {mkt.question}
+                        </a>
+                      ) : (
+                        <strong>{mkt.question}</strong>
+                      )}
+                      <span className="f-pill f-mono">
+                        {formatProbPct(mkt.yesProb)}
+                      </span>
+                    </div>
+                    <div className="nws-prob-bar">
+                      <div
+                        className={`nws-prob-fill ${mkt.venue.toLowerCase() === "kalshi" ? "is-kalshi" : "is-poly"}`}
+                        style={{
+                          width: `${Math.max(4, Math.min(100, mkt.yesProb * 100))}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="nws-mkt-meta">
+                      <span className="f-pill">
+                        {venueDisplayName(mkt.venue)}
+                      </span>
+                      <span className="f-mono nws-mkt-stat">
+                        {formatCompactUSD(mkt.volume24h)}
+                      </span>
+                      {delta && (
+                        <span
+                          className={`f-mono nws-mkt-delta ${delta.startsWith("+") ? "is-bull" : "is-bear"}`}
+                        >
+                          {delta}
+                        </span>
+                      )}
+                      {end && (
+                        <span className="f-mono nws-mkt-stat">{end}</span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
         ) : (
           <div className="nws-grid">
             <NewsFilterRail
@@ -575,8 +918,11 @@ export function NewsWorkspace() {
               query={query}
               hours={hours}
               sortMode={sortMode}
-              category={category}
+              deskPreset={deskPreset}
+              categories={categories}
               region={region}
+              catalyst={catalyst}
+              excludeNoise={excludeNoise}
               rawEventsCount={rawEvents.length}
               regionCounts={mapSummary?.regionCounts}
               onChangeQuery={(value) => {
@@ -589,8 +935,14 @@ export function NewsWorkspace() {
               }}
               onChangeHours={setHours}
               onChangeSortMode={setSortMode}
-              onChangeCategory={setCategory}
+              onSelectDeskPreset={handleSelectDeskPreset}
+              onToggleCategory={handleToggleCategory}
               onChangeRegion={setRegion}
+              onChangeCatalyst={(val) => {
+                setDeskPreset("all");
+                setCatalyst(val);
+              }}
+              onToggleExcludeNoise={setExcludeNoise}
             />
 
             <section className="f-panel nws-center" aria-label={t("News Wire")}>
@@ -645,11 +997,21 @@ export function NewsWorkspace() {
                           {age && <span className="nws-age f-mono">{age}</span>}
                         </div>
                         <div className="nws-meta-row">
+                          {ev.lane === "fast" && (
+                            <span className="nws-fast-tag f-mono">
+                              {t("Fast")}
+                            </span>
+                          )}
                           {priority && (
                             <span
                               className={`f-pill ${priority === "High" ? "is-danger" : ""}`}
                             >
                               {t(priority)}
+                            </span>
+                          )}
+                          {ev.catalyst && ev.catalyst !== "general" && (
+                            <span className="f-pill f-mono">
+                              {formatCatalystLabel(ev.catalyst)}
                             </span>
                           )}
                           <span
@@ -660,6 +1022,11 @@ export function NewsWorkspace() {
                           <span className="nws-meta-source">
                             {ev.sourceName}
                           </span>
+                          {(ev.uniquePublishers ?? 0) >= 2 && (
+                            <span className="nws-meta-region f-mono">
+                              {`${ev.uniquePublishers}W`}
+                            </span>
+                          )}
                           {ev.region && (
                             <span className="nws-meta-region f-mono">
                               {ev.region.toUpperCase()}
@@ -679,6 +1046,20 @@ export function NewsWorkspace() {
                       </div>
 
                       <div className="nws-row-actions">
+                        {ev.storyId && (
+                          <button
+                            type="button"
+                            className="f-icon-btn"
+                            title={t("Analyze Story")}
+                            aria-label={t("Analyze Story")}
+                            onClick={() => {
+                              setSelectedId(ev.id);
+                              void handleAnalyzeStoryId(ev.storyId!);
+                            }}
+                          >
+                            <Sparkles size={13} aria-hidden="true" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="f-icon-btn"
@@ -744,7 +1125,10 @@ export function NewsWorkspace() {
                           type="button"
                           className="wt-btn-soft"
                           onClick={() => {
-                            setCategory("");
+                            setDeskPreset("all");
+                            setCategories([]);
+                            setCatalyst("");
+                            setExcludeNoise(false);
                             setRegion("");
                             setActiveCluster("");
                             setQuery("");
@@ -783,7 +1167,10 @@ export function NewsWorkspace() {
             <NewsReaderPane
               t={t}
               selectedEvent={selectedEvent}
+              selectedAnalysis={selectedAnalysis}
+              analyzingStory={analyzingStory}
               sentimentPulse={sentimentPulse}
+              sentiment4D={pulseSnapshot?.sentiment4D}
               predictions={predictions}
               visibleMarkets={visibleMarkets}
               predVenue={predVenue}
@@ -792,6 +1179,9 @@ export function NewsWorkspace() {
               onSelectPredVenue={setPredVenue}
               onOpenTickerChart={openTickerChart}
               onAskAgent={askAgent}
+              onAnalyzeEvent={(ev) => {
+                if (ev.storyId) void handleAnalyzeStoryId(ev.storyId);
+              }}
               onCreateAlertFromEvent={createAlertFromEvent}
               onCreateTaskFromArbitrage={createTaskFromArbitrage}
             />

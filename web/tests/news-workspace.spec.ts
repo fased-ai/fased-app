@@ -87,7 +87,16 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
     .click();
   await venueGroup.getByRole("button", { name: "All", exact: true }).click();
 
-  // 3. Switch News Wire -> Macro & Filings -> Full-screen Market Intel (#news/intel) and open Data & APIs.
+  // 3. Switch News Wire -> Pulse (4D Sentiment + 5 Visual Boards) -> Macro & Filings -> Full-screen Market Intel (#news/intel) -> Predictions -> Data & APIs.
+  await page.getByTestId("news-tab-pulse").click();
+  await expect(page.getByTestId("news-pulse-board")).toBeVisible();
+  await expect(page.getByTestId("news-4d-alignment")).toBeVisible();
+  await expect(page.getByTestId("pulse-market-tape")).toBeVisible();
+  await expect(page.getByTestId("pulse-catalyst-heatmap")).toBeVisible();
+  await expect(page.getByTestId("pulse-velocity-matrix")).toBeVisible();
+  await expect(page.getByTestId("pulse-prediction-deltas")).toBeVisible();
+  await expect(page.getByTestId("pulse-narrative-breadth")).toBeVisible();
+
   await page.getByRole("tab", { name: /Macro & Filings/ }).click();
   await page.getByTestId("news-tab-intel").click();
   const fullIntel = page.getByTestId("news-intel-full");
@@ -105,8 +114,15 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
   await expect(fullIntel.getByTestId("intel-view-hl")).toBeVisible();
   await fullIntel.getByTestId("intel-subtab-macro").click();
   await expect(fullIntel).toContainText("CPIAUCSL");
+
+  await page.getByTestId("news-tab-predictions").click();
+  await expect(page.getByTestId("news-predictions-full")).toBeVisible();
+
   await page.getByRole("tab", { name: /News Wire/ }).click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
+  await page.getByTestId("news-analyze-story-btn").click();
+  await expect(page.getByTestId("intel-story-analysis")).toBeVisible();
+
   await page.getByTestId("news-data-apis-btn").click();
   await expect(page).toHaveURL(/#data\/macro$/);
   const dataHub = page.getByTestId("data-apis-hub");
@@ -115,6 +131,11 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
     "aria-selected",
     "true",
   );
+  await expect(dataHub.getByTestId("news-source-packs")).toBeVisible();
+  await expect(dataHub.getByTestId("news-stage2-triage-form")).toBeVisible();
+  await expect(dataHub.getByTestId("news-xlist-form")).toBeVisible();
+  await expect(dataHub.getByTestId("news-source-scorecard")).toBeVisible();
+  await dataHub.getByTestId("pack-toggle-core-macro").click();
   await page.goto(`${url}/#news`);
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
 
@@ -172,7 +193,7 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
       );
     }, theme);
     await page.reload();
-    for (const hash of ["#news", "#overview"]) {
+    for (const hash of ["#news", "#news/pulse", "#overview"]) {
       await page.goto(`${url}/${hash}`);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const report = await auditPageAccessibility(page, {

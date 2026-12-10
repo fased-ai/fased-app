@@ -23,6 +23,7 @@ import { HistoricalUploadModal } from "./trade/HistoricalUploadModal";
 import { ToggleSwitch } from "./shared";
 import { StepUpModal } from "./wallets/StepUpModal";
 import { useWalletStepUp } from "./wallets/useWalletStepUp";
+import { NewsDataHubExtras } from "./news/NewsDataHubExtras";
 
 export type DataHubSubTab =
   "exchanges" | "macro" | "solana" | "custom" | "quotas";
@@ -683,6 +684,14 @@ export function DataPluginsPanel({
             )}
           </div>
         </div>
+      )}
+
+      {subTab === "macro" && (
+        <NewsDataHubExtras
+          core={core}
+          t={t}
+          onPacksChanged={() => void load()}
+        />
       )}
 
       {uploadOpen && (

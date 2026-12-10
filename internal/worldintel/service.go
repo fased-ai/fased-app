@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -17,29 +18,37 @@ const syncBroadWorkers = 8
 
 // Config parameterizes the clean-room WorldIntel Service.
 type Config struct {
-	DataDir       string
-	FixtureMode   bool
-	Now           func() time.Time
-	HTTPTransport http.RoundTripper // Tests only.
-	Scorer        Scorer            // Optional TypeSafe Jev scorer; falls back deterministically.
+	DataDir         string
+	FixtureMode     bool
+	Now             func() time.Time
+	HTTPTransport   http.RoundTripper  // Tests only.
+	LocalTriageWire http.RoundTripper  // Tests only; injected into internal/localprovider.Transport.
+	Scorer          Scorer             // Optional TypeSafe Jev scorer; falls back deterministically.
+	MarketSnapshot  MarketSnapshotFunc // Optional live market price/24h snapshot for 4D sentiment.
+	CloudTriage     CloudTriageFunc    // Optional high-materiality cloud LLM escalation callback.
 }
 
 // Service manages clean-room global news/geo/seismic/prediction feeds, scoring,
 // cluster correlation, and live SSE broadcast without vendoring AGPL code.
 type Service struct {
-	store         *store
-	bus           *Bus
-	ring          *storyRing
-	breakers      *hostBreakerRegistry
-	oddsTracker   *OddsVelocityTracker
-	fixtureMode   bool
-	now           func() time.Time
-	httpTransport http.RoundTripper
-	publicClient  *http.Client
-	localClient   *http.Client
-	scorer        Scorer
-	seedMu        sync.Mutex
-	seeded        bool
+	store           *store
+	bus             *Bus
+	ring            *storyRing
+	breakers        *hostBreakerRegistry
+	oddsTracker     *OddsVelocityTracker
+	fixtureMode     bool
+	now             func() time.Time
+	httpTransport   http.RoundTripper
+	localTriageWire http.RoundTripper
+	publicClient    *http.Client
+	localClient     *http.Client
+	scorer          Scorer
+	marketSnapshot  MarketSnapshotFunc
+	cloudTriage     CloudTriageFunc
+	stage2Mu        sync.RWMutex
+	stage2Cfg       Stage2Config
+	seedMu          sync.Mutex
+	seeded          bool
 }
 
 // NewService opens isolated <dataDir>/worldintel/intel.sqlite storage.
@@ -56,18 +65,29 @@ func NewService(cfg Config) (*Service, error) {
 	if recent, rErr := st.loadRecentStories(context.Background(), nowFn().UTC().UnixMilli()-hotRingWindowMs, maxStoriesRetained); rErr == nil && len(recent) > 0 {
 		ring.seed(recent)
 	}
+	stage2 := DefaultStage2Config()
+	var persisted Stage2Config
+	if ok, lErr := st.loadSetting(context.Background(), "stage2_config", &persisted); lErr == nil && ok {
+		if valid, vErr := ValidateStage2Config(persisted); vErr == nil {
+			stage2 = valid
+		}
+	}
 	return &Service{
-		store:         st,
-		bus:           NewBus(),
-		ring:          ring,
-		breakers:      newHostBreakerRegistry(),
-		oddsTracker:   NewOddsVelocityTracker(0, 0),
-		fixtureMode:   cfg.FixtureMode,
-		now:           nowFn,
-		httpTransport: cfg.HTTPTransport,
-		publicClient:  newHTTPClient(cfg.HTTPTransport, KindRSS, false),
-		localClient:   newHTTPClient(cfg.HTTPTransport, KindSidecar, true),
-		scorer:        cfg.Scorer,
+		store:           st,
+		bus:             NewBus(),
+		ring:            ring,
+		breakers:        newHostBreakerRegistry(),
+		oddsTracker:     NewOddsVelocityTracker(0, 0),
+		fixtureMode:     cfg.FixtureMode,
+		now:             nowFn,
+		httpTransport:   cfg.HTTPTransport,
+		localTriageWire: cfg.LocalTriageWire,
+		publicClient:    newHTTPClient(cfg.HTTPTransport, KindRSS, false),
+		localClient:     newHTTPClient(cfg.HTTPTransport, KindSidecar, true),
+		scorer:          cfg.Scorer,
+		marketSnapshot:  cfg.MarketSnapshot,
+		cloudTriage:     cfg.CloudTriage,
+		stage2Cfg:       stage2,
 	}, nil
 }
 
@@ -395,6 +415,242 @@ func (s *Service) GetAnalysis(ctx context.Context, storyID string) (NewsAnalysis
 // SourcePacks returns curated opt-in news source packs for the #data hub.
 func (s *Service) SourcePacks() []SourcePack {
 	return CuratedSourcePacks()
+}
+
+// SourcePackStatus enriches a CuratedSourcePack with live enabled/total counts.
+type SourcePackStatus struct {
+	SourcePack
+	EnabledCount int  `json:"enabledCount"`
+	TotalCount   int  `json:"totalCount"`
+	AllEnabled   bool `json:"allEnabled"`
+}
+
+// ListSourcePacksWithStatus returns all curated packs annotated with active source counts.
+func (s *Service) ListSourcePacksWithStatus(ctx context.Context) ([]SourcePackStatus, error) {
+	sources, err := s.store.listSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]SourceConfig, len(sources))
+	for _, src := range sources {
+		byID[src.ID] = src
+	}
+	packs := CuratedSourcePacks()
+	out := make([]SourcePackStatus, 0, len(packs))
+	for _, pk := range packs {
+		en := 0
+		tot := 0
+		for _, id := range pk.SourceIDs {
+			if src, ok := byID[id]; ok {
+				tot++
+				if src.Enabled {
+					en++
+				}
+			}
+		}
+		out = append(out, SourcePackStatus{
+			SourcePack:   pk,
+			EnabledCount: en,
+			TotalCount:   tot,
+			AllEnabled:   tot > 0 && en == tot,
+		})
+	}
+	return out, nil
+}
+
+// ToggleSourcePack enables or disables every source in a curated pack in one action.
+func (s *Service) ToggleSourcePack(ctx context.Context, packID string, enabled bool) ([]SourceConfig, error) {
+	var target *SourcePack
+	for _, pk := range CuratedSourcePacks() {
+		if pk.ID == strings.TrimSpace(packID) {
+			cp := pk
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return nil, os.ErrNotExist
+	}
+	updated := make([]SourceConfig, 0, len(target.SourceIDs))
+	for _, id := range target.SourceIDs {
+		src, err := s.store.getSource(ctx, id)
+		if err != nil {
+			continue
+		}
+		en := enabled
+		saved, err := s.store.saveSource(ctx, SourceInput{
+			ID:             src.ID,
+			Name:           src.Name,
+			Kind:           src.Kind,
+			Endpoint:       src.Endpoint,
+			Category:       src.Category,
+			Region:         src.Region,
+			Enabled:        &en,
+			AllowLocalhost: src.AllowLocalhost,
+			Lane:           src.Lane,
+			PackID:         src.PackID,
+			Tier:           src.Tier,
+			SourceType:     src.SourceType,
+			PropagandaRisk: src.PropagandaRisk,
+		})
+		if err != nil {
+			return nil, err
+		}
+		updated = append(updated, saved)
+	}
+	return updated, nil
+}
+
+// GetStage2Config returns the active Stage-1/Stage-2 LLM triage configuration.
+func (s *Service) GetStage2Config() Stage2Config {
+	s.stage2Mu.RLock()
+	defer s.stage2Mu.RUnlock()
+	return s.stage2Cfg
+}
+
+// SaveStage2Config validates and persists the Stage-1/Stage-2 LLM triage configuration.
+func (s *Service) SaveStage2Config(ctx context.Context, cfg Stage2Config) (Stage2Config, error) {
+	valid, err := ValidateStage2Config(cfg)
+	if err != nil {
+		return Stage2Config{}, err
+	}
+	if err := s.store.saveSetting(ctx, "stage2_config", valid, s.now().UTC().Unix()); err != nil {
+		return Stage2Config{}, err
+	}
+	s.stage2Mu.Lock()
+	s.stage2Cfg = valid
+	s.stage2Mu.Unlock()
+	return valid, nil
+}
+
+// GetStory retrieves a single canonical story from the 96h hot ring.
+func (s *Service) GetStory(ctx context.Context, storyID string) (CanonicalStory, bool, error) {
+	if err := s.ensureFixtureSeed(ctx); err != nil {
+		return CanonicalStory{}, false, err
+	}
+	st, ok := s.ring.get(strings.TrimSpace(storyID), s.now().UTC().UnixMilli())
+	return st, ok, nil
+}
+
+// ListAnalysesForStories fetches persisted Layer-3 NewsAnalyses for a batch of story IDs.
+func (s *Service) ListAnalysesForStories(ctx context.Context, storyIDs []string) (map[string]NewsAnalysis, error) {
+	return s.store.listAnalysesForStories(ctx, storyIDs)
+}
+
+// TriageStory runs the Stage-1 deterministic filter -> optional Stage-2 loopback LLM (via
+// internal/localprovider at $0/token) -> optional cloud escalation (>= EscalateThreshold)
+// and persists the resulting Layer-3 NewsAnalysis.
+func (s *Service) TriageStory(ctx context.Context, storyID string, force bool) (NewsAnalysis, error) {
+	if err := s.ensureFixtureSeed(ctx); err != nil {
+		return NewsAnalysis{}, err
+	}
+	id := strings.TrimSpace(storyID)
+	story, ok := s.ring.get(id, s.now().UTC().UnixMilli())
+	if !ok {
+		return NewsAnalysis{}, os.ErrNotExist
+	}
+	if !force {
+		if cached, found, err := s.store.getAnalysis(ctx, id); err == nil && found {
+			return cached, nil
+		}
+	}
+
+	nowMs := s.now().UTC().UnixMilli()
+	cfg := s.GetStage2Config()
+	pass, _ := Stage1PassesFilter(story, cfg)
+
+	if cfg.Enabled && (pass || force) {
+		// Prefer loopback local LLM ($0/token via internal/localprovider) when enabled.
+		if cfg.LocalEnabled && (!s.fixtureMode || s.localTriageWire != nil) {
+			if localRes, lErr := callLocalLoopbackTriage(ctx, s.localTriageWire, cfg, story, nowMs); lErr == nil {
+				if cfg.EscalateToCloud && s.cloudTriage != nil && localRes.Materiality >= cfg.EscalateThreshold {
+					if cloudRes, cErr := s.cloudTriage(ctx, BuildNewsThesisPrompt(story), story); cErr == nil && cloudRes.Thesis != "" {
+						cloudRes.StoryID = story.StoryID
+						if cloudRes.AnalyzedAtMs <= 0 {
+							cloudRes.AnalyzedAtMs = nowMs
+						}
+						_ = s.SaveAnalysis(ctx, cloudRes)
+						return cloudRes, nil
+					}
+				}
+				_ = s.SaveAnalysis(ctx, localRes)
+				return localRes, nil
+			}
+		}
+		// Direct cloud escalation if local is off and materiality/importance meets threshold (or forced).
+		if cfg.EscalateToCloud && s.cloudTriage != nil && (!s.fixtureMode || s.localTriageWire != nil) && (story.Importance >= cfg.EscalateThreshold || force) {
+			if cloudRes, cErr := s.cloudTriage(ctx, BuildNewsThesisPrompt(story), story); cErr == nil && cloudRes.Thesis != "" {
+				cloudRes.StoryID = story.StoryID
+				if cloudRes.AnalyzedAtMs <= 0 {
+					cloudRes.AnalyzedAtMs = nowMs
+				}
+				_ = s.SaveAnalysis(ctx, cloudRes)
+				return cloudRes, nil
+			}
+		}
+	}
+
+	fallback := DeterministicNewsThesis(story, nowMs)
+	if err := s.SaveAnalysis(ctx, fallback); err != nil {
+		return NewsAnalysis{}, err
+	}
+	return fallback, nil
+}
+
+// GetPulseSnapshot computes the 4D market-verified sentiment and all 5 Pulse visual boards.
+func (s *Service) GetPulseSnapshot(ctx context.Context, hours int, category string) (PulseSnapshot, error) {
+	if err := s.ensureFixtureSeed(ctx); err != nil {
+		return PulseSnapshot{}, err
+	}
+	if hours <= 0 {
+		hours = 24
+	}
+	if hours > 168 {
+		hours = 168
+	}
+	nowTime := s.now().UTC()
+	nowMs := nowTime.UnixMilli()
+	sinceMs := nowMs - int64(hours)*3_600_000
+
+	stories := s.ring.query(StoryFilter{
+		Category: category,
+		SinceMs:  sinceMs,
+		Limit:    250,
+	}, nowMs)
+
+	tickerSet := make(map[string]bool)
+	for _, st := range stories {
+		for _, tk := range st.Tickers {
+			if norm := NormalizeTicker(tk); norm != "" {
+				tickerSet[norm] = true
+			}
+		}
+	}
+	tickers := make([]string, 0, len(tickerSet))
+	for tk := range tickerSet {
+		tickers = append(tickers, tk)
+	}
+	sort.Strings(tickers)
+
+	var snaps map[string]TickerMarketSnap
+	if s.marketSnapshot != nil && len(tickers) > 0 {
+		snaps = s.marketSnapshot(ctx, tickers)
+	}
+	preds, _ := s.ListPredictions(ctx, PredictionFilter{
+		Category: category,
+		Limit:    60,
+	})
+	return BuildPulseSnapshot(stories, preds, snaps, hours, NormalizeCategory(category), nowTime.Unix()), nil
+}
+
+// LoadEngineSetting reads a JSON setting from intel.sqlite (used by Core for non-secret X List metadata).
+func (s *Service) LoadEngineSetting(ctx context.Context, key string, dst any) (bool, error) {
+	return s.store.loadSetting(ctx, key, dst)
+}
+
+// SaveEngineSetting persists a JSON setting into intel.sqlite (never store raw secrets here).
+func (s *Service) SaveEngineSetting(ctx context.Context, key string, val any) error {
+	return s.store.saveSetting(ctx, key, val, s.now().UTC().Unix())
 }
 
 // NewXListPoller returns an official X API v2 single-List poller backed by this Service's SQLite budget store.

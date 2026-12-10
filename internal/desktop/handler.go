@@ -645,6 +645,14 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/intel/sources/") {
 		return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(route, "/api/v1/intel/sources/"))
 	}
+	if strings.HasPrefix(route, "/api/v1/intel/packs/") && strings.HasSuffix(route, "/toggle") {
+		seg := strings.TrimSuffix(strings.TrimPrefix(route, "/api/v1/intel/packs/"), "/toggle")
+		return method == http.MethodPost && validPathSegment(seg)
+	}
+	if strings.HasPrefix(route, "/api/v1/intel/stories/") && strings.HasSuffix(route, "/triage") {
+		seg := strings.TrimSuffix(strings.TrimPrefix(route, "/api/v1/intel/stories/"), "/triage")
+		return method == http.MethodPost && validPathSegment(seg)
+	}
 	if strings.HasPrefix(route, "/api/v1/automation/triggers/") {
 		rel := strings.TrimPrefix(route, "/api/v1/automation/triggers/")
 		if strings.HasSuffix(rel, "/test") {
@@ -1059,11 +1067,11 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/mcp/clients":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/events", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/stream":
+	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/stream":
 		return method == http.MethodGet
-	case "/api/v1/intel/sources":
+	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/sync":
+	case "/api/v1/intel/sync", "/api/v1/intel/x-list/audit":
 		return method == http.MethodPost
 	case "/api/v1/automation/state":
 		return method == http.MethodGet || method == http.MethodPost
@@ -1448,6 +1456,22 @@ func allowedQuery(r *http.Request) bool {
 			switch key {
 			case "category", "region", "ticker", "q", "minUrgency", "since", "limit":
 			default:
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/stories":
+		for key := range q {
+			switch key {
+			case "category", "catalyst", "region", "ticker", "lane", "q", "minImportance", "minCredibility", "excludeNoise", "hours", "limit":
+			default:
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/pulse":
+		for key := range q {
+			if key != "hours" && key != "category" {
 				return false
 			}
 		}
