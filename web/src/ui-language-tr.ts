@@ -2947,4 +2947,18 @@ export const trCopy: Record<string, string> = {
   "Enable Live Mainnet": "Canlı Mainnet'i Etkinleştir",
   "I understand real Mainnet funds can be executed within my wallet limits.":
     "Cüzdan limitlerim dahilinde gerçek Mainnet fonlarının kullanılabileceğini anlıyorum.",
+  "Min credibility": "Min. güvenilirlik",
+  "Min shift %": "Min. değişim %",
+  Query: "Sorgu",
+  "Min publishers": "Min. kaynak",
+  "Max age (s)": "Maks. yaş (sn)",
+  "Max Yes prob": "Maks. Evet olas.",
+  "Max ATR mult": "Maks. ATR çarpanı",
+  "Min CVD USD": "Min. CVD USD",
+  "Min materiality": "Min. önem",
+  "Skeptic veto": "Şüpheci vetosu",
+  "Risk mode": "Risk modu",
+  "Flatten symbol": "Sembolü kapat",
+  "Tighten stops": "Stopları daralt",
+  "Pause bots": "Botları duraklat",
 };

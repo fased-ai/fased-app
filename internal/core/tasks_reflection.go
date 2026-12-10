@@ -176,6 +176,8 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 	nodeStates := make(map[string]wfNodeState, len(ordered))
 	var finalOut tasks.RunOutput
 	finalOut.Status = "completed"
+	var firstRejection *tasks.WorkflowRejection
+	var anyActionExecuted bool
 	var summaries []string
 	graphContext := map[string]any{
 		"trigger": input.TriggerSource,
@@ -243,6 +245,15 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 
 		switch node.Kind {
 		case tasks.NodeKindTrigger:
+			if isNewsTriggerSubtype(node.Subtype) {
+				sig, thr, sum := s.evalNewsTriggerNode(ctx, node, effectiveCfg, task, input, graphContext)
+				st.sigEmitted = sig
+				st.thrHit = thr
+				finalOut.SignalEmitted = finalOut.SignalEmitted || sig
+				finalOut.ThresholdHit = finalOut.ThresholdHit || thr
+				trace.Summary = sum
+				break
+			}
 			st.sigEmitted = true
 			if strings.EqualFold(strings.TrimSpace(node.Subtype), "webhook") {
 				sym, _ := graphContext["symbol"].(string)
@@ -257,6 +268,13 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 			}
 
 		case tasks.NodeKindData:
+			if isNewsDataSubtype(node.Subtype) {
+				thr, sum := s.evalNewsDataNode(ctx, node, effectiveCfg, task, graphContext)
+				st.thrHit = thr
+				finalOut.ThresholdHit = finalOut.ThresholdHit || thr
+				trace.Summary = sum
+				break
+			}
 			switch strings.ToLower(strings.TrimSpace(node.Subtype)) {
 			case "world_intel":
 				if wi, wErr := s.worldIntelService(); wErr == nil && wi != nil {
@@ -394,6 +412,31 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 
 		case tasks.NodeKindCondition:
 			condSub := strings.ToLower(strings.TrimSpace(node.Subtype))
+			if isNewsConditionSubtype(condSub) {
+				passed, rejCode, sum := s.evalNewsConditionNode(ctx, node, effectiveCfg, task, graphContext)
+				trace.Summary = sum
+				if passed {
+					finalOut.SignalEmitted = true
+					finalOut.ThresholdHit = true
+				} else {
+					trace.Status = "skipped"
+					rej := tasks.WorkflowRejection{
+						Code:      nonEmpty(rejCode, "condition_rejected"),
+						NodeID:    node.ID,
+						NodeLabel: node.Label,
+						Reason:    sum,
+					}
+					if firstRejection == nil {
+						rejCopy := rej
+						firstRejection = &rejCopy
+					}
+					recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+				}
+				st.condPassed = passed
+				st.sigEmitted = passed
+				st.thrHit = passed
+				break
+			}
 			scriptID := nonEmpty(configString(effectiveCfg, "scriptId"), task.Attachments.ScriptID)
 			_, hasMinUrg := effectiveCfg["minUrgency"]
 			_, hasDip := effectiveCfg["dipPct"]
@@ -487,6 +530,39 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				trace.Summary = "Skipped (Standalone zero-AI mode)"
 				st.condPassed = true
 				st.sigEmitted = true
+			} else if isNewsAIGovernorSubtype(node.Subtype) {
+				approved, rejCode, sum, an, gErr := s.evalNewsAIGovernorNode(ctx, node, effectiveCfg, task, graphContext)
+				finalOut.TokensIn += int64(an.TokensIn)
+				finalOut.TokensOut += int64(an.TokensOut)
+				finalOut.CostMicroUSD += an.CostMicroUSD
+				if gErr != nil {
+					trace.Status = "failed"
+					trace.Summary = sum
+					st.failed = true
+					st.condPassed = false
+				} else if !approved {
+					trace.Status = "skipped"
+					trace.Summary = sum
+					st.condPassed = false
+					st.sigEmitted = false
+					rej := tasks.WorkflowRejection{
+						Code:      nonEmpty(rejCode, tasks.RejectAIThesisVeto),
+						NodeID:    node.ID,
+						NodeLabel: node.Label,
+						Reason:    sum,
+					}
+					if firstRejection == nil {
+						rejCopy := rej
+						firstRejection = &rejCopy
+					}
+					recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+				} else {
+					st.condPassed = true
+					st.sigEmitted = true
+					st.thrHit = an.Materiality >= 75
+					finalOut.SignalEmitted = true
+					trace.Summary = sum
+				}
 			} else {
 				var personas []tasks.TaskPersona
 				var skills []tasks.TaskSkill
@@ -569,6 +645,40 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 			}
 			actionSub := strings.ToLower(strings.TrimSpace(node.Subtype))
 			switch actionSub {
+			case tasks.SubtypeRiskAction:
+				actTaken, rejCode, sum, rErr := s.evalNewsRiskActionNode(ctx, node, effectiveCfg, task, input, graphContext)
+				if rErr != nil {
+					trace.Status = "failed"
+					trace.Summary = rErr.Error()
+					finalOut.Status = "failed"
+					finalOut.ActionTaken = "risk_action_failed"
+					return finalOut, rErr
+				}
+				if rejCode != "" {
+					trace.Status = "skipped"
+					trace.Summary = sum
+					st.condPassed = false
+					rej := tasks.WorkflowRejection{
+						Code:      rejCode,
+						NodeID:    node.ID,
+						NodeLabel: node.Label,
+						Reason:    sum,
+					}
+					if firstRejection == nil {
+						rejCopy := rej
+						firstRejection = &rejCopy
+					}
+					recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+				} else {
+					anyActionExecuted = true
+					finalOut.SignalEmitted = true
+					finalOut.ThresholdHit = true
+					finalOut.ActionTaken = nonEmpty(actTaken, "risk_action")
+					st.sigEmitted = true
+					st.thrHit = true
+					trace.Summary = sum
+				}
+
 			case "grid_ladder":
 				lp, _ := graphContext["lastPrice"].(float64)
 				lower := configFloat(effectiveCfg, "lowerPrice", 0)
@@ -646,14 +756,30 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					GridLower:  lower,
 					GridUpper:  upper,
 					GridLevels: levels,
+					StoryID:    contextString(graphContext, "storyId"),
+					ClusterKey: contextString(graphContext, "clusterKey"),
 				})
 				if rErr != nil {
+					if errors.Is(rErr, trade.ErrStoryRiskRejected) {
+						reason := tasks.FormatRejection(tasks.RejectStoryRiskCap, rErr.Error())
+						trace.Status = "skipped"
+						trace.Summary = reason
+						st.condPassed = false
+						rej := tasks.WorkflowRejection{Code: tasks.RejectStoryRiskCap, NodeID: node.ID, NodeLabel: node.Label, Reason: reason}
+						if firstRejection == nil {
+							rejCopy := rej
+							firstRejection = &rejCopy
+						}
+						recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+						break
+					}
 					trace.Status = "failed"
 					trace.Summary = rErr.Error()
 					finalOut.Status = "failed"
 					finalOut.ActionTaken = "grid_ladder_failed"
 					return finalOut, rErr
 				}
+				anyActionExecuted = true
 				if approvalID != "" {
 					finalOut.Status = "pending_approval"
 					finalOut.ActionTaken = "grid_ladder_pending_approval"
@@ -720,14 +846,30 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					EntryPrice:      refPrice,
 					Slices:          maxOrders,
 					IntervalSeconds: cadenceSec,
+					StoryID:         contextString(graphContext, "storyId"),
+					ClusterKey:      contextString(graphContext, "clusterKey"),
 				})
 				if rErr != nil {
+					if errors.Is(rErr, trade.ErrStoryRiskRejected) {
+						reason := tasks.FormatRejection(tasks.RejectStoryRiskCap, rErr.Error())
+						trace.Status = "skipped"
+						trace.Summary = reason
+						st.condPassed = false
+						rej := tasks.WorkflowRejection{Code: tasks.RejectStoryRiskCap, NodeID: node.ID, NodeLabel: node.Label, Reason: reason}
+						if firstRejection == nil {
+							rejCopy := rej
+							firstRejection = &rejCopy
+						}
+						recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+						break
+					}
 					trace.Status = "failed"
 					trace.Summary = rErr.Error()
 					finalOut.Status = "failed"
 					finalOut.ActionTaken = "dca_order_failed"
 					return finalOut, rErr
 				}
+				anyActionExecuted = true
 				if approvalID != "" {
 					finalOut.Status = "pending_approval"
 					finalOut.ActionTaken = "dca_order_pending_approval"
@@ -802,14 +944,30 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					EntryPrice:      refPrice,
 					Slices:          slices,
 					IntervalSeconds: sliceCadenceSec,
+					StoryID:         contextString(graphContext, "storyId"),
+					ClusterKey:      contextString(graphContext, "clusterKey"),
 				})
 				if rErr != nil {
+					if errors.Is(rErr, trade.ErrStoryRiskRejected) {
+						reason := tasks.FormatRejection(tasks.RejectStoryRiskCap, rErr.Error())
+						trace.Status = "skipped"
+						trace.Summary = reason
+						st.condPassed = false
+						rej := tasks.WorkflowRejection{Code: tasks.RejectStoryRiskCap, NodeID: node.ID, NodeLabel: node.Label, Reason: reason}
+						if firstRejection == nil {
+							rejCopy := rej
+							firstRejection = &rejCopy
+						}
+						recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+						break
+					}
 					trace.Status = "failed"
 					trace.Summary = rErr.Error()
 					finalOut.Status = "failed"
 					finalOut.ActionTaken = "twap_order_failed"
 					return finalOut, rErr
 				}
+				anyActionExecuted = true
 				if approvalID != "" {
 					finalOut.Status = "pending_approval"
 					finalOut.ActionTaken = "twap_order_pending_approval"
@@ -868,24 +1026,40 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 					}
 					qty := notionalUSD / refPrice
 					req := trade.OrderRequest{
-						Venue:    venue,
-						Symbol:   sym,
-						Interval: iv,
-						Strategy: orderType,
-						Side:     side,
-						Quantity: qty,
+						Venue:      venue,
+						Symbol:     sym,
+						Interval:   iv,
+						Strategy:   orderType,
+						Side:       side,
+						Quantity:   qty,
+						StoryID:    contextString(graphContext, "storyId"),
+						ClusterKey: contextString(graphContext, "clusterKey"),
 					}
 					if orderType == trade.StrategyLimit {
 						req.EntryPrice = refPrice
 					}
 					plan, approvalID, _, rErr := s.routeWorkflowOrderWithApproval(ctx, task, input.RunID, node.ID, req)
 					if rErr != nil {
+						if errors.Is(rErr, trade.ErrStoryRiskRejected) {
+							reason := tasks.FormatRejection(tasks.RejectStoryRiskCap, rErr.Error())
+							trace.Status = "skipped"
+							trace.Summary = reason
+							st.condPassed = false
+							rej := tasks.WorkflowRejection{Code: tasks.RejectStoryRiskCap, NodeID: node.ID, NodeLabel: node.Label, Reason: reason}
+							if firstRejection == nil {
+								rejCopy := rej
+								firstRejection = &rejCopy
+							}
+							recordWorkflowRejectionLog(ctx, eng, task.ID, input.RunID, rej)
+							break
+						}
 						trace.Status = "failed"
 						trace.Summary = rErr.Error()
 						finalOut.Status = "failed"
 						finalOut.ActionTaken = "trade_order_failed"
 						return finalOut, rErr
 					}
+					anyActionExecuted = true
 					if approvalID != "" {
 						finalOut.Status = "pending_approval"
 						finalOut.ActionTaken = "trade_order_pending_approval"
@@ -960,7 +1134,11 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 			trace.Summary = "Notification queued"
 
 		case tasks.NodeKindReflect:
-			trace.Summary = "Self-learning reflection checkpoint ready"
+			if isNewsReflectSubtype(node.Subtype) {
+				trace.Summary = s.evalNewsReflectNode(ctx, effectiveCfg, task, graphContext)
+			} else {
+				trace.Summary = "Self-learning reflection checkpoint ready"
+			}
 		}
 
 		trace.DurationMs = time.Since(nStart).Milliseconds()
@@ -985,14 +1163,24 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 		}
 	}
 
-	if finalOut.ActionTaken == "" {
-		finalOut.ActionTaken = "workflow_graph_executed"
+	if firstRejection != nil && !anyActionExecuted && finalOut.Status == "completed" {
+		finalOut.Status = "skipped"
+		finalOut.ActionTaken = "rejected_" + firstRejection.Code
+		finalOut.DecisionSummary = firstRejection.Reason
+	} else {
+		if finalOut.ActionTaken == "" {
+			finalOut.ActionTaken = "workflow_graph_executed"
+		}
+		finalOut.DecisionSummary = fmt.Sprintf("Graph (%d nodes): %s", len(traces), nonEmpty(strings.Join(summaries, " | "), "completed"))
 	}
-	finalOut.DecisionSummary = fmt.Sprintf("Graph (%d nodes): %s", len(traces), nonEmpty(strings.Join(summaries, " | "), "completed"))
-	resB, _ := json.Marshal(map[string]any{
+	resPayload := map[string]any{
 		"nodeTraces": traces,
 		"context":    graphContext,
-	})
+	}
+	if firstRejection != nil {
+		resPayload["rejection"] = firstRejection
+	}
+	resB, _ := json.Marshal(resPayload)
 	finalOut.ResultJSON = string(resB)
 	return finalOut, nil
 }
@@ -1115,6 +1303,9 @@ type workflowOrderApprovalPayload struct {
 	GridLevels      int     `json:"gridLevels,omitempty"`
 	Slices          int     `json:"slices,omitempty"`
 	IntervalSeconds int     `json:"intervalSeconds,omitempty"`
+	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
+	StoryID         string  `json:"storyId,omitempty"`
+	ClusterKey      string  `json:"clusterKey,omitempty"`
 }
 
 func (s *Store) ensureTaskApprovalThread(ctx context.Context, profileID string, task tasks.Task) (AgentThread, error) {
@@ -1174,6 +1365,9 @@ func (s *Store) queueWorkflowOrderApproval(ctx context.Context, task tasks.Task,
 		GridLevels:      req.GridLevels,
 		Slices:          req.Slices,
 		IntervalSeconds: req.IntervalSeconds,
+		ReduceOnly:      req.ReduceOnly,
+		StoryID:         req.StoryID,
+		ClusterKey:      req.ClusterKey,
 	}
 	rawArgs, _ := json.Marshal(payload)
 	summary := fmt.Sprintf("Workflow %s: %s %s %s (qty %.4f, ~$%.2f on %s)",
@@ -1273,6 +1467,9 @@ func (s *Store) executeWorkflowOrderApproval(ctx context.Context, approvalID str
 		GridLevels:      p.GridLevels,
 		Slices:          p.Slices,
 		IntervalSeconds: p.IntervalSeconds,
+		ReduceOnly:      p.ReduceOnly,
+		StoryID:         p.StoryID,
+		ClusterKey:      p.ClusterKey,
 		Mode:            trade.ModeBot,
 		Source:          trade.SourceBot,
 		BotID:           p.TaskID,

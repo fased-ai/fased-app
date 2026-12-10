@@ -465,6 +465,9 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 	if pol.MaxDailyNotionalUSD > 0 && pol.DailyNotionalUSD+pre.notional > pol.MaxDailyNotionalUSD {
 		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, pol.DailyNotionalUSD, pre.notional, pol.MaxDailyNotionalUSD)
 	}
+	if err := s.checkStoryRiskLocked(ctx, pol, req.StoryID, req.ClusterKey, req.ReduceOnly, pre.notional); err != nil {
+		return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
+	}
 	if req.Strategy == StrategyBracket {
 		if err := validateBracketPrices(req.Side, pre.refPrice, req.StopPrice, req.TargetPrice); err != nil {
 			return OrderPlan{}, RiskPolicy{}, OrderRequest{}, 0, false, err
@@ -513,6 +516,8 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 		Slices:          req.Slices,
 		IntervalSeconds: req.IntervalSeconds,
 		MarkPrice:       pre.markPrice,
+		StoryID:         req.StoryID,
+		ClusterKey:      req.ClusterKey,
 		AgentNote:       req.AgentNote,
 		CreatedAt:       nowSec,
 		UpdatedAt:       nowSec,
@@ -690,6 +695,10 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 		s.opMu.Unlock()
 		return OrderPlan{}, fmt.Errorf("%w: cumulative daily notional $%.2f + $%.2f exceeds max $%.2f", ErrRiskRejected, freshPol.DailyNotionalUSD, notional, freshPol.MaxDailyNotionalUSD)
 	}
+	if err := s.checkStoryRiskLocked(ctx, freshPol, plan.StoryID, plan.ClusterKey, plan.ReduceOnly, notional); err != nil {
+		s.opMu.Unlock()
+		return OrderPlan{}, err
+	}
 	if plan.Simulated {
 		var pErr error
 		paperRes, pErr = s.commitPaperPlanOnSubmitLocked(ctx, &plan, pre.candles, pre.markPrice, pre.refPrice, pre.atr, plan.UpdatedAt)
@@ -701,6 +710,18 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 	if err := s.store.savePlan(ctx, plan); err != nil {
 		s.opMu.Unlock()
 		return OrderPlan{}, err
+	}
+	if !plan.ReduceOnly && (plan.StoryID != "" || plan.ClusterKey != "") {
+		_ = s.store.recordStoryAllocation(ctx, StoryRiskAllocation{
+			StoryID:     plan.StoryID,
+			ClusterKey:  plan.ClusterKey,
+			TaskID:      plan.BotID,
+			PlanID:      plan.ID,
+			Venue:       plan.Venue,
+			Symbol:      plan.Symbol,
+			Side:        plan.Side,
+			NotionalUSD: notional,
+		}, plan.UpdatedAt)
 	}
 	freshPol.DailyNotionalUSD = roundUSD(freshPol.DailyNotionalUSD + notional)
 	if paperRes.LossDelta > 0 {
@@ -748,6 +769,18 @@ func (s *Service) commitSubmittedOrder(ctx context.Context, plan OrderPlan, noti
 	if err := s.store.savePlan(ctx, plan); err != nil {
 		s.opMu.Unlock()
 		return OrderPlan{}, err
+	}
+	if !plan.ReduceOnly && (plan.StoryID != "" || plan.ClusterKey != "") {
+		_ = s.store.recordStoryAllocation(ctx, StoryRiskAllocation{
+			StoryID:     plan.StoryID,
+			ClusterKey:  plan.ClusterKey,
+			TaskID:      plan.BotID,
+			PlanID:      plan.ID,
+			Venue:       plan.Venue,
+			Symbol:      plan.Symbol,
+			Side:        plan.Side,
+			NotionalUSD: notional,
+		}, plan.UpdatedAt)
 	}
 	pol.DailyNotionalUSD = roundUSD(pol.DailyNotionalUSD + notional)
 	_ = s.store.savePolicy(ctx, pol)

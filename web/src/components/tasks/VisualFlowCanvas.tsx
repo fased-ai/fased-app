@@ -992,6 +992,203 @@ export function VisualFlowCanvas({
                 </label>
               )}
 
+            {selectedNode.kind === "trigger" &&
+              selectedNode.subtype === "news_event" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Category")}</span>
+                    <input
+                      type="text"
+                      placeholder="macro, crypto, equities"
+                      value={String(selectedNode.config?.category ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("category", e.target.value)
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Catalyst")}</span>
+                    <input
+                      type="text"
+                      placeholder="exploit, earnings, regulatory"
+                      value={String(selectedNode.config?.catalyst ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("catalyst", e.target.value)
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Min credibility")}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={Number(selectedNode.config?.minCredibility ?? 65)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "minCredibility",
+                          Number(e.target.value) || 0,
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "trigger" &&
+              selectedNode.subtype === "prediction_shift" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Min shift %")}</span>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      max="50"
+                      value={Number(selectedNode.config?.minShiftPct ?? 10)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "minShiftPct",
+                          Number(e.target.value) || 5,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Query")}</span>
+                    <input
+                      type="text"
+                      placeholder="FOMC, BTC, ETF"
+                      value={String(selectedNode.config?.query ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("query", e.target.value)
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "condition" &&
+              selectedNode.subtype === "news_gate" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Min credibility")}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={Number(selectedNode.config?.minCredibility ?? 70)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "minCredibility",
+                          Number(e.target.value) || 0,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Min publishers")}</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="20"
+                      value={Number(selectedNode.config?.minPublishers ?? 2)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "minPublishers",
+                          Number(e.target.value) || 1,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Max age (s)")}</span>
+                    <input
+                      type="number"
+                      min="10"
+                      max="86400"
+                      value={Number(selectedNode.config?.maxAgeSec ?? 300)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "maxAgeSec",
+                          Number(e.target.value) || 60,
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "condition" &&
+              selectedNode.subtype === "priced_in_guard" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Max Yes prob")}</span>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.1"
+                      max="0.99"
+                      value={Number(selectedNode.config?.maxYesProb ?? 0.9)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "maxYesProb",
+                          Number(e.target.value) || 0.9,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Max ATR mult")}</span>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0.5"
+                      max="10"
+                      value={Number(selectedNode.config?.maxAtrMult ?? 2.5)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "maxAtrMult",
+                          Number(e.target.value) || 2.5,
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "condition" &&
+              selectedNode.subtype === "orderflow_confirm" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Side")}</span>
+                    <select
+                      value={String(selectedNode.config?.side ?? "buy")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("side", e.target.value)
+                      }
+                    >
+                      <option value="buy">{t("Buy")}</option>
+                      <option value="sell">{t("Sell")}</option>
+                    </select>
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Min CVD USD")}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={Number(selectedNode.config?.minAbsCvdUsd ?? 10000)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "minAbsCvdUsd",
+                          Number(e.target.value) || 0,
+                        )
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
             {selectedNode.kind === "condition" &&
               selectedNode.subtype === "fasedscript" && (
                 <>
@@ -1027,7 +1224,10 @@ export function VisualFlowCanvas({
 
             {selectedNode.kind === "condition" &&
               selectedNode.subtype !== "dip_filter" &&
-              selectedNode.subtype !== "fasedscript" && (
+              selectedNode.subtype !== "fasedscript" &&
+              selectedNode.subtype !== "news_gate" &&
+              selectedNode.subtype !== "priced_in_guard" &&
+              selectedNode.subtype !== "orderflow_confirm" && (
                 <label className="tsk-insp-field">
                   <span>{t("Min urgency")}</span>
                   <input
@@ -1090,57 +1290,125 @@ export function VisualFlowCanvas({
                 </>
               )}
 
-            {selectedNode.kind === "ai_governor" && (
-              <>
-                <label className="tsk-insp-field">
-                  <span>{t("Provider")}</span>
-                  <select
-                    value={String(selectedNode.config?.provider ?? "auto")}
-                    onChange={(e) =>
-                      updateSelectedNodeConfig("provider", e.target.value)
-                    }
-                  >
-                    <option value="auto">{t("Auto")}</option>
-                    <option value="xai">xAI (Grok)</option>
-                    <option value="openai">OpenAI</option>
-                    <option value="anthropic">Anthropic</option>
-                    <option value="gemini">Gemini</option>
-                    <option value="openrouter">OpenRouter</option>
-                  </select>
-                </label>
-                <label className="tsk-insp-field">
-                  <span>{t("Model")}</span>
-                  <input
-                    type="text"
-                    placeholder="grok-3"
-                    value={String(selectedNode.config?.model ?? "")}
-                    onChange={(e) =>
-                      updateSelectedNodeConfig("model", e.target.value)
-                    }
-                  />
-                </label>
-                <label className="tsk-insp-field">
-                  <span>{t("Prompt")}</span>
-                  <textarea
-                    rows={3}
-                    value={String(selectedNode.config?.prompt ?? "")}
-                    onChange={(e) =>
-                      updateSelectedNodeConfig("prompt", e.target.value)
-                    }
-                  />
-                </label>
-                <label className="tsk-insp-field">
-                  <span>{t("Fail closed")}</span>
-                  <input
-                    type="checkbox"
-                    checked={selectedNode.config?.failClosed !== false}
-                    onChange={(e) =>
-                      updateSelectedNodeConfig("failClosed", e.target.checked)
-                    }
-                  />
-                </label>
-              </>
-            )}
+            {selectedNode.kind === "ai_governor" &&
+              selectedNode.subtype === "news_thesis" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Min materiality")}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={Number(selectedNode.config?.minMateriality ?? 60)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig(
+                          "minMateriality",
+                          Number(e.target.value) || 60,
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Skeptic veto")}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedNode.config?.skeptic)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("skeptic", e.target.checked)
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "action" &&
+              selectedNode.subtype === "risk_action" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Risk mode")}</span>
+                    <select
+                      value={String(
+                        selectedNode.config?.riskMode ?? "flatten_symbol",
+                      )}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("riskMode", e.target.value)
+                      }
+                    >
+                      <option value="flatten_symbol">
+                        {t("Flatten symbol")}
+                      </option>
+                      <option value="tighten_stops">
+                        {t("Tighten stops")}
+                      </option>
+                      <option value="pause_bots">{t("Pause bots")}</option>
+                    </select>
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Symbol")}</span>
+                    <input
+                      type="text"
+                      placeholder="BTC"
+                      value={String(selectedNode.config?.symbol ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("symbol", e.target.value)
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+            {selectedNode.kind === "ai_governor" &&
+              selectedNode.subtype !== "news_thesis" && (
+                <>
+                  <label className="tsk-insp-field">
+                    <span>{t("Provider")}</span>
+                    <select
+                      value={String(selectedNode.config?.provider ?? "auto")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("provider", e.target.value)
+                      }
+                    >
+                      <option value="auto">{t("Auto")}</option>
+                      <option value="xai">xAI (Grok)</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="anthropic">Anthropic</option>
+                      <option value="gemini">Gemini</option>
+                      <option value="openrouter">OpenRouter</option>
+                    </select>
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Model")}</span>
+                    <input
+                      type="text"
+                      placeholder="grok-3"
+                      value={String(selectedNode.config?.model ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("model", e.target.value)
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Prompt")}</span>
+                    <textarea
+                      rows={3}
+                      value={String(selectedNode.config?.prompt ?? "")}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("prompt", e.target.value)
+                      }
+                    />
+                  </label>
+                  <label className="tsk-insp-field">
+                    <span>{t("Fail closed")}</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedNode.config?.failClosed !== false}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig("failClosed", e.target.checked)
+                      }
+                    />
+                  </label>
+                </>
+              )}
 
             {selectedNode.kind === "action" &&
               selectedNode.subtype === "grid_ladder" && (

@@ -117,6 +117,13 @@ export type NodeTrace = {
   durationMs: number;
 };
 
+export type WorkflowRejection = {
+  code: string;
+  nodeId?: string;
+  nodeLabel?: string;
+  reason: string;
+};
+
 export type ReflectionPolicy = {
   enabled: boolean;
   cadenceRuns?: number;
@@ -822,6 +829,18 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     category: "Triggers",
   },
   {
+    kind: "trigger",
+    subtype: "news_event",
+    label: "News Event Trigger",
+    category: "Triggers",
+  },
+  {
+    kind: "trigger",
+    subtype: "prediction_shift",
+    label: "Prediction Shift",
+    category: "Triggers",
+  },
+  {
     kind: "data",
     subtype: "market_candle",
     label: "Market Candles",
@@ -831,6 +850,24 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     kind: "data",
     subtype: "world_intel",
     label: "WorldIntel Feed",
+    category: "Data",
+  },
+  {
+    kind: "data",
+    subtype: "story_cluster",
+    label: "Story Cluster",
+    category: "Data",
+  },
+  {
+    kind: "data",
+    subtype: "prediction_book",
+    label: "Prediction Book",
+    category: "Data",
+  },
+  {
+    kind: "data",
+    subtype: "portfolio_exposure",
+    label: "Portfolio Exposure",
     category: "Data",
   },
   {
@@ -876,9 +913,33 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     category: "Logic",
   },
   {
+    kind: "condition",
+    subtype: "news_gate",
+    label: "News Gate",
+    category: "Logic",
+  },
+  {
+    kind: "condition",
+    subtype: "priced_in_guard",
+    label: "Priced-In Guard",
+    category: "Logic",
+  },
+  {
+    kind: "condition",
+    subtype: "orderflow_confirm",
+    label: "Orderflow Confirm",
+    category: "Logic",
+  },
+  {
     kind: "ai_governor",
     subtype: "llm_eval",
     label: "AI Governor",
+    category: "AI",
+  },
+  {
+    kind: "ai_governor",
+    subtype: "news_thesis",
+    label: "News Thesis AI",
     category: "AI",
   },
   {
@@ -918,6 +979,12 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     category: "Actions",
   },
   {
+    kind: "action",
+    subtype: "risk_action",
+    label: "Risk Circuit Breaker",
+    category: "Actions",
+  },
+  {
     kind: "notify",
     subtype: "notify_alert",
     label: "Dispatch Alert",
@@ -927,6 +994,12 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     kind: "reflect",
     subtype: "reflect_4gate",
     label: "Self-Learn & Validate",
+    category: "Learning",
+  },
+  {
+    kind: "reflect",
+    subtype: "news_outcome_eval",
+    label: "News Outcome Eval",
     category: "Learning",
   },
 ];
@@ -1059,6 +1132,24 @@ export function parseNodeTraces(resultJson?: string): NodeTrace[] {
     }
   } catch {}
   return [];
+}
+
+export function parseRunRejection(
+  resultJson?: string,
+): WorkflowRejection | null {
+  if (!resultJson) return null;
+  try {
+    const parsed = JSON.parse(resultJson) as {
+      rejection?: WorkflowRejection | null;
+    };
+    if (
+      parsed?.rejection &&
+      (parsed.rejection.code || parsed.rejection.reason)
+    ) {
+      return parsed.rejection;
+    }
+  } catch {}
+  return null;
 }
 
 export async function getTaskGraph(

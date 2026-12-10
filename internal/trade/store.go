@@ -180,6 +180,10 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
+	if err := initStoryRiskSchema(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	_, _ = db.ExecContext(ctx, `ALTER TABLE paper_positions ADD COLUMN task_id TEXT NOT NULL DEFAULT ''`)
 	if err := os.Chmod(dbPath, 0o600); err != nil && !os.IsNotExist(err) {
 		_ = db.Close()

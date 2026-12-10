@@ -1207,6 +1207,21 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "tasks_rejection_trace",
+				Tier:        toolTierRead,
+				Description: "Inspect deterministic 1-line workflow rejection codes, node traces, and rejection logs for skipped or blocked tasks (e.g. news_gate, priced_in_guard, story_risk_cap).",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"taskId": map[string]any{"type": "string", "description": "Optional Universal Task ID. Omit to inspect recent rejections across tasks."},
+						"limit":  map[string]any{"type": "integer", "description": "Max rejected runs to return (1-30)."},
+					},
+				},
+			},
+			execute: toolTasksRejectionTrace,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "draft_task_control",
 				Tier:        toolTierAction,
 				Description: "Propose activating, pausing, stopping, or running a Universal Task immediately. Requires owner approval.",

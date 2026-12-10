@@ -19,6 +19,7 @@ import {
   formatTaskSchedule,
   needsStepUpToActivate,
   parseNodeTraces,
+  parseRunRejection,
   statusPillTone,
   taskApprovalLabel,
   taskDomainLabel,
@@ -573,6 +574,13 @@ export function TaskRunInspector({
                   <span className={`f-pill ${statusPillTone(runs[0].status)}`}>
                     {t(taskStatusLabel(runs[0].status))}
                   </span>
+                  {(() => {
+                    const rej = parseRunRejection(runs[0].resultJson);
+                    if (!rej) return null;
+                    return (
+                      <span className="f-pill is-warn f-mono">{rej.code}</span>
+                    );
+                  })()}
                   <span className="tsk-run-summary">
                     {runs[0].decisionSummary ||
                       runs[0].actionTaken ||
@@ -598,6 +606,7 @@ export function TaskRunInspector({
                   const open = expandedRunId === run.id;
                   const costLabel = fmtUsd(run.costMicroUsd);
                   const pnlLabel = fmtUsd(run.pnlMicroUsd);
+                  const rejection = parseRunRejection(run.resultJson);
                   return (
                     <div key={run.id} className="f-row tsk-run-item">
                       <button
@@ -617,6 +626,11 @@ export function TaskRunInspector({
                           >
                             {t(taskStatusLabel(run.status))}
                           </span>
+                          {rejection && (
+                            <span className="f-pill is-warn f-mono">
+                              {rejection.code}
+                            </span>
+                          )}
                           <span className="tsk-run-summary">
                             {run.decisionSummary ||
                               run.actionTaken ||
@@ -631,11 +645,22 @@ export function TaskRunInspector({
 
                       {open && (
                         <div className="tsk-run-expand">
-                          {run.decisionSummary && (
-                            <p className="tsk-run-full-summary">
-                              {run.decisionSummary}
-                            </p>
+                          {rejection && (
+                            <div className="tsk-rejection-banner">
+                              <span className="f-pill is-warn f-mono">
+                                {rejection.code}
+                              </span>
+                              <span className="tsk-rejection-text">
+                                {rejection.reason}
+                              </span>
+                            </div>
                           )}
+                          {run.decisionSummary &&
+                            run.decisionSummary !== rejection?.reason && (
+                              <p className="tsk-run-full-summary">
+                                {run.decisionSummary}
+                              </p>
+                            )}
                           {run.error && (
                             <div className="tsk-error">{run.error}</div>
                           )}
@@ -668,14 +693,23 @@ export function TaskRunInspector({
                                 <span className="tsk-learn-label">
                                   {t("Node traces")}
                                 </span>
-                                <div className="tsk-trace-pills">
+                                <div className="tsk-trace-list">
                                   {traces.map((tr) => (
-                                    <span
+                                    <div
                                       key={tr.nodeId}
-                                      className={`f-pill ${tr.status === "completed" ? "is-ok" : tr.status === "failed" ? "is-danger" : "is-warn"}`}
+                                      className="tsk-trace-row"
                                     >
-                                      {tr.label} · {tr.durationMs}ms
-                                    </span>
+                                      <span
+                                        className={`f-pill ${tr.status === "completed" ? "is-ok" : tr.status === "failed" ? "is-danger" : "is-warn"}`}
+                                      >
+                                        {tr.label} · {tr.durationMs}ms
+                                      </span>
+                                      {tr.summary && (
+                                        <span className="tsk-trace-summary">
+                                          {tr.summary}
+                                        </span>
+                                      )}
+                                    </div>
                                   ))}
                                 </div>
                               </div>
