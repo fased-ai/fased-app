@@ -2,13 +2,18 @@ package worldintel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/news"
 )
+
+const syncBroadWorkers = 8
 
 // Config parameterizes the clean-room WorldIntel Service.
 type Config struct {
@@ -24,6 +29,9 @@ type Config struct {
 type Service struct {
 	store         *store
 	bus           *Bus
+	ring          *storyRing
+	breakers      *hostBreakerRegistry
+	oddsTracker   *OddsVelocityTracker
 	fixtureMode   bool
 	now           func() time.Time
 	httpTransport http.RoundTripper
@@ -44,9 +52,16 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	ring := newStoryRing()
+	if recent, rErr := st.loadRecentStories(context.Background(), nowFn().UTC().UnixMilli()-hotRingWindowMs, maxStoriesRetained); rErr == nil && len(recent) > 0 {
+		ring.seed(recent)
+	}
 	return &Service{
 		store:         st,
 		bus:           NewBus(),
+		ring:          ring,
+		breakers:      newHostBreakerRegistry(),
+		oddsTracker:   NewOddsVelocityTracker(0, 0),
 		fixtureMode:   cfg.FixtureMode,
 		now:           nowFn,
 		httpTransport: cfg.HTTPTransport,
@@ -165,7 +180,10 @@ func (s *Service) ensureFixtureSeed(ctx context.Context) error {
 		},
 	}
 
+	nowMs := s.now().UTC().UnixMilli()
 	scored := make([]IntelEvent, 0, len(rawEvents))
+	rawItems := make([]RawNewsItem, 0, len(rawEvents))
+	storyMap := make(map[string]CanonicalStory, len(rawEvents))
 	for _, ev := range rawEvents {
 		reg, cc, lat, lon := InferLocation(ev.Title+" "+ev.Summary, RegionGlobal)
 		ev.Region = reg
@@ -173,7 +191,59 @@ func (s *Service) ensureFixtureSeed(ctx context.Context) error {
 		ev.Lat = lat
 		ev.Lon = lon
 		ev.Tickers = ExtractTickers(ev.Title + " " + ev.Summary)
-		scored = append(scored, ScoreEvent(ctx, s.scorer, ev))
+		ev.ReceivedAtMs = nowMs
+		ev.Lane = LaneBroad
+		ev.Catalyst = DetectCatalyst(ev.Title, ev.Summary, KindRSS)
+		ev.BodySHA256 = news.Hash([]byte(ev.Title + "\n" + ev.Summary))
+		ev.LinkVerified = ev.URL != ""
+		ev = ScoreEvent(ctx, s.scorer, ev)
+
+		src, sErr := s.store.getSource(ctx, ev.SourceID)
+		if sErr != nil {
+			src = SourceConfig{
+				ID:             ev.SourceID,
+				Name:           ev.SourceName,
+				Category:       ev.Category,
+				Lane:           LaneBroad,
+				Tier:           TierEstablished,
+				PropagandaRisk: RiskLow,
+				BuiltIn:        ev.Verified,
+			}
+		}
+		flags := ClassifyNoise(ev.Title, ev.Summary, ev.URL, time.Unix(nowSec, 0).UTC())
+		story, _, _ := s.ring.clusterEvent(ev, src, flags, nowMs)
+		ev.StoryID = story.StoryID
+		ev.Importance = story.Importance
+		ev.Credibility = story.Credibility
+		ev.Phase = story.Phase
+		ev.UniquePublishers = story.UniquePublishers
+		ev.Velocity = story.Velocity
+		ev.IsOpinion = flags.IsOpinion
+		ev.IsHistorical = flags.IsHistorical
+		scored = append(scored, ev)
+		storyMap[story.StoryID] = story
+		rawItems = append(rawItems, RawNewsItem{
+			ID:           ev.ID,
+			SourceID:     ev.SourceID,
+			BodySHA256:   ev.BodySHA256,
+			PublishedAt:  ev.PublishedAt,
+			ReceivedAtMs: ev.ReceivedAtMs,
+			URL:          ev.URL,
+			LinkVerified: ev.LinkVerified,
+			Lane:         ev.Lane,
+			Title:        ev.Title,
+			Summary:      ev.Summary,
+		})
+	}
+	if err := s.store.upsertRawItems(ctx, rawItems, nowMs); err != nil {
+		return err
+	}
+	stories := make([]CanonicalStory, 0, len(storyMap))
+	for _, st := range storyMap {
+		stories = append(stories, st)
+	}
+	if err := s.store.upsertStories(ctx, stories, nowMs); err != nil {
+		return err
 	}
 	if err := s.store.upsertEvents(ctx, scored); err != nil {
 		return err
@@ -292,6 +362,70 @@ func (s *Service) ListEvents(ctx context.Context, filter EventFilter) ([]IntelEv
 	return s.store.listEvents(ctx, filter)
 }
 
+// ListStories queries the 96h hot in-memory canonical story ring (<1ms zero-disk read).
+func (s *Service) ListStories(ctx context.Context, filter StoryFilter) ([]CanonicalStory, error) {
+	if err := s.ensureFixtureSeed(ctx); err != nil {
+		return nil, err
+	}
+	return s.ring.query(filter, s.now().UTC().UnixMilli()), nil
+}
+
+// ListSourceScorecards returns empirical source lag, first-to-break, and corroboration telemetry.
+func (s *Service) ListSourceScorecards(ctx context.Context) ([]SourceScorecard, error) {
+	return s.store.listSourceScorecards(ctx)
+}
+
+// SaveAnalysis persists a Layer-3 structured AI news thesis (90-day retention).
+func (s *Service) SaveAnalysis(ctx context.Context, analysis NewsAnalysis) error {
+	if strings.TrimSpace(analysis.StoryID) == "" {
+		return errors.New("analysis storyId is required")
+	}
+	nowMs := s.now().UTC().UnixMilli()
+	if analysis.AnalyzedAtMs <= 0 {
+		analysis.AnalyzedAtMs = nowMs
+	}
+	return s.store.upsertAnalysis(ctx, analysis, nowMs)
+}
+
+// GetAnalysis retrieves a persisted Layer-3 AI news thesis by storyId.
+func (s *Service) GetAnalysis(ctx context.Context, storyID string) (NewsAnalysis, bool, error) {
+	return s.store.getAnalysis(ctx, strings.TrimSpace(storyID))
+}
+
+// SourcePacks returns curated opt-in news source packs for the #data hub.
+func (s *Service) SourcePacks() []SourcePack {
+	return CuratedSourcePacks()
+}
+
+// NewXListPoller returns an official X API v2 single-List poller backed by this Service's SQLite budget store.
+func (s *Service) NewXListPoller(cfg XListConfig) (*XListPoller, error) {
+	return NewXListPoller(s.store, cfg, s.httpTransport, s.now)
+}
+
+// NewPushEngine creates a reconnectable fast-lane WebSocket runner bound to this Service.
+func (s *Service) NewPushEngine(dialer PushDialer, wantedDIDs []string) *PushEngine {
+	return NewPushEngine(s, dialer, wantedDIDs)
+}
+
+// IngestFastLaneEvents ingests real-time push-stream or odds-velocity events directly into
+// the 3-layer store, 96h story ring, source scorecard, and fast-lane SSE bus.
+func (s *Service) IngestFastLaneEvents(ctx context.Context, src SourceConfig, events []IntelEvent, nowMs int64) (int, error) {
+	if len(events) == 0 {
+		return 0, nil
+	}
+	if nowMs <= 0 {
+		nowMs = s.now().UTC().UnixMilli()
+	}
+	for i := range events {
+		events[i].Lane = LaneFast
+		if events[i].ReceivedAtMs <= 0 {
+			events[i].ReceivedAtMs = nowMs
+		}
+	}
+	count, _, err := s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, "", nowMs)
+	return count, err
+}
+
 // GetMapSummary returns geo-pinned events, multi-source clusters, and regional counts.
 func (s *Service) GetMapSummary(ctx context.Context, category string, minUrgency float64, hours int) (MapSummary, error) {
 	if err := s.ensureFixtureSeed(ctx); err != nil {
@@ -349,7 +483,9 @@ func (s *Service) ListPredictions(ctx context.Context, filter PredictionFilter) 
 
 // Sync fetches, parses, enriches, scores, persists, and broadcasts updates for one or all enabled sources.
 func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error) {
-	nowSec := s.now().UTC().Unix()
+	nowTime := s.now().UTC()
+	nowSec := nowTime.Unix()
+	nowMs := nowTime.UnixMilli()
 	var targets []SourceConfig
 
 	trimmedID := strings.TrimSpace(sourceID)
@@ -368,9 +504,15 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 			return SyncResult{}, err
 		}
 		for _, src := range all {
-			if src.Enabled {
-				targets = append(targets, src)
+			if !src.Enabled {
+				continue
 			}
+			// Bulk REST sync skips persistent WebSocket streams and X API v2 list pollers
+			// (owned by PushEngine and XListPoller respectively).
+			if !s.fixtureMode && (wsSourceKinds[src.Kind] || src.Kind == KindXList) {
+				continue
+			}
+			targets = append(targets, src)
 		}
 	}
 
@@ -393,7 +535,7 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 		_ = s.store.markSourceSync(ctx, id, nowSec, err.Error())
 	}
 
-	workers := 4
+	workers := syncBroadWorkers
 	if len(targets) < workers {
 		workers = len(targets)
 	}
@@ -416,16 +558,28 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 				var evCount, predCount int
 				var err error
 				if s.fixtureMode && (s.httpTransport == nil || isFixtureEndpoint(src.Endpoint)) {
-					evCount, predCount, err = s.syncFixtureSource(srcCtx, src, nowSec)
+					evCount, predCount, err = s.syncFixtureSource(srcCtx, src, nowSec, nowMs)
+				} else if wsSourceKinds[src.Kind] {
+					err = fmt.Errorf("source %q uses WebSocket push transport; run PushEngine", src.ID)
+				} else if src.Kind == KindXList {
+					err = fmt.Errorf("source %q uses authenticated XListPoller", src.ID)
 				} else {
 					client := s.publicClient
 					if src.Kind == KindSidecar && src.AllowLocalhost {
 						client = s.localClient
 					}
-					var raw []byte
-					raw, err = fetchSourceBytes(srcCtx, client, s.httpTransport, src)
-					if err == nil {
-						evCount, predCount, err = s.ingestPayload(srcCtx, src, raw, nowSec)
+					var outcome fetchOutcome
+					outcome, err = fetchSourceConditional(srcCtx, client, s.httpTransport, src, s.breakers, nowTime)
+					if errors.Is(err, ErrNotModified) {
+						err = nil
+						if outcome.ETag != "" || outcome.LastModified != "" {
+							_ = s.store.updateSourceValidators(srcCtx, src.ID, outcome.ETag, outcome.LastModified)
+						}
+					} else if err == nil {
+						if outcome.ETag != "" || outcome.LastModified != "" {
+							_ = s.store.updateSourceValidators(srcCtx, src.ID, outcome.ETag, outcome.LastModified)
+						}
+						evCount, predCount, err = s.ingestPayloadAt(srcCtx, src, outcome.Body, nowSec, nowMs)
 					}
 				}
 				cancel()
@@ -453,7 +607,7 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 	return res, nil
 }
 
-func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSec int64) (int, int, error) {
+func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSec, nowMs int64) (int, int, error) {
 	switch src.Kind {
 	case KindPolymarket, KindKalshi:
 		preds, err := s.store.listPredictions(ctx, PredictionFilter{Venue: src.Kind, Limit: 20})
@@ -467,16 +621,19 @@ func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSe
 		return 0, len(preds), nil
 	default:
 		ev := IntelEvent{
-			ID:          makeEventID(src.ID, src.Endpoint, "fixture-sync"),
-			SourceID:    src.ID,
-			SourceName:  src.Name,
-			Category:    src.Category,
-			Title:       fmt.Sprintf("%s monitored update in global markets", src.Name),
-			Summary:     fmt.Sprintf("Fixture sync snapshot for %s (%s)", src.ID, src.Kind),
-			URL:         ValidateEventURL(src.Endpoint),
-			PublishedAt: nowSec,
-			IngestedAt:  nowSec,
-			Verified:    src.BuiltIn,
+			ID:           makeEventID(src.ID, src.Endpoint, "fixture-sync"),
+			SourceID:     src.ID,
+			SourceName:   src.Name,
+			Category:     src.Category,
+			Title:        fmt.Sprintf("%s monitored update in global markets", src.Name),
+			Summary:      fmt.Sprintf("Fixture sync snapshot for %s (%s)", src.ID, src.Kind),
+			URL:          ValidateEventURL(src.Endpoint),
+			LinkVerified: true,
+			PublishedAt:  nowSec,
+			IngestedAt:   nowSec,
+			ReceivedAtMs: nowMs,
+			Lane:         src.Lane,
+			Verified:     src.BuiltIn,
 		}
 		reg, cc, lat, lon := InferLocation(ev.Title, src.Region)
 		ev.Region = reg
@@ -484,16 +641,16 @@ func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSe
 		ev.Lat = lat
 		ev.Lon = lon
 		ev.Tickers = ExtractTickers(ev.Title)
-		ev = ScoreEvent(ctx, s.scorer, ev)
-		if err := s.store.upsertEvents(ctx, []IntelEvent{ev}); err != nil {
-			return 0, 0, err
-		}
-		s.bus.Publish(StreamEvent{Type: "event", Timestamp: nowSec, Event: &ev})
-		return 1, 0, nil
+		return s.scoreAndStoreEventsWithSource(ctx, src, []IntelEvent{ev}, src.BuiltIn, "", nowMs)
 	}
 }
 
 func (s *Service) ingestPayload(ctx context.Context, src SourceConfig, raw []byte, nowSec int64) (int, int, error) {
+	return s.ingestPayloadAt(ctx, src, raw, nowSec, nowSec*1000)
+}
+
+func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []byte, nowSec, nowMs int64) (int, int, error) {
+	bodySHA := news.Hash(raw)
 	switch src.Kind {
 	case KindPolymarket:
 		preds, err := ParsePolymarketJSON(raw, nowSec)
@@ -503,11 +660,27 @@ func (s *Service) ingestPayload(ctx context.Context, src SourceConfig, raw []byt
 		if err := s.store.upsertPredictions(ctx, preds); err != nil {
 			return 0, 0, err
 		}
+		var shifts []IntelEvent
 		for i := range preds {
 			copyPred := preds[i]
 			s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &copyPred})
+			if shiftEv, ok := s.oddsTracker.Observe(copyPred, nowMs); ok && shiftEv != nil {
+				shifts = append(shifts, *shiftEv)
+			}
 		}
-		return 0, len(preds), nil
+		evCount := 0
+		if len(shifts) > 0 {
+			evCount, _ = s.IngestFastLaneEvents(ctx, SourceConfig{
+				ID:             "polymarket-ws",
+				Name:           "Polymarket Odds Velocity",
+				Category:       CategoryPrediction,
+				Lane:           LaneFast,
+				Tier:           TierWire,
+				PropagandaRisk: RiskLow,
+				BuiltIn:        true,
+			}, shifts, nowMs)
+		}
+		return evCount, len(preds), nil
 
 	case KindKalshi:
 		preds, err := ParseKalshiJSON(raw, nowSec)
@@ -517,91 +690,244 @@ func (s *Service) ingestPayload(ctx context.Context, src SourceConfig, raw []byt
 		if err := s.store.upsertPredictions(ctx, preds); err != nil {
 			return 0, 0, err
 		}
+		var shifts []IntelEvent
 		for i := range preds {
 			copyPred := preds[i]
 			s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &copyPred})
+			if shiftEv, ok := s.oddsTracker.Observe(copyPred, nowMs); ok && shiftEv != nil {
+				shifts = append(shifts, *shiftEv)
+			}
 		}
-		return 0, len(preds), nil
+		evCount := 0
+		if len(shifts) > 0 {
+			evCount, _ = s.IngestFastLaneEvents(ctx, SourceConfig{
+				ID:             "kalshi-ws",
+				Name:           "Kalshi Odds Velocity",
+				Category:       CategoryPrediction,
+				Lane:           LaneFast,
+				Tier:           TierWire,
+				PropagandaRisk: RiskLow,
+				BuiltIn:        true,
+			}, shifts, nowMs)
+		}
+		return evCount, len(preds), nil
 
 	case KindGDELT:
 		events, err := ParseGDELTJSON(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, src.BuiltIn, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
 	case KindUSGS:
 		events, err := ParseUSGSGeoJSON(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, true, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, true, bodySHA, nowMs)
 
 	case KindRSS:
 		events, err := ParseRSSOrAtom(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, src.BuiltIn, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
 	case KindWorldBank:
 		events, err := ParseWorldBankJSON(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, src.BuiltIn, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
 	case KindConflict:
 		events, err := ParseConflictJSON(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, src.BuiltIn, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
 	case KindSECForm4:
 		events, err := ParseSECForm4Feed(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, src.BuiltIn, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
+
+	case KindSEC8K:
+		events, err := ParseSEC8KFeed(raw, src, nowSec)
+		if err != nil {
+			return 0, 0, err
+		}
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, true, bodySHA, nowMs)
+
+	case KindNASDAQHalts:
+		events, err := ParseNASDAQHaltsRSS(raw, src, nowSec)
+		if err != nil {
+			return 0, 0, err
+		}
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, true, bodySHA, nowMs)
+
+	case KindFinnhub:
+		events, err := ParseFinnhubNewsJSON(raw, src, nowSec)
+		if err != nil {
+			return 0, 0, err
+		}
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
+
+	case KindCryptoPanic:
+		events, err := ParseCryptoPanicJSON(raw, src, nowSec)
+		if err != nil {
+			return 0, 0, err
+		}
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
 	case KindSidecar:
 		events, err := ParseWorldMonitorSidecarJSON(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, false, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, false, bodySHA, nowMs)
 
 	case KindFasedCloudNews:
 		events, err := ParseFasedCloudNewsJSON(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}
-		return s.scoreAndStoreEvents(ctx, events, true, nowSec)
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, true, bodySHA, nowMs)
 
 	default:
 		return 0, 0, fmt.Errorf("unsupported source kind %q", src.Kind)
 	}
 }
 
-func (s *Service) scoreAndStoreEvents(ctx context.Context, events []IntelEvent, verified bool, nowSec int64) (int, int, error) {
+func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceConfig, events []IntelEvent, verified bool, bodySHA string, nowMs int64) (int, int, error) {
 	if len(events) == 0 {
 		return 0, 0, nil
 	}
+	nowSec := nowMs / 1000
 	scored := make([]IntelEvent, 0, len(events))
+	rawItems := make([]RawNewsItem, 0, len(events))
+	storyMap := make(map[string]CanonicalStory, len(events))
+	statDeltas := make([]sourceStatDelta, 0, len(events))
+
 	for _, ev := range events {
+		ev.Title = StripUntrustedMarkup(ev.Title, maxLLMTitleChars)
+		ev.Summary = StripUntrustedMarkup(ev.Summary, maxLLMSnippetChars)
+		if ev.Title == "" {
+			continue
+		}
+		if ev.PublishedAt <= 0 {
+			ev.PublishedAt = nowSec
+		}
+		if ev.IngestedAt <= 0 {
+			ev.IngestedAt = nowSec
+		}
+		if ev.ReceivedAtMs <= 0 {
+			ev.ReceivedAtMs = nowMs
+		}
+		flags := ClassifyNoise(ev.Title, ev.Summary, ev.URL, time.Unix(nowSec, 0).UTC())
+		if flags.IsDealSpam && !s.fixtureMode {
+			continue
+		}
 		ev.Verified = verified
-		scored = append(scored, ScoreEvent(ctx, s.scorer, ev))
+		ev.Untrusted = true
+		if ev.Lane == "" {
+			if src.Lane != "" {
+				ev.Lane = src.Lane
+			} else {
+				ev.Lane = LaneBroad
+			}
+		}
+		if ev.Catalyst == "" {
+			ev.Catalyst = DetectCatalyst(ev.Title, ev.Summary, src.Kind)
+		}
+		if ev.BodySHA256 == "" {
+			if bodySHA != "" {
+				ev.BodySHA256 = bodySHA
+			} else {
+				ev.BodySHA256 = news.Hash([]byte(ev.Title + "\n" + ev.Summary))
+			}
+		}
+		ev = ScoreEvent(ctx, s.scorer, ev)
+
+		story, firstToBreak, lagSec := s.ring.clusterEvent(ev, src, flags, nowMs)
+		ev.StoryID = story.StoryID
+		ev.Importance = story.Importance
+		ev.Credibility = story.Credibility
+		ev.Phase = story.Phase
+		ev.UniquePublishers = story.UniquePublishers
+		ev.Velocity = story.Velocity
+		ev.IsOpinion = flags.IsOpinion
+		ev.IsHistorical = flags.IsHistorical
+
+		scored = append(scored, ev)
+		storyMap[story.StoryID] = story
+		rawItems = append(rawItems, RawNewsItem{
+			ID:           ev.ID,
+			SourceID:     ev.SourceID,
+			BodySHA256:   ev.BodySHA256,
+			PublishedAt:  ev.PublishedAt,
+			ReceivedAtMs: ev.ReceivedAtMs,
+			URL:          ev.URL,
+			LinkVerified: ev.LinkVerified,
+			Lane:         ev.Lane,
+			Title:        ev.Title,
+			Summary:      ev.Summary,
+		})
+		srcID := ev.SourceID
+		if srcID == "" {
+			srcID = src.ID
+		}
+		srcName := ev.SourceName
+		if srcName == "" {
+			srcName = src.Name
+		}
+		statDeltas = append(statDeltas, sourceStatDelta{
+			sourceID:     srcID,
+			sourceName:   srcName,
+			lane:         ev.Lane,
+			tier:         src.Tier,
+			firstToBreak: firstToBreak,
+			lagSec:       lagSec,
+			corroborated: story.UniquePublishers >= 2,
+			falseAlarm:   flags.IsFeelGood || flags.IsEphemeralLive,
+		})
+	}
+	if len(scored) == 0 {
+		return 0, 0, nil
 	}
 	sort.Slice(scored, func(i, j int) bool {
 		return scored[i].PublishedAt > scored[j].PublishedAt
 	})
+	if err := s.store.upsertRawItems(ctx, rawItems, nowMs); err != nil {
+		return 0, 0, err
+	}
+	stories := make([]CanonicalStory, 0, len(storyMap))
+	for _, st := range storyMap {
+		stories = append(stories, st)
+	}
+	if err := s.store.upsertStories(ctx, stories, nowMs); err != nil {
+		return 0, 0, err
+	}
 	if err := s.store.upsertEvents(ctx, scored); err != nil {
 		return 0, 0, err
 	}
+	_ = s.store.recordSourceStats(ctx, statDeltas, nowSec)
 	for i := range scored {
 		copyEv := scored[i]
-		s.bus.Publish(StreamEvent{Type: "event", Timestamp: nowSec, Event: &copyEv})
+		var storyPtr *CanonicalStory
+		if st, ok := storyMap[copyEv.StoryID]; ok {
+			copySt := cloneCanonicalStory(st)
+			storyPtr = &copySt
+		}
+		s.bus.Publish(StreamEvent{
+			Type:      "event",
+			Lane:      copyEv.Lane,
+			Timestamp: nowSec,
+			Event:     &copyEv,
+			Story:     storyPtr,
+		})
 	}
 	return len(scored), 0, nil
 }

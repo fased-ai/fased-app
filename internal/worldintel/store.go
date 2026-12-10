@@ -23,6 +23,7 @@ const (
 
 type store struct {
 	db     *sql.DB
+	readDB *sql.DB
 	mu     sync.RWMutex
 	closed bool
 }
@@ -46,7 +47,7 @@ func openStore(dataDir string) (*store, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, intelDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -122,20 +123,65 @@ CREATE INDEX IF NOT EXISTS idx_intel_predictions_vol ON intel_predictions(volume
 		_ = db.Close()
 		return nil, err
 	}
-	// Additive columns for existing databases created before Wave 11B.
+	// Additive columns for existing databases created before Wave 11B / Phase 6A.
 	for _, stmt := range []string{
 		`ALTER TABLE intel_predictions ADD COLUMN baseline_prob REAL NOT NULL DEFAULT -1`,
 		`ALTER TABLE intel_predictions ADD COLUMN baseline_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_sources ADD COLUMN lane TEXT NOT NULL DEFAULT 'broad'`,
+		`ALTER TABLE intel_sources ADD COLUMN pack_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_sources ADD COLUMN tier INTEGER NOT NULL DEFAULT 2`,
+		`ALTER TABLE intel_sources ADD COLUMN source_type TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_sources ADD COLUMN propaganda_risk TEXT NOT NULL DEFAULT 'unknown'`,
+		`ALTER TABLE intel_sources ADD COLUMN poll_interval_sec INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_sources ADD COLUMN etag TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_sources ADD COLUMN last_modified TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_events ADD COLUMN received_at_ms INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_events ADD COLUMN body_sha256 TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_events ADD COLUMN lane TEXT NOT NULL DEFAULT 'broad'`,
+		`ALTER TABLE intel_events ADD COLUMN story_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_events ADD COLUMN catalyst TEXT NOT NULL DEFAULT 'general'`,
+		`ALTER TABLE intel_events ADD COLUMN importance INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_events ADD COLUMN credibility INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_events ADD COLUMN phase TEXT NOT NULL DEFAULT 'breaking'`,
+		`ALTER TABLE intel_events ADD COLUMN unique_publishers INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE intel_events ADD COLUMN velocity REAL NOT NULL DEFAULT 1`,
+		`ALTER TABLE intel_events ADD COLUMN link_verified INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_events ADD COLUMN is_opinion INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_events ADD COLUMN is_historical INTEGER NOT NULL DEFAULT 0`,
 	} {
 		_, _ = db.Exec(stmt)
 	}
 
-	st := &store{db: db}
-	if err := st.seedDefaults(); err != nil {
+	if err := initNewsLayerTables(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+
+	// Open concurrent read-only pool (4 conns) so queries never block behind writes in WAL mode.
+	readDSN := sqliteFileURI(dbPath) + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
+	readDB, rErr := sql.Open("sqlite", readDSN)
+	if rErr == nil {
+		readDB.SetMaxOpenConns(4)
+		readDB.SetMaxIdleConns(2)
+		if pErr := readDB.Ping(); pErr != nil {
+			_ = readDB.Close()
+			readDB = nil
+		}
+	}
+
+	st := &store{db: db, readDB: readDB}
+	if err := st.seedDefaults(); err != nil {
+		_ = st.close()
+		return nil, err
+	}
 	return st, nil
+}
+
+func (s *store) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 func (s *store) seedDefaults() error {
@@ -147,13 +193,37 @@ func (s *store) seedDefaults() error {
 		if src.AllowLocalhost {
 			allowInt = 1
 		}
+		lane := src.Lane
+		if lane == "" {
+			lane = LaneBroad
+		}
+		tier := src.Tier
+		if tier == 0 {
+			tier = TierEstablished
+		}
+		risk := src.PropagandaRisk
+		if risk == "" {
+			risk = RiskUnknown
+		}
 		if _, err := s.db.Exec(`
 INSERT OR IGNORE INTO intel_sources
-	(id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '')
-`, src.ID, src.Name, src.Kind, src.Endpoint, src.Category, src.Region, enabledInt, allowInt); err != nil {
+	(id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
+	 lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '', ?, ?, ?, ?, ?, ?)
+`, src.ID, src.Name, src.Kind, src.Endpoint, src.Category, src.Region, enabledInt, allowInt,
+			lane, src.PackID, tier, src.SourceType, risk, src.PollIntervalSec); err != nil {
 			return err
 		}
+		_, _ = s.db.Exec(`
+UPDATE intel_sources
+SET lane = CASE WHEN lane = '' THEN ? ELSE lane END,
+    pack_id = CASE WHEN pack_id = '' THEN ? ELSE pack_id END,
+    tier = CASE WHEN tier = 0 THEN ? ELSE tier END,
+    source_type = CASE WHEN source_type = '' THEN ? ELSE source_type END,
+    propaganda_risk = CASE WHEN propaganda_risk = '' OR propaganda_risk = 'unknown' THEN ? ELSE propaganda_risk END,
+    poll_interval_sec = CASE WHEN poll_interval_sec = 0 THEN ? ELSE poll_interval_sec END
+WHERE id = ? AND built_in = 1
+`, lane, src.PackID, tier, src.SourceType, risk, src.PollIntervalSec, src.ID)
 	}
 	return nil
 }
@@ -165,12 +235,20 @@ func (s *store) close() error {
 		return nil
 	}
 	s.closed = true
-	if s.db != nil {
-		err := s.db.Close()
-		s.db = nil
-		return err
+	var firstErr error
+	if s.readDB != nil {
+		if err := s.readDB.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.readDB = nil
 	}
-	return nil
+	if s.db != nil {
+		if err := s.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.db = nil
+	}
+	return firstErr
 }
 
 func (s *store) listSources(ctx context.Context) ([]SourceConfig, error) {
@@ -179,8 +257,9 @@ func (s *store) listSources(ctx context.Context) ([]SourceConfig, error) {
 	if s.closed || s.db == nil {
 		return nil, errors.New("worldintel store closed")
 	}
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error
+	rows, err := s.reader().QueryContext(ctx, `
+SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
+       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified
 FROM intel_sources
 ORDER BY built_in DESC, id ASC
 `)
@@ -196,6 +275,8 @@ ORDER BY built_in DESC, id ASC
 		if err := rows.Scan(
 			&cfg.ID, &cfg.Name, &cfg.Kind, &cfg.Endpoint, &cfg.Category, &cfg.Region,
 			&en, &allow, &built, &cfg.LastSyncAt, &cfg.LastError,
+			&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
+			&cfg.ETag, &cfg.LastModified,
 		); err != nil {
 			return nil, err
 		}
@@ -211,11 +292,14 @@ func (s *store) getSourceLocked(ctx context.Context, id string) (SourceConfig, e
 	var cfg SourceConfig
 	var en, allow, built int
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error
+SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
+       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified
 FROM intel_sources WHERE id = ?
 `, id).Scan(
 		&cfg.ID, &cfg.Name, &cfg.Kind, &cfg.Endpoint, &cfg.Category, &cfg.Region,
 		&en, &allow, &built, &cfg.LastSyncAt, &cfg.LastError,
+		&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
+		&cfg.ETag, &cfg.LastModified,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SourceConfig{}, fmt.Errorf("intel source %q: %w", id, os.ErrNotExist)
@@ -268,8 +352,9 @@ func (s *store) saveSource(ctx context.Context, in SourceInput) (SourceConfig, e
 	}
 	if _, err := s.db.ExecContext(ctx, `
 INSERT INTO intel_sources
-	(id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '')
+	(id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
+	 lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = excluded.name,
 	kind = excluded.kind,
@@ -277,8 +362,15 @@ ON CONFLICT(id) DO UPDATE SET
 	category = excluded.category,
 	region = excluded.region,
 	enabled = excluded.enabled,
-	allow_localhost = excluded.allow_localhost
-`, norm.ID, norm.Name, norm.Kind, norm.Endpoint, norm.Category, norm.Region, enInt, allowInt, builtInInt); err != nil {
+	allow_localhost = excluded.allow_localhost,
+	lane = excluded.lane,
+	pack_id = excluded.pack_id,
+	tier = excluded.tier,
+	source_type = excluded.source_type,
+	propaganda_risk = excluded.propaganda_risk,
+	poll_interval_sec = excluded.poll_interval_sec
+`, norm.ID, norm.Name, norm.Kind, norm.Endpoint, norm.Category, norm.Region, enInt, allowInt, builtInInt,
+		norm.Lane, norm.PackID, norm.Tier, norm.SourceType, norm.PropagandaRisk, norm.PollIntervalSec); err != nil {
 		return SourceConfig{}, err
 	}
 	return s.getSourceLocked(ctx, norm.ID)
@@ -320,6 +412,21 @@ UPDATE intel_sources SET last_sync_at = ?, last_error = ? WHERE id = ?
 	return err
 }
 
+func (s *store) updateSourceValidators(ctx context.Context, id, etag, lastModified string) error {
+	if etag == "" && lastModified == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	_, err := s.db.ExecContext(ctx, `
+UPDATE intel_sources SET etag = ?, last_modified = ? WHERE id = ?
+`, trimText(etag, 160), trimText(lastModified, 120), id)
+	return err
+}
+
 func (s *store) upsertEvents(ctx context.Context, events []IntelEvent) error {
 	if len(events) == 0 {
 		return nil
@@ -338,8 +445,10 @@ func (s *store) upsertEvents(ctx context.Context, events []IntelEvent) error {
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO intel_events
 	(id, source_id, source_name, category, title, summary, url, region, country_code,
-	 lat, lon, tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	 lat, lon, tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified,
+	 received_at_ms, body_sha256, lane, story_id, catalyst, importance, credibility, phase,
+	 unique_publishers, velocity, link_verified, is_opinion, is_historical)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	summary = excluded.summary,
 	urgency = excluded.urgency,
@@ -347,7 +456,17 @@ ON CONFLICT(id) DO UPDATE SET
 	confidence = excluded.confidence,
 	score_provider = excluded.score_provider,
 	verified = excluded.verified,
-	ingested_at = excluded.ingested_at
+	ingested_at = excluded.ingested_at,
+	story_id = CASE WHEN excluded.story_id != '' THEN excluded.story_id ELSE intel_events.story_id END,
+	catalyst = CASE WHEN excluded.catalyst != '' THEN excluded.catalyst ELSE intel_events.catalyst END,
+	importance = excluded.importance,
+	credibility = excluded.credibility,
+	phase = excluded.phase,
+	unique_publishers = excluded.unique_publishers,
+	velocity = excluded.velocity,
+	link_verified = excluded.link_verified,
+	is_opinion = excluded.is_opinion,
+	is_historical = excluded.is_historical
 `)
 	if err != nil {
 		return err
@@ -356,14 +475,37 @@ ON CONFLICT(id) DO UPDATE SET
 
 	for _, ev := range events {
 		tickBytes, _ := json.Marshal(ev.Tickers)
-		verifiedInt := 0
-		if ev.Verified {
-			verifiedInt = 1
+		verifiedInt, linkInt, opInt, histInt := boolToInt(ev.Verified), boolToInt(ev.LinkVerified), boolToInt(ev.IsOpinion), boolToInt(ev.IsHistorical)
+		lane := ev.Lane
+		if lane == "" {
+			lane = LaneBroad
+		}
+		cat := ev.Catalyst
+		if cat == "" {
+			cat = CatalystGeneral
+		}
+		phase := ev.Phase
+		if phase == "" {
+			phase = PhaseBreaking
+		}
+		uniqPub := ev.UniquePublishers
+		if uniqPub <= 0 {
+			uniqPub = 1
+		}
+		vel := ev.Velocity
+		if vel <= 0 {
+			vel = 1
+		}
+		recvMs := ev.ReceivedAtMs
+		if recvMs <= 0 && ev.IngestedAt > 0 {
+			recvMs = ev.IngestedAt * 1000
 		}
 		if _, err := stmt.ExecContext(ctx,
 			ev.ID, ev.SourceID, ev.SourceName, ev.Category, ev.Title, ev.Summary, ev.URL,
 			ev.Region, ev.CountryCode, ev.Lat, ev.Lon, string(tickBytes),
 			ev.PublishedAt, ev.IngestedAt, ev.Urgency, ev.Sentiment, ev.Confidence, ev.ScoreProvider, verifiedInt,
+			recvMs, ev.BodySHA256, lane, ev.StoryID, cat, ev.Importance, ev.Credibility, phase,
+			uniqPub, vel, linkInt, opInt, histInt,
 		); err != nil {
 			return err
 		}
@@ -510,13 +652,15 @@ func (s *store) listEvents(ctx context.Context, filter EventFilter) ([]IntelEven
 
 	query := `
 SELECT id, source_id, source_name, category, title, summary, url, region, country_code,
-       lat, lon, tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified
+       lat, lon, tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified,
+       received_at_ms, body_sha256, lane, story_id, catalyst, importance, credibility, phase,
+       unique_publishers, velocity, link_verified, is_opinion, is_historical
 FROM intel_events
 WHERE ` + strings.Join(clauses, " AND ") + `
 ORDER BY published_at DESC, urgency DESC, id ASC
 LIMIT ?`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -526,15 +670,20 @@ LIMIT ?`
 	for rows.Next() {
 		var ev IntelEvent
 		var tickJSON string
-		var verifiedInt int
+		var verifiedInt, linkInt, opInt, histInt int
 		if err := rows.Scan(
 			&ev.ID, &ev.SourceID, &ev.SourceName, &ev.Category, &ev.Title, &ev.Summary, &ev.URL,
 			&ev.Region, &ev.CountryCode, &ev.Lat, &ev.Lon, &tickJSON, &ev.PublishedAt, &ev.IngestedAt,
 			&ev.Urgency, &ev.Sentiment, &ev.Confidence, &ev.ScoreProvider, &verifiedInt,
+			&ev.ReceivedAtMs, &ev.BodySHA256, &ev.Lane, &ev.StoryID, &ev.Catalyst, &ev.Importance, &ev.Credibility, &ev.Phase,
+			&ev.UniquePublishers, &ev.Velocity, &linkInt, &opInt, &histInt,
 		); err != nil {
 			return nil, err
 		}
 		ev.Verified = verifiedInt != 0
+		ev.LinkVerified = linkInt != 0
+		ev.IsOpinion = opInt != 0
+		ev.IsHistorical = histInt != 0
 		ev.Untrusted = true
 		_ = json.Unmarshal([]byte(tickJSON), &ev.Tickers)
 		out = append(out, ev)
@@ -578,7 +727,7 @@ WHERE ` + strings.Join(clauses, " AND ") + `
 ORDER BY volume_24h DESC, updated_at DESC, id ASC
 LIMIT ?`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +757,7 @@ func (s *store) countEvents(ctx context.Context) int {
 		return 0
 	}
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM intel_events`).Scan(&n)
+	_ = s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM intel_events`).Scan(&n)
 	return n
 }
 
@@ -619,6 +768,6 @@ func (s *store) countPredictions(ctx context.Context) int {
 		return 0
 	}
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM intel_predictions`).Scan(&n)
+	_ = s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM intel_predictions`).Scan(&n)
 	return n
 }
