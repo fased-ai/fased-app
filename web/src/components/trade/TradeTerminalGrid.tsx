@@ -663,6 +663,8 @@ export function TradeTerminalGrid({
         onCloseVenuePosition={onCloseVenuePosition}
         onReverseVenuePosition={onReverseVenuePosition}
         onClosePaperPosition={(posId) => onClosePaperPosition(posId)}
+        onReversePaperPosition={(posId) => onReversePaperPosition?.(posId)}
+        onEditPositionTPSL={onEditPositionTPSL}
         onClearOverlays={() => onClearOverlays(tile)}
         onOpenIndicators={onOpenIndicators}
         onOpenCopilot={() => onSelectRightDockTab("copilot")}

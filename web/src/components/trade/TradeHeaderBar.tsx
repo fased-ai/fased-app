@@ -9,6 +9,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Star,
   Zap,
 } from "../../icons";
 import {
@@ -46,6 +47,8 @@ export function TradeHeaderBar({
   customFeeds = [],
   showReferenceFeeds = false,
   onToggleReferenceFeeds,
+  isWatchlisted = false,
+  onToggleWatchlist,
   feedsActive,
   feedsBusy,
   workspaceMenu,
@@ -71,6 +74,8 @@ export function TradeHeaderBar({
   customFeeds?: CustomFeedSummary[];
   showReferenceFeeds?: boolean;
   onToggleReferenceFeeds?: (show: boolean) => void;
+  isWatchlisted?: boolean;
+  onToggleWatchlist?: () => void;
   feedsActive: boolean;
   feedsBusy: boolean;
   workspaceMenu?: ReactNode;
@@ -143,10 +148,6 @@ export function TradeHeaderBar({
                 aria-expanded={marketPickerOpen}
                 onClick={() => setMarketPickerOpen((o) => !o)}
               >
-                <span
-                  className={feedsActive ? "wt-dot-ok" : "wt-dot-muted"}
-                  aria-hidden="true"
-                />
                 {isSol && activeTile && (
                   <TokenAvatar
                     mint={activeTile.symbol}
@@ -174,11 +175,6 @@ export function TradeHeaderBar({
                           : activeTile.symbol)
                       : activeTile.label || activeTile.symbol}
                 </strong>
-                {isHl && activeInstrument?.dex && (
-                  <span className="trd-hl-dex-pill mono">
-                    {activeInstrument.dex}
-                  </span>
-                )}
                 {isHl && hlNetwork === "testnet" && (
                   <span
                     className="wt-role-chip"
@@ -194,11 +190,11 @@ export function TradeHeaderBar({
                     aria-label={t("Verified")}
                   />
                 )}
-                <span className="wt-venue-tag">
-                  {isReferenceOnlyVenue(activeTile.venue)
-                    ? `${venueDisplayName(activeTile.venue)} · ${t("Ref")}`
-                    : venueDisplayName(activeTile.venue)}
-                </span>
+                {isReferenceOnlyVenue(activeTile.venue) && (
+                  <span className="wt-venue-tag">
+                    {`${venueDisplayName(activeTile.venue)} · ${t("Ref")}`}
+                  </span>
+                )}
                 <ChevronDown size={12} aria-hidden="true" />
               </button>
               {marketPickerOpen && (
@@ -218,6 +214,24 @@ export function TradeHeaderBar({
                 />
               )}
             </div>
+
+            {onToggleWatchlist && (
+              <button
+                type="button"
+                className={`icon-button trd-ms-star-btn ${isWatchlisted ? "is-starred" : ""}`}
+                data-testid="trade-watchlist-star-btn"
+                aria-label={t("Watchlist")}
+                aria-pressed={isWatchlisted}
+                title={t("Watchlist")}
+                onClick={onToggleWatchlist}
+              >
+                <Star
+                  size={14}
+                  fill={isWatchlisted ? "currentColor" : "none"}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
 
             {displayPrice ? (
               <strong className="trd-ms-price mono">

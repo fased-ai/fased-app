@@ -73,18 +73,24 @@ export function WatchlistPanel({
     const controller = new AbortController();
     let mounted = true;
     const curCore = coreRef.current;
-    fetchWatchlists(curCore, controller.signal)
-      .then((res) => {
-        if (mounted) setLists(res);
-      })
-      .catch(() => {});
-    fetchCustomFeeds(curCore, controller.signal)
-      .then((res) => {
-        if (mounted) setCustomFeeds(res);
-      })
-      .catch(() => {});
+    const load = () => {
+      fetchWatchlists(curCore, controller.signal)
+        .then((res) => {
+          if (mounted) setLists(res);
+        })
+        .catch(() => {});
+      fetchCustomFeeds(curCore, controller.signal)
+        .then((res) => {
+          if (mounted) setCustomFeeds(res);
+        })
+        .catch(() => {});
+    };
+    load();
+    const onUpdated = () => load();
+    window.addEventListener("fased:watchlists-updated", onUpdated);
     return () => {
       mounted = false;
+      window.removeEventListener("fased:watchlists-updated", onUpdated);
       controller.abort();
     };
   }, [core.mode, core.request]);
@@ -144,6 +150,7 @@ export function WatchlistPanel({
       };
       const saved = await saveWatchlist(core, next);
       setLists([saved, ...lists.slice(1)]);
+      window.dispatchEvent(new Event("fased:watchlists-updated"));
       setSymbol("");
       setAddModalOpen(false);
     } catch (err) {
@@ -166,6 +173,7 @@ export function WatchlistPanel({
       };
       const saved = await saveWatchlist(core, next);
       setLists([saved, ...lists.slice(1)]);
+      window.dispatchEvent(new Event("fased:watchlists-updated"));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
