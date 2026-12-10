@@ -145,6 +145,8 @@ type Store struct {
 	hlPrepared                    map[string]*hlPreparedAction
 	hlUserStreamsMu               sync.Mutex
 	hlUserStreams                 map[string]*hlUserStreamRunner
+	hlAutoSyncMu                  sync.Mutex
+	hlAutoSyncTimers              map[string]*time.Timer
 	hlLevSyncMu                   sync.Mutex
 	hlLevSynced                   map[string]hlLevSyncState
 	hlPinnedVaultMu               sync.Mutex

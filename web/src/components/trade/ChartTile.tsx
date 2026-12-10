@@ -850,10 +850,13 @@ export function ChartTile({
     tilePaperPos,
     replayActive,
   ]);
+  const focusedReplayIdRef = useRef<string>("");
+  const replayBackfillIdRef = useRef<string>("");
   const journalOverlayMatch = useMemo(() => {
     if (!journalReplayOverlay) return null;
     if (
       journalReplayOverlay.venue &&
+      journalReplayOverlay.venue !== "paper" &&
       journalReplayOverlay.venue !== tile.venue
     ) {
       return null;
@@ -866,7 +869,66 @@ export function ChartTile({
     return journalReplayOverlay;
   }, [journalReplayOverlay, tile.symbol, tile.venue]);
   useEffect(() => {
-    if (!journalOverlayMatch || displayCandles.length === 0) return;
+    if (!journalOverlayMatch) {
+      focusedReplayIdRef.current = "";
+      replayBackfillIdRef.current = "";
+      return;
+    }
+    if (displayCandles.length === 0) return;
+    const normSec = (v: number) =>
+      v > 1_000_000_000_000 ? Math.floor(v / 1000) : Math.floor(v);
+    const entrySec = normSec(journalOverlayMatch.createdAt || 0);
+    const exitSec = normSec(
+      journalOverlayMatch.closedAt || journalOverlayMatch.createdAt || 0,
+    );
+    const earliestLoaded = displayCandles[0]?.time ?? 0;
+
+    // Auto-backfill historical candles when replayed trade precedes the currently loaded bar window.
+    if (
+      entrySec > 0 &&
+      earliestLoaded > 0 &&
+      entrySec < earliestLoaded &&
+      replayBackfillIdRef.current !== journalOverlayMatch.id &&
+      core.mode === "ready"
+    ) {
+      replayBackfillIdRef.current = journalOverlayMatch.id;
+      const span = Math.max(3600, Math.abs(exitSec - entrySec));
+      const pad = Math.max(span * 2, 14400);
+      const fromSec = Math.max(1, entrySec - pad);
+      const toSec = Math.max(exitSec + pad, earliestLoaded);
+      const targetSymbol = safeCoinId || tile.symbol;
+      const ac = new AbortController();
+      void fetchCandles(
+        core,
+        tile.venue,
+        targetSymbol,
+        tile.interval,
+        tile.style,
+        500,
+        ac.signal,
+        {
+          from: fromSec,
+          to: toSec,
+          pool: isSolanaVenue ? tile.pool : undefined,
+          mode: isSolanaVenue ? priceMode : undefined,
+          provider: isSolanaVenue ? activeProvider : undefined,
+          network:
+            tile.venue.trim().toLowerCase() === "hyperliquid"
+              ? hlNetwork
+              : undefined,
+        },
+      )
+        .then((res) => {
+          if (ac.signal.aborted || !res.candles.length) return;
+          setCandles((prev) => mergeCandlesAscending(res.candles, prev, 2000));
+          focusedReplayIdRef.current = "";
+        })
+        .catch(() => {});
+      return () => ac.abort();
+    }
+
+    if (focusedReplayIdRef.current === journalOverlayMatch.id) return;
+    focusedReplayIdRef.current = journalOverlayMatch.id;
     const timer = window.setTimeout(() => {
       chartHandleRef.current?.focusTimeRange(
         journalOverlayMatch.createdAt,
@@ -874,7 +936,21 @@ export function ChartTile({
       );
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [journalOverlayMatch, displayCandles.length]);
+  }, [
+    activeProvider,
+    core,
+    displayCandles,
+    hlNetwork,
+    isSolanaVenue,
+    journalOverlayMatch,
+    priceMode,
+    safeCoinId,
+    tile.interval,
+    tile.pool,
+    tile.style,
+    tile.symbol,
+    tile.venue,
+  ]);
   const selectedDrawing = useMemo(
     () =>
       selectedDrawingId
@@ -2306,6 +2382,14 @@ export function ChartTile({
     setReplaySaveBusy(true);
     try {
       for (const fill of replaySim.trades) {
+        const createdMs =
+          fill.entryTime > 1_000_000_000_000
+            ? fill.entryTime
+            : fill.entryTime * 1000;
+        const closedMs =
+          fill.exitTime > 1_000_000_000_000
+            ? fill.exitTime
+            : fill.exitTime * 1000;
         await saveReplayToJournal(core, {
           id: `replay-${tile.id}-${fill.id}`
             .replace(/[^A-Za-z0-9._-]/g, "-")
@@ -2321,6 +2405,8 @@ export function ChartTile({
           setupTag: "bar-replay",
           reason: fill.reason || "Bar Replay session",
           notes: `${tile.symbol} ${tile.interval} Bar Replay`,
+          createdAt: createdMs > 0 ? createdMs : undefined,
+          closedAt: closedMs > 0 ? closedMs : undefined,
         });
       }
       onNotifyBanner?.(t("Saved to Journal"));

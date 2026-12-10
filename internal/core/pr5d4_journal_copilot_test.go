@@ -36,7 +36,7 @@ func TestPR5D4_HyperliquidRoundTripsAndCloseShortNetPnL(t *testing.T) {
 		{Coin: "SOL", Side: "B", Dir: "Close Short", Px: "165", Sz: "1.0", Fee: "0.20", ClosedPnl: "-5.0", Time: 1735000040000, Oid: 203},
 	}
 
-	entries := matchHyperliquidRoundTrips("venue_hl_1", "mainnet", fills, nowMs)
+	entries := matchHyperliquidRoundTrips("venue_hl_1", "mainnet", fills, nil, nowMs)
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 closed round-trips (no open-only rows), got %d: %+v", len(entries), entries)
 	}

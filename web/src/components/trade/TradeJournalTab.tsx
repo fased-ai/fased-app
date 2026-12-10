@@ -41,9 +41,31 @@ import {
   downloadJournalCsv,
   downloadJournalCsvTemplate,
   formatJournalPrice,
+  formatJournalR,
   normalizeJournalEntryOutcome,
   type JournalAttributionDimension,
 } from "./trade-journal-analytics";
+
+const MAX_SCREENSHOT_BYTES = 256 * 1024;
+const MAX_SCREENSHOTS_TOTAL_BYTES = 800 * 1024;
+const SOLANA_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,48}$/;
+
+function isLikelySolanaMint(sym: string): boolean {
+  const clean = sym.trim();
+  return SOLANA_MINT_RE.test(clean) && /[a-z]/.test(clean);
+}
+
+function normalizeReplayVenue(venue: string, symbol: string): string {
+  const clean = (venue || "").trim().toLowerCase();
+  if (clean && clean !== "paper" && clean !== "csv" && clean !== "manual") {
+    return clean;
+  }
+  return isLikelySolanaMint(symbol) ? "solana" : "hyperliquid";
+}
+
+function utf8ByteLength(str: string): number {
+  return new TextEncoder().encode(str).length;
+}
 
 function fmtUsdSigned(value: number): string {
   const abs = Math.abs(value);
@@ -80,21 +102,27 @@ async function resizeImageFileToDataUrl(file: Blob): Promise<string> {
       el.onerror = () => reject(new Error("Failed to load image"));
       el.src = url;
     });
-    const maxW = 1200;
-    const scale = img.width > maxW ? maxW / img.width : 1;
-    const w = Math.max(1, Math.round(img.width * scale));
-    const h = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas unavailable");
-    ctx.drawImage(img, 0, 0, w, h);
-    let out = canvas.toDataURL("image/jpeg", 0.8);
-    if (out.length > 260_000) {
-      out = canvas.toDataURL("image/jpeg", 0.58);
+    const widths = [1200, 900, 640];
+    const qualities = [0.82, 0.65, 0.48, 0.35];
+    let best = "";
+    for (const maxW of widths) {
+      const scale = img.width > maxW ? maxW / img.width : 1;
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas unavailable");
+      ctx.drawImage(img, 0, 0, w, h);
+      for (const q of qualities) {
+        best = canvas.toDataURL("image/jpeg", q);
+        if (utf8ByteLength(best) <= MAX_SCREENSHOT_BYTES) {
+          return best;
+        }
+      }
     }
-    return out;
+    return best;
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -102,9 +130,11 @@ async function resizeImageFileToDataUrl(file: Blob): Promise<string> {
 
 export function TradeJournalTab({
   defaultSymbol = "BTC",
+  startingEquityUsd,
   onReplayOnChart,
 }: {
   defaultSymbol?: string;
+  startingEquityUsd?: number;
   onReplayOnChart?: (
     venue: string,
     symbol: string,
@@ -142,7 +172,7 @@ export function TradeJournalTab({
   const [logStopPx, setLogStopPx] = useState("");
   const [logTargetPx, setLogTargetPx] = useState("");
   const [logFeeUsd, setLogFeeUsd] = useState("0");
-  const [logPnlUsd, setLogPnlUsd] = useState("0");
+  const [logPnlUsd, setLogPnlUsd] = useState("");
   const [logMaeUsd, setLogMaeUsd] = useState("");
   const [logMfeUsd, setLogMfeUsd] = useState("");
   const [logSetup, setLogSetup] = useState("");
@@ -193,7 +223,7 @@ export function TradeJournalTab({
           outcome: outcomeFilter === "ALL" ? undefined : outcomeFilter,
           source: sourceFilter === "ALL" ? undefined : sourceFilter,
           tag: tagFilter.trim() || undefined,
-          limit: 250,
+          limit: 2500,
         }),
         listDeskLessons(core, 100),
       ]);
@@ -209,19 +239,20 @@ export function TradeJournalTab({
   }, [refresh]);
 
   const analytics = useMemo(
-    () => computeTradeJournalAnalytics(entries),
-    [entries],
+    () =>
+      computeTradeJournalAnalytics(
+        entries,
+        Date.now(),
+        startingEquityUsd && startingEquityUsd > 0 ? startingEquityUsd : 10000,
+      ),
+    [entries, startingEquityUsd],
   );
   const equitySvg = useMemo(
     () => buildEquityDrawdownSvg(analytics.equityCurve, 560, 176),
     [analytics.equityCurve],
   );
   const calGrid = useMemo(() => {
-    const latest = entries.reduce(
-      (max, e) => Math.max(max, e.closedAt || e.createdAt || e.updatedAt || 0),
-      0,
-    );
-    const base = new Date(latest > 0 ? latest : Date.now());
+    const base = new Date();
     return buildMonthCalendar(
       entries,
       base.getUTCFullYear(),
@@ -302,8 +333,12 @@ export function TradeJournalTab({
           .map((s) => s.trim())
           .filter(Boolean),
       });
+      const warnText =
+        res.warnings && res.warnings.length > 0
+          ? ` (${res.warnings.slice(0, 2).join("; ")})`
+          : "";
       setNotice(
-        `${t("Imported trades")}: ${res.imported} · ${t("Skipped")}: ${res.skipped}`,
+        `${t("Imported trades")}: ${res.imported} · ${t("Skipped")}: ${res.skipped}${warnText}`,
       );
       setCsvText("");
       setImportOpen(false);
@@ -385,12 +420,12 @@ export function TradeJournalTab({
     setError("");
     try {
       const entryP = Number(dEntryPx);
-      const exitP = Number(dExitPx);
-      const stopP = Number(dStopPx);
-      const targetP = Number(dTargetPx);
+      const exitP = dExitPx.trim() ? Number(dExitPx) : 0;
+      const stopP = dStopPx.trim() ? Number(dStopPx) : 0;
+      const targetP = dTargetPx.trim() ? Number(dTargetPx) : 0;
       const qtyV = Number(dQty);
-      const feeV = Number(dFeeUsd);
-      const pnlV = Number(dPnlUsd);
+      const feeV = dFeeUsd.trim() ? Number(dFeeUsd) : 0;
+      const pnlV = dPnlUsd.trim() ? Number(dPnlUsd) : 0;
       const maeV = dMaeUsd.trim() ? Number(dMaeUsd) : 0;
       const mfeV = dMfeUsd.trim() ? Number(dMfeUsd) : 0;
       const updated = await annotateDeskJournal(core, detailEntry.id, {
@@ -446,13 +481,33 @@ export function TradeJournalTab({
     }
   }
 
+  function resetLogTradeForm(sym = defaultSymbol) {
+    setLogVenue(isLikelySolanaMint(sym) ? "solana" : "hyperliquid");
+    setLogSymbol(sym);
+    setLogSide("buy");
+    setLogQty("1");
+    setLogEntryPx("");
+    setLogExitPx("");
+    setLogStopPx("");
+    setLogTargetPx("");
+    setLogFeeUsd("0");
+    setLogPnlUsd("");
+    setLogMaeUsd("");
+    setLogMfeUsd("");
+    setLogSetup("");
+    setLogTags("");
+    setLogNotes("");
+    setLogLesson("");
+  }
+
   async function handleCreateManualTrade(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
     const entryP = Number(logEntryPx);
-    const exitP = Number(logExitPx);
+    const exitP = logExitPx.trim() ? Number(logExitPx) : NaN;
     const qtyV = Number(logQty);
-    const pnlV = Number(logPnlUsd);
+    const hasExplicitPnl = logPnlUsd.trim() !== "";
+    const pnlV = hasExplicitPnl ? Number(logPnlUsd) : NaN;
     if (
       !logSymbol.trim() ||
       !Number.isFinite(entryP) ||
@@ -466,27 +521,33 @@ export function TradeJournalTab({
     setBusy(true);
     setError("");
     try {
-      const stopP = Number(logStopPx);
-      const targetP = Number(logTargetPx);
-      const feeV = Number(logFeeUsd);
-      const maeV = Number(logMaeUsd);
-      const mfeV = Number(logMfeUsd);
-      const net = Number.isFinite(pnlV)
-        ? pnlV
-        : Number.isFinite(exitP) && exitP > 0
-          ? (logSide === "buy" ? exitP - entryP : entryP - exitP) * qtyV -
-            (Number.isFinite(feeV) ? feeV : 0)
-          : 0;
-      const risk =
+      const stopP = logStopPx.trim() ? Number(logStopPx) : 0;
+      const targetP = logTargetPx.trim() ? Number(logTargetPx) : 0;
+      const feeV = logFeeUsd.trim() ? Number(logFeeUsd) : 0;
+      const maeV = logMaeUsd.trim() ? Number(logMaeUsd) : 0;
+      const mfeV = logMfeUsd.trim() ? Number(logMfeUsd) : 0;
+      const cleanFee = Number.isFinite(feeV) ? feeV : 0;
+      const net =
+        hasExplicitPnl && Number.isFinite(pnlV)
+          ? pnlV
+          : Number.isFinite(exitP) && exitP > 0
+            ? (logSide === "buy" ? exitP - entryP : entryP - exitP) * qtyV -
+              cleanFee
+            : 0;
+      const initialRisk =
         Number.isFinite(stopP) && stopP > 0 && Math.abs(entryP - stopP) > 0
           ? Math.abs(entryP - stopP) * qtyV
-          : Math.max(1, entryP * qtyV * 0.02);
+          : 0;
+      const rawSym = logSymbol.trim();
+      const normalizedSym = isLikelySolanaMint(rawSym)
+        ? rawSym
+        : rawSym.toUpperCase();
       const now = Date.now();
       await createDeskJournalEntry(core, {
         source: "manual",
         venue: logVenue,
         mode: "manual",
-        symbol: logSymbol.trim().toUpperCase(),
+        symbol: normalizedSym,
         side: logSide,
         entryPrice: entryP,
         exitPrice: Number.isFinite(exitP) && exitP > 0 ? exitP : entryP,
@@ -494,9 +555,12 @@ export function TradeJournalTab({
         targetPrice:
           Number.isFinite(targetP) && targetP > 0 ? targetP : undefined,
         quantity: qtyV,
-        feeUsd: Number.isFinite(feeV) ? feeV : 0,
-        pnlUsd: net,
-        pnlR: Number((net / risk).toFixed(2)),
+        initialRiskUsd:
+          initialRisk > 0 ? Number(initialRisk.toFixed(2)) : undefined,
+        feeUsd: cleanFee,
+        pnlUsd: Number(net.toFixed(2)),
+        pnlR:
+          initialRisk > 0 ? Number((net / initialRisk).toFixed(2)) : undefined,
         maeUsd: Number.isFinite(maeV) && maeV > 0 ? maeV : undefined,
         mfeUsd: Number.isFinite(mfeV) && mfeV > 0 ? mfeV : undefined,
         outcome:
@@ -516,8 +580,7 @@ export function TradeJournalTab({
         closedAt: now,
       });
       setLogOpen(false);
-      setLogNotes("");
-      setLogLesson("");
+      resetLogTradeForm(defaultSymbol);
       setNotice(t("Trade logged"));
       await refresh();
     } catch (err) {
@@ -535,12 +598,36 @@ export function TradeJournalTab({
     if (room <= 0) return;
     try {
       const next: string[] = [];
+      let totalBytes = dScreenshots.reduce(
+        (acc, src) => acc + utf8ByteLength(src),
+        0,
+      );
+      let rejectedType = false;
+      let rejectedSize = false;
       for (const f of Array.from(files).slice(0, room)) {
-        if (!f.type.startsWith("image/")) continue;
-        next.push(await resizeImageFileToDataUrl(f));
+        if (!f.type.startsWith("image/")) {
+          rejectedType = true;
+          continue;
+        }
+        const encoded = await resizeImageFileToDataUrl(f);
+        const bytes = utf8ByteLength(encoded);
+        if (
+          bytes > MAX_SCREENSHOT_BYTES ||
+          totalBytes + bytes > MAX_SCREENSHOTS_TOTAL_BYTES
+        ) {
+          rejectedSize = true;
+          continue;
+        }
+        totalBytes += bytes;
+        next.push(encoded);
       }
       if (next.length > 0) {
         setDScreenshots((prev) => [...prev, ...next].slice(0, 4));
+      }
+      if (rejectedSize) {
+        setError(t("Image exceeds 256 KB or 800 KB total screenshot budget"));
+      } else if (rejectedType) {
+        setError(t("Only image files can be attached"));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -588,7 +675,7 @@ export function TradeJournalTab({
     ctx2d.fillStyle = win ? pos : neg;
     ctx2d.font = "700 44px monospace";
     ctx2d.fillText(
-      `${fmtUsdSigned(entry.pnlUsd)} (${entry.pnlR >= 0 ? "+" : ""}${entry.pnlR.toFixed(2)}R)`,
+      `${fmtUsdSigned(entry.pnlUsd)} (${formatJournalR(entry, t("No SL"))})`,
       56,
       212,
     );
@@ -749,7 +836,7 @@ export function TradeJournalTab({
             className="trade-mini-btn is-primary"
             data-testid="journal-log-btn"
             onClick={() => {
-              setLogSymbol(defaultSymbol);
+              resetLogTradeForm(defaultSymbol);
               setLogOpen(true);
             }}
           >
@@ -798,7 +885,7 @@ export function TradeJournalTab({
         </div>
       )}
 
-      {/* Tradervue KPI Summary Strip */}
+      {/* Journal KPI Summary Strip */}
       <div className="trd-kpi-grid" data-testid="journal-kpi-strip">
         <div className="trd-kpi-tile">
           <span>{t("Net PnL")}</span>
@@ -828,8 +915,10 @@ export function TradeJournalTab({
             className={`mono ${analytics.summary.expectancyUsd >= 0 ? "wt-pos" : "wt-neg"}`}
           >
             {fmtUsdSigned(analytics.summary.expectancyUsd)} (
-            {analytics.summary.avgR >= 0 ? "+" : ""}
-            {analytics.summary.avgR.toFixed(2)}R)
+            {analytics.summary.rTradeCount > 0
+              ? `${analytics.summary.avgR >= 0 ? "+" : ""}${analytics.summary.avgR.toFixed(2)}R`
+              : t("No SL")}
+            )
           </strong>
         </div>
         <div className="trd-kpi-tile">
@@ -1144,8 +1233,9 @@ export function TradeJournalTab({
                     <td className="mono">{row.trades}</td>
                     <td className="mono">{row.winRatePct.toFixed(0)}%</td>
                     <td className="mono">
-                      {row.avgR >= 0 ? "+" : ""}
-                      {row.avgR.toFixed(2)}R
+                      {row.rTradeCount > 0
+                        ? `${row.avgR >= 0 ? "+" : ""}${row.avgR.toFixed(2)}R`
+                        : t("No SL")}
                     </td>
                     <td className="mono">
                       {row.profitFactor === null
@@ -1204,8 +1294,7 @@ export function TradeJournalTab({
                             className={`mono ${outcomeKind === "WIN" ? "wt-pos" : outcomeKind === "LOSS" ? "wt-neg" : "subtle"}`}
                           >
                             {fmtUsdSigned(entry.pnlUsd)} (
-                            {entry.pnlR >= 0 ? "+" : ""}
-                            {entry.pnlR.toFixed(2)}R)
+                            {formatJournalR(entry, t("No SL"))})
                           </span>
                           <button
                             type="button"
@@ -1237,7 +1326,10 @@ export function TradeJournalTab({
                               data-testid={`journal-replay-btn-${entry.id}`}
                               onClick={() =>
                                 onReplayOnChart(
-                                  entry.venue || "hyperliquid",
+                                  normalizeReplayVenue(
+                                    entry.venue || "",
+                                    entry.symbol,
+                                  ),
                                   entry.symbol,
                                   entry,
                                 )
@@ -1531,6 +1623,7 @@ export function TradeJournalTab({
                   type="number"
                   step="any"
                   value={logPnlUsd}
+                  placeholder={t("Auto")}
                   onChange={(e) => setLogPnlUsd(e.target.value)}
                 />
               </label>
@@ -1777,9 +1870,11 @@ export function TradeJournalTab({
                     accept="image/*"
                     multiple
                     hidden
-                    onChange={(e) =>
-                      void handleAttachScreenshotFiles(e.target.files)
-                    }
+                    onChange={(e) => {
+                      const files = e.target.files;
+                      void handleAttachScreenshotFiles(files);
+                      e.currentTarget.value = "";
+                    }}
                   />
                 </label>
               </div>
@@ -1816,7 +1911,7 @@ export function TradeJournalTab({
                       const target = detailEntry;
                       setDetailId(null);
                       onReplayOnChart(
-                        target.venue || "hyperliquid",
+                        normalizeReplayVenue(target.venue || "", target.symbol),
                         target.symbol,
                         target,
                       );
@@ -1962,9 +2057,7 @@ export function TradeJournalTab({
             <div className="trd-upload-dropzone">
               <div className="trd-upload-drop-head">
                 <span className="subtle">
-                  {t(
-                    "Supports Hyperliquid Fills CSV and Tradervue / broker trade exports",
-                  )}
+                  {t("Supports Hyperliquid Fills CSV and broker trade exports")}
                 </span>
                 <button
                   type="button"

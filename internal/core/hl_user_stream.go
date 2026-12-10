@@ -174,10 +174,62 @@ func (s *Store) subscribeHyperliquidUserStream(ctx context.Context, accountID, v
 	return ch, unsub, nil
 }
 
+var hlJournalAutoSyncDelay = 2500 * time.Millisecond
+
+func (s *Store) scheduleHyperliquidJournalAutoSync(network, userAddr string) {
+	if s == nil {
+		return
+	}
+	netName := strings.ToLower(strings.TrimSpace(network))
+	if netName != "testnet" {
+		netName = "mainnet"
+	}
+	addr := strings.TrimSpace(userAddr)
+	if addr == "" {
+		return
+	}
+	key := netName + "|" + strings.ToLower(addr)
+
+	s.hlAutoSyncMu.Lock()
+	if s.hlAutoSyncTimers == nil {
+		s.hlAutoSyncTimers = make(map[string]*time.Timer)
+	}
+	if prev := s.hlAutoSyncTimers[key]; prev != nil {
+		prev.Stop()
+	}
+	delay := hlJournalAutoSyncDelay
+	if delay <= 0 {
+		delay = 2500 * time.Millisecond
+	}
+	var t *time.Timer
+	t = time.AfterFunc(delay, func() {
+		s.hlAutoSyncMu.Lock()
+		if s.hlAutoSyncTimers != nil && s.hlAutoSyncTimers[key] == t {
+			delete(s.hlAutoSyncTimers, key)
+		}
+		s.hlAutoSyncMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = s.syncHyperliquidAddressJournal(ctx, netName, addr)
+	})
+	s.hlAutoSyncTimers[key] = t
+	s.hlAutoSyncMu.Unlock()
+}
+
 func (s *Store) closeHLUserStreams() {
 	if s == nil {
 		return
 	}
+	s.hlAutoSyncMu.Lock()
+	for k, t := range s.hlAutoSyncTimers {
+		if t != nil {
+			t.Stop()
+		}
+		delete(s.hlAutoSyncTimers, k)
+	}
+	s.hlAutoSyncMu.Unlock()
+
 	s.hlUserStreamsMu.Lock()
 	runners := make([]*hlUserStreamRunner, 0, len(s.hlUserStreams))
 	for k, r := range s.hlUserStreams {
@@ -247,6 +299,7 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	shouldAutoSync := false
 
 	switch evt.Channel {
 	case "orderUpdates":
@@ -282,6 +335,7 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 			dedupe := fmt.Sprintf("hl-ws:order:%d:%s", u.Order.Oid, lowSt)
 			switch {
 			case strings.Contains(lowSt, "liquidated"):
+				shouldAutoSync = true
 				s.recordTradeNotification(ctx, trade.TradeNotification{
 					Severity:  "critical",
 					Tone:      "error",
@@ -295,6 +349,7 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 					DedupeKey: dedupe,
 				})
 			case lowSt == "filled":
+				shouldAutoSync = true
 				s.recordTradeNotification(ctx, trade.TradeNotification{
 					Severity:  "info",
 					Tone:      "success",
@@ -359,6 +414,9 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 		if err := json.Unmarshal(evt.Data, &payload); err != nil || payload.IsSnapshot {
 			return
 		}
+		if len(payload.Fills) > 0 || payload.Liquidation != nil {
+			shouldAutoSync = true
+		}
 		for _, f := range payload.Fills {
 			coin := strings.TrimSpace(f.Coin)
 			if coin == "" {
@@ -402,6 +460,10 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 				DedupeKey: fmt.Sprintf("hl-ws:liq:%d", payload.Liquidation.Lid),
 			})
 		}
+	}
+
+	if shouldAutoSync && strings.TrimSpace(evt.User) != "" {
+		s.scheduleHyperliquidJournalAutoSync(evt.Network, evt.User)
 	}
 }
 

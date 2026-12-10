@@ -1202,6 +1202,74 @@ func (c *Client) FetchUserFills(ctx context.Context, address string) ([]UserFill
 	return fills, nil
 }
 
+// FetchUserFillsByTime retrieves paginated execution fills via POST /info {"type":"userFillsByTime"}
+// across up to 5 pages (up to 10,000 fills) without truncating at 200 rows.
+func (c *Client) FetchUserFillsByTime(ctx context.Context, address string, startTimeMs, endTimeMs int64) ([]UserFill, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	if startTimeMs <= 0 {
+		startTimeMs = time.Now().Add(-180 * 24 * time.Hour).UnixMilli()
+	}
+	const (
+		maxPages    = 5
+		pageFullLen = 2000
+	)
+	seen := make(map[string]struct{}, 256)
+	out := make([]UserFill, 0, 256)
+	cursor := startTimeMs
+
+	for page := 0; page < maxPages; page++ {
+		reqBody := map[string]any{
+			"type":            "userFillsByTime",
+			"user":            canon,
+			"startTime":       cursor,
+			"aggregateByTime": false,
+		}
+		if endTimeMs > 0 {
+			reqBody["endTime"] = endTimeMs
+		}
+		raw, pErr := c.postJSON(ctx, "/info", reqBody)
+		if pErr != nil {
+			if page == 0 {
+				return nil, pErr
+			}
+			break
+		}
+		var batch []UserFill
+		if uErr := json.Unmarshal(raw, &batch); uErr != nil {
+			if page == 0 {
+				return nil, errors.New("malformed userFillsByTime response")
+			}
+			break
+		}
+		if len(batch) == 0 {
+			break
+		}
+		var maxTs int64
+		for _, f := range batch {
+			if f.Time > maxTs {
+				maxTs = f.Time
+			}
+			key := fmt.Sprintf("%d|%d|%d|%s|%s|%s", f.Tid, f.Oid, f.Time, f.Coin, f.Px, f.Sz)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, f)
+		}
+		if len(batch) < pageFullLen || maxTs < cursor {
+			break
+		}
+		cursor = maxTs + 1
+		if endTimeMs > 0 && cursor > endTimeMs {
+			break
+		}
+	}
+	return out, nil
+}
+
 // FetchUserFunding retrieves funding ledger events via POST /info {"type":"userFunding"}.
 func (c *Client) FetchUserFunding(ctx context.Context, address string, startTimeMs int64) ([]UserFunding, error) {
 	canon, err := venuecrypto.ValidateEthereumAddress(address)

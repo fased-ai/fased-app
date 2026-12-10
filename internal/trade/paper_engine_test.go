@@ -157,8 +157,8 @@ func TestPR5B1UnifiedPaperAccountLifecycleAndPersistence(t *testing.T) {
 	mu.Lock()
 	gotClosed := append([]string(nil), closedEvents...)
 	mu.Unlock()
-	if len(gotClosed) != 1 {
-		t.Fatalf("expected 1 closed position callback on reverse, got %v", gotClosed)
+	if len(gotClosed) != 2 || gotClosed[0] != "BTC:partial:limit" || gotClosed[1] != "BTC:closed:manual_reverse" {
+		t.Fatalf("expected partial + final close callbacks, got %v", gotClosed)
 	}
 
 	// 5. Reset paper account.

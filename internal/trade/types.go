@@ -268,9 +268,67 @@ type PaperPosition struct {
 	LastFundingAt        int64   `json:"lastFundingAt,omitempty"`
 	StopPrice            float64 `json:"stopPrice,omitempty"`
 	TargetPrice          float64 `json:"targetPrice,omitempty"`
+	InitialStopPrice     float64 `json:"initialStopPrice,omitempty"`
+	InitialRiskUSD       float64 `json:"initialRiskUsd,omitempty"`
+	InitialQuantity      float64 `json:"initialQuantity,omitempty"`
+	MaxFavorablePrice    float64 `json:"maxFavorablePrice,omitempty"`
+	MaxAdversePrice      float64 `json:"maxAdversePrice,omitempty"`
 	OpenedAt             int64   `json:"openedAt"`
 	ClosedAt             int64   `json:"closedAt,omitempty"`
 	UpdatedAt            int64   `json:"updatedAt"`
+}
+
+// UpdatePaperPositionExcursion records intratrade best favorable and worst adverse prices.
+func UpdatePaperPositionExcursion(pos *PaperPosition, price float64) {
+	if pos == nil || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+		return
+	}
+	if pos.MaxFavorablePrice <= 0 {
+		pos.MaxFavorablePrice = price
+	}
+	if pos.MaxAdversePrice <= 0 {
+		pos.MaxAdversePrice = price
+	}
+	if pos.Side == SideSell {
+		if price < pos.MaxFavorablePrice {
+			pos.MaxFavorablePrice = price
+		}
+		if price > pos.MaxAdversePrice {
+			pos.MaxAdversePrice = price
+		}
+		return
+	}
+	if price > pos.MaxFavorablePrice {
+		pos.MaxFavorablePrice = price
+	}
+	if price < pos.MaxAdversePrice {
+		pos.MaxAdversePrice = price
+	}
+}
+
+// PaperPositionExcursionUSD returns positive (MAE, MFE) USD excursion magnitudes for qty.
+func PaperPositionExcursionUSD(pos PaperPosition, qty float64) (maeUSD, mfeUSD float64) {
+	if qty <= 0 || pos.EntryPrice <= 0 {
+		return 0, 0
+	}
+	fav := pos.MaxFavorablePrice
+	adv := pos.MaxAdversePrice
+	if pos.Side == SideSell {
+		if fav > 0 && fav < pos.EntryPrice {
+			mfeUSD = (pos.EntryPrice - fav) * qty
+		}
+		if adv > 0 && adv > pos.EntryPrice {
+			maeUSD = (adv - pos.EntryPrice) * qty
+		}
+	} else {
+		if fav > 0 && fav > pos.EntryPrice {
+			mfeUSD = (fav - pos.EntryPrice) * qty
+		}
+		if adv > 0 && adv < pos.EntryPrice {
+			maeUSD = (pos.EntryPrice - adv) * qty
+		}
+	}
+	return math.Round(maeUSD*100) / 100, math.Round(mfeUSD*100) / 100
 }
 
 // PaperPositionTPSLUpdate updates OCO-linked stop-loss / take-profit levels on an open paper position.

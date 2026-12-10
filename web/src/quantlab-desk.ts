@@ -281,6 +281,7 @@ export type JournalEntry = {
   targetPrice: number;
   exitPrice?: number;
   quantity: number;
+  initialRiskUsd?: number;
   riskUsd: number;
   feeUsd?: number;
   pnlUsd: number;
@@ -564,7 +565,7 @@ export function listDeskJournal(
   if (params.outcome) q.set("outcome", params.outcome);
   if (params.source) q.set("source", params.source);
   if (params.tag) q.set("tag", params.tag);
-  q.set("limit", String(params.limit ?? 50));
+  q.set("limit", String(params.limit ?? 2500));
   return core.request<{ journal: JournalEntry[]; count: number }>(
     `desk/journal?${q.toString()}`,
   );
@@ -580,6 +581,8 @@ export type JournalAnnotateInput = {
   stopPrice?: number;
   targetPrice?: number;
   quantity?: number;
+  initialRiskUsd?: number;
+  riskUsd?: number;
   feeUsd?: number;
   pnlUsd?: number;
   pnlR?: number;
@@ -636,6 +639,8 @@ export type CreateReplayJournalInput = {
   stopPrice?: number;
   targetPrice?: number;
   quantity: number;
+  initialRiskUsd?: number;
+  riskUsd?: number;
   feeUsd?: number;
   pnlUsd: number;
   pnlR?: number;

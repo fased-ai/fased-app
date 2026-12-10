@@ -1,16 +1,31 @@
 import "./TradeWorkspace.css";
 import "./HubWorkspaces.css";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, CandlestickChart, Zap } from "../icons";
+import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { TradeJournalTab } from "../components/trade/TradeJournalTab";
 import { stageTradeChartHandoff, type JournalEntry } from "../quantlab-desk";
+import { getTradeState } from "../trade-engine";
 import {
   getActiveWorkspace,
   loadTradeWorkspaceStore,
 } from "../trade-workspaces";
+
+const SOLANA_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,48}$/;
+
+function normalizeReplayVenue(venue: string, symbol: string): string {
+  const clean = (venue || "").trim().toLowerCase();
+  if (clean && clean !== "paper" && clean !== "csv" && clean !== "manual") {
+    return clean;
+  }
+  if (SOLANA_MINT_RE.test(symbol.trim()) && /[a-z]/.test(symbol.trim())) {
+    return "solana";
+  }
+  return "hyperliquid";
+}
 
 function readActiveTradeSymbol(): string {
   try {
@@ -28,21 +43,46 @@ function readActiveTradeSymbol(): string {
 }
 
 export function JournalWorkspace() {
+  const core = useCore();
   const { t } = useUI();
   const { navigate } = useWorkspace();
   const bodyRef = useRef<HTMLDivElement>(null);
+  const [startingEquityUsd, setStartingEquityUsd] = useState<
+    number | undefined
+  >(undefined);
 
   const defaultSymbol = useMemo(() => readActiveTradeSymbol(), []);
+
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    let alive = true;
+    void getTradeState(core)
+      .then((snap) => {
+        if (!alive) return;
+        const cap =
+          snap?.paperAccount?.initialCapitalUsd ||
+          snap?.paperAccount?.equityUsd ||
+          0;
+        if (Number.isFinite(cap) && cap > 0) {
+          setStartingEquityUsd(cap);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [core]);
 
   function handleReplayOnChart(
     venue: string,
     symbol: string,
     entry?: JournalEntry,
   ) {
+    const sym = symbol || entry?.symbol || defaultSymbol;
     stageTradeChartHandoff({
       kind: "replay_journal",
-      venue: venue || entry?.venue || "hyperliquid",
-      symbol: symbol || entry?.symbol || defaultSymbol,
+      venue: normalizeReplayVenue(venue || entry?.venue || "", sym),
+      symbol: sym,
       entry,
     });
     navigate("trade");
@@ -90,6 +130,7 @@ export function JournalWorkspace() {
       <div className="trd-body" ref={bodyRef}>
         <TradeJournalTab
           defaultSymbol={defaultSymbol}
+          startingEquityUsd={startingEquityUsd}
           onReplayOnChart={handleReplayOnChart}
         />
       </div>

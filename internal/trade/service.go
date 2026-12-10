@@ -1636,6 +1636,14 @@ func (s *Service) UpdatePolicy(ctx context.Context, in RiskPolicy) (RiskPolicy, 
 	return in, nil
 }
 
+// ListPaperPositions returns paper positions up to limit (max 2500) without snapshot truncation.
+func (s *Service) ListPaperPositions(ctx context.Context, status string, limit int) ([]PaperPosition, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("trade service unavailable")
+	}
+	return s.store.listPaperPositions(ctx, status, limit)
+}
+
 // GetSnapshot returns unified trade engine state, policy, kill status, and recent plans.
 func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	s.opMu.Lock()

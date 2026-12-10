@@ -266,6 +266,7 @@ type UserFill struct {
 	FeeToken  string `json:"feeToken,omitempty"`
 	Hash      string `json:"hash,omitempty"`
 	Oid       uint64 `json:"oid,omitempty"`
+	Tid       int64  `json:"tid,omitempty"`
 	Crossed   bool   `json:"crossed,omitempty"`
 }
 

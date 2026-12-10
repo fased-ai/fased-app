@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,13 +18,43 @@ import (
 
 const (
 	maxJournalImportBytes = 2 * 1024 * 1024
-	maxJournalImportRows  = 1000
+	maxJournalImportRows  = 2500
 )
 
 var (
-	tagUnsafeRe = regexp.MustCompile(`[^a-z0-9_-]+`)
-	multiDashRe = regexp.MustCompile(`-{2,}`)
+	tagUnsafeRe  = regexp.MustCompile(`[^a-z0-9_-]+`)
+	multiDashRe  = regexp.MustCompile(`-{2,}`)
+	solanaMintRe = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{32,48}$`)
 )
+
+func isLikelySolanaMint(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if !solanaMintRe.MatchString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r >= 'a' && r <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeJournalSymbol(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if isLikelySolanaMint(s) {
+		return s
+	}
+	upper := strings.ToUpper(s)
+	upper = strings.TrimSuffix(strings.TrimSuffix(upper, "-USDC"), "/USDC")
+	if len(upper) > 48 {
+		upper = upper[:48]
+	}
+	return upper
+}
 
 func normalizeSingleTag(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
@@ -79,9 +110,9 @@ func (s *Service) UpsertExternalJournalEntry(ctx context.Context, entry JournalE
 
 // CreateJournalEntry validates and stores a manual or bar-replay closed trade record in desk_journal.
 func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput) (JournalEntry, error) {
-	symbol := strings.ToUpper(strings.TrimSpace(in.Symbol))
-	if symbol == "" || len(symbol) > 32 {
-		return JournalEntry{}, errors.New("symbol must be 1-32 characters")
+	symbol := normalizeJournalSymbol(in.Symbol)
+	if symbol == "" || len(symbol) > 48 {
+		return JournalEntry{}, errors.New("symbol must be 1-48 characters")
 	}
 	side := normalizeCSVSide(in.Side)
 	if strings.TrimSpace(in.Side) == "" || (side != "BUY" && side != "SELL") {
@@ -93,23 +124,55 @@ func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput)
 		return JournalEntry{}, errors.New("entryPrice and quantity must be positive")
 	}
 	now := s.now().UnixMilli()
-	id := strings.TrimSpace(in.ID)
-	if id == "" {
-		id = fmt.Sprintf("replay-%d-%s", now, strings.ToLower(symbol))
-	}
-	if !safeSlugPattern.MatchString(id) {
-		return JournalEntry{}, fmt.Errorf("invalid journal entry id %q", id)
-	}
 	source := strings.ToLower(strings.TrimSpace(in.Source))
 	if source == "" {
 		source = "replay"
 	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		symSlug := normalizeSingleTag(symbol)
+		if symSlug == "" {
+			symSlug = "sym"
+		}
+		if len(symSlug) > 20 {
+			symSlug = symSlug[:20]
+		}
+		srcSlug := normalizeSingleTag(source)
+		if srcSlug == "" {
+			srcSlug = "trade"
+		}
+		id = fmt.Sprintf("%s-%d-%s", srcSlug, now, symSlug)
+	}
+	if !safeSlugPattern.MatchString(id) {
+		return JournalEntry{}, fmt.Errorf("invalid journal entry id %q", id)
+	}
 	venue := strings.ToLower(strings.TrimSpace(in.Venue))
 	if venue == "" {
-		venue = "paper"
+		if isLikelySolanaMint(symbol) {
+			venue = "solana"
+		} else {
+			venue = "paper"
+		}
 	}
+	stopPx := roundPrice(max(0, finiteFloat(in.StopPrice)))
+	targetPx := roundPrice(max(0, finiteFloat(in.TargetPrice)))
 	pnlUSD := finiteFloat(in.PnLUSD)
 	feeUSD := finiteFloat(in.FeeUSD)
+	initialRiskUSD := max(0, finiteFloat(in.InitialRiskUSD))
+	if initialRiskUSD <= 0 && finiteFloat(in.RiskUSD) > 0 {
+		initialRiskUSD = finiteFloat(in.RiskUSD)
+	}
+	if initialRiskUSD <= 0 && stopPx > 0 {
+		initialRiskUSD = math.Abs(entryPx-stopPx) * qty
+	}
+	initialRiskUSD = round2(initialRiskUSD)
+	pnlR := finiteFloat(in.PnLR)
+	if pnlR == 0 && initialRiskUSD > 0 {
+		pnlR = pnlUSD / initialRiskUSD
+	}
+	if initialRiskUSD <= 0 && stopPx <= 0 && in.PnLR == 0 {
+		pnlR = 0
+	}
 	outcome := strings.ToUpper(strings.TrimSpace(in.Outcome))
 	if outcome == "" {
 		outcome = classifyClosedOutcome(pnlUSD)
@@ -131,35 +194,37 @@ func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput)
 		return JournalEntry{}, err
 	}
 	entry := JournalEntry{
-		ID:          id,
-		CycleID:     id,
-		Seat:        "USER",
-		Source:      source,
-		Venue:       venue,
-		Symbol:      symbol,
-		ScriptID:    source,
-		Side:        side,
-		Mode:        mode,
-		Outcome:     outcome,
-		EntryPrice:  roundPrice(entryPx),
-		ExitPrice:   roundPrice(finiteFloat(in.ExitPrice)),
-		StopPrice:   roundPrice(finiteFloat(in.StopPrice)),
-		TargetPrice: roundPrice(finiteFloat(in.TargetPrice)),
-		Quantity:    roundPrice(qty),
-		FeeUSD:      math.Round(feeUSD*10000) / 10000,
-		PnLUSD:      math.Round(pnlUSD*100) / 100,
-		PnLR:        math.Round(finiteFloat(in.PnLR)*100) / 100,
-		MAEUSD:      math.Round(math.Abs(finiteFloat(in.MAEUSD))*100) / 100,
-		MFEUSD:      math.Round(math.Abs(finiteFloat(in.MFEUSD))*100) / 100,
-		SetupTag:    normalizeSingleTag(in.SetupTag),
-		Tags:        normalizeTags(in.Tags),
-		Reason:      strings.TrimSpace(in.Reason),
-		Notes:       strings.TrimSpace(in.Notes),
-		Lesson:      strings.TrimSpace(in.Lesson),
-		Screenshots: shots,
-		CreatedAt:   createdAt,
-		ClosedAt:    closedAt,
-		UpdatedAt:   now,
+		ID:             id,
+		CycleID:        id,
+		Seat:           "USER",
+		Source:         source,
+		Venue:          venue,
+		Symbol:         symbol,
+		ScriptID:       source,
+		Side:           side,
+		Mode:           mode,
+		Outcome:        outcome,
+		EntryPrice:     roundPrice(entryPx),
+		ExitPrice:      roundPrice(finiteFloat(in.ExitPrice)),
+		StopPrice:      stopPx,
+		TargetPrice:    targetPx,
+		Quantity:       roundPrice(qty),
+		InitialRiskUSD: initialRiskUSD,
+		RiskUSD:        initialRiskUSD,
+		FeeUSD:         math.Round(feeUSD*10000) / 10000,
+		PnLUSD:         math.Round(pnlUSD*100) / 100,
+		PnLR:           round2(pnlR),
+		MAEUSD:         math.Round(math.Abs(finiteFloat(in.MAEUSD))*100) / 100,
+		MFEUSD:         math.Round(math.Abs(finiteFloat(in.MFEUSD))*100) / 100,
+		SetupTag:       normalizeSingleTag(in.SetupTag),
+		Tags:           normalizeTags(in.Tags),
+		Reason:         strings.TrimSpace(in.Reason),
+		Notes:          strings.TrimSpace(in.Notes),
+		Lesson:         strings.TrimSpace(in.Lesson),
+		Screenshots:    shots,
+		CreatedAt:      createdAt,
+		ClosedAt:       closedAt,
+		UpdatedAt:      now,
 	}
 	if _, err := s.store.upsertExternalJournal(ctx, entry); err != nil {
 		return JournalEntry{}, err
@@ -167,8 +232,9 @@ func (s *Service) CreateJournalEntry(ctx context.Context, in JournalCreateInput)
 	return entry, nil
 }
 
-// ImportJournalCSV parses Hyperliquid fills CSV or generic/Tradervue broker CSV exports and persists
-// idempotent deduplicated entries into desk_journal.
+// ImportJournalCSV parses exchange fill CSVs or lossless journal exports and persists
+// idempotent deduplicated entries into desk_journal. Raw open+close fill sequences are
+// FIFO-matched into closed round-trips.
 func (s *Service) ImportJournalCSV(ctx context.Context, in JournalImportInput) (JournalImportResult, error) {
 	rawCSV := strings.TrimSpace(in.CSV)
 	if rawCSV == "" {
@@ -197,12 +263,13 @@ func (s *Service) ImportJournalCSV(ctx context.Context, in JournalImportInput) (
 	}
 	defaultSetup := normalizeSingleTag(in.SetupTag)
 	defaultTags := normalizeTags(in.Tags)
+	nowMs := s.now().UnixMilli()
 
 	var (
 		imported int
 		skipped  int
 		warnings []string
-		entries  = make([]JournalEntry, 0, 32)
+		rawRows  = make([][]string, 0, 64)
 		rowNum   = 1
 	)
 	for {
@@ -218,23 +285,28 @@ func (s *Service) ImportJournalCSV(ctx context.Context, in JournalImportInput) (
 			}
 			continue
 		}
-		if rowNum-1 > maxJournalImportRows {
+		if len(rawRows) >= maxJournalImportRows {
 			if len(warnings) < 5 {
 				warnings = append(warnings, fmt.Sprintf("truncated after %d rows", maxJournalImportRows))
 			}
 			break
 		}
+		rawRows = append(rawRows, rec)
+	}
 
-		entry, ok := parseCSVTradeRow(colIdx, rec, defaultVenue, defaultSetup, defaultTags, s.now().UnixMilli())
-		if !ok {
-			skipped++
-			continue
-		}
+	if len(rawRows) == 0 && skipped == 0 {
+		return JournalImportResult{}, errors.New("CSV contained no data rows")
+	}
+
+	parsedEntries, parseSkipped := parseCSVBatch(colIdx, rawRows, defaultVenue, defaultSetup, defaultTags, nowMs)
+	skipped += parseSkipped
+	entries := make([]JournalEntry, 0, len(parsedEntries))
+	for i, entry := range parsedEntries {
 		inserted, uErr := s.store.upsertExternalJournal(ctx, entry)
 		if uErr != nil {
 			skipped++
 			if len(warnings) < 5 {
-				warnings = append(warnings, fmt.Sprintf("row %d: %v", rowNum, uErr))
+				warnings = append(warnings, fmt.Sprintf("entry %d: %v", i+1, uErr))
 			}
 			continue
 		}
@@ -296,10 +368,18 @@ func parseCSVNumber(raw string) float64 {
 	if s == "" {
 		return 0
 	}
+	neg := false
+	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		neg = true
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
 	s = strings.NewReplacer("$", "", ",", "", "%", "", "+", "").Replace(s)
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
+	}
+	if neg && v > 0 {
+		return -v
 	}
 	return v
 }
@@ -359,74 +439,423 @@ func classifyClosedOutcome(pnlUSD float64) string {
 	return OutcomeClosedFlat
 }
 
+type csvRawFill struct {
+	idx         int
+	venue       string
+	symbol      string
+	tsMs        int64
+	dirRaw      string
+	kind        string // "open_long", "close_long", "open_short", "close_short", "buy", "sell", ""
+	px          float64
+	qty         float64
+	feeUSD      float64
+	closedPnL   float64
+	hasClosedPn bool
+	setup       string
+	tags        []string
+	notes       string
+	row         []string
+}
+
+func classifyCSVFillKind(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.Contains(s, "open") && strings.Contains(s, "long"):
+		return "open_long"
+	case strings.Contains(s, "close") && strings.Contains(s, "long"):
+		return "close_long"
+	case strings.Contains(s, "open") && strings.Contains(s, "short"):
+		return "open_short"
+	case strings.Contains(s, "close") && strings.Contains(s, "short"):
+		return "close_short"
+	case s == "buy" || s == "b":
+		return "buy"
+	case s == "sell" || s == "s" || s == "a":
+		return "sell"
+	default:
+		return ""
+	}
+}
+
+func parseCSVBatch(idx map[string]int, rows [][]string, defaultVenue, defaultSetup string, defaultTags []string, nowMs int64) ([]JournalEntry, int) {
+	// If CSV already has explicit exit prices, outcomes, or closed_at columns, treat as lossless closed-trade rows.
+	isLosslessTable := hasAnyKey(idx, "exit_price", "exit", "avg_exit", "outcome", "closed_at", "closedat")
+	if !isLosslessTable && hasAnyKey(idx, "dir", "direction", "action", "side") {
+		// Group rows per (venue, symbol) and check if any symbol contains matching open + close fills.
+		fills := make([]csvRawFill, 0, len(rows))
+		byKey := map[string][]int{}
+		for i, row := range rows {
+			symRaw := colVal(idx, row, "symbol", "coin", "ticker", "market", "instrument", "asset")
+			if symRaw == "" {
+				continue
+			}
+			sym := normalizeJournalSymbol(symRaw)
+			venue := strings.ToLower(colVal(idx, row, "venue", "exchange", "broker"))
+			if venue == "" {
+				venue = defaultVenue
+			}
+			dirRaw := colVal(idx, row, "dir", "direction", "action", "side")
+			kind := classifyCSVFillKind(dirRaw)
+			pnlRaw := colVal(idx, row, "closed_pnl", "closedpnl", "realized_pnl", "net_pnl", "pnl", "pnl_usd")
+			setup := normalizeSingleTag(colVal(idx, row, "setup", "setup_tag", "strategy", "script"))
+			if setup == "" {
+				setup = defaultSetup
+			}
+			f := csvRawFill{
+				idx:         i,
+				venue:       venue,
+				symbol:      sym,
+				tsMs:        parseCSVTimestampMillis(colVal(idx, row, "time", "timestamp", "opened_at", "date", "exec_time"), nowMs),
+				dirRaw:      dirRaw,
+				kind:        kind,
+				px:          parseCSVNumber(colVal(idx, row, "px", "price", "entry_price", "entry", "avg_entry")),
+				qty:         math.Abs(parseCSVNumber(colVal(idx, row, "sz", "size", "quantity", "qty", "amount"))),
+				feeUSD:      math.Abs(parseCSVNumber(colVal(idx, row, "fee", "fee_usd", "commission"))),
+				closedPnL:   parseCSVNumber(pnlRaw),
+				hasClosedPn: pnlRaw != "" && math.Abs(parseCSVNumber(pnlRaw)) > 1e-9,
+				setup:       setup,
+				tags:        normalizeTags(append([]string{colVal(idx, row, "tags", "tag")}, defaultTags...)),
+				notes:       colVal(idx, row, "notes", "note", "comment", "reason"),
+				row:         row,
+			}
+			key := venue + "|" + sym
+			byKey[key] = append(byKey[key], len(fills))
+			fills = append(fills, f)
+		}
+
+		fifoKeys := map[string]bool{}
+		for key, indices := range byKey {
+			var hasOpenL, hasCloseL, hasOpenS, hasCloseS, hasBuy, hasSell bool
+			for _, fi := range indices {
+				switch fills[fi].kind {
+				case "open_long":
+					hasOpenL = true
+				case "close_long":
+					hasCloseL = true
+				case "open_short":
+					hasOpenS = true
+				case "close_short":
+					hasCloseS = true
+				case "buy":
+					hasBuy = true
+				case "sell":
+					hasSell = true
+				}
+			}
+			if (hasOpenL && hasCloseL) || (hasOpenS && hasCloseS) || (hasBuy && hasSell) {
+				fifoKeys[key] = true
+			}
+		}
+
+		if len(fifoKeys) > 0 {
+			out := make([]JournalEntry, 0, len(rows))
+			skipped := 0
+			consumed := map[int]bool{}
+			for key, indices := range byKey {
+				if !fifoKeys[key] {
+					continue
+				}
+				group := make([]csvRawFill, 0, len(indices))
+				for _, fi := range indices {
+					group = append(group, fills[fi])
+					consumed[fills[fi].idx] = true
+				}
+				sort.SliceStable(group, func(a, b int) bool {
+					if group[a].tsMs != group[b].tsMs {
+						return group[a].tsMs < group[b].tsMs
+					}
+					return group[a].idx < group[b].idx
+				})
+				matched := matchCSVFillsFIFO(group, nowMs)
+				out = append(out, matched...)
+			}
+			for i, row := range rows {
+				if consumed[i] {
+					continue
+				}
+				entry, ok := parseCSVTradeRow(idx, row, defaultVenue, defaultSetup, defaultTags, nowMs)
+				if !ok {
+					skipped++
+					continue
+				}
+				out = append(out, entry)
+			}
+			return out, skipped
+		}
+	}
+
+	out := make([]JournalEntry, 0, len(rows))
+	skipped := 0
+	for _, row := range rows {
+		entry, ok := parseCSVTradeRow(idx, row, defaultVenue, defaultSetup, defaultTags, nowMs)
+		if !ok {
+			skipped++
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out, skipped
+}
+
+func matchCSVFillsFIFO(fills []csvRawFill, nowMs int64) []JournalEntry {
+	type openLot struct {
+		side   string // "BUY" or "SELL"
+		qty    float64
+		px     float64
+		feeUSD float64
+		tsMs   int64
+		setup  string
+		tags   []string
+		notes  string
+	}
+	var longLots, shortLots []openLot
+	out := make([]JournalEntry, 0, len(fills)/2)
+
+	consumeLots := func(lots *[]openLot, side string, closeFill csvRawFill) {
+		rem := closeFill.qty
+		var matchedQty, entryNotional, openFee float64
+		var openTs int64
+		setup := closeFill.setup
+		tags := closeFill.tags
+		notes := closeFill.notes
+		for rem > 1e-12 && len(*lots) > 0 {
+			lot := &(*lots)[0]
+			take := math.Min(rem, lot.qty)
+			frac := 1.0
+			if lot.qty > 0 {
+				frac = take / lot.qty
+			}
+			matchedQty += take
+			entryNotional += take * lot.px
+			openFee += lot.feeUSD * frac
+			if openTs == 0 || (lot.tsMs > 0 && lot.tsMs < openTs) {
+				openTs = lot.tsMs
+			}
+			if setup == "" {
+				setup = lot.setup
+			}
+			if len(tags) == 0 {
+				tags = lot.tags
+			}
+			if notes == "" {
+				notes = lot.notes
+			}
+			lot.feeUSD -= lot.feeUSD * frac
+			lot.qty -= take
+			rem -= take
+			if lot.qty <= 1e-12 {
+				*lots = (*lots)[1:]
+			}
+		}
+		if matchedQty <= 1e-12 {
+			// Unmatched close fill: record standalone.
+			entryPx := closeFill.px
+			netPnL := closeFill.closedPnL - closeFill.feeUSD
+			if !closeFill.hasClosedPn {
+				netPnL = -closeFill.feeUSD
+			}
+			hashInput := fmt.Sprintf("fifo|%s|%s|%d|%s|%.8f|%.8f|%.6f|%.6f", closeFill.venue, closeFill.symbol, closeFill.tsMs, side, entryPx, closeFill.qty, netPnL, closeFill.feeUSD)
+			sum := sha256.Sum256([]byte(hashInput))
+			out = append(out, JournalEntry{
+				ID:         "csv_" + hex.EncodeToString(sum[:6]),
+				CycleID:    "csv_import",
+				Seat:       SeatID("csv"),
+				Source:     "csv",
+				Venue:      closeFill.venue,
+				Symbol:     closeFill.symbol,
+				ScriptID:   setup,
+				Side:       side,
+				Mode:       "imported",
+				Outcome:    classifyClosedOutcome(netPnL),
+				Score:      8.0,
+				EntryPrice: roundPrice(entryPx),
+				ExitPrice:  roundPrice(closeFill.px),
+				Quantity:   roundPrice(closeFill.qty),
+				FeeUSD:     math.Round(closeFill.feeUSD*10000) / 10000,
+				PnLUSD:     round2(netPnL),
+				SetupTag:   setup,
+				Tags:       tags,
+				Reason:     "CSV import",
+				Notes:      notes,
+				CreatedAt:  closeFill.tsMs,
+				ClosedAt:   closeFill.tsMs,
+				UpdatedAt:  nowMs,
+			})
+			return
+		}
+		avgEntry := entryNotional / matchedQty
+		totalFee := openFee + closeFill.feeUSD
+		var grossPnL float64
+		if closeFill.hasClosedPn {
+			grossPnL = closeFill.closedPnL
+		} else if side == "BUY" {
+			grossPnL = (closeFill.px - avgEntry) * matchedQty
+		} else {
+			grossPnL = (avgEntry - closeFill.px) * matchedQty
+		}
+		netPnL := grossPnL - totalFee
+		if openTs <= 0 {
+			openTs = closeFill.tsMs
+		}
+		hashInput := fmt.Sprintf("fifo|%s|%s|%d|%d|%s|%.8f|%.8f|%.8f|%.6f", closeFill.venue, closeFill.symbol, openTs, closeFill.tsMs, side, avgEntry, closeFill.px, matchedQty, netPnL)
+		sum := sha256.Sum256([]byte(hashInput))
+		out = append(out, JournalEntry{
+			ID:         "csv_" + hex.EncodeToString(sum[:6]),
+			CycleID:    "csv_import",
+			Seat:       SeatID("csv"),
+			Source:     "csv",
+			Venue:      closeFill.venue,
+			Symbol:     closeFill.symbol,
+			ScriptID:   setup,
+			Side:       side,
+			Mode:       "imported",
+			Outcome:    classifyClosedOutcome(netPnL),
+			Score:      8.0,
+			EntryPrice: roundPrice(avgEntry),
+			ExitPrice:  roundPrice(closeFill.px),
+			Quantity:   roundPrice(matchedQty),
+			FeeUSD:     math.Round(totalFee*10000) / 10000,
+			PnLUSD:     round2(netPnL),
+			SetupTag:   setup,
+			Tags:       tags,
+			Reason:     "CSV FIFO round-trip",
+			Notes:      notes,
+			CreatedAt:  openTs,
+			ClosedAt:   closeFill.tsMs,
+			UpdatedAt:  nowMs,
+		})
+	}
+
+	for _, f := range fills {
+		if f.qty <= 0 || f.px <= 0 {
+			continue
+		}
+		switch f.kind {
+		case "open_long", "buy":
+			longLots = append(longLots, openLot{side: "BUY", qty: f.qty, px: f.px, feeUSD: f.feeUSD, tsMs: f.tsMs, setup: f.setup, tags: f.tags, notes: f.notes})
+		case "close_long", "sell":
+			consumeLots(&longLots, "BUY", f)
+		case "open_short":
+			shortLots = append(shortLots, openLot{side: "SELL", qty: f.qty, px: f.px, feeUSD: f.feeUSD, tsMs: f.tsMs, setup: f.setup, tags: f.tags, notes: f.notes})
+		case "close_short":
+			consumeLots(&shortLots, "SELL", f)
+		}
+	}
+	return out
+}
+
 func parseCSVTradeRow(idx map[string]int, row []string, defaultVenue, defaultSetup string, defaultTags []string, nowMs int64) (JournalEntry, bool) {
 	symRaw := colVal(idx, row, "symbol", "coin", "ticker", "market", "instrument", "asset")
 	if symRaw == "" {
 		return JournalEntry{}, false
 	}
-	sym := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(symRaw, "-USDC"), "/USDC"))
-	if len(sym) > 32 {
-		sym = sym[:32]
+	sym := normalizeJournalSymbol(symRaw)
+	if sym == "" {
+		return JournalEntry{}, false
 	}
 	venue := strings.ToLower(colVal(idx, row, "venue", "exchange", "broker"))
 	if venue == "" {
 		venue = defaultVenue
 	}
-	tsMs := parseCSVTimestampMillis(colVal(idx, row, "time", "timestamp", "closed_at", "opened_at", "date", "exec_time"), nowMs)
+	tsMs := parseCSVTimestampMillis(colVal(idx, row, "time", "created_at", "createdat", "timestamp", "opened_at", "date", "exec_time"), nowMs)
+	closedRaw := colVal(idx, row, "closed_at", "closedat", "close_time")
+	closedAt := int64(0)
+	if closedRaw != "" {
+		closedAt = parseCSVTimestampMillis(closedRaw, tsMs)
+	}
 	side := normalizeCSVSide(colVal(idx, row, "dir", "direction", "side", "action"))
-	entryPx := parseCSVNumber(colVal(idx, row, "entry_price", "entry", "avg_entry", "px", "price"))
-	exitPx := parseCSVNumber(colVal(idx, row, "exit_price", "exit", "avg_exit"))
+	entryPx := parseCSVNumber(colVal(idx, row, "entry_price", "entryprice", "entry", "avg_entry", "px", "price"))
+	exitPx := parseCSVNumber(colVal(idx, row, "exit_price", "exitprice", "exit", "avg_exit"))
+	stopPx := math.Max(0, parseCSVNumber(colVal(idx, row, "stop_price", "stopprice", "stop", "sl")))
+	targetPx := math.Max(0, parseCSVNumber(colVal(idx, row, "target_price", "targetprice", "target", "tp")))
 	qty := math.Abs(parseCSVNumber(colVal(idx, row, "quantity", "qty", "size", "sz", "amount")))
-	feeUSD := math.Abs(parseCSVNumber(colVal(idx, row, "fee", "fee_usd", "commission")))
-	pnlUSD := parseCSVNumber(colVal(idx, row, "closed_pnl", "closedpnl", "realized_pnl", "net_pnl", "pnl", "pnl_usd"))
-	riskUSD := math.Abs(parseCSVNumber(colVal(idx, row, "risk", "risk_usd", "initial_risk")))
-	if riskUSD == 0 && entryPx > 0 && qty > 0 {
-		riskUSD = math.Max(1.0, entryPx*qty*0.02)
+	feeUSD := math.Abs(parseCSVNumber(colVal(idx, row, "fee", "fee_usd", "feeusd", "commission")))
+	pnlUSD := parseCSVNumber(colVal(idx, row, "closed_pnl", "closedpnl", "realized_pnl", "net_pnl", "pnl", "pnl_usd", "pnlusd"))
+	initialRiskUSD := math.Abs(parseCSVNumber(colVal(idx, row, "initial_risk_usd", "initialriskusd", "initial_risk", "risk_usd", "riskusd", "risk")))
+	if initialRiskUSD <= 0 && stopPx > 0 && entryPx > 0 && qty > 0 {
+		initialRiskUSD = math.Abs(entryPx-stopPx) * qty
 	}
+	initialRiskUSD = round2(initialRiskUSD)
+	pnlRRaw := colVal(idx, row, "pnl_r", "pnlr", "r_multiple", "r")
 	pnlR := 0.0
-	if riskUSD > 0 && math.Abs(pnlUSD) > 0 {
-		pnlR = pnlUSD / riskUSD
+	if pnlRRaw != "" {
+		pnlR = round2(parseCSVNumber(pnlRRaw))
+	} else if initialRiskUSD > 0 {
+		pnlR = round2(pnlUSD / initialRiskUSD)
 	}
-	setup := normalizeSingleTag(colVal(idx, row, "setup", "setup_tag", "strategy", "script"))
+	maeUSD := round2(math.Abs(parseCSVNumber(colVal(idx, row, "mae_usd", "maeusd", "mae"))))
+	mfeUSD := round2(math.Abs(parseCSVNumber(colVal(idx, row, "mfe_usd", "mfeusd", "mfe"))))
+	setup := normalizeSingleTag(colVal(idx, row, "setup", "setup_tag", "setuptag", "strategy", "script"))
 	if setup == "" {
 		setup = defaultSetup
 	}
 	rowTags := normalizeTags(append([]string{colVal(idx, row, "tags", "tag")}, defaultTags...))
-	notes := colVal(idx, row, "notes", "note", "comment", "reason")
+	notes := colVal(idx, row, "notes", "note", "comment")
+	lesson := colVal(idx, row, "lesson")
+	reason := colVal(idx, row, "reason")
 	dirNote := colVal(idx, row, "dir", "direction")
 	if notes == "" && dirNote != "" {
 		notes = dirNote
 	}
+	if reason == "" {
+		reason = "CSV import"
+	}
+	source := strings.ToLower(colVal(idx, row, "source"))
+	if source == "" {
+		source = "csv"
+	}
+	mode := strings.ToLower(colVal(idx, row, "mode"))
+	if mode == "" {
+		mode = "imported"
+	}
+	scriptID := colVal(idx, row, "script_id", "scriptid")
+	if scriptID == "" {
+		scriptID = setup
+	}
+	outcome := strings.ToUpper(colVal(idx, row, "outcome"))
+	if outcome == "" {
+		outcome = classifyClosedOutcome(pnlUSD)
+	}
 
-	hashInput := fmt.Sprintf("%s|%s|%d|%s|%.8f|%.8f|%.6f|%.6f", venue, sym, tsMs, side, entryPx, qty, pnlUSD, feeUSD)
-	sum := sha256.Sum256([]byte(hashInput))
-	id := "csv_" + hex.EncodeToString(sum[:6])
+	id := strings.TrimSpace(colVal(idx, row, "id"))
+	if id == "" || !safeSlugPattern.MatchString(id) {
+		hashInput := fmt.Sprintf("%s|%s|%d|%s|%.8f|%.8f|%.6f|%.6f", venue, sym, tsMs, side, entryPx, qty, pnlUSD, feeUSD)
+		sum := sha256.Sum256([]byte(hashInput))
+		id = "csv_" + hex.EncodeToString(sum[:6])
+	}
 
 	return JournalEntry{
-		ID:           id,
-		CycleID:      "csv_import",
-		Seat:         SeatID("csv"),
-		Source:       "csv",
-		Venue:        venue,
-		Symbol:       sym,
-		ScriptID:     setup,
-		Side:         side,
-		Mode:         "imported",
-		Outcome:      classifyClosedOutcome(pnlUSD),
-		Score:        8.0,
-		EntryPrice:   entryPx,
-		ExitPrice:    exitPx,
-		Quantity:     qty,
-		RiskUSD:      riskUSD,
-		FeeUSD:       feeUSD,
-		PnLUSD:       pnlUSD,
-		PnLR:         pnlR,
-		ExpectedAvgR: pnlR,
-		SetupTag:     setup,
-		Tags:         rowTags,
-		Reason:       "CSV import",
-		Notes:        notes,
-		CreatedAt:    tsMs,
-		UpdatedAt:    nowMs,
+		ID:             id,
+		CycleID:        "csv_import",
+		Seat:           SeatID("csv"),
+		Source:         source,
+		Venue:          venue,
+		Symbol:         sym,
+		ScriptID:       scriptID,
+		Side:           side,
+		Mode:           mode,
+		Outcome:        outcome,
+		Score:          8.0,
+		EntryPrice:     roundPrice(entryPx),
+		ExitPrice:      roundPrice(exitPx),
+		StopPrice:      roundPrice(stopPx),
+		TargetPrice:    roundPrice(targetPx),
+		Quantity:       roundPrice(qty),
+		InitialRiskUSD: initialRiskUSD,
+		RiskUSD:        initialRiskUSD,
+		FeeUSD:         math.Round(feeUSD*10000) / 10000,
+		PnLUSD:         round2(pnlUSD),
+		PnLR:           pnlR,
+		MAEUSD:         maeUSD,
+		MFEUSD:         mfeUSD,
+		ExpectedAvgR:   pnlR,
+		SetupTag:       setup,
+		Tags:           rowTags,
+		Reason:         reason,
+		Notes:          notes,
+		Lesson:         lesson,
+		CreatedAt:      tsMs,
+		ClosedAt:       closedAt,
+		UpdatedAt:      nowMs,
 	}, true
 }

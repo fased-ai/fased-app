@@ -8440,11 +8440,24 @@ export const pageCopy = {
     "CSV 파일 선택",
   ],
   "CSV payload": ["Данные CSV", "Contenido CSV", "CSV 内容", "CSV 데이터"],
-  "Supports Hyperliquid Fills CSV and Tradervue / broker trade exports": [
-    "Поддерживаются CSV-выгрузки Hyperliquid Fills и экспорт Tradervue / брокеров",
-    "Compatible con CSV de Hyperliquid Fills y exportaciones de Tradervue / bróker",
-    "支持 Hyperliquid 成交 CSV 以及 Tradervue / 券商交易导出",
-    "Hyperliquid 체결 CSV 및 Tradervue / 브로커 내보내기를 지원합니다",
+  "Supports Hyperliquid Fills CSV and broker trade exports": [
+    "Поддерживаются CSV-выгрузки Hyperliquid Fills и экспорт брокеров",
+    "Compatible con CSV de Hyperliquid Fills y exportaciones de bróker",
+    "支持 Hyperliquid 成交 CSV 以及券商交易导出",
+    "Hyperliquid 체결 CSV 및 브로커 거래 내보내기를 지원합니다",
+  ],
+  "No SL": ["Без SL", "Sin SL", "无止损", "SL 없음"],
+  "Only image files can be attached": [
+    "Можно прикреплять только изображения",
+    "Solo se pueden adjuntar archivos de imagen",
+    "仅支持附加图片文件",
+    "이미지 파일만 첨부할 수 있습니다",
+  ],
+  "Image exceeds 256 KB or 800 KB total screenshot budget": [
+    "Изображение превышает лимит 256 КБ или общий бюджет 800 КБ",
+    "La imagen supera los 256 KB o el límite total de 800 KB",
+    "图片超过 256 KB 或 800 KB 总截图配额",
+    "이미지가 256KB 또는 총 800KB 스크린샷 한도를 초과합니다",
   ],
   "Import trades": [
     "Импортировать сделки",
