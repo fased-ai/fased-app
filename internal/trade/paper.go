@@ -248,6 +248,7 @@ type paperFillSpec struct {
 	MarginMode        string
 	StopPrice         float64
 	TargetPrice       float64
+	InitialStopPrice  float64
 	Note              string
 	LiquidityOverride string
 	NowSec            int64
@@ -457,6 +458,14 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		}
 		mm := roundUSD((execQty * execPrice) * positionMaintenanceMarginRate(spec.Venue, spec.Symbol, spec.Side, lev))
 		uPnL := calcUnrealizedPnL(spec.Side, execQty, execPrice, spec.RefPrice)
+		initStop := spec.InitialStopPrice
+		if initStop <= 0 {
+			initStop = spec.StopPrice
+		}
+		initRisk := 0.0
+		if initStop > 0 && execPrice > 0 {
+			initRisk = roundUSD(math.Abs(execPrice-initStop) * execQty)
+		}
 		newPos := PaperPosition{
 			ID:                   posID,
 			TaskID:               spec.TaskID,
@@ -476,9 +485,15 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			LastFundingAt:        nowSec,
 			StopPrice:            spec.StopPrice,
 			TargetPrice:          spec.TargetPrice,
+			InitialStopPrice:     initStop,
+			InitialRiskUSD:       initRisk,
+			InitialQuantity:      execQty,
+			MaxFavorablePrice:    execPrice,
+			MaxAdversePrice:      execPrice,
 			OpenedAt:             nowSec,
 			UpdatedAt:            nowSec,
 		}
+		UpdatePaperPositionExcursion(&newPos, spec.RefPrice)
 		acc.CashUSD = roundUSD6(acc.CashUSD - fee)
 		acc.TotalFeesUSD = roundUSD6(acc.TotalFeesUSD + fee)
 		openPos = append(openPos, newPos)
@@ -515,11 +530,24 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			existing.MaintenanceMarginUSD = roundUSD((totalQty * avgEntry) * positionMaintenanceMarginRate(existing.Venue, existing.Symbol, existing.Side, effLev))
 			existing.UnrealizedPnLUSD = calcUnrealizedPnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
 			existing.FeesUSD = roundUSD6(existing.FeesUSD + fee)
+			if existing.InitialQuantity <= 0 {
+				existing.InitialQuantity = existing.Quantity
+			} else {
+				existing.InitialQuantity += execQty
+			}
+			UpdatePaperPositionExcursion(&existing, execPrice)
+			UpdatePaperPositionExcursion(&existing, spec.RefPrice)
 			if existing.TaskID == "" && spec.TaskID != "" {
 				existing.TaskID = spec.TaskID
 			}
 			if spec.StopPrice > 0 {
 				existing.StopPrice = spec.StopPrice
+				if existing.InitialStopPrice <= 0 {
+					existing.InitialStopPrice = spec.StopPrice
+				}
+			}
+			if existing.InitialStopPrice > 0 {
+				existing.InitialRiskUSD = roundUSD(math.Abs(existing.EntryPrice-existing.InitialStopPrice) * existing.Quantity)
 			}
 			if spec.TargetPrice > 0 {
 				existing.TargetPrice = spec.TargetPrice
@@ -561,6 +589,11 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			if err := persistFill(existing.ID, closeQty, realized); err != nil {
 				return res, err
 			}
+			legFillID := ""
+			if len(res.Fills) > 0 {
+				legFillID = res.Fills[len(res.Fills)-1].ID
+			}
+			UpdatePaperPositionExcursion(&existing, execPrice)
 
 			if closeQty >= existing.Quantity-1e-12 {
 				closedStatus := "closed"
@@ -573,6 +606,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				} else if reason == "" {
 					reason = "closed"
 				}
+				hadPriorPartials := existing.InitialQuantity > existing.Quantity+1e-9 || existing.RealizedPnLUSD != 0
 				closedPos := existing
 				closedPos.Status = closedStatus
 				closedPos.Quantity = closeQty
@@ -590,8 +624,19 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				}
 				_ = s.syncSpotBalanceLocked(ctx, closedPos)
 				openPos = append(openPos[:existingIdx], openPos[existingIdx+1:]...)
+				eventPos := closedPos
+				if hadPriorPartials {
+					// Emit only this final slice's PnL/fee/risk so partial closes + final close sum cleanly.
+					eventPos.RealizedPnLUSD = roundUSD(realized)
+					eventPos.FeesUSD = closeFee
+					if existing.InitialStopPrice > 0 && existing.EntryPrice > 0 {
+						eventPos.InitialRiskUSD = roundUSD(math.Abs(existing.EntryPrice-existing.InitialStopPrice) * closeQty)
+					} else if existing.InitialQuantity > 0 && existing.InitialRiskUSD > 0 {
+						eventPos.InitialRiskUSD = roundUSD(existing.InitialRiskUSD * (closeQty / existing.InitialQuantity))
+					}
+				}
 				res.ClosedPositions = append(res.ClosedPositions, paperCloseEvent{
-					Pos:       closedPos,
+					Pos:       eventPos,
 					ExitPrice: execPrice,
 					Reason:    reason,
 				})
@@ -615,6 +660,14 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 						return res, idErr
 					}
 					mm := roundUSD((remOpenQty * execPrice) * positionMaintenanceMarginRate(spec.Venue, spec.Symbol, spec.Side, lev))
+					revStop := spec.InitialStopPrice
+					if revStop <= 0 {
+						revStop = spec.StopPrice
+					}
+					revRisk := 0.0
+					if revStop > 0 && execPrice > 0 {
+						revRisk = roundUSD(math.Abs(execPrice-revStop) * remOpenQty)
+					}
 					newPos := PaperPosition{
 						ID:                   newPosID,
 						TaskID:               spec.TaskID,
@@ -634,9 +687,15 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 						LastFundingAt:        nowSec,
 						StopPrice:            spec.StopPrice,
 						TargetPrice:          spec.TargetPrice,
+						InitialStopPrice:     revStop,
+						InitialRiskUSD:       revRisk,
+						InitialQuantity:      remOpenQty,
+						MaxFavorablePrice:    execPrice,
+						MaxAdversePrice:      execPrice,
 						OpenedAt:             nowSec,
 						UpdatedAt:            nowSec,
 					}
+					UpdatePaperPositionExcursion(&newPos, spec.RefPrice)
 					acc.CashUSD = roundUSD6(acc.CashUSD - openFee)
 					acc.TotalFeesUSD = roundUSD6(acc.TotalFeesUSD + openFee)
 					openPos = append(openPos, newPos)
@@ -649,6 +708,37 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			} else {
 				remQty := existing.Quantity - closeQty
 				ratio := remQty / existing.Quantity
+				if existing.InitialQuantity <= 0 {
+					existing.InitialQuantity = existing.Quantity
+				}
+				partialPos := existing
+				partialID := existing.ID + "-p-" + legFillID
+				if legFillID == "" {
+					partialID = fmt.Sprintf("%s-p-%d", existing.ID, nowSec)
+				}
+				partialPos.ID = partialID
+				partialPos.Status = "partial"
+				partialPos.Quantity = closeQty
+				partialPos.MarkPrice = execPrice
+				partialPos.RealizedPnLUSD = roundUSD(realized)
+				partialPos.FeesUSD = closeFee
+				if existing.InitialStopPrice > 0 && existing.EntryPrice > 0 {
+					partialPos.InitialRiskUSD = roundUSD(math.Abs(existing.EntryPrice-existing.InitialStopPrice) * closeQty)
+				} else if existing.InitialQuantity > 0 && existing.InitialRiskUSD > 0 {
+					partialPos.InitialRiskUSD = roundUSD(existing.InitialRiskUSD * (closeQty / existing.InitialQuantity))
+				}
+				partialPos.ClosedAt = nowSec
+				partialPos.UpdatedAt = nowSec
+				partialReason := spec.Note
+				if partialReason == "" {
+					partialReason = "partial_close"
+				}
+				res.ClosedPositions = append(res.ClosedPositions, paperCloseEvent{
+					Pos:       partialPos,
+					ExitPrice: execPrice,
+					Reason:    partialReason,
+				})
+
 				existing.Quantity = remQty
 				existing.IsolatedMarginUSD = roundUSD(existing.IsolatedMarginUSD * ratio)
 				existing.MaintenanceMarginUSD = roundUSD((remQty * existing.EntryPrice) * positionMaintenanceMarginRate(existing.Venue, existing.Symbol, existing.Side, existing.Leverage))
@@ -809,6 +899,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			}
 			p.MarkPrice = tk.price
 			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, tk.price)
+			UpdatePaperPositionExcursion(p, tk.price)
 			p.UpdatedAt = nowSec
 			_ = s.store.savePaperPosition(ctx, *p)
 			_ = s.syncSpotBalanceLocked(ctx, *p)
@@ -1541,6 +1632,10 @@ func (s *Service) UpdatePaperPositionTPSL(ctx context.Context, idOrSymbol string
 	}
 	pos.StopPrice = nextStop
 	pos.TargetPrice = nextTarget
+	if pos.InitialStopPrice <= 0 && nextStop > 0 && pos.EntryPrice > 0 {
+		pos.InitialStopPrice = nextStop
+		pos.InitialRiskUSD = roundUSD(math.Abs(pos.EntryPrice-nextStop) * pos.Quantity)
+	}
 	pos.UpdatedAt = s.now().UTC().Unix()
 	if err := s.store.savePaperPosition(ctx, pos); err != nil {
 		return PaperPosition{}, err
@@ -1728,9 +1823,10 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 			ReduceOnly:  reduceOnly,
 			Leverage:    plan.Leverage,
 			MarginMode:  plan.MarginMode,
-			StopPrice:   attachStop,
-			TargetPrice: attachTarget,
-			Note:        note,
+			StopPrice:        attachStop,
+			TargetPrice:      attachTarget,
+			InitialStopPrice: plan.StopPrice,
+			Note:             note,
 			NowSec:      nowSec,
 		})
 		if err != nil {
@@ -1963,9 +2059,10 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			ReduceOnly:  reduceOnly,
 			Leverage:    p.Leverage,
 			MarginMode:  p.MarginMode,
-			StopPrice:   stopPx,
-			TargetPrice: targetPx,
-			Note:        note,
+			StopPrice:        stopPx,
+			TargetPrice:      targetPx,
+			InitialStopPrice: p.StopPrice,
+			Note:             note,
 			NowSec:      nowSec,
 		})
 		if err != nil {

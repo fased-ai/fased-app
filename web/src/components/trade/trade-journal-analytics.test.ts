@@ -6,6 +6,8 @@ import {
   computeTradeJournalAnalytics,
   exportJournalCsv,
   formatJournalPrice,
+  formatJournalR,
+  hasDefinedRisk,
   JOURNAL_CSV_TEMPLATE,
   normalizeJournalEntryOutcome,
 } from "./trade-journal-analytics";
@@ -44,7 +46,7 @@ function makeEntry(overrides: Partial<JournalEntry>): JournalEntry {
 }
 
 describe("trade-journal-analytics", () => {
-  it("computes Tradervue KPIs, equity/drawdown curve, calendar heatmap, and attribution", () => {
+  it("computes journal KPIs, equity/drawdown curve, calendar heatmap, and attribution", () => {
     const entries: JournalEntry[] = [
       makeEntry({
         id: "j1",
@@ -205,7 +207,83 @@ describe("trade-journal-analytics", () => {
     expect(cal.totalPnlUsd).toBe(350);
 
     const csv = exportJournalCsv([makeEntry({ id: "csv1", symbol: "SOL" })]);
-    expect(csv).toContain("time,closedAt,venue,symbol");
+    expect(csv).toContain("id,time,closedAt,source,venue,symbol");
+    expect(csv).toContain("stopPrice,targetPrice");
     expect(csv).toContain("SOL");
+  });
+
+  it("renders drawdown downward from baseline and excludes No-SL trades from avgR/rHistogram", () => {
+    const geom = buildEquityDrawdownSvg([
+      {
+        index: 0,
+        timestamp: 1,
+        label: "12-01",
+        equityUsd: 500,
+        drawdownUsd: 0,
+        pnlUsd: 500,
+        symbol: "BTC",
+      },
+      {
+        index: 1,
+        timestamp: 2,
+        label: "12-02",
+        equityUsd: 200,
+        drawdownUsd: -300,
+        pnlUsd: -300,
+        symbol: "ETH",
+      },
+    ]);
+    const ddCoords = geom.drawdownPath
+      .replace(/^M\s+/, "")
+      .split(/\s+L\s+/)
+      .map((pair) => Number(pair.split(",")[1]));
+    expect(ddCoords).toHaveLength(2);
+    // SVG y increases downward: deeper drawdown MUST have a LARGER y than zero drawdown.
+    expect(ddCoords[1]).toBeGreaterThan(ddCoords[0]);
+    expect(ddCoords[0]).toBeCloseTo(geom.drawdownBaseY, 1);
+
+    const noSlEntry = makeEntry({
+      id: "no-sl",
+      stopPrice: 0,
+      riskUsd: 0,
+      initialRiskUsd: 0,
+      pnlUsd: 400,
+      pnlR: 0,
+    });
+    const breakevenSlEntry = makeEntry({
+      id: "be-sl",
+      stopPrice: 49500,
+      riskUsd: 500,
+      initialRiskUsd: 500,
+      pnlUsd: 0,
+      pnlR: 0,
+    });
+    const winSlEntry = makeEntry({
+      id: "win-sl",
+      stopPrice: 49500,
+      riskUsd: 500,
+      initialRiskUsd: 500,
+      pnlUsd: 1000,
+      pnlR: 2,
+    });
+    expect(hasDefinedRisk(noSlEntry)).toBe(false);
+    expect(formatJournalR(noSlEntry)).toBe("No SL");
+    expect(hasDefinedRisk(breakevenSlEntry)).toBe(true);
+    expect(formatJournalR(breakevenSlEntry)).toBe("+0.00R");
+
+    const analytics = computeTradeJournalAnalytics([
+      noSlEntry,
+      breakevenSlEntry,
+      winSlEntry,
+    ]);
+    expect(analytics.summary.closedCount).toBe(3);
+    expect(analytics.summary.rTradeCount).toBe(2);
+    // Average across 0R and +2R stopped trades only = +1.0R (No SL trade excluded).
+    expect(analytics.summary.avgR).toBeCloseTo(1.0, 4);
+    const totalRBinCount = analytics.rHistogram.reduce(
+      (sum, b) => sum + b.count,
+      0,
+    );
+    expect(totalRBinCount).toBe(2);
   });
 });

@@ -47,10 +47,13 @@ func TestJournalCSVImportDeduplicationAndAnnotationPersistence(t *testing.T) {
 	}
 
 	// 2. Annotate row 0 with custom setup/tags/notes.
+	setupTag := "A+ Opening Drive"
+	tags := []string{"trend", "High Vol", "trend"}
+	notes := "Held through pullback cleanly"
 	annotated, err := svc.AnnotateJournalEntry(context.Background(), res.Entries[0].ID, JournalAnnotateInput{
-		SetupTag: "A+ Opening Drive",
-		Tags:     []string{"trend", "High Vol", "trend"},
-		Notes:    "Held through pullback cleanly",
+		SetupTag: &setupTag,
+		Tags:     &tags,
+		Notes:    &notes,
 	})
 	if err != nil {
 		t.Fatalf("AnnotateJournalEntry failed: %v", err)

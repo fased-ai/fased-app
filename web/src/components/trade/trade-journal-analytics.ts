@@ -16,6 +16,7 @@ export type TradeJournalSummary = {
   profitFactor: number | null;
   expectancyUsd: number;
   avgR: number;
+  rTradeCount: number;
   avgMaeUsd: number;
   avgMfeUsd: number;
   longestWinStreak: number;
@@ -81,6 +82,7 @@ export type AttributionRow = {
   winRatePct: number;
   netPnlUsd: number;
   avgR: number;
+  rTradeCount: number;
   profitFactor: number | null;
   feesUsd: number;
 };
@@ -103,6 +105,7 @@ export type EquityDrawdownSvgGeometry = {
   equityPath: string;
   areaPath: string;
   drawdownPath: string;
+  drawdownBaseY: number;
   zeroY: number;
   minEquity: number;
   maxEquity: number;
@@ -114,6 +117,28 @@ export const JOURNAL_CSV_TEMPLATE = [
   '2026-12-01 10:00:00,BTC-USDC,Close Long,48200.5,0.5,420.25,4.10,vwap-breakout,"trend, momentum",Strong open drive',
   "2026-12-02 14:30:00,SOL-USDC,Close Short,192.0,10,-115.50,1.20,mean-reversion,mean-rev,Stopped above VWAP",
 ].join("\n");
+
+export function hasDefinedRisk(
+  entry: Pick<JournalEntry, "initialRiskUsd" | "riskUsd" | "stopPrice">,
+): boolean {
+  return (
+    (entry.initialRiskUsd ?? 0) > 0 ||
+    (entry.riskUsd ?? 0) > 0 ||
+    (entry.stopPrice ?? 0) > 0
+  );
+}
+
+export function formatJournalR(
+  entry: Pick<
+    JournalEntry,
+    "initialRiskUsd" | "riskUsd" | "stopPrice" | "pnlR"
+  >,
+  noSlLabel = "No SL",
+): string {
+  if (!hasDefinedRisk(entry)) return noSlLabel;
+  const r = Number.isFinite(entry.pnlR) ? entry.pnlR : 0;
+  return `${r >= 0 ? "+" : ""}${r.toFixed(2)}R`;
+}
 
 export function normalizeJournalEntryOutcome(
   entry: Pick<JournalEntry, "outcome" | "pnlUsd">,
@@ -157,6 +182,7 @@ type Accumulator = {
   grossLossUsd: number;
   netPnlUsd: number;
   rSum: number;
+  rCount: number;
   feesUsd: number;
 };
 
@@ -175,6 +201,7 @@ function addToBucket(
     grossLossUsd: 0,
     netPnlUsd: 0,
     rSum: 0,
+    rCount: 0,
     feesUsd: 0,
   };
   cur.trades += 1;
@@ -183,7 +210,10 @@ function addToBucket(
   if (entry.pnlUsd > 0) cur.grossProfitUsd += entry.pnlUsd;
   if (entry.pnlUsd < 0) cur.grossLossUsd += Math.abs(entry.pnlUsd);
   cur.netPnlUsd += entry.pnlUsd;
-  cur.rSum += entry.pnlR || 0;
+  if (hasDefinedRisk(entry)) {
+    cur.rSum += entry.pnlR || 0;
+    cur.rCount += 1;
+  }
   cur.feesUsd += Math.abs(entry.feeUsd ?? 0);
   map.set(cleanKey, cur);
 }
@@ -205,7 +235,8 @@ function finalizeBuckets(map: Map<string, Accumulator>): AttributionRow[] {
       losses: b.losses,
       winRatePct: decided > 0 ? (b.wins / decided) * 100 : 0,
       netPnlUsd: b.netPnlUsd,
-      avgR: b.trades > 0 ? b.rSum / b.trades : 0,
+      avgR: b.rCount > 0 ? b.rSum / b.rCount : 0,
+      rTradeCount: b.rCount,
       profitFactor,
       feesUsd: b.feesUsd,
     });
@@ -252,6 +283,7 @@ export function computeTradeJournalAnalytics(
   let grossLossUsd = 0;
   let totalFeesUsd = 0;
   let rSum = 0;
+  let rTradeCount = 0;
   let maeSum = 0;
   let maeCount = 0;
   let mfeSum = 0;
@@ -325,8 +357,16 @@ export function computeTradeJournalAnalytics(
     netPnlUsd += e.pnlUsd;
     if (e.pnlUsd > 0) grossProfitUsd += e.pnlUsd;
     if (e.pnlUsd < 0) grossLossUsd += Math.abs(e.pnlUsd);
-    const r = e.pnlR || 0;
-    rSum += r;
+    const hasRisk = hasDefinedRisk(e);
+    if (hasRisk) {
+      const r = Number.isFinite(e.pnlR) ? e.pnlR : 0;
+      rSum += r;
+      rTradeCount += 1;
+      const binIdx =
+        r < -2 ? 0 : r < -1 ? 1 : r < 0 ? 2 : r < 1 ? 3 : r < 2 ? 4 : 5;
+      rBins[binIdx].count += 1;
+      rBins[binIdx].netPnlUsd += e.pnlUsd;
+    }
     if (
       typeof e.maeUsd === "number" &&
       Number.isFinite(e.maeUsd) &&
@@ -343,11 +383,6 @@ export function computeTradeJournalAnalytics(
       mfeSum += e.mfeUsd;
       mfeCount += 1;
     }
-
-    const binIdx =
-      r < -2 ? 0 : r < -1 ? 1 : r < 0 ? 2 : r < 1 ? 3 : r < 2 ? 4 : 5;
-    rBins[binIdx].count += 1;
-    rBins[binIdx].netPnlUsd += e.pnlUsd;
 
     const hr = new Date(ts).getUTCHours();
     if (hourBuckets[hr]) {
@@ -469,7 +504,8 @@ export function computeTradeJournalAnalytics(
       totalFeesUsd,
       profitFactor,
       expectancyUsd: closedCount > 0 ? netPnlUsd / closedCount : 0,
-      avgR: closedCount > 0 ? rSum / closedCount : 0,
+      avgR: rTradeCount > 0 ? rSum / rTradeCount : 0,
+      rTradeCount,
       avgMaeUsd: maeCount > 0 ? maeSum / maeCount : 0,
       avgMfeUsd: mfeCount > 0 ? mfeSum / mfeCount : 0,
       longestWinStreak,
@@ -571,22 +607,29 @@ function escapeCsvField(raw: string): string {
 
 export function exportJournalCsv(entries: JournalEntry[]): string {
   const header =
-    "time,closedAt,venue,symbol,side,outcome,entryPrice,exitPrice,quantity,pnlUsd,pnlR,feeUsd,maeUsd,mfeUsd,setupTag,tags,notes,lesson";
+    "id,time,closedAt,source,venue,symbol,side,outcome,mode,entryPrice,exitPrice,stopPrice,targetPrice,quantity,initialRiskUsd,pnlUsd,pnlR,feeUsd,maeUsd,mfeUsd,setupTag,tags,notes,lesson,reason";
   const rows = entries.map((e) => {
     const tIso = e.createdAt ? new Date(e.createdAt).toISOString() : "";
     const cIso = e.closedAt ? new Date(e.closedAt).toISOString() : "";
+    const risk = e.initialRiskUsd ?? e.riskUsd ?? 0;
     return [
+      e.id || "",
       tIso,
       cIso,
+      e.source || "",
       e.venue || "",
       e.symbol || "",
       e.side || "",
       e.outcome || "",
+      e.mode || "",
       String(e.entryPrice ?? 0),
       String(e.exitPrice ?? 0),
+      String(e.stopPrice ?? 0),
+      String(e.targetPrice ?? 0),
       String(e.quantity ?? 0),
+      String(risk),
       String(e.pnlUsd ?? 0),
-      String(e.pnlR ?? 0),
+      String(hasDefinedRisk(e) ? (e.pnlR ?? 0) : ""),
       String(e.feeUsd ?? 0),
       String(e.maeUsd ?? 0),
       String(e.mfeUsd ?? 0),
@@ -594,6 +637,7 @@ export function exportJournalCsv(entries: JournalEntry[]): string {
       (e.tags ?? []).join(", "),
       e.notes || "",
       e.lesson || "",
+      e.reason || "",
     ]
       .map(escapeCsvField)
       .join(",");
@@ -629,6 +673,7 @@ export function buildEquityDrawdownSvg(
       equityPath: "",
       areaPath: "",
       drawdownPath: "",
+      drawdownBaseY: height - padY,
       zeroY: height / 2,
       minEquity: 0,
       maxEquity: 0,
@@ -649,14 +694,15 @@ export function buildEquityDrawdownSvg(
   const innerW = Math.max(1, width - padX * 2);
   const innerH = Math.max(1, height - padY * 2);
   const ddBandH = Math.max(18, Math.round(innerH * 0.25));
+  const ddTopY = height - padY - ddBandH;
 
   const mapX = (i: number) =>
     series.length === 1 ? width / 2 : padX + (i / (series.length - 1)) * innerW;
   const mapY = (val: number) => padY + (1 - (val - minEquity) / span) * innerH;
   const mapDdY = (ddUsd: number) => {
-    if (maxDrawdownUsd <= 0) return height - padY;
+    if (maxDrawdownUsd <= 0) return ddTopY;
     const ratio = Math.min(1, Math.abs(ddUsd) / maxDrawdownUsd);
-    return height - padY - ratio * ddBandH;
+    return ddTopY + ratio * ddBandH;
   };
 
   const zeroY = mapY(0);
@@ -679,6 +725,7 @@ export function buildEquityDrawdownSvg(
     equityPath,
     areaPath,
     drawdownPath,
+    drawdownBaseY: ddTopY,
     zeroY,
     minEquity,
     maxEquity,

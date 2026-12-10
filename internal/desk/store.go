@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS desk_lessons(
 		`ALTER TABLE desk_journal ADD COLUMN mae_usd REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE desk_journal ADD COLUMN mfe_usd REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE desk_journal ADD COLUMN screenshots_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE desk_journal ADD COLUMN initial_risk_usd REAL NOT NULL DEFAULT 0`,
 	} {
 		_, _ = db.ExecContext(ctx, stmt)
 	}
@@ -144,7 +145,7 @@ func scanJournalRow(scan func(dest ...any) error) (JournalEntry, error) {
 	if err := scan(
 		&j.ID, &j.CycleID, &j.TicketID, &seatStr, &j.Source, &j.Venue, &j.Symbol, &j.ScriptID,
 		&j.Side, &j.Mode, &j.Outcome, &j.Score, &j.EntryPrice, &j.StopPrice, &j.TargetPrice, &j.ExitPrice,
-		&j.Quantity, &j.RiskUSD, &j.FeeUSD, &j.PnLUSD, &j.PnLR, &j.MAEUSD, &j.MFEUSD, &j.ExpectedAvgR,
+		&j.Quantity, &j.InitialRiskUSD, &j.RiskUSD, &j.FeeUSD, &j.PnLUSD, &j.PnLR, &j.MAEUSD, &j.MFEUSD, &j.ExpectedAvgR,
 		&j.RiskCheck, &j.SkepticVerdict, &j.SetupTag, &tagsJSON, &j.Reason, &j.Notes, &j.Lesson,
 		&shotsJSON, &j.CreatedAt, &j.ClosedAt, &j.UpdatedAt,
 	); err != nil {
@@ -156,7 +157,7 @@ func scanJournalRow(scan func(dest ...any) error) (JournalEntry, error) {
 	return j, nil
 }
 
-const selectJournalColumns = `id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, risk_usd, fee_usd, pnl_usd, pnl_r, mae_usd, mfe_usd, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, screenshots_json, created_at, closed_at, updated_at`
+const selectJournalColumns = `id, cycle_id, ticket_id, seat, source, venue, symbol, script_id, side, mode, outcome, score, entry_price, stop_price, target_price, exit_price, quantity, initial_risk_usd, risk_usd, fee_usd, pnl_usd, pnl_r, mae_usd, mfe_usd, expected_avg_r, risk_check, skeptic_verdict, setup_tag, tags_json, reason, notes, lesson, screenshots_json, created_at, closed_at, updated_at`
 
 func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool, error) {
 	if strings.TrimSpace(j.ID) == "" {
@@ -164,6 +165,12 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 	}
 	if strings.TrimSpace(j.Source) == "" {
 		j.Source = "csv"
+	}
+	if j.InitialRiskUSD <= 0 && j.RiskUSD > 0 {
+		j.InitialRiskUSD = j.RiskUSD
+	}
+	if j.RiskUSD <= 0 && j.InitialRiskUSD > 0 {
+		j.RiskUSD = j.InitialRiskUSD
 	}
 	j.SetupTag = normalizeSingleTag(j.SetupTag)
 	j.Tags = normalizeTags(j.Tags)
@@ -188,8 +195,8 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 	}
 	if inserted {
 		if _, err := s.db.ExecContext(ctx,
-			`INSERT INTO desk_journal(`+selectJournalColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.MAEUSD, j.MFEUSD, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, string(tagsRaw), j.Reason, j.Notes, j.Lesson, string(shotsRaw), j.CreatedAt, j.ClosedAt, j.UpdatedAt,
+			`INSERT INTO desk_journal(`+selectJournalColumns+`) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			j.ID, j.CycleID, j.TicketID, string(j.Seat), j.Source, j.Venue, j.Symbol, j.ScriptID, j.Side, j.Mode, j.Outcome, j.Score, j.EntryPrice, j.StopPrice, j.TargetPrice, j.ExitPrice, j.Quantity, j.InitialRiskUSD, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.PnLR, j.MAEUSD, j.MFEUSD, j.ExpectedAvgR, j.RiskCheck, j.SkepticVerdict, j.SetupTag, string(tagsRaw), j.Reason, j.Notes, j.Lesson, string(shotsRaw), j.CreatedAt, j.ClosedAt, j.UpdatedAt,
 		); err != nil {
 			return false, err
 		}
@@ -199,10 +206,10 @@ func (s *store) upsertExternalJournal(ctx context.Context, j JournalEntry) (bool
 		)
 		return true, nil
 	}
-	// Existing external entry: refresh execution numbers only while preserving user-edited setup/tags/notes/lesson/screenshots.
+	// Existing external entry: refresh execution numbers without clobbering user-edited setup/tags/notes/lesson/screenshots or already-computed MAE/MFE/stop risk.
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE desk_journal SET side=?, entry_price=?, exit_price=?, closed_at=CASE WHEN ?>0 THEN ? ELSE closed_at END, quantity=?, fee_usd=?, pnl_usd=?, pnl_r=?, mae_usd=?, mfe_usd=?, outcome=?, reason=CASE WHEN ?='' THEN reason ELSE ? END, updated_at=? WHERE id=?`,
-		j.Side, j.EntryPrice, j.ExitPrice, j.ClosedAt, j.ClosedAt, j.Quantity, j.FeeUSD, j.PnLUSD, j.PnLR, j.MAEUSD, j.MFEUSD, j.Outcome, j.Reason, j.Reason, j.UpdatedAt, j.ID,
+		`UPDATE desk_journal SET side=?, entry_price=?, exit_price=?, stop_price=CASE WHEN ?>0 THEN ? ELSE stop_price END, target_price=CASE WHEN ?>0 THEN ? ELSE target_price END, closed_at=CASE WHEN ?>0 THEN ? ELSE closed_at END, quantity=?, initial_risk_usd=CASE WHEN ?>0 THEN ? ELSE initial_risk_usd END, risk_usd=CASE WHEN ?>0 THEN ? ELSE risk_usd END, fee_usd=?, pnl_usd=?, pnl_r=CASE WHEN ?>0 THEN ? WHEN initial_risk_usd>0 THEN ROUND(?/initial_risk_usd, 2) ELSE ? END, mae_usd=CASE WHEN ?>0 THEN ? ELSE mae_usd END, mfe_usd=CASE WHEN ?>0 THEN ? ELSE mfe_usd END, outcome=?, reason=CASE WHEN ?='' THEN reason ELSE ? END, updated_at=? WHERE id=?`,
+		j.Side, j.EntryPrice, j.ExitPrice, j.StopPrice, j.StopPrice, j.TargetPrice, j.TargetPrice, j.ClosedAt, j.ClosedAt, j.Quantity, j.InitialRiskUSD, j.InitialRiskUSD, j.RiskUSD, j.RiskUSD, j.FeeUSD, j.PnLUSD, j.InitialRiskUSD, j.PnLR, j.PnLUSD, j.PnLR, j.MAEUSD, j.MAEUSD, j.MFEUSD, j.MFEUSD, j.Outcome, j.Reason, j.Reason, j.UpdatedAt, j.ID,
 	); err != nil {
 		return false, err
 	}
@@ -225,11 +232,20 @@ func (s *store) annotateJournal(ctx context.Context, id string, in JournalAnnota
 		return JournalEntry{}, err
 	}
 
-	setup := normalizeSingleTag(in.SetupTag)
-	tags := normalizeTags(in.Tags)
-	notes := strings.TrimSpace(in.Notes)
-	if len(notes) > 1024 {
-		notes = notes[:1024]
+	setup := cur.SetupTag
+	if in.SetupTag != nil {
+		setup = normalizeSingleTag(*in.SetupTag)
+	}
+	tags := cur.Tags
+	if in.Tags != nil {
+		tags = normalizeTags(*in.Tags)
+	}
+	notes := cur.Notes
+	if in.Notes != nil {
+		notes = strings.TrimSpace(*in.Notes)
+		if len(notes) > 1024 {
+			notes = notes[:1024]
+		}
 	}
 	lesson := cur.Lesson
 	if in.Lesson != nil {
@@ -272,10 +288,39 @@ func (s *store) annotateJournal(ctx context.Context, id string, in JournalAnnota
 	if in.PnLUSD != nil {
 		pnlUSD = math.Round(finiteFloat(*in.PnLUSD)*100) / 100
 	}
+
+	initialRiskUSD := cur.InitialRiskUSD
+	if initialRiskUSD <= 0 && cur.RiskUSD > 0 {
+		initialRiskUSD = cur.RiskUSD
+	}
+	riskChanged := false
+	if in.InitialRiskUSD != nil {
+		initialRiskUSD = round2(max(0, finiteFloat(*in.InitialRiskUSD)))
+		riskChanged = true
+	} else if in.RiskUSD != nil {
+		initialRiskUSD = round2(max(0, finiteFloat(*in.RiskUSD)))
+		riskChanged = true
+	} else if in.StopPrice != nil || in.EntryPrice != nil || in.Quantity != nil {
+		if stopPx > 0 && entryPx > 0 && qty > 0 {
+			initialRiskUSD = round2(math.Abs(entryPx-stopPx) * qty)
+		} else if in.StopPrice != nil && stopPx <= 0 {
+			initialRiskUSD = 0
+		}
+		riskChanged = true
+	}
+	riskUSD := initialRiskUSD
+
 	pnlR := cur.PnLR
 	if in.PnLR != nil {
 		pnlR = math.Round(finiteFloat(*in.PnLR)*100) / 100
+	} else if riskChanged || in.PnLUSD != nil || in.ExitPrice != nil {
+		if initialRiskUSD > 0 {
+			pnlR = round2(pnlUSD / initialRiskUSD)
+		} else {
+			pnlR = 0
+		}
 	}
+
 	maeUSD := cur.MAEUSD
 	if in.MAEUSD != nil {
 		maeUSD = math.Round(math.Abs(finiteFloat(*in.MAEUSD))*100) / 100
@@ -307,8 +352,8 @@ func (s *store) annotateJournal(ctx context.Context, id string, in JournalAnnota
 	shotsRaw, _ := json.Marshal(shots)
 
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE desk_journal SET setup_tag=?, tags_json=?, notes=?, lesson=?, entry_price=?, exit_price=?, stop_price=?, target_price=?, quantity=?, fee_usd=?, pnl_usd=?, pnl_r=?, mae_usd=?, mfe_usd=?, outcome=?, closed_at=?, screenshots_json=?, updated_at=? WHERE id=?`,
-		setup, string(tagsRaw), notes, lesson, entryPx, exitPx, stopPx, targetPx, qty, feeUSD, pnlUSD, pnlR, maeUSD, mfeUSD, outcome, closedAt, string(shotsRaw), now, cleanID,
+		`UPDATE desk_journal SET setup_tag=?, tags_json=?, notes=?, lesson=?, entry_price=?, exit_price=?, stop_price=?, target_price=?, quantity=?, initial_risk_usd=?, risk_usd=?, fee_usd=?, pnl_usd=?, pnl_r=?, mae_usd=?, mfe_usd=?, outcome=?, closed_at=?, screenshots_json=?, updated_at=? WHERE id=?`,
+		setup, string(tagsRaw), notes, lesson, entryPx, exitPx, stopPx, targetPx, qty, initialRiskUSD, riskUSD, feeUSD, pnlUSD, pnlR, maeUSD, mfeUSD, outcome, closedAt, string(shotsRaw), now, cleanID,
 	); err != nil {
 		return JournalEntry{}, err
 	}
@@ -337,8 +382,11 @@ func (s *store) listJournal(ctx context.Context, filter JournalFilter) ([]Journa
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	limit := filter.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 50
+	if limit <= 0 {
+		limit = 250
+	}
+	if limit > maxJournalRetained {
+		limit = maxJournalRetained
 	}
 	var conds []string
 	var args []any

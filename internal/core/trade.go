@@ -172,14 +172,20 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			if qty <= 0 {
 				qty = 0
 			}
-			riskUSD := math.Max(1.0, pos.EntryPrice*qty*0.02)
-			if pos.StopPrice > 0 && pos.EntryPrice > 0 && qty > 0 {
-				riskUSD = math.Max(1.0, math.Abs(pos.EntryPrice-pos.StopPrice)*qty)
+			initialRiskUSD := pos.InitialRiskUSD
+			stopPx := pos.InitialStopPrice
+			if stopPx <= 0 {
+				stopPx = pos.StopPrice
 			}
+			if initialRiskUSD <= 0 && stopPx > 0 && pos.EntryPrice > 0 && qty > 0 {
+				initialRiskUSD = math.Abs(pos.EntryPrice-stopPx) * qty
+			}
+			initialRiskUSD = math.Round(initialRiskUSD*100) / 100
 			pnlR := 0.0
-			if riskUSD > 0 {
-				pnlR = netPnL / riskUSD
+			if initialRiskUSD > 0 {
+				pnlR = math.Round((netPnL/initialRiskUSD)*100) / 100
 			}
+			maeUSD, mfeUSD := trade.PaperPositionExcursionUSD(pos, qty)
 			outcome := desk.OutcomeClosedFlat
 			if netPnL > 0.0001 {
 				outcome = desk.OutcomeClosedWin
@@ -197,34 +203,51 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			if updatedMs > 0 && updatedMs < 1_000_000_000_000 {
 				updatedMs *= 1000
 			}
+			venue := strings.TrimSpace(pos.Venue)
+			if venue == "" || strings.EqualFold(venue, "paper") {
+				venue = marketdata.VenueHyperliquid
+			}
+			sym := strings.TrimSpace(pos.Symbol)
+			if !strings.EqualFold(venue, marketdata.VenueSolana) {
+				sym = strings.ToUpper(sym)
+			}
+			defaultReason := "Paper position closed"
+			if pos.Status == "partial" {
+				defaultReason = "Paper partial close"
+			} else if pos.Status == "liquidated" {
+				defaultReason = "Paper position liquidated"
+			}
 			_, _ = ds.UpsertExternalJournalEntry(ctx, desk.JournalEntry{
-				ID:           "paper_" + pos.ID,
-				CycleID:      "paper_engine",
-				TicketID:     pos.ID,
-				Seat:         desk.SeatID("paper"),
-				Source:       "paper",
-				Venue:        pos.Venue,
-				Symbol:       strings.ToUpper(pos.Symbol),
-				ScriptID:     "paper",
-				Side:         strings.ToUpper(pos.Side),
-				Mode:         "paper",
-				Outcome:      outcome,
-				Score:        8.0,
-				EntryPrice:   pos.EntryPrice,
-				StopPrice:    pos.StopPrice,
-				TargetPrice:  pos.TargetPrice,
-				ExitPrice:    exitPrice,
-				Quantity:     qty,
-				RiskUSD:      riskUSD,
-				FeeUSD:       pos.FeesUSD,
-				PnLUSD:       netPnL,
-				PnLR:         pnlR,
-				ExpectedAvgR: pnlR,
-				SetupTag:     "paper",
-				Reason:       nonEmpty(reason, "Paper position closed"),
-				CreatedAt:    createdMs,
-				ClosedAt:     updatedMs,
-				UpdatedAt:    updatedMs,
+				ID:             "paper_" + pos.ID,
+				CycleID:        "paper_engine",
+				TicketID:       pos.ID,
+				Seat:           desk.SeatID("paper"),
+				Source:         "paper",
+				Venue:          venue,
+				Symbol:         sym,
+				ScriptID:       "paper",
+				Side:           strings.ToUpper(pos.Side),
+				Mode:           "paper",
+				Outcome:        outcome,
+				Score:          8.0,
+				EntryPrice:     pos.EntryPrice,
+				StopPrice:      stopPx,
+				TargetPrice:    pos.TargetPrice,
+				ExitPrice:      exitPrice,
+				Quantity:       qty,
+				InitialRiskUSD: initialRiskUSD,
+				RiskUSD:        initialRiskUSD,
+				FeeUSD:         pos.FeesUSD,
+				PnLUSD:         math.Round(netPnL*100) / 100,
+				PnLR:           pnlR,
+				MAEUSD:         maeUSD,
+				MFEUSD:         mfeUSD,
+				ExpectedAvgR:   pnlR,
+				SetupTag:       "paper",
+				Reason:         nonEmpty(reason, defaultReason),
+				CreatedAt:      createdMs,
+				ClosedAt:       updatedMs,
+				UpdatedAt:      updatedMs,
 			})
 		},
 	})

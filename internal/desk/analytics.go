@@ -21,7 +21,20 @@ type JournalAttributionBucket struct {
 	ProfitFactor  float64 `json:"profitFactor"`
 }
 
-// JournalAnalysis provides Tradervue-grade portfolio, expectancy, MAE/MFE, and attribution summaries.
+// JournalRBin summarizes the count of trades with defined risk in one R-multiple bucket.
+type JournalRBin struct {
+	Label string  `json:"label"`
+	MinR  float64 `json:"minR"`
+	MaxR  float64 `json:"maxR"`
+	Count int     `json:"count"`
+}
+
+// HasDefinedRisk reports whether a journal entry has real stop-based or explicit initial risk.
+func HasDefinedRisk(e JournalEntry) bool {
+	return e.InitialRiskUSD > 0 || e.RiskUSD > 0 || e.StopPrice > 0
+}
+
+// JournalAnalysis provides portfolio, expectancy, MAE/MFE, and attribution summaries.
 type JournalAnalysis struct {
 	TotalTrades       int                        `json:"totalTrades"`
 	Wins              int                        `json:"wins"`
@@ -36,6 +49,8 @@ type JournalAnalysis struct {
 	AvgWinUSD         float64                    `json:"avgWinUsd"`
 	AvgLossUSD        float64                    `json:"avgLossUsd"`
 	AvgR              float64                    `json:"avgR"`
+	RTradeCount       int                        `json:"rTradeCount"`
+	RHistogram        []JournalRBin              `json:"rHistogram,omitempty"`
 	AvgMAEUSD         float64                    `json:"avgMaeUsd"`
 	AvgMFEUSD         float64                    `json:"avgMfeUsd"`
 	MaxDrawdownUSD    float64                    `json:"maxDrawdownUsd"`
@@ -126,10 +141,10 @@ func round2(v float64) float64 {
 	return math.Round(finiteFloat(v)*100) / 100
 }
 
-// AnalyzeJournal computes Tradervue-grade expectancy, drawdown, MAE/MFE, and attribution summaries.
+// AnalyzeJournal computes expectancy, drawdown, MAE/MFE, R-distribution, and attribution summaries.
 func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (JournalAnalysis, error) {
-	if filter.Limit <= 0 || filter.Limit > 500 {
-		filter.Limit = 500
+	if filter.Limit <= 0 || filter.Limit > maxJournalRetained {
+		filter.Limit = maxJournalRetained
 	}
 	entries, err := s.ListJournalFiltered(ctx, filter)
 	if err != nil {
@@ -169,6 +184,15 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 	bySide := map[string]*bucketAcc{}
 	bySource := map[string]*bucketAcc{}
 	byHour := map[string]*bucketAcc{}
+	rBins := []JournalRBin{
+		{Label: "<-2R", MinR: -999, MaxR: -2},
+		{Label: "-2..-1R", MinR: -2, MaxR: -1},
+		{Label: "-1..0R", MinR: -1, MaxR: 0},
+		{Label: "0..+1R", MinR: 0, MaxR: 1},
+		{Label: "+1..+2R", MinR: 1, MaxR: 2},
+		{Label: "+2..+3R", MinR: 2, MaxR: 3},
+		{Label: ">+3R", MinR: 3, MaxR: 999},
+	}
 
 	for _, e := range ordered {
 		netPnL += e.PnLUSD
@@ -194,9 +218,18 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 			curWinS = 0
 			curLosS = 0
 		}
-		if e.PnLR != 0 {
+		if HasDefinedRisk(e) {
 			sumR += e.PnLR
 			rCount++
+			for bi := range rBins {
+				b := &rBins[bi]
+				if (bi == 0 && e.PnLR < b.MaxR) ||
+					(bi == len(rBins)-1 && e.PnLR >= b.MinR) ||
+					(e.PnLR >= b.MinR && e.PnLR < b.MaxR) {
+					b.Count++
+					break
+				}
+			}
 		}
 		if e.MAEUSD > 0 || e.MFEUSD > 0 {
 			sumMAE += e.MAEUSD
@@ -284,6 +317,8 @@ func (s *Service) AnalyzeJournal(ctx context.Context, filter JournalFilter) (Jou
 		AvgWinUSD:         round2(avgWin),
 		AvgLossUSD:        round2(avgLoss),
 		AvgR:              round2(avgR),
+		RTradeCount:       rCount,
+		RHistogram:        rBins,
 		AvgMAEUSD:         round2(avgMAE),
 		AvgMFEUSD:         round2(avgMFE),
 		MaxDrawdownUSD:    round2(maxDDUSD),

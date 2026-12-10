@@ -47,6 +47,7 @@ type JournalEntry struct {
 	TargetPrice    float64  `json:"targetPrice"`
 	ExitPrice      float64  `json:"exitPrice,omitempty"`
 	Quantity       float64  `json:"quantity"`
+	InitialRiskUSD float64  `json:"initialRiskUsd,omitempty"`
 	RiskUSD        float64  `json:"riskUsd"`
 	FeeUSD         float64  `json:"feeUsd,omitempty"`
 	PnLUSD         float64  `json:"pnlUsd"`
@@ -78,52 +79,56 @@ type JournalFilter struct {
 
 // JournalAnnotateInput updates user setup classification, tags, notes, lesson, metrics, or screenshots.
 type JournalAnnotateInput struct {
-	SetupTag    string    `json:"setupTag,omitempty"`
-	Tags        []string  `json:"tags,omitempty"`
-	Notes       string    `json:"notes,omitempty"`
-	Lesson      *string   `json:"lesson,omitempty"`
-	EntryPrice  *float64  `json:"entryPrice,omitempty"`
-	ExitPrice   *float64  `json:"exitPrice,omitempty"`
-	StopPrice   *float64  `json:"stopPrice,omitempty"`
-	TargetPrice *float64  `json:"targetPrice,omitempty"`
-	Quantity    *float64  `json:"quantity,omitempty"`
-	FeeUSD      *float64  `json:"feeUsd,omitempty"`
-	PnLUSD      *float64  `json:"pnlUsd,omitempty"`
-	PnLR        *float64  `json:"pnlR,omitempty"`
-	MAEUSD      *float64  `json:"maeUsd,omitempty"`
-	MFEUSD      *float64  `json:"mfeUsd,omitempty"`
-	Outcome     *string   `json:"outcome,omitempty"`
-	ClosedAt    *int64    `json:"closedAt,omitempty"`
-	Screenshots *[]string `json:"screenshots,omitempty"`
+	SetupTag       *string   `json:"setupTag,omitempty"`
+	Tags           *[]string `json:"tags,omitempty"`
+	Notes          *string   `json:"notes,omitempty"`
+	Lesson         *string   `json:"lesson,omitempty"`
+	EntryPrice     *float64  `json:"entryPrice,omitempty"`
+	ExitPrice      *float64  `json:"exitPrice,omitempty"`
+	StopPrice      *float64  `json:"stopPrice,omitempty"`
+	TargetPrice    *float64  `json:"targetPrice,omitempty"`
+	Quantity       *float64  `json:"quantity,omitempty"`
+	InitialRiskUSD *float64  `json:"initialRiskUsd,omitempty"`
+	RiskUSD        *float64  `json:"riskUsd,omitempty"`
+	FeeUSD         *float64  `json:"feeUsd,omitempty"`
+	PnLUSD         *float64  `json:"pnlUsd,omitempty"`
+	PnLR           *float64  `json:"pnlR,omitempty"`
+	MAEUSD         *float64  `json:"maeUsd,omitempty"`
+	MFEUSD         *float64  `json:"mfeUsd,omitempty"`
+	Outcome        *string   `json:"outcome,omitempty"`
+	ClosedAt       *int64    `json:"closedAt,omitempty"`
+	Screenshots    *[]string `json:"screenshots,omitempty"`
 }
 
 // JournalCreateInput persists a manual or Bar Replay trade entry directly into the Trade Journal ledger.
 type JournalCreateInput struct {
-	ID          string   `json:"id,omitempty"`
-	Source      string   `json:"source,omitempty"`
-	Venue       string   `json:"venue,omitempty"`
-	Symbol      string   `json:"symbol"`
-	Side        string   `json:"side"`
-	Mode        string   `json:"mode,omitempty"`
-	EntryPrice  float64  `json:"entryPrice"`
-	ExitPrice   float64  `json:"exitPrice,omitempty"`
-	StopPrice   float64  `json:"stopPrice,omitempty"`
-	TargetPrice float64  `json:"targetPrice,omitempty"`
-	Quantity    float64  `json:"quantity"`
-	FeeUSD      float64  `json:"feeUsd,omitempty"`
-	PnLUSD      float64  `json:"pnlUsd"`
-	PnLR        float64  `json:"pnlR,omitempty"`
-	MAEUSD      float64  `json:"maeUsd,omitempty"`
-	MFEUSD      float64  `json:"mfeUsd,omitempty"`
-	Outcome     string   `json:"outcome,omitempty"`
-	SetupTag    string   `json:"setupTag,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
-	Notes       string   `json:"notes,omitempty"`
-	Lesson      string   `json:"lesson,omitempty"`
-	Screenshots []string `json:"screenshots,omitempty"`
-	CreatedAt   int64    `json:"createdAt,omitempty"`
-	ClosedAt    int64    `json:"closedAt,omitempty"`
+	ID             string   `json:"id,omitempty"`
+	Source         string   `json:"source,omitempty"`
+	Venue          string   `json:"venue,omitempty"`
+	Symbol         string   `json:"symbol"`
+	Side           string   `json:"side"`
+	Mode           string   `json:"mode,omitempty"`
+	EntryPrice     float64  `json:"entryPrice"`
+	ExitPrice      float64  `json:"exitPrice,omitempty"`
+	StopPrice      float64  `json:"stopPrice,omitempty"`
+	TargetPrice    float64  `json:"targetPrice,omitempty"`
+	Quantity       float64  `json:"quantity"`
+	InitialRiskUSD float64  `json:"initialRiskUsd,omitempty"`
+	RiskUSD        float64  `json:"riskUsd,omitempty"`
+	FeeUSD         float64  `json:"feeUsd,omitempty"`
+	PnLUSD         float64  `json:"pnlUsd"`
+	PnLR           float64  `json:"pnlR,omitempty"`
+	MAEUSD         float64  `json:"maeUsd,omitempty"`
+	MFEUSD         float64  `json:"mfeUsd,omitempty"`
+	Outcome        string   `json:"outcome,omitempty"`
+	SetupTag       string   `json:"setupTag,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	Notes          string   `json:"notes,omitempty"`
+	Lesson         string   `json:"lesson,omitempty"`
+	Screenshots    []string `json:"screenshots,omitempty"`
+	CreatedAt      int64    `json:"createdAt,omitempty"`
+	ClosedAt       int64    `json:"closedAt,omitempty"`
 }
 
 // JournalImportInput submits Hyperliquid or generic broker CSV trade history into the unified ledger.

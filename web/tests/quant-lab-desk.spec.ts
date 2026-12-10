@@ -204,7 +204,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     .click();
   await expect(dock).not.toContainText("BTC");
 
-  // 4. Switch to standalone Journal hub (#journal): verify Tradervue analytics, CSV import, annotation edit, sync, chart replay & lessons.
+  // 4. Switch to standalone Journal hub (#journal): verify analytics, CSV import, No-SL R display, Log Trade auto-PnL, annotation edit, sync, chart replay & lessons.
   await page.getByTestId("trade-open-journal-btn").click();
   await expect(
     page.getByRole("heading", { name: "Journal", exact: true, level: 1 }),
@@ -214,6 +214,28 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await expect(page.getByTestId("journal-equity-card")).toBeVisible();
   await expect(page.getByTestId("journal-calendar-card")).toBeVisible();
   await expect(page.getByTestId("journal-attribution-card")).toBeVisible();
+
+  // Verify calendar anchors strictly to current UTC month.
+  const expectedMonth = new Date().toLocaleDateString("en-US", {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  await expect(page.getByTestId("journal-cal-label")).toHaveText(expectedMonth);
+
+  // Verify Log Trade modal auto-calculates Net PnL from Entry/Exit/Qty/Fee when PnL is left empty,
+  // and displays "No SL" (never fabricated 2% R) when Stop Loss is blank.
+  await page.getByTestId("journal-log-btn").click();
+  const logModal = page.getByTestId("journal-log-modal");
+  await expect(logModal).toBeVisible();
+  await logModal.getByLabel("Symbol", { exact: true }).fill("ETH");
+  await logModal.getByLabel("Quantity", { exact: true }).fill("2");
+  await logModal.getByLabel("Entry price", { exact: true }).fill("3000");
+  await logModal.getByLabel("Exit price", { exact: true }).fill("3150");
+  await logModal.getByLabel("Fee (USD)", { exact: true }).fill("5");
+  await page.getByTestId("journal-log-submit").click();
+  await expect(page.getByTestId("desk-journal-list")).toContainText("+$295.00");
+  await expect(page.getByTestId("desk-journal-list")).toContainText("No SL");
 
   await page.getByTestId("journal-import-btn").click();
   await expect(page.getByTestId("journal-csv-modal")).toBeVisible();

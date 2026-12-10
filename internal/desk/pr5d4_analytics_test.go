@@ -69,10 +69,13 @@ func TestPR5D4JournalAnalyticsCRUDAndScreenshots(t *testing.T) {
 
 	// Patch lesson, notes, and screenshots on existing row cleanly.
 	updatedLesson := "Wait for 15m close confirmation"
+	setupV2 := "breakout-v2"
+	tagsV2 := []string{"btc", "a-plus"}
+	notesV2 := "Clean execution"
 	patched, err := svc.AnnotateJournalEntry(t.Context(), e1.ID, JournalAnnotateInput{
-		SetupTag: "breakout-v2",
-		Tags:     []string{"btc", "a-plus"},
-		Notes:    "Clean execution",
+		SetupTag: &setupV2,
+		Tags:     &tagsV2,
+		Notes:    &notesV2,
 		Lesson:   &updatedLesson,
 	})
 	if err != nil || patched.Lesson != updatedLesson || patched.SetupTag != "breakout-v2" || len(patched.Screenshots) != 1 {

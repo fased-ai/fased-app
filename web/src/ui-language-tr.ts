@@ -2517,8 +2517,12 @@ export const trCopy: Record<string, string> = {
   "Default setup": "Varsayılan kurulum",
   "Choose CSV file": "CSV dosyası seç",
   "CSV payload": "CSV içeriği",
-  "Supports Hyperliquid Fills CSV and Tradervue / broker trade exports":
-    "Hyperliquid Fills CSV ve Tradervue / aracı kurum dışa aktarımlarını destekler",
+  "Supports Hyperliquid Fills CSV and broker trade exports":
+    "Hyperliquid Fills CSV ve aracı kurum dışa aktarımlarını destekler",
+  "No SL": "SL yok",
+  "Only image files can be attached": "Yalnızca görsel dosyaları eklenebilir",
+  "Image exceeds 256 KB or 800 KB total screenshot budget":
+    "Görsel 256 KB veya toplam 800 KB ekran görüntüsü sınırını aşıyor",
   "Import trades": "İşlemleri içe aktar",
   "Paper settings saved": "Deneme ayarları kaydedildi",
   "Paper account reset": "Deneme hesabı sıfırlandı",

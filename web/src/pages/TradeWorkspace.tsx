@@ -674,11 +674,27 @@ export function TradeWorkspace() {
         }
         if (chartHandoff.kind === "replay_journal") {
           const entry = chartHandoff.entry;
+          const rawSym = chartHandoff.symbol || entry?.symbol || "BTC";
+          const isSolMint =
+            /^[1-9A-HJ-NP-Za-km-z]{32,48}$/.test(rawSym.trim()) &&
+            /[a-z]/.test(rawSym.trim());
+          const rawVenue = (chartHandoff.venue || entry?.venue || "")
+            .trim()
+            .toLowerCase();
+          const normVenue =
+            rawVenue &&
+            rawVenue !== "paper" &&
+            rawVenue !== "csv" &&
+            rawVenue !== "manual"
+              ? rawVenue
+              : isSolMint
+                ? "solana"
+                : "hyperliquid";
           if (entry) {
             setJournalReplayOverlay({
               id: entry.id,
-              venue: chartHandoff.venue || entry.venue || "hyperliquid",
-              symbol: chartHandoff.symbol || entry.symbol,
+              venue: normVenue,
+              symbol: rawSym,
               side: entry.side,
               entryPrice: entry.entryPrice,
               exitPrice: entry.exitPrice,
@@ -696,11 +712,18 @@ export function TradeWorkspace() {
               tile.id === prev.activeTileId
                 ? {
                     ...tile,
-                    venue: chartHandoff.venue || tile.venue,
-                    symbol: chartHandoff.symbol || tile.symbol,
+                    venue: normVenue,
+                    symbol: rawSym,
+                    label:
+                      tile.venue === normVenue && tile.symbol === rawSym
+                        ? tile.label
+                        : undefined,
+                    pool:
+                      tile.venue === normVenue && tile.symbol === rawSym
+                        ? tile.pool
+                        : undefined,
                     coinId:
-                      tile.venue === (chartHandoff.venue || tile.venue) &&
-                      tile.symbol === (chartHandoff.symbol || tile.symbol)
+                      tile.venue === normVenue && tile.symbol === rawSym
                         ? tile.coinId
                         : undefined,
                   }
