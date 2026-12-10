@@ -35,6 +35,12 @@ import {
   venueDisplayName,
   type IntelEvent,
 } from "./news";
+import {
+  cancelPolymarketOrder,
+  derivePolymarketL2Creds,
+  fetchPolymarketL2Status,
+  syncPolymarketOrders,
+} from "./predictions";
 
 const sampleEvents: IntelEvent[] = [
   {
@@ -255,6 +261,51 @@ describe("news helpers and API wrappers", () => {
       ["intel/x-list/audit", "POST"],
       ["lab/news-event-study", "POST"],
       ["intel/outcomes?limit=25", "GET"],
+    ]);
+  });
+
+  it("calls PR 6B.2 Polymarket L2 status, derive, cancel, and sync APIs with step-up headers", async () => {
+    const request = vi.fn(
+      async (
+        _path: string,
+        _method?: string,
+        _body?: unknown,
+        _signal?: AbortSignal,
+        _headers?: Record<string, string>,
+      ) => ({}) as never,
+    );
+    const core = { request } as unknown as Parameters<
+      typeof fetchPolymarketL2Status
+    >[0];
+    await fetchPolymarketL2Status(core, "evm-1", "polygon");
+    await derivePolymarketL2Creds(core, "evm-1", "polygon", "su_tok_1");
+    await cancelPolymarketOrder(core, "pm_ord_1", "su_tok_2");
+    await syncPolymarketOrders(core, "evm-1", "polygon");
+
+    expect(request.mock.calls).toEqual([
+      [
+        "predictions/polymarket/l2-status?walletId=evm-1&network=polygon",
+        "GET",
+      ],
+      [
+        "predictions/polymarket/l2-derive",
+        "POST",
+        { walletId: "evm-1", network: "polygon" },
+        undefined,
+        { "X-Fased-Step-Up": "su_tok_1" },
+      ],
+      [
+        "predictions/polymarket/orders/cancel",
+        "POST",
+        { orderId: "pm_ord_1" },
+        undefined,
+        { "X-Fased-Step-Up": "su_tok_2" },
+      ],
+      [
+        "predictions/polymarket/orders/sync",
+        "POST",
+        { walletId: "evm-1", network: "polygon" },
+      ],
     ]);
   });
 });

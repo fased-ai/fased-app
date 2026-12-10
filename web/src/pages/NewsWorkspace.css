@@ -1314,12 +1314,47 @@
   gap: 8px;
 }
 
+.nws-poly-l2-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  font-size: 11px;
+}
+
+.nws-poly-l2-hint,
+.nws-poly-l2-mask {
+  color: var(--wt-text-2);
+}
+
 .nws-poly-orders {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--wt-border);
+}
+
+.nws-poly-orders-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nws-poly-sync-btn,
+.nws-poly-order-cancel {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.nws-poly-order-status {
+  font-size: 10px;
+  color: var(--wt-text-2);
 }
 
 .nws-poly-orders-title {

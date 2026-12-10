@@ -224,3 +224,102 @@ func TestPushEngineLifecycleReconnectAndRace(t *testing.T) {
 		t.Fatalf("expected at least 1 dial attempt, got %d", dialCount.Load())
 	}
 }
+
+func TestPolymarketCLOBWSFrameParsingAndLiveOddsShiftWakeup(t *testing.T) {
+	t.Parallel()
+	// 1. Verify all 3 official Polymarket CLOB WS frame shapes + heartbeat ignore.
+	if up, err := ParsePolymarketCLOBWSFrame([]byte(`PONG`)); err != nil || len(up) != 0 {
+		t.Fatalf("expected heartbeat PONG ignored, got up=%+v err=%v", up, err)
+	}
+	up1, err := ParsePolymarketCLOBWSFrame([]byte(`{"event_type":"last_trade_price","asset_id":"tok_yes_1","price":"0.63"}`))
+	if err != nil || len(up1) != 1 || up1[0].AssetID != "tok_yes_1" || up1[0].Price != 0.63 {
+		t.Fatalf("last_trade_price parse failed: %+v err=%v", up1, err)
+	}
+	up2, err := ParsePolymarketCLOBWSFrame([]byte(`{"event_type":"price_change","price_changes":[{"asset_id":"tok_yes_1","best_bid":"0.64","best_ask":"0.66","price":"0.65"}]}`))
+	if err != nil || len(up2) != 1 || up2[0].Price != 0.65 {
+		t.Fatalf("price_change parse failed: %+v err=%v", up2, err)
+	}
+	up3, err := ParsePolymarketCLOBWSFrame([]byte(`[{"event_type":"book","asset_id":"tok_yes_1","bids":[{"price":"0.70"}],"asks":[{"price":"0.74"}]}]`))
+	if err != nil || len(up3) != 1 || up3[0].Price != 0.72 {
+		t.Fatalf("book midpoint parse failed: %+v err=%v", up3, err)
+	}
+
+	// 2. End-to-end PushEngine with KindPolymarketWS updates SQLite odds & publishes fast-lane odds_shift on bus!
+	fixedNow := time.Date(2026, 12, 10, 19, 0, 0, 0, time.UTC)
+	svc, err := NewService(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: false,
+		Now:         func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	// Seed a Polymarket market with clobTokenIds via ParsePolymarketJSON.
+	rawGamma := []byte(`[{"id":"m-ws-1","slug":"fed-live","question":"Will Fed cut 25bps?","outcomePrices":"[\"0.40\",\"0.60\"]","clobTokenIds":"[\"tok_yes_1\",\"tok_no_1\"]","volume24hr":1500000}]`)
+	if _, nPred, err := svc.ingestPayloadAt(context.Background(), SourceConfig{ID: "polymarket-top", Kind: KindPolymarket}, rawGamma, fixedNow.Unix(), fixedNow.UnixMilli()); err != nil || nPred != 1 {
+		t.Fatalf("seed gamma market failed: nPred=%d err=%v", nPred, err)
+	}
+	toks := svc.ActivePolymarketTokenIDs(context.Background(), 10)
+	if len(toks) != 1 || toks[0] != "tok_yes_1" {
+		t.Fatalf("expected ActivePolymarketTokenIDs=[tok_yes_1], got %+v", toks)
+	}
+
+	shiftCh, unsub := svc.Subscribe(StreamFilter{Lane: LaneFast})
+	defer unsub()
+
+	var dialN atomic.Int32
+	dialer := func(ctx context.Context, src SourceConfig) (PushFrameReader, error) {
+		if dialN.Add(1) == 1 {
+			return &mockPushReader{frames: [][]byte{
+				[]byte(`{"event_type":"last_trade_price","asset_id":"tok_yes_1","price":"0.56"}`),
+			}}, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	eng := svc.NewPushEngine(dialer, nil)
+	wsSrc := SourceConfig{
+		ID:       "polymarket-clob-ws",
+		Name:     "Polymarket Live Odds WS",
+		Kind:     KindPolymarketWS,
+		Endpoint: "wss://ws-subscriptions-clob.polymarket.com/ws/market",
+		Category: CategoryPrediction,
+		Lane:     LaneFast,
+		Enabled:  true,
+		BuiltIn:  true,
+	}
+	if err := eng.Start(context.Background(), []SourceConfig{wsSrc}); err != nil {
+		t.Fatalf("PushEngine.Start: %v", err)
+	}
+	defer eng.Stop()
+
+	deadline := time.After(3 * time.Second)
+	var sawShift bool
+	for !sawShift {
+		select {
+		case msg := <-shiftCh:
+			if msg.Type == "odds_shift" {
+				if msg.Prediction == nil || msg.Prediction.YesProb != 0.56 {
+					t.Fatalf("expected odds_shift with YesProb=0.56, got %+v", msg)
+				}
+				sawShift = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for Polymarket WS odds_shift event")
+		}
+	}
+
+	eng.Stop()
+
+	stories, err := svc.ListStories(context.Background(), StoryFilter{Lane: LaneFast, Category: CategoryPrediction})
+	if err != nil || len(stories) == 0 {
+		t.Fatalf("expected fast-lane prediction odds-shift story persisted, got %+v err=%v", stories, err)
+	}
+	preds, err := svc.ListPredictions(context.Background(), PredictionFilter{Venue: VenuePolymarket, Limit: 5})
+	if err != nil || len(preds.Markets) != 1 || preds.Markets[0].YesProb != 0.56 {
+		t.Fatalf("expected SQLite prediction updated to 0.56, got %+v err=%v", preds, err)
+	}
+}

@@ -348,23 +348,25 @@ type StoryFilter struct {
 
 // PredictionMarket represents a normalized public prediction contract from Polymarket or Kalshi.
 type PredictionMarket struct {
-	ID        string   `json:"id"`
-	Venue     string   `json:"venue"`
-	Slug      string   `json:"slug"`
-	Question  string   `json:"question"`
-	Category  string   `json:"category"`
-	YesProb   float64  `json:"yesProb"`
-	NoProb    float64  `json:"noProb"`
-	Volume24h float64  `json:"volume24h"`
-	Liquidity float64  `json:"liquidity"`
-	Change24h float64  `json:"change24h"`
-	URL       string   `json:"url"`
-	EndDate   string   `json:"endDate,omitempty"`
-	Tickers   []string `json:"tickers,omitempty"`
-	Region    string   `json:"region"`
-	Lat       float64  `json:"lat"`
-	Lon       float64  `json:"lon"`
-	UpdatedAt int64    `json:"updatedAt"`
+	ID         string   `json:"id"`
+	Venue      string   `json:"venue"`
+	Slug       string   `json:"slug"`
+	Question   string   `json:"question"`
+	Category   string   `json:"category"`
+	YesProb    float64  `json:"yesProb"`
+	NoProb     float64  `json:"noProb"`
+	Volume24h  float64  `json:"volume24h"`
+	Liquidity  float64  `json:"liquidity"`
+	Change24h  float64  `json:"change24h"`
+	URL        string   `json:"url"`
+	EndDate    string   `json:"endDate,omitempty"`
+	Tickers    []string `json:"tickers,omitempty"`
+	Region     string   `json:"region"`
+	Lat        float64  `json:"lat"`
+	Lon        float64  `json:"lon"`
+	YesTokenID string   `json:"yesTokenId,omitempty"`
+	NoTokenID  string   `json:"noTokenId,omitempty"`
+	UpdatedAt  int64    `json:"updatedAt"`
 }
 
 // CorrelatedCluster groups multi-source or high-urgency regional/ticker events.

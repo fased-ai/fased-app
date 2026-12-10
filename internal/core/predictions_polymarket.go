@@ -225,6 +225,13 @@ func (s *Store) ExecutePolymarketOrder(ctx context.Context, req predictions.Orde
 		if bErr != nil {
 			return predictions.OrderRecord{}, bErr
 		}
+		l2Creds, l2Err := s.loadPolymarketL2Creds(ew.ID, intent.ChainID)
+		if l2Err != nil {
+			return predictions.OrderRecord{}, l2Err
+		}
+		if !s.providerFixture && l2Creds == nil {
+			return predictions.OrderRecord{}, predictions.ErrL2CredentialsRequired
+		}
 		// Sign strictly locally inside fased-signer (enforces Live Mainnet Trading toggle, vault lock, freeze/role policy).
 		signed, sErr := cs.SignEVMTypedData(ctx, ew.ID, custody.EVMSignTypedDataRequest{
 			Domain:        domain,
@@ -247,7 +254,7 @@ func (s *Store) ExecutePolymarketOrder(ctx context.Context, req predictions.Orde
 				builderHeaders = hdrs
 			}
 		}
-		venueOrderID, subErr := rt.client.SubmitSignedOrder(ctx, intent, sigHex, builderSched.BuilderCode, builderHeaders)
+		venueOrderID, subErr := rt.client.SubmitSignedOrder(ctx, intent, sigHex, builderSched.BuilderCode, builderHeaders, l2Creds)
 		if subErr != nil {
 			return predictions.OrderRecord{}, subErr
 		}
@@ -385,6 +392,13 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 				})
 				return
 			}
+			if errors.Is(err, predictions.ErrL2CredentialsRequired) {
+				writeJSON(w, 422, map[string]any{
+					"error": err.Error(),
+					"code":  "l2_creds_required",
+				})
+				return
+			}
 			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
 				writeCustodyError(w, err)
 				return
@@ -393,6 +407,111 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			return
 		}
 		writeJSON(w, 200, map[string]any{"order": rec})
+
+	case "polymarket/l2-status":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		q := r.URL.Query()
+		status, err := h.store.GetPolymarketL2Status(q.Get("walletId"), q.Get("network"))
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"status": status})
+
+	case "polymarket/l2-derive":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var req struct {
+			WalletID string `json:"walletId"`
+			Network  string `json:"network"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+			writeError(w, 400, "invalid JSON payload")
+			return
+		}
+		authCtx, ok := h.requireStepUpCtx(w, r, token, "polymarket-order", nonEmpty(strings.TrimSpace(req.WalletID), "*"))
+		if !ok {
+			return
+		}
+		status, err := h.store.DerivePolymarketL2Credentials(authCtx, req.WalletID, req.Network)
+		if err != nil {
+			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
+				writeCustodyError(w, err)
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"status": status})
+
+	case "polymarket/orders/cancel":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var req struct {
+			OrderID string `json:"orderId"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+			writeError(w, 400, "invalid JSON payload")
+			return
+		}
+		execCtx := ctx
+		if existing, found, gErr := rt.store.GetOrder(ctx, req.OrderID); gErr == nil && found && strings.EqualFold(existing.ExecutionMode, "live") {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "polymarket-order", nonEmpty(strings.TrimSpace(existing.WalletID), "*"))
+			if !ok {
+				return
+			}
+			execCtx = authCtx
+		}
+		rec, err := h.store.CancelPolymarketOrder(execCtx, req.OrderID)
+		if err != nil {
+			if errors.Is(err, predictions.ErrL2CredentialsRequired) {
+				writeJSON(w, 422, map[string]any{
+					"error": err.Error(),
+					"code":  "l2_creds_required",
+				})
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"order": rec})
+
+	case "polymarket/orders/sync":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var req struct {
+			WalletID string `json:"walletId"`
+			Network  string `json:"network"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+			writeError(w, 400, "invalid JSON payload")
+			return
+		}
+		res, err := h.store.SyncPolymarketOpenOrders(ctx, req.WalletID, req.Network)
+		if err != nil {
+			if errors.Is(err, predictions.ErrL2CredentialsRequired) {
+				writeJSON(w, 422, map[string]any{
+					"error": err.Error(),
+					"code":  "l2_creds_required",
+				})
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"sync":   res,
+			"orders": res.Orders,
+		})
 
 	default:
 		writeError(w, 404, "unknown predictions route")

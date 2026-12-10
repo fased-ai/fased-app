@@ -10625,4 +10625,41 @@ export const pageCopy = {
   ],
   "Move up": ["Поднять", "Subir", "上移", "위로 이동"],
   "Move down": ["Опустить", "Bajar", "下移", "아래로 이동"],
+  "CLOB Key Ready": [
+    "Ключ CLOB готов",
+    "Clave CLOB lista",
+    "CLOB 密钥就绪",
+    "CLOB 키 준비됨",
+  ],
+  "Derive CLOB Key": [
+    "Получить ключ CLOB",
+    "Derivar clave CLOB",
+    "派生 CLOB 密钥",
+    "CLOB 키 생성",
+  ],
+  "Deriving…": ["Получение…", "Derivando…", "正在派生…", "생성 중…"],
+  "CLOB L2 API key required": [
+    "Требуется API-ключ CLOB L2",
+    "Se requiere clave API CLOB L2",
+    "需要 CLOB L2 API 密钥",
+    "CLOB L2 API 키 필요",
+  ],
+  "Sync open orders": [
+    "Синхронизировать открытые ордера",
+    "Sincronizar órdenes abiertas",
+    "同步挂单",
+    "미체결 주문 동기화",
+  ],
+  "Open orders synced": [
+    "Открытые ордера синхронизированы",
+    "Órdenes abiertas sincronizadas",
+    "已同步挂单",
+    "미체결 주문 동기화됨",
+  ],
+  "Order cancelled": [
+    "Ордер отменён",
+    "Orden cancelada",
+    "订单已取消",
+    "주문이 취소되었습니다",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

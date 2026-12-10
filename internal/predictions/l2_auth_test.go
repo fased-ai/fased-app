@@ -1,0 +1,180 @@
+package predictions
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
+)
+
+func fixtureIntent() venuecrypto.PolymarketOrderIntent {
+	return venuecrypto.PolymarketOrderIntent{
+		Network:       "polygon",
+		ChainID:       PolygonMainnetChainID,
+		Salt:          "123456",
+		Maker:         "0x2222222222222222222222222222222222222222",
+		Signer:        "0x2222222222222222222222222222222222222222",
+		Taker:         ZeroAddress,
+		TokenID:       "21742633143463906290569050155826241533067272736897614950488156847949938836455",
+		MakerAmount:   "50000000",
+		TakerAmount:   "100000000",
+		Expiration:    1796900900,
+		Nonce:         0,
+		FeeRateBps:    0,
+		Side:          0,
+		SignatureType: 0,
+	}
+}
+
+func TestBuildClobAuthTypedDataAndL2HMACHeaders(t *testing.T) {
+	addr := "0x1111111111111111111111111111111111111111"
+	dom, structHash, err := BuildClobAuthTypedData(addr, 1796900000, 0, PolygonMainnetChainID)
+	if err != nil {
+		t.Fatalf("BuildClobAuthTypedData: %v", err)
+	}
+	if dom.Name != "ClobAuthDomain" || dom.Version != "1" || dom.ChainID.Uint64() != 137 || dom.VerifyingContract != "" {
+		t.Fatalf("unexpected ClobAuth domain: %+v", dom)
+	}
+	if structHash == ([32]byte{}) {
+		t.Fatal("expected non-zero ClobAuth structHash")
+	}
+
+	creds := L2Credentials{
+		APIKey:     "k-123",
+		Secret:     base64.URLEncoding.EncodeToString([]byte("super-secret-polymarket-key-32by")),
+		Passphrase: "p-456",
+		Address:    addr,
+		ChainID:    137,
+	}
+	hdrs, err := BuildL2AuthHeaders(creds, 1796900000, "POST", "/order", []byte(`{"orderType":"GTC"}`))
+	if err != nil {
+		t.Fatalf("BuildL2AuthHeaders: %v", err)
+	}
+	if hdrs["POLY_API_KEY"] != "k-123" || hdrs["POLY_PASSPHRASE"] != "p-456" || hdrs["POLY_ADDRESS"] != addr || hdrs["POLY_SIGNATURE"] == "" {
+		t.Fatalf("unexpected L2 headers: %+v", hdrs)
+	}
+	// Deterministic check
+	hdrs2, _ := BuildL2AuthHeaders(creds, 1796900000, "POST", "/order", []byte(`{"orderType":"GTC"}`))
+	if hdrs["POLY_SIGNATURE"] != hdrs2["POLY_SIGNATURE"] {
+		t.Fatal("expected deterministic L2 HMAC signature")
+	}
+}
+
+func TestDeriveCancelAndSyncL2LiveHTTP(t *testing.T) {
+	var sawDerive, sawCreate, sawCancel, sawOpen, sawSubmitL2 bool
+	secretB64 := base64.URLEncoding.EncodeToString([]byte("test-secret-bytes-for-poly-hmac!"))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/auth/derive-api-key":
+			sawDerive = true
+			if r.Header.Get("POLY_SIGNATURE") == "" {
+				w.WriteHeader(401)
+				return
+			}
+			// Simulate first-time user -> 400 so client falls back to POST /auth/api-key.
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":"key not derived yet"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/auth/api-key":
+			sawCreate = true
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"apiKey":     "live-key-1",
+				"secret":     secretB64,
+				"passphrase": "live-pass-1",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/order":
+			raw, _ := io.ReadAll(r.Body)
+			if r.Header.Get("POLY_API_KEY") == "live-key-1" && r.Header.Get("POLY_SIGNATURE") != "" && strings.Contains(string(raw), `"owner":"live-key-1"`) {
+				sawSubmitL2 = true
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"orderID": "clob_ord_99"})
+		case r.Method == http.MethodDelete && r.URL.Path == "/order":
+			raw, _ := io.ReadAll(r.Body)
+			if r.Header.Get("POLY_API_KEY") == "live-key-1" && strings.Contains(string(raw), "clob_ord_99") {
+				sawCancel = true
+			}
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"canceled":["clob_ord_99"]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/data/orders":
+			if r.Header.Get("POLY_API_KEY") == "live-key-1" {
+				sawOpen = true
+			}
+			_ = json.NewEncoder(w).Encode([]LiveOpenOrder{{ID: "clob_ord_99", Status: "LIVE"}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer ts.Close()
+
+	cli := NewPolymarketClient(ClientConfig{
+		FixtureMode: false,
+		CLOBBase:    ts.URL,
+		HTTPClient:  ts.Client(),
+		Now:         func() time.Time { return time.Unix(1796900000, 0).UTC() },
+	})
+
+	addr := "0x2222222222222222222222222222222222222222"
+	creds, err := cli.DeriveOrCreateL2Credentials(t.Context(), addr, "0xdeadbeef", 1796900000, 0, 137)
+	if err != nil {
+		t.Fatalf("DeriveOrCreateL2Credentials: %v", err)
+	}
+	if !sawDerive || !sawCreate || creds.APIKey != "live-key-1" {
+		t.Fatalf("expected derive->create fallback, got derive=%v create=%v creds=%+v", sawDerive, sawCreate, creds)
+	}
+
+	// Missing L2 creds must fail closed on live SubmitSignedOrder.
+	if _, err := cli.SubmitSignedOrder(t.Context(), fixtureIntent(), "0xsig", "", nil, nil); err == nil {
+		t.Fatal("expected fail-closed error when L2 creds missing on live submit")
+	}
+
+	ordID, err := cli.SubmitSignedOrder(t.Context(), fixtureIntent(), "0xsig", "", nil, &creds)
+	if err != nil || ordID != "clob_ord_99" || !sawSubmitL2 {
+		t.Fatalf("SubmitSignedOrder with L2 failed: ordID=%q sawSubmitL2=%v err=%v", ordID, sawSubmitL2, err)
+	}
+
+	openOrds, err := cli.FetchOpenOrders(t.Context(), creds)
+	if err != nil || !sawOpen || len(openOrds) != 1 {
+		t.Fatalf("FetchOpenOrders failed: sawOpen=%v open=%+v err=%v", sawOpen, openOrds, err)
+	}
+
+	if err := cli.CancelOrder(t.Context(), creds, "clob_ord_99"); err != nil || !sawCancel {
+		t.Fatalf("CancelOrder failed: sawCancel=%v err=%v", sawCancel, err)
+	}
+
+	st, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	saved, err := st.SaveOrder(t.Context(), OrderRecord{
+		MarketID:      "m1",
+		Outcome:       "YES",
+		Side:          "buy",
+		ExecutionMode: "live",
+		Network:       "polygon",
+		Status:        "submitted_live",
+		VenueOrderID:  "clob_ord_99",
+		LimitPrice:    0.5,
+		NotionalUSD:   50,
+	})
+	if err != nil {
+		t.Fatalf("SaveOrder: %v", err)
+	}
+	got, ok, err := st.GetOrder(t.Context(), saved.ID)
+	if err != nil || !ok || got.VenueOrderID != "clob_ord_99" {
+		t.Fatalf("GetOrder: ok=%v got=%+v err=%v", ok, got, err)
+	}
+	upd, err := st.UpdateOrderStatus(t.Context(), saved.ID, "cancelled")
+	if err != nil || upd.Status != "cancelled" {
+		t.Fatalf("UpdateOrderStatus: upd=%+v err=%v", upd, err)
+	}
+	got2, ok2, err := st.GetOrder(t.Context(), saved.ID)
+	if err != nil || !ok2 || got2.Status != "cancelled" {
+		t.Fatalf("GetOrder after update: ok=%v got=%+v err=%v", ok2, got2, err)
+	}
+}

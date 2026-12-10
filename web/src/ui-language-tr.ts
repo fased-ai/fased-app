@@ -3075,4 +3075,11 @@ export const trCopy: Record<string, string> = {
   "Open in Studio": "Stüdyoda Aç",
   "Move up": "Yukarı taşı",
   "Move down": "Aşağı taşı",
+  "CLOB Key Ready": "CLOB Anahtarı Hazır",
+  "Derive CLOB Key": "CLOB Anahtarı Türet",
+  "Deriving…": "Türetiliyor…",
+  "CLOB L2 API key required": "CLOB L2 API anahtarı gerekli",
+  "Sync open orders": "Açık emirleri eşitle",
+  "Open orders synced": "Açık emirler eşitlendi",
+  "Order cancelled": "Emir iptal edildi",
 };

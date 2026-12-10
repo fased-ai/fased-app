@@ -81,6 +81,7 @@ type Store struct {
 	worldIntelSvc                 *worldintel.Service
 	worldIntelTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
 	predictionsMu                 sync.Mutex
+	predictionsL2Mu               sync.Mutex
 	predictionsSvc                *predictionsRuntime
 	automationMu                  sync.Mutex
 	automationSvc                 *automation.Service

@@ -1,12 +1,25 @@
 import { useEffect, useState } from "react";
 import { useCore } from "../../core";
-import { ExternalLink, Shield, X, Zap } from "../../icons";
+import {
+  Check,
+  ExternalLink,
+  KeyRound,
+  RefreshCw,
+  Shield,
+  X,
+  Zap,
+} from "../../icons";
 import type { PredictionMarket } from "../../news";
 import {
+  cancelPolymarketOrder,
+  derivePolymarketL2Creds,
   fetchPolymarketBook,
+  fetchPolymarketL2Status,
   fetchPolymarketOrders,
   submitPolymarketOrder,
+  syncPolymarketOrders,
   type PolymarketBookResponse,
+  type PolymarketL2Status,
   type PolymarketOrderRecord,
 } from "../../predictions";
 import { useUI } from "../../ui-preferences";
@@ -44,6 +57,10 @@ export function PolymarketTradeModal({
   const [notionalUsd, setNotionalUsd] = useState("50");
   const [limitPrice, setLimitPrice] = useState("");
   const [walletId, setWalletId] = useState("");
+  const [l2Status, setL2Status] = useState<PolymarketL2Status | null>(null);
+  const [derivingL2, setDerivingL2] = useState(false);
+  const [syncingOrders, setSyncingOrders] = useState(false);
+  const [cancellingId, setCancellingId] = useState("");
 
   useEffect(() => {
     if (!market) return;
@@ -81,6 +98,24 @@ export function PolymarketTradeModal({
     };
   }, [core, market]);
 
+  useEffect(() => {
+    if (!market || execMode !== "live" || !walletId) {
+      setL2Status(null);
+      return;
+    }
+    let cancelled = false;
+    fetchPolymarketL2Status(core, walletId, "polygon")
+      .then((res) => {
+        if (!cancelled) setL2Status(res.status ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setL2Status(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [core, execMode, market, walletId]);
+
   if (!market) return null;
 
   const book = data?.book;
@@ -95,6 +130,88 @@ export function PolymarketTradeModal({
       : side === "buy"
         ? (book?.noBestAsk ?? market.noProb)
         : (book?.noBestBid ?? market.noProb);
+
+  async function handleDeriveL2() {
+    if (!walletId) {
+      setError(t("Select an EVM trading wallet for live execution."));
+      return;
+    }
+    setDerivingL2(true);
+    setError("");
+    setNotice("");
+    try {
+      await stepUp.runWithStepUp(
+        "polymarket-order",
+        walletId,
+        async (token) => {
+          const res = await derivePolymarketL2Creds(
+            core,
+            walletId,
+            "polygon",
+            token,
+          );
+          setL2Status(res.status);
+          setNotice(t("CLOB Key Ready"));
+        },
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDerivingL2(false);
+    }
+  }
+
+  async function handleSyncOrders() {
+    if (!walletId) return;
+    setSyncingOrders(true);
+    setError("");
+    try {
+      const res = await syncPolymarketOrders(core, walletId, "polygon");
+      const targetId = book?.marketId || market?.id;
+      const filtered = targetId
+        ? (res.orders ?? []).filter((o) => o.marketId === targetId)
+        : (res.orders ?? []);
+      setOrders(filtered);
+      setNotice(
+        `${t("Open orders synced")}: ${res.sync.openCount} (${res.sync.updatedCount})`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingOrders(false);
+    }
+  }
+
+  async function handleCancelOrder(ord: PolymarketOrderRecord) {
+    setCancellingId(ord.id);
+    setError("");
+    setNotice("");
+    try {
+      const applyCancel = (updated: PolymarketOrderRecord) => {
+        setOrders((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        setNotice(t("Order cancelled"));
+      };
+      if (ord.executionMode === "live") {
+        await stepUp.runWithStepUp(
+          "polymarket-order",
+          ord.walletId || walletId || "*",
+          async (token) => {
+            const res = await cancelPolymarketOrder(core, ord.id, token);
+            applyCancel(res.order);
+          },
+        );
+      } else {
+        const res = await cancelPolymarketOrder(core, ord.id);
+        applyCancel(res.order);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancellingId("");
+    }
+  }
 
   async function handleSubmit() {
     if (!market) return;
@@ -324,24 +441,62 @@ export function PolymarketTradeModal({
                 />
               </label>
               {execMode === "live" && (
-                <label className="nws-poly-field nws-poly-field-wide">
-                  <span>{t("EVM Signing Wallet")}</span>
-                  <select
-                    value={walletId}
-                    onChange={(e) => setWalletId(e.target.value)}
-                  >
-                    {wallets.length === 0 ? (
-                      <option value="">{t("No EVM trading wallet")}</option>
-                    ) : (
-                      wallets.map((w) => (
-                        <option key={w.id} value={w.id} disabled={w.frozen}>
-                          {w.name} ({w.address.slice(0, 6)}…
-                          {w.address.slice(-4)})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </label>
+                <>
+                  <label className="nws-poly-field nws-poly-field-wide">
+                    <span>{t("EVM Signing Wallet")}</span>
+                    <select
+                      value={walletId}
+                      onChange={(e) => setWalletId(e.target.value)}
+                    >
+                      {wallets.length === 0 ? (
+                        <option value="">{t("No EVM trading wallet")}</option>
+                      ) : (
+                        wallets.map((w) => (
+                          <option key={w.id} value={w.id} disabled={w.frozen}>
+                            {w.name} ({w.address.slice(0, 6)}…
+                            {w.address.slice(-4)})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </label>
+                  {walletId && (
+                    <div className="nws-poly-l2-row nws-poly-field-wide">
+                      {l2Status?.derived ? (
+                        <>
+                          <span className="f-pill is-ok">
+                            <Check size={11} aria-hidden="true" />
+                            <span>{t("CLOB Key Ready")}</span>
+                          </span>
+                          {l2Status.apiKeyMasked && (
+                            <span className="f-mono nws-poly-l2-mask">
+                              {l2Status.apiKeyMasked}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <span className="nws-poly-l2-hint">
+                            {t("CLOB L2 API key required")}
+                          </span>
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            disabled={derivingL2 || submitting}
+                            onClick={() => void handleDeriveL2()}
+                          >
+                            <KeyRound size={12} aria-hidden="true" />
+                            <span>
+                              {derivingL2
+                                ? t("Deriving…")
+                                : t("Derive CLOB Key")}
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -352,7 +507,12 @@ export function PolymarketTradeModal({
               <button
                 type="button"
                 className="f-btn-primary"
-                disabled={submitting || (audit != null && !audit.passed)}
+                disabled={
+                  submitting ||
+                  derivingL2 ||
+                  (audit != null && !audit.passed) ||
+                  (execMode === "live" && (!walletId || !l2Status?.derived))
+                }
                 onClick={() => void handleSubmit()}
               >
                 {submitting
@@ -376,23 +536,58 @@ export function PolymarketTradeModal({
 
             {orders.length > 0 && (
               <div className="nws-poly-orders">
-                <span className="nws-poly-orders-title">
-                  {t("Recent Orders")}
-                </span>
-                {orders.slice(0, 5).map((ord) => (
-                  <div key={ord.id} className="nws-poly-order-row f-mono">
-                    <span
-                      className={`f-pill ${ord.executionMode === "live" ? "is-warn" : "is-ok"}`}
+                <div className="nws-poly-orders-head">
+                  <span className="nws-poly-orders-title">
+                    {t("Recent Orders")}
+                  </span>
+                  {execMode === "live" && walletId && l2Status?.derived && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft nws-poly-sync-btn"
+                      title={t("Sync open orders")}
+                      disabled={syncingOrders}
+                      onClick={() => void handleSyncOrders()}
                     >
-                      {ord.executionMode}
-                    </span>
-                    <span>
-                      {ord.side.toUpperCase()} {ord.outcome} $
-                      {ord.notionalUsd.toFixed(2)} @ {ord.limitPrice.toFixed(2)}
-                    </span>
-                    <span>{ord.shares.toFixed(1)} sh</span>
-                  </div>
-                ))}
+                      <RefreshCw size={11} aria-hidden="true" />
+                      <span>{t("Sync")}</span>
+                    </button>
+                  )}
+                </div>
+                {orders.slice(0, 5).map((ord) => {
+                  const cancellable =
+                    ord.status !== "cancelled" &&
+                    ord.status !== "closed_live" &&
+                    ord.status !== "filled_live";
+                  return (
+                    <div key={ord.id} className="nws-poly-order-row f-mono">
+                      <span
+                        className={`f-pill ${ord.executionMode === "live" ? "is-warn" : "is-ok"}`}
+                      >
+                        {ord.executionMode}
+                      </span>
+                      <span>
+                        {ord.side.toUpperCase()} {ord.outcome} $
+                        {ord.notionalUsd.toFixed(2)} @{" "}
+                        {ord.limitPrice.toFixed(2)}
+                      </span>
+                      <span>{ord.shares.toFixed(1)} sh</span>
+                      {cancellable ? (
+                        <button
+                          type="button"
+                          className="wt-btn-soft nws-poly-order-cancel"
+                          disabled={cancellingId === ord.id}
+                          onClick={() => void handleCancelOrder(ord)}
+                        >
+                          {t("Cancel")}
+                        </button>
+                      ) : (
+                        <span className="f-pill nws-poly-order-status">
+                          {ord.status}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -247,6 +248,129 @@ func ParseBlueskyJetstreamFrame(raw []byte, src SourceConfig, wantedDIDs map[str
 	}}, nil
 }
 
+var errNoPolymarketTokens = errors.New("no polymarket CLOB token IDs cached yet")
+
+// PolymarketWSPriceUpdate holds a decoded real-time price tick from Polymarket's CLOB market WS channel.
+type PolymarketWSPriceUpdate struct {
+	AssetID string
+	Price   float64
+}
+
+// ParsePolymarketCLOBWSFrame decodes official Polymarket CLOB WS market channel frames
+// (last_trade_price, price_change, book; single object or JSON array).
+func ParsePolymarketCLOBWSFrame(raw []byte) ([]PolymarketWSPriceUpdate, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "PONG" || trimmed == "PING" {
+		return nil, nil
+	}
+	var rawMessages []json.RawMessage
+	if strings.HasPrefix(trimmed, "[") {
+		if err := json.Unmarshal([]byte(trimmed), &rawMessages); err != nil {
+			return nil, err
+		}
+	} else if strings.HasPrefix(trimmed, "{") {
+		rawMessages = []json.RawMessage{[]byte(trimmed)}
+	} else {
+		return nil, nil
+	}
+
+	type clobLevel struct {
+		Price string `json:"price"`
+	}
+	type clobPriceChange struct {
+		AssetID string `json:"asset_id"`
+		Price   string `json:"price"`
+		BestBid string `json:"best_bid"`
+		BestAsk string `json:"best_ask"`
+	}
+	type clobFrame struct {
+		EventType    string            `json:"event_type"`
+		AssetID      string            `json:"asset_id"`
+		Price        string            `json:"price"`
+		BestBid      string            `json:"best_bid"`
+		BestAsk      string            `json:"best_ask"`
+		PriceChanges []clobPriceChange `json:"price_changes"`
+		Bids         []clobLevel       `json:"bids"`
+		Asks         []clobLevel       `json:"asks"`
+	}
+
+	parsePx := func(s string) float64 {
+		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v >= 1 {
+			return 0
+		}
+		return v
+	}
+
+	out := make([]PolymarketWSPriceUpdate, 0, len(rawMessages))
+	for _, rm := range rawMessages {
+		var f clobFrame
+		if err := json.Unmarshal(rm, &f); err != nil {
+			continue
+		}
+		if len(f.PriceChanges) > 0 {
+			for _, pc := range f.PriceChanges {
+				aid := strings.TrimSpace(pc.AssetID)
+				if aid == "" {
+					continue
+				}
+				bid, ask := parsePx(pc.BestBid), parsePx(pc.BestAsk)
+				px := 0.0
+				if bid > 0 && ask > 0 {
+					px = (bid + ask) / 2
+				} else {
+					px = parsePx(pc.Price)
+				}
+				if px > 0 {
+					out = append(out, PolymarketWSPriceUpdate{AssetID: aid, Price: px})
+				}
+			}
+			continue
+		}
+		aid := strings.TrimSpace(f.AssetID)
+		if aid == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(f.EventType)) {
+		case "last_trade_price", "price_change", "":
+			bid, ask := parsePx(f.BestBid), parsePx(f.BestAsk)
+			px := 0.0
+			if bid > 0 && ask > 0 {
+				px = (bid + ask) / 2
+			} else {
+				px = parsePx(f.Price)
+			}
+			if px > 0 {
+				out = append(out, PolymarketWSPriceUpdate{AssetID: aid, Price: px})
+			}
+		case "book":
+			var bestBid, bestAsk float64
+			for _, b := range f.Bids {
+				if v := parsePx(b.Price); v > bestBid {
+					bestBid = v
+				}
+			}
+			for _, a := range f.Asks {
+				if v := parsePx(a.Price); v > 0 && (bestAsk == 0 || v < bestAsk) {
+					bestAsk = v
+				}
+			}
+			px := 0.0
+			if bestBid > 0 && bestAsk > 0 {
+				px = (bestBid + bestAsk) / 2
+			} else if bestBid > 0 {
+				px = bestBid
+			} else if bestAsk > 0 {
+				px = bestAsk
+			}
+			if px > 0 {
+				out = append(out, PolymarketWSPriceUpdate{AssetID: aid, Price: px})
+			}
+		}
+	}
+	return out, nil
+}
+
 type oddsObservation struct {
 	prob float64
 	tsMs int64
@@ -440,6 +564,15 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 				return nil, fmt.Errorf("%w: alpaca", ErrBYOKNotConfigured)
 			}
 		}
+		var polyTokenIDs []string
+		if src.Kind == KindPolymarketWS {
+			if svc != nil {
+				polyTokenIDs = svc.ActivePolymarketTokenIDs(ctx, 40)
+			}
+			if len(polyTokenIDs) == 0 {
+				return nil, errNoPolymarketTokens
+			}
+		}
 		httpCli := svc.publicClient
 		if httpCli == nil {
 			httpCli = newHTTPClient(svc.httpTransport, src.Kind, false)
@@ -468,6 +601,15 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 			})
 			if wErr := conn.Write(ctx, websocket.MessageText, subMsg); wErr != nil {
 				_ = conn.Close(websocket.StatusInternalError, "subscribe write failed")
+				return nil, wErr
+			}
+		} else if src.Kind == KindPolymarketWS {
+			subMsg, _ := json.Marshal(map[string]any{
+				"assets_ids": polyTokenIDs,
+				"type":       "market",
+			})
+			if wErr := conn.Write(ctx, websocket.MessageText, subMsg); wErr != nil {
+				_ = conn.Close(websocket.StatusInternalError, "polymarket subscribe write failed")
 				return nil, wErr
 			}
 		}
@@ -580,11 +722,13 @@ func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
 			wait := backoff
 			if errors.Is(err, ErrBYOKNotConfigured) {
 				wait = 5 * time.Minute
+			} else if errors.Is(err, errNoPolymarketTokens) {
+				wait = 15 * time.Second
 			}
 			if !sleepWithContext(ctx, wait) {
 				return
 			}
-			if !errors.Is(err, ErrBYOKNotConfigured) {
+			if !errors.Is(err, ErrBYOKNotConfigured) && !errors.Is(err, errNoPolymarketTokens) {
 				backoff *= 2
 				if backoff > 30*time.Second {
 					backoff = 30 * time.Second
@@ -601,6 +745,12 @@ func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
 				break
 			}
 			nowMs := e.svc.now().UTC().UnixMilli()
+			if src.Kind == KindPolymarketWS {
+				if updates, pErr := ParsePolymarketCLOBWSFrame(frame); pErr == nil && len(updates) > 0 {
+					_, _ = e.svc.IngestPolymarketWSUpdates(ctx, updates, nowMs)
+				}
+				continue
+			}
 			var evs []IntelEvent
 			var pErr error
 			switch src.Kind {

@@ -43,8 +43,8 @@ func CuratedSourcePacks() []SourcePack {
 			ID:          "prediction-odds",
 			Name:        "Prediction Markets",
 			Category:    CategoryPrediction,
-			Description: "Polymarket & Kalshi active odds and cross-venue arbitrage detector.",
-			SourceIDs:   []string{"polymarket-top", "kalshi-open"},
+			Description: "Polymarket REST + Live CLOB Odds WS and Kalshi read-only odds & spread detector.",
+			SourceIDs:   []string{"polymarket-top", "polymarket-clob-ws", "kalshi-open"},
 		},
 	}
 }

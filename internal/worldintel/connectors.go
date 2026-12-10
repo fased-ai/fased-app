@@ -440,6 +440,21 @@ func DefaultSources() []SourceConfig {
 			Enabled:         false,
 			BuiltIn:         true,
 		},
+		{
+			ID:             "polymarket-clob-ws",
+			Name:           "Polymarket Live Odds WS",
+			Kind:           KindPolymarketWS,
+			Endpoint:       "wss://ws-subscriptions-clob.polymarket.com/ws/market",
+			Category:       CategoryPrediction,
+			Region:         RegionGlobal,
+			Lane:           LaneFast,
+			PackID:         "prediction-odds",
+			Tier:           TierWire,
+			SourceType:     "market",
+			PropagandaRisk: RiskLow,
+			Enabled:        false,
+			BuiltIn:        true,
+		},
 	}
 }
 
@@ -615,6 +630,7 @@ func ParsePolymarketJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 		Question      string          `json:"question"`
 		Category      string          `json:"category"`
 		OutcomePrices json.RawMessage `json:"outcomePrices"`
+		ClobTokenIDs  json.RawMessage `json:"clobTokenIds"`
 		Volume24hr    any             `json:"volume24hr"`
 		Liquidity     any             `json:"liquidity"`
 		OneDayChange  any             `json:"oneDayPriceChange"`
@@ -642,6 +658,7 @@ func ParsePolymarketJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 		}
 		yesProb := parsePolymarketYesProb(it.OutcomePrices)
 		noProb := clamp01(1 - yesProb)
+		yesTok, noTok := parsePolymarketTokenIDs(it.ClobTokenIDs)
 		slug := trimText(it.Slug, 120)
 		id := trimText(it.ID, 64)
 		if id == "" {
@@ -660,26 +677,49 @@ func ParsePolymarketJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 			chg = 0
 		}
 		out = append(out, PredictionMarket{
-			ID:        "poly-" + id,
-			Venue:     VenuePolymarket,
-			Slug:      slug,
-			Question:  q,
-			Category:  cat,
-			YesProb:   clamp01(yesProb),
-			NoProb:    noProb,
-			Volume24h: math.Round(vol*100) / 100,
-			Liquidity: math.Round(liq*100) / 100,
-			Change24h: math.Round(chg*1000) / 1000,
-			URL:       url,
-			EndDate:   trimText(it.EndDate, 64),
-			Tickers:   ExtractTickers(q),
-			Region:    reg,
-			Lat:       lat,
-			Lon:       lon,
-			UpdatedAt: now,
+			ID:         "poly-" + id,
+			Venue:      VenuePolymarket,
+			Slug:       slug,
+			Question:   q,
+			Category:   cat,
+			YesProb:    clamp01(yesProb),
+			NoProb:     noProb,
+			Volume24h:  math.Round(vol*100) / 100,
+			Liquidity:  math.Round(liq*100) / 100,
+			Change24h:  math.Round(chg*1000) / 1000,
+			URL:        url,
+			EndDate:    trimText(it.EndDate, 64),
+			Tickers:    ExtractTickers(q),
+			Region:     reg,
+			Lat:        lat,
+			Lon:        lon,
+			YesTokenID: yesTok,
+			NoTokenID:  noTok,
+			UpdatedAt:  now,
 		})
 	}
 	return out, nil
+}
+
+func parsePolymarketTokenIDs(raw json.RawMessage) (string, string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var arr []string
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		var encoded string
+		if err2 := json.Unmarshal(raw, &encoded); err2 == nil && strings.TrimSpace(encoded) != "" {
+			_ = json.Unmarshal([]byte(encoded), &arr)
+		}
+	}
+	var yesTok, noTok string
+	if len(arr) > 0 {
+		yesTok = trimText(arr[0], 128)
+	}
+	if len(arr) > 1 {
+		noTok = trimText(arr[1], 128)
+	}
+	return yesTok, noTok
 }
 
 func parsePolymarketYesProb(raw json.RawMessage) float64 {
