@@ -36,9 +36,11 @@ import {
   type IntelEvent,
 } from "./news";
 import {
+  approvePolymarketContracts,
   cancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketL2Status,
+  fetchPolymarketReadiness,
   syncPolymarketOrders,
 } from "./predictions";
 
@@ -281,6 +283,12 @@ describe("news helpers and API wrappers", () => {
     await derivePolymarketL2Creds(core, "evm-1", "polygon", "su_tok_1");
     await cancelPolymarketOrder(core, "pm_ord_1", "su_tok_2");
     await syncPolymarketOrders(core, "evm-1", "polygon");
+    await fetchPolymarketReadiness(core, "evm-1", "polygon", true, true);
+    await approvePolymarketContracts(
+      core,
+      { walletId: "evm-1", network: "polygon", includeNegRisk: true },
+      "su_tok_3",
+    );
 
     expect(request.mock.calls).toEqual([
       [
@@ -305,6 +313,23 @@ describe("news helpers and API wrappers", () => {
         "predictions/polymarket/orders/sync",
         "POST",
         { walletId: "evm-1", network: "polygon" },
+      ],
+      [
+        "predictions/polymarket/readiness?walletId=evm-1&network=polygon&negRisk=1&force=1",
+        "GET",
+      ],
+      [
+        "predictions/polymarket/approve",
+        "POST",
+        {
+          walletId: "evm-1",
+          network: "polygon",
+          includeNegRisk: true,
+          maxApprovalUsd: undefined,
+          dryRun: undefined,
+        },
+        undefined,
+        { "X-Fased-Step-Up": "su_tok_3" },
       ],
     ]);
   });

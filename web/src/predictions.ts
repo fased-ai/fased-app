@@ -159,6 +159,103 @@ export type PolymarketOrderSyncResult = {
   orders: PolymarketOrderRecord[];
 };
 
+export type PolymarketPolygonReadiness = {
+  walletId: string;
+  address: string;
+  network: string;
+  chainId: number;
+  polBalance: number;
+  polWei: string;
+  usdceBalance: number;
+  usdceRaw: string;
+  nativeUsdcBalance?: number;
+  hasGas: boolean;
+  allowanceCtf: number;
+  allowanceNegRisk: number;
+  allowanceAdapter: number;
+  usdcApproved: boolean;
+  ctfApproved: boolean;
+  ctfExchangeApproved: boolean;
+  negRiskExchangeApproved: boolean;
+  negRiskAdapterApproved: boolean;
+  negRiskReady: boolean;
+  ready: boolean;
+  missingApprovals: number;
+  rpcHost?: string;
+  fixture?: boolean;
+  checkedAt: number;
+};
+
+export type PolymarketApprovalTx = {
+  kind: string;
+  contract: string;
+  spender: string;
+  label: string;
+  txHash?: string;
+  state: string;
+  error?: string;
+};
+
+export type PolymarketApprovalResult = {
+  walletId: string;
+  address: string;
+  network: string;
+  chainId: number;
+  submitted: number;
+  skipped: number;
+  results: PolymarketApprovalTx[];
+};
+
+export type PolymarketApproveRequest = {
+  walletId: string;
+  network?: "polygon" | "amoy";
+  includeNegRisk?: boolean;
+  maxApprovalUsd?: number;
+  dryRun?: boolean;
+};
+
+export async function fetchPolymarketReadiness(
+  core: AgentV2CoreClient,
+  walletId: string,
+  network: "polygon" | "amoy" = "polygon",
+  negRisk = false,
+  force = false,
+): Promise<{ readiness: PolymarketPolygonReadiness }> {
+  const qs = new URLSearchParams({ walletId, network });
+  if (negRisk) qs.set("negRisk", "1");
+  if (force) qs.set("force", "1");
+  return core.request<{ readiness: PolymarketPolygonReadiness }>(
+    `predictions/polymarket/readiness?${qs.toString()}`,
+    "GET",
+  );
+}
+
+export async function approvePolymarketContracts(
+  core: AgentV2CoreClient,
+  req: PolymarketApproveRequest,
+  stepUpToken?: string,
+): Promise<{
+  approval: PolymarketApprovalResult;
+  readiness: PolymarketPolygonReadiness;
+}> {
+  return core.request<{
+    approval: PolymarketApprovalResult;
+    readiness: PolymarketPolygonReadiness;
+  }>(
+    "predictions/polymarket/approve",
+    "POST",
+    {
+      walletId: req.walletId,
+      network: req.network ?? "polygon",
+      includeNegRisk: req.includeNegRisk,
+      maxApprovalUsd: req.maxApprovalUsd,
+      dryRun: req.dryRun,
+    },
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+}
+
 export async function submitPolymarketOrder(
   core: AgentV2CoreClient,
   req: PolymarketOrderRequest,

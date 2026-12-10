@@ -423,7 +423,7 @@ func evmChainName(chainID uint64) string {
 
 func isEVMTestnetChainID(chainID uint64) bool {
 	switch chainID {
-	case 11155111, 421614, 84532, 17000, 31337:
+	case 11155111, 421614, 84532, 17000, 31337, 80002:
 		return true
 	default:
 		return false
@@ -592,6 +592,8 @@ func publicEVMRPCByChainID(chainID uint64) (string, string, bool) {
 		return "https://mainnet.optimism.io", "Optimism", true
 	case 137:
 		return "https://polygon-bor-rpc.publicnode.com", "Polygon", true
+	case 80002:
+		return "https://rpc-amoy.polygon.technology", "Polygon Amoy", true
 	default:
 		return "", "", false
 	}

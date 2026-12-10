@@ -1330,6 +1330,21 @@
   color: var(--wt-text-2);
 }
 
+.nws-poly-bal-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  color: var(--wt-text);
+}
+
+.nws-poly-mini-refresh {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
 .nws-poly-orders {
   display: flex;
   flex-direction: column;

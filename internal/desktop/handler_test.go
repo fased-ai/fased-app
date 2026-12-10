@@ -640,6 +640,10 @@ func TestNativeWorldIntelRoutesAndSSE(t *testing.T) {
 		{http.MethodDelete, "http://wails.localhost/api/v1/intel/sources/bad/path", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/sync", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/stream?region=global", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/readiness?walletId=evm-1&network=polygon&negRisk=true&force=true", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/readiness?evil=1", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/predictions/polymarket/approve", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/approve", false},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.url, nil)
