@@ -2255,6 +2255,65 @@
   font-size: 11px;
 }
 
+.trd-hub-proof-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--wt-ok);
+  background: var(--wt-raised);
+  border-radius: var(--radius-xs);
+}
+
+.trd-hub-bind-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--wt-raised);
+  border-radius: var(--radius-xs);
+}
+
+.trd-hub-bind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.trd-hub-bind-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.trd-hub-bind-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--wt-text-2);
+}
+
+.trd-hub-bind-grid input {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--wt-text);
+  background: var(--wt-surface);
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-xs);
+}
+
+@media (max-width: 720px) {
+  .trd-hub-bind-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .trd-hub-ver-select {
   margin-left: 6px;
   height: 26px;

@@ -1,7 +1,15 @@
 import { useState } from "react";
 import { formatHubPrice, hubKindLabel, type HubPackage } from "../cloud";
 import { Dialog } from "../components/shared";
-import { Check, Download, Play, RefreshCw, ShieldCheck } from "../icons";
+import { parseTaskFlowMeta } from "../hub-library";
+import {
+  Check,
+  Download,
+  GitFork,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+} from "../icons";
 import {
   taskDomainLabel,
   taskExecModeLabel,
@@ -26,6 +34,7 @@ export function TaskLibraryModal({
   syncingHub = false,
   onUseTemplate,
   onInstallHubPackage,
+  onForkHubPackage,
   onSyncLiveHub,
   onClose,
 }: {
@@ -36,6 +45,7 @@ export function TaskLibraryModal({
   syncingHub?: boolean;
   onUseTemplate: (tpl: TaskTemplate) => Promise<void>;
   onInstallHubPackage?: (pkg: HubPackage) => Promise<void>;
+  onForkHubPackage?: (pkg: HubPackage) => Promise<void>;
   onSyncLiveHub?: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -175,51 +185,88 @@ export function TaskLibraryModal({
                   {t("No signed Hub packages available yet.")}
                 </p>
               ) : (
-                hubPackages.map((pkg) => (
-                  <div key={pkg.id} className="f-row tsk-lib-row">
-                    <div className="tsk-lib-main">
-                      <div className="tsk-lib-title">
-                        <strong>{pkg.name}</strong>
-                        <span className="f-pill">
-                          {t(hubKindLabel(pkg.kind))}
-                        </span>
-                        <span className="f-pill f-mono">{pkg.version}</span>
-                        {pkg.verified && (
-                          <span className="f-pill is-ok">
-                            <ShieldCheck size={11} aria-hidden="true" />{" "}
-                            {t("Ed25519")}
+                hubPackages.map((pkg) => {
+                  const meta = parseTaskFlowMeta(pkg);
+                  return (
+                    <div key={pkg.id} className="f-row tsk-lib-row">
+                      <div className="tsk-lib-main">
+                        <div className="tsk-lib-title">
+                          <strong>{pkg.name}</strong>
+                          <span className="f-pill">
+                            {t(hubKindLabel(pkg.kind))}
                           </span>
-                        )}
-                        {pkg.verified4Gate && (
-                          <span className="f-pill is-ok">{t("4-Gate")}</span>
-                        )}
-                        <span className="f-pill">{t(formatHubPrice(pkg))}</span>
+                          <span className="f-pill f-mono">{pkg.version}</span>
+                          {pkg.verified && (
+                            <span className="f-pill is-ok">
+                              <ShieldCheck size={11} aria-hidden="true" />{" "}
+                              {t("Ed25519")}
+                            </span>
+                          )}
+                          {pkg.verified4Gate && (
+                            <span className="f-pill is-ok">{t("4-Gate")}</span>
+                          )}
+                          {meta?.capabilities && (
+                            <span className="f-pill">
+                              {meta.capabilities.deterministicOnly
+                                ? t("Zero-AI")
+                                : t("AI Prompt")}
+                            </span>
+                          )}
+                          {meta?.capabilities?.requiresRuleAudit && (
+                            <span className="f-pill">{t("Rule Audit")}</span>
+                          )}
+                          {meta?.proofReceipts?.paperJournal?.anonymized && (
+                            <span className="f-pill is-ok">
+                              {t("Paper Proof")}
+                            </span>
+                          )}
+                          {meta?.forkedFrom?.packageId && (
+                            <span className="f-pill">{t("Forked")}</span>
+                          )}
+                          <span className="f-pill">
+                            {t(formatHubPrice(pkg))}
+                          </span>
+                        </div>
+                        <p className="tsk-lib-desc">
+                          {pkg.description ||
+                            `${pkg.authorName || pkg.authorPubKeyHex.slice(0, 12)} · ${pkg.id}`}
+                        </p>
                       </div>
-                      <p className="tsk-lib-desc">
-                        {pkg.description ||
-                          `${pkg.authorName || pkg.authorPubKeyHex.slice(0, 12)} · ${pkg.id}`}
-                      </p>
-                    </div>
-                    {onInstallHubPackage && (
-                      <button
-                        type="button"
-                        className="wt-btn-soft tsk-lib-use"
-                        aria-label={`${t("Install package")}: ${pkg.name}`}
-                        disabled={busyHubId === pkg.id}
-                        onClick={() => void onInstallHubPackage(pkg)}
-                      >
-                        {pkg.installed ? (
-                          <Check size={12} aria-hidden="true" />
-                        ) : (
-                          <Download size={12} aria-hidden="true" />
+                      <div className="trd-inline-actions">
+                        {onForkHubPackage && pkg.kind === "task_flow" && (
+                          <button
+                            type="button"
+                            className="wt-btn-soft tsk-lib-use"
+                            aria-label={`${t("Fork")}: ${pkg.name}`}
+                            disabled={busyHubId === pkg.id}
+                            onClick={() => void onForkHubPackage(pkg)}
+                          >
+                            <GitFork size={12} aria-hidden="true" />
+                            <span>{t("Fork")}</span>
+                          </button>
                         )}
-                        <span>
-                          {pkg.installed ? t("Reinstall") : t("Install")}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                ))
+                        {onInstallHubPackage && (
+                          <button
+                            type="button"
+                            className="wt-btn-soft tsk-lib-use"
+                            aria-label={`${t("Install package")}: ${pkg.name}`}
+                            disabled={busyHubId === pkg.id}
+                            onClick={() => void onInstallHubPackage(pkg)}
+                          >
+                            {pkg.installed ? (
+                              <Check size={12} aria-hidden="true" />
+                            ) : (
+                              <Download size={12} aria-hidden="true" />
+                            )}
+                            <span>
+                              {pkg.installed ? t("Reinstall") : t("Install")}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </>
           )}

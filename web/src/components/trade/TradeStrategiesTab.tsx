@@ -71,6 +71,7 @@ import {
 } from "../../tasks";
 import { VisualFlowCanvas } from "../tasks/VisualFlowCanvas";
 import {
+  HubCapabilityBadges,
   HubInspectModal,
   HubRegistryBar,
   HubTrustPill,
@@ -84,6 +85,7 @@ import {
   buildStrategyTaskDraft,
   exportScriptToHub,
   exportTaskToHub,
+  forkHubPackage,
   installHubPackage,
   isIndicatorScript,
   isStrategyHubPackage,
@@ -93,6 +95,7 @@ import {
   serializeScriptBundle,
   type HubPackage,
   type HubSource,
+  type InstallBindings,
 } from "../../hub-library";
 
 const SCRIPT_CATEGORIES = [
@@ -829,14 +832,14 @@ export function TradeStrategiesTab({
     }
   }
 
-  async function onInstallHub(pkgId: string) {
+  async function onInstallHub(pkgId: string, bindings?: InstallBindings) {
     if (core.mode !== "ready") return;
     setBusy(true);
     setError("");
     setNotice("");
     setInstalledTaskNotice("");
     try {
-      const pkg = await installHubPackage(core, pkgId);
+      const pkg = await installHubPackage(core, pkgId, bindings);
       await loadLab();
       if (pkg.kind === "task_flow") {
         setInstalledTaskNotice(pkg.deployedSummary || pkg.name);
@@ -853,6 +856,29 @@ export function TradeStrategiesTab({
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to install package"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onForkHub(pkgId: string, bindings?: InstallBindings) {
+    if (core.mode !== "ready") return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setInstalledTaskNotice("");
+    try {
+      const res = await forkHubPackage(core, {
+        packageId: pkgId,
+        bindings,
+      });
+      await loadLab();
+      setInstalledTaskNotice(res.task?.name || res.package?.name || pkgId);
+      setNotice(`${t("Forked")}: ${res.package?.name || pkgId}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to fork package"),
       );
     } finally {
       setBusy(false);
@@ -1367,6 +1393,7 @@ export function TradeStrategiesTab({
                             {t("Workflow")}
                           </span>
                         )}
+                        <HubCapabilityBadges pkg={pkg} compact />
                       </div>
                       <div className="trd-inline-actions">
                         <button
@@ -2377,8 +2404,12 @@ export function TradeStrategiesTab({
         pkg={inspectHubPkg}
         core={core}
         busy={busy}
-        onInstall={async (id) => {
-          await onInstallHub(id);
+        onInstall={async (id, bindings) => {
+          await onInstallHub(id, bindings);
+          setInspectHubPkg(null);
+        }}
+        onFork={async (id, bindings) => {
+          await onForkHub(id, bindings);
           setInspectHubPkg(null);
         }}
         onNotice={setNotice}

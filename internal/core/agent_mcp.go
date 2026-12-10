@@ -31,6 +31,7 @@ var mcpReadTools = map[string]bool{
 	"tasks_runs":                   true,
 	"tasks_rejection_trace":        true,
 	"polymarket_rule_audit":        true,
+	"run_news_event_study":         true,
 	"tasks_libraries":              true,
 	"tasks_reflections":            true,
 	"tasks_lessons":                true,

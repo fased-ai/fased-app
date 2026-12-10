@@ -10,6 +10,7 @@ import {
   isIndicatorScript,
   isStrategyHubPackage,
   parseScriptBundle,
+  parseTaskFlowMeta,
   serializeScriptBundle,
 } from "./hub-library";
 
@@ -179,5 +180,57 @@ describe("hub-library helpers", () => {
     const parsed = JSON.parse(jsonText) as Record<string, unknown>;
     expect(parsed.maintainerPubKeyHex).toBe("bb22");
     expect(parsed.maintainerSignatureHex).toBe("cc33");
+  });
+
+  it("parses task_flow capabilities, binding slots, forkedFrom lineage, and paper proofs", () => {
+    expect(
+      parseTaskFlowMeta({ kind: "fasedscript", payload: "{}" }),
+    ).toBeNull();
+    const meta = parseTaskFlowMeta({
+      kind: "task_flow",
+      payload: JSON.stringify({
+        venue: "hyperliquid",
+        symbol: "BTC",
+        constraints: { maxSpendUsd: 250, dailyLossCapUsd: 100 },
+        requires: {
+          venues: ["hyperliquid", "polymarket"],
+          feeds: ["news_wire", "prediction_odds"],
+          ai: "optional",
+        },
+        capabilities: {
+          usesAi: true,
+          deterministicOnly: false,
+          venues: ["hyperliquid", "polymarket"],
+          nodeCount: 5,
+          requiresRuleAudit: true,
+          hasStoryRiskCap: true,
+        },
+        forkedFrom: {
+          packageId: "wf-news-macro-hl-poly-hedge",
+          version: "1.0.0",
+          sha256: "abc123",
+          author: "Fased Desk",
+        },
+        proofReceipts: {
+          paperJournal: {
+            windowDays: 14,
+            tradeCount: 12,
+            winRatePct: 66.7,
+            netPnlUsd: 420.5,
+            profitFactor: 2.1,
+            anonymized: true,
+            generatedAt: 1796000000,
+          },
+        },
+      }),
+    });
+    expect(meta).not.toBeNull();
+    expect(meta?.venue).toBe("hyperliquid");
+    expect(meta?.symbol).toBe("BTC");
+    expect(meta?.maxSpendUsd).toBe(250);
+    expect(meta?.dailyLossCapUsd).toBe(100);
+    expect(meta?.capabilities?.requiresRuleAudit).toBe(true);
+    expect(meta?.forkedFrom?.packageId).toBe("wf-news-macro-hl-poly-hedge");
+    expect(meta?.proofReceipts?.paperJournal?.tradeCount).toBe(12);
   });
 });

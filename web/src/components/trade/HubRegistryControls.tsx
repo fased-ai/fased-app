@@ -5,6 +5,7 @@ import type {
   HubPackageDiff,
   HubPackageVersion,
   HubSource,
+  InstallBindings,
 } from "../../hub-library";
 import {
   buildGitHubHubSubmissionUrl,
@@ -13,6 +14,7 @@ import {
   getHubPackageDiff,
   hubTrustTierBadge,
   listHubPackageVersions,
+  parseTaskFlowMeta,
   saveHubSource,
   syncHubCatalog,
 } from "../../hub-library";
@@ -21,6 +23,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  GitFork,
   Globe2,
   Plus,
   RefreshCw,
@@ -258,18 +261,65 @@ export function HubTrustPill({ pkg }: { pkg: HubPackage }) {
   );
 }
 
+export function HubCapabilityBadges({
+  pkg,
+  compact = false,
+}: {
+  pkg: HubPackage;
+  compact?: boolean;
+}) {
+  const { t } = useUI();
+  const meta = parseTaskFlowMeta(pkg);
+  if (!meta) return null;
+  const caps = meta.capabilities;
+  const venues = caps?.venues ?? meta.requires?.venues ?? [];
+  const paper = meta.proofReceipts?.paperJournal;
+  return (
+    <>
+      {caps && (
+        <span className="trade-source-pill">
+          {caps.deterministicOnly ? t("Zero-AI") : t("AI Prompt")}
+        </span>
+      )}
+      {caps?.requiresRuleAudit && (
+        <span className="trade-source-pill">{t("Rule Audit")}</span>
+      )}
+      {paper && paper.anonymized && (
+        <span className="trade-source-pill">{t("Paper Proof")}</span>
+      )}
+      {meta.forkedFrom?.packageId && (
+        <span className="trade-source-pill">
+          <GitFork size={10} aria-hidden="true" />
+          <span>{t("Forked")}</span>
+        </span>
+      )}
+      {!compact &&
+        venues.slice(0, 3).map((v) => (
+          <span key={v} className="trade-source-pill mono">
+            {v}
+          </span>
+        ))}
+    </>
+  );
+}
+
 export function HubInspectModal({
   pkg,
   core,
   busy,
   onInstall,
+  onFork,
   onNotice,
   onClose,
 }: {
   pkg: HubPackage | null;
   core: CoreRequester & { mode: string };
   busy: boolean;
-  onInstall: (pkgId: string) => Promise<void> | void;
+  onInstall: (
+    pkgId: string,
+    bindings?: InstallBindings,
+  ) => Promise<void> | void;
+  onFork?: (pkgId: string, bindings?: InstallBindings) => Promise<void> | void;
   onNotice: (msg: string) => void;
   onClose: () => void;
 }) {
@@ -282,6 +332,10 @@ export function HubInspectModal({
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState("");
   const [copied, setCopied] = useState(false);
+  const [bindVenue, setBindVenue] = useState("");
+  const [bindSymbol, setBindSymbol] = useState("");
+  const [bindMaxSpend, setBindMaxSpend] = useState("");
+  const [bindDailyLoss, setBindDailyLoss] = useState("");
 
   useEffect(() => {
     if (!pkg) return;
@@ -290,6 +344,17 @@ export function HubInspectModal({
     setViewMode("diff");
     setDiff(null);
     setErrMsg("");
+    const meta = parseTaskFlowMeta(pkg);
+    setBindVenue(meta?.venue || meta?.requires?.venues?.[0] || "");
+    setBindSymbol(meta?.symbol || "");
+    setBindMaxSpend(
+      meta?.maxSpendUsd && meta.maxSpendUsd > 0 ? String(meta.maxSpendUsd) : "",
+    );
+    setBindDailyLoss(
+      meta?.dailyLossCapUsd && meta.dailyLossCapUsd > 0
+        ? String(meta.dailyLossCapUsd)
+        : "",
+    );
   }, [pkg?.id, pkg?.version]);
 
   useEffect(() => {
@@ -334,6 +399,24 @@ export function HubInspectModal({
 
   if (!pkg) return null;
 
+  const flowMeta = parseTaskFlowMeta(pkg);
+
+  function collectBindings(): InstallBindings | undefined {
+    if (pkg?.kind !== "task_flow") return undefined;
+    const maxSpendNum = Number(bindMaxSpend);
+    const dailyLossNum = Number(bindDailyLoss);
+    const out: InstallBindings = {};
+    if (bindVenue.trim()) out.venue = bindVenue.trim();
+    if (bindSymbol.trim()) out.symbol = bindSymbol.trim().toUpperCase();
+    if (Number.isFinite(maxSpendNum) && maxSpendNum > 0) {
+      out.maxSpendUsd = maxSpendNum;
+    }
+    if (Number.isFinite(dailyLossNum) && dailyLossNum > 0) {
+      out.dailyLossCapUsd = dailyLossNum;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
   async function handleCopyJson() {
     if (!pkg) return;
     try {
@@ -359,6 +442,7 @@ export function HubInspectModal({
             {pkg.verified4Gate && (
               <span className="trade-source-pill">{t("4-Gate Verified")}</span>
             )}
+            <HubCapabilityBadges pkg={pkg} />
           </div>
           <div className="trd-inline-actions">
             <label className="subtle mono">
@@ -390,7 +474,83 @@ export function HubInspectModal({
           {pkg.maintainerPubKeyHex && (
             <span>{`${t("Maintainer key")}: ${pkg.maintainerPubKeyHex.slice(0, 12)}`}</span>
           )}
+          {flowMeta?.forkedFrom?.packageId && (
+            <span>
+              {`${t("Forked from")}: ${flowMeta.forkedFrom.packageId} v${flowMeta.forkedFrom.version}`}
+            </span>
+          )}
         </div>
+
+        {flowMeta?.proofReceipts?.paperJournal && (
+          <div
+            className="trd-hub-proof-bar mono"
+            data-testid="hub-paper-proof-bar"
+          >
+            <span>{`${flowMeta.proofReceipts.paperJournal.windowDays}d ${t("Paper Proof")}`}</span>
+            <span>{`${flowMeta.proofReceipts.paperJournal.tradeCount} ${t("Trades")}`}</span>
+            <span>{`${flowMeta.proofReceipts.paperJournal.winRatePct.toFixed(1)}% WR`}</span>
+            <span>
+              {`${flowMeta.proofReceipts.paperJournal.netPnlUsd >= 0 ? "+" : ""}$${flowMeta.proofReceipts.paperJournal.netPnlUsd.toFixed(2)}`}
+            </span>
+          </div>
+        )}
+
+        {pkg.kind === "task_flow" && (
+          <div className="trd-hub-bind-box" data-testid="hub-bind-review">
+            <div className="trd-hub-bind-head">
+              <strong>{t("Bind & Review")}</strong>
+              <span className="trade-source-pill mono">
+                {t("Paper · Draft · Manual")}
+              </span>
+            </div>
+            <div className="trd-hub-bind-grid">
+              <label>
+                <span>{t("Venue")}</span>
+                <input
+                  type="text"
+                  data-testid="hub-bind-venue"
+                  placeholder="hyperliquid"
+                  value={bindVenue}
+                  onChange={(e) => setBindVenue(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>{t("Symbol")}</span>
+                <input
+                  type="text"
+                  data-testid="hub-bind-symbol"
+                  placeholder="BTC"
+                  value={bindSymbol}
+                  onChange={(e) => setBindSymbol(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>{t("Max Spend $")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  data-testid="hub-bind-max-spend"
+                  placeholder="250"
+                  value={bindMaxSpend}
+                  onChange={(e) => setBindMaxSpend(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>{t("Daily Loss Cap $")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  data-testid="hub-bind-daily-loss"
+                  placeholder="100"
+                  value={bindDailyLoss}
+                  onChange={(e) => setBindDailyLoss(e.target.value)}
+                />
+              </label>
+            </div>
+          </div>
+        )}
 
         <div className="trd-hub-inspect-toolbar">
           <div className="trd-inline-actions">
@@ -475,15 +635,29 @@ export function HubInspectModal({
             )}
             <span>{copied ? t("Copied") : t("Copy signed JSON")}</span>
           </button>
-          <button
-            type="button"
-            className="wt-btn-rose-sm"
-            data-testid="hub-inspect-install-btn"
-            disabled={busy || core.mode !== "ready"}
-            onClick={() => void onInstall(pkg.id)}
-          >
-            <span>{pkg.installed ? t("Reinstall") : t("Install")}</span>
-          </button>
+          <div className="trd-inline-actions">
+            {pkg.kind === "task_flow" && onFork && (
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid="hub-inspect-fork-btn"
+                disabled={busy || core.mode !== "ready"}
+                onClick={() => void onFork(pkg.id, collectBindings())}
+              >
+                <GitFork size={12} aria-hidden="true" />
+                <span>{t("Fork")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              data-testid="hub-inspect-install-btn"
+              disabled={busy || core.mode !== "ready"}
+              onClick={() => void onInstall(pkg.id, collectBindings())}
+            >
+              <span>{pkg.installed ? t("Reinstall") : t("Install")}</span>
+            </button>
+          </div>
         </div>
       </div>
     </Dialog>

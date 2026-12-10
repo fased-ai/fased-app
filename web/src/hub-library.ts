@@ -243,11 +243,151 @@ export function buildGitHubHubSubmissionUrl(
   return `https://github.com/fased-ai/fased-hub/new/main?filename=${filename}&message=${summary}`;
 }
 
+export type WorkflowBindingSlots = {
+  venues?: string[];
+  feeds?: string[];
+  scripts?: string[];
+  ai?: "none" | "optional" | "required" | string;
+};
+
+export type WorkflowCapabilities = {
+  usesAi: boolean;
+  deterministicOnly: boolean;
+  venues?: string[];
+  subtypes?: string[];
+  nodeCount: number;
+  requiresRuleAudit?: boolean;
+  hasStoryRiskCap?: boolean;
+};
+
+export type ForkOrigin = {
+  packageId: string;
+  version: string;
+  sha256: string;
+  author?: string;
+};
+
+export type QuantLab4GateProof = {
+  passed: boolean;
+  sharpe?: number;
+  maxDrawdownPct?: number;
+  winRatePct?: number;
+  generatedAt: number;
+};
+
+export type PaperJournalProof = {
+  windowDays: number;
+  tradeCount: number;
+  winRatePct: number;
+  netPnlUsd: number;
+  profitFactor?: number;
+  anonymized: boolean;
+  generatedAt: number;
+};
+
+export type ProofReceipts = {
+  quantlab4Gate?: QuantLab4GateProof;
+  paperJournal?: PaperJournalProof;
+};
+
+export type InstallBindings = {
+  venue?: string;
+  symbol?: string;
+  maxSpendUsd?: number;
+  dailyLossCapUsd?: number;
+};
+
+export type TaskFlowPayloadMeta = {
+  venue?: string;
+  symbol?: string;
+  maxSpendUsd?: number;
+  dailyLossCapUsd?: number;
+  requires?: WorkflowBindingSlots;
+  capabilities?: WorkflowCapabilities;
+  forkedFrom?: ForkOrigin;
+  proofReceipts?: ProofReceipts;
+};
+
+export type HubForkResult = {
+  task: { id: string; name: string };
+  package: HubPackage;
+  forkedFrom: ForkOrigin;
+};
+
+export function parseTaskFlowMeta(
+  pkg: Pick<HubPackage, "kind" | "payload">,
+): TaskFlowPayloadMeta | null {
+  if (pkg.kind !== "task_flow" || !pkg.payload?.trim()) return null;
+  try {
+    const raw = JSON.parse(pkg.payload) as Record<string, unknown>;
+    if (!raw || typeof raw !== "object") return null;
+    const constraints = (raw.constraints as Record<string, unknown>) || {};
+    const caps = raw.capabilities as WorkflowCapabilities | undefined;
+    const reqs = raw.requires as WorkflowBindingSlots | undefined;
+    const forkedFrom = raw.forkedFrom as ForkOrigin | undefined;
+    const proofReceipts = raw.proofReceipts as ProofReceipts | undefined;
+    return {
+      venue: typeof raw.venue === "string" ? raw.venue : undefined,
+      symbol: typeof raw.symbol === "string" ? raw.symbol : undefined,
+      maxSpendUsd:
+        typeof constraints.maxSpendUsd === "number"
+          ? constraints.maxSpendUsd
+          : undefined,
+      dailyLossCapUsd:
+        typeof constraints.dailyLossCapUsd === "number"
+          ? constraints.dailyLossCapUsd
+          : undefined,
+      requires: reqs,
+      capabilities: caps,
+      forkedFrom,
+      proofReceipts,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function installHubPackage(
   core: CoreRequester,
   id: string,
+  bindings?: InstallBindings,
 ): Promise<HubPackage> {
-  return core.request<HubPackage>("hub/install", "POST", { id });
+  const cleanBindings =
+    bindings &&
+    (bindings.venue?.trim() ||
+      bindings.symbol?.trim() ||
+      (bindings.maxSpendUsd && bindings.maxSpendUsd > 0) ||
+      (bindings.dailyLossCapUsd && bindings.dailyLossCapUsd > 0))
+      ? {
+          ...(bindings.venue?.trim() ? { venue: bindings.venue.trim() } : {}),
+          ...(bindings.symbol?.trim()
+            ? { symbol: bindings.symbol.trim().toUpperCase() }
+            : {}),
+          ...(bindings.maxSpendUsd && bindings.maxSpendUsd > 0
+            ? { maxSpendUsd: bindings.maxSpendUsd }
+            : {}),
+          ...(bindings.dailyLossCapUsd && bindings.dailyLossCapUsd > 0
+            ? { dailyLossCapUsd: bindings.dailyLossCapUsd }
+            : {}),
+        }
+      : undefined;
+  return core.request<HubPackage>("hub/install", "POST", {
+    id,
+    ...(cleanBindings ? { bindings: cleanBindings } : {}),
+  });
+}
+
+export function forkHubPackage(
+  core: CoreRequester,
+  input: {
+    packageId: string;
+    name?: string;
+    authorName?: string;
+    version?: string;
+    bindings?: InstallBindings;
+  },
+): Promise<HubForkResult> {
+  return core.request<HubForkResult>("hub/fork", "POST", input);
 }
 
 export function exportScriptToHub(
@@ -272,6 +412,9 @@ export function exportTaskToHub(
     description?: string;
     version?: string;
     publishRemote?: boolean;
+    includePaperProof?: boolean;
+    proofWindowDays?: number;
+    forkedFrom?: ForkOrigin;
   },
 ): Promise<HubPackage> {
   return core.request<HubPackage>("hub/export-task", "POST", input);
