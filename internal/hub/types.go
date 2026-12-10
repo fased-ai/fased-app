@@ -135,9 +135,10 @@ type PackageDiff struct {
 	TargetPayload string     `json:"targetPayload"`
 }
 
-// InstallRequest marks a verified community package as installed.
+// InstallRequest marks a verified community package as installed, with optional non-custodial Bind & Review overrides.
 type InstallRequest struct {
-	ID string `json:"id"`
+	ID       string           `json:"id"`
+	Bindings *InstallBindings `json:"bindings,omitempty"`
 }
 
 // ListView summarizes Community Hub packages alongside the active WEN SAT hold flag.

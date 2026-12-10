@@ -256,7 +256,7 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		if !decodeJSON(w, r, &req) {
 			return true
 		}
-		pkg, instErr := h.store.installAndDeployHubPackage(r.Context(), req.ID)
+		pkg, instErr := h.store.installAndDeployHubPackageWithBindings(r.Context(), req.ID, req.Bindings)
 		if instErr != nil {
 			code := 400
 			if errors.Is(instErr, hub.ErrSignatureInvalid) {
@@ -270,6 +270,38 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, 200, pkg)
 		return true
 
+	case "/api/v1/hub/fork":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			return true
+		}
+		var req struct {
+			PackageID  string               `json:"packageId"`
+			Name       string               `json:"name,omitempty"`
+			AuthorName string               `json:"authorName,omitempty"`
+			Version    string               `json:"version,omitempty"`
+			Bindings   *hub.InstallBindings `json:"bindings,omitempty"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return true
+		}
+		res, fErr := h.store.forkHubTaskFlowPackage(r.Context(), req.PackageID, req.Name, req.AuthorName, req.Version, req.Bindings)
+		if fErr != nil {
+			code := 400
+			if errors.Is(fErr, hub.ErrSignatureInvalid) {
+				code = 403
+			} else if errors.Is(fErr, hub.ErrPackageNotFound) {
+				code = 404
+			}
+			writeError(w, code, fErr.Error())
+			return true
+		}
+		writeJSON(w, 200, res)
+		return true
+
 	case "/api/v1/hub/export-task":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -279,18 +311,21 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			return true
 		}
 		var req struct {
-			TaskID           string  `json:"taskId"`
-			AuthorName       string  `json:"authorName,omitempty"`
-			Description      string  `json:"description,omitempty"`
-			Version          string  `json:"version,omitempty"`
-			PriceMonthlyUSD  float64 `json:"priceMonthlyUsd,omitempty"`
-			PriceMonthlyFCOD float64 `json:"priceMonthlyFcod,omitempty"`
-			PublishRemote    bool    `json:"publishRemote,omitempty"`
+			TaskID            string          `json:"taskId"`
+			AuthorName        string          `json:"authorName,omitempty"`
+			Description       string          `json:"description,omitempty"`
+			Version           string          `json:"version,omitempty"`
+			PriceMonthlyUSD   float64         `json:"priceMonthlyUsd,omitempty"`
+			PriceMonthlyFCOD  float64         `json:"priceMonthlyFcod,omitempty"`
+			PublishRemote     bool            `json:"publishRemote,omitempty"`
+			IncludePaperProof bool            `json:"includePaperProof,omitempty"`
+			ProofWindowDays   int             `json:"proofWindowDays,omitempty"`
+			ForkedFrom        *hub.ForkOrigin `json:"forkedFrom,omitempty"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return true
 		}
-		pkg, expErr := h.store.exportTaskAsHubPackage(r.Context(), req.TaskID, req.AuthorName, req.Description, req.Version, req.PriceMonthlyUSD, req.PriceMonthlyFCOD)
+		pkg, expErr := h.store.exportTaskAsHubPackageWithOptions(r.Context(), req.TaskID, req.AuthorName, req.Description, req.Version, req.PriceMonthlyUSD, req.PriceMonthlyFCOD, req.ForkedFrom, req.IncludePaperProof, req.ProofWindowDays)
 		if expErr != nil {
 			writeError(w, 400, expErr.Error())
 			return true
@@ -736,6 +771,10 @@ func executeDraftSwarmSignal(ctx context.Context, s *Store, _ string, rawArgs js
 }
 
 func (s *Store) installAndDeployHubPackage(ctx context.Context, packageID string) (hub.Package, error) {
+	return s.installAndDeployHubPackageWithBindings(ctx, packageID, nil)
+}
+
+func (s *Store) installAndDeployHubPackageWithBindings(ctx context.Context, packageID string, bindings *hub.InstallBindings) (hub.Package, error) {
 	rt, err := s.ensureStage6Runtime()
 	if err != nil {
 		return hub.Package{}, err
@@ -744,7 +783,7 @@ func (s *Store) installAndDeployHubPackage(ctx context.Context, packageID string
 	if err != nil {
 		return hub.Package{}, err
 	}
-	target, summary, err := s.deployHubPackage(ctx, verifiedPkg)
+	target, summary, err := s.deployHubPackageWithBindings(ctx, verifiedPkg, bindings)
 	if err != nil {
 		return hub.Package{}, err
 	}
@@ -758,23 +797,27 @@ func (s *Store) installAndDeployHubPackage(ctx context.Context, packageID string
 }
 
 type hubTaskFlowPayload struct {
-	SchemaVersion        int                     `json:"schemaVersion,omitempty"`
-	Name                 string                  `json:"name"`
-	GoalDomain           string                  `json:"goalDomain"`
-	GoalObjective        string                  `json:"goalObjective"`
-	ScheduleKind         string                  `json:"scheduleKind"`
-	IntervalSec          int64                   `json:"intervalSec,omitempty"`
-	CronExpr             string                  `json:"cronExpr,omitempty"`
-	ScheduleSpec         *tasks.ScheduleSpec     `json:"scheduleSpec,omitempty"`
-	ExecMode             string                  `json:"execMode"`
-	Venue                string                  `json:"venue,omitempty"`
-	Symbol               string                  `json:"symbol,omitempty"`
-	Cluster              string                  `json:"cluster,omitempty"`
-	NotificationChannels []string                `json:"notificationChannels,omitempty"`
-	Attachments          *tasks.TaskAttachments  `json:"attachments,omitempty"`
-	Constraints          *tasks.TaskConstraints  `json:"constraints,omitempty"`
-	ReflectionPolicy     *tasks.ReflectionPolicy `json:"reflectionPolicy,omitempty"`
-	WorkflowGraph        *tasks.WorkflowGraph    `json:"workflowGraph,omitempty"`
+	SchemaVersion        int                       `json:"schemaVersion,omitempty"`
+	Name                 string                    `json:"name"`
+	GoalDomain           string                    `json:"goalDomain"`
+	GoalObjective        string                    `json:"goalObjective"`
+	ScheduleKind         string                    `json:"scheduleKind"`
+	IntervalSec          int64                     `json:"intervalSec,omitempty"`
+	CronExpr             string                    `json:"cronExpr,omitempty"`
+	ScheduleSpec         *tasks.ScheduleSpec       `json:"scheduleSpec,omitempty"`
+	ExecMode             string                    `json:"execMode"`
+	Venue                string                    `json:"venue,omitempty"`
+	Symbol               string                    `json:"symbol,omitempty"`
+	Cluster              string                    `json:"cluster,omitempty"`
+	NotificationChannels []string                  `json:"notificationChannels,omitempty"`
+	Attachments          *tasks.TaskAttachments    `json:"attachments,omitempty"`
+	Constraints          *tasks.TaskConstraints    `json:"constraints,omitempty"`
+	ReflectionPolicy     *tasks.ReflectionPolicy   `json:"reflectionPolicy,omitempty"`
+	WorkflowGraph        *tasks.WorkflowGraph      `json:"workflowGraph,omitempty"`
+	Requires             *hub.WorkflowBindingSlots `json:"requires,omitempty"`
+	Capabilities         *hub.WorkflowCapabilities `json:"capabilities,omitempty"`
+	ForkedFrom           *hub.ForkOrigin           `json:"forkedFrom,omitempty"`
+	ProofReceipts        *hub.ProofReceipts        `json:"proofReceipts,omitempty"`
 }
 
 func sanitizeWorkflowGraphForExport(g *tasks.WorkflowGraph) *tasks.WorkflowGraph {
@@ -837,8 +880,10 @@ func serializeTaskNonCustodialPayload(t tasks.Task) hubTaskFlowPayload {
 	if len(t.ExecutionBinding.NotificationChannels) > 0 {
 		notify = append([]string(nil), t.ExecutionBinding.NotificationChannels...)
 	}
+	cleanGraph := sanitizeWorkflowGraphForExport(graph)
+	slots, caps := hub.ExtractWorkflowMetadata(string(t.ExecMode), t.ExecutionBinding.Venue, t.Attachments.ScriptID, cleanGraph)
 	return hubTaskFlowPayload{
-		SchemaVersion:        2,
+		SchemaVersion:        3,
 		Name:                 t.Name,
 		GoalDomain:           string(t.GoalDomain),
 		GoalObjective:        t.GoalObjective,
@@ -854,7 +899,9 @@ func serializeTaskNonCustodialPayload(t tasks.Task) hubTaskFlowPayload {
 		Attachments:          attPtr,
 		Constraints:          conPtr,
 		ReflectionPolicy:     refPtr,
-		WorkflowGraph:        sanitizeWorkflowGraphForExport(graph),
+		WorkflowGraph:        cleanGraph,
+		Requires:             &slots,
+		Capabilities:         &caps,
 	}
 }
 
@@ -952,6 +999,10 @@ func (s *Store) buildHubPackageDiff(ctx context.Context, pkgID, version, against
 }
 
 func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, string, error) {
+	return s.deployHubPackageWithBindings(ctx, pkg, nil)
+}
+
+func (s *Store) deployHubPackageWithBindings(ctx context.Context, pkg hub.Package, bindings *hub.InstallBindings) (string, string, error) {
 	switch pkg.Kind {
 	case hub.KindFasedScript:
 		ql, err := s.quantLabService()
@@ -1141,7 +1192,24 @@ func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, 
 		if flow.ReflectionPolicy != nil {
 			ref = *flow.ReflectionPolicy
 		}
-		// Third-party Hub visual task flows always install as manual Draft + Tainted so the owner reviews before activating.
+		// Apply optional user Bind & Review overrides while ALWAYS locking to Paper + Draft + Manual + Tainted.
+		boundVenue := flow.Venue
+		boundSymbol := flow.Symbol
+		if bindings != nil {
+			if v := strings.TrimSpace(bindings.Venue); v != "" {
+				boundVenue = v
+			}
+			if sym := strings.ToUpper(strings.TrimSpace(bindings.Symbol)); sym != "" {
+				boundSymbol = sym
+			}
+			if bindings.MaxSpendUSD > 0 {
+				con.MaxSpendUSD = bindings.MaxSpendUSD
+			}
+			if bindings.DailyLossCapUSD > 0 {
+				con.DailyLossCapUSD = bindings.DailyLossCapUSD
+			}
+		}
+		// Third-party Hub visual task flows always install as Paper + manual Draft + Tainted so the owner reviews before activating.
 		created, err := eng.CreateTask(ctx, tasks.Task{
 			Name:           nonEmpty(strings.TrimSpace(flow.Name), pkg.Name),
 			GoalDomain:     domain,
@@ -1151,8 +1219,9 @@ func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, 
 			ExecMode:       execMode,
 			ApprovalPolicy: tasks.ApprovalManual,
 			ExecutionBinding: tasks.ExecutionBinding{
-				Venue:                flow.Venue,
-				Symbol:               flow.Symbol,
+				AccountID:            "paper",
+				Venue:                boundVenue,
+				Symbol:               boundSymbol,
 				Cluster:              flow.Cluster,
 				NotificationChannels: append([]string(nil), flow.NotificationChannels...),
 			},
@@ -1238,6 +1307,10 @@ func (s *Store) localHubAuthorKey(ctx context.Context) (ed25519.PrivateKey, erro
 }
 
 func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, description, version string, priceUSD, priceFCOD float64) (hub.Package, error) {
+	return s.exportTaskAsHubPackageWithOptions(ctx, taskID, authorName, description, version, priceUSD, priceFCOD, nil, false, 0)
+}
+
+func (s *Store) exportTaskAsHubPackageWithOptions(ctx context.Context, taskID, authorName, description, version string, priceUSD, priceFCOD float64, forkedFrom *hub.ForkOrigin, includePaperProof bool, proofWindowDays int) (hub.Package, error) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return hub.Package{}, errors.New("taskId required")
@@ -1251,8 +1324,43 @@ func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, 
 		return hub.Package{}, errors.New("task not found")
 	}
 	// Strictly non-custodial lossless export: strips walletHandle, accountId, broker, and secret bindings
-	// while preserving scheduleSpec, attachments, constraints, reflectionPolicy, notificationChannels, and workflowGraph.
+	// while preserving scheduleSpec, attachments, constraints, reflectionPolicy, notificationChannels,
+	// workflowGraph, portable binding slots (requires), capabilities, forkedFrom lineage, and optional anonymized proofs.
 	payloadObj := serializeTaskNonCustodialPayload(t)
+	if forkedFrom != nil && strings.TrimSpace(forkedFrom.PackageID) != "" {
+		cp := *forkedFrom
+		payloadObj.ForkedFrom = &cp
+	}
+
+	revs, _ := eng.Store().ListRevisions(ctx, t.ID, 10)
+	verified4Gate := false
+	var gateProof *hub.QuantLab4GateProof
+	for _, r := range revs {
+		if r.ValidationPassed {
+			verified4Gate = true
+			gateProof = &hub.QuantLab4GateProof{
+				Passed:      true,
+				GeneratedAt: r.CreatedAt,
+			}
+			break
+		}
+	}
+	var paperProof *hub.PaperJournalProof
+	if includePaperProof {
+		winDays := proofWindowDays
+		if winDays < 7 {
+			winDays = 7
+		} else if winDays > 30 {
+			winDays = 30
+		}
+		paperProof = s.buildAnonymizedPaperProof(ctx, t.ID, winDays)
+	}
+	if gateProof != nil || paperProof != nil {
+		payloadObj.ProofReceipts = &hub.ProofReceipts{
+			QuantLab4Gate: gateProof,
+			PaperJournal:  paperProof,
+		}
+	}
 	payloadBytes, err := json.Marshal(payloadObj)
 	if err != nil {
 		return hub.Package{}, err
@@ -1279,14 +1387,6 @@ func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, 
 	ver := strings.TrimSpace(version)
 	if ver == "" {
 		ver = fmt.Sprintf("1.0.%d", max(0, t.ActiveRevision-1))
-	}
-	revs, _ := eng.Store().ListRevisions(ctx, t.ID, 10)
-	verified4Gate := false
-	for _, r := range revs {
-		if r.ValidationPassed {
-			verified4Gate = true
-			break
-		}
 	}
 	priv, err := s.localHubAuthorKey(ctx)
 	if err != nil {

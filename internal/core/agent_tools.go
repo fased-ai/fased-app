@@ -1237,6 +1237,28 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "run_news_event_study",
+				Tier:        toolTierRead,
+				Description: "Run a strict post-received_at QuantLab News Event Study (+5m/+15m/+1h/+4h/+24h abnormal returns, MAE/MFE, hit rate, optional Brier score) with zero lookahead.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"venue":       map[string]any{"type": "string", "description": "Market venue (default hyperliquid)."},
+						"symbol":      map[string]any{"type": "string", "description": "Asset symbol (e.g. BTC, ETH, SOL)."},
+						"interval":    map[string]any{"type": "string", "description": "Candle interval (default 5m)."},
+						"category":    map[string]any{"type": "string", "description": "Optional news category filter."},
+						"catalyst":    map[string]any{"type": "string", "description": "Optional catalyst filter."},
+						"ticker":      map[string]any{"type": "string", "description": "Optional ticker filter."},
+						"limit":       map[string]any{"type": "integer", "description": "Max stories to evaluate (1-100)."},
+						"slippageBps": map[string]any{"type": "number", "description": "Round-trip slippage in bps (default 5)."},
+						"feeBps":      map[string]any{"type": "number", "description": "Round-trip fee in bps (default 4)."},
+					},
+				},
+			},
+			execute: toolRunNewsEventStudy,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "draft_task_control",
 				Tier:        toolTierAction,
 				Description: "Propose activating, pausing, stopping, or running a Universal Task immediately. Requires owner approval.",

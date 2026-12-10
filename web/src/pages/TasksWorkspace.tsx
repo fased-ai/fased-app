@@ -25,6 +25,7 @@ import {
   syncLiveHub,
   type HubPackage,
 } from "../cloud";
+import { forkHubPackage } from "../hub-library";
 import { EventTriggersPanel } from "../components/automation/EventTriggersPanel";
 import { Dialog } from "../components/shared";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
@@ -549,6 +550,27 @@ export function TasksWorkspace() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to install Hub package"),
+      );
+    } finally {
+      setBusyHubId("");
+    }
+  }
+
+  async function handleForkHubPackage(pkg: HubPackage) {
+    setBusyHubId(pkg.id);
+    setError("");
+    setNotice("");
+    try {
+      const forked = await forkHubPackage(reqCore, { packageId: pkg.id });
+      const view = await listHubPackages(reqCore).catch(() => null);
+      if (view) setHubPackages(view.packages ?? []);
+      await loadTasks();
+      setLibraryOpen(false);
+      setActiveTab("workflows");
+      setNotice(`${t("Forked")}: ${forked.task?.name || pkg.name}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to fork package"),
       );
     } finally {
       setBusyHubId("");
@@ -1330,6 +1352,7 @@ export function TasksWorkspace() {
           syncingHub={syncingHub}
           onUseTemplate={handleUseTemplate}
           onInstallHubPackage={handleInstallHubPackage}
+          onForkHubPackage={handleForkHubPackage}
           onSyncLiveHub={handleSyncLiveHub}
           onClose={() => setLibraryOpen(false)}
         />

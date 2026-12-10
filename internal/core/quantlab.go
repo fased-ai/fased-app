@@ -246,6 +246,22 @@ func (h *HTTPHandler) quantLabAPI(w http.ResponseWriter, r *http.Request, token 
 		}
 		writeJSON(w, 200, rec)
 
+	case rel == "news-event-study":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var req newsEventStudyHTTPRequest
+		if !httpapi.DecodeStrictJSON(w, r, 128*1024, &req) {
+			return
+		}
+		rep, err := h.store.runNewsEventStudyForCore(ctx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, rep)
+
 	case rel == "runs":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")

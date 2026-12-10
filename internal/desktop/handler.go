@@ -1094,7 +1094,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/lab/scripts":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/lab/evaluate", "/api/v1/lab/backtest", "/api/v1/lab/validate":
+	case "/api/v1/lab/evaluate", "/api/v1/lab/backtest", "/api/v1/lab/validate", "/api/v1/lab/news-event-study":
 		return method == http.MethodPost
 	case "/api/v1/lab/runs":
 		return method == http.MethodGet
@@ -1116,7 +1116,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/hub/sources":
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
-	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/export-task", "/api/v1/hub/export-script", "/api/v1/hub/sync":
+	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/fork", "/api/v1/hub/export-task", "/api/v1/hub/export-script", "/api/v1/hub/sync":
 		return method == http.MethodPost
 	case "/api/v1/swarm/config":
 		return method == http.MethodPut
