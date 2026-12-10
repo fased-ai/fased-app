@@ -354,6 +354,27 @@ export function ShellNavigation(_props: { online?: boolean }) {
                 <span>{t("Wallets")}</span>
               </a>
               {shellMorePages.map((p) => {
+                if (p.matchPrefix === "notifications") {
+                  return (
+                    <button
+                      key={p.path}
+                      type="button"
+                      aria-label={`${t("Notifications")}, ${unread} ${t("unread")}`}
+                      onClick={() => {
+                        closeMobileMenu();
+                        setNoticesOpen(true);
+                      }}
+                    >
+                      <p.icon size={17} aria-hidden="true" />
+                      <span>{t(p.name)}</span>
+                      {unread > 0 && (
+                        <span className="shell-more-badge" aria-hidden="true">
+                          {unread > 99 ? "99+" : unread}
+                        </span>
+                      )}
+                    </button>
+                  );
+                }
                 const active = isMorePageActive(route, p);
                 return (
                   <a
@@ -364,11 +385,6 @@ export function ShellNavigation(_props: { online?: boolean }) {
                   >
                     <p.icon size={17} aria-hidden="true" />
                     <span>{t(p.name)}</span>
-                    {p.matchPrefix === "notifications" && unread > 0 && (
-                      <span className="shell-more-badge">
-                        {unread > 99 ? "99+" : unread}
-                      </span>
-                    )}
                   </a>
                 );
               })}
