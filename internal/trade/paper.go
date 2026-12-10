@@ -1811,23 +1811,23 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 	}
 	applyAndTrack := func(side string, qty, px float64, isMaker, reduceOnly bool, attachStop, attachTarget float64, note string) (paperFillResult, error) {
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
-			PlanID:      plan.ID,
-			TaskID:      plan.BotID,
-			Venue:       plan.Venue,
-			Symbol:      plan.Symbol,
-			Side:        side,
-			Strategy:    plan.Strategy,
-			Quantity:    qty,
-			RefPrice:    px,
-			IsMaker:     isMaker,
-			ReduceOnly:  reduceOnly,
-			Leverage:    plan.Leverage,
-			MarginMode:  plan.MarginMode,
+			PlanID:           plan.ID,
+			TaskID:           plan.BotID,
+			Venue:            plan.Venue,
+			Symbol:           plan.Symbol,
+			Side:             side,
+			Strategy:         plan.Strategy,
+			Quantity:         qty,
+			RefPrice:         px,
+			IsMaker:          isMaker,
+			ReduceOnly:       reduceOnly,
+			Leverage:         plan.Leverage,
+			MarginMode:       plan.MarginMode,
 			StopPrice:        attachStop,
 			TargetPrice:      attachTarget,
 			InitialStopPrice: plan.StopPrice,
 			Note:             note,
-			NowSec:      nowSec,
+			NowSec:           nowSec,
 		})
 		if err != nil {
 			return res, err
@@ -2047,23 +2047,23 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 
 	fillPaper := func(side string, qty, px float64, isMaker, reduceOnly bool, stopPx, targetPx float64, note string) (paperFillResult, bool) {
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
-			PlanID:      p.ID,
-			TaskID:      p.BotID,
-			Venue:       p.Venue,
-			Symbol:      p.Symbol,
-			Side:        side,
-			Strategy:    p.Strategy,
-			Quantity:    qty,
-			RefPrice:    px,
-			IsMaker:     isMaker,
-			ReduceOnly:  reduceOnly,
-			Leverage:    p.Leverage,
-			MarginMode:  p.MarginMode,
+			PlanID:           p.ID,
+			TaskID:           p.BotID,
+			Venue:            p.Venue,
+			Symbol:           p.Symbol,
+			Side:             side,
+			Strategy:         p.Strategy,
+			Quantity:         qty,
+			RefPrice:         px,
+			IsMaker:          isMaker,
+			ReduceOnly:       reduceOnly,
+			Leverage:         p.Leverage,
+			MarginMode:       p.MarginMode,
 			StopPrice:        stopPx,
 			TargetPrice:      targetPx,
 			InitialStopPrice: p.StopPrice,
 			Note:             note,
-			NowSec:      nowSec,
+			NowSec:           nowSec,
 		})
 		if err != nil {
 			p.LastError = err.Error()

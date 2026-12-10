@@ -22,9 +22,9 @@ const (
 )
 
 var (
-	tagUnsafeRe   = regexp.MustCompile(`[^a-z0-9_-]+`)
-	multiDashRe   = regexp.MustCompile(`-{2,}`)
-	solanaMintRe  = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{32,48}$`)
+	tagUnsafeRe  = regexp.MustCompile(`[^a-z0-9_-]+`)
+	multiDashRe  = regexp.MustCompile(`-{2,}`)
+	solanaMintRe = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{32,48}$`)
 )
 
 func isLikelySolanaMint(raw string) bool {
