@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Database,
   FolderPlus,
+  PanelRightClose,
   Pencil,
   Plus,
   RotateCcw,
@@ -20,9 +21,11 @@ import {
   DEFAULT_WATCHLIST_ITEMS,
   DEFAULT_WATCHLIST_SECTIONS,
   fetchCustomFeeds,
+  fetchInstruments,
   fetchWatchlists,
   formatCompactVolume,
   formatMarketPrice,
+  formatSubscriptUsdPrice,
   inferWatchlistSection,
   ingestCustomCandles,
   isActiveTradeVenue,
@@ -145,7 +148,7 @@ const WatchlistRowMetrics = memo(function WatchlistRowMetrics({
       <span className="trd-wl-col-last mono">
         {price > 0
           ? isSol
-            ? `$${formatMarketPrice(price)}`
+            ? formatSubscriptUsdPrice(price)
             : formatMarketPrice(price)
           : "—"}
       </span>
@@ -176,6 +179,7 @@ export function WatchlistPanel({
   hlNetwork = "mainnet",
   hlInstruments = [],
   onSelectItem,
+  onCollapse,
 }: {
   activeVenue: string;
   activeSymbol: string;
@@ -183,6 +187,7 @@ export function WatchlistPanel({
   hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   onSelectItem: (item: WatchlistItem) => void;
+  onCollapse?: () => void;
 }) {
   const filteredEnabled = (enabledVenues ?? []).filter(
     (v) => isActiveTradeVenue(v) || v.toLowerCase() === "custom",
@@ -214,6 +219,7 @@ export function WatchlistPanel({
   const [solMetaMap, setSolMetaMap] = useState<Record<string, SolanaTokenMeta>>(
     {},
   );
+  const [refInstMap, setRefInstMap] = useState<Record<string, Instrument>>({});
   const [csvSymbol, setCsvSymbol] = useState("CUSTOM1");
   const [csvInterval, setCsvInterval] = useState("1h");
   const [csvText, setCsvText] = useState("");
@@ -287,6 +293,44 @@ export function WatchlistPanel({
       alive = false;
     };
   }, [core.mode, solanaMintsKey]);
+
+  // Hydrate Lighter & Cash Macro Index quotes for watchlist rows.
+  const refVenuesKey = useMemo(() => {
+    const venues = current.items
+      .map((it) => it.venue.trim().toLowerCase())
+      .filter((v) => v === "lighter" || v === "yahoo");
+    return Array.from(new Set(venues)).sort().join(",");
+  }, [current.items]);
+
+  useEffect(() => {
+    if (core.mode !== "ready" || !refVenuesKey) return;
+    const venues = refVenuesKey.split(",").filter(Boolean);
+    if (venues.length === 0) return;
+    let alive = true;
+    const loadRef = () => {
+      for (const v of venues) {
+        void fetchInstruments(coreRef.current, v)
+          .then((items) => {
+            if (!alive || !items || items.length === 0) return;
+            livePriceStore.seedInstruments(items);
+            setRefInstMap((prev) => {
+              const next = { ...prev };
+              for (const inst of items) {
+                next[`${v}:${inst.symbol.toUpperCase()}`] = inst;
+              }
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
+    };
+    loadRef();
+    const timer = window.setInterval(loadRef, 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [core.mode, refVenuesKey]);
 
   const orderedSections = useMemo(() => {
     const out: string[] = [];
@@ -606,6 +650,17 @@ export function WatchlistPanel({
           >
             <Database size={13} aria-hidden="true" />
           </button>
+          {onCollapse && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("Collapse panel")}
+              title={t("Collapse panel")}
+              onClick={onCollapse}
+            >
+              <PanelRightClose size={13} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -782,6 +837,12 @@ export function WatchlistPanel({
                             ),
                           )
                         : undefined;
+                    const refInst =
+                      item.venue === "lighter" || item.venue === "yahoo"
+                        ? refInstMap[
+                            `${item.venue}:${item.symbol.toUpperCase()}`
+                          ]
+                        : undefined;
                     const solMeta =
                       item.venue === "solana"
                         ? solMetaMap[item.symbol]
@@ -799,20 +860,28 @@ export function WatchlistPanel({
                           onClick={() => onSelectItem(item)}
                         >
                           <span className="trd-wl-col-sym">
-                            {item.venue === "solana" && (
-                              <TokenAvatar
-                                mint={item.symbol}
-                                symbol={displayLabel}
-                                logoUri={solMeta?.logoUri}
-                                size={20}
-                              />
-                            )}
+                            {item.venue === "solana" &&
+                              BASE58_MINT_RE.test(item.symbol) && (
+                                <TokenAvatar
+                                  mint={item.symbol}
+                                  symbol={displayLabel}
+                                  logoUri={solMeta?.logoUri}
+                                  size={20}
+                                />
+                              )}
                             <strong title={item.symbol}>{displayLabel}</strong>
                             {item.venue !== "hyperliquid" && (
                               <span className="trd-wl-venue-mini">
                                 {item.venue === "solana"
                                   ? "SOL"
-                                  : venueDisplayName(item.venue).slice(0, 3)}
+                                  : item.venue === "yahoo"
+                                    ? "IDX"
+                                    : item.venue === "lighter"
+                                      ? "LTR"
+                                      : venueDisplayName(item.venue).slice(
+                                          0,
+                                          3,
+                                        )}
                               </span>
                             )}
                           </span>
@@ -823,15 +892,20 @@ export function WatchlistPanel({
                             fallbackPrice={
                               item.venue === "solana"
                                 ? solMeta?.priceUsd
-                                : hlMatch?.markPrice
+                                : (hlMatch?.markPrice ?? refInst?.markPrice)
                             }
-                            fallbackPrevDay={hlMatch?.prevDayPrice}
+                            fallbackPrevDay={
+                              hlMatch?.prevDayPrice ?? refInst?.prevDayPrice
+                            }
                             fallbackChangePct={
                               item.venue === "solana"
                                 ? solMeta?.change24hPct
-                                : hlMatch?.change24hPct
+                                : (hlMatch?.change24hPct ??
+                                  refInst?.change24hPct)
                             }
-                            fallbackVolumeUsd={hlMatch?.volume24hUsd}
+                            fallbackVolumeUsd={
+                              hlMatch?.volume24hUsd ?? refInst?.volume24hUsd
+                            }
                             colMode={colMode}
                             hlNetwork={hlNetwork}
                           />

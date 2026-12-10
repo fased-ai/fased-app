@@ -15,6 +15,8 @@ export type Venue =
   | "alpaca"
   | "fred"
   | "sec"
+  | "lighter"
+  | "yahoo"
   | "custom";
 
 export type Interval =
@@ -384,6 +386,30 @@ export const DEFAULT_WATCHLIST_ITEMS: readonly WatchlistItem[] = [
     section: "Indices",
   },
   {
+    venue: "yahoo",
+    symbol: "DJI",
+    label: "DJI",
+    interval: "1h",
+    style: "standard",
+    section: "Indices",
+  },
+  {
+    venue: "yahoo",
+    symbol: "VIX",
+    label: "VIX",
+    interval: "1h",
+    style: "standard",
+    section: "Indices",
+  },
+  {
+    venue: "yahoo",
+    symbol: "DXY",
+    label: "DXY",
+    interval: "1h",
+    style: "standard",
+    section: "Indices",
+  },
+  {
     venue: "hyperliquid",
     symbol: "xyz:NVDA",
     label: "NVDA",
@@ -451,6 +477,14 @@ export const DEFAULT_WATCHLIST_ITEMS: readonly WatchlistItem[] = [
     venue: "hyperliquid",
     symbol: "xyz:EUR",
     label: "EURUSD",
+    interval: "1h",
+    style: "standard",
+    section: "Forex",
+  },
+  {
+    venue: "lighter",
+    symbol: "GBPUSD",
+    label: "GBPUSD",
     interval: "1h",
     style: "standard",
     section: "Forex",
@@ -965,6 +999,8 @@ export const TRADE_STORAGE_KEY = "fased.trade.workspace.v1";
 
 export const CHART_VENUES: readonly Venue[] = [
   "hyperliquid",
+  "lighter",
+  "yahoo",
   "binance",
   "bybit",
   "okx",
@@ -985,6 +1021,8 @@ export const ACTIVE_CHART_VENUES: readonly Venue[] = [
   "custom",
 ];
 export const REFERENCE_FEED_VENUES: readonly Venue[] = [
+  "lighter",
+  "yahoo",
   "binance",
   "coinbase",
   "bybit",
@@ -1003,6 +1041,8 @@ export const ALL_CHART_VENUES: readonly Venue[] = [
 ];
 
 const REFERENCE_ONLY_VENUE_SET = new Set<string>([
+  "lighter",
+  "yahoo",
   "binance",
   "coinbase",
   "bybit",
@@ -1202,6 +1242,10 @@ export function venueDisplayName(venue: string): string {
       return "Solana";
     case "fred":
       return "FRED";
+    case "lighter":
+      return "Lighter";
+    case "yahoo":
+      return "Indices";
     case "equities":
       return "Stocks";
     case "custom":
@@ -1252,6 +1296,178 @@ export function formatHyperliquidFunding8h(
         : null;
   if (rate8h === null) return "—";
   return `${(rate8h * 100).toFixed(4)}%`;
+}
+
+const SUBSCRIPT_DIGITS = ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"];
+
+function toSubscriptDigits(n: number): string {
+  return String(n)
+    .split("")
+    .map((ch) => SUBSCRIPT_DIGITS[Number(ch)] ?? ch)
+    .join("");
+}
+
+/**
+ * Formats USD token prices compactly, compressing >=3 leading fractional zeros
+ * using Unicode subscripts (e.g. 0.000582 -> "$0.0₃582", 0.0000314 -> "$0.0₄314").
+ */
+export function formatSubscriptUsdPrice(price: number): string {
+  if (!Number.isFinite(price) || price <= 0) return "—";
+  if (price >= 0.001) return `$${formatMarketPrice(price)}`;
+  const exp = price.toExponential(3);
+  const m = /^(\d)\.?(\d*)e-(\d+)$/i.exec(exp);
+  if (!m) return `$${formatMarketPrice(price)}`;
+  const expPow = Number(m[3]);
+  const zeroCount = expPow - 1;
+  if (zeroCount < 3) return `$${formatMarketPrice(price)}`;
+  const sig = `${m[1]}${m[2]}`.replace(/0+$/, "").slice(0, 4) || m[1];
+  return `$0.0${toSubscriptDigits(zeroCount)}${sig}`;
+}
+
+export function formatCompactTokenAge(
+  createdAtSec?: number,
+  nowSec = Math.floor(Date.now() / 1000),
+): string {
+  if (!createdAtSec || createdAtSec <= 0 || createdAtSec > nowSec + 300) {
+    return "";
+  }
+  const diff = Math.max(0, nowSec - createdAtSec);
+  if (diff < 3600) return `${Math.max(1, Math.floor(diff / 60))}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 86400 * 60) return `${Math.floor(diff / 86400)}d`;
+  if (diff < 86400 * 365) return `${Math.floor(diff / (86400 * 30))}mo`;
+  return `${Math.floor(diff / (86400 * 365))}y`;
+}
+
+export type HyperliquidAssetCategory =
+  "crypto" | "stocks" | "forex" | "commodities" | "indices";
+
+const HL_INDEX_BASES = new Set([
+  "SP500",
+  "SPX",
+  "XYZ100",
+  "NDX",
+  "NDQ",
+  "NAS100",
+  "DJI",
+  "US500",
+  "US30",
+  "JP225",
+  "NIKKEI",
+  "DE40",
+  "DAX",
+  "UK100",
+  "FTSE",
+  "RUSSELL",
+  "VIX",
+  "DXY",
+  "HK50",
+  "CN50",
+  "EU50",
+  "KR200",
+  "SEMI",
+  "MAG7",
+  "BIOTECH",
+  "DEFENSE",
+  "NUCLEAR",
+  "ENERGY",
+  "INFOTECH",
+  "ROBOT",
+  "AI",
+  "USBOND",
+  "US10Y",
+  "US2Y",
+]);
+
+const HL_COMMODITY_BASES = new Set([
+  "GOLD",
+  "XAU",
+  "SILVER",
+  "XAG",
+  "CL",
+  "WTI",
+  "USOIL",
+  "BRENT",
+  "NG",
+  "NATGAS",
+  "NGAS",
+  "COPPER",
+  "HG",
+  "XCU",
+  "PLATINUM",
+  "XPT",
+  "PALLADIUM",
+  "XPD",
+  "URANIUM",
+  "PAXG",
+  "COFFEE",
+  "SUGAR",
+  "CORN",
+  "WHEAT",
+  "SOY",
+]);
+
+const HL_FOREX_BASES = new Set([
+  "EUR",
+  "EURUSD",
+  "JPY",
+  "USDJPY",
+  "GBP",
+  "GBPUSD",
+  "AUD",
+  "AUDUSD",
+  "CHF",
+  "USDCHF",
+  "CAD",
+  "USDCAD",
+  "NZD",
+  "NZDUSD",
+  "KRW",
+  "USDKRW",
+  "CNH",
+  "USDCNH",
+  "MXN",
+  "BRL",
+  "SGD",
+  "HKD",
+  "SEK",
+  "NOK",
+  "TRY",
+  "ZAR",
+  "EURGBP",
+  "EURJPY",
+  "GBPJPY",
+]);
+
+export function classifyHyperliquidMarketCategory(
+  inst: Pick<
+    Instrument,
+    "symbol" | "base" | "category" | "isHip3" | "assetClass"
+  >,
+): HyperliquidAssetCategory {
+  const isTradfi =
+    inst.category === "tradfi" ||
+    Boolean(inst.isHip3) ||
+    inst.symbol.includes(":");
+  const rawBase = (
+    inst.base ||
+    (inst.symbol.includes(":") ? inst.symbol.split(":", 2)[1] : inst.symbol)
+  )
+    .toUpperCase()
+    .replace(/-(USDC|PERP|USD)$/i, "");
+  if (HL_INDEX_BASES.has(rawBase) || inst.assetClass === "index") {
+    return "indices";
+  }
+  if (HL_COMMODITY_BASES.has(rawBase) || inst.assetClass === "commodity") {
+    return "commodities";
+  }
+  if (HL_FOREX_BASES.has(rawBase) || inst.assetClass === "forex") {
+    return "forex";
+  }
+  if (isTradfi || inst.assetClass === "equity") {
+    return "stocks";
+  }
+  return "crypto";
 }
 
 export function defaultTradeWorkspaceConfig(): TradeWorkspaceConfig {

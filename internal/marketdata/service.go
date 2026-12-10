@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,33 +34,35 @@ type Config struct {
 // Service unifies multi-venue market data connectors, deterministic chart transforms,
 // monthly SQLite candle persistence, watchlists, lazy upstream WebSockets, and in-process pub/sub.
 type Service struct {
-	cfg              Config
-	store            *Store
-	bus              *Bus
-	client           *upstreamClient
-	cache            *FeedCache
-	hub              *FeedHub
-	flight           *callGroup
-	candleCache      *ttlCache[[]Candle]
-	hlCatalogCache   *ttlCache[[]Instrument]
-	poolListCache    *ttlCache[[]SolanaPoolInfo]
-	bookCache        *ttlCache[OrderBookSnapshot]
-	tradeCache       *ttlCache[[]TradeTick]
-	cohortCache      *ttlCache[CohortSnapshot]
-	macroCache       *ttlCache[[]MacroPoint]
-	secCache         *ttlCache[[]SECFiling]
-	compositeCache   *ttlCache[CompositeSnapshot]
-	optionsGexCache  *ttlCache[OptionsGEXSnapshot]
-	hlIntelCache     *ttlCache[HyperliquidIntelSnapshot]
-	defiLlamaCache   *ttlCache[DeFiLlamaIntelSnapshot]
-	calendarCache    *ttlCache[EconomicCalendarSnapshot]
-	perpsMatrixCache *ttlCache[PerpsMatrixSnapshot]
-	screenerCache    *ttlCache[ScreenerHeatmapSnapshot]
-	liqMapCache      *ttlCache[EstimatedLiqMapSnapshot]
-	seasonalityCache *ttlCache[SeasonalitySnapshot]
-	rec              recorderRuntime
-	fixtureMode      bool
-	now              func() time.Time
+	cfg                 Config
+	store               *Store
+	bus                 *Bus
+	client              *upstreamClient
+	cache               *FeedCache
+	hub                 *FeedHub
+	flight              *callGroup
+	candleCache         *ttlCache[[]Candle]
+	hlCatalogCache      *ttlCache[[]Instrument]
+	lighterCatalogCache *ttlCache[[]Instrument]
+	yahooCatalogCache   *ttlCache[[]Instrument]
+	poolListCache       *ttlCache[[]SolanaPoolInfo]
+	bookCache           *ttlCache[OrderBookSnapshot]
+	tradeCache          *ttlCache[[]TradeTick]
+	cohortCache         *ttlCache[CohortSnapshot]
+	macroCache          *ttlCache[[]MacroPoint]
+	secCache            *ttlCache[[]SECFiling]
+	compositeCache      *ttlCache[CompositeSnapshot]
+	optionsGexCache     *ttlCache[OptionsGEXSnapshot]
+	hlIntelCache        *ttlCache[HyperliquidIntelSnapshot]
+	defiLlamaCache      *ttlCache[DeFiLlamaIntelSnapshot]
+	calendarCache       *ttlCache[EconomicCalendarSnapshot]
+	perpsMatrixCache    *ttlCache[PerpsMatrixSnapshot]
+	screenerCache       *ttlCache[ScreenerHeatmapSnapshot]
+	liqMapCache         *ttlCache[EstimatedLiqMapSnapshot]
+	seasonalityCache    *ttlCache[SeasonalitySnapshot]
+	rec                 recorderRuntime
+	fixtureMode         bool
+	now                 func() time.Time
 }
 
 // NewService opens the marketdata partition store, initializes the pub/sub bus,
@@ -79,31 +82,33 @@ func NewService(cfg Config) (*Service, error) {
 	client.now = nowFn
 	client.poolCache = newTTLCache[string](256, nowFn)
 	svc := &Service{
-		cfg:              cfg,
-		store:            store,
-		bus:              bus,
-		client:           client,
-		cache:            cache,
-		flight:           newCallGroup(),
-		candleCache:      newTTLCache[[]Candle](128, nowFn),
-		hlCatalogCache:   newTTLCache[[]Instrument](16, nowFn),
-		poolListCache:    newTTLCache[[]SolanaPoolInfo](256, nowFn),
-		bookCache:        newTTLCache[OrderBookSnapshot](128, nowFn),
-		tradeCache:       newTTLCache[[]TradeTick](128, nowFn),
-		cohortCache:      newTTLCache[CohortSnapshot](16, nowFn),
-		macroCache:       newTTLCache[[]MacroPoint](64, nowFn),
-		secCache:         newTTLCache[[]SECFiling](64, nowFn),
-		compositeCache:   newTTLCache[CompositeSnapshot](32, nowFn),
-		optionsGexCache:  newTTLCache[OptionsGEXSnapshot](32, nowFn),
-		hlIntelCache:     newTTLCache[HyperliquidIntelSnapshot](16, nowFn),
-		defiLlamaCache:   newTTLCache[DeFiLlamaIntelSnapshot](8, nowFn),
-		calendarCache:    newTTLCache[EconomicCalendarSnapshot](8, nowFn),
-		perpsMatrixCache: newTTLCache[PerpsMatrixSnapshot](16, nowFn),
-		screenerCache:    newTTLCache[ScreenerHeatmapSnapshot](8, nowFn),
-		liqMapCache:      newTTLCache[EstimatedLiqMapSnapshot](64, nowFn),
-		seasonalityCache: newTTLCache[SeasonalitySnapshot](64, nowFn),
-		fixtureMode:      cfg.FixtureMode,
-		now:              nowFn,
+		cfg:                 cfg,
+		store:               store,
+		bus:                 bus,
+		client:              client,
+		cache:               cache,
+		flight:              newCallGroup(),
+		candleCache:         newTTLCache[[]Candle](128, nowFn),
+		hlCatalogCache:      newTTLCache[[]Instrument](16, nowFn),
+		lighterCatalogCache: newTTLCache[[]Instrument](4, nowFn),
+		yahooCatalogCache:   newTTLCache[[]Instrument](4, nowFn),
+		poolListCache:       newTTLCache[[]SolanaPoolInfo](256, nowFn),
+		bookCache:           newTTLCache[OrderBookSnapshot](128, nowFn),
+		tradeCache:          newTTLCache[[]TradeTick](128, nowFn),
+		cohortCache:         newTTLCache[CohortSnapshot](16, nowFn),
+		macroCache:          newTTLCache[[]MacroPoint](64, nowFn),
+		secCache:            newTTLCache[[]SECFiling](64, nowFn),
+		compositeCache:      newTTLCache[CompositeSnapshot](32, nowFn),
+		optionsGexCache:     newTTLCache[OptionsGEXSnapshot](32, nowFn),
+		hlIntelCache:        newTTLCache[HyperliquidIntelSnapshot](16, nowFn),
+		defiLlamaCache:      newTTLCache[DeFiLlamaIntelSnapshot](8, nowFn),
+		calendarCache:       newTTLCache[EconomicCalendarSnapshot](8, nowFn),
+		perpsMatrixCache:    newTTLCache[PerpsMatrixSnapshot](16, nowFn),
+		screenerCache:       newTTLCache[ScreenerHeatmapSnapshot](8, nowFn),
+		liqMapCache:         newTTLCache[EstimatedLiqMapSnapshot](64, nowFn),
+		seasonalityCache:    newTTLCache[SeasonalitySnapshot](64, nowFn),
+		fixtureMode:         cfg.FixtureMode,
+		now:                 nowFn,
 	}
 	svc.hub = newFeedHub(hubOptions{
 		fixtureMode:    cfg.FixtureMode,
@@ -157,6 +162,9 @@ func (s *Service) SeedDefaultWatchlists(ctx context.Context) error {
 			{Venue: VenueHyperliquid, Symbol: "XRP", Label: "XRP", Interval: "1h", Style: StyleStandard, Section: "Crypto"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:SP500", Label: "SP500", Interval: "1h", Style: StyleStandard, Section: "Indices"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:XYZ100", Label: "NDX 100", Interval: "1h", Style: StyleStandard, Section: "Indices"},
+			{Venue: VenueYahoo, Symbol: "DJI", Label: "DJI", Interval: "1h", Style: StyleStandard, Section: "Indices"},
+			{Venue: VenueYahoo, Symbol: "VIX", Label: "VIX", Interval: "1h", Style: StyleStandard, Section: "Indices"},
+			{Venue: VenueYahoo, Symbol: "DXY", Label: "DXY", Interval: "1h", Style: StyleStandard, Section: "Indices"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:NVDA", Label: "NVDA", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:AAPL", Label: "AAPL", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:TSLA", Label: "TSLA", Interval: "1h", Style: StyleStandard, Section: "Stocks"},
@@ -166,6 +174,7 @@ func (s *Service) SeedDefaultWatchlists(ctx context.Context) error {
 			{Venue: VenueHyperliquid, Symbol: "xyz:SILVER", Label: "SILVER", Interval: "1h", Style: StyleStandard, Section: "Commodities"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:CL", Label: "USOIL", Interval: "1h", Style: StyleStandard, Section: "Commodities"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:EUR", Label: "EURUSD", Interval: "1h", Style: StyleStandard, Section: "Forex"},
+			{Venue: VenueLighter, Symbol: "GBPUSD", Label: "GBPUSD", Interval: "1h", Style: StyleStandard, Section: "Forex"},
 			{Venue: VenueHyperliquid, Symbol: "xyz:JPY", Label: "USDJPY", Interval: "1h", Style: StyleStandard, Section: "Forex"},
 		},
 	})
@@ -245,18 +254,49 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 		return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: nowMs}, nil
 	}
 	val, fErr := s.flight.Do("allmids:"+v, func() (any, error) {
-		raw, pErr := s.client.postJSON(ctx, hlInfoURLForVenue(v), []byte(`{"type":"allMids"}`))
-		if pErr != nil {
-			return nil, pErr
+		infoURL := hlInfoURLForVenue(v)
+		var (
+			mainRaw []byte
+			mainErr error
+			xyzRaw  []byte
+			wg      sync.WaitGroup
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mainRaw, mainErr = s.client.postJSON(ctx, infoURL, []byte(`{"type":"allMids"}`))
+		}()
+		if v == VenueHyperliquid {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if raw, err := s.client.postJSON(ctx, infoURL, []byte(`{"type":"allMids","dex":"xyz"}`)); err == nil {
+					xyzRaw = raw
+				}
+			}()
+		}
+		wg.Wait()
+		if mainErr != nil {
+			return nil, mainErr
 		}
 		var rawMap map[string]string
-		if uErr := json.Unmarshal(raw, &rawMap); uErr != nil {
+		if uErr := json.Unmarshal(mainRaw, &rawMap); uErr != nil {
 			return nil, uErr
 		}
-		parsed := make(map[string]float64, len(rawMap))
+		parsed := make(map[string]float64, len(rawMap)+160)
 		for coin, pxStr := range rawMap {
 			if px, ok := parseFloatStrict(pxStr); ok && px > 0 && strings.TrimSpace(coin) != "" {
 				parsed[coin] = px
+			}
+		}
+		if len(xyzRaw) > 0 {
+			var xyzMap map[string]string
+			if json.Unmarshal(xyzRaw, &xyzMap) == nil {
+				for coin, pxStr := range xyzMap {
+					if px, ok := parseFloatStrict(pxStr); ok && px > 0 && strings.TrimSpace(coin) != "" {
+						parsed[coin] = px
+					}
+				}
 			}
 		}
 		ts := s.now().UTC().UnixMilli()
@@ -427,7 +467,17 @@ func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]In
 			}
 		}
 	}
-	if wantVenue != VenueHyperliquid && wantVenue != VenueHyperliquidTestnet {
+	if wantVenue == "" || wantVenue == VenueLighter {
+		if lighterItems, err := s.listLighterInstruments(ctx); err == nil && len(lighterItems) > 0 {
+			all = append(all, lighterItems...)
+		}
+	}
+	if wantVenue == "" || wantVenue == VenueYahoo {
+		if yahooItems, err := s.listYahooInstruments(ctx); err == nil && len(yahooItems) > 0 {
+			all = append(all, yahooItems...)
+		}
+	}
+	if wantVenue != VenueHyperliquid && wantVenue != VenueHyperliquidTestnet && wantVenue != VenueLighter && wantVenue != VenueYahoo {
 		for _, inst := range defaultInstrumentsCatalog(nowSec) {
 			if inst.Venue != VenueHyperliquid {
 				all = append(all, inst)

@@ -2866,4 +2866,13 @@ export const trCopy: Record<string, string> = {
   "Solana token mint address": "Solana token mint adresi",
   "Custom symbol": "Özel sembol",
   "OHLCV CSV rows": "OHLCV CSV satırları",
+  Stocks: "Hisseler",
+  Forex: "Döviz",
+  Commodities: "Emtialar",
+  Indices: "Endeksler",
+  "Top Traded": "En Çok İşlem Görenler",
+  Bridged: "Köprülenmiş",
+  Memes: "Meme Tokenlar",
+  "Token category": "Token kategorisi",
+  "Price / 24h": "Fiyat / 24s",
 };

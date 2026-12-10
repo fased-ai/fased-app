@@ -5371,9 +5371,9 @@
 }
 
 .trd-wl-sec-head {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 5px;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
@@ -6674,6 +6674,43 @@
 .trd-wl-col-last {
   color: var(--wt-text);
   font-weight: 500;
+}
+
+.wt button.trd-wl-row-grid .trd-wl-col-last {
+  color: var(--wt-text);
+}
+
+.wt button.trd-wl-row-grid .wt-pos {
+  color: var(--wt-ok);
+}
+
+.wt button.trd-wl-row-grid .wt-neg {
+  color: var(--wt-danger);
+}
+
+.trd-sol-sub-val {
+  display: block;
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.trd-sol-token-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.trd-sol-token-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--wt-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 145px;
 }
 
 .trd-wl-table .trd-watch-del {

@@ -1,20 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
   CHART_INTERVALS,
+  classifyHyperliquidMarketCategory,
   computeFibLevels,
   DEFAULT_WATCHLIST_ITEMS,
   DEFAULT_WATCHLIST_SECTIONS,
   defaultTradeWorkspaceConfig,
   DOM_SUPPORTED_VENUES,
   ensureTilesForLayout,
+  formatCompactTokenAge,
   formatCompactVolume,
   formatMarketPrice,
+  formatSubscriptUsdPrice,
   inferWatchlistSection,
   isActiveTradeVenue,
+  isReferenceOnlyVenue,
   layoutTileCount,
   parseTradeWorkspaceConfig,
   symbolOverlayKey,
   TAPE_SUPPORTED_VENUES,
+  venueDisplayName,
 } from "./market-data";
 
 describe("market-data workspace config and helpers", () => {
@@ -184,5 +189,70 @@ describe("market-data workspace config and helpers", () => {
     expect(inferWatchlistSection("hyperliquid", "xyz:CL")).toBe("Commodities");
     expect(inferWatchlistSection("hyperliquid", "xyz:EUR")).toBe("Forex");
     expect(inferWatchlistSection("hyperliquid", "BTC", "Swing")).toBe("Swing");
+  });
+
+  it("formats sub-penny USD prices with subscripts, token age, and classifies multi-asset markets", () => {
+    expect(formatSubscriptUsdPrice(0.000582)).toBe("$0.0₃582");
+    expect(formatSubscriptUsdPrice(0.0000314)).toBe("$0.0₄314");
+    expect(formatSubscriptUsdPrice(0.00183)).toBe("$0.00183");
+    expect(formatSubscriptUsdPrice(218.45)).toBe("$218.450");
+    expect(
+      formatCompactTokenAge(1_700_000_000 - 86400 * 2, 1_700_000_000),
+    ).toBe("2d");
+    expect(
+      formatCompactTokenAge(1_700_000_000 - 14 * 3600, 1_700_000_000),
+    ).toBe("14h");
+
+    expect(
+      classifyHyperliquidMarketCategory({
+        symbol: "xyz:SP500",
+        base: "SP500",
+        category: "tradfi",
+        isHip3: true,
+        assetClass: "tradfi",
+      }),
+    ).toBe("indices");
+    expect(
+      classifyHyperliquidMarketCategory({
+        symbol: "xyz:GOLD",
+        base: "GOLD",
+        category: "tradfi",
+        isHip3: true,
+        assetClass: "tradfi",
+      }),
+    ).toBe("commodities");
+    expect(
+      classifyHyperliquidMarketCategory({
+        symbol: "xyz:EUR",
+        base: "EUR",
+        category: "tradfi",
+        isHip3: true,
+        assetClass: "tradfi",
+      }),
+    ).toBe("forex");
+    expect(
+      classifyHyperliquidMarketCategory({
+        symbol: "xyz:NVDA",
+        base: "NVDA",
+        category: "tradfi",
+        isHip3: true,
+        assetClass: "tradfi",
+      }),
+    ).toBe("stocks");
+    expect(
+      classifyHyperliquidMarketCategory({
+        symbol: "BTC",
+        base: "BTC",
+        category: "crypto",
+        isHip3: false,
+        assetClass: "crypto_perp",
+      }),
+    ).toBe("crypto");
+
+    expect(isReferenceOnlyVenue("lighter")).toBe(true);
+    expect(isReferenceOnlyVenue("yahoo")).toBe(true);
+    expect(isActiveTradeVenue("lighter")).toBe(false);
+    expect(venueDisplayName("lighter")).toBe("Lighter");
+    expect(venueDisplayName("yahoo")).toBe("Indices");
   });
 });

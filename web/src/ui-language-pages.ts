@@ -9896,4 +9896,18 @@ export const pageCopy = {
     "OHLCV CSV 行",
     "OHLCV CSV 행",
   ],
+  Stocks: ["Акции", "Acciones", "股票", "주식"],
+  Forex: ["Форекс", "Divisas", "外汇", "외환"],
+  Commodities: ["Сырьё", "Materias primas", "大宗商品", "원자재"],
+  Indices: ["Индексы", "Índices", "指数", "지수"],
+  "Top Traded": ["Топ объёма", "Más operados", "交易榜", "거래 상위"],
+  Bridged: ["Мостовые", "Puenteados", "跨链资产", "브리지"],
+  Memes: ["Мемы", "Memes", "迷因币", "밈코인"],
+  "Token category": [
+    "Категория токенов",
+    "Categoría de tokens",
+    "代币分类",
+    "토큰 카테고리",
+  ],
+  "Price / 24h": ["Цена / 24ч", "Precio / 24h", "价格 / 24h", "가격 / 24시간"],
 } satisfies Record<string, [string, string, string, string]>;

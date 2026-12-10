@@ -55,6 +55,8 @@ var allowedUpstreamHosts = map[string]bool{
 	"finnhub.io":                  true,
 	"cryptopanic.com":             true,
 	"api.tradingeconomics.com":    true,
+	"mainnet.zklighter.elliot.ai": true,
+	"query1.finance.yahoo.com":    true,
 }
 
 var allowedUpstreamWSHosts = map[string]bool{
@@ -152,6 +154,9 @@ type upstreamClient struct {
 	poolFlight    *callGroup
 	cooldownMu    sync.Mutex
 	cooldownUntil map[string]time.Time
+	lighterMu     sync.RWMutex
+	lighterIDs    map[string]int
+	lighterAt     time.Time
 	now           func() time.Time
 }
 

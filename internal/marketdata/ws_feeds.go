@@ -354,19 +354,23 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 			if hlAdapter, isHL := adapter.(*hyperliquidWSAdapter); isHL {
 				wantMids := h.wantsAllMids(vr)
 				if wantMids && !allMidsActive {
-					wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
-					err := conn.Write(wCtx, websocket.MessageText, hlAdapter.allMidsPayload("subscribe"))
-					cancel()
-					if err != nil {
-						return err
+					for _, payload := range hlAdapter.allMidsPayloads("subscribe") {
+						wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+						err := conn.Write(wCtx, websocket.MessageText, payload)
+						cancel()
+						if err != nil {
+							return err
+						}
 					}
 					allMidsActive = true
 				} else if !wantMids && allMidsActive {
-					wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
-					err := conn.Write(wCtx, websocket.MessageText, hlAdapter.allMidsPayload("unsubscribe"))
-					cancel()
-					if err != nil {
-						return err
+					for _, payload := range hlAdapter.allMidsPayloads("unsubscribe") {
+						wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+						err := conn.Write(wCtx, websocket.MessageText, payload)
+						cancel()
+						if err != nil {
+							return err
+						}
 					}
 					allMidsActive = false
 				}
@@ -485,14 +489,25 @@ type hyperliquidWSAdapter struct {
 	onAllMids func(map[string]float64)
 }
 
-func (a *hyperliquidWSAdapter) allMidsPayload(method string) []byte {
-	raw, _ := json.Marshal(map[string]any{
+func (a *hyperliquidWSAdapter) allMidsPayloads(method string) [][]byte {
+	mainRaw, _ := json.Marshal(map[string]any{
 		"method": method,
 		"subscription": map[string]string{
 			"type": "allMids",
 		},
 	})
-	return raw
+	out := [][]byte{mainRaw}
+	if a.effectiveVenue() == VenueHyperliquid {
+		xyzRaw, _ := json.Marshal(map[string]any{
+			"method": method,
+			"subscription": map[string]string{
+				"type": "allMids",
+				"dex":  "xyz",
+			},
+		})
+		out = append(out, xyzRaw)
+	}
+	return out
 }
 
 func (a *hyperliquidWSAdapter) effectiveVenue() string {
