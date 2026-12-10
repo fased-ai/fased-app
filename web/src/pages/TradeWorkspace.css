@@ -317,15 +317,206 @@
   overflow: hidden;
 }
 
-.trd-composer-tabs {
+.trd-ticket-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   flex-shrink: 0;
-  padding: 4px 12px 0;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--wt-border);
   background: var(--wt-surface);
 }
 
-.trd-tabs-flush {
-  border-bottom: 0;
+.trd-ticket-head-left,
+.trd-ticket-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trd-acct-trigger {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trd-mkt-kind-chip {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+
+.trd-limits-popover {
+  left: auto;
+  right: 0;
+  min-width: 210px;
+  padding: 8px 10px;
+}
+
+.trd-limits-popover .wt-kv-rows {
+  padding: 0;
+  background: transparent;
+}
+
+.trd-side-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+:root.wt .trd-side-btn {
+  height: 34px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
+}
+
+:root.wt .trd-side-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+:root.wt .trd-side-btn.is-buy {
+  background: var(--wt-ok);
+  color: var(--wt-bg);
+}
+
+:root.wt .trd-side-btn.is-sell {
+  background: var(--wt-danger);
+  color: var(--wt-bg);
+}
+
+:root.wt[data-theme="light"] .trd-side-btn.is-buy,
+:root.wt[data-theme="light"] .trd-side-btn.is-sell {
+  color: var(--wt-surface);
+}
+
+.trd-dual-size {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.trd-dual-size-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  height: 34px;
+  background: var(--wt-raised);
+  border-radius: var(--radius-sm);
+}
+
+.trd-dual-size-field input.wt-hero-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.trd-dual-unit {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+}
+
+.trd-lev-badge {
+  font-size: 12px;
+  color: var(--wt-text);
+}
+
+.trd-opt-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+:root.wt .trd-opt-chip {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:root.wt .trd-opt-chip:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+:root.wt .trd-opt-chip.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  box-shadow: inset 0 0 0 1px var(--shell-accent);
+}
+
+.trd-tif-inline {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+:root.wt .trd-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+:root.wt .trd-submit-btn.is-buy {
+  background: var(--wt-ok);
+  color: var(--wt-bg);
+}
+
+:root.wt .trd-submit-btn.is-sell {
+  background: var(--wt-danger);
+  color: var(--wt-bg);
+}
+
+:root.wt[data-theme="light"] .trd-submit-btn.is-buy,
+:root.wt[data-theme="light"] .trd-submit-btn.is-sell {
+  color: var(--wt-surface);
+}
+
+:root.wt .trd-submit-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .trd-composer-form {

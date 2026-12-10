@@ -160,8 +160,13 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   }
   const paperSummary = page.getByTestId("trade-paper-summary");
   await expect(paperSummary).toBeVisible();
-  await expect(paperSummary).toContainText("Paper");
+  await expect(
+    page
+      .getByTestId("trade-ticket-pane")
+      .getByRole("button", { name: "Account", exact: true }),
+  ).toContainText("Paper");
   await expect(paperSummary).toContainText("Equity");
+  await expect(paperSummary).toContainText("Free margin");
   await page.getByTestId("paper-settings-btn").click();
   const paperDrawer = page.getByTestId("paper-settings-drawer");
   await expect(paperDrawer).toBeVisible();

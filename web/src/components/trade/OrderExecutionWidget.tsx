@@ -5,6 +5,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Zap,
 } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD } from "../../quantlab-desk";
@@ -34,7 +35,6 @@ import {
 import type {
   CreateSolanaTriggerRequest,
   TradeAccountOption,
-  TradeMode,
   TradeOrderRequest,
   TradePaperAccount,
   TradePaperAccountUpdate,
@@ -94,7 +94,6 @@ export function OrderExecutionWidget({
   busy = false,
   error = "",
   notice = "",
-  initialMode = "manual",
   selectedAccountId,
   selectedVenueAccount = null,
   subAccounts = [],
@@ -112,6 +111,7 @@ export function OrderExecutionWidget({
   qtyInputRef,
   onAccountChange,
   onManageWallets,
+  onOpenTasks,
   onSelectSolanaChartToken,
   onClearJupiterQuote,
   onSubmitTrade,
@@ -137,7 +137,6 @@ export function OrderExecutionWidget({
   busy?: boolean;
   error?: string;
   notice?: string;
-  initialMode?: TradeMode;
   selectedAccountId?: string;
   selectedVenueAccount?: VenueAccountPublic | null;
   subAccounts?: HyperliquidSubAccountSummary[];
@@ -162,6 +161,7 @@ export function OrderExecutionWidget({
   qtyInputRef?: React.RefObject<HTMLInputElement | null>;
   onAccountChange?: (id: string) => void;
   onManageWallets?: () => void;
+  onOpenTasks?: () => void;
   onSelectSolanaChartToken?: (mint: string, symbol?: string) => void;
   onClearJupiterQuote?: () => void;
   onSubmitTrade: (req: TradeOrderRequest) => void;
@@ -212,7 +212,6 @@ export function OrderExecutionWidget({
   const { t } = useUI();
   const [accountId, setAccountId] = useState(selectedAccountId || "paper");
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [mode, setMode] = useState<TradeMode>(initialMode);
   const [solanaTab, setSolanaTab] = useState<
     | "swap"
     | "limit"
@@ -256,9 +255,11 @@ export function OrderExecutionWidget({
   const [paperTakerInput, setPaperTakerInput] = useState("5");
   const [paperSlipInput, setPaperSlipInput] = useState("5");
   const [stratMenuOpen, setStratMenuOpen] = useState(false);
+  const [limitsOpen, setLimitsOpen] = useState(false);
+  const [showTpSl, setShowTpSl] = useState(false);
   const [routeViaHl, setRouteViaHl] = useState(false);
   const [refExpanded, setRefExpanded] = useState(false);
-  const [qtyUnit, setQtyUnit] = useState<"base" | "usdc">("base");
+  const [usdcDraft, setUsdcDraft] = useState<string | null>(null);
   const [tpPrice, setTpPrice] = useState("");
   const [slPrice, setSlPrice] = useState("");
   const [fundingCountdown, setFundingCountdown] = useState(
@@ -267,14 +268,10 @@ export function OrderExecutionWidget({
 
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const stratMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setMode(initialMode);
-  }, [initialMode]);
+  const limitsMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!quickSellPreset?.mint) return;
-    setMode("manual");
     setSolanaTab("swap");
   }, [quickSellPreset?.nonce]);
 
@@ -316,7 +313,7 @@ export function OrderExecutionWidget({
   }, [prefillBracket?.nonce]);
 
   useEffect(() => {
-    if (!accountMenuOpen && !stratMenuOpen) return;
+    if (!accountMenuOpen && !stratMenuOpen && !limitsOpen) return;
     const onDown = (e: Event) => {
       if (
         accountMenuOpen &&
@@ -327,11 +324,15 @@ export function OrderExecutionWidget({
       if (stratMenuOpen && !stratMenuRef.current?.contains(e.target as Node)) {
         setStratMenuOpen(false);
       }
+      if (limitsOpen && !limitsMenuRef.current?.contains(e.target as Node)) {
+        setLimitsOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setAccountMenuOpen(false);
         setStratMenuOpen(false);
+        setLimitsOpen(false);
       }
     };
     document.addEventListener("pointerdown", onDown);
@@ -340,7 +341,7 @@ export function OrderExecutionWidget({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [accountMenuOpen, stratMenuOpen]);
+  }, [accountMenuOpen, stratMenuOpen, limitsOpen]);
 
   const accountOptions: TradeAccountOption[] =
     accounts.length > 0
@@ -416,6 +417,7 @@ export function OrderExecutionWidget({
     execMode === "paper" &&
     !isSolanaWallet &&
     effectiveVenue.trim().toLowerCase() !== "fred" &&
+    effectiveVenue.trim().toLowerCase() !== "solana" &&
     !isHlSpot;
   const showPerpControls = isHlPerpTicket || isPaperPerpTicket;
   const isPerpVenue =
@@ -449,10 +451,8 @@ export function OrderExecutionWidget({
   }, [isHlPerpTicket]);
 
   useEffect(() => {
-    if (!isHlVenue && qtyUnit !== "base") {
-      setQtyUnit("base");
-    }
-  }, [isHlVenue, qtyUnit]);
+    setUsdcDraft(null);
+  }, [effectiveVenue, effectiveSymbol]);
 
   const hlBaseUnit = useMemo(() => {
     if (effectiveInstrument?.base) {
@@ -473,20 +473,17 @@ export function OrderExecutionWidget({
     effectiveMaxLeverage,
   );
   const enteredQty = Number(qty);
-  const computedBaseQty =
-    isHlVenue && qtyUnit === "usdc"
-      ? refMarkPrice > 0 && Number.isFinite(enteredQty)
-        ? enteredQty / refMarkPrice
-        : 0
-      : Number.isFinite(enteredQty)
-        ? enteredQty
-        : 0;
+  const computedBaseQty = Number.isFinite(enteredQty) ? enteredQty : 0;
   const computedNotionalUsdc =
-    isHlVenue && qtyUnit === "usdc"
-      ? Number.isFinite(enteredQty)
-        ? enteredQty
-        : 0
+    usdcDraft !== null && Number.isFinite(Number(usdcDraft))
+      ? Number(usdcDraft)
       : computedBaseQty * refMarkPrice;
+  const displayUsdcInput =
+    usdcDraft !== null
+      ? usdcDraft
+      : refMarkPrice > 0 && computedBaseQty > 0
+        ? computedNotionalUsdc.toFixed(2)
+        : "";
   const spotQuoteAvailUsdc = useMemo(() => {
     if (!isHlSpot || !selectedVenueAccount) return null;
     const row = spotBalances.find(
@@ -597,14 +594,9 @@ export function OrderExecutionWidget({
     if (isSolanaWallet || (isRefOnly && !refExpanded)) {
       return;
     }
-    const q = isHlVenue && qtyUnit === "usdc" ? computedBaseQty : Number(qty);
+    const q = Number(qty);
     const szDec = effectiveInstrument?.szDecimals ?? 4;
-    const normQty =
-      Number.isFinite(q) && q > 0
-        ? isHlVenue && qtyUnit === "usdc"
-          ? Number(q.toFixed(Math.min(Math.max(szDec, 0), 6)))
-          : q
-        : 0;
+    const normQty = Number.isFinite(q) && q > 0 ? q : 0;
     if (isLiveVenue && strategy === "scaled" && onSubmitHyperliquidBatch) {
       const lo = Number(gridLower);
       const hi = Number(gridUpper);
@@ -668,7 +660,7 @@ export function OrderExecutionWidget({
       venue: activeRouteHl && crossHlMatch ? "hyperliquid" : venue,
       symbol: effectiveSymbol,
       interval,
-      mode,
+      mode: "manual",
       strategy,
       side,
       quantity: normQty,
@@ -741,19 +733,26 @@ export function OrderExecutionWidget({
     onSubmitTrade(req);
   }
 
+  const marketKind = showPerpControls ? "perp" : "spot";
+  const buyLabel = showPerpControls ? t("Long") : t("Buy");
+  const sellLabel = showPerpControls ? t("Short") : t("Sell");
+  const submitTargetLabel =
+    activeRouteHl && crossHlMatch
+      ? `${crossHlMatch.symbol} (HL)`
+      : hlBaseUnit || symbol;
+
   return (
     <form
       className="trd-composer-form"
       data-testid="trade-ticket-pane"
       onSubmit={handleSubmit}
     >
-      <div className="trd-composer-body">
-        <div className="wt-field-row">
-          <span className="wt-field-label">{t("Account")}</span>
+      <div className="trd-ticket-head">
+        <div className="trd-ticket-head-left">
           <div className="trade-tile-menu-anchor" ref={accountMenuRef}>
             <button
               type="button"
-              className="wt-pill-btn"
+              className="wt-pill-btn trd-acct-trigger"
               aria-label={t("Account")}
               aria-expanded={accountMenuOpen}
               onClick={() => setAccountMenuOpen((o) => !o)}
@@ -766,7 +765,7 @@ export function OrderExecutionWidget({
               {selectedAccount.role && (
                 <span className="wt-role-chip">{selectedAccount.role}</span>
               )}
-              <ChevronDown size={13} aria-hidden="true" />
+              <ChevronDown size={12} aria-hidden="true" />
             </button>
             {accountMenuOpen && (
               <div className="trade-tile-popover is-list wt-account-popover">
@@ -820,55 +819,147 @@ export function OrderExecutionWidget({
               </div>
             )}
           </div>
-          {isRefOnly && refExpanded && crossHlMatch ? (
-            <div
-              className="trd-exec-route-seg"
-              role="group"
-              aria-label={t("Exec via HL")}
-              data-testid="trade-exec-route-toggle"
-            >
-              <button
-                type="button"
-                className={`trade-mini-btn ${!routeViaHl ? "is-selected" : ""}`}
-                aria-pressed={!routeViaHl}
-                onClick={() => setRouteViaHl(false)}
-              >
-                {t("Paper")}
-              </button>
-              <button
-                type="button"
-                className={`trade-mini-btn ${routeViaHl ? "is-selected" : ""}`}
-                data-testid="trade-exec-via-hl-btn"
-                aria-pressed={routeViaHl}
-                onClick={() => setRouteViaHl(true)}
-              >
-                {t("Exec via HL")}
-              </button>
-              <button
-                type="button"
-                className="trade-mini-btn"
-                aria-label={t("Collapse")}
-                onClick={() => setRefExpanded(false)}
-              >
-                ×
-              </button>
-            </div>
-          ) : isRefOnly && refExpanded ? (
-            <div className="trd-exec-route-seg">
-              <span className="wt-role-chip" data-testid="trade-readonly-badge">
-                {t("Read-only · Paper")}
-              </span>
-              <button
-                type="button"
-                className="trade-mini-btn"
-                aria-label={t("Collapse")}
-                onClick={() => setRefExpanded(false)}
-              >
-                ×
-              </button>
-            </div>
-          ) : null}
+          <span
+            className="wt-role-chip trd-mkt-kind-chip"
+            data-testid="trade-market-kind-chip"
+            data-market-kind={marketKind}
+          >
+            {t(showPerpControls ? "Perp" : "Spot")}
+          </span>
         </div>
+
+        <div className="trd-ticket-head-actions">
+          {execMode === "paper" && !isSolanaWallet && paperAccount && (
+            <button
+              type="button"
+              className={`icon-button ${paperSettingsOpen ? "is-selected" : ""}`}
+              data-testid="paper-settings-btn"
+              aria-label={t("Paper settings")}
+              title={t("Paper settings")}
+              onClick={() => setPaperSettingsOpen((v) => !v)}
+            >
+              <Settings size={13} aria-hidden="true" />
+            </button>
+          )}
+          <div className="trade-tile-menu-anchor" ref={limitsMenuRef}>
+            <button
+              type="button"
+              className={`icon-button ${limitsOpen ? "is-selected" : ""}`}
+              data-testid="trade-limits-btn"
+              aria-label={t("Limits")}
+              aria-expanded={limitsOpen}
+              title={t("Limits")}
+              onClick={() => setLimitsOpen((v) => !v)}
+            >
+              <Shield size={13} aria-hidden="true" />
+            </button>
+            {limitsOpen && (
+              <div
+                className="trade-tile-popover trd-limits-popover"
+                data-testid="trade-limits-popover"
+              >
+                <div className="wt-kv-rows">
+                  <div>
+                    <span>{t("Max order")}</span>
+                    <strong className="mono">
+                      {isHlVenue
+                        ? `${(selectedVenueAccount?.policy.maxOrderUsd ?? trade?.policy.maxOrderNotionalUsd ?? 25000).toLocaleString("en-US", { maximumFractionDigits: 0 })} USDC`
+                        : formatCurrencyUSD(
+                            selectedVenueAccount?.policy.maxOrderUsd ??
+                              trade?.policy.maxOrderNotionalUsd ??
+                              25000,
+                          )}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>{t("Daily loss")}</span>
+                    <strong className="mono">
+                      {`${formatCurrencyUSD(trade?.policy.dailyLossUsd ?? 0)} / ${formatCurrencyUSD(selectedVenueAccount?.policy.maxDailyLossUsd ?? trade?.policy.maxDailyLossUsd ?? 2000)}`}
+                    </strong>
+                  </div>
+                  {isHlPerpTicket && (
+                    <div>
+                      <span>{t("Next Funding")}</span>
+                      <strong className="mono">
+                        {`${fundingCountdown} · ${formatHyperliquidFunding8h(effectiveInstrument)}`}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          {onOpenTasks && (
+            <button
+              type="button"
+              className="icon-button"
+              data-testid="trade-ticket-automate-btn"
+              aria-label={t("Automate")}
+              title={`${t("Automate")} · ${t("Tasks")}`}
+              onClick={onOpenTasks}
+            >
+              <Zap size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="trd-composer-body">
+        {isRefOnly && refExpanded && (
+          <div className="wt-field-row">
+            {crossHlMatch ? (
+              <div
+                className="trd-exec-route-seg"
+                role="group"
+                aria-label={t("Exec via HL")}
+                data-testid="trade-exec-route-toggle"
+              >
+                <button
+                  type="button"
+                  className={`trade-mini-btn ${!routeViaHl ? "is-selected" : ""}`}
+                  aria-pressed={!routeViaHl}
+                  onClick={() => setRouteViaHl(false)}
+                >
+                  {t("Paper")}
+                </button>
+                <button
+                  type="button"
+                  className={`trade-mini-btn ${routeViaHl ? "is-selected" : ""}`}
+                  data-testid="trade-exec-via-hl-btn"
+                  aria-pressed={routeViaHl}
+                  onClick={() => setRouteViaHl(true)}
+                >
+                  {t("Exec via HL")}
+                </button>
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  aria-label={t("Collapse")}
+                  onClick={() => setRefExpanded(false)}
+                >
+                  ×
+                </button>
+              </div>
+            ) : (
+              <div className="trd-exec-route-seg">
+                <span
+                  className="wt-role-chip"
+                  data-testid="trade-readonly-badge"
+                >
+                  {t("Read-only · Paper")}
+                </span>
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  aria-label={t("Collapse")}
+                  onClick={() => setRefExpanded(false)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {isRefOnly && !refExpanded ? (
           <div
@@ -881,15 +972,6 @@ export function OrderExecutionWidget({
                 {venueDisplayName(normVenue)} · {symbol}
               </span>
             </div>
-            <p className="subtle">
-              {crossHlMatch
-                ? t(
-                    "This feed is chart-only. Route execution via Hyperliquid or test in Paper mode.",
-                  )
-                : t(
-                    "This feed is chart-only and read-only. You can simulate trades in Paper mode.",
-                  )}
-            </p>
             <div className="trd-ref-collapsed-actions">
               <button
                 type="button"
@@ -977,24 +1059,6 @@ export function OrderExecutionWidget({
                 className="trd-paper-strip"
                 data-testid="trade-paper-summary"
               >
-                <div className="trd-paper-strip-top">
-                  <div className="trd-acct-chips">
-                    <span className="wt-role-chip">{t("Paper")}</span>
-                    <span className="subtle mono">{`${paperAccount.makerFeeBps}/${paperAccount.takerFeeBps} bps`}</span>
-                  </div>
-                  <div className="trd-inline-actions">
-                    <button
-                      type="button"
-                      className={`icon-button ${paperSettingsOpen ? "is-selected" : ""}`}
-                      data-testid="paper-settings-btn"
-                      aria-label={t("Paper settings")}
-                      title={t("Paper settings")}
-                      onClick={() => setPaperSettingsOpen((v) => !v)}
-                    >
-                      <Settings size={13} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
                 <div className="trd-acct-metrics mono">
                   <span>{`${t("Equity")} ${formatCurrencyUSD(paperAccount.equityUsd)}`}</span>
                   <span>{`${t("Free margin")} ${formatCurrencyUSD(paperAccount.freeMarginUsd)}`}</span>
@@ -1248,30 +1312,28 @@ export function OrderExecutionWidget({
             ) : (
               <>
                 <div
-                  className="wt-seg-bar"
+                  className="trd-side-grid"
                   role="group"
                   aria-label={t("Order side")}
+                  data-testid="trade-side-toggle"
+                  data-market-kind={marketKind}
                 >
                   <button
                     type="button"
-                    className={side === "buy" ? "is-buy" : ""}
+                    className={`trd-side-btn ${side === "buy" ? "is-buy" : ""}`}
                     aria-pressed={side === "buy"}
                     onClick={() => setSide("buy")}
                   >
-                    {t("Buy")}
+                    {buyLabel}
                   </button>
                   <button
                     type="button"
-                    className={side === "sell" ? "is-sell" : ""}
+                    className={`trd-side-btn ${side === "sell" ? "is-sell" : ""}`}
                     aria-pressed={side === "sell"}
                     onClick={() => setSide("sell")}
                   >
-                    {t("Sell")}
+                    {sellLabel}
                   </button>
-                </div>
-
-                <div className="wt-strat-head">
-                  <span className="wt-field-label">{t("Order type")}</span>
                 </div>
 
                 <div
@@ -1340,14 +1402,9 @@ export function OrderExecutionWidget({
 
                 <div className="wt-amount-card">
                   <div className="wt-amount-top">
-                    <span className="wt-field-label">
-                      {isHlVenue && qtyUnit === "usdc"
-                        ? `${t("Size")} (USDC)`
-                        : t("Quantity")}
-                    </span>
+                    <span className="wt-field-label">{t("Size")}</span>
                     <div className="wt-chip-group">
-                      {isHlVenue &&
-                      refMarkPrice > 0 &&
+                      {refMarkPrice > 0 &&
                       (useSpotBaseSizing
                         ? (spotBaseAvail ?? 0) > 0
                         : availableUsdc > 0)
@@ -1364,25 +1421,18 @@ export function OrderExecutionWidget({
                                   ),
                                   6,
                                 );
+                                setUsdcDraft(null);
                                 if (useSpotBaseSizing) {
                                   const b = (spotBaseAvail ?? 0) * pct;
-                                  setQty(
-                                    qtyUnit === "usdc"
-                                      ? (b * refMarkPrice).toFixed(2)
-                                      : b.toFixed(dec),
-                                  );
+                                  setQty(b.toFixed(dec));
                                   return;
                                 }
                                 const maxNotional =
                                   availableUsdc *
                                   pct *
-                                  (isHlPerpTicket ? clampedLev : 1);
-                                if (qtyUnit === "usdc") {
-                                  setQty(maxNotional.toFixed(2));
-                                } else {
-                                  const b = maxNotional / refMarkPrice;
-                                  setQty(b.toFixed(dec));
-                                }
+                                  (showPerpControls ? clampedLev : 1);
+                                const b = maxNotional / refMarkPrice;
+                                setQty(b.toFixed(dec));
                               }}
                             >
                               {`${Math.round(pct * 100)}%`}
@@ -1393,40 +1443,56 @@ export function OrderExecutionWidget({
                               key={preset}
                               type="button"
                               className={`trade-mini-btn ${qty === preset ? "is-selected" : ""}`}
-                              onClick={() => setQty(preset)}
+                              onClick={() => {
+                                setUsdcDraft(null);
+                                setQty(preset);
+                              }}
                             >
                               {preset}
                             </button>
                           ))}
                     </div>
                   </div>
-                  <div className="wt-amount-input-row">
-                    <input
-                      ref={qtyInputRef}
-                      aria-label={t("Quantity")}
-                      type="number"
-                      step="any"
-                      min="0"
-                      className="wt-hero-input mono"
-                      value={qty}
-                      onChange={(e) => setQty(e.target.value)}
-                    />
-                    {isHlVenue ? (
-                      <button
-                        type="button"
-                        className="wt-unit-badge trd-qty-unit-btn mono"
-                        data-testid="trade-qty-unit-toggle"
-                        aria-label={t("Toggle size unit")}
-                        onClick={() => {
-                          const nextUnit = qtyUnit === "base" ? "usdc" : "base";
-                          if (
-                            refMarkPrice > 0 &&
-                            Number.isFinite(enteredQty) &&
-                            enteredQty > 0
-                          ) {
-                            if (nextUnit === "usdc") {
-                              setQty((enteredQty * refMarkPrice).toFixed(2));
-                            } else {
+                  <div className="trd-dual-size">
+                    <div className="trd-dual-size-field">
+                      <input
+                        ref={qtyInputRef}
+                        aria-label={t("Quantity")}
+                        data-testid="trade-qty-base-input"
+                        type="number"
+                        step="any"
+                        min="0"
+                        className="wt-hero-input mono"
+                        value={qty}
+                        onChange={(e) => {
+                          setUsdcDraft(null);
+                          setQty(e.target.value);
+                        }}
+                      />
+                      <span className="trd-dual-unit mono">
+                        {hlBaseUnit || symbol}
+                      </span>
+                    </div>
+                    {(isHlVenue || refMarkPrice > 0) && (
+                      <div className="trd-dual-size-field">
+                        <input
+                          aria-label="USDC"
+                          data-testid="trade-qty-usdc-input"
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="0.00"
+                          className="wt-hero-input mono"
+                          value={displayUsdcInput}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setUsdcDraft(next);
+                            const n = Number(next);
+                            if (
+                              refMarkPrice > 0 &&
+                              Number.isFinite(n) &&
+                              n >= 0
+                            ) {
                               const dec = Math.min(
                                 Math.max(
                                   effectiveInstrument?.szDecimals ?? 4,
@@ -1434,16 +1500,18 @@ export function OrderExecutionWidget({
                                 ),
                                 6,
                               );
-                              setQty((enteredQty / refMarkPrice).toFixed(dec));
+                              const baseVal = n / refMarkPrice;
+                              setQty(
+                                baseVal > 0
+                                  ? Number(baseVal.toFixed(dec)).toString()
+                                  : "0",
+                              );
                             }
-                          }
-                          setQtyUnit(nextUnit);
-                        }}
-                      >
-                        {qtyUnit === "usdc" ? "USDC" : hlBaseUnit}
-                      </button>
-                    ) : (
-                      <span className="wt-unit-badge mono">{symbol}</span>
+                          }}
+                          onBlur={() => setUsdcDraft(null)}
+                        />
+                        <span className="trd-dual-unit mono">USDC</span>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -1693,229 +1761,220 @@ export function OrderExecutionWidget({
                     </div>
                   ))}
 
-                {(isLiveVenue || showPerpControls) && (
+                {showPerpControls && (
                   <div
                     className="trd-perp-box"
                     data-testid="trade-perp-controls"
                   >
-                    {showPerpControls && (
-                      <div className="wt-amount-top">
-                        <span className="wt-field-label">
-                          {t("Perp settings")}
-                        </span>
-                        <div
-                          className="wt-chip-group"
-                          role="group"
-                          aria-label={t("Margin mode")}
+                    <div className="wt-amount-top">
+                      <div
+                        className="wt-chip-group"
+                        role="group"
+                        aria-label={t("Margin mode")}
+                      >
+                        <button
+                          type="button"
+                          className={`trade-mini-btn ${marginMode === "isolated" ? "is-selected" : ""}`}
+                          aria-pressed={marginMode === "isolated"}
+                          onClick={() => setMarginMode("isolated")}
                         >
+                          {t("Isolated")}
+                        </button>
+                        <button
+                          type="button"
+                          className={`trade-mini-btn ${marginMode === "cross" ? "is-selected" : ""}`}
+                          aria-pressed={marginMode === "cross"}
+                          disabled={onlyIsolated}
+                          onClick={() => setMarginMode("cross")}
+                        >
+                          {t("Cross")}
+                        </button>
+                      </div>
+                      <div className="wt-chip-group">
+                        <strong className="mono trd-lev-badge">{`${clampedLev}x / ${effectiveMaxLeverage}x`}</strong>
+                        {isPerpVenue && onUpdateHyperliquidLeverage && (
                           <button
                             type="button"
-                            className={`trade-mini-btn ${marginMode === "isolated" ? "is-selected" : ""}`}
-                            aria-pressed={marginMode === "isolated"}
-                            onClick={() => setMarginMode("isolated")}
+                            className="trade-mini-btn"
+                            data-testid="trade-apply-leverage-btn"
+                            disabled={busy}
+                            onClick={() => {
+                              const lev = Number.parseInt(leverage, 10);
+                              if (!Number.isFinite(lev) || lev < 1) return;
+                              void onUpdateHyperliquidLeverage({
+                                symbol: effectiveSymbol,
+                                leverage: Math.min(lev, effectiveMaxLeverage),
+                                marginMode: onlyIsolated
+                                  ? "isolated"
+                                  : marginMode,
+                              });
+                            }}
                           >
-                            {t("Isolated")}
+                            {t("Apply")}
                           </button>
-                          <button
-                            type="button"
-                            className={`trade-mini-btn ${marginMode === "cross" ? "is-selected" : ""}`}
-                            aria-pressed={marginMode === "cross"}
-                            disabled={onlyIsolated}
-                            onClick={() => setMarginMode("cross")}
-                          >
-                            {t("Cross")}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {showPerpControls && (
-                      <div className="trd-lev-slider-wrap">
-                        <div className="trd-lev-slider-head">
-                          <span>
-                            {t("Leverage")}
-                            {isPerpVenue ? ` · ${t("Auto-synced")}` : ""}
-                          </span>
-                          <strong className="mono">{`${clampedLev}x / ${effectiveMaxLeverage}x`}</strong>
-                        </div>
-                        <input
-                          type="range"
-                          min={1}
-                          max={effectiveMaxLeverage}
-                          step={1}
-                          value={clampedLev}
-                          className="trd-lev-slider"
-                          data-testid="trade-leverage-slider"
-                          aria-label={t("Leverage slider")}
-                          onChange={(e) => setLeverage(e.target.value)}
-                        />
-                      </div>
-                    )}
-                    <div className="trade-ticket-pair">
-                      {showPerpControls && (
-                        <label>
-                          <span>{t("Leverage")}</span>
-                          <div className="wt-chip-group">
-                            <input
-                              aria-label={t("Leverage")}
-                              type="number"
-                              min="1"
-                              max={effectiveMaxLeverage}
-                              value={leverage}
-                              onChange={(e) => setLeverage(e.target.value)}
-                            />
-                            {isPerpVenue && onUpdateHyperliquidLeverage && (
-                              <button
-                                type="button"
-                                className="trade-mini-btn"
-                                data-testid="trade-apply-leverage-btn"
-                                disabled={busy}
-                                onClick={() => {
-                                  const lev = Number.parseInt(leverage, 10);
-                                  if (!Number.isFinite(lev) || lev < 1) return;
-                                  void onUpdateHyperliquidLeverage({
-                                    symbol: effectiveSymbol,
-                                    leverage: Math.min(
-                                      lev,
-                                      effectiveMaxLeverage,
-                                    ),
-                                    marginMode: onlyIsolated
-                                      ? "isolated"
-                                      : marginMode,
-                                  });
-                                }}
-                              >
-                                {t("Apply")}
-                              </button>
-                            )}
-                          </div>
-                        </label>
-                      )}
-                      {(isLiveVenue || execMode === "paper") && (
-                        <label>
-                          <span>{t("Time in force")}</span>
-                          <select
-                            aria-label={t("Time in force")}
-                            value={strategy === "market" ? "Ioc" : timeInForce}
-                            disabled={strategy === "market"}
-                            onChange={(e) =>
-                              setTimeInForce(
-                                e.target.value as "Gtc" | "Ioc" | "Fok" | "Alo",
-                              )
-                            }
-                          >
-                            <option value="Gtc">GTC</option>
-                            <option value="Ioc">IOC</option>
-                            {execMode === "paper" && (
-                              <option value="Fok">FOK</option>
-                            )}
-                            <option value="Alo">{t("Post-only")}</option>
-                          </select>
-                        </label>
-                      )}
-                    </div>
-                    {showPerpControls && (
-                      <div className="wt-amount-top">
-                        <div className="wt-chip-group">
-                          {leveragePresets.map((lv) => (
-                            <button
-                              key={lv}
-                              type="button"
-                              className={`trade-mini-btn ${clampedLev === lv ? "is-selected" : ""}`}
-                              onClick={() => setLeverage(String(lv))}
-                            >
-                              {`${lv}x`}
-                            </button>
-                          ))}
-                        </div>
-                        {(isPerpVenue || isPaperPerpTicket) && (
-                          <label className="trd-checkbox-inline">
-                            <input
-                              type="checkbox"
-                              checked={reduceOnly}
-                              onChange={(e) => setReduceOnly(e.target.checked)}
-                            />
-                            <span>{t("Reduce-only")}</span>
-                          </label>
                         )}
                       </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={effectiveMaxLeverage}
+                      step={1}
+                      value={clampedLev}
+                      className="trd-lev-slider"
+                      data-testid="trade-leverage-slider"
+                      aria-label={t("Leverage slider")}
+                      onChange={(e) => setLeverage(e.target.value)}
+                    />
+                    <div className="wt-chip-group">
+                      {leveragePresets.map((lv) => (
+                        <button
+                          key={lv}
+                          type="button"
+                          className={`trade-mini-btn ${clampedLev === lv ? "is-selected" : ""}`}
+                          onClick={() => setLeverage(String(lv))}
+                        >
+                          {`${lv}x`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(isLiveVenue || execMode === "paper") && (
+                  <div className="trd-opt-row">
+                    <button
+                      type="button"
+                      className={`trd-opt-chip ${strategy !== "market" && timeInForce === "Alo" ? "is-active" : ""}`}
+                      data-testid="trade-opt-post"
+                      aria-pressed={
+                        strategy !== "market" && timeInForce === "Alo"
+                      }
+                      disabled={strategy === "market"}
+                      onClick={() =>
+                        setTimeInForce((cur) => (cur === "Alo" ? "Gtc" : "Alo"))
+                      }
+                    >
+                      {t("Post-only")}
+                    </button>
+                    {showPerpControls && (
+                      <button
+                        type="button"
+                        className={`trd-opt-chip ${reduceOnly ? "is-active" : ""}`}
+                        data-testid="trade-opt-reduce"
+                        aria-pressed={reduceOnly}
+                        onClick={() => setReduceOnly((v) => !v)}
+                      >
+                        {t("Reduce-only")}
+                      </button>
                     )}
                     {showPerpControls &&
                       (strategy === "market" || strategy === "limit") && (
-                        <div className="trade-ticket-pair trd-tpsl-inline">
-                          <label>
-                            <span>{t("TP (USDC)")}</span>
-                            <input
-                              aria-label={t("Take profit")}
-                              type="number"
-                              step="any"
-                              min="0"
-                              placeholder="—"
-                              value={tpPrice}
-                              onChange={(e) => setTpPrice(e.target.value)}
-                            />
-                          </label>
-                          <label>
-                            <span>{t("SL (USDC)")}</span>
-                            <input
-                              aria-label={t("Stop loss")}
-                              type="number"
-                              step="any"
-                              min="0"
-                              placeholder="—"
-                              value={slPrice}
-                              onChange={(e) => setSlPrice(e.target.value)}
-                            />
-                          </label>
-                        </div>
+                        <button
+                          type="button"
+                          className={`trd-opt-chip ${showTpSl || tpPrice.trim() || slPrice.trim() ? "is-active" : ""}`}
+                          data-testid="trade-opt-tpsl"
+                          aria-pressed={
+                            showTpSl ||
+                            Boolean(tpPrice.trim() || slPrice.trim())
+                          }
+                          onClick={() => setShowTpSl((v) => !v)}
+                        >
+                          TP/SL
+                        </button>
                       )}
-                    {showPerpControls &&
-                      (strategy === "market" || strategy === "limit") &&
-                      refMarkPrice > 0 &&
-                      computedBaseQty > 0 &&
-                      (Number(tpPrice) > 0 || Number(slPrice) > 0) && (
-                        <div className="trd-tpsl-preview mono">
-                          {Number(tpPrice) > 0 &&
-                            (() => {
-                              const tpPnl =
-                                (side === "buy"
-                                  ? Number(tpPrice) - refMarkPrice
-                                  : refMarkPrice - Number(tpPrice)) *
-                                computedBaseQty;
-                              const roe =
-                                estMarginUsdc > 0
-                                  ? (tpPnl / estMarginUsdc) * 100
-                                  : 0;
-                              return (
-                                <span
-                                  className={tpPnl >= 0 ? "wt-pos" : "wt-neg"}
-                                >
-                                  {`TP ${tpPnl >= 0 ? "+" : ""}${tpPnl.toFixed(2)} USDC (${roe >= 0 ? "+" : ""}${roe.toFixed(1)}%)`}
-                                </span>
-                              );
-                            })()}
-                          {Number(slPrice) > 0 &&
-                            (() => {
-                              const slPnl =
-                                (side === "buy"
-                                  ? Number(slPrice) - refMarkPrice
-                                  : refMarkPrice - Number(slPrice)) *
-                                computedBaseQty;
-                              const roe =
-                                estMarginUsdc > 0
-                                  ? (slPnl / estMarginUsdc) * 100
-                                  : 0;
-                              return (
-                                <span
-                                  className={slPnl >= 0 ? "wt-pos" : "wt-neg"}
-                                >
-                                  {`SL ${slPnl >= 0 ? "+" : ""}${slPnl.toFixed(2)} USDC (${roe >= 0 ? "+" : ""}${roe.toFixed(1)}%)`}
-                                </span>
-                              );
-                            })()}
-                        </div>
-                      )}
+                    <select
+                      className="trd-tif-inline"
+                      aria-label={t("Time in force")}
+                      value={strategy === "market" ? "Ioc" : timeInForce}
+                      disabled={strategy === "market"}
+                      onChange={(e) =>
+                        setTimeInForce(
+                          e.target.value as "Gtc" | "Ioc" | "Fok" | "Alo",
+                        )
+                      }
+                    >
+                      <option value="Gtc">GTC</option>
+                      <option value="Ioc">IOC</option>
+                      {execMode === "paper" && <option value="Fok">FOK</option>}
+                      <option value="Alo">ALO</option>
+                    </select>
                   </div>
                 )}
+
+                {showPerpControls &&
+                  (strategy === "market" || strategy === "limit") &&
+                  (showTpSl || tpPrice.trim() || slPrice.trim()) && (
+                    <div className="trade-ticket-pair trd-tpsl-inline">
+                      <label>
+                        <span>{t("TP (USDC)")}</span>
+                        <input
+                          aria-label={t("Take profit")}
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="—"
+                          value={tpPrice}
+                          onChange={(e) => setTpPrice(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        <span>{t("SL (USDC)")}</span>
+                        <input
+                          aria-label={t("Stop loss")}
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="—"
+                          value={slPrice}
+                          onChange={(e) => setSlPrice(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                {showPerpControls &&
+                  (strategy === "market" || strategy === "limit") &&
+                  refMarkPrice > 0 &&
+                  computedBaseQty > 0 &&
+                  (Number(tpPrice) > 0 || Number(slPrice) > 0) && (
+                    <div className="trd-tpsl-preview mono">
+                      {Number(tpPrice) > 0 &&
+                        (() => {
+                          const tpPnl =
+                            (side === "buy"
+                              ? Number(tpPrice) - refMarkPrice
+                              : refMarkPrice - Number(tpPrice)) *
+                            computedBaseQty;
+                          const roe =
+                            estMarginUsdc > 0
+                              ? (tpPnl / estMarginUsdc) * 100
+                              : 0;
+                          return (
+                            <span className={tpPnl >= 0 ? "wt-pos" : "wt-neg"}>
+                              {`TP ${tpPnl >= 0 ? "+" : ""}${tpPnl.toFixed(2)} USDC (${roe >= 0 ? "+" : ""}${roe.toFixed(1)}%)`}
+                            </span>
+                          );
+                        })()}
+                      {Number(slPrice) > 0 &&
+                        (() => {
+                          const slPnl =
+                            (side === "buy"
+                              ? Number(slPrice) - refMarkPrice
+                              : refMarkPrice - Number(slPrice)) *
+                            computedBaseQty;
+                          const roe =
+                            estMarginUsdc > 0
+                              ? (slPnl / estMarginUsdc) * 100
+                              : 0;
+                          return (
+                            <span className={slPnl >= 0 ? "wt-pos" : "wt-neg"}>
+                              {`SL ${slPnl >= 0 ? "+" : ""}${slPnl.toFixed(2)} USDC (${roe >= 0 ? "+" : ""}${roe.toFixed(1)}%)`}
+                            </span>
+                          );
+                        })()}
+                    </div>
+                  )}
 
                 <div className="wt-kv-rows">
                   {isHlVenue && (
@@ -1939,7 +1998,7 @@ export function OrderExecutionWidget({
                           </strong>
                         </div>
                       )}
-                      {estMarginUsdc > 0 && (
+                      {showPerpControls && estMarginUsdc > 0 && (
                         <div>
                           <span>{t("Est. Margin")}</span>
                           <strong className="mono">
@@ -1952,14 +2011,6 @@ export function OrderExecutionWidget({
                           <span>{t("Est. Liq Price")}</span>
                           <strong className="mono">
                             {`${formatMarketPrice(estLiqPrice)} USDC`}
-                          </strong>
-                        </div>
-                      )}
-                      {isHlPerpTicket && (
-                        <div>
-                          <span>{t("Next Funding")}</span>
-                          <strong className="mono">
-                            {`${fundingCountdown} · ${formatHyperliquidFunding8h(effectiveInstrument)}`}
                           </strong>
                         </div>
                       )}
@@ -1982,24 +2033,6 @@ export function OrderExecutionWidget({
                       </strong>
                     </div>
                   )}
-                  <div>
-                    <span>{t("Max order")}</span>
-                    <strong className="mono">
-                      {isHlVenue
-                        ? `${(selectedVenueAccount?.policy.maxOrderUsd ?? trade?.policy.maxOrderNotionalUsd ?? 25000).toLocaleString("en-US", { maximumFractionDigits: 0 })} USDC`
-                        : formatCurrencyUSD(
-                            selectedVenueAccount?.policy.maxOrderUsd ??
-                              trade?.policy.maxOrderNotionalUsd ??
-                              25000,
-                          )}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t("Daily loss")}</span>
-                    <strong className="mono">
-                      {`${formatCurrencyUSD(trade?.policy.dailyLossUsd ?? 0)} / ${formatCurrencyUSD(selectedVenueAccount?.policy.maxDailyLossUsd ?? trade?.policy.maxDailyLossUsd ?? 2000)}`}
-                    </strong>
-                  </div>
                 </div>
               </>
             )}
@@ -2013,7 +2046,8 @@ export function OrderExecutionWidget({
         {!isSolanaWallet && !(isRefOnly && !refExpanded) && (
           <button
             type="submit"
-            className="wt-btn-rose"
+            data-testid="trade-submit-btn"
+            className={`trd-submit-btn ${side === "buy" ? "is-buy" : "is-sell"}`}
             disabled={
               busy ||
               Boolean(trade?.killSwitchActive) ||
@@ -2026,11 +2060,7 @@ export function OrderExecutionWidget({
                 <span>{t("Emergency stop")}</span>
               </>
             ) : (
-              <span>
-                {activeRouteHl && crossHlMatch
-                  ? `${t(side === "buy" ? "Buy" : "Sell")} ${crossHlMatch.symbol} (HL) · ${t("Submit order")}`
-                  : `${t(side === "buy" ? "Buy" : "Sell")} ${symbol} · ${t("Submit order")}`}
-              </span>
+              <span>{`${side === "buy" ? buyLabel : sellLabel} ${submitTargetLabel}`}</span>
             )}
           </button>
         )}
