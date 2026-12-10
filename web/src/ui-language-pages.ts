@@ -9836,4 +9836,7 @@ export const pageCopy = {
     "搜索通知",
     "알림 검색",
   ],
+  "Submitting…": ["Отправка…", "Enviando…", "提交中…", "제출 중…"],
+  "Cancelling…": ["Отмена…", "Cancelando…", "取消中…", "취소 중…"],
+  "Fast Swap": ["Быстрый обмен", "Intercambio rápido", "极速兑换", "빠른 스왑"],
 } satisfies Record<string, [string, string, string, string]>;

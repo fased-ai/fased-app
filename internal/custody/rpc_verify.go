@@ -611,16 +611,47 @@ func sendSignedRPCTxWithMEV(ctx context.Context, transport http.RoundTripper, rp
 	return sendSignedRPCTx(ctx, transport, rpcURL, signedPacket)
 }
 
-func sendSignedRPCTxOnce(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte) (string, error) {
-	b64 := base64.StdEncoding.EncodeToString(signedPacket)
-	params := []any{
-		b64,
-		map[string]any{
-			"encoding":            "base64",
-			"preflightCommitment": "processed",
-			"maxRetries":          2,
-		},
+const fastSwapMaxQuoteAgeMs int64 = 3000
+
+func isFreshFastSwapQuote(op string, fastSwap bool, quoteFetchedAtMs, nowMs int64) bool {
+	if !fastSwap || op != "jupiter.swap" || quoteFetchedAtMs <= 0 {
+		return false
 	}
+	age := nowMs - quoteFetchedAtMs
+	return age >= -500 && age < fastSwapMaxQuoteAgeMs
+}
+
+func isFreshFastSwapExecution(review WalletReview, nowMs int64) bool {
+	if !review.FastSwap || review.Operation != "jupiter.swap" || review.CreatedAtMs <= 0 {
+		return false
+	}
+	if nowMs-review.CreatedAtMs >= fastSwapMaxQuoteAgeMs {
+		return false
+	}
+	if review.QuoteFetchedAtMs > 0 {
+		age := nowMs - review.QuoteFetchedAtMs
+		if age < -500 || age >= fastSwapMaxQuoteAgeMs {
+			return false
+		}
+	}
+	return true
+}
+
+func sendSignedRPCTxOnce(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte) (string, error) {
+	return sendSignedRPCTxOnceWithOpts(ctx, transport, rpcURL, signedPacket, false)
+}
+
+func sendSignedRPCTxOnceWithOpts(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte, skipPreflight bool) (string, error) {
+	b64 := base64.StdEncoding.EncodeToString(signedPacket)
+	opts := map[string]any{
+		"encoding":            "base64",
+		"preflightCommitment": "processed",
+		"maxRetries":          2,
+	}
+	if skipPreflight {
+		opts["skipPreflight"] = true
+	}
+	params := []any{b64, opts}
 	var sig string
 	_, err := rpcJSONCall(ctx, transport, rpcURL, "sendTransaction", params, &sig)
 	return strings.TrimSpace(sig), err
@@ -657,6 +688,18 @@ func sendSignedRPCTxWithRebroadcast(
 	lastValidBlockHeight uint64,
 	signedPacket []byte,
 	cfg onchain.RebroadcastConfig,
+) (string, string, error) {
+	return sendSignedRPCTxWithRebroadcastOpts(ctx, transport, primaryURL, fallbackURL, cluster, mevMode, expectedSig, blockhash, lastValidBlockHeight, signedPacket, cfg, false)
+}
+
+func sendSignedRPCTxWithRebroadcastOpts(
+	ctx context.Context,
+	transport http.RoundTripper,
+	primaryURL, fallbackURL, cluster, mevMode, expectedSig, blockhash string,
+	lastValidBlockHeight uint64,
+	signedPacket []byte,
+	cfg onchain.RebroadcastConfig,
+	skipPreflight bool,
 ) (string, string, error) {
 	maxAttempts := cfg.MaxAttempts
 	if maxAttempts <= 0 {
@@ -712,7 +755,7 @@ func sendSignedRPCTxWithRebroadcast(
 		if url == "" || rateLimited[url] {
 			return "", false, "", nil
 		}
-		s, e := sendSignedRPCTxOnce(ctx, transport, url, signedPacket)
+		s, e := sendSignedRPCTxOnceWithOpts(ctx, transport, url, signedPacket, skipPreflight)
 		if e == nil {
 			if s == "" {
 				s = sigRef

@@ -79,6 +79,7 @@ type JupiterSwapQuoteRequest struct {
 	MevProtectMode         string `json:"mevProtectMode,omitempty"` // standard | jito_turbo | helius_sender
 	MevTipLamports         uint64 `json:"mevTipLamports,omitempty"`
 	MaxPriorityFeeLamports uint64 `json:"maxPriorityFeeLamports,string,omitempty"`
+	FastSwap               bool   `json:"fastSwap,omitempty"`
 	PrepareReview          bool   `json:"prepareReview,omitempty"`
 	IsBotOrAuto            bool   `json:"-"`
 	AgentID                string `json:"-"`
@@ -1013,6 +1014,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 		if err := s.checkMainnetCustodyAllowed(ctx, svc, w.ID); err != nil {
 			return res, err
 		}
+		quoteFetchedAtMs := s.now().UTC().UnixMilli()
 		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
 			WalletID:              w.ID,
 			Operation:             "jupiter.swap",
@@ -1030,6 +1032,8 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			OutputOrganicScore:    outMeta.OrganicScore,
 			IsBotOrAuto:           req.IsBotOrAuto,
 			MevProtectMode:        mevMode,
+			FastSwap:              req.FastSwap,
+			QuoteFetchedAtMs:      quoteFetchedAtMs,
 			AgentID:               req.AgentID,
 			SkillGrantID:          req.SkillGrantID,
 			Venue:                 req.Venue,

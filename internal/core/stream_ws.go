@@ -315,6 +315,17 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "hl_user", hlUserAcct: acctID, hlUserVault: vaultAddr}, nil
 	}
+	if strings.HasPrefix(trimmed, "allmids:") {
+		parts2 := strings.SplitN(trimmed, ":", 2)
+		if len(parts2) != 2 || strings.TrimSpace(parts2[1]) == "" {
+			return parsedStreamTopic{}, errors.New("allmids topic expects allmids:<venue>")
+		}
+		v, vErr := marketdata.NormalizeVenue(parts2[1])
+		if vErr != nil || (v != marketdata.VenueHyperliquid && v != marketdata.VenueHyperliquidTestnet) {
+			return parsedStreamTopic{}, errors.New("allmids topic supports hyperliquid or hyperliquid_testnet")
+		}
+		return parsedStreamTopic{raw: trimmed, kind: "allmids", venue: v}, nil
+	}
 	if strings.HasPrefix(trimmed, "composite:") || strings.HasPrefix(trimmed, "liquidation:") {
 		parts2 := strings.SplitN(trimmed, ":", 2)
 		if len(parts2) != 2 || strings.TrimSpace(parts2[1]) == "" {
@@ -385,6 +396,166 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 	}
 }
 
+type streamFanoutTopic struct {
+	mu        sync.Mutex
+	listeners map[uint64]func([]byte)
+	cancel    context.CancelFunc
+}
+
+// streamFanoutBroker shares a single upstream marketdata subscription and single JSON marshal
+// per topic across all connected WebSocket clients, eliminating duplicate encoding CPU.
+type streamFanoutBroker struct {
+	mu     sync.Mutex
+	nextID uint64
+	topics map[string]*streamFanoutTopic
+}
+
+func newStreamFanoutBroker() *streamFanoutBroker {
+	return &streamFanoutBroker{
+		topics: make(map[string]*streamFanoutTopic),
+	}
+}
+
+func (b *streamFanoutBroker) subscribeMarket(parsed parsedStreamTopic, svc *marketdata.Service, deliver func([]byte)) func() {
+	if b == nil || svc == nil {
+		return func() {}
+	}
+	key := parsed.raw
+	b.mu.Lock()
+	b.nextID++
+	lid := b.nextID
+	ft, exists := b.topics[key]
+	if !exists {
+		tCtx, tCancel := context.WithCancel(context.Background())
+		ft = &streamFanoutTopic{
+			listeners: map[uint64]func([]byte){lid: deliver},
+			cancel:    tCancel,
+		}
+		b.topics[key] = ft
+		b.mu.Unlock()
+		go b.runMarketTopic(tCtx, parsed, svc, ft)
+	} else {
+		ft.mu.Lock()
+		ft.listeners[lid] = deliver
+		ft.mu.Unlock()
+		b.mu.Unlock()
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			cur, ok := b.topics[key]
+			if !ok || cur != ft {
+				b.mu.Unlock()
+				return
+			}
+			ft.mu.Lock()
+			delete(ft.listeners, lid)
+			empty := len(ft.listeners) == 0
+			ft.mu.Unlock()
+			var cancelFn context.CancelFunc
+			if empty {
+				delete(b.topics, key)
+				cancelFn = ft.cancel
+			}
+			b.mu.Unlock()
+			if cancelFn != nil {
+				cancelFn()
+			}
+		})
+	}
+}
+
+func (b *streamFanoutBroker) runMarketTopic(ctx context.Context, parsed parsedStreamTopic, svc *marketdata.Service, ft *streamFanoutTopic) {
+	var (
+		ch          <-chan marketdata.Event
+		unsub       func()
+		releaseFeed func()
+	)
+	switch parsed.kind {
+	case "allmids":
+		ch, unsub = svc.Subscribe(marketdata.Filter{Type: "allmids", Venue: parsed.venue})
+		releaseFeed = svc.AcquireAllMids(parsed.venue)
+	case "composite", "liquidation":
+		ch, unsub = svc.Subscribe(marketdata.Filter{Type: parsed.kind, Symbol: parsed.symbol})
+		if parsed.kind == "liquidation" {
+			releaseFeed = svc.AcquireLiquidations(parsed.symbol)
+		}
+	default:
+		var filter marketdata.Filter
+		switch parsed.kind {
+		case "candle":
+			svc.MarkIntervalActive(parsed.venue, parsed.symbol, parsed.interval)
+			filter = marketdata.Filter{Type: "candle", Venue: parsed.venue, Symbol: parsed.symbol, Interval: parsed.interval}
+		case "orderbook", "heatmap":
+			filter = marketdata.Filter{Type: "orderbook", Venue: parsed.venue, Symbol: parsed.symbol}
+		case "trade":
+			filter = marketdata.Filter{Type: "trade", Venue: parsed.venue, Symbol: parsed.symbol}
+		case "footprint":
+			svc.MarkIntervalActive(parsed.venue, parsed.symbol, parsed.interval)
+			filter = marketdata.Filter{Type: "footprint", Venue: parsed.venue, Symbol: parsed.symbol, Interval: parsed.interval}
+		}
+		ch, unsub = svc.Subscribe(filter)
+		releaseFeed = svc.AcquireFeed(parsed.venue, parsed.symbol)
+	}
+	if releaseFeed != nil {
+		defer releaseFeed()
+	}
+	if unsub != nil {
+		defer unsub()
+	}
+
+	var snapshot []func([]byte)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case evt, ok := <-ch:
+			if !ok {
+				return
+			}
+			payload := evt.Payload
+			if parsed.kind == "candle" && parsed.style != "" && evt.Style != "" && evt.Style != parsed.style {
+				if evt.Style != marketdata.StyleStandard {
+					continue
+				}
+				if parsed.style == marketdata.StyleTick || parsed.style == marketdata.StyleVolume {
+					continue
+				}
+				cached, has := svc.CachedCandles(parsed.venue, parsed.symbol, parsed.interval, 160)
+				if !has || len(cached) == 0 {
+					continue
+				}
+				transformed, tErr := marketdata.TransformCandles(cached, marketdata.TransformOptions{Style: parsed.style})
+				if tErr != nil || len(transformed) == 0 {
+					continue
+				}
+				payload = transformed[len(transformed)-1]
+			}
+			raw, mErr := json.Marshal(streamOutboundFrame{
+				Type:      "event",
+				Topic:     parsed.raw,
+				Event:     evt.Type,
+				Timestamp: evt.Timestamp,
+				Payload:   payload,
+			})
+			if mErr != nil {
+				continue
+			}
+			ft.mu.Lock()
+			snapshot = snapshot[:0]
+			for _, fn := range ft.listeners {
+				snapshot = append(snapshot, fn)
+			}
+			ft.mu.Unlock()
+			for _, fn := range snapshot {
+				fn(raw)
+			}
+		}
+	}
+}
+
 func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if r.Method != http.MethodGet {
 		writeError(w, 405, "method not allowed")
@@ -428,10 +599,13 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 	unreg := h.registerSessionStream(tokenHash(token), cancel)
 	defer unreg()
 
-	sendCh := make(chan streamOutboundFrame, streamOutboundBufferSize)
-	enqueue := func(frame streamOutboundFrame) {
+	sendCh := make(chan []byte, streamOutboundBufferSize)
+	enqueueRaw := func(raw []byte) {
+		if len(raw) == 0 {
+			return
+		}
 		select {
-		case sendCh <- frame:
+		case sendCh <- raw:
 		case <-ctx.Done():
 		default:
 			select {
@@ -439,11 +613,18 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 			default:
 			}
 			select {
-			case sendCh <- frame:
+			case sendCh <- raw:
 			case <-ctx.Done():
 			default:
 			}
 		}
+	}
+	enqueue := func(frame streamOutboundFrame) {
+		raw, mErr := json.Marshal(frame)
+		if mErr != nil {
+			return
+		}
+		enqueueRaw(raw)
 	}
 
 	var writeWG sync.WaitGroup
@@ -464,11 +645,7 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 					cancel()
 					return
 				}
-			case frame := <-sendCh:
-				raw, mErr := json.Marshal(frame)
-				if mErr != nil {
-					continue
-				}
+			case raw := <-sendCh:
 				wCtx, wCancel := context.WithTimeout(ctx, wsClientWriteTimeout)
 				err := conn.Write(wCtx, websocket.MessageText, raw)
 				wCancel()
@@ -728,25 +905,33 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 					}
 				}
 			}()
-		case "composite", "liquidation":
+		case "allmids", "composite", "liquidation", "candle", "orderbook", "heatmap", "trade", "footprint":
 			svc, sErr := h.store.marketDataService()
 			if sErr != nil {
 				stopEntry()
 				return errors.New("market data service unavailable")
 			}
-			ch, unsub := svc.Subscribe(marketdata.Filter{Type: parsed.kind, Symbol: parsed.symbol})
-			var releaseLiq func()
-			if parsed.kind == "liquidation" {
-				releaseLiq = svc.AcquireLiquidations(parsed.symbol)
+			if h.streamFanout == nil {
+				h.streamFanout = newStreamFanoutBroker()
 			}
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				if releaseLiq != nil {
-					defer releaseLiq()
+			unsubFanout := h.streamFanout.subscribeMarket(parsed, svc, enqueueRaw)
+			topicMu.Lock()
+			if _, stillActive := activeTopics[parsed.raw]; stillActive {
+				activeTopics[parsed.raw] = func() {
+					unsubFanout()
+					subCancel()
 				}
-				defer unsub()
-				if parsed.kind == "composite" {
+				topicMu.Unlock()
+			} else {
+				topicMu.Unlock()
+				unsubFanout()
+				subCancel()
+				return nil
+			}
+			if parsed.kind == "composite" {
+				subWG.Add(1)
+				go func() {
+					defer subWG.Done()
 					initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)
 					snap, snapErr := svc.GetCrossExchangeComposite(initCtx, parsed.symbol, 3600)
 					initCancel()
@@ -759,85 +944,28 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 							Payload:   snap,
 						})
 					}
-				}
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
+				}()
+			} else if parsed.kind == "allmids" {
+				subWG.Add(1)
+				go func() {
+					defer subWG.Done()
+					initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)
+					snap, snapErr := svc.GetAllMids(initCtx, parsed.venue)
+					initCancel()
+					if snapErr == nil && len(snap.Mids) > 0 {
 						enqueue(streamOutboundFrame{
 							Type:      "event",
 							Topic:     parsed.raw,
-							Event:     evt.Type,
-							Timestamp: evt.Timestamp,
-							Payload:   evt.Payload,
+							Event:     "allmids",
+							Timestamp: snap.Timestamp,
+							Payload:   snap,
 						})
 					}
-				}
-			}()
+				}()
+			}
 		default:
-			svc, sErr := h.store.marketDataService()
-			if sErr != nil {
-				stopEntry()
-				return errors.New("market data service unavailable")
-			}
-			var filter marketdata.Filter
-			switch parsed.kind {
-			case "candle":
-				filter = marketdata.Filter{Type: "candle", Venue: parsed.venue, Symbol: parsed.symbol, Interval: parsed.interval}
-			case "orderbook", "heatmap":
-				filter = marketdata.Filter{Type: "orderbook", Venue: parsed.venue, Symbol: parsed.symbol}
-			case "trade":
-				filter = marketdata.Filter{Type: "trade", Venue: parsed.venue, Symbol: parsed.symbol}
-			case "footprint":
-				filter = marketdata.Filter{Type: "footprint", Venue: parsed.venue, Symbol: parsed.symbol, Interval: parsed.interval}
-			}
-			ch, unsub := svc.Subscribe(filter)
-			releaseFeed := svc.AcquireFeed(parsed.venue, parsed.symbol)
-			subWG.Add(1)
-			go func() {
-				defer subWG.Done()
-				defer releaseFeed()
-				defer unsub()
-				for {
-					select {
-					case <-subCtx.Done():
-						return
-					case evt, ok := <-ch:
-						if !ok {
-							return
-						}
-						payload := evt.Payload
-						if parsed.kind == "candle" && parsed.style != "" && evt.Style != "" && evt.Style != parsed.style {
-							if evt.Style != marketdata.StyleStandard {
-								continue
-							}
-							if parsed.style == marketdata.StyleTick || parsed.style == marketdata.StyleVolume {
-								continue
-							}
-							cached, has := svc.CachedCandles(parsed.venue, parsed.symbol, parsed.interval, 160)
-							if !has || len(cached) == 0 {
-								continue
-							}
-							transformed, tErr := marketdata.TransformCandles(cached, marketdata.TransformOptions{Style: parsed.style})
-							if tErr != nil || len(transformed) == 0 {
-								continue
-							}
-							payload = transformed[len(transformed)-1]
-						}
-						enqueue(streamOutboundFrame{
-							Type:      "event",
-							Topic:     parsed.raw,
-							Event:     evt.Type,
-							Timestamp: evt.Timestamp,
-							Payload:   payload,
-						})
-					}
-				}
-			}()
+			stopEntry()
+			return errors.New("unsupported stream topic")
 		}
 		return nil
 	}

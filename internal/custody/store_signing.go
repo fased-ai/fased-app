@@ -313,6 +313,32 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			}
 		}
 	}
+	nowMs := s.now().UTC().UnixMilli()
+	fastSwapActive := isFreshFastSwapExecution(review, nowMs)
+	if review.SimulationSkipped && !fastSwapActive && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
+		rpcSim, rErr := s.unsealRPCLocked(ctx, w.ID)
+		if rErr != nil {
+			s.mu.Unlock()
+			return LedgerEntry{}, rErr
+		}
+		rawUnsigned, dErr := base64.StdEncoding.DecodeString(review.UnsignedTxBase64)
+		if dErr != nil || len(rawUnsigned) == 0 {
+			s.mu.Unlock()
+			return LedgerEntry{}, errors.New("corrupt prepared transaction bytes")
+		}
+		s.mu.Unlock()
+		simOK, simErr := simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcSim.PrimaryURL, rawUnsigned)
+		if !simOK {
+			return LedgerEntry{}, fmt.Errorf("%w: stale fast-swap simulation failed: %s", ErrPolicyDenied, firstStr(simErr, "unknown error"))
+		}
+		s.mu.Lock()
+		var reErr error
+		nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+		if reErr != nil {
+			s.mu.Unlock()
+			return LedgerEntry{}, reErr
+		}
+	}
 	_, pubPK, err := ValidateSolanaPublicAddress(w.PublicKey)
 	if err != nil {
 		s.mu.Unlock()
@@ -595,12 +621,12 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		if s.cfg.BroadcastRebroadcast != nil {
 			rbCfg = *s.cfg.BroadcastRebroadcast
 		}
-		rpcSig, stateHint, bErr := sendSignedRPCTxWithRebroadcast(
+		rpcSig, stateHint, bErr := sendSignedRPCTxWithRebroadcastOpts(
 			ctx, s.cfg.RPCTransport,
 			rpcCreds.PrimaryURL, rpcCreds.FallbackURL,
 			entryCluster, review.MevProtectMode,
 			sigStr, review.Blockhash, review.LastValidBlockHeight,
-			signedRawTx, rbCfg,
+			signedRawTx, rbCfg, fastSwapActive,
 		)
 		if bErr != nil {
 			sendErr = bErr

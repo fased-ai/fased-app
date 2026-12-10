@@ -1407,9 +1407,11 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, err
 	}
 	unsignedPkt := BuildPacketPreservingCoSigs(msgBytes, req.RawUnsignedTxBase64)
+	nowMs := s.now().UTC().UnixMilli()
 	simOK := true
 	simErr := ""
-	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
+	simSkipped := isFreshFastSwapQuote(op, req.FastSwap, req.QuoteFetchedAtMs, nowMs)
+	if !simSkipped && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
 		simOK, simErr = simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, unsignedPkt)
 		if !simOK && strings.Contains(simErr, "RPC ") && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
 			if fbOK, fbErr := simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, unsignedPkt); fbOK || !strings.Contains(fbErr, "RPC ") {
@@ -1453,6 +1455,10 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		UnsignedMsgBase64:    base64.StdEncoding.EncodeToString(msgBytes),
 		SimulationOK:         simOK,
 		SimulationError:      simErr,
+		SimulationSkipped:    simSkipped,
+		FastSwap:             simSkipped,
+		QuoteFetchedAtMs:     req.QuoteFetchedAtMs,
+		CreatedAtMs:          nowMs,
 		SimPreview:           buildReviewSimPreview(op, symbol, mintAddr, outputMintAddr, amountHuman, quotedOutRaw, minOutRaw, decimals, req.OutputDecimals, estimatedUSD, estFeeLamports, programs, simOK, simErr, req.OutputFreezeAuthority, req.JupiterQuote),
 		IsBotOrAuto:          req.IsBotOrAuto,
 		PanicEvacuate:        panicToVaultOK,

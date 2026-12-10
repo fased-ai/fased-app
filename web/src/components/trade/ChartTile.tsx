@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
+import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
 import {
   Camera,
@@ -35,7 +36,12 @@ import {
 } from "./reference-overlays";
 import { saveEventTrigger } from "../../automation";
 import { updateDataPlugin } from "../../data-plugins";
-import { ChartCopilotPanel } from "./ChartCopilotPanel";
+const ChartCopilotPanel = lazy(() =>
+  import("./ChartCopilotPanel").then((m) => ({ default: m.ChartCopilotPanel })),
+);
+const FootprintCanvas = lazy(() =>
+  import("./FootprintCanvas").then((m) => ({ default: m.FootprintCanvas })),
+);
 import { ChartDrawingRail } from "./ChartDrawingRail";
 import {
   intervalSeconds,
@@ -167,7 +173,6 @@ import {
 } from "./FasedChartAdapter";
 import type { AgentV2ImageAttachment } from "../../agents-v2";
 import { MarketPickerPopover } from "./MarketPickerPopover";
-import { FootprintCanvas } from "./OrderflowPane";
 
 type TileMenu =
   | "symbol"
@@ -1427,6 +1432,18 @@ export function ChartTile({
       }
       if ("close" in payload && typeof payload.close === "number") {
         if (replayActiveRef.current) return;
+        // Always feed raw unit price (never MCap-scaled) into LivePriceStore so Top Bar,
+        // Order Ticket, Positions, Watchlist, and inline pills stay 1:1 with the chart.
+        if (payload.close > 0) {
+          livePriceStore.updatePrice(tile.venue, tile.symbol, payload.close, {
+            coinId: safeCoinId,
+            network:
+              tile.venue.trim().toLowerCase() === "hyperliquid"
+                ? hlNetwork
+                : undefined,
+            source: "candle",
+          });
+        }
         const scaled = scaleTick(payload);
         const prevLast = candlesRef.current[candlesRef.current.length - 1];
         const isNewBar = Boolean(prevLast && scaled.time > prevLast.time);
@@ -2355,13 +2372,22 @@ export function ChartTile({
       ? ((latest.close - latest.open) / latest.open) * 100
       : 0;
 
+  const crossHlLive = useLivePrice(
+    isReadOnlyVenue && crossVenueHlMatch ? "hyperliquid" : undefined,
+    crossVenueHlMatch?.symbol,
+    { coinId: crossVenueHlMatch?.coinId, network: hlNetwork },
+  );
+  const crossHlMark =
+    crossHlLive && crossHlLive.price > 0
+      ? crossHlLive.price
+      : (crossVenueHlMatch?.markPrice ?? 0);
   const crossBasisBps =
     isReadOnlyVenue &&
     crossVenueHlMatch &&
-    (crossVenueHlMatch.markPrice ?? 0) > 0 &&
+    crossHlMark > 0 &&
     latest &&
     latest.close > 0
-      ? ((crossVenueHlMatch.markPrice! - latest.close) / latest.close) * 10000
+      ? ((crossHlMark - latest.close) / latest.close) * 10000
       : null;
 
   useEffect(() => {
@@ -3987,7 +4013,23 @@ export function ChartTile({
                 ? tileLivePos.quantity
                 : tilePaperPos!.quantity;
               const levVal = tilePaperPos ? tilePaperPos.leverage : 0;
-              const livePx = latest ? toUnitPrice(latest.close) : 0;
+              const liveStorePx = livePriceStore.getPrice(
+                tile.venue,
+                tile.symbol,
+                {
+                  coinId: safeCoinId,
+                  network:
+                    tile.venue.trim().toLowerCase() === "hyperliquid"
+                      ? hlNetwork
+                      : undefined,
+                },
+              );
+              const livePx =
+                liveStorePx > 0
+                  ? liveStorePx
+                  : latest
+                    ? toUnitPrice(latest.close)
+                    : 0;
               const pnlVal =
                 livePx > 0
                   ? (sideLong ? livePx - entryPx : entryPx - livePx) * qtyVal
@@ -4683,31 +4725,35 @@ export function ChartTile({
             </div>
           )}
           {!isFootprint && !onOpenCopilot && copilotOpen && (
-            <ChartCopilotPanel
-              tileId={tile.id}
-              venue={tile.venue}
-              symbol={tile.symbol}
-              interval={tile.interval}
-              candles={displayCandles}
-              drawings={activeDrawings}
-              scriptName={labScripts.find((s) => s.id === tile.scriptId)?.name}
-              scriptSignals={displayScript.signals}
-              replayActive={replayActive}
-              accountEquityUsd={accountEquityUsd}
-              livePositionSummary={
-                tileLivePos
-                  ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
-                  : tilePaperPos
-                    ? `${tilePaperPos.side.toUpperCase()} ${tilePaperPos.quantity} @ ${tilePaperPos.entryPrice}`
-                    : undefined
-              }
-              onClose={() => setCopilotOpen(false)}
-              onPickPrice={onPickPrice}
-              onPrefillBracketOrder={onPrefillBracketOrder}
-              onOpenInChat={onOpenCopilotChat}
-              onOpenWorkflowGrid={onOpenWorkflowGrid}
-              onCaptureChartImage={stableCaptureChartImage.current}
-            />
+            <Suspense fallback={null}>
+              <ChartCopilotPanel
+                tileId={tile.id}
+                venue={tile.venue}
+                symbol={tile.symbol}
+                interval={tile.interval}
+                candles={displayCandles}
+                drawings={activeDrawings}
+                scriptName={
+                  labScripts.find((s) => s.id === tile.scriptId)?.name
+                }
+                scriptSignals={displayScript.signals}
+                replayActive={replayActive}
+                accountEquityUsd={accountEquityUsd}
+                livePositionSummary={
+                  tileLivePos
+                    ? `${tileLivePos.side.toUpperCase()} ${tileLivePos.quantity} @ ${tileLivePos.entryPrice}`
+                    : tilePaperPos
+                      ? `${tilePaperPos.side.toUpperCase()} ${tilePaperPos.quantity} @ ${tilePaperPos.entryPrice}`
+                      : undefined
+                }
+                onClose={() => setCopilotOpen(false)}
+                onPickPrice={onPickPrice}
+                onPrefillBracketOrder={onPrefillBracketOrder}
+                onOpenInChat={onOpenCopilotChat}
+                onOpenWorkflowGrid={onOpenWorkflowGrid}
+                onCaptureChartImage={stableCaptureChartImage.current}
+              />
+            </Suspense>
           )}
           {selectedPin && (
             <div
@@ -4879,14 +4925,16 @@ export function ChartTile({
               />
             </div>
           ) : isFootprint ? (
-            <FootprintCanvas
-              bars={footprint?.bars ?? []}
-              stepSize={footprint?.stepSize}
-              tickMult={fpTickMult}
-              displayMode={fpDisplayMode}
-              focusedTime={null}
-              onPickPrice={onPickPrice}
-            />
+            <Suspense fallback={<div className="trd-pane-loading" />}>
+              <FootprintCanvas
+                bars={footprint?.bars ?? []}
+                stepSize={footprint?.stepSize}
+                tickMult={fpTickMult}
+                displayMode={fpDisplayMode}
+                focusedTime={null}
+                onPickPrice={onPickPrice}
+              />
+            </Suspense>
           ) : (
             <FasedChartAdapter
               tileId={tile.id}

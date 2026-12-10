@@ -9,9 +9,16 @@ import (
 )
 
 const (
-	maxRingTrades = 4096
-	maxRingLiqs   = 500
+	maxRingTrades       = 4096
+	maxRingLiqs         = 500
+	maxTrackedIntervals = 14
 )
+
+// IntervalCandle pairs an interval label with its latest rolled candle without heap allocation.
+type IntervalCandle struct {
+	Interval string
+	Candle   Candle
+}
 
 type symbolBuffer struct {
 	mu               sync.RWMutex
@@ -23,16 +30,25 @@ type symbolBuffer struct {
 	bookUpdatedMs    int64
 	candles          map[string][]Candle
 	candlesUpdatedMs map[string]int64
+	activeIntervals  map[string]int64
 }
 
-// FeedCache stores sharded per-symbol ring buffers for live trades, L2 books,
-// liquidations, and real-time rolled OHLCV bars in memory for sub-millisecond reads.
+type shardKey struct {
+	venue  string
+	symbol string
+}
+
+// FeedCache stores sharded per-symbol ring buffers for live trades, immutable L2 books,
+// liquidations, real-time rolled OHLCV bars, and per-venue allMids snapshots.
 type FeedCache struct {
-	mu         sync.RWMutex
-	shards     map[string]*symbolBuffer
-	liqsMu     sync.RWMutex
-	liqsByBase map[string][]LiquidationEvent
-	now        func() time.Time
+	mu            sync.RWMutex
+	shards        map[shardKey]*symbolBuffer
+	liqsMu        sync.RWMutex
+	liqsByBase    map[string][]LiquidationEvent
+	midsMu        sync.RWMutex
+	midsByVenue   map[string]map[string]float64
+	midsUpdatedMs map[string]int64
+	now           func() time.Time
 }
 
 func newFeedCache(nowFn func() time.Time) *FeedCache {
@@ -40,20 +56,27 @@ func newFeedCache(nowFn func() time.Time) *FeedCache {
 		nowFn = time.Now
 	}
 	return &FeedCache{
-		shards:     make(map[string]*symbolBuffer),
-		liqsByBase: make(map[string][]LiquidationEvent),
-		now:        nowFn,
+		shards:        make(map[shardKey]*symbolBuffer),
+		liqsByBase:    make(map[string][]LiquidationEvent),
+		midsByVenue:   make(map[string]map[string]float64),
+		midsUpdatedMs: make(map[string]int64),
+		now:           nowFn,
 	}
 }
 
-func canonicalCacheKey(venue, symbol string) string {
+func canonicalShardKey(venue, symbol string) shardKey {
 	v := strings.ToLower(strings.TrimSpace(venue))
-	return v + ":" + strings.ToUpper(venueQuerySymbol(v, symbol))
+	return shardKey{venue: v, symbol: strings.ToUpper(venueQuerySymbol(v, symbol))}
 }
 
 func (fc *FeedCache) shard(venue, symbol string, create bool) *symbolBuffer {
-	key := canonicalCacheKey(venue, symbol)
+	// Zero-alloc fast lookup when caller already passes canonical venue + symbol (hot WS path).
 	fc.mu.RLock()
+	if sb, ok := fc.shards[shardKey{venue: venue, symbol: symbol}]; ok {
+		fc.mu.RUnlock()
+		return sb
+	}
+	key := canonicalShardKey(venue, symbol)
 	sb, ok := fc.shards[key]
 	fc.mu.RUnlock()
 	if ok || !create {
@@ -65,13 +88,37 @@ func (fc *FeedCache) shard(venue, symbol string, create bool) *symbolBuffer {
 		return sb
 	}
 	sb = &symbolBuffer{
-		venue:            strings.ToLower(strings.TrimSpace(venue)),
+		venue:            key.venue,
 		canonSymbol:      venueQuerySymbol(venue, symbol),
-		candles:          make(map[string][]Candle),
-		candlesUpdatedMs: make(map[string]int64),
+		candles:          make(map[string][]Candle, 4),
+		candlesUpdatedMs: make(map[string]int64, 4),
+		activeIntervals:  map[string]int64{"1m": 60},
 	}
 	fc.shards[key] = sb
+	if venue == key.venue && symbol != key.symbol {
+		fc.shards[shardKey{venue: venue, symbol: symbol}] = sb
+	}
 	return sb
+}
+
+// MarkIntervalActive registers an interval to be rolled incrementally on every live trade tick.
+// Inactive higher timeframes are computed lazily from 1m bars on GetCandles.
+func (fc *FeedCache) MarkIntervalActive(venue, symbol, interval string) {
+	if fc == nil {
+		return
+	}
+	iv := strings.TrimSpace(interval)
+	stepSec, ok := validIntervals[iv]
+	if !ok {
+		return
+	}
+	sb := fc.shard(venue, symbol, true)
+	sb.mu.Lock()
+	if sb.activeIntervals == nil {
+		sb.activeIntervals = map[string]int64{"1m": 60}
+	}
+	sb.activeIntervals[iv] = stepSec
+	sb.mu.Unlock()
 }
 
 func isDuplicateTailTrade(trades []TradeTick, t TradeTick) bool {
@@ -113,7 +160,6 @@ func applyTradeToCandleSlice(bars []Candle, stepSec int64, t TradeTick) ([]Candl
 		return bars, c
 	}
 	if n > 0 && tsSec < bars[n-1].Time {
-		// Find matching existing bar if slightly out-of-order trade arrives.
 		for i := n - 2; i >= 0 && i >= n-6; i-- {
 			if bars[i].Time == tsSec {
 				c := bars[i]
@@ -146,15 +192,17 @@ func applyTradeToCandleSlice(bars []Candle, stepSec int64, t TradeTick) ([]Candl
 	} else {
 		c.SellVolume = t.Size
 	}
-	bars = append(bars, c)
-	if len(bars) > maxCandlesLimit {
-		bars = bars[len(bars)-maxCandlesLimit:]
+	if len(bars) >= maxCandlesLimit {
+		drop := len(bars) - maxCandlesLimit + 1
+		copy(bars, bars[drop:])
+		bars = bars[:maxCandlesLimit-1]
 	}
+	bars = append(bars, c)
 	return bars, c
 }
 
 // AppendPriceTick rolls a price-only forming quote (e.g. Solana live Jupiter Price v3)
-// into in-memory interval candles without synthesizing fake trades or volume.
+// into active in-memory interval candles without synthesizing fake trades or volume.
 func (fc *FeedCache) AppendPriceTick(venue, symbol string, priceUSD float64, nowMs int64) (map[string]Candle, bool) {
 	if !isFinitePositive(priceUSD) {
 		return nil, false
@@ -172,8 +220,11 @@ func (fc *FeedCache) AppendPriceTick(venue, symbol string, priceUSD float64, now
 
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
-	updated := make(map[string]Candle, len(validIntervals))
-	for iv, stepSec := range validIntervals {
+	if len(sb.activeIntervals) == 0 {
+		sb.activeIntervals = map[string]int64{"1m": 60}
+	}
+	updated := make(map[string]Candle, len(sb.activeIntervals))
+	for iv, stepSec := range sb.activeIntervals {
 		prevBars := sb.candles[iv]
 		prevN := len(prevBars)
 		var prevTrades int64
@@ -198,11 +249,11 @@ func (fc *FeedCache) AppendPriceTick(venue, symbol string, priceUSD float64, now
 	return updated, true
 }
 
-// AppendTrade ingests a live trade tick, updates the trade ring buffer, and rolls
-// current interval candles, returning the updated candles keyed by interval.
-func (fc *FeedCache) AppendTrade(venue, symbol string, t TradeTick) (map[string]Candle, bool) {
+// AppendTradeInto ingests a live trade tick, updates the trade ring buffer, and rolls
+// only 1m + actively tracked interval candles into dst without heap allocations.
+func (fc *FeedCache) AppendTradeInto(venue, symbol string, t TradeTick, dst *[maxTrackedIntervals]IntervalCandle) (int, bool) {
 	if !isFinitePositive(t.Price) || !isFiniteNonNeg(t.Size) {
-		return nil, false
+		return 0, false
 	}
 	sb := fc.shard(venue, symbol, true)
 	nowMs := fc.now().UTC().UnixMilli()
@@ -210,26 +261,48 @@ func (fc *FeedCache) AppendTrade(venue, symbol string, t TradeTick) (map[string]
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	if isDuplicateTailTrade(sb.trades, t) {
-		return nil, false
+		return 0, false
+	}
+	if len(sb.trades) >= maxRingTrades {
+		drop := len(sb.trades) - maxRingTrades + 1
+		copy(sb.trades, sb.trades[drop:])
+		sb.trades = sb.trades[:maxRingTrades-1]
 	}
 	sb.trades = append(sb.trades, t)
 	if n := len(sb.trades); n >= 2 && sb.trades[n-1].Time < sb.trades[n-2].Time {
-		// Keep short out-of-order tail sorted without sorting all 4096 entries.
 		for i := n - 1; i > 0 && sb.trades[i].Time < sb.trades[i-1].Time && n-i <= 16; i-- {
 			sb.trades[i], sb.trades[i-1] = sb.trades[i-1], sb.trades[i]
 		}
 	}
-	if len(sb.trades) > maxRingTrades {
-		sb.trades = sb.trades[len(sb.trades)-maxRingTrades:]
-	}
 	sb.lastTradeWriteMs = nowMs
 
-	updated := make(map[string]Candle, len(validIntervals))
-	for iv, stepSec := range validIntervals {
+	if len(sb.activeIntervals) == 0 {
+		sb.activeIntervals = map[string]int64{"1m": 60}
+	}
+	count := 0
+	for iv, stepSec := range sb.activeIntervals {
 		bars, bar := applyTradeToCandleSlice(sb.candles[iv], stepSec, t)
 		sb.candles[iv] = bars
 		sb.candlesUpdatedMs[iv] = nowMs
-		updated[iv] = bar
+		if dst != nil && count < len(dst) {
+			dst[count] = IntervalCandle{Interval: iv, Candle: bar}
+			count++
+		}
+	}
+	return count, true
+}
+
+// AppendTrade ingests a live trade tick, updates the trade ring buffer, and rolls
+// active interval candles, returning the updated candles keyed by interval.
+func (fc *FeedCache) AppendTrade(venue, symbol string, t TradeTick) (map[string]Candle, bool) {
+	var buf [maxTrackedIntervals]IntervalCandle
+	n, ok := fc.AppendTradeInto(venue, symbol, t, &buf)
+	if !ok {
+		return nil, false
+	}
+	updated := make(map[string]Candle, n)
+	for i := 0; i < n; i++ {
+		updated[buf[i].Interval] = buf[i].Candle
 	}
 	return updated, true
 }
@@ -259,10 +332,12 @@ func (fc *FeedCache) AppendTrades(venue, symbol string, ticks []TradeTick) {
 		if isDuplicateTailTrade(sb.trades, t) {
 			continue
 		}
+		if len(sb.trades) >= maxRingTrades {
+			drop := len(sb.trades) - maxRingTrades + 1
+			copy(sb.trades, sb.trades[drop:])
+			sb.trades = sb.trades[:maxRingTrades-1]
+		}
 		sb.trades = append(sb.trades, t)
-	}
-	if len(sb.trades) > maxRingTrades {
-		sb.trades = sb.trades[len(sb.trades)-maxRingTrades:]
 	}
 	sb.lastTradeWriteMs = nowMs
 }
@@ -307,28 +382,23 @@ func (fc *FeedCache) TradesInRange(venue, symbol string, startMs, endMs int64) [
 	return out
 }
 
-// SetOrderBook stores a cloned L2 snapshot in the symbol shard.
+// SetOrderBook stores an immutable L2 snapshot in the symbol shard with zero slice cloning.
+// Producers must treat Bids/Asks as immutable after calling SetOrderBook.
 func (fc *FeedCache) SetOrderBook(venue, symbol string, snap OrderBookSnapshot) {
 	sb := fc.shard(venue, symbol, true)
 	nowMs := fc.now().UTC().UnixMilli()
-	cloned := OrderBookSnapshot{
-		Venue:    snap.Venue,
-		Symbol:   snap.Symbol,
-		Time:     snap.Time,
-		Bids:     append([]OrderBookLevel(nil), snap.Bids...),
-		Asks:     append([]OrderBookLevel(nil), snap.Asks...),
-		Spread:   snap.Spread,
-		MidPrice: snap.MidPrice,
-		Source:   snap.Source,
-		Fixture:  snap.Fixture,
-	}
+	// Cap slice capacities to their lengths so downstream append cannot alias shared backing arrays.
+	snap.Bids = snap.Bids[:len(snap.Bids):len(snap.Bids)]
+	snap.Asks = snap.Asks[:len(snap.Asks):len(snap.Asks)]
+	stored := snap
 	sb.mu.Lock()
-	sb.book = &cloned
+	sb.book = &stored
 	sb.bookUpdatedMs = nowMs
 	sb.mu.Unlock()
 }
 
-// GetOrderBook returns a truncated copy of the cached L2 book and last update time in ms.
+// GetOrderBook returns a zero-copy view of the immutable cached L2 book and last update time in ms.
+// Callers must treat returned Bids/Asks slices as read-only.
 func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSnapshot, int64, bool) {
 	sb := fc.shard(venue, symbol, false)
 	if sb == nil {
@@ -342,23 +412,16 @@ func (fc *FeedCache) GetOrderBook(venue, symbol string, limit int) (OrderBookSna
 	snap := *sb.book
 	if limit > 0 {
 		if len(snap.Bids) > limit {
-			snap.Bids = append([]OrderBookLevel(nil), snap.Bids[:limit]...)
-		} else {
-			snap.Bids = append([]OrderBookLevel(nil), snap.Bids...)
+			snap.Bids = snap.Bids[:limit:limit]
 		}
 		if len(snap.Asks) > limit {
-			snap.Asks = append([]OrderBookLevel(nil), snap.Asks[:limit]...)
-		} else {
-			snap.Asks = append([]OrderBookLevel(nil), snap.Asks...)
+			snap.Asks = snap.Asks[:limit:limit]
 		}
-	} else {
-		snap.Bids = append([]OrderBookLevel(nil), snap.Bids...)
-		snap.Asks = append([]OrderBookLevel(nil), snap.Asks...)
 	}
 	return snap, sb.bookUpdatedMs, true
 }
 
-// UpsertCandles merges REST/historical bars with any live WS-rolled tip bars.
+// UpsertCandles merges REST/historical bars with any live WS-rolled tip bars and marks interval active.
 func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle) []Candle {
 	if len(bars) == 0 {
 		return nil
@@ -368,6 +431,12 @@ func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle
 
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
+	if stepSec, ok := validIntervals[interval]; ok {
+		if sb.activeIntervals == nil {
+			sb.activeIntervals = map[string]int64{"1m": 60}
+		}
+		sb.activeIntervals[interval] = stepSec
+	}
 	existing := sb.candles[interval]
 	byTime := make(map[int64]Candle, len(existing)+len(bars))
 	for _, c := range existing {
@@ -375,7 +444,6 @@ func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle
 	}
 	for _, c := range bars {
 		if prev, ok := byTime[c.Time]; ok && len(existing) > 0 && prev.Volume > c.Volume && c.Time == existing[len(existing)-1].Time {
-			// Preserve live tip volume/close when WS has already advanced beyond REST snapshot.
 			merged := c
 			merged.High = math.Max(c.High, prev.High)
 			merged.Low = math.Min(c.Low, prev.Low)
@@ -407,7 +475,38 @@ func (fc *FeedCache) UpsertCandles(venue, symbol, interval string, bars []Candle
 	return out
 }
 
+func aggregateCandlesFromBase(base []Candle, stepSec int64) []Candle {
+	if len(base) == 0 || stepSec <= 0 {
+		return nil
+	}
+	out := make([]Candle, 0, len(base)/2+1)
+	for _, b := range base {
+		bucket := (b.Time / stepSec) * stepSec
+		if bucket <= 0 {
+			bucket = stepSec
+		}
+		n := len(out)
+		if n > 0 && out[n-1].Time == bucket {
+			cur := out[n-1]
+			cur.High = math.Max(cur.High, b.High)
+			cur.Low = math.Min(cur.Low, b.Low)
+			cur.Close = b.Close
+			cur.Volume += b.Volume
+			cur.BuyVolume += b.BuyVolume
+			cur.SellVolume += b.SellVolume
+			cur.Trades += b.Trades
+			out[n-1] = cur
+		} else {
+			cur := b
+			cur.Time = bucket
+			out = append(out, cur)
+		}
+	}
+	return out
+}
+
 // GetCandles returns a bounded copy of cached candles for (venue, symbol, interval).
+// Higher timeframes that were not actively rolled on tick are aggregated lazily from 1m bars.
 func (fc *FeedCache) GetCandles(venue, symbol, interval string, limit int) ([]Candle, int64, bool) {
 	sb := fc.shard(venue, symbol, false)
 	if sb == nil {
@@ -416,8 +515,25 @@ func (fc *FeedCache) GetCandles(venue, symbol, interval string, limit int) ([]Ca
 	sb.mu.RLock()
 	defer sb.mu.RUnlock()
 	bars := sb.candles[interval]
+	updatedMs := sb.candlesUpdatedMs[interval]
 	if len(bars) == 0 {
-		return nil, 0, false
+		stepSec, ok := validIntervals[interval]
+		if !ok || interval == "1m" || stepSec < 60 || stepSec%60 != 0 {
+			return nil, 0, false
+		}
+		base := sb.candles["1m"]
+		if len(base) == 0 {
+			return nil, 0, false
+		}
+		bars = aggregateCandlesFromBase(base, stepSec)
+		updatedMs = sb.candlesUpdatedMs["1m"]
+		if len(bars) == 0 {
+			return nil, 0, false
+		}
+		if limit > 0 && len(bars) > limit {
+			bars = bars[len(bars)-limit:]
+		}
+		return bars, updatedMs, true
 	}
 	start := 0
 	if limit > 0 && len(bars) > limit {
@@ -425,7 +541,65 @@ func (fc *FeedCache) GetCandles(venue, symbol, interval string, limit int) ([]Ca
 	}
 	out := make([]Candle, len(bars)-start)
 	copy(out, bars[start:])
-	return out, sb.candlesUpdatedMs[interval], true
+	return out, updatedMs, true
+}
+
+// UpdateAllMids merges incoming venue mid prices into the cache and returns only the changed keys.
+func (fc *FeedCache) UpdateAllMids(venue string, mids map[string]float64, nowMs int64) map[string]float64 {
+	if fc == nil || len(mids) == 0 {
+		return nil
+	}
+	v := strings.ToLower(strings.TrimSpace(venue))
+	if nowMs <= 0 {
+		nowMs = fc.now().UTC().UnixMilli()
+	}
+	fc.midsMu.Lock()
+	defer fc.midsMu.Unlock()
+	if fc.midsByVenue == nil {
+		fc.midsByVenue = make(map[string]map[string]float64)
+		fc.midsUpdatedMs = make(map[string]int64)
+	}
+	cur := fc.midsByVenue[v]
+	if cur == nil {
+		cur = make(map[string]float64, len(mids))
+		fc.midsByVenue[v] = cur
+	}
+	var diff map[string]float64
+	for coin, px := range mids {
+		if !isFinitePositive(px) || coin == "" {
+			continue
+		}
+		if prev, ok := cur[coin]; !ok || prev != px {
+			cur[coin] = px
+			if diff == nil {
+				diff = make(map[string]float64, 16)
+			}
+			diff[coin] = px
+		}
+	}
+	if len(diff) > 0 || fc.midsUpdatedMs[v] == 0 {
+		fc.midsUpdatedMs[v] = nowMs
+	}
+	return diff
+}
+
+// GetAllMids returns a shallow copy of the cached venue mid prices and their update timestamp.
+func (fc *FeedCache) GetAllMids(venue string) (map[string]float64, int64, bool) {
+	if fc == nil {
+		return nil, 0, false
+	}
+	v := strings.ToLower(strings.TrimSpace(venue))
+	fc.midsMu.RLock()
+	defer fc.midsMu.RUnlock()
+	cur := fc.midsByVenue[v]
+	if len(cur) == 0 {
+		return nil, 0, false
+	}
+	out := make(map[string]float64, len(cur))
+	for k, val := range cur {
+		out[k] = val
+	}
+	return out, fc.midsUpdatedMs[v], true
 }
 
 // AppendLiquidation stores a live forced liquidation print in the per-base ring buffer.
@@ -454,10 +628,12 @@ func (fc *FeedCache) AppendLiquidation(ev LiquidationEvent) {
 			return
 		}
 	}
-	list = append(list, ev)
-	if len(list) > maxRingLiqs {
-		list = list[len(list)-maxRingLiqs:]
+	if len(list) >= maxRingLiqs {
+		drop := len(list) - maxRingLiqs + 1
+		copy(list, list[drop:])
+		list = list[:maxRingLiqs-1]
 	}
+	list = append(list, ev)
 	fc.liqsByBase[base] = list
 }
 

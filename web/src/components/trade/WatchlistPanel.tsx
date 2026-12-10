@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { Database, Plus, Trash2 } from "../../icons";
 import { Dialog } from "../shared";
+import { useLivePrice } from "../../live-price-store";
 import {
   ACTIVE_CHART_VENUES,
   CHART_INTERVALS,
@@ -30,16 +31,61 @@ const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
   { id: "solana", label: "Solana" },
 ];
 
+const WatchlistPriceBadge = memo(function WatchlistPriceBadge({
+  venue,
+  symbol,
+  coinId,
+  fallbackPrice,
+  fallbackChangePct,
+  hlNetwork,
+}: {
+  venue: string;
+  symbol: string;
+  coinId?: string;
+  fallbackPrice?: number;
+  fallbackChangePct?: number;
+  hlNetwork: "mainnet" | "testnet";
+}) {
+  const quote = useLivePrice(venue, symbol, {
+    coinId,
+    network:
+      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+  });
+  const price = quote?.price ?? fallbackPrice ?? 0;
+  if (!(price > 0)) return null;
+  const chg = quote?.change24hPct ?? fallbackChangePct;
+  const isSol = venue.trim().toLowerCase() === "solana";
+  return (
+    <>
+      {" · "}
+      <span className="mono">
+        {isSol ? `$${formatMarketPrice(price)}` : formatMarketPrice(price)}
+      </span>
+      {typeof chg === "number" && Number.isFinite(chg) && (
+        <>
+          {" "}
+          <span className={`mono ${chg >= 0 ? "wt-pos" : "wt-neg"}`}>
+            {chg >= 0 ? "+" : ""}
+            {chg.toFixed(1)}%
+          </span>
+        </>
+      )}
+    </>
+  );
+});
+
 export function WatchlistPanel({
   activeVenue,
   activeSymbol,
   enabledVenues,
+  hlNetwork = "mainnet",
   hlInstruments = [],
   onSelectItem,
 }: {
   activeVenue: string;
   activeSymbol: string;
   enabledVenues?: string[];
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   onSelectItem: (item: WatchlistItem) => void;
 }) {
@@ -313,20 +359,14 @@ export function WatchlistPanel({
                 <strong>{displayLabel}</strong>
                 <span>
                   {venueDisplayName(item.venue)} · {item.interval || "1h"}
-                  {hlMatch && (hlMatch.markPrice ?? 0) > 0 ? (
-                    <>
-                      {" · "}
-                      <span className="mono">
-                        {formatMarketPrice(hlMatch.markPrice!)}
-                      </span>{" "}
-                      <span
-                        className={`mono ${(hlMatch.change24hPct ?? 0) >= 0 ? "wt-pos" : "wt-neg"}`}
-                      >
-                        {(hlMatch.change24hPct ?? 0) >= 0 ? "+" : ""}
-                        {(hlMatch.change24hPct ?? 0).toFixed(1)}%
-                      </span>
-                    </>
-                  ) : null}
+                  <WatchlistPriceBadge
+                    venue={item.venue}
+                    symbol={item.symbol}
+                    coinId={hlMatch?.coinId}
+                    fallbackPrice={hlMatch?.markPrice}
+                    fallbackChangePct={hlMatch?.change24hPct}
+                    hlNetwork={hlNetwork}
+                  />
                 </span>
               </button>
               <button

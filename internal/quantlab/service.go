@@ -97,13 +97,13 @@ func (s *Service) GetRun(ctx context.Context, id string) (ValidationRunRecord, b
 
 func (s *Service) resolveProgram(ctx context.Context, scriptID, inlineSource string) (id string, name string, prog *fasedscript.Program, err error) {
 	if trimmedSrc := strings.TrimSpace(inlineSource); trimmedSrc != "" {
-		compiled, cErr := fasedscript.Compile(inlineSource)
-		if cErr != nil {
-			return "", "", nil, cErr
-		}
 		resolvedID := strings.TrimSpace(scriptID)
 		if resolvedID == "" {
 			resolvedID = "inline"
+		}
+		compiled, cErr := fasedscript.CompileCached(resolvedID, inlineSource)
+		if cErr != nil {
+			return "", "", nil, cErr
 		}
 		return resolvedID, resolvedID, compiled, nil
 	}
@@ -118,7 +118,7 @@ func (s *Service) resolveProgram(ctx context.Context, scriptID, inlineSource str
 	if !found {
 		return "", "", nil, os.ErrNotExist
 	}
-	compiled, cErr := fasedscript.Compile(rec.Source)
+	compiled, cErr := fasedscript.CompileCached(rec.ID, rec.Source)
 	if cErr != nil {
 		return "", "", nil, cErr
 	}

@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -180,6 +181,84 @@ func (s *Service) AcquireLiquidations(rawBase string) func() {
 		return func() {}
 	}
 	return s.hub.AcquireLiquidations(rawBase)
+}
+
+// AcquireAllMids reference-counts a Hyperliquid allMids WS feed (mainnet or testnet).
+func (s *Service) AcquireAllMids(venue string) func() {
+	if s == nil || s.hub == nil {
+		return func() {}
+	}
+	return s.hub.AcquireAllMids(venue)
+}
+
+// MarkIntervalActive marks (venue, symbol, interval) so live trade ticks roll that timeframe incrementally.
+func (s *Service) MarkIntervalActive(venue, symbol, interval string) {
+	if s == nil || s.cache == nil {
+		return
+	}
+	s.cache.MarkIntervalActive(venue, symbol, interval)
+}
+
+// GetAllMids returns a full mid-price snapshot for Hyperliquid mainnet or testnet,
+// serving from FeedCache when fresh (< 5s) or fetching via singleflight REST /info allMids.
+func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPayload, error) {
+	v, err := NormalizeVenue(rawVenue)
+	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet) {
+		return AllMidsPayload{}, fmt.Errorf("allMids unsupported for venue %q", rawVenue)
+	}
+	nowMs := s.now().UTC().UnixMilli()
+	if s.cache != nil {
+		if mids, updatedMs, ok := s.cache.GetAllMids(v); ok && len(mids) > 0 && nowMs-updatedMs < 5000 {
+			return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: updatedMs}, nil
+		}
+	}
+	if s.fixtureMode {
+		mids := make(map[string]float64, 16)
+		for _, inst := range fixtureHyperliquidCatalog(s.now().UTC().Unix()) {
+			if inst.MarkPrice > 0 {
+				if inst.CoinID != "" {
+					mids[inst.CoinID] = inst.MarkPrice
+				}
+				if inst.Symbol != "" {
+					mids[inst.Symbol] = inst.MarkPrice
+				}
+			}
+		}
+		if s.cache != nil {
+			s.cache.UpdateAllMids(v, mids, nowMs)
+		}
+		return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: nowMs}, nil
+	}
+	val, fErr := s.flight.Do("allmids:"+v, func() (any, error) {
+		raw, pErr := s.client.postJSON(ctx, hlInfoURLForVenue(v), []byte(`{"type":"allMids"}`))
+		if pErr != nil {
+			return nil, pErr
+		}
+		var rawMap map[string]string
+		if uErr := json.Unmarshal(raw, &rawMap); uErr != nil {
+			return nil, uErr
+		}
+		parsed := make(map[string]float64, len(rawMap))
+		for coin, pxStr := range rawMap {
+			if px, ok := parseFloatStrict(pxStr); ok && px > 0 && strings.TrimSpace(coin) != "" {
+				parsed[coin] = px
+			}
+		}
+		ts := s.now().UTC().UnixMilli()
+		if s.cache != nil && len(parsed) > 0 {
+			s.cache.UpdateAllMids(v, parsed, ts)
+		}
+		return AllMidsPayload{Venue: v, Full: true, Mids: parsed, Timestamp: ts}, nil
+	})
+	if fErr != nil {
+		if s.cache != nil {
+			if mids, updatedMs, ok := s.cache.GetAllMids(v); ok && len(mids) > 0 {
+				return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: updatedMs}, nil
+			}
+		}
+		return AllMidsPayload{}, fErr
+	}
+	return val.(AllMidsPayload), nil
 }
 
 func (s *Service) healReconnectGap(ctx context.Context, venue string, symbols []string, disconnectedAt time.Time) {

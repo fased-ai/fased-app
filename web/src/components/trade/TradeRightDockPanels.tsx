@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from "react";
 import { useCore } from "../../core";
+import { useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
 import {
   Activity,
@@ -84,15 +85,57 @@ import {
   type LabScript,
 } from "../../quantlab-desk";
 import { isIndicatorScript } from "../../hub-library";
-import { MarketIntelPanel } from "./MarketIntelPanel";
 import { WatchlistPanel } from "./WatchlistPanel";
 import { TRADFI_INDICES_PRESETS } from "./pr5c2-helpers";
+
+const MarketIntelPanel = lazy(() =>
+  import("./MarketIntelPanel").then((m) => ({ default: m.MarketIntelPanel })),
+);
+
+const RightDockIndexPriceCell = memo(function RightDockIndexPriceCell({
+  venue,
+  symbol,
+  coinId,
+  fallbackPrice,
+  fallbackChangePct,
+  hlNetwork,
+}: {
+  venue: string;
+  symbol: string;
+  coinId?: string;
+  fallbackPrice?: number;
+  fallbackChangePct?: number;
+  hlNetwork: "mainnet" | "testnet";
+}) {
+  const quote = useLivePrice(venue, symbol, {
+    coinId,
+    network:
+      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+  });
+  const price = quote?.price ?? fallbackPrice ?? 0;
+  const chg = quote?.change24hPct ?? fallbackChangePct;
+  if (!(price > 0)) {
+    return <span className="subtle">{symbol}</span>;
+  }
+  return (
+    <>
+      <span>{formatMarketPrice(price)}</span>
+      {typeof chg === "number" && Number.isFinite(chg) && (
+        <span className={chg >= 0 ? "wt-pos" : "wt-neg"}>
+          {chg >= 0 ? "+" : ""}
+          {chg.toFixed(2)}%
+        </span>
+      )}
+    </>
+  );
+});
 
 export function RightDockWatchlistPanel({
   activeTile,
   activeInstrument,
   activeSolanaMeta,
   enabledExchanges,
+  hlNetwork = "mainnet",
   hlInstruments,
   onSelectItem,
   onSwitchToTrade,
@@ -101,6 +144,7 @@ export function RightDockWatchlistPanel({
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
   enabledExchanges?: string[];
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   onSelectItem: (item: WatchlistItem) => void;
   onSwitchToTrade: () => void;
@@ -115,12 +159,16 @@ export function RightDockWatchlistPanel({
   const isHl =
     normVenue === "hyperliquid" || normVenue === "hyperliquid_testnet";
   const isSol = normVenue === "solana";
-  const displayPrice = isSol
-    ? activeSolanaMeta?.priceUsd
-    : activeInstrument?.markPrice;
-  const changePct = isSol
-    ? activeSolanaMeta?.change24hPct
-    : activeInstrument?.change24hPct;
+  const activeLiveQuote = useLivePrice(venue, symbol, {
+    coinId: activeInstrument?.coinId,
+    network: isHl ? hlNetwork : undefined,
+  });
+  const displayPrice =
+    activeLiveQuote?.price ??
+    (isSol ? activeSolanaMeta?.priceUsd : activeInstrument?.markPrice);
+  const changePct =
+    activeLiveQuote?.change24hPct ??
+    (isSol ? activeSolanaMeta?.change24hPct : activeInstrument?.change24hPct);
   const displayTitle = isHl
     ? formatHyperliquidDisplayPair(activeInstrument || symbol)
     : isSol
@@ -148,6 +196,7 @@ export function RightDockWatchlistPanel({
             activeVenue={venue}
             activeSymbol={symbol}
             enabledVenues={enabledExchanges}
+            hlNetwork={hlNetwork}
             hlInstruments={hlInstruments}
             onSelectItem={onSelectItem}
           />
@@ -209,23 +258,14 @@ export function RightDockWatchlistPanel({
                     <span className="trade-source-pill">{preset.tag}</span>
                   </span>
                   <span className="mono trd-wl-index-right">
-                    {liveInst?.markPrice ? (
-                      <>
-                        <span>{formatMarketPrice(liveInst.markPrice)}</span>
-                        {typeof liveInst.change24hPct === "number" && (
-                          <span
-                            className={
-                              liveInst.change24hPct >= 0 ? "wt-pos" : "wt-neg"
-                            }
-                          >
-                            {liveInst.change24hPct >= 0 ? "+" : ""}
-                            {liveInst.change24hPct.toFixed(2)}%
-                          </span>
-                        )}
-                      </>
-                    ) : (
-                      <span className="subtle">{preset.symbol}</span>
-                    )}
+                    <RightDockIndexPriceCell
+                      venue={preset.venue}
+                      symbol={preset.symbol}
+                      coinId={liveInst?.coinId}
+                      fallbackPrice={liveInst?.markPrice}
+                      fallbackChangePct={liveInst?.change24hPct}
+                      hlNetwork={hlNetwork}
+                    />
                   </span>
                 </button>
               );
@@ -1088,14 +1128,18 @@ export function RightDockIntelPanel({
           {t("Open in News")}
         </button>
       </div>
-      <MarketIntelPanel
-        venue={venue}
-        symbol={symbol}
-        allowedTabs={["calendar"]}
-        defaultSubTab="calendar"
-        layout="dock"
-        onSelectSymbol={onSelectSymbol}
-      />
+      <Suspense
+        fallback={<div className="subtle trd-rpanel-msg">{t("Loading…")}</div>}
+      >
+        <MarketIntelPanel
+          venue={venue}
+          symbol={symbol}
+          allowedTabs={["calendar"]}
+          defaultSubTab="calendar"
+          layout="dock"
+          onSelectSymbol={onSelectSymbol}
+        />
+      </Suspense>
     </div>
   );
 }

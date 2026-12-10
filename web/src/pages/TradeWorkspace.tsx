@@ -58,7 +58,12 @@ import {
   type WalletBalanceResult,
   type WalletSolanaPnLResponse,
 } from "../wallets";
-import { buildHyperliquidUserTopic, CrosshairBus } from "../stream-store";
+import {
+  buildAllMidsTopic,
+  buildHyperliquidUserTopic,
+  CrosshairBus,
+} from "../stream-store";
+import { livePriceStore } from "../live-price-store";
 import {
   consumeTradeNewsHandoff,
   fetchIntelEvents,
@@ -91,6 +96,7 @@ import {
   deleteDrawing,
   effectiveHyperliquidTileCoinId,
   ensureTilesForLayout,
+  fetchAllMids,
   fetchCustomFeeds,
   fetchDrawings,
   fetchInstruments,
@@ -143,6 +149,7 @@ import {
   updatePaperAccount,
   updateSolanaTrigger,
   type CreateSolanaTriggerRequest,
+  type OptimisticTradeOrder,
   type SolanaTrigger,
   type TradeAccountOption,
   type TradeBot,
@@ -312,6 +319,13 @@ export function TradeWorkspace() {
   >([]);
   const [swapMarkerRefreshNonce, setSwapMarkerRefreshNonce] = useState(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [optimisticOrders, setOptimisticOrders] = useState<
+    OptimisticTradeOrder[]
+  >([]);
+  const [pendingCancelIds, setPendingCancelIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [prefillPrice, setPrefillPrice] = useState<{
     price: number;
     side?: "buy" | "sell";
@@ -1058,6 +1072,69 @@ export function TradeWorkspace() {
     }
   }, [core.mode, hlNetwork, refreshHlCatalog]);
 
+  // Seed Hyperliquid mids via REST + subscribe to live coalesced allMids WS stream
+  // so Top Bar, Chart, Order Ticket, Positions, Watchlist, and Market Picker stay 100% synced.
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    let alive = true;
+    const ctrl = new AbortController();
+    void fetchAllMids(
+      core,
+      {
+        venue: "hyperliquid",
+        network: hlNetwork,
+      },
+      ctrl.signal,
+    )
+      .then((res) => {
+        if (!alive || !res?.mids) return;
+        livePriceStore.applyAllMids(
+          "hyperliquid",
+          res.mids,
+          res.timestamp,
+          hlNetwork,
+        );
+      })
+      .catch(() => {});
+
+    if (!streamClient) {
+      return () => {
+        alive = false;
+        ctrl.abort();
+      };
+    }
+    const topic = buildAllMidsTopic(hlNetwork);
+    const unsub = streamClient.subscribe(topic, (frame) => {
+      const payload = frame.payload as
+        { mids?: Record<string, number>; timestamp?: number } | undefined;
+      if (payload?.mids) {
+        livePriceStore.applyAllMids(
+          "hyperliquid",
+          payload.mids,
+          payload.timestamp,
+          hlNetwork,
+        );
+      }
+    });
+    return () => {
+      alive = false;
+      ctrl.abort();
+      unsub();
+    };
+  }, [core.mode, core.request, hlNetwork, streamClient]);
+
+  useEffect(() => {
+    if (optimisticOrders.length === 0) return;
+    const timer = window.setInterval(() => {
+      const cutoff = Date.now() - 10_000;
+      setOptimisticOrders((prev) => {
+        const next = prev.filter((o) => o.createdAt > cutoff);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [optimisticOrders.length]);
+
   useEffect(() => {
     if (
       !streamClient ||
@@ -1076,7 +1153,12 @@ export function TradeWorkspace() {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;
-        void refreshVenueAccountState(selectedVenueAccount.id, activeHlVault);
+        void refreshVenueAccountState(
+          selectedVenueAccount.id,
+          activeHlVault,
+        ).then(() => {
+          setOptimisticOrders([]);
+        });
       }, 150);
     });
     return () => {
@@ -2419,6 +2501,7 @@ export function TradeWorkspace() {
       return;
     }
     setTradeBusy(true);
+    setSubmittingOrder(true);
     setTradeError("");
     setTradeNotice("");
     const acctLower = (req.accountId || "").trim().toLowerCase();
@@ -2465,15 +2548,45 @@ export function TradeWorkspace() {
             isHlCustodyLive && activeHlVault && !req.vaultAddress
               ? { ...req, vaultAddress: activeHlVault }
               : req;
-          await submitTradeOrder(core, payloadReq, stepUpToken);
-          await refreshTrade();
-          if (selectedVenueAccount) {
-            await refreshVenueAccountState(selectedVenueAccount.id);
+          const strat = payloadReq.strategy || "market";
+          let tempId: string | null = null;
+          if (strat !== "market") {
+            tempId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const optEntry: OptimisticTradeOrder = {
+              tempId,
+              venue: payloadReq.venue,
+              symbol: payloadReq.symbol,
+              side: payloadReq.side,
+              orderType: strat.toUpperCase(),
+              price: payloadReq.entryPrice || payloadReq.triggerPrice || 0,
+              size: payloadReq.quantity,
+              flags: [
+                payloadReq.timeInForce || "",
+                payloadReq.reduceOnly ? "RO" : "",
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              createdAt: Date.now(),
+            };
+            setOptimisticOrders((prev) => [optEntry, ...prev]);
           }
-          broadcastBusRef.current?.post({
-            type: "refresh_orders",
-            reason: "order",
-          });
+          try {
+            await submitTradeOrder(core, payloadReq, stepUpToken);
+            await refreshTrade();
+            if (selectedVenueAccount) {
+              await refreshVenueAccountState(selectedVenueAccount.id);
+            }
+            broadcastBusRef.current?.post({
+              type: "refresh_orders",
+              reason: "order",
+            });
+          } finally {
+            if (tempId) {
+              setOptimisticOrders((prev) =>
+                prev.filter((o) => o.tempId !== tempId),
+              );
+            }
+          }
         },
         undefined,
         undefined,
@@ -2484,6 +2597,7 @@ export function TradeWorkspace() {
         err instanceof Error ? err.message : t("Trade submission failed"),
       );
     } finally {
+      setSubmittingOrder(false);
       setTradeBusy(false);
     }
   }
@@ -2493,8 +2607,12 @@ export function TradeWorkspace() {
     orderId: string,
     sym: string,
   ) {
-    if (core.mode !== "ready" || tradeBusy) return;
-    setTradeBusy(true);
+    if (core.mode !== "ready" || pendingCancelIds.has(orderId)) return;
+    setPendingCancelIds((prev) => {
+      const next = new Set(prev);
+      next.add(orderId);
+      return next;
+    });
     setTradeError("");
     try {
       await cancelVenueAccountOrder(
@@ -2512,7 +2630,12 @@ export function TradeWorkspace() {
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
     } finally {
-      setTradeBusy(false);
+      setPendingCancelIds((prev) => {
+        if (!prev.has(orderId)) return prev;
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
     }
   }
 
@@ -3090,8 +3213,12 @@ export function TradeWorkspace() {
   }
 
   async function handleCancelTrade(id: string) {
-    if (core.mode !== "ready" || tradeBusy) return;
-    setTradeBusy(true);
+    if (core.mode !== "ready" || pendingCancelIds.has(id)) return;
+    setPendingCancelIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     setTradeError("");
     try {
       await cancelTradeOrder(core, id);
@@ -3103,7 +3230,12 @@ export function TradeWorkspace() {
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
     } finally {
-      setTradeBusy(false);
+      setPendingCancelIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   }
 
@@ -3412,6 +3544,17 @@ export function TradeWorkspace() {
             ...prev,
             [activeSolanaMint]: hit,
           }));
+          if (hit.priceUsd && hit.priceUsd > 0) {
+            livePriceStore.updatePrice(
+              "solana",
+              activeSolanaMint,
+              hit.priceUsd,
+              {
+                change24hPct: hit.change24hPct ?? undefined,
+                source: "rest",
+              },
+            );
+          }
         }
       })
       .catch(() => {});
@@ -3921,6 +4064,9 @@ export function TradeWorkspace() {
             10000
           }
           tradeBusy={tradeBusy}
+          submittingOrder={submittingOrder}
+          optimisticOrders={optimisticOrders}
+          pendingCancelIds={pendingCancelIds}
           tradeError={tradeError}
           tradeNotice={tradeNotice}
           onSelectActiveTile={(tileId) =>

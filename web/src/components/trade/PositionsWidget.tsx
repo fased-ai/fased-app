@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { ArrowUpDown, RefreshCw, Zap } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD, formatPrice } from "../../quantlab-desk";
 import { venueDisplayName } from "../../market-data";
+import { livePriceStore, useLivePrice } from "../../live-price-store";
 import {
   strategyDisplayName,
+  type OptimisticTradeOrder,
   type SolanaTrigger,
   type TradeOrderPlan,
   type TradePaperAccount,
@@ -69,6 +71,57 @@ function isPaperTriggerPlan(pl: TradeOrderPlan): boolean {
   );
 }
 
+const LivePositionMarkCell = memo(function LivePositionMarkCell({
+  venue,
+  symbol,
+  fallbackMark,
+  hlNetwork,
+}: {
+  venue: string;
+  symbol: string;
+  fallbackMark: number;
+  hlNetwork: "mainnet" | "testnet";
+}) {
+  const quote = useLivePrice(venue, symbol, {
+    network:
+      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+  });
+  const mark = quote?.price ?? fallbackMark;
+  return <td className="is-num mono">{mark > 0 ? formatPrice(mark) : "—"}</td>;
+});
+
+const LivePositionPnlCell = memo(function LivePositionPnlCell({
+  venue,
+  symbol,
+  side,
+  size,
+  entry,
+  fallbackPnl,
+  hlNetwork,
+}: {
+  venue: string;
+  symbol: string;
+  side: "buy" | "sell";
+  size: number;
+  entry: number;
+  fallbackPnl: number;
+  hlNetwork: "mainnet" | "testnet";
+}) {
+  const quote = useLivePrice(venue, symbol, {
+    network:
+      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+  });
+  const uPnl =
+    quote?.price && entry > 0 && size > 0
+      ? (side === "buy" ? quote.price - entry : entry - quote.price) * size
+      : fallbackPnl;
+  return (
+    <td className={`is-num mono ${uPnl >= 0 ? "wt-pos" : "wt-neg"}`}>
+      {formatCurrencyUSD(uPnl)}
+    </td>
+  );
+});
+
 export function PositionsWidget({
   trade,
   paperAccount = null,
@@ -78,6 +131,9 @@ export function PositionsWidget({
   solanaBalance = null,
   solanaPnL = null,
   selectedVenueAccount = null,
+  hlNetwork = "mainnet",
+  optimisticOrders = [],
+  pendingCancelIds,
   venuePositions = [],
   venueOrders = [],
   spotBalances = [],
@@ -115,6 +171,9 @@ export function PositionsWidget({
   solanaBalance?: WalletBalanceResult | null;
   solanaPnL?: WalletSolanaPnLResponse | null;
   selectedVenueAccount?: VenueAccountPublic | null;
+  hlNetwork?: "mainnet" | "testnet";
+  optimisticOrders?: OptimisticTradeOrder[];
+  pendingCancelIds?: ReadonlySet<string>;
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
   spotBalances?: HyperliquidSpotBalance[];
@@ -557,17 +616,24 @@ export function PositionsWidget({
                   <td className="is-num mono">
                     {row.entry > 0 ? formatPrice(row.entry) : "—"}
                   </td>
-                  <td className="is-num mono">
-                    {row.mark > 0 ? formatPrice(row.mark) : "—"}
-                  </td>
+                  <LivePositionMarkCell
+                    venue={row.venue}
+                    symbol={row.symbol}
+                    fallbackMark={row.mark}
+                    hlNetwork={hlNetwork}
+                  />
                   <td className="is-num mono subtle">
                     {row.liq > 0 ? formatPrice(row.liq) : "—"}
                   </td>
-                  <td
-                    className={`is-num mono ${row.uPnl >= 0 ? "wt-pos" : "wt-neg"}`}
-                  >
-                    {formatCurrencyUSD(row.uPnl)}
-                  </td>
+                  <LivePositionPnlCell
+                    venue={row.venue}
+                    symbol={row.symbol}
+                    side={row.side}
+                    size={row.size}
+                    entry={row.entry}
+                    fallbackPnl={row.uPnl}
+                    hlNetwork={hlNetwork}
+                  />
                   <td className="is-num">
                     <div className="trd-dock-row-actions">
                       {onEditPositionTPSL && (
@@ -826,141 +892,203 @@ export function PositionsWidget({
               </tr>
             </thead>
             <tbody>
-              {sortedOrders.map((row) => (
-                <tr key={row.key}>
+              {optimisticOrders.map((opt) => (
+                <tr
+                  key={opt.tempId}
+                  className="is-optimistic"
+                  data-testid={`optimistic-order-${opt.tempId}`}
+                >
                   <td className="mono">
                     <span className="trade-source-pill">
-                      {venueDisplayName(row.venue)}
+                      {venueDisplayName(opt.venue)}
                     </span>{" "}
-                    <strong>{row.symbol}</strong>
+                    <strong>{opt.symbol}</strong>
                   </td>
                   <td
                     className={
-                      row.side === "buy" ? "wt-pos mono" : "wt-neg mono"
+                      opt.side === "buy" ? "wt-pos mono" : "wt-neg mono"
                     }
                   >
-                    {t(row.side === "buy" ? "Buy" : "Sell")}
+                    {t(opt.side === "buy" ? "Buy" : "Sell")}
                   </td>
-                  <td className="mono">{row.orderType}</td>
+                  <td className="mono">{opt.orderType}</td>
                   <td className="is-num mono">
-                    {row.price > 0 ? formatPrice(row.price) : t("Market")}
+                    {opt.price > 0 ? formatPrice(opt.price) : t("Market")}
                   </td>
-                  <td className="is-num mono">{row.size}</td>
-                  <td className="mono subtle">{row.flags}</td>
+                  <td className="is-num mono">{opt.size}</td>
+                  <td className="mono subtle">{opt.flags}</td>
                   <td className="is-num">
-                    <div className="trd-dock-row-actions">
-                      {row.kind === "venue" &&
-                        selectedVenueAccount &&
-                        onModifyVenueOrder && (
-                          <>
-                            {activeMarkPrice > 0 && (
-                              <button
-                                type="button"
-                                className="trade-mini-btn"
-                                data-testid={`order-chase-btn-${row.raw.orderId}`}
-                                disabled={tradeBusy}
-                                onClick={() => {
-                                  const step = activeMarkPrice * 0.0001;
-                                  const bboPx =
-                                    row.side === "buy"
-                                      ? Math.max(step, activeMarkPrice - step)
-                                      : activeMarkPrice + step;
-                                  const px = Number(bboPx.toPrecision(5));
-                                  if (px > 0 && row.size > 0) {
-                                    void onModifyVenueOrder(
-                                      row.raw,
-                                      px,
-                                      row.size,
-                                    );
-                                  }
-                                }}
-                              >
-                                Chase
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className={`trade-mini-btn ${orderEditId === row.raw.orderId ? "is-selected" : ""}`}
-                              data-testid={`order-modify-btn-${row.raw.orderId}`}
-                              disabled={tradeBusy}
-                              onClick={() => {
-                                setOrderEditId((cur) =>
-                                  cur === row.raw.orderId
-                                    ? null
-                                    : row.raw.orderId,
-                                );
-                                setOrderEditPrice(String(row.raw.price));
-                                setOrderEditQty(String(row.raw.quantity));
-                              }}
-                            >
-                              {t("Modify")}
-                            </button>
-                            {orderEditId === row.raw.orderId && (
-                              <span className="wt-chip-group trd-inline-popover">
-                                <input
-                                  type="number"
-                                  step="any"
-                                  aria-label={t("Modify price")}
-                                  value={orderEditPrice}
-                                  onChange={(e) =>
-                                    setOrderEditPrice(e.target.value)
-                                  }
-                                />
-                                <input
-                                  type="number"
-                                  step="any"
-                                  aria-label={t("Modify quantity")}
-                                  value={orderEditQty}
-                                  onChange={(e) =>
-                                    setOrderEditQty(e.target.value)
-                                  }
-                                />
-                                <button
-                                  type="button"
-                                  className="trade-mini-btn"
-                                  onClick={() => {
-                                    const px = Number(orderEditPrice) || 0;
-                                    const sz = Number(orderEditQty) || 0;
-                                    if (px > 0 && sz > 0) {
-                                      setOrderEditId(null);
-                                      void onModifyVenueOrder(row.raw, px, sz);
-                                    }
-                                  }}
-                                >
-                                  {t("Save")}
-                                </button>
-                              </span>
-                            )}
-                          </>
-                        )}
-                      <button
-                        type="button"
-                        className="trade-mini-btn"
-                        disabled={tradeBusy}
-                        onClick={() => {
-                          if (row.kind === "venue" && selectedVenueAccount) {
-                            onCancelVenueOrder?.(
-                              selectedVenueAccount.id,
-                              row.raw.orderId,
-                              row.raw.symbol,
-                            );
-                          } else if (row.kind === "paper") {
-                            onCancelTrade(row.raw.id);
-                          }
-                        }}
-                      >
-                        {t("Cancel")}
-                      </button>
-                    </div>
+                    <span className="trade-source-pill mono">
+                      {t("Pending")}
+                    </span>
                   </td>
                 </tr>
               ))}
+              {sortedOrders.map((row) => {
+                const cancelKey =
+                  row.kind === "venue" ? row.raw.orderId : row.raw.id;
+                const isCancelling = Boolean(pendingCancelIds?.has(cancelKey));
+                const chaseMark =
+                  livePriceStore.getPrice(row.venue, row.symbol, {
+                    network:
+                      row.venue.trim().toLowerCase() === "hyperliquid"
+                        ? hlNetwork
+                        : undefined,
+                  }) || activeMarkPrice;
+                return (
+                  <tr key={row.key}>
+                    <td className="mono">
+                      <span className="trade-source-pill">
+                        {venueDisplayName(row.venue)}
+                      </span>{" "}
+                      <strong>{row.symbol}</strong>
+                    </td>
+                    <td
+                      className={
+                        row.side === "buy" ? "wt-pos mono" : "wt-neg mono"
+                      }
+                    >
+                      {t(row.side === "buy" ? "Buy" : "Sell")}
+                    </td>
+                    <td className="mono">{row.orderType}</td>
+                    <td className="is-num mono">
+                      {row.price > 0 ? formatPrice(row.price) : t("Market")}
+                    </td>
+                    <td className="is-num mono">{row.size}</td>
+                    <td className="mono subtle">{row.flags}</td>
+                    <td className="is-num">
+                      <div className="trd-dock-row-actions">
+                        {row.kind === "venue" &&
+                          selectedVenueAccount &&
+                          onModifyVenueOrder && (
+                            <>
+                              {chaseMark > 0 && (
+                                <button
+                                  type="button"
+                                  className="trade-mini-btn"
+                                  data-testid={`order-chase-btn-${row.raw.orderId}`}
+                                  disabled={tradeBusy || isCancelling}
+                                  onClick={() => {
+                                    const liveMark =
+                                      livePriceStore.getPrice(
+                                        row.venue,
+                                        row.symbol,
+                                        {
+                                          network:
+                                            row.venue.trim().toLowerCase() ===
+                                            "hyperliquid"
+                                              ? hlNetwork
+                                              : undefined,
+                                        },
+                                      ) || chaseMark;
+                                    const step = liveMark * 0.0001;
+                                    const bboPx =
+                                      row.side === "buy"
+                                        ? Math.max(step, liveMark - step)
+                                        : liveMark + step;
+                                    const px = Number(bboPx.toPrecision(5));
+                                    if (px > 0 && row.size > 0) {
+                                      void onModifyVenueOrder(
+                                        row.raw,
+                                        px,
+                                        row.size,
+                                      );
+                                    }
+                                  }}
+                                >
+                                  Chase
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={`trade-mini-btn ${orderEditId === row.raw.orderId ? "is-selected" : ""}`}
+                                data-testid={`order-modify-btn-${row.raw.orderId}`}
+                                disabled={tradeBusy || isCancelling}
+                                onClick={() => {
+                                  setOrderEditId((cur) =>
+                                    cur === row.raw.orderId
+                                      ? null
+                                      : row.raw.orderId,
+                                  );
+                                  setOrderEditPrice(String(row.raw.price));
+                                  setOrderEditQty(String(row.raw.quantity));
+                                }}
+                              >
+                                {t("Modify")}
+                              </button>
+                              {orderEditId === row.raw.orderId && (
+                                <span className="wt-chip-group trd-inline-popover">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    aria-label={t("Modify price")}
+                                    value={orderEditPrice}
+                                    onChange={(e) =>
+                                      setOrderEditPrice(e.target.value)
+                                    }
+                                  />
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    aria-label={t("Modify quantity")}
+                                    value={orderEditQty}
+                                    onChange={(e) =>
+                                      setOrderEditQty(e.target.value)
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    className="trade-mini-btn"
+                                    onClick={() => {
+                                      const px = Number(orderEditPrice) || 0;
+                                      const sz = Number(orderEditQty) || 0;
+                                      if (px > 0 && sz > 0) {
+                                        setOrderEditId(null);
+                                        void onModifyVenueOrder(
+                                          row.raw,
+                                          px,
+                                          sz,
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    {t("Save")}
+                                  </button>
+                                </span>
+                              )}
+                            </>
+                          )}
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          disabled={isCancelling}
+                          onClick={() => {
+                            if (row.kind === "venue" && selectedVenueAccount) {
+                              onCancelVenueOrder?.(
+                                selectedVenueAccount.id,
+                                row.raw.orderId,
+                                row.raw.symbol,
+                              );
+                            } else if (row.kind === "paper") {
+                              onCancelTrade(row.raw.id);
+                            }
+                          }}
+                        >
+                          {isCancelling ? t("Cancelling…") : t("Cancel")}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
-        {tab === "orders" && sortedOrders.length === 0 && (
-          <p className="subtle trd-dock-empty">{t("No active orders")}</p>
-        )}
+        {tab === "orders" &&
+          sortedOrders.length === 0 &&
+          optimisticOrders.length === 0 && (
+            <p className="subtle trd-dock-empty">{t("No active orders")}</p>
+          )}
 
         {tab === "triggers" && (
           <table className="trd-dock-table">

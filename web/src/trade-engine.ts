@@ -51,6 +51,19 @@ export interface TradeOrderRequest {
   vaultAddress?: string;
   prepareId?: string;
   agentNote?: string;
+  fastSwap?: boolean;
+}
+
+export interface OptimisticTradeOrder {
+  tempId: string;
+  venue: string;
+  symbol: string;
+  side: TradeSide;
+  orderType: string;
+  price: number;
+  size: number;
+  flags: string;
+  createdAt: number;
 }
 
 export function strategyDisplayName(strategy: string): string {

@@ -703,6 +703,36 @@ export class FasedStreamClient {
       if (list.length > cap) {
         list.splice(0, list.length - cap);
       }
+    } else if (topic.startsWith("allmids:")) {
+      const prev = this.pendingLatest.get(topic);
+      const prevPayload = prev?.payload as
+        | {
+            venue?: string;
+            full?: boolean;
+            mids?: Record<string, number>;
+            timestamp?: number;
+          }
+        | undefined;
+      const nextPayload = msg.payload as
+        | {
+            venue?: string;
+            full?: boolean;
+            mids?: Record<string, number>;
+            timestamp?: number;
+          }
+        | undefined;
+      if (prevPayload?.mids && nextPayload?.mids && !nextPayload.full) {
+        this.pendingLatest.set(topic, {
+          ...msg,
+          payload: {
+            ...nextPayload,
+            full: Boolean(prevPayload.full),
+            mids: { ...prevPayload.mids, ...nextPayload.mids },
+          },
+        });
+      } else {
+        this.pendingLatest.set(topic, msg);
+      }
     } else {
       this.pendingLatest.set(topic, msg);
     }
@@ -833,6 +863,12 @@ export function buildHyperliquidUserTopic(
   const id = accountId.trim();
   const vault = (vaultAddress ?? "").trim();
   return vault ? `hl_user:${id}:${vault}` : `hl_user:${id}`;
+}
+
+export function buildAllMidsTopic(network?: "mainnet" | "testnet"): string {
+  return network === "testnet"
+    ? "allmids:hyperliquid_testnet"
+    : "allmids:hyperliquid";
 }
 
 function normalizeSSESymbol(sym: string): string {

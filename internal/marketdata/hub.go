@@ -12,18 +12,30 @@ import (
 const (
 	defaultFeedIdleGrace       = 10 * time.Second
 	defaultFeedEmitInterval    = 100 * time.Millisecond
+	defaultBookEmitInterval    = 75 * time.Millisecond
+	defaultAllMidsFlushWindow  = 250 * time.Millisecond
 	defaultSolanaPricePollFreq = 15 * time.Second
 )
 
 type venueRunner struct {
-	venue      string
-	refs       map[string]int
-	subscribed map[string]bool
-	running    bool
-	runSeq     uint64
-	cancel     context.CancelFunc
-	pokeCh     chan struct{}
-	idleTimer  *time.Timer
+	venue       string
+	refs        map[string]int
+	allMidsRefs int
+	subscribed  map[string]bool
+	running     bool
+	runSeq      uint64
+	cancel      context.CancelFunc
+	pokeCh      chan struct{}
+	idleTimer   *time.Timer
+}
+
+type pendingBookEmit struct {
+	venue    string
+	canonSym string
+	snap     OrderBookSnapshot
+	dirty    bool
+	lastEmit time.Time
+	timer    *time.Timer
 }
 
 func (vr *venueRunner) poke() {
@@ -43,6 +55,8 @@ type FeedHub struct {
 	wsEndpoints     map[string]string
 	idleGrace       time.Duration
 	emitInterval    time.Duration
+	bookEmitWindow  time.Duration
+	midsFlushWindow time.Duration
 	solanaPollFreq  time.Duration
 	solanaPriceFn   func(context.Context, string) (float64, bool)
 	hlCoinFn        func(context.Context, string, string) string
@@ -54,10 +68,13 @@ type FeedHub struct {
 	rootCancel context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu       sync.Mutex
-	closed   bool
-	venues   map[string]*venueRunner
-	lastEmit map[string]time.Time
+	mu          sync.Mutex
+	closed      bool
+	venues      map[string]*venueRunner
+	lastEmit    map[string]time.Time
+	bookPending map[string]*pendingBookEmit
+	midsDirty   map[string]map[string]float64
+	midsTimers  map[string]*time.Timer
 }
 
 type hubOptions struct {
@@ -102,6 +119,12 @@ func newFeedHub(opts hubOptions) *FeedHub {
 		}
 	}
 	rootCtx, rootCancel := context.WithCancel(context.Background())
+	bookWin := time.Duration(0)
+	midsWin := time.Duration(0)
+	if emitIv > 0 {
+		bookWin = defaultBookEmitInterval
+		midsWin = defaultAllMidsFlushWindow
+	}
 	return &FeedHub{
 		fixtureMode:     opts.fixtureMode,
 		cache:           opts.cache,
@@ -110,6 +133,8 @@ func newFeedHub(opts hubOptions) *FeedHub {
 		wsEndpoints:     copiedOverrides,
 		idleGrace:       idle,
 		emitInterval:    emitIv,
+		bookEmitWindow:  bookWin,
+		midsFlushWindow: midsWin,
 		solanaPollFreq:  solPoll,
 		solanaPriceFn:   opts.solanaPriceFn,
 		hlCoinFn:        opts.hlCoinFn,
@@ -120,6 +145,9 @@ func newFeedHub(opts hubOptions) *FeedHub {
 		rootCancel:      rootCancel,
 		venues:          make(map[string]*venueRunner),
 		lastEmit:        make(map[string]time.Time),
+		bookPending:     make(map[string]*pendingBookEmit),
+		midsDirty:       make(map[string]map[string]float64),
+		midsTimers:      make(map[string]*time.Timer),
 	}
 }
 
@@ -245,18 +273,102 @@ func (h *FeedHub) release(venue, canon string) {
 	} else {
 		vr.refs[canon] = cur - 1
 	}
-	if len(vr.refs) == 0 && vr.running && vr.idleTimer == nil {
+	if len(vr.refs) == 0 && vr.allMidsRefs == 0 && vr.running && vr.idleTimer == nil {
 		vr.idleTimer = time.AfterFunc(h.idleGrace, func() {
 			h.stopIdleVenue(venue)
 		})
 	}
 }
 
+// AcquireAllMids reference-counts a Hyperliquid allMids WebSocket subscription on
+// the shared venue connection (mainnet or testnet). No-op in FixtureMode.
+func (h *FeedHub) AcquireAllMids(venue string) func() {
+	if h == nil || h.fixtureMode {
+		return func() {}
+	}
+	v, err := NormalizeVenue(venue)
+	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet) {
+		return func() {}
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return func() {}
+	}
+	vr, ok := h.venues[v]
+	if !ok {
+		vr = &venueRunner{
+			venue:      v,
+			refs:       make(map[string]int),
+			subscribed: make(map[string]bool),
+			pokeCh:     make(chan struct{}, 1),
+		}
+		h.venues[v] = vr
+	}
+	if vr.idleTimer != nil {
+		vr.idleTimer.Stop()
+		vr.idleTimer = nil
+	}
+	prev := vr.allMidsRefs
+	vr.allMidsRefs = prev + 1
+	if !vr.running {
+		ctx, cancel := context.WithCancel(h.rootCtx)
+		vr.cancel = cancel
+		vr.running = true
+		vr.runSeq++
+		seq := vr.runSeq
+		h.wg.Add(1)
+		go func(runner *venueRunner, runCtx context.Context, runSeq uint64) {
+			defer h.wg.Done()
+			h.runVenueLoop(runCtx, runner, runSeq)
+		}(vr, ctx, seq)
+	} else if prev == 0 {
+		vr.poke()
+	}
+	h.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.releaseAllMids(v)
+		})
+	}
+}
+
+func (h *FeedHub) releaseAllMids(venue string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	vr, ok := h.venues[venue]
+	if !ok {
+		return
+	}
+	if vr.allMidsRefs <= 1 {
+		vr.allMidsRefs = 0
+		vr.poke()
+	} else {
+		vr.allMidsRefs--
+	}
+	if len(vr.refs) == 0 && vr.allMidsRefs == 0 && vr.running && vr.idleTimer == nil {
+		vr.idleTimer = time.AfterFunc(h.idleGrace, func() {
+			h.stopIdleVenue(venue)
+		})
+	}
+}
+
+func (h *FeedHub) wantsAllMids(vr *venueRunner) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return vr != nil && vr.allMidsRefs > 0
+}
+
 func (h *FeedHub) stopIdleVenue(venue string) {
 	h.mu.Lock()
 	vr, ok := h.venues[venue]
-	if !ok || h.closed || len(vr.refs) > 0 || !vr.running {
-		if ok && vr.idleTimer != nil && len(vr.refs) > 0 {
+	if !ok || h.closed || len(vr.refs) > 0 || vr.allMidsRefs > 0 || !vr.running {
+		if ok && vr.idleTimer != nil && (len(vr.refs) > 0 || vr.allMidsRefs > 0) {
 			vr.idleTimer = nil
 		}
 		h.mu.Unlock()
@@ -309,6 +421,20 @@ func (h *FeedHub) Close() {
 		}
 		vr.running = false
 	}
+	for k, pb := range h.bookPending {
+		if pb.timer != nil {
+			pb.timer.Stop()
+			pb.timer = nil
+		}
+		delete(h.bookPending, k)
+	}
+	for k, tm := range h.midsTimers {
+		if tm != nil {
+			tm.Stop()
+		}
+		delete(h.midsTimers, k)
+	}
+	h.midsDirty = make(map[string]map[string]float64)
 	h.mu.Unlock()
 	h.rootCancel()
 	h.wg.Wait()
@@ -356,7 +482,8 @@ func (h *FeedHub) ingestTrade(venue, canonSym string, t TradeTick) {
 	if h.cache == nil {
 		return
 	}
-	updated, ok := h.cache.AppendTrade(venue, canonSym, t)
+	var updated [maxTrackedIntervals]IntervalCandle
+	nUpdated, ok := h.cache.AppendTradeInto(venue, canonSym, t, &updated)
 	if !ok {
 		return
 	}
@@ -373,16 +500,20 @@ func (h *FeedHub) ingestTrade(venue, canonSym string, t TradeTick) {
 	if !h.shouldEmitDerived(venue, canonSym) || h.bus == nil {
 		return
 	}
-	for iv, bar := range updated {
+	for i := 0; i < nUpdated; i++ {
+		item := updated[i]
 		h.bus.Publish(Event{
 			Type:      "candle",
 			Venue:     venue,
 			Symbol:    canonSym,
-			Interval:  iv,
+			Interval:  item.Interval,
 			Style:     StyleStandard,
 			Timestamp: nowMs,
-			Payload:   bar,
+			Payload:   item.Candle,
 		})
+	}
+	if !h.bus.HasSubscribers(Event{Type: "footprint", Venue: venue, Symbol: canonSym}) {
+		return
 	}
 	for _, iv := range []string{"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d", "1w"} {
 		if !h.bus.HasSubscribers(Event{Type: "footprint", Venue: venue, Symbol: canonSym, Interval: iv}) {
@@ -410,6 +541,83 @@ func (h *FeedHub) ingestOrderBook(venue, canonSym string, snap OrderBookSnapshot
 		return
 	}
 	h.cache.SetOrderBook(venue, canonSym, snap)
+	if h.bus == nil {
+		return
+	}
+	if h.bookEmitWindow <= 0 {
+		h.bus.Publish(Event{
+			Type:      "orderbook",
+			Venue:     venue,
+			Symbol:    canonSym,
+			Timestamp: h.now().UTC().UnixMilli(),
+			Payload:   snap,
+		})
+		return
+	}
+	now := h.now()
+	key := vKey(venue, canonSym)
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	pb, ok := h.bookPending[key]
+	if !ok {
+		pb = &pendingBookEmit{venue: venue, canonSym: canonSym}
+		h.bookPending[key] = pb
+	}
+	if pb.lastEmit.IsZero() || now.Sub(pb.lastEmit) >= h.bookEmitWindow {
+		pb.lastEmit = now
+		pb.dirty = false
+		if pb.timer != nil {
+			pb.timer.Stop()
+			pb.timer = nil
+		}
+		h.mu.Unlock()
+		h.bus.Publish(Event{
+			Type:      "orderbook",
+			Venue:     venue,
+			Symbol:    canonSym,
+			Timestamp: now.UTC().UnixMilli(),
+			Payload:   snap,
+		})
+		return
+	}
+	pb.snap = snap
+	pb.dirty = true
+	if pb.timer == nil {
+		wait := h.bookEmitWindow - now.Sub(pb.lastEmit)
+		if wait < 5*time.Millisecond {
+			wait = 5 * time.Millisecond
+		}
+		pb.timer = time.AfterFunc(wait, func() {
+			h.flushPendingBook(key)
+		})
+	}
+	h.mu.Unlock()
+}
+
+func (h *FeedHub) flushPendingBook(key string) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	pb, ok := h.bookPending[key]
+	if !ok || !pb.dirty {
+		if ok {
+			pb.timer = nil
+		}
+		h.mu.Unlock()
+		return
+	}
+	snap := pb.snap
+	venue := pb.venue
+	canonSym := pb.canonSym
+	pb.dirty = false
+	pb.timer = nil
+	pb.lastEmit = h.now()
+	h.mu.Unlock()
 	if h.bus != nil {
 		h.bus.Publish(Event{
 			Type:      "orderbook",
@@ -419,6 +627,78 @@ func (h *FeedHub) ingestOrderBook(venue, canonSym string, snap OrderBookSnapshot
 			Payload:   snap,
 		})
 	}
+}
+
+func (h *FeedHub) ingestAllMids(venue string, mids map[string]float64) {
+	if h.cache == nil || len(mids) == 0 {
+		return
+	}
+	nowMs := h.now().UTC().UnixMilli()
+	diff := h.cache.UpdateAllMids(venue, mids, nowMs)
+	if len(diff) == 0 || h.bus == nil {
+		return
+	}
+	if h.midsFlushWindow <= 0 {
+		h.bus.Publish(Event{
+			Type:      "allmids",
+			Venue:     venue,
+			Timestamp: nowMs,
+			Payload: AllMidsPayload{
+				Venue:     venue,
+				Full:      false,
+				Mids:      diff,
+				Timestamp: nowMs,
+			},
+		})
+		return
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	buf := h.midsDirty[venue]
+	if buf == nil {
+		buf = make(map[string]float64, len(diff))
+		h.midsDirty[venue] = buf
+	}
+	for k, v := range diff {
+		buf[k] = v
+	}
+	if h.midsTimers[venue] == nil {
+		vCopy := venue
+		h.midsTimers[venue] = time.AfterFunc(h.midsFlushWindow, func() {
+			h.flushAllMidsDiff(vCopy)
+		})
+	}
+	h.mu.Unlock()
+}
+
+func (h *FeedHub) flushAllMidsDiff(venue string) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	diff := h.midsDirty[venue]
+	delete(h.midsDirty, venue)
+	delete(h.midsTimers, venue)
+	h.mu.Unlock()
+	if len(diff) == 0 || h.bus == nil {
+		return
+	}
+	nowMs := h.now().UTC().UnixMilli()
+	h.bus.Publish(Event{
+		Type:      "allmids",
+		Venue:     venue,
+		Timestamp: nowMs,
+		Payload: AllMidsPayload{
+			Venue:     venue,
+			Full:      false,
+			Mids:      diff,
+			Timestamp: nowMs,
+		},
+	})
 }
 
 func (h *FeedHub) ingestLiquidation(ev LiquidationEvent) {

@@ -99,9 +99,9 @@ func (h *FeedHub) runVenueLoop(ctx context.Context, vr *venueRunner, seq uint64)
 		if ctx.Err() != nil {
 			return
 		}
-		// Wait briefly if no symbols are currently desired before dialing.
+		// Wait briefly if no symbols or allMids are currently desired before dialing.
 		desired := h.snapshotDesiredSymbols(vr)
-		if len(desired) == 0 {
+		if len(desired) == 0 && !h.wantsAllMids(vr) {
 			timer := time.NewTimer(250 * time.Millisecond)
 			select {
 			case <-ctx.Done():
@@ -307,6 +307,7 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 	go func() {
 		defer writeWG.Done()
 		active := make(map[string]bool)
+		allMidsActive := false
 		syncSubs := func() error {
 			desiredList := h.snapshotDesiredSymbols(vr)
 			desired := make(map[string]bool, len(desiredList))
@@ -348,6 +349,26 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 				}
 				for _, sym := range toSub {
 					active[sym] = true
+				}
+			}
+			if hlAdapter, isHL := adapter.(*hyperliquidWSAdapter); isHL {
+				wantMids := h.wantsAllMids(vr)
+				if wantMids && !allMidsActive {
+					wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+					err := conn.Write(wCtx, websocket.MessageText, hlAdapter.allMidsPayload("subscribe"))
+					cancel()
+					if err != nil {
+						return err
+					}
+					allMidsActive = true
+				} else if !wantMids && allMidsActive {
+					wCtx, cancel := context.WithTimeout(sessCtx, wsWriteTimeout)
+					err := conn.Write(wCtx, websocket.MessageText, hlAdapter.allMidsPayload("unsubscribe"))
+					cancel()
+					if err != nil {
+						return err
+					}
+					allMidsActive = false
 				}
 			}
 			return nil
@@ -419,6 +440,11 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 	emitLiq := func(ev LiquidationEvent) {
 		h.ingestLiquidation(ev)
 	}
+	if hlAdapter, isHL := adapter.(*hyperliquidWSAdapter); isHL {
+		hlAdapter.onAllMids = func(mids map[string]float64) {
+			h.ingestAllMids(vr.venue, mids)
+		}
+	}
 
 	var readErr error
 	for {
@@ -454,8 +480,19 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 // --- Hyperliquid adapter ---
 
 type hyperliquidWSAdapter struct {
-	venue string
-	now   func() time.Time
+	venue     string
+	now       func() time.Time
+	onAllMids func(map[string]float64)
+}
+
+func (a *hyperliquidWSAdapter) allMidsPayload(method string) []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"method": method,
+		"subscription": map[string]string{
+			"type": "allMids",
+		},
+	})
+	return raw
 }
 
 func (a *hyperliquidWSAdapter) effectiveVenue() string {
@@ -565,6 +602,25 @@ func (a *hyperliquidWSAdapter) handleFrame(
 			ts = a.now().UTC().UnixMilli()
 		}
 		emitBook(canon, buildOrderBookSnapshot(v, canon, ts, bids, asks, v))
+	case "allMids":
+		if a.onAllMids == nil {
+			return
+		}
+		var payload struct {
+			Mids map[string]string `json:"mids"`
+		}
+		if json.Unmarshal(env.Data, &payload) != nil || len(payload.Mids) == 0 {
+			return
+		}
+		parsed := make(map[string]float64, len(payload.Mids))
+		for coin, rawPx := range payload.Mids {
+			if px, ok := parseFloatStrict(rawPx); ok && px > 0 && strings.TrimSpace(coin) != "" {
+				parsed[coin] = px
+			}
+		}
+		if len(parsed) > 0 {
+			a.onAllMids(parsed)
+		}
 	}
 }
 

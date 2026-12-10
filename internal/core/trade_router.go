@@ -287,6 +287,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 				InputMint:     inMint,
 				OutputMint:    outMint,
 				AmountHuman:   amtHuman,
+				FastSwap:      req.FastSwap,
 				PrepareReview: true,
 				IsBotOrAuto:   isBotOrAuto,
 				AgentID:       req.AgentID,
@@ -1021,7 +1022,7 @@ func (s *Store) evaluateFasedScriptBot(ctx context.Context, bot trade.TradeBot, 
 	if !ok {
 		return "", "", "", fmt.Errorf("fasedscript %q not found", bot.ScriptID)
 	}
-	prog, err := fasedscript.Compile(rec.Source)
+	prog, err := fasedscript.CompileCached(rec.ID, rec.Source)
 	if err != nil {
 		return "", "", "", err
 	}

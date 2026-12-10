@@ -1,0 +1,120 @@
+package hyperliquid
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
+)
+
+type mockHLFallbackRT struct {
+	restCalls atomic.Int32
+}
+
+func (m *mockHLFallbackRT) ControlledFixture() bool { return true }
+func (m *mockHLFallbackRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	m.restCalls.Add(1)
+	return &http.Response{
+		StatusCode: 200,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`)),
+		Request:    req,
+	}, nil
+}
+
+func TestWSPostActionPrimaryAndTransparentRESTFallback(t *testing.T) {
+	var wsCalls atomic.Int32
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			_, raw, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var req struct {
+				Method string `json:"method"`
+				ID     uint64 `json:"id"`
+			}
+			if json.Unmarshal(raw, &req) != nil || req.Method != "post" {
+				continue
+			}
+			wsCalls.Add(1)
+			resp := map[string]any{
+				"channel": "post",
+				"data": map[string]any{
+					"id": req.ID,
+					"response": map[string]any{
+						"type": "action",
+						"payload": map[string]any{
+							"status": "ok",
+							"response": map[string]any{
+								"type": "cancel",
+								"data": map[string]any{
+									"statuses": []any{"success"},
+								},
+							},
+						},
+					},
+				},
+			}
+			out, _ := json.Marshal(resp)
+			_ = conn.Write(r.Context(), websocket.MessageText, out)
+		}
+	}))
+
+	rt := &mockHLFallbackRT{}
+	cli, err := NewControlledClient("testnet", rt)
+	if err != nil {
+		t.Fatalf("NewControlledClient: %v", err)
+	}
+	cli.wsPost = newWSPostTransport("testnet")
+	cli.wsPost.wsURLOverride = "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	cli.wsPost.idleTimeout = 2 * time.Second
+	defer cli.Close()
+
+	intent := venuecrypto.HyperliquidCancelIntent{
+		Network:    "testnet",
+		Asset:      "BTC",
+		AssetIndex: 0,
+		OrderID:    42,
+		Nonce:      1001,
+	}
+	signed := &venuecrypto.HyperliquidSignedAction{
+		Nonce:      1001,
+		SignatureR: "0x1",
+		SignatureS: "0x2",
+		SignatureV: 27,
+	}
+
+	// 1. Primary path hits WS post (0 REST calls).
+	res, err := cli.SubmitSignedCancel(context.Background(), intent, signed, "")
+	if err != nil || res.State != "cancelled" {
+		t.Fatalf("expected WS post cancel success, got res=%+v err=%v", res, err)
+	}
+	if wsCalls.Load() != 1 || rt.restCalls.Load() != 0 {
+		t.Fatalf("expected wsCalls=1 restCalls=0, got ws=%d rest=%d", wsCalls.Load(), rt.restCalls.Load())
+	}
+
+	// 2. Shut down WS server -> transparent fallback to REST /exchange.
+	wsSrv.Close()
+	cli.wsPost.Close()
+	res2, err := cli.SubmitSignedCancel(context.Background(), intent, signed, "")
+	if err != nil || res2.State != "cancelled" {
+		t.Fatalf("expected transparent REST fallback cancel success, got res=%+v err=%v", res2, err)
+	}
+	if rt.restCalls.Load() != 1 {
+		t.Fatalf("expected restCalls=1 on WS outage fallback, got %d", rt.restCalls.Load())
+	}
+}
