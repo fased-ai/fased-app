@@ -148,6 +148,35 @@
   grid-template-columns: 240px minmax(0, 1fr);
   gap: 14px;
 }
+.wt .cht-agents-body .agent-record-body {
+  display: grid;
+  gap: 12px;
+  max-width: 640px;
+}
+.wt .cht-agents-body .agent-record-body label {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--wt-muted);
+}
+.wt .cht-agents-body .agent-record-body input,
+.wt .cht-agents-body .agent-record-body select,
+.wt .cht-agents-body .agent-record-body textarea {
+  width: 100%;
+  min-width: 0;
+}
+.wt .cht-agents-body .agent-record-body textarea {
+  min-height: 92px;
+  resize: vertical;
+}
+.wt .cht-agents-body .agent-record-body .agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
 
 /* Full-screen Notification Inbox */
 .wt .ntf-inbox-toolbar {
@@ -165,6 +194,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+}
+.wt .ntf-inbox-filters .f-inbox-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .wt .ntf-inbox-search {
   display: flex;

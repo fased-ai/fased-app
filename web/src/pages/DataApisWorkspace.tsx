@@ -1,6 +1,6 @@
 import "../components/settings-modal.css";
 import "./HubWorkspaces.css";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { Database, Plug, Wallet } from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
@@ -46,6 +46,11 @@ export function DataApisWorkspace() {
   const { t } = useUI();
   const { core, tab, navigate, openSettingsModal } = useWorkspace();
   const activeTab = resolveDataTab(tab);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [activeTab]);
 
   if (core.mode !== "ready") {
     return (
@@ -114,7 +119,7 @@ export function DataApisWorkspace() {
         </div>
       </header>
 
-      <div className="hub-body">
+      <div ref={bodyRef} className="hub-body">
         <div className="hub-container">
           {activeTab === "ai" ? (
             <Suspense fallback={<p role="status">{t("Loading")}</p>}>
