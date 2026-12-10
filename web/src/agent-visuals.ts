@@ -184,6 +184,9 @@ export function parseFasedVisualSpec(raw: string): FasedVisualSpec | null {
     ]);
     const allowedRoutes = new Set([
       "trade",
+      "strategies",
+      "strategies/indicators",
+      "journal",
       "trade/strategies",
       "tasks",
       "news",

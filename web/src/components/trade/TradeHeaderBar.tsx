@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
-  CandlestickChart,
   Check,
   ChevronDown,
   Copy,
@@ -34,61 +33,8 @@ import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 
-export type TradeSubTab = "terminal" | "strategies" | "journal";
-
-const SUB_TABS: readonly {
-  id: TradeSubTab;
-  label: string;
-  testId: string;
-  icon: "terminal" | "strategies" | "journal";
-}[] = [
-  {
-    id: "terminal",
-    label: "Terminal",
-    testId: "trade-tab-terminal",
-    icon: "terminal",
-  },
-  {
-    id: "strategies",
-    label: "Strategies & Indicators",
-    testId: "lab-tab-scripts",
-    icon: "strategies",
-  },
-  {
-    id: "journal",
-    label: "Journal",
-    testId: "lab-tab-journal",
-    icon: "journal",
-  },
-];
-
-function SubTabGlyph({
-  kind,
-}: {
-  kind: "terminal" | "strategies" | "journal";
-}) {
-  if (kind === "terminal")
-    return <CandlestickChart size={14} aria-hidden="true" />;
-  if (kind === "strategies") return <Zap size={14} aria-hidden="true" />;
-  return <BookOpen size={14} aria-hidden="true" />;
-}
-
-export function subTabFromRoute(route: string): TradeSubTab {
-  if (route === "trade/indicators" || route === "trade/strategies")
-    return "strategies";
-  if (route === "trade/journal") return "journal";
-  return "terminal";
-}
-
-export function routeForSubTab(tab: TradeSubTab): string {
-  if (tab === "strategies") return "trade/strategies";
-  if (tab === "journal") return "trade/journal";
-  return "trade";
-}
-
 export function TradeHeaderBar({
   t,
-  subTab,
   activeTile,
   activeInstrument = null,
   activeSolanaMeta = null,
@@ -107,13 +53,13 @@ export function TradeHeaderBar({
   tradeBusy,
   coreReady,
   onSelectMarket,
-  onNavigateTab,
   onToggleFeeds,
   onToggleKill,
+  onOpenStrategies,
+  onOpenJournal,
   onOpenDataApis,
 }: {
   t: (key: string) => string;
-  subTab: TradeSubTab;
   activeTile?: ChartTileConfig;
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
@@ -137,9 +83,10 @@ export function TradeHeaderBar({
     coinId?: string;
     label?: string;
   }) => Promise<void> | void;
-  onNavigateTab: (tab: TradeSubTab) => void;
   onToggleFeeds: (enable: boolean) => void;
   onToggleKill: (active: boolean) => void;
+  onOpenStrategies?: () => void;
+  onOpenJournal?: () => void;
   onOpenDataApis?: () => void;
 }) {
   const [marketPickerOpen, setMarketPickerOpen] = useState(false);
@@ -178,19 +125,13 @@ export function TradeHeaderBar({
   const displayPrice = isSol
     ? activeSolanaMeta?.priceUsd
     : activeInstrument?.markPrice;
-  const activeTabTitle =
-    subTab === "strategies"
-      ? t("Strategies & Indicators")
-      : subTab === "journal"
-        ? t("Journal")
-        : t("Terminal");
 
   return (
     <header className="wt-subbar trd-subbar trd-unified-bar">
       <div className="wt-subbar-left trd-subbar-left">
         <h1 className="sr-only">{t("Trade")}</h1>
 
-        {subTab === "terminal" && activeTile ? (
+        {activeTile && (
           <div className="trd-ms-left" data-testid="trade-market-strip">
             <div className="trade-tile-menu-anchor" ref={marketPickerRef}>
               <button
@@ -373,40 +314,41 @@ export function TradeHeaderBar({
               </>
             )}
           </div>
-        ) : (
-          <span className="trd-subview-heading">{activeTabTitle}</span>
         )}
       </div>
 
       <div className="wt-subbar-actions trd-subbar-right">
-        <div
-          className="trd-subnav-icons"
-          role="tablist"
-          aria-label={t("Trade views")}
-        >
-          {SUB_TABS.map((item) => {
-            const isSelected = subTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                data-testid={item.testId}
-                aria-selected={isSelected}
-                aria-label={t(item.label)}
-                title={t(item.label)}
-                className={`f-icon-btn trd-nav-icon-btn ${isSelected ? "is-selected is-active" : ""}`}
-                onClick={() => onNavigateTab(item.id)}
-              >
-                <SubTabGlyph kind={item.icon} />
-              </button>
-            );
-          })}
-        </div>
+        {workspaceMenu}
 
-        <span className="trd-bar-sep" aria-hidden="true" />
+        {(onOpenStrategies || onOpenJournal || onOpenDataApis) && (
+          <span className="trd-bar-sep" aria-hidden="true" />
+        )}
 
-        {subTab === "terminal" && workspaceMenu}
+        {onOpenStrategies && (
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-testid="trade-open-strategies-btn"
+            aria-label={t("Strategies & Indicators")}
+            title={t("Strategies & Indicators")}
+            onClick={onOpenStrategies}
+          >
+            <Zap size={14} aria-hidden="true" />
+          </button>
+        )}
+
+        {onOpenJournal && (
+          <button
+            type="button"
+            className="f-icon-btn"
+            data-testid="trade-open-journal-btn"
+            aria-label={t("Journal")}
+            title={t("Journal")}
+            onClick={onOpenJournal}
+          >
+            <BookOpen size={14} aria-hidden="true" />
+          </button>
+        )}
 
         {onOpenDataApis && (
           <button

@@ -12,6 +12,7 @@ import {
   getActiveWorkspace,
   importWorkspaceStoreJson,
   loadTradeWorkspaceStore,
+  pruneDeletedTradeWorkspaceScripts,
   renameTradeWorkspace,
   resolveWorkspaceFromHash,
   saveTradeWorkspaceStore,
@@ -197,5 +198,28 @@ describe("trade-workspaces", () => {
     const dup = duplicateTradeWorkspace(reloaded);
     expect(getActiveWorkspace(dup).config.freeform).toBe(true);
     expect(getActiveWorkspace(dup).config.freeformLayout).toEqual(sampleLayout);
+  });
+
+  it("prunes deleted script IDs from saved workspace tiles", () => {
+    let store = defaultTradeWorkspaceStore();
+    const cfg = getActiveWorkspace(store).config;
+    cfg.tiles[0].scriptId = "deleted-script";
+    cfg.tiles[0].indicators = [
+      { scriptId: "deleted-script", visible: true },
+      { scriptId: "ema-rsi-trend", visible: true },
+    ];
+    store = updateActiveWorkspaceConfig(store, cfg);
+    const storage = makeMemoryStorage();
+    saveTradeWorkspaceStore(store, storage);
+
+    const changed = pruneDeletedTradeWorkspaceScripts(
+      new Set(["ema-rsi-trend"]),
+      storage,
+    );
+    expect(changed).toBe(true);
+    const reloaded = loadTradeWorkspaceStore(storage);
+    const tile = getActiveWorkspace(reloaded).config.tiles[0];
+    expect(tile.scriptId).toBeUndefined();
+    expect(tile.indicators?.map((i) => i.scriptId)).toEqual(["ema-rsi-trend"]);
   });
 });

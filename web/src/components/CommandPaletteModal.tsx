@@ -3,6 +3,7 @@ import {
   Activity,
   Bell,
   BellOff,
+  BookOpen,
   CandlestickChart,
   Clock3,
   LayoutDashboard,
@@ -16,6 +17,7 @@ import {
   Settings2,
   Sun,
   Wallet,
+  Zap,
 } from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace, type SettingsTab } from "../workspace";
@@ -119,6 +121,22 @@ export function CommandPaletteModal() {
         icon: MessageSquare,
         shortcut: "G C",
         run: () => go("chat"),
+      },
+      {
+        id: "nav-strategies",
+        group: "Workspaces",
+        label: t("Strategies & Indicators"),
+        keywords: "fasedscript backtest indicators quant lab hub workflows",
+        icon: Zap,
+        run: () => go("strategies"),
+      },
+      {
+        id: "nav-journal",
+        group: "Workspaces",
+        label: t("Journal"),
+        keywords: "pnl equity calendar lessons csv trades review",
+        icon: BookOpen,
+        run: () => go("journal"),
       },
       {
         id: "nav-wallets",

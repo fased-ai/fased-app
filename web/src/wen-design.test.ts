@@ -333,6 +333,8 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
   for (const wsFile of [
     "pages/Overview.tsx",
     "pages/TradeWorkspace.tsx",
+    "pages/StrategiesWorkspace.tsx",
+    "pages/JournalWorkspace.tsx",
     "pages/TasksWorkspace.tsx",
     "pages/NewsWorkspace.tsx",
     "components/chat/ChatWorkspace.tsx",
@@ -347,6 +349,8 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
   for (const subbarHost of [
     "pages/Overview.tsx",
     "components/trade/TradeHeaderBar.tsx",
+    "pages/StrategiesWorkspace.tsx",
+    "pages/JournalWorkspace.tsx",
     "pages/TasksWorkspace.tsx",
     "pages/NewsWorkspace.tsx",
     "components/chat/ChatWorkspace.tsx",
