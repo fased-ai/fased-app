@@ -1284,10 +1284,13 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
 
   await page.goto(`${url}/#trade`);
 
-  // 1. Header has 3 canonical tabs (Terminal | Strategies & Indicators | Journal) — no Pools tab.
-  await expect(page.getByTestId("trade-tab-terminal")).toBeVisible();
-  await expect(page.getByTestId("lab-tab-scripts")).toBeVisible();
-  await expect(page.getByTestId("lab-tab-journal")).toBeVisible();
+  // 1. Header is a pure execution terminal with contextual icon quick-links to decoupled #strategies, #journal, and #data/exchanges (no embedded tablist or Pools).
+  await expect(page.getByTestId("trade-open-strategies-btn")).toBeVisible();
+  await expect(page.getByTestId("trade-open-journal-btn")).toBeVisible();
+  await expect(page.getByTestId("trade-data-apis-btn")).toBeVisible();
+  await expect(page.getByTestId("trade-tab-terminal")).toHaveCount(0);
+  await expect(page.getByTestId("lab-tab-scripts")).toHaveCount(0);
+  await expect(page.getByTestId("lab-tab-journal")).toHaveCount(0);
   await expect(page.getByTestId("trade-tab-pools")).toHaveCount(0);
 
   // 2. #trade/pools redirects to #wallets/solana; #trade/intel opens Right Dock on Intel & News.
@@ -1295,7 +1298,7 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
   await expect(
     page.getByRole("heading", { name: "Wallets", exact: true, level: 1 }),
   ).toBeVisible();
-  await expect(page.getByTestId("trade-tab-terminal")).toHaveCount(0);
+  await expect(page.getByTestId("trade-market-strip")).toHaveCount(0);
   await page.goto(`${url}/#trade/intel`);
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-panels").click();

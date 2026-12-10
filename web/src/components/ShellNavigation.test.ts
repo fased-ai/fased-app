@@ -50,21 +50,30 @@ describe("ShellNavigation consolidated top bar", () => {
 
   it("exposes decoupled full-screen hubs in the extensible More dropdown registry", () => {
     expect(shellMorePages.map((p) => p.name)).toEqual([
+      "Strategies",
+      "Journal",
       "Data & APIs",
       "Notifications",
       "Agents",
     ]);
     expect(shellMorePages.map((p) => p.path)).toEqual([
+      "strategies",
+      "journal",
       "data/ai",
       "notifications/inbox",
       "chat/agents",
     ]);
-    expect(isMorePageActive("data/exchanges", shellMorePages[0])).toBe(true);
-    expect(isMorePageActive("notifications/rules", shellMorePages[1])).toBe(
+    expect(isMorePageActive("strategies", shellMorePages[0])).toBe(true);
+    expect(isMorePageActive("strategies/indicators", shellMorePages[0])).toBe(
       true,
     );
-    expect(isMorePageActive("chat/agents", shellMorePages[2])).toBe(true);
-    expect(isMorePageActive("chat", shellMorePages[2])).toBe(false);
+    expect(isMorePageActive("journal", shellMorePages[1])).toBe(true);
+    expect(isMorePageActive("data/exchanges", shellMorePages[2])).toBe(true);
+    expect(isMorePageActive("notifications/rules", shellMorePages[3])).toBe(
+      true,
+    );
+    expect(isMorePageActive("chat/agents", shellMorePages[4])).toBe(true);
+    expect(isMorePageActive("chat", shellMorePages[4])).toBe(false);
   });
 
   it("formats compact session auto-lock countdowns cleanly", () => {

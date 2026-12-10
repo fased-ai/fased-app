@@ -503,3 +503,51 @@ export function importWorkspaceStoreJson(
     return { ok: false, error: "Invalid JSON backup file" };
   }
 }
+
+export function pruneDeletedTradeWorkspaceScripts(
+  validScriptIds: ReadonlySet<string>,
+  storage?: Pick<Storage, "getItem" | "setItem"> | null,
+): boolean {
+  if (validScriptIds.size === 0) return false;
+  const target =
+    storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  if (!target) return false;
+  const store = loadTradeWorkspaceStore(target);
+  let changed = false;
+  const nextWorkspaces = store.workspaces.map((ws) => {
+    let wsChanged = false;
+    const nextTiles = ws.config.tiles.map((tile) => {
+      const nextScriptId =
+        tile.scriptId && !validScriptIds.has(tile.scriptId)
+          ? undefined
+          : tile.scriptId;
+      const nextIndicators = tile.indicators?.filter((ind) =>
+        validScriptIds.has(ind.scriptId),
+      );
+      const scriptRemoved = nextScriptId !== tile.scriptId;
+      const indicatorsRemoved =
+        nextIndicators && tile.indicators
+          ? nextIndicators.length !== tile.indicators.length
+          : false;
+      if (!scriptRemoved && !indicatorsRemoved) return tile;
+      wsChanged = true;
+      return {
+        ...tile,
+        scriptId: nextScriptId,
+        indicators: nextIndicators,
+      };
+    });
+    if (!wsChanged) return ws;
+    changed = true;
+    return {
+      ...ws,
+      config: {
+        ...ws.config,
+        tiles: nextTiles,
+      },
+    };
+  });
+  if (!changed) return false;
+  saveTradeWorkspaceStore({ ...store, workspaces: nextWorkspaces }, target);
+  return true;
+}

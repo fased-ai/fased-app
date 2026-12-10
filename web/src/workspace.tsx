@@ -149,18 +149,21 @@ function getRoute() {
     markets: "trade",
     worldmap: "news",
     predictions: "news",
-    lab: "trade/strategies",
-    "lab/scripts": "trade/strategies",
-    indicators: "trade/indicators",
-    "lab/indicators": "trade/indicators",
+    lab: "strategies",
+    "lab/scripts": "strategies",
+    "trade/strategies": "strategies",
+    "strategies/scripts": "strategies",
+    indicators: "strategies/indicators",
+    "lab/indicators": "strategies/indicators",
+    "trade/indicators": "strategies/indicators",
     "lab/desk": "trade",
     "trade/desk": "trade",
-    "lab/journal": "trade/journal",
-    strategies: "trade/strategies",
+    "lab/journal": "journal",
+    "trade/journal": "journal",
     pools: "wallets/solana",
     defi: "wallets/solana",
     "trade/pools": "wallets/solana",
-    quantlab: "trade/strategies",
+    quantlab: "strategies",
     desk: "trade",
     hub: "overview",
     swarm: "overview",
@@ -175,7 +178,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(indicators|strategies|journal|intel))?|tasks|news|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/intel)?|strategies(\/indicators)?|journal|tasks|news|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route

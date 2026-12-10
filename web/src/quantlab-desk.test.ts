@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildEquityPolyline,
+  consumeTradeChartHandoff,
   formatCurrencyUSD,
   formatLessonCategory,
   formatPrice,
@@ -9,6 +10,8 @@ import {
   formatSignedPct,
   normalizeHistogramHeights,
   slugifyScriptId,
+  stageTradeChartHandoff,
+  TRADE_CHART_HANDOFF_KEY,
 } from "./quantlab-desk";
 
 describe("quantlab-desk helpers", () => {
@@ -73,5 +76,74 @@ describe("quantlab-desk helpers", () => {
         80,
       ),
     ).toBe("0.0,74.0 200.0,6.0");
+  });
+
+  it("stages and consumes cross-page trade chart handoffs once", () => {
+    const store = new Map<string, string>();
+    const memStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    };
+
+    stageTradeChartHandoff(
+      {
+        kind: "plot_script",
+        venue: "hyperliquid",
+        symbol: "BTC",
+        interval: "1h",
+        scriptId: "ema-rsi-trend",
+      },
+      memStorage,
+    );
+    expect(consumeTradeChartHandoff(memStorage)).toEqual({
+      kind: "plot_script",
+      venue: "hyperliquid",
+      symbol: "BTC",
+      interval: "1h",
+      scriptId: "ema-rsi-trend",
+    });
+    expect(consumeTradeChartHandoff(memStorage)).toBeNull();
+
+    stageTradeChartHandoff(
+      {
+        kind: "plot_backtest",
+        venue: "hyperliquid",
+        symbol: "ETH",
+        interval: "15m",
+        scriptId: "ui-ema-cross",
+        scriptName: "UI EMA Cross",
+        trades: [],
+      },
+      memStorage,
+    );
+    expect(consumeTradeChartHandoff(memStorage)).toMatchObject({
+      kind: "plot_backtest",
+      symbol: "ETH",
+      scriptId: "ui-ema-cross",
+      scriptName: "UI EMA Cross",
+    });
+
+    stageTradeChartHandoff(
+      {
+        kind: "replay_journal",
+        venue: "solana",
+        symbol: "SOL",
+      },
+      memStorage,
+    );
+    expect(consumeTradeChartHandoff(memStorage)).toEqual({
+      kind: "replay_journal",
+      venue: "solana",
+      symbol: "SOL",
+      entry: undefined,
+    });
+
+    memStorage.setItem(TRADE_CHART_HANDOFF_KEY, "{bad-json");
+    expect(consumeTradeChartHandoff(memStorage)).toBeNull();
   });
 });

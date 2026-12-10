@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bell,
+  BookOpen,
   Bot,
   CandlestickChart,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   Pickaxe,
   Settings2,
   Wallet,
+  Zap,
 } from "../icons";
 import logo from "../assets/fased-logo.svg";
 import logoLight from "../assets/fased-logo-light.svg";
@@ -31,8 +33,19 @@ export const shellPages = [
 ] as const;
 
 // Decoupled full-screen hubs surfaced in the top-bar `More` dropdown (and mobile menu).
-// Register newly decoupled workspaces (e.g., Strategies & Indicators, Journal) here.
 export const shellMorePages = [
+  {
+    name: "Strategies",
+    path: "strategies",
+    matchPrefix: "strategies",
+    icon: Zap,
+  },
+  {
+    name: "Journal",
+    path: "journal",
+    matchPrefix: "journal",
+    icon: BookOpen,
+  },
   {
     name: "Data & APIs",
     path: "data/ai",

@@ -69,6 +69,16 @@ const NotificationsWorkspace = lazy(() =>
     default: m.NotificationsWorkspace,
   })),
 );
+const StrategiesWorkspace = lazy(() =>
+  import("./pages/StrategiesWorkspace").then((m) => ({
+    default: m.StrategiesWorkspace,
+  })),
+);
+const JournalWorkspace = lazy(() =>
+  import("./pages/JournalWorkspace").then((m) => ({
+    default: m.JournalWorkspace,
+  })),
+);
 
 function WorkspaceToast() {
   const { t } = useUI();
@@ -349,6 +359,8 @@ function WorkspaceShell() {
       overview: t("Dashboard"),
       mine: t("Mine"),
       trade: t("Trade"),
+      strategies: t("Strategies"),
+      journal: t("Journal"),
       tasks: t("Tasks"),
       news: t("News"),
       chat: t("Chat"),
@@ -415,6 +427,24 @@ function WorkspaceShell() {
                   fallback={<p role="status">{t("Loading")}</p>}
                 >
                   <TradeWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
+            ) : section === "strategies" ? (
+              <LocalizedErrorBoundary key="err-strategies">
+                <Suspense
+                  key="strategies"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <StrategiesWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
+            ) : section === "journal" ? (
+              <LocalizedErrorBoundary key="err-journal">
+                <Suspense
+                  key="journal"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <JournalWorkspace />
                 </Suspense>
               </LocalizedErrorBoundary>
             ) : section === "tasks" ? (

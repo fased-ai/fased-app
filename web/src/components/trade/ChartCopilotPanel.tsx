@@ -441,7 +441,7 @@ export function ChartCopilotPanel({
     if (onOpenWorkflowGrid) {
       onOpenWorkflowGrid();
     } else {
-      window.location.hash = "#trade/strategies";
+      window.location.hash = "#strategies";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
   }

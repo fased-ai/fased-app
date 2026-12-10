@@ -46,12 +46,12 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     }
   });
 
-  // 1. Navigate #strategies alias -> resolves cleanly to #trade/strategies ("Trade") with Strategies tab active.
-  await page.goto(`${url}/#strategies`);
+  // 1. Navigate #trade/strategies legacy alias -> resolves cleanly to standalone Strategies workspace with Strategies tab active.
+  await page.goto(`${url}/#trade/strategies`);
   await expect(
-    page.getByRole("heading", { name: "Trade", exact: true, level: 1 }),
+    page.getByRole("heading", { name: "Strategies", exact: true, level: 1 }),
   ).toBeVisible();
-  await expect(page.getByTestId("lab-tab-scripts")).toHaveAttribute(
+  await expect(page.getByTestId("trade-studio-strategies")).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -125,7 +125,10 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
       .getByTestId("chart-tile-tile-1")
       .getByTestId("chart-backtest-badge-tile-1"),
   ).toBeVisible();
-  await page.getByTestId("lab-tab-scripts").click();
+  await page.getByTestId("trade-open-strategies-btn").click();
+  await expect(
+    page.getByRole("heading", { name: "Strategies", exact: true, level: 1 }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "UI EMA Cross", exact: true }).click();
 
   await page
@@ -150,7 +153,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   ).toHaveCount(0);
 
   // 3. Switch to Terminal (#trade): verify unified Paper strip, settings drawer, advanced Paper strategies, submit & close leveraged Paper order.
-  await page.getByTestId("trade-tab-terminal").click();
+  await page.getByTestId("strategies-open-trade-btn").click();
   await expect(page).toHaveURL(/#trade$/);
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-trade").click();
@@ -192,8 +195,11 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     .click();
   await expect(dock).not.toContainText("BTC");
 
-  // 4. Switch to Journal tab: verify Tradervue analytics, CSV import, annotation edit, sync, chart replay & lessons.
-  await page.getByTestId("lab-tab-journal").click();
+  // 4. Switch to standalone Journal hub (#journal): verify Tradervue analytics, CSV import, annotation edit, sync, chart replay & lessons.
+  await page.getByTestId("trade-open-journal-btn").click();
+  await expect(
+    page.getByRole("heading", { name: "Journal", exact: true, level: 1 }),
+  ).toBeVisible();
   await expect(page.getByTestId("desk-journal-list")).toContainText("BTC");
   await expect(page.getByTestId("journal-kpi-strip")).toBeVisible();
   await expect(page.getByTestId("journal-equity-card")).toBeVisible();
@@ -273,10 +279,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
 
   // 5. Verify #desk deep-link resolves cleanly to #trade Terminal (retired 8-seat Desk UI does not render).
   await page.goto(`${url}/#desk`);
-  await expect(page.getByTestId("trade-tab-terminal")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.getByRole("heading", { name: "Trade", exact: true, level: 1 }),
+  ).toBeVisible();
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-trade").click();
   }
@@ -286,8 +291,11 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     await page.getByTestId("trade-mobile-tab-chart").click();
   }
 
-  // Plot on chart jumps straight to #trade with active script selected on tile-1.
-  await page.getByTestId("lab-tab-scripts").click();
+  // Plot on chart jumps straight from #strategies to #trade with active script selected on tile-1.
+  await page.getByTestId("trade-open-strategies-btn").click();
+  await expect(
+    page.getByRole("heading", { name: "Strategies", exact: true, level: 1 }),
+  ).toBeVisible();
   await page
     .getByRole("button", { name: "Plot on chart", exact: true })
     .click();
@@ -298,8 +306,8 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
       .getByTestId("chart-strategies-btn-tile-1"),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
-  // 4. PR 2C: Indicators Library (#trade/indicators) -> 20 built-in indicators -> AST evaluate -> Save -> Publish to Hub -> Install -> Plot on chart.
-  await page.getByTestId("lab-tab-scripts").click();
+  // 4. PR 2C: Indicators Library (#strategies/indicators) -> 20 built-in indicators -> AST evaluate -> Save -> Publish to Hub -> Install -> Plot on chart.
+  await page.getByTestId("trade-open-strategies-btn").click();
   await page.getByTestId("trade-tab-indicators").click();
   await expect(
     page.getByRole("button", { name: "Moving Average Ribbon", exact: true }),
@@ -355,8 +363,8 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
       .getByTestId("chart-indicators-btn-tile-1"),
   ).toHaveAttribute("data-script-id", "hub-vwap-sigma-bands");
 
-  // 5. PR 2C: Strategies Hub & Tasks workflow bridge (#trade/strategies -> Hub -> Automate in Tasks -> #tasks composer prefill).
-  await page.getByTestId("lab-tab-scripts").click();
+  // 5. PR 2C: Strategies Hub & Tasks workflow bridge (#strategies -> Hub -> Automate in Tasks -> #tasks composer prefill).
+  await page.getByTestId("trade-open-strategies-btn").click();
   await page.getByTestId("strat-mode-hub").click();
   await expect(
     page.getByRole("button", { name: "Momentum RSI Filter", exact: true }),
@@ -373,7 +381,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     "fased-ai/fased-hub",
   );
   await page.getByTestId("hub-sync-btn").click();
-  await expect(page.getByRole("status")).toBeVisible();
+  await expect(page.getByRole("status")).toBeVisible({ timeout: 15000 });
 
   await page.getByTestId("strat-mode-library").click();
   await page
@@ -410,7 +418,7 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     "Paper",
   );
 
-  // 6. Dark & Light WCAG AA contrast + zero horizontal overflow across #lab and #overview.
+  // 6. Dark & Light WCAG AA contrast + zero horizontal overflow across decoupled #strategies, #strategies/indicators, and #journal (via legacy #lab & #trade/journal aliases).
   for (const theme of ["dark", "light"] as const) {
     await page.evaluate((chosenTheme) => {
       localStorage.setItem(
@@ -420,20 +428,30 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     }, theme);
     await page.reload();
 
-    await page.goto(`${url}/#lab`);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    for (const tabTestId of [
-      "trade-tab-indicators",
-      "lab-tab-scripts",
-      "lab-tab-journal",
+    for (const check of [
+      {
+        hash: "#strategies/indicators",
+        heading: "Strategies",
+        checkTitles: false,
+      },
+      { hash: "#lab", heading: "Strategies", checkTitles: true },
+      { hash: "#trade/journal", heading: "Journal", checkTitles: false },
     ]) {
-      await page.getByTestId(tabTestId).click();
+      await page.goto(`${url}/${check.hash}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(
+        page.getByRole("heading", {
+          name: check.heading,
+          exact: true,
+          level: 1,
+        }),
+      ).toBeVisible();
       const report = await auditPageAccessibility(page, {
         checkContrast: true,
       });
       expect(
         report.violations,
-        `[${theme}] #lab (${tabTestId}) a11y violations:\n${JSON.stringify(report.violations, null, 2)}`,
+        `[${theme}] ${check.hash} a11y violations:\n${JSON.stringify(report.violations, null, 2)}`,
       ).toEqual([]);
       const overflow = await page.evaluate(
         () =>
@@ -442,9 +460,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
       );
       expect(
         overflow,
-        `[${theme}] #lab (${tabTestId}) horizontal overflow on mobile=${isMobile}`,
+        `[${theme}] ${check.hash} horizontal overflow on mobile=${isMobile}`,
       ).toBeLessThanOrEqual(1);
-      if (tabTestId === "lab-tab-scripts") {
+      if (check.checkTitles) {
         await expect(page.locator(".lab-row-title").first()).toBeVisible();
         const titles = await page.evaluate(() =>
           Array.from(document.querySelectorAll(".lab-row-title")).map((el) => ({

@@ -671,3 +671,108 @@ export function deleteDeskLesson(core: CoreRequestOnly, id: string) {
     "DELETE",
   );
 }
+
+export const TRADE_CHART_HANDOFF_KEY = "fased.trade.chart.handoff.v1";
+
+export type TradeChartHandoff =
+  | {
+      kind: "plot_script";
+      venue: string;
+      symbol: string;
+      interval: string;
+      scriptId: string;
+    }
+  | {
+      kind: "plot_backtest";
+      venue: string;
+      symbol: string;
+      interval: string;
+      scriptId: string;
+      scriptName?: string;
+      trades: TradeFill[];
+    }
+  | {
+      kind: "replay_journal";
+      venue: string;
+      symbol: string;
+      entry?: JournalEntry;
+    };
+
+export function stageTradeChartHandoff(
+  handoff: TradeChartHandoff,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  const target =
+    storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
+  if (!target) return;
+  try {
+    target.setItem(TRADE_CHART_HANDOFF_KEY, JSON.stringify(handoff));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+export function consumeTradeChartHandoff(
+  storage?: Pick<Storage, "getItem" | "removeItem"> | null,
+): TradeChartHandoff | null {
+  const target =
+    storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
+  if (!target) return null;
+  try {
+    const raw = target.getItem(TRADE_CHART_HANDOFF_KEY);
+    if (!raw) return null;
+    target.removeItem(TRADE_CHART_HANDOFF_KEY);
+    const parsed = JSON.parse(raw) as Partial<TradeChartHandoff> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (
+      parsed.kind === "plot_script" &&
+      typeof parsed.venue === "string" &&
+      typeof parsed.symbol === "string" &&
+      typeof parsed.interval === "string" &&
+      typeof parsed.scriptId === "string" &&
+      parsed.scriptId.trim() !== ""
+    ) {
+      return {
+        kind: "plot_script",
+        venue: parsed.venue,
+        symbol: parsed.symbol,
+        interval: parsed.interval,
+        scriptId: parsed.scriptId,
+      };
+    }
+    if (
+      parsed.kind === "plot_backtest" &&
+      typeof parsed.venue === "string" &&
+      typeof parsed.symbol === "string" &&
+      typeof parsed.interval === "string" &&
+      typeof parsed.scriptId === "string" &&
+      Array.isArray(parsed.trades)
+    ) {
+      return {
+        kind: "plot_backtest",
+        venue: parsed.venue,
+        symbol: parsed.symbol,
+        interval: parsed.interval,
+        scriptId: parsed.scriptId,
+        scriptName:
+          typeof parsed.scriptName === "string" ? parsed.scriptName : undefined,
+        trades: parsed.trades,
+      };
+    }
+    if (
+      parsed.kind === "replay_journal" &&
+      typeof parsed.venue === "string" &&
+      typeof parsed.symbol === "string"
+    ) {
+      return {
+        kind: "replay_journal",
+        venue: parsed.venue,
+        symbol: parsed.symbol,
+        entry: parsed.entry,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

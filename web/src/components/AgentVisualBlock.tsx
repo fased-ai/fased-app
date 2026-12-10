@@ -83,7 +83,7 @@ function runVisualAction(action: VisualActionItem) {
           interval: action.interval || "1h",
         }),
       );
-      window.location.hash = "#trade/strategies";
+      window.location.hash = "#strategies";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
       return;
     }
