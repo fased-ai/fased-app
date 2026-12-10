@@ -24,17 +24,17 @@ import (
 
 // Config parameterizes the event-driven automation and notification Service.
 type Config struct {
-	DataDir          string
-	FixtureMode      bool
-	Now              func() time.Time
-	SecretSource     providersecrets.Source
-	HTTPTransport    http.RoundTripper // Tests only.
-	MarketReader     func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
-	DrawingReader    func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error)
-	IntelEvents      func(ctx context.Context, filter worldintel.EventFilter) ([]worldintel.IntelEvent, error)
-	IntelPredictions func(ctx context.Context, filter worldintel.PredictionFilter) (worldintel.PredictionList, error)
-	Scorer           func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error)
-	ScriptReader     func(ctx context.Context, scriptID string) (string, error)
+	DataDir           string
+	FixtureMode       bool
+	Now               func() time.Time
+	SecretSource      providersecrets.Source
+	HTTPTransport     http.RoundTripper // Tests only.
+	MarketReader      func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error)
+	DrawingReader     func(ctx context.Context, id string) (marketdata.ChartDrawing, bool, error)
+	IntelEvents       func(ctx context.Context, filter worldintel.EventFilter) ([]worldintel.IntelEvent, error)
+	IntelPredictions  func(ctx context.Context, filter worldintel.PredictionFilter) (worldintel.PredictionList, error)
+	Scorer            func(ctx context.Context, req decision.EvaluateRequest) (decision.EvaluateResponse, error)
+	ScriptReader      func(ctx context.Context, scriptID string) (string, error)
 	OnDeskCycle       func(ctx context.Context, tr Trigger, venue, symbol, interval, scriptID, mode string) (string, error)
 	OnAgentPrompt     func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
 	OnNotify          func(ctx context.Context, n Notification) string
@@ -46,25 +46,25 @@ const notificationPrefsKey = "notification_preferences_v1"
 // Service manages event-driven triggers, pause/kill-switch controls, bounded
 // notifications, encrypted webhook/telegram KV storage, and live SSE broadcasts.
 type Service struct {
-	store            *store
-	bus              *Bus
-	webhookClient    *http.Client
-	fixtureMode      bool
-	now              func() time.Time
-	cfg              Config
-	notifyMu         sync.RWMutex
-	onNotify         func(ctx context.Context, n Notification) string
-	prefsMu          sync.RWMutex
-	prefsLoaded      bool
-	cachedPrefs      NotificationPreferences
+	store             *store
+	bus               *Bus
+	webhookClient     *http.Client
+	fixtureMode       bool
+	now               func() time.Time
+	cfg               Config
+	notifyMu          sync.RWMutex
+	onNotify          func(ctx context.Context, n Notification) string
+	prefsMu           sync.RWMutex
+	prefsLoaded       bool
+	cachedPrefs       NotificationPreferences
 	promptMu          sync.RWMutex
 	onAgentPrompt     func(ctx context.Context, tr Trigger, prompt string, untrusted bool)
 	triggersChangedMu sync.RWMutex
 	onTriggersChanged func()
 	promptBudgetMu    sync.Mutex
-	promptWindowHour int64
-	promptHourCount  int
-	promptInFlight   bool
+	promptWindowHour  int64
+	promptHourCount   int
+	promptInFlight    bool
 }
 
 // NewService opens isolated <dataDir>/automation/automation.sqlite storage.
@@ -78,12 +78,12 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	return &Service{
-		store:         st,
-		bus:           NewBus(),
-		webhookClient: newWebhookHTTPClient(cfg.HTTPTransport),
-		fixtureMode:   cfg.FixtureMode,
-		now:           nowFn,
-		cfg:           cfg,
+		store:             st,
+		bus:               NewBus(),
+		webhookClient:     newWebhookHTTPClient(cfg.HTTPTransport),
+		fixtureMode:       cfg.FixtureMode,
+		now:               nowFn,
+		cfg:               cfg,
 		onNotify:          cfg.OnNotify,
 		onAgentPrompt:     cfg.OnAgentPrompt,
 		onTriggersChanged: cfg.OnTriggersChanged,

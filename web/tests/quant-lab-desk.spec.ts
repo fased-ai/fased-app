@@ -108,7 +108,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   await expect(page.getByTestId("lab-version-history")).toBeVisible();
   await expect(page.getByTestId("lab-restore-ver-1")).toBeVisible();
   await page.getByTestId("lab-restore-ver-1").click();
-  await expect(page.getByRole("status")).toContainText("Restored v1");
+  await expect(page.locator(".trd-banner-notice").first()).toContainText(
+    "Restored v1",
+  );
   await page.getByTestId("lab-versions-btn").click();
 
   await page.getByRole("button", { name: "Run backtest", exact: true }).click();
@@ -143,7 +145,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   ).toBeVisible();
   await expect(page.getByTestId("lab-gate1-heatmap")).toBeVisible();
   await page.getByTestId("lab-apply-best-params").click();
-  await expect(page.getByRole("status")).toContainText("Applied:");
+  await expect(page.locator(".trd-banner-notice").first()).toContainText(
+    "Applied:",
+  );
 
   await page
     .getByRole("button", { name: "Delete UI EMA Cross", exact: true })
@@ -259,7 +263,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   );
 
   await page.getByTestId("journal-sync-btn").click();
-  await expect(page.getByRole("status")).toContainText("Synced fills");
+  await expect(page.locator(".trd-journal-notice")).toContainText(
+    "Synced fills",
+  );
 
   await page
     .getByLabel("Rule", { exact: true })
@@ -338,7 +344,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
   ).toBeVisible();
 
   await page.getByTestId("ind-publish-hub-btn").click();
-  await expect(page.getByRole("status")).toContainText("Published to Hub");
+  await expect(page.locator(".trd-banner-notice").first()).toContainText(
+    "Published to Hub",
+  );
 
   await page.getByTestId("ind-mode-hub").click();
   await expect(
@@ -386,7 +394,9 @@ test("Quant Lab IDE, 4-Gate validation, Unified Paper Engine, Journal Analytics,
     "fased-ai/fased-hub",
   );
   await page.getByTestId("hub-sync-btn").click();
-  await expect(page.getByRole("status")).toBeVisible({ timeout: 15000 });
+  await expect(page.locator(".trd-banner-notice").first()).toBeVisible({
+    timeout: 15000,
+  });
 
   await page.getByTestId("strat-mode-library").click();
   await page

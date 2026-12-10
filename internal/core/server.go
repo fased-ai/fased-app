@@ -194,17 +194,17 @@ func (s *Server) startAgentTasks() {
 			defer recoverBackgroundPanic("automation-evaluator")
 
 			var (
-				mdCh                 <-chan marketdata.Event
-				mdUnsub              func()
-				wiCh                 <-chan worldintel.StreamEvent
-				wiUnsub              func()
-				mdDebounce           *time.Timer
-				mdDebCh              <-chan time.Time
-				wiDebounce           *time.Timer
-				wiDebCh              <-chan time.Time
-				alertFeedLeases      = make(map[string]func())
-				alertReconcileCh     = make(chan struct{}, 1)
-				alertHookRegistered  bool
+				mdCh                <-chan marketdata.Event
+				mdUnsub             func()
+				wiCh                <-chan worldintel.StreamEvent
+				wiUnsub             func()
+				mdDebounce          *time.Timer
+				mdDebCh             <-chan time.Time
+				wiDebounce          *time.Timer
+				wiDebCh             <-chan time.Time
+				alertFeedLeases     = make(map[string]func())
+				alertReconcileCh    = make(chan struct{}, 1)
+				alertHookRegistered bool
 			)
 			defer func() {
 				if mdDebounce != nil {
