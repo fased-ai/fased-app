@@ -21,11 +21,13 @@ const (
 )
 
 type store struct {
-	dir    string
-	db     *sql.DB
-	now    func() time.Time
-	mu     sync.Mutex
-	closed bool
+	dir     string
+	db      *sql.DB
+	readDB  *sql.DB
+	now     func() time.Time
+	mu      sync.RWMutex
+	writeMu sync.Mutex
+	closed  bool
 }
 
 func sqliteFileURI(path string) string {
@@ -47,7 +49,7 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, tradeDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -206,7 +208,27 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
-	return &store{dir: dir, db: db, now: nowFn}, nil
+	readDSN := sqliteFileURI(dbPath) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
+	readDB, err := sql.Open("sqlite", readDSN)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(2)
+	if err := readDB.PingContext(ctx); err != nil {
+		_ = readDB.Close()
+		_ = db.Close()
+		return nil, err
+	}
+	return &store{dir: dir, db: db, readDB: readDB, now: nowFn}, nil
+}
+
+func (s *store) readerDB() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 func (s *store) close() error {
@@ -216,12 +238,16 @@ func (s *store) close() error {
 		return nil
 	}
 	s.closed = true
-	if s.db != nil {
-		err := s.db.Close()
-		s.db = nil
-		return err
+	var rErr, wErr error
+	if s.readDB != nil {
+		rErr = s.readDB.Close()
+		s.readDB = nil
 	}
-	return nil
+	if s.db != nil {
+		wErr = s.db.Close()
+		s.db = nil
+	}
+	return errors.Join(rErr, wErr)
 }
 
 func (s *store) savePlan(ctx context.Context, p OrderPlan) error {
@@ -229,11 +255,13 @@ func (s *store) savePlan(ctx context.Context, p OrderPlan) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO trade_plans (id, venue, symbol, interval, side, mode, strategy, status, payload_json, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -246,13 +274,13 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 func (s *store) getPlan(ctx context.Context, id string) (OrderPlan, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return OrderPlan{}, errors.New("trade store closed")
 	}
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM trade_plans WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw)
+	err := s.readerDB().QueryRowContext(ctx, `SELECT payload_json FROM trade_plans WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OrderPlan{}, ErrPlanNotFound
 	}
@@ -270,9 +298,9 @@ func (s *store) listPlans(ctx context.Context, status string, limit int) ([]Orde
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return nil, errors.New("trade store closed")
 	}
 	var (
@@ -280,12 +308,12 @@ func (s *store) listPlans(ctx context.Context, status string, limit int) ([]Orde
 		err  error
 	)
 	if strings.TrimSpace(status) != "" {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM trade_plans WHERE status = ? ORDER BY updated_at DESC, id ASC LIMIT ?`,
 			strings.TrimSpace(status), limit,
 		)
 	} else {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM trade_plans ORDER BY updated_at DESC, id ASC LIMIT ?`,
 			limit,
 		)
@@ -310,13 +338,13 @@ func (s *store) listPlans(ctx context.Context, status string, limit int) ([]Orde
 }
 
 func (s *store) getPolicy(ctx context.Context) (RiskPolicy, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return RiskPolicy{}, errors.New("trade store closed")
 	}
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM trade_policy WHERE id = 1`).Scan(&raw)
+	err := s.readerDB().QueryRowContext(ctx, `SELECT payload_json FROM trade_policy WHERE id = 1`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DefaultRiskPolicy(), nil
 	}
@@ -335,11 +363,13 @@ func (s *store) savePolicy(ctx context.Context, p RiskPolicy) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err = s.db.ExecContext(ctx,
 		`UPDATE trade_policy SET payload_json = ?, updated_at = ? WHERE id = 1`,
 		string(raw), s.now().UTC().Unix(),
@@ -348,14 +378,14 @@ func (s *store) savePolicy(ctx context.Context, p RiskPolicy) error {
 }
 
 func (s *store) getKill(ctx context.Context) (KillState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return KillState{}, errors.New("trade store closed")
 	}
 	var k KillState
 	var activeInt int
-	err := s.db.QueryRowContext(ctx, `SELECT active, reason, updated_by, updated_at FROM trade_kill WHERE id = 1`).Scan(
+	err := s.readerDB().QueryRowContext(ctx, `SELECT active, reason, updated_by, updated_at FROM trade_kill WHERE id = 1`).Scan(
 		&activeInt, &k.Reason, &k.UpdatedBy, &k.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -369,11 +399,13 @@ func (s *store) getKill(ctx context.Context) (KillState, error) {
 }
 
 func (s *store) setKill(ctx context.Context, k KillState) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	activeInt := 0
 	if k.Active {
 		activeInt = 1
@@ -386,14 +418,14 @@ func (s *store) setKill(ctx context.Context, k KillState) error {
 }
 
 func (s *store) getPaperAccount(ctx context.Context) (PaperAccount, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return PaperAccount{}, errors.New("trade store closed")
 	}
 	var a PaperAccount
 	var levInt int64
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readerDB().QueryRowContext(ctx, `
 		SELECT initial_capital_usd, cash_usd, realized_pnl_usd, total_fees_usd, total_funding_usd,
 		       maker_fee_bps, taker_fee_bps, slippage_bps, default_leverage, default_margin_mode,
 		       funding_rate_8h_bps, last_funding_at, reset_at, updated_at
@@ -433,11 +465,13 @@ func (s *store) getPaperAccount(ctx context.Context) (PaperAccount, error) {
 }
 
 func (s *store) savePaperAccount(ctx context.Context, a PaperAccount) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if a.DefaultLeverage == 0 {
 		a.DefaultLeverage = 1
 	}
@@ -458,11 +492,13 @@ func (s *store) savePaperAccount(ctx context.Context, a PaperAccount) error {
 }
 
 func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO paper_positions (
 			id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
@@ -517,12 +553,12 @@ func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, 
 }
 
 func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return PaperPosition{}, false, errors.New("trade store closed")
 	}
-	row := s.db.QueryRowContext(ctx, `
+	row := s.readerDB().QueryRowContext(ctx, `
 		SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 		       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
@@ -539,12 +575,12 @@ func (s *store) getPaperPosition(ctx context.Context, id string) (PaperPosition,
 }
 
 func (s *store) getOpenPaperPositionByKey(ctx context.Context, venue, symbol string) (PaperPosition, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return PaperPosition{}, false, errors.New("trade store closed")
 	}
-	row := s.db.QueryRowContext(ctx, `
+	row := s.readerDB().QueryRowContext(ctx, `
 		SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 		       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 		       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
@@ -567,9 +603,9 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return nil, errors.New("trade store closed")
 	}
 	var (
@@ -578,7 +614,7 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 	)
 	cleanStatus := strings.TrimSpace(status)
 	if cleanStatus != "" {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = s.readerDB().QueryContext(ctx, `
 			SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
@@ -586,7 +622,7 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 			cleanStatus, limit,
 		)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = s.readerDB().QueryContext(ctx, `
 			SELECT id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
 			       isolated_margin_usd, maintenance_margin_usd, liquidation_price, unrealized_pnl_usd,
 			       realized_pnl_usd, fees_usd, funding_usd, stop_price, target_price, opened_at, closed_at, updated_at
@@ -610,21 +646,25 @@ func (s *store) listPaperPositions(ctx context.Context, status string, limit int
 }
 
 func (s *store) deleteAllOpenPaperPositions(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `DELETE FROM paper_positions WHERE status = 'open'`)
 	return err
 }
 
 func (s *store) appendPaperFill(ctx context.Context, f PaperFill) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	redInt := 0
 	if f.ReduceOnly {
 		redInt = 1
@@ -651,12 +691,12 @@ func (s *store) listPaperFills(ctx context.Context, limit int) ([]PaperFill, err
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return nil, errors.New("trade store closed")
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readerDB().QueryContext(ctx, `
 		SELECT id, plan_id, position_id, venue, symbol, side, strategy, liquidity,
 		       quantity, price, notional_usd, fee_usd, realized_pnl_usd, reduce_only, note, created_at
 		FROM paper_fills ORDER BY created_at DESC, id ASC LIMIT ?`, limit,

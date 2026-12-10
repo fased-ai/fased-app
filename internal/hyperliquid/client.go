@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
@@ -29,6 +30,19 @@ type ControlledTransport interface {
 	ControlledFixture() bool
 }
 
+const (
+	defaultMarketsFreshTTL = 5 * time.Minute
+	defaultMarketsStaleTTL = 15 * time.Minute
+	minForceRefreshAge     = 10 * time.Second
+	hip3MaxConcurrency     = 4
+)
+
+type marketRefreshCall struct {
+	done chan struct{}
+	snap MarketSnapshot
+	err  error
+}
+
 // Client is a bounded Hyperliquid Exchange & Info REST adapter.
 type Client struct {
 	network       string
@@ -37,6 +51,18 @@ type Client struct {
 	controlled    bool
 	testnetOnly   bool
 	mainnetCapped bool
+
+	cacheMu    sync.RWMutex
+	cachedSnap MarketSnapshot
+	hasCache   bool
+	cachedAt   time.Time
+	freshTTL   time.Duration
+	staleTTL   time.Duration
+	swrRunning bool
+	nowFn      func() time.Time
+
+	sfMu   sync.Mutex
+	sfCall *marketRefreshCall
 }
 
 // ValidateOrigin requires an exact match to the pinned Hyperliquid mainnet or testnet origin.
@@ -74,8 +100,8 @@ func NewClient(network string) (*Client, error) {
 		DialTimeout:           2 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 5 * time.Second,
-		MaxIdleConns:          8,
-		MaxIdleConnsPerHost:   4,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       60 * time.Second,
 		TLSClientConfig: &tls.Config{
 			MinVersion:       tls.VersionTLS13,
@@ -247,15 +273,34 @@ func (c *Client) FetchHip3Markets(ctx context.Context) ([]MarketMeta, error) {
 	if len(dexs) == 0 {
 		return nil, nil
 	}
+	results := make([][]MarketMeta, len(dexs))
+	sem := make(chan struct{}, hip3MaxConcurrency)
+	var wg sync.WaitGroup
+	for idx, d := range dexs {
+		wg.Add(1)
+		go func(pos int, item dexItem) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			raw, dErr := c.postJSON(ctx, "/info", map[string]any{"type": "metaAndAssetCtxs", "dex": item.name})
+			if dErr != nil {
+				return
+			}
+			parsed, pErr := parsePerpMarketsResponse(raw, item.name, item.index)
+			if pErr == nil && len(parsed) > 0 {
+				results[pos] = parsed
+			}
+		}(idx, d)
+	}
+	wg.Wait()
 	var out []MarketMeta
-	for _, d := range dexs {
-		raw, dErr := c.postJSON(ctx, "/info", map[string]any{"type": "metaAndAssetCtxs", "dex": d.name})
-		if dErr != nil {
-			continue
-		}
-		parsed, pErr := parsePerpMarketsResponse(raw, d.name, d.index)
-		if pErr == nil && len(parsed) > 0 {
-			out = append(out, parsed...)
+	for _, batch := range results {
+		if len(batch) > 0 {
+			out = append(out, batch...)
 		}
 	}
 	return out, nil
@@ -430,19 +475,217 @@ func (c *Client) FetchSpotMarkets(ctx context.Context) ([]MarketMeta, error) {
 	return out, nil
 }
 
-// FetchAllMarkets retrieves perpetual, spot, and HIP-3 builder DEX markets (gracefully keeping core perps if optional feeds are unavailable).
-func (c *Client) FetchAllMarkets(ctx context.Context) (MarketSnapshot, error) {
-	snap, err := c.FetchMarkets(ctx)
+func (c *Client) now() time.Time {
+	if c != nil && c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
+}
+
+func (c *Client) cacheTTLs() (time.Duration, time.Duration) {
+	fresh := defaultMarketsFreshTTL
+	stale := defaultMarketsStaleTTL
+	if c != nil {
+		c.cacheMu.RLock()
+		if c.freshTTL > 0 {
+			fresh = c.freshTTL
+		}
+		if c.staleTTL > 0 {
+			stale = c.staleTTL
+		}
+		c.cacheMu.RUnlock()
+	}
+	if stale < fresh {
+		stale = fresh
+	}
+	return fresh, stale
+}
+
+// SetMarketsCacheTTL overrides fresh and stale-while-revalidate cache lifetimes (primarily for tests).
+func (c *Client) SetMarketsCacheTTL(fresh, stale time.Duration) {
+	if c == nil {
+		return
+	}
+	c.cacheMu.Lock()
+	c.freshTTL = fresh
+	c.staleTTL = stale
+	c.cacheMu.Unlock()
+}
+
+// InvalidateMarketsCache clears the in-memory market catalog snapshot.
+func (c *Client) InvalidateMarketsCache() {
+	if c == nil {
+		return
+	}
+	c.cacheMu.Lock()
+	c.hasCache = false
+	c.cachedSnap = MarketSnapshot{}
+	c.cachedAt = time.Time{}
+	c.cacheMu.Unlock()
+}
+
+func cloneMarketSnapshotShallow(snap MarketSnapshot) MarketSnapshot {
+	cp := snap
+	if len(snap.Markets) > 0 {
+		cp.Markets = make([]MarketMeta, len(snap.Markets))
+		copy(cp.Markets, snap.Markets)
+	}
+	return cp
+}
+
+func (c *Client) fetchAllMarketsUncached(ctx context.Context) (MarketSnapshot, error) {
+	var (
+		snap  MarketSnapshot
+		err   error
+		spots []MarketMeta
+		hip3  []MarketMeta
+		wg    sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		snap, err = c.FetchMarkets(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		if s, sErr := c.FetchSpotMarkets(ctx); sErr == nil && len(s) > 0 {
+			spots = s
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if h, hErr := c.FetchHip3Markets(ctx); hErr == nil && len(h) > 0 {
+			hip3 = h
+		}
+	}()
+	wg.Wait()
 	if err != nil {
 		return MarketSnapshot{}, err
 	}
-	if spots, sErr := c.FetchSpotMarkets(ctx); sErr == nil && len(spots) > 0 {
+	if len(spots) > 0 {
 		snap.Markets = append(snap.Markets, spots...)
 	}
-	if hip3, hErr := c.FetchHip3Markets(ctx); hErr == nil && len(hip3) > 0 {
+	if len(hip3) > 0 {
 		snap.Markets = append(snap.Markets, hip3...)
 	}
+	snap.FetchedAt = c.now().UTC().UnixMilli()
+	snap.BuildIndex()
 	return snap, nil
+}
+
+func (c *Client) fetchAllMarketsSingleflight(ctx context.Context) (MarketSnapshot, error) {
+	c.sfMu.Lock()
+	if call := c.sfCall; call != nil {
+		c.sfMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return MarketSnapshot{}, call.err
+			}
+			return cloneMarketSnapshotShallow(call.snap), nil
+		case <-ctx.Done():
+			return MarketSnapshot{}, ctx.Err()
+		}
+	}
+	call := &marketRefreshCall{done: make(chan struct{})}
+	c.sfCall = call
+	c.sfMu.Unlock()
+
+	// Run the shared upstream fetch with a detached bounded timeout so one cancelled waiter
+	// does not abort the refresh for other coalesced callers.
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	snap, err := c.fetchAllMarketsUncached(fetchCtx)
+	cancel()
+
+	if err == nil {
+		c.cacheMu.Lock()
+		c.cachedSnap = snap
+		c.hasCache = true
+		c.cachedAt = c.now()
+		c.cacheMu.Unlock()
+	}
+
+	call.snap = snap
+	call.err = err
+	close(call.done)
+
+	c.sfMu.Lock()
+	if c.sfCall == call {
+		c.sfCall = nil
+	}
+	c.sfMu.Unlock()
+
+	if err != nil {
+		return MarketSnapshot{}, err
+	}
+	return cloneMarketSnapshotShallow(snap), nil
+}
+
+// FetchAllMarkets retrieves perpetual, spot, and HIP-3 builder DEX markets using an in-memory
+// singleflight cache (5m fresh / 15m stale-while-revalidate) with bounded parallel HIP-3 fan-out.
+func (c *Client) FetchAllMarkets(ctx context.Context) (MarketSnapshot, error) {
+	freshTTL, staleTTL := c.cacheTTLs()
+	now := c.now()
+
+	c.cacheMu.RLock()
+	if c.hasCache {
+		age := now.Sub(c.cachedAt)
+		if age < freshTTL {
+			snap := cloneMarketSnapshotShallow(c.cachedSnap)
+			c.cacheMu.RUnlock()
+			return snap, nil
+		}
+		if age < staleTTL {
+			snap := cloneMarketSnapshotShallow(c.cachedSnap)
+			needSWR := !c.swrRunning
+			c.cacheMu.RUnlock()
+			if needSWR {
+				c.cacheMu.Lock()
+				if !c.swrRunning {
+					c.swrRunning = true
+					go func() {
+						defer func() {
+							c.cacheMu.Lock()
+							c.swrRunning = false
+							c.cacheMu.Unlock()
+						}()
+						bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						_, _ = c.fetchAllMarketsSingleflight(bgCtx)
+					}()
+				}
+				c.cacheMu.Unlock()
+			}
+			return snap, nil
+		}
+	}
+	c.cacheMu.RUnlock()
+
+	return c.fetchAllMarketsSingleflight(ctx)
+}
+
+// LookupMarket finds a market by symbol using the cached catalog, performing one self-healing
+// singleflight refresh on a cache miss if the cached snapshot is older than 10 seconds.
+func (c *Client) LookupMarket(ctx context.Context, symbol string) (MarketMeta, MarketSnapshot, bool, error) {
+	snap, err := c.FetchAllMarkets(ctx)
+	if err != nil {
+		return MarketMeta{}, MarketSnapshot{}, false, err
+	}
+	if m, ok := snap.LookupMarket(symbol); ok {
+		return m, snap, true, nil
+	}
+	c.cacheMu.RLock()
+	staleEnough := !c.hasCache || c.now().Sub(c.cachedAt) >= minForceRefreshAge
+	c.cacheMu.RUnlock()
+	if staleEnough {
+		if refreshed, rErr := c.fetchAllMarketsSingleflight(ctx); rErr == nil {
+			if m, ok := refreshed.LookupMarket(symbol); ok {
+				return m, refreshed, true, nil
+			}
+			return MarketMeta{}, refreshed, false, nil
+		}
+	}
+	return MarketMeta{}, snap, false, nil
 }
 
 func parseAccountStateWire(canon string, rawState []byte, rawOrders []byte, dexName string) (AccountState, error) {

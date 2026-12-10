@@ -696,7 +696,7 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 		}
 		var assetID *uint32
 		canonAsset := assetSym
-		if m, found := findHyperliquidMarketMeta(markets, assetSym); found {
+		if m, found := lookupHyperliquidMarketMeta(ctx, client, markets, assetSym); found {
 			id := m.AssetIndex
 			assetID = &id
 			canonAsset = m.Symbol
@@ -704,7 +704,6 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 		if assetID == nil {
 			return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
 		}
-		cancelNonce, _ := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
 		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, *vRec, plan.VaultAddress)
 		if vErr != nil {
 			return vErr
@@ -719,7 +718,7 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 			Asset:      canonAsset,
 			AssetIndex: *assetID,
 			OrderID:    oid,
-			Nonce:      cancelNonce,
+			Nonce:      0, // Minted atomically inside custody signer.
 			ExpiresAt:  s.now().UTC().Unix() + 60,
 		}
 		signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
@@ -815,7 +814,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		szDecimals := 2
 		isSpot := false
 		var mktMeta hyperliquid.MarketMeta
-		if m, found := findHyperliquidMarketMeta(markets, baseSym); found {
+		if m, found := lookupHyperliquidMarketMeta(ctx, client, markets, baseSym); found {
 			mktMeta = m
 			canonAsset = m.Symbol // Preserve exact HL asset casing (e.g. kPEPE, HYPE/USDC)
 			szDecimals = m.SzDecimals
@@ -953,11 +952,11 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if vRec.Policy.MaxOrderUSD > 0 {
 			maxNotional = uint64(vRec.Policy.MaxOrderUSD * 1_000_000)
 		}
-		orderNonce, _ := s.nextHyperliquidCustodyV2KeyState(ctx, cs, vRec.ID)
-		if orderNonce == 0 {
-			orderNonce = 1
+		previewNonce := uint64(s.now().UnixMilli())
+		if previewNonce == 0 {
+			previewNonce = 1
 		}
-		lastNonce := orderNonce - 1
+		lastNonce := previewNonce - 1
 		policy := venuecrypto.HyperliquidPolicy{
 			Version:                   1,
 			Network:                   vRec.Network,
@@ -973,10 +972,12 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if !previewMainnetCapped {
 			previewMaxOrder = 0
 		}
-		preview, _, pErr := hyperliquid.PreviewOrderForProfile(markets, policy, draft, lastNonce, orderNonce, now, previewMainnetCapped, previewMaxOrder)
+		preview, _, pErr := hyperliquid.PreviewOrderForProfile(markets, policy, draft, lastNonce, previewNonce, now, previewMainnetCapped, previewMaxOrder)
 		if pErr != nil {
 			return trade.LiveExecReceipt{}, pErr
 		}
+		// Let the custody signer mint max(nowMs, lastNonce+1) atomically in a single IPC hop.
+		preview.Intent.Nonce = 0
 		signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
 		signed, sErr := cs.SignHyperliquidOrder(signCtx, vRec.ID, preview.Intent, policy)
 		cancelSign()

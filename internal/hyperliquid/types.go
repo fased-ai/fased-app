@@ -1,5 +1,7 @@
 package hyperliquid
 
+import "strings"
+
 import (
 	"errors"
 
@@ -44,6 +46,112 @@ type MarketSnapshot struct {
 	Network   string       `json:"network"`
 	FetchedAt int64        `json:"fetchedAt,omitempty"`
 	Markets   []MarketMeta `json:"markets"`
+
+	// Optional O(1) lookup maps populated by BuildIndex (ignored by JSON).
+	byExact map[string]int
+	byLower map[string]int
+	byAsset map[uint32]int
+}
+
+// BuildIndex populates O(1) symbol and assetIndex maps for fast repeated lookups.
+func (s *MarketSnapshot) BuildIndex() {
+	if s == nil {
+		return
+	}
+	n := len(s.Markets)
+	s.byExact = make(map[string]int, n*2)
+	s.byLower = make(map[string]int, n*2)
+	s.byAsset = make(map[uint32]int, n)
+	for i, m := range s.Markets {
+		if _, ok := s.byAsset[m.AssetIndex]; !ok {
+			s.byAsset[m.AssetIndex] = i
+		}
+		if m.Symbol != "" {
+			if _, ok := s.byExact[m.Symbol]; !ok {
+				s.byExact[m.Symbol] = i
+			}
+			low := strings.ToLower(m.Symbol)
+			if _, ok := s.byLower[low]; !ok {
+				s.byLower[low] = i
+			}
+		}
+		if m.CoinID != "" {
+			if _, ok := s.byExact[m.CoinID]; !ok {
+				s.byExact[m.CoinID] = i
+			}
+			low := strings.ToLower(m.CoinID)
+			if _, ok := s.byLower[low]; !ok {
+				s.byLower[low] = i
+			}
+		}
+	}
+}
+
+func stripHyperliquidMarketSuffix(clean string) string {
+	for _, suf := range []string{"-PERP", "-perp", "-USDC", "-usdc", "-USD", "-usd"} {
+		if strings.HasSuffix(clean, suf) && len(clean) > len(suf) {
+			return clean[:len(clean)-len(suf)]
+		}
+	}
+	return clean
+}
+
+// LookupMarket finds a market by Symbol or CoinID in O(1) when indexed, falling back to linear scan otherwise.
+func (s MarketSnapshot) LookupMarket(symbol string) (MarketMeta, bool) {
+	clean := strings.TrimSpace(symbol)
+	if clean == "" {
+		return MarketMeta{}, false
+	}
+	stripped := stripHyperliquidMarketSuffix(clean)
+	if len(s.byExact) > 0 {
+		if idx, ok := s.byExact[clean]; ok && idx < len(s.Markets) {
+			return s.Markets[idx], true
+		}
+		if stripped != clean {
+			if idx, ok := s.byExact[stripped]; ok && idx < len(s.Markets) {
+				return s.Markets[idx], true
+			}
+		}
+		low := strings.ToLower(clean)
+		if idx, ok := s.byLower[low]; ok && idx < len(s.Markets) {
+			return s.Markets[idx], true
+		}
+		if stripped != clean {
+			lowStripped := strings.ToLower(stripped)
+			if idx, ok := s.byLower[lowStripped]; ok && idx < len(s.Markets) {
+				return s.Markets[idx], true
+			}
+		}
+		return MarketMeta{}, false
+	}
+	for _, m := range s.Markets {
+		if m.Symbol == clean || (m.CoinID != "" && m.CoinID == clean) || (stripped != clean && (m.Symbol == stripped || (m.CoinID != "" && m.CoinID == stripped))) {
+			return m, true
+		}
+	}
+	for _, m := range s.Markets {
+		if strings.EqualFold(m.Symbol, clean) || (m.CoinID != "" && strings.EqualFold(m.CoinID, clean)) ||
+			(stripped != clean && (strings.EqualFold(m.Symbol, stripped) || (m.CoinID != "" && strings.EqualFold(m.CoinID, stripped)))) {
+			return m, true
+		}
+	}
+	return MarketMeta{}, false
+}
+
+// LookupByAssetIndex finds a market by its Hyperliquid AssetIndex in O(1) when indexed.
+func (s MarketSnapshot) LookupByAssetIndex(assetIndex uint32) (MarketMeta, bool) {
+	if len(s.byAsset) > 0 {
+		if idx, ok := s.byAsset[assetIndex]; ok && idx < len(s.Markets) {
+			return s.Markets[idx], true
+		}
+		return MarketMeta{}, false
+	}
+	for _, m := range s.Markets {
+		if m.AssetIndex == assetIndex {
+			return m, true
+		}
+	}
+	return MarketMeta{}, false
 }
 
 // Position describes an open perpetual position returned by clearinghouseState.

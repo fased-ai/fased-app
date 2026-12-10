@@ -27,9 +27,47 @@ type partitionHandle struct {
 	key        string
 	isRecorder bool
 	db         *sql.DB
+	readDB     *sql.DB
 	refs       int
 	lastUsed   uint64
 	closing    bool
+}
+
+func (h *partitionHandle) reader() *sql.DB {
+	if h == nil {
+		return nil
+	}
+	if h.readDB != nil {
+		return h.readDB
+	}
+	return h.db
+}
+
+func (h *partitionHandle) takeDBsLocked() []*sql.DB {
+	if h == nil {
+		return nil
+	}
+	var out []*sql.DB
+	if h.readDB != nil {
+		out = append(out, h.readDB)
+		h.readDB = nil
+	}
+	if h.db != nil {
+		out = append(out, h.db)
+		h.db = nil
+	}
+	return out
+}
+
+func (h *partitionHandle) closeDBs() error {
+	dbs := h.takeDBsLocked()
+	var errs []error
+	for _, db := range dbs {
+		if err := db.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Store manages isolated marketdata metadata and monthly SQLite partitions
@@ -39,12 +77,20 @@ type Store struct {
 	now               func() time.Time
 	mu                sync.RWMutex
 	metaDB            *sql.DB
+	metaReadDB        *sql.DB
 	partitions        map[string]*partitionHandle
 	recPartitions     map[string]*partitionHandle
 	maxOpenPartitions int
 	lruSeq            uint64
 	recIDSeq          atomic.Uint64
 	closed            bool
+}
+
+func (s *Store) metaReaderLocked() *sql.DB {
+	if s.metaReadDB != nil {
+		return s.metaReadDB
+	}
+	return s.metaDB
 }
 
 func sqliteFileURI(path string) string {
@@ -60,12 +106,27 @@ func sqliteFileURI(path string) string {
 }
 
 func openSQLiteDB(path string) (*sql.DB, error) {
-	dsn := sqliteFileURI(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
+	dsn := sqliteFileURI(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func openSQLiteReadDB(path string) (*sql.DB, error) {
+	dsn := sqliteFileURI(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -106,6 +167,12 @@ func NewStore(dataDir string, nowFn func() time.Time) (*Store, error) {
 		_ = metaDB.Close()
 		return nil, err
 	}
+	metaReadDB, err := openSQLiteReadDB(metaPath)
+	if err != nil {
+		_ = metaDB.Close()
+		return nil, fmt.Errorf("open meta.sqlite reader: %w", err)
+	}
+	s.metaReadDB = metaReadDB
 	return s, nil
 }
 
@@ -271,10 +338,7 @@ func (s *Store) evictOverflowLocked() []*sql.DB {
 			delete(s.partitions, victim.key)
 		}
 		victim.closing = true
-		if victim.db != nil {
-			toClose = append(toClose, victim.db)
-			victim.db = nil
-		}
+		toClose = append(toClose, victim.takeDBsLocked()...)
 	}
 	return toClose
 }
@@ -328,12 +392,18 @@ CREATE TABLE IF NOT EXISTS candles (
 		_ = db.Close()
 		return nil, err
 	}
+	readDB, rErr := openSQLiteReadDB(path)
+	if rErr != nil {
+		_ = db.Close()
+		return nil, rErr
+	}
 
-	var closeDup *sql.DB
+	var closeDup []*sql.DB
 	var toClose []*sql.DB
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		_ = readDB.Close()
 		_ = db.Close()
 		return nil, errors.New("marketdata store closed")
 	}
@@ -344,15 +414,18 @@ CREATE TABLE IF NOT EXISTS candles (
 		existing.refs++
 		s.lruSeq++
 		existing.lastUsed = s.lruSeq
-		closeDup = db
+		closeDup = []*sql.DB{readDB, db}
 		s.mu.Unlock()
-		_ = closeDup.Close()
+		for _, cdb := range closeDup {
+			_ = cdb.Close()
+		}
 		return existing, nil
 	}
 	s.lruSeq++
 	h := &partitionHandle{
 		key:      monthKey,
 		db:       db,
+		readDB:   readDB,
 		refs:     1,
 		lastUsed: s.lruSeq,
 	}
@@ -374,9 +447,8 @@ func (s *Store) releasePartitionDB(h *partitionHandle) {
 	if h.refs > 0 {
 		h.refs--
 	}
-	if h.closing && h.refs <= 0 && h.db != nil {
-		toClose = append(toClose, h.db)
-		h.db = nil
+	if h.closing && h.refs <= 0 {
+		toClose = append(toClose, h.takeDBsLocked()...)
 	}
 	toClose = append(toClose, s.evictOverflowLocked()...)
 	s.mu.Unlock()
@@ -479,8 +551,9 @@ func (s *Store) QueryCandles(ctx context.Context, venue, symbol, interval string
 		}
 		defer s.releasePartitionDB(h)
 		var rows *sql.Rows
+		rdb := h.reader()
 		if toSec > 0 {
-			rows, err = h.db.QueryContext(ctx, `
+			rows, err = rdb.QueryContext(ctx, `
 SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ? AND ts_sec <= ?
@@ -488,7 +561,7 @@ ORDER BY ts_sec DESC
 LIMIT ?
 `, venue, symbol, interval, fromSec, toSec, remaining)
 		} else {
-			rows, err = h.db.QueryContext(ctx, `
+			rows, err = rdb.QueryContext(ctx, `
 SELECT ts_sec, open, high, low, close, volume, buy_volume, sell_volume, trades
 FROM candles
 WHERE venue = ? AND symbol = ? AND interval = ? AND ts_sec >= ?
@@ -576,9 +649,8 @@ func (s *Store) PruneOldPartitions(maxAgeDays int) (int, error) {
 		if h, ok := s.partitions[key]; ok {
 			delete(s.partitions, key)
 			h.closing = true
-			if h.refs <= 0 && h.db != nil {
-				_ = h.db.Close()
-				h.db = nil
+			if h.refs <= 0 {
+				_ = h.closeDBs()
 			}
 		}
 
@@ -600,7 +672,7 @@ func (s *Store) ListWatchlists(ctx context.Context) ([]Watchlist, error) {
 	if s.closed || s.metaDB == nil {
 		return nil, errors.New("marketdata store closed")
 	}
-	rows, err := s.metaDB.QueryContext(ctx, `
+	rows, err := s.metaReaderLocked().QueryContext(ctx, `
 SELECT id, name, items_json, created_at, updated_at
 FROM watchlists
 ORDER BY updated_at DESC, id ASC
@@ -734,7 +806,7 @@ FROM chart_drawings`
 	}
 	query += " ORDER BY updated_at DESC, id ASC"
 
-	rows, err := s.metaDB.QueryContext(ctx, query, args...)
+	rows, err := s.metaReaderLocked().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -764,7 +836,7 @@ func (s *Store) GetDrawing(ctx context.Context, id string) (ChartDrawing, bool, 
 	if s.closed || s.metaDB == nil {
 		return ChartDrawing{}, false, errors.New("marketdata store closed")
 	}
-	row := s.metaDB.QueryRowContext(ctx, `
+	row := s.metaReaderLocked().QueryRowContext(ctx, `
 SELECT id, venue, symbol, interval, kind, p1_time, p1_price, p2_time, p2_price, p3_time, p3_price, label, created_at, updated_at
 FROM chart_drawings
 WHERE id = ?
@@ -905,7 +977,7 @@ func (s *Store) LoadMacroCache(ctx context.Context, seriesID string) ([]MacroPoi
 	}
 	var raw string
 	var updated int64
-	err := s.metaDB.QueryRowContext(ctx, `SELECT payload_json, updated_at FROM macro_cache WHERE series_id = ?`, seriesID).Scan(&raw, &updated)
+	err := s.metaReaderLocked().QueryRowContext(ctx, `SELECT payload_json, updated_at FROM macro_cache WHERE series_id = ?`, seriesID).Scan(&raw, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, false, nil
 	}
@@ -970,7 +1042,7 @@ func (s *Store) ListCustomFeeds(ctx context.Context) ([]CustomFeedSummary, error
 	if s.closed || s.metaDB == nil {
 		return nil, errors.New("marketdata store closed")
 	}
-	rows, err := s.metaDB.QueryContext(ctx, `
+	rows, err := s.metaReaderLocked().QueryContext(ctx, `
 SELECT venue, symbol, interval, bar_count, last_time, updated_at
 FROM custom_feeds
 ORDER BY updated_at DESC, symbol ASC, interval ASC
@@ -1050,9 +1122,8 @@ func (s *Store) Close() error {
 		delete(s.partitions, key)
 		if h != nil {
 			h.closing = true
-			if h.refs <= 0 && h.db != nil {
-				toClose = append(toClose, h.db)
-				h.db = nil
+			if h.refs <= 0 {
+				toClose = append(toClose, h.takeDBsLocked()...)
 			}
 		}
 	}
@@ -1060,12 +1131,13 @@ func (s *Store) Close() error {
 		delete(s.recPartitions, key)
 		if h != nil {
 			h.closing = true
-			if h.refs <= 0 && h.db != nil {
-				toClose = append(toClose, h.db)
-				h.db = nil
+			if h.refs <= 0 {
+				toClose = append(toClose, h.takeDBsLocked()...)
 			}
 		}
 	}
+	metaReadDB := s.metaReadDB
+	s.metaReadDB = nil
 	metaDB := s.metaDB
 	s.metaDB = nil
 	s.mu.Unlock()
@@ -1074,6 +1146,11 @@ func (s *Store) Close() error {
 	for _, db := range toClose {
 		if err := db.Close(); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	if metaReadDB != nil {
+		if err := metaReadDB.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close meta.sqlite reader: %w", err))
 		}
 	}
 	if metaDB != nil {

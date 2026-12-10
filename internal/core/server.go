@@ -166,6 +166,14 @@ func (s *Server) startAgentTasks() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer recoverBackgroundPanic("hl-markets-warmup")
+			s.Store.warmHyperliquidMarketsCache(ctx)
+		}()
+	}
+	if !s.agentFixture {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			defer recoverBackgroundPanic("provider-model-refresh")
 			startupTimer := time.NewTimer(5 * time.Second)
 			defer startupTimer.Stop()

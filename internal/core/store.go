@@ -141,6 +141,23 @@ type Store struct {
 	hlUserStreams                 map[string]*hlUserStreamRunner
 	hlLevSyncMu                   sync.Mutex
 	hlLevSynced                   map[string]hlLevSyncState
+	hlPinnedVaultMu               sync.Mutex
+	hlPinnedVault                 map[string]string
+	venueCacheValid               bool
+	venueCacheMissing             bool
+	venueCacheModTime             int64
+	venueCacheSize                int64
+	venueCacheIno                 uint64
+	venueCacheList                []venueAccountRecord
+	venueCacheByID                map[string]int
+	quotasMu                      sync.Mutex
+	quotasLoaded                  bool
+	quotasCache                   []ServiceQuotaRule
+	quotasDirty                   bool
+	quotasClosed                  bool
+	quotasTimer                   *time.Timer
+	quotasFlushDelay              time.Duration
+	quotasRPMWindow               map[string][]int64
 }
 
 func (s *Store) trackMiningExecution() func() {
@@ -414,6 +431,7 @@ func (s *Store) Close() error {
 	if cSvc != nil {
 		cErr = cSvc.Close()
 	}
+	s.closeServiceQuotas()
 	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, s.db.Close())
 }
 

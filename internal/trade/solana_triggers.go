@@ -274,11 +274,13 @@ func (s *store) saveSolanaTrigger(ctx context.Context, tr SolanaTrigger) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO solana_triggers (id, wallet_id, kind, engine, status, payload_json, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -291,13 +293,13 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 func (s *store) getSolanaTrigger(ctx context.Context, id string) (SolanaTrigger, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return SolanaTrigger{}, errors.New("trade store closed")
 	}
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM solana_triggers WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw)
+	err := s.readerDB().QueryRowContext(ctx, `SELECT payload_json FROM solana_triggers WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SolanaTrigger{}, ErrTriggerNotFound
 	}
@@ -312,9 +314,9 @@ func (s *store) getSolanaTrigger(ctx context.Context, id string) (SolanaTrigger,
 }
 
 func (s *store) listSolanaTriggers(ctx context.Context, walletID, status string) ([]SolanaTrigger, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return nil, errors.New("trade store closed")
 	}
 	wid := strings.TrimSpace(walletID)
@@ -325,22 +327,22 @@ func (s *store) listSolanaTriggers(ctx context.Context, walletID, status string)
 	)
 	switch {
 	case wid != "" && st != "":
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM solana_triggers WHERE wallet_id = ? AND status = ? ORDER BY updated_at DESC, id ASC LIMIT 200`,
 			wid, st,
 		)
 	case wid != "":
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM solana_triggers WHERE wallet_id = ? ORDER BY updated_at DESC, id ASC LIMIT 200`,
 			wid,
 		)
 	case st != "":
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM solana_triggers WHERE status = ? ORDER BY updated_at DESC, id ASC LIMIT 200`,
 			st,
 		)
 	default:
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM solana_triggers ORDER BY updated_at DESC, id ASC LIMIT 200`,
 		)
 	}
@@ -363,11 +365,13 @@ func (s *store) listSolanaTriggers(ctx context.Context, walletID, status string)
 }
 
 func (s *store) deleteSolanaTrigger(ctx context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM solana_triggers WHERE id = ?`, strings.TrimSpace(id))
 	if err != nil {
 		return err

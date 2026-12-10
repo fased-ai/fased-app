@@ -85,11 +85,13 @@ func (s *store) saveBot(ctx context.Context, bot TradeBot) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO trade_bots (id, kind, status, payload_json, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -103,13 +105,13 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 func (s *store) getBot(ctx context.Context, id string) (TradeBot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return TradeBot{}, errors.New("trade store closed")
 	}
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM trade_bots WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw)
+	err := s.readerDB().QueryRowContext(ctx, `SELECT payload_json FROM trade_bots WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TradeBot{}, ErrBotNotFound
 	}
@@ -127,9 +129,9 @@ func (s *store) listBots(ctx context.Context, status string, limit int) ([]Trade
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.db == nil {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.readerDB() == nil {
 		return nil, errors.New("trade store closed")
 	}
 	var (
@@ -137,12 +139,12 @@ func (s *store) listBots(ctx context.Context, status string, limit int) ([]Trade
 		err  error
 	)
 	if strings.TrimSpace(status) != "" {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM trade_bots WHERE status = ? ORDER BY updated_at DESC, id ASC LIMIT ?`,
 			strings.TrimSpace(status), limit,
 		)
 	} else {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.readerDB().QueryContext(ctx,
 			`SELECT payload_json FROM trade_bots ORDER BY updated_at DESC, id ASC LIMIT ?`,
 			limit,
 		)
@@ -167,11 +169,13 @@ func (s *store) listBots(ctx context.Context, status string, limit int) ([]Trade
 }
 
 func (s *store) deleteBot(ctx context.Context, id string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return false, errors.New("trade store closed")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM trade_bots WHERE id = ?`, strings.TrimSpace(id))
 	if err != nil {
 		return false, err

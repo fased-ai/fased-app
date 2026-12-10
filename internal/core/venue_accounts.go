@@ -181,22 +181,95 @@ func (s *Store) venueAccountsPath() string {
 	return filepath.Join(s.dir, "venue-accounts.json")
 }
 
-func (s *Store) loadVenueAccountsLocked() ([]venueAccountRecord, error) {
-	raw, err := os.ReadFile(s.venueAccountsPath())
+func cloneVenueAccountRecord(in venueAccountRecord) venueAccountRecord {
+	out := in
+	if len(in.Policy.AllowedPairs) > 0 {
+		out.Policy.AllowedPairs = append([]string(nil), in.Policy.AllowedPairs...)
+	}
+	if len(in.SpotBalances) > 0 {
+		out.SpotBalances = append([]hyperliquid.SpotBalance(nil), in.SpotBalances...)
+	}
+	return out
+}
+
+func cloneVenueAccountRecords(in []venueAccountRecord) []venueAccountRecord {
+	if len(in) == 0 {
+		return []venueAccountRecord{}
+	}
+	out := make([]venueAccountRecord, len(in))
+	for i := range in {
+		out[i] = cloneVenueAccountRecord(in[i])
+	}
+	return out
+}
+
+func (s *Store) updateVenueAccountsCacheLocked(list []venueAccountRecord, fi os.FileInfo) {
+	cloned := cloneVenueAccountRecords(list)
+	byID := make(map[string]int, len(cloned))
+	for i := range cloned {
+		byID[cloned[i].ID] = i
+	}
+	modTime, size, ino := venueFileStatKey(fi)
+	s.venueCacheValid = true
+	s.venueCacheMissing = false
+	s.venueCacheModTime = modTime
+	s.venueCacheSize = size
+	s.venueCacheIno = ino
+	s.venueCacheList = cloned
+	s.venueCacheByID = byID
+}
+
+func (s *Store) ensureVenueAccountsCacheLocked() error {
+	path := s.venueAccountsPath()
+	fi, statErr := os.Stat(path)
+	if errors.Is(statErr, os.ErrNotExist) {
+		s.venueCacheValid = true
+		s.venueCacheMissing = true
+		s.venueCacheModTime = 0
+		s.venueCacheSize = 0
+		s.venueCacheIno = 0
+		s.venueCacheList = nil
+		s.venueCacheByID = nil
+		return nil
+	}
+	if statErr != nil {
+		s.venueCacheValid = false
+		return statErr
+	}
+	modTime, size, ino := venueFileStatKey(fi)
+	if s.venueCacheValid && !s.venueCacheMissing &&
+		s.venueCacheModTime == modTime && s.venueCacheSize == size && s.venueCacheIno == ino {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return []venueAccountRecord{}, nil
+		s.venueCacheValid = true
+		s.venueCacheMissing = true
+		s.venueCacheList = nil
+		s.venueCacheByID = nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		s.venueCacheValid = false
+		return err
 	}
 	var list []venueAccountRecord
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, fmt.Errorf("parse venue-accounts.json: %w", err)
+		s.venueCacheValid = false
+		return fmt.Errorf("parse venue-accounts.json: %w", err)
 	}
 	if list == nil {
 		list = []venueAccountRecord{}
 	}
-	return list, nil
+	s.updateVenueAccountsCacheLocked(list, fi)
+	return nil
+}
+
+func (s *Store) loadVenueAccountsLocked() ([]venueAccountRecord, error) {
+	if err := s.ensureVenueAccountsCacheLocked(); err != nil {
+		return nil, err
+	}
+	return cloneVenueAccountRecords(s.venueCacheList), nil
 }
 
 func (s *Store) saveVenueAccountsLocked(list []venueAccountRecord) error {
@@ -204,11 +277,20 @@ func (s *Store) saveVenueAccountsLocked(list []venueAccountRecord) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.venueAccountsPath() + ".tmp"
+	path := s.venueAccountsPath()
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.venueAccountsPath())
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if fi, statErr := os.Stat(path); statErr == nil {
+		s.updateVenueAccountsCacheLocked(list, fi)
+	} else {
+		s.venueCacheValid = false
+	}
+	return nil
 }
 
 func maskSecretKey(raw string) string {
@@ -620,6 +702,7 @@ func (s *Store) DeleteVenueAccount(ctx context.Context, id string) error {
 	if !found {
 		return errors.New("venue account not found")
 	}
+	s.invalidateHyperliquidPinnedVault(clean)
 	return s.saveVenueAccountsLocked(next)
 }
 
@@ -723,15 +806,13 @@ func (s *Store) loadVenueAccountRecord(id string) (venueAccountRecord, error) {
 	clean := strings.TrimPrefix(strings.TrimSpace(id), "venue:")
 	venueAccountsMu.Lock()
 	defer venueAccountsMu.Unlock()
-	list, err := s.loadVenueAccountsLocked()
-	if err != nil {
+	if err := s.ensureVenueAccountsCacheLocked(); err != nil {
 		return venueAccountRecord{}, err
 	}
-	for i := range list {
-		if list[i].ID == clean {
-			enrichVenueBrokerPublic(&list[i].VenueAccountPublic)
-			return list[i], nil
-		}
+	if idx, ok := s.venueCacheByID[clean]; ok && idx >= 0 && idx < len(s.venueCacheList) {
+		rec := cloneVenueAccountRecord(s.venueCacheList[idx])
+		enrichVenueBrokerPublic(&rec.VenueAccountPublic)
+		return rec, nil
 	}
 	return venueAccountRecord{}, errors.New("venue account not found")
 }

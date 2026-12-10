@@ -1091,6 +1091,10 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			return
 		}
 		if needStepUp {
+			if req.Intent.Nonce == 0 {
+				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid order signing", ErrPolicyDenied))
+				return
+			}
 			digest := HyperliquidOrderProofDigest(accountID, req.Intent, req.Policy)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return
@@ -1117,6 +1121,10 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			return
 		}
 		if needStepUp {
+			if req.Intent.Order.Nonce == 0 {
+				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid modify signing", ErrPolicyDenied))
+				return
+			}
 			digest := HyperliquidModifyProofDigest(accountID, req.Intent, req.Policy)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return
@@ -1183,6 +1191,10 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			return
 		}
 		if needStepUp {
+			if req.Intent.Nonce == 0 {
+				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid batch order signing", ErrPolicyDenied))
+				return
+			}
 			digest := HyperliquidBatchOrderProofDigest(accountID, req.Intent, req.Policy)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return
@@ -1215,6 +1227,10 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			return
 		}
 		if needStepUp {
+			if req.Intent.Nonce == 0 {
+				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid batch modify signing", ErrPolicyDenied))
+				return
+			}
 			digest := HyperliquidBatchModifyProofDigest(accountID, req.Intent, req.Policy)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return
@@ -1276,6 +1292,10 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			return
 		}
 		if needStepUp {
+			if req.Intent.Nonce == 0 {
+				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid twap signing", ErrPolicyDenied))
+				return
+			}
 			digest := HyperliquidTwapOrderProofDigest(accountID, req.Intent, req.Policy)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return

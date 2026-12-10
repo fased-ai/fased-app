@@ -78,7 +78,7 @@ func (s *Store) GetRecorderConfig(ctx context.Context) (RecorderConfig, error) {
 		s.mu.RUnlock()
 		return DefaultRecorderConfig(), errors.New("marketdata store closed")
 	}
-	db := s.metaDB
+	db := s.metaReaderLocked()
 	s.mu.RUnlock()
 
 	var raw string
@@ -245,12 +245,18 @@ CREATE INDEX IF NOT EXISTS idx_rec_liq_base_ts ON rec_liquidations (base, ts_ms 
 		_ = db.Close()
 		return nil, err
 	}
+	readDB, rErr := openSQLiteReadDB(path)
+	if rErr != nil {
+		_ = db.Close()
+		return nil, rErr
+	}
 
-	var closeDup *sql.DB
+	var closeDup []*sql.DB
 	var toClose []*sql.DB
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		_ = readDB.Close()
 		_ = db.Close()
 		return nil, errors.New("marketdata store closed")
 	}
@@ -261,9 +267,11 @@ CREATE INDEX IF NOT EXISTS idx_rec_liq_base_ts ON rec_liquidations (base, ts_ms 
 		existing.refs++
 		s.lruSeq++
 		existing.lastUsed = s.lruSeq
-		closeDup = db
+		closeDup = []*sql.DB{readDB, db}
 		s.mu.Unlock()
-		_ = closeDup.Close()
+		for _, cdb := range closeDup {
+			_ = cdb.Close()
+		}
 		return existing, nil
 	}
 	s.lruSeq++
@@ -271,6 +279,7 @@ CREATE INDEX IF NOT EXISTS idx_rec_liq_base_ts ON rec_liquidations (base, ts_ms 
 		key:        dayKey,
 		isRecorder: true,
 		db:         db,
+		readDB:     readDB,
 		refs:       1,
 		lastUsed:   s.lruSeq,
 	}
@@ -527,7 +536,7 @@ func (s *Store) QueryRecordedBookSnapshots(ctx context.Context, venue, symbol st
 		}
 		q += ` ORDER BY ts_sec DESC LIMIT ?`
 		args = append(args, limit-len(out))
-		rows, err := h.db.QueryContext(ctx, q, args...)
+		rows, err := h.reader().QueryContext(ctx, q, args...)
 		if err != nil {
 			return
 		}
@@ -610,7 +619,7 @@ func (s *Store) QueryRecordedTrades(ctx context.Context, venue, symbol, base str
 		}
 		q += ` ORDER BY ts_ms DESC LIMIT ?`
 		args = append(args, limit-len(out))
-		rows, err := h.db.QueryContext(ctx, q, args...)
+		rows, err := h.reader().QueryContext(ctx, q, args...)
 		if err != nil {
 			return
 		}
@@ -673,7 +682,7 @@ func (s *Store) QueryRecordedDerivatives(ctx context.Context, venue, base string
 		}
 		q += ` ORDER BY ts_sec DESC LIMIT ?`
 		args = append(args, limit-len(out))
-		rows, err := h.db.QueryContext(ctx, q, args...)
+		rows, err := h.reader().QueryContext(ctx, q, args...)
 		if err != nil {
 			return
 		}
@@ -741,7 +750,7 @@ func (s *Store) QueryRecordedLiquidations(ctx context.Context, venue, base strin
 		}
 		q += ` ORDER BY ts_ms DESC LIMIT ?`
 		args = append(args, limit-len(out))
-		rows, err := h.db.QueryContext(ctx, q, args...)
+		rows, err := h.reader().QueryContext(ctx, q, args...)
 		if err != nil {
 			return
 		}
@@ -785,10 +794,11 @@ func (s *Store) RecorderStorageStats(ctx context.Context) (partitions int, diskB
 			continue
 		}
 		var n1, n2, n3, n4 int64
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_trades`).Scan(&n1)
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_book_snapshots`).Scan(&n2)
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_derivatives`).Scan(&n3)
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_liquidations`).Scan(&n4)
+		rdb := h.reader()
+		_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_trades`).Scan(&n1)
+		_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_book_snapshots`).Scan(&n2)
+		_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_derivatives`).Scan(&n3)
+		_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM rec_liquidations`).Scan(&n4)
 		s.releasePartitionDB(h)
 		trades += n1
 		snapshots += n2
@@ -810,21 +820,20 @@ func (s *Store) PruneRecorderPartitions(retentionDays int, maxDiskBytes int64) (
 	cutoff := s.now().UTC().AddDate(0, 0, -max(1, retentionDays)).Truncate(24 * time.Hour)
 
 	removeDay := func(dayKey string) bool {
-		var closeDB *sql.DB
+		var closeDBs []*sql.DB
 		s.mu.Lock()
 		if h, ok := s.recPartitions[dayKey]; ok {
 			delete(s.recPartitions, dayKey)
 			if h != nil {
 				h.closing = true
-				if h.refs <= 0 && h.db != nil {
-					closeDB = h.db
-					h.db = nil
+				if h.refs <= 0 {
+					closeDBs = h.takeDBsLocked()
 				}
 			}
 		}
 		s.mu.Unlock()
-		if closeDB != nil {
-			_ = closeDB.Close()
+		for _, cdb := range closeDBs {
+			_ = cdb.Close()
 		}
 		basePath := filepath.Join(s.dir, recorderFileName(dayKey))
 		removed := false
