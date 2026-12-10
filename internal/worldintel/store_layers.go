@@ -125,6 +125,12 @@ CREATE TABLE IF NOT EXISTS x_tombstones (
 	expires_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_x_tombstones_exp ON x_tombstones(expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS news_engine_settings (
+	key TEXT PRIMARY KEY,
+	value_json TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
 `
 	_, err := db.Exec(ddl)
 	return err
@@ -364,6 +370,90 @@ FROM news_analyses WHERE story_id = ?
 	}
 	_ = json.Unmarshal([]byte(impJSON), &a.AssetImpacts)
 	return a, true, nil
+}
+
+func (s *store) listAnalysesForStories(ctx context.Context, storyIDs []string) (map[string]NewsAnalysis, error) {
+	if len(storyIDs) == 0 {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return nil, errors.New("worldintel store closed")
+	}
+	placeholders := make([]string, 0, len(storyIDs))
+	args := make([]any, 0, len(storyIDs))
+	for _, id := range storyIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			placeholders = append(placeholders, "?")
+			args = append(args, trimmed)
+		}
+	}
+	if len(args) == 0 {
+		return nil, nil
+	}
+	rows, err := s.reader().QueryContext(ctx, `
+SELECT story_id, materiality, surprise, horizon, thesis, invalidation, action, asset_impacts_json,
+       provider, model, tokens_in, tokens_out, cost_micro_usd, analyzed_at_ms
+FROM news_analyses WHERE story_id IN (`+strings.Join(placeholders, ",")+`)
+`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]NewsAnalysis, len(args))
+	for rows.Next() {
+		var a NewsAnalysis
+		var impJSON string
+		if err := rows.Scan(
+			&a.StoryID, &a.Materiality, &a.Surprise, &a.Horizon, &a.Thesis, &a.Invalidation, &a.Action,
+			&impJSON, &a.Provider, &a.Model, &a.TokensIn, &a.TokensOut, &a.CostMicroUSD, &a.AnalyzedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(impJSON), &a.AssetImpacts)
+		out[a.StoryID] = a
+	}
+	return out, rows.Err()
+}
+
+func (s *store) loadSetting(ctx context.Context, key string, dst any) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return false, errors.New("worldintel store closed")
+	}
+	var raw string
+	err := s.reader().QueryRowContext(ctx, `SELECT value_json FROM news_engine_settings WHERE key = ?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal([]byte(raw), dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *store) saveSetting(ctx context.Context, key string, val any, nowSec int64) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	raw, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO news_engine_settings (key, value_json, updated_at)
+VALUES (?, ?, ?)
+ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+`, key, string(raw), nowSec)
+	return err
 }
 
 type sourceStatDelta struct {
@@ -708,6 +798,20 @@ func cloneCanonicalStory(st CanonicalStory) CanonicalStory {
 		st.EventIDs = append([]string(nil), st.EventIDs...)
 	}
 	return st
+}
+
+func (r *storyRing) get(storyID string, nowMs int64) (CanonicalStory, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ent, ok := r.entries[storyID]
+	if !ok {
+		return CanonicalStory{}, false
+	}
+	st := cloneCanonicalStory(ent.story)
+	sinceLastHours := math.Max(0, float64(nowMs-st.LastSeenMs)/3_600_000.0)
+	ageHours := math.Max(0, float64(nowMs-st.FirstSeenMs)/3_600_000.0)
+	st.Phase = ComputeStoryPhase(st.MentionCount, ageHours, sinceLastHours)
+	return st, true
 }
 
 func (r *storyRing) evictOldestLocked() {

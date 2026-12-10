@@ -1,24 +1,42 @@
 import { Search, X } from "../../icons";
 import { NEWS_CATEGORIES, NEWS_REGIONS } from "../../news";
 
-export type TimeWindowHours = 24 | 72 | 168;
+export type TimeWindowHours = 1 | 6 | 24 | 72 | 168;
 export type SortMode = "latest" | "priority";
+export type DeskPreset =
+  "all" | "portfolio" | "macro" | "crypto" | "equities" | "geo" | "exploits";
+
+export const DESK_PRESETS: readonly { id: DeskPreset; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "portfolio", label: "My Portfolio" },
+  { id: "macro", label: "Macro" },
+  { id: "crypto", label: "Crypto" },
+  { id: "equities", label: "Equities" },
+  { id: "geo", label: "Geo" },
+  { id: "exploits", label: "Exploits" },
+];
 
 export interface NewsFilterRailProps {
   t: (key: string) => string;
   query: string;
   hours: TimeWindowHours;
   sortMode: SortMode;
-  category: string;
+  deskPreset: DeskPreset;
+  categories: string[];
   region: string;
+  catalyst: string;
+  excludeNoise: boolean;
   rawEventsCount: number;
   regionCounts?: Record<string, number>;
   onChangeQuery: (value: string) => void;
   onClearQuery: () => void;
   onChangeHours: (value: TimeWindowHours) => void;
   onChangeSortMode: (value: SortMode) => void;
-  onChangeCategory: (value: string) => void;
+  onSelectDeskPreset: (preset: DeskPreset) => void;
+  onToggleCategory: (categoryId: string) => void;
   onChangeRegion: (value: string) => void;
+  onChangeCatalyst: (value: string) => void;
+  onToggleExcludeNoise: (value: boolean) => void;
 }
 
 export function NewsFilterRail({
@@ -26,16 +44,22 @@ export function NewsFilterRail({
   query,
   hours,
   sortMode,
-  category,
+  deskPreset,
+  categories,
   region,
+  catalyst,
+  excludeNoise,
   rawEventsCount,
   regionCounts,
   onChangeQuery,
   onClearQuery,
   onChangeHours,
   onChangeSortMode,
-  onChangeCategory,
+  onSelectDeskPreset,
+  onToggleCategory,
   onChangeRegion,
+  onChangeCatalyst,
+  onToggleExcludeNoise,
 }: NewsFilterRailProps) {
   return (
     <aside className="f-panel nws-left" aria-label={t("News filters")}>
@@ -63,10 +87,34 @@ export function NewsFilterRail({
 
       <div className="nws-rail-scroll">
         <div className="nws-control-block">
+          <span className="nws-rail-label">{t("Desk")}</span>
+          <div
+            className="f-chip-group"
+            role="group"
+            aria-label={t("Desk presets")}
+          >
+            {DESK_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`news-preset-${p.id}`}
+                className={`nws-chip ${deskPreset === p.id ? "is-selected" : ""}`}
+                aria-pressed={deskPreset === p.id}
+                onClick={() => onSelectDeskPreset(p.id)}
+              >
+                {t(p.label)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="nws-control-block">
           <span className="nws-rail-label">{t("Window")}</span>
           <div className="f-seg" role="group" aria-label={t("Time window")}>
             {(
               [
+                [1, "1h"],
+                [6, "6h"],
                 [24, "24h"],
                 [72, "72h"],
                 [168, "7d"],
@@ -107,18 +155,59 @@ export function NewsFilterRail({
         <div className="nws-rail-section">
           <span className="nws-rail-label">{t("Category")}</span>
           <div className="f-chip-group" role="group" aria-label={t("Category")}>
-            {NEWS_CATEGORIES.map((c) => (
+            {NEWS_CATEGORIES.map((c) => {
+              const selected =
+                c.id === ""
+                  ? categories.length === 0
+                  : categories.includes(c.id);
+              return (
+                <button
+                  key={c.id || "all"}
+                  type="button"
+                  className={`nws-chip ${selected ? "is-selected" : ""}`}
+                  aria-pressed={selected}
+                  onClick={() => onToggleCategory(c.id)}
+                >
+                  {t(c.label)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="nws-rail-section">
+          <span className="nws-rail-label">{t("Catalyst")}</span>
+          <div className="f-chip-group" role="group" aria-label={t("Catalyst")}>
+            {(
+              [
+                ["", "All"],
+                ["exploit", "Exploit"],
+                ["central_bank", "Central Bank"],
+                ["sec_8k", "SEC 8-K"],
+                ["earnings", "Earnings"],
+                ["listing", "Listing"],
+                ["halt", "Halt"],
+              ] as const
+            ).map(([id, lbl]) => (
               <button
-                key={c.id || "all"}
+                key={id || "all-cat"}
                 type="button"
-                className={`nws-chip ${category === c.id ? "is-selected" : ""}`}
-                aria-pressed={category === c.id}
-                onClick={() => onChangeCategory(c.id)}
+                className={`nws-chip ${catalyst === id ? "is-selected" : ""}`}
+                aria-pressed={catalyst === id}
+                onClick={() => onChangeCatalyst(id)}
               >
-                {t(c.label)}
+                {t(lbl)}
               </button>
             ))}
           </div>
+          <label className="nws-noise-toggle">
+            <input
+              type="checkbox"
+              checked={excludeNoise}
+              onChange={(e) => onToggleExcludeNoise(e.target.checked)}
+            />
+            <span>{t("Hide opinion & archive")}</span>
+          </label>
         </div>
 
         <div className="nws-rail-section">

@@ -140,4 +140,94 @@ func TestWorldIntelHTTPAndAgentMCPIntegration(t *testing.T) {
 	if !strings.Contains(text, "Federal Reserve") || !strings.Contains(text, `"untrusted":true`) {
 		t.Fatalf("unexpected fased://intel/events content: %s", text)
 	}
+
+	// PR 6A.2 endpoints: stories, pulse, packs + toggle, scorecards, triage-config, story triage, x-list + audit.
+	storiesResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/intel/stories?hours=72&minImportance=0&limit=20", "", token, "", "", "application/json")
+	if storiesResp.StatusCode != http.StatusOK {
+		storiesResp.Body.Close()
+		t.Fatalf("GET /api/v1/intel/stories expected 200, got %d", storiesResp.StatusCode)
+	}
+	var storiesBody struct {
+		Stories []struct {
+			StoryID string `json:"storyId"`
+		} `json:"stories"`
+	}
+	_ = json.NewDecoder(storiesResp.Body).Decode(&storiesBody)
+	storiesResp.Body.Close()
+	if len(storiesBody.Stories) == 0 {
+		t.Fatal("expected seeded stories from /api/v1/intel/stories")
+	}
+
+	triageResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/intel/stories/"+storiesBody.Stories[0].StoryID+"/triage", ts.URL, token, csrf, `{"force":false}`, "application/json")
+	if triageResp.StatusCode != http.StatusOK {
+		triageResp.Body.Close()
+		t.Fatalf("POST story triage expected 200, got %d", triageResp.StatusCode)
+	}
+	triageResp.Body.Close()
+
+	pulseResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/intel/pulse?hours=24", "", token, "", "", "application/json")
+	if pulseResp.StatusCode != http.StatusOK {
+		pulseResp.Body.Close()
+		t.Fatalf("GET /api/v1/intel/pulse expected 200, got %d", pulseResp.StatusCode)
+	}
+	var pulseBody map[string]any
+	_ = json.NewDecoder(pulseResp.Body).Decode(&pulseBody)
+	pulseResp.Body.Close()
+	if pulseBody["sentiment4D"] == nil || pulseBody["marketTape"] == nil {
+		t.Fatalf("unexpected /api/v1/intel/pulse payload: %+v", pulseBody)
+	}
+
+	packsResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/intel/packs", "", token, "", "", "application/json")
+	if packsResp.StatusCode != http.StatusOK {
+		packsResp.Body.Close()
+		t.Fatalf("GET /api/v1/intel/packs expected 200, got %d", packsResp.StatusCode)
+	}
+	packsResp.Body.Close()
+
+	packToggle := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/intel/packs/core-macro/toggle", ts.URL, token, csrf, `{"enabled":true}`, "application/json")
+	if packToggle.StatusCode != http.StatusOK {
+		packToggle.Body.Close()
+		t.Fatalf("POST /api/v1/intel/packs/core-macro/toggle expected 200, got %d", packToggle.StatusCode)
+	}
+	packToggle.Body.Close()
+
+	scorecardsResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/intel/scorecards", "", token, "", "", "application/json")
+	if scorecardsResp.StatusCode != http.StatusOK {
+		scorecardsResp.Body.Close()
+		t.Fatalf("GET /api/v1/intel/scorecards expected 200, got %d", scorecardsResp.StatusCode)
+	}
+	scorecardsResp.Body.Close()
+
+	badTriageCfg := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/intel/triage-config", ts.URL, token, csrf, `{"enabled":true,"localEnabled":true,"localEndpoint":"https://evil.example/v1"}`, "application/json")
+	badTriageCfg.Body.Close()
+	if badTriageCfg.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting non-loopback localEndpoint, got %d", badTriageCfg.StatusCode)
+	}
+
+	goodTriageCfg := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/intel/triage-config", ts.URL, token, csrf, `{"enabled":true,"localEnabled":true,"localEndpoint":"http://127.0.0.1:11434/v1","localModel":"qwen2.5:14b","escalateThreshold":80}`, "application/json")
+	if goodTriageCfg.StatusCode != http.StatusOK {
+		goodTriageCfg.Body.Close()
+		t.Fatalf("PUT valid triage-config expected 200, got %d", goodTriageCfg.StatusCode)
+	}
+	goodTriageCfg.Body.Close()
+
+	putX := doV2JSONRequest(t, http.MethodPut, ts.URL+"/api/v1/intel/x-list", ts.URL, token, csrf, `{"listId":"190012345","bearerToken":"x-secret-bearer-do-not-echo","dailyPostLimit":500}`, "application/json")
+	if putX.StatusCode != http.StatusOK {
+		putX.Body.Close()
+		t.Fatalf("PUT /api/v1/intel/x-list expected 200, got %d", putX.StatusCode)
+	}
+	var xBody map[string]any
+	_ = json.NewDecoder(putX.Body).Decode(&xBody)
+	putX.Body.Close()
+	rawX, _ := json.Marshal(xBody)
+	if strings.Contains(string(rawX), "x-secret-bearer-do-not-echo") || xBody["hasBearerToken"] != true {
+		t.Fatalf("x-list response leaked secret or missing hasBearerToken: %s", string(rawX))
+	}
+
+	auditX := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/intel/x-list/audit", ts.URL, token, csrf, `{}`, "application/json")
+	if auditX.StatusCode != http.StatusOK {
+		auditX.Body.Close()
+		t.Fatalf("POST /api/v1/intel/x-list/audit expected 200, got %d", auditX.StatusCode)
+	}
+	auditX.Body.Close()
 }

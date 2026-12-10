@@ -1,13 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  auditXListMembership,
   baseTickerFromSymbol,
   buildChartEventPins,
   buildIntelChatPrompt,
   deleteIntelSource,
   fetchIntelEvents,
   fetchIntelMap,
+  fetchIntelPacks,
+  fetchIntelPulse,
   fetchIntelSources,
+  fetchIntelStories,
   fetchPredictions,
+  fetchSourceScorecards,
+  fetchTriageConfig,
+  fetchXListStatus,
+  formatCatalystLabel,
   formatCompactUSD,
   formatProbPct,
   formatRelativeTime,
@@ -17,7 +25,11 @@ import {
   NEWS_REGIONS,
   newsPriorityLabel,
   saveIntelSource,
+  saveTriageConfig,
+  saveXListConfig,
   syncIntelSources,
+  toggleIntelPack,
+  triageIntelStory,
   venueDisplayName,
   type IntelEvent,
 } from "./news";
@@ -179,6 +191,60 @@ describe("news helpers and API wrappers", () => {
       ["intel/sources", "PUT"],
       ["intel/sources/custom-1", "DELETE"],
       ["intel/sync", "POST"],
+    ]);
+  });
+
+  it("formats catalyst labels and calls PR 6A.2 stories, pulse, triage, packs, scorecards, and x-list APIs", async () => {
+    expect(formatCatalystLabel("sec_8k")).toBe("SEC 8-K");
+    expect(formatCatalystLabel("central_bank")).toBe("Central Bank");
+    expect(NEWS_CATEGORIES.map((c) => c.id)).toContain("equities");
+
+    const request = vi.fn(
+      async (_path: string, _method?: string, _body?: unknown) => ({}) as never,
+    );
+    const core = { request };
+    await fetchIntelStories(core, {
+      category: "macro",
+      catalyst: "central_bank",
+      hours: 24,
+      excludeNoise: true,
+    });
+    await fetchIntelPulse(core, { hours: 24, category: "crypto" });
+    await triageIntelStory(core, "st_abc", true);
+    await fetchIntelPacks(core);
+    await toggleIntelPack(core, "core-macro", true);
+    await fetchSourceScorecards(core);
+    await fetchTriageConfig(core);
+    await saveTriageConfig(core, {
+      enabled: true,
+      localEnabled: true,
+      localEndpoint: "http://127.0.0.1:11434/v1",
+      localModel: "qwen2.5:14b",
+      escalateToCloud: false,
+      escalateThreshold: 80,
+      stage1MinImportance: 55,
+      stage1MinCredibility: 45,
+    });
+    await fetchXListStatus(core);
+    await saveXListConfig(core, { listId: "1900", dailyPostLimit: 500 });
+    await auditXListMembership(core);
+
+    const calls = request.mock.calls.map((c) => [c[0], c[1] ?? "GET"]);
+    expect(calls).toEqual([
+      [
+        "intel/stories?category=macro&catalyst=central_bank&excludeNoise=1&hours=24&limit=100",
+        "GET",
+      ],
+      ["intel/pulse?hours=24&category=crypto", "GET"],
+      ["intel/stories/st_abc/triage", "POST"],
+      ["intel/packs", "GET"],
+      ["intel/packs/core-macro/toggle", "POST"],
+      ["intel/scorecards", "GET"],
+      ["intel/triage-config", "GET"],
+      ["intel/triage-config", "PUT"],
+      ["intel/x-list", "GET"],
+      ["intel/x-list", "PUT"],
+      ["intel/x-list/audit", "POST"],
     ]);
   });
 });

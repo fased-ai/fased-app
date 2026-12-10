@@ -4,12 +4,28 @@ import type { Candle } from "./market-data";
 export type IntelCategory =
   | "macro"
   | "crypto"
+  | "equities"
   | "geopolitics"
   | "conflict"
   | "energy"
   | "seismic"
   | "policy"
   | "prediction";
+
+export type IntelLane = "fast" | "broad";
+
+export type IntelCatalyst =
+  | "exploit"
+  | "halt"
+  | "listing"
+  | "sec_8k"
+  | "central_bank"
+  | "macro_print"
+  | "earnings"
+  | "policy"
+  | "geopolitics"
+  | "rumor"
+  | "general";
 
 export type IntelRegion =
   "global" | "na" | "eu" | "apac" | "mena" | "latam" | "africa";
@@ -26,6 +42,17 @@ export type IntelSource = {
     | "worldbank"
     | "conflict"
     | "sec_form4"
+    | "sec_8k"
+    | "nasdaq_halts"
+    | "treeofalpha_ws"
+    | "alpaca_news_ws"
+    | "bluesky_jetstream"
+    | "polymarket_ws"
+    | "kalshi_ws"
+    | "x_list"
+    | "finnhub"
+    | "cryptopanic"
+    | "fased_cloud_news"
     | "worldmonitor_sidecar";
   endpoint: string;
   category: IntelCategory | string;
@@ -33,6 +60,11 @@ export type IntelSource = {
   enabled: boolean;
   allowLocalhost: boolean;
   builtIn: boolean;
+  lane?: IntelLane | string;
+  packId?: string;
+  tier?: number;
+  sourceType?: string;
+  propagandaRisk?: string;
   lastSyncAt?: number;
   lastError?: string;
   freshnessStatus?: "fresh" | "aging" | "stale" | "error" | "disabled";
@@ -65,12 +97,245 @@ export type IntelEvent = {
   tickers?: string[];
   publishedAt: number;
   ingestedAt: number;
+  receivedAtMs?: number;
+  lane?: IntelLane | string;
+  storyId?: string;
+  catalyst?: IntelCatalyst | string;
+  importance?: number;
+  credibility?: number;
+  phase?: string;
+  uniquePublishers?: number;
+  velocity?: number;
+  isOpinion?: boolean;
+  isHistorical?: boolean;
   urgency: number;
   sentiment: "bullish" | "bearish" | "neutral" | string;
   confidence: number;
   scoreProvider: string;
   verified: boolean;
   untrusted: boolean;
+};
+
+export type AssetImpact = {
+  symbol: string;
+  direction: number;
+  conviction: number;
+  pricedInProb?: number;
+};
+
+export type NewsAnalysis = {
+  storyId: string;
+  materiality: number;
+  surprise: number;
+  horizon: string;
+  thesis: string;
+  invalidation?: string;
+  action: "trade" | "hedge" | "watch" | "ignore" | string;
+  assetImpacts?: AssetImpact[];
+  provider: string;
+  model: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  costMicroUsd?: number;
+  analyzedAtMs: number;
+};
+
+export type CanonicalStory = {
+  storyId: string;
+  title: string;
+  summary?: string;
+  primaryUrl?: string;
+  category: string;
+  catalyst: string;
+  region: string;
+  countryCode?: string;
+  lat: number;
+  lon: number;
+  tickers?: string[];
+  importance: number;
+  credibility: number;
+  phase: string;
+  velocity: number;
+  velocityTrend: string;
+  uniquePublishers: number;
+  mentionCount: number;
+  publishers: string[];
+  eventIds: string[];
+  firstSeenMs: number;
+  lastSeenMs: number;
+  publishedAt: number;
+  receivedAtMs: number;
+  lane: string;
+  sentiment: string;
+  isOpinion?: boolean;
+  isHistorical?: boolean;
+  untrusted: boolean;
+};
+
+export type FourDSentiment = {
+  toneScore: number;
+  marketScore: number;
+  hasMarketData: boolean;
+  crowdOddsScore: number;
+  hasOddsData: boolean;
+  velocityZScore: number;
+  alignment: "aligned" | "diverging" | "unverified" | string;
+  verifiedWireBullPct: number;
+  verifiedWireCount: number;
+  socialBullPct: number;
+  socialCount: number;
+  bullishStories: number;
+  neutralStories: number;
+  bearishStories: number;
+};
+
+export type TapeTickerPulse = {
+  symbol: string;
+  storyCount: number;
+  fastCount: number;
+  avgImportance: number;
+  tone: string;
+  toneScore: number;
+  lastPrice?: number;
+  change24hPct?: number;
+  hasMarketData?: boolean;
+  alignment: string;
+};
+
+export type CatalystHeatCell = {
+  catalyst: string;
+  count: number;
+  fastCount: number;
+  avgImportance: number;
+  maxCredibility: number;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+};
+
+export type StoryVelocityPoint = {
+  storyId: string;
+  title: string;
+  category: string;
+  catalyst: string;
+  lane: string;
+  phase: string;
+  importance: number;
+  credibility: number;
+  velocity: number;
+  velocityTrend: string;
+  uniquePublishers: number;
+  sentiment: string;
+  tickers?: string[];
+  lastSeenMs: number;
+};
+
+export type PredictionDeltaItem = {
+  id: string;
+  venue: string;
+  question: string;
+  yesProb: number;
+  change24h: number;
+  volume24h: number;
+  url?: string;
+  tickers?: string[];
+};
+
+export type CategoryBreadthItem = {
+  category: string;
+  storyCount: number;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+  verifiedCount: number;
+  socialCount: number;
+};
+
+export type PulseSnapshot = {
+  windowHours: number;
+  category?: string;
+  storyCount: number;
+  fastLaneCount: number;
+  updatedAt: number;
+  sentiment4D: FourDSentiment;
+  marketTape: TapeTickerPulse[];
+  catalystHeatmap: CatalystHeatCell[];
+  velocityMatrix: StoryVelocityPoint[];
+  predictionDeltas: PredictionDeltaItem[];
+  arbitrage?: PredictionArbitrage[];
+  narrativeBreadth: CategoryBreadthItem[];
+};
+
+export type SourcePackStatus = {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  sourceIds: string[];
+  enabledCount: number;
+  totalCount: number;
+  allEnabled: boolean;
+};
+
+export type SourceScorecard = {
+  sourceId: string;
+  sourceName: string;
+  lane: string;
+  tier: number;
+  itemsIngested: number;
+  firstToBreakCount: number;
+  medianLagSec: number;
+  corroborationRate: number;
+  falseAlarmRate: number;
+  avgPost15mMoveBps: number;
+  updatedAt: number;
+};
+
+export type Stage2TriageConfig = {
+  enabled: boolean;
+  localEnabled: boolean;
+  localEndpoint?: string;
+  localModel?: string;
+  escalateToCloud: boolean;
+  escalateThreshold: number;
+  stage1MinImportance: number;
+  stage1MinCredibility: number;
+};
+
+export type XBudgetSnapshot = {
+  dayKey: string;
+  monthKey: string;
+  dailyReserved: number;
+  dailySettled: number;
+  dailyLimit: number;
+  monthlyReserved: number;
+  monthlySettled: number;
+  monthlyLimit: number;
+  monthlyCostMicroUsd: number;
+};
+
+export type XListStatus = {
+  listId: string;
+  pollIntervalSec: number;
+  maxResults: number;
+  dailyPostLimit: number;
+  monthlyPostLimit: number;
+  hasBearerToken: boolean;
+  bearerMasked?: string;
+  budget: XBudgetSnapshot;
+};
+
+export type XMembershipAuditResult = {
+  listId: string;
+  listName: string;
+  private: boolean;
+  memberCount: number;
+  missingIds?: string[];
+  extraIds?: string[];
+  protectedIds?: string[];
+  handleDrift?: string[];
+  issues?: string[];
+  auditedAt: number;
 };
 
 export type CorrelatedCluster = {
@@ -151,6 +416,10 @@ export type ChartEventPin = {
   summary?: string;
   sourceName?: string;
   category?: string;
+  catalyst?: string;
+  lane?: string;
+  importance?: number;
+  credibility?: number;
   urgency: number;
   sentiment: string;
   confidence?: number;
@@ -219,12 +488,33 @@ export const NEWS_CATEGORIES: { id: string; label: string }[] = [
   { id: "", label: "All" },
   { id: "macro", label: "Macro" },
   { id: "crypto", label: "Crypto" },
+  { id: "equities", label: "Equities" },
   { id: "policy", label: "Policy" },
   { id: "geopolitics", label: "Geopolitics" },
   { id: "energy", label: "Energy" },
   { id: "conflict", label: "Conflict" },
   { id: "seismic", label: "Seismic" },
 ];
+
+export const NEWS_CATALYST_LABELS: Record<string, string> = {
+  exploit: "Exploit",
+  halt: "Halt",
+  listing: "Listing",
+  sec_8k: "SEC 8-K",
+  central_bank: "Central Bank",
+  macro_print: "Macro Print",
+  earnings: "Earnings",
+  policy: "Policy",
+  geopolitics: "Geopolitics",
+  rumor: "Rumor",
+  general: "General",
+};
+
+export function formatCatalystLabel(catalyst?: string): string {
+  const clean = (catalyst || "").trim().toLowerCase();
+  if (!clean) return "";
+  return NEWS_CATALYST_LABELS[clean] ?? clean.replace(/_/g, " ");
+}
 
 export const NEWS_REGIONS: { id: string; label: string }[] = [
   { id: "", label: "All" },
@@ -299,6 +589,10 @@ export function buildChartEventPins(
         summary: ev.summary,
         sourceName: ev.sourceName,
         category: ev.category,
+        catalyst: ev.catalyst,
+        lane: ev.lane,
+        importance: ev.importance,
+        credibility: ev.credibility,
         urgency: ev.urgency,
         sentiment: ev.sentiment,
         confidence: ev.confidence,
@@ -469,4 +763,122 @@ export function syncIntelSources(core: CoreRequestOnly, sourceId?: string) {
     "POST",
     sourceId ? { sourceId } : undefined,
   );
+}
+
+export function fetchIntelStories(
+  core: CoreRequestOnly,
+  params: {
+    category?: string;
+    catalyst?: string;
+    region?: string;
+    ticker?: string;
+    lane?: string;
+    q?: string;
+    minImportance?: number;
+    minCredibility?: number;
+    excludeNoise?: boolean;
+    hours?: number;
+    limit?: number;
+  } = {},
+) {
+  const q = new URLSearchParams();
+  if (params.category) q.set("category", params.category);
+  if (params.catalyst) q.set("catalyst", params.catalyst);
+  if (params.region) q.set("region", params.region);
+  if (params.ticker) q.set("ticker", params.ticker);
+  if (params.lane) q.set("lane", params.lane);
+  if (params.q) q.set("q", params.q);
+  if (params.minImportance && params.minImportance > 0)
+    q.set("minImportance", String(params.minImportance));
+  if (params.minCredibility && params.minCredibility > 0)
+    q.set("minCredibility", String(params.minCredibility));
+  if (params.excludeNoise) q.set("excludeNoise", "1");
+  q.set("hours", String(params.hours ?? 72));
+  q.set("limit", String(params.limit ?? 100));
+  return core.request<{
+    stories: CanonicalStory[];
+    analyses?: Record<string, NewsAnalysis>;
+    count: number;
+  }>(`intel/stories?${q.toString()}`);
+}
+
+export function fetchIntelPulse(
+  core: CoreRequestOnly,
+  params: { hours?: number; category?: string } = {},
+) {
+  const q = new URLSearchParams();
+  q.set("hours", String(params.hours ?? 24));
+  if (params.category) q.set("category", params.category);
+  return core.request<PulseSnapshot>(`intel/pulse?${q.toString()}`);
+}
+
+export function triageIntelStory(
+  core: CoreRequestOnly,
+  storyId: string,
+  force = false,
+) {
+  return core.request<NewsAnalysis>(
+    `intel/stories/${encodeURIComponent(storyId)}/triage`,
+    "POST",
+    { force },
+  );
+}
+
+export function fetchIntelPacks(core: CoreRequestOnly) {
+  return core.request<{ packs: SourcePackStatus[]; count: number }>(
+    "intel/packs",
+  );
+}
+
+export function toggleIntelPack(
+  core: CoreRequestOnly,
+  packId: string,
+  enabled: boolean,
+) {
+  return core.request<{
+    packId: string;
+    enabled: boolean;
+    updated: number;
+    packs: SourcePackStatus[];
+  }>(`intel/packs/${encodeURIComponent(packId)}/toggle`, "POST", { enabled });
+}
+
+export function fetchSourceScorecards(core: CoreRequestOnly) {
+  return core.request<{ scorecards: SourceScorecard[]; count: number }>(
+    "intel/scorecards",
+  );
+}
+
+export function fetchTriageConfig(core: CoreRequestOnly) {
+  return core.request<Stage2TriageConfig>("intel/triage-config");
+}
+
+export function saveTriageConfig(
+  core: CoreRequestOnly,
+  cfg: Stage2TriageConfig,
+) {
+  return core.request<Stage2TriageConfig>("intel/triage-config", "PUT", cfg);
+}
+
+export function fetchXListStatus(core: CoreRequestOnly) {
+  return core.request<XListStatus>("intel/x-list");
+}
+
+export function saveXListConfig(
+  core: CoreRequestOnly,
+  input: {
+    listId: string;
+    bearerToken?: string;
+    clearBearerToken?: boolean;
+    pollIntervalSec?: number;
+    maxResults?: number;
+    dailyPostLimit?: number;
+    monthlyPostLimit?: number;
+  },
+) {
+  return core.request<XListStatus>("intel/x-list", "PUT", input);
+}
+
+export function auditXListMembership(core: CoreRequestOnly) {
+  return core.request<XMembershipAuditResult>("intel/x-list/audit", "POST", {});
 }

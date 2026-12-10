@@ -4,9 +4,11 @@ import {
   ExternalLink,
   MessageSquare,
   ShieldCheck,
+  Sparkles,
   Zap,
 } from "../../icons";
 import {
+  formatCatalystLabel,
   formatCompactUSD,
   formatMarketEndDate,
   formatProbPct,
@@ -14,7 +16,9 @@ import {
   formatSignedDeltaPct,
   newsPriorityLabel,
   venueDisplayName,
+  type FourDSentiment,
   type IntelEvent,
+  type NewsAnalysis,
   type PredictionArbitrage,
   type PredictionList,
   type PredictionMarket,
@@ -34,7 +38,10 @@ export interface SentimentPulseSummary {
 export interface NewsReaderPaneProps {
   t: (key: string) => string;
   selectedEvent: IntelEvent | null;
+  selectedAnalysis?: NewsAnalysis | null;
+  analyzingStory?: boolean;
   sentimentPulse: SentimentPulseSummary;
+  sentiment4D?: FourDSentiment | null;
   predictions: PredictionList | null;
   visibleMarkets: PredictionMarket[];
   predVenue: PredictionVenueFilter;
@@ -43,6 +50,7 @@ export interface NewsReaderPaneProps {
   onSelectPredVenue: (venue: PredictionVenueFilter) => void;
   onOpenTickerChart: (symbol: string, sentiment?: string) => void;
   onAskAgent: (ev: IntelEvent) => void;
+  onAnalyzeEvent: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
   onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
 }
@@ -50,7 +58,10 @@ export interface NewsReaderPaneProps {
 export function NewsReaderPane({
   t,
   selectedEvent,
+  selectedAnalysis,
+  analyzingStory,
   sentimentPulse,
+  sentiment4D,
   predictions,
   visibleMarkets,
   predVenue,
@@ -59,6 +70,7 @@ export function NewsReaderPane({
   onSelectPredVenue,
   onOpenTickerChart,
   onAskAgent,
+  onAnalyzeEvent,
   onCreateAlertFromEvent,
   onCreateTaskFromArbitrage,
 }: NewsReaderPaneProps) {
@@ -73,6 +85,9 @@ export function NewsReaderPane({
                   <ShieldCheck size={13} aria-hidden="true" />
                 )}
                 <span>{selectedEvent.sourceName}</span>
+                {selectedEvent.lane === "fast" && (
+                  <span className="nws-fast-tag f-mono">{t("Fast")}</span>
+                )}
               </span>
               {selectedEvent.publishedAt > 0 && (
                 <span className="nws-age f-mono">
@@ -89,6 +104,29 @@ export function NewsReaderPane({
                   className={`f-pill ${newsPriorityLabel(selectedEvent.urgency) === "High" ? "is-danger" : ""}`}
                 >
                   {t(newsPriorityLabel(selectedEvent.urgency))}
+                </span>
+              )}
+              {selectedEvent.catalyst &&
+                selectedEvent.catalyst !== "general" && (
+                  <span className="f-pill f-mono">
+                    {formatCatalystLabel(selectedEvent.catalyst)}
+                  </span>
+                )}
+              {selectedEvent.importance !== undefined &&
+                selectedEvent.importance > 0 && (
+                  <span className="f-pill f-mono">
+                    {`Imp ${selectedEvent.importance}`}
+                  </span>
+                )}
+              {selectedEvent.credibility !== undefined &&
+                selectedEvent.credibility > 0 && (
+                  <span className="f-pill f-mono">
+                    {`Cred ${selectedEvent.credibility}`}
+                  </span>
+                )}
+              {(selectedEvent.uniquePublishers ?? 0) >= 2 && (
+                <span className="f-pill f-mono">
+                  {`${selectedEvent.uniquePublishers} ${t("wires")}`}
                 </span>
               )}
               <span className="f-pill f-mono">
@@ -109,18 +147,33 @@ export function NewsReaderPane({
                   {selectedEvent.region.toUpperCase()}
                 </span>
               )}
-              {selectedEvent.scoreProvider &&
-                !selectedEvent.scoreProvider
-                  .toLowerCase()
-                  .startsWith("deterministic") && (
-                  <span className="f-pill f-mono">
-                    {selectedEvent.scoreProvider}
-                  </span>
-                )}
             </div>
 
             {selectedEvent.summary && (
               <p className="nws-reader-summary">{selectedEvent.summary}</p>
+            )}
+
+            {selectedAnalysis && (
+              <div
+                className="nws-analysis-box"
+                data-testid="intel-story-analysis"
+              >
+                <div className="nws-analysis-head f-mono">
+                  <span>{`${t("Thesis")} · ${selectedAnalysis.action.toUpperCase()}`}</span>
+                  <span>
+                    {`Mat ${selectedAnalysis.materiality} · Surp ${selectedAnalysis.surprise} · ${selectedAnalysis.horizon}`}
+                  </span>
+                  <span className="nws-pill-count">
+                    {selectedAnalysis.provider}
+                  </span>
+                </div>
+                <p className="nws-analysis-body">{selectedAnalysis.thesis}</p>
+                {selectedAnalysis.invalidation && (
+                  <p className="nws-analysis-inv">
+                    {selectedAnalysis.invalidation}
+                  </p>
+                )}
+              </div>
             )}
 
             {(selectedEvent.tickers?.length ?? 0) > 0 && (
@@ -150,6 +203,18 @@ export function NewsReaderPane({
                 <MessageSquare size={13} aria-hidden="true" />
                 <span>{t("Ask in Chat")}</span>
               </button>
+              {selectedEvent.storyId && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  data-testid="news-analyze-story-btn"
+                  disabled={analyzingStory}
+                  onClick={() => onAnalyzeEvent(selectedEvent)}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{analyzingStory ? t("Analyzing…") : t("Analyze")}</span>
+                </button>
+              )}
               {selectedEvent.tickers?.[0] && (
                 <button
                   type="button"
@@ -195,7 +260,20 @@ export function NewsReaderPane({
       </article>
 
       <div className="f-panel nws-pulse" data-testid="news-sentiment-pulse">
-        <h2 className="nws-card-heading">{t("Sentiment Pulse")}</h2>
+        <div className="nws-markets-head">
+          <h2 className="nws-card-heading">{t("Sentiment Pulse")}</h2>
+          {sentiment4D && (
+            <span
+              className={`nws-sentiment-text ${sentiment4D.alignment === "aligned" ? "is-bull" : sentiment4D.alignment === "diverging" ? "is-bear" : "is-neutral"}`}
+            >
+              {sentiment4D.alignment === "aligned"
+                ? t("Aligned")
+                : sentiment4D.alignment === "diverging"
+                  ? t("Diverging")
+                  : t("Unverified")}
+            </span>
+          )}
+        </div>
         <div className="nws-sentiment-bars">
           <div className="nws-sentiment-row">
             <span className="nws-sentiment-text is-bull">{t("Bullish")}</span>
@@ -230,6 +308,17 @@ export function NewsReaderPane({
             <strong className="f-mono">{sentimentPulse.bearish}</strong>
           </div>
         </div>
+        {sentiment4D && (
+          <div className="nws-4d-mini f-mono">
+            <span>
+              {`${t("Wires")} ${sentiment4D.verifiedWireBullPct}% (${sentiment4D.verifiedWireCount})`}
+            </span>
+            <span>
+              {`${t("Social")} ${sentiment4D.socialBullPct}% (${sentiment4D.socialCount})`}
+            </span>
+            <span>{`${sentiment4D.velocityZScore.toFixed(1)}σ`}</span>
+          </div>
+        )}
       </div>
 
       <div className="f-panel nws-markets">
