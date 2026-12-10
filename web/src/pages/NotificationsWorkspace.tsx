@@ -1,7 +1,7 @@
 import "../components/settings-modal.css";
 import "../components/notifications.css";
 import "./HubWorkspaces.css";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
@@ -75,9 +75,14 @@ export function NotificationsWorkspace() {
   } = useWorkspace();
 
   const activeTab = resolveNotifTab(tab);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState<"all" | NotificationSource>("all");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [activeTab]);
 
   const unreadBySource = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -225,7 +230,7 @@ export function NotificationsWorkspace() {
         </div>
       </header>
 
-      <div className="hub-body">
+      <div ref={bodyRef} className="hub-body">
         <div className="hub-container">
           {activeTab === "inbox" ? (
             <>
@@ -308,6 +313,8 @@ export function NotificationsWorkspace() {
                     const txHref = n.txSignature
                       ? solscanTxUrl(n.txSignature)
                       : "";
+                    const atMs =
+                      n.createdAt > 1e12 ? n.createdAt : n.createdAt * 1000;
                     return (
                       <button
                         key={n.id}
@@ -354,7 +361,7 @@ export function NotificationsWorkspace() {
                               {`${n.txSignature!.slice(0, 6)}…${n.txSignature!.slice(-4)}`}
                             </a>
                           )}
-                          <span>{formatAlertAge(n.createdAt)}</span>
+                          <span>{atMs > 0 ? formatAlertAge(atMs) : ""}</span>
                         </span>
                       </button>
                     );
