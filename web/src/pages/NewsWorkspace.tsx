@@ -273,24 +273,68 @@ export function NewsWorkspace() {
     if (!streamClient || reqCore.mode !== "ready") return;
     let reloadTimer: number | undefined;
     const scheduleReload = (immediate = false) => {
-      if (reloadTimer !== undefined) {
-        window.clearTimeout(reloadTimer);
-        reloadTimer = undefined;
-      }
       if (immediate) {
+        if (reloadTimer !== undefined) {
+          window.clearTimeout(reloadTimer);
+          reloadTimer = undefined;
+        }
         void loadAllRef.current();
         return;
       }
+      if (reloadTimer !== undefined) return;
       reloadTimer = window.setTimeout(() => {
         reloadTimer = undefined;
         void loadAllRef.current();
-      }, 500);
+      }, 3000);
     };
     const unsub = streamClient.subscribe("intel", (frame) => {
       if (typeof document !== "undefined" && document.hidden) return;
       if (frame.event === "sync_complete") {
         scheduleReload(true);
-      } else if (frame.event === "event" || frame.event === "prediction") {
+      } else if (frame.event === "prediction") {
+        const incoming = (
+          frame.payload as
+            | {
+                prediction?: {
+                  id?: string;
+                  yesProb?: number;
+                  noProb?: number;
+                  change24h?: number;
+                  updatedAt?: number;
+                };
+              }
+            | undefined
+        )?.prediction;
+        if (incoming?.id && typeof incoming.yesProb === "number") {
+          setPredictions((prev) => {
+            if (!prev) return prev;
+            const idx = prev.markets.findIndex((m) => m.id === incoming.id);
+            if (idx < 0) return prev;
+            const nextMarkets = prev.markets.slice();
+            nextMarkets[idx] = {
+              ...nextMarkets[idx],
+              yesProb: incoming.yesProb!,
+              noProb:
+                typeof incoming.noProb === "number"
+                  ? incoming.noProb
+                  : Math.max(0, Math.min(1, 1 - incoming.yesProb!)),
+              change24h:
+                typeof incoming.change24h === "number"
+                  ? incoming.change24h
+                  : nextMarkets[idx].change24h,
+              updatedAt:
+                typeof incoming.updatedAt === "number"
+                  ? incoming.updatedAt
+                  : nextMarkets[idx].updatedAt,
+            };
+            return { ...prev, markets: nextMarkets };
+          });
+        }
+      } else if (
+        frame.event === "event" ||
+        frame.event === "odds_shift" ||
+        frame.event === "analysis"
+      ) {
         scheduleReload(false);
       }
     });

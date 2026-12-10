@@ -191,10 +191,11 @@ func (s *Store) ListOrders(ctx context.Context, marketID string, limit int) ([]O
 	var rows *sql.Rows
 	var err error
 	if mid := strings.TrimSpace(marketID); mid != "" {
+		clean := strings.TrimPrefix(strings.TrimPrefix(mid, "poly-"), "poly_")
 		rows, err = s.db.QueryContext(ctx, `
 SELECT payload_json FROM polymarket_orders
-WHERE market_id = ?
-ORDER BY created_at DESC LIMIT ?`, mid, limit)
+WHERE market_id IN (?, ?, ?)
+ORDER BY created_at DESC LIMIT ?`, clean, "poly-"+clean, "poly_"+clean, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 SELECT payload_json FROM polymarket_orders

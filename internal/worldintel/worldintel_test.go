@@ -413,3 +413,46 @@ func TestFasedCuratedNewsOptInParser(t *testing.T) {
 		t.Fatalf("unexpected parsed event: %+v", events[0])
 	}
 }
+
+func TestParseKalshiV2EventsDollarsAndMVEFilter(t *testing.T) {
+	raw := []byte(`{
+		"events": [
+			{
+				"event_ticker": "KXFED-27JAN",
+				"title": "Fed January 2027 rate decision",
+				"category": "Economics",
+				"markets": [
+					{
+						"ticker": "KXFED-27JAN-HOLD",
+						"title": "Will the Fed hold rates unchanged in Jan 2027?",
+						"yes_bid_dollars": "0.3100",
+						"yes_ask_dollars": "0.3300",
+						"previous_price_dollars": "0.3000",
+						"volume_24h_fp": "185400.50",
+						"open_interest_fp": "512000.00",
+						"close_time": "2027-01-28T04:59:00Z"
+					},
+					{
+						"ticker": "KXMVECROSSCATEGORY-SKIP",
+						"title": "Zero-vol sports parlay",
+						"mve_collection_ticker": "KXMVECROSSCATEGORY-R",
+						"yes_bid_dollars": "0.1000",
+						"yes_ask_dollars": "0.9000",
+						"volume_24h_fp": "0.00"
+					}
+				]
+			}
+		]
+	}`)
+	mkts, err := ParseKalshiJSON(raw, 1796900000)
+	if err != nil {
+		t.Fatalf("ParseKalshiJSON v2 events: %v", err)
+	}
+	if len(mkts) != 1 {
+		t.Fatalf("expected 1 non-MVE Kalshi market, got %d: %+v", len(mkts), mkts)
+	}
+	m := mkts[0]
+	if m.Venue != VenueKalshi || m.YesProb != 0.32 || m.Volume24h != 185400.5 || m.Liquidity != 512000 || m.Change24h != 0.02 {
+		t.Fatalf("unexpected Kalshi v2 parsed market: %+v", m)
+	}
+}

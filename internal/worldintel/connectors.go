@@ -68,7 +68,7 @@ func DefaultSources() []SourceConfig {
 			ID:             "kalshi-open",
 			Name:           "Kalshi Open Markets",
 			Kind:           KindKalshi,
-			Endpoint:       "https://api.elections.kalshi.com/trade-api/v2/markets?status=open&limit=40",
+			Endpoint:       "https://api.elections.kalshi.com/trade-api/v2/events?status=open&with_nested_markets=true&limit=30",
 			Category:       CategoryPrediction,
 			Region:         RegionNA,
 			Lane:           LaneFast,
@@ -740,55 +740,115 @@ func parsePolymarketYesProb(raw json.RawMessage) float64 {
 	return 0.5
 }
 
-// ParseKalshiJSON parses public Kalshi /markets responses and normalizes cent prices to [0,1].
+// ParseKalshiJSON parses public Kalshi /markets and /events?with_nested_markets=true responses,
+// normalizing both legacy integer-cent fields and Kalshi v2 *_dollars / *_fp string fields to [0,1].
 func ParseKalshiJSON(raw []byte, now int64) ([]PredictionMarket, error) {
+	type kalshiRawMarket struct {
+		Ticker                string  `json:"ticker"`
+		EventTicker           string  `json:"event_ticker"`
+		Title                 string  `json:"title"`
+		Subtitle              string  `json:"subtitle"`
+		YesSubTitle           string  `json:"yes_sub_title"`
+		Category              string  `json:"category"`
+		Status                string  `json:"status"`
+		MVECollectionTicker   string  `json:"mve_collection_ticker"`
+		YesBid                float64 `json:"yes_bid"`
+		YesAsk                float64 `json:"yes_ask"`
+		LastPrice             float64 `json:"last_price"`
+		PreviousPrice         float64 `json:"previous_price"`
+		PreviousYesBid        float64 `json:"previous_yes_bid"`
+		PreviousYesAsk        float64 `json:"previous_yes_ask"`
+		YesBidDollars         any     `json:"yes_bid_dollars"`
+		YesAskDollars         any     `json:"yes_ask_dollars"`
+		LastPriceDollars      any     `json:"last_price_dollars"`
+		PreviousPriceDollars  any     `json:"previous_price_dollars"`
+		PreviousYesBidDollars any     `json:"previous_yes_bid_dollars"`
+		PreviousYesAskDollars any     `json:"previous_yes_ask_dollars"`
+		Volume24h             float64 `json:"volume_24h"`
+		Volume24hFP           any     `json:"volume_24h_fp"`
+		VolumeFP              any     `json:"volume_fp"`
+		OpenInterestFP        any     `json:"open_interest_fp"`
+		Liquidity             float64 `json:"liquidity"`
+		LiquidityDollars      any     `json:"liquidity_dollars"`
+		ExpirationTime        string  `json:"expiration_time"`
+		CloseTime             string  `json:"close_time"`
+	}
 	var doc struct {
-		Markets []struct {
-			Ticker         string  `json:"ticker"`
-			EventTicker    string  `json:"event_ticker"`
-			Title          string  `json:"title"`
-			Subtitle       string  `json:"subtitle"`
-			Category       string  `json:"category"`
-			YesBid         float64 `json:"yes_bid"`
-			YesAsk         float64 `json:"yes_ask"`
-			LastPrice      float64 `json:"last_price"`
-			PreviousPrice  float64 `json:"previous_price"`
-			PreviousYesBid float64 `json:"previous_yes_bid"`
-			PreviousYesAsk float64 `json:"previous_yes_ask"`
-			Volume24h      float64 `json:"volume_24h"`
-			Liquidity      float64 `json:"liquidity"`
-			ExpirationTime string  `json:"expiration_time"`
-		} `json:"markets"`
+		Markets []kalshiRawMarket `json:"markets"`
+		Events  []struct {
+			EventTicker string            `json:"event_ticker"`
+			Title       string            `json:"title"`
+			Category    string            `json:"category"`
+			Markets     []kalshiRawMarket `json:"markets"`
+		} `json:"events"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("decode Kalshi JSON: %w", err)
 	}
-	out := make([]PredictionMarket, 0, len(doc.Markets))
-	for i, m := range doc.Markets {
-		if i >= 60 {
-			break
+
+	candidates := make([]kalshiRawMarket, 0, len(doc.Markets)+len(doc.Events)*2)
+	candidates = append(candidates, doc.Markets...)
+	for _, ev := range doc.Events {
+		for _, m := range ev.Markets {
+			if strings.TrimSpace(m.Category) == "" {
+				m.Category = ev.Category
+			}
+			if strings.TrimSpace(m.Title) == "" {
+				m.Title = ev.Title
+			}
+			if strings.TrimSpace(m.EventTicker) == "" {
+				m.EventTicker = ev.EventTicker
+			}
+			candidates = append(candidates, m)
+		}
+	}
+
+	normKalshiPrice := func(cents float64, dollars any) float64 {
+		if d := parseFlexibleFloat(dollars); d > 0 && !math.IsNaN(d) && !math.IsInf(d, 0) {
+			if d > 1 {
+				return d / 100.0
+			}
+			return d
+		}
+		if cents > 0 && !math.IsNaN(cents) && !math.IsInf(cents, 0) {
+			if cents >= 1 {
+				return cents / 100.0
+			}
+			return cents
+		}
+		return 0
+	}
+
+	out := make([]PredictionMarket, 0, len(candidates))
+	for _, m := range candidates {
+		if strings.TrimSpace(m.MVECollectionTicker) != "" {
+			continue // Skip zero-volume multivariate sports parlays.
 		}
 		q := trimText(m.Title, 280)
 		if q == "" {
 			continue
 		}
-		price := m.LastPrice
-		if m.YesBid > 0 && m.YesAsk > 0 {
-			price = (m.YesBid + m.YesAsk) / 2.0
-		}
-		if price >= 1 {
-			price = price / 100.0
+		yesBid := normKalshiPrice(m.YesBid, m.YesBidDollars)
+		yesAsk := normKalshiPrice(m.YesAsk, m.YesAskDollars)
+		price := normKalshiPrice(m.LastPrice, m.LastPriceDollars)
+		if yesBid > 0 && yesAsk > 0 {
+			price = (yesBid + yesAsk) / 2.0
+		} else if price <= 0 && yesAsk > 0 {
+			price = yesAsk
+		} else if price <= 0 && yesBid > 0 {
+			price = yesBid
 		}
 		yesProb := clamp01(price)
 		var change24h float64
-		prevPrice := m.PreviousPrice
-		if prevPrice <= 0 && m.PreviousYesBid > 0 && m.PreviousYesAsk > 0 {
-			prevPrice = (m.PreviousYesBid + m.PreviousYesAsk) / 2.0
+		prevPrice := normKalshiPrice(m.PreviousPrice, m.PreviousPriceDollars)
+		if prevPrice <= 0 {
+			pb := normKalshiPrice(m.PreviousYesBid, m.PreviousYesBidDollars)
+			pa := normKalshiPrice(m.PreviousYesAsk, m.PreviousYesAskDollars)
+			if pb > 0 && pa > 0 {
+				prevPrice = (pb + pa) / 2.0
+			}
 		}
 		if prevPrice > 0 {
-			if prevPrice >= 1 {
-				prevPrice = prevPrice / 100.0
-			}
 			change24h = math.Round((yesProb-clamp01(prevPrice))*10000) / 10000
 		}
 		ticker := trimText(m.Ticker, 64)
@@ -800,15 +860,29 @@ func ParseKalshiJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 		if ticker != "" {
 			url = ValidateEventURL("https://kalshi.com/markets/" + strings.ToLower(ticker))
 		}
-		reg, _, lat, lon := InferLocation(q+" "+m.Subtitle, RegionNA)
+		sub := nonEmptyText(m.Subtitle, m.YesSubTitle)
+		reg, _, lat, lon := InferLocation(q+" "+sub, RegionNA)
 		vol := m.Volume24h
+		if vol <= 0 {
+			vol = parseFlexibleFloat(m.Volume24hFP)
+		}
+		if vol <= 0 {
+			vol = parseFlexibleFloat(m.VolumeFP)
+		}
 		if math.IsNaN(vol) || math.IsInf(vol, 0) || vol < 0 {
 			vol = 0
 		}
 		liq := m.Liquidity
+		if liq <= 0 {
+			liq = parseFlexibleFloat(m.LiquidityDollars)
+		}
+		if liq <= 0 {
+			liq = parseFlexibleFloat(m.OpenInterestFP)
+		}
 		if math.IsNaN(liq) || math.IsInf(liq, 0) || liq < 0 {
 			liq = 0
 		}
+		exp := nonEmptyText(m.ExpirationTime, m.CloseTime)
 		out = append(out, PredictionMarket{
 			ID:        "kalshi-" + strings.ToLower(id),
 			Venue:     VenueKalshi,
@@ -821,15 +895,31 @@ func ParseKalshiJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 			Liquidity: math.Round(liq*100) / 100,
 			Change24h: change24h,
 			URL:       url,
-			EndDate:   trimText(m.ExpirationTime, 64),
-			Tickers:   ExtractTickers(q + " " + m.Subtitle),
+			EndDate:   trimText(exp, 64),
+			Tickers:   ExtractTickers(q + " " + sub),
 			Region:    reg,
 			Lat:       lat,
 			Lon:       lon,
 			UpdatedAt: now,
 		})
 	}
+	if len(out) > 60 {
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Volume24h != out[j].Volume24h {
+				return out[i].Volume24h > out[j].Volume24h
+			}
+			return out[i].Liquidity > out[j].Liquidity
+		})
+		out = out[:60]
+	}
 	return out, nil
+}
+
+func nonEmptyText(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
 }
 
 func inferPredictionCategory(question, rawCat string) string {

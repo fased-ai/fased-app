@@ -403,21 +403,26 @@ type gammaMarketPayload struct {
 	OrderMinSize     any    `json:"orderMinSize"`
 	ClobTokenIDs     any    `json:"clobTokenIds"`
 	OutcomePrices    any    `json:"outcomePrices"`
+	Liquidity        any    `json:"liquidity"`
 	LiquidityNum     any    `json:"liquidityNum"`
 	Volume24hr       any    `json:"volume24hr"`
 	BestBid          any    `json:"bestBid"`
 	BestAsk          any    `json:"bestAsk"`
 }
 
-func (c *PolymarketClient) fetchGammaMarket(ctx context.Context, marketID, slug string) (gammaMarketPayload, error) {
-	var endpoint string
-	if marketID != "" && !strings.HasPrefix(marketID, "poly_") {
-		endpoint = c.gammaBase + "/markets/" + url.PathEscape(marketID)
-	} else if slug != "" {
-		endpoint = c.gammaBase + "/markets?slug=" + url.QueryEscape(slug)
-	} else {
-		endpoint = c.gammaBase + "/markets?slug=" + url.QueryEscape(strings.TrimPrefix(marketID, "poly_"))
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
 	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *PolymarketClient) fetchGammaEndpoint(ctx context.Context, endpoint string) (gammaMarketPayload, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return gammaMarketPayload{}, err
@@ -454,6 +459,44 @@ func (c *PolymarketClient) fetchGammaMarket(ctx context.Context, marketID, slug 
 		return gammaMarketPayload{}, errors.New("polymarket market payload empty")
 	}
 	return one, nil
+}
+
+func (c *PolymarketClient) fetchGammaMarket(ctx context.Context, marketID, slug string) (gammaMarketPayload, error) {
+	cleanID := strings.TrimSpace(marketID)
+	wasPrefixed := false
+	switch {
+	case strings.HasPrefix(cleanID, "poly-"):
+		cleanID = strings.TrimPrefix(cleanID, "poly-")
+		wasPrefixed = true
+	case strings.HasPrefix(cleanID, "poly_"):
+		cleanID = strings.TrimPrefix(cleanID, "poly_")
+		wasPrefixed = true
+	}
+	cleanSlug := strings.TrimSpace(slug)
+
+	var primary, fallback string
+	switch {
+	case cleanID != "" && (isAllDigits(cleanID) || (!wasPrefixed && cleanSlug == "")):
+		primary = c.gammaBase + "/markets/" + url.PathEscape(cleanID)
+		if cleanSlug != "" {
+			fallback = c.gammaBase + "/markets?slug=" + url.QueryEscape(cleanSlug)
+		}
+	case cleanSlug != "":
+		primary = c.gammaBase + "/markets?slug=" + url.QueryEscape(cleanSlug)
+		if cleanID != "" {
+			fallback = c.gammaBase + "/markets/" + url.PathEscape(cleanID)
+		}
+	default:
+		primary = c.gammaBase + "/markets?slug=" + url.QueryEscape(cleanID)
+	}
+
+	m, err := c.fetchGammaEndpoint(ctx, primary)
+	if err != nil && fallback != "" {
+		if m2, err2 := c.fetchGammaEndpoint(ctx, fallback); err2 == nil {
+			return m2, nil
+		}
+	}
+	return m, err
 }
 
 func (c *PolymarketClient) fetchCLOBTopOfBook(ctx context.Context, tokenID string) (bestBid, bestAsk float64, err error) {
@@ -546,6 +589,10 @@ func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
 	if strings.TrimSpace(m.Slug) != "" {
 		mktURL = "https://polymarket.com/event/" + strings.TrimSpace(m.Slug)
 	}
+	liqUSD := parseFloatAny(m.LiquidityNum)
+	if liqUSD <= 0 {
+		liqUSD = parseFloatAny(m.Liquidity)
+	}
 	return MarketBook{
 		MarketID:         nonEmptyStr(m.ID, m.Slug),
 		Slug:             strings.TrimSpace(m.Slug),
@@ -568,7 +615,7 @@ func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
 		NoBestAsk:        round4(math.Min(0.99, 1.0-bestBid)),
 		NoMid:            noMid,
 		SpreadPct:        spreadPct,
-		LiquidityUSD:     round2(parseFloatAny(m.LiquidityNum)),
+		LiquidityUSD:     round2(liqUSD),
 		Volume24hUSD:     round2(parseFloatAny(m.Volume24hr)),
 		URL:              mktURL,
 		FetchedAt:        now.Unix(),
