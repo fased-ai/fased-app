@@ -42,15 +42,42 @@ type Config struct {
 	OnAlert               func(ctx context.Context, severity, title, body string)
 	OnTradeNotification   func(ctx context.Context, n TradeNotification)
 	OnPaperPositionClosed func(ctx context.Context, pos PaperPosition, exitPrice float64, reason string)
+	OnPaperFill           func(ctx context.Context, fill PaperFill)
+	SymbolAliasResolver   func(venue, symbol string) []string
 }
 
 // Service coordinates unified order routing, deterministic risk enforcement,
 // global kill switch, and Go-managed advanced order strategies cleanly.
 type Service struct {
-	cfg   Config
-	store *store
-	now   func() time.Time
-	opMu  sync.Mutex
+	cfg                 Config
+	store               *store
+	now                 func() time.Time
+	opMu                sync.Mutex
+	hookMu              sync.RWMutex
+	onPaperStateChanged func()
+}
+
+// SetPaperStateChangedHook registers a non-blocking callback fired whenever open paper
+// positions or active simulated plans change so Core can reconcile live FeedHub leases.
+func (s *Service) SetPaperStateChangedHook(fn func()) {
+	if s == nil {
+		return
+	}
+	s.hookMu.Lock()
+	s.onPaperStateChanged = fn
+	s.hookMu.Unlock()
+}
+
+func (s *Service) notifyPaperStateChanged() {
+	if s == nil {
+		return
+	}
+	s.hookMu.RLock()
+	fn := s.onPaperStateChanged
+	s.hookMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // NewService opens isolated <dataDir>/trade/trade.sqlite storage.
@@ -730,8 +757,11 @@ func (s *Service) commitPreparedOrder(ctx context.Context, plan OrderPlan, pol R
 	_ = s.store.savePolicy(ctx, freshPol)
 	s.opMu.Unlock()
 
-	if len(paperRes.ClosedPositions) > 0 || len(paperRes.Alerts) > 0 {
-		s.dispatchPaperSideEffects(ctx, paperRes.ClosedPositions, paperRes.Alerts, 0)
+	if len(paperRes.ClosedPositions) > 0 || len(paperRes.Alerts) > 0 || len(paperRes.Fills) > 0 {
+		s.dispatchPaperSideEffects(ctx, paperRes.ClosedPositions, paperRes.Alerts, paperRes.Fills, 0)
+	}
+	if plan.Simulated {
+		s.notifyPaperStateChanged()
 	}
 	return plan, nil
 }
@@ -920,6 +950,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	var totalLossDelta float64
 	var pendingAlerts []tradeAlert
 	var pendingCloses []paperCloseEvent
+	var pendingFills []PaperFill
 
 	for _, orig := range active {
 		if orig.ExchangeManaged {
@@ -943,7 +974,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 				s.opMu.Unlock()
 				continue
 			}
-			p, changed, lossDelta, completed, triggered, alert, closes := s.stepPaperPlanLocked(ctx, cur, candles, nowSec)
+			p, changed, lossDelta, completed, triggered, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, candles, nowSec)
 			if !changed {
 				s.opMu.Unlock()
 				continue
@@ -967,6 +998,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 					pendingAlerts = append(pendingAlerts, *alert)
 				}
 				pendingCloses = append(pendingCloses, closes...)
+				pendingFills = append(pendingFills, fills...)
 			}
 			continue
 		}
@@ -1009,8 +1041,11 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		}
 	}
 
-	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, totalLossDelta)
+	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, pendingFills, totalLossDelta)
 	_, _ = s.MarkPaperPositions(ctx)
+	if sum.Completed > 0 || len(pendingCloses) > 0 {
+		s.notifyPaperStateChanged()
+	}
 	return sum, nil
 }
 
@@ -1494,6 +1529,9 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 		body:      fmt.Sprintf("%s %s plan %s cancelled", cancelledPlan.Venue, cancelledPlan.Strategy, cancelledPlan.ID),
 		dedupeKey: "cancel:" + cancelledPlan.ID,
 	})
+	if cancelledPlan.Simulated {
+		s.notifyPaperStateChanged()
+	}
 	return cancelledPlan, nil
 }
 
@@ -1556,6 +1594,7 @@ func (s *Service) SetKillSwitch(ctx context.Context, active bool, reason, actor 
 		}
 	}
 	if active {
+		s.notifyPaperStateChanged()
 		s.emitTradeAlert(ctx, tradeAlert{
 			severity:  "critical",
 			tone:      "error",
@@ -1630,6 +1669,8 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	var accPtr *PaperAccount
 	var paperPositions []PaperPosition
 	var paperFills []PaperFill
+	var paperSpotBalances []PaperSpotBalance
+	var paperFunding []PaperFundingPayment
 	if err == nil {
 		paperPositions, _ = s.store.listPaperPositions(ctx, "", 100)
 		var openPos []PaperPosition
@@ -1641,17 +1682,71 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 		computePaperAccountSummary(&acc, openPos)
 		accPtr = &acc
 		paperFills, _ = s.store.listPaperFills(ctx, 100)
+		paperSpotBalances, _ = s.store.listPaperSpotBalances(ctx, 100)
+		paperFunding, _ = s.store.listPaperFunding(ctx, 100)
 	}
 	return Snapshot{
-		ExecutionProfile: profile,
-		Simulated:        profile == "off",
-		KillSwitchActive: halted,
-		KillReason:       ks.Reason,
-		Policy:           pol,
-		ActiveCount:      activeCount,
-		Plans:            plans,
-		PaperAccount:     accPtr,
-		PaperPositions:   paperPositions,
-		PaperFills:       paperFills,
+		ExecutionProfile:  profile,
+		Simulated:         profile == "off",
+		KillSwitchActive:  halted,
+		KillReason:        ks.Reason,
+		Policy:            pol,
+		ActiveCount:       activeCount,
+		Plans:             plans,
+		PaperAccount:      accPtr,
+		PaperPositions:    paperPositions,
+		PaperFills:        paperFills,
+		PaperSpotBalances: paperSpotBalances,
+		PaperFunding:      paperFunding,
 	}, nil
+}
+
+// ListPaperFunding returns recent paper perp funding payments from trade.sqlite.
+func (s *Service) ListPaperFunding(ctx context.Context, limit int) ([]PaperFundingPayment, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("trade service unavailable")
+	}
+	return s.store.listPaperFunding(ctx, limit)
+}
+
+// ActivePaperFeedTargets returns unique (venue, symbol) pairs needed to keep all open
+// paper positions and active simulated plans streaming live ticks.
+func (s *Service) ActivePaperFeedTargets(ctx context.Context) [][2]string {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	s.opMu.Lock()
+	openPos, _ := s.store.listPaperPositions(ctx, "open", 500)
+	activePlans, _ := s.store.listPlans(ctx, StatusActive, 200)
+	s.opMu.Unlock()
+
+	seen := make(map[string]struct{})
+	out := make([][2]string, 0, len(openPos)+len(activePlans))
+	add := func(venue, symbol string) {
+		v := strings.ToLower(strings.TrimSpace(venue))
+		sym := strings.TrimSpace(symbol)
+		if v == "" || sym == "" {
+			return
+		}
+		k := v + "|" + strings.ToUpper(sym)
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		out = append(out, [2]string{v, sym})
+	}
+	for _, p := range openPos {
+		add(p.Venue, p.Symbol)
+	}
+	for _, pl := range activePlans {
+		if !pl.Simulated {
+			continue
+		}
+		v := strings.TrimSpace(pl.MarketVenue)
+		if v == "" {
+			v = pl.Venue
+		}
+		add(v, pl.Symbol)
+	}
+	return out
 }

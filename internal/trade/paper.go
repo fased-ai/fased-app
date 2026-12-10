@@ -29,11 +29,31 @@ func newRandomHexID(prefix string) (string, error) {
 
 func isSpotPaperMarket(venue, symbol string) bool {
 	v := strings.ToLower(strings.TrimSpace(venue))
-	if v == marketdata.VenueSolana || v == "fred" || v == "onchain" {
+	switch v {
+	case marketdata.VenueSolana, "yahoo", "alpaca", "sec", "fred", "onchain",
+		"coinbase", "kraken", "bitstamp", "gemini", "custom":
 		return true
 	}
 	sym := strings.TrimSpace(symbol)
-	return strings.HasPrefix(sym, "@") || strings.Contains(sym, "/")
+	upper := strings.ToUpper(sym)
+	return strings.HasPrefix(sym, "@") ||
+		strings.Contains(sym, "/") ||
+		strings.HasSuffix(upper, "-SPOT") ||
+		strings.HasSuffix(upper, "_SPOT")
+}
+
+func spotBaseAsset(symbol string) string {
+	sym := strings.TrimSpace(symbol)
+	if idx := strings.Index(sym, "/"); idx > 0 {
+		return strings.ToUpper(strings.TrimSpace(sym[:idx]))
+	}
+	upper := strings.ToUpper(sym)
+	for _, suf := range []string{"-SPOT", "_SPOT", "-USDC", "-USDT", "-USD"} {
+		if strings.HasSuffix(upper, suf) && len(upper) > len(suf) {
+			return upper[:len(upper)-len(suf)]
+		}
+	}
+	return upper
 }
 
 func maintenanceMarginRate(leverage uint32) float64 {
@@ -48,6 +68,134 @@ func maintenanceMarginRate(leverage uint32) float64 {
 		mm = 0.005
 	}
 	return mm
+}
+
+func positionMaintenanceMarginRate(venue, symbol, side string, leverage uint32) float64 {
+	if isSpotPaperMarket(venue, symbol) {
+		return 0
+	}
+	if leverage <= 1 {
+		if strings.EqualFold(strings.TrimSpace(side), SideSell) {
+			return 0.05
+		}
+		return 0
+	}
+	return maintenanceMarginRate(leverage)
+}
+
+func positionCanLiquidate(p PaperPosition) bool {
+	if p.Status != "open" || p.Quantity <= 0 || isSpotPaperMarket(p.Venue, p.Symbol) {
+		return false
+	}
+	return p.Leverage > 1 || strings.EqualFold(strings.TrimSpace(p.Side), SideSell)
+}
+
+func paperVenueMatches(planVenue, marketVenue, tickVenue string) bool {
+	tv := strings.ToLower(strings.TrimSpace(tickVenue))
+	pv := strings.ToLower(strings.TrimSpace(planVenue))
+	mv := strings.ToLower(strings.TrimSpace(marketVenue))
+	if tv == "" {
+		return false
+	}
+	if mv != "" {
+		return mv == tv
+	}
+	if pv == tv {
+		return true
+	}
+	if (pv == marketdata.VenueHyperliquid || pv == marketdata.VenueHyperliquidTestnet) &&
+		(tv == marketdata.VenueHyperliquid || tv == marketdata.VenueHyperliquidTestnet) {
+		return true
+	}
+	return false
+}
+
+func canonicalPaperPerpSymbol(symbol string) string {
+	s := strings.ToUpper(strings.TrimSpace(symbol))
+	if s == "" || strings.HasPrefix(s, "@") || strings.Contains(s, "/") {
+		return s
+	}
+	if idx := strings.Index(s, ":"); idx >= 0 {
+		prefix := s[:idx+1]
+		rest := s[idx+1:]
+		for _, suf := range []string{"-PERP", "-USDC", "-USDT", "-USD"} {
+			if strings.HasSuffix(rest, suf) && len(rest) > len(suf) {
+				rest = rest[:len(rest)-len(suf)]
+				break
+			}
+		}
+		return prefix + rest
+	}
+	for _, suf := range []string{"-PERP", "_PERP", "-USDC", "-USDT", "-USD"} {
+		if strings.HasSuffix(s, suf) && len(s) > len(suf) {
+			return s[:len(s)-len(suf)]
+		}
+	}
+	for _, suf := range []string{"USDT", "USDC", "USD"} {
+		if strings.HasSuffix(s, suf) && len(s) > len(suf)+1 {
+			return s[:len(s)-len(suf)]
+		}
+	}
+	return s
+}
+
+func (s *Service) paperSymbolMatches(venue, targetSym, tickSym string) bool {
+	a := strings.TrimSpace(targetSym)
+	b := strings.TrimSpace(tickSym)
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	if !strings.HasPrefix(a, "@") && !strings.HasPrefix(b, "@") &&
+		!strings.Contains(a, "/") && !strings.Contains(b, "/") {
+		if canonicalPaperPerpSymbol(a) == canonicalPaperPerpSymbol(b) {
+			return true
+		}
+	}
+	if s != nil && s.cfg.SymbolAliasResolver != nil {
+		for _, alias := range s.cfg.SymbolAliasResolver(venue, a) {
+			if strings.EqualFold(alias, b) {
+				return true
+			}
+		}
+		for _, alias := range s.cfg.SymbolAliasResolver(venue, b) {
+			if strings.EqualFold(alias, a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) syncSpotBalanceLocked(ctx context.Context, pos PaperPosition) error {
+	if !isSpotPaperMarket(pos.Venue, pos.Symbol) {
+		return nil
+	}
+	if pos.Status != "open" || pos.Quantity <= 1e-12 || !strings.EqualFold(pos.Side, SideBuy) {
+		return s.store.deletePaperSpotBalance(ctx, pos.Venue, pos.Symbol)
+	}
+	mark := pos.MarkPrice
+	if mark <= 0 {
+		mark = pos.EntryPrice
+	}
+	costBasis := roundUSD(pos.Quantity * pos.EntryPrice)
+	marketValue := roundUSD(pos.Quantity * mark)
+	return s.store.savePaperSpotBalance(ctx, PaperSpotBalance{
+		Venue:            pos.Venue,
+		Symbol:           pos.Symbol,
+		Asset:            spotBaseAsset(pos.Symbol),
+		Quantity:         pos.Quantity,
+		AvgEntryPrice:    pos.EntryPrice,
+		MarkPrice:        mark,
+		CostBasisUSD:     costBasis,
+		MarketValueUSD:   marketValue,
+		UnrealizedPnLUSD: roundUSD(marketValue - costBasis),
+		RealizedPnLUSD:   pos.RealizedPnLUSD,
+		FeesUSD:          pos.FeesUSD,
+		UpdatedAt:        pos.UpdatedAt,
+	})
 }
 
 func computePaperAccountSummary(acc *PaperAccount, openPos []PaperPosition) {
@@ -114,6 +262,13 @@ type paperFillResult struct {
 	LossDelta       float64
 	ClosedPositions []paperCloseEvent
 	Alerts          []tradeAlert
+	Fills           []PaperFill
+}
+
+type paperMarkTick struct {
+	venue  string
+	symbol string
+	price  float64
 }
 
 func recomputeLiquidationsLocked(acc PaperAccount, openPos []PaperPosition) {
@@ -132,7 +287,7 @@ func recomputeLiquidationsLocked(acc PaperAccount, openPos []PaperPosition) {
 	crossCash := acc.CashUSD - sumIsoMargin
 	for i := range openPos {
 		p := &openPos[i]
-		if p.Status != "open" || p.Quantity <= 0 || p.Leverage <= 1 {
+		if !positionCanLiquidate(*p) {
 			p.LiquidationPrice = 0
 			continue
 		}
@@ -213,20 +368,39 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 	if marginMode != "isolated" {
 		marginMode = "cross"
 	}
-	if isSpotPaperMarket(spec.Venue, spec.Symbol) {
+	isSpot := isSpotPaperMarket(spec.Venue, spec.Symbol)
+	if isSpot {
 		lev = 1
 		marginMode = "isolated"
 	}
 
 	existingIdx := -1
 	for i := range openPos {
-		if strings.EqualFold(openPos[i].Venue, spec.Venue) && strings.EqualFold(openPos[i].Symbol, spec.Symbol) {
+		if strings.EqualFold(openPos[i].Venue, spec.Venue) && s.paperSymbolMatches(spec.Venue, openPos[i].Symbol, spec.Symbol) {
 			existingIdx = i
 			break
 		}
 	}
 
 	execQty := spec.Quantity
+	if isSpot && spec.Side == SideSell {
+		availQty := 0.0
+		if existingIdx >= 0 && openPos[existingIdx].Side == SideBuy {
+			availQty = openPos[existingIdx].Quantity
+		}
+		if availQty <= 1e-12 {
+			return res, fmt.Errorf("%w: cannot short spot market %s (available spot balance 0)", ErrRiskRejected, spec.Symbol)
+		}
+		if execQty > availQty+1e-9 {
+			if spec.ReduceOnly {
+				execQty = availQty
+			} else {
+				return res, fmt.Errorf("%w: insufficient paper spot balance for %s (have %.6g < sell %.6g)", ErrRiskRejected, spec.Symbol, availQty, execQty)
+			}
+		} else if execQty > availQty {
+			execQty = availQty
+		}
+	}
 	if spec.ReduceOnly {
 		if existingIdx < 0 || openPos[existingIdx].Side == spec.Side {
 			return res, fmt.Errorf("%w: reduceOnly order rejected (no opposing open paper position)", ErrRiskRejected)
@@ -246,7 +420,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		if idErr != nil {
 			return idErr
 		}
-		return s.store.appendPaperFill(ctx, PaperFill{
+		pf := PaperFill{
 			ID:             fillID,
 			PlanID:         spec.PlanID,
 			PositionID:     posID,
@@ -263,7 +437,12 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			ReduceOnly:     spec.ReduceOnly,
 			Note:           spec.Note,
 			CreatedAt:      nowSec,
-		})
+		}
+		if err := s.store.appendPaperFill(ctx, pf); err != nil {
+			return err
+		}
+		res.Fills = append(res.Fills, pf)
+		return nil
 	}
 
 	if existingIdx < 0 {
@@ -276,7 +455,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		if idErr != nil {
 			return res, idErr
 		}
-		mm := roundUSD((execQty * execPrice) * maintenanceMarginRate(lev))
+		mm := roundUSD((execQty * execPrice) * positionMaintenanceMarginRate(spec.Venue, spec.Symbol, spec.Side, lev))
 		uPnL := calcUnrealizedPnL(spec.Side, execQty, execPrice, spec.RefPrice)
 		newPos := PaperPosition{
 			ID:                   posID,
@@ -294,6 +473,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			MaintenanceMarginUSD: mm,
 			UnrealizedPnLUSD:     uPnL,
 			FeesUSD:              fee,
+			LastFundingAt:        nowSec,
 			StopPrice:            spec.StopPrice,
 			TargetPrice:          spec.TargetPrice,
 			OpenedAt:             nowSec,
@@ -315,6 +495,9 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			if spec.Leverage > 0 {
 				effLev = lev
 			}
+			if isSpot {
+				effLev = 1
+			}
 			addedMargin := roundUSD((execQty * execPrice) / float64(effLev))
 			if acc.FreeMarginUSD+1e-6 < addedMargin+fee {
 				return res, fmt.Errorf("%w: insufficient paper free margin ($%.2f < required $%.2f)", ErrRiskRejected, acc.FreeMarginUSD, addedMargin+fee)
@@ -322,14 +505,14 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			totalQty := existing.Quantity + execQty
 			avgEntry := (existing.Quantity*existing.EntryPrice + execQty*execPrice) / totalQty
 			existing.Leverage = effLev
-			if spec.MarginMode != "" {
+			if spec.MarginMode != "" && !isSpot {
 				existing.MarginMode = marginMode
 			}
 			existing.Quantity = totalQty
 			existing.EntryPrice = avgEntry
 			existing.MarkPrice = spec.RefPrice
 			existing.IsolatedMarginUSD = roundUSD(existing.IsolatedMarginUSD + addedMargin)
-			existing.MaintenanceMarginUSD = roundUSD((totalQty * avgEntry) * maintenanceMarginRate(effLev))
+			existing.MaintenanceMarginUSD = roundUSD((totalQty * avgEntry) * positionMaintenanceMarginRate(existing.Venue, existing.Symbol, existing.Side, effLev))
 			existing.UnrealizedPnLUSD = calcUnrealizedPnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
 			existing.FeesUSD = roundUSD6(existing.FeesUSD + fee)
 			if existing.TaskID == "" && spec.TaskID != "" {
@@ -356,8 +539,16 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 			closeFee := roundUSD6(closeQty * execPrice * feeRate)
 			realized := calcRealizedPnL(existing.Side, closeQty, existing.EntryPrice, execPrice)
 			netClose := realized - closeFee
+			if spec.LiquidityOverride == "liquidation" && existing.MarginMode == "isolated" && existing.IsolatedMarginUSD >= 0 {
+				// Cap isolated liquidation loss at allocated isolated margin so cross cash is never bled.
+				maxLoss := -existing.IsolatedMarginUSD
+				if netClose < maxLoss {
+					netClose = maxLoss
+					realized = roundUSD6(maxLoss + closeFee)
+				}
+			}
 
-			acc.CashUSD = roundUSD6(acc.CashUSD + realized - closeFee)
+			acc.CashUSD = roundUSD6(acc.CashUSD + netClose)
 			acc.RealizedPnLUSD = roundUSD6(acc.RealizedPnLUSD + realized)
 			acc.TotalFeesUSD = roundUSD6(acc.TotalFeesUSD + closeFee)
 			if netClose < 0 {
@@ -397,6 +588,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				if err := s.store.savePaperPosition(ctx, closedPos); err != nil {
 					return res, err
 				}
+				_ = s.syncSpotBalanceLocked(ctx, closedPos)
 				openPos = append(openPos[:existingIdx], openPos[existingIdx+1:]...)
 				res.ClosedPositions = append(res.ClosedPositions, paperCloseEvent{
 					Pos:       closedPos,
@@ -404,7 +596,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 					Reason:    reason,
 				})
 
-				if remOpenQty > 1e-9 && !spec.ReduceOnly {
+				if remOpenQty > 1e-9 && !spec.ReduceOnly && !isSpot {
 					computePaperAccountSummary(&acc, openPos)
 					openFee := roundUSD6(remOpenQty * execPrice * feeRate)
 					reqMargin := roundUSD((remOpenQty * execPrice) / float64(lev))
@@ -422,7 +614,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 					if idErr != nil {
 						return res, idErr
 					}
-					mm := roundUSD((remOpenQty * execPrice) * maintenanceMarginRate(lev))
+					mm := roundUSD((remOpenQty * execPrice) * positionMaintenanceMarginRate(spec.Venue, spec.Symbol, spec.Side, lev))
 					newPos := PaperPosition{
 						ID:                   newPosID,
 						TaskID:               spec.TaskID,
@@ -439,6 +631,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 						MaintenanceMarginUSD: mm,
 						UnrealizedPnLUSD:     calcUnrealizedPnL(spec.Side, remOpenQty, execPrice, spec.RefPrice),
 						FeesUSD:              openFee,
+						LastFundingAt:        nowSec,
 						StopPrice:            spec.StopPrice,
 						TargetPrice:          spec.TargetPrice,
 						OpenedAt:             nowSec,
@@ -458,7 +651,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 				ratio := remQty / existing.Quantity
 				existing.Quantity = remQty
 				existing.IsolatedMarginUSD = roundUSD(existing.IsolatedMarginUSD * ratio)
-				existing.MaintenanceMarginUSD = roundUSD((remQty * existing.EntryPrice) * maintenanceMarginRate(existing.Leverage))
+				existing.MaintenanceMarginUSD = roundUSD((remQty * existing.EntryPrice) * positionMaintenanceMarginRate(existing.Venue, existing.Symbol, existing.Side, existing.Leverage))
 				existing.MarkPrice = spec.RefPrice
 				existing.UnrealizedPnLUSD = calcUnrealizedPnL(existing.Side, existing.Quantity, existing.EntryPrice, spec.RefPrice)
 				existing.RealizedPnLUSD = roundUSD(existing.RealizedPnLUSD + realized)
@@ -474,6 +667,7 @@ func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) 
 		if err := s.store.savePaperPosition(ctx, p); err != nil {
 			return res, err
 		}
+		_ = s.syncSpotBalanceLocked(ctx, p)
 	}
 	acc.UpdatedAt = nowSec
 	if err := s.store.savePaperAccount(ctx, acc); err != nil {
@@ -492,29 +686,38 @@ func (s *Service) accruePaperFundingLocked(ctx context.Context, nowSec int64, ra
 		acc.UpdatedAt = nowSec
 		return s.store.savePaperAccount(ctx, acc)
 	}
-	elapsed := nowSec - acc.LastFundingAt
-	if elapsed < 60 {
-		return nil
-	}
-	if elapsed > 86400 {
-		elapsed = 86400
-	}
 	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
 	if err != nil {
 		return err
 	}
 	changedAcc := false
-	frac := float64(elapsed) / (8.0 * 3600.0)
 	for i := range openPos {
 		p := &openPos[i]
 		if p.Status != "open" || p.Quantity <= 0 || isSpotPaperMarket(p.Venue, p.Symbol) {
 			continue
 		}
+		since := p.LastFundingAt
+		if since <= 0 {
+			since = p.OpenedAt
+		}
+		if since <= 0 {
+			since = acc.LastFundingAt
+		}
+		elapsed := nowSec - since
+		if elapsed < 60 {
+			continue
+		}
+		if elapsed > 86400 {
+			elapsed = 86400
+		}
 		rateBps := acc.FundingRate8hBps
 		if override, ok := rateOverrides[strings.ToLower(p.Venue)+":"+strings.ToUpper(p.Symbol)]; ok {
 			rateBps = override
 		}
+		p.LastFundingAt = nowSec
 		if rateBps == 0 {
+			p.UpdatedAt = nowSec
+			_ = s.store.savePaperPosition(ctx, *p)
 			continue
 		}
 		mark := p.MarkPrice
@@ -523,6 +726,7 @@ func (s *Service) accruePaperFundingLocked(ctx context.Context, nowSec int64, ra
 		}
 		notional := p.Quantity * mark
 		rate := rateBps / 10_000.0
+		frac := float64(elapsed) / (8.0 * 3600.0)
 		// Long pays positive funding; short receives positive funding.
 		var fundingDelta float64
 		if p.Side == SideBuy {
@@ -532,7 +736,16 @@ func (s *Service) accruePaperFundingLocked(ctx context.Context, nowSec int64, ra
 		}
 		fundingDelta = roundUSD6(fundingDelta)
 		if fundingDelta == 0 {
+			p.UpdatedAt = nowSec
+			_ = s.store.savePaperPosition(ctx, *p)
 			continue
+		}
+		if p.MarginMode == "isolated" {
+			// Isolated funding debits/credits isolated margin and never drains cross cash beyond isolated margin.
+			if fundingDelta < 0 && -fundingDelta > p.IsolatedMarginUSD {
+				fundingDelta = -roundUSD6(p.IsolatedMarginUSD)
+			}
+			p.IsolatedMarginUSD = math.Max(0, roundUSD6(p.IsolatedMarginUSD+fundingDelta))
 		}
 		acc.CashUSD = roundUSD6(acc.CashUSD + fundingDelta)
 		acc.TotalFundingUSD = roundUSD6(acc.TotalFundingUSD + fundingDelta)
@@ -541,11 +754,25 @@ func (s *Service) accruePaperFundingLocked(ctx context.Context, nowSec int64, ra
 		if err := s.store.savePaperPosition(ctx, *p); err != nil {
 			return err
 		}
+		if fID, idErr := newRandomHexID("pfd-"); idErr == nil {
+			_ = s.store.appendPaperFunding(ctx, PaperFundingPayment{
+				ID:          fID,
+				PositionID:  p.ID,
+				Venue:       p.Venue,
+				Symbol:      p.Symbol,
+				Side:        p.Side,
+				Rate8hBps:   rateBps,
+				NotionalUSD: roundUSD(notional),
+				PaymentUSD:  fundingDelta,
+				ElapsedSec:  elapsed,
+				CreatedAt:   nowSec,
+			})
+		}
 		changedAcc = true
 	}
-	acc.LastFundingAt = nowSec
-	acc.UpdatedAt = nowSec
-	if changedAcc || elapsed >= 60 {
+	if changedAcc || nowSec-acc.LastFundingAt >= 60 {
+		acc.LastFundingAt = nowSec
+		acc.UpdatedAt = nowSec
 		recomputeLiquidationsLocked(acc, openPos)
 		for _, p := range openPos {
 			_ = s.store.savePaperPosition(ctx, p)
@@ -555,29 +782,37 @@ func (s *Service) accruePaperFundingLocked(ctx context.Context, nowSec int64, ra
 	return nil
 }
 
-func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, nowSec int64, markUpdates map[string]float64) ([]paperCloseEvent, []tradeAlert, float64) {
+func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, nowSec int64, ticks []paperMarkTick) ([]paperCloseEvent, []tradeAlert, []PaperFill, float64) {
 	var closes []paperCloseEvent
 	var alerts []tradeAlert
+	var fills []PaperFill
 	var lossDelta float64
 
 	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
 	if err != nil {
-		return nil, nil, 0
+		return nil, nil, nil, 0
 	}
 	acc, err := s.store.getPaperAccount(ctx)
 	if err != nil {
-		return nil, nil, 0
+		return nil, nil, nil, 0
 	}
 
-	// 1. Mark matching open positions.
+	// 1. Mark matching open positions (normalized across aliases & venue variants).
 	for i := range openPos {
 		p := &openPos[i]
-		key := strings.ToLower(p.Venue) + ":" + strings.ToUpper(p.Symbol)
-		if mark, ok := markUpdates[key]; ok && isFinitePositive(mark) {
-			p.MarkPrice = mark
-			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, mark)
+		for _, tk := range ticks {
+			if !isFinitePositive(tk.price) {
+				continue
+			}
+			if !paperVenueMatches(p.Venue, "", tk.venue) || !s.paperSymbolMatches(p.Venue, p.Symbol, tk.symbol) {
+				continue
+			}
+			p.MarkPrice = tk.price
+			p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.Quantity, p.EntryPrice, tk.price)
 			p.UpdatedAt = nowSec
 			_ = s.store.savePaperPosition(ctx, *p)
+			_ = s.syncSpotBalanceLocked(ctx, *p)
+			break
 		}
 	}
 
@@ -626,6 +861,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 		}
 		lossDelta += res.LossDelta
 		closes = append(closes, res.ClosedPositions...)
+		fills = append(fills, res.Fills...)
 		stopSev := "warn"
 		stopTone := "warn"
 		stopSound := "fill"
@@ -650,16 +886,16 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 	// Reload after TP/SL closures and evaluate isolated & cross liquidations.
 	openPos, err = s.store.listPaperPositions(ctx, "open", 500)
 	if err != nil || len(openPos) == 0 {
-		return closes, alerts, lossDelta
+		return closes, alerts, fills, lossDelta
 	}
 	acc, err = s.store.getPaperAccount(ctx)
 	if err != nil {
-		return closes, alerts, lossDelta
+		return closes, alerts, fills, lossDelta
 	}
 
 	var toLiquidate []PaperPosition
 	for _, p := range openPos {
-		if p.Leverage <= 1 || p.MarginMode != "isolated" {
+		if !positionCanLiquidate(p) || p.MarginMode != "isolated" {
 			continue
 		}
 		if p.IsolatedMarginUSD+p.UnrealizedPnLUSD <= p.MaintenanceMarginUSD {
@@ -689,6 +925,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 		}
 		lossDelta += res.LossDelta
 		closes = append(closes, res.ClosedPositions...)
+		fills = append(fills, res.Fills...)
 		alerts = append(alerts, tradeAlert{
 			severity: "critical",
 			tone:     "error",
@@ -705,11 +942,11 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 	// Re-check cross margin across remaining open cross positions.
 	openPos, err = s.store.listPaperPositions(ctx, "open", 500)
 	if err != nil || len(openPos) == 0 {
-		return closes, alerts, lossDelta
+		return closes, alerts, fills, lossDelta
 	}
 	acc, err = s.store.getPaperAccount(ctx)
 	if err != nil {
-		return closes, alerts, lossDelta
+		return closes, alerts, fills, lossDelta
 	}
 	var sumIsoMargin, crossMM, crossUPnL float64
 	var crossPos []PaperPosition
@@ -718,11 +955,12 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			sumIsoMargin += p.IsolatedMarginUSD
 			continue
 		}
-		if p.Leverage > 1 {
+		canLiq := positionCanLiquidate(p)
+		if canLiq {
 			crossMM += p.MaintenanceMarginUSD
 		}
 		crossUPnL += p.UnrealizedPnLUSD
-		if p.Leverage > 1 {
+		if canLiq {
 			crossPos = append(crossPos, p)
 		}
 	}
@@ -751,6 +989,7 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			}
 			lossDelta += res.LossDelta
 			closes = append(closes, res.ClosedPositions...)
+			fills = append(fills, res.Fills...)
 			alerts = append(alerts, tradeAlert{
 				severity: "critical",
 				tone:     "error",
@@ -769,10 +1008,10 @@ func (s *Service) checkAttachedTPSLAndLiquidationsLocked(ctx context.Context, no
 			_ = s.store.savePaperPosition(ctx, p)
 		}
 	}
-	return closes, alerts, lossDelta
+	return closes, alerts, fills, lossDelta
 }
 
-func (s *Service) dispatchPaperSideEffects(ctx context.Context, closes []paperCloseEvent, alerts []tradeAlert, lossDelta float64) {
+func (s *Service) dispatchPaperSideEffects(ctx context.Context, closes []paperCloseEvent, alerts []tradeAlert, fills []PaperFill, lossDelta float64) {
 	if lossDelta > 0 {
 		s.opMu.Lock()
 		if pol, pErr := s.refreshPolicyDay(ctx); pErr == nil {
@@ -783,6 +1022,11 @@ func (s *Service) dispatchPaperSideEffects(ctx context.Context, closes []paperCl
 	}
 	for _, a := range alerts {
 		s.emitTradeAlert(ctx, a)
+	}
+	if s.cfg.OnPaperFill != nil {
+		for _, f := range fills {
+			s.cfg.OnPaperFill(ctx, f)
+		}
 	}
 	if s.cfg.OnPaperPositionClosed != nil {
 		for _, c := range closes {
@@ -825,10 +1069,11 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 	var totalLoss float64
 	var pendingAlerts []tradeAlert
 	var pendingCloses []paperCloseEvent
+	var pendingFills []PaperFill
 
 	if active, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr == nil {
 		for _, cur := range active {
-			if !cur.Simulated || !strings.EqualFold(cur.Venue, normVenue) || !strings.EqualFold(cur.Symbol, normSym) {
+			if !cur.Simulated || !paperVenueMatches(cur.Venue, cur.MarketVenue, normVenue) || !s.paperSymbolMatches(normVenue, cur.Symbol, normSym) {
 				continue
 			}
 			// DCA/TWAP/TrailingATR rely on bar intervals & ATR history in EvaluateActive,
@@ -836,7 +1081,7 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 			if cur.Strategy == StrategyTrailingATR || cur.Strategy == StrategyDCA || cur.Strategy == StrategyTWAP {
 				continue
 			}
-			next, changed, lossDelta, _, _, alert, closes := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec)
+			next, changed, lossDelta, _, _, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec)
 			if !changed {
 				continue
 			}
@@ -851,21 +1096,143 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 					pendingAlerts = append(pendingAlerts, *alert)
 				}
 				pendingCloses = append(pendingCloses, closes...)
+				pendingFills = append(pendingFills, fills...)
 			}
 		}
 	}
 
-	key := strings.ToLower(normVenue) + ":" + strings.ToUpper(normSym)
-	markCloses, markAlerts, markLoss := s.checkAttachedTPSLAndLiquidationsLocked(ctx, tsSec, map[string]float64{key: price})
+	markCloses, markAlerts, markFills, markLoss := s.checkAttachedTPSLAndLiquidationsLocked(ctx, tsSec, []paperMarkTick{{venue: normVenue, symbol: normSym, price: price}})
 	pendingCloses = append(pendingCloses, markCloses...)
 	pendingAlerts = append(pendingAlerts, markAlerts...)
+	pendingFills = append(pendingFills, markFills...)
 	totalLoss += markLoss
 	if len(markCloses) > 0 || len(markAlerts) > 0 {
 		updates++
 	}
 	s.opMu.Unlock()
 
-	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, totalLoss)
+	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, pendingFills, totalLoss)
+	if len(pendingCloses) > 0 || updates > 0 {
+		s.notifyPaperStateChanged()
+	}
+	return updates, nil
+}
+
+// ProcessAllMids batch-evaluates open paper positions and active simulated plans against
+// an allMids price map in O(open_positions + active_plans) time.
+func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[string]float64, tsSec int64) (int, error) {
+	if s == nil || s.store == nil || len(mids) == 0 {
+		return 0, nil
+	}
+	normVenue, err := marketdata.NormalizeVenue(venue)
+	if err != nil {
+		return 0, nil
+	}
+	if tsSec <= 0 {
+		tsSec = s.now().UTC().Unix()
+	}
+
+	upperMids := make(map[string]float64, len(mids))
+	for k, v := range mids {
+		if isFinitePositive(v) {
+			upperMids[strings.ToUpper(strings.TrimSpace(k))] = v
+		}
+	}
+	if len(upperMids) == 0 {
+		return 0, nil
+	}
+	lookupMid := func(sym string) (float64, bool) {
+		clean := strings.TrimSpace(sym)
+		if px, ok := upperMids[strings.ToUpper(clean)]; ok {
+			return px, true
+		}
+		if s.cfg.SymbolAliasResolver != nil {
+			for _, alias := range s.cfg.SymbolAliasResolver(normVenue, clean) {
+				if px, ok := upperMids[strings.ToUpper(strings.TrimSpace(alias))]; ok {
+					return px, true
+				}
+			}
+		}
+		if !strings.HasPrefix(clean, "@") && !strings.Contains(clean, "/") {
+			if px, ok := upperMids[canonicalPaperPerpSymbol(clean)]; ok {
+				return px, true
+			}
+		}
+		return 0, false
+	}
+
+	s.opMu.Lock()
+	if halted, _, kErr := s.isKillHalted(ctx); kErr != nil || halted {
+		s.opMu.Unlock()
+		return 0, kErr
+	}
+
+	updates := 0
+	var totalLoss float64
+	var pendingAlerts []tradeAlert
+	var pendingCloses []paperCloseEvent
+	var pendingFills []PaperFill
+
+	if active, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr == nil {
+		for _, cur := range active {
+			if !cur.Simulated || !paperVenueMatches(cur.Venue, cur.MarketVenue, normVenue) {
+				continue
+			}
+			if cur.Strategy == StrategyTrailingATR || cur.Strategy == StrategyDCA || cur.Strategy == StrategyTWAP {
+				continue
+			}
+			px, ok := lookupMid(cur.Symbol)
+			if !ok {
+				continue
+			}
+			candle := marketdata.Candle{Time: tsSec, Open: px, High: px, Low: px, Close: px}
+			next, changed, lossDelta, _, _, alert, closes, fills := s.stepPaperPlanLocked(ctx, cur, []marketdata.Candle{candle}, tsSec)
+			if !changed {
+				continue
+			}
+			next.UpdatedAt = tsSec
+			if next.LastEvaluatedAt == 0 {
+				next.LastEvaluatedAt = tsSec
+			}
+			if s.store.savePlan(ctx, next) == nil {
+				updates++
+				totalLoss += lossDelta
+				if alert != nil {
+					pendingAlerts = append(pendingAlerts, *alert)
+				}
+				pendingCloses = append(pendingCloses, closes...)
+				pendingFills = append(pendingFills, fills...)
+			}
+		}
+	}
+
+	var markTicks []paperMarkTick
+	if openPos, pErr := s.store.listPaperPositions(ctx, "open", 500); pErr == nil {
+		for _, pos := range openPos {
+			if !paperVenueMatches(pos.Venue, "", normVenue) {
+				continue
+			}
+			if px, ok := lookupMid(pos.Symbol); ok {
+				markTicks = append(markTicks, paperMarkTick{venue: pos.Venue, symbol: pos.Symbol, price: px})
+			}
+		}
+	}
+	if len(markTicks) > 0 {
+		markCloses, markAlerts, markFills, markLoss := s.checkAttachedTPSLAndLiquidationsLocked(ctx, tsSec, markTicks)
+		pendingCloses = append(pendingCloses, markCloses...)
+		pendingAlerts = append(pendingAlerts, markAlerts...)
+		pendingFills = append(pendingFills, markFills...)
+		totalLoss += markLoss
+		if len(markCloses) > 0 || len(markAlerts) > 0 {
+			updates++
+		}
+	}
+	s.opMu.Unlock()
+
+	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, pendingFills, totalLoss)
+	if len(pendingCloses) > 0 || updates > 0 {
+		s.notifyPaperStateChanged()
+	}
 	return updates, nil
 }
 
@@ -881,7 +1248,7 @@ func (s *Service) MarkPaperPositions(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	marks := make(map[string]float64)
+	var markTicks []paperMarkTick
 	rates := make(map[string]float64)
 	if len(openPos) > 0 {
 		seen := make(map[string]bool)
@@ -895,7 +1262,7 @@ func (s *Service) MarkPaperPositions(ctx context.Context) (int, error) {
 				for _, iv := range []string{"1m", "15m", "1h"} {
 					if c, cErr := s.readCandles(ctx, p.Venue, p.Symbol, iv, 4); cErr == nil && len(c) > 0 {
 						if isFinitePositive(c[len(c)-1].Close) {
-							marks[key] = c[len(c)-1].Close
+							markTicks = append(markTicks, paperMarkTick{venue: p.Venue, symbol: p.Symbol, price: c[len(c)-1].Close})
 							break
 						}
 					}
@@ -912,11 +1279,14 @@ func (s *Service) MarkPaperPositions(ctx context.Context) (int, error) {
 	nowSec := s.now().UTC().Unix()
 	s.opMu.Lock()
 	_ = s.accruePaperFundingLocked(ctx, nowSec, rates)
-	closes, alerts, lossDelta := s.checkAttachedTPSLAndLiquidationsLocked(ctx, nowSec, marks)
+	closes, alerts, fills, lossDelta := s.checkAttachedTPSLAndLiquidationsLocked(ctx, nowSec, markTicks)
 	s.opMu.Unlock()
 
-	s.dispatchPaperSideEffects(ctx, closes, alerts, lossDelta)
-	return len(marks), nil
+	s.dispatchPaperSideEffects(ctx, closes, alerts, fills, lossDelta)
+	if len(closes) > 0 {
+		s.notifyPaperStateChanged()
+	}
+	return len(markTicks), nil
 }
 
 func (s *Service) findOpenPaperPositionLocked(ctx context.Context, idOrSymbol string) (PaperPosition, bool, error) {
@@ -1014,7 +1384,8 @@ func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, par
 		title:    fmt.Sprintf("Paper closed: %s", pos.Symbol),
 		body:     fmt.Sprintf("%s %.6g @ %.4f (PnL $%.2f)", pos.Venue, res.FilledQty, res.FillPrice, res.RealizedPnLUSD),
 	}}
-	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, closeAlert, res.LossDelta)
+	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, closeAlert, res.Fills, res.LossDelta)
+	s.notifyPaperStateChanged()
 	if found {
 		return updatedPos, nil
 	}
@@ -1037,6 +1408,9 @@ func (s *Service) ReversePaperPosition(ctx context.Context, idOrSymbol string) (
 	}
 	if !ok || pos.Status != "open" || pos.Quantity <= 0 {
 		return PaperPosition{}, fmt.Errorf("open paper position %q not found", idOrSymbol)
+	}
+	if isSpotPaperMarket(pos.Venue, pos.Symbol) {
+		return PaperPosition{}, fmt.Errorf("%w: cannot reverse spot holding %s into a short position", ErrRiskRejected, pos.Symbol)
 	}
 
 	mark := pos.MarkPrice
@@ -1102,11 +1476,76 @@ func (s *Service) ReversePaperPosition(ctx context.Context, idOrSymbol string) (
 		title:    fmt.Sprintf("Paper reversed: %s → %s", pos.Symbol, strings.ToUpper(oppositeSide(pos.Side))),
 		body:     fmt.Sprintf("%s @ %.4f (realized PnL $%.2f)", pos.Venue, res.FillPrice, res.RealizedPnLUSD),
 	}}
-	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, revAlert, res.LossDelta)
+	s.dispatchPaperSideEffects(ctx, res.ClosedPositions, revAlert, res.Fills, res.LossDelta)
+	s.notifyPaperStateChanged()
 	if found {
 		return newPos, nil
 	}
 	return PaperPosition{}, nil
+}
+
+// UpdatePaperPositionTPSL updates OCO-linked stop-loss / take-profit levels directly on an open paper position.
+func (s *Service) UpdatePaperPositionTPSL(ctx context.Context, idOrSymbol string, upd PaperPositionTPSLUpdate) (PaperPosition, error) {
+	if s == nil || s.store == nil {
+		return PaperPosition{}, errors.New("trade service unavailable")
+	}
+	if upd.StopPrice == nil && upd.TargetPrice == nil {
+		return PaperPosition{}, errors.New("stopPrice or targetPrice is required")
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	pos, ok, err := s.findOpenPaperPositionLocked(ctx, idOrSymbol)
+	if err != nil {
+		return PaperPosition{}, err
+	}
+	if !ok || pos.Status != "open" || pos.Quantity <= 0 {
+		return PaperPosition{}, fmt.Errorf("open paper position %q not found", idOrSymbol)
+	}
+	ref := pos.MarkPrice
+	if ref <= 0 {
+		ref = pos.EntryPrice
+	}
+	nextStop := pos.StopPrice
+	if upd.StopPrice != nil {
+		v := *upd.StopPrice
+		if !isFiniteNonNeg(v) {
+			return PaperPosition{}, errors.New("stopPrice must be a finite non-negative number")
+		}
+		nextStop = v
+	}
+	nextTarget := pos.TargetPrice
+	if upd.TargetPrice != nil {
+		v := *upd.TargetPrice
+		if !isFiniteNonNeg(v) {
+			return PaperPosition{}, errors.New("targetPrice must be a finite non-negative number")
+		}
+		nextTarget = v
+	}
+	if ref > 0 {
+		if pos.Side == SideBuy {
+			if nextStop > 0 && nextStop >= ref {
+				return PaperPosition{}, fmt.Errorf("%w: long stopPrice (%.4f) must be below current mark (%.4f)", ErrRiskRejected, nextStop, ref)
+			}
+			if nextTarget > 0 && nextTarget <= ref {
+				return PaperPosition{}, fmt.Errorf("%w: long targetPrice (%.4f) must be above current mark (%.4f)", ErrRiskRejected, nextTarget, ref)
+			}
+		} else {
+			if nextStop > 0 && nextStop <= ref {
+				return PaperPosition{}, fmt.Errorf("%w: short stopPrice (%.4f) must be above current mark (%.4f)", ErrRiskRejected, nextStop, ref)
+			}
+			if nextTarget > 0 && nextTarget >= ref {
+				return PaperPosition{}, fmt.Errorf("%w: short targetPrice (%.4f) must be below current mark (%.4f)", ErrRiskRejected, nextTarget, ref)
+			}
+		}
+	}
+	pos.StopPrice = nextStop
+	pos.TargetPrice = nextTarget
+	pos.UpdatedAt = s.now().UTC().Unix()
+	if err := s.store.savePaperPosition(ctx, pos); err != nil {
+		return PaperPosition{}, err
+	}
+	return pos, nil
 }
 
 // UpdatePaperAccount validates and persists updated paper account configuration settings.
@@ -1210,18 +1649,16 @@ func (s *Service) ResetPaperAccount(ctx context.Context, initialCapital float64)
 		capUSD = 100000
 	}
 	nowSec := s.now().UTC().Unix()
+	var cancelledPlans []OrderPlan
 	if activePlans, lErr := s.store.listPlans(ctx, StatusActive, 200); lErr == nil {
 		for _, p := range activePlans {
 			if p.Simulated {
 				p.Status = StatusCancelled
 				p.LastError = "Paper account reset"
 				p.UpdatedAt = nowSec
-				_ = s.store.savePlan(ctx, p)
+				cancelledPlans = append(cancelledPlans, p)
 			}
 		}
-	}
-	if err := s.store.deleteAllOpenPaperPositions(ctx); err != nil {
-		return PaperAccount{}, err
 	}
 	acc.InitialCapitalUSD = capUSD
 	acc.CashUSD = capUSD
@@ -1231,10 +1668,11 @@ func (s *Service) ResetPaperAccount(ctx context.Context, initialCapital float64)
 	acc.LastFundingAt = nowSec
 	acc.ResetAt = nowSec
 	acc.UpdatedAt = nowSec
-	if err := s.store.savePaperAccount(ctx, acc); err != nil {
+	if err := s.store.resetPaperStateTx(ctx, acc, cancelledPlans); err != nil {
 		return PaperAccount{}, err
 	}
 	computePaperAccountSummary(&acc, nil)
+	s.notifyPaperStateChanged()
 	return acc, nil
 }
 
@@ -1303,6 +1741,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 		totalRes.LossDelta += res.LossDelta
 		totalRes.ClosedPositions = append(totalRes.ClosedPositions, res.ClosedPositions...)
 		totalRes.Alerts = append(totalRes.Alerts, res.Alerts...)
+		totalRes.Fills = append(totalRes.Fills, res.Fills...)
 		fillBody := fmt.Sprintf("%s %.6g @ %.4f", plan.Venue, res.FilledQty, res.FillPrice)
 		if math.Abs(res.RealizedPnLUSD) >= 0.01 {
 			fillBody = fmt.Sprintf("%s (PnL $%.2f)", fillBody, res.RealizedPnLUSD)
@@ -1500,7 +1939,7 @@ func (s *Service) commitPaperPlanOnSubmitLocked(ctx context.Context, plan *Order
 	return totalRes, nil
 }
 
-func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64) (OrderPlan, bool, float64, bool, bool, *tradeAlert, []paperCloseEvent) {
+func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles []marketdata.Candle, nowSec int64) (OrderPlan, bool, float64, bool, bool, *tradeAlert, []paperCloseEvent, []PaperFill) {
 	latest := candles[len(candles)-1]
 	p.MarkPrice = latest.Close
 	changed := false
@@ -1508,6 +1947,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 	var completed, triggered bool
 	var alert *tradeAlert
 	var closes []paperCloseEvent
+	var fills []PaperFill
 
 	fillPaper := func(side string, qty, px float64, isMaker, reduceOnly bool, stopPx, targetPx float64, note string) (paperFillResult, bool) {
 		res, err := s.applyPaperFillLocked(ctx, paperFillSpec{
@@ -1537,6 +1977,7 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 		p.FeeUSD = roundUSD6(p.FeeUSD + res.FeeUSD)
 		lossDelta += res.LossDelta
 		closes = append(closes, res.ClosedPositions...)
+		fills = append(fills, res.Fills...)
 		return res, true
 	}
 
@@ -1991,17 +2432,32 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 			filledIdx := -1
 			fillSide := ""
 			var fillPx float64
-			for i := 0; i < n; i++ {
-				side := p.GridLevelSides[i]
-				if side == "" || p.GridLevelFilled[i] {
+			// Check buy rungs top-down (closest crossed rung first) and sell rungs bottom-up
+			// so both point ticks (Low==High==price) and candle bars trigger crossed rungs cleanly.
+			for i := n - 1; i >= 0; i-- {
+				if p.GridLevelSides[i] != SideBuy || p.GridLevelFilled[i] {
 					continue
 				}
 				lvl := p.GridLevelPrices[i]
-				if latest.Low <= lvl && latest.High >= lvl {
+				if latest.Low <= lvl {
 					filledIdx = i
-					fillSide = side
+					fillSide = SideBuy
 					fillPx = lvl
 					break
+				}
+			}
+			if filledIdx < 0 {
+				for i := 0; i < n; i++ {
+					if p.GridLevelSides[i] != SideSell || p.GridLevelFilled[i] {
+						continue
+					}
+					lvl := p.GridLevelPrices[i]
+					if latest.High >= lvl {
+						filledIdx = i
+						fillSide = SideSell
+						fillPx = lvl
+						break
+					}
 				}
 			}
 			if filledIdx >= 0 {
@@ -2117,5 +2573,5 @@ func (s *Service) stepPaperPlanLocked(ctx context.Context, p OrderPlan, candles 
 		}
 	}
 
-	return p, changed, lossDelta, completed, triggered, alert, closes
+	return p, changed, lossDelta, completed, triggered, alert, closes, fills
 }

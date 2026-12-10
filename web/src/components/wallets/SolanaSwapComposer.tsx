@@ -558,6 +558,10 @@ export function SolanaSwapComposer({
   const [auditExpanded, setAuditExpanded] = useState(false);
   const [fanoutOpen, setFanoutOpen] = useState(false);
   const [fanoutWalletIds, setFanoutWalletIds] = useState<string[]>([]);
+  const [fanoutAmountMode, setFanoutAmountMode] = useState<"fixed" | "percent">(
+    "fixed",
+  );
+  const [fanoutPercent, setFanoutPercent] = useState(50);
   const [fanoutBusy, setFanoutBusy] = useState(false);
   const [fanoutRes, setFanoutRes] = useState<BatchSwapResponse | null>(null);
   const [quote, setQuote] = useState<JupiterSwapQuoteResponse | null>(null);
@@ -650,14 +654,18 @@ export function SolanaSwapComposer({
     setReceiveToken(resolveInitial(destMint, USDC_MINT));
     const bal = tok.balanceNumeric ?? 0;
     if (bal > 0) {
-      const avail = tok.mint === SOL_MINT ? Math.max(0, bal - 0.002) : bal;
+      const reserveSol =
+        typeof minReserveLamports === "number" && minReserveLamports >= 0
+          ? minReserveLamports / 1e9
+          : 0.002;
+      const avail = tok.mint === SOL_MINT ? Math.max(0, bal - reserveSol) : bal;
       const target =
         quickSellPreset.pct === 100
           ? avail
           : (avail * quickSellPreset.pct) / 100;
       setAmount(trimDecimalString(target, tok.decimals));
     }
-  }, [quickSellPreset?.nonce]);
+  }, [quickSellPreset?.nonce, minReserveLamports]);
 
   const onFetchQuoteRef = useRef(onFetchQuote);
   onFetchQuoteRef.current = onFetchQuote;
@@ -1319,6 +1327,39 @@ export function SolanaSwapComposer({
                   );
                 })}
               </div>
+              <div className="wt-swap-slip-group" style={{ marginBottom: 6 }}>
+                <button
+                  type="button"
+                  data-testid="sol-fanout-mode-fixed"
+                  className={`trade-mini-btn${fanoutAmountMode === "fixed" ? " is-selected" : ""}`}
+                  aria-pressed={fanoutAmountMode === "fixed"}
+                  onClick={() => setFanoutAmountMode("fixed")}
+                >
+                  {t("Fixed")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="sol-fanout-mode-percent"
+                  className={`trade-mini-btn${fanoutAmountMode === "percent" ? " is-selected" : ""}`}
+                  aria-pressed={fanoutAmountMode === "percent"}
+                  onClick={() => setFanoutAmountMode("percent")}
+                >
+                  {t("% of balance")}
+                </button>
+                {fanoutAmountMode === "percent" &&
+                  [25, 50, 100].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      data-testid={`sol-fanout-pct-${pct}`}
+                      className={`trade-mini-btn${fanoutPercent === pct ? " is-selected" : ""}`}
+                      aria-pressed={fanoutPercent === pct}
+                      onClick={() => setFanoutPercent(pct)}
+                    >
+                      {`${pct}%`}
+                    </button>
+                  ))}
+              </div>
               <div className="trd-sol-fanout-actions">
                 <button
                   type="button"
@@ -1326,8 +1367,8 @@ export function SolanaSwapComposer({
                   disabled={
                     fanoutBusy ||
                     fanoutWalletIds.length === 0 ||
-                    !amount.trim() ||
-                    Number(amount) <= 0
+                    (fanoutAmountMode === "fixed" &&
+                      (!amount.trim() || Number(amount) <= 0))
                   }
                   onClick={async () => {
                     setFanoutBusy(true);
@@ -1336,8 +1377,10 @@ export function SolanaSwapComposer({
                         walletIds: fanoutWalletIds,
                         inputMint: payToken.mint,
                         outputMint: receiveToken.mint,
-                        amountMode: "fixed",
-                        amountHuman: amount.trim(),
+                        amountMode: fanoutAmountMode,
+                        ...(fanoutAmountMode === "percent"
+                          ? { percent: fanoutPercent }
+                          : { amountHuman: amount.trim() }),
                         slippageBps,
                         dynamicSlippage,
                         mevProtectMode,
@@ -1361,8 +1404,8 @@ export function SolanaSwapComposer({
                   disabled={
                     fanoutBusy ||
                     fanoutWalletIds.length === 0 ||
-                    !amount.trim() ||
-                    Number(amount) <= 0
+                    (fanoutAmountMode === "fixed" &&
+                      (!amount.trim() || Number(amount) <= 0))
                   }
                   onClick={async () => {
                     setFanoutBusy(true);
@@ -1371,8 +1414,10 @@ export function SolanaSwapComposer({
                         walletIds: fanoutWalletIds,
                         inputMint: payToken.mint,
                         outputMint: receiveToken.mint,
-                        amountMode: "fixed",
-                        amountHuman: amount.trim(),
+                        amountMode: fanoutAmountMode,
+                        ...(fanoutAmountMode === "percent"
+                          ? { percent: fanoutPercent }
+                          : { amountHuman: amount.trim() }),
                         slippageBps,
                         dynamicSlippage,
                         mevProtectMode,
@@ -1392,10 +1437,44 @@ export function SolanaSwapComposer({
                 </button>
               </div>
               {fanoutRes && (
-                <div className="mono f-muted" data-testid="sol-fanout-result">
-                  {fanoutRes.dryRun
-                    ? `${t("Quoted")}: ${fanoutRes.quoted} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`
-                    : `${t("Executed")}: ${fanoutRes.executed} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`}
+                <div
+                  className="trd-sol-fanout-results"
+                  data-testid="sol-fanout-result"
+                >
+                  <div className="mono f-muted">
+                    {fanoutRes.dryRun
+                      ? `${t("Quoted")}: ${fanoutRes.quoted} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`
+                      : `${t("Executed")}: ${fanoutRes.executed} · ${t("Skipped")}: ${fanoutRes.skipped} · ${t("Failed")}: ${fanoutRes.failed}`}
+                  </div>
+                  {(fanoutRes.results ?? []).length > 0 && (
+                    <ul className="trd-sol-fanout-list">
+                      {(fanoutRes.results ?? []).map((item) => (
+                        <li
+                          key={item.walletId}
+                          className="trd-sol-fanout-item mono"
+                          data-testid={`sol-fanout-row-${item.walletId}`}
+                        >
+                          <span>{item.walletName || item.walletId}</span>
+                          <span
+                            className={
+                              item.status === "failed"
+                                ? "wt-neg"
+                                : item.status === "executed" ||
+                                    item.status === "quoted"
+                                  ? "wt-pos"
+                                  : "f-muted"
+                            }
+                          >
+                            {item.error
+                              ? item.error
+                              : item.outAmountHuman
+                                ? `${item.status} → ${item.outAmountHuman}`
+                                : item.status}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
             </div>

@@ -260,11 +260,40 @@ export interface TradePaperPosition {
   realizedPnlUsd: number;
   feesUsd: number;
   fundingUsd: number;
+  lastFundingAt?: number;
   stopPrice?: number;
   targetPrice?: number;
   openedAt: number;
   closedAt?: number;
   updatedAt: number;
+}
+
+export interface TradePaperSpotBalance {
+  venue: string;
+  symbol: string;
+  asset: string;
+  quantity: number;
+  avgEntryPrice: number;
+  markPrice: number;
+  costBasisUsd: number;
+  marketValueUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  feesUsd: number;
+  updatedAt: number;
+}
+
+export interface TradePaperFundingPayment {
+  id: string;
+  positionId: string;
+  venue: string;
+  symbol: string;
+  side: string;
+  rate8hBps: number;
+  notionalUsd: number;
+  paymentUsd: number;
+  elapsedSec: number;
+  createdAt: number;
 }
 
 export interface TradePaperFill {
@@ -297,6 +326,8 @@ export interface TradeSnapshot {
   paperAccount?: TradePaperAccount | null;
   paperPositions?: TradePaperPosition[];
   paperFills?: TradePaperFill[];
+  paperSpotBalances?: TradePaperSpotBalance[];
+  paperFunding?: TradePaperFundingPayment[];
 }
 
 export function updatePaperAccount(
@@ -334,6 +365,18 @@ export function closePaperPosition(
     `trade/paper/positions/${encodeURIComponent(idOrSymbol)}/close`,
     "POST",
     quantity && quantity > 0 ? { quantity } : {},
+  );
+}
+
+export function updatePaperPositionTPSL(
+  core: CoreRequestOnly,
+  idOrSymbol: string,
+  update: { stopPrice?: number; targetPrice?: number },
+): Promise<TradePaperPosition> {
+  return core.request<TradePaperPosition>(
+    `trade/paper/positions/${encodeURIComponent(idOrSymbol)}/tpsl`,
+    "PATCH",
+    update,
   );
 }
 

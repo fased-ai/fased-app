@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Shield } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { SOLANA_COMMON_TOKENS, type WalletBalanceResult } from "../../wallets";
@@ -34,8 +34,7 @@ export function SolanaTriggersComposer({
     | "twap"
     | "grid"
     | "ratio_gate"
-    | "ejector"
-    | "whale_copy";
+    | "ejector";
   balance?: WalletBalanceResult | null;
   initialInputMint?: string;
   initialOutputMint?: string;
@@ -154,10 +153,35 @@ export function SolanaTriggersComposer({
   const [liqDropPct, setLiqDropPct] = useState("25");
   const [flashDropPct, setFlashDropPct] = useState("15");
   const [ejectFreeze, setEjectFreeze] = useState(true);
-  const [whaleAddress, setWhaleAddress] = useState("");
-  const [minWhaleUsd, setMinWhaleUsd] = useState("25000");
-  const [copyScalePct, setCopyScalePct] = useState("25");
   const [localError, setLocalError] = useState("");
+
+  useEffect(() => {
+    if (initialInputMint && initialInputMint !== payToken.mint) {
+      setPayToken(pickDefault(initialInputMint, SOL_MINT));
+    }
+  }, [initialInputMint]);
+
+  useEffect(() => {
+    if (initialOutputMint && initialOutputMint !== receiveToken.mint) {
+      setReceiveToken(pickDefault(initialOutputMint, USDC_MINT));
+    }
+  }, [initialOutputMint]);
+
+  useEffect(() => {
+    if (heldChoices.length === 0) return;
+    setPayToken((cur) => {
+      const fresh = heldChoices.find((x) => x.mint === cur.mint);
+      return fresh ? { ...cur, ...fresh } : cur;
+    });
+    setReceiveToken((cur) => {
+      const fresh = heldChoices.find((x) => x.mint === cur.mint);
+      return fresh ? { ...cur, ...fresh } : cur;
+    });
+  }, [heldChoices]);
+
+  const isOnChainEngine =
+    (mode === "limit" && engine === "onchain_jupiter_v1") ||
+    (mode === "dca" && engine === "onchain_jupiter_recurring");
 
   async function handleCreate() {
     setLocalError("");
@@ -344,24 +368,6 @@ export function SolanaTriggersComposer({
       if (fd > 0) req.flashDropBps = Math.min(9000, Math.round(fd * 100));
       req.ejectOnFreezeAuthority = ejectFreeze;
       req.ejectOnSus = true;
-    } else if (mode === "whale_copy") {
-      const wAddr = whaleAddress.trim();
-      const mw = Number(minWhaleUsd);
-      if (wAddr.length < 32) {
-        setLocalError(t("Enter a valid Solana whale wallet address"));
-        return;
-      }
-      if (!Number.isFinite(mw) || mw <= 0) {
-        setLocalError(t("Enter a positive minimum whale trade size (USD)"));
-        return;
-      }
-      req.whaleAddress = wAddr;
-      req.minWhaleTradeUsd = mw;
-      req.copyScalePct = Math.max(
-        1,
-        Math.min(100, Number.parseInt(copyScalePct, 10) || 25),
-      );
-      req.copyAction = "mirror_swap";
     }
 
     try {
@@ -468,47 +474,49 @@ export function SolanaTriggersComposer({
       <div className="wt-swap-box">
         <div className="wt-swap-box-head">
           <span className="wt-field-label">{t("Buy / Receive")}</span>
-          <div className="wt-swap-slip-group">
-            {[10, 50, 100].map((bps) => (
-              <button
-                key={bps}
-                type="button"
-                className={`trade-mini-btn${slippageBps === bps && !dynamicSlippage ? " is-selected" : ""}`}
-                onClick={() => {
-                  setSlippageBps(bps);
-                  setCustomSlippagePct(String(bps / 100));
-                  setDynamicSlippage(false);
+          {!isOnChainEngine && (
+            <div className="wt-swap-slip-group">
+              {[10, 50, 100].map((bps) => (
+                <button
+                  key={bps}
+                  type="button"
+                  className={`trade-mini-btn${slippageBps === bps && !dynamicSlippage ? " is-selected" : ""}`}
+                  onClick={() => {
+                    setSlippageBps(bps);
+                    setCustomSlippagePct(String(bps / 100));
+                    setDynamicSlippage(false);
+                  }}
+                >
+                  {`${bps / 100}%`}
+                </button>
+              ))}
+              <input
+                aria-label={t("Custom slippage (%)")}
+                data-testid="sol-trigger-custom-slippage"
+                type="number"
+                min="0.05"
+                max="25"
+                step="0.1"
+                className="trd-mini-num-input mono"
+                value={customSlippagePct}
+                onChange={(e) => {
+                  setCustomSlippagePct(e.target.value);
+                  const pct = Number(e.target.value);
+                  if (Number.isFinite(pct) && pct >= 0.05 && pct <= 25) {
+                    setSlippageBps(Math.round(pct * 100));
+                  }
                 }}
+              />
+              <button
+                type="button"
+                className={`trade-mini-btn${dynamicSlippage ? " is-selected" : ""}`}
+                aria-pressed={dynamicSlippage}
+                onClick={() => setDynamicSlippage((v) => !v)}
               >
-                {`${bps / 100}%`}
+                {t("Dyn")}
               </button>
-            ))}
-            <input
-              aria-label={t("Custom slippage (%)")}
-              data-testid="sol-trigger-custom-slippage"
-              type="number"
-              min="0.05"
-              max="25"
-              step="0.1"
-              className="trd-mini-num-input mono"
-              value={customSlippagePct}
-              onChange={(e) => {
-                setCustomSlippagePct(e.target.value);
-                const pct = Number(e.target.value);
-                if (Number.isFinite(pct) && pct >= 0.05 && pct <= 25) {
-                  setSlippageBps(Math.round(pct * 100));
-                }
-              }}
-            />
-            <button
-              type="button"
-              className={`trade-mini-btn${dynamicSlippage ? " is-selected" : ""}`}
-              aria-pressed={dynamicSlippage}
-              onClick={() => setDynamicSlippage((v) => !v)}
-            >
-              {t("Dyn")}
-            </button>
-          </div>
+            </div>
+          )}
         </div>
         <div className="wt-swap-box-row">
           <SolanaTokenPicker
@@ -950,93 +958,59 @@ export function SolanaTriggersComposer({
         </div>
       )}
 
-      {mode === "whale_copy" && (
-        <div className="wt-inline-fields">
-          <label className="wt-field">
-            <span>{t("Whale Solana address")}</span>
-            <input
-              aria-label={t("Whale Solana address")}
-              value={whaleAddress}
-              onChange={(e) => setWhaleAddress(e.target.value)}
-              placeholder={t("Paste tracked whale wallet address")}
-            />
-          </label>
+      {!isOnChainEngine && (
+        <>
+          <div className="wt-swap-mev-row">
+            <span className="wt-field-label">{t("MEV protection")}</span>
+            <div className="wt-swap-slip-group">
+              {(
+                [
+                  { id: "standard", label: "Standard" },
+                  { id: "jito_turbo", label: "Jito" },
+                  { id: "helius_sender", label: "Helius" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
+                  aria-pressed={mevProtectMode === m.id}
+                  onClick={() => setMevProtectMode(m.id)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="trade-ticket-pair">
             <label>
-              <span>{t("Min whale trade (USD)")}</span>
+              <span>{t("Jito / MEV tip (SOL)")}</span>
               <input
-                aria-label={t("Min whale trade (USD)")}
+                aria-label={t("Jito / MEV tip (SOL)")}
                 type="number"
-                min="100"
-                step="500"
-                value={minWhaleUsd}
-                onChange={(e) => setMinWhaleUsd(e.target.value)}
+                min="0"
+                max="0.005"
+                step="0.0001"
+                value={jitoTipSol}
+                onChange={(e) => setJitoTipSol(e.target.value)}
               />
             </label>
             <label>
-              <span>{t("Copy scale (%)")}</span>
+              <span>{t("Priority fee (SOL)")}</span>
               <input
-                aria-label={t("Copy scale (%)")}
+                aria-label={t("Priority fee (SOL)")}
                 type="number"
-                min="1"
-                max="100"
-                value={copyScalePct}
-                onChange={(e) => setCopyScalePct(e.target.value)}
+                min="0"
+                max="0.00495"
+                step="0.00005"
+                value={priorityFeeSol}
+                onChange={(e) => setPriorityFeeSol(e.target.value)}
               />
             </label>
           </div>
-        </div>
+        </>
       )}
-
-      <div className="wt-swap-mev-row">
-        <span className="wt-field-label">{t("MEV protection")}</span>
-        <div className="wt-swap-slip-group">
-          {(
-            [
-              { id: "standard", label: "Standard" },
-              { id: "jito_turbo", label: "Jito" },
-              { id: "helius_sender", label: "Helius" },
-            ] as const
-          ).map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
-              aria-pressed={mevProtectMode === m.id}
-              onClick={() => setMevProtectMode(m.id)}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="trade-ticket-pair">
-        <label>
-          <span>{t("Jito / MEV tip (SOL)")}</span>
-          <input
-            aria-label={t("Jito / MEV tip (SOL)")}
-            type="number"
-            min="0"
-            max="0.005"
-            step="0.0001"
-            value={jitoTipSol}
-            onChange={(e) => setJitoTipSol(e.target.value)}
-          />
-        </label>
-        <label>
-          <span>{t("Priority fee (SOL)")}</span>
-          <input
-            aria-label={t("Priority fee (SOL)")}
-            type="number"
-            min="0"
-            max="0.00495"
-            step="0.00005"
-            value={priorityFeeSol}
-            onChange={(e) => setPriorityFeeSol(e.target.value)}
-          />
-        </label>
-      </div>
 
       {localError && (
         <div className="wt-notice-err" role="alert">

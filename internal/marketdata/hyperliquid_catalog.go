@@ -554,3 +554,62 @@ func (s *Service) listHyperliquidPerpDexNames(ctx context.Context, venue string)
 	sort.Strings(out)
 	return out
 }
+
+// ResolveSymbolAliases returns known non-blocking RAM symbol aliases (e.g. "@107" <-> "HYPE/USDC")
+// for a venue/symbol pair from cached catalogs without performing network I/O.
+func (s *Service) ResolveSymbolAliases(venue, symbol string) []string {
+	clean := strings.TrimSpace(symbol)
+	if clean == "" {
+		return nil
+	}
+	out := []string{clean}
+	if s == nil {
+		return out
+	}
+	normVenue, err := NormalizeVenue(venue)
+	if err != nil || (normVenue != VenueHyperliquid && normVenue != VenueHyperliquidTestnet) {
+		return out
+	}
+	var items []Instrument
+	if s.hlCatalogCache != nil {
+		if hit, ok := s.hlCatalogCache.get(hlCatalogCacheKey(normVenue)); ok && len(hit) > 0 {
+			items = hit
+		} else if normVenue == VenueHyperliquidTestnet {
+			if hitMain, ok := s.hlCatalogCache.get(hlCatalogCacheKey(VenueHyperliquid)); ok && len(hitMain) > 0 {
+				items = hitMain
+			}
+		}
+	}
+	if len(items) == 0 && s.fixtureMode {
+		items = fixtureHyperliquidCatalog(s.now().UTC().Unix())
+	}
+	if len(items) == 0 {
+		return out
+	}
+	perpTrim := strings.TrimSuffix(strings.TrimSuffix(clean, "-PERP"), "-perp")
+	perpTrim = strings.TrimSuffix(strings.TrimSuffix(perpTrim, "-USDC"), "-usdc")
+	seen := map[string]struct{}{strings.ToUpper(clean): {}}
+	add := func(cand string) {
+		c := strings.TrimSpace(cand)
+		if c == "" {
+			return
+		}
+		key := strings.ToUpper(c)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, c)
+	}
+	for _, it := range items {
+		if strings.EqualFold(it.CoinID, clean) ||
+			strings.EqualFold(it.Symbol, clean) ||
+			strings.EqualFold(it.CoinID, perpTrim) ||
+			strings.EqualFold(it.Symbol, perpTrim) {
+			add(it.Symbol)
+			add(it.CoinID)
+			break
+		}
+	}
+	return out
+}

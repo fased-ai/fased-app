@@ -341,6 +341,7 @@ export function ChartTile({
   onReversePaperPosition?: (id: string) => void;
   onEditPositionTPSL?: (pos: {
     source: "paper" | "venue";
+    positionId?: string;
     venue: string;
     symbol: string;
     side: "buy" | "sell";
@@ -4155,6 +4156,7 @@ export function ChartTile({
                             const sl = Number(slDraft);
                             void onEditPositionTPSL({
                               source: isLive ? "venue" : "paper",
+                              positionId: isLive ? undefined : tilePaperPos?.id,
                               venue: isLive
                                 ? "hyperliquid"
                                 : tilePaperPos!.venue,

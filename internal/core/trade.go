@@ -125,6 +125,38 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			})
 		},
 		OnTradeNotification: s.recordTradeNotification,
+		SymbolAliasResolver: func(venue, symbol string) []string {
+			md := s.loadedMarketDataService()
+			if md == nil {
+				return nil
+			}
+			return md.ResolveSymbolAliases(venue, symbol)
+		},
+		OnPaperFill: func(ctx context.Context, fill trade.PaperFill) {
+			if tEng, tErr := s.tasksEngine(); tErr == nil && tEng != nil {
+				payload, _ := json.Marshal(map[string]any{
+					"fillId":         fill.ID,
+					"planId":         fill.PlanID,
+					"positionId":     fill.PositionID,
+					"venue":          fill.Venue,
+					"symbol":         fill.Symbol,
+					"side":           fill.Side,
+					"strategy":       fill.Strategy,
+					"liquidity":      fill.Liquidity,
+					"quantity":       fill.Quantity,
+					"price":          fill.Price,
+					"notionalUsd":    fill.NotionalUSD,
+					"feeUsd":         fill.FeeUSD,
+					"realizedPnlUsd": fill.RealizedPnLUSD,
+					"reduceOnly":     fill.ReduceOnly,
+					"note":           fill.Note,
+					"simulated":      true,
+					"executionMode":  trade.ExecutionModePaper,
+					"createdAt":      fill.CreatedAt,
+				})
+				_ = tEng.EmitEvent(ctx, "trade.fill", string(payload))
+			}
+		},
 		OnPaperPositionClosed: func(ctx context.Context, pos trade.PaperPosition, exitPrice float64, reason string) {
 			netPnL := pos.RealizedPnLUSD - pos.FeesUSD + pos.FundingUSD
 			if pos.TaskID != "" {
@@ -845,7 +877,39 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 			writeJSON(w, 200, map[string]any{"marked": updated})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"marked": updated, "paperAccount": snap.PaperAccount, "paperPositions": snap.PaperPositions})
+		writeJSON(w, 200, map[string]any{"marked": updated, "paperAccount": snap.PaperAccount, "paperPositions": snap.PaperPositions, "paperSpotBalances": snap.PaperSpotBalances, "paperFunding": snap.PaperFunding})
+
+	case rel == "paper/funding":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		payments, err := svc.ListPaperFunding(ctx, 100)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"funding": payments, "count": len(payments)})
+
+	case strings.HasPrefix(rel, "paper/positions/") && strings.HasSuffix(rel, "/tpsl"):
+		if r.Method != http.MethodPatch {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "paper/positions/"), "/tpsl")
+		var upd trade.PaperPositionTPSLUpdate
+		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &upd) {
+			return
+		}
+		pos, err := svc.UpdatePaperPositionTPSL(ctx, id, upd)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, pos)
 
 	case strings.HasPrefix(rel, "paper/positions/") && strings.HasSuffix(rel, "/close"):
 		if r.Method != http.MethodPost {

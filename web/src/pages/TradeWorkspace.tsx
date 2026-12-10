@@ -11,6 +11,7 @@ import {
   HyperliquidFundingModal,
   type HyperliquidFundingTab,
 } from "../components/wallets/HyperliquidFundingModal";
+import { SimulationDiffCard } from "../components/wallets/SimulationDiffCard";
 import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import { useWalletStepUp } from "../components/wallets/useWalletStepUp";
 import { X } from "../icons";
@@ -35,6 +36,7 @@ import {
   fetchWalletBalance,
   fetchWalletSolanaPnL,
   listVenueAccounts,
+  listWalletActivity,
   listWallets,
   lookupSolanaTokenMeta,
   modifyHyperliquidOrder,
@@ -158,6 +160,7 @@ import {
   setTradeBotStatus,
   submitTradeOrder,
   updatePaperAccount,
+  updatePaperPositionTPSL,
   updateSolanaTrigger,
   type CreateSolanaTriggerRequest,
   type OptimisticTradeOrder,
@@ -265,8 +268,27 @@ export function TradeWorkspace() {
   const [solanaPnL, setSolanaPnL] = useState<WalletSolanaPnLResponse | null>(
     null,
   );
+  const [solanaFills, setSolanaFills] = useState<
+    Array<{
+      id: string;
+      time: number;
+      symbol: string;
+      side: string;
+      amountHuman: string;
+      priceUsd?: number;
+      feeUsd?: number;
+      status: string;
+      txSignature?: string;
+    }>
+  >([]);
   const [activeSolanaAudit, setActiveSolanaAudit] =
     useState<SolanaTokenSecurityAudit | null>(null);
+  const [solanaAuditBusy, setSolanaAuditBusy] = useState(false);
+  const [pendingSwapReview, setPendingSwapReview] = useState<{
+    quote: JupiterSwapQuoteResponse;
+    summary: SummaryRow[];
+    technical: SummaryRow[];
+  } | null>(null);
   const [quickSellPreset, setQuickSellPreset] = useState<{
     mint: string;
     pct: number;
@@ -867,27 +889,65 @@ export function TradeWorkspace() {
     return () => window.removeEventListener("hashchange", consumeHandoffs);
   }, [route]);
 
-  // Load live balance and confirmed cost basis PnL when a Solana wallet is selected in #trade.
+  // Load live balance, confirmed cost basis PnL, and swap activity ledger when a Solana wallet is selected in #trade.
   useEffect(() => {
     if (core.mode !== "ready" || !selectedAccountId.startsWith("@wallet:")) {
       setSolanaBalance(null);
       setSolanaPnL(null);
+      setSolanaFills([]);
       return;
     }
     const wid = selectedAccountId.slice("@wallet:".length);
     if (!wid || wid === "all") {
       setSolanaBalance(null);
       setSolanaPnL(null);
+      setSolanaFills([]);
       return;
     }
     let cancelled = false;
     void Promise.allSettled([
       fetchWalletBalance(core, wid),
       fetchWalletSolanaPnL(core, wid),
-    ]).then(([balRes, pnlRes]) => {
+      listWalletActivity(core, wid),
+    ]).then(([balRes, pnlRes, actRes]) => {
       if (cancelled) return;
-      setSolanaBalance(balRes.status === "fulfilled" ? balRes.value : null);
+      const bal = balRes.status === "fulfilled" ? balRes.value : null;
+      setSolanaBalance(bal);
       setSolanaPnL(pnlRes.status === "fulfilled" ? pnlRes.value : null);
+      if (actRes.status === "fulfilled") {
+        const reviewById = new Map(
+          (actRes.value.reviews ?? []).map((r) => [r.id, r]),
+        );
+        const fills = (actRes.value.ledger ?? [])
+          .filter(
+            (e) =>
+              e.operation.toLowerCase().includes("swap") &&
+              (e.state === "confirmed" || e.state === "broadcast"),
+          )
+          .slice(0, 50)
+          .map((e) => {
+            const rev = reviewById.get(e.reviewId);
+            const feeLamports = Number(rev?.estimatedFeeLamports || 0);
+            const solPrice = Number(bal?.solPriceUsd || 0);
+            const feeUsd =
+              feeLamports > 0 && solPrice > 0
+                ? (feeLamports / 1e9) * solPrice
+                : 0;
+            return {
+              id: e.id,
+              time: e.createdAt,
+              symbol: rev?.symbol || e.asset || "SOL",
+              side: "SWAP",
+              amountHuman: rev?.amountHuman || e.amountRaw,
+              feeUsd,
+              status: e.state,
+              txSignature: e.txSignature,
+            };
+          });
+        setSolanaFills(fills);
+      } else {
+        setSolanaFills([]);
+      }
     });
     return () => {
       cancelled = true;
@@ -1007,6 +1067,43 @@ export function TradeWorkspace() {
     activeHlVault,
     refreshVenueAccountState,
   ]);
+
+  // Venue-aware auto-account switch when the active chart tile's venue changes.
+  const activeTileVenue = (
+    config.tiles.find((t) => t.id === config.activeTileId)?.venue || ""
+  )
+    .trim()
+    .toLowerCase();
+  const prevChartVenueRef = useRef<string>("");
+  useEffect(() => {
+    const curVenue = activeTileVenue;
+    if (!curVenue) return;
+    const prevVenue = prevChartVenueRef.current;
+    prevChartVenueRef.current = curVenue;
+    if (!prevVenue || prevVenue === curVenue) return;
+
+    if (curVenue === "solana" && selectedAccountId.startsWith("venue:")) {
+      const firstSol = accounts.find(
+        (a) => a.id.startsWith("@wallet:") && a.id !== "@wallet:all",
+      );
+      setSelectedAccountId(firstSol ? firstSol.id : "paper");
+    } else if (
+      curVenue === "hyperliquid" &&
+      selectedAccountId.startsWith("@wallet:")
+    ) {
+      const firstHl = accounts.find(
+        (a) =>
+          a.id.startsWith("venue:") &&
+          a.venue?.trim().toLowerCase() === "hyperliquid",
+      );
+      setSelectedAccountId(firstHl ? firstHl.id : "paper");
+    } else if (
+      isReferenceOnlyVenue(curVenue) &&
+      selectedAccountId !== "paper"
+    ) {
+      setSelectedAccountId("paper");
+    }
+  }, [activeTileVenue, accounts, selectedAccountId]);
 
   useEffect(() => {
     saveRightDockState(rightDock);
@@ -3076,6 +3173,7 @@ export function TradeWorkspace() {
 
   async function handleEditPositionTPSL(pos: {
     source: "paper" | "venue";
+    positionId?: string;
     venue: string;
     symbol: string;
     side: "buy" | "sell";
@@ -3148,47 +3246,11 @@ export function TradeWorkspace() {
     setTradeError("");
     setTradeNotice("");
     try {
-      const accountId =
-        selectedAccountId && !selectedAccountId.startsWith("venue:")
-          ? selectedAccountId
-          : "paper";
-      const tasks: Promise<unknown>[] = [];
-      if (pos.tpPrice && pos.tpPrice > 0) {
-        tasks.push(
-          submitTradeOrder(core, {
-            venue: pos.venue,
-            symbol: pos.symbol,
-            interval: activeTile?.interval || "1h",
-            mode: "semi_auto",
-            strategy: "limit",
-            side: closeSide,
-            quantity: pos.quantity,
-            accountId,
-            executionMode: "paper",
-            entryPrice: pos.tpPrice,
-            reduceOnly: true,
-          }),
-        );
-      }
-      if (pos.slPrice && pos.slPrice > 0) {
-        tasks.push(
-          submitTradeOrder(core, {
-            venue: pos.venue,
-            symbol: pos.symbol,
-            interval: activeTile?.interval || "1h",
-            mode: "semi_auto",
-            strategy: "stop_market",
-            side: closeSide,
-            quantity: pos.quantity,
-            accountId,
-            executionMode: "paper",
-            triggerPrice: pos.slPrice,
-            entryPrice: pos.slPrice,
-            reduceOnly: true,
-          }),
-        );
-      }
-      await Promise.all(tasks);
+      const targetId = pos.positionId || pos.symbol;
+      await updatePaperPositionTPSL(core, targetId, {
+        ...(pos.slPrice !== undefined ? { stopPrice: pos.slPrice } : {}),
+        ...(pos.tpPrice !== undefined ? { targetPrice: pos.tpPrice } : {}),
+      });
       setTradeNotice(`${t("TP/SL updated")}: ${pos.symbol}`);
       await refreshTrade();
     } catch (err) {
@@ -3517,6 +3579,46 @@ export function TradeWorkspace() {
         },
         { label: "Tx Digest", value: rev.txDigest, mono: true },
       ];
+      if (rev.simPreview) {
+        setPendingSwapReview({ quote: res, summary, technical });
+        return;
+      }
+      await stepUp.runWithStepUp(
+        "execute",
+        res.walletId,
+        async (stepUpToken) => {
+          const out = await executeNativeWalletReview(
+            core,
+            res.walletId,
+            rev.id,
+            stepUpToken,
+          );
+          setTradeNotice(`${t("Swap submitted")} (${out.entry.state})`);
+          setSwapMarkerRefreshNonce((n) => n + 1);
+          await refreshTrade();
+        },
+        undefined,
+        rev.txDigest,
+        summary,
+        technical,
+      );
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Swap failed"));
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleConfirmPendingSwapReview() {
+    if (!pendingSwapReview || core.mode !== "ready" || tradeBusy) return;
+    const { quote: res, summary, technical } = pendingSwapReview;
+    const rev = res.review;
+    setPendingSwapReview(null);
+    if (!rev) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
       await stepUp.runWithStepUp(
         "execute",
         res.walletId,
@@ -4021,6 +4123,28 @@ export function TradeWorkspace() {
     activeSolanaWalletId,
   ]);
 
+  const handleRefreshSolanaAudit = useCallback(async () => {
+    if (core.mode !== "ready" || !activeSolanaMint) return;
+    setSolanaAuditBusy(true);
+    try {
+      const wid =
+        activeSolanaWalletId && activeSolanaWalletId !== "all"
+          ? activeSolanaWalletId
+          : undefined;
+      const audit = await fetchSolanaTokenAudit(
+        core,
+        activeSolanaMint,
+        wid,
+        true,
+      );
+      setActiveSolanaAudit(audit);
+    } catch {
+      // non-fatal
+    } finally {
+      setSolanaAuditBusy(false);
+    }
+  }, [core.mode, core.request, activeSolanaMint, activeSolanaWalletId]);
+
   useEffect(() => {
     const onWorkspaceRefresh = () => {
       clearInstrumentsCache();
@@ -4203,6 +4327,8 @@ export function TradeWorkspace() {
           customFeeds={customFeeds}
           solanaBalance={solanaBalance}
           activeSolanaAudit={activeSolanaAudit}
+          solanaAuditBusy={solanaAuditBusy}
+          onRefreshSolanaAudit={handleRefreshSolanaAudit}
           onOpenStrategies={() => navigate("strategies")}
           onOpenJournal={() => navigate("journal")}
           onOpenDataApis={() => navigate("data/exchanges")}
@@ -4431,6 +4557,7 @@ export function TradeWorkspace() {
           pendingApprovalCount={pendingApprovalCount}
           solanaBalance={solanaBalance}
           solanaPnL={solanaPnL}
+          solanaFills={solanaFills}
           allSolanaWallets={solanaWallets}
           quickSellPreset={quickSellPreset}
           selectedAccountId={selectedAccountId}
@@ -4743,6 +4870,68 @@ export function TradeWorkspace() {
           </>
         }
       />
+
+      {pendingSwapReview?.quote.review && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("Swap Simulation Preview")}
+          data-testid="trade-swap-review-modal"
+          onClick={() => setPendingSwapReview(null)}
+        >
+          <div
+            className="modal-card trd-swap-review-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <h3>{t("Swap Simulation Preview")}</h3>
+              <button
+                type="button"
+                className="f-icon-btn"
+                aria-label={t("Close")}
+                onClick={() => setPendingSwapReview(null)}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: "grid", gap: 10 }}>
+              <SimulationDiffCard
+                review={pendingSwapReview.quote.review}
+                t={t}
+              />
+              <div className="wt-sim-deltas">
+                {pendingSwapReview.summary.map((row) => (
+                  <div key={row.label} className="wt-sim-delta-row">
+                    <span className="wt-wmeta-note">{row.label}</span>
+                    <strong className={row.mono ? "f-mono" : undefined}>
+                      {row.value}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setPendingSwapReview(null)}
+              >
+                {t("Cancel")}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                data-testid="trade-swap-review-confirm"
+                disabled={tradeBusy}
+                onClick={() => void handleConfirmPendingSwapReview()}
+              >
+                {t("Approve & Sign")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {hlFundingModalTab && selectedVenueAccount && (
         <HyperliquidFundingModal

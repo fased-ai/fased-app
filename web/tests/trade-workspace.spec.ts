@@ -1352,24 +1352,38 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   await page.getByTestId("sol-jito-tip-input").fill("0.002");
   await page.getByTestId("sol-priority-fee-input").fill("0.0002");
 
-  // Token Security Audit card + fresh refresh + header audit pill.
+  // Broken Whale tab must be removed; Token Security Audit header popover shows full RugCheck/SPL fields.
+  await expect(
+    ticket.getByRole("tab", { name: "Whale", exact: true }),
+  ).toHaveCount(0);
   await expect(page.getByTestId("trade-sol-audit-badge")).toContainText("SAFE");
-  await expect(page.getByTestId("sol-token-audit-card")).toBeVisible();
-  await page.getByTestId("sol-audit-refresh-btn").click();
+  await page.getByTestId("trade-sol-audit-badge").click();
+  const auditPop = page.getByTestId("trade-sol-audit-popover");
+  await expect(auditPop).toBeVisible();
+  await expect(auditPop).toContainText("99.5%");
+  await expect(auditPop).toContainText("18.2%");
+  await page.getByTestId("trade-sol-audit-refresh").click();
   await expect
     .poll(() => auditCalls.some((u) => u.includes("fresh=1")))
     .toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(auditPop).toBeHidden();
 
-  // Multi-wallet fan-out panel expands.
+  await expect(page.getByTestId("sol-token-audit-card")).toBeVisible();
+
+  // Multi-wallet fan-out panel expands and supports % of balance mode.
   await page.getByTestId("sol-multi-wallet-toggle").click();
   await expect(page.getByTestId("sol-multi-wallet-panel")).toBeVisible();
+  await page.getByTestId("sol-fanout-mode-percent").click();
+  await expect(page.getByTestId("sol-fanout-pct-50")).toBeVisible();
 
-  // Bottom dock Balances tab shows confirmed cost basis & uPnL + 1-click Sell 25% populates ticket.
+  // Bottom dock Balances tab shows confirmed Avg/Cost basis & uPnL + 1-click Sell 25% populates ticket.
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-positions").click();
   }
   const bottomDock = page.getByTestId("trade-bottom-dock");
   await bottomDock.getByTestId("dock-tab-balances").click();
+  await expect(page.getByTestId(`sol-cost-basis-${bonkMint}`)).toBeVisible();
   await expect(page.getByTestId(`sol-pnl-${bonkMint}`)).toContainText(
     "+$50.00",
   );
@@ -1386,6 +1400,7 @@ test("Solana DEX parity, Confirmed Cost Basis, Fan-out & Unified Data & APIs Hub
   await page.getByTestId("sol-dca-engine-onchain").click();
   await expect(page.getByTestId("sol-dca-min-price")).toBeVisible();
   await expect(page.getByTestId("sol-dca-max-price")).toBeVisible();
+  await expect(page.getByTestId("sol-trigger-custom-slippage")).toHaveCount(0);
 
   // 1-click Data & APIs button in #trade header opens full-screen #data hub with all 6 tabs cleanly.
   await page.getByTestId("trade-data-apis-btn").click();
