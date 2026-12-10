@@ -1,8 +1,8 @@
-import { memo, useEffect, useState } from "react";
-import { ArrowUpDown, RefreshCw, Zap } from "../../icons";
+import { memo, useEffect, useMemo, useState } from "react";
+import { ArrowUpDown, Download, RefreshCw, Zap } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD, formatPrice } from "../../quantlab-desk";
-import { venueDisplayName } from "../../market-data";
+import { venueDisplayName, type Instrument } from "../../market-data";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
 import {
   strategyDisplayName,
@@ -74,6 +74,47 @@ function isPaperTriggerPlan(pl: TradeOrderPlan): boolean {
   );
 }
 
+function formatSizeWithDecimals(qty: number, szDecimals?: number): string {
+  if (!Number.isFinite(qty)) return "0";
+  const dec =
+    typeof szDecimals === "number" && szDecimals >= 0
+      ? Math.min(8, Math.floor(szDecimals))
+      : qty >= 100
+        ? 2
+        : qty >= 1
+          ? 4
+          : 6;
+  return qty.toFixed(dec).replace(/\.?0+$/, "") || "0";
+}
+
+function escapeCsvField(val: string | number | null | undefined): string {
+  const s = val == null ? "" : String(val);
+  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function downloadDockCsv(
+  filename: string,
+  headers: readonly string[],
+  rows: ReadonlyArray<ReadonlyArray<string | number | null | undefined>>,
+): void {
+  const lines = [
+    headers.map(escapeCsvField).join(","),
+    ...rows.map((r) => r.map(escapeCsvField).join(",")),
+  ];
+  const blob = new Blob([lines.join("\n") + "\n"], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const LivePositionMarkCell = memo(function LivePositionMarkCell({
   venue,
   symbol,
@@ -125,6 +166,48 @@ const LivePositionPnlCell = memo(function LivePositionPnlCell({
   );
 });
 
+const LivePositionRoeCell = memo(function LivePositionRoeCell({
+  venue,
+  symbol,
+  side,
+  size,
+  entry,
+  marginUsed,
+  fallbackPnl,
+  fallbackRoePct,
+  hlNetwork,
+}: {
+  venue: string;
+  symbol: string;
+  side: "buy" | "sell";
+  size: number;
+  entry: number;
+  marginUsed: number;
+  fallbackPnl: number;
+  fallbackRoePct?: number;
+  hlNetwork: "mainnet" | "testnet";
+}) {
+  const quote = useLivePrice(venue, symbol, {
+    network:
+      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+  });
+  const uPnl =
+    quote?.price && entry > 0 && size > 0
+      ? (side === "buy" ? quote.price - entry : entry - quote.price) * size
+      : fallbackPnl;
+  const roePct =
+    marginUsed > 0
+      ? (uPnl / marginUsed) * 100
+      : typeof fallbackRoePct === "number" && Number.isFinite(fallbackRoePct)
+        ? fallbackRoePct
+        : 0;
+  return (
+    <td className={`is-num mono ${roePct >= 0 ? "wt-pos" : "wt-neg"}`}>
+      {`${roePct >= 0 ? "+" : ""}${roePct.toFixed(1)}%`}
+    </td>
+  );
+});
+
 export function PositionsWidget({
   trade,
   paperAccount = null,
@@ -138,6 +221,7 @@ export function PositionsWidget({
   solanaFills = [],
   selectedVenueAccount = null,
   hlNetwork = "mainnet",
+  hlInstruments = [],
   optimisticOrders = [],
   pendingCancelIds,
   venuePositions = [],
@@ -173,6 +257,8 @@ export function PositionsWidget({
   onReversePaperPosition,
   onCloseVenuePosition,
   onReverseVenuePosition,
+  onLimitPartialClose,
+  onSelectSymbol,
 }: {
   trade: TradeSnapshot | null;
   paperAccount?: TradePaperAccount | null;
@@ -196,6 +282,7 @@ export function PositionsWidget({
   }>;
   selectedVenueAccount?: VenueAccountPublic | null;
   hlNetwork?: "mainnet" | "testnet";
+  hlInstruments?: readonly Instrument[];
   optimisticOrders?: OptimisticTradeOrder[];
   pendingCancelIds?: ReadonlySet<string>;
   venuePositions?: VenuePosition[];
@@ -259,6 +346,18 @@ export function PositionsWidget({
     quantity?: number,
   ) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onLimitPartialClose?: (pos: {
+    source: "paper" | "venue";
+    positionId?: string;
+    venue: string;
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    limitPrice: number;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+  }) => Promise<void> | void;
+  onSelectSymbol?: (venue: string, symbol: string) => void;
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<BottomDockTab>("positions");
@@ -272,9 +371,11 @@ export function PositionsWidget({
   const [marginDeltaInput, setMarginDeltaInput] = useState("25");
   const [partialCloseKey, setPartialCloseKey] = useState<string | null>(null);
   const [partialQtyInput, setPartialQtyInput] = useState("");
+  const [partialLimitInput, setPartialLimitInput] = useState("");
   const [tpslEditKey, setTpslEditKey] = useState<string | null>(null);
   const [tpInput, setTpInput] = useState("");
   const [slInput, setSlInput] = useState("");
+  const [tpslNotice, setTpslNotice] = useState("");
   const [orderEditId, setOrderEditId] = useState<string | null>(null);
   const [orderEditPrice, setOrderEditPrice] = useState("");
   const [orderEditQty, setOrderEditQty] = useState("");
@@ -369,6 +470,35 @@ export function PositionsWidget({
   const fillsCount = venueFills.length + paperFills.length + solanaFills.length;
   const fundingCount = venueFunding.length + paperFunding.length;
 
+  const szDecimalsBySymbol = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const inst of hlInstruments) {
+      if (typeof inst.szDecimals === "number" && inst.szDecimals >= 0) {
+        map.set(inst.symbol.trim().toUpperCase(), inst.szDecimals);
+      }
+    }
+    return map;
+  }, [hlInstruments]);
+
+  const hlPosTpslBySymbol = useMemo(() => {
+    const map = new Map<string, { tp?: number; sl?: number }>();
+    for (const o of hlTriggerOrders) {
+      const sym = o.symbol.trim().toUpperCase();
+      const px =
+        o.triggerPrice && o.triggerPrice > 0 ? o.triggerPrice : o.price;
+      if (px <= 0) continue;
+      const ot = (o.orderType || "").toLowerCase();
+      const entry = map.get(sym) ?? {};
+      if (ot.includes("take profit") || ot.includes("tp")) {
+        entry.tp = px;
+      } else if (ot.includes("stop") || ot.includes("sl")) {
+        entry.sl = px;
+      }
+      map.set(sym, entry);
+    }
+    return map;
+  }, [hlTriggerOrders]);
+
   type UnifiedPosRow =
     | {
         kind: "paper";
@@ -379,6 +509,13 @@ export function PositionsWidget({
         size: number;
         entry: number;
         mark: number;
+        notional: number;
+        marginUsed: number;
+        roePct: number;
+        fundingUsd: number;
+        tpPrice?: number;
+        slPrice?: number;
+        szDecimals?: number;
         liq: number;
         uPnl: number;
         leverage: number;
@@ -394,6 +531,13 @@ export function PositionsWidget({
         size: number;
         entry: number;
         mark: number;
+        notional: number;
+        marginUsed: number;
+        roePct: number;
+        fundingUsd: number;
+        tpPrice?: number;
+        slPrice?: number;
+        szDecimals?: number;
         liq: number;
         uPnl: number;
         leverage: number;
@@ -402,36 +546,77 @@ export function PositionsWidget({
       };
 
   const posRows: UnifiedPosRow[] = [
-    ...openPositions.map((p): UnifiedPosRow => ({
-      kind: "paper",
-      key: `paper-${p.id}`,
-      venue: p.venue,
-      symbol: p.symbol,
-      side: p.side === "buy" ? "buy" : "sell",
-      size: p.quantity,
-      entry: p.entryPrice,
-      mark: p.markPrice,
-      liq: p.liquidationPrice,
-      uPnl: p.unrealizedPnlUsd,
-      leverage: p.leverage,
-      marginMode: p.marginMode === "isolated" ? "isolated" : "cross",
-      raw: p,
-    })),
-    ...venuePositions.map((vp, idx): UnifiedPosRow => ({
-      kind: "venue",
-      key: `venue-${vp.venue}-${vp.symbol}-${idx}`,
-      venue: vp.venue,
-      symbol: vp.symbol,
-      side: vp.side === "long" ? "buy" : "sell",
-      size: vp.quantity,
-      entry: vp.entryPrice,
-      mark: vp.markPrice ?? 0,
-      liq: vp.liquidationPrice ?? 0,
-      uPnl: vp.unrealizedPnl,
-      leverage: vp.leverage ?? 1,
-      marginMode: vp.marginMode === "isolated" ? "isolated" : "cross",
-      raw: vp,
-    })),
+    ...openPositions.map((p): UnifiedPosRow => {
+      const refPx = p.markPrice > 0 ? p.markPrice : p.entryPrice;
+      const notional = Math.abs(p.quantity * refPx);
+      const lev = Math.max(1, p.leverage || 1);
+      const marginUsed =
+        p.marginMode === "isolated" && p.isolatedMarginUsd > 0
+          ? p.isolatedMarginUsd
+          : notional / lev;
+      const roePct =
+        marginUsed > 0 ? (p.unrealizedPnlUsd / marginUsed) * 100 : 0;
+      return {
+        kind: "paper",
+        key: `paper-${p.id}`,
+        venue: p.venue,
+        symbol: p.symbol,
+        side: p.side === "buy" ? "buy" : "sell",
+        size: p.quantity,
+        entry: p.entryPrice,
+        mark: p.markPrice,
+        notional,
+        marginUsed,
+        roePct,
+        fundingUsd: p.fundingUsd ?? 0,
+        tpPrice: p.targetPrice && p.targetPrice > 0 ? p.targetPrice : undefined,
+        slPrice: p.stopPrice && p.stopPrice > 0 ? p.stopPrice : undefined,
+        szDecimals: szDecimalsBySymbol.get(p.symbol.trim().toUpperCase()),
+        liq: p.liquidationPrice,
+        uPnl: p.unrealizedPnlUsd,
+        leverage: p.leverage,
+        marginMode: p.marginMode === "isolated" ? "isolated" : "cross",
+        raw: p,
+      };
+    }),
+    ...venuePositions.map((vp, idx): UnifiedPosRow => {
+      const refPx =
+        vp.markPrice && vp.markPrice > 0 ? vp.markPrice : vp.entryPrice;
+      const notional = Math.abs(vp.quantity * refPx);
+      const lev = Math.max(1, vp.leverage ?? 1);
+      const marginUsed =
+        vp.marginUsed && vp.marginUsed > 0 ? vp.marginUsed : notional / lev;
+      const roePct =
+        typeof vp.returnOnEquity === "number" &&
+        Number.isFinite(vp.returnOnEquity)
+          ? vp.returnOnEquity * 100
+          : marginUsed > 0
+            ? (vp.unrealizedPnl / marginUsed) * 100
+            : 0;
+      const tpsl = hlPosTpslBySymbol.get(vp.symbol.trim().toUpperCase());
+      return {
+        kind: "venue",
+        key: `venue-${vp.venue}-${vp.symbol}-${idx}`,
+        venue: vp.venue,
+        symbol: vp.symbol,
+        side: vp.side === "long" ? "buy" : "sell",
+        size: vp.quantity,
+        entry: vp.entryPrice,
+        mark: vp.markPrice ?? 0,
+        notional,
+        marginUsed,
+        roePct,
+        fundingUsd: -(vp.cumFundingSinceOpen ?? 0),
+        tpPrice: tpsl?.tp,
+        slPrice: tpsl?.sl,
+        szDecimals: szDecimalsBySymbol.get(vp.symbol.trim().toUpperCase()),
+        liq: vp.liquidationPrice ?? 0,
+        uPnl: vp.unrealizedPnl,
+        leverage: vp.leverage ?? 1,
+        marginMode: vp.marginMode === "isolated" ? "isolated" : "cross",
+        raw: vp,
+      };
+    }),
   ];
 
   const sortedPositions =
@@ -443,8 +628,12 @@ export function PositionsWidget({
             if (sortCol === "symbol") return r.symbol;
             if (sortCol === "side") return r.side;
             if (sortCol === "size") return r.size;
+            if (sortCol === "notional") return r.notional;
             if (sortCol === "entry") return r.entry;
             if (sortCol === "mark") return r.mark;
+            if (sortCol === "margin") return r.marginUsed;
+            if (sortCol === "roe") return r.roePct;
+            if (sortCol === "funding") return r.fundingUsd;
             if (sortCol === "liq") return r.liq;
             return r.uPnl;
           },
@@ -561,6 +750,332 @@ export function PositionsWidget({
           sortDir,
         );
 
+  const fillsSummary = useMemo(() => {
+    let volume = 0;
+    let fees = 0;
+    let pnl = 0;
+    for (const f of sortedFills) {
+      volume += Math.abs(f.price * f.size);
+      fees += f.feeUsd;
+      pnl += f.pnlUsd;
+    }
+    return { count: sortedFills.length, volume, fees, pnl };
+  }, [sortedFills]);
+
+  const fundingSummary = useMemo(() => {
+    let net = 0;
+    for (const fn of sortedFunding) {
+      net += fn.payment;
+    }
+    return { count: sortedFunding.length, net };
+  }, [sortedFunding]);
+
+  const accountStats = useMemo(() => {
+    const totalPosNotional = posRows.reduce((acc, r) => acc + r.notional, 0);
+    const totalPosUpnl = posRows.reduce((acc, r) => acc + r.uPnl, 0);
+    if (selectedVenueAccount?.accountType === "hyperliquid_api") {
+      const equity = selectedVenueAccount.accountValueUsd ?? 0;
+      const marginUsed = selectedVenueAccount.marginUsedUsd ?? 0;
+      const avail = selectedVenueAccount.withdrawableUsd ?? 0;
+      const maint = selectedVenueAccount.crossMaintenanceMarginUsedUsd ?? 0;
+      const ntl =
+        selectedVenueAccount.totalNtlPosUsd &&
+        selectedVenueAccount.totalNtlPosUsd > 0
+          ? selectedVenueAccount.totalNtlPosUsd
+          : totalPosNotional;
+      const marginRatioPct = equity > 0 ? (maint / equity) * 100 : 0;
+      const crossLev = equity > 0 ? ntl / equity : 0;
+      return {
+        mode: "venue" as const,
+        equity,
+        uPnl: totalPosUpnl,
+        marginUsed,
+        marginRatioPct,
+        avail,
+        crossLev,
+        maint,
+      };
+    }
+    if (paperAccount) {
+      const equity = paperAccount.equityUsd;
+      const marginUsed = paperAccount.usedMarginUsd;
+      const avail = paperAccount.freeMarginUsd;
+      const maint = openPositions.reduce(
+        (acc, p) => acc + (p.maintenanceMarginUsd || 0),
+        0,
+      );
+      const marginRatioPct = equity > 0 ? (maint / equity) * 100 : 0;
+      const crossLev = equity > 0 ? totalPosNotional / equity : 0;
+      return {
+        mode: "paper" as const,
+        equity,
+        uPnl: paperAccount.unrealizedPnlUsd,
+        marginUsed,
+        marginRatioPct,
+        avail,
+        crossLev,
+        maint,
+      };
+    }
+    if (solanaBalance) {
+      const solUsd = Number(solanaBalance.solValueUsd || "0") || 0;
+      const tokUsd = (solanaBalance.tokens ?? []).reduce(
+        (acc, tok) => acc + (Number(tok.valueUsd || "0") || 0),
+        0,
+      );
+      const totalUpnl = Object.values(solanaPnL?.byMint ?? {}).reduce(
+        (acc, row) => acc + (row.unrealizedPnlUsd || 0),
+        0,
+      );
+      return {
+        mode: "solana" as const,
+        equity: solUsd + tokUsd,
+        uPnl: totalUpnl,
+        marginUsed: 0,
+        marginRatioPct: 0,
+        avail: solUsd,
+        crossLev: 1,
+        maint: 0,
+      };
+    }
+    return null;
+  }, [
+    openPositions,
+    paperAccount,
+    posRows,
+    selectedVenueAccount,
+    solanaBalance,
+    solanaPnL,
+  ]);
+
+  function handleExportCsv() {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    if (tab === "positions") {
+      downloadDockCsv(
+        `fased-positions-${stamp}.csv`,
+        [
+          "Venue",
+          "Symbol",
+          "Side",
+          "Size",
+          "NotionalUSD",
+          "Entry",
+          "Mark",
+          "Liq",
+          "MarginUSD",
+          "uPnLUSD",
+          "ROEPct",
+          "FundingUSD",
+          "TP",
+          "SL",
+        ],
+        sortedPositions.map((r) => [
+          r.venue,
+          r.symbol,
+          r.side === "buy" ? "Long" : "Short",
+          r.size,
+          r.notional.toFixed(2),
+          r.entry,
+          r.mark,
+          r.liq,
+          r.marginUsed.toFixed(2),
+          r.uPnl.toFixed(2),
+          r.roePct.toFixed(2),
+          r.fundingUsd.toFixed(4),
+          r.tpPrice ?? "",
+          r.slPrice ?? "",
+        ]),
+      );
+      return;
+    }
+    if (tab === "orders") {
+      downloadDockCsv(
+        `fased-open-orders-${stamp}.csv`,
+        ["Venue", "Symbol", "Side", "Type", "Price", "Size", "Flags"],
+        sortedOrders.map((r) => [
+          r.venue,
+          r.symbol,
+          r.side,
+          r.orderType,
+          r.price,
+          r.size,
+          r.flags,
+        ]),
+      );
+      return;
+    }
+    if (tab === "triggers") {
+      downloadDockCsv(
+        `fased-triggers-${stamp}.csv`,
+        ["Venue", "Symbol", "Side", "Kind", "Trigger", "Size", "Status"],
+        [
+          ...hlTriggerOrders.map((vo) => [
+            "Hyperliquid",
+            vo.symbol,
+            vo.side,
+            vo.isPositionTpsl ? "Pos TP/SL" : vo.orderType,
+            vo.triggerPrice || vo.price,
+            vo.quantity,
+            vo.triggerCondition || "open",
+          ]),
+          ...triggerPlans.map((pl) => [
+            pl.venue,
+            pl.symbol,
+            pl.side,
+            pl.strategy,
+            pl.triggerPrice || pl.stopPrice || "",
+            pl.quantity,
+            pl.status,
+          ]),
+          ...solanaTriggers.map((tr) => [
+            "Solana",
+            `${tr.inputSymbol}->${tr.outputSymbol}`,
+            tr.kind,
+            tr.engine,
+            tr.targetPriceUsd || tr.targetMarketCapUsd || "",
+            tr.amountHuman,
+            tr.status,
+          ]),
+        ],
+      );
+      return;
+    }
+    if (tab === "twap") {
+      downloadDockCsv(
+        `fased-twap-${stamp}.csv`,
+        ["Symbol", "Side", "Size", "PriceOrWindow", "Fee", "TwapId", "Time"],
+        [
+          ...venueTwapStates.map((ts) => [
+            ts.coin,
+            ts.side,
+            `${ts.executedSize || "0"}/${ts.size}`,
+            `${ts.minutes}m`,
+            "",
+            ts.twapId,
+            formatShortTime(ts.timestamp),
+          ]),
+          ...activeTwapPlans.map((pl) => [
+            pl.symbol,
+            pl.side,
+            pl.quantity,
+            "",
+            "",
+            pl.id,
+            pl.status,
+          ]),
+          ...venueTwapFills.map((tf) => [
+            tf.fill.coin,
+            tf.fill.side,
+            tf.fill.sz,
+            tf.fill.px,
+            tf.fill.fee,
+            tf.twapId,
+            formatShortTime(tf.fill.time),
+          ]),
+        ],
+      );
+      return;
+    }
+    if (tab === "balances") {
+      const balRows: Array<Array<string | number>> = [];
+      if (paperAccount) {
+        balRows.push([
+          "USDC",
+          "Paper",
+          paperAccount.freeMarginUsd,
+          paperAccount.equityUsd,
+          paperAccount.unrealizedPnlUsd,
+        ]);
+      }
+      for (const psb of paperSpotBalances) {
+        balRows.push([
+          psb.asset || psb.symbol,
+          `Paper Spot · ${psb.venue}`,
+          psb.quantity,
+          psb.marketValueUsd,
+          psb.unrealizedPnlUsd,
+        ]);
+      }
+      if (selectedVenueAccount?.accountType === "hyperliquid_api") {
+        balRows.push([
+          "USDC",
+          selectedVenueAccount.network === "testnet"
+            ? "HL Perp (Testnet)"
+            : "HL Perp",
+          selectedVenueAccount.accountValueUsd ?? 0,
+          selectedVenueAccount.withdrawableUsd ?? 0,
+          0,
+        ]);
+      }
+      for (const sb of spotBalances) {
+        balRows.push([sb.coin, "HL Spot", sb.total, sb.hold || "0", ""]);
+      }
+      if (solanaBalance) {
+        balRows.push([
+          "SOL",
+          "Solana",
+          solanaBalance.sol,
+          solanaBalance.solValueUsd || "",
+          "",
+        ]);
+        for (const tok of solanaBalance.tokens ?? []) {
+          balRows.push([
+            tok.symbol || tok.mint,
+            "Solana",
+            tok.amountHuman,
+            tok.valueUsd || "",
+            solanaPnL?.byMint?.[tok.mint]?.unrealizedPnlUsd ?? "",
+          ]);
+        }
+      }
+      downloadDockCsv(
+        `fased-balances-${stamp}.csv`,
+        ["Asset", "Venue", "Total", "ValueOrAvail", "uPnL"],
+        balRows,
+      );
+      return;
+    }
+    if (tab === "fills") {
+      downloadDockCsv(
+        `fased-fills-${stamp}.csv`,
+        [
+          "Time",
+          "Venue",
+          "Symbol",
+          "Side",
+          "Role",
+          "Price",
+          "Size",
+          "FeeUSD",
+          "PnLUSD",
+        ],
+        sortedFills.map((f) => [
+          formatShortTime(f.time),
+          f.venueLabel,
+          f.symbol,
+          f.dir,
+          f.role ?? "",
+          f.price,
+          f.sizeLabel ?? f.size,
+          f.feeUsd.toFixed(4),
+          f.pnlUsd.toFixed(4),
+        ]),
+      );
+      return;
+    }
+    downloadDockCsv(
+      `fased-funding-${stamp}.csv`,
+      ["Time", "Symbol", "Position", "RatePct", "PaymentUSD"],
+      sortedFunding.map((fn) => [
+        formatShortTime(fn.time),
+        fn.coin,
+        fn.szi,
+        fn.ratePct.toFixed(6),
+        fn.payment.toFixed(6),
+      ]),
+    );
+  }
+
   return (
     <div
       className="trade-positions-widget wt-dock"
@@ -663,6 +1178,16 @@ export function PositionsWidget({
           <button
             type="button"
             className="icon-button"
+            data-testid="dock-export-csv-btn"
+            aria-label={t("Export CSV")}
+            title={t("Export CSV")}
+            onClick={handleExportCsv}
+          >
+            <Download size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
             aria-label={t("Refresh orders")}
             title={t("Refresh orders")}
             disabled={tradeBusy}
@@ -673,6 +1198,76 @@ export function PositionsWidget({
         </div>
       </div>
 
+      {accountStats && (
+        <div
+          className="trd-dock-account-stats"
+          data-testid="dock-account-stats"
+        >
+          <span className="trd-dock-stat">
+            <span className="subtle">{t("Equity")}</span>
+            <strong className="mono">
+              {formatCurrencyUSD(accountStats.equity)}
+            </strong>
+          </span>
+          <span className="trd-dock-stat">
+            <span className="subtle">{t("uPnL")}</span>
+            <strong
+              className={`mono ${accountStats.uPnl >= 0 ? "wt-pos" : "wt-neg"}`}
+            >
+              {formatCurrencyUSD(accountStats.uPnl)}
+            </strong>
+          </span>
+          {accountStats.mode !== "solana" && (
+            <>
+              <span className="trd-dock-stat">
+                <span className="subtle">{t("Margin Used")}</span>
+                <strong className="mono">
+                  {formatCurrencyUSD(accountStats.marginUsed)}
+                </strong>
+              </span>
+              <span className="trd-dock-stat">
+                <span className="subtle">{t("Margin Ratio")}</span>
+                <strong
+                  className={`mono ${
+                    accountStats.marginRatioPct >= 80
+                      ? "wt-neg"
+                      : accountStats.marginRatioPct >= 50
+                        ? "wt-warn"
+                        : ""
+                  }`}
+                >
+                  {accountStats.marginRatioPct.toFixed(1)}%
+                </strong>
+              </span>
+            </>
+          )}
+          <span className="trd-dock-stat">
+            <span className="subtle">
+              {accountStats.mode === "solana" ? t("SOL Value") : t("Avail")}
+            </span>
+            <strong className="mono">
+              {formatCurrencyUSD(accountStats.avail)}
+            </strong>
+          </span>
+          {accountStats.mode !== "solana" && (
+            <>
+              <span className="trd-dock-stat">
+                <span className="subtle">{t("Cross Lev")}</span>
+                <strong className="mono">
+                  {accountStats.crossLev.toFixed(2)}x
+                </strong>
+              </span>
+              <span className="trd-dock-stat">
+                <span className="subtle">{t("Maint. Margin")}</span>
+                <strong className="mono">
+                  {formatCurrencyUSD(accountStats.maint)}
+                </strong>
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="trd-dock-body">
         {tab === "positions" && (
           <table className="trd-dock-table">
@@ -681,10 +1276,15 @@ export function PositionsWidget({
                 <SortHeader col="symbol" label="Symbol" />
                 <SortHeader col="side" label="Side" />
                 <SortHeader col="size" label="Size" align="right" />
+                <SortHeader col="notional" label="Notional" align="right" />
                 <SortHeader col="entry" label="Entry" align="right" />
                 <SortHeader col="mark" label="Mark" align="right" />
                 <SortHeader col="liq" label="Liq" align="right" />
+                <SortHeader col="margin" label="Margin" align="right" />
                 <SortHeader col="upnl" label="uPnL" align="right" />
+                <SortHeader col="roe" label="ROE %" align="right" />
+                <SortHeader col="funding" label="Funding" align="right" />
+                <th className="is-num">TP/SL</th>
                 <th className="is-num">{t("Actions")}</th>
               </tr>
             </thead>
@@ -697,7 +1297,17 @@ export function PositionsWidget({
                         ? t("Paper")
                         : venueDisplayName(row.venue)}
                     </span>{" "}
-                    <strong>{row.symbol}</strong>{" "}
+                    {onSelectSymbol ? (
+                      <button
+                        type="button"
+                        className="trd-link-btn mono"
+                        onClick={() => onSelectSymbol(row.venue, row.symbol)}
+                      >
+                        <strong>{row.symbol}</strong>
+                      </button>
+                    ) : (
+                      <strong>{row.symbol}</strong>
+                    )}{" "}
                     {row.leverage > 1 && (
                       <span className="subtle">
                         {row.leverage}x{" "}
@@ -712,7 +1322,12 @@ export function PositionsWidget({
                   >
                     {row.side === "buy" ? t("Long") : t("Short")}
                   </td>
-                  <td className="is-num mono">{row.size}</td>
+                  <td className="is-num mono">
+                    {formatSizeWithDecimals(row.size, row.szDecimals)}
+                  </td>
+                  <td className="is-num mono">
+                    {row.notional > 0 ? formatCurrencyUSD(row.notional) : "—"}
+                  </td>
                   <td className="is-num mono">
                     {row.entry > 0 ? formatPrice(row.entry) : "—"}
                   </td>
@@ -725,6 +1340,11 @@ export function PositionsWidget({
                   <td className="is-num mono subtle">
                     {row.liq > 0 ? formatPrice(row.liq) : "—"}
                   </td>
+                  <td className="is-num mono">
+                    {row.marginUsed > 0
+                      ? formatCurrencyUSD(row.marginUsed)
+                      : "—"}
+                  </td>
                   <LivePositionPnlCell
                     venue={row.venue}
                     symbol={row.symbol}
@@ -734,6 +1354,35 @@ export function PositionsWidget({
                     fallbackPnl={row.uPnl}
                     hlNetwork={hlNetwork}
                   />
+                  <LivePositionRoeCell
+                    venue={row.venue}
+                    symbol={row.symbol}
+                    side={row.side}
+                    size={row.size}
+                    entry={row.entry}
+                    marginUsed={row.marginUsed}
+                    fallbackPnl={row.uPnl}
+                    fallbackRoePct={row.roePct}
+                    hlNetwork={hlNetwork}
+                  />
+                  <td
+                    className={`is-num mono ${
+                      row.fundingUsd > 0
+                        ? "wt-pos"
+                        : row.fundingUsd < 0
+                          ? "wt-neg"
+                          : "subtle"
+                    }`}
+                  >
+                    {row.fundingUsd !== 0
+                      ? formatCurrencyUSD(row.fundingUsd)
+                      : "—"}
+                  </td>
+                  <td className="is-num mono subtle">
+                    {row.tpPrice || row.slPrice
+                      ? `${row.tpPrice ? formatPrice(row.tpPrice) : "—"} / ${row.slPrice ? formatPrice(row.slPrice) : "—"}`
+                      : "—"}
+                  </td>
                   <td className="is-num">
                     <div className="trd-dock-row-actions">
                       {onEditPositionTPSL && (
@@ -743,9 +1392,17 @@ export function PositionsWidget({
                           data-testid={`pos-tpsl-btn-${row.symbol}`}
                           disabled={tradeBusy}
                           onClick={() => {
-                            setTpslEditKey((cur) =>
-                              cur === row.key ? null : row.key,
-                            );
+                            setTpslNotice("");
+                            setTpslEditKey((cur) => {
+                              if (cur === row.key) return null;
+                              setTpInput(
+                                row.tpPrice ? String(row.tpPrice) : "",
+                              );
+                              setSlInput(
+                                row.slPrice ? String(row.slPrice) : "",
+                              );
+                              return row.key;
+                            });
                             setPartialCloseKey(null);
                           }}
                         >
@@ -760,7 +1417,10 @@ export function PositionsWidget({
                             placeholder="TP"
                             aria-label={t("Take Profit")}
                             value={tpInput}
-                            onChange={(e) => setTpInput(e.target.value)}
+                            onChange={(e) => {
+                              setTpInput(e.target.value);
+                              setTpslNotice("");
+                            }}
                           />
                           <input
                             type="number"
@@ -768,14 +1428,26 @@ export function PositionsWidget({
                             placeholder="SL"
                             aria-label={t("Stop Loss")}
                             value={slInput}
-                            onChange={(e) => setSlInput(e.target.value)}
+                            onChange={(e) => {
+                              setSlInput(e.target.value);
+                              setTpslNotice("");
+                            }}
                           />
+                          {tpslNotice && (
+                            <span className="wt-neg" style={{ fontSize: 10 }}>
+                              {tpslNotice}
+                            </span>
+                          )}
                           <button
                             type="button"
                             className="trade-mini-btn"
                             onClick={() => {
-                              const tp = Number(tpInput) || undefined;
-                              const sl = Number(slInput) || undefined;
+                              const tp = Number(tpInput) || 0;
+                              const sl = Number(slInput) || 0;
+                              if (tp <= 0 && sl <= 0) {
+                                setTpslNotice(t("Enter TP or SL"));
+                                return;
+                              }
                               void onEditPositionTPSL({
                                 source: row.kind,
                                 positionId:
@@ -784,18 +1456,49 @@ export function PositionsWidget({
                                 symbol: row.symbol,
                                 side: row.side,
                                 quantity: row.size,
-                                tpPrice: tp,
-                                slPrice: sl,
+                                tpPrice: tp > 0 ? tp : undefined,
+                                slPrice: sl > 0 ? sl : undefined,
                                 leverage: row.leverage,
                                 marginMode: row.marginMode,
                               });
                               setTpslEditKey(null);
                               setTpInput("");
                               setSlInput("");
+                              setTpslNotice("");
                             }}
                           >
                             {t("Save")}
                           </button>
+                          {(row.tpPrice || row.slPrice) && (
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              data-testid={`pos-tpsl-clear-${row.symbol}`}
+                              onClick={() => {
+                                void onEditPositionTPSL({
+                                  source: row.kind,
+                                  positionId:
+                                    row.kind === "paper"
+                                      ? row.raw.id
+                                      : undefined,
+                                  venue: row.venue,
+                                  symbol: row.symbol,
+                                  side: row.side,
+                                  quantity: row.size,
+                                  tpPrice: 0,
+                                  slPrice: 0,
+                                  leverage: row.leverage,
+                                  marginMode: row.marginMode,
+                                });
+                                setTpslEditKey(null);
+                                setTpInput("");
+                                setSlInput("");
+                                setTpslNotice("");
+                              }}
+                            >
+                              {t("Clear")}
+                            </button>
+                          )}
                         </span>
                       )}
 
@@ -872,7 +1575,13 @@ export function PositionsWidget({
                           setPartialCloseKey((cur) =>
                             cur === row.key ? null : row.key,
                           );
-                          setPartialQtyInput(String(row.size * 0.5));
+                          setPartialQtyInput(
+                            formatSizeWithDecimals(
+                              row.size * 0.5,
+                              row.szDecimals,
+                            ),
+                          );
+                          setPartialLimitInput("");
                           setTpslEditKey(null);
                         }}
                       >
@@ -886,11 +1595,31 @@ export function PositionsWidget({
                               type="button"
                               className="trade-mini-btn"
                               onClick={() => {
+                                const dec =
+                                  typeof row.szDecimals === "number"
+                                    ? row.szDecimals
+                                    : 6;
                                 const q = Number(
-                                  ((row.size * pct) / 100).toFixed(6),
+                                  ((row.size * pct) / 100).toFixed(dec),
                                 );
+                                const lmt = Number(partialLimitInput) || 0;
                                 setPartialCloseKey(null);
-                                if (row.kind === "paper") {
+                                if (lmt > 0 && onLimitPartialClose) {
+                                  void onLimitPartialClose({
+                                    source: row.kind,
+                                    positionId:
+                                      row.kind === "paper"
+                                        ? row.raw.id
+                                        : undefined,
+                                    venue: row.venue,
+                                    symbol: row.symbol,
+                                    side: row.side,
+                                    quantity: q,
+                                    limitPrice: lmt,
+                                    leverage: row.leverage,
+                                    marginMode: row.marginMode,
+                                  });
+                                } else if (row.kind === "paper") {
                                   onClosePaperPosition?.(row.raw.id, q);
                                 } else {
                                   void onCloseVenuePosition?.(row.raw, q);
@@ -908,21 +1637,52 @@ export function PositionsWidget({
                             value={partialQtyInput}
                             onChange={(e) => setPartialQtyInput(e.target.value)}
                           />
+                          {onLimitPartialClose && (
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              placeholder={t("Limit @")}
+                              aria-label={t("Limit close price")}
+                              value={partialLimitInput}
+                              onChange={(e) =>
+                                setPartialLimitInput(e.target.value)
+                              }
+                            />
+                          )}
                           <button
                             type="button"
                             className="trade-mini-btn"
                             onClick={() => {
                               const q = Number(partialQtyInput) || 0;
                               if (q <= 0) return;
+                              const lmt = Number(partialLimitInput) || 0;
                               setPartialCloseKey(null);
-                              if (row.kind === "paper") {
+                              if (lmt > 0 && onLimitPartialClose) {
+                                void onLimitPartialClose({
+                                  source: row.kind,
+                                  positionId:
+                                    row.kind === "paper"
+                                      ? row.raw.id
+                                      : undefined,
+                                  venue: row.venue,
+                                  symbol: row.symbol,
+                                  side: row.side,
+                                  quantity: q,
+                                  limitPrice: lmt,
+                                  leverage: row.leverage,
+                                  marginMode: row.marginMode,
+                                });
+                              } else if (row.kind === "paper") {
                                 onClosePaperPosition?.(row.raw.id, q);
                               } else {
                                 void onCloseVenuePosition?.(row.raw, q);
                               }
                             }}
                           >
-                            {t("Go")}
+                            {Number(partialLimitInput) > 0
+                              ? t("Limit")
+                              : t("Mkt")}
                           </button>
                         </span>
                       )}
@@ -1066,7 +1826,17 @@ export function PositionsWidget({
                       <span className="trade-source-pill">
                         {venueDisplayName(row.venue)}
                       </span>{" "}
-                      <strong>{row.symbol}</strong>
+                      {onSelectSymbol ? (
+                        <button
+                          type="button"
+                          className="trd-link-btn mono"
+                          onClick={() => onSelectSymbol(row.venue, row.symbol)}
+                        >
+                          <strong>{row.symbol}</strong>
+                        </button>
+                      ) : (
+                        <strong>{row.symbol}</strong>
+                      )}
                     </td>
                     <td
                       className={
@@ -1236,6 +2006,7 @@ export function PositionsWidget({
               <tr>
                 <th>{t("Venue")}</th>
                 <th>{t("Symbol")}</th>
+                <th>{t("Side")}</th>
                 <th>{t("Kind")}</th>
                 <th className="is-num">{t("Trigger Px")}</th>
                 <th className="is-num">{t("Size")}</th>
@@ -1248,7 +2019,24 @@ export function PositionsWidget({
                 <tr key={`hlt-${vo.orderId}`}>
                   <td className="mono">Hyperliquid</td>
                   <td className="mono">
-                    <strong>{vo.symbol}</strong>
+                    {onSelectSymbol ? (
+                      <button
+                        type="button"
+                        className="trd-link-btn mono"
+                        onClick={() => onSelectSymbol("hyperliquid", vo.symbol)}
+                      >
+                        <strong>{vo.symbol}</strong>
+                      </button>
+                    ) : (
+                      <strong>{vo.symbol}</strong>
+                    )}
+                  </td>
+                  <td
+                    className={
+                      vo.side === "buy" ? "wt-pos mono" : "wt-neg mono"
+                    }
+                  >
+                    {vo.side === "buy" ? t("Buy") : t("Sell")}
                   </td>
                   <td className="mono">
                     {vo.isPositionTpsl ? t("Pos TP/SL") : vo.orderType}
@@ -1286,7 +2074,24 @@ export function PositionsWidget({
                 <tr key={`pt-${pl.id}`}>
                   <td className="mono">{venueDisplayName(pl.venue)}</td>
                   <td className="mono">
-                    <strong>{pl.symbol}</strong>
+                    {onSelectSymbol ? (
+                      <button
+                        type="button"
+                        className="trd-link-btn mono"
+                        onClick={() => onSelectSymbol(pl.venue, pl.symbol)}
+                      >
+                        <strong>{pl.symbol}</strong>
+                      </button>
+                    ) : (
+                      <strong>{pl.symbol}</strong>
+                    )}
+                  </td>
+                  <td
+                    className={
+                      pl.side === "buy" ? "wt-pos mono" : "wt-neg mono"
+                    }
+                  >
+                    {pl.side === "buy" ? t("Buy") : t("Sell")}
                   </td>
                   <td className="mono">
                     {t(strategyDisplayName(pl.strategy))}
@@ -1363,6 +2168,7 @@ export function PositionsWidget({
                         {tr.inputSymbol} → {tr.outputSymbol}
                       </strong>
                     </td>
+                    <td className="mono subtle">{t("Swap")}</td>
                     <td className="mono">{tr.kind.toUpperCase()}</td>
                     <td className="is-num mono">{triggerSummary}</td>
                     <td className="is-num mono">{tr.amountHuman}</td>
@@ -1884,93 +2690,153 @@ export function PositionsWidget({
         )}
 
         {tab === "fills" && (
-          <table className="trd-dock-table">
-            <thead>
-              <tr>
-                <SortHeader col="time" label="Time" />
-                <th>{t("Venue")}</th>
-                <SortHeader col="symbol" label="Symbol" />
-                <th>{t("Side")}</th>
-                <SortHeader col="price" label="Price" align="right" />
-                <SortHeader col="size" label="Size" align="right" />
-                <SortHeader col="fee" label="Fee" align="right" />
-                <SortHeader col="pnl" label="PnL" align="right" />
-              </tr>
-            </thead>
-            <tbody>
-              {sortedFills.map((f) => (
-                <tr key={f.key}>
-                  <td className="mono subtle">{formatShortTime(f.time)}</td>
-                  <td className="mono">
-                    {f.venueLabel}
-                    {f.txHref && (
-                      <>
-                        {" · "}
-                        <a
-                          href={f.txHref}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="trd-link-btn mono"
-                        >
-                          Solscan
-                        </a>
-                      </>
-                    )}
-                  </td>
-                  <td className="mono">
-                    <strong>{f.symbol}</strong>
-                  </td>
-                  <td className="mono">{f.dir}</td>
-                  <td className="is-num mono">
-                    {f.price > 0 ? formatPrice(f.price) : "—"}
-                  </td>
-                  <td className="is-num mono">{f.sizeLabel ?? f.size}</td>
-                  <td className="is-num mono subtle">
-                    {formatCurrencyUSD(f.feeUsd)}
-                  </td>
-                  <td
-                    className={`is-num mono ${f.pnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+          <>
+            {fillsSummary.count > 0 && (
+              <div className="trd-dock-subsummary mono">
+                <span>
+                  {t("Fills")}: <strong>{fillsSummary.count}</strong>
+                </span>
+                <span>
+                  {t("Volume")}:{" "}
+                  <strong>{formatCurrencyUSD(fillsSummary.volume)}</strong>
+                </span>
+                <span>
+                  {t("Fees")}:{" "}
+                  <strong>{formatCurrencyUSD(fillsSummary.fees)}</strong>
+                </span>
+                <span>
+                  {t("Realized PnL")}:{" "}
+                  <strong
+                    className={fillsSummary.pnl >= 0 ? "wt-pos" : "wt-neg"}
                   >
-                    {formatCurrencyUSD(f.pnlUsd)}
-                  </td>
+                    {formatCurrencyUSD(fillsSummary.pnl)}
+                  </strong>
+                </span>
+              </div>
+            )}
+            <table className="trd-dock-table">
+              <thead>
+                <tr>
+                  <SortHeader col="time" label="Time" />
+                  <th>{t("Venue")}</th>
+                  <SortHeader col="symbol" label="Symbol" />
+                  <th>{t("Side")}</th>
+                  <th>{t("Role")}</th>
+                  <SortHeader col="price" label="Price" align="right" />
+                  <SortHeader col="size" label="Size" align="right" />
+                  <SortHeader col="fee" label="Fee" align="right" />
+                  <SortHeader col="pnl" label="PnL" align="right" />
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {sortedFills.map((f) => (
+                  <tr key={f.key}>
+                    <td className="mono subtle">{formatShortTime(f.time)}</td>
+                    <td className="mono">
+                      {f.venueLabel}
+                      {f.txHref && (
+                        <>
+                          {" · "}
+                          <a
+                            href={f.txHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="trd-link-btn mono"
+                          >
+                            Solscan
+                          </a>
+                        </>
+                      )}
+                    </td>
+                    <td className="mono">
+                      {onSelectSymbol && f.venueId ? (
+                        <button
+                          type="button"
+                          className="trd-link-btn mono"
+                          onClick={() => onSelectSymbol(f.venueId!, f.symbol)}
+                        >
+                          <strong>{f.symbol}</strong>
+                        </button>
+                      ) : (
+                        <strong>{f.symbol}</strong>
+                      )}
+                    </td>
+                    <td className="mono">{f.dir}</td>
+                    <td className="mono">
+                      {f.role ? (
+                        <span className="trade-source-pill">{t(f.role)}</span>
+                      ) : (
+                        <span className="subtle">—</span>
+                      )}
+                    </td>
+                    <td className="is-num mono">
+                      {f.price > 0 ? formatPrice(f.price) : "—"}
+                    </td>
+                    <td className="is-num mono">{f.sizeLabel ?? f.size}</td>
+                    <td className="is-num mono subtle">
+                      {formatCurrencyUSD(f.feeUsd)}
+                    </td>
+                    <td
+                      className={`is-num mono ${f.pnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {formatCurrencyUSD(f.pnlUsd)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
         {tab === "fills" && sortedFills.length === 0 && (
           <p className="subtle trd-dock-empty">{t("No recent fills")}</p>
         )}
 
         {tab === "funding" && (
-          <table className="trd-dock-table">
-            <thead>
-              <tr>
-                <SortHeader col="time" label="Time" />
-                <SortHeader col="symbol" label="Symbol" />
-                <SortHeader col="size" label="Position" align="right" />
-                <SortHeader col="rate" label="Rate" align="right" />
-                <SortHeader col="payment" label="Payment" align="right" />
-              </tr>
-            </thead>
-            <tbody>
-              {sortedFunding.map((fn) => (
-                <tr key={fn.key}>
-                  <td className="mono subtle">{formatShortTime(fn.time)}</td>
-                  <td className="mono">
-                    <strong>{fn.coin}</strong>
-                  </td>
-                  <td className="is-num mono">{fn.szi}</td>
-                  <td className="is-num mono">{fn.ratePct.toFixed(4)}%</td>
-                  <td
-                    className={`is-num mono ${fn.payment >= 0 ? "wt-pos" : "wt-neg"}`}
+          <>
+            {fundingSummary.count > 0 && (
+              <div className="trd-dock-subsummary mono">
+                <span>
+                  {t("Payments")}: <strong>{fundingSummary.count}</strong>
+                </span>
+                <span>
+                  {t("Net Funding")}:{" "}
+                  <strong
+                    className={fundingSummary.net >= 0 ? "wt-pos" : "wt-neg"}
                   >
-                    {formatCurrencyUSD(fn.payment)}
-                  </td>
+                    {formatCurrencyUSD(fundingSummary.net)}
+                  </strong>
+                </span>
+              </div>
+            )}
+            <table className="trd-dock-table">
+              <thead>
+                <tr>
+                  <SortHeader col="time" label="Time" />
+                  <SortHeader col="symbol" label="Symbol" />
+                  <SortHeader col="size" label="Position" align="right" />
+                  <SortHeader col="rate" label="Rate" align="right" />
+                  <SortHeader col="payment" label="Payment" align="right" />
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {sortedFunding.map((fn) => (
+                  <tr key={fn.key}>
+                    <td className="mono subtle">{formatShortTime(fn.time)}</td>
+                    <td className="mono">
+                      <strong>{fn.coin}</strong>
+                    </td>
+                    <td className="is-num mono">{fn.szi}</td>
+                    <td className="is-num mono">{fn.ratePct.toFixed(4)}%</td>
+                    <td
+                      className={`is-num mono ${fn.payment >= 0 ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {formatCurrencyUSD(fn.payment)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
         {tab === "funding" && sortedFunding.length === 0 && (
           <p className="subtle trd-dock-empty">{t("No funding payments")}</p>
@@ -2000,9 +2866,11 @@ function useMemoFillRows(
   const rows: Array<{
     key: string;
     time: number;
+    venueId?: string;
     venueLabel: string;
     symbol: string;
     dir: string;
+    role?: "Maker" | "Taker";
     price: number;
     size: number;
     sizeLabel?: string;
@@ -2013,9 +2881,14 @@ function useMemoFillRows(
     ...venueFills.map((f, idx) => ({
       key: `hf-${f.time}-${f.coin}-${idx}`,
       time: f.time,
+      venueId: "hyperliquid",
       venueLabel: "Hyperliquid",
       symbol: f.coin,
       dir: f.dir || f.side,
+      role:
+        typeof f.crossed === "boolean"
+          ? ((f.crossed ? "Taker" : "Maker") as "Maker" | "Taker")
+          : undefined,
       price: Number(f.px) || 0,
       size: Number(f.sz) || 0,
       feeUsd: Number(f.fee) || 0,
@@ -2024,9 +2897,11 @@ function useMemoFillRows(
     ...paperFills.map((pf) => ({
       key: `pf-${pf.id}`,
       time: pf.createdAt,
+      venueId: pf.venue,
       venueLabel: `Paper · ${venueDisplayName(pf.venue)}`,
       symbol: pf.symbol,
       dir: pf.side.toUpperCase(),
+      role: (pf.liquidity === "maker" ? "Maker" : "Taker") as "Maker" | "Taker",
       price: pf.price,
       size: pf.quantity,
       feeUsd: pf.feeUsd,
@@ -2035,9 +2910,11 @@ function useMemoFillRows(
     ...solanaFills.map((sf) => ({
       key: `sf-${sf.id}`,
       time: sf.time,
+      venueId: "solana",
       venueLabel: `Solana (${sf.status})`,
       symbol: sf.symbol,
       dir: sf.side,
+      role: "Taker" as const,
       price: sf.priceUsd ?? 0,
       size: Number(sf.amountHuman) || 0,
       sizeLabel: sf.amountHuman,

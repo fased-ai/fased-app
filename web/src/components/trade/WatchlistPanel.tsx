@@ -2,6 +2,9 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronDown,
   ChevronRight,
   Database,
@@ -212,6 +215,10 @@ export function WatchlistPanel({
     Record<string, boolean>
   >({});
   const [colMode, setColMode] = useState<"chg" | "vol">("chg");
+  const [sortCol, setSortCol] = useState<
+    "none" | "symbol" | "last" | "mid" | "pct"
+  >("none");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [filterQuery, setFilterQuery] = useState("");
   const [venueFilter, setVenueFilter] = useState<"all" | Venue>("all");
   const [saving, setSaving] = useState(false);
@@ -294,11 +301,13 @@ export function WatchlistPanel({
     };
   }, [core.mode, solanaMintsKey]);
 
-  // Hydrate Lighter & Cash Macro Index quotes for watchlist rows.
+  // Hydrate all non-Hyperliquid / non-Solana / non-custom venues in the watchlist.
   const refVenuesKey = useMemo(() => {
     const venues = current.items
       .map((it) => it.venue.trim().toLowerCase())
-      .filter((v) => v === "lighter" || v === "yahoo");
+      .filter(
+        (v) => v && v !== "hyperliquid" && v !== "solana" && v !== "custom",
+      );
     return Array.from(new Set(venues)).sort().join(",");
   }, [current.items]);
 
@@ -376,6 +385,70 @@ export function WatchlistPanel({
     });
   }, [current.items, filterQuery, solMetaMap, venueFilter]);
 
+  function toggleWlSort(col: "symbol" | "last" | "mid" | "pct") {
+    if (sortCol !== col) {
+      setSortCol(col);
+      setSortDir(col === "symbol" ? "asc" : "desc");
+    } else if (sortDir === (col === "symbol" ? "asc" : "desc")) {
+      setSortDir(col === "symbol" ? "desc" : "asc");
+    } else {
+      setSortCol("none");
+    }
+  }
+
+  function resolveSortMetric(item: WatchlistItem) {
+    const v = item.venue.trim().toLowerCase();
+    const hlMatch =
+      v === "hyperliquid"
+        ? hlInstruments.find((it) =>
+            matchInstrumentSymbol(
+              "hyperliquid",
+              it.symbol,
+              item.symbol,
+              it.coinId,
+            ),
+          )
+        : undefined;
+    const refInst =
+      v !== "hyperliquid" && v !== "solana"
+        ? refInstMap[`${v}:${item.symbol.toUpperCase()}`]
+        : undefined;
+    const solMeta = v === "solana" ? solMetaMap[item.symbol] : undefined;
+    const live = livePriceStore.getEntry(item.venue, item.symbol, {
+      coinId: hlMatch?.coinId,
+      network: v === "hyperliquid" ? hlNetwork : undefined,
+    });
+    const price =
+      live?.price ??
+      (v === "solana"
+        ? solMeta?.priceUsd
+        : (hlMatch?.markPrice ?? refInst?.markPrice)) ??
+      0;
+    const pct =
+      live?.change24hPct ??
+      (v === "solana"
+        ? solMeta?.change24hPct
+        : (hlMatch?.change24hPct ?? refInst?.change24hPct)) ??
+      Number.NEGATIVE_INFINITY;
+    const vol =
+      live?.volume24hUsd ?? hlMatch?.volume24hUsd ?? refInst?.volume24hUsd ?? 0;
+    const prevDay =
+      live?.prevDayPrice ??
+      hlMatch?.prevDayPrice ??
+      refInst?.prevDayPrice ??
+      (price > 0 && Number.isFinite(pct) && pct > -99.9
+        ? price / (1 + pct / 100)
+        : 0);
+    const delta =
+      price > 0 && prevDay > 0 ? price - prevDay : Number.NEGATIVE_INFINITY;
+    return {
+      label: displayWatchlistSymbol(item, solMeta).toLowerCase(),
+      price,
+      mid: colMode === "vol" ? vol : delta,
+      pct,
+    };
+  }
+
   const groupedSections = useMemo(() => {
     const q = filterQuery.trim();
     const map = new Map<string, WatchlistItem[]>();
@@ -389,10 +462,32 @@ export function WatchlistPanel({
       map.get(key)!.push(it);
     }
     return orderedSections
-      .map((name) => ({
-        name,
-        items: map.get(name.toLowerCase()) ?? [],
-      }))
+      .map((name) => {
+        const items = [...(map.get(name.toLowerCase()) ?? [])];
+        if (sortCol !== "none") {
+          const mul = sortDir === "asc" ? 1 : -1;
+          items.sort((a, b) => {
+            const ma = resolveSortMetric(a);
+            const mb = resolveSortMetric(b);
+            if (sortCol === "symbol")
+              return ma.label.localeCompare(mb.label) * mul;
+            const va =
+              sortCol === "last"
+                ? ma.price
+                : sortCol === "mid"
+                  ? ma.mid
+                  : ma.pct;
+            const vb =
+              sortCol === "last"
+                ? mb.price
+                : sortCol === "mid"
+                  ? mb.mid
+                  : mb.pct;
+            return (va - vb) * mul;
+          });
+        }
+        return { name, items };
+      })
       .filter(
         (grp) =>
           grp.items.length > 0 ||
@@ -401,9 +496,16 @@ export function WatchlistPanel({
             (current.sections ?? []).includes(grp.name)),
       );
   }, [
+    colMode,
     current.sections,
     filterQuery,
+    hlInstruments,
+    hlNetwork,
     orderedSections,
+    refInstMap,
+    solMetaMap,
+    sortCol,
+    sortDir,
     venueFilter,
     visibleItems,
   ]);
@@ -493,6 +595,40 @@ export function WatchlistPanel({
       items: current.items.filter(
         (x) => !(x.venue === item.venue && x.symbol === item.symbol),
       ),
+    });
+  }
+
+  async function moveItemWithinSection(
+    sectionName: string,
+    item: WatchlistItem,
+    direction: -1 | 1,
+  ) {
+    if (saving) return;
+    const secLow = sectionName.toLowerCase();
+    const indices: number[] = [];
+    current.items.forEach((it, idx) => {
+      if (
+        inferWatchlistSection(it.venue, it.symbol, it.section).toLowerCase() ===
+        secLow
+      ) {
+        indices.push(idx);
+      }
+    });
+    const posInSec = indices.findIndex(
+      (idx) =>
+        current.items[idx].venue === item.venue &&
+        current.items[idx].symbol === item.symbol,
+    );
+    const swapPos = posInSec + direction;
+    if (posInSec < 0 || swapPos < 0 || swapPos >= indices.length) return;
+    const nextItems = [...current.items];
+    const iA = indices[posInSec];
+    const iB = indices[swapPos];
+    [nextItems[iA], nextItems[iB]] = [nextItems[iB], nextItems[iA]];
+    await persistWatchlist({
+      ...current,
+      sections: orderedSections,
+      items: nextItems,
     });
   }
 
@@ -709,17 +845,43 @@ export function WatchlistPanel({
         </div>
       )}
 
-      <div
-        className="trd-wl-col-head"
-        data-testid="watchlist-table-head"
-        aria-hidden="true"
-      >
-        <span>{t("Symbol")}</span>
-        <span className="trd-wl-col-last">{t("Last")}</span>
-        <span className="trd-wl-col-mid">
-          {colMode === "vol" ? t("Vol") : t("Chg")}
-        </span>
-        <span className="trd-wl-col-pct">{t("Chg%")}</span>
+      <div className="trd-wl-col-head" data-testid="watchlist-table-head">
+        <button
+          type="button"
+          className={`trd-wl-sort-btn ${sortCol === "symbol" ? "is-sorted" : ""}`}
+          data-testid="watchlist-sort-symbol"
+          onClick={() => toggleWlSort("symbol")}
+        >
+          <span>{t("Symbol")}</span>
+          <ArrowUpDown size={9} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={`trd-wl-sort-btn trd-wl-col-last ${sortCol === "last" ? "is-sorted" : ""}`}
+          data-testid="watchlist-sort-last"
+          onClick={() => toggleWlSort("last")}
+        >
+          <span>{t("Last")}</span>
+          <ArrowUpDown size={9} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={`trd-wl-sort-btn trd-wl-col-mid ${sortCol === "mid" ? "is-sorted" : ""}`}
+          data-testid="watchlist-sort-mid"
+          onClick={() => toggleWlSort("mid")}
+        >
+          <span>{colMode === "vol" ? t("Vol") : t("Chg")}</span>
+          <ArrowUpDown size={9} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className={`trd-wl-sort-btn trd-wl-col-pct ${sortCol === "pct" ? "is-sorted" : ""}`}
+          data-testid="watchlist-sort-pct"
+          onClick={() => toggleWlSort("pct")}
+        >
+          <span>{t("Chg%")}</span>
+          <ArrowUpDown size={9} aria-hidden="true" />
+        </button>
       </div>
 
       <div className="trd-wl-sections" data-testid="watchlist-sections">
@@ -838,9 +1000,9 @@ export function WatchlistPanel({
                           )
                         : undefined;
                     const refInst =
-                      item.venue === "lighter" || item.venue === "yahoo"
+                      item.venue !== "hyperliquid" && item.venue !== "solana"
                         ? refInstMap[
-                            `${item.venue}:${item.symbol.toUpperCase()}`
+                            `${item.venue.trim().toLowerCase()}:${item.symbol.toUpperCase()}`
                           ]
                         : undefined;
                     const solMeta =
@@ -848,6 +1010,10 @@ export function WatchlistPanel({
                         ? solMetaMap[item.symbol]
                         : undefined;
                     const displayLabel = displayWatchlistSymbol(item, solMeta);
+                    const canReorder =
+                      sortCol === "none" &&
+                      !filterQuery.trim() &&
+                      venueFilter === "all";
                     return (
                       <li
                         key={`${item.venue}:${item.symbol}`}
@@ -861,14 +1027,24 @@ export function WatchlistPanel({
                         >
                           <span className="trd-wl-col-sym">
                             {item.venue === "solana" &&
-                              BASE58_MINT_RE.test(item.symbol) && (
-                                <TokenAvatar
-                                  mint={item.symbol}
-                                  symbol={displayLabel}
-                                  logoUri={solMeta?.logoUri}
-                                  size={20}
-                                />
-                              )}
+                            BASE58_MINT_RE.test(item.symbol) ? (
+                              <TokenAvatar
+                                mint={item.symbol}
+                                symbol={displayLabel}
+                                logoUri={solMeta?.logoUri}
+                                size={20}
+                              />
+                            ) : (
+                              <span
+                                className="trd-wl-monogram mono"
+                                aria-hidden="true"
+                              >
+                                {displayLabel
+                                  .replace(/[^A-Za-z0-9]/g, "")
+                                  .slice(0, 2)
+                                  .toUpperCase() || "?"}
+                              </span>
+                            )}
                             <strong title={item.symbol}>{displayLabel}</strong>
                             {item.venue !== "hyperliquid" && (
                               <span className="trd-wl-venue-mini">
@@ -910,14 +1086,52 @@ export function WatchlistPanel({
                             hlNetwork={hlNetwork}
                           />
                         </button>
-                        <button
-                          type="button"
-                          className="icon-button trd-watch-del"
-                          aria-label={`${t("Remove")} ${displayLabel}`}
-                          onClick={() => void removeItem(item)}
-                        >
-                          <X size={12} aria-hidden="true" />
-                        </button>
+                        <span className="trd-wl-row-tools">
+                          {canReorder && (
+                            <>
+                              <button
+                                type="button"
+                                className="icon-button trd-watch-move"
+                                aria-label={`${t("Move up")} ${displayLabel}`}
+                                title={t("Move up")}
+                                disabled={saving}
+                                onClick={() =>
+                                  void moveItemWithinSection(
+                                    group.name,
+                                    item,
+                                    -1,
+                                  )
+                                }
+                              >
+                                <ArrowUp size={10} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-button trd-watch-move"
+                                aria-label={`${t("Move down")} ${displayLabel}`}
+                                title={t("Move down")}
+                                disabled={saving}
+                                onClick={() =>
+                                  void moveItemWithinSection(
+                                    group.name,
+                                    item,
+                                    1,
+                                  )
+                                }
+                              >
+                                <ArrowDown size={10} aria-hidden="true" />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-button trd-watch-del"
+                            aria-label={`${t("Remove")} ${displayLabel}`}
+                            onClick={() => void removeItem(item)}
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        </span>
                       </li>
                     );
                   })}

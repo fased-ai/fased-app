@@ -14,6 +14,7 @@ import {
   snapPriceToCandleOHLC,
   updateDrawingPoint,
 } from "./drawing-tools";
+import { projectTimeToX } from "./chart-drawings-primitive";
 
 const SAMPLE_CANDLES: Candle[] = [
   { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 100 },
@@ -194,5 +195,31 @@ describe("drawing-tools pure geometry & sizing", () => {
     expect(
       matchCrossVenueHyperliquidInstrument("hyperliquid", "BTC", hlInstruments),
     ).toBeNull();
+  });
+
+  it("projects exact, off-bar interpolated, and extrapolated timestamps to X coordinates", () => {
+    const coordMap = new Map<number, number>([
+      [100, 10],
+      [200, 30],
+      [300, 50],
+      [400, 70],
+    ]);
+    const fakeTimeScale = {
+      timeToCoordinate: (time: unknown) => coordMap.get(Number(time)) ?? null,
+    };
+    // Exact bar match
+    expect(projectTimeToX(fakeTimeScale, SAMPLE_CANDLES, 200)).toBe(30);
+    // Mid-bar interpolation (e.g. timeframe switch from 15m -> 1h)
+    expect(projectTimeToX(fakeTimeScale, SAMPLE_CANDLES, 250)).toBeCloseTo(
+      40,
+      6,
+    );
+    // Future extrapolation past last candle
+    expect(projectTimeToX(fakeTimeScale, SAMPLE_CANDLES, 450)).toBeCloseTo(
+      80,
+      6,
+    );
+    // Past extrapolation before first candle
+    expect(projectTimeToX(fakeTimeScale, SAMPLE_CANDLES, 50)).toBeCloseTo(0, 6);
   });
 });

@@ -13,6 +13,7 @@ import {
   type Candle,
   type ChartDrawing,
   type ChartTileConfig,
+  type ChartTileOverlays,
   type CustomFeedSummary,
   type FreeformPaneId,
   type Instrument,
@@ -89,6 +90,7 @@ export function TradeTerminalGrid({
   freeformFocusPane = null,
   onSaveFreeformLayout,
   onAddFreeformChartTile,
+  onRemoveFreeformChartTile,
   popoutPane = null,
   popoutTileId = null,
   activeTile,
@@ -186,6 +188,7 @@ export function TradeTerminalGrid({
   onCancelTwapOrder,
   onCloseVenuePosition,
   onReverseVenuePosition,
+  onLimitPartialClose,
   onChangeVaultAddress,
   onSubmitHyperliquidBatch,
   onSubmitHyperliquidTwap,
@@ -251,6 +254,7 @@ export function TradeTerminalGrid({
   freeformFocusPane?: { id: FreeformPaneId; nonce: number } | null;
   onSaveFreeformLayout?: (layout: Record<string, unknown>) => void;
   onAddFreeformChartTile?: () => string | null;
+  onRemoveFreeformChartTile?: (tileId: string) => void;
   popoutPane?: FreeformPaneId | null;
   popoutTileId?: string | null;
   activeTile: ChartTileConfig | undefined;
@@ -390,6 +394,17 @@ export function TradeTerminalGrid({
     quantity?: number,
   ) => Promise<void> | void;
   onReverseVenuePosition?: (pos: VenuePosition) => Promise<void> | void;
+  onLimitPartialClose?: (pos: {
+    source: "paper" | "venue";
+    positionId?: string;
+    venue: string;
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    limitPrice: number;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+  }) => Promise<void> | void;
   onChangeVaultAddress?: (vaultAddress: string) => void;
   onSubmitHyperliquidBatch?: (req: {
     grouping?: "na" | "normalTpsl" | "positionTpsl";
@@ -594,8 +609,17 @@ export function TradeTerminalGrid({
     return () => window.removeEventListener("keydown", onKey);
   }, [activeTile]);
 
+  const splitterCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      splitterCleanupRef.current?.();
+      splitterCleanupRef.current = null;
+    };
+  }, []);
+
   function startSplitterDrag(e: React.PointerEvent<HTMLDivElement>) {
     if (e.button !== 0 || typeof window === "undefined") return;
+    splitterCleanupRef.current?.();
     const el = splitterRef.current;
     const gridEl = el?.previousElementSibling as HTMLElement | null;
     const startH =
@@ -610,16 +634,21 @@ export function TradeTerminalGrid({
       );
       setChartHeightPx(latestH);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      splitterCleanupRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
       try {
         window.localStorage.setItem(CHART_HEIGHT_STORAGE_KEY, String(latestH));
       } catch {
         /* ignore */
       }
     };
+    splitterCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
@@ -643,7 +672,9 @@ export function TradeTerminalGrid({
         isExpanded={opts?.expanded ?? false}
         isMini={opts?.mini ?? false}
         isSoloHidden={opts?.soloHidden ?? false}
-        showSymbolPicker={config.layout !== "1x1" || freeform}
+        showSymbolPicker={
+          config.layout !== "1x1" || freeform || Boolean(popoutPane)
+        }
         enabledVenues={enabledExchanges ?? undefined}
         hlNetwork={hlNetwork}
         hlInstruments={hlInstruments}
@@ -746,33 +777,40 @@ export function TradeTerminalGrid({
     </div>
   );
 
+  const isPaperAcct = selectedAccountId === "paper";
+  const isSolAcct = selectedAccountId.startsWith("@wallet:");
+  const isHlAcct = Boolean(selectedVenueAccount);
+
   const positionsNode = (
     <div className="trd-dock-card">
       <PositionsWidget
         trade={trade}
-        paperAccount={paperAccount}
-        paperPositions={openPaperPositions}
-        paperFills={trade?.paperFills ?? []}
-        paperSpotBalances={trade?.paperSpotBalances ?? []}
-        paperFunding={trade?.paperFunding ?? []}
-        solanaTriggers={solanaTriggers}
-        solanaBalance={solanaBalance}
-        solanaPnL={solanaPnL}
-        solanaFills={solanaFills}
-        selectedVenueAccount={selectedVenueAccount ?? undefined}
+        paperAccount={isPaperAcct ? paperAccount : null}
+        paperPositions={isPaperAcct ? openPaperPositions : []}
+        paperFills={isPaperAcct ? (trade?.paperFills ?? []) : []}
+        paperSpotBalances={isPaperAcct ? (trade?.paperSpotBalances ?? []) : []}
+        paperFunding={isPaperAcct ? (trade?.paperFunding ?? []) : []}
+        solanaTriggers={isSolAcct ? solanaTriggers : []}
+        solanaBalance={isSolAcct ? solanaBalance : null}
+        solanaPnL={isSolAcct ? solanaPnL : null}
+        solanaFills={isSolAcct ? solanaFills : []}
+        selectedVenueAccount={
+          isHlAcct ? (selectedVenueAccount ?? undefined) : undefined
+        }
         hlNetwork={hlNetwork}
+        hlInstruments={hlInstruments}
         optimisticOrders={optimisticOrders}
         pendingCancelIds={pendingCancelIds}
-        venuePositions={venuePositions}
-        venueOrders={venueOrders}
-        spotBalances={spotBalances}
+        venuePositions={isHlAcct ? venuePositions : []}
+        venueOrders={isHlAcct ? venueOrders : []}
+        spotBalances={isHlAcct ? spotBalances : []}
         activeMarkPrice={activeInstrument?.markPrice ?? 0}
         activeVenue={activeTile?.venue}
         activeSymbol={activeTile?.symbol}
-        venueFills={venueFills}
-        venueFunding={venueFunding}
-        venueTwapFills={venueTwapFills}
-        venueTwapStates={venueTwapStates}
+        venueFills={isHlAcct ? venueFills : []}
+        venueFunding={isHlAcct ? venueFunding : []}
+        venueTwapFills={isHlAcct ? venueTwapFills : []}
+        venueTwapStates={isHlAcct ? venueTwapStates : []}
         dmsExpiresAtMs={dmsExpiresAtMs}
         onOpenHlFunding={onOpenHlFunding}
         tradeBusy={tradeBusy}
@@ -796,6 +834,10 @@ export function TradeTerminalGrid({
         onReversePaperPosition={onReversePaperPosition}
         onCloseVenuePosition={onCloseVenuePosition}
         onReverseVenuePosition={onReverseVenuePosition}
+        onLimitPartialClose={onLimitPartialClose}
+        onSelectSymbol={(v, sym) =>
+          onLoadWatchlistItem({ venue: v, symbol: sym })
+        }
       />
     </div>
   );
@@ -996,11 +1038,48 @@ export function TradeTerminalGrid({
     />
   );
 
+  const handleToggleActiveOverlay = useCallback(
+    (key: keyof ChartTileOverlays) => {
+      if (!activeTile) return;
+      const cur = activeTile.overlays ?? {};
+      if (key === "volumeProfile") {
+        const nextVp =
+          cur.volumeProfile && cur.volumeProfile !== "off" ? "off" : "visible";
+        onUpdateTile({
+          ...activeTile,
+          overlays: { ...cur, volumeProfile: nextVp },
+        });
+        return;
+      }
+      onUpdateTile({
+        ...activeTile,
+        overlays: { ...cur, [key]: !cur[key] },
+      });
+    },
+    [activeTile, onUpdateTile],
+  );
+
+  const handleUpdateActiveIndicatorParams = useCallback(
+    (scriptId: string, params: Record<string, number>) => {
+      if (!activeTile) return;
+      const list = activeTile.indicators ?? [];
+      const exists = list.some((ind) => ind.scriptId === scriptId);
+      const next = exists
+        ? list.map((ind) =>
+            ind.scriptId === scriptId ? { ...ind, params } : ind,
+          )
+        : [...list, { scriptId, visible: true, params }];
+      onUpdateTile({ ...activeTile, indicators: next });
+    },
+    [activeTile, onUpdateTile],
+  );
+
   const objectsNode = (
     <RightDockObjectsPanel
       indicators={activeIndicators}
       drawings={activeDrawings}
       labScripts={labScripts}
+      overlays={activeTile?.overlays}
       drawingsLocked={drawingsLocked}
       drawingsHidden={drawingsHidden}
       onToggleIndicator={(scriptId) => {
@@ -1030,6 +1109,8 @@ export function TradeTerminalGrid({
         if (!activeTile) return;
         onUpdateTile({ ...activeTile, indicators: [], scriptId: undefined });
       }}
+      onUpdateIndicatorParams={handleUpdateActiveIndicatorParams}
+      onToggleOverlay={handleToggleActiveOverlay}
       onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
       onToggleDrawingsHidden={() => setDrawingsHidden((prev) => !prev)}
       onDeleteDrawing={(drawingId) => {
@@ -1117,6 +1198,7 @@ export function TradeTerminalGrid({
             focusPaneReq={freeformFocusPane}
             onSaveLayout={(layout) => onSaveFreeformLayout?.(layout)}
             onAddChartTile={onAddFreeformChartTile}
+            onRemoveChartTile={onRemoveFreeformChartTile}
             renderChartTile={(tid) => {
               const target = config.tiles.find((item) => item.id === tid);
               return target ? renderSingleChartTile(target) : chartTilesNode;
@@ -1330,6 +1412,8 @@ export function TradeTerminalGrid({
               scriptId: undefined,
             });
           }}
+          onUpdateIndicatorParams={handleUpdateActiveIndicatorParams}
+          onToggleOverlay={handleToggleActiveOverlay}
           onToggleDrawingsLocked={() => setDrawingsLocked((prev) => !prev)}
           onToggleDrawingsHidden={() => setDrawingsHidden((prev) => !prev)}
           onDeleteDrawing={(drawingId) => {

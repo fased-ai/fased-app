@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
@@ -34,6 +34,7 @@ import {
   type ChartDrawing,
   type ChartIndicatorEntry,
   type ChartTileConfig,
+  type ChartTileOverlays,
   type Instrument,
   type TradeLayoutMode,
   type TradeLinkGroup,
@@ -255,24 +256,25 @@ export function RightDockAlertsPanel({
   const [busy, setBusy] = useState(false);
   const [statusError, setStatusError] = useState("");
   const [statusNotice, setStatusNotice] = useState("");
-  const [lastSeedSymbol, setLastSeedSymbol] = useState(activeSymbol);
+  const seededSymbolRef = useRef<string>(
+    currentPrice && currentPrice > 0 ? activeSymbol : "",
+  );
 
   useEffect(() => {
     setTasksList(tradingTasks);
   }, [tradingTasks]);
 
   useEffect(() => {
-    if (activeSymbol !== lastSeedSymbol) {
-      setLastSeedSymbol(activeSymbol);
-      setAlertPrice(
-        currentPrice && currentPrice > 0 ? String(currentPrice) : "",
-      );
-      return;
+    if (seededSymbolRef.current !== activeSymbol) {
+      if (currentPrice && currentPrice > 0) {
+        seededSymbolRef.current = activeSymbol;
+        setAlertPrice(String(currentPrice));
+      } else if (seededSymbolRef.current !== "") {
+        seededSymbolRef.current = activeSymbol;
+        setAlertPrice("");
+      }
     }
-    if (!alertPrice && currentPrice && currentPrice > 0) {
-      setAlertPrice(String(currentPrice));
-    }
-  }, [currentPrice, activeSymbol, alertPrice, lastSeedSymbol]);
+  }, [currentPrice, activeSymbol]);
 
   async function loadAlertsAndTasks() {
     if (core.mode !== "ready") return;
@@ -790,11 +792,14 @@ export function RightDockObjectsPanel({
   indicators,
   drawings,
   labScripts,
+  overlays,
   drawingsLocked,
   drawingsHidden,
   onToggleIndicator,
   onRemoveIndicator,
   onClearIndicators,
+  onUpdateIndicatorParams,
+  onToggleOverlay,
   onToggleDrawingsLocked,
   onToggleDrawingsHidden,
   onDeleteDrawing,
@@ -804,11 +809,17 @@ export function RightDockObjectsPanel({
   indicators: readonly ChartIndicatorEntry[];
   drawings: readonly ChartDrawing[];
   labScripts: readonly LabScript[];
+  overlays?: ChartTileOverlays;
   drawingsLocked: boolean;
   drawingsHidden: boolean;
   onToggleIndicator: (scriptId: string) => void;
   onRemoveIndicator: (scriptId: string) => void;
   onClearIndicators: () => void;
+  onUpdateIndicatorParams?: (
+    scriptId: string,
+    params: Record<string, number>,
+  ) => void;
+  onToggleOverlay?: (key: keyof ChartTileOverlays) => void;
   onToggleDrawingsLocked: () => void;
   onToggleDrawingsHidden: () => void;
   onDeleteDrawing: (drawingId: string) => void;
@@ -816,9 +827,96 @@ export function RightDockObjectsPanel({
   onOpenStudio: (scriptId?: string) => void;
 }) {
   const { t } = useUI();
+  const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
+
+  const overlayLayers: ReadonlyArray<{
+    key: keyof ChartTileOverlays;
+    label: string;
+    active: boolean;
+  }> = [
+    {
+      key: "volumeProfile",
+      label: "Volume Profile",
+      active: Boolean(
+        overlays?.volumeProfile && overlays.volumeProfile !== "off",
+      ),
+    },
+    {
+      key: "heatmap",
+      label: "Liquidity Heatmap",
+      active: Boolean(overlays?.heatmap),
+    },
+    {
+      key: "liquidations",
+      label: "Liquidations",
+      active: Boolean(overlays?.liquidations),
+    },
+    {
+      key: "oiFundingPane",
+      label: "OI & Funding",
+      active: Boolean(overlays?.oiFundingPane),
+    },
+    {
+      key: "estimatedLiqMap",
+      label: "Liq Map",
+      active: Boolean(overlays?.estimatedLiqMap),
+    },
+    {
+      key: "tpo",
+      label: "Market Profile (TPO)",
+      active: Boolean(overlays?.tpo),
+    },
+    {
+      key: "economicCalendar",
+      label: "Macro Calendar",
+      active: Boolean(overlays?.economicCalendar),
+    },
+    {
+      key: "taskOverlays",
+      label: "Task Signals",
+      active: Boolean(overlays?.taskOverlays),
+    },
+  ];
 
   return (
     <div className="trd-rpanel-scroll" data-testid="right-panel-objects">
+      {onToggleOverlay && (
+        <>
+          <div className="trd-rpanel-section-head">
+            <span>{t("Orderflow & Layers")}</span>
+          </div>
+          <div
+            className="wt-hairline-table trd-rpanel-list"
+            data-testid="objects-layers-list"
+          >
+            {overlayLayers.map((layer) => (
+              <div
+                className="wt-hairline-row trd-rpanel-row"
+                key={`layer-${layer.key}`}
+              >
+                <span className="trd-rpanel-row-main">
+                  <strong>{t(layer.label)}</strong>
+                </span>
+                <button
+                  type="button"
+                  className={`icon-button ${layer.active ? "is-selected" : ""}`}
+                  data-testid={`objects-layer-${layer.key}`}
+                  aria-label={layer.active ? t("Hide") : t("Show")}
+                  aria-pressed={layer.active}
+                  onClick={() => onToggleOverlay(layer.key)}
+                >
+                  {layer.active ? (
+                    <Eye size={12} aria-hidden="true" />
+                  ) : (
+                    <EyeOff size={12} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
       <div className="trd-rpanel-section-head">
         <span>
           <SlidersHorizontal size={13} aria-hidden="true" /> {t("Indicators")} (
@@ -838,44 +936,120 @@ export function RightDockObjectsPanel({
       <div className="wt-hairline-table trd-rpanel-list">
         {indicators.map((ind) => {
           const sc = labScripts.find((s) => s.id === ind.scriptId);
+          const isEditing = editingScriptId === ind.scriptId;
+          const defaultsFromInputs: Record<string, number> = {};
+          const inputMeta = new Map<
+            string,
+            { min?: number; max?: number; step?: number }
+          >();
+          for (const spec of sc?.inputs ?? []) {
+            defaultsFromInputs[spec.name] = spec.default;
+            inputMeta.set(spec.name, {
+              min: spec.min,
+              max: spec.max,
+              step: spec.step,
+            });
+          }
+          const mergedParams: Record<string, number> = {
+            ...defaultsFromInputs,
+            ...(ind.params ?? {}),
+          };
+          const paramEntries = Object.entries(mergedParams);
           return (
-            <div className="wt-hairline-row trd-rpanel-row" key={ind.scriptId}>
-              <span className="trd-rpanel-row-main">
-                <strong>{sc?.name || ind.scriptId}</strong>
-                <span className="subtle">
-                  {sc && isIndicatorScript(sc) ? t("Indicator") : t("Strategy")}
+            <div
+              key={ind.scriptId}
+              className="wt-hairline-row trd-rpanel-col-row"
+            >
+              <div className="trd-rpanel-row">
+                <span className="trd-rpanel-row-main">
+                  <strong>{sc?.name || ind.scriptId}</strong>
+                  <span className="subtle">
+                    {sc && isIndicatorScript(sc)
+                      ? t("Indicator")
+                      : t("Strategy")}
+                  </span>
                 </span>
-              </span>
-              <div className="trade-desk-actions">
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={ind.visible ? t("Hide") : t("Show")}
-                  onClick={() => onToggleIndicator(ind.scriptId)}
-                >
-                  {ind.visible ? (
-                    <Eye size={12} aria-hidden="true" />
-                  ) : (
-                    <EyeOff size={12} aria-hidden="true" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={t("Edit")}
-                  onClick={() => onOpenStudio(ind.scriptId)}
-                >
-                  <Settings size={12} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={t("Remove")}
-                  onClick={() => onRemoveIndicator(ind.scriptId)}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
+                <div className="trade-desk-actions">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={ind.visible ? t("Hide") : t("Show")}
+                    onClick={() => onToggleIndicator(ind.scriptId)}
+                  >
+                    {ind.visible ? (
+                      <Eye size={12} aria-hidden="true" />
+                    ) : (
+                      <EyeOff size={12} aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-button ${isEditing ? "is-selected" : ""}`}
+                    data-testid={`objects-ind-gear-${ind.scriptId}`}
+                    aria-label={t("Settings")}
+                    aria-expanded={isEditing}
+                    onClick={() =>
+                      setEditingScriptId((cur) =>
+                        cur === ind.scriptId ? null : ind.scriptId,
+                      )
+                    }
+                  >
+                    <Settings size={12} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={t("Remove")}
+                    onClick={() => onRemoveIndicator(ind.scriptId)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
+              {isEditing && (
+                <div
+                  className="trd-rpanel-ind-params"
+                  data-testid={`objects-ind-params-${ind.scriptId}`}
+                >
+                  {paramEntries.length > 0 && onUpdateIndicatorParams ? (
+                    paramEntries.map(([k, val]) => {
+                      const spec = inputMeta.get(k);
+                      return (
+                        <label key={k} className="trd-rpanel-param-field">
+                          <span className="subtle mono">{k}</span>
+                          <input
+                            type="number"
+                            min={spec?.min}
+                            max={spec?.max}
+                            step={spec?.step ?? "any"}
+                            value={val}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              if (Number.isFinite(n)) {
+                                onUpdateIndicatorParams(ind.scriptId, {
+                                  ...mergedParams,
+                                  [k]: n,
+                                });
+                              }
+                            }}
+                          />
+                        </label>
+                      );
+                    })
+                  ) : (
+                    <span className="subtle">
+                      {t("No editable parameters")}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="trade-mini-btn"
+                    onClick={() => onOpenStudio(ind.scriptId)}
+                  >
+                    {t("Open in Studio")}
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}

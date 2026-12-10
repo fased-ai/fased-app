@@ -241,6 +241,7 @@ export function TradeFreeformDock({
   focusPaneReq = null,
   renderChartTile,
   onAddChartTile,
+  onRemoveChartTile,
   onSaveLayout,
 }: {
   workspaceId: string;
@@ -251,13 +252,18 @@ export function TradeFreeformDock({
   focusPaneReq?: { id: FreeformPaneId; nonce: number } | null;
   renderChartTile?: (tileId: string) => ReactNode;
   onAddChartTile?: () => string | null;
+  onRemoveChartTile?: (tileId: string) => void;
   onSaveLayout: (layout: Record<string, unknown>) => void;
 }) {
   const apiRef = useRef<DockviewApi | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const restoreTimerRef = useRef<number | null>(null);
+  const disposablesRef = useRef<Array<{ dispose: () => void }>>([]);
   const isRestoringRef = useRef(false);
   const onSaveRef = useRef(onSaveLayout);
   onSaveRef.current = onSaveLayout;
+  const onRemoveChartTileRef = useRef(onRemoveChartTile);
+  onRemoveChartTileRef.current = onRemoveChartTile;
   const titlesRef = useRef(titles);
   titlesRef.current = titles;
   const savedLayoutRef = useRef(savedLayout);
@@ -279,6 +285,17 @@ export function TradeFreeformDock({
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
+      if (restoreTimerRef.current !== null) {
+        window.clearTimeout(restoreTimerRef.current);
+      }
+      for (const d of disposablesRef.current) {
+        try {
+          d.dispose();
+        } catch {
+          /* ignore */
+        }
+      }
+      disposablesRef.current = [];
     };
   }, []);
 
@@ -347,7 +364,11 @@ export function TradeFreeformDock({
     if (!restored) {
       buildDefaultFreeformLayout(api, titlesRef.current, isCompact);
     }
-    window.setTimeout(() => {
+    if (restoreTimerRef.current !== null) {
+      window.clearTimeout(restoreTimerRef.current);
+    }
+    restoreTimerRef.current = window.setTimeout(() => {
+      restoreTimerRef.current = null;
       if (apiRef.current === api) {
         isRestoringRef.current = false;
       }
@@ -369,7 +390,27 @@ export function TradeFreeformDock({
       }, 200);
     };
 
-    api.onDidLayoutChange(scheduleSave);
+    for (const d of disposablesRef.current) {
+      try {
+        d.dispose();
+      } catch {
+        /* ignore */
+      }
+    }
+    disposablesRef.current = [
+      api.onDidLayoutChange(scheduleSave),
+      api.onDidRemovePanel((panel) => {
+        if (isRestoringRef.current) return;
+        if (panel.api.component === "chart_tile") {
+          const tid = String(
+            (panel.params as { tileId?: string } | undefined)?.tileId ?? "",
+          );
+          if (tid) {
+            onRemoveChartTileRef.current?.(tid);
+          }
+        }
+      }),
+    ];
   }
 
   return (

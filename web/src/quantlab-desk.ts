@@ -513,8 +513,14 @@ export function applyParamsToScriptSource(
 export function evaluateLabIndicator(
   core: CoreRequestOnly,
   payload: EvalIndicatorRequest,
+  signal?: AbortSignal,
 ) {
-  return core.request<EvalIndicatorResult>("lab/evaluate", "POST", payload);
+  return core.request<EvalIndicatorResult>(
+    "lab/evaluate",
+    "POST",
+    payload,
+    signal,
+  );
 }
 
 export function runLabBacktest(

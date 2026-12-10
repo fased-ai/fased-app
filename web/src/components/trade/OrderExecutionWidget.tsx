@@ -456,13 +456,33 @@ export function OrderExecutionWidget({
   ]);
 
   useEffect(() => {
-    if (!isHlPerpTicket) return;
+    if (!showPerpControls) return;
     setFundingCountdown(formatFundingCountdown());
     const id = window.setInterval(() => {
       setFundingCountdown(formatFundingCountdown());
     }, 1000);
     return () => window.clearInterval(id);
-  }, [isHlPerpTicket]);
+  }, [showPerpControls]);
+
+  const visibleAdvancedStrategies = useMemo(() => {
+    if (!isLiveVenue) return ADVANCED_STRATEGIES;
+    return ADVANCED_STRATEGIES.filter((st) => {
+      if (st.id === "oco" || st.id === "trailing_pct") return false;
+      if (st.id === "scaled" && !onSubmitHyperliquidBatch) return false;
+      return true;
+    });
+  }, [isLiveVenue, onSubmitHyperliquidBatch]);
+
+  useEffect(() => {
+    if (
+      isLiveVenue &&
+      (strategy === "oco" ||
+        strategy === "trailing_pct" ||
+        (strategy === "scaled" && !onSubmitHyperliquidBatch))
+    ) {
+      setStrategy("market");
+    }
+  }, [isLiveVenue, onSubmitHyperliquidBatch, strategy]);
 
   useEffect(() => {
     setUsdcDraft(null);
@@ -524,6 +544,33 @@ export function OrderExecutionWidget({
     return Math.max(0, (Number(row.total) || 0) - (Number(row.hold) || 0));
   }, [hlBaseUnit, isHlSpot, selectedVenueAccount, spotBalances]);
 
+  const marketKind = showPerpControls ? "perp" : "spot";
+
+  const paperSpotBaseAvail = useMemo(() => {
+    if (execMode !== "paper" || marketKind !== "spot") return null;
+    const rows = trade?.paperSpotBalances ?? [];
+    const wantVenue = effectiveVenue.trim().toLowerCase();
+    const wantSym = effectiveSymbol.trim().toUpperCase();
+    const wantBase = hlBaseUnit.trim().toUpperCase();
+    const match = rows.find(
+      (b) =>
+        b.venue.trim().toLowerCase() === wantVenue &&
+        (b.symbol.trim().toUpperCase() === wantSym ||
+          b.asset.trim().toUpperCase() === wantBase),
+    );
+    return match ? Math.max(0, match.quantity) : 0;
+  }, [
+    effectiveSymbol,
+    effectiveVenue,
+    execMode,
+    hlBaseUnit,
+    marketKind,
+    trade?.paperSpotBalances,
+  ]);
+
+  const effectiveSpotBaseAvail =
+    isHlSpot && selectedVenueAccount ? spotBaseAvail : paperSpotBaseAvail;
+
   const availableUsdc =
     isHlSpot && selectedVenueAccount
       ? (spotQuoteAvailUsdc ?? 0)
@@ -536,19 +583,94 @@ export function OrderExecutionWidget({
           ? paperAccount.freeMarginUsd
           : (trade?.policy.maxOrderNotionalUsd ?? 10000);
   const useSpotBaseSizing =
-    isHlSpot &&
-    Boolean(selectedVenueAccount) &&
-    side === "sell" &&
-    spotBaseAvail !== null;
-  const estMarginUsdc = isHlSpot
-    ? computedNotionalUsdc
-    : computedNotionalUsdc / clampedLev;
-  const estLiqPrice =
-    showPerpControls && refMarkPrice > 0 && clampedLev > 1
-      ? side === "buy"
-        ? refMarkPrice * (1 - 0.9 / clampedLev)
-        : refMarkPrice * (1 + 0.9 / clampedLev)
-      : null;
+    marketKind === "spot" && side === "sell" && effectiveSpotBaseAvail !== null;
+  const estMarginUsdc =
+    marketKind === "spot"
+      ? computedNotionalUsdc
+      : computedNotionalUsdc / clampedLev;
+
+  const isMakerEst =
+    strategy !== "market" &&
+    strategy !== "stop_market" &&
+    strategy !== "dca" &&
+    strategy !== "twap" &&
+    (timeInForce === "Alo" || timeInForce === "Gtc");
+
+  const estFeeBps = useMemo(() => {
+    if (execMode === "paper" && paperAccount) {
+      return isMakerEst ? paperAccount.makerFeeBps : paperAccount.takerFeeBps;
+    }
+    const baseBps = isHlSpot
+      ? isMakerEst
+        ? 2.0
+        : 7.0
+      : isMakerEst
+        ? 1.5
+        : 4.5;
+    const builderBps =
+      selectedVenueAccount &&
+      selectedVenueAccount.network !== "testnet" &&
+      selectedVenueAccount.builderFeeApproved
+        ? (selectedVenueAccount.approvedBuilderFeeTenthsBps ?? 30) / 10
+        : 0;
+    return baseBps + builderBps;
+  }, [execMode, isHlSpot, isMakerEst, paperAccount, selectedVenueAccount]);
+
+  const estSlippageBps = useMemo(() => {
+    if (isMakerEst) return 0;
+    if (execMode === "paper" && paperAccount) {
+      return paperAccount.slippageBps;
+    }
+    if (
+      liveQuote?.bid &&
+      liveQuote?.ask &&
+      liveQuote.bid > 0 &&
+      liveQuote.ask > liveQuote.bid
+    ) {
+      const mid = (liveQuote.bid + liveQuote.ask) / 2;
+      return (
+        Math.round(((liveQuote.ask - liveQuote.bid) / (2 * mid)) * 100000) / 10
+      );
+    }
+    return 2.0;
+  }, [execMode, isMakerEst, liveQuote?.ask, liveQuote?.bid, paperAccount]);
+
+  const estFeeUsd =
+    computedNotionalUsdc > 0 ? (computedNotionalUsdc * estFeeBps) / 10000 : 0;
+
+  const estLiqPrice = useMemo(() => {
+    if (!showPerpControls || refMarkPrice <= 0) return null;
+    const mmr =
+      clampedLev <= 1
+        ? side === "sell"
+          ? 0.05
+          : 0
+        : Math.min(0.05, Math.max(0.005, 0.5 / clampedLev));
+    if (mmr <= 0) return null;
+    if (marginMode === "isolated") {
+      const deltaRatio = Math.max(0, 1 / clampedLev - mmr);
+      return side === "buy"
+        ? Math.max(0, refMarkPrice * (1 - deltaRatio))
+        : refMarkPrice * (1 + deltaRatio);
+    }
+    const notional =
+      computedNotionalUsdc > 0 ? computedNotionalUsdc : refMarkPrice;
+    const qtyEff = notional / refMarkPrice;
+    const crossCollat = Math.max(notional / clampedLev, availableUsdc);
+    const buffer = Math.max(0, crossCollat - notional * mmr);
+    const deltaPx = qtyEff > 0 ? buffer / qtyEff : 0;
+    return side === "buy"
+      ? Math.max(0, refMarkPrice - deltaPx)
+      : refMarkPrice + deltaPx;
+  }, [
+    availableUsdc,
+    clampedLev,
+    computedNotionalUsdc,
+    marginMode,
+    refMarkPrice,
+    showPerpControls,
+    side,
+  ]);
 
   const leveragePresets = useMemo(() => {
     const list = LEVERAGE_PRESETS.filter((lv) => lv <= effectiveMaxLeverage);
@@ -755,7 +877,6 @@ export function OrderExecutionWidget({
     submitOrderForSide(side);
   }
 
-  const marketKind = showPerpControls ? "perp" : "spot";
   const buyLabel = showPerpControls ? t("Long") : t("Buy");
   const sellLabel = showPerpControls ? t("Short") : t("Sell");
 
@@ -1535,7 +1656,7 @@ export function OrderExecutionWidget({
                   ))}
                   <div className="trade-tile-menu-anchor wt-strat-more-anchor">
                     {(() => {
-                      const activeAdvanced = ADVANCED_STRATEGIES.find(
+                      const activeAdvanced = visibleAdvancedStrategies.find(
                         (st) => st.id === strategy,
                       );
                       return (
@@ -1558,7 +1679,7 @@ export function OrderExecutionWidget({
                         role="menu"
                         data-testid="order-type-more-menu"
                       >
-                        {ADVANCED_STRATEGIES.map((st) => (
+                        {visibleAdvancedStrategies.map((st) => (
                           <button
                             key={st.id}
                             type="button"
@@ -1579,11 +1700,40 @@ export function OrderExecutionWidget({
 
                 <div className="wt-amount-card">
                   <div className="wt-amount-top">
-                    <span className="wt-field-label">{t("Size")}</span>
+                    <div className="trd-size-head-left">
+                      <span className="wt-field-label">{t("Size")}</span>
+                      {marketKind === "spot" &&
+                        effectiveSpotBaseAvail !== null && (
+                          <span
+                            className="trd-spot-side-pills"
+                            role="group"
+                            aria-label={t("Sizing side")}
+                          >
+                            <button
+                              type="button"
+                              data-testid="spot-size-side-buy"
+                              className={`trade-mini-btn${side === "buy" ? " is-selected" : ""}`}
+                              aria-pressed={side === "buy"}
+                              onClick={() => setSide("buy")}
+                            >
+                              {t("Buy")}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="spot-size-side-sell"
+                              className={`trade-mini-btn${side === "sell" ? " is-selected" : ""}`}
+                              aria-pressed={side === "sell"}
+                              onClick={() => setSide("sell")}
+                            >
+                              {t("Sell")}
+                            </button>
+                          </span>
+                        )}
+                    </div>
                     <div className="wt-chip-group">
                       {refMarkPrice > 0 &&
                       (useSpotBaseSizing
-                        ? (spotBaseAvail ?? 0) > 0
+                        ? (effectiveSpotBaseAvail ?? 0) > 0
                         : availableUsdc > 0)
                         ? [0.25, 0.5, 0.75, 1].map((pct) => (
                             <button
@@ -1598,18 +1748,30 @@ export function OrderExecutionWidget({
                                   ),
                                   6,
                                 );
+                                const factor = Math.pow(10, dec);
+                                const floorDec = (val: number) =>
+                                  (
+                                    Math.floor(Math.max(0, val) * factor) /
+                                    factor
+                                  ).toFixed(dec);
                                 setUsdcDraft(null);
                                 if (useSpotBaseSizing) {
-                                  const b = (spotBaseAvail ?? 0) * pct;
-                                  setQty(b.toFixed(dec));
+                                  const b = (effectiveSpotBaseAvail ?? 0) * pct;
+                                  setQty(floorDec(b));
                                   return;
                                 }
+                                const feeSlipBuf =
+                                  pct >= 1
+                                    ? 1 +
+                                      (estFeeBps + estSlippageBps + 5) / 10000
+                                    : 1;
                                 const maxNotional =
-                                  availableUsdc *
-                                  pct *
-                                  (showPerpControls ? clampedLev : 1);
+                                  (availableUsdc *
+                                    pct *
+                                    (showPerpControls ? clampedLev : 1)) /
+                                  feeSlipBuf;
                                 const b = maxNotional / refMarkPrice;
-                                setQty(b.toFixed(dec));
+                                setQty(floorDec(b));
                               }}
                             >
                               {`${Math.round(pct * 100)}%`}
@@ -2150,60 +2312,75 @@ export function OrderExecutionWidget({
                     </div>
                   )}
 
-                <div className="wt-kv-rows">
-                  {isHlVenue && (
-                    <>
-                      <div>
-                        <span>{t("Available")}</span>
-                        <strong className="mono">
-                          {useSpotBaseSizing
-                            ? `${(spotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
-                            : `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`}
-                          {selectedVenueAccount?.brokerTagEnabled
-                            ? ` · ${t("Partner")}`
-                            : ""}
-                        </strong>
-                      </div>
-                      {computedNotionalUsdc > 0 && (
-                        <div>
-                          <span>{t("Order Value")}</span>
-                          <strong className="mono">
-                            {`${computedNotionalUsdc.toFixed(2)} USDC`}
-                          </strong>
-                        </div>
-                      )}
-                      {showPerpControls && estMarginUsdc > 0 && (
-                        <div>
-                          <span>{t("Est. Margin")}</span>
-                          <strong className="mono">
-                            {`${estMarginUsdc.toFixed(2)} USDC`}
-                          </strong>
-                        </div>
-                      )}
-                      {estLiqPrice !== null && (
-                        <div>
-                          <span>{t("Est. Liq Price")}</span>
-                          <strong className="mono">
-                            {`${formatMarketPrice(estLiqPrice)} USDC`}
-                          </strong>
-                        </div>
-                      )}
-                    </>
-                  )}
-                  {!isHlVenue && (selectedVenueAccount || paperAccount) && (
+                <div
+                  className="wt-kv-rows trd-ticket-kv"
+                  data-testid="trade-ticket-summary"
+                >
+                  <div>
+                    <span>{t("Available")}</span>
+                    <strong className="mono">
+                      {useSpotBaseSizing
+                        ? `${(effectiveSpotBaseAvail ?? 0).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${hlBaseUnit}`
+                        : isHlVenue
+                          ? `${availableUsdc.toLocaleString("en-US", { maximumFractionDigits: 2 })} USDC`
+                          : formatCurrencyUSD(availableUsdc)}
+                      {selectedVenueAccount?.brokerTagEnabled
+                        ? ` · ${t("Partner")}`
+                        : ""}
+                    </strong>
+                  </div>
+                  {computedNotionalUsdc > 0 && (
                     <div>
-                      <span>{t("Available")}</span>
+                      <span>{t("Order Value")}</span>
                       <strong className="mono">
-                        {formatCurrencyUSD(
-                          selectedVenueAccount
-                            ? selectedVenueAccount.withdrawableUsd ||
-                                selectedVenueAccount.accountValueUsd ||
-                                0
-                            : (paperAccount?.freeMarginUsd ?? 0),
-                        )}
-                        {selectedVenueAccount?.brokerTagEnabled
-                          ? ` · ${t("Partner")}`
-                          : ""}
+                        {isHlVenue
+                          ? `${computedNotionalUsdc.toFixed(2)} USDC`
+                          : formatCurrencyUSD(computedNotionalUsdc)}
+                      </strong>
+                    </div>
+                  )}
+                  {showPerpControls && estMarginUsdc > 0 && (
+                    <div>
+                      <span>{t("Est. Margin")}</span>
+                      <strong className="mono">
+                        {isHlVenue
+                          ? `${estMarginUsdc.toFixed(2)} USDC`
+                          : formatCurrencyUSD(estMarginUsdc)}
+                      </strong>
+                    </div>
+                  )}
+                  {computedNotionalUsdc > 0 && (
+                    <div>
+                      <span>{t("Est. Fee / Slip")}</span>
+                      <strong className="mono" data-testid="ticket-est-fee">
+                        {`${isHlVenue ? `${estFeeUsd.toFixed(2)} USDC` : formatCurrencyUSD(estFeeUsd)} (${estFeeBps.toFixed(1)}bp${estSlippageBps > 0 ? ` · ~${estSlippageBps.toFixed(1)}bp` : ""})`}
+                      </strong>
+                    </div>
+                  )}
+                  {estLiqPrice !== null && (
+                    <div>
+                      <span>{`${t("Est. Liq Price")} (${marginMode === "isolated" ? t("Iso") : t("Cross")})`}</span>
+                      <strong className="mono" data-testid="ticket-est-liq">
+                        {estLiqPrice <= 0
+                          ? t("None")
+                          : isHlVenue
+                            ? `${formatMarketPrice(estLiqPrice)} USDC`
+                            : `$${formatMarketPrice(estLiqPrice)}`}
+                      </strong>
+                    </div>
+                  )}
+                  {showPerpControls && (
+                    <div>
+                      <span>{t("Next Funding")}</span>
+                      <strong
+                        className="mono"
+                        data-testid="ticket-next-funding"
+                      >
+                        {`${
+                          isHlPerpTicket
+                            ? formatHyperliquidFunding8h(effectiveInstrument)
+                            : `${((paperAccount?.fundingRate8hBps ?? 1) / 100).toFixed(4)}%`
+                        }${fundingCountdown ? ` · ${fundingCountdown}` : ""}`}
                       </strong>
                     </div>
                   )}
