@@ -210,7 +210,7 @@ func canonicalDomainFamily(host string) string {
 
 func isAggregatorKindOrHost(kind, endpoint string) bool {
 	switch kind {
-	case KindGDELT, KindSidecar, KindFasedCloudNews, KindTreeOfAlphaWS, KindAlpacaNewsWS, KindBlueskyJetstream, KindXList, KindFinnhub, KindCryptoPanic:
+	case KindGDELT, KindSidecar, KindFasedCloudNews, KindTreeOfAlphaWS, KindAlpacaNewsWS, KindBlueskyJetstream, KindPolymarketWS, KindKalshiWS, KindXList, KindFinnhub, KindCryptoPanic:
 		return true
 	}
 	u, err := url.Parse(strings.TrimSpace(endpoint))

@@ -279,23 +279,25 @@ func (s *Service) ensureFixtureSeed(ctx context.Context) error {
 
 	preds := []PredictionMarket{
 		{
-			ID:        "poly-fed-cut-25",
-			Venue:     VenuePolymarket,
-			Slug:      "fed-cut-25bps-q3",
-			Question:  "Will Fed cut interest rates by 25bps before Q3?",
-			Category:  CategoryMacro,
-			YesProb:   0.62,
-			NoProb:    0.38,
-			Volume24h: 1840000,
-			Liquidity: 420000,
-			Change24h: 0.04,
-			URL:       "https://polymarket.com/event/fed-cut-25bps-q3",
-			EndDate:   "2027-09-30",
-			Tickers:   []string{"DXY", "TLT"},
-			Region:    RegionNA,
-			Lat:       38.8921,
-			Lon:       -77.0459,
-			UpdatedAt: nowSec,
+			ID:         "poly-fed-cut-25",
+			Venue:      VenuePolymarket,
+			Slug:       "fed-cut-25bps-q3",
+			Question:   "Will Fed cut interest rates by 25bps before Q3?",
+			Category:   CategoryMacro,
+			YesProb:    0.62,
+			NoProb:     0.38,
+			Volume24h:  1840000,
+			Liquidity:  420000,
+			Change24h:  0.04,
+			URL:        "https://polymarket.com/event/fed-cut-25bps-q3",
+			EndDate:    "2027-09-30",
+			Tickers:    []string{"DXY", "TLT"},
+			Region:     RegionNA,
+			Lat:        38.8921,
+			Lon:        -77.0459,
+			YesTokenID: "71321045679252212594626385532706912750332728571942532289631379312455583992563",
+			NoTokenID:  "52114319501245915516055106046884209969926127482827954674443846427813813222426",
+			UpdatedAt:  nowSec,
 		},
 		{
 			ID:        "kalshi-fed-cut-25",
@@ -317,23 +319,25 @@ func (s *Service) ensureFixtureSeed(ctx context.Context) error {
 			UpdatedAt: nowSec,
 		},
 		{
-			ID:        "poly-btc-150k",
-			Venue:     VenuePolymarket,
-			Slug:      "bitcoin-above-150k",
-			Question:  "Will Bitcoin reach $150k before year end?",
-			Category:  CategoryCrypto,
-			YesProb:   0.41,
-			NoProb:    0.59,
-			Volume24h: 2410000,
-			Liquidity: 610000,
-			Change24h: 0.06,
-			URL:       "https://polymarket.com/event/bitcoin-above-150k",
-			EndDate:   "2027-12-31",
-			Tickers:   []string{"BTC"},
-			Region:    RegionGlobal,
-			Lat:       40.7128,
-			Lon:       -74.0060,
-			UpdatedAt: nowSec,
+			ID:         "poly-btc-150k",
+			Venue:      VenuePolymarket,
+			Slug:       "bitcoin-above-150k",
+			Question:   "Will Bitcoin reach $150k before year end?",
+			Category:   CategoryCrypto,
+			YesProb:    0.41,
+			NoProb:     0.59,
+			Volume24h:  2410000,
+			Liquidity:  610000,
+			Change24h:  0.06,
+			URL:        "https://polymarket.com/event/bitcoin-above-150k",
+			EndDate:    "2027-12-31",
+			Tickers:    []string{"BTC"},
+			Region:     RegionGlobal,
+			Lat:        40.7128,
+			Lon:        -74.0060,
+			YesTokenID: "21742633143463906290569050155826241533067272736897614950488156847949938836455",
+			NoTokenID:  "48331043336612883890938759509493159234755048973500640148014422747788308965732",
+			UpdatedAt:  nowSec,
 		},
 	}
 	return s.store.upsertPredictions(ctx, preds)
@@ -916,6 +920,60 @@ func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSe
 
 func (s *Service) ingestPayload(ctx context.Context, src SourceConfig, raw []byte, nowSec int64) (int, int, error) {
 	return s.ingestPayloadAt(ctx, src, raw, nowSec, nowSec*1000)
+}
+
+// ActivePolymarketTokenIDs returns the top Polymarket CLOB YES asset IDs currently cached in SQLite
+// for real-time WebSocket odds subscription.
+func (s *Service) ActivePolymarketTokenIDs(ctx context.Context, limit int) []string {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	ids, err := s.store.listPolymarketTokenIDs(ctx, limit)
+	if err != nil {
+		return nil
+	}
+	return ids
+}
+
+// IngestPolymarketWSUpdates applies real-time Polymarket CLOB WebSocket price ticks to cached
+// prediction markets, publishes live SSE updates, and fires OddsVelocityTracker shift wakeups into Tasks.
+func (s *Service) IngestPolymarketWSUpdates(ctx context.Context, updates []PolymarketWSPriceUpdate, nowMs int64) (int, error) {
+	if s == nil || s.store == nil || len(updates) == 0 {
+		return 0, nil
+	}
+	if nowMs <= 0 {
+		nowMs = s.now().UTC().UnixMilli()
+	}
+	nowSec := nowMs / 1000
+	var shifts []IntelEvent
+	updated := 0
+	for _, u := range updates {
+		m, ok, err := s.store.updatePredictionPriceByToken(ctx, u.AssetID, u.Price, nowSec)
+		if err != nil || !ok {
+			continue
+		}
+		updated++
+		copyPred := m
+		s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &copyPred})
+		if shiftEv, fired := s.oddsTracker.Observe(copyPred, nowMs); fired && shiftEv != nil {
+			shiftCopy := *shiftEv
+			s.bus.Publish(StreamEvent{Type: "odds_shift", Lane: LaneFast, Timestamp: nowSec, Event: &shiftCopy, Prediction: &copyPred})
+			shifts = append(shifts, shiftCopy)
+		}
+	}
+	if len(shifts) > 0 {
+		_, _ = s.IngestFastLaneEvents(ctx, SourceConfig{
+			ID:             "polymarket-clob-ws",
+			Name:           "Polymarket Live Odds WS",
+			Kind:           KindPolymarketWS,
+			Category:       CategoryPrediction,
+			Lane:           LaneFast,
+			Tier:           TierWire,
+			PropagandaRisk: RiskLow,
+			BuiltIn:        true,
+		}, shifts, nowMs)
+	}
+	return updated, nil
 }
 
 func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []byte, nowSec, nowMs int64) (int, int, error) {

@@ -117,6 +117,67 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	return rec, nil
 }
 
+// GetOrder loads a single OrderRecord by ID.
+func (s *Store) GetOrder(ctx context.Context, id string) (OrderRecord, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return OrderRecord{}, false, errors.New("predictions store closed")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return OrderRecord{}, false, nil
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM polymarket_orders WHERE id = ?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OrderRecord{}, false, nil
+	}
+	if err != nil {
+		return OrderRecord{}, false, err
+	}
+	var rec OrderRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		return OrderRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+// UpdateOrderStatus updates the status column and JSON payload of an existing OrderRecord atomically.
+func (s *Store) UpdateOrderStatus(ctx context.Context, id, status string) (OrderRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return OrderRecord{}, errors.New("predictions store closed")
+	}
+	id = strings.TrimSpace(id)
+	status = strings.TrimSpace(status)
+	if id == "" || status == "" {
+		return OrderRecord{}, errors.New("order id and status required")
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM polymarket_orders WHERE id = ?`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OrderRecord{}, fmt.Errorf("polymarket order %q not found", id)
+	}
+	if err != nil {
+		return OrderRecord{}, err
+	}
+	var rec OrderRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		return OrderRecord{}, err
+	}
+	rec.Status = status
+	updated, err := json.Marshal(rec)
+	if err != nil {
+		return OrderRecord{}, err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE polymarket_orders SET status = ?, payload_json = ? WHERE id = ?`, status, string(updated), id); err != nil {
+		return OrderRecord{}, err
+	}
+	return rec, nil
+}
+
 // ListOrders returns recent Polymarket orders (newest first).
 func (s *Store) ListOrders(ctx context.Context, marketID string, limit int) ([]OrderRecord, error) {
 	s.mu.RLock()

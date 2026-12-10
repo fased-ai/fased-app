@@ -1076,9 +1076,9 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPut
 	case "/api/v1/intel/sync", "/api/v1/intel/x-list/audit":
 		return method == http.MethodPost
-	case "/api/v1/predictions/polymarket/book", "/api/v1/predictions/polymarket/orders":
+	case "/api/v1/predictions/polymarket/book", "/api/v1/predictions/polymarket/orders", "/api/v1/predictions/polymarket/l2-status":
 		return method == http.MethodGet
-	case "/api/v1/predictions/polymarket/order":
+	case "/api/v1/predictions/polymarket/order", "/api/v1/predictions/polymarket/l2-derive", "/api/v1/predictions/polymarket/orders/cancel", "/api/v1/predictions/polymarket/orders/sync":
 		return method == http.MethodPost
 	case "/api/v1/automation/state":
 		return method == http.MethodGet || method == http.MethodPost
@@ -1515,6 +1515,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/predictions/polymarket/orders":
 		for key := range q {
 			if key != "marketId" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/predictions/polymarket/l2-status":
+		for key := range q {
+			if key != "walletId" && key != "network" {
 				return false
 			}
 		}

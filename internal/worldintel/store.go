@@ -115,7 +115,9 @@ CREATE TABLE IF NOT EXISTS intel_predictions (
 	lon REAL NOT NULL,
 	updated_at INTEGER NOT NULL,
 	baseline_prob REAL NOT NULL DEFAULT -1,
-	baseline_at INTEGER NOT NULL DEFAULT 0
+	baseline_at INTEGER NOT NULL DEFAULT 0,
+	yes_token_id TEXT NOT NULL DEFAULT '',
+	no_token_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_intel_predictions_vol ON intel_predictions(volume_24h DESC);
 `
@@ -127,6 +129,8 @@ CREATE INDEX IF NOT EXISTS idx_intel_predictions_vol ON intel_predictions(volume
 	for _, stmt := range []string{
 		`ALTER TABLE intel_predictions ADD COLUMN baseline_prob REAL NOT NULL DEFAULT -1`,
 		`ALTER TABLE intel_predictions ADD COLUMN baseline_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_predictions ADD COLUMN yes_token_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_predictions ADD COLUMN no_token_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE intel_sources ADD COLUMN lane TEXT NOT NULL DEFAULT 'broad'`,
 		`ALTER TABLE intel_sources ADD COLUMN pack_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE intel_sources ADD COLUMN tier INTEGER NOT NULL DEFAULT 2`,
@@ -564,8 +568,8 @@ func (s *store) upsertPredictions(ctx context.Context, markets []PredictionMarke
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO intel_predictions
 	(id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
-	 change_24h, url, end_date, tickers_json, region, lat, lon, updated_at, baseline_prob, baseline_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	 change_24h, url, end_date, tickers_json, region, lat, lon, updated_at, baseline_prob, baseline_at, yes_token_id, no_token_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	question = excluded.question,
 	category = excluded.category,
@@ -579,7 +583,9 @@ ON CONFLICT(id) DO UPDATE SET
 	tickers_json = excluded.tickers_json,
 	updated_at = excluded.updated_at,
 	baseline_prob = excluded.baseline_prob,
-	baseline_at = excluded.baseline_at
+	baseline_at = excluded.baseline_at,
+	yes_token_id = CASE WHEN excluded.yes_token_id != '' THEN excluded.yes_token_id ELSE intel_predictions.yes_token_id END,
+	no_token_id = CASE WHEN excluded.no_token_id != '' THEN excluded.no_token_id ELSE intel_predictions.no_token_id END
 `)
 	if err != nil {
 		return err
@@ -615,6 +621,7 @@ ON CONFLICT(id) DO UPDATE SET
 			m.ID, m.Venue, m.Slug, m.Question, m.Category, m.YesProb, m.NoProb,
 			m.Volume24h, m.Liquidity, change24h, m.URL, m.EndDate, string(tickBytes),
 			m.Region, m.Lat, m.Lon, m.UpdatedAt, baseProb, baseAt,
+			strings.TrimSpace(m.YesTokenID), strings.TrimSpace(m.NoTokenID),
 		); err != nil {
 			return err
 		}
@@ -744,7 +751,7 @@ func (s *store) listPredictions(ctx context.Context, filter PredictionFilter) ([
 
 	query := `
 SELECT id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
-       change_24h, url, end_date, tickers_json, region, lat, lon, updated_at
+       change_24h, url, end_date, tickers_json, region, lat, lon, updated_at, yes_token_id, no_token_id
 FROM intel_predictions
 WHERE ` + strings.Join(clauses, " AND ") + `
 ORDER BY volume_24h DESC, updated_at DESC, id ASC
@@ -763,7 +770,7 @@ LIMIT ?`
 		if err := rows.Scan(
 			&m.ID, &m.Venue, &m.Slug, &m.Question, &m.Category, &m.YesProb, &m.NoProb,
 			&m.Volume24h, &m.Liquidity, &m.Change24h, &m.URL, &m.EndDate, &tickJSON,
-			&m.Region, &m.Lat, &m.Lon, &m.UpdatedAt,
+			&m.Region, &m.Lat, &m.Lon, &m.UpdatedAt, &m.YesTokenID, &m.NoTokenID,
 		); err != nil {
 			return nil, err
 		}
@@ -771,6 +778,79 @@ LIMIT ?`
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (s *store) listPolymarketTokenIDs(ctx context.Context, limit int) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return nil, errors.New("worldintel store closed")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 40
+	}
+	rows, err := s.reader().QueryContext(ctx, `
+SELECT yes_token_id FROM intel_predictions
+WHERE venue = ? AND yes_token_id != ''
+ORDER BY volume_24h DESC, updated_at DESC
+LIMIT ?`, VenuePolymarket, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0, limit)
+	for rows.Next() {
+		var tok string
+		if err := rows.Scan(&tok); err == nil && strings.TrimSpace(tok) != "" {
+			out = append(out, strings.TrimSpace(tok))
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *store) updatePredictionPriceByToken(ctx context.Context, assetID string, price float64, nowSec int64) (PredictionMarket, bool, error) {
+	assetID = strings.TrimSpace(assetID)
+	if assetID == "" || math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 || price >= 1 {
+		return PredictionMarket{}, false, nil
+	}
+	s.mu.RLock()
+	if s.closed || s.db == nil {
+		s.mu.RUnlock()
+		return PredictionMarket{}, false, errors.New("worldintel store closed")
+	}
+	var m PredictionMarket
+	var tickJSON string
+	err := s.reader().QueryRowContext(ctx, `
+SELECT id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
+       change_24h, url, end_date, tickers_json, region, lat, lon, updated_at, yes_token_id, no_token_id
+FROM intel_predictions
+WHERE venue = ? AND (yes_token_id = ? OR no_token_id = ?)
+LIMIT 1`, VenuePolymarket, assetID, assetID).Scan(
+		&m.ID, &m.Venue, &m.Slug, &m.Question, &m.Category, &m.YesProb, &m.NoProb,
+		&m.Volume24h, &m.Liquidity, &m.Change24h, &m.URL, &m.EndDate, &tickJSON,
+		&m.Region, &m.Lat, &m.Lon, &m.UpdatedAt, &m.YesTokenID, &m.NoTokenID,
+	)
+	s.mu.RUnlock()
+	if errors.Is(err, sql.ErrNoRows) {
+		return PredictionMarket{}, false, nil
+	}
+	if err != nil {
+		return PredictionMarket{}, false, err
+	}
+	_ = json.Unmarshal([]byte(tickJSON), &m.Tickers)
+	if m.YesTokenID == assetID {
+		m.YesProb = math.Round(clamp01(price)*10000) / 10000
+		m.NoProb = math.Round(clamp01(1-m.YesProb)*10000) / 10000
+	} else {
+		m.NoProb = math.Round(clamp01(price)*10000) / 10000
+		m.YesProb = math.Round(clamp01(1-m.NoProb)*10000) / 10000
+	}
+	m.Change24h = 0 // Let upsertPredictions recompute change_24h against stored baseline_prob.
+	m.UpdatedAt = nowSec
+	if err := s.upsertPredictions(ctx, []PredictionMarket{m}); err != nil {
+		return PredictionMarket{}, false, err
+	}
+	return m, true, nil
 }
 
 func (s *store) countEvents(ctx context.Context) int {

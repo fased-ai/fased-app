@@ -128,6 +128,37 @@ export async function fetchPolymarketOrders(
   );
 }
 
+export type PolymarketL2Status = {
+  walletId: string;
+  address?: string;
+  network: string;
+  chainId: number;
+  derived: boolean;
+  apiKeyMasked?: string;
+  derivedAt?: number;
+};
+
+export type PolymarketLiveOpenOrder = {
+  id: string;
+  status: string;
+  market?: string;
+  asset_id?: string;
+  side?: string;
+  price?: string;
+  original_size?: string;
+  size_matched?: string;
+};
+
+export type PolymarketOrderSyncResult = {
+  walletId: string;
+  network: string;
+  chainId: number;
+  openCount: number;
+  updatedCount: number;
+  openOrders: PolymarketLiveOpenOrder[];
+  orders: PolymarketOrderRecord[];
+};
+
 export async function submitPolymarketOrder(
   core: AgentV2CoreClient,
   req: PolymarketOrderRequest,
@@ -140,4 +171,59 @@ export async function submitPolymarketOrder(
     undefined,
     stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
   );
+}
+
+export async function fetchPolymarketL2Status(
+  core: AgentV2CoreClient,
+  walletId: string,
+  network: "polygon" | "amoy" = "polygon",
+): Promise<{ status: PolymarketL2Status }> {
+  const qs = new URLSearchParams({ walletId, network });
+  return core.request<{ status: PolymarketL2Status }>(
+    `predictions/polymarket/l2-status?${qs.toString()}`,
+    "GET",
+  );
+}
+
+export async function derivePolymarketL2Creds(
+  core: AgentV2CoreClient,
+  walletId: string,
+  network: "polygon" | "amoy" = "polygon",
+  stepUpToken?: string,
+): Promise<{ status: PolymarketL2Status }> {
+  return core.request<{ status: PolymarketL2Status }>(
+    "predictions/polymarket/l2-derive",
+    "POST",
+    { walletId, network },
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+}
+
+export async function cancelPolymarketOrder(
+  core: AgentV2CoreClient,
+  orderId: string,
+  stepUpToken?: string,
+): Promise<{ order: PolymarketOrderRecord }> {
+  return core.request<{ order: PolymarketOrderRecord }>(
+    "predictions/polymarket/orders/cancel",
+    "POST",
+    { orderId },
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+}
+
+export async function syncPolymarketOrders(
+  core: AgentV2CoreClient,
+  walletId: string,
+  network: "polygon" | "amoy" = "polygon",
+): Promise<{
+  sync: PolymarketOrderSyncResult;
+  orders: PolymarketOrderRecord[];
+}> {
+  return core.request<{
+    sync: PolymarketOrderSyncResult;
+    orders: PolymarketOrderRecord[];
+  }>("predictions/polymarket/orders/sync", "POST", { walletId, network });
 }

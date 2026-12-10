@@ -841,9 +841,12 @@ func FetchCloudBuilderHeaders(ctx context.Context, client *http.Client, cloudBas
 }
 
 // SubmitSignedOrder submits a locally EIP-712 signed order to Polymarket CLOB V2.
-func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecrypto.PolymarketOrderIntent, sigHex, builderCode string, builderHeaders map[string]string) (string, error) {
+func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecrypto.PolymarketOrderIntent, sigHex, builderCode string, builderHeaders map[string]string, l2Creds *L2Credentials) (string, error) {
 	if c.fixtureMode {
 		return "poly_ord_fixture_" + intent.Salt, nil
+	}
+	if l2Creds == nil {
+		return "", ErrL2CredentialsRequired
 	}
 	sideStr := "BUY"
 	if intent.Side == 1 {
@@ -865,18 +868,26 @@ func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecr
 			"signatureType": intent.SignatureType,
 			"signature":     sigHex,
 		},
+		"owner":     strings.TrimSpace(l2Creds.APIKey),
 		"orderType": "GTC",
 	}
 	if strings.TrimSpace(builderCode) != "" {
 		orderBody["builderCode"] = strings.TrimSpace(builderCode)
 	}
 	raw, _ := json.Marshal(orderBody)
+	l2Headers, err := BuildL2AuthHeaders(*l2Creds, c.now().UTC().Unix(), http.MethodPost, "/order", raw)
+	if err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.clobBase+"/order", bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	for k, v := range l2Headers {
+		req.Header.Set(k, v)
+	}
 	for k, v := range builderHeaders {
 		req.Header.Set(k, v)
 	}
