@@ -201,25 +201,55 @@
   display: flex;
   align-items: center;
   height: 40px;
-  gap: 6px;
+  gap: 5px;
   padding: 8px 10px;
   color: var(--wt-muted);
   font-size: 14px;
   font-weight: 500;
   background: transparent;
   border: 0;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
 }
 .wt .shell-top-nav > a:hover,
 .wt .shell-top-nav > a[aria-current="page"],
-.wt button.shell-more-toggle:hover {
+.wt button.shell-more-toggle:hover,
+.wt button.shell-more-toggle[aria-expanded="true"] {
   color: var(--wt-text);
   background: transparent;
 }
 /* Selected top-nav destinations stay clearly highlighted using neutral WEN Muted Pro contrast. */
 .wt .shell-top-nav > a[aria-current="page"],
+.wt button.shell-more-toggle[data-active="true"],
 .wt .shell-mobile-menu-toggle[data-active="true"] {
   color: var(--wt-text);
   font-weight: 600;
+}
+.wt .shell-more-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.wt .shell-more-chevron {
+  transition: transform 0.14s ease;
+}
+.wt .shell-more-toggle[aria-expanded="true"] .shell-more-chevron {
+  transform: rotate(180deg);
+}
+.wt .shell-more-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
 .wt .shell-more a[aria-current="page"] {
   color: var(--wt-text);
@@ -749,7 +779,8 @@
     gap: 8px;
     padding: 0 12px;
   }
-  .wt .shell-top-nav > a {
+  .wt .shell-top-nav > a,
+  .wt .shell-more-toggle {
     padding: 8px;
   }
 }
@@ -765,6 +796,7 @@
     gap: 4px;
   }
   .wt .shell-top-nav > .shell-nav-link,
+  .wt .shell-more-wrap,
   .wt .shell-desktop-utility {
     display: none;
   }

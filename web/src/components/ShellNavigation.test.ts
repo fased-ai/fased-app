@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   formatAutoLockCountdown,
+  isMorePageActive,
+  shellMorePages,
   shellPages,
   visibleShellPaths,
 } from "./ShellNavigation";
@@ -44,6 +46,25 @@ describe("ShellNavigation consolidated top bar", () => {
     expect(paths).not.toContain("network");
     expect(paths).not.toContain("agents/memory");
     expect(paths).not.toContain("agents/news");
+  });
+
+  it("exposes decoupled full-screen hubs in the extensible More dropdown registry", () => {
+    expect(shellMorePages.map((p) => p.name)).toEqual([
+      "Data & APIs",
+      "Notifications",
+      "Agents",
+    ]);
+    expect(shellMorePages.map((p) => p.path)).toEqual([
+      "data/ai",
+      "notifications/inbox",
+      "chat/agents",
+    ]);
+    expect(isMorePageActive("data/exchanges", shellMorePages[0])).toBe(true);
+    expect(isMorePageActive("notifications/rules", shellMorePages[1])).toBe(
+      true,
+    );
+    expect(isMorePageActive("chat/agents", shellMorePages[2])).toBe(true);
+    expect(isMorePageActive("chat", shellMorePages[2])).toBe(false);
   });
 
   it("formats compact session auto-lock countdowns cleanly", () => {

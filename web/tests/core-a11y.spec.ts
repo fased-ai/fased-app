@@ -11,6 +11,7 @@ installCoreFixture(false);
 
 test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return hold across views and themes", async ({
   page,
+  isMobile,
 }) => {
   test.setTimeout(150000);
   await stop();
@@ -155,6 +156,27 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
 
     await page.keyboard.press("Escape");
     await expect(wizardDialog).toHaveCount(0);
+
+    // Audit top-bar More dropdown (desktop) or mobile menu in current theme and verify Escape focus return.
+    const menuToggle = page.locator(
+      isMobile ? ".shell-mobile-menu-toggle" : ".shell-more-toggle",
+    );
+    await expect(menuToggle).toBeVisible();
+    await menuToggle.click();
+    const menuPanel = page.locator(
+      isMobile ? "#shell-mobile-menu" : "#shell-more-menu",
+    );
+    await expect(menuPanel).toBeVisible();
+    const menuReport = await auditPageAccessibility(page, {
+      checkContrast: true,
+    });
+    expect(
+      menuReport.violations,
+      `[${theme}] ${isMobile ? "Mobile" : "More"} menu violations:\n${JSON.stringify(menuReport.violations, null, 2)}`,
+    ).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(menuPanel).toHaveCount(0);
+    await expect(menuToggle).toBeFocused();
   }
 
   // Verify keyboard activation + Escape focus restoration on Settings trigger.

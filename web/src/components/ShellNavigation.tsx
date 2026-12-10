@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bell,
+  Bot,
   CandlestickChart,
+  ChevronDown,
   Clock3,
   Database,
   LayoutDashboard,
@@ -28,6 +30,29 @@ export const shellPages = [
   { name: "Chat", path: "chat", icon: MessageSquare },
 ] as const;
 
+// Decoupled full-screen hubs surfaced in the top-bar `More` dropdown (and mobile menu).
+// Register newly decoupled workspaces (e.g., Strategies & Indicators, Journal) here.
+export const shellMorePages = [
+  {
+    name: "Data & APIs",
+    path: "data/ai",
+    matchPrefix: "data",
+    icon: Database,
+  },
+  {
+    name: "Notifications",
+    path: "notifications/inbox",
+    matchPrefix: "notifications",
+    icon: Bell,
+  },
+  {
+    name: "Agents",
+    path: "chat/agents",
+    matchPrefix: "chat/agents",
+    icon: Bot,
+  },
+] as const;
+
 export function visibleShellPaths(
   _coreMode?: string,
   _capabilities?:
@@ -37,11 +62,24 @@ export function visibleShellPaths(
   return [...shellPages];
 }
 
+export function isMorePageActive(
+  route: string,
+  item: { matchPrefix: string },
+): boolean {
+  return route === item.matchPrefix || route.startsWith(`${item.matchPrefix}/`);
+}
+
 function isRouteActive(route: string, path: string): boolean {
   if (route === path) return true;
   if (path === "mine" && route.startsWith("mine/")) return true;
   if (path === "trade" && route.startsWith("trade/")) return true;
-  if (path === "chat" && route.startsWith("chat/")) return true;
+  if (
+    path === "chat" &&
+    route.startsWith("chat/") &&
+    !route.startsWith("chat/agents")
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -72,10 +110,15 @@ export function ShellNavigation(_props: { online?: boolean }) {
   } = useWorkspace();
   const { t } = useUI();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const autoLockCheckRef = useRef(0);
   const menuButton = useRef<HTMLButtonElement>(null);
   const menuBox = useRef<HTMLDivElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const moreBox = useRef<HTMLDivElement>(null);
+
+  const moreActive = shellMorePages.some((p) => isMorePageActive(route, p));
 
   useEffect(() => {
     if (core.mode !== "ready" || core.sessionAutoLockMinutes <= 0) return;
@@ -110,6 +153,7 @@ export function ShellNavigation(_props: { online?: boolean }) {
 
   useEffect(() => {
     setMobileMenuOpen(false);
+    setMoreMenuOpen(false);
   }, [route]);
 
   useEffect(() => {
@@ -132,9 +176,32 @@ export function ShellNavigation(_props: { online?: boolean }) {
     };
   }, [mobileMenuOpen]);
 
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const pointer = (e: PointerEvent) => {
+      if (!moreBox.current?.contains(e.target as Node)) setMoreMenuOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMoreMenuOpen(false);
+        moreButton.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", pointer);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", pointer);
+      document.removeEventListener("keydown", key);
+    };
+  }, [moreMenuOpen]);
+
   function closeMobileMenu() {
     setMobileMenuOpen(false);
     if (mobileMenuOpen) menuButton.current?.focus();
+  }
+
+  function closeMoreMenu() {
+    setMoreMenuOpen(false);
   }
 
   const utility = (name: string, Icon: typeof Bell, action: () => void) => (
@@ -184,6 +251,56 @@ export function ShellNavigation(_props: { online?: boolean }) {
           );
         })}
 
+        <div ref={moreBox} className="shell-more-wrap">
+          <button
+            type="button"
+            ref={moreButton}
+            aria-expanded={moreMenuOpen}
+            aria-controls="shell-more-menu"
+            className="shell-more-toggle"
+            data-active={moreActive}
+            onClick={() => {
+              setNoticesOpen(false);
+              setMoreMenuOpen((v) => !v);
+            }}
+          >
+            <span>{t("More")}</span>
+            <ChevronDown
+              size={14}
+              className="shell-more-chevron"
+              aria-hidden="true"
+            />
+          </button>
+          {moreMenuOpen && (
+            <div
+              id="shell-more-menu"
+              className="shell-more"
+              role="region"
+              aria-label={t("More")}
+            >
+              {shellMorePages.map((p) => {
+                const active = isMorePageActive(route, p);
+                return (
+                  <a
+                    key={p.path}
+                    href={`#${p.path}`}
+                    aria-current={active ? "page" : undefined}
+                    onClick={closeMoreMenu}
+                  >
+                    <p.icon size={16} aria-hidden="true" />
+                    <span>{t(p.name)}</span>
+                    {p.matchPrefix === "notifications" && unread > 0 && (
+                      <span className="shell-more-badge">
+                        {unread > 99 ? "99+" : unread}
+                      </span>
+                    )}
+                  </a>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div ref={menuBox} className="shell-mobile-menu-wrap">
           <button
             type="button"
@@ -192,7 +309,9 @@ export function ShellNavigation(_props: { online?: boolean }) {
             aria-controls="shell-mobile-menu"
             aria-label={t("Menu")}
             className="shell-icon shell-mobile-menu-toggle"
-            data-active={shellPages.some((p) => isRouteActive(route, p.path))}
+            data-active={
+              shellPages.some((p) => isRouteActive(route, p.path)) || moreActive
+            }
             onClick={() => setMobileMenuOpen((v) => !v)}
           >
             <Menu size={18} aria-hidden="true" />
@@ -226,24 +345,33 @@ export function ShellNavigation(_props: { online?: boolean }) {
                 );
               })}
               <hr />
-              <a href="#wallets/overview" onClick={closeMobileMenu}>
+              <a
+                href="#wallets/overview"
+                aria-current={route.startsWith("wallets/") ? "page" : undefined}
+                onClick={closeMobileMenu}
+              >
                 <Wallet size={17} aria-hidden="true" />
                 <span>{t("Wallets")}</span>
               </a>
-              <a href="#data/ai" onClick={closeMobileMenu}>
-                <Database size={17} aria-hidden="true" />
-                <span>{t("Data & APIs")}</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => {
-                  closeMobileMenu();
-                  setNoticesOpen(true);
-                }}
-              >
-                <Bell size={17} aria-hidden="true" />
-                <span>{`${t("Notifications")}, ${unread} ${t("unread")}`}</span>
-              </button>
+              {shellMorePages.map((p) => {
+                const active = isMorePageActive(route, p);
+                return (
+                  <a
+                    key={p.path}
+                    href={`#${p.path}`}
+                    aria-current={active ? "page" : undefined}
+                    onClick={closeMobileMenu}
+                  >
+                    <p.icon size={17} aria-hidden="true" />
+                    <span>{t(p.name)}</span>
+                    {p.matchPrefix === "notifications" && unread > 0 && (
+                      <span className="shell-more-badge">
+                        {unread > 99 ? "99+" : unread}
+                      </span>
+                    )}
+                  </a>
+                );
+              })}
               <button
                 type="button"
                 onClick={() => {
