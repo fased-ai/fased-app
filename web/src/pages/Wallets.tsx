@@ -19,7 +19,7 @@ function WalletsDisconnected() {
         <button
           type="button"
           className="wt-btn-rose-sm"
-          onClick={() => openSettingsModal("instance")}
+          onClick={() => openSettingsModal("security")}
         >
           {t("Connection")}
         </button>

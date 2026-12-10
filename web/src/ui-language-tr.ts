@@ -2845,4 +2845,10 @@ export const trCopy: Record<string, string> = {
   "Symbol, entry price, and quantity are required":
     "Sembol, giriş fiyatı ve miktar gereklidir",
   Replay: "Tekrar Oynat",
+  Inbox: "Gelen kutusu",
+  "Rules & Alerts": "Kurallar ve uyarılar",
+  Webhooks: "Webhooklar",
+  Shortcuts: "Kısayollar",
+  "Open full inbox": "Tam gelen kutusunu aç",
+  "Search notifications": "Bildirimlerde ara",
 };

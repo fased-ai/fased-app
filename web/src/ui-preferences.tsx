@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { CircleHelp, Monitor, Moon, RotateCcw, Sun } from "./icons";
+import { Monitor, Moon, RotateCcw, Sun } from "./icons";
 import {
   ensureLanguageLoaded,
   isLanguageLoaded,
@@ -353,29 +353,16 @@ export function useUI() {
   if (!value) throw Error("UIProvider required");
   return value;
 }
-const SHORTCUT_SCOPE_LABELS: Record<ShortcutScope, string> = {
-  global: "Global",
-  mine: "Mine",
-  trade: "Trade",
-  news: "News",
-  tasks: "Tasks",
-  chat: "Chat",
-};
-
-export function AppearanceSettings({
-  onOpenShortcuts,
-}: {
-  onOpenShortcuts?: () => void;
-}) {
+export function AppearanceSettings() {
   const { preferences, update, resetDisplayLayout, t, storageError } = useUI();
   const appearanceLabelId = useId();
   const fontLabelId = useId();
   const cornersLabelId = useId();
   const layoutLabelId = useId();
-  const shortcutsLabelId = useId();
+  const langSelectId = useId();
   return (
     <div className="appearance-settings">
-      <div className="appearance-field">
+      <div className="appearance-row">
         <span className="appearance-field-label" id={appearanceLabelId}>
           {t("Appearance")}
         </span>
@@ -403,9 +390,14 @@ export function AppearanceSettings({
           ))}
         </div>
       </div>
-      <label className="appearance-field">
-        {t("Language")}
+
+      <div className="appearance-row">
+        <label className="appearance-field-label" htmlFor={langSelectId}>
+          {t("Language")}
+        </label>
         <select
+          id={langSelectId}
+          className="appearance-select"
           aria-label={t("Language")}
           value={preferences.language}
           onChange={(e) =>
@@ -419,9 +411,9 @@ export function AppearanceSettings({
             </option>
           ))}
         </select>
-      </label>
+      </div>
 
-      <div className="appearance-field">
+      <div className="appearance-row">
         <span className="appearance-field-label" id={fontLabelId}>
           {t("Text size")}
         </span>
@@ -449,7 +441,7 @@ export function AppearanceSettings({
         </div>
       </div>
 
-      <div className="appearance-field">
+      <div className="appearance-row">
         <span className="appearance-field-label" id={cornersLabelId}>
           {t("Corners")}
         </span>
@@ -476,37 +468,10 @@ export function AppearanceSettings({
         </div>
       </div>
 
-      <div className="appearance-field appearance-field-full">
-        <div className="appearance-field-header">
-          <span className="appearance-field-label" id={layoutLabelId}>
-            {t("Workspace layout")}
-          </span>
-          <div className="appearance-inline-actions">
-            <button
-              type="button"
-              className="appearance-switch-btn"
-              role="switch"
-              aria-checked={preferences.highContrast}
-              onClick={() =>
-                update({ highContrast: !preferences.highContrast })
-              }
-            >
-              <span>{t("High contrast")}</span>
-              <span
-                className={`appearance-switch-track${preferences.highContrast ? " is-on" : ""}`}
-                aria-hidden="true"
-              />
-            </button>
-            <button
-              type="button"
-              className="appearance-reset-btn"
-              onClick={resetDisplayLayout}
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-              {t("Reset layout")}
-            </button>
-          </div>
-        </div>
+      <div className="appearance-row">
+        <span className="appearance-field-label" id={layoutLabelId}>
+          {t("Workspace layout")}
+        </span>
         <div
           className="segmented-control appearance-segmented"
           role="group"
@@ -531,47 +496,33 @@ export function AppearanceSettings({
         </div>
       </div>
 
-      <div className="appearance-field appearance-field-full">
-        <div className="appearance-field-header">
-          <span className="appearance-field-label" id={shortcutsLabelId}>
-            {t("Keyboard shortcuts")}
-          </span>
-          {onOpenShortcuts && (
-            <button
-              type="button"
-              className="appearance-reset-btn"
-              onClick={onOpenShortcuts}
-            >
-              <CircleHelp size={12} aria-hidden="true" />
-              {t("View shortcuts")} (?)
-            </button>
-          )}
-        </div>
-        <div
-          className="segmented-control appearance-segmented appearance-shortcuts-scopes"
-          role="group"
-          aria-labelledby={shortcutsLabelId}
-        >
-          {SHORTCUT_SCOPES.map((scope) => {
-            const enabled = preferences.shortcuts[scope];
-            return (
-              <button
-                key={scope}
-                type="button"
-                aria-pressed={enabled}
-                onClick={() =>
-                  update({
-                    shortcuts: {
-                      ...preferences.shortcuts,
-                      [scope]: !enabled,
-                    },
-                  })
-                }
-              >
-                {t(SHORTCUT_SCOPE_LABELS[scope])}
-              </button>
-            );
-          })}
+      <div className="appearance-row">
+        <span className="appearance-field-label">{t("High contrast")}</span>
+        <div className="appearance-inline-actions">
+          <button
+            type="button"
+            className="appearance-switch-btn"
+            role="switch"
+            aria-label={t("High contrast")}
+            aria-checked={preferences.highContrast}
+            onClick={() => update({ highContrast: !preferences.highContrast })}
+          >
+            <span>
+              {preferences.highContrast ? t("Enabled") : t("Disabled")}
+            </span>
+            <span
+              className={`appearance-switch-track${preferences.highContrast ? " is-on" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
+            className="appearance-reset-btn"
+            onClick={resetDisplayLayout}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            {t("Reset layout")}
+          </button>
         </div>
       </div>
 

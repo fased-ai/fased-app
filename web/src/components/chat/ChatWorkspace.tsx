@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   createMemoryV2,
   deleteThreadV2,
@@ -10,9 +17,11 @@ import {
 } from "../../agents-v2";
 import { useCore } from "../../core";
 import {
+  Bot,
   Check,
   Clock3,
   History,
+  MessageSquare,
   PanelLeftOpen,
   Pencil,
   Plug,
@@ -36,7 +45,20 @@ import { WorkspaceTelemetry } from "../WorkspaceTelemetry";
 import { StatusDotRail } from "../StatusDotRail";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageList, MarkdownMessage } from "./ChatMessageList";
+import "../settings-modal.css";
+import "../../pages/HubWorkspaces.css";
 import "./chat.css";
+
+const AgentProfileSettings = lazy(() =>
+  import("../../pages/AgentProfileSettings").then((m) => ({
+    default: m.AgentProfileSettings,
+  })),
+);
+const LocalMcpAccessSection = lazy(() =>
+  import("../LocalMcpAccessSection").then((m) => ({
+    default: m.LocalMcpAccessSection,
+  })),
+);
 
 export function ChatWorkspace() {
   const { t } = useUI();
@@ -85,13 +107,15 @@ function ChatWorkspaceInner({
   const core = useCore();
   const {
     agents,
-    openSettingsModal,
+    tab,
+    navigate,
     setProfileOpen,
     pendingChatPrompt,
     clearChatPrompt,
     pendingChatThread,
     clearChatThread,
   } = useWorkspace();
+  const activeChatTab: "chat" | "agents" = tab === "agents" ? "agents" : "chat";
   const { chatDrafts, setChatDrafts, chatModelDrafts, setChatModelDrafts } =
     useWorkspaceDrafts();
   const v2 = useAgentsV2(core, profile.id);
@@ -582,87 +606,123 @@ function ChatWorkspaceInner({
 
       <header className="wt-subbar cht-subbar">
         <div className="wt-subbar-left cht-subbar-left">
-          <button
-            type="button"
-            className="wt-btn-soft cht-mobile-rail-btn"
-            aria-expanded={railOpen}
-            onClick={() => setRailOpen((v) => !v)}
+          <div
+            className="hub-subbar-tabs"
+            role="tablist"
+            aria-label={t("Chat")}
           >
-            <PanelLeftOpen size={14} aria-hidden="true" />
-            <span>{t("Conversations")}</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="chat-tab-chat"
+              aria-selected={activeChatTab === "chat"}
+              className={`hub-subbar-tab${activeChatTab === "chat" ? " is-active" : ""}`}
+              onClick={() => navigate("chat")}
+            >
+              <MessageSquare size={13} aria-hidden="true" />
+              <span>{t("Chat")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="chat-tab-agents"
+              aria-selected={activeChatTab === "agents"}
+              className={`hub-subbar-tab${activeChatTab === "agents" ? " is-active" : ""}`}
+              onClick={() => navigate("chat/agents")}
+            >
+              <Bot size={13} aria-hidden="true" />
+              <span>{t("Agents")}</span>
+              {profiles.length > 0 && (
+                <span className="hub-tab-badge">{profiles.length}</span>
+              )}
+            </button>
+          </div>
 
-          {v2.detail ? (
-            editingTitle ? (
-              <form
-                className="cht-rename-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const trimmed = titleDraft.trim();
-                  if (!trimmed || !v2.detail) return;
-                  void v2
-                    .renameThread(v2.detail.thread.id, trimmed)
-                    .then(() => setEditingTitle(false));
-                }}
+          {activeChatTab === "chat" && (
+            <>
+              <button
+                type="button"
+                className="wt-btn-soft cht-mobile-rail-btn"
+                aria-expanded={railOpen}
+                onClick={() => setRailOpen((v) => !v)}
               >
-                <input
-                  aria-label={t("Thread title")}
-                  value={titleDraft}
-                  maxLength={80}
-                  autoFocus
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="wt-icon-btn"
-                  aria-label={t("Save")}
-                  title={t("Save")}
-                >
-                  <Check size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="wt-icon-btn"
-                  aria-label={t("Cancel")}
-                  title={t("Cancel")}
-                  onClick={() => setEditingTitle(false)}
-                >
-                  <X size={14} aria-hidden="true" />
-                </button>
-              </form>
-            ) : (
-              <div className="cht-thread-heading-group">
-                <h2
-                  className="cht-thread-heading-title"
-                  onDoubleClick={() => setEditingTitle(true)}
-                  title={v2.detail.thread.title}
-                >
-                  {v2.detail.thread.title}
-                </h2>
-                <button
-                  type="button"
-                  className="wt-icon-btn"
-                  aria-label={t("Rename thread")}
-                  title={t("Rename thread")}
-                  disabled={v2.streaming}
-                  onClick={() => setEditingTitle(true)}
-                >
-                  <Pencil size={13} aria-hidden="true" />
-                </button>
-                {v2.detail.thread.sourceKind === "task" && (
-                  <span className="cht-pill cht-thread-source-pill">
-                    {t("Task")}
-                  </span>
-                )}
-              </div>
-            )
-          ) : (
-            <span className="cht-thread-heading-idle">{profile.name}</span>
+                <PanelLeftOpen size={14} aria-hidden="true" />
+                <span>{t("Conversations")}</span>
+              </button>
+
+              {v2.detail ? (
+                editingTitle ? (
+                  <form
+                    className="cht-rename-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const trimmed = titleDraft.trim();
+                      if (!trimmed || !v2.detail) return;
+                      void v2
+                        .renameThread(v2.detail.thread.id, trimmed)
+                        .then(() => setEditingTitle(false));
+                    }}
+                  >
+                    <input
+                      aria-label={t("Thread title")}
+                      value={titleDraft}
+                      maxLength={80}
+                      autoFocus
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="wt-icon-btn"
+                      aria-label={t("Save")}
+                      title={t("Save")}
+                    >
+                      <Check size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="wt-icon-btn"
+                      aria-label={t("Cancel")}
+                      title={t("Cancel")}
+                      onClick={() => setEditingTitle(false)}
+                    >
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  </form>
+                ) : (
+                  <div className="cht-thread-heading-group">
+                    <h2
+                      className="cht-thread-heading-title"
+                      onDoubleClick={() => setEditingTitle(true)}
+                      title={v2.detail.thread.title}
+                    >
+                      {v2.detail.thread.title}
+                    </h2>
+                    <button
+                      type="button"
+                      className="wt-icon-btn"
+                      aria-label={t("Rename thread")}
+                      title={t("Rename thread")}
+                      disabled={v2.streaming}
+                      onClick={() => setEditingTitle(true)}
+                    >
+                      <Pencil size={13} aria-hidden="true" />
+                    </button>
+                    {v2.detail.thread.sourceKind === "task" && (
+                      <span className="cht-pill cht-thread-source-pill">
+                        {t("Task")}
+                      </span>
+                    )}
+                  </div>
+                )
+              ) : (
+                <span className="cht-thread-heading-idle">{profile.name}</span>
+              )}
+            </>
           )}
         </div>
 
         <div className="wt-subbar-actions cht-header-actions">
-          {v2.detail && (
+          {activeChatTab === "chat" && v2.detail && (
             <>
               <button
                 type="button"
@@ -716,325 +776,356 @@ function ChatWorkspaceInner({
         </div>
       </header>
 
-      <div className="cht-body">
-        <aside className="cht-rail" aria-label={t("Conversations")}>
-          <div className="cht-rail-agent">
-            <label className="cht-agent-select-wrap">
-              <span className="sr-only">{t("Agent")}</span>
-              <select
-                aria-label={t("Agent")}
-                disabled={agents.busy}
-                value={profile.id}
-                onChange={(e) => void agents.select(e.target.value)}
-              >
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="wt-icon-btn"
-              aria-label={t("New agent")}
-              title={t("New agent")}
-              onClick={() => setProfileOpen(true)}
-            >
-              <Plus size={15} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="wt-icon-btn"
-              aria-label={t("Agent settings")}
-              title={t("Agent settings")}
-              onClick={() => openSettingsModal("agents")}
-            >
-              <Settings size={15} aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="cht-rail-head">
-            <h2>{t("Conversations")}</h2>
-            <div className="cht-rail-actions">
-              <button
-                type="button"
-                className={`wt-icon-btn ${v2.showArchived ? "is-active" : ""}`}
-                aria-label={t("Archived conversations")}
-                aria-pressed={v2.showArchived}
-                title={t("Archived conversations")}
-                onClick={() => v2.setShowArchived(!v2.showArchived)}
-              >
-                <History size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="wt-icon-btn"
-                aria-label={t("New thread")}
-                title={t("New thread")}
-                onClick={() => {
-                  v2.startNewThread();
-                  setRailOpen(false);
-                }}
-              >
-                <Plus size={14} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <label className="cht-rail-search">
-            <span className="sr-only">{t("Search conversations")}</span>
-            <input
-              name="search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t("Search conversations")}
-            />
-          </label>
-
-          <div className="cht-thread-list">
-            {visibleThreads.map((item) => (
-              <div
-                key={item.id}
-                className={`cht-thread-row ${item.id === v2.activeThreadId ? "selected" : ""}`}
-              >
-                <button
-                  type="button"
-                  className={
-                    item.id === v2.activeThreadId
-                      ? "cht-thread-btn selected"
-                      : "cht-thread-btn"
-                  }
-                  onClick={() => {
-                    void v2.selectThread(item.id);
-                    setRailOpen(false);
-                  }}
-                >
-                  <span className="cht-thread-main">
-                    {item.sourceKind === "task" && (
-                      <Clock3
-                        size={12}
-                        className="cht-thread-source-icon"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="cht-thread-title">{item.title}</span>
-                  </span>
-                  {(item.pendingApprovals ?? 0) > 0 && (
-                    <span
-                      className="cht-pending-dot"
-                      aria-label={t("Pending approval")}
-                    />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="wt-icon-btn cht-thread-delete"
-                  aria-label={`${t("Delete")} ${item.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDeleteThread(item);
-                  }}
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                </button>
-              </div>
-            ))}
-            {visibleThreads.length === 0 && (
-              <p className="cht-empty-rail">
-                {t(q ? "No matching conversations." : "No conversations")}
-              </p>
-            )}
-          </div>
-        </aside>
-
-        <div className="cht-main">
+      {activeChatTab === "agents" ? (
+        <div className="cht-agents-body">
           <ConnectAgentModal
             open={connectAgentOpen}
             core={core}
             onClose={() => setConnectAgentOpen(false)}
           />
-
-          {agents.error && (
-            <div className="cht-error-banner" role="alert">
-              <span>{agents.error}</span>
+          <div className="hub-container">
+            {agents.error && (
+              <p className="storage-warning" role="alert">
+                {agents.error}{" "}
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => void agents.refresh().catch(() => {})}
+                >
+                  {t("Refresh records")}
+                </button>
+              </p>
+            )}
+            <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+              <AgentProfileSettings key={agents.profileId} embedded />
+              <LocalMcpAccessSection core={core} />
+            </Suspense>
+          </div>
+        </div>
+      ) : (
+        <div className="cht-body">
+          <aside className="cht-rail" aria-label={t("Conversations")}>
+            <div className="cht-rail-agent">
+              <label className="cht-agent-select-wrap">
+                <span className="sr-only">{t("Agent")}</span>
+                <select
+                  aria-label={t("Agent")}
+                  disabled={agents.busy}
+                  value={profile.id}
+                  onChange={(e) => void agents.select(e.target.value)}
+                >
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
                 type="button"
-                className="wt-btn-soft"
-                onClick={() => void agents.refresh().catch(() => {})}
+                className="wt-icon-btn"
+                aria-label={t("New agent")}
+                title={t("New agent")}
+                onClick={() => setProfileOpen(true)}
               >
-                {t("Refresh records")}
+                <Plus size={15} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="wt-icon-btn"
+                aria-label={t("Agent settings")}
+                title={t("Agent settings")}
+                onClick={() => navigate("chat/agents")}
+              >
+                <Settings size={15} aria-hidden="true" />
               </button>
             </div>
-          )}
 
-          {undoToast && (
-            <div className="cht-undo-toast" role="status" aria-live="polite">
-              <span>
-                {t(
-                  undoToast.kind === "archive"
-                    ? "Conversation archived"
-                    : "Conversation deleted",
-                )}
-              </span>
-              <div className="cht-undo-actions">
+            <div className="cht-rail-head">
+              <h2>{t("Conversations")}</h2>
+              <div className="cht-rail-actions">
+                <button
+                  type="button"
+                  className={`wt-icon-btn ${v2.showArchived ? "is-active" : ""}`}
+                  aria-label={t("Archived conversations")}
+                  aria-pressed={v2.showArchived}
+                  title={t("Archived conversations")}
+                  onClick={() => v2.setShowArchived(!v2.showArchived)}
+                >
+                  <History size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="wt-icon-btn"
+                  aria-label={t("New thread")}
+                  title={t("New thread")}
+                  onClick={() => {
+                    v2.startNewThread();
+                    setRailOpen(false);
+                  }}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <label className="cht-rail-search">
+              <span className="sr-only">{t("Search conversations")}</span>
+              <input
+                name="search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("Search conversations")}
+              />
+            </label>
+
+            <div className="cht-thread-list">
+              {visibleThreads.map((item) => (
+                <div
+                  key={item.id}
+                  className={`cht-thread-row ${item.id === v2.activeThreadId ? "selected" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className={
+                      item.id === v2.activeThreadId
+                        ? "cht-thread-btn selected"
+                        : "cht-thread-btn"
+                    }
+                    onClick={() => {
+                      void v2.selectThread(item.id);
+                      setRailOpen(false);
+                    }}
+                  >
+                    <span className="cht-thread-main">
+                      {item.sourceKind === "task" && (
+                        <Clock3
+                          size={12}
+                          className="cht-thread-source-icon"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="cht-thread-title">{item.title}</span>
+                    </span>
+                    {(item.pendingApprovals ?? 0) > 0 && (
+                      <span
+                        className="cht-pending-dot"
+                        aria-label={t("Pending approval")}
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-icon-btn cht-thread-delete"
+                    aria-label={`${t("Delete")} ${item.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteThread(item);
+                    }}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+              {visibleThreads.length === 0 && (
+                <p className="cht-empty-rail">
+                  {t(q ? "No matching conversations." : "No conversations")}
+                </p>
+              )}
+            </div>
+          </aside>
+
+          <div className="cht-main">
+            <ConnectAgentModal
+              open={connectAgentOpen}
+              core={core}
+              onClose={() => setConnectAgentOpen(false)}
+            />
+
+            {agents.error && (
+              <div className="cht-error-banner" role="alert">
+                <span>{agents.error}</span>
                 <button
                   type="button"
                   className="wt-btn-soft"
-                  onClick={() => void handleUndo()}
+                  onClick={() => void agents.refresh().catch(() => {})}
                 >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  <span>{t("Undo")}</span>
+                  {t("Refresh records")}
                 </button>
+              </div>
+            )}
+
+            {undoToast && (
+              <div className="cht-undo-toast" role="status" aria-live="polite">
+                <span>
+                  {t(
+                    undoToast.kind === "archive"
+                      ? "Conversation archived"
+                      : "Conversation deleted",
+                  )}
+                </span>
+                <div className="cht-undo-actions">
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    onClick={() => void handleUndo()}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>{t("Undo")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-icon-btn"
+                    aria-label={t("Dismiss")}
+                    onClick={() => {
+                      clearUndoTimer();
+                      if (undoToast.kind === "delete") {
+                        void flushPendingDelete();
+                      }
+                      setUndoToast(null);
+                    }}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {compactNotice && (
+              <div
+                className="cht-compact-notice"
+                role="status"
+                aria-live="polite"
+              >
+                <span>{compactNotice}</span>
                 <button
                   type="button"
                   className="wt-icon-btn"
                   aria-label={t("Dismiss")}
                   onClick={() => {
-                    clearUndoTimer();
-                    if (undoToast.kind === "delete") {
-                      void flushPendingDelete();
-                    }
-                    setUndoToast(null);
+                    clearCompactNoticeTimer();
+                    setCompactNotice("");
                   }}
                 >
                   <X size={13} aria-hidden="true" />
                 </button>
               </div>
-            </div>
-          )}
+            )}
 
-          {compactNotice && (
-            <div
-              className="cht-compact-notice"
-              role="status"
-              aria-live="polite"
-            >
-              <span>{compactNotice}</span>
-              <button
-                type="button"
-                className="wt-icon-btn"
-                aria-label={t("Dismiss")}
-                onClick={() => {
-                  clearCompactNoticeTimer();
-                  setCompactNotice("");
-                }}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-          )}
+            {v2.detail?.thread.summary?.trim() && (
+              <details className="cht-summary-banner">
+                <summary>{t("Compacted context")}</summary>
+                <pre>{v2.detail.thread.summary}</pre>
+              </details>
+            )}
 
-          {v2.detail?.thread.summary?.trim() && (
-            <details className="cht-summary-banner">
-              <summary>{t("Compacted context")}</summary>
-              <pre>{v2.detail.thread.summary}</pre>
-            </details>
-          )}
-
-          {v2.error && (
-            <div className="cht-error-banner" role="alert">
-              <span>{v2.error}</span>
-              <button
-                type="button"
-                className="wt-icon-btn"
-                aria-label={t("Dismiss")}
-                onClick={() => v2.setError("")}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-          )}
-
-          <ChatMessageList
-            messages={visibleMessages}
-            lastAssistantId={lastAssistantId}
-            activeThreadId={v2.detail?.thread.id}
-            streaming={v2.streaming}
-            streamDraft={v2.streamDraft}
-            resolvingApprovalId={v2.resolvingApprovalId}
-            lastRecalled={v2.lastRecalled}
-            lastHandoff={v2.lastHandoff}
-            showConnectCard={showConnectCard}
-            scrollEndRef={scrollEndRef}
-            onConnectProvider={() => openSettingsModal("providers")}
-            onDismissWelcome={dismissWelcome}
-            onDecideApproval={v2.decideApproval}
-            onRemember={(text) =>
-              setMemoryNoteDraft({ text, error: "", busy: false })
-            }
-          />
-
-          {v2.sideChat && v2.sideChat.threadId === v2.detail?.thread.id && (
-            <aside className="cht-side-card" aria-label={t("Side question")}>
-              <div className="cht-side-head">
-                <div className="cht-side-title">
-                  <strong>{t("Side question")}</strong>
-                  {(v2.sideChat.model || v2.sideChat.provider) && (
-                    <span className="cht-pill">
-                      {(() => {
-                        const raw =
-                          v2.sideChat.model || v2.sideChat.provider || "";
-                        return raw === "fixture-openai-v1" ||
-                          raw === "OpenAI fixture"
-                          ? t("OpenAI test")
-                          : raw;
-                      })()}
-                    </span>
-                  )}
-                </div>
+            {v2.error && (
+              <div className="cht-error-banner" role="alert">
+                <span>{v2.error}</span>
                 <button
                   type="button"
                   className="wt-icon-btn"
                   aria-label={t("Dismiss")}
-                  onClick={() => v2.dismissSideChat()}
+                  onClick={() => v2.setError("")}
                 >
                   <X size={14} aria-hidden="true" />
                 </button>
               </div>
-              <p className="cht-side-question">{v2.sideChat.question}</p>
-              {v2.sideChat.error && (
-                <p className="cht-tool-err" role="alert">
-                  {v2.sideChat.error}
-                </p>
-              )}
-              {v2.sideChat.content ? (
-                <div className="cht-side-answer">
-                  <MarkdownMessage text={v2.sideChat.content} />
-                </div>
-              ) : (
-                v2.sideChat.loading && (
-                  <span className="cht-typing-pulse" aria-label={t("Working")}>
-                    ···
-                  </span>
-                )
-              )}
-            </aside>
-          )}
+            )}
 
-          <ChatComposer
-            value={composerValue}
-            loading={v2.loading}
-            streaming={v2.streaming}
-            toolsEnabled={toolsEnabled}
-            modelMenuRef={modelMenuRef}
-            modelSummaryLabel={modelSummaryLabel}
-            activeConnectionRef={activeConnectionRef}
-            activeModel={activeModel}
-            connection={connection}
-            voiceSupported={voice.supported}
-            voiceListening={voice.listening}
-            onChange={setComposerValue}
-            onSubmit={(e) => void handleSubmit(e)}
-            onToggleTools={() => setToolsEnabled((v) => !v)}
-            onModelSelect={setModelSelection}
-            onOpenProviders={() => openSettingsModal("providers")}
-            onToggleVoice={() => voice.toggle(composerValue)}
-            onStopStreaming={() => v2.stopStreaming()}
-          />
+            <ChatMessageList
+              messages={visibleMessages}
+              lastAssistantId={lastAssistantId}
+              activeThreadId={v2.detail?.thread.id}
+              streaming={v2.streaming}
+              streamDraft={v2.streamDraft}
+              resolvingApprovalId={v2.resolvingApprovalId}
+              lastRecalled={v2.lastRecalled}
+              lastHandoff={v2.lastHandoff}
+              showConnectCard={showConnectCard}
+              scrollEndRef={scrollEndRef}
+              onConnectProvider={() => navigate("data/ai")}
+              onDismissWelcome={dismissWelcome}
+              onDecideApproval={v2.decideApproval}
+              onRemember={(text) =>
+                setMemoryNoteDraft({ text, error: "", busy: false })
+              }
+            />
+
+            {v2.sideChat && v2.sideChat.threadId === v2.detail?.thread.id && (
+              <aside className="cht-side-card" aria-label={t("Side question")}>
+                <div className="cht-side-head">
+                  <div className="cht-side-title">
+                    <strong>{t("Side question")}</strong>
+                    {(v2.sideChat.model || v2.sideChat.provider) && (
+                      <span className="cht-pill">
+                        {(() => {
+                          const raw =
+                            v2.sideChat.model || v2.sideChat.provider || "";
+                          return raw === "fixture-openai-v1" ||
+                            raw === "OpenAI fixture"
+                            ? t("OpenAI test")
+                            : raw;
+                        })()}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="wt-icon-btn"
+                    aria-label={t("Dismiss")}
+                    onClick={() => v2.dismissSideChat()}
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                <p className="cht-side-question">{v2.sideChat.question}</p>
+                {v2.sideChat.error && (
+                  <p className="cht-tool-err" role="alert">
+                    {v2.sideChat.error}
+                  </p>
+                )}
+                {v2.sideChat.content ? (
+                  <div className="cht-side-answer">
+                    <MarkdownMessage text={v2.sideChat.content} />
+                  </div>
+                ) : (
+                  v2.sideChat.loading && (
+                    <span
+                      className="cht-typing-pulse"
+                      aria-label={t("Working")}
+                    >
+                      ···
+                    </span>
+                  )
+                )}
+              </aside>
+            )}
+
+            <ChatComposer
+              value={composerValue}
+              loading={v2.loading}
+              streaming={v2.streaming}
+              toolsEnabled={toolsEnabled}
+              modelMenuRef={modelMenuRef}
+              modelSummaryLabel={modelSummaryLabel}
+              activeConnectionRef={activeConnectionRef}
+              activeModel={activeModel}
+              connection={connection}
+              voiceSupported={voice.supported}
+              voiceListening={voice.listening}
+              onChange={setComposerValue}
+              onSubmit={(e) => void handleSubmit(e)}
+              onToggleTools={() => setToolsEnabled((v) => !v)}
+              onModelSelect={setModelSelection}
+              onOpenProviders={() => navigate("data/ai")}
+              onToggleVoice={() => voice.toggle(composerValue)}
+              onStopStreaming={() => v2.stopStreaming()}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       <WorkspaceTelemetry
         left={
@@ -1048,7 +1139,7 @@ function ChatWorkspaceInner({
                   tooltip: `${t("AI Provider")} · ${profile.name} (${
                     v2.streaming ? t("Streaming") : t("Ready")
                   })`,
-                  onClick: () => openSettingsModal("providers"),
+                  onClick: () => navigate("data/ai"),
                 },
               ]}
             />

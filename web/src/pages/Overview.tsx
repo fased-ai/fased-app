@@ -445,7 +445,7 @@ export function Overview() {
             <button
               type="button"
               className="wt-btn-rose-sm"
-              onClick={() => openSettingsModal("instance")}
+              onClick={() => openSettingsModal("security")}
             >
               {t("Connection")}
             </button>
@@ -954,7 +954,7 @@ export function Overview() {
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => openSettingsModal("data", "macro")}
+                      onClick={() => navigate("data/macro")}
                     >
                       <span>{t("Data & APIs")}</span>
                       <ArrowRight size={13} aria-hidden="true" />

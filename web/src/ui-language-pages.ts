@@ -9815,4 +9815,25 @@ export const pageCopy = {
     "심볼, 진입가, 수량이 필요합니다",
   ],
   Replay: ["Повтор", "Repetición", "回放", "리플레이"],
+  Inbox: ["Входящие", "Bandeja", "收件箱", "받은함"],
+  "Rules & Alerts": [
+    "Правила и оповещения",
+    "Reglas y alertas",
+    "规则与提醒",
+    "규칙 및 알림",
+  ],
+  Webhooks: ["Вебхуки", "Webhooks", "Webhooks", "웹훅"],
+  Shortcuts: ["Горячие клавиши", "Atajos", "快捷键", "단축키"],
+  "Open full inbox": [
+    "Открыть все уведомления",
+    "Abrir bandeja completa",
+    "打开完整收件箱",
+    "전체 받은함 열기",
+  ],
+  "Search notifications": [
+    "Поиск уведомлений",
+    "Buscar notificaciones",
+    "搜索通知",
+    "알림 검색",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

@@ -337,6 +337,8 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
     "pages/NewsWorkspace.tsx",
     "components/chat/ChatWorkspace.tsx",
     "pages/WalletsWorkspace.tsx",
+    "pages/DataApisWorkspace.tsx",
+    "pages/NotificationsWorkspace.tsx",
   ]) {
     const raw = readFileSync(join(srcRoot, wsFile), "utf8");
     expect(raw).toContain("WorkspaceTelemetry");
@@ -349,6 +351,8 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
     "pages/NewsWorkspace.tsx",
     "components/chat/ChatWorkspace.tsx",
     "pages/WalletsWorkspace.tsx",
+    "pages/DataApisWorkspace.tsx",
+    "pages/NotificationsWorkspace.tsx",
   ]) {
     const raw = readFileSync(join(srcRoot, subbarHost), "utf8");
     expect(raw).toContain("wt-subbar");
@@ -360,7 +364,7 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
     /\.settings-modal-nav\s*\{[^}]*background:\s*var\(--wt-surface\)[^}]*border-right:\s*0[^}]*overflow-y:\s*auto/s,
   );
   expect(settingsCss).toMatch(
-    /dialog\.dialog\.settings-modal\s*\{[^}]*height:\s*min\(760px,\s*88dvh\)[^}]*overflow:\s*hidden/s,
+    /dialog\.dialog\.settings-modal\s*\{[^}]*height:\s*min\(640px,\s*86dvh\)[^}]*overflow:\s*hidden/s,
   );
   expect(settingsCss).toMatch(
     /dialog\.dialog\.settings-modal\[open\]\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/s,

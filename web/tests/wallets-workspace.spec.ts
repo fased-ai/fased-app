@@ -883,14 +883,12 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(signerDot).toHaveAttribute("data-status-tone", "ok");
     await expect(signerDot).toHaveAttribute("aria-label", /Ready/);
 
-    // Settings -> Data & APIs renders the 5-tab Unified Data & APIs Hub and excludes moved Chain RPCs and Perp Data Archiver.
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const settingsDlg = page.getByRole("dialog", { name: /Settings/ });
-    await expect(settingsDlg).toBeVisible();
-    await settingsDlg.getByRole("button", { name: "Data & APIs" }).click();
-    const dataHub = settingsDlg.getByTestId("data-apis-hub");
+    // Full-screen #data hub renders all 6 Unified Data & APIs tabs and excludes moved Chain RPCs and Perp Data Archiver.
+    await page.goto(`${url}/#data/exchanges`);
+    const dataHub = page.getByTestId("data-apis-hub");
     await expect(dataHub).toBeVisible();
     for (const subTabId of [
+      "ai",
       "exchanges",
       "macro",
       "solana",
@@ -898,31 +896,28 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "quotas",
     ]) {
       await expect(
-        settingsDlg.getByTestId(`data-hub-tab-${subTabId}`),
+        dataHub.getByTestId(`data-hub-tab-${subTabId}`),
       ).toBeVisible();
     }
-    await expect(
-      settingsDlg.getByRole("tab", { name: /Chain RPCs/ }),
-    ).toHaveCount(0);
-    await expect(settingsDlg.getByTestId("market-recorder-card")).toHaveCount(
+    await expect(dataHub.getByRole("tab", { name: /Chain RPCs/ })).toHaveCount(
       0,
     );
-    await expect(settingsDlg).not.toContainText("API Quotas & Spend Limits");
-    await settingsDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
+    await expect(dataHub.getByTestId("market-recorder-card")).toHaveCount(0);
+    await expect(dataHub).not.toContainText("API Quotas & Spend Limits");
 
-    await walletsSubbar.getByRole("tab", { name: /^Solana / }).click();
+    await page.goto(`${url}/#wallets/solana`);
+    await expect(walletsSubbar).toBeVisible();
 
-    // 1-click Data & APIs trigger in #wallets opens Settings -> Data & APIs directly on Solana & On-Chain.
+    // 1-click Data & APIs trigger in #wallets opens full-screen #data/solana directly.
     await page.getByTestId("wallets-data-apis-btn").click();
-    await expect(settingsDlg).toBeVisible();
-    await expect(
-      settingsDlg.getByTestId("data-hub-tab-solana"),
-    ).toHaveAttribute("aria-selected", "true");
-    await settingsDlg
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
+    await expect(page).toHaveURL(/#data\/solana$/);
+    await expect(dataHub).toBeVisible();
+    await expect(dataHub.getByTestId("data-hub-tab-solana")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.goto(`${url}/#wallets/solana`);
+    await expect(walletsSubbar).toBeVisible();
 
     // Separate Bridge & Send modals: Bridge has zero Send/Private Send bleed; Send has Private Send & dropdown picker.
     await page.getByRole("button", { name: "Bridge", exact: true }).click();

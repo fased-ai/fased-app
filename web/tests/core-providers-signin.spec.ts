@@ -761,14 +761,9 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
     await route.fulfill({ json: rootPayload() });
   });
 
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-
-  const settingsDialog = page.getByRole("dialog", { name: /Settings \// });
-  await settingsDialog
-    .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "AI Providers", exact: true })
-    .click();
-  await settingsDialog
+  await openProviders(page);
+  const dataHub = page.getByTestId("data-apis-hub");
+  await dataHub
     .getByRole("button", { name: "Add provider", exact: true })
     .click();
 
@@ -814,14 +809,14 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
       accentColor: "#33a9b8",
     });
 
-  await expect(
-    settingsDialog.locator(".settings-providers-list"),
-  ).toContainText("Ultra ACP");
-  await expect(
-    settingsDialog.locator(".settings-providers-detail"),
-  ).toContainText("/opt/ag/acp");
+  await expect(dataHub.locator(".settings-providers-list")).toContainText(
+    "Ultra ACP",
+  );
+  await expect(dataHub.locator(".settings-providers-detail")).toContainText(
+    "/opt/ag/acp",
+  );
 
-  const inlineSwitch = settingsDialog
+  const inlineSwitch = dataHub
     .locator(".settings-provider-row")
     .getByRole("checkbox", { name: "Enabled Ultra ACP", exact: true });
   await expect(inlineSwitch).toBeChecked();
@@ -829,9 +824,9 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
   await expect
     .poll(() => postedActions.find((a) => a.action === "set-enabled"))
     .toEqual({ action: "set-enabled", ref: "acct-wiz-1", disabled: true });
-  await expect(
-    settingsDialog.locator(".settings-providers-detail"),
-  ).toContainText("Disabled");
+  await expect(dataHub.locator(".settings-providers-detail")).toContainText(
+    "Disabled",
+  );
 });
 
 test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and shows them in Settings detail", async ({
@@ -930,14 +925,9 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
     await route.fulfill({ json: rootPayload() });
   });
 
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-
-  const settingsDialog = page.getByRole("dialog", { name: /Settings \// });
-  await settingsDialog
-    .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "AI Providers", exact: true })
-    .click();
-  await settingsDialog
+  await openProviders(page);
+  const dataHub = page.getByTestId("data-apis-hub");
+  await dataHub
     .getByRole("button", { name: "Add provider", exact: true })
     .click();
 
@@ -997,7 +987,7 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
       launchArgs: "--enable web_search_request",
     });
 
-  const detail = settingsDialog.locator(".settings-providers-detail");
+  const detail = dataHub.locator(".settings-providers-detail");
   await expect(detail).toContainText("~/.codex-fased/work");
   await expect(detail).toContainText("--enable web_search_request");
 });
@@ -1063,14 +1053,9 @@ test("AddProviderWizard sends remote:true and accentColor on Remote OAuth sign-i
     });
   });
 
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-
-  const settingsDialog = page.getByRole("dialog", { name: /Settings \// });
-  await settingsDialog
-    .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "AI Providers", exact: true })
-    .click();
-  await settingsDialog
+  await openProviders(page);
+  const dataHub = page.getByTestId("data-apis-hub");
+  await dataHub
     .getByRole("button", { name: "Add provider", exact: true })
     .click();
 

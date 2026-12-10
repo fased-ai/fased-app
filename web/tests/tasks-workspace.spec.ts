@@ -210,18 +210,9 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   await page.keyboard.press("Escape");
   await expect(triggerDlg).toHaveCount(0);
 
-  // 6b. Open SettingsModal -> Agents tab and create/revoke local MCP API key.
-  await page
-    .getByRole("button", { name: "Settings", exact: true })
-    .first()
-    .click();
-  const settingsDlg = page.getByRole("dialog", { name: /Settings/ });
-  await expect(settingsDlg).toBeVisible();
-  await settingsDlg
-    .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "Agents", exact: true })
-    .click();
-  const mcpPanel = settingsDlg.getByTestId("local-mcp-access-panel");
+  // 6b. Open #chat/agents and create/revoke local MCP API key.
+  await page.goto(`${url}/#chat/agents`);
+  const mcpPanel = page.getByTestId("local-mcp-access-panel");
   await expect(mcpPanel).toBeVisible();
   await mcpPanel.getByLabel("API key label", { exact: true }).fill("CI Key");
   await mcpPanel
@@ -233,8 +224,6 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
     .getByRole("button", { name: "Revoke: CI Key", exact: true })
     .click();
   await expect(mcpPanel).not.toContainText("CI Key");
-  await page.keyboard.press("Escape");
-  await expect(settingsDlg).toHaveCount(0);
 
   // 7. Dark + Light WCAG AA contrast & overflow check.
   for (const theme of ["dark", "light"] as const) {

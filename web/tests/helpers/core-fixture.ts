@@ -12,35 +12,9 @@ export async function openProviders(page: import("@playwright/test").Page) {
     exact: true,
   });
   if (!(await providers.isVisible())) {
-    const settingsDialog = page.getByRole("dialog", { name: /Settings/i });
-    const hash = await page.evaluate(() => window.location.hash);
-    const hashOpensSettings = /^#(settings|providers|agents\/settings)/.test(
-      hash,
-    );
-    if (!hashOpensSettings && !(await settingsDialog.isVisible())) {
-      let opened = false;
-      for (const button of await page
-        .getByRole("button", { name: "Providers", exact: true })
-        .all()) {
-        if (await button.isVisible()) {
-          await button.click();
-          opened = true;
-          break;
-        }
-      }
-      if (!opened) {
-        await page
-          .getByRole("button", { name: "Settings", exact: true })
-          .click();
-      }
-    }
-    await expect(settingsDialog).toBeVisible();
-    const tab = settingsDialog
-      .locator(".settings-modal-tabs")
-      .getByRole("button", { name: "AI Providers", exact: true });
-    if (await tab.isVisible()) {
-      await tab.click();
-    }
+    await page.evaluate(() => {
+      window.location.hash = "data/ai";
+    });
   }
   await expect(providers).toBeVisible();
 }

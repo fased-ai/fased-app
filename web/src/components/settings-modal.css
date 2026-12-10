@@ -1,10 +1,10 @@
-/* Unified Settings modal & 3-step Add Provider walkthrough using WEN Muted Pro tokens. */
+/* Slim unified Settings modal & workspace card styles using WEN Muted Pro tokens. */
 :root.wt dialog.dialog.wide.settings-modal,
 :root.wt dialog.dialog.settings-modal {
-  width: min(1060px, calc(100vw - 24px));
-  max-width: min(1060px, calc(100vw - 24px));
-  height: min(760px, 88dvh);
-  max-height: min(760px, 88dvh);
+  width: min(780px, calc(100vw - 24px));
+  max-width: min(780px, calc(100vw - 24px));
+  height: min(640px, 86dvh);
+  max-height: min(640px, 86dvh);
   overflow: hidden;
 }
 :root.wt dialog.dialog.wide.settings-modal[open],
@@ -18,7 +18,7 @@
 }
 .wt .settings-modal-layout {
   display: grid;
-  grid-template-columns: 204px minmax(0, 1fr);
+  grid-template-columns: 184px minmax(0, 1fr);
   min-height: 0;
   flex: 1 1 auto;
   overflow: hidden;
@@ -84,14 +84,49 @@
   background: var(--wt-raised-2);
   color: var(--wt-text);
 }
+.wt .settings-modal-links {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--wt-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wt .settings-modal-link-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.wt .settings-modal-link-btn span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt .settings-modal-link-btn:hover {
+  background: var(--shell-hover);
+  color: var(--wt-text);
+}
 .wt .settings-modal-pane {
-  padding: 16px 20px 20px;
+  padding: 14px 18px 18px;
   background: var(--wt-bg);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   display: grid;
-  gap: 14px;
+  gap: 12px;
   align-content: start;
   min-width: 0;
   min-height: 0;
@@ -1007,6 +1042,9 @@
   .wt .settings-modal-tabs button {
     width: auto;
     white-space: nowrap;
+  }
+  .wt .settings-modal-links {
+    display: none;
   }
   .wt .providers-page.is-embedded .providers-layout,
   .wt .agent-settings-workspace.is-embedded {

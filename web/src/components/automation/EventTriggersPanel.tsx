@@ -86,7 +86,7 @@ export function EventTriggersPanel({
   ) => void;
 }) {
   const { t } = useUI();
-  const { core, streamClient, openSettingsModal, navigate } = useWorkspace();
+  const { core, streamClient, navigate } = useWorkspace();
 
   const [state, setState] = useState<AutomationControlState | null>(null);
   const [triggers, setTriggers] = useState<EventTrigger[]>([]);
@@ -560,7 +560,7 @@ export function EventTriggersPanel({
                 className="f-icon-btn"
                 aria-label={t("Notification settings")}
                 title={t("Notification settings")}
-                onClick={() => openSettingsModal("notifications")}
+                onClick={() => navigate("notifications/rules")}
               >
                 <Settings size={14} aria-hidden="true" />
               </button>

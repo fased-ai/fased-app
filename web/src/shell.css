@@ -465,16 +465,38 @@
   transform: none;
 }
 .wt .appearance-settings {
-  padding: 18px;
+  padding: 2px 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  align-items: end;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+.wt .appearance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--wt-border);
+  flex-wrap: wrap;
+}
+.wt .appearance-row:last-of-type {
+  border-bottom: 0;
 }
 .wt .appearance-settings label,
 .wt .appearance-field-label {
   font-size: 13px;
-  color: var(--wt-muted);
+  font-weight: 500;
+  color: var(--wt-text);
+}
+.wt .appearance-select {
+  min-width: 164px;
+  max-width: 220px;
+  width: auto;
+  min-height: 32px;
+  height: 32px;
+  padding: 4px 10px;
+  font-size: 12.5px;
 }
 .wt .appearance-field {
   display: flex;
@@ -491,12 +513,13 @@
   border-radius: var(--radius-sm);
   background: var(--wt-raised);
   max-width: 100%;
+  width: auto;
 }
 .wt .appearance-segmented button {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   height: 28px;
   min-height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -587,8 +610,12 @@
 }
 .wt .shortcuts-modal-body {
   display: grid;
-  gap: 16px;
+  gap: 14px;
   padding: 16px 22px 20px;
+}
+.wt .shortcuts-modal-body.is-embedded {
+  padding: 0;
+  gap: 12px;
 }
 .wt .shortcuts-modal-section {
   display: grid;
@@ -663,7 +690,7 @@
   font-weight: 600;
 }
 .wt .dialog .appearance-settings {
-  padding: 18px 24px;
+  padding: 0;
 }
 .wt .dialog > .text-button {
   margin: 0 17px 14px;

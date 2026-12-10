@@ -10,7 +10,14 @@ import {
   formatAlertAge,
   resolveAlertVisualMeta,
 } from "../notifications-audio";
-import { Bell, BellOff, CheckCheck, Settings2, Trash2 } from "../icons";
+import {
+  Bell,
+  BellOff,
+  CheckCheck,
+  Maximize2,
+  Settings2,
+  Trash2,
+} from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import { solscanTxUrl } from "./wallets/wallet-helpers";
@@ -31,7 +38,6 @@ export function NotificationInboxPopover() {
     canLoadMoreNotices,
     notificationPrefs,
     updateNotificationPrefs,
-    openSettingsModal,
     navigate,
   } = useWorkspace();
   const [filter, setFilter] = useState<"all" | NotificationSource>("all");
@@ -123,11 +129,23 @@ export function NotificationInboxPopover() {
           <button
             type="button"
             className="f-icon-btn"
+            aria-label={t("Open full inbox")}
+            title={t("Open full inbox")}
+            onClick={() => {
+              setNoticesOpen(false);
+              navigate("notifications/inbox");
+            }}
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="f-icon-btn"
             aria-label={t("Notification settings")}
             title={t("Notification settings")}
             onClick={() => {
               setNoticesOpen(false);
-              openSettingsModal("notifications");
+              navigate("notifications/rules");
             }}
           >
             <Settings2 size={14} aria-hidden="true" />
