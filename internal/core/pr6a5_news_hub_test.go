@@ -165,7 +165,7 @@ func TestPR6A5NewsEventStudyAndHubForkBindings(t *testing.T) {
 	if installedTask == nil {
 		t.Fatalf("installed task not found")
 	}
-	if installedTask.ExecutionBinding.AccountID != "paper" || installedTask.Status != tasks.StatusDraft || installedTask.ApprovalPolicy != tasks.ApprovalManual || !installedTask.Tainted {
+	if installedTask.ExecutionBinding.WalletHandle != "" || installedTask.ExecutionBinding.AccountID != "" || installedTask.ExecutionBinding.Broker != "" || installedTask.Status != tasks.StatusDraft || installedTask.ApprovalPolicy != tasks.ApprovalManual || !installedTask.Tainted {
 		t.Fatalf("installed task broke fail-safe Paper+Draft+Manual+Tainted defaults: %+v", installedTask)
 	}
 	if installedTask.ExecutionBinding.Symbol != "ETH" || installedTask.Constraints.MaxSpendUSD != 125 || installedTask.Constraints.DailyLossCapUSD != 40 {
@@ -191,7 +191,7 @@ func TestPR6A5NewsEventStudyAndHubForkBindings(t *testing.T) {
 	if err := json.Unmarshal(forkResp.Body.Bytes(), &forkOut); err != nil {
 		t.Fatalf("decode fork response: %v", err)
 	}
-	if forkOut.Task.ExecutionBinding.AccountID != "paper" || forkOut.Task.Status != tasks.StatusDraft || forkOut.Task.ApprovalPolicy != tasks.ApprovalManual || !forkOut.Task.Tainted {
+	if forkOut.Task.ExecutionBinding.WalletHandle != "" || forkOut.Task.ExecutionBinding.AccountID != "" || forkOut.Task.ExecutionBinding.Broker != "" || forkOut.Task.Status != tasks.StatusDraft || forkOut.Task.ApprovalPolicy != tasks.ApprovalManual || !forkOut.Task.Tainted {
 		t.Fatalf("forked task broke fail-safe defaults: %+v", forkOut.Task)
 	}
 	if forkOut.Task.ExecutionBinding.Symbol != "SOL" || forkOut.Task.Constraints.MaxSpendUSD != 80 {

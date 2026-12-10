@@ -209,7 +209,6 @@ func (s *Store) forkHubTaskFlowPackage(ctx context.Context, packageID, name, aut
 		ExecMode:       execMode,
 		ApprovalPolicy: tasks.ApprovalManual,
 		ExecutionBinding: tasks.ExecutionBinding{
-			AccountID:            "paper",
 			Venue:                boundVenue,
 			Symbol:               boundSymbol,
 			Cluster:              flow.Cluster,

@@ -1219,7 +1219,6 @@ func (s *Store) deployHubPackageWithBindings(ctx context.Context, pkg hub.Packag
 			ExecMode:       execMode,
 			ApprovalPolicy: tasks.ApprovalManual,
 			ExecutionBinding: tasks.ExecutionBinding{
-				AccountID:            "paper",
 				Venue:                boundVenue,
 				Symbol:               boundSymbol,
 				Cluster:              flow.Cluster,
