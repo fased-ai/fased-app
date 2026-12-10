@@ -23,9 +23,6 @@ import {
   Zap,
 } from "../../icons";
 import {
-  fetchCohorts,
-  fetchMacroSeries,
-  fetchSECFilings,
   formatCompactMarketCap,
   formatCompactVolume,
   formatHyperliquidDisplayPair,
@@ -37,10 +34,7 @@ import {
   type ChartDrawing,
   type ChartIndicatorEntry,
   type ChartTileConfig,
-  type CohortSnapshot,
   type Instrument,
-  type MacroPoint,
-  type SECFiling,
   type TradeLayoutMode,
   type TradeLinkGroup,
   type WatchlistItem,
@@ -933,63 +927,39 @@ export function RightDockIntelPanel({
 }) {
   const core = useCore();
   const { t } = useUI();
-  const [cohorts, setCohorts] = useState<CohortSnapshot | null>(null);
-  const [macro, setMacro] = useState<MacroPoint[]>([]);
-  const [seriesId, setSeriesId] = useState("CPIAUCSL");
-  const [cikDraft, setCikDraft] = useState("0000320193");
-  const [cik, setCik] = useState("");
-  const [secFilings, setSecFilings] = useState<SECFiling[]>([]);
   const [events, setEvents] = useState<IntelEvent[]>([]);
 
   useEffect(() => {
     if (core.mode !== "ready") return;
     let active = true;
-    void Promise.allSettled([
-      fetchCohorts(core, "week"),
-      fetchMacroSeries(core, seriesId, 12),
-      cik ? fetchSECFilings(core, cik, 10) : Promise.resolve([]),
-      fetchIntelEvents(core, { limit: 40 }),
-    ]).then(([cRes, mRes, sRes, nRes]) => {
-      if (!active) return;
-      if (cRes.status === "fulfilled") setCohorts(cRes.value);
-      if (mRes.status === "fulfilled") setMacro(mRes.value);
-      if (sRes.status === "fulfilled") setSecFilings(sRes.value);
-      if (nRes.status === "fulfilled") setEvents(nRes.value.events ?? []);
-    });
+    fetchIntelEvents(core, { limit: 40 })
+      .then((nRes) => {
+        if (active) setEvents(nRes.events ?? []);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [core.mode, core.request, seriesId, cik]);
+  }, [core.mode, core.request]);
 
   const matchedNews = useMemo(
-    () => matchEventsForSymbol(events, symbol, 6),
+    () => matchEventsForSymbol(events, symbol, 8),
     [events, symbol],
   );
 
   return (
     <div className="trd-rpanel-scroll" data-testid="right-panel-intel">
-      <MarketIntelPanel
-        venue={venue}
-        symbol={symbol}
-        cohorts={cohorts}
-        macro={macro}
-        seriesId={seriesId}
-        onSelectSeries={setSeriesId}
-        cikDraft={cikDraft}
-        onCikDraftChange={setCikDraft}
-        onCommitCIK={() => {
-          if (/^\d{1,10}$/.test(cikDraft.trim())) setCik(cikDraft.trim());
-        }}
-        secFilings={secFilings}
-        onSelectSymbol={onSelectSymbol}
-      />
-
       <div className="trd-rpanel-section-head">
         <span>
           <Newspaper size={13} aria-hidden="true" /> {t("Symbol News")}
         </span>
-        <button type="button" className="trade-mini-btn" onClick={onOpenNews}>
-          {t("Open in News")}
+        <button
+          type="button"
+          className="trade-mini-btn"
+          data-testid="right-panel-open-intel-btn"
+          onClick={onOpenNews}
+        >
+          {t("Market Intel")} →
         </button>
       </div>
       <div className="wt-hairline-table trd-rpanel-list">
@@ -1006,6 +976,21 @@ export function RightDockIntelPanel({
           <p className="subtle trd-rpanel-msg">{t("No recent headlines")}</p>
         )}
       </div>
+
+      <div className="trd-rpanel-section-head">
+        <span>{t("Calendar")}</span>
+        <button type="button" className="trade-mini-btn" onClick={onOpenNews}>
+          {t("Open in News")}
+        </button>
+      </div>
+      <MarketIntelPanel
+        venue={venue}
+        symbol={symbol}
+        allowedTabs={["calendar"]}
+        defaultSubTab="calendar"
+        layout="dock"
+        onSelectSymbol={onSelectSymbol}
+      />
     </div>
   );
 }

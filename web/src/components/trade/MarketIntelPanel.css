@@ -1,0 +1,300 @@
+/* Shared Muted Pro Market Intel Hub styles (used by #news/intel full-screen & #trade Right Dock Calendar) */
+.trd-intel-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trd-intel-hub.is-full {
+  gap: 12px;
+}
+
+.trd-intel-subnav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.trd-intel-subnav button.trade-venue-filter-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.trd-intel-subnav button.trade-venue-filter-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.trd-intel-subnav button.trade-venue-filter-btn.is-selected {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  box-shadow: inset 0 -2px 0 0 var(--shell-accent);
+}
+
+.trd-intel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trd-intel-kpis {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--wt-muted);
+}
+
+.trd-intel-subhead {
+  margin: 6px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.trd-intel-table {
+  display: flex;
+  flex-direction: column;
+  overflow-x: auto;
+}
+
+.trd-intel-thead,
+.trd-intel-trow {
+  display: grid;
+  grid-template-columns: minmax(84px, 1.2fr) repeat(5, minmax(64px, 0.85fr));
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  text-align: right;
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.trd-intel-thead span:first-child,
+.trd-intel-trow strong:first-child {
+  text-align: left;
+}
+
+.trd-intel-thead button {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--wt-muted);
+  text-align: right;
+  cursor: pointer;
+}
+
+.trd-intel-thead button.is-selected {
+  color: var(--wt-text);
+}
+
+.trd-intel-trow {
+  width: 100%;
+  background: transparent;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+  color: var(--wt-text);
+  cursor: pointer;
+}
+
+.trd-intel-trow:hover {
+  background: var(--wt-raised);
+}
+
+.trd-cal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trd-cal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--wt-raised);
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+}
+
+.trd-cal-time {
+  color: var(--wt-muted);
+  white-space: nowrap;
+}
+
+.trd-cal-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trd-screener-sectors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px;
+}
+
+.trd-sector-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  font-size: 12px;
+}
+
+.trd-sector-tile.is-pos,
+.trd-heatmap-cell.is-pos,
+.trd-season-cell.is-pos,
+.trd-season-blk.is-pos {
+  background: var(--wt-ok-bg);
+}
+
+.trd-sector-tile.is-neg,
+.trd-heatmap-cell.is-neg,
+.trd-season-cell.is-neg,
+.trd-season-blk.is-neg {
+  background: var(--wt-danger-bg);
+}
+
+.trd-screener-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 6px;
+}
+
+.trd-heatmap-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.trd-heatmap-cell:disabled {
+  cursor: default;
+  opacity: 0.9;
+}
+
+.trd-heatmap-sym {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.trd-season-months {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.trd-season-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 5px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  font-size: 11.5px;
+}
+
+.trd-season-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.trd-season-row {
+  display: grid;
+  grid-template-columns: 36px repeat(6, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+
+.trd-season-day {
+  font-size: 11px;
+}
+
+.trd-season-blk {
+  text-align: center;
+  padding: 4px 2px;
+  border-radius: 3px;
+  background: var(--wt-raised);
+  font-size: 11px;
+}
+
+.trd-intel-hub .trade-intel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trd-intel-hub .trade-intel-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  font-size: 12px;
+}
+
+.trd-intel-hub .trade-intel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.trd-intel-hub .trade-intel-card h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--wt-text);
+}
+
+.trd-intel-hub .trade-intel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-intel-hub .trade-intel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}

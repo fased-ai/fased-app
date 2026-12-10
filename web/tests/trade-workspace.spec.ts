@@ -505,7 +505,7 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await uploadModal.getByTestId("upload-submit-btn").click();
   await expect(uploadModal).toBeHidden();
 
-  // Right dock strip -> Book & Flow (DOM -> Tape -> Footprint + 5x + Rec 24/7 -> Composite Spot/Perp -> Macro).
+  // PR 5E.5: Right dock -> Pro Book & Flow (Book -> Tape & Liqs + Volume Footer -> Liq Map & Flow; no sidebar Footprint/Macro) + slim News & Calendar.
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-panels").click();
   }
@@ -517,53 +517,30 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     exact: true,
   });
   await expect(orderflow).toBeVisible();
-  await orderflow.getByRole("tab", { name: "DOM", exact: true }).click();
-  await expect(orderflow).toContainText("Spread:");
-  await orderflow.getByRole("tab", { name: "Tape", exact: true }).click();
-  await expect(orderflow.locator(".trade-tape-row").first()).toBeVisible();
-  await orderflow.getByRole("tab", { name: "Footprint", exact: true }).click();
   await expect(
-    orderflow.getByRole("img", { name: "Orderflow footprint canvas" }),
-  ).toBeVisible();
-  await orderflow.getByRole("button", { name: "5x", exact: true }).click();
-  await expect(orderflow).toContainText("Max Δ");
-  await expect(orderflow).toContainText("Min Δ");
-  await orderflow.getByTestId("orderflow-record-toggle").click();
-  await expect(orderflow.getByTestId("orderflow-record-toggle")).toContainText(
-    "Recording 24/7",
-  );
-  await orderflow.getByTestId("orderflow-record-toggle").click();
-  await expect(orderflow.getByTestId("orderflow-record-toggle")).toContainText(
-    "Rec 24/7",
-  );
-  await orderflow.getByRole("tab", { name: "Composite", exact: true }).click();
-  await expect(orderflow).toContainText("Spot CVD");
-  await expect(orderflow).toContainText("Perp CVD");
+    orderflow.getByRole("tab", { name: "Footprint", exact: true }),
+  ).toHaveCount(0);
   await expect(
     orderflow.getByRole("tab", { name: "Macro", exact: true }),
-  ).toBeVisible();
-  await orderflow.getByRole("tab", { name: "Macro", exact: true }).click();
-  await orderflow.getByTestId("intel-subtab-macro").click();
-  await expect(orderflow).toContainText("CPIAUCSL");
-  await orderflow.getByRole("tab", { name: "DOM", exact: true }).click();
+  ).toHaveCount(0);
+  await orderflow.getByTestId("orderflow-tab-dom").click();
+  await expect(orderflow.getByTestId("dom-vertical-ladder")).toBeVisible();
+  await expect(orderflow).toContainText("Spread:");
+  await orderflow.getByTestId("orderflow-tab-tape").click();
+  await expect(orderflow.locator(".trade-tape-row").first()).toBeVisible();
+  await expect(orderflow.getByTestId("tape-volume-footer")).toBeVisible();
+  await orderflow.getByTestId("orderflow-tab-composite").click();
+  await expect(orderflow.getByTestId("orderflow-liqmap")).toBeVisible();
+  await expect(orderflow).toContainText("Spot CVD");
+  await expect(orderflow).toContainText("Perp CVD");
+  await orderflow.getByTestId("orderflow-tab-dom").click();
   await page.getByTestId("right-dock-tab-intel").click();
   const rightIntel = page.getByTestId("right-panel-intel");
-  await expect(rightIntel.getByTestId("market-intel-hub")).toBeVisible();
-  await expect(rightIntel.getByTestId("intel-view-perps")).toBeVisible();
-  await rightIntel.getByTestId("intel-subtab-calendar").click();
   await expect(rightIntel.getByTestId("intel-view-calendar")).toBeVisible();
-  await rightIntel.getByTestId("intel-subtab-defi").click();
-  await expect(rightIntel.getByTestId("intel-view-defi")).toBeVisible();
-  await rightIntel.getByTestId("intel-subtab-screener").click();
-  await expect(rightIntel.getByTestId("intel-view-screener")).toBeVisible();
-  await rightIntel.getByTestId("intel-subtab-liqmap").click();
-  await expect(rightIntel.getByTestId("intel-view-liqmap")).toBeVisible();
-  await rightIntel.getByTestId("intel-subtab-seasonality").click();
-  await expect(rightIntel.getByTestId("intel-view-seasonality")).toBeVisible();
-  await rightIntel.getByTestId("intel-subtab-hl").click();
-  await expect(rightIntel.getByTestId("intel-view-hl")).toBeVisible();
-  await rightIntel.getByTestId("intel-subtab-macro").click();
-  await expect(rightIntel).toContainText("CPIAUCSL");
+  await expect(
+    rightIntel.getByTestId("right-panel-open-intel-btn"),
+  ).toBeVisible();
+  await expect(rightIntel.getByTestId("intel-view-perps")).toHaveCount(0);
   await page.getByTestId("right-dock-tab-alerts").click();
   await expect(page.getByTestId("right-panel-alerts")).toBeVisible();
   await expect(page.getByTestId("right-pending-approvals")).toBeVisible();
@@ -1380,17 +1357,15 @@ test("PR 5C.2: Above-the-fold 7-tab Bottom Dock, Right Dock Strip, #trade/intel,
   await expect(page.getByTestId("lab-tab-journal")).toHaveCount(0);
   await expect(page.getByTestId("trade-tab-pools")).toHaveCount(0);
 
-  // 2. #trade/pools redirects to #wallets/solana; #trade/intel opens Right Dock on Intel & News.
+  // 2. #trade/pools redirects to #wallets/solana; #trade/intel redirects to full-screen #news/intel Market Intel.
   await page.goto(`${url}/#trade/pools`);
   await expect(
     page.getByRole("heading", { name: "Wallets", exact: true, level: 1 }),
   ).toBeVisible();
   await expect(page.getByTestId("trade-market-strip")).toHaveCount(0);
   await page.goto(`${url}/#trade/intel`);
-  if (isMobile) {
-    await page.getByTestId("trade-mobile-tab-panels").click();
-  }
-  await expect(page.getByTestId("trade-right-panel-intel")).toBeVisible();
+  await expect(page.getByTestId("news-intel-full")).toBeVisible();
+  await expect(page.getByTestId("market-intel-hub")).toBeVisible();
 
   await page.goto(`${url}/#trade`);
   if (isMobile) {
@@ -1573,13 +1548,11 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     await page.getByTestId("right-dock-tab-orderflow").click();
     const orderflowPanel = page.getByTestId("trade-right-panel-orderflow");
     await expect(orderflowPanel).toBeVisible();
-    await orderflowPanel.getByRole("tab", { name: "DOM", exact: true }).click();
+    await orderflowPanel.getByTestId("orderflow-tab-dom").click();
     await expect(
       orderflowPanel.getByTestId("dom-vertical-ladder"),
     ).toBeVisible();
-    await orderflowPanel
-      .getByRole("tab", { name: "Heatmap", exact: true })
-      .click();
+    await orderflowPanel.getByTestId("orderflow-tab-heatmap").click();
     await expect(orderflowPanel.getByTestId("heatmap-tab-view")).toBeVisible();
 
     // 5. Bar Replay v2 (+5, 10x speed, Limit trigger input)

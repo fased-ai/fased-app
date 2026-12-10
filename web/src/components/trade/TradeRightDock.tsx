@@ -39,6 +39,7 @@ import {
 const RIGHT_STRIP_ITEMS: readonly {
   id: RightDockTab;
   label: string;
+  secondaryLabel?: string;
   Icon: typeof CandlestickChart;
 }[] = [
   { id: "trade", label: "Trade", Icon: CandlestickChart },
@@ -47,7 +48,7 @@ const RIGHT_STRIP_ITEMS: readonly {
   { id: "alerts", label: "Alerts & Tasks", Icon: Bell },
   { id: "copilot", label: "AI Copilot", Icon: Sparkles },
   { id: "objects", label: "Object Tree", Icon: Layers },
-  { id: "intel", label: "Intel & News", Icon: Globe2 },
+  { id: "intel", label: "News", secondaryLabel: "Calendar", Icon: Globe2 },
   { id: "studio", label: "Strategies & Journal", Icon: Zap },
   { id: "settings", label: "Templates & Settings", Icon: Settings2 },
 ];
@@ -178,7 +179,13 @@ export function TradeRightDock({
         >
           {activeTab !== "trade" && activeTab !== "copilot" && (
             <div className="trd-right-panel-head">
-              <strong>{t(activeMeta?.label ?? "Panel")}</strong>
+              <strong>
+                {activeMeta
+                  ? activeMeta.secondaryLabel
+                    ? `${t(activeMeta.label)} & ${t(activeMeta.secondaryLabel)}`
+                    : t(activeMeta.label)
+                  : t("Right panel")}
+              </strong>
               <button
                 type="button"
                 className="icon-button"
@@ -319,17 +326,20 @@ export function TradeRightDock({
           )}
         </button>
         <span className="trd-right-strip-sep" aria-hidden="true" />
-        {RIGHT_STRIP_ITEMS.map(({ id, label, Icon }) => {
+        {RIGHT_STRIP_ITEMS.map(({ id, label, secondaryLabel, Icon }) => {
           const isSelected = open && activeTab === id;
+          const displayLabel = secondaryLabel
+            ? `${t(label)} & ${t(secondaryLabel)}`
+            : t(label);
           return (
             <button
               key={id}
               type="button"
               className={`icon-button trd-right-strip-btn ${isSelected ? "is-selected" : ""}`}
               data-testid={`right-dock-tab-${id}`}
-              aria-label={t(label)}
+              aria-label={displayLabel}
               aria-pressed={isSelected}
-              title={t(label)}
+              title={displayLabel}
               onClick={() => onSelectTab(id)}
             >
               <Icon size={15} aria-hidden="true" />

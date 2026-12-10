@@ -1,56 +1,50 @@
 import { useEffect, useMemo, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
-import { Radio, RefreshCw } from "../../icons";
+import { RefreshCw } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
   baseAssetFromSymbol,
   DOM_SUPPORTED_VENUES,
   effectiveHyperliquidStreamVenue,
-  fetchCohorts,
   fetchCrossExchangeComposite,
-  fetchFootprint,
-  fetchMacroSeries,
+  fetchEstimatedLiqMap,
+  fetchLiquidations,
   fetchOptionsGEX,
   fetchOrderBook,
   fetchOrderbookHeatmap,
-  fetchRecorderStatus,
-  fetchSECFilings,
   fetchTrades,
   formatCompactVolume,
   formatMarketPrice,
   isActiveTradeVenue,
   matchInstrumentSymbol,
-  RECORDER_STATUS_CHANGED_EVENT,
   TAPE_SUPPORTED_VENUES,
-  updateRecorderConfig,
   venueDisplayName,
-  type CohortSnapshot,
   type CompositeSnapshot,
-  type FootprintBar,
-  type FootprintSeries,
+  type EstimatedLiqMapSnapshot,
   type Interval,
-  type MacroPoint,
+  type LiquidationEvent,
   type OptionsGEXSnapshot,
   type OrderBookSnapshot,
   type OrderbookHeatmap,
   type OrderflowTab,
-  type RecorderStatus,
-  type SECFiling,
   type TradeTick,
 } from "../../market-data";
 import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
 import type { VenueOpenOrder, VenuePosition } from "../../wallets";
-import type {
-  FootprintDisplayMode,
-  FootprintTickMult,
-} from "./footprint-analytics";
 import { mergeBookSnapshotIntoHeatmap } from "./orderflow-primitives";
 import { FootprintCanvas } from "./FootprintCanvas";
-import { MarketIntelPanel } from "./MarketIntelPanel";
 import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
 
 export { FootprintCanvas };
+
+function formatAgeSec(unixSec: number, nowSec: number): string {
+  const sec = Math.max(0, Math.floor(nowSec - unixSec));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  return `${Math.floor(min / 60)}h`;
+}
 
 export function OrderflowPane({
   venue,
@@ -58,17 +52,13 @@ export function OrderflowPane({
   symbol,
   interval,
   tab,
-  syncedTime = null,
   streamClient,
-  crosshairBus,
-  syncCrosshair = true,
   paperPositions = [],
   venuePositions = [],
   venueOrders = [],
   tradePlans = [],
   onChangeTab,
   onPickPrice,
-  onSelectSymbol,
 }: {
   venue: string;
   hlNetwork?: "mainnet" | "testnet";
@@ -89,183 +79,54 @@ export function OrderflowPane({
 }) {
   const { t } = useUI();
   const core = useCore();
-  const [footprint, setFootprint] = useState<FootprintSeries | null>(null);
   const [book, setBook] = useState<OrderBookSnapshot | null>(null);
   const [heatmap, setHeatmap] = useState<OrderbookHeatmap | null>(null);
-  const [domDepthMode, setDomDepthMode] = useState<"size" | "cum">("size");
-  const [fpDisplayMode, setFpDisplayMode] =
-    useState<FootprintDisplayMode>("bid_ask");
-  const [showStackedZones, setShowStackedZones] = useState(true);
+  const [domDepthMode, setDomDepthMode] = useState<"size" | "cum">("cum");
+  const [domUnitMode, setDomUnitMode] = useState<"base" | "usd">("base");
+  const [tapeFilter, setTapeFilter] = useState<"all" | "trades" | "liqs">(
+    "all",
+  );
   const [trades, setTrades] = useState<TradeTick[]>([]);
+  const [liquidations, setLiquidations] = useState<LiquidationEvent[]>([]);
   const [composite, setComposite] = useState<CompositeSnapshot | null>(null);
+  const [liqMap, setLiqMap] = useState<EstimatedLiqMapSnapshot | null>(null);
   const [optionsGex, setOptionsGex] = useState<OptionsGEXSnapshot | null>(null);
   const [optionsExpiry, setOptionsExpiry] = useState("all");
-  const [cohorts, setCohorts] = useState<CohortSnapshot | null>(null);
-  const [macro, setMacro] = useState<MacroPoint[]>([]);
-  const [secFilings, setSecFilings] = useState<SECFiling[]>([]);
-  const [seriesId, setSeriesId] = useState("CPIAUCSL");
-  const [cikDraft, setCikDraft] = useState("0000320193");
-  const [cik, setCik] = useState("0000320193");
   const [paneError, setPaneError] = useState("");
   const [paneLoading, setPaneLoading] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [busFocusedTime, setBusFocusedTime] = useState<number | null>(null);
-  const [tickMult, setTickMult] = useState<FootprintTickMult>(1);
-  const [recorder, setRecorder] = useState<RecorderStatus | null>(null);
-  const [recorderBusy, setRecorderBusy] = useState(false);
 
   const domSupported = DOM_SUPPORTED_VENUES.has(venue);
   const tapeSupported = TAPE_SUPPORTED_VENUES.has(venue);
-  const effectiveFocusedTime =
-    crosshairBus && syncCrosshair ? busFocusedTime : syncedTime;
-
-  useEffect(() => {
-    const clean = cikDraft.trim();
-    if (!/^\d{1,10}$/.test(clean) || clean === cik) return;
-    const timer = window.setTimeout(() => {
-      setCik(clean);
-    }, 400);
-    return () => window.clearTimeout(timer);
-  }, [cikDraft, cik]);
-
   const candleVenue = isActiveTradeVenue(venue) ? venue : "hyperliquid";
-
   const baseAsset = useMemo(() => baseAssetFromSymbol(symbol), [symbol]);
+
   const tabs: { id: OrderflowTab; label: string }[] = [
-    { id: "dom", label: "DOM" },
-    { id: "tape", label: "Tape" },
-    { id: "footprint", label: "Footprint" },
-    { id: "heatmap", label: "Heatmap" },
-    { id: "composite", label: "Composite" },
-    { id: "options", label: "Options" },
-    { id: "intel", label: "Macro" },
+    { id: "dom", label: "Book" },
+    { id: "tape", label: `${t("Tape")} & Liqs` },
+    { id: "heatmap", label: t("Heatmap") },
+    { id: "composite", label: `${t("Liq Map")} & ${t("Flow")}` },
+    { id: "options", label: t("Options") },
   ];
   const effectiveTab: OrderflowTab =
-    tab === "ticket" || tab === "desk" ? "dom" : tab;
+    tab === "ticket" || tab === "desk" || tab === "footprint" || tab === "intel"
+      ? "dom"
+      : tab;
 
   useEffect(() => {
-    if (!crosshairBus || !syncCrosshair || effectiveTab !== "footprint") {
-      setBusFocusedTime(null);
-      return;
-    }
-    let rafId: number | null = null;
-    let pendingTime: number | null = null;
-    let lastCommittedTime: number | null = null;
-    const unsub = crosshairBus.subscribe((pt) => {
-      if (pt.time === lastCommittedTime || pt.time === pendingTime) return;
-      pendingTime = pt.time;
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        const nextTime = pendingTime;
-        if (nextTime !== null && nextTime !== lastCommittedTime) {
-          lastCommittedTime = nextTime;
-          setBusFocusedTime(nextTime);
-        }
-      });
-    });
-    return () => {
-      unsub();
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-    };
-  }, [crosshairBus, syncCrosshair, effectiveTab]);
-
-  useEffect(() => {
-    if (core.mode !== "ready") {
-      setRecorder(null);
-      return;
-    }
-    let mounted = true;
-    const onRecorderChanged = (ev: Event) => {
-      const detail = (ev as CustomEvent<RecorderStatus | undefined>).detail;
-      if (detail) {
-        if (mounted) setRecorder(detail);
-        return;
-      }
-      fetchRecorderStatus(core)
-        .then((st) => {
-          if (mounted) setRecorder(st);
-        })
-        .catch(() => {});
-    };
-    window.addEventListener(RECORDER_STATUS_CHANGED_EVENT, onRecorderChanged);
-    return () => {
-      mounted = false;
-      window.removeEventListener(
-        RECORDER_STATUS_CHANGED_EVENT,
-        onRecorderChanged,
-      );
-    };
-  }, [core.mode, core.request]);
-
-  // Reset symbol-scoped panes immediately whenever the target symbol/venue/expiry changes
-  // so stale data from a prior symbol is never rendered under the new header.
-  useEffect(() => {
-    setFootprint(null);
-    setBook(null);
-    setHeatmap(null);
-    setTrades([]);
-    setComposite(null);
-    setOptionsGex(null);
-  }, [
-    venue,
-    candleVenue,
-    symbol,
-    baseAsset,
-    interval,
-    optionsExpiry,
-    core.mode,
-  ]);
-
-  // Initial HTTP loads for Footprint, DOM, and Tape tabs with honest venue gating.
-  useEffect(() => {
-    if (core.mode !== "ready" || effectiveTab === "intel") {
-      setPaneLoading(false);
-      return;
-    }
+    if (core.mode !== "ready") return;
     const controller = new AbortController();
     let mounted = true;
+    const isHlVenue = venue.trim().toLowerCase() === "hyperliquid";
     setPaneError("");
     setPaneLoading(true);
 
-    const isHlVenue = venue.trim().toLowerCase() === "hyperliquid";
-    if (effectiveTab === "footprint") {
-      fetchFootprint(
-        core,
-        candleVenue,
-        symbol,
-        interval,
-        24,
-        controller.signal,
-        {
-          network:
-            candleVenue.trim().toLowerCase() === "hyperliquid"
-              ? hlNetwork
-              : undefined,
-        },
-      )
-        .then((res) => {
-          if (mounted) {
-            setFootprint(res);
-            setPaneLoading(false);
-          }
-        })
-        .catch((err) => {
-          if (!mounted || controller.signal.aborted) return;
-          setPaneError(err instanceof Error ? err.message : t("Error"));
-          setPaneLoading(false);
-        });
-      fetchRecorderStatus(core)
-        .then((st) => {
-          if (mounted) setRecorder(st);
-        })
-        .catch(() => {});
-    } else if (effectiveTab === "dom") {
+    if (effectiveTab === "dom") {
       if (!domSupported) {
         setBook(null);
         setPaneLoading(false);
       } else {
-        fetchOrderBook(core, venue, symbol, 12, controller.signal, {
+        fetchOrderBook(core, venue, symbol, 14, controller.signal, {
           network: isHlVenue ? hlNetwork : undefined,
         })
           .then((res) => {
@@ -281,25 +142,23 @@ export function OrderflowPane({
           });
       }
     } else if (effectiveTab === "tape") {
-      if (!tapeSupported) {
-        setTrades([]);
-        setPaneLoading(false);
-      } else {
-        fetchTrades(core, venue, symbol, 35, controller.signal, {
-          network: isHlVenue ? hlNetwork : undefined,
+      void Promise.allSettled([
+        tapeSupported
+          ? fetchTrades(core, venue, symbol, 40, controller.signal, {
+              network: isHlVenue ? hlNetwork : undefined,
+            })
+          : Promise.resolve([]),
+        fetchLiquidations(core, baseAsset, "", 40, controller.signal),
+      ])
+        .then(([trRes, liqRes]) => {
+          if (!mounted) return;
+          if (trRes.status === "fulfilled") setTrades(trRes.value);
+          if (liqRes.status === "fulfilled") setLiquidations(liqRes.value);
+          setPaneLoading(false);
         })
-          .then((res) => {
-            if (mounted) {
-              setTrades(res);
-              setPaneLoading(false);
-            }
-          })
-          .catch((err) => {
-            if (!mounted || controller.signal.aborted) return;
-            setPaneError(err instanceof Error ? err.message : t("Error"));
-            setPaneLoading(false);
-          });
-      }
+        .catch(() => {
+          if (mounted) setPaneLoading(false);
+        });
     } else if (effectiveTab === "heatmap") {
       if (!domSupported) {
         setHeatmap(null);
@@ -321,17 +180,18 @@ export function OrderflowPane({
           });
       }
     } else if (effectiveTab === "composite") {
-      fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
-        .then((snap) => {
-          if (mounted) {
-            setComposite(snap);
-            setPaneLoading(false);
-          }
-        })
-        .catch((err) => {
-          if (!mounted || controller.signal.aborted) return;
-          setPaneError(err instanceof Error ? err.message : t("Error"));
+      void Promise.allSettled([
+        fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal),
+        fetchEstimatedLiqMap(core, candleVenue, symbol, controller.signal),
+      ])
+        .then(([compRes, lmRes]) => {
+          if (!mounted) return;
+          if (compRes.status === "fulfilled") setComposite(compRes.value);
+          if (lmRes.status === "fulfilled") setLiqMap(lmRes.value);
           setPaneLoading(false);
+        })
+        .catch(() => {
+          if (mounted) setPaneLoading(false);
         });
     } else if (effectiveTab === "options") {
       fetchOptionsGEX(core, baseAsset, optionsExpiry, controller.signal)
@@ -360,118 +220,19 @@ export function OrderflowPane({
     effectiveTab,
     candleVenue,
     venue,
+    hlNetwork,
     symbol,
     baseAsset,
     optionsExpiry,
-    interval,
     domSupported,
     tapeSupported,
     reloadNonce,
     t,
   ]);
 
-  // Independent Macro tab fetches (Cohorts, FRED Macro, SEC EDGAR) so changing CIK or
-  // FRED series never refetches unaffected upstreams.
-  useEffect(() => {
-    if (core.mode !== "ready" || effectiveTab !== "intel") return;
-    const controller = new AbortController();
-    let mounted = true;
-    setPaneError("");
-
-    fetchCohorts(core, "week", controller.signal)
-      .then((res) => {
-        if (mounted) setCohorts(res);
-      })
-      .catch((err) => {
-        if (!mounted || controller.signal.aborted) return;
-        setPaneError(err instanceof Error ? err.message : t("Error"));
-      });
-
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [core.mode, core.request, effectiveTab, reloadNonce, t]);
-
-  useEffect(() => {
-    if (core.mode !== "ready" || effectiveTab !== "intel") return;
-    const controller = new AbortController();
-    let mounted = true;
-
-    fetchMacroSeries(core, seriesId, 12, controller.signal)
-      .then((res) => {
-        if (mounted) setMacro(res);
-      })
-      .catch((err) => {
-        if (!mounted || controller.signal.aborted) return;
-        setPaneError(err instanceof Error ? err.message : t("Error"));
-      });
-
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [core.mode, core.request, effectiveTab, seriesId, reloadNonce, t]);
-
-  useEffect(() => {
-    if (
-      core.mode !== "ready" ||
-      effectiveTab !== "intel" ||
-      !/^\d{1,10}$/.test(cik)
-    )
-      return;
-    const controller = new AbortController();
-    let mounted = true;
-
-    fetchSECFilings(core, cik, 6, controller.signal)
-      .then((res) => {
-        if (mounted) setSecFilings(res);
-      })
-      .catch((err) => {
-        if (!mounted || controller.signal.aborted) return;
-        setPaneError(err instanceof Error ? err.message : t("Error"));
-      });
-
-    return () => {
-      mounted = false;
-      controller.abort();
-    };
-  }, [core.mode, core.request, effectiveTab, cik, reloadNonce, t]);
-
-  // Live WS/SSE stream subscriptions for active Orderflow tab.
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
     const streamVenue = effectiveHyperliquidStreamVenue(venue, hlNetwork);
-    const streamCandleVenue = effectiveHyperliquidStreamVenue(
-      candleVenue,
-      hlNetwork,
-    );
-    if (effectiveTab === "footprint") {
-      return streamClient.subscribe(
-        `footprint:${streamCandleVenue}:${symbol}:${interval}`,
-        (msg) => {
-          const bar = msg.payload as FootprintBar | undefined;
-          if (!bar || typeof bar.time !== "number") return;
-          setFootprint((prev) => {
-            if (!prev) return prev;
-            const bars = [...prev.bars];
-            const idx = bars.findIndex((b) => b.time === bar.time);
-            if (idx >= 0) {
-              const prevCvd = idx > 0 ? bars[idx - 1].cvd : 0;
-              bars[idx] = { ...bar, cvd: prevCvd + bar.delta };
-              for (let k = idx + 1; k < bars.length; k++) {
-                bars[k] = { ...bars[k], cvd: bars[k - 1].cvd + bars[k].delta };
-              }
-            } else {
-              const prevCvd = bars.length > 0 ? bars[bars.length - 1].cvd : 0;
-              bars.push({ ...bar, cvd: prevCvd + bar.delta });
-              if (bars.length > 48) bars.shift();
-            }
-            return { ...prev, bars };
-          });
-        },
-      );
-    }
     if (effectiveTab === "dom" && domSupported) {
       return streamClient.subscribe(
         `orderbook:${streamVenue}:${symbol}`,
@@ -484,25 +245,43 @@ export function OrderflowPane({
         },
       );
     }
-    if (effectiveTab === "tape" && tapeSupported) {
-      return streamClient.subscribe(`trade:${streamVenue}:${symbol}`, (msg) => {
-        const tick = msg.payload as TradeTick | undefined;
-        if (!tick || typeof tick.price !== "number") return;
-        setTrades((prev) => {
-          if (
-            prev.some(
-              (existing) =>
-                tick.id &&
-                existing.id === tick.id &&
-                existing.time === tick.time,
-            )
-          ) {
-            return prev;
-          }
-          const next = [...prev, tick];
-          return next.length > 60 ? next.slice(-60) : next;
-        });
-      });
+    if (effectiveTab === "tape") {
+      const unsubTrade = tapeSupported
+        ? streamClient.subscribe(`trade:${streamVenue}:${symbol}`, (msg) => {
+            const tick = msg.payload as TradeTick | undefined;
+            if (!tick || typeof tick.price !== "number") return;
+            setTrades((prev) => {
+              if (
+                prev.some(
+                  (existing) =>
+                    tick.id &&
+                    existing.id === tick.id &&
+                    existing.time === tick.time,
+                )
+              ) {
+                return prev;
+              }
+              const next = [...prev, tick];
+              return next.length > 60 ? next.slice(-60) : next;
+            });
+          })
+        : null;
+      const unsubLiq = streamClient.subscribe(
+        `liquidation:${baseAsset}`,
+        (msg) => {
+          const ev = msg.payload as LiquidationEvent | undefined;
+          if (!ev || typeof ev.price !== "number") return;
+          setLiquidations((prev) => {
+            if (prev.some((x) => x.id === ev.id)) return prev;
+            const next = [...prev, ev];
+            return next.length > 60 ? next.slice(-60) : next;
+          });
+        },
+      );
+      return () => {
+        unsubTrade?.();
+        unsubLiq();
+      };
     }
     if (effectiveTab === "heatmap" && domSupported) {
       let lastHmAt = 0;
@@ -534,83 +313,77 @@ export function OrderflowPane({
     core.mode,
     effectiveTab,
     venue,
+    hlNetwork,
     symbol,
     baseAsset,
-    interval,
     domSupported,
     tapeSupported,
   ]);
 
-  const activeBar = useMemo(() => {
-    const bars = footprint?.bars ?? [];
-    if (bars.length === 0) return null;
-    if (effectiveFocusedTime !== null) {
-      const exact = bars.find((b) => b.time === effectiveFocusedTime);
-      if (exact) return exact;
+  const tapeFeed = useMemo(() => {
+    type Row = {
+      key: string;
+      kind: "trade" | "liq";
+      side: "buy" | "sell";
+      price: number;
+      size: number;
+      usd: number;
+      timeSec: number;
+      venueTag?: string;
+    };
+    const rows: Row[] = [];
+    if (tapeFilter !== "liqs") {
+      for (let i = 0; i < trades.length; i += 1) {
+        const tr = trades[i];
+        const tsSec =
+          tr.time > 1_000_000_000_000 ? Math.floor(tr.time / 1000) : tr.time;
+        rows.push({
+          key: `t-${tr.id || i}-${tr.time}`,
+          kind: "trade",
+          side: tr.side === "buy" ? "buy" : "sell",
+          price: tr.price,
+          size: tr.size,
+          usd: tr.price * tr.size,
+          timeSec: tsSec,
+        });
+      }
     }
-    return bars[bars.length - 1];
-  }, [footprint, effectiveFocusedTime]);
-
-  const provenanceLabel = useMemo(() => {
-    if (!activeBar) return "";
-    if (activeBar.sourceKind === "ticks") return t("Ticks");
-    if (activeBar.sourceKind === "partial_ticks") {
-      const pct = Math.round((activeBar.tickCoverage ?? 0) * 100);
-      return `${t("Partial")} ${pct}%`;
+    if (tapeFilter !== "trades") {
+      for (let i = 0; i < liquidations.length; i += 1) {
+        const lq = liquidations[i];
+        const tsSec =
+          lq.time > 1_000_000_000_000 ? Math.floor(lq.time / 1000) : lq.time;
+        const isLongLiq = lq.side.toLowerCase() === "long";
+        rows.push({
+          key: `l-${lq.id || i}-${lq.time}`,
+          kind: "liq",
+          side: isLongLiq ? "sell" : "buy",
+          price: lq.price,
+          size: lq.size,
+          usd: lq.notionalUsd > 0 ? lq.notionalUsd : lq.price * lq.size,
+          timeSec: tsSec,
+          venueTag: lq.venue,
+        });
+      }
     }
-    return t("Estimated");
-  }, [activeBar, t]);
+    rows.sort((a, b) => b.timeSec - a.timeSec);
+    return rows.slice(0, 40);
+  }, [trades, liquidations, tapeFilter]);
 
-  const matchRecordedTarget = (s: { venue: string; symbol: string }) =>
-    s.venue.trim().toLowerCase() === candleVenue.trim().toLowerCase() &&
-    (s.symbol.trim().toLowerCase() === symbol.trim().toLowerCase() ||
-      baseAssetFromSymbol(s.symbol) === baseAsset);
-
-  const isSymbolRecorded = Boolean(
-    recorder?.config.enabled &&
-    recorder.config.symbols.some((s) => matchRecordedTarget(s)),
-  );
-
-  async function toggleSymbolRecording() {
-    if (core.mode !== "ready" || recorderBusy) return;
-    setRecorderBusy(true);
-    try {
-      const current = recorder ?? (await fetchRecorderStatus(core));
-      const existing = current.config.symbols;
-      const target = { venue: candleVenue, symbol, base: baseAsset };
-      const exists = existing.some((s) => matchRecordedTarget(s));
-      const nextSymbols = isSymbolRecorded
-        ? existing.filter((s) => !matchRecordedTarget(s))
-        : exists
-          ? existing
-          : [...existing, target];
-      const nextEnabled = nextSymbols.length > 0;
-      const updated = await updateRecorderConfig(core, {
-        ...current.config,
-        enabled: nextEnabled,
-        symbols: nextSymbols,
-      });
-      setRecorder(updated);
-    } catch (err) {
-      setPaneError(err instanceof Error ? err.message : t("Error"));
-    } finally {
-      setRecorderBusy(false);
+  const tapeVolumeSummary = useMemo(() => {
+    let buyUsd = 0;
+    let sellUsd = 0;
+    for (const r of tapeFeed) {
+      if (r.side === "buy") buyUsd += r.usd;
+      else sellUsd += r.usd;
     }
-  }
-
-  function commitCIK() {
-    const clean = cikDraft.trim();
-    if (/^\d{1,10}$/.test(clean)) {
-      setCik(clean);
-    } else {
-      setCikDraft(cik);
-    }
-  }
+    return { buyUsd, sellUsd, deltaUsd: buyUsd - sellUsd };
+  }, [tapeFeed]);
 
   return (
     <aside className="trade-orderflow" aria-label={t("Orderflow")}>
       <div className="trade-pane-head">
-        <small className="subtle">
+        <small className="subtle mono">
           {venueDisplayName(venue)} · {symbol} · {interval}
         </small>
         <button
@@ -624,7 +397,7 @@ export function OrderflowPane({
       </div>
 
       <div
-        className="trade-tabs"
+        className="trade-tabs trd-of-tabs"
         role="tablist"
         aria-label={t("Orderflow views")}
       >
@@ -633,11 +406,12 @@ export function OrderflowPane({
             key={item.id}
             type="button"
             role="tab"
+            data-testid={`orderflow-tab-${item.id}`}
             aria-selected={effectiveTab === item.id}
             className={effectiveTab === item.id ? "is-selected" : ""}
             onClick={() => onChangeTab(item.id)}
           >
-            {t(item.label)}
+            {item.label}
           </button>
         ))}
       </div>
@@ -648,138 +422,10 @@ export function OrderflowPane({
         </p>
       )}
 
-      {effectiveTab === "footprint" && (
-        <div className="trade-pane-body">
-          <div className="trd-fp-toolbar">
-            <div
-              className="trd-fp-seg"
-              role="group"
-              aria-label={t("Tick aggregation")}
-            >
-              {([1, 2, 5, 10] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={tickMult === m ? "is-selected" : ""}
-                  onClick={() => setTickMult(m)}
-                >
-                  {m}x
-                </button>
-              ))}
-            </div>
-            <div
-              className="trd-fp-seg"
-              role="group"
-              aria-label={t("Footprint mode")}
-            >
-              {(
-                [
-                  { id: "bid_ask", label: "Bid×Ask" },
-                  { id: "delta", label: "Delta" },
-                  { id: "imbalance", label: "Imb" },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={fpDisplayMode === m.id ? "is-selected" : ""}
-                  onClick={() => setFpDisplayMode(m.id)}
-                >
-                  {t(m.label)}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={`trade-mini-btn ${showStackedZones ? "is-selected" : ""}`}
-              aria-pressed={showStackedZones}
-              onClick={() => setShowStackedZones((v) => !v)}
-            >
-              {t("Stacked")}
-            </button>
-            <button
-              type="button"
-              className={`trade-mini-btn trd-rec-btn ${isSymbolRecorded ? "is-recording" : ""}`}
-              data-testid="orderflow-record-toggle"
-              disabled={recorderBusy}
-              onClick={() => void toggleSymbolRecording()}
-            >
-              <Radio size={12} aria-hidden="true" />
-              <span>{t(isSymbolRecorded ? "Recording 24/7" : "Rec 24/7")}</span>
-            </button>
-          </div>
-
-          <FootprintCanvas
-            bars={footprint?.bars ?? []}
-            stepSize={footprint?.stepSize ?? 0}
-            tickMult={tickMult}
-            displayMode={fpDisplayMode}
-            showStackedZones={showStackedZones}
-            focusedTime={effectiveFocusedTime}
-            onPickPrice={(px) => onPickPrice?.(px, "buy")}
-          />
-          {activeBar && (
-            <>
-              <div className="trade-provenance-row">
-                <span className="trade-source-pill">{provenanceLabel}</span>
-                {(activeBar.unfinishedHigh || activeBar.unfinishedLow) && (
-                  <span className="trade-source-pill">
-                    {t("Unfinished Auction")}
-                  </span>
-                )}
-                {(activeBar.stackedImbalances?.length ?? 0) > 0 && (
-                  <span className="trade-source-pill">
-                    {activeBar.stackedImbalances!.length} {t("Stacked")}
-                  </span>
-                )}
-              </div>
-              <dl className="trade-metric-grid">
-                <div>
-                  <dt>{t("VPOC")}</dt>
-                  <dd>{formatMarketPrice(activeBar.vpoc)}</dd>
-                </div>
-                <div>
-                  <dt>{t("VAH")}</dt>
-                  <dd>{formatMarketPrice(activeBar.vah)}</dd>
-                </div>
-                <div>
-                  <dt>{t("VAL")}</dt>
-                  <dd>{formatMarketPrice(activeBar.val)}</dd>
-                </div>
-                <div>
-                  <dt>{t("Delta")}</dt>
-                  <dd>{formatCompactVolume(activeBar.delta)}</dd>
-                </div>
-                <div>
-                  <dt>{t("Max Δ")}</dt>
-                  <dd>
-                    {formatCompactVolume(
-                      activeBar.maxDelta ?? Math.max(0, activeBar.delta),
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{t("Min Δ")}</dt>
-                  <dd>
-                    {formatCompactVolume(
-                      activeBar.minDelta ?? Math.min(0, activeBar.delta),
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>{t("CVD")}</dt>
-                  <dd>{formatCompactVolume(activeBar.cvd)}</dd>
-                </div>
-              </dl>
-            </>
-          )}
-        </div>
-      )}
-
       {effectiveTab === "dom" &&
         (() => {
-          const asksTop = [...(book?.asks ?? [])].slice(0, 10).reverse();
-          const bidsTop = (book?.bids ?? []).slice(0, 10);
+          const asksTop = [...(book?.asks ?? [])].slice(0, 12).reverse();
+          const bidsTop = (book?.bids ?? []).slice(0, 12);
           const stepApprox =
             asksTop.length >= 2
               ? Math.abs(
@@ -837,12 +483,28 @@ export function OrderflowPane({
           }
           const badgeAt = (px: number) =>
             activeMarkers.find((m) => Math.abs(m.price - px) <= halfBand);
-          const maxSizeVal = Math.max(
-            ...[...asksTop, ...bidsTop].map((l) =>
-              domDepthMode === "cum" ? l.total : l.size,
-            ),
+          const levelVal = (lv: {
+            price: number;
+            size: number;
+            total: number;
+          }) => {
+            const raw = domDepthMode === "cum" ? lv.total : lv.size;
+            return domUnitMode === "usd" ? raw * lv.price : raw;
+          };
+          const maxVal = Math.max(
+            ...[...asksTop, ...bidsTop].map(levelVal),
             1e-9,
           );
+          const spreadBps =
+            book && book.midPrice > 0
+              ? (book.spread / book.midPrice) * 10000
+              : 0;
+          const fmtAmt = (val: number) =>
+            domUnitMode === "usd"
+              ? `$${formatCompactVolume(val)}`
+              : val >= 100
+                ? val.toFixed(1)
+                : val.toFixed(3);
           return (
             <div className="trade-pane-body">
               {!domSupported ? (
@@ -850,14 +512,8 @@ export function OrderflowPane({
                   {t("DOM unavailable for this venue")}
                 </div>
               ) : (
-                <div
-                  className="trd-dom-vertical"
-                  data-testid="dom-vertical-ladder"
-                >
+                <div className="trd-dom-pro" data-testid="dom-vertical-ladder">
                   <div className="trd-dom-toolbar">
-                    <span className="subtle mono">
-                      {t("Click Bid = Buy · Ask = Sell")}
-                    </span>
                     <div
                       className="trd-fp-seg"
                       role="group"
@@ -878,89 +534,179 @@ export function OrderflowPane({
                         {t("Cum")}
                       </button>
                     </div>
-                  </div>
-                  <div className="trd-dom-head mono subtle">
-                    <span>{t("Bid Size")}</span>
-                    <span>{t("Price")}</span>
-                    <span>{t("Ask Size")}</span>
-                  </div>
-                  {asksTop.map((lv) => {
-                    const val = domDepthMode === "cum" ? lv.total : lv.size;
-                    const widthPct = Math.min(100, (val / maxSizeVal) * 100);
-                    const marker = badgeAt(lv.price);
-                    return (
+                    <div className="trd-fp-seg" role="group">
                       <button
                         type="button"
-                        key={`va-${lv.price}`}
-                        className="trd-dom-vrow is-ask"
-                        title={t("Limit Sell")}
-                        onClick={() => onPickPrice?.(lv.price, "sell")}
+                        className={domUnitMode === "base" ? "is-selected" : ""}
+                        onClick={() => setDomUnitMode("base")}
                       >
-                        <span className="trd-dom-cell mono" />
-                        <span className="trd-dom-price mono">
-                          <span>{formatMarketPrice(lv.price)}</span>
-                          {marker && (
-                            <em
-                              className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
-                            >
-                              {marker.tag}
-                            </em>
-                          )}
-                        </span>
-                        <span className="trd-dom-cell is-ask-cell mono">
+                        {baseAsset}
+                      </button>
+                      <button
+                        type="button"
+                        className={domUnitMode === "usd" ? "is-selected" : ""}
+                        onClick={() => setDomUnitMode("usd")}
+                      >
+                        USD
+                      </button>
+                    </div>
+                  </div>
+                  <div className="trd-dom-pro-head mono subtle">
+                    <span>
+                      {domDepthMode === "cum" ? t("Total") : t("Size")}
+                    </span>
+                    <span>{t("Price")}</span>
+                  </div>
+                  <div className="trd-dom-pro-side">
+                    {asksTop.map((lv) => {
+                      const val = levelVal(lv);
+                      const widthPct = Math.min(100, (val / maxVal) * 100);
+                      const marker = badgeAt(lv.price);
+                      return (
+                        <button
+                          type="button"
+                          key={`va-${lv.price}`}
+                          className="trd-dom-pro-row is-ask mono"
+                          title={t("Limit Sell")}
+                          onClick={() => onPickPrice?.(lv.price, "sell")}
+                        >
                           <span
-                            className="trd-dom-vbar is-ask"
+                            className="trd-dom-pro-bar is-ask"
                             style={{ width: `${widthPct}%` }}
                           />
-                          <span>{val.toFixed(2)}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span className="trd-dom-pro-sz">{fmtAmt(val)}</span>
+                          <span className="trd-dom-pro-px">
+                            {marker && (
+                              <em
+                                className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
+                              >
+                                {marker.tag}
+                              </em>
+                            )}
+                            <span>{formatMarketPrice(lv.price)}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                   {book && (
-                    <div className="trd-dom-spread mono">
-                      <span>
-                        {t("Spread")}: {formatMarketPrice(book.spread)}
-                      </span>
-                      <span>
-                        {t("Mid")}: {formatMarketPrice(book.midPrice)}
+                    <div className="trd-dom-mid-band mono">
+                      <strong className="trd-dom-mid-px">
+                        {formatMarketPrice(book.midPrice)}
+                      </strong>
+                      <span className="subtle">
+                        {`${t("Spread")}: ${formatMarketPrice(book.spread)} (${spreadBps.toFixed(1)} bps)`}
                       </span>
                     </div>
                   )}
-                  {bidsTop.map((lv) => {
-                    const val = domDepthMode === "cum" ? lv.total : lv.size;
-                    const widthPct = Math.min(100, (val / maxSizeVal) * 100);
-                    const marker = badgeAt(lv.price);
-                    return (
-                      <button
-                        type="button"
-                        key={`vb-${lv.price}`}
-                        className="trd-dom-vrow is-bid"
-                        title={t("Limit Buy")}
-                        onClick={() => onPickPrice?.(lv.price, "buy")}
-                      >
-                        <span className="trd-dom-cell is-bid-cell mono">
+                  <div className="trd-dom-pro-side">
+                    {bidsTop.map((lv) => {
+                      const val = levelVal(lv);
+                      const widthPct = Math.min(100, (val / maxVal) * 100);
+                      const marker = badgeAt(lv.price);
+                      return (
+                        <button
+                          type="button"
+                          key={`vb-${lv.price}`}
+                          className="trd-dom-pro-row is-bid mono"
+                          title={t("Limit Buy")}
+                          onClick={() => onPickPrice?.(lv.price, "buy")}
+                        >
                           <span
-                            className="trd-dom-vbar is-bid"
+                            className="trd-dom-pro-bar is-bid"
                             style={{ width: `${widthPct}%` }}
                           />
-                          <span>{val.toFixed(2)}</span>
-                        </span>
-                        <span className="trd-dom-price mono">
-                          <span>{formatMarketPrice(lv.price)}</span>
-                          {marker && (
-                            <em
-                              className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
-                            >
-                              {marker.tag}
-                            </em>
-                          )}
-                        </span>
-                        <span className="trd-dom-cell mono" />
-                      </button>
-                    );
-                  })}
+                          <span className="trd-dom-pro-sz">{fmtAmt(val)}</span>
+                          <span className="trd-dom-pro-px">
+                            {marker && (
+                              <em
+                                className={`trd-dom-badge ${marker.isBuy ? "is-buy" : "is-sell"}`}
+                              >
+                                {marker.tag}
+                              </em>
+                            )}
+                            <span>{formatMarketPrice(lv.price)}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {effectiveTab === "tape" &&
+        (() => {
+          const nowSec = Math.floor(Date.now() / 1000);
+          return (
+            <div className="trade-pane-body trd-tape-pro">
+              <div className="trd-dom-toolbar">
+                <div className="trd-fp-seg" role="group">
+                  {(
+                    [
+                      { id: "all", label: t("All") },
+                      { id: "trades", label: t("Trades") },
+                      { id: "liqs", label: t("Liquidations") },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={tapeFilter === f.id ? "is-selected" : ""}
+                      onClick={() => setTapeFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {!tapeSupported && tapeFilter === "trades" ? (
+                <div className="trade-pane-empty">
+                  {t("Tape unavailable for this venue")}
+                </div>
+              ) : (
+                <>
+                  <div className="trd-tape-head mono subtle">
+                    <span>{t("Price")}</span>
+                    <span>{t("Size")}</span>
+                    <span>{t("Time")}</span>
+                  </div>
+                  <div className="trade-tape-list trd-tape-scroll">
+                    {tapeFeed.map((row) => (
+                      <div
+                        key={row.key}
+                        className={`trade-tape-row trd-tape-pro-row mono ${row.side === "buy" ? "is-buy" : "is-sell"} ${row.kind === "liq" ? "is-liq" : ""}`}
+                      >
+                        <span className="trd-tape-px">
+                          {row.kind === "liq" && (
+                            <em className="trd-liq-tag">LIQ</em>
+                          )}
+                          <span>{formatMarketPrice(row.price)}</span>
+                        </span>
+                        <span>
+                          {row.usd >= 1
+                            ? `$${formatCompactVolume(row.usd)}`
+                            : row.size.toFixed(3)}
+                        </span>
+                        <span className="subtle">
+                          {formatAgeSec(row.timeSec, nowSec)}
+                        </span>
+                      </div>
+                    ))}
+                    {tapeFeed.length === 0 && !paneLoading && (
+                      <div className="trade-pane-empty">{t("Unavailable")}</div>
+                    )}
+                  </div>
+                  <div
+                    className="trd-tape-footer mono"
+                    data-testid="tape-volume-footer"
+                  >
+                    <span className="wt-pos">{`▲ $${formatCompactVolume(tapeVolumeSummary.buyUsd)}`}</span>
+                    <span className="wt-neg">{`▼ $${formatCompactVolume(tapeVolumeSummary.sellUsd)}`}</span>
+                  </div>
+                </>
               )}
             </div>
           );
@@ -969,28 +715,28 @@ export function OrderflowPane({
       {effectiveTab === "heatmap" &&
         (() => {
           const latestSlice = heatmap?.slices?.[heatmap.slices.length - 1];
-          const sortedLevels = [...(latestSlice?.levels ?? [])].sort(
-            (a, b) => b.price - a.price,
-          );
-          const maxNotional = Math.max(heatmap?.maxNotionalUsd ?? 0, 1);
+          const levels = [...(latestSlice?.levels ?? [])]
+            .sort((a, b) => b.price - a.price)
+            .slice(0, 24);
+          const maxNotional = Math.max(...levels.map((l) => l.notionalUsd), 1);
           return (
             <div className="trade-pane-body" data-testid="heatmap-tab-view">
               {!domSupported ? (
                 <div className="trade-pane-empty">
                   {t("Heatmap unavailable for this venue")}
                 </div>
-              ) : sortedLevels.length === 0 ? (
+              ) : levels.length === 0 ? (
                 <div className="trade-pane-empty">
-                  {paneLoading ? t("Loading") : t("No heatmap levels")}
+                  {paneLoading ? t("Loading") : t("Unavailable")}
                 </div>
               ) : (
-                <div className="trd-heatmap-list">
+                <div className="trd-hm-table">
                   <div className="trd-dom-head mono subtle">
                     <span>{t("Side")}</span>
                     <span>{t("Price")}</span>
                     <span>{t("Liquidity")}</span>
                   </div>
-                  {sortedLevels.map((lv, idx) => {
+                  {levels.map((lv) => {
                     const pct = Math.min(
                       100,
                       (lv.notionalUsd / maxNotional) * 100,
@@ -998,9 +744,9 @@ export function OrderflowPane({
                     const isBid = lv.side === "bid";
                     return (
                       <button
+                        key={`hm-${lv.side}-${lv.price}`}
                         type="button"
-                        key={`hm-${idx}-${lv.price}`}
-                        className={`trd-hm-row ${isBid ? "is-bid" : "is-ask"}`}
+                        className={`trd-hm-row mono ${isBid ? "is-bid" : "is-ask"}`}
                         onClick={() =>
                           onPickPrice?.(lv.price, isBid ? "buy" : "sell")
                         }
@@ -1008,12 +754,10 @@ export function OrderflowPane({
                         <span className={isBid ? "wt-pos" : "wt-neg"}>
                           {isBid ? "BID" : "ASK"}
                         </span>
-                        <span className="mono">
-                          {formatMarketPrice(lv.price)}
-                        </span>
-                        <span className="trd-dom-cell mono">
+                        <span>{formatMarketPrice(lv.price)}</span>
+                        <span className="trd-hm-bar-cell">
                           <span
-                            className={`trd-dom-vbar ${isBid ? "is-bid" : "is-ask"}`}
+                            className={`trd-hm-bar ${isBid ? "is-bid" : "is-ask"}`}
                             style={{ width: `${pct}%` }}
                           />
                           <span>${formatCompactVolume(lv.notionalUsd)}</span>
@@ -1027,40 +771,65 @@ export function OrderflowPane({
           );
         })()}
 
-      {effectiveTab === "tape" && (
-        <div className="trade-pane-body">
-          {!tapeSupported ? (
-            <div className="trade-pane-empty">
-              {t("Tape unavailable for this venue")}
-            </div>
-          ) : (
-            <div className="trade-tape-list">
-              {trades
-                .slice(-24)
-                .reverse()
-                .map((tr, i) => (
-                  <div
-                    key={`${tr.id}-${i}`}
-                    className={`trade-tape-row ${tr.side === "buy" ? "is-buy" : "is-sell"}`}
-                  >
-                    <span>{tr.side === "buy" ? t("Buy") : t("Sell")}</span>
-                    <span>{formatMarketPrice(tr.price)}</span>
-                    <span>{tr.size.toFixed(3)}</span>
-                  </div>
-                ))}
-            </div>
-          )}
-        </div>
-      )}
-
       {effectiveTab === "composite" && (
-        <CompositeTabView
-          t={t}
-          composite={composite}
-          loading={paneLoading}
-          error={paneError}
-          offline={core.mode !== "ready"}
-        />
+        <div className="trd-flow-stack">
+          <div className="trd-flow-liqmap" data-testid="orderflow-liqmap">
+            <div className="trd-intel-kpis mono">
+              <span>{t("Liq Map")}</span>
+              <span>
+                {t("Mark")}: {formatMarketPrice(liqMap?.markPrice ?? 0)}
+              </span>
+              <span>
+                {t("OI")}: ${formatCompactVolume(liqMap?.openInterestUsd ?? 0)}
+              </span>
+            </div>
+            <div className="trd-liqmap-bars">
+              {(liqMap?.buckets ?? []).slice(0, 14).map((b) => {
+                const maxUsd = Math.max(
+                  ...(liqMap?.buckets ?? []).map(
+                    (x) => x.longLiqUsd + x.shortLiqUsd,
+                  ),
+                  1,
+                );
+                const wLong = Math.min(100, (b.longLiqUsd / maxUsd) * 100);
+                const wShort = Math.min(100, (b.shortLiqUsd / maxUsd) * 100);
+                return (
+                  <div key={b.price} className="trd-liqmap-row mono">
+                    <span className="trd-liqmap-px">
+                      {formatMarketPrice(b.price)}
+                    </span>
+                    <div className="trd-liqmap-track">
+                      {b.longLiqUsd > 0 && (
+                        <span
+                          className="trd-liqmap-bar is-long"
+                          style={{ width: `${wLong}%` }}
+                          title={`Long liq $${formatCompactVolume(b.longLiqUsd)}`}
+                        />
+                      )}
+                      {b.shortLiqUsd > 0 && (
+                        <span
+                          className="trd-liqmap-bar is-short"
+                          style={{ width: `${wShort}%` }}
+                          title={`Short liq $${formatCompactVolume(b.shortLiqUsd)}`}
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {(liqMap?.buckets ?? []).length === 0 && !paneLoading && (
+                <div className="trade-pane-empty">{t("Unavailable")}</div>
+              )}
+            </div>
+          </div>
+          <CompositeTabView
+            t={t}
+            composite={composite}
+            loading={paneLoading}
+            error={paneError}
+            offline={core.mode !== "ready"}
+          />
+        </div>
       )}
 
       {effectiveTab === "options" && (
@@ -1073,23 +842,6 @@ export function OrderflowPane({
           optionsExpiry={optionsExpiry}
           onSelectExpiry={setOptionsExpiry}
           onPickPrice={onPickPrice}
-        />
-      )}
-
-      {effectiveTab === "intel" && (
-        <MarketIntelPanel
-          venue={candleVenue}
-          symbol={symbol}
-          reloadNonce={reloadNonce}
-          cohorts={cohorts}
-          macro={macro}
-          seriesId={seriesId}
-          onSelectSeries={setSeriesId}
-          cikDraft={cikDraft}
-          onCikDraftChange={setCikDraft}
-          onCommitCIK={commitCIK}
-          secFilings={secFilings}
-          onSelectSymbol={onSelectSymbol}
         />
       )}
     </aside>
