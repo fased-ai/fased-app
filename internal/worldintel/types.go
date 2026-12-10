@@ -15,6 +15,7 @@ import (
 const (
 	CategoryMacro       = "macro"
 	CategoryCrypto      = "crypto"
+	CategoryEquities    = "equities"
 	CategoryGeopolitics = "geopolitics"
 	CategoryConflict    = "conflict"
 	CategoryEnergy      = "energy"
@@ -22,6 +23,36 @@ const (
 	CategoryPolicy      = "policy"
 	CategoryPrediction  = "prediction"
 	CategorySidecar     = "sidecar"
+
+	LaneFast  = "fast"
+	LaneBroad = "broad"
+
+	TierWire        = 1
+	TierEstablished = 2
+	TierSpecialty   = 3
+	TierCommunity   = 4
+
+	RiskLow     = "low"
+	RiskMedium  = "medium"
+	RiskUnknown = "unknown"
+	RiskHigh    = "high"
+
+	PhaseBreaking   = "breaking"
+	PhaseDeveloping = "developing"
+	PhaseSustained  = "sustained"
+	PhaseFading     = "fading"
+
+	CatalystExploit     = "exploit"
+	CatalystSEC8K       = "sec_8k"
+	CatalystHalt        = "halt"
+	CatalystListing     = "listing"
+	CatalystCentralBank = "central_bank"
+	CatalystMacroPrint  = "macro_print"
+	CatalystGeopolitics = "geopolitics"
+	CatalystEarnings    = "earnings"
+	CatalystPolicy      = "policy"
+	CatalystRumor       = "rumor"
+	CatalystGeneral     = "general"
 
 	RegionNA     = "na"
 	RegionEU     = "eu"
@@ -31,23 +62,35 @@ const (
 	RegionAfrica = "africa"
 	RegionGlobal = "global"
 
-	KindRSS            = "rss"
-	KindGDELT          = "gdelt"
-	KindUSGS           = "usgs"
-	KindPolymarket     = "polymarket"
-	KindKalshi         = "kalshi"
-	KindWorldBank      = "worldbank"
-	KindConflict       = "conflict"
-	KindSECForm4       = "sec_form4"
-	KindSidecar        = "worldmonitor_sidecar"
-	KindFasedCloudNews = "fased_cloud_news"
+	KindRSS              = "rss"
+	KindGDELT            = "gdelt"
+	KindUSGS             = "usgs"
+	KindPolymarket       = "polymarket"
+	KindKalshi           = "kalshi"
+	KindWorldBank        = "worldbank"
+	KindConflict         = "conflict"
+	KindSECForm4         = "sec_form4"
+	KindSEC8K            = "sec_8k"
+	KindNASDAQHalts      = "nasdaq_halts"
+	KindSidecar          = "worldmonitor_sidecar"
+	KindFasedCloudNews   = "fased_cloud_news"
+	KindTreeOfAlphaWS    = "treeofalpha_ws"
+	KindAlpacaNewsWS     = "alpaca_news_ws"
+	KindBlueskyJetstream = "bluesky_jetstream"
+	KindPolymarketWS     = "polymarket_ws"
+	KindKalshiWS         = "kalshi_ws"
+	KindXList            = "x_list"
+	KindFinnhub          = "finnhub"
+	KindCryptoPanic      = "cryptopanic"
 
 	VenuePolymarket = "polymarket"
 	VenueKalshi     = "kalshi"
 
 	maxEventsRetained      = 2000
+	maxRawItemsRetained    = 8000
+	maxStoriesRetained     = 2000
 	maxPredictionsRetained = 500
-	maxSources             = 64
+	maxSources             = 256
 	maxResponseBytes       = 2 << 20 // 2 MiB.
 )
 
@@ -57,6 +100,7 @@ var (
 	validCategories = map[string]bool{
 		CategoryMacro:       true,
 		CategoryCrypto:      true,
+		CategoryEquities:    true,
 		CategoryGeopolitics: true,
 		CategoryConflict:    true,
 		CategoryEnergy:      true,
@@ -77,16 +121,34 @@ var (
 	}
 
 	validKinds = map[string]bool{
-		KindRSS:            true,
-		KindGDELT:          true,
-		KindUSGS:           true,
-		KindPolymarket:     true,
-		KindKalshi:         true,
-		KindWorldBank:      true,
-		KindConflict:       true,
-		KindSECForm4:       true,
-		KindSidecar:        true,
-		KindFasedCloudNews: true,
+		KindRSS:              true,
+		KindGDELT:            true,
+		KindUSGS:             true,
+		KindPolymarket:       true,
+		KindKalshi:           true,
+		KindWorldBank:        true,
+		KindConflict:         true,
+		KindSECForm4:         true,
+		KindSEC8K:            true,
+		KindNASDAQHalts:      true,
+		KindSidecar:          true,
+		KindFasedCloudNews:   true,
+		KindTreeOfAlphaWS:    true,
+		KindAlpacaNewsWS:     true,
+		KindBlueskyJetstream: true,
+		KindPolymarketWS:     true,
+		KindKalshiWS:         true,
+		KindXList:            true,
+		KindFinnhub:          true,
+		KindCryptoPanic:      true,
+	}
+
+	wsSourceKinds = map[string]bool{
+		KindTreeOfAlphaWS:    true,
+		KindAlpacaNewsWS:     true,
+		KindBlueskyJetstream: true,
+		KindPolymarketWS:     true,
+		KindKalshiWS:         true,
 	}
 )
 
@@ -98,6 +160,14 @@ type SourceConfig struct {
 	Endpoint        string `json:"endpoint"`
 	Category        string `json:"category"`
 	Region          string `json:"region"`
+	Lane            string `json:"lane,omitempty"`
+	PackID          string `json:"packId,omitempty"`
+	Tier            int    `json:"tier,omitempty"`
+	SourceType      string `json:"sourceType,omitempty"`
+	PropagandaRisk  string `json:"propagandaRisk,omitempty"`
+	PollIntervalSec int    `json:"pollIntervalSec,omitempty"`
+	ETag            string `json:"etag,omitempty"`
+	LastModified    string `json:"lastModified,omitempty"`
 	Enabled         bool   `json:"enabled"`
 	AllowLocalhost  bool   `json:"allowLocalhost"`
 	BuiltIn         bool   `json:"builtIn"`
@@ -109,39 +179,171 @@ type SourceConfig struct {
 
 // SourceInput creates or updates a SourceConfig cleanly.
 type SourceInput struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Kind           string `json:"kind"`
-	Endpoint       string `json:"endpoint"`
-	Category       string `json:"category"`
-	Region         string `json:"region"`
-	Enabled        *bool  `json:"enabled,omitempty"`
-	AllowLocalhost bool   `json:"allowLocalhost"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind"`
+	Endpoint        string `json:"endpoint"`
+	Category        string `json:"category"`
+	Region          string `json:"region"`
+	Lane            string `json:"lane,omitempty"`
+	PackID          string `json:"packId,omitempty"`
+	Tier            int    `json:"tier,omitempty"`
+	SourceType      string `json:"sourceType,omitempty"`
+	PropagandaRisk  string `json:"propagandaRisk,omitempty"`
+	PollIntervalSec int    `json:"pollIntervalSec,omitempty"`
+	Enabled         *bool  `json:"enabled,omitempty"`
+	AllowLocalhost  bool   `json:"allowLocalhost"`
+}
+
+// SourcePack groups built-in sources into 1-click curated feed packs.
+type SourcePack struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Category    string   `json:"category"`
+	Description string   `json:"description"`
+	SourceIDs   []string `json:"sourceIds"`
 }
 
 // IntelEvent represents a normalized, geo-tagged, Jev/fallback-scored global event.
 // External event text is strictly flagged untrusted=true.
 type IntelEvent struct {
-	ID            string   `json:"id"`
-	SourceID      string   `json:"sourceId"`
-	SourceName    string   `json:"sourceName"`
-	Category      string   `json:"category"`
-	Title         string   `json:"title"`
-	Summary       string   `json:"summary,omitempty"`
-	URL           string   `json:"url"`
-	Region        string   `json:"region"`
-	CountryCode   string   `json:"countryCode,omitempty"`
-	Lat           float64  `json:"lat"`
-	Lon           float64  `json:"lon"`
-	Tickers       []string `json:"tickers,omitempty"`
-	PublishedAt   int64    `json:"publishedAt"`
-	IngestedAt    int64    `json:"ingestedAt"`
-	Urgency       float64  `json:"urgency"`
-	Sentiment     string   `json:"sentiment"`
-	Confidence    float64  `json:"confidence"`
-	ScoreProvider string   `json:"scoreProvider"`
-	Verified      bool     `json:"verified"`
-	Untrusted     bool     `json:"untrusted"`
+	ID               string   `json:"id"`
+	SourceID         string   `json:"sourceId"`
+	SourceName       string   `json:"sourceName"`
+	Category         string   `json:"category"`
+	Title            string   `json:"title"`
+	Summary          string   `json:"summary,omitempty"`
+	URL              string   `json:"url"`
+	Region           string   `json:"region"`
+	CountryCode      string   `json:"countryCode,omitempty"`
+	Lat              float64  `json:"lat"`
+	Lon              float64  `json:"lon"`
+	Tickers          []string `json:"tickers,omitempty"`
+	PublishedAt      int64    `json:"publishedAt"`
+	IngestedAt       int64    `json:"ingestedAt"`
+	ReceivedAtMs     int64    `json:"receivedAtMs,omitempty"`
+	BodySHA256       string   `json:"bodySha256,omitempty"`
+	Lane             string   `json:"lane,omitempty"`
+	StoryID          string   `json:"storyId,omitempty"`
+	Catalyst         string   `json:"catalyst,omitempty"`
+	Importance       int      `json:"importance,omitempty"`
+	Credibility      int      `json:"credibility,omitempty"`
+	Phase            string   `json:"phase,omitempty"`
+	UniquePublishers int      `json:"uniquePublishers,omitempty"`
+	Velocity         float64  `json:"velocity,omitempty"`
+	LinkVerified     bool     `json:"linkVerified,omitempty"`
+	IsOpinion        bool     `json:"isOpinion,omitempty"`
+	IsHistorical     bool     `json:"isHistorical,omitempty"`
+	Urgency          float64  `json:"urgency"`
+	Sentiment        string   `json:"sentiment"`
+	Confidence       float64  `json:"confidence"`
+	ScoreProvider    string   `json:"scoreProvider"`
+	Verified         bool     `json:"verified"`
+	Untrusted        bool     `json:"untrusted"`
+}
+
+// RawNewsItem stores the layer-1 immutable raw receipt with local UTC received_at_ms
+// for zero-lookahead QuantLab replay.
+type RawNewsItem struct {
+	ID           string `json:"id"`
+	SourceID     string `json:"sourceId"`
+	BodySHA256   string `json:"bodySha256"`
+	PublishedAt  int64  `json:"publishedAt"`
+	ReceivedAtMs int64  `json:"receivedAtMs"`
+	URL          string `json:"url"`
+	LinkVerified bool   `json:"linkVerified"`
+	Lane         string `json:"lane"`
+	Title        string `json:"title"`
+	Summary      string `json:"summary,omitempty"`
+}
+
+// CanonicalStory represents a layer-2 deduplicated, corroborated story cluster.
+type CanonicalStory struct {
+	StoryID          string   `json:"storyId"`
+	Title            string   `json:"title"`
+	Summary          string   `json:"summary,omitempty"`
+	PrimaryURL       string   `json:"primaryUrl,omitempty"`
+	Category         string   `json:"category"`
+	Catalyst         string   `json:"catalyst"`
+	Region           string   `json:"region"`
+	CountryCode      string   `json:"countryCode,omitempty"`
+	Lat              float64  `json:"lat"`
+	Lon              float64  `json:"lon"`
+	Tickers          []string `json:"tickers,omitempty"`
+	Importance       int      `json:"importance"`
+	Credibility      int      `json:"credibility"`
+	Phase            string   `json:"phase"`
+	Velocity         float64  `json:"velocity"`
+	VelocityTrend    string   `json:"velocityTrend"`
+	UniquePublishers int      `json:"uniquePublishers"`
+	MentionCount     int      `json:"mentionCount"`
+	Publishers       []string `json:"publishers"`
+	EventIDs         []string `json:"eventIds"`
+	FirstSeenMs      int64    `json:"firstSeenMs"`
+	LastSeenMs       int64    `json:"lastSeenMs"`
+	PublishedAt      int64    `json:"publishedAt"`
+	ReceivedAtMs     int64    `json:"receivedAtMs"`
+	Lane             string   `json:"lane"`
+	Sentiment        string   `json:"sentiment"`
+	IsOpinion        bool     `json:"isOpinion,omitempty"`
+	IsHistorical     bool     `json:"isHistorical,omitempty"`
+	Untrusted        bool     `json:"untrusted"`
+}
+
+// AssetImpact encodes per-asset directional impact for a story (layer-3 analysis).
+type AssetImpact struct {
+	Symbol       string  `json:"symbol"`
+	Direction    float64 `json:"direction"`
+	Conviction   float64 `json:"conviction"`
+	PricedInProb float64 `json:"pricedInProb,omitempty"`
+}
+
+// NewsAnalysis stores layer-3 structured Stage-2 AI or deterministic thesis verdicts.
+type NewsAnalysis struct {
+	StoryID      string        `json:"storyId"`
+	Materiality  int           `json:"materiality"`
+	Surprise     int           `json:"surprise"`
+	Horizon      string        `json:"horizon"`
+	Thesis       string        `json:"thesis"`
+	Invalidation string        `json:"invalidation,omitempty"`
+	Action       string        `json:"action"`
+	AssetImpacts []AssetImpact `json:"assetImpacts,omitempty"`
+	Provider     string        `json:"provider"`
+	Model        string        `json:"model,omitempty"`
+	TokensIn     int           `json:"tokensIn,omitempty"`
+	TokensOut    int           `json:"tokensOut,omitempty"`
+	CostMicroUSD int64         `json:"costMicroUsd,omitempty"`
+	AnalyzedAtMs int64         `json:"analyzedAtMs"`
+}
+
+// SourceScorecard reports per-source speed, corroboration, and noise telemetry.
+type SourceScorecard struct {
+	SourceID          string  `json:"sourceId"`
+	SourceName        string  `json:"sourceName"`
+	Lane              string  `json:"lane"`
+	Tier              int     `json:"tier"`
+	ItemsIngested     int     `json:"itemsIngested"`
+	FirstToBreakCount int     `json:"firstToBreakCount"`
+	MedianLagSec      float64 `json:"medianLagSec"`
+	CorroborationRate float64 `json:"corroborationRate"`
+	FalseAlarmRate    float64 `json:"falseAlarmRate"`
+	AvgPost15mMoveBps float64 `json:"avgPost15mMoveBps"`
+	UpdatedAt         int64   `json:"updatedAt"`
+}
+
+// StoryFilter narrows CanonicalStory queries from the hot ring or SQLite store.
+type StoryFilter struct {
+	Category       string
+	Catalyst       string
+	Region         string
+	Ticker         string
+	Lane           string
+	Query          string
+	MinImportance  int
+	MinCredibility int
+	SinceMs        int64
+	ExcludeNoise   bool
+	Limit          int
 }
 
 // PredictionMarket represents a normalized public prediction contract from Polymarket or Kalshi.
@@ -241,16 +443,21 @@ type SyncResult struct {
 
 // StreamFilter filters SSE updates on the WorldIntel bus.
 type StreamFilter struct {
-	Category string
-	Region   string
-	Ticker   string
+	Category       string
+	Region         string
+	Ticker         string
+	Lane           string
+	Catalyst       string
+	MinCredibility int
 }
 
-// StreamEvent wraps live event or prediction updates published on the Bus.
+// StreamEvent wraps live event, story, or prediction updates published on the Bus.
 type StreamEvent struct {
 	Type       string            `json:"type"`
+	Lane       string            `json:"lane,omitempty"`
 	Timestamp  int64             `json:"timestamp"`
 	Event      *IntelEvent       `json:"event,omitempty"`
+	Story      *CanonicalStory   `json:"story,omitempty"`
 	Prediction *PredictionMarket `json:"prediction,omitempty"`
 }
 
@@ -318,13 +525,18 @@ func ValidateSourceEndpoint(rawURL, kind string, allowLocalhost bool) (string, e
 	}
 
 	isSidecar := kind == KindSidecar
+	isWSKind := wsSourceKinds[kind]
 	if scheme == "http" {
 		if !isSidecar || !allowLocalhost || !isLoopbackHostname(host) {
 			return "", errors.New("plaintext http:// source allowed only for worldmonitor_sidecar with allowLocalhost=true and loopback host")
 		}
 		return u.String(), nil
 	}
-	if scheme != "https" {
+	if scheme == "wss" {
+		if !isWSKind {
+			return "", fmt.Errorf("wss:// source scheme is only allowed for streaming source kinds, got %q", kind)
+		}
+	} else if scheme != "https" {
 		return "", fmt.Errorf("unsupported source scheme %q", u.Scheme)
 	}
 	if ip := net.ParseIP(host); ip != nil {
@@ -412,14 +624,38 @@ func ValidateSourceInput(in SourceInput) (SourceInput, error) {
 	if in.Enabled != nil {
 		enabledVal = *in.Enabled
 	}
+	lane := strings.ToLower(strings.TrimSpace(in.Lane))
+	if lane != LaneFast && lane != LaneBroad {
+		if wsSourceKinds[kind] || kind == KindSEC8K || kind == KindNASDAQHalts {
+			lane = LaneFast
+		} else {
+			lane = LaneBroad
+		}
+	}
+	tier := in.Tier
+	if tier < TierWire || tier > TierCommunity {
+		tier = TierEstablished
+	}
+	risk := strings.ToLower(strings.TrimSpace(in.PropagandaRisk))
+	switch risk {
+	case RiskLow, RiskMedium, RiskUnknown, RiskHigh:
+	default:
+		risk = RiskUnknown
+	}
 	return SourceInput{
-		ID:             id,
-		Name:           name,
-		Kind:           kind,
-		Endpoint:       endpoint,
-		Category:       cat,
-		Region:         reg,
-		Enabled:        &enabledVal,
-		AllowLocalhost: allowLocalhost,
+		ID:              id,
+		Name:            name,
+		Kind:            kind,
+		Endpoint:        endpoint,
+		Category:        cat,
+		Region:          reg,
+		Lane:            lane,
+		PackID:          strings.TrimSpace(in.PackID),
+		Tier:            tier,
+		SourceType:      strings.ToLower(strings.TrimSpace(in.SourceType)),
+		PropagandaRisk:  risk,
+		PollIntervalSec: in.PollIntervalSec,
+		Enabled:         &enabledVal,
+		AllowLocalhost:  allowLocalhost,
 	}, nil
 }

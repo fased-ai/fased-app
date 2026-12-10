@@ -1,8 +1,14 @@
 package worldintel
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
 
-const subscriberBufferSize = 64
+const (
+	subscriberBufferSize = 64
+	fastLaneBufferSize   = 128
+)
 
 type subscriber struct {
 	id     uint64
@@ -10,10 +16,10 @@ type subscriber struct {
 	ch     chan StreamEvent
 }
 
-// Bus provides an in-process pub/sub channel with bounded per-subscriber buffers
+// Bus provides a two-lane in-process pub/sub channel with bounded per-subscriber buffers
 // and non-blocking drop-oldest backpressure.
 type Bus struct {
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	nextID uint64
 	subs   map[uint64]*subscriber
 	closed bool
@@ -29,6 +35,8 @@ func (b *Bus) Subscribe(filter StreamFilter) (<-chan StreamEvent, func()) {
 	filter.Category = NormalizeCategory(filter.Category)
 	filter.Region = NormalizeRegion(filter.Region)
 	filter.Ticker = NormalizeTicker(filter.Ticker)
+	filter.Lane = strings.ToLower(strings.TrimSpace(filter.Lane))
+	filter.Catalyst = strings.ToLower(strings.TrimSpace(filter.Catalyst))
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -39,10 +47,14 @@ func (b *Bus) Subscribe(filter StreamFilter) (<-chan StreamEvent, func()) {
 	}
 	b.nextID++
 	id := b.nextID
+	bufSize := subscriberBufferSize
+	if filter.Lane == LaneFast {
+		bufSize = fastLaneBufferSize
+	}
 	sub := &subscriber{
 		id:     id,
 		filter: filter,
-		ch:     make(chan StreamEvent, subscriberBufferSize),
+		ch:     make(chan StreamEvent, bufSize),
 	}
 	b.subs[id] = sub
 	cancel := func() {
@@ -57,7 +69,37 @@ func (b *Bus) Subscribe(filter StreamFilter) (<-chan StreamEvent, func()) {
 }
 
 func matchesStreamFilter(f StreamFilter, evt StreamEvent) bool {
-	if f.Category == "" && f.Region == "" && f.Ticker == "" {
+	if f.Category == "" && f.Region == "" && f.Ticker == "" && f.Lane == "" && f.Catalyst == "" && f.MinCredibility <= 0 {
+		return true
+	}
+	if f.Lane != "" {
+		evLane := evt.Lane
+		if evLane == "" && evt.Event != nil {
+			evLane = evt.Event.Lane
+		}
+		if evLane == "" && evt.Story != nil {
+			evLane = evt.Story.Lane
+		}
+		if evLane != "" && evLane != f.Lane {
+			return false
+		}
+	}
+	if evt.Story != nil {
+		if f.Category != "" && evt.Story.Category != f.Category {
+			return false
+		}
+		if f.Region != "" && evt.Story.Region != f.Region {
+			return false
+		}
+		if f.Ticker != "" && !containsString(evt.Story.Tickers, f.Ticker) {
+			return false
+		}
+		if f.Catalyst != "" && evt.Story.Catalyst != f.Catalyst {
+			return false
+		}
+		if f.MinCredibility > 0 && evt.Story.Credibility < f.MinCredibility {
+			return false
+		}
 		return true
 	}
 	if evt.Event != nil {
@@ -68,6 +110,12 @@ func matchesStreamFilter(f StreamFilter, evt StreamEvent) bool {
 			return false
 		}
 		if f.Ticker != "" && !containsString(evt.Event.Tickers, f.Ticker) {
+			return false
+		}
+		if f.Catalyst != "" && evt.Event.Catalyst != f.Catalyst {
+			return false
+		}
+		if f.MinCredibility > 0 && evt.Event.Credibility < f.MinCredibility {
 			return false
 		}
 		return true
@@ -98,8 +146,8 @@ func containsString(items []string, needle string) bool {
 
 // Publish dispatches an event to matching subscribers without blocking.
 func (b *Bus) Publish(evt StreamEvent) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.mu.RLock()
+	defer b.mu.RUnlock()
 	if b.closed {
 		return
 	}

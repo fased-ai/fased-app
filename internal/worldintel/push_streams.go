@@ -1,0 +1,542 @@
+package worldintel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	defaultOddsVelocityWindow   = 15 * time.Minute
+	defaultOddsVelocityMinDelta = 0.10 // >= 10 percentage points in 15m
+	defaultBurstWindowRadius    = 2 * time.Minute
+	defaultBurstInterval        = 3 * time.Second
+	defaultBaselineInterval     = 5 * time.Minute
+	pushWSReadLimitBytes        = 512 * 1024
+)
+
+// ParseTreeOfAlphaFrame decodes a breaking news JSON frame from wss://news.treeofalpha.com/ws.
+func ParseTreeOfAlphaFrame(raw []byte, src SourceConfig, nowMs int64) ([]IntelEvent, error) {
+	var msg struct {
+		ID      string   `json:"_id"`
+		Title   string   `json:"title"`
+		Body    string   `json:"body"`
+		URL     string   `json:"url"`
+		Link    string   `json:"link"`
+		Source  string   `json:"source"`
+		Coin    string   `json:"coin"`
+		Symbols []string `json:"symbols"`
+		Time    int64    `json:"time"`
+		Info    struct {
+			TwitterID string `json:"twitterId"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return nil, err
+	}
+	title := StripUntrustedMarkup(msg.Title, 280)
+	body := StripUntrustedMarkup(msg.Body, 400)
+	if title == "" {
+		title = StripUntrustedMarkup(body, 280)
+	}
+	if title == "" {
+		return nil, nil // Ignore heartbeat/ack frames.
+	}
+	nowSec := nowMs / 1000
+	pubSec := nowSec
+	if msg.Time > 0 {
+		if msg.Time > 1e12 {
+			pubSec = msg.Time / 1000
+		} else {
+			pubSec = msg.Time
+		}
+		if pubSec > nowSec {
+			pubSec = nowSec
+		}
+	}
+	link := msg.URL
+	if link == "" {
+		link = msg.Link
+	}
+	safeURL := ValidateEventURL(link)
+	tickers := ExtractTickers(title + " " + body)
+	if tk := NormalizeTicker(msg.Coin); tk != "" {
+		tickers = append(tickers, tk)
+	}
+	for _, s := range msg.Symbols {
+		base := strings.Split(strings.TrimSpace(s), "_")[0]
+		base = strings.TrimSuffix(strings.ToUpper(base), "USDT")
+		if tk := NormalizeTicker(base); tk != "" {
+			tickers = append(tickers, tk)
+		}
+	}
+	tickers = uniqueSortedStrings(tickers)
+
+	srcName := StripUntrustedMarkup(msg.Source, 60)
+	if srcName == "" {
+		srcName = src.Name
+	}
+	idSeed := msg.ID
+	if idSeed == "" {
+		idSeed = msg.Info.TwitterID
+	}
+	if idSeed == "" {
+		idSeed = safeURL
+	}
+	reg, cc, lat, lon := InferLocation(title+" "+body, RegionGlobal)
+	cat := src.Category
+	if cat == "" {
+		cat = CategoryCrypto
+	}
+	return []IntelEvent{{
+		ID:           makeEventID(src.ID, idSeed, title),
+		SourceID:     src.ID,
+		SourceName:   srcName,
+		Category:     cat,
+		Title:        title,
+		Summary:      body,
+		URL:          safeURL,
+		LinkVerified: safeURL != "",
+		Region:       reg,
+		CountryCode:  cc,
+		Lat:          lat,
+		Lon:          lon,
+		Tickers:      tickers,
+		PublishedAt:  pubSec,
+		IngestedAt:   nowSec,
+		ReceivedAtMs: nowMs,
+		Lane:         LaneFast,
+		Catalyst:     DetectCatalyst(title, body, KindTreeOfAlphaWS),
+		Untrusted:    true,
+	}}, nil
+}
+
+// ParseAlpacaNewsFrame decodes a JSON array frame from wss://stream.data.alpaca.markets/v1beta1/news.
+func ParseAlpacaNewsFrame(raw []byte, src SourceConfig, nowMs int64) ([]IntelEvent, error) {
+	var frames []struct {
+		T         string   `json:"T"`
+		ID        int64    `json:"id"`
+		Headline  string   `json:"headline"`
+		Summary   string   `json:"summary"`
+		Source    string   `json:"source"`
+		URL       string   `json:"url"`
+		Symbols   []string `json:"symbols"`
+		CreatedAt string   `json:"created_at"`
+	}
+	if err := json.Unmarshal(raw, &frames); err != nil {
+		return nil, err
+	}
+	nowSec := nowMs / 1000
+	out := make([]IntelEvent, 0, len(frames))
+	for _, f := range frames {
+		if f.T != "n" {
+			continue // Skip auth/subscription status frames ("success", "subscription").
+		}
+		title := StripUntrustedMarkup(f.Headline, 280)
+		if title == "" {
+			continue
+		}
+		summary := StripUntrustedMarkup(f.Summary, 400)
+		safeURL := ValidateEventURL(f.URL)
+		tickers := ExtractTickers(title + " " + summary)
+		for _, sym := range f.Symbols {
+			if tk := NormalizeTicker(sym); tk != "" {
+				tickers = append(tickers, tk)
+			}
+		}
+		tickers = uniqueSortedStrings(tickers)
+		pubAt := parseFlexibleTimestamp(f.CreatedAt, nowSec)
+		reg, cc, lat, lon := InferLocation(title+" "+summary, RegionNA)
+		srcName := StripUntrustedMarkup(f.Source, 60)
+		if srcName == "" {
+			srcName = "Benzinga (Alpaca)"
+		}
+		out = append(out, IntelEvent{
+			ID:           makeEventID(src.ID, fmt.Sprintf("alp:%d", f.ID), title),
+			SourceID:     src.ID,
+			SourceName:   srcName,
+			Category:     CategoryEquities,
+			Title:        title,
+			Summary:      summary,
+			URL:          safeURL,
+			LinkVerified: safeURL != "",
+			Region:       reg,
+			CountryCode:  cc,
+			Lat:          lat,
+			Lon:          lon,
+			Tickers:      tickers,
+			PublishedAt:  pubAt,
+			IngestedAt:   nowSec,
+			ReceivedAtMs: nowMs,
+			Lane:         LaneFast,
+			Catalyst:     DetectCatalyst(title, summary, KindAlpacaNewsWS),
+			Untrusted:    true,
+		})
+	}
+	return out, nil
+}
+
+// ParseBlueskyJetstreamFrame decodes a commit event from Bluesky Jetstream filtered by wantedDIDs.
+func ParseBlueskyJetstreamFrame(raw []byte, src SourceConfig, wantedDIDs map[string]bool, nowMs int64) ([]IntelEvent, error) {
+	var frame struct {
+		DID    string `json:"did"`
+		TimeUS int64  `json:"time_us"`
+		Kind   string `json:"kind"`
+		Commit struct {
+			Operation  string `json:"operation"`
+			Collection string `json:"collection"`
+			RKey       string `json:"rkey"`
+			Record     struct {
+				Text      string `json:"text"`
+				CreatedAt string `json:"createdAt"`
+			} `json:"record"`
+		} `json:"commit"`
+	}
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		return nil, err
+	}
+	if frame.Kind != "commit" || frame.Commit.Operation != "create" || frame.Commit.Collection != "app.bsky.feed.post" {
+		return nil, nil
+	}
+	if len(wantedDIDs) > 0 && !wantedDIDs[frame.DID] {
+		return nil, nil
+	}
+	text := StripUntrustedMarkup(frame.Commit.Record.Text, 400)
+	if text == "" {
+		return nil, nil
+	}
+	title := StripUntrustedMarkup(text, 240)
+	nowSec := nowMs / 1000
+	pubAt := parseFlexibleTimestamp(frame.Commit.Record.CreatedAt, nowSec)
+	if frame.TimeUS > 0 && pubAt == nowSec {
+		sec := frame.TimeUS / 1_000_000
+		if sec > 0 && sec <= nowSec {
+			pubAt = sec
+		}
+	}
+	permalink := fmt.Sprintf("https://bsky.app/profile/%s/post/%s", frame.DID, frame.Commit.RKey)
+	reg, cc, lat, lon := InferLocation(text, RegionGlobal)
+	return []IntelEvent{{
+		ID:           makeEventID(src.ID, frame.DID+":"+frame.Commit.RKey, title),
+		SourceID:     src.ID,
+		SourceName:   src.Name,
+		Category:     src.Category,
+		Title:        title,
+		Summary:      text,
+		URL:          ValidateEventURL(permalink),
+		LinkVerified: true,
+		Region:       reg,
+		CountryCode:  cc,
+		Lat:          lat,
+		Lon:          lon,
+		Tickers:      ExtractTickers(text),
+		PublishedAt:  pubAt,
+		IngestedAt:   nowSec,
+		ReceivedAtMs: nowMs,
+		Lane:         LaneFast,
+		Catalyst:     DetectCatalyst(title, text, KindBlueskyJetstream),
+		Untrusted:    true,
+	}}, nil
+}
+
+type oddsObservation struct {
+	prob float64
+	tsMs int64
+}
+
+// OddsVelocityTracker monitors Polymarket/Kalshi probability updates and emits fast-lane
+// synthetic shift events when |Δprob| >= threshold within the sliding window (default 10% in 15m).
+type OddsVelocityTracker struct {
+	mu       sync.Mutex
+	window   time.Duration
+	minDelta float64
+	history  map[string][]oddsObservation
+	cooldown map[string]int64
+}
+
+// NewOddsVelocityTracker constructs a bounded odds-jump detector.
+func NewOddsVelocityTracker(window time.Duration, minDelta float64) *OddsVelocityTracker {
+	if window <= 0 {
+		window = defaultOddsVelocityWindow
+	}
+	if minDelta <= 0 {
+		minDelta = defaultOddsVelocityMinDelta
+	}
+	return &OddsVelocityTracker{
+		window:   window,
+		minDelta: minDelta,
+		history:  make(map[string][]oddsObservation),
+		cooldown: make(map[string]int64),
+	}
+}
+
+// Observe records a prediction market quote and returns a fast-lane IntelEvent if a sharp jump occurred.
+func (t *OddsVelocityTracker) Observe(m PredictionMarket, nowMs int64) (*IntelEvent, bool) {
+	if m.ID == "" || m.YesProb < 0 || m.YesProb > 1 {
+		return nil, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	cutoff := nowMs - t.window.Milliseconds()
+	hist := t.history[m.ID]
+	keep := hist[:0]
+	for _, obs := range hist {
+		if obs.tsMs >= cutoff {
+			keep = append(keep, obs)
+		}
+	}
+	keep = append(keep, oddsObservation{prob: m.YesProb, tsMs: nowMs})
+	if len(keep) > 64 {
+		keep = keep[len(keep)-64:]
+	}
+	t.history[m.ID] = keep
+
+	if len(keep) < 2 {
+		return nil, false
+	}
+	baseline := keep[0].prob
+	delta := m.YesProb - baseline
+	if math.Abs(delta) < t.minDelta {
+		return nil, false
+	}
+	if lastFired, ok := t.cooldown[m.ID]; ok && nowMs-lastFired < t.window.Milliseconds() {
+		return nil, false
+	}
+	t.cooldown[m.ID] = nowMs
+
+	dir := "surges"
+	sent := "bullish"
+	if delta < 0 {
+		dir = "drops"
+		sent = "bearish"
+	}
+	nowSec := nowMs / 1000
+	title := fmt.Sprintf("[%s Odds Shift %+.1f%%] %s (%s %.0f%% -> %.0f%%)",
+		strings.ToUpper(m.Venue), delta*100, StripUntrustedMarkup(m.Question, 180), dir, baseline*100, m.YesProb*100)
+	ev := &IntelEvent{
+		ID:           makeEventID("odds-velocity", m.ID+":"+fmt.Sprintf("%d", nowMs/60_000), title),
+		SourceID:     m.Venue + "-ws",
+		SourceName:   strings.ToUpper(m.Venue) + " Odds Velocity",
+		Category:     CategoryPrediction,
+		Title:        title,
+		Summary:      fmt.Sprintf("Implied YES odds moved %+.1f%% in <=%dm (Vol 24h $%.0f)", delta*100, int(t.window.Minutes()), m.Volume24h),
+		URL:          ValidateEventURL(m.URL),
+		LinkVerified: true,
+		Region:       m.Region,
+		Lat:          m.Lat,
+		Lon:          m.Lon,
+		Tickers:      m.Tickers,
+		PublishedAt:  nowSec,
+		IngestedAt:   nowSec,
+		ReceivedAtMs: nowMs,
+		Lane:         LaneFast,
+		Catalyst:     CatalystPolicy,
+		Urgency:      0.86,
+		Sentiment:    sent,
+		Verified:     true,
+		Untrusted:    true,
+	}
+	return ev, true
+}
+
+// NextCentralBankPollInterval returns 3s burst polling inside ±2m of any scheduled high-impact
+// macro release timestamp (Unix seconds), otherwise 5m baseline polling.
+func NextCentralBankPollInterval(now time.Time, scheduledReleaseUnix []int64) time.Duration {
+	nowSec := now.UTC().Unix()
+	radius := int64(defaultBurstWindowRadius.Seconds())
+	for _, ts := range scheduledReleaseUnix {
+		if ts <= 0 {
+			continue
+		}
+		diff := nowSec - ts
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= radius {
+			return defaultBurstInterval
+		}
+	}
+	return defaultBaselineInterval
+}
+
+// PushFrameReader abstracts a single persistent WebSocket or push stream connection for deterministic testing.
+type PushFrameReader interface {
+	ReadFrame(ctx context.Context) ([]byte, error)
+	Close() error
+}
+
+// PushDialer opens a persistent stream for a push-enabled SourceConfig.
+type PushDialer func(ctx context.Context, src SourceConfig) (PushFrameReader, error)
+
+type wsConnReader struct {
+	conn *websocket.Conn
+}
+
+func (r *wsConnReader) ReadFrame(ctx context.Context) ([]byte, error) {
+	_, data, err := r.conn.Read(ctx)
+	return data, err
+}
+
+func (r *wsConnReader) Close() error {
+	return r.conn.Close(websocket.StatusNormalClosure, "shutdown")
+}
+
+// PushEngine runs reconnectable fast-lane WebSocket listeners (Tree of Alpha, Alpaca News, Bluesky Jetstream)
+// and funnels parsed events straight into Service's 3-layer ingest + clustering pipeline.
+type PushEngine struct {
+	svc        *Service
+	dialer     PushDialer
+	wantedDIDs map[string]bool
+
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	running bool
+}
+
+// NewPushEngine attaches a two-lane push runner to a WorldIntel Service.
+func NewPushEngine(svc *Service, dialer PushDialer, wantedDIDs []string) *PushEngine {
+	dids := make(map[string]bool, len(wantedDIDs))
+	for _, d := range wantedDIDs {
+		if trimmed := strings.TrimSpace(d); trimmed != "" {
+			dids[trimmed] = true
+		}
+	}
+	if dialer == nil {
+		dialer = defaultWSPushDialer(svc)
+	}
+	return &PushEngine{
+		svc:        svc,
+		dialer:     dialer,
+		wantedDIDs: dids,
+	}
+}
+
+func defaultWSPushDialer(svc *Service) PushDialer {
+	return func(ctx context.Context, src SourceConfig) (PushFrameReader, error) {
+		if _, err := ValidateSourceEndpoint(src.Endpoint, src.Kind, src.AllowLocalhost); err != nil {
+			return nil, err
+		}
+		httpCli := svc.publicClient
+		if httpCli == nil {
+			httpCli = newHTTPClient(svc.httpTransport, src.Kind, false)
+		}
+		conn, _, err := websocket.Dial(ctx, src.Endpoint, &websocket.DialOptions{
+			HTTPClient: httpCli,
+			HTTPHeader: http.Header{"User-Agent": []string{"fased-worldintel/1.0"}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		conn.SetReadLimit(pushWSReadLimitBytes)
+		return &wsConnReader{conn: conn}, nil
+	}
+}
+
+// Start launches one goroutine per enabled push-stream source. Safe in FixtureMode (no-op unless custom dialer injected).
+func (e *PushEngine) Start(parent context.Context, sources []SourceConfig) error {
+	e.mu.Lock()
+	if e.running {
+		e.mu.Unlock()
+		return errors.New("push engine already running")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	e.cancel = cancel
+	e.running = true
+	e.mu.Unlock()
+
+	for _, src := range sources {
+		if !src.Enabled || !wsSourceKinds[src.Kind] {
+			continue
+		}
+		sCopy := src
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			e.runSourceLoop(ctx, sCopy)
+		}()
+	}
+	return nil
+}
+
+// Stop cancels all push goroutines and waits deterministically for clean shutdown.
+func (e *PushEngine) Stop() {
+	e.mu.Lock()
+	if !e.running {
+		e.mu.Unlock()
+		return
+	}
+	cancel := e.cancel
+	e.running = false
+	e.cancel = nil
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	e.wg.Wait()
+}
+
+func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
+	backoff := 250 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		dialCtx, cancelDial := context.WithTimeout(ctx, 8*time.Second)
+		reader, err := e.dialer(dialCtx, src)
+		cancelDial()
+		if err != nil {
+			if !sleepWithContext(ctx, backoff) {
+				return
+			}
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+			continue
+		}
+		backoff = 250 * time.Millisecond
+
+		for {
+			frame, rErr := reader.ReadFrame(ctx)
+			if rErr != nil {
+				_ = reader.Close()
+				break
+			}
+			nowMs := e.svc.now().UTC().UnixMilli()
+			var evs []IntelEvent
+			var pErr error
+			switch src.Kind {
+			case KindTreeOfAlphaWS:
+				evs, pErr = ParseTreeOfAlphaFrame(frame, src, nowMs)
+			case KindAlpacaNewsWS:
+				evs, pErr = ParseAlpacaNewsFrame(frame, src, nowMs)
+			case KindBlueskyJetstream:
+				evs, pErr = ParseBlueskyJetstreamFrame(frame, src, e.wantedDIDs, nowMs)
+			}
+			if pErr == nil && len(evs) > 0 {
+				_, _ = e.svc.IngestFastLaneEvents(ctx, src, evs, nowMs)
+			}
+		}
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
