@@ -156,6 +156,7 @@ describe("tasks formatters and defaults", () => {
       "orderflow_confirm",
       "news_thesis",
       "risk_action",
+      "polymarket_order",
       "news_outcome_eval",
     ]) {
       expect(subtypes.has(required)).toBe(true);

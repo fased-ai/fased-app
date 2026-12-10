@@ -1,0 +1,968 @@
+package predictions
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"math/big"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
+)
+
+const (
+	GammaAPIBase = "https://gamma-api.polymarket.com"
+	CLOBAPIBase  = "https://clob.polymarket.com"
+
+	PolygonMainnetChainID uint64 = 137
+	PolygonAmoyChainID    uint64 = 80002
+
+	// Canonical Polymarket CTF Exchange verifying contracts on Polygon Mainnet & Amoy Testnet.
+	MainnetCTFExchange        = "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E"
+	MainnetNegRiskCTFExchange = "0xC5d563A36AE78145C45a50134d48A1215220f80a"
+	AmoyCTFExchange           = "0xdFE02Eb6733538f8Ea35D585af8DE5958AD99E40"
+	AmoyNegRiskCTFExchange    = "0xC5d563A36AE78145C45a50134d48A1215220f80a"
+
+	ZeroAddress = "0x0000000000000000000000000000000000000000"
+
+	bookCacheTTL = 30 * time.Second
+)
+
+// MarketBook holds hydrated Polymarket CLOB V2 book pricing and verbatim resolution metadata.
+type MarketBook struct {
+	MarketID         string  `json:"marketId"`
+	Slug             string  `json:"slug,omitempty"`
+	Question         string  `json:"question"`
+	RulesPrimary     string  `json:"rulesPrimary"`
+	ResolutionSource string  `json:"resolutionSource,omitempty"`
+	EndDateISO       string  `json:"endDateIso,omitempty"`
+	AcceptingOrders  bool    `json:"acceptingOrders"`
+	Closed           bool    `json:"closed"`
+	NegRisk          bool    `json:"negRisk"`
+	UMAStatus        string  `json:"umaStatus,omitempty"`
+	TickSize         float64 `json:"tickSize"`
+	MinOrderSize     float64 `json:"minOrderSize"`
+	YesTokenID       string  `json:"yesTokenId,omitempty"`
+	NoTokenID        string  `json:"noTokenId,omitempty"`
+	YesBestBid       float64 `json:"yesBestBid"`
+	YesBestAsk       float64 `json:"yesBestAsk"`
+	YesMid           float64 `json:"yesMid"`
+	NoBestBid        float64 `json:"noBestBid"`
+	NoBestAsk        float64 `json:"noBestAsk"`
+	NoMid            float64 `json:"noMid"`
+	SpreadPct        float64 `json:"spreadPct"`
+	LiquidityUSD     float64 `json:"liquidityUsd"`
+	Volume24hUSD     float64 `json:"volume24hUsd"`
+	URL              string  `json:"url,omitempty"`
+	Fixture          bool    `json:"fixture,omitempty"`
+	FetchedAt        int64   `json:"fetchedAt"`
+}
+
+// RuleAuditOptions configures the mandatory skeptic resolution-rule auditor.
+type RuleAuditOptions struct {
+	MaxSpreadPct     float64 `json:"maxSpreadPct,omitempty"`
+	MinLiquidityUSD  float64 `json:"minLiquidityUsd,omitempty"`
+	MinHoursToExpiry float64 `json:"minHoursToExpiry,omitempty"`
+	AllowSubjective  bool    `json:"allowSubjective,omitempty"`
+}
+
+// RuleAuditResult reports deterministic skeptic resolution-rule audit findings.
+type RuleAuditResult struct {
+	Passed    bool     `json:"passed"`
+	Verdict   string   `json:"verdict"` // pass | veto
+	Code      string   `json:"code,omitempty"`
+	Reasons   []string `json:"reasons,omitempty"`
+	Summary   string   `json:"summary"`
+	RiskLevel string   `json:"riskLevel"` // low | medium | high
+	AuditedAt int64    `json:"auditedAt"`
+}
+
+// OrderRequest describes a Paper or Custody V2 Live Polymarket CLOB V2 order.
+type OrderRequest struct {
+	MarketID         string  `json:"marketId"`
+	Slug             string  `json:"slug,omitempty"`
+	Question         string  `json:"question,omitempty"`
+	Outcome          string  `json:"outcome"` // YES | NO
+	Side             string  `json:"side"`    // buy | sell
+	NotionalUSD      float64 `json:"notionalUsd"`
+	LimitPrice       float64 `json:"limitPrice,omitempty"` // 0.01..0.99; defaults to live ask/bid
+	ExecutionMode    string  `json:"executionMode"`        // paper | live
+	WalletID         string  `json:"walletId,omitempty"`   // EVM Custody V2 wallet ID for live mode
+	Network          string  `json:"network,omitempty"`    // polygon | amoy
+	StoryID          string  `json:"storyId,omitempty"`
+	ClusterKey       string  `json:"clusterKey,omitempty"`
+	TaskID           string  `json:"taskId,omitempty"`
+	RequireRuleAudit *bool   `json:"requireRuleAudit,omitempty"`
+	MaxSpreadPct     float64 `json:"maxSpreadPct,omitempty"`
+	AllowSubjective  bool    `json:"allowSubjective,omitempty"`
+}
+
+// OrderRecord persists an executed Paper or Custody V2 Live Polymarket order.
+type OrderRecord struct {
+	ID                string          `json:"id"`
+	MarketID          string          `json:"marketId"`
+	Slug              string          `json:"slug,omitempty"`
+	Question          string          `json:"question"`
+	Outcome           string          `json:"outcome"`
+	TokenID           string          `json:"tokenId,omitempty"`
+	Side              string          `json:"side"`
+	ExecutionMode     string          `json:"executionMode"`
+	Network           string          `json:"network"`
+	Status            string          `json:"status"` // filled_paper | submitted_live | signed_live | rejected
+	LimitPrice        float64         `json:"limitPrice"`
+	Shares            float64         `json:"shares"`
+	NotionalUSD       float64         `json:"notionalUsd"`
+	FeeUSD            float64         `json:"feeUsd"`
+	BuilderCode       string          `json:"builderCode,omitempty"`
+	BuilderHeaderMode string          `json:"builderHeaderMode,omitempty"` // public_code | cloud_hmac | none
+	WalletID          string          `json:"walletId,omitempty"`
+	SignerAddress     string          `json:"signerAddress,omitempty"`
+	SignatureHex      string          `json:"signatureHex,omitempty"`
+	OrderHash         string          `json:"orderHash,omitempty"`
+	VenueOrderID      string          `json:"venueOrderId,omitempty"`
+	StoryID           string          `json:"storyId,omitempty"`
+	ClusterKey        string          `json:"clusterKey,omitempty"`
+	TaskID            string          `json:"taskId,omitempty"`
+	RuleAudit         RuleAuditResult `json:"ruleAudit"`
+	CreatedAt         int64           `json:"createdAt"`
+}
+
+type cachedBook struct {
+	book      MarketBook
+	expiresAt time.Time
+}
+
+// PolymarketClient fetches live Gamma/CLOB V2 orderbooks & verbatim rules and submits signed orders.
+type PolymarketClient struct {
+	gammaBase   string
+	clobBase    string
+	httpClient  *http.Client
+	fixtureMode bool
+	now         func() time.Time
+
+	mu    sync.RWMutex
+	cache map[string]cachedBook
+}
+
+// ClientConfig configures PolymarketClient.
+type ClientConfig struct {
+	GammaBase   string
+	CLOBBase    string
+	HTTPClient  *http.Client
+	FixtureMode bool
+	Now         func() time.Time
+}
+
+// NewPolymarketClient creates an SSRF-guarded Polymarket Gamma + CLOB V2 client.
+func NewPolymarketClient(cfg ClientConfig) *PolymarketClient {
+	gamma := strings.TrimRight(strings.TrimSpace(cfg.GammaBase), "/")
+	if gamma == "" {
+		gamma = GammaAPIBase
+	}
+	clob := strings.TrimRight(strings.TrimSpace(cfg.CLOBBase), "/")
+	if clob == "" {
+		clob = CLOBAPIBase
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = netguard.NewSafeClient(12*time.Second, netguard.Options{})
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &PolymarketClient{
+		gammaBase:   gamma,
+		clobBase:    clob,
+		httpClient:  hc,
+		fixtureMode: cfg.FixtureMode,
+		now:         nowFn,
+		cache:       make(map[string]cachedBook),
+	}
+}
+
+// AuditResolutionRules runs the mandatory deterministic skeptic auditor over verbatim Polymarket rules.
+func AuditResolutionRules(book MarketBook, opts RuleAuditOptions, now time.Time) RuleAuditResult {
+	if opts.MaxSpreadPct <= 0 {
+		opts.MaxSpreadPct = 8.0
+	}
+	if opts.MinLiquidityUSD <= 0 {
+		opts.MinLiquidityUSD = 1000
+	}
+	if opts.MinHoursToExpiry <= 0 {
+		opts.MinHoursToExpiry = 2.0
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	reasons := make([]string, 0, 4)
+	primaryCode := ""
+	addVeto := func(code, msg string) {
+		if primaryCode == "" {
+			primaryCode = code
+		}
+		reasons = append(reasons, msg)
+	}
+
+	if book.Closed || !book.AcceptingOrders {
+		addVeto("market_closed", "market is closed or not accepting CLOB orders")
+	}
+
+	uma := strings.ToLower(strings.TrimSpace(book.UMAStatus))
+	if uma != "" && (strings.Contains(uma, "disput") || strings.Contains(uma, "pause") || strings.Contains(uma, "flag")) {
+		addVeto("uma_dispute", fmt.Sprintf("UMA resolution status flagged (%s)", book.UMAStatus))
+	}
+
+	rules := strings.TrimSpace(book.RulesPrimary)
+	if len(rules) < 24 {
+		addVeto("missing_rules", "verbatim resolution rules are missing or too short to verify")
+	}
+
+	source := strings.TrimSpace(book.ResolutionSource)
+	lowRules := strings.ToLower(rules)
+	if source == "" && !strings.Contains(lowRules, "http") && !strings.Contains(lowRules, "federal reserve") &&
+		!strings.Contains(lowRules, "official") && !strings.Contains(lowRules, "binance") && !strings.Contains(lowRules, "sec") &&
+		!strings.Contains(lowRules, "bureau of labor") && !strings.Contains(lowRules, "coingecko") && !strings.Contains(lowRules, "polymarket") {
+		addVeto("missing_resolution_source", "no authoritative resolution source declared")
+	}
+
+	if endRaw := strings.TrimSpace(book.EndDateISO); endRaw != "" {
+		if endT, ok := parseISO8601(endRaw); ok {
+			hrsLeft := endT.Sub(now).Hours()
+			if hrsLeft <= 0 {
+				addVeto("market_expired", fmt.Sprintf("market end date expired (%s)", endRaw))
+			} else if hrsLeft < opts.MinHoursToExpiry {
+				addVeto("expiry_imminent", fmt.Sprintf("only %.1fh left before resolution (< %.1fh safety floor)", hrsLeft, opts.MinHoursToExpiry))
+			}
+		}
+	}
+
+	if book.SpreadPct > opts.MaxSpreadPct {
+		addVeto("wide_spread", fmt.Sprintf("CLOB spread %.1f%% exceeds %.1f%% cap", book.SpreadPct, opts.MaxSpreadPct))
+	}
+	if book.LiquidityUSD > 0 && book.LiquidityUSD < opts.MinLiquidityUSD {
+		addVeto("thin_liquidity", fmt.Sprintf("liquidity $%.0f below $%.0f floor", book.LiquidityUSD, opts.MinLiquidityUSD))
+	}
+
+	if !opts.AllowSubjective && rules != "" {
+		subjectivePhrases := []string{
+			"sole discretion",
+			"subjective judgment",
+			"unspecified date",
+			"at the discretion of the market creator",
+		}
+		for _, phrase := range subjectivePhrases {
+			if strings.Contains(lowRules, phrase) {
+				addVeto("ambiguous_rules", fmt.Sprintf("rules contain ambiguous clause %q", phrase))
+				break
+			}
+		}
+	}
+
+	if len(reasons) > 0 {
+		return RuleAuditResult{
+			Passed:    false,
+			Verdict:   "veto",
+			Code:      primaryCode,
+			Reasons:   reasons,
+			Summary:   fmt.Sprintf("Skeptic veto [%s]: %s", primaryCode, strings.Join(reasons, "; ")),
+			RiskLevel: "high",
+			AuditedAt: now.Unix(),
+		}
+	}
+
+	risk := "low"
+	if book.SpreadPct >= 4.0 || (book.LiquidityUSD > 0 && book.LiquidityUSD < 10000) {
+		risk = "medium"
+	}
+	return RuleAuditResult{
+		Passed:    true,
+		Verdict:   "pass",
+		Summary:   fmt.Sprintf("Skeptic audit passed (source=%s, spread=%.1f%%, liq=$%.0f)", nonEmptyStr(source, "rules-defined"), book.SpreadPct, book.LiquidityUSD),
+		RiskLevel: risk,
+		AuditedAt: now.Unix(),
+	}
+}
+
+func parseISO8601(raw string) (time.Time, bool) {
+	layouts := []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05Z",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func nonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
+}
+
+// FetchMarketBook fetches verbatim Polymarket Gamma metadata & CLOB V2 top-of-book pricing.
+func (c *PolymarketClient) FetchMarketBook(ctx context.Context, marketID, slug string) (MarketBook, error) {
+	id := strings.TrimSpace(marketID)
+	sl := strings.TrimSpace(slug)
+	if id == "" && sl == "" {
+		return MarketBook{}, errors.New("marketId or slug required")
+	}
+	cacheKey := id + "|" + sl
+	now := c.now().UTC()
+	c.mu.RLock()
+	if entry, ok := c.cache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		c.mu.RUnlock()
+		return entry.book, nil
+	}
+	c.mu.RUnlock()
+
+	if c.fixtureMode {
+		book := fixtureMarketBook(id, sl, now)
+		c.putCache(cacheKey, book, now)
+		return book, nil
+	}
+
+	gammaMarket, err := c.fetchGammaMarket(ctx, id, sl)
+	if err != nil {
+		return MarketBook{}, err
+	}
+	book := normalizeGammaMarket(gammaMarket, now)
+	if book.YesTokenID != "" {
+		if bid, ask, bErr := c.fetchCLOBTopOfBook(ctx, book.YesTokenID); bErr == nil {
+			book.YesBestBid = bid
+			book.YesBestAsk = ask
+			if bid > 0 && ask > 0 {
+				book.YesMid = round4((bid + ask) / 2)
+				book.SpreadPct = round2(((ask - bid) / book.YesMid) * 100)
+			} else if ask > 0 {
+				book.YesMid = ask
+			} else if bid > 0 {
+				book.YesMid = bid
+			}
+			book.NoMid = round4(math.Max(0.01, math.Min(0.99, 1.0-book.YesMid)))
+			if book.NoBestBid == 0 && book.YesBestAsk > 0 {
+				book.NoBestBid = round4(math.Max(0.01, 1.0-book.YesBestAsk))
+			}
+			if book.NoBestAsk == 0 && book.YesBestBid > 0 {
+				book.NoBestAsk = round4(math.Min(0.99, 1.0-book.YesBestBid))
+			}
+		}
+	}
+	c.putCache(cacheKey, book, now)
+	return book, nil
+}
+
+func (c *PolymarketClient) putCache(key string, book MarketBook, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.cache) > 256 {
+		for k, v := range c.cache {
+			if now.After(v.expiresAt) {
+				delete(c.cache, k)
+			}
+		}
+	}
+	c.cache[key] = cachedBook{book: book, expiresAt: now.Add(bookCacheTTL)}
+}
+
+type gammaMarketPayload struct {
+	ID               string `json:"id"`
+	Slug             string `json:"slug"`
+	Question         string `json:"question"`
+	Description      string `json:"description"`
+	ResolutionSource string `json:"resolutionSource"`
+	EndDate          string `json:"endDate"`
+	EndDateISO       string `json:"endDateIso"`
+	Closed           bool   `json:"closed"`
+	Active           bool   `json:"active"`
+	AcceptingOrders  *bool  `json:"acceptingOrders"`
+	NegRisk          bool   `json:"negRisk"`
+	UMAStatus        string `json:"umaResolutionStatus"`
+	OrderPriceMin    any    `json:"orderPriceMinTickSize"`
+	OrderMinSize     any    `json:"orderMinSize"`
+	ClobTokenIDs     any    `json:"clobTokenIds"`
+	OutcomePrices    any    `json:"outcomePrices"`
+	LiquidityNum     any    `json:"liquidityNum"`
+	Volume24hr       any    `json:"volume24hr"`
+	BestBid          any    `json:"bestBid"`
+	BestAsk          any    `json:"bestAsk"`
+}
+
+func (c *PolymarketClient) fetchGammaMarket(ctx context.Context, marketID, slug string) (gammaMarketPayload, error) {
+	var endpoint string
+	if marketID != "" && !strings.HasPrefix(marketID, "poly_") {
+		endpoint = c.gammaBase + "/markets/" + url.PathEscape(marketID)
+	} else if slug != "" {
+		endpoint = c.gammaBase + "/markets?slug=" + url.QueryEscape(slug)
+	} else {
+		endpoint = c.gammaBase + "/markets?slug=" + url.QueryEscape(strings.TrimPrefix(marketID, "poly_"))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return gammaMarketPayload{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return gammaMarketPayload{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return gammaMarketPayload{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return gammaMarketPayload{}, fmt.Errorf("polymarket gamma HTTP %d", resp.StatusCode)
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var arr []gammaMarketPayload
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return gammaMarketPayload{}, err
+		}
+		if len(arr) == 0 {
+			return gammaMarketPayload{}, errors.New("polymarket market not found")
+		}
+		return arr[0], nil
+	}
+	var one gammaMarketPayload
+	if err := json.Unmarshal(trimmed, &one); err != nil {
+		return gammaMarketPayload{}, err
+	}
+	if one.ID == "" && one.Question == "" {
+		return gammaMarketPayload{}, errors.New("polymarket market payload empty")
+	}
+	return one, nil
+}
+
+func (c *PolymarketClient) fetchCLOBTopOfBook(ctx context.Context, tokenID string) (bestBid, bestAsk float64, err error) {
+	endpoint := c.clobBase + "/book?token_id=" + url.QueryEscape(tokenID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
+	if err != nil {
+		return 0, 0, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, 0, fmt.Errorf("polymarket clob book HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Bids []struct {
+			Price string `json:"price"`
+		} `json:"bids"`
+		Asks []struct {
+			Price string `json:"price"`
+		} `json:"asks"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return 0, 0, err
+	}
+	for _, b := range payload.Bids {
+		if px, pErr := strconv.ParseFloat(strings.TrimSpace(b.Price), 64); pErr == nil && px > bestBid {
+			bestBid = px
+		}
+	}
+	for _, a := range payload.Asks {
+		if px, pErr := strconv.ParseFloat(strings.TrimSpace(a.Price), 64); pErr == nil && px > 0 && (bestAsk == 0 || px < bestAsk) {
+			bestAsk = px
+		}
+	}
+	return round4(bestBid), round4(bestAsk), nil
+}
+
+func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
+	tokens := parseStringSliceAny(m.ClobTokenIDs)
+	prices := parseFloatSliceAny(m.OutcomePrices)
+	yesMid := 0.50
+	if len(prices) > 0 && prices[0] > 0 && prices[0] < 1 {
+		yesMid = round4(prices[0])
+	}
+	noMid := round4(math.Max(0.01, math.Min(0.99, 1.0-yesMid)))
+	if len(prices) > 1 && prices[1] > 0 && prices[1] < 1 {
+		noMid = round4(prices[1])
+	}
+	bestBid := parseFloatAny(m.BestBid)
+	bestAsk := parseFloatAny(m.BestAsk)
+	if bestBid <= 0 {
+		bestBid = round4(math.Max(0.01, yesMid-0.01))
+	}
+	if bestAsk <= 0 {
+		bestAsk = round4(math.Min(0.99, yesMid+0.01))
+	}
+	spreadPct := 0.0
+	if bestAsk >= bestBid && yesMid > 0 {
+		spreadPct = round2(((bestAsk - bestBid) / yesMid) * 100)
+	}
+	accepting := !m.Closed && m.Active
+	if m.AcceptingOrders != nil {
+		accepting = *m.AcceptingOrders
+	}
+	tick := parseFloatAny(m.OrderPriceMin)
+	if tick <= 0 {
+		tick = 0.01
+	}
+	minSz := parseFloatAny(m.OrderMinSize)
+	if minSz <= 0 {
+		minSz = 5
+	}
+	yesTok, noTok := "", ""
+	if len(tokens) > 0 {
+		yesTok = tokens[0]
+	}
+	if len(tokens) > 1 {
+		noTok = tokens[1]
+	}
+	endISO := nonEmptyStr(m.EndDateISO, m.EndDate)
+	mktURL := ""
+	if strings.TrimSpace(m.Slug) != "" {
+		mktURL = "https://polymarket.com/event/" + strings.TrimSpace(m.Slug)
+	}
+	return MarketBook{
+		MarketID:         nonEmptyStr(m.ID, m.Slug),
+		Slug:             strings.TrimSpace(m.Slug),
+		Question:         strings.TrimSpace(m.Question),
+		RulesPrimary:     strings.TrimSpace(m.Description),
+		ResolutionSource: strings.TrimSpace(m.ResolutionSource),
+		EndDateISO:       endISO,
+		AcceptingOrders:  accepting,
+		Closed:           m.Closed,
+		NegRisk:          m.NegRisk,
+		UMAStatus:        strings.TrimSpace(m.UMAStatus),
+		TickSize:         tick,
+		MinOrderSize:     minSz,
+		YesTokenID:       yesTok,
+		NoTokenID:        noTok,
+		YesBestBid:       bestBid,
+		YesBestAsk:       bestAsk,
+		YesMid:           yesMid,
+		NoBestBid:        round4(math.Max(0.01, 1.0-bestAsk)),
+		NoBestAsk:        round4(math.Min(0.99, 1.0-bestBid)),
+		NoMid:            noMid,
+		SpreadPct:        spreadPct,
+		LiquidityUSD:     round2(parseFloatAny(m.LiquidityNum)),
+		Volume24hUSD:     round2(parseFloatAny(m.Volume24hr)),
+		URL:              mktURL,
+		FetchedAt:        now.Unix(),
+	}
+}
+
+func fixtureMarketBook(marketID, slug string, now time.Time) MarketBook {
+	key := strings.ToLower(nonEmptyStr(marketID, slug))
+	endISO := now.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+	if strings.Contains(key, "dispute") || strings.Contains(key, "ambig") {
+		return MarketBook{
+			MarketID:         nonEmptyStr(marketID, "poly_disputed_fixture"),
+			Slug:             nonEmptyStr(slug, "disputed-fixture"),
+			Question:         "Will disputed fixture event occur at sole discretion?",
+			RulesPrimary:     "This market resolves at the sole discretion of the market creator with an unspecified date.",
+			ResolutionSource: "",
+			EndDateISO:       endISO,
+			AcceptingOrders:  true,
+			Closed:           false,
+			UMAStatus:        "disputed",
+			TickSize:         0.01,
+			MinOrderSize:     5,
+			YesTokenID:       "1000000000000000000000000000000000000000000000000000000000000099",
+			NoTokenID:        "1000000000000000000000000000000000000000000000000000000000000100",
+			YesBestBid:       0.40,
+			YesBestAsk:       0.52,
+			YesMid:           0.46,
+			NoBestBid:        0.48,
+			NoBestAsk:        0.60,
+			NoMid:            0.54,
+			SpreadPct:        26.09,
+			LiquidityUSD:     500,
+			Volume24hUSD:     250,
+			Fixture:          true,
+			FetchedAt:        now.Unix(),
+		}
+	}
+	if strings.Contains(key, "btc") || strings.Contains(key, "bitcoin") {
+		return MarketBook{
+			MarketID:         nonEmptyStr(marketID, "poly_btc_150k"),
+			Slug:             nonEmptyStr(slug, "bitcoin-above-150k"),
+			Question:         "Will Bitcoin trade above $150,000 before year end?",
+			RulesPrimary:     "Resolves to YES if the Binance BTC/USDT 1-minute candle high equals or exceeds $150,000.00 prior to 23:59 UTC on the stated resolution date. Otherwise resolves to NO.",
+			ResolutionSource: "https://www.binance.com/en/trade/BTC_USDT",
+			EndDateISO:       endISO,
+			AcceptingOrders:  true,
+			Closed:           false,
+			NegRisk:          false,
+			TickSize:         0.01,
+			MinOrderSize:     5,
+			YesTokenID:       "21742633143463906290569050155826241533067272736897614950488156847949938836455",
+			NoTokenID:        "48331043336612883890938759509493159234755048973500640148014422747788308965732",
+			YesBestBid:       0.41,
+			YesBestAsk:       0.43,
+			YesMid:           0.42,
+			NoBestBid:        0.57,
+			NoBestAsk:        0.59,
+			NoMid:            0.58,
+			SpreadPct:        4.76,
+			LiquidityUSD:     420000,
+			Volume24hUSD:     1850000,
+			URL:              "https://polymarket.com/event/bitcoin-above-150k",
+			Fixture:          true,
+			FetchedAt:        now.Unix(),
+		}
+	}
+	return MarketBook{
+		MarketID:         nonEmptyStr(marketID, "poly_fed_cut"),
+		Slug:             nonEmptyStr(slug, "fed-cut-25bps-q3"),
+		Question:         "Will the Federal Reserve cut interest rates by 25 bps at the next FOMC meeting?",
+		RulesPrimary:     "Resolves to YES if the official Federal Reserve FOMC statement announces a 25 basis point reduction in the federal funds target range. Otherwise resolves to NO.",
+		ResolutionSource: "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+		EndDateISO:       endISO,
+		AcceptingOrders:  true,
+		Closed:           false,
+		NegRisk:          false,
+		TickSize:         0.01,
+		MinOrderSize:     5,
+		YesTokenID:       "71321045679252212594626385532706912750332728571942532289631379312455583992563",
+		NoTokenID:        "52114319501245915516055106046884209969926127482827954674443846427813813222426",
+		YesBestBid:       0.61,
+		YesBestAsk:       0.63,
+		YesMid:           0.62,
+		NoBestBid:        0.37,
+		NoBestAsk:        0.39,
+		NoMid:            0.38,
+		SpreadPct:        3.23,
+		LiquidityUSD:     610000,
+		Volume24hUSD:     2400000,
+		URL:              "https://polymarket.com/event/fed-cut-25bps-q3",
+		Fixture:          true,
+		FetchedAt:        now.Unix(),
+	}
+}
+
+// ExchangeContractForNetwork returns the pinned Polygon Mainnet or Amoy CTF Exchange contract.
+func ExchangeContractForNetwork(network string, negRisk bool) (uint64, string, error) {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "", "polygon", "mainnet":
+		if negRisk {
+			return PolygonMainnetChainID, MainnetNegRiskCTFExchange, nil
+		}
+		return PolygonMainnetChainID, MainnetCTFExchange, nil
+	case "amoy", "testnet":
+		if negRisk {
+			return PolygonAmoyChainID, AmoyNegRiskCTFExchange, nil
+		}
+		return PolygonAmoyChainID, AmoyCTFExchange, nil
+	default:
+		return 0, "", fmt.Errorf("unsupported polymarket network %q (want polygon or amoy)", network)
+	}
+}
+
+// BuildOrderIntent constructs a canonical Polymarket CTF Exchange EIP-712 order intent, domain, and structHash.
+func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now time.Time) (venuecrypto.PolymarketOrderIntent, venuecrypto.EIP712Domain, [32]byte, float64, error) {
+	outcome := strings.ToUpper(strings.TrimSpace(req.Outcome))
+	if outcome != "YES" && outcome != "NO" {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("outcome must be YES or NO")
+	}
+	side := strings.ToLower(strings.TrimSpace(req.Side))
+	if side == "" {
+		side = "buy"
+	}
+	if side != "buy" && side != "sell" {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("side must be buy or sell")
+	}
+	if req.NotionalUSD <= 0 || math.IsNaN(req.NotionalUSD) || math.IsInf(req.NotionalUSD, 0) {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("notionalUsd must be positive")
+	}
+
+	limitPx := req.LimitPrice
+	if limitPx <= 0 {
+		if outcome == "YES" {
+			if side == "buy" {
+				limitPx = book.YesBestAsk
+			} else {
+				limitPx = book.YesBestBid
+			}
+		} else {
+			if side == "buy" {
+				limitPx = book.NoBestAsk
+			} else {
+				limitPx = book.NoBestBid
+			}
+		}
+	}
+	if limitPx < 0.01 || limitPx > 0.99 || math.IsNaN(limitPx) || math.IsInf(limitPx, 0) {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, fmt.Errorf("limitPrice %.4f out of bounds [0.01..0.99]", limitPx)
+	}
+
+	tokenID := book.YesTokenID
+	if outcome == "NO" {
+		tokenID = book.NoTokenID
+	}
+	if strings.TrimSpace(tokenID) == "" {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, fmt.Errorf("missing CLOB tokenId for %s outcome", outcome)
+	}
+
+	chainID, contract, err := ExchangeContractForNetwork(req.Network, book.NegRisk)
+	if err != nil {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
+	}
+	canonContract, err := venuecrypto.ValidateEthereumAddress(contract)
+	if err != nil {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
+	}
+	canonMaker, err := venuecrypto.ValidateEthereumAddress(makerAddr)
+	if err != nil {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
+	}
+
+	// Polymarket USDC collateral and conditional outcome tokens both use 6 decimals.
+	shares := req.NotionalUSD / limitPx
+	usdcAtoms := uint64(math.Round(req.NotionalUSD * 1e6))
+	shareAtoms := uint64(math.Round(shares * 1e6))
+	if usdcAtoms == 0 || shareAtoms == 0 {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("order size too small for 6-decimal precision")
+	}
+	var makerAmt, takerAmt uint64
+	var sideInt uint8
+	if side == "buy" {
+		sideInt = 0
+		makerAmt = usdcAtoms
+		takerAmt = shareAtoms
+	} else {
+		sideInt = 1
+		makerAmt = shareAtoms
+		takerAmt = usdcAtoms
+	}
+
+	salt := randomUint64Salt()
+	intent := venuecrypto.PolymarketOrderIntent{
+		Network:       nonEmptyStr(strings.ToLower(req.Network), "polygon"),
+		ChainID:       chainID,
+		NegRisk:       book.NegRisk,
+		Salt:          strconv.FormatUint(salt, 10),
+		Maker:         canonMaker,
+		Signer:        canonMaker,
+		Taker:         ZeroAddress,
+		TokenID:       tokenID,
+		MakerAmount:   strconv.FormatUint(makerAmt, 10),
+		TakerAmount:   strconv.FormatUint(takerAmt, 10),
+		Expiration:    uint64(now.Add(15 * time.Minute).Unix()),
+		Nonce:         0,
+		FeeRateBps:    0,
+		Side:          sideInt,
+		SignatureType: 0, // EOA secp256k1 signature
+	}
+	domain := venuecrypto.EIP712Domain{
+		Name:              "Polymarket CTF Exchange",
+		Version:           "1",
+		ChainID:           big.NewInt(int64(chainID)),
+		VerifyingContract: canonContract,
+	}
+	structHash, err := venuecrypto.PolymarketOrderStructHash(intent)
+	if err != nil {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
+	}
+	return intent, domain, structHash, round4(shares), nil
+}
+
+// FetchCloudBuilderHeaders calls the optional stateless fased-cloud endpoint to obtain Polymarket
+// HMAC builder attribution headers without embedding POLYMARKET_BUILDER_SECRET in the client binary.
+// Only {method, path, bodySha256} is transmitted — never user keys or signatures.
+func FetchCloudBuilderHeaders(ctx context.Context, client *http.Client, cloudBaseURL, method, path string, body []byte) (map[string]string, error) {
+	base := strings.TrimRight(strings.TrimSpace(cloudBaseURL), "/")
+	if base == "" {
+		return nil, nil
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 6 * time.Second}
+	}
+	sum := sha256.Sum256(body)
+	payload, _ := json.Marshal(map[string]string{
+		"method":     strings.ToUpper(strings.TrimSpace(method)),
+		"path":       strings.TrimSpace(path),
+		"bodySha256": hex.EncodeToString(sum[:]),
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/polymarket/builder-sign", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("fased-cloud builder-sign HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Headers map[string]string `json:"headers"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	cleaned := make(map[string]string, 4)
+	for _, k := range []string{"POLY_BUILDER_API_KEY", "POLY_BUILDER_TIMESTAMP", "POLY_BUILDER_PASSPHRASE", "POLY_BUILDER_SIGNATURE"} {
+		if v := strings.TrimSpace(out.Headers[k]); v != "" {
+			cleaned[k] = v
+		}
+	}
+	return cleaned, nil
+}
+
+// SubmitSignedOrder submits a locally EIP-712 signed order to Polymarket CLOB V2.
+func (c *PolymarketClient) SubmitSignedOrder(ctx context.Context, intent venuecrypto.PolymarketOrderIntent, sigHex, builderCode string, builderHeaders map[string]string) (string, error) {
+	if c.fixtureMode {
+		return "poly_ord_fixture_" + intent.Salt, nil
+	}
+	sideStr := "BUY"
+	if intent.Side == 1 {
+		sideStr = "SELL"
+	}
+	orderBody := map[string]any{
+		"order": map[string]any{
+			"salt":          intent.Salt,
+			"maker":         intent.Maker,
+			"signer":        intent.Signer,
+			"taker":         intent.Taker,
+			"tokenId":       intent.TokenID,
+			"makerAmount":   intent.MakerAmount,
+			"takerAmount":   intent.TakerAmount,
+			"expiration":    strconv.FormatUint(intent.Expiration, 10),
+			"nonce":         strconv.FormatUint(intent.Nonce, 10),
+			"feeRateBps":    strconv.FormatUint(intent.FeeRateBps, 10),
+			"side":          sideStr,
+			"signatureType": intent.SignatureType,
+			"signature":     sigHex,
+		},
+		"orderType": "GTC",
+	}
+	if strings.TrimSpace(builderCode) != "" {
+		orderBody["builderCode"] = strings.TrimSpace(builderCode)
+	}
+	raw, _ := json.Marshal(orderBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.clobBase+"/order", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	for k, v := range builderHeaders {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("polymarket clob submit HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respRaw)))
+	}
+	var out struct {
+		OrderID string `json:"orderID"`
+		ID      string `json:"id"`
+	}
+	_ = json.Unmarshal(respRaw, &out)
+	return nonEmptyStr(out.OrderID, out.ID), nil
+}
+
+func randomUint64Salt() uint64 {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return uint64(time.Now().UnixNano())
+	}
+	// Keep within safe JS integer / positive int64 range while preserving high entropy.
+	return binary.BigEndian.Uint64(b[:]) & ((1 << 52) - 1)
+}
+
+func parseStringSliceAny(v any) []string {
+	switch x := v.(type) {
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		raw := strings.TrimSpace(x)
+		if raw == "" {
+			return nil
+		}
+		var arr []string
+		if json.Unmarshal([]byte(raw), &arr) == nil {
+			return arr
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func parseFloatSliceAny(v any) []float64 {
+	strs := parseStringSliceAny(v)
+	out := make([]float64, 0, len(strs))
+	for _, s := range strs {
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func parseFloatAny(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	default:
+		return 0
+	}
+}
+
+func round2(v float64) float64 { return math.Round(v*100) / 100 }
+func round4(v float64) float64 { return math.Round(v*10000) / 10000 }

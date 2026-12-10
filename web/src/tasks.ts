@@ -985,6 +985,12 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     category: "Actions",
   },
   {
+    kind: "action",
+    subtype: "polymarket_order",
+    label: "Polymarket Order",
+    category: "Actions",
+  },
+  {
     kind: "notify",
     subtype: "notify_alert",
     label: "Dispatch Alert",

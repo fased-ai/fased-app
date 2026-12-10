@@ -80,6 +80,8 @@ type Store struct {
 	worldIntelMu                  sync.Mutex
 	worldIntelSvc                 *worldintel.Service
 	worldIntelTransport           http.RoundTripper // Tests only; never configuration, CLI or IPC.
+	predictionsMu                 sync.Mutex
+	predictionsSvc                *predictionsRuntime
 	automationMu                  sync.Mutex
 	automationSvc                 *automation.Service
 	telegramSvc                   *telegram.Service
@@ -359,6 +361,13 @@ func (s *Store) Close() error {
 	var wiErr error
 	if wi != nil {
 		wiErr = wi.Close()
+	}
+	s.predictionsMu.Lock()
+	pred := s.predictionsSvc
+	s.predictionsSvc = nil
+	s.predictionsMu.Unlock()
+	if pred != nil {
+		wiErr = errors.Join(wiErr, pred.Close())
 	}
 	s.closeHLUserStreams()
 	s.automationMu.Lock()

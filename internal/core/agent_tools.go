@@ -1222,6 +1222,21 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "polymarket_rule_audit",
+				Tier:        toolTierRead,
+				Description: "Hydrate a Polymarket CLOB V2 market orderbook, verbatim resolution rules, UMA status, and run the deterministic skeptic resolution-rule audit before trading.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"marketId": map[string]any{"type": "string", "description": "Polymarket market ID."},
+						"slug":     map[string]any{"type": "string", "description": "Polymarket market slug."},
+					},
+				},
+			},
+			execute: toolPolymarketRuleAudit,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "draft_task_control",
 				Tier:        toolTierAction,
 				Description: "Propose activating, pausing, stopping, or running a Universal Task immediately. Requires owner approval.",

@@ -37,6 +37,7 @@ import {
   type NewsAnalysis,
   type PredictionArbitrage,
   type PredictionList,
+  type PredictionMarket,
   type PulseSnapshot,
 } from "../news";
 import {
@@ -50,6 +51,7 @@ import {
   type PredictionVenueFilter,
 } from "../components/news/NewsReaderPane";
 import { NewsPulseBoard } from "../components/news/NewsPulseBoard";
+import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
 import { MarketIntelPanel } from "../components/trade/MarketIntelPanel";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
@@ -129,6 +131,8 @@ export function NewsWorkspace() {
     Record<string, NewsAnalysis>
   >({});
   const [predictions, setPredictions] = useState<PredictionList | null>(null);
+  const [tradePolyMarket, setTradePolyMarket] =
+    useState<PredictionMarket | null>(null);
   const [selectedId, setSelectedId] = useState(() => consumeNewsFocusEvent());
 
   const singleCategoryParam = categories.length === 1 ? categories[0] : "";
@@ -905,6 +909,19 @@ export function NewsWorkspace() {
                       {end && (
                         <span className="f-mono nws-mkt-stat">{end}</span>
                       )}
+                      {mkt.venue.toLowerCase() === "polymarket" ? (
+                        <button
+                          type="button"
+                          className="wt-btn-soft nws-poly-trade-btn"
+                          onClick={() => setTradePolyMarket(mkt)}
+                        >
+                          {t("Trade")}
+                        </button>
+                      ) : (
+                        <span className="f-pill nws-mkt-readonly">
+                          {t("Data only")}
+                        </span>
+                      )}
                     </div>
                   </article>
                 );
@@ -1222,6 +1239,26 @@ export function NewsWorkspace() {
             </span>
           </>
         }
+      />
+
+      <PolymarketTradeModal
+        market={tradePolyMarket}
+        onClose={() => setTradePolyMarket(null)}
+        onAutomate={(mkt) => {
+          window.sessionStorage.setItem(
+            "fased.tasks.handoff",
+            JSON.stringify({
+              name: `Polymarket · ${mkt.question.slice(0, 42)}`,
+              goalDomain: "news",
+              goalObjective: `Execute Polymarket YES/NO rule-audited order on: ${mkt.question}`,
+              scheduleKind: "event",
+              eventFilter: "world.urgent",
+              execMode: "standalone",
+              approvalPolicy: "manual",
+            }),
+          );
+          navigate("tasks");
+        }}
       />
     </section>
   );

@@ -371,8 +371,8 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Claude RunAgentV2Turn: %v", err)
 	}
-	if claudeSawToolCount != 81 {
-		t.Fatalf("expected claude to see 81 MCP tools, got %d", claudeSawToolCount)
+	if claudeSawToolCount != 82 {
+		t.Fatalf("expected claude to see 82 MCP tools, got %d", claudeSawToolCount)
 	}
 	if !claudeRes.AwaitingApproval || gotDraftTaskApprovalID == "" {
 		t.Fatalf("expected awaiting approval & draftTaskApprovalID, got awaiting=%v id=%q", claudeRes.AwaitingApproval, gotDraftTaskApprovalID)
@@ -397,7 +397,7 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Codex RunAgentV2Turn: %v", err)
 	}
-	if codexSawToolCount != 81 || !codexRes.AwaitingApproval || gotKillApprovalID == "" {
+	if codexSawToolCount != 82 || !codexRes.AwaitingApproval || gotKillApprovalID == "" {
 		t.Fatalf("unexpected codex MCP result: tools=%d awaiting=%v killID=%q", codexSawToolCount, codexRes.AwaitingApproval, gotKillApprovalID)
 	}
 	if _, err := s.ResolveAgentV2Approval(t.Context(), gotKillApprovalID, "approve", "halt now", false, nil); err != nil {
@@ -415,8 +415,8 @@ func TestCLIMCPBridgeEndToEnd(t *testing.T) {
 	if _, err := s.RunAgentV2Turn(t.Context(), geminiThread.ID, AgentV2PromptInput{Content: "Check workspace"}, nil); err != nil {
 		t.Fatalf("Gemini RunAgentV2Turn: %v", err)
 	}
-	if geminiSawToolCount != 81 {
-		t.Fatalf("expected gemini to see 81 MCP tools, got %d", geminiSawToolCount)
+	if geminiSawToolCount != 82 {
+		t.Fatalf("expected gemini to see 82 MCP tools, got %d", geminiSawToolCount)
 	}
 
 	// 4. Side question (Tools: nil) must NOT receive Codex MCP flags.
