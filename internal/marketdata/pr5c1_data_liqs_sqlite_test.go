@@ -307,8 +307,8 @@ func TestPR5C1SQLitePerfPruningLRUAndLimitClamps(t *testing.T) {
 		_ = os.Chmod(dayPath+"-wal", 0o644)
 		_ = os.Chmod(dayPath+"-shm", 0o644)
 		svc.store.mu.Lock()
-		if h := svc.store.recPartitions[recorderDayKeyForUnixSec(now.Unix())]; h != nil && h.db != nil {
-			_ = h.db.Close()
+		if h := svc.store.recPartitions[recorderDayKeyForUnixSec(now.Unix())]; h != nil {
+			_ = h.closeDBs()
 			delete(svc.store.recPartitions, recorderDayKeyForUnixSec(now.Unix()))
 		}
 		svc.store.mu.Unlock()
