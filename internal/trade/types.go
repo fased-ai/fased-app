@@ -265,11 +265,48 @@ type PaperPosition struct {
 	RealizedPnLUSD       float64 `json:"realizedPnlUsd"`
 	FeesUSD              float64 `json:"feesUsd"`
 	FundingUSD           float64 `json:"fundingUsd"`
+	LastFundingAt        int64   `json:"lastFundingAt,omitempty"`
 	StopPrice            float64 `json:"stopPrice,omitempty"`
 	TargetPrice          float64 `json:"targetPrice,omitempty"`
 	OpenedAt             int64   `json:"openedAt"`
 	ClosedAt             int64   `json:"closedAt,omitempty"`
 	UpdatedAt            int64   `json:"updatedAt"`
+}
+
+// PaperPositionTPSLUpdate updates OCO-linked stop-loss / take-profit levels on an open paper position.
+type PaperPositionTPSLUpdate struct {
+	StopPrice   *float64 `json:"stopPrice,omitempty"`
+	TargetPrice *float64 `json:"targetPrice,omitempty"`
+}
+
+// PaperSpotBalance tracks a spot holding inside the unified paper account.
+type PaperSpotBalance struct {
+	Venue            string  `json:"venue"`
+	Symbol           string  `json:"symbol"`
+	Asset            string  `json:"asset"`
+	Quantity         float64 `json:"quantity"`
+	AvgEntryPrice    float64 `json:"avgEntryPrice"`
+	MarkPrice        float64 `json:"markPrice"`
+	CostBasisUSD     float64 `json:"costBasisUsd"`
+	MarketValueUSD   float64 `json:"marketValueUsd"`
+	UnrealizedPnLUSD float64 `json:"unrealizedPnlUsd"`
+	RealizedPnLUSD   float64 `json:"realizedPnlUsd"`
+	FeesUSD          float64 `json:"feesUsd"`
+	UpdatedAt        int64   `json:"updatedAt"`
+}
+
+// PaperFundingPayment records an individual funding debit/credit applied to a paper perp position.
+type PaperFundingPayment struct {
+	ID          string  `json:"id"`
+	PositionID  string  `json:"positionId"`
+	Venue       string  `json:"venue"`
+	Symbol      string  `json:"symbol"`
+	Side        string  `json:"side"`
+	Rate8hBps   float64 `json:"rate8hBps"`
+	NotionalUSD float64 `json:"notionalUsd"`
+	PaymentUSD  float64 `json:"paymentUsd"`
+	ElapsedSec  int64   `json:"elapsedSec"`
+	CreatedAt   int64   `json:"createdAt"`
 }
 
 // PaperFill records an executed paper fill in the ledger.
@@ -294,16 +331,18 @@ type PaperFill struct {
 
 // Snapshot summarizes current trade engine controls, policy, and recent plans.
 type Snapshot struct {
-	ExecutionProfile string          `json:"executionProfile"`
-	Simulated        bool            `json:"simulated"`
-	KillSwitchActive bool            `json:"killSwitchActive"`
-	KillReason       string          `json:"killReason,omitempty"`
-	Policy           RiskPolicy      `json:"policy"`
-	ActiveCount      int             `json:"activeCount"`
-	Plans            []OrderPlan     `json:"plans"`
-	PaperAccount     *PaperAccount   `json:"paperAccount,omitempty"`
-	PaperPositions   []PaperPosition `json:"paperPositions,omitempty"`
-	PaperFills       []PaperFill     `json:"paperFills,omitempty"`
+	ExecutionProfile  string                `json:"executionProfile"`
+	Simulated         bool                  `json:"simulated"`
+	KillSwitchActive  bool                  `json:"killSwitchActive"`
+	KillReason        string                `json:"killReason,omitempty"`
+	Policy            RiskPolicy            `json:"policy"`
+	ActiveCount       int                   `json:"activeCount"`
+	Plans             []OrderPlan           `json:"plans"`
+	PaperAccount      *PaperAccount         `json:"paperAccount,omitempty"`
+	PaperPositions    []PaperPosition       `json:"paperPositions,omitempty"`
+	PaperFills        []PaperFill           `json:"paperFills,omitempty"`
+	PaperSpotBalances []PaperSpotBalance    `json:"paperSpotBalances,omitempty"`
+	PaperFunding      []PaperFundingPayment `json:"paperFunding,omitempty"`
 }
 
 // EvaluateSummary reports outcomes of an EvaluateActive sweep.
@@ -539,15 +578,15 @@ func NormalizeOrderRequest(req OrderRequest) (OrderRequest, error) {
 		if slices == 0 {
 			slices = 4
 		}
-		if slices < 2 || slices > 24 {
-			return OrderRequest{}, errors.New("slices must be between 2 and 24")
+		if slices < 2 || slices > 50 {
+			return OrderRequest{}, errors.New("slices must be between 2 and 50")
 		}
 		ivSec := req.IntervalSeconds
 		if ivSec == 0 {
 			ivSec = 300
 		}
-		if ivSec < 60 || ivSec > 86400 {
-			return OrderRequest{}, errors.New("intervalSeconds must be between 60 and 86400")
+		if ivSec < 5 || ivSec > 86400 {
+			return OrderRequest{}, errors.New("intervalSeconds must be between 5 and 86400")
 		}
 		out.Slices = slices
 		out.IntervalSeconds = ivSec

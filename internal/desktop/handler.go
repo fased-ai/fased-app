@@ -697,6 +697,9 @@ func allowed(method, route string) bool {
 		if strings.HasSuffix(rel, "/reverse") {
 			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/reverse"))
 		}
+		if strings.HasSuffix(rel, "/tpsl") {
+			return method == http.MethodPatch && validPathSegment(strings.TrimSuffix(rel, "/tpsl"))
+		}
 		return false
 	}
 	if strings.HasPrefix(route, "/api/v1/trade/orders/") {
@@ -1123,7 +1126,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/solana/defi/action/preview", "/api/v1/solana/defi/action/prepare":
 		return method == http.MethodPost
-	case "/api/v1/trade/state", "/api/v1/trade/accounts":
+	case "/api/v1/trade/state", "/api/v1/trade/accounts", "/api/v1/trade/paper/funding":
 		return method == http.MethodGet
 	case "/api/v1/trade/bots", "/api/v1/trade/solana/triggers":
 		return method == http.MethodGet || method == http.MethodPost

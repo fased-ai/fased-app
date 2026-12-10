@@ -120,6 +120,7 @@ export function TradeTerminalGrid({
   pendingApprovalCount = 0,
   solanaBalance,
   solanaPnL = null,
+  solanaFills = [],
   allSolanaWallets = [],
   quickSellPreset = null,
   selectedAccountId,
@@ -281,6 +282,17 @@ export function TradeTerminalGrid({
   pendingApprovalCount?: number;
   solanaBalance: WalletBalanceResult | null;
   solanaPnL?: WalletSolanaPnLResponse | null;
+  solanaFills?: Array<{
+    id: string;
+    time: number;
+    symbol: string;
+    side: string;
+    amountHuman: string;
+    priceUsd?: number;
+    feeUsd?: number;
+    status: string;
+    txSignature?: string;
+  }>;
   allSolanaWallets?: WalletPublic[];
   quickSellPreset?: { mint: string; pct: number; nonce: number } | null;
   selectedAccountId: string;
@@ -362,6 +374,7 @@ export function TradeTerminalGrid({
   onScheduleHyperliquidCancel?: (delaySec: number) => Promise<void> | void;
   onEditPositionTPSL?: (pos: {
     source: "paper" | "venue";
+    positionId?: string;
     venue: string;
     symbol: string;
     side: "buy" | "sell";
@@ -740,9 +753,12 @@ export function TradeTerminalGrid({
         paperAccount={paperAccount}
         paperPositions={openPaperPositions}
         paperFills={trade?.paperFills ?? []}
+        paperSpotBalances={trade?.paperSpotBalances ?? []}
+        paperFunding={trade?.paperFunding ?? []}
         solanaTriggers={solanaTriggers}
         solanaBalance={solanaBalance}
         solanaPnL={solanaPnL}
+        solanaFills={solanaFills}
         selectedVenueAccount={selectedVenueAccount ?? undefined}
         hlNetwork={hlNetwork}
         optimisticOrders={optimisticOrders}

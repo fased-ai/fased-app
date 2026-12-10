@@ -238,13 +238,12 @@ export function OrderExecutionWidget({
     | "grid"
     | "ratio_gate"
     | "ejector"
-    | "whale_copy"
   >("swap");
   const [strategy, setStrategy] = useState<TradeStrategy>("market");
   const [side, setSide] = useState<TradeSide>("buy");
   const [qty, setQty] = useState("1");
-  const [swapInMint, setSwapInMint] = useState(SOLANA_COMMON_TOKENS[1].mint);
-  const [swapOutMint, setSwapOutMint] = useState(SOLANA_COMMON_TOKENS[0].mint);
+  const [swapInMint, setSwapInMint] = useState(SOLANA_COMMON_TOKENS[0].mint);
+  const [swapOutMint, setSwapOutMint] = useState(SOLANA_COMMON_TOKENS[1].mint);
   const [entryPrice, setEntryPrice] = useState("");
   const [triggerPrice, setTriggerPrice] = useState("");
   const [stopPrice, setStopPrice] = useState("");
@@ -576,21 +575,17 @@ export function OrderExecutionWidget({
   }, [effectiveMaxLeverage, leverage]);
 
   useEffect(() => {
+    const solMint = SOLANA_COMMON_TOKENS[0].mint;
+    const usdcMint = SOLANA_COMMON_TOKENS[1].mint;
     if (initialSolanaMint && initialSolanaMint.length >= 32) {
-      const quoteMint =
-        initialSolanaMint === SOLANA_COMMON_TOKENS[1].mint
-          ? SOLANA_COMMON_TOKENS[0].mint
-          : SOLANA_COMMON_TOKENS[1].mint;
+      const quoteMint = initialSolanaMint === solMint ? usdcMint : solMint;
       setSwapInMint(quoteMint);
       setSwapOutMint(initialSolanaMint);
       return;
     }
     const cleanSym = symbol.trim();
     if (BASE58_MINT_RE.test(cleanSym)) {
-      const quoteMint =
-        cleanSym === SOLANA_COMMON_TOKENS[1].mint
-          ? SOLANA_COMMON_TOKENS[0].mint
-          : SOLANA_COMMON_TOKENS[1].mint;
+      const quoteMint = cleanSym === solMint ? usdcMint : solMint;
       setSwapInMint(quoteMint);
       setSwapOutMint(cleanSym);
       onClearJupiterQuote?.();
@@ -605,10 +600,7 @@ export function OrderExecutionWidget({
       return;
     }
     const targetMint = matched.mint;
-    const quoteMint =
-      targetMint === SOLANA_COMMON_TOKENS[1].mint
-        ? SOLANA_COMMON_TOKENS[0].mint
-        : SOLANA_COMMON_TOKENS[1].mint;
+    const quoteMint = targetMint === solMint ? usdcMint : solMint;
     setSwapInMint(quoteMint);
     setSwapOutMint(targetMint);
     onClearJupiterQuote?.();
@@ -1454,7 +1446,6 @@ export function OrderExecutionWidget({
                       { id: "grid", label: "Grid" },
                       { id: "ratio_gate", label: "BTC-Gate" },
                       { id: "ejector", label: "Ejector" },
-                      { id: "whale_copy", label: "Whale" },
                     ] as const
                   ).map((m) => (
                     <button
@@ -1471,24 +1462,43 @@ export function OrderExecutionWidget({
                 </div>
 
                 {solanaTab === "swap" ? (
-                  <SolanaSwapComposer
-                    walletId={selectedAccount.id}
-                    balance={solanaBalance}
-                    initialInputMint={swapInMint}
-                    initialOutputMint={swapOutMint}
-                    quickSellPreset={quickSellPreset}
-                    allSolanaWallets={allSolanaWallets}
-                    busy={busy || Boolean(trade?.killSwitchActive)}
-                    compact
-                    onOutputMintChange={onSelectSolanaChartToken}
-                    onFetchQuote={async (req) => {
-                      if (!onQuoteJupiterSwap) return null;
-                      const r = await onQuoteJupiterSwap(req);
-                      return r ?? null;
-                    }}
-                    onSubmitSwap={(req) => onExecuteJupiterSwap?.(req)}
-                    onBatchSwap={onBatchSolanaSwap}
-                  />
+                  (() => {
+                    const rawSolWalletId = selectedAccount.id.replace(
+                      /^@wallet:/,
+                      "",
+                    );
+                    const matchedSolWallet = allSolanaWallets.find(
+                      (w) => w.id === rawSolWalletId,
+                    );
+                    const effectiveCluster =
+                      solanaBalance?.cluster ||
+                      matchedSolWallet?.rpc?.cluster ||
+                      undefined;
+                    const effectiveMinReserve =
+                      matchedSolWallet?.policy?.minReserveLamports;
+                    return (
+                      <SolanaSwapComposer
+                        walletId={selectedAccount.id}
+                        cluster={effectiveCluster}
+                        minReserveLamports={effectiveMinReserve}
+                        balance={solanaBalance}
+                        initialInputMint={swapInMint}
+                        initialOutputMint={swapOutMint}
+                        quickSellPreset={quickSellPreset}
+                        allSolanaWallets={allSolanaWallets}
+                        busy={busy || Boolean(trade?.killSwitchActive)}
+                        compact
+                        onOutputMintChange={onSelectSolanaChartToken}
+                        onFetchQuote={async (req) => {
+                          if (!onQuoteJupiterSwap) return null;
+                          const r = await onQuoteJupiterSwap(req);
+                          return r ?? null;
+                        }}
+                        onSubmitSwap={(req) => onExecuteJupiterSwap?.(req)}
+                        onBatchSwap={onBatchSolanaSwap}
+                      />
+                    );
+                  })()
                 ) : (
                   <SolanaTriggersComposer
                     walletId={selectedAccount.id}

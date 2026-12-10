@@ -211,8 +211,10 @@ func (s *Server) startAgentTasks() {
 				wiDebounce          *time.Timer
 				wiDebCh             <-chan time.Time
 				alertFeedLeases     = make(map[string]func())
+				paperAllMidsLeases  = make(map[string]func())
 				alertReconcileCh    = make(chan struct{}, 1)
 				alertHookRegistered bool
+				paperHookRegistered bool
 			)
 			defer func() {
 				if mdDebounce != nil {
@@ -232,6 +234,12 @@ func (s *Server) startAgentTasks() {
 						rel()
 					}
 					delete(alertFeedLeases, k)
+				}
+				for k, rel := range paperAllMidsLeases {
+					if rel != nil {
+						rel()
+					}
+					delete(paperAllMidsLeases, k)
 				}
 			}()
 
@@ -278,6 +286,7 @@ func (s *Server) startAgentTasks() {
 							{Type: "candle"},
 							{Type: "trade"},
 							{Type: "drawing"},
+							{Type: "allmids"},
 						})
 					}
 				}
@@ -339,12 +348,19 @@ func (s *Server) startAgentTasks() {
 
 			reconcileAlertFeeds := func() {
 				svc := activeService()
-				if svc == nil {
-					return
-				}
-				if !alertHookRegistered {
+				if svc != nil && !alertHookRegistered {
 					alertHookRegistered = true
 					svc.SetTriggersChangedHook(func() {
+						select {
+						case alertReconcileCh <- struct{}{}:
+						default:
+						}
+					})
+				}
+				ts := s.Store.loadedOrExistingTradeService()
+				if ts != nil && !paperHookRegistered {
+					paperHookRegistered = true
+					ts.SetPaperStateChangedHook(func() {
 						select {
 						case alertReconcileCh <- struct{}{}:
 						default:
@@ -354,23 +370,41 @@ func (s *Server) startAgentTasks() {
 				if s.Store.providerFixture {
 					return
 				}
-				listCtx, cancelList := context.WithTimeout(ctx, 3*time.Second)
-				triggers, lErr := svc.ListTriggers(listCtx)
-				cancelList()
-				if lErr != nil {
-					return
-				}
 				wanted := make(map[string][2]string)
-				for _, tr := range triggers {
-					if !tr.Enabled {
-						continue
+				wantedAllMids := make(map[string]struct{})
+				if svc != nil {
+					listCtx, cancelList := context.WithTimeout(ctx, 3*time.Second)
+					triggers, lErr := svc.ListTriggers(listCtx)
+					cancelList()
+					if lErr == nil {
+						for _, tr := range triggers {
+							if !tr.Enabled {
+								continue
+							}
+							switch tr.Kind {
+							case automation.KindPrice, automation.KindIndicator, automation.KindDrawingBreach, automation.KindFasedScript:
+								v := strings.ToLower(strings.TrimSpace(tr.Condition.Venue))
+								sym := strings.TrimSpace(tr.Condition.Symbol)
+								if v != "" && sym != "" {
+									wanted[v+"|"+strings.ToUpper(sym)] = [2]string{v, sym}
+								}
+							}
+						}
 					}
-					switch tr.Kind {
-					case automation.KindPrice, automation.KindIndicator, automation.KindDrawingBreach, automation.KindFasedScript:
-						v := strings.ToLower(strings.TrimSpace(tr.Condition.Venue))
-						sym := strings.TrimSpace(tr.Condition.Symbol)
-						if v != "" && sym != "" {
-							wanted[v+"|"+strings.ToUpper(sym)] = [2]string{v, sym}
+				}
+				if ts != nil {
+					paperCtx, cancelPaper := context.WithTimeout(ctx, 3*time.Second)
+					targets := ts.ActivePaperFeedTargets(paperCtx)
+					cancelPaper()
+					for _, pair := range targets {
+						v := strings.ToLower(strings.TrimSpace(pair[0]))
+						sym := strings.TrimSpace(pair[1])
+						if v == "" || sym == "" {
+							continue
+						}
+						wanted[v+"|"+strings.ToUpper(sym)] = [2]string{v, sym}
+						if v == marketdata.VenueHyperliquid || v == marketdata.VenueHyperliquidTestnet {
+							wantedAllMids[v] = struct{}{}
 						}
 					}
 				}
@@ -382,7 +416,15 @@ func (s *Server) startAgentTasks() {
 						delete(alertFeedLeases, k)
 					}
 				}
-				if len(wanted) == 0 {
+				for v, rel := range paperAllMidsLeases {
+					if _, keep := wantedAllMids[v]; !keep {
+						if rel != nil {
+							rel()
+						}
+						delete(paperAllMidsLeases, v)
+					}
+				}
+				if len(wanted) == 0 && len(wantedAllMids) == 0 {
 					return
 				}
 				md, mErr := s.Store.marketDataService()
@@ -394,6 +436,7 @@ func (s *Server) startAgentTasks() {
 						{Type: "candle"},
 						{Type: "trade"},
 						{Type: "drawing"},
+						{Type: "allmids"},
 					})
 				}
 				for k, pair := range wanted {
@@ -402,6 +445,14 @@ func (s *Server) startAgentTasks() {
 					}
 					if rel := md.AcquireFeed(pair[0], pair[1]); rel != nil {
 						alertFeedLeases[k] = rel
+					}
+				}
+				for v := range wantedAllMids {
+					if _, held := paperAllMidsLeases[v]; held {
+						continue
+					}
+					if rel := md.AcquireAllMids(v); rel != nil {
+						paperAllMidsLeases[v] = rel
 					}
 				}
 			}
@@ -426,6 +477,19 @@ func (s *Server) startAgentTasks() {
 					if !ok {
 						mdCh = nil
 						continue
+					}
+					if ev.Type == "allmids" {
+						if payload, ok := ev.Payload.(marketdata.AllMidsPayload); ok && len(payload.Mids) > 0 {
+							if ts := s.Store.loadedOrExistingTradeService(); ts != nil {
+								tsSec := payload.Timestamp / 1000
+								if tsSec <= 0 {
+									tsSec = ev.Timestamp / 1000
+								}
+								tickCtx, stopTick := context.WithTimeout(ctx, 2*time.Second)
+								_, _ = ts.ProcessAllMids(tickCtx, ev.Venue, payload.Mids, tsSec)
+								stopTick()
+							}
+						}
 					}
 					if ev.Type == "candle" || ev.Type == "trade" {
 						if tickPx, tickTs := extractMarketEventTick(ev); tickPx > 0 {

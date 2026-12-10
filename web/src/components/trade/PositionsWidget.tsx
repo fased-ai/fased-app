@@ -11,7 +11,9 @@ import {
   type TradeOrderPlan,
   type TradePaperAccount,
   type TradePaperFill,
+  type TradePaperFundingPayment,
   type TradePaperPosition,
+  type TradePaperSpotBalance,
   type TradeSnapshot,
 } from "../../trade-engine";
 import type {
@@ -128,9 +130,12 @@ export function PositionsWidget({
   paperAccount = null,
   paperPositions = [],
   paperFills = [],
+  paperSpotBalances = [],
+  paperFunding = [],
   solanaTriggers = [],
   solanaBalance = null,
   solanaPnL = null,
+  solanaFills = [],
   selectedVenueAccount = null,
   hlNetwork = "mainnet",
   optimisticOrders = [],
@@ -173,9 +178,22 @@ export function PositionsWidget({
   paperAccount?: TradePaperAccount | null;
   paperPositions?: TradePaperPosition[];
   paperFills?: TradePaperFill[];
+  paperSpotBalances?: TradePaperSpotBalance[];
+  paperFunding?: TradePaperFundingPayment[];
   solanaTriggers?: SolanaTrigger[];
   solanaBalance?: WalletBalanceResult | null;
   solanaPnL?: WalletSolanaPnLResponse | null;
+  solanaFills?: Array<{
+    id: string;
+    time: number;
+    symbol: string;
+    side: string;
+    amountHuman: string;
+    priceUsd?: number;
+    feeUsd?: number;
+    status: string;
+    txSignature?: string;
+  }>;
   selectedVenueAccount?: VenueAccountPublic | null;
   hlNetwork?: "mainnet" | "testnet";
   optimisticOrders?: OptimisticTradeOrder[];
@@ -214,6 +232,7 @@ export function PositionsWidget({
   onScheduleHyperliquidCancel?: (delaySec: number) => Promise<void> | void;
   onEditPositionTPSL?: (pos: {
     source: "paper" | "venue";
+    positionId?: string;
     venue: string;
     symbol: string;
     side: "buy" | "sell";
@@ -343,11 +362,12 @@ export function PositionsWidget({
     venueTwapStates.length + activeTwapPlans.length + venueTwapFills.length;
   const balancesCount =
     (paperAccount ? 1 : 0) +
+    paperSpotBalances.length +
     (selectedVenueAccount?.accountType === "hyperliquid_api" ? 1 : 0) +
     spotBalances.length +
     (solanaBalance ? 1 + (solanaBalance.tokens?.length ?? 0) : 0);
-  const fillsCount = venueFills.length + paperFills.length;
-  const fundingCount = venueFunding.length;
+  const fillsCount = venueFills.length + paperFills.length + solanaFills.length;
+  const fundingCount = venueFunding.length + paperFunding.length;
 
   type UnifiedPosRow =
     | {
@@ -499,17 +519,43 @@ export function PositionsWidget({
           sortDir,
         );
 
-  const sortedFills = useMemoFillRows(venueFills, paperFills, sortCol, sortDir);
+  const sortedFills = useMemoFillRows(
+    venueFills,
+    paperFills,
+    solanaFills,
+    sortCol,
+    sortDir,
+  );
+  const unifiedFunding = [
+    ...venueFunding.map((fn, idx) => ({
+      key: `fund-${fn.time}-${fn.coin}-${idx}`,
+      time: fn.time,
+      coin: fn.coin,
+      szi: fn.szi,
+      ratePct: (Number(fn.fundingRate) || 0) * 100,
+      payment: Number(fn.usdc) || 0,
+      source: "Hyperliquid",
+    })),
+    ...paperFunding.map((pf) => ({
+      key: `pfund-${pf.id}`,
+      time: pf.createdAt,
+      coin: `${pf.symbol} (${t("Paper")})`,
+      szi: `${pf.side === "buy" ? "+" : "-"}${formatCurrencyUSD(pf.notionalUsd)}`,
+      ratePct: pf.rate8hBps / 100,
+      payment: pf.paymentUsd,
+      source: `Paper · ${venueDisplayName(pf.venue)}`,
+    })),
+  ];
   const sortedFunding =
     sortCol === "default"
-      ? venueFunding
+      ? sortDockRows(unifiedFunding, (r) => r.time, "desc")
       : sortDockRows(
-          venueFunding,
+          unifiedFunding,
           (r) => {
             if (sortCol === "symbol") return r.coin;
-            if (sortCol === "size") return Number(r.szi) || 0;
-            if (sortCol === "rate") return Number(r.fundingRate) || 0;
-            if (sortCol === "payment") return Number(r.usdc) || 0;
+            if (sortCol === "size") return r.szi;
+            if (sortCol === "rate") return r.ratePct;
+            if (sortCol === "payment") return r.payment;
             return r.time;
           },
           sortDir,
@@ -732,6 +778,8 @@ export function PositionsWidget({
                               const sl = Number(slInput) || undefined;
                               void onEditPositionTPSL({
                                 source: row.kind,
+                                positionId:
+                                  row.kind === "paper" ? row.raw.id : undefined,
                                 venue: row.venue,
                                 symbol: row.symbol,
                                 side: row.side,
@@ -1270,6 +1318,15 @@ export function PositionsWidget({
                   tr.status === "waiting_entry" ||
                   tr.status === "armed_exit" ||
                   tr.status === "paused";
+                const isOnChain =
+                  tr.engine === "onchain_jupiter_v1" ||
+                  tr.engine === "onchain_jupiter_recurring";
+                const cadenceText =
+                  (tr.kind === "dca" || tr.kind === "twap") &&
+                  tr.intervalSeconds &&
+                  tr.intervalSeconds > 0
+                    ? ` · ${tr.intervalSeconds >= 3600 ? `${(tr.intervalSeconds / 3600).toFixed(1).replace(/\.0$/, "")}h` : tr.intervalSeconds >= 60 ? `${Math.round(tr.intervalSeconds / 60)}m` : `${tr.intervalSeconds}s`}${tr.nextRunAt && tr.nextRunAt > 0 ? ` (${t("Next")} ${formatShortTime(tr.nextRunAt)})` : ""}`
+                    : "";
                 const triggerSummary =
                   tr.kind === "limit"
                     ? tr.targetMode === "market_cap_usd"
@@ -1279,10 +1336,28 @@ export function PositionsWidget({
                       ? `${((tr.trailBps || 0) / 100).toFixed(1)}%`
                       : tr.kind === "oco" || tr.kind === "otoco"
                         ? `${formatPrice(tr.takeProfitPriceUsd || 0)} / ${formatPrice(tr.stopLossPriceUsd || 0)}`
-                        : `${tr.executedSlices || 0}/${tr.totalSlices || 0}`;
+                        : `${tr.executedSlices || 0}/${tr.totalSlices || 0}${cadenceText}`;
+                const clusterQ =
+                  solanaBalance?.cluster === "devnet" ? "?cluster=devnet" : "";
+                const solscanHref = tr.lastTxSignature
+                  ? `https://solscan.io/tx/${encodeURIComponent(tr.lastTxSignature)}${clusterQ}`
+                  : tr.onchainOrderPubkey
+                    ? `https://solscan.io/account/${encodeURIComponent(tr.onchainOrderPubkey)}${clusterQ}`
+                    : "";
                 return (
-                  <tr key={`solt-${tr.id}`}>
-                    <td className="mono">Solana</td>
+                  <tr
+                    key={`solt-${tr.id}`}
+                    data-testid={`sol-trigger-row-${tr.id}`}
+                  >
+                    <td className="mono">
+                      <span>Solana</span>{" "}
+                      <span
+                        className="trade-source-pill"
+                        data-testid={`sol-trigger-engine-${tr.id}`}
+                      >
+                        {isOnChain ? t("On-Chain") : t("Local")}
+                      </span>
+                    </td>
                     <td className="mono">
                       <strong>
                         {tr.inputSymbol} → {tr.outputSymbol}
@@ -1291,7 +1366,23 @@ export function PositionsWidget({
                     <td className="mono">{tr.kind.toUpperCase()}</td>
                     <td className="is-num mono">{triggerSummary}</td>
                     <td className="is-num mono">{tr.amountHuman}</td>
-                    <td className="mono subtle">{tr.status}</td>
+                    <td className="mono subtle">
+                      <span>{tr.status}</span>
+                      {solscanHref && (
+                        <>
+                          {" · "}
+                          <a
+                            href={solscanHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="trd-link-btn mono"
+                            data-testid={`sol-trigger-solscan-${tr.id}`}
+                          >
+                            Solscan
+                          </a>
+                        </>
+                      )}
+                    </td>
                     <td className="is-num">
                       <div className="trd-dock-row-actions">
                         {isOpen &&
@@ -1525,6 +1616,41 @@ export function PositionsWidget({
                   </tr>
                 )}
 
+                {paperSpotBalances.map((psb) => (
+                  <tr
+                    key={`paper-spot-${psb.venue}-${psb.symbol}`}
+                    data-testid={`paper-spot-balance-${psb.symbol}`}
+                  >
+                    <td className="mono">
+                      <strong>{psb.asset || psb.symbol}</strong>
+                    </td>
+                    <td className="mono">{`${t("Paper Spot")} · ${venueDisplayName(psb.venue)}`}</td>
+                    <td className="is-num mono">
+                      {psb.quantity.toFixed(6).replace(/\.?0+$/, "")}
+                    </td>
+                    <td className="is-num mono">
+                      {`${formatCurrencyUSD(psb.marketValueUsd)} / ${formatCurrencyUSD(psb.costBasisUsd)}`}
+                    </td>
+                    <td
+                      className={`is-num mono ${psb.unrealizedPnlUsd >= 0 ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {formatCurrencyUSD(psb.unrealizedPnlUsd)}
+                    </td>
+                    <td className="is-num">
+                      {onClosePaperPosition && (
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          disabled={tradeBusy}
+                          onClick={() => onClosePaperPosition(psb.symbol)}
+                        >
+                          {t("Sell 100%")}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+
                 {selectedVenueAccount?.accountType === "hyperliquid_api" && (
                   <tr
                     key="hl-perp-usdc-balance"
@@ -1675,7 +1801,18 @@ export function PositionsWidget({
                       <td className="mono">Solana</td>
                       <td className="is-num mono">{tok.amountHuman}</td>
                       <td className="is-num mono">
-                        {tok.valueUsd ? formatUsdValue(tok.valueUsd) : "—"}
+                        <div>
+                          {tok.valueUsd ? formatUsdValue(tok.valueUsd) : "—"}
+                        </div>
+                        {pnlRow && pnlRow.avgEntryUsd > 0 && (
+                          <div
+                            className="subtle"
+                            style={{ fontSize: 10 }}
+                            data-testid={`sol-cost-basis-${tok.mint}`}
+                          >
+                            {`${t("Avg")} ${formatPrice(pnlRow.avgEntryUsd)} · ${t("Cost")} ${formatCurrencyUSD(pnlRow.costBasisUsd)}`}
+                          </div>
+                        )}
                       </td>
                       <td className="is-num mono">
                         {pnlRow && pnlRow.avgEntryUsd > 0 ? (
@@ -1764,13 +1901,30 @@ export function PositionsWidget({
               {sortedFills.map((f) => (
                 <tr key={f.key}>
                   <td className="mono subtle">{formatShortTime(f.time)}</td>
-                  <td className="mono">{f.venueLabel}</td>
+                  <td className="mono">
+                    {f.venueLabel}
+                    {f.txHref && (
+                      <>
+                        {" · "}
+                        <a
+                          href={f.txHref}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="trd-link-btn mono"
+                        >
+                          Solscan
+                        </a>
+                      </>
+                    )}
+                  </td>
                   <td className="mono">
                     <strong>{f.symbol}</strong>
                   </td>
                   <td className="mono">{f.dir}</td>
-                  <td className="is-num mono">{formatPrice(f.price)}</td>
-                  <td className="is-num mono">{f.size}</td>
+                  <td className="is-num mono">
+                    {f.price > 0 ? formatPrice(f.price) : "—"}
+                  </td>
+                  <td className="is-num mono">{f.sizeLabel ?? f.size}</td>
                   <td className="is-num mono subtle">
                     {formatCurrencyUSD(f.feeUsd)}
                   </td>
@@ -1800,25 +1954,21 @@ export function PositionsWidget({
               </tr>
             </thead>
             <tbody>
-              {sortedFunding.map((fn, idx) => {
-                const pay = Number(fn.usdc) || 0;
-                const ratePct = (Number(fn.fundingRate) || 0) * 100;
-                return (
-                  <tr key={`fund-${fn.time}-${fn.coin}-${idx}`}>
-                    <td className="mono subtle">{formatShortTime(fn.time)}</td>
-                    <td className="mono">
-                      <strong>{fn.coin}</strong>
-                    </td>
-                    <td className="is-num mono">{fn.szi}</td>
-                    <td className="is-num mono">{ratePct.toFixed(4)}%</td>
-                    <td
-                      className={`is-num mono ${pay >= 0 ? "wt-pos" : "wt-neg"}`}
-                    >
-                      {formatCurrencyUSD(pay)}
-                    </td>
-                  </tr>
-                );
-              })}
+              {sortedFunding.map((fn) => (
+                <tr key={fn.key}>
+                  <td className="mono subtle">{formatShortTime(fn.time)}</td>
+                  <td className="mono">
+                    <strong>{fn.coin}</strong>
+                  </td>
+                  <td className="is-num mono">{fn.szi}</td>
+                  <td className="is-num mono">{fn.ratePct.toFixed(4)}%</td>
+                  <td
+                    className={`is-num mono ${fn.payment >= 0 ? "wt-pos" : "wt-neg"}`}
+                  >
+                    {formatCurrencyUSD(fn.payment)}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         )}
@@ -1833,10 +1983,33 @@ export function PositionsWidget({
 function useMemoFillRows(
   venueFills: readonly VenueUserFill[],
   paperFills: readonly TradePaperFill[],
+  solanaFills: ReadonlyArray<{
+    id: string;
+    time: number;
+    symbol: string;
+    side: string;
+    amountHuman: string;
+    priceUsd?: number;
+    feeUsd?: number;
+    status: string;
+    txSignature?: string;
+  }>,
   sortCol: string,
   sortDir: SortDir,
 ) {
-  const rows = [
+  const rows: Array<{
+    key: string;
+    time: number;
+    venueLabel: string;
+    symbol: string;
+    dir: string;
+    price: number;
+    size: number;
+    sizeLabel?: string;
+    feeUsd: number;
+    pnlUsd: number;
+    txHref?: string;
+  }> = [
     ...venueFills.map((f, idx) => ({
       key: `hf-${f.time}-${f.coin}-${idx}`,
       time: f.time,
@@ -1858,6 +2031,21 @@ function useMemoFillRows(
       size: pf.quantity,
       feeUsd: pf.feeUsd,
       pnlUsd: pf.realizedPnlUsd,
+    })),
+    ...solanaFills.map((sf) => ({
+      key: `sf-${sf.id}`,
+      time: sf.time,
+      venueLabel: `Solana (${sf.status})`,
+      symbol: sf.symbol,
+      dir: sf.side,
+      price: sf.priceUsd ?? 0,
+      size: Number(sf.amountHuman) || 0,
+      sizeLabel: sf.amountHuman,
+      feeUsd: sf.feeUsd ?? 0,
+      pnlUsd: 0,
+      txHref: sf.txSignature
+        ? `https://solscan.io/tx/${encodeURIComponent(sf.txSignature)}`
+        : undefined,
     })),
   ];
   if (sortCol === "default") {
