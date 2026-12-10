@@ -87,6 +87,17 @@ func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, to
 		tokens := eng.Search(ctx, q, limit)
 		writeJSON(w, 200, map[string]any{"tokens": tokens})
 
+	case "/api/v1/solana/tokens/discover":
+		category := strings.TrimSpace(r.URL.Query().Get("category"))
+		limit := 25
+		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 40 {
+				limit = n
+			}
+		}
+		tokens := eng.Discover(ctx, category, limit)
+		writeJSON(w, 200, map[string]any{"tokens": tokens, "category": category})
+
 	case "/api/v1/solana/tokens/meta":
 		rawMints := strings.TrimSpace(r.URL.Query().Get("mints"))
 		if rawMints == "" {

@@ -1,0 +1,644 @@
+package marketdata
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	lighterOrderBookDetailsURL = "https://mainnet.zklighter.elliot.ai/api/v1/orderBookDetails"
+	lighterCandlesBaseURL      = "https://mainnet.zklighter.elliot.ai/api/v1/candles"
+	yahooChartBaseURL          = "https://query1.finance.yahoo.com/v8/finance/chart/"
+)
+
+type curatedAssetMeta struct {
+	AssetClass string
+	Category   string
+}
+
+// Curated liquid majors for Lighter public reference data (excludes micro-cap tail).
+var curatedLighterMajors = map[string]curatedAssetMeta{
+	// Forex
+	"EURUSD": {AssetClass: "forex", Category: "forex"},
+	"GBPUSD": {AssetClass: "forex", Category: "forex"},
+	"USDJPY": {AssetClass: "forex", Category: "forex"},
+	"AUDUSD": {AssetClass: "forex", Category: "forex"},
+	"USDCHF": {AssetClass: "forex", Category: "forex"},
+	"USDCAD": {AssetClass: "forex", Category: "forex"},
+	"NZDUSD": {AssetClass: "forex", Category: "forex"},
+	"EURGBP": {AssetClass: "forex", Category: "forex"},
+	"EURJPY": {AssetClass: "forex", Category: "forex"},
+	"GBPJPY": {AssetClass: "forex", Category: "forex"},
+	"USDKRW": {AssetClass: "forex", Category: "forex"},
+	"USDCNH": {AssetClass: "forex", Category: "forex"},
+	// Commodities
+	"XAU":    {AssetClass: "commodity", Category: "commodities"},
+	"XAG":    {AssetClass: "commodity", Category: "commodities"},
+	"XPT":    {AssetClass: "commodity", Category: "commodities"},
+	"XPD":    {AssetClass: "commodity", Category: "commodities"},
+	"XCU":    {AssetClass: "commodity", Category: "commodities"},
+	"GOLD":   {AssetClass: "commodity", Category: "commodities"},
+	"SILVER": {AssetClass: "commodity", Category: "commodities"},
+	"WTI":    {AssetClass: "commodity", Category: "commodities"},
+	"BRENT":  {AssetClass: "commodity", Category: "commodities"},
+	"NGAS":   {AssetClass: "commodity", Category: "commodities"},
+	"PAXG":   {AssetClass: "commodity", Category: "commodities"},
+	// Indices
+	"SPX":     {AssetClass: "index", Category: "indices"},
+	"NDX":     {AssetClass: "index", Category: "indices"},
+	"US500":   {AssetClass: "index", Category: "indices"},
+	"NAS100":  {AssetClass: "index", Category: "indices"},
+	"DJI":     {AssetClass: "index", Category: "indices"},
+	"VIX":     {AssetClass: "index", Category: "indices"},
+	"DXY":     {AssetClass: "index", Category: "indices"},
+	"NIKKEI":  {AssetClass: "index", Category: "indices"},
+	"DAX":     {AssetClass: "index", Category: "indices"},
+	"FTSE":    {AssetClass: "index", Category: "indices"},
+	"RUSSELL": {AssetClass: "index", Category: "indices"},
+	// Stocks
+	"NVDA":  {AssetClass: "equity", Category: "stocks"},
+	"AAPL":  {AssetClass: "equity", Category: "stocks"},
+	"TSLA":  {AssetClass: "equity", Category: "stocks"},
+	"MSFT":  {AssetClass: "equity", Category: "stocks"},
+	"GOOGL": {AssetClass: "equity", Category: "stocks"},
+	"AMZN":  {AssetClass: "equity", Category: "stocks"},
+	"META":  {AssetClass: "equity", Category: "stocks"},
+	"COIN":  {AssetClass: "equity", Category: "stocks"},
+	"MSTR":  {AssetClass: "equity", Category: "stocks"},
+	"HOOD":  {AssetClass: "equity", Category: "stocks"},
+	"PLTR":  {AssetClass: "equity", Category: "stocks"},
+	"AMD":   {AssetClass: "equity", Category: "stocks"},
+	"NFLX":  {AssetClass: "equity", Category: "stocks"},
+	"INTC":  {AssetClass: "equity", Category: "stocks"},
+	"SPY":   {AssetClass: "equity", Category: "stocks"},
+	"QQQ":   {AssetClass: "equity", Category: "stocks"},
+	// Crypto majors
+	"BTC":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"ETH":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"SOL":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"HYPE": {AssetClass: "crypto_perp", Category: "crypto"},
+	"XRP":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"BNB":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"DOGE": {AssetClass: "crypto_perp", Category: "crypto"},
+	"SUI":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"AVAX": {AssetClass: "crypto_perp", Category: "crypto"},
+	"LINK": {AssetClass: "crypto_perp", Category: "crypto"},
+	"ZEC":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"AAVE": {AssetClass: "crypto_perp", Category: "crypto"},
+	"UNI":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"ARB":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"OP":   {AssetClass: "crypto_perp", Category: "crypto"},
+	"LTC":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"BCH":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"ADA":  {AssetClass: "crypto_perp", Category: "crypto"},
+	"TON":  {AssetClass: "crypto_perp", Category: "crypto"},
+}
+
+type yahooBenchmarkSpec struct {
+	Symbol      string
+	YahooTicker string
+	Base        string
+	Quote       string
+	AssetClass  string
+	Category    string
+	FixturePx   float64
+	FixturePrev float64
+}
+
+var curatedYahooBenchmarks = []yahooBenchmarkSpec{
+	{Symbol: "SPX", YahooTicker: "^GSPC", Base: "S&P 500", Quote: "USD", AssetClass: "index", Category: "indices", FixturePx: 7258.07, FixturePrev: 7257.08},
+	{Symbol: "NDQ", YahooTicker: "^NDX", Base: "Nasdaq 100", Quote: "USD", AssetClass: "index", Category: "indices", FixturePx: 26852.44, FixturePrev: 26691.38},
+	{Symbol: "DJI", YahooTicker: "^DJI", Base: "Dow Jones", Quote: "USD", AssetClass: "index", Category: "indices", FixturePx: 50740.08, FixturePrev: 50744.08},
+	{Symbol: "VIX", YahooTicker: "^VIX", Base: "CBOE VIX", Quote: "PTS", AssetClass: "index", Category: "indices", FixturePx: 21.24, FixturePrev: 20.73},
+	{Symbol: "DXY", YahooTicker: "DX-Y.NYB", Base: "US Dollar Index", Quote: "IDX", AssetClass: "index", Category: "indices", FixturePx: 104.888, FixturePrev: 104.583},
+	{Symbol: "US10Y", YahooTicker: "^TNX", Base: "US 10Y Yield", Quote: "PCT", AssetClass: "macro", Category: "indices", FixturePx: 4.38, FixturePrev: 4.35},
+}
+
+func resolveYahooTicker(symbol string) (yahooBenchmarkSpec, bool) {
+	up := strings.ToUpper(strings.TrimSpace(symbol))
+	for _, spec := range curatedYahooBenchmarks {
+		if spec.Symbol == up || strings.EqualFold(spec.YahooTicker, up) {
+			return spec, true
+		}
+	}
+	return yahooBenchmarkSpec{}, false
+}
+
+func lighterResolutionParam(interval string) string {
+	switch interval {
+	case "1m", "3m":
+		return "1m"
+	case "5m", "10m":
+		return "5m"
+	case "15m", "30m":
+		return "15m"
+	case "1h", "2h":
+		return "1h"
+	case "4h", "8h", "12h":
+		return "4h"
+	case "1d", "1w":
+		return "1d"
+	default:
+		return "1h"
+	}
+}
+
+func yahooIntervalAndRange(interval string, limit int) (string, string) {
+	if limit <= 0 {
+		limit = 200
+	}
+	switch interval {
+	case "1m", "3m":
+		return "1m", "5d"
+	case "5m", "10m":
+		return "5m", "1mo"
+	case "15m":
+		return "15m", "1mo"
+	case "30m":
+		return "30m", "1mo"
+	case "1h", "2h", "4h", "8h", "12h":
+		if limit > 300 {
+			return "1h", "6mo"
+		}
+		return "1h", "3mo"
+	case "1w":
+		return "1wk", "5y"
+	default:
+		if limit > 365 {
+			return "1d", "5y"
+		}
+		return "1d", "2y"
+	}
+}
+
+type lighterOrderBookDetail struct {
+	Symbol                string  `json:"symbol"`
+	MarketID              int     `json:"market_id"`
+	MarketType            string  `json:"market_type"`
+	Status                string  `json:"status"`
+	LastTradePrice        float64 `json:"last_trade_price"`
+	DailyPriceChange      float64 `json:"daily_price_change"`
+	DailyQuoteTokenVolume float64 `json:"daily_quote_token_volume"`
+	OpenInterest          float64 `json:"open_interest"`
+	SizeDecimals          int     `json:"size_decimals"`
+	PriceDecimals         int     `json:"price_decimals"`
+	DefaultInitialMargin  int     `json:"default_initial_margin_fraction"`
+}
+
+// ParseLighterOrderBookDetails parses Lighter /api/v1/orderBookDetails into curated major Instruments
+// and a complete upper-cased symbol -> market_id lookup map.
+func ParseLighterOrderBookDetails(raw []byte, nowSec int64) ([]Instrument, map[string]int, error) {
+	var doc struct {
+		Code             int                      `json:"code"`
+		OrderBookDetails []lighterOrderBookDetail `json:"order_book_details"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil, fmt.Errorf("decode lighter orderBookDetails: %w", err)
+	}
+	idMap := make(map[string]int, len(doc.OrderBookDetails))
+	instruments := make([]Instrument, 0, 64)
+	for _, row := range doc.OrderBookDetails {
+		sym := strings.ToUpper(strings.TrimSpace(row.Symbol))
+		if sym == "" || (row.Status != "" && !strings.EqualFold(row.Status, "active")) {
+			continue
+		}
+		idMap[sym] = row.MarketID
+		meta, curated := curatedLighterMajors[sym]
+		if !curated {
+			continue
+		}
+		px := row.LastTradePrice
+		chg := row.DailyPriceChange
+		prev := 0.0
+		if px > 0 && chg > -99.9 {
+			prev = px / (1.0 + chg/100.0)
+		}
+		maxLev := 20.0
+		if row.DefaultInitialMargin > 0 {
+			maxLev = math.Round(10000.0 / float64(row.DefaultInitialMargin))
+			if maxLev < 1 {
+				maxLev = 1
+			}
+		}
+		tick := 0.01
+		if row.PriceDecimals > 0 && row.PriceDecimals <= 8 {
+			tick = math.Pow10(-row.PriceDecimals)
+		}
+		lot := 0.001
+		if row.SizeDecimals >= 0 && row.SizeDecimals <= 8 {
+			lot = math.Pow10(-row.SizeDecimals)
+		}
+		oiUSD := 0.0
+		if row.OpenInterest > 0 && px > 0 {
+			oiUSD = row.OpenInterest * px
+		}
+		instruments = append(instruments, Instrument{
+			Venue:           VenueLighter,
+			Symbol:          sym,
+			Base:            sym,
+			Quote:           "USDC",
+			AssetClass:      meta.AssetClass,
+			Category:        meta.Category,
+			TickSize:        tick,
+			LotSize:         lot,
+			MaxLeverage:     maxLev,
+			MarkPrice:       px,
+			PrevDayPrice:    prev,
+			Change24hPct:    chg,
+			Volume24hUSD:    row.DailyQuoteTokenVolume,
+			OpenInterestUSD: oiUSD,
+			SzDecimals:      row.SizeDecimals,
+			AssetIndex:      row.MarketID,
+			UpdatedAt:       nowSec,
+		})
+	}
+	sort.Slice(instruments, func(i, j int) bool {
+		if instruments[i].Volume24hUSD != instruments[j].Volume24hUSD {
+			return instruments[i].Volume24hUSD > instruments[j].Volume24hUSD
+		}
+		return instruments[i].Symbol < instruments[j].Symbol
+	})
+	return instruments, idMap, nil
+}
+
+// ParseLighterCandles decodes Lighter /api/v1/candles responses.
+func ParseLighterCandles(raw []byte) ([]Candle, error) {
+	var doc struct {
+		Code int    `json:"code"`
+		R    string `json:"r"`
+		C    []struct {
+			T int64   `json:"t"`
+			O float64 `json:"o"`
+			H float64 `json:"h"`
+			L float64 `json:"l"`
+			C float64 `json:"c"`
+			V float64 `json:"v"`
+			Q float64 `json:"V"`
+		} `json:"c"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("decode lighter candles: %w", err)
+	}
+	out := make([]Candle, 0, len(doc.C))
+	for _, r := range doc.C {
+		if !isFiniteNonNeg(r.O) || !isFiniteNonNeg(r.H) || !isFiniteNonNeg(r.L) || !isFiniteNonNeg(r.C) ||
+			r.O <= 0 || r.H <= 0 || r.L <= 0 || r.C <= 0 {
+			continue
+		}
+		ts := r.T
+		if ts > 1e12 {
+			ts /= 1000
+		}
+		vol := r.V
+		if vol <= 0 && r.Q > 0 {
+			vol = r.Q
+		}
+		out = append(out, Candle{
+			Time:   ts,
+			Open:   r.O,
+			High:   r.H,
+			Low:    r.L,
+			Close:  r.C,
+			Volume: vol,
+		})
+	}
+	return sanitizeCandles(out)
+}
+
+// ParseYahooChart decodes a Yahoo Finance v8 /chart response into candles and last/previous close metadata.
+func ParseYahooChart(raw []byte) (bars []Candle, lastPx float64, prevClose float64, err error) {
+	var doc struct {
+		Chart struct {
+			Result []struct {
+				Meta struct {
+					RegularMarketPrice float64 `json:"regularMarketPrice"`
+					ChartPreviousClose float64 `json:"chartPreviousClose"`
+					PreviousClose      float64 `json:"previousClose"`
+				} `json:"meta"`
+				Timestamp  []int64 `json:"timestamp"`
+				Indicators struct {
+					Quote []struct {
+						Open   []*float64 `json:"open"`
+						High   []*float64 `json:"high"`
+						Low    []*float64 `json:"low"`
+						Close  []*float64 `json:"close"`
+						Volume []*float64 `json:"volume"`
+					} `json:"quote"`
+				} `json:"indicators"`
+			} `json:"result"`
+			Error *struct {
+				Code        string `json:"code"`
+				Description string `json:"description"`
+			} `json:"error"`
+		} `json:"chart"`
+	}
+	if jErr := json.Unmarshal(raw, &doc); jErr != nil {
+		return nil, 0, 0, fmt.Errorf("decode yahoo chart: %w", jErr)
+	}
+	if doc.Chart.Error != nil && doc.Chart.Error.Description != "" {
+		return nil, 0, 0, errors.New(doc.Chart.Error.Description)
+	}
+	if len(doc.Chart.Result) == 0 {
+		return nil, 0, 0, errors.New("yahoo chart returned empty result")
+	}
+	res := doc.Chart.Result[0]
+	lastPx = res.Meta.RegularMarketPrice
+	prevClose = res.Meta.PreviousClose
+	if prevClose <= 0 {
+		prevClose = res.Meta.ChartPreviousClose
+	}
+	if len(res.Indicators.Quote) > 0 && len(res.Timestamp) > 0 {
+		q := res.Indicators.Quote[0]
+		out := make([]Candle, 0, len(res.Timestamp))
+		for i, ts := range res.Timestamp {
+			if i >= len(q.Open) || i >= len(q.High) || i >= len(q.Low) || i >= len(q.Close) {
+				break
+			}
+			if q.Open[i] == nil || q.High[i] == nil || q.Low[i] == nil || q.Close[i] == nil {
+				continue
+			}
+			o, h, l, c := *q.Open[i], *q.High[i], *q.Low[i], *q.Close[i]
+			if !isFiniteNonNeg(o) || !isFiniteNonNeg(h) || !isFiniteNonNeg(l) || !isFiniteNonNeg(c) ||
+				o <= 0 || h <= 0 || l <= 0 || c <= 0 {
+				continue
+			}
+			var vol float64
+			if i < len(q.Volume) && q.Volume[i] != nil && isFiniteNonNeg(*q.Volume[i]) {
+				vol = *q.Volume[i]
+			}
+			out = append(out, Candle{
+				Time:   ts,
+				Open:   o,
+				High:   h,
+				Low:    l,
+				Close:  c,
+				Volume: vol,
+			})
+		}
+		if clean, sErr := sanitizeCandles(out); sErr == nil {
+			bars = clean
+		}
+	}
+	if lastPx <= 0 && len(bars) > 0 {
+		lastPx = bars[len(bars)-1].Close
+	}
+	return bars, lastPx, prevClose, nil
+}
+
+func (c *upstreamClient) fetchLighterCatalog(ctx context.Context, nowSec int64) ([]Instrument, map[string]int, error) {
+	raw, err := c.get(ctx, lighterOrderBookDetailsURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, idMap, err := ParseLighterOrderBookDetails(raw, nowSec)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.lighterMu.Lock()
+	c.lighterIDs = idMap
+	c.lighterAt = c.nowTime()
+	c.lighterMu.Unlock()
+	return items, idMap, nil
+}
+
+func (c *upstreamClient) resolveLighterMarketID(ctx context.Context, sym string) (int, error) {
+	up := strings.ToUpper(strings.TrimSpace(sym))
+	c.lighterMu.RLock()
+	id, ok := c.lighterIDs[up]
+	fresh := !c.lighterAt.IsZero() && c.nowTime().Sub(c.lighterAt) < 10*time.Minute
+	c.lighterMu.RUnlock()
+	if ok && fresh {
+		return id, nil
+	}
+	_, idMap, err := c.fetchLighterCatalog(ctx, c.nowTime().UTC().Unix())
+	if err != nil {
+		if ok {
+			return id, nil
+		}
+		return 0, err
+	}
+	if found, exists := idMap[up]; exists {
+		return found, nil
+	}
+	return 0, fmt.Errorf("lighter market %q not found", sym)
+}
+
+func (c *upstreamClient) fetchLighterCandles(ctx context.Context, symbol, interval string, startSec, endSec int64, limit int) ([]Candle, error) {
+	marketID, err := c.resolveLighterMarketID(ctx, symbol)
+	if err != nil {
+		return nil, err
+	}
+	res := lighterResolutionParam(interval)
+	stepSec, _ := IntervalSeconds(res)
+	if stepSec <= 0 {
+		stepSec = 3600
+	}
+	if endSec <= 0 {
+		endSec = c.nowTime().UTC().Unix()
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if startSec <= 0 || startSec >= endSec {
+		startSec = endSec - int64(limit)*stepSec
+	}
+	u := fmt.Sprintf("%s?market_id=%d&resolution=%s&start_timestamp=%d&end_timestamp=%d&count_back=%d",
+		lighterCandlesBaseURL, marketID, url.QueryEscape(res), startSec*1000, endSec*1000, limit)
+	raw, err := c.get(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	bars, err := ParseLighterCandles(raw)
+	if err != nil {
+		return nil, err
+	}
+	wantStep, _ := IntervalSeconds(interval)
+	if wantStep > stepSec && len(bars) > 0 {
+		bars = resampleCandles(bars, wantStep)
+	}
+	if limit > 0 && len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	return bars, nil
+}
+
+func (c *upstreamClient) fetchYahooCandles(ctx context.Context, symbol, interval string, _, _ int64, limit int) ([]Candle, error) {
+	spec, ok := resolveYahooTicker(symbol)
+	if !ok {
+		return nil, fmt.Errorf("unsupported index benchmark %q", symbol)
+	}
+	yIv, yRange := yahooIntervalAndRange(interval, limit)
+	u := fmt.Sprintf("%s%s?interval=%s&range=%s",
+		yahooChartBaseURL, url.PathEscape(spec.YahooTicker), url.QueryEscape(yIv), url.QueryEscape(yRange))
+	raw, err := c.get(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	bars, _, _, err := ParseYahooChart(raw)
+	if err != nil {
+		return nil, err
+	}
+	if targetStep, _ := IntervalSeconds(interval); targetStep > 0 {
+		if srcStep, okStep := validIntervals[yIv]; okStep && targetStep > srcStep && len(bars) > 0 {
+			bars = resampleCandles(bars, targetStep)
+		}
+	}
+	if limit > 0 && len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	return bars, nil
+}
+
+func fixtureLighterInstruments(nowSec int64) []Instrument {
+	return []Instrument{
+		{Venue: VenueLighter, Symbol: "GBPUSD", Base: "GBPUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 1.3013, PrevDayPrice: 1.3051, Change24hPct: -0.29, Volume24hUSD: 14200000, OpenInterestUSD: 4800000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "EURUSD", Base: "EURUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 1.0856, PrevDayPrice: 1.0891, Change24hPct: -0.32, Volume24hUSD: 28400000, OpenInterestUSD: 9100000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "USDJPY", Base: "USDJPY", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.001, LotSize: 1, MaxLeverage: 25, MarkPrice: 161.195, PrevDayPrice: 161.012, Change24hPct: 0.11, Volume24hUSD: 19300000, OpenInterestUSD: 6200000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "AUDUSD", Base: "AUDUSD", Quote: "USDC", AssetClass: "forex", Category: "forex", TickSize: 0.0001, LotSize: 1, MaxLeverage: 25, MarkPrice: 0.6542, PrevDayPrice: 0.6561, Change24hPct: -0.29, Volume24hUSD: 8400000, OpenInterestUSD: 2700000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "XAU", Base: "XAU", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 3782.62, PrevDayPrice: 3832.97, Change24hPct: -1.31, Volume24hUSD: 64100000, OpenInterestUSD: 21500000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "XAG", Base: "XAG", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 20, MarkPrice: 45.735, PrevDayPrice: 46.975, Change24hPct: -2.64, Volume24hUSD: 18900000, OpenInterestUSD: 7100000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "WTI", Base: "WTI", Quote: "USDC", AssetClass: "commodity", Category: "commodities", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 20, MarkPrice: 82.64, PrevDayPrice: 82.34, Change24hPct: 0.36, Volume24hUSD: 12400000, OpenInterestUSD: 4100000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "SPX", Base: "SPX", Quote: "USDC", AssetClass: "index", Category: "indices", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 7258.07, PrevDayPrice: 7257.08, Change24hPct: 0.01, Volume24hUSD: 45600000, OpenInterestUSD: 18200000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "NDX", Base: "NDX", Quote: "USDC", AssetClass: "index", Category: "indices", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 20, MarkPrice: 26852.44, PrevDayPrice: 26691.38, Change24hPct: 0.60, Volume24hUSD: 52300000, OpenInterestUSD: 19900000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "NVDA", Base: "NVDA", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 130.75, PrevDayPrice: 130.50, Change24hPct: 0.19, Volume24hUSD: 33400000, OpenInterestUSD: 11200000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "AAPL", Base: "AAPL", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 352.27, PrevDayPrice: 354.05, Change24hPct: -0.50, Volume24hUSD: 21500000, OpenInterestUSD: 8400000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "TSLA", Base: "TSLA", Quote: "USDC", AssetClass: "equity", Category: "stocks", TickSize: 0.01, LotSize: 0.1, MaxLeverage: 10, MarkPrice: 349.02, PrevDayPrice: 364.70, Change24hPct: -4.30, Volume24hUSD: 27800000, OpenInterestUSD: 9300000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "BTC", Base: "BTC", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.5, LotSize: 0.001, MaxLeverage: 50, MarkPrice: 94500.0, PrevDayPrice: 93800.0, Change24hPct: 0.75, Volume24hUSD: 410000000, OpenInterestUSD: 145000000, UpdatedAt: nowSec},
+		{Venue: VenueLighter, Symbol: "ETH", Base: "ETH", Quote: "USDC", AssetClass: "crypto_perp", Category: "crypto", TickSize: 0.1, LotSize: 0.01, MaxLeverage: 50, MarkPrice: 3350.0, PrevDayPrice: 3310.0, Change24hPct: 1.21, Volume24hUSD: 215000000, OpenInterestUSD: 82000000, UpdatedAt: nowSec},
+	}
+}
+
+func fixtureYahooInstruments(nowSec int64) []Instrument {
+	out := make([]Instrument, 0, len(curatedYahooBenchmarks))
+	for _, spec := range curatedYahooBenchmarks {
+		chg := 0.0
+		if spec.FixturePrev > 0 {
+			chg = ((spec.FixturePx - spec.FixturePrev) / spec.FixturePrev) * 100.0
+		}
+		out = append(out, Instrument{
+			Venue:        VenueYahoo,
+			Symbol:       spec.Symbol,
+			Base:         spec.Base,
+			Quote:        spec.Quote,
+			AssetClass:   spec.AssetClass,
+			Category:     spec.Category,
+			TickSize:     0.01,
+			LotSize:      1,
+			MarkPrice:    spec.FixturePx,
+			PrevDayPrice: spec.FixturePrev,
+			Change24hPct: round2(chg),
+			UpdatedAt:    nowSec,
+		})
+	}
+	return out
+}
+
+func (s *Service) listLighterInstruments(ctx context.Context) ([]Instrument, error) {
+	nowSec := s.now().UTC().Unix()
+	if s.fixtureMode {
+		return fixtureLighterInstruments(nowSec), nil
+	}
+	if cached, ok := s.lighterCatalogCache.get("lighter"); ok && len(cached) > 0 {
+		return cached, nil
+	}
+	val, err := s.flight.Do("catalog:lighter", func() (any, error) {
+		if cached, ok := s.lighterCatalogCache.get("lighter"); ok && len(cached) > 0 {
+			return cached, nil
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		defer cancel()
+		items, _, err := s.client.fetchLighterCatalog(fetchCtx, s.now().UTC().Unix())
+		if err != nil {
+			return nil, err
+		}
+		s.lighterCatalogCache.set("lighter", items, 60*time.Second)
+		return items, nil
+	})
+	if err != nil {
+		return fixtureLighterInstruments(nowSec), nil
+	}
+	return val.([]Instrument), nil
+}
+
+func (s *Service) listYahooInstruments(ctx context.Context) ([]Instrument, error) {
+	nowSec := s.now().UTC().Unix()
+	if s.fixtureMode {
+		return fixtureYahooInstruments(nowSec), nil
+	}
+	if cached, ok := s.yahooCatalogCache.get("yahoo"); ok && len(cached) > 0 {
+		return cached, nil
+	}
+	val, err := s.flight.Do("catalog:yahoo", func() (any, error) {
+		if cached, ok := s.yahooCatalogCache.get("yahoo"); ok && len(cached) > 0 {
+			return cached, nil
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+		defer cancel()
+		out := make([]Instrument, len(curatedYahooBenchmarks))
+		var wg sync.WaitGroup
+		ts := s.now().UTC().Unix()
+		for i, spec := range curatedYahooBenchmarks {
+			wg.Add(1)
+			go func(idx int, sp yahooBenchmarkSpec) {
+				defer wg.Done()
+				u := fmt.Sprintf("%s%s?interval=1d&range=5d", yahooChartBaseURL, url.PathEscape(sp.YahooTicker))
+				px, prev := 0.0, 0.0
+				if raw, gErr := s.client.get(fetchCtx, u); gErr == nil {
+					if bars, lp, pc, pErr := ParseYahooChart(raw); pErr == nil {
+						px = lp
+						prev = pc
+						if prev <= 0 && len(bars) >= 2 {
+							prev = bars[len(bars)-2].Close
+						}
+					}
+				}
+				chg := 0.0
+				if px > 0 && prev > 0 {
+					chg = ((px - prev) / prev) * 100.0
+				}
+				out[idx] = Instrument{
+					Venue:        VenueYahoo,
+					Symbol:       sp.Symbol,
+					Base:         sp.Base,
+					Quote:        sp.Quote,
+					AssetClass:   sp.AssetClass,
+					Category:     sp.Category,
+					TickSize:     0.01,
+					LotSize:      1,
+					MarkPrice:    px,
+					PrevDayPrice: prev,
+					Change24hPct: round2(chg),
+					UpdatedAt:    ts,
+				}
+			}(i, spec)
+		}
+		wg.Wait()
+		hasAny := false
+		for _, inst := range out {
+			if inst.MarkPrice > 0 {
+				hasAny = true
+				break
+			}
+		}
+		if !hasAny {
+			return nil, errors.New("yahoo benchmark quotes unavailable")
+		}
+		s.yahooCatalogCache.set("yahoo", out, 60*time.Second)
+		return out, nil
+	})
+	if err != nil {
+		return fixtureYahooInstruments(nowSec), nil
+	}
+	return val.([]Instrument), nil
+}

@@ -97,6 +97,7 @@ export function RightDockWatchlistPanel({
   hlInstruments,
   onSelectItem,
   onSwitchToTrade,
+  onCollapse,
 }: {
   activeTile?: ChartTileConfig;
   activeInstrument?: Instrument | null;
@@ -106,6 +107,7 @@ export function RightDockWatchlistPanel({
   hlInstruments?: Instrument[];
   onSelectItem: (item: WatchlistItem) => void;
   onSwitchToTrade: () => void;
+  onCollapse?: () => void;
 }) {
   const { t } = useUI();
 
@@ -151,6 +153,7 @@ export function RightDockWatchlistPanel({
         hlNetwork={hlNetwork}
         hlInstruments={hlInstruments}
         onSelectItem={onSelectItem}
+        onCollapse={onCollapse}
       />
 
       <div className="trd-wl-detail-card" data-testid="watchlist-symbol-detail">

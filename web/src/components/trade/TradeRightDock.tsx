@@ -179,25 +179,27 @@ export function TradeRightDock({
           className="trd-right-panel"
           data-testid={`trade-right-panel-${activeTab}`}
         >
-          {activeTab !== "trade" && activeTab !== "copilot" && (
-            <div className="trd-right-panel-head">
-              <strong>
-                {activeMeta
-                  ? activeMeta.secondaryLabel
-                    ? `${t(activeMeta.label)} & ${t(activeMeta.secondaryLabel)}`
-                    : t(activeMeta.label)
-                  : t("Right panel")}
-              </strong>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={t("Collapse panel")}
-                onClick={onToggleOpen}
-              >
-                <PanelRightClose size={13} aria-hidden="true" />
-              </button>
-            </div>
-          )}
+          {activeTab !== "trade" &&
+            activeTab !== "copilot" &&
+            activeTab !== "watchlist" && (
+              <div className="trd-right-panel-head">
+                <strong>
+                  {activeMeta
+                    ? activeMeta.secondaryLabel
+                      ? `${t(activeMeta.label)} & ${t(activeMeta.secondaryLabel)}`
+                      : t(activeMeta.label)
+                    : t("Right panel")}
+                </strong>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={t("Collapse panel")}
+                  onClick={onToggleOpen}
+                >
+                  <PanelRightClose size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
 
           <div className="trd-right-panel-body">
             {activeTab === "trade" && composerNode}
@@ -212,6 +214,7 @@ export function TradeRightDock({
                 hlInstruments={hlInstruments}
                 onSelectItem={onSelectWatchlistItem}
                 onSwitchToTrade={() => onSelectTab("trade")}
+                onCollapse={onToggleOpen}
               />
             )}
 

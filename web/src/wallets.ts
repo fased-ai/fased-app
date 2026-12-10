@@ -228,6 +228,9 @@ export interface SolanaTokenMeta {
   change24hPct?: number | null;
   liquidityUsd?: number;
   marketCapUsd?: number;
+  volume24hUsd?: number;
+  netVolume24hUsd?: number;
+  createdAtSec?: number;
   verified?: boolean | null;
   organicScore?: number | null;
   organicLabel?: string;
@@ -925,6 +928,27 @@ export async function fetchWalletHistory(
 ): Promise<{ transactions: OnchainTxRecord[] }> {
   return core.request<{ transactions: OnchainTxRecord[] }>(
     `wallets/${encodeURIComponent(walletId)}/history?limit=${encodeURIComponent(String(limit))}`,
+    "GET",
+  );
+}
+
+export type SolanaDiscoverCategory =
+  | "all"
+  | "toptraded"
+  | "trending"
+  | "defi"
+  | "stocks"
+  | "bridged"
+  | "memes"
+  | "verified";
+
+export async function discoverSolanaTokens(
+  core: CoreRequestOnly,
+  category: SolanaDiscoverCategory = "all",
+  limit = 25,
+): Promise<{ tokens: SolanaTokenMeta[]; category: string }> {
+  return core.request<{ tokens: SolanaTokenMeta[]; category: string }>(
+    `solana/tokens/discover?category=${encodeURIComponent(category)}&limit=${encodeURIComponent(String(limit))}`,
     "GET",
   );
 }

@@ -25,15 +25,19 @@ import (
 )
 
 const (
-	defaultJupTokensV2URL = "https://api.jup.ag/tokens/v2/search"
-	fallbackJupTokensURL  = "https://lite-api.jup.ag/tokens/v2/search"
-	defaultJupPriceV3URL  = "https://api.jup.ag/price/v3"
-	fallbackJupPriceURL   = "https://lite-api.jup.ag/price/v3"
-	krakenSOLTickerURL    = "https://api.kraken.com/0/public/Ticker?pair=SOLUSD"
+	defaultJupTokensV2URL   = "https://api.jup.ag/tokens/v2/search"
+	fallbackJupTokensURL    = "https://lite-api.jup.ag/tokens/v2/search"
+	defaultJupTokensV2Root  = "https://api.jup.ag/tokens/v2"
+	fallbackJupTokensV2Root = "https://lite-api.jup.ag/tokens/v2"
+	defaultJupPriceV3URL    = "https://api.jup.ag/price/v3"
+	fallbackJupPriceURL     = "https://lite-api.jup.ag/price/v3"
+	krakenSOLTickerURL      = "https://api.kraken.com/0/public/Ticker?pair=SOLUSD"
 
 	metaCacheTTL         = 24 * time.Hour
 	priceCacheTTL        = 30 * time.Second
+	discoverCacheTTL     = 60 * time.Second
 	maxUpstreamRespBytes = 2 * 1024 * 1024
+	maxDiscoverRespBytes = 6 * 1024 * 1024
 	maxOffchainJSONBytes = 64 * 1024
 )
 
@@ -53,6 +57,9 @@ type TokenMeta struct {
 	Change24hPct            *float64 `json:"change24hPct,omitempty"`
 	LiquidityUSD            float64  `json:"liquidityUsd,omitempty"`
 	MarketCapUSD            float64  `json:"marketCapUsd,omitempty"`
+	Volume24hUSD            float64  `json:"volume24hUsd,omitempty"`
+	NetVolume24hUSD         float64  `json:"netVolume24hUsd,omitempty"`
+	CreatedAtSec            int64    `json:"createdAtSec,omitempty"`
 	CirculatingSupply       float64  `json:"circulatingSupply,omitempty"`
 	TotalSupply             float64  `json:"totalSupply,omitempty"`
 	FDVUSD                  float64  `json:"fdvUsd,omitempty"`
@@ -95,19 +102,26 @@ type Config struct {
 
 // Engine manages 3-layer Solana token metadata, search, pricing, CSP-safe icon proxying, and security auditing.
 type Engine struct {
-	cfg          Config
-	db           *sql.DB
-	iconDir      string
-	httpClient   *http.Client
-	iconClient   *http.Client
-	mu           sync.RWMutex
-	iconMu       sync.Mutex
-	iconInflight map[string]*iconCall
-	auditMu      sync.Mutex
-	auditCache   map[string]cachedAudit
-	pinned       map[string]TokenMeta
-	pinnedList   []TokenMeta
-	negMeta      map[string]int64 // mint -> unix expiry for bare/Devnet mints without metadata (15m TTL)
+	cfg           Config
+	db            *sql.DB
+	iconDir       string
+	httpClient    *http.Client
+	iconClient    *http.Client
+	mu            sync.RWMutex
+	iconMu        sync.Mutex
+	iconInflight  map[string]*iconCall
+	auditMu       sync.Mutex
+	auditCache    map[string]cachedAudit
+	discoverMu    sync.Mutex
+	discoverCache map[string]cachedDiscover
+	pinned        map[string]TokenMeta
+	pinnedList    []TokenMeta
+	negMeta       map[string]int64 // mint -> unix expiry for bare/Devnet mints without metadata (15m TTL)
+}
+
+type cachedDiscover struct {
+	items     []TokenMeta
+	expiresAt time.Time
 }
 
 type iconCall struct {
@@ -767,8 +781,14 @@ type jupTokenV2Item struct {
 	CircSupply        float64  `json:"circSupply"`
 	TotalSupply       float64  `json:"totalSupply"`
 	Liquidity         float64  `json:"liquidity"`
-	Stats24h          *struct {
+	FirstPool         *struct {
+		ID        string `json:"id"`
+		CreatedAt string `json:"createdAt"`
+	} `json:"firstPool"`
+	Stats24h *struct {
 		PriceChange *float64 `json:"priceChange"`
+		BuyVolume   float64  `json:"buyVolume"`
+		SellVolume  float64  `json:"sellVolume"`
 	} `json:"stats24h"`
 	Audit *struct {
 		IsSus                   bool  `json:"isSus"`
@@ -934,53 +954,14 @@ func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]Toke
 		now := e.cfg.Now().Unix()
 		out := make([]TokenMeta, 0, len(items))
 		for _, it := range items {
-			mint := strings.TrimSpace(it.ID)
-			if mint == "" {
+			m, ok := parseJupTokenV2Item(it, now)
+			if !ok {
 				continue
-			}
-			prog := "spl"
-			if strings.TrimSpace(it.TokenProgram) == custody.SolanaToken2022 {
-				prog = "token-2022"
-			} else if mint == onchain.SOL {
-				prog = "native"
-			}
-			m := TokenMeta{
-				Mint:              mint,
-				Symbol:            strings.TrimSpace(it.Symbol),
-				Name:              strings.TrimSpace(it.Name),
-				Decimals:          it.Decimals,
-				TokenProgram:      prog,
-				LogoURI:           ProxyIconPath(mint),
-				RemoteLogoURI:     NormalizeIconURL(it.Icon),
-				PriceUSD:          it.USDPrice,
-				LiquidityUSD:      it.Liquidity,
-				MarketCapUSD:      it.MCap,
-				CirculatingSupply: it.CircSupply,
-				TotalSupply:       it.TotalSupply,
-				FDVUSD:            it.FDV,
-				Verified:          it.IsVerified,
-				OrganicScore:      it.OrganicScore,
-				OrganicLabel:      strings.TrimSpace(it.OrganicScoreLabel),
-				Tags:              it.Tags,
-				Source:            "jupiter-v2",
-				UpdatedAt:         now,
-			}
-			if mint == onchain.SOL {
-				m.LogoURI = "/wen/sol-icon.svg"
-			}
-			if it.Stats24h != nil && it.Stats24h.PriceChange != nil && !math.IsNaN(*it.Stats24h.PriceChange) {
-				v := *it.Stats24h.PriceChange
-				m.Change24hPct = &v
-			}
-			if it.Audit != nil {
-				m.IsSus = it.Audit.IsSus
-				m.MintAuthorityDisabled = it.Audit.MintAuthorityDisabled
-				m.FreezeAuthorityDisabled = it.Audit.FreezeAuthorityDisabled
 			}
 			e.upsertMeta(ctx, m)
 			if m.PriceUSD > 0 {
 				e.upsertPrice(ctx, TokenPrice{
-					Mint:         mint,
+					Mint:         m.Mint,
 					USDPrice:     m.PriceUSD,
 					Change24hPct: m.Change24hPct,
 					LiquidityUSD: m.LiquidityUSD,
@@ -992,6 +973,373 @@ func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]Toke
 		return out, nil
 	}
 	return nil, lastErr
+}
+
+func parseJupTokenV2Item(it jupTokenV2Item, now int64) (TokenMeta, bool) {
+	mint := strings.TrimSpace(it.ID)
+	if mint == "" {
+		return TokenMeta{}, false
+	}
+	prog := "spl"
+	if strings.TrimSpace(it.TokenProgram) == custody.SolanaToken2022 {
+		prog = "token-2022"
+	} else if mint == onchain.SOL {
+		prog = "native"
+	}
+	m := TokenMeta{
+		Mint:              mint,
+		Symbol:            strings.TrimSpace(it.Symbol),
+		Name:              strings.TrimSpace(it.Name),
+		Decimals:          it.Decimals,
+		TokenProgram:      prog,
+		LogoURI:           ProxyIconPath(mint),
+		RemoteLogoURI:     NormalizeIconURL(it.Icon),
+		PriceUSD:          it.USDPrice,
+		LiquidityUSD:      it.Liquidity,
+		MarketCapUSD:      it.MCap,
+		CirculatingSupply: it.CircSupply,
+		TotalSupply:       it.TotalSupply,
+		FDVUSD:            it.FDV,
+		Verified:          it.IsVerified,
+		OrganicScore:      it.OrganicScore,
+		OrganicLabel:      strings.TrimSpace(it.OrganicScoreLabel),
+		Tags:              it.Tags,
+		Source:            "jupiter-v2",
+		UpdatedAt:         now,
+	}
+	if mint == onchain.SOL {
+		m.LogoURI = "/wen/sol-icon.svg"
+	}
+	if it.FirstPool != nil && strings.TrimSpace(it.FirstPool.CreatedAt) != "" {
+		rawTs := strings.TrimSpace(it.FirstPool.CreatedAt)
+		if parsed, err := time.Parse(time.RFC3339Nano, rawTs); err == nil {
+			m.CreatedAtSec = parsed.UTC().Unix()
+		} else if parsed, err := time.Parse(time.RFC3339, rawTs); err == nil {
+			m.CreatedAtSec = parsed.UTC().Unix()
+		}
+	}
+	if it.Stats24h != nil {
+		if it.Stats24h.PriceChange != nil && !math.IsNaN(*it.Stats24h.PriceChange) && !math.IsInf(*it.Stats24h.PriceChange, 0) {
+			v := *it.Stats24h.PriceChange
+			m.Change24hPct = &v
+		}
+		buyV := it.Stats24h.BuyVolume
+		sellV := it.Stats24h.SellVolume
+		if !math.IsNaN(buyV) && !math.IsInf(buyV, 0) && !math.IsNaN(sellV) && !math.IsInf(sellV, 0) {
+			if buyV > 0 || sellV > 0 {
+				m.Volume24hUSD = buyV + sellV
+				m.NetVolume24hUSD = buyV - sellV
+			}
+		}
+	}
+	if it.Audit != nil {
+		m.IsSus = it.Audit.IsSus
+		m.MintAuthorityDisabled = it.Audit.MintAuthorityDisabled
+		m.FreezeAuthorityDisabled = it.Audit.FreezeAuthorityDisabled
+	}
+	return m, true
+}
+
+func normalizeDiscoverCategory(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all", "toptraded", "top_traded":
+		if strings.ToLower(strings.TrimSpace(raw)) == "toptraded" || strings.ToLower(strings.TrimSpace(raw)) == "top_traded" {
+			return "toptraded"
+		}
+		return "all"
+	case "trending", "toptrending":
+		return "trending"
+	case "defi":
+		return "defi"
+	case "stocks", "stock", "xstocks", "rwa":
+		return "stocks"
+	case "bridged", "wrapped":
+		return "bridged"
+	case "memes", "meme":
+		return "memes"
+	case "verified":
+		return "verified"
+	default:
+		return "all"
+	}
+}
+
+func (e *Engine) jupV2RootEndpoints() []string {
+	key := e.jupAPIKey()
+	if e.cfg.TokensBaseURL != "" {
+		root := strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(e.cfg.TokensBaseURL), "/search"), "/")
+		return []string{root}
+	}
+	if key != "" {
+		return []string{defaultJupTokensV2Root, fallbackJupTokensV2Root}
+	}
+	return []string{fallbackJupTokensV2Root, defaultJupTokensV2Root}
+}
+
+func (e *Engine) fetchJupiterDiscoverPath(ctx context.Context, pathWithQuery string) ([]TokenMeta, error) {
+	if e.cfg.QuotaCheck != nil {
+		if qErr := e.cfg.QuotaCheck("tokens"); qErr != nil {
+			return nil, qErr
+		}
+	}
+	key := e.jupAPIKey()
+	var lastErr error
+	for _, root := range e.jupV2RootEndpoints() {
+		u := root + pathWithQuery
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/json")
+		if key != "" && strings.Contains(root, "api.jup.ag") && !strings.Contains(root, "lite-api.jup.ag") {
+			req.Header.Set("x-api-key", key)
+		}
+		resp, err := e.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxDiscoverRespBytes))
+		resp.Body.Close()
+		if rErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("jupiter discover status %d", resp.StatusCode)
+			continue
+		}
+		var items []jupTokenV2Item
+		if jErr := json.Unmarshal(raw, &items); jErr != nil {
+			lastErr = jErr
+			continue
+		}
+		if e.cfg.QuotaRecord != nil {
+			host := "api.jup.ag"
+			if parsedU, pErr := url.Parse(root); pErr == nil && parsedU.Hostname() != "" {
+				host = parsedU.Hostname()
+			}
+			e.cfg.QuotaRecord("tokens", host, 1)
+		}
+		now := e.cfg.Now().Unix()
+		out := make([]TokenMeta, 0, len(items))
+		for _, it := range items {
+			if m, ok := parseJupTokenV2Item(it, now); ok {
+				out = append(out, m)
+			}
+		}
+		return out, nil
+	}
+	return nil, lastErr
+}
+
+func isBridgedSolanaToken(m TokenMeta) bool {
+	sym := strings.ToUpper(strings.TrimSpace(m.Symbol))
+	name := strings.ToLower(strings.TrimSpace(m.Name))
+	switch sym {
+	case "CBBTC", "WBTC", "WETH", "TBTC", "ZBTC", "SOLVBTC", "USDE", "SUSDE", "EURC", "PYUSD", "USDG", "WBNB", "WAVAX":
+		return true
+	}
+	if strings.Contains(name, "wormhole") || strings.Contains(name, "portal") || strings.Contains(name, "wrapped ") || strings.Contains(name, "bridged") {
+		return true
+	}
+	for _, tg := range m.Tags {
+		l := strings.ToLower(strings.TrimSpace(tg))
+		if l == "wormhole" || l == "portal" || l == "bridged" || l == "wrapped" {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) fixtureDiscoverTokens(category string) []TokenMeta {
+	now := e.cfg.Now().Unix()
+	chg := func(v float64) *float64 { return &v }
+	all := []TokenMeta{
+		{Mint: onchain.SOL, Symbol: "SOL", Name: "Solana", Decimals: 9, TokenProgram: "native", LogoURI: "/wen/sol-icon.svg", PriceUSD: 218.45, Change24hPct: chg(3.42), LiquidityUSD: 840000000, MarketCapUSD: 104000000000, Volume24hUSD: 3420000000, NetVolume24hUSD: 145000000, CreatedAtSec: now - 86400*1200, Verified: boolPtr(true), OrganicScore: floatPtr(100), Tags: []string{"verified", "defi"}, Source: "fixture"},
+		{Mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", Symbol: "JUP", Name: "Jupiter", Decimals: 6, TokenProgram: "spl", LogoURI: ProxyIconPath("JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"), PriceUSD: 1.12, Change24hPct: chg(5.18), LiquidityUSD: 62000000, MarketCapUSD: 1510000000, Volume24hUSD: 185000000, NetVolume24hUSD: 12400000, CreatedAtSec: now - 86400*365, Verified: boolPtr(true), OrganicScore: floatPtr(99), Tags: []string{"verified", "defi"}, Source: "fixture"},
+		{Mint: "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R", Symbol: "RAY", Name: "Raydium", Decimals: 6, TokenProgram: "spl", LogoURI: ProxyIconPath("4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R"), PriceUSD: 4.82, Change24hPct: chg(2.91), LiquidityUSD: 48000000, MarketCapUSD: 1390000000, Volume24hUSD: 142000000, NetVolume24hUSD: 8200000, CreatedAtSec: now - 86400*900, Verified: boolPtr(true), OrganicScore: floatPtr(97), Tags: []string{"verified", "defi"}, Source: "fixture"},
+		{Mint: "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3", Symbol: "PYTH", Name: "Pyth Network", Decimals: 6, TokenProgram: "spl", LogoURI: ProxyIconPath("HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3"), PriceUSD: 0.44, Change24hPct: chg(-1.24), LiquidityUSD: 28000000, MarketCapUSD: 1600000000, Volume24hUSD: 94000000, NetVolume24hUSD: -3100000, CreatedAtSec: now - 86400*500, Verified: boolPtr(true), OrganicScore: floatPtr(96), Tags: []string{"verified", "defi"}, Source: "fixture"},
+		{Mint: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", Symbol: "BONK", Name: "Bonk", Decimals: 5, TokenProgram: "spl", LogoURI: ProxyIconPath("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"), PriceUSD: 0.0000314, Change24hPct: chg(14.8), LiquidityUSD: 35000000, MarketCapUSD: 2350000000, Volume24hUSD: 268000000, NetVolume24hUSD: 19200000, CreatedAtSec: now - 86400*700, Verified: boolPtr(true), OrganicScore: floatPtr(97), Tags: []string{"verified", "meme"}, Source: "fixture"},
+		{Mint: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", Symbol: "WIF", Name: "dogwifhat", Decimals: 6, TokenProgram: "spl", LogoURI: ProxyIconPath("EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"), PriceUSD: 2.38, Change24hPct: chg(8.4), LiquidityUSD: 41000000, MarketCapUSD: 2380000000, Volume24hUSD: 310000000, NetVolume24hUSD: 22400000, CreatedAtSec: now - 86400*420, Verified: boolPtr(true), OrganicScore: floatPtr(95), Tags: []string{"verified", "meme"}, Source: "fixture"},
+		{Mint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh", Symbol: "NVDAx", Name: "NVIDIA xStock", Decimals: 8, TokenProgram: "token-2022", LogoURI: ProxyIconPath("Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"), PriceUSD: 130.75, Change24hPct: chg(1.42), LiquidityUSD: 14000000, MarketCapUSD: 185000000, Volume24hUSD: 44000000, NetVolume24hUSD: 3200000, CreatedAtSec: now - 86400*180, Verified: boolPtr(true), OrganicScore: floatPtr(94), Tags: []string{"verified", "stocks", "xstocks", "rwa"}, Source: "fixture"},
+		{Mint: "XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp", Symbol: "AAPLx", Name: "Apple xStock", Decimals: 8, TokenProgram: "token-2022", LogoURI: ProxyIconPath("XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp"), PriceUSD: 234.50, Change24hPct: chg(-0.50), LiquidityUSD: 11000000, MarketCapUSD: 140000000, Volume24hUSD: 32000000, NetVolume24hUSD: -1100000, CreatedAtSec: now - 86400*180, Verified: boolPtr(true), OrganicScore: floatPtr(92), Tags: []string{"verified", "stocks", "xstocks", "rwa"}, Source: "fixture"},
+		{Mint: "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB", Symbol: "TSLAx", Name: "Tesla xStock", Decimals: 8, TokenProgram: "token-2022", LogoURI: ProxyIconPath("XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB"), PriceUSD: 349.02, Change24hPct: chg(-4.30), LiquidityUSD: 9800000, MarketCapUSD: 120000000, Volume24hUSD: 29000000, NetVolume24hUSD: -2400000, CreatedAtSec: now - 86400*180, Verified: boolPtr(true), OrganicScore: floatPtr(93), Tags: []string{"verified", "stocks", "xstocks", "rwa"}, Source: "fixture"},
+		{Mint: onchain.WENMiningMainnetBTCMint, Symbol: "cbBTC", Name: "Coinbase Wrapped BTC", Decimals: 8, TokenProgram: "spl", LogoURI: ProxyIconPath(onchain.WENMiningMainnetBTCMint), PriceUSD: 94500.0, Change24hPct: chg(0.82), LiquidityUSD: 195000000, MarketCapUSD: 2800000000, Volume24hUSD: 210000000, NetVolume24hUSD: 14000000, CreatedAtSec: now - 86400*240, Verified: boolPtr(true), OrganicScore: floatPtr(98), Tags: []string{"verified", "bridged", "wrapped"}, Source: "fixture"},
+		{Mint: "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", Symbol: "WBTC", Name: "Wrapped BTC (Portal)", Decimals: 8, TokenProgram: "spl", LogoURI: ProxyIconPath("3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh"), PriceUSD: 94480.0, Change24hPct: chg(0.79), LiquidityUSD: 92000000, MarketCapUSD: 980000000, Volume24hUSD: 86000000, NetVolume24hUSD: 4200000, CreatedAtSec: now - 86400*800, Verified: boolPtr(true), OrganicScore: floatPtr(95), Tags: []string{"verified", "bridged", "portal"}, Source: "fixture"},
+		{Mint: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", Symbol: "WETH", Name: "Wrapped Ether (Portal)", Decimals: 8, TokenProgram: "spl", LogoURI: ProxyIconPath("7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs"), PriceUSD: 3350.0, Change24hPct: chg(1.15), LiquidityUSD: 85000000, MarketCapUSD: 740000000, Volume24hUSD: 79000000, NetVolume24hUSD: 3100000, CreatedAtSec: now - 86400*800, Verified: boolPtr(true), OrganicScore: floatPtr(95), Tags: []string{"verified", "bridged", "portal"}, Source: "fixture"},
+	}
+	if category == "all" || category == "toptraded" || category == "trending" || category == "verified" {
+		return all
+	}
+	out := make([]TokenMeta, 0, len(all))
+	for _, tok := range all {
+		switch category {
+		case "defi":
+			if slices.Contains(tok.Tags, "defi") {
+				out = append(out, tok)
+			}
+		case "stocks":
+			if slices.Contains(tok.Tags, "stocks") || slices.Contains(tok.Tags, "xstocks") {
+				out = append(out, tok)
+			}
+		case "memes":
+			if slices.Contains(tok.Tags, "meme") {
+				out = append(out, tok)
+			}
+		case "bridged":
+			if isBridgedSolanaToken(tok) {
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
+}
+
+// Discover returns category-ranked Solana tokens from Jupiter Tokens V2 (with 60s in-memory cache
+// and SQLite metadata/icon hydration so token avatars load via the same-origin proxy).
+func (e *Engine) Discover(ctx context.Context, rawCategory string, limit int) []TokenMeta {
+	cat := normalizeDiscoverCategory(rawCategory)
+	if limit <= 0 || limit > 40 {
+		limit = 25
+	}
+	if e.cfg.FixtureMode {
+		items := e.fixtureDiscoverTokens(cat)
+		if len(items) > limit {
+			items = items[:limit]
+		}
+		return items
+	}
+
+	now := e.cfg.Now()
+	e.discoverMu.Lock()
+	if e.discoverCache != nil {
+		if hit, ok := e.discoverCache[cat]; ok && now.Before(hit.expiresAt) && len(hit.items) > 0 {
+			cp := make([]TokenMeta, len(hit.items))
+			copy(cp, hit.items)
+			e.discoverMu.Unlock()
+			if len(cp) > limit {
+				cp = cp[:limit]
+			}
+			return cp
+		}
+	}
+	e.discoverMu.Unlock()
+
+	var (
+		fetched []TokenMeta
+		err     error
+	)
+	switch cat {
+	case "trending":
+		fetched, err = e.fetchJupiterDiscoverPath(ctx, "/toptrending/24h?limit=40")
+	case "defi":
+		fetched, err = e.fetchJupiterDiscoverPath(ctx, "/tag?query=defi")
+	case "stocks":
+		fetched, err = e.fetchJupiterDiscoverPath(ctx, "/tag?query=stocks")
+	case "memes":
+		fetched, err = e.fetchJupiterDiscoverPath(ctx, "/tag?query=meme")
+	case "verified":
+		fetched, err = e.fetchJupiterDiscoverPath(ctx, "/toptraded/24h?limit=50")
+		if err == nil {
+			filtered := make([]TokenMeta, 0, len(fetched))
+			for _, tok := range fetched {
+				if tok.Verified != nil && *tok.Verified {
+					filtered = append(filtered, tok)
+				}
+			}
+			fetched = filtered
+		}
+	case "bridged":
+		fetched, err = e.fetchJupiterDiscoverPath(ctx, "/toptraded/24h?limit=50")
+		filtered := make([]TokenMeta, 0, 24)
+		seen := make(map[string]bool)
+		if err == nil {
+			for _, tok := range fetched {
+				if isBridgedSolanaToken(tok) && !seen[tok.Mint] {
+					seen[tok.Mint] = true
+					filtered = append(filtered, tok)
+				}
+			}
+		}
+		// Ensure core pinned bridged assets (cbBTC, WBTC, WETH) are always present.
+		for _, p := range e.pinnedList {
+			if p.Mint == onchain.WENMiningDevnetBTCMint {
+				continue
+			}
+			if isBridgedSolanaToken(p) && !seen[p.Mint] {
+				cp := p
+				if pr, ok := e.getCachedPrice(ctx, cp.Mint); ok {
+					cp.PriceUSD = pr.USDPrice
+					cp.Change24hPct = pr.Change24hPct
+				}
+				seen[cp.Mint] = true
+				filtered = append(filtered, cp)
+			}
+		}
+		fetched = filtered
+		err = nil
+	default: // "all", "toptraded"
+		fetched, err = e.fetchJupiterDiscoverPath(ctx, "/toptraded/24h?limit=40")
+	}
+
+	if err != nil || len(fetched) == 0 {
+		// Graceful fallback to pinned tokens matching category.
+		return e.fixtureDiscoverTokens(cat)
+	}
+
+	// For tag queries (which return unsorted catalogs), rank by 24h volume then liquidity/mcap.
+	if cat == "defi" || cat == "stocks" || cat == "memes" || cat == "bridged" {
+		slices.SortFunc(fetched, func(a, b TokenMeta) int {
+			if a.Volume24hUSD != b.Volume24hUSD {
+				if a.Volume24hUSD > b.Volume24hUSD {
+					return -1
+				}
+				return 1
+			}
+			if a.LiquidityUSD != b.LiquidityUSD {
+				if a.LiquidityUSD > b.LiquidityUSD {
+					return -1
+				}
+				return 1
+			}
+			if a.MarketCapUSD != b.MarketCapUSD {
+				if a.MarketCapUSD > b.MarketCapUSD {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Symbol, b.Symbol)
+		})
+	}
+	if len(fetched) > 40 {
+		fetched = fetched[:40]
+	}
+
+	nowSec := now.Unix()
+	for _, tok := range fetched {
+		e.upsertMeta(ctx, tok)
+		if tok.PriceUSD > 0 {
+			e.upsertPrice(ctx, TokenPrice{
+				Mint:         tok.Mint,
+				USDPrice:     tok.PriceUSD,
+				Change24hPct: tok.Change24hPct,
+				LiquidityUSD: tok.LiquidityUSD,
+				UpdatedAt:    nowSec,
+			})
+		}
+	}
+
+	e.discoverMu.Lock()
+	if e.discoverCache == nil {
+		e.discoverCache = make(map[string]cachedDiscover)
+	}
+	stored := make([]TokenMeta, len(fetched))
+	copy(stored, fetched)
+	e.discoverCache[cat] = cachedDiscover{items: stored, expiresAt: now.Add(discoverCacheTTL)}
+	e.discoverMu.Unlock()
+
+	if len(fetched) > limit {
+		fetched = fetched[:limit]
+	}
+	return fetched
 }
 
 // Search searches pinned tokens, local SQLite cache, and Jupiter Tokens API v2 (580k+ tokens).

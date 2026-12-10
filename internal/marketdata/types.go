@@ -27,6 +27,8 @@ const (
 	VenueAlpaca             = "alpaca"
 	VenueFRED               = "fred"
 	VenueSEC                = "sec"
+	VenueLighter            = "lighter"
+	VenueYahoo              = "yahoo"
 	VenueCustom             = "custom"
 )
 
@@ -108,6 +110,8 @@ var (
 		VenueAlpaca:             true,
 		VenueFRED:               true,
 		VenueSEC:                true,
+		VenueLighter:            true,
+		VenueYahoo:              true,
 		VenueCustom:             true,
 	}
 

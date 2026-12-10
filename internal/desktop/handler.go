@@ -1107,7 +1107,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPut
 	case "/api/v1/swarm/peers", "/api/v1/swarm/signals":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/meta", "/api/v1/solana/tokens/audit", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/defi/pools":
+	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/discover", "/api/v1/solana/tokens/meta", "/api/v1/solana/tokens/audit", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/defi/pools":
 		return method == http.MethodGet
 	case "/api/v1/solana/defi/action/preview", "/api/v1/solana/defi/action/prepare":
 		return method == http.MethodPost
@@ -1677,6 +1677,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/tokens/search":
 		for key := range q {
 			if key != "q" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/tokens/discover":
+		for key := range q {
+			if key != "category" && key != "limit" {
 				return false
 			}
 		}

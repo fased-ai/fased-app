@@ -14,6 +14,30 @@ export const REFERENCE_SYMBOL_PRESETS: Record<
   string,
   readonly ReferencePreset[]
 > = {
+  lighter: [
+    { symbol: "GBPUSD", label: "GBPUSD", subtitle: "Forex" },
+    { symbol: "EURUSD", label: "EURUSD", subtitle: "Forex" },
+    { symbol: "USDJPY", label: "USDJPY", subtitle: "Forex" },
+    { symbol: "AUDUSD", label: "AUDUSD", subtitle: "Forex" },
+    { symbol: "XAU", label: "XAU (Gold)", subtitle: "Commodities" },
+    { symbol: "XAG", label: "XAG (Silver)", subtitle: "Commodities" },
+    { symbol: "WTI", label: "WTI Crude", subtitle: "Commodities" },
+    { symbol: "SPX", label: "SPX", subtitle: "Indices" },
+    { symbol: "NDX", label: "NDX", subtitle: "Indices" },
+    { symbol: "NVDA", label: "NVDA", subtitle: "Stocks" },
+    { symbol: "AAPL", label: "AAPL", subtitle: "Stocks" },
+    { symbol: "TSLA", label: "TSLA", subtitle: "Stocks" },
+    { symbol: "BTC", label: "BTC", subtitle: "Crypto" },
+    { symbol: "ETH", label: "ETH", subtitle: "Crypto" },
+  ],
+  yahoo: [
+    { symbol: "SPX", label: "S&P 500 (SPX)", subtitle: "Cash Index" },
+    { symbol: "NDQ", label: "Nasdaq 100 (NDQ)", subtitle: "Cash Index" },
+    { symbol: "DJI", label: "Dow Jones (DJI)", subtitle: "Cash Index" },
+    { symbol: "VIX", label: "CBOE VIX", subtitle: "Volatility" },
+    { symbol: "DXY", label: "US Dollar (DXY)", subtitle: "Currency Index" },
+    { symbol: "US10Y", label: "US 10Y Yield", subtitle: "Rates" },
+  ],
   binance: [
     { symbol: "BTCUSDT", label: "BTCUSDT", subtitle: "Spot / Perp" },
     { symbol: "ETHUSDT", label: "ETHUSDT", subtitle: "Spot / Perp" },

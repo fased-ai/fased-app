@@ -127,6 +127,10 @@ func venueQuerySymbol(venue, symbol string) string {
 		return base + "-PERPETUAL"
 	case VenueAlpaca:
 		return strings.ToUpper(s)
+	case VenueLighter:
+		return strings.ToUpper(s)
+	case VenueYahoo:
+		return strings.ToUpper(s)
 	default:
 		return s
 	}
@@ -954,6 +958,12 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 			return nil, err
 		}
 		return ParseAlpacaBars(raw)
+
+	case VenueLighter:
+		return c.fetchLighterCandles(ctx, qSym, interval, startSec, endSec, limit)
+
+	case VenueYahoo:
+		return c.fetchYahooCandles(ctx, qSym, interval, startSec, endSec, limit)
 
 	default:
 		return nil, fmt.Errorf("venue %q does not provide OHLCV candles", venue)
