@@ -491,7 +491,8 @@
   box-shadow: inset 0 0 0 1px var(--shell-accent);
 }
 
-.trd-tif-inline {
+.trd-composer-form select.trd-tif-inline,
+select.trd-tif-inline {
   margin-left: auto;
   height: 24px;
   min-height: 24px;
