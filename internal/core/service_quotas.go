@@ -59,19 +59,53 @@ type ServiceQuotaDecision struct {
 	Warning80Pct    bool   `json:"warning80Pct"`
 }
 
-var (
-	serviceQuotasMu  sync.Mutex
-	heliusAdminMu    sync.Mutex
-	serviceRPMWindow = map[string][]int64{}
-)
+const defaultServiceQuotasFlushDelay = 5 * time.Second
 
-func serviceRPMKey(dir, sid string) string {
-	return dir + "\x00" + sid
+var heliusAdminMu sync.Mutex
+
+func cloneServiceQuotaRule(in ServiceQuotaRule) ServiceQuotaRule {
+	out := in
+	if len(in.EngineLimits) > 0 {
+		out.EngineLimits = make(map[string]int64, len(in.EngineLimits))
+		for k, v := range in.EngineLimits {
+			out.EngineLimits[k] = v
+		}
+	}
+	if len(in.PausedEngines) > 0 {
+		out.PausedEngines = append([]string(nil), in.PausedEngines...)
+	}
+	if len(in.AllowedTasks) > 0 {
+		out.AllowedTasks = append([]string(nil), in.AllowedTasks...)
+	}
+	if len(in.BySource) > 0 {
+		out.BySource = make(map[string]int64, len(in.BySource))
+		for k, v := range in.BySource {
+			out.BySource[k] = v
+		}
+	}
+	if len(in.ByHost) > 0 {
+		out.ByHost = make(map[string]int64, len(in.ByHost))
+		for k, v := range in.ByHost {
+			out.ByHost[k] = v
+		}
+	}
+	return out
 }
 
-func pruneServiceRPMLocked(key string, nowUnix int64) []int64 {
+func cloneServiceQuotaRules(in []ServiceQuotaRule) []ServiceQuotaRule {
+	out := make([]ServiceQuotaRule, len(in))
+	for i := range in {
+		out[i] = cloneServiceQuotaRule(in[i])
+	}
+	return out
+}
+
+func (s *Store) pruneServiceRPMLocked(sid string, nowUnix int64) []int64 {
+	if s.quotasRPMWindow == nil {
+		return nil
+	}
 	cutoff := nowUnix - 60
-	ts := serviceRPMWindow[key]
+	ts := s.quotasRPMWindow[sid]
 	if len(ts) == 0 {
 		return nil
 	}
@@ -82,10 +116,10 @@ func pruneServiceRPMLocked(key string, nowUnix int64) []int64 {
 		}
 	}
 	if len(keep) == 0 {
-		delete(serviceRPMWindow, key)
+		delete(s.quotasRPMWindow, sid)
 		return nil
 	}
-	serviceRPMWindow[key] = keep
+	s.quotasRPMWindow[sid] = keep
 	return keep
 }
 
@@ -272,16 +306,26 @@ func refreshQuotaRollover(r *ServiceQuotaRule, now time.Time) {
 }
 
 func (s *Store) loadServiceQuotasLocked(now time.Time) ([]ServiceQuotaRule, error) {
+	if s.quotasLoaded {
+		for i := range s.quotasCache {
+			refreshQuotaRollover(&s.quotasCache[i], now)
+		}
+		return s.quotasCache, nil
+	}
 	raw, err := os.ReadFile(s.serviceQuotasPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return defaultServiceQuotas(now), nil
+		s.quotasCache = defaultServiceQuotas(now)
+		s.quotasLoaded = true
+		return s.quotasCache, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	var list []ServiceQuotaRule
 	if err := json.Unmarshal(raw, &list); err != nil || len(list) == 0 {
-		return defaultServiceQuotas(now), nil
+		s.quotasCache = defaultServiceQuotas(now)
+		s.quotasLoaded = true
+		return s.quotasCache, nil
 	}
 	seen := make(map[string]bool, len(list))
 	for i := range list {
@@ -293,7 +337,9 @@ func (s *Store) loadServiceQuotasLocked(now time.Time) ([]ServiceQuotaRule, erro
 			list = append(list, def)
 		}
 	}
-	return list, nil
+	s.quotasCache = list
+	s.quotasLoaded = true
+	return s.quotasCache, nil
 }
 
 func (s *Store) saveServiceQuotasLocked(list []ServiceQuotaRule) error {
@@ -305,13 +351,75 @@ func (s *Store) saveServiceQuotasLocked(list []ServiceQuotaRule) error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.serviceQuotasPath())
+	if err := os.Rename(tmp, s.serviceQuotasPath()); err != nil {
+		return err
+	}
+	s.quotasDirty = false
+	if s.quotasTimer != nil {
+		s.quotasTimer.Stop()
+		s.quotasTimer = nil
+	}
+	return nil
+}
+
+func (s *Store) scheduleServiceQuotasFlushLocked() {
+	s.quotasDirty = true
+	if s.quotasClosed {
+		return
+	}
+	if s.quotasTimer != nil {
+		return
+	}
+	delay := s.quotasFlushDelay
+	if delay <= 0 {
+		delay = defaultServiceQuotasFlushDelay
+	}
+	s.quotasTimer = time.AfterFunc(delay, func() {
+		_ = s.flushServiceQuotas()
+	})
+}
+
+func (s *Store) flushServiceQuotas() error {
+	if s == nil {
+		return nil
+	}
+	s.quotasMu.Lock()
+	defer s.quotasMu.Unlock()
+	if s.quotasTimer != nil {
+		s.quotasTimer.Stop()
+		s.quotasTimer = nil
+	}
+	if !s.quotasDirty || !s.quotasLoaded {
+		return nil
+	}
+	return s.saveServiceQuotasLocked(s.quotasCache)
+}
+
+func (s *Store) closeServiceQuotas() {
+	if s == nil {
+		return
+	}
+	s.quotasMu.Lock()
+	s.quotasClosed = true
+	if s.quotasTimer != nil {
+		s.quotasTimer.Stop()
+		s.quotasTimer = nil
+	}
+	if s.quotasDirty && s.quotasLoaded {
+		_ = s.saveServiceQuotasLocked(s.quotasCache)
+	}
+	s.quotasRPMWindow = nil
+	s.quotasMu.Unlock()
 }
 
 func (s *Store) ListServiceQuotas(_ context.Context) ([]ServiceQuotaRule, error) {
-	serviceQuotasMu.Lock()
-	defer serviceQuotasMu.Unlock()
-	return s.loadServiceQuotasLocked(time.Now().UTC())
+	s.quotasMu.Lock()
+	defer s.quotasMu.Unlock()
+	list, err := s.loadServiceQuotasLocked(time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	return cloneServiceQuotaRules(list), nil
 }
 
 func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (ServiceQuotaRule, error) {
@@ -327,8 +435,8 @@ func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (Serv
 		cat = "data_api"
 	}
 	now := time.Now().UTC()
-	serviceQuotasMu.Lock()
-	defer serviceQuotasMu.Unlock()
+	s.quotasMu.Lock()
+	defer s.quotasMu.Unlock()
 	list, err := s.loadServiceQuotasLocked(now)
 	if err != nil {
 		return ServiceQuotaRule{}, err
@@ -350,14 +458,14 @@ func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (Serv
 			list[i].Paused = in.Paused
 			list[i].EngineLimits = sanitizeEngineLimits(in.EngineLimits)
 			list[i].PausedEngines = sanitizePausedEngines(in.PausedEngines)
-			list[i].AllowedTasks = in.AllowedTasks
+			list[i].AllowedTasks = append([]string(nil), in.AllowedTasks...)
 			list[i].UpdatedAt = now.Unix()
 			refreshQuotaRollover(&list[i], now)
 			found = true
 			if err := s.saveServiceQuotasLocked(list); err != nil {
 				return ServiceQuotaRule{}, err
 			}
-			return list[i], nil
+			return cloneServiceQuotaRule(list[i]), nil
 		}
 	}
 	if !found {
@@ -375,16 +483,17 @@ func (s *Store) UpsertServiceQuota(_ context.Context, in ServiceQuotaRule) (Serv
 			Paused:            in.Paused,
 			EngineLimits:      sanitizeEngineLimits(in.EngineLimits),
 			PausedEngines:     sanitizePausedEngines(in.PausedEngines),
-			AllowedTasks:      in.AllowedTasks,
+			AllowedTasks:      append([]string(nil), in.AllowedTasks...),
 			DayUTC:            now.Format("2006-01-02"),
 			MonthUTC:          now.Format("2006-01"),
 			UpdatedAt:         now.Unix(),
 		}
 		list = append(list, rule)
+		s.quotasCache = list
 		if err := s.saveServiceQuotasLocked(list); err != nil {
 			return ServiceQuotaRule{}, err
 		}
-		return rule, nil
+		return cloneServiceQuotaRule(rule), nil
 	}
 	return ServiceQuotaRule{}, errors.New("failed to save service quota")
 }
@@ -400,8 +509,8 @@ func (s *Store) CheckServiceQuotaForSource(_ context.Context, serviceID, source 
 	src := strings.ToLower(strings.TrimSpace(source))
 	bucket := engineQuotaBucketForSource(src)
 	now := time.Now().UTC()
-	serviceQuotasMu.Lock()
-	defer serviceQuotasMu.Unlock()
+	s.quotasMu.Lock()
+	defer s.quotasMu.Unlock()
 	list, err := s.loadServiceQuotasLocked(now)
 	if err != nil {
 		return ServiceQuotaDecision{Allowed: true}, nil
@@ -452,7 +561,7 @@ func (s *Store) CheckServiceQuotaForSource(_ context.Context, serviceID, source 
 			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached daily credit budget (%d / %d)", r.Label, r.CreditsToday, r.DailyCreditBudget), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: true}, nil
 		}
 		if r.MaxRequestsPerMin > 0 {
-			recent := pruneServiceRPMLocked(serviceRPMKey(s.dir, sid), now.Unix())
+			recent := s.pruneServiceRPMLocked(sid, now.Unix())
 			if len(recent) >= r.MaxRequestsPerMin {
 				return ServiceQuotaDecision{
 					Allowed:         false,
@@ -484,8 +593,8 @@ func (s *Store) RecordServiceUsageWithSourceAndHost(_ context.Context, serviceID
 	src := strings.ToLower(strings.TrimSpace(source))
 	cleanHost := sanitizeRPCHostLabel(host)
 	now := time.Now().UTC()
-	serviceQuotasMu.Lock()
-	defer serviceQuotasMu.Unlock()
+	s.quotasMu.Lock()
+	defer s.quotasMu.Unlock()
 	list, err := s.loadServiceQuotasLocked(now)
 	if err != nil {
 		return ServiceQuotaRule{}, err
@@ -514,13 +623,15 @@ func (s *Store) RecordServiceUsageWithSourceAndHost(_ context.Context, serviceID
 					list[i].ByHost[cleanHost] += credits
 				}
 			}
-			rpmKey := serviceRPMKey(s.dir, sid)
-			recent := pruneServiceRPMLocked(rpmKey, now.Unix())
-			serviceRPMWindow[rpmKey] = append(recent, now.Unix())
+			if s.quotasRPMWindow == nil {
+				s.quotasRPMWindow = make(map[string][]int64, 4)
+			}
+			recent := s.pruneServiceRPMLocked(sid, now.Unix())
+			s.quotasRPMWindow[sid] = append(recent, now.Unix())
 			list[i].UpdatedAt = now.Unix()
 			refreshQuotaRollover(&list[i], now)
-			_ = s.saveServiceQuotasLocked(list)
-			return list[i], nil
+			s.scheduleServiceQuotasFlushLocked()
+			return cloneServiceQuotaRule(list[i]), nil
 		}
 	}
 	return ServiceQuotaRule{}, fmt.Errorf("unknown service %q", sid)

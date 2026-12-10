@@ -273,8 +273,8 @@ func TestPR5C1SQLitePerfPruningLRUAndLimitClamps(t *testing.T) {
 		t.Fatalf("seed today partition: %v", err)
 	}
 	svc.store.mu.Lock()
-	if h := svc.store.recPartitions[recorderDayKeyForUnixSec(now.Unix())]; h != nil && h.db != nil {
-		_ = h.db.Close()
+	if h := svc.store.recPartitions[recorderDayKeyForUnixSec(now.Unix())]; h != nil {
+		_ = h.closeDBs()
 		delete(svc.store.recPartitions, recorderDayKeyForUnixSec(now.Unix()))
 	}
 	svc.store.mu.Unlock()

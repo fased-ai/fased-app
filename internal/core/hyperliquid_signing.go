@@ -205,7 +205,7 @@ func formatHyperliquidPrice(price float64, szDecimals int, isSpot bool) string {
 }
 
 func fixtureHyperliquidMarketSnapshot(network string) hyperliquid.MarketSnapshot {
-	return hyperliquid.MarketSnapshot{
+	snap := hyperliquid.MarketSnapshot{
 		Network: nonEmpty(strings.ToLower(strings.TrimSpace(network)), "testnet"),
 		Markets: []hyperliquid.MarketMeta{
 			{AssetIndex: 0, Symbol: "BTC", CoinID: "BTC", SzDecimals: 5, MaxLeverage: 40, MarkPrice: "96420"},
@@ -218,20 +218,20 @@ func fixtureHyperliquidMarketSnapshot(network string) hyperliquid.MarketSnapshot
 			{AssetIndex: 10107, Symbol: "HYPE/USDC", CoinID: "@107", IsSpot: true, SzDecimals: 2, MaxLeverage: 1, MarkPrice: "26.4"},
 		},
 	}
+	snap.BuildIndex()
+	return snap
 }
 
 func findHyperliquidMarketMeta(snap hyperliquid.MarketSnapshot, rawSymbol string) (hyperliquid.MarketMeta, bool) {
-	sym := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(rawSymbol), "-PERP"), "-perp")
-	if sym == "" {
-		return hyperliquid.MarketMeta{}, false
+	return snap.LookupMarket(rawSymbol)
+}
+
+func lookupHyperliquidMarketMeta(ctx context.Context, client *hyperliquid.Client, snap hyperliquid.MarketSnapshot, rawSymbol string) (hyperliquid.MarketMeta, bool) {
+	if m, ok := snap.LookupMarket(rawSymbol); ok {
+		return m, true
 	}
-	for _, m := range snap.Markets {
-		if m.Symbol == sym || (m.CoinID != "" && m.CoinID == sym) {
-			return m, true
-		}
-	}
-	for _, m := range snap.Markets {
-		if strings.EqualFold(m.Symbol, sym) || (m.CoinID != "" && strings.EqualFold(m.CoinID, sym)) {
+	if client != nil {
+		if m, _, ok, err := client.LookupMarket(ctx, rawSymbol); err == nil && ok {
 			return m, true
 		}
 	}
@@ -252,6 +252,45 @@ func (s *Store) loadHyperliquidMarketsForExec(ctx context.Context, network strin
 		return nil, hyperliquid.MarketSnapshot{}, false, mErr
 	}
 	return client, snap, false, nil
+}
+
+// warmHyperliquidMarketsCache pre-populates the RAM market catalog cache on startup
+// for any Hyperliquid networks that have a configured venue account.
+func (s *Store) warmHyperliquidMarketsCache(ctx context.Context) {
+	if s == nil || s.providerFixture {
+		return
+	}
+	accounts, err := s.ListVenueAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return
+	}
+	networks := make(map[string]struct{}, 2)
+	for _, acct := range accounts {
+		if acct.AccountType != "hyperliquid_api" {
+			continue
+		}
+		netName := strings.ToLower(strings.TrimSpace(acct.Network))
+		if netName != "testnet" {
+			netName = "mainnet"
+		}
+		networks[netName] = struct{}{}
+	}
+	if len(networks) == 0 {
+		return
+	}
+	for netName := range networks {
+		if ctx.Err() != nil {
+			return
+		}
+		warmCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if infoCli, err := s.hyperliquidInfoClient(netName); err == nil && infoCli != nil {
+			_, _ = infoCli.FetchAllMarkets(warmCtx)
+		}
+		if execCli, err := s.resolveHyperliquidExecClient(netName); err == nil && execCli != nil {
+			_, _ = execCli.FetchAllMarkets(warmCtx)
+		}
+		cancel()
+	}
 }
 
 func (s *Store) hlPolicyForVenueRecord(ctx context.Context, cs custody.Backend, rec venueAccountRecord, canonAsset string, now int64) (venuecrypto.HyperliquidPolicy, uint64, error) {

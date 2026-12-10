@@ -13,21 +13,7 @@ import (
 const takerFeeMilliBps uint64 = 35 // 3.5 bps base taker estimate (35 / 100,000)
 
 func findMarket(snapshot MarketSnapshot, symbol string) (MarketMeta, bool) {
-	clean := strings.TrimSpace(symbol)
-	if clean == "" {
-		return MarketMeta{}, false
-	}
-	for _, m := range snapshot.Markets {
-		if m.Symbol == clean || (m.CoinID != "" && m.CoinID == clean) {
-			return m, true
-		}
-	}
-	for _, m := range snapshot.Markets {
-		if strings.EqualFold(m.Symbol, clean) || (m.CoinID != "" && strings.EqualFold(m.CoinID, clean)) {
-			return m, true
-		}
-	}
-	return MarketMeta{}, false
+	return snapshot.LookupMarket(symbol)
 }
 
 func fracDigitsCount(normalizedDecimal string) int {

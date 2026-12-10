@@ -120,7 +120,7 @@ func NewStore(dataDir string, now func() time.Time) (*Store, error) {
 		return nil, fmt.Errorf("create tasks dir: %w", err)
 	}
 	dbPath := filepath.Join(dir, "tasks.sqlite")
-	uri := sqliteFileURI(dbPath, "_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	uri := sqliteFileURI(dbPath, "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)")
 	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return nil, fmt.Errorf("open tasks sqlite: %w", err)

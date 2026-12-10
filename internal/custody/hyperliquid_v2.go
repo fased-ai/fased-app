@@ -589,14 +589,14 @@ func (s *Service) RequiresHyperliquidNotionalStepUp(ctx context.Context, account
 }
 
 func (s *Service) loadAndGuardHyperliquidKeyLocked(ctx context.Context, accountID, reqNetwork string, nonce uint64) (
-	pub HyperliquidKeyPublic, privBytes []byte, err error,
+	pub HyperliquidKeyPublic, privBytes []byte, resolvedNonce uint64, err error,
 ) {
 	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
-		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
+		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
 	}
 	acctID, err := validateHyperliquidAccountID(accountID)
 	if err != nil {
-		return HyperliquidKeyPublic{}, nil, err
+		return HyperliquidKeyPublic{}, nil, 0, err
 	}
 	var (
 		kn, kc                                                                                       []byte
@@ -618,32 +618,44 @@ WHERE k.account_id = ?`, day, acctID).Scan(
 		&frozenInt, &pub.CreatedAt, &pub.UpdatedAt, &spent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid account %q not registered", ErrWalletNotFound, acctID)
+		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: hyperliquid account %q not registered", ErrWalletNotFound, acctID)
 	}
 	if err != nil {
-		return HyperliquidKeyPublic{}, nil, err
+		return HyperliquidKeyPublic{}, nil, 0, err
 	}
 	pub.Frozen = frozenInt != 0
 	hydrateHyperliquidKeyPublic(&pub, lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent, allowedAssetsJSON, allowedIndicesJSON)
 	if pub.Frozen {
-		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid account %q is frozen", ErrPolicyDenied, acctID)
+		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: hyperliquid account %q is frozen", ErrPolicyDenied, acctID)
 	}
 
 	wantNet := strings.ToLower(strings.TrimSpace(reqNetwork))
 	if wantNet != "" && wantNet != pub.Network {
-		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid network mismatch (stored=%s requested=%s)", ErrPolicyDenied, pub.Network, wantNet)
+		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: hyperliquid network mismatch (stored=%s requested=%s)", ErrPolicyDenied, pub.Network, wantNet)
 	}
 	if pub.Network == "mainnet" && !s.cfg.AllowMainnetCustody {
-		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: mainnet Hyperliquid custody signing is locked inside fased-signer (start with --allow-mainnet-custody to unlock)", ErrPolicyDenied)
+		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: mainnet Hyperliquid custody signing is locked inside fased-signer (start with --allow-mainnet-custody to unlock)", ErrPolicyDenied)
 	}
-	if nonce == 0 || nonce <= pub.LastNonce {
-		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid nonce %d must strictly exceed last signed nonce %d", ErrPolicyDenied, nonce, pub.LastNonce)
+	if nonce == 0 {
+		// Atomic server-side monotonic nonce minting: eliminates a separate ListHyperliquidAgentKeys
+		// IPC round trip and prevents concurrent burst nonce collisions under s.mu.
+		nowMs := uint64(s.now().UTC().UnixMilli())
+		if nowMs <= pub.LastNonce {
+			resolvedNonce = pub.LastNonce + 1
+		} else {
+			resolvedNonce = nowMs
+		}
+	} else {
+		if nonce <= pub.LastNonce {
+			return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: hyperliquid nonce %d must strictly exceed last signed nonce %d", ErrPolicyDenied, nonce, pub.LastNonce)
+		}
+		resolvedNonce = nonce
 	}
 	privBytes, err = s.openBytes("custody-hl:"+acctID, kn, kc)
 	if err != nil {
-		return HyperliquidKeyPublic{}, nil, err
+		return HyperliquidKeyPublic{}, nil, 0, err
 	}
-	return pub, privBytes, nil
+	return pub, privBytes, resolvedNonce, nil
 }
 
 // HyperliquidOrderProofDigest returns the deterministic 64-hex SHA-256 owner step-up binding digest
@@ -978,11 +990,12 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid policy expired", ErrPolicyDenied)
 	}
 
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	notional, effectiveDailyCap, err := validateHyperliquidOrderBoundsLocked(pub, intent, &policy)
 	if err != nil {
@@ -1100,11 +1113,12 @@ func (s *Service) SignHyperliquidModify(ctx context.Context, accountID string, i
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid policy expired", ErrPolicyDenied)
 	}
 
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Order.Network, policy.Network), intent.Order.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Order.Network, policy.Network), intent.Order.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Order.Nonce = resolvedNonce
 
 	notional, effectiveDailyCap, err := validateHyperliquidOrderBoundsLocked(pub, intent.Order, &policy)
 	if err != nil {
@@ -1201,11 +1215,12 @@ func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, i
 	if intent.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex || intent.OrderID == 0 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid cancel requires valid assetIndex and orderId", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, false, &policy); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
@@ -1269,11 +1284,12 @@ func (s *Service) SignHyperliquidUpdateLeverage(ctx context.Context, accountID s
 	if venuecrypto.IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: spot assets do not support leverage", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, true, &policy); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
@@ -1440,11 +1456,12 @@ func (s *Service) SignHyperliquidBatchOrder(ctx context.Context, accountID strin
 	if len(intent.Orders) == 0 || len(intent.Orders) > 20 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batch order requires 1..20 legs", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	var openNotional uint64
 	var maxLegNotional uint64
@@ -1510,11 +1527,12 @@ func (s *Service) SignHyperliquidBatchModify(ctx context.Context, accountID stri
 	if len(intent.Modifies) == 0 || len(intent.Modifies) > 20 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batchModify requires 1..20 items", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	var maxNotional uint64
 	for _, mod := range intent.Modifies {
@@ -1568,11 +1586,12 @@ func (s *Service) SignHyperliquidBatchCancel(ctx context.Context, accountID stri
 	if len(intent.Cancels) == 0 || len(intent.Cancels) > 50 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batchCancel requires 1..50 items", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	for _, item := range intent.Cancels {
 		if item.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex || item.OrderID == 0 {
@@ -1607,11 +1626,12 @@ func (s *Service) SignHyperliquidUpdateIsolatedMargin(ctx context.Context, accou
 	if venuecrypto.IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex || intent.DeltaMicroUSD == 0 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: invalid isolated margin parameters", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, true, &policy); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
@@ -1652,11 +1672,12 @@ func (s *Service) SignHyperliquidTwapOrder(ctx context.Context, accountID string
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid twap intent expired", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, true, &policy); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
@@ -1707,11 +1728,12 @@ func (s *Service) SignHyperliquidTwapCancel(ctx context.Context, accountID strin
 	if intent.AssetIndex > venuecrypto.HyperliquidMaxAssetIndex || intent.TwapID == 0 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: twapCancel requires valid assetIndex and twapId", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, false, &policy); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
@@ -1741,11 +1763,12 @@ func (s *Service) SignHyperliquidScheduleCancel(ctx context.Context, accountID s
 	if intent.TimeMs > 0 && intent.TimeMs <= uint64(nowSec)*1000+5000 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: scheduleCancel time must be at least 5 seconds in the future", ErrPolicyDenied)
 	}
-	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
+	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	intent.Nonce = resolvedNonce
 
 	if err := guardHyperliquidIntentTarget(pub, "", 0, false, &policy); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err

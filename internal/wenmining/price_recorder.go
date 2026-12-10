@@ -49,7 +49,7 @@ func newMiningPriceRecorder(dir string, legacyDB *sql.DB, fixture bool, nowFn fu
 	dsn := (&url.URL{
 		Scheme:   "file",
 		Path:     filepath.ToSlash(dbPath),
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)",
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)",
 	}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

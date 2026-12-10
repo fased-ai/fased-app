@@ -69,10 +69,9 @@ func (s *Store) ensureHyperliquidLeverageSynced(ctx context.Context, client *hyp
 		return nil
 	}
 	nowSec := s.now().UTC().Unix()
+	// When overrideNonce == 0, leave Nonce at 0 so the custody signer mints
+	// max(nowMs, lastNonce+1) atomically without an extra ListHyperliquidAgentKeys IPC hop.
 	nonce := overrideNonce
-	if nonce == 0 {
-		nonce, _ = s.nextHyperliquidCustodyV2KeyState(ctx, cs, rec.ID)
-	}
 	maxLev := rec.Policy.MaxLeverage
 	if maxLev == 0 {
 		maxLev = venuecrypto.HyperliquidMaxHardLeverage
@@ -119,12 +118,51 @@ func (s *Store) ensureHyperliquidLeverageSynced(ctx context.Context, client *hyp
 	return nil
 }
 
-func (s *Store) resolveHyperliquidExecVault(ctx context.Context, cs custody.Backend, rec venueAccountRecord, requestedVault string) (string, error) {
-	pinned := ""
-	if cs != nil {
-		_, v := s.nextHyperliquidCustodyV2KeyState(ctx, cs, rec.ID)
-		pinned = strings.TrimSpace(v)
+func (s *Store) invalidateHyperliquidPinnedVault(accountID string) {
+	if s == nil {
+		return
 	}
+	s.hlPinnedVaultMu.Lock()
+	delete(s.hlPinnedVault, strings.TrimSpace(accountID))
+	s.hlPinnedVaultMu.Unlock()
+}
+
+func (s *Store) lookupHyperliquidPinnedVault(ctx context.Context, cs custody.Backend, accountID string) string {
+	id := strings.TrimSpace(accountID)
+	if id == "" || cs == nil {
+		return ""
+	}
+	if s != nil {
+		s.hlPinnedVaultMu.Lock()
+		if v, ok := s.hlPinnedVault[id]; ok {
+			s.hlPinnedVaultMu.Unlock()
+			return v
+		}
+		s.hlPinnedVaultMu.Unlock()
+	}
+	keys, err := cs.ListHyperliquidAgentKeys(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, k := range keys {
+		if k.AccountID == id {
+			pinned := strings.TrimSpace(k.VaultAddress)
+			if s != nil {
+				s.hlPinnedVaultMu.Lock()
+				if s.hlPinnedVault == nil {
+					s.hlPinnedVault = make(map[string]string, 4)
+				}
+				s.hlPinnedVault[id] = pinned
+				s.hlPinnedVaultMu.Unlock()
+			}
+			return pinned
+		}
+	}
+	return ""
+}
+
+func (s *Store) resolveHyperliquidExecVault(ctx context.Context, cs custody.Backend, rec venueAccountRecord, requestedVault string) (string, error) {
+	pinned := s.lookupHyperliquidPinnedVault(ctx, cs, rec.ID)
 	reqVault := strings.TrimSpace(requestedVault)
 	if reqVault != "" {
 		canon, err := venuecrypto.ValidateEthereumAddress(reqVault)
@@ -550,14 +588,13 @@ func (s *Store) CancelHyperliquidOrdersBatch(ctx context.Context, id string, req
 	if vErr != nil {
 		return hyperliquid.BatchOrderSubmissionResult{}, vErr
 	}
-	nonce, _ := s.nextHyperliquidCustodyV2KeyState(ctx, cs, rec.ID)
 	nowSec := s.now().UTC().Unix()
 	var items []venuecrypto.HyperliquidBatchCancelItem
 	for _, c := range req.Cancels {
 		if c.OrderID == 0 {
 			return hyperliquid.BatchOrderSubmissionResult{}, errors.New("orderId must be non-zero")
 		}
-		mkt, found := findHyperliquidMarketMeta(snap, c.Symbol)
+		mkt, found := lookupHyperliquidMarketMeta(ctx, client, snap, c.Symbol)
 		if !found {
 			return hyperliquid.BatchOrderSubmissionResult{}, fmt.Errorf("unknown Hyperliquid market %q", c.Symbol)
 		}
@@ -570,7 +607,7 @@ func (s *Store) CancelHyperliquidOrdersBatch(ctx context.Context, id string, req
 	intent := venuecrypto.HyperliquidBatchCancelIntent{
 		Network:   rec.Network,
 		Cancels:   items,
-		Nonce:     nonce,
+		Nonce:     0, // Minted atomically inside custody signer.
 		ExpiresAt: nowSec + 60,
 	}
 	policy := venuecrypto.HyperliquidPolicy{
@@ -1056,13 +1093,12 @@ func (s *Store) CancelHyperliquidTwapOrder(ctx context.Context, id, symbol, vaul
 	if vErr != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, vErr
 	}
-	nonce, _ := s.nextHyperliquidCustodyV2KeyState(ctx, cs, rec.ID)
 	intent := venuecrypto.HyperliquidTwapCancelIntent{
 		Network:    rec.Network,
 		Asset:      mkt.Symbol,
 		AssetIndex: mkt.AssetIndex,
 		TwapID:     twapID,
-		Nonce:      nonce,
+		Nonce:      0, // Minted atomically inside custody signer.
 		ExpiresAt:  s.now().UTC().Unix() + 60,
 	}
 	policy := venuecrypto.HyperliquidPolicy{Version: 1, Network: rec.Network, VaultAddress: vaultAddr}
@@ -1112,11 +1148,10 @@ func (s *Store) ScheduleHyperliquidCancel(ctx context.Context, id string, timeMs
 	if vErr != nil {
 		return hyperliquid.ExchangeSubmissionResult{}, vErr
 	}
-	nonce, _ := s.nextHyperliquidCustodyV2KeyState(ctx, cs, rec.ID)
 	intent := venuecrypto.HyperliquidScheduleCancelIntent{
 		Network:   rec.Network,
 		TimeMs:    timeMs,
-		Nonce:     nonce,
+		Nonce:     0, // Minted atomically inside custody signer.
 		ExpiresAt: s.now().UTC().Unix() + 60,
 	}
 	policy := venuecrypto.HyperliquidPolicy{Version: 1, Network: rec.Network, VaultAddress: vaultAddr}
