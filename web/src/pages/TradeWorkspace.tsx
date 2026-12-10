@@ -960,17 +960,21 @@ export function TradeWorkspace() {
       const epoch = ++venueAcctReqRef.current;
       const vault = vaultOverride !== undefined ? vaultOverride : activeHlVault;
       try {
-        const [posRes, ordRes, spotRes] = await Promise.all([
+        const [posRes, ordRes, spotRes, acctRes] = await Promise.all([
           fetchVenueAccountPositions(core, acctId, vault || undefined),
           fetchVenueAccountOpenOrders(core, acctId, vault || undefined),
           fetchVenueAccountSpotBalances(core, acctId, vault || undefined).catch(
             () => ({ balances: [], count: 0 }),
           ),
+          listVenueAccounts(core).catch(() => null),
         ]);
         if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
         setVenuePositions(posRes.positions ?? []);
         setVenueOrders(ordRes.orders ?? []);
         setHlSpotBalances(spotRes.balances ?? []);
+        if (acctRes?.accounts) {
+          setVenueAccounts(acctRes.accounts);
+        }
       } catch {
         if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
         setVenuePositions([]);
@@ -2818,6 +2822,11 @@ export function TradeWorkspace() {
                 size: req.quantity,
                 timeInForce: tif,
                 reduceOnly: req.reduceOnly,
+                ...(req.isTrigger ? { triggerPrice: req.newPrice } : {}),
+                ...(req.triggerIsMarket !== undefined
+                  ? { triggerIsMarket: req.triggerIsMarket }
+                  : {}),
+                ...(req.tpsl ? { tpsl: req.tpsl } : {}),
                 ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
               },
               stepUpToken,
@@ -2879,6 +2888,21 @@ export function TradeWorkspace() {
     return nextId;
   }
 
+  function removeFreeformChartTile(tileId: string) {
+    setConfig((prev) => {
+      if (prev.tiles.length <= 1) return prev;
+      const nextTiles = prev.tiles.filter((item) => item.id !== tileId);
+      if (nextTiles.length === prev.tiles.length) return prev;
+      const nextActive =
+        prev.activeTileId === tileId ? nextTiles[0]?.id : prev.activeTileId;
+      return {
+        ...prev,
+        activeTileId: nextActive,
+        tiles: nextTiles,
+      };
+    });
+  }
+
   function clearOverlays(tile: ChartTileConfig) {
     const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
     const existing = config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
@@ -2916,7 +2940,20 @@ export function TradeWorkspace() {
 
   function loadWatchlistItem(item: WatchlistItem) {
     if (!activeTile) return;
-    const isHl = item.venue.trim().toLowerCase() === "hyperliquid";
+    const vLow = item.venue.trim().toLowerCase();
+    const isHl = vLow === "hyperliquid";
+    if (
+      core.mode === "ready" &&
+      vLow &&
+      vLow !== "custom" &&
+      enabledExchanges &&
+      !enabledExchanges.includes(vLow)
+    ) {
+      setEnabledExchanges((prev) =>
+        prev && !prev.includes(vLow) ? [...prev, vLow] : prev,
+      );
+      void updateDataPlugin(core, vLow, { enabled: true }).catch(() => {});
+    }
     const matchedHl = isHl
       ? hlInstruments.find((it) =>
           matchInstrumentSymbol(
@@ -3186,6 +3223,23 @@ export function TradeWorkspace() {
     if (core.mode !== "ready" || tradeBusy) return;
     const closeSide: "buy" | "sell" = pos.side === "buy" ? "sell" : "buy";
     if (pos.source === "venue" && selectedVenueAccount) {
+      const existingPosTpsl = venueOrders.filter(
+        (o) =>
+          o.isPositionTpsl &&
+          o.symbol.trim().toUpperCase() === pos.symbol.trim().toUpperCase(),
+      );
+      if (existingPosTpsl.length > 0) {
+        const acctId = selectedVenueAccount.id;
+        await cancelHyperliquidOrdersBatch(core, acctId, {
+          cancels: existingPosTpsl
+            .map((o) => ({
+              symbol: o.symbol,
+              orderId: Number(o.orderId),
+            }))
+            .filter((c) => Number.isFinite(c.orderId) && c.orderId > 0),
+          ...(activeHlVault ? { vaultAddress: activeHlVault } : {}),
+        });
+      }
       const batchOrders: Array<{
         symbol: string;
         side: "buy" | "sell";
@@ -3238,6 +3292,9 @@ export function TradeWorkspace() {
           vaultAddress: activeHlVault || undefined,
           orders: batchOrders,
         });
+      } else if (existingPosTpsl.length > 0) {
+        setTradeNotice(`${t("TP/SL cleared")}: ${pos.symbol}`);
+        await refreshVenueAccountState(selectedVenueAccount.id);
       }
       return;
     }
@@ -3727,15 +3784,64 @@ export function TradeWorkspace() {
     }
   }
 
+  async function handleLimitPartialClose(pos: {
+    source: "paper" | "venue";
+    positionId?: string;
+    venue: string;
+    symbol: string;
+    side: "buy" | "sell";
+    quantity: number;
+    limitPrice: number;
+    leverage?: number;
+    marginMode?: "isolated" | "cross";
+  }) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    if (!(pos.quantity > 0 && pos.limitPrice > 0)) return;
+    const closeSide: "buy" | "sell" = pos.side === "buy" ? "sell" : "buy";
+    await handleSubmitTrade({
+      venue: pos.venue,
+      symbol: pos.symbol,
+      interval: activeTile?.interval ?? "1h",
+      mode: "manual",
+      strategy: "limit",
+      side: closeSide,
+      quantity: pos.quantity,
+      entryPrice: pos.limitPrice,
+      leverage: pos.leverage,
+      marginMode: pos.marginMode,
+      reduceOnly: true,
+      timeInForce: "Gtc",
+      accountId: selectedAccountId,
+      executionMode: pos.source === "venue" ? "live" : "paper",
+      ...(pos.source === "venue" && activeHlVault
+        ? { vaultAddress: activeHlVault }
+        : {}),
+    });
+  }
+
   async function handleEvaluateTrades() {
     if (core.mode !== "ready" || tradeBusy) return;
     setTradeBusy(true);
     setTradeError("");
     try {
-      await Promise.all([
+      const tasks: Array<Promise<unknown>> = [
         evaluateTradeOrders(core),
         evaluateSolanaTriggers(core).catch(() => null),
-      ]);
+      ];
+      if (selectedVenueAccount) {
+        tasks.push(
+          refreshVenueAccountState(selectedVenueAccount.id).catch(() => null),
+          refreshVenueHistoryTabs(
+            selectedVenueAccount.id,
+            activeBottomDockTab,
+            activeHlVault,
+          ).catch(() => null),
+        );
+      }
+      if (selectedAccountId.startsWith("@wallet:")) {
+        setSwapMarkerRefreshNonce((n) => n + 1);
+      }
+      await Promise.all(tasks);
       await refreshTrade();
     } catch (err) {
       setTradeError(
@@ -4517,6 +4623,7 @@ export function TradeWorkspace() {
             }))
           }
           onAddFreeformChartTile={addFreeformChartTile}
+          onRemoveFreeformChartTile={removeFreeformChartTile}
           popoutPane={popoutPane}
           popoutTileId={popoutTileId}
           activeTile={activeTile}
@@ -4538,26 +4645,46 @@ export function TradeWorkspace() {
           streamClient={streamClient}
           crosshairBus={crosshairBusRef.current ?? undefined}
           labScripts={labScripts}
-          paperAccount={paperAccount}
-          openPaperPositions={selectedVenueAccount ? [] : openPaperPositions}
+          paperAccount={selectedAccountId === "paper" ? paperAccount : null}
+          openPaperPositions={
+            selectedAccountId === "paper" ? openPaperPositions : []
+          }
           trade={
             trade
               ? {
                   ...trade,
                   plans: selectedVenueAccount
                     ? trade.plans.filter((p) => !p.simulated)
-                    : trade.plans.filter((p) => p.simulated),
+                    : selectedAccountId === "paper"
+                      ? trade.plans.filter((p) => p.simulated)
+                      : [],
+                  paperFills:
+                    selectedAccountId === "paper" ? trade.paperFills : [],
+                  paperSpotBalances:
+                    selectedAccountId === "paper"
+                      ? trade.paperSpotBalances
+                      : [],
+                  paperFunding:
+                    selectedAccountId === "paper" ? trade.paperFunding : [],
                 }
               : null
           }
           accounts={accounts}
-          solanaTriggers={solanaTriggers}
+          solanaTriggers={
+            selectedAccountId.startsWith("@wallet:") ? solanaTriggers : []
+          }
           tradingTasks={tradingTasks}
           tasksPulseNonce={tasksPulseNonce}
           pendingApprovalCount={pendingApprovalCount}
-          solanaBalance={solanaBalance}
-          solanaPnL={solanaPnL}
-          solanaFills={solanaFills}
+          solanaBalance={
+            selectedAccountId.startsWith("@wallet:") ? solanaBalance : null
+          }
+          solanaPnL={
+            selectedAccountId.startsWith("@wallet:") ? solanaPnL : null
+          }
+          solanaFills={
+            selectedAccountId.startsWith("@wallet:") ? solanaFills : []
+          }
           allSolanaWallets={solanaWallets}
           quickSellPreset={quickSellPreset}
           selectedAccountId={selectedAccountId}
@@ -4644,6 +4771,7 @@ export function TradeWorkspace() {
           }
           onCloseVenuePosition={handleCloseVenuePosition}
           onReverseVenuePosition={handleReverseVenuePosition}
+          onLimitPartialClose={handleLimitPartialClose}
           rightDockTab={rightDock.tab}
           rightDockOpen={rightDock.open}
           onSelectRightDockTab={toggleRightDockTab}

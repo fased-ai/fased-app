@@ -1647,6 +1647,36 @@ test("PR 5C.3: Smooth Drawing Engine, Live Indicators & Settings, Scales, DOM Ve
     await orderflowPanel.getByTestId("orderflow-tab-heatmap").click();
     await expect(orderflowPanel.getByTestId("heatmap-tab-view")).toBeVisible();
 
+    // 4b. PR 5G.4 — Dock account stats + CSV export + Object Tree layers + Watchlist sort + Clearable alert input
+    await expect(page.getByTestId("dock-account-stats")).toBeVisible();
+    await expect(page.getByTestId("dock-export-csv-btn")).toBeVisible();
+
+    await page.getByTestId("right-dock-tab-watchlist").click();
+    const wlSortBtn = page.getByTestId("watchlist-sort-symbol");
+    await expect(wlSortBtn).toBeVisible();
+    await wlSortBtn.click();
+    await wlSortBtn.click();
+    await wlSortBtn.click();
+
+    await page.getByTestId("right-dock-tab-objects").click();
+    await expect(page.getByTestId("objects-layers-list")).toBeVisible();
+    const vpLayerBtn = page.getByTestId("objects-layer-volumeProfile");
+    await expect(vpLayerBtn).toBeVisible();
+    await vpLayerBtn.click();
+    await vpLayerBtn.click();
+
+    await page.getByTestId("right-dock-tab-alerts").click();
+    const alertInput = page
+      .getByTestId("right-panel-alerts")
+      .locator('input[type="number"]')
+      .first();
+    await expect(alertInput).toBeVisible();
+    await alertInput.fill("");
+    await expect(alertInput).toHaveValue("");
+
+    await page.getByTestId("right-dock-tab-trade").click();
+    await expect(page.getByTestId("trade-ticket-summary")).toBeVisible();
+
     // 5. Bar Replay v2 (+5, 10x speed, Limit trigger input)
     const replayBtn = tile1.getByTestId("chart-replay-btn-tile-1");
     if (await replayBtn.isEnabled()) {

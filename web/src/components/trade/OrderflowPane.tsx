@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { RefreshCw } from "../../icons";
@@ -42,6 +42,283 @@ function formatAgeSec(unixSec: number, nowSec: number): string {
   const min = Math.floor(sec / 60);
   if (min < 60) return `${min}m`;
   return `${Math.floor(min / 60)}h`;
+}
+
+function HeatmapCanvasView({
+  heatmap,
+  onPickPrice,
+}: {
+  heatmap: OrderbookHeatmap;
+  onPickPrice?: (price: number, side: "buy" | "sell") => void;
+}) {
+  const { t } = useUI();
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [size, setSize] = useState({ width: 300, height: 320 });
+  const [hoverInfo, setHoverInfo] = useState<{
+    price: number;
+    side: "bid" | "ask";
+    notionalUsd: number;
+    time: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const bounds = useMemo(() => {
+    const slices = heatmap.slices ?? [];
+    let minP = Number.POSITIVE_INFINITY;
+    let maxP = Number.NEGATIVE_INFINITY;
+    let maxNotional = Math.max(heatmap.maxNotionalUsd || 0, 1);
+    for (const sl of slices) {
+      if (sl.mid > 0) {
+        if (sl.mid < minP) minP = sl.mid;
+        if (sl.mid > maxP) maxP = sl.mid;
+      }
+      for (const lv of sl.levels ?? []) {
+        if (lv.price <= 0) continue;
+        if (lv.price < minP) minP = lv.price;
+        if (lv.price > maxP) maxP = lv.price;
+        if (lv.notionalUsd > maxNotional) maxNotional = lv.notionalUsd;
+      }
+    }
+    if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+      return null;
+    }
+    const pad = (maxP - minP) * 0.04;
+    return {
+      slices,
+      minPrice: minP - pad,
+      maxPrice: maxP + pad,
+      maxNotional,
+      latestMid: slices[slices.length - 1]?.mid ?? (minP + maxP) / 2,
+    };
+  }, [heatmap]);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 40) return;
+      setSize({
+        width: Math.floor(rect.width),
+        height: Math.max(220, Math.floor(rect.height)),
+      });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !bounds) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(160, size.width);
+    const h = Math.max(200, size.height);
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const cs = getComputedStyle(canvas);
+    const bgColor = cs.getPropertyValue("--wt-panel").trim() || "transparent";
+    const greenColor = cs.getPropertyValue("--wt-green").trim() || "#16a34a";
+    const redColor = cs.getPropertyValue("--wt-red").trim() || "#dc2626";
+    const accentColor =
+      cs.getPropertyValue("--shell-accent").trim() || "#38bdf8";
+    const textColor = cs.getPropertyValue("--wt-muted").trim() || "#94a3b8";
+    const borderColor =
+      cs.getPropertyValue("--wt-border").trim() || "rgba(148,163,184,0.2)";
+
+    ctx.clearRect(0, 0, w, h);
+    if (bgColor && bgColor !== "transparent") {
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    const axisW = 64;
+    const plotW = Math.max(80, w - axisW);
+    const plotH = Math.max(120, h - 18);
+    const { slices, minPrice, maxPrice, maxNotional } = bounds;
+    const priceSpan = maxPrice - minPrice;
+    const sliceCount = Math.max(1, slices.length);
+    const colW = plotW / sliceCount;
+    const rowStepPx =
+      heatmap.stepSize > 0
+        ? Math.max(3, Math.min(18, (heatmap.stepSize / priceSpan) * plotH))
+        : Math.max(3, plotH / 40);
+
+    // Draw horizontal grid & right-side price axis labels
+    ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textBaseline = "middle";
+    const ticks = 6;
+    for (let i = 0; i <= ticks; i++) {
+      const y = (i / ticks) * plotH;
+      const px = maxPrice - (i / ticks) * priceSpan;
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(y) + 0.5);
+      ctx.lineTo(plotW, Math.round(y) + 0.5);
+      ctx.stroke();
+      ctx.fillStyle = textColor;
+      ctx.fillText(formatMarketPrice(px), plotW + 4, y + 4);
+    }
+
+    // Draw Time × Price liquidity heat cells across all slices
+    for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+      const sl = slices[sIdx];
+      const x = sIdx * colW;
+      for (const lv of sl.levels ?? []) {
+        if (lv.price < minPrice || lv.price > maxPrice) continue;
+        const norm = Math.sqrt(Math.min(1, lv.notionalUsd / maxNotional));
+        if (norm < 0.04) continue;
+        const y = ((maxPrice - lv.price) / priceSpan) * plotH;
+        ctx.save();
+        ctx.globalAlpha = 0.14 + norm * 0.78;
+        ctx.fillStyle = lv.side === "bid" ? greenColor : redColor;
+        ctx.fillRect(
+          x,
+          y - rowStepPx / 2,
+          Math.max(2, colW + 0.6),
+          Math.max(2.5, rowStepPx),
+        );
+        ctx.restore();
+      }
+    }
+
+    // Draw mid-price trajectory across slices
+    ctx.save();
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    let started = false;
+    for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+      const mid = slices[sIdx].mid;
+      if (!mid || mid <= 0) continue;
+      const x = (sIdx + 0.5) * colW;
+      const y = ((maxPrice - mid) / priceSpan) * plotH;
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    // Hover crosshair
+    if (hoverInfo) {
+      ctx.save();
+      ctx.strokeStyle = textColor;
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, hoverInfo.y);
+      ctx.lineTo(plotW, hoverInfo.y);
+      ctx.moveTo(hoverInfo.x, 0);
+      ctx.lineTo(hoverInfo.x, plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }, [bounds, heatmap.stepSize, hoverInfo, size]);
+
+  if (!bounds) {
+    return <div className="trade-pane-empty">{t("Unavailable")}</div>;
+  }
+
+  const axisW = 64;
+  const plotW = Math.max(80, size.width - axisW);
+  const plotH = Math.max(120, size.height - 18);
+
+  function resolvePointer(e: React.MouseEvent<HTMLCanvasElement>) {
+    if (!bounds) return null;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(plotW, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(plotH, e.clientY - rect.top));
+    const sliceIdx = Math.min(
+      bounds.slices.length - 1,
+      Math.max(0, Math.floor((x / plotW) * bounds.slices.length)),
+    );
+    const slice = bounds.slices[sliceIdx];
+    const price =
+      bounds.maxPrice - (y / plotH) * (bounds.maxPrice - bounds.minPrice);
+    let nearest = slice?.levels?.[0];
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const lv of slice?.levels ?? []) {
+      const d = Math.abs(lv.price - price);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = lv;
+      }
+    }
+    const side: "bid" | "ask" =
+      nearest && bestDist < (bounds.maxPrice - bounds.minPrice) * 0.08
+        ? nearest.side === "bid"
+          ? "bid"
+          : "ask"
+        : price <= (slice?.mid || bounds.latestMid)
+          ? "bid"
+          : "ask";
+    return {
+      price:
+        nearest && bestDist < (bounds.maxPrice - bounds.minPrice) * 0.05
+          ? nearest.price
+          : price,
+      side,
+      notionalUsd:
+        nearest && bestDist < (bounds.maxPrice - bounds.minPrice) * 0.08
+          ? nearest.notionalUsd
+          : 0,
+      time: slice?.time ?? 0,
+      x,
+      y,
+    };
+  }
+
+  return (
+    <div className="trd-hm-canvas-wrap" ref={wrapRef}>
+      <div className="trd-hm-readout mono">
+        {hoverInfo ? (
+          <>
+            <span className={hoverInfo.side === "bid" ? "wt-pos" : "wt-neg"}>
+              {hoverInfo.side === "bid" ? "BID" : "ASK"}
+            </span>
+            <span>{formatMarketPrice(hoverInfo.price)}</span>
+            {hoverInfo.notionalUsd > 0 && (
+              <span>${formatCompactVolume(hoverInfo.notionalUsd)}</span>
+            )}
+          </>
+        ) : (
+          <>
+            <span className="subtle">
+              {bounds.slices.length} {t("slices")}
+            </span>
+            <span className="subtle">
+              {t("Max")} ${formatCompactVolume(bounds.maxNotional)}
+            </span>
+            <span className="subtle">{t("Click price to load ticket")}</span>
+          </>
+        )}
+      </div>
+      <canvas
+        ref={canvasRef}
+        className="trd-hm-canvas"
+        data-testid="heatmap-canvas"
+        style={{ width: size.width, height: size.height }}
+        onMouseMove={(e) => setHoverInfo(resolvePointer(e))}
+        onMouseLeave={() => setHoverInfo(null)}
+        onClick={(e) => {
+          const hit = resolvePointer(e);
+          if (hit && hit.price > 0) {
+            onPickPrice?.(hit.price, hit.side === "bid" ? "buy" : "sell");
+          }
+        }}
+      />
+    </div>
+  );
 }
 
 export function OrderflowPane({
@@ -768,64 +1045,21 @@ export function OrderflowPane({
           );
         })()}
 
-      {effectiveTab === "heatmap" &&
-        (() => {
-          const latestSlice = heatmap?.slices?.[heatmap.slices.length - 1];
-          const levels = [...(latestSlice?.levels ?? [])]
-            .sort((a, b) => b.price - a.price)
-            .slice(0, 24);
-          const maxNotional = Math.max(...levels.map((l) => l.notionalUsd), 1);
-          return (
-            <div className="trade-pane-body" data-testid="heatmap-tab-view">
-              {!domSupported ? (
-                <div className="trade-pane-empty">
-                  {t("Heatmap unavailable for this venue")}
-                </div>
-              ) : levels.length === 0 ? (
-                <div className="trade-pane-empty">
-                  {paneLoading ? t("Loading") : t("Unavailable")}
-                </div>
-              ) : (
-                <div className="trd-hm-table">
-                  <div className="trd-dom-head mono subtle">
-                    <span>{t("Side")}</span>
-                    <span>{t("Price")}</span>
-                    <span>{t("Liquidity")}</span>
-                  </div>
-                  {levels.map((lv) => {
-                    const pct = Math.min(
-                      100,
-                      (lv.notionalUsd / maxNotional) * 100,
-                    );
-                    const isBid = lv.side === "bid";
-                    return (
-                      <button
-                        key={`hm-${lv.side}-${lv.price}`}
-                        type="button"
-                        className={`trd-hm-row mono ${isBid ? "is-bid" : "is-ask"}`}
-                        onClick={() =>
-                          onPickPrice?.(lv.price, isBid ? "buy" : "sell")
-                        }
-                      >
-                        <span className={isBid ? "wt-pos" : "wt-neg"}>
-                          {isBid ? "BID" : "ASK"}
-                        </span>
-                        <span>{formatMarketPrice(lv.price)}</span>
-                        <span className="trd-hm-bar-cell">
-                          <span
-                            className={`trd-hm-bar ${isBid ? "is-bid" : "is-ask"}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                          <span>${formatCompactVolume(lv.notionalUsd)}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+      {effectiveTab === "heatmap" && (
+        <div className="trade-pane-body" data-testid="heatmap-tab-view">
+          {!domSupported ? (
+            <div className="trade-pane-empty">
+              {t("Heatmap unavailable for this venue")}
             </div>
-          );
-        })()}
+          ) : !heatmap || (heatmap.slices?.length ?? 0) === 0 ? (
+            <div className="trade-pane-empty">
+              {paneLoading ? t("Loading") : t("Unavailable")}
+            </div>
+          ) : (
+            <HeatmapCanvasView heatmap={heatmap} onPickPrice={onPickPrice} />
+          )}
+        </div>
+      )}
 
       {effectiveTab === "composite" && (
         <div className="trd-flow-stack">

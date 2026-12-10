@@ -17,6 +17,7 @@ import type {
   ChartDrawing,
   ChartIndicatorEntry,
   ChartTileConfig,
+  ChartTileOverlays,
   Instrument,
   TradeLayoutMode,
   TradeLinkGroup,
@@ -90,6 +91,8 @@ export function TradeRightDock({
   onToggleIndicator,
   onRemoveIndicator,
   onClearIndicators,
+  onUpdateIndicatorParams,
+  onToggleOverlay,
   onToggleDrawingsLocked,
   onToggleDrawingsHidden,
   onDeleteDrawing,
@@ -144,6 +147,11 @@ export function TradeRightDock({
   onToggleIndicator: (scriptId: string) => void;
   onRemoveIndicator: (scriptId: string) => void;
   onClearIndicators: () => void;
+  onUpdateIndicatorParams?: (
+    scriptId: string,
+    params: Record<string, number>,
+  ) => void;
+  onToggleOverlay?: (key: keyof ChartTileOverlays) => void;
   onToggleDrawingsLocked: () => void;
   onToggleDrawingsHidden: () => void;
   onDeleteDrawing: (drawingId: string) => void;
@@ -251,11 +259,14 @@ export function TradeRightDock({
                 indicators={activeIndicators}
                 drawings={activeDrawings}
                 labScripts={labScripts}
+                overlays={activeTile?.overlays}
                 drawingsLocked={drawingsLocked}
                 drawingsHidden={drawingsHidden}
                 onToggleIndicator={onToggleIndicator}
                 onRemoveIndicator={onRemoveIndicator}
                 onClearIndicators={onClearIndicators}
+                onUpdateIndicatorParams={onUpdateIndicatorParams}
+                onToggleOverlay={onToggleOverlay}
                 onToggleDrawingsLocked={onToggleDrawingsLocked}
                 onToggleDrawingsHidden={onToggleDrawingsHidden}
                 onDeleteDrawing={onDeleteDrawing}

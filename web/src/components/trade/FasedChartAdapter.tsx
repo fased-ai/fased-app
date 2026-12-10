@@ -61,6 +61,7 @@ import {
 } from "./orderflow-primitives";
 import {
   ChartDrawingsOverlayPrimitive,
+  projectTimeToX,
   type PlanGridLadderOverlay,
   type PlanTwapOverlay,
 } from "./chart-drawings-primitive";
@@ -113,6 +114,10 @@ export interface ChartLineModifyRequest {
   symbol: string;
   timeInForce?: "Gtc" | "Ioc" | "Alo" | string;
   reduceOnly?: boolean;
+  isTrigger?: boolean;
+  triggerPrice?: number;
+  triggerIsMarket?: boolean;
+  tpsl?: "tp" | "sl";
   oldPrice: number;
   newPrice: number;
   isLive: boolean;
@@ -510,6 +515,7 @@ export function FasedChartAdapter({
       entryPrice: number;
       prefix?: string;
       lastTitle: string;
+      inlinePillActive?: boolean;
     }[]
   >([]);
   const planGridLaddersRef = useRef<PlanGridLadderOverlay[]>([]);
@@ -529,6 +535,10 @@ export function FasedChartAdapter({
       symbol: string;
       timeInForce?: "Gtc" | "Ioc" | "Alo" | string;
       reduceOnly?: boolean;
+      isTrigger?: boolean;
+      triggerPrice?: number;
+      triggerIsMarket?: boolean;
+      tpsl?: "tp" | "sl";
       isLive: boolean;
     }[]
   >([]);
@@ -730,6 +740,7 @@ export function FasedChartAdapter({
         borderColor: p.border,
         timeVisible: true,
         secondsVisible: false,
+        rightOffset: 8,
       },
       crosshair: {
         vertLine: { color: p.chartCross, style: LineStyle.Dashed },
@@ -738,6 +749,7 @@ export function FasedChartAdapter({
     });
 
     const cSeries = createMainSeries(chart, seriesStyleRef.current, p);
+    mountedSeriesStyleRef.current = seriesStyleRef.current;
 
     const vSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: "vol",
@@ -767,6 +779,10 @@ export function FasedChartAdapter({
           overrideSelectedId !== undefined
             ? overrideSelectedId
             : (selectedDrawingIdRef.current ?? null),
+        draggingDrawingId:
+          activeHandleDragRef.current?.orig.id ??
+          activeBodyDragRef.current?.orig.id ??
+          null,
         ghostDraft: ghostDraftRef.current,
         measureBox: measureBoxRef.current,
         candles: candlesRef.current,
@@ -820,15 +836,18 @@ export function FasedChartAdapter({
       } finally {
         suppressHistoryLoadRef.current = false;
       }
+      callbacksRef.current.onScaleLayoutChange?.();
     });
     ro.observe(el);
 
     chart.subscribeCrosshairMove((param) => {
       if (suppressEmitRef.current) return;
       const t = typeof param.time === "number" ? param.time : null;
-      const rawPoint = param.point
-        ? cSeries.coordinateToPrice(param.point.y)
-        : null;
+      const liveSer = candleSeriesRef.current;
+      const rawPoint =
+        param.point && liveSer
+          ? liveSer.coordinateToPrice(param.point.y)
+          : null;
       const pt: CrosshairSyncPoint = {
         sourceId: tileId,
         time: t,
@@ -848,7 +867,10 @@ export function FasedChartAdapter({
           param.sourceEvent?.shiftKey &&
           callbacksRef.current.onClickPrice
         ) {
-          const rawPrice = cSeries.coordinateToPrice(param.point.y);
+          const liveSer = candleSeriesRef.current;
+          const rawPrice = liveSer
+            ? liveSer.coordinateToPrice(param.point.y)
+            : null;
           if (
             typeof rawPrice === "number" &&
             Number.isFinite(rawPrice) &&
@@ -991,7 +1013,7 @@ export function FasedChartAdapter({
       let bestDist = 11;
       for (const c of candidates) {
         if (!c.pt) continue;
-        const hx = ts.timeToCoordinate(c.pt.time as UTCTimestamp);
+        const hx = projectTimeToX(ts, candlesRef.current, c.pt.time);
         const hy = ser.priceToCoordinate(c.pt.price);
         if (hx === null || hy === null) continue;
         const dist = Math.hypot(Number(hx) - x, Number(hy) - y);
@@ -1032,7 +1054,7 @@ export function FasedChartAdapter({
           Boolean(pt),
         );
         for (const pt of pts) {
-          const hx = ts.timeToCoordinate(pt.time as UTCTimestamp);
+          const hx = projectTimeToX(ts, candlesRef.current, pt.time);
           const hy = ser.priceToCoordinate(pt.price);
           if (hx !== null && hy !== null) {
             const dist = Math.hypot(Number(hx) - x, Number(hy) - y);
@@ -1055,9 +1077,9 @@ export function FasedChartAdapter({
           }
         }
         if (d.kind === "trendline" && d.p2) {
-          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+          const x1 = projectTimeToX(ts, candlesRef.current, d.p1.time);
           const y1 = ser.priceToCoordinate(d.p1.price);
-          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const x2 = projectTimeToX(ts, candlesRef.current, d.p2.time);
           const y2 = ser.priceToCoordinate(d.p2.price);
           if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
             if (
@@ -1075,17 +1097,27 @@ export function FasedChartAdapter({
           }
         }
         if (d.kind === "rect" && d.p2) {
-          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+          const x1 = projectTimeToX(ts, candlesRef.current, d.p1.time);
           const y1 = ser.priceToCoordinate(d.p1.price);
-          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const x2 = projectTimeToX(ts, candlesRef.current, d.p2.time);
           const y2 = ser.priceToCoordinate(d.p2.price);
           if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
-            const rxMin = Math.min(Number(x1), Number(x2)) - 6;
-            const rxMax = Math.max(Number(x1), Number(x2)) + 6;
-            const ryMin = Math.min(Number(y1), Number(y2)) - 6;
-            const ryMax = Math.max(Number(y1), Number(y2)) + 6;
-            if (x >= rxMin && x <= rxMax && y >= ryMin && y <= ryMax) {
-              return d.id;
+            const rx1 = Math.min(Number(x1), Number(x2));
+            const rx2 = Math.max(Number(x1), Number(x2));
+            const ry1 = Math.min(Number(y1), Number(y2));
+            const ry2 = Math.max(Number(y1), Number(y2));
+            const inOuter =
+              x >= rx1 - 6 && x <= rx2 + 6 && y >= ry1 - 6 && y <= ry2 + 6;
+            if (inOuter) {
+              const isSelected = d.id === selectedDrawingIdRef.current;
+              const nearEdge =
+                Math.abs(x - rx1) <= 7 ||
+                Math.abs(x - rx2) <= 7 ||
+                Math.abs(y - ry1) <= 7 ||
+                Math.abs(y - ry2) <= 7;
+              if (isSelected || nearEdge) {
+                return d.id;
+              }
             }
           }
         }
@@ -1096,9 +1128,9 @@ export function FasedChartAdapter({
             d.p2,
             d.p3,
           );
-          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+          const x1 = projectTimeToX(ts, candlesRef.current, d.p1.time);
           const y1 = ser.priceToCoordinate(d.p1.price);
-          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const x2 = projectTimeToX(ts, candlesRef.current, d.p2.time);
           const y2 = ser.priceToCoordinate(d.p2.price);
           if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
             if (
@@ -1132,8 +1164,8 @@ export function FasedChartAdapter({
           }
         }
         if (d.kind === "fib" && d.p2) {
-          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
-          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const x1 = projectTimeToX(ts, candlesRef.current, d.p1.time);
+          const x2 = projectTimeToX(ts, candlesRef.current, d.p2.time);
           const inX =
             x1 === null ||
             x2 === null ||
@@ -1155,19 +1187,34 @@ export function FasedChartAdapter({
             d.p2,
             d.p3,
           );
-          const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
-          const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+          const x1 = projectTimeToX(ts, candlesRef.current, d.p1.time);
+          const x2 = projectTimeToX(ts, candlesRef.current, d.p2.time);
+          const yE = ser.priceToCoordinate(rr.entry);
           const yT = ser.priceToCoordinate(rr.target);
           const yS = ser.priceToCoordinate(rr.stop);
           if (x1 !== null && yT !== null && yS !== null) {
             const rawX1 = Number(x1);
             const rawX2 = x2 !== null ? Number(x2) : rawX1 + 88;
-            const leftX = Math.min(rawX1, rawX2) - 4;
-            const rightX = Math.max(Math.max(rawX1, rawX2), rawX1 + 56) + 4;
-            const topY = Math.min(Number(yT), Number(yS)) - 6;
-            const botY = Math.max(Number(yT), Number(yS)) + 6;
-            if (x >= leftX && x <= rightX && y >= topY && y <= botY) {
-              return d.id;
+            const leftX = Math.min(rawX1, rawX2);
+            const rightX = Math.max(Math.max(rawX1, rawX2), leftX + 56);
+            const topY = Math.min(Number(yT), Number(yS));
+            const botY = Math.max(Number(yT), Number(yS));
+            const inOuter =
+              x >= leftX - 4 &&
+              x <= rightX + 4 &&
+              y >= topY - 6 &&
+              y <= botY + 6;
+            if (inOuter) {
+              const isSelected = d.id === selectedDrawingIdRef.current;
+              const nearEdge =
+                Math.abs(x - leftX) <= 7 ||
+                Math.abs(x - rightX) <= 7 ||
+                Math.abs(y - topY) <= 7 ||
+                Math.abs(y - botY) <= 7 ||
+                (yE !== null && Math.abs(y - Number(yE)) <= 7);
+              if (isSelected || nearEdge) {
+                return d.id;
+              }
             }
           }
         }
@@ -1563,6 +1610,7 @@ export function FasedChartAdapter({
       if (!activeDrag) {
         if (toolRef.current === "none" && (e.buttons & 1) !== 0) {
           userInteractedRef.current = true;
+          callbacksRef.current.onScaleLayoutChange?.();
         }
         if (toolRef.current !== "none" && !drawingsLockedRef.current) {
           el.style.cursor = "crosshair";
@@ -1732,6 +1780,10 @@ export function FasedChartAdapter({
           symbol: item.symbol,
           timeInForce: item.timeInForce,
           reduceOnly: item.reduceOnly,
+          isTrigger: item.isTrigger,
+          triggerPrice: item.isTrigger ? item.currentPrice : undefined,
+          triggerIsMarket: item.triggerIsMarket,
+          tpsl: item.tpsl,
           oldPrice: origPrice,
           newPrice: item.currentPrice,
           isLive: item.isLive,
@@ -1915,6 +1967,7 @@ export function FasedChartAdapter({
     const onPointerCancel = () => finishDrag(false);
     const onWheel = () => {
       userInteractedRef.current = true;
+      callbacksRef.current.onScaleLayoutChange?.();
     };
     const onTouchMove = () => {
       if (!activeDragRef.current && toolRef.current === "none") {
@@ -2060,6 +2113,7 @@ export function FasedChartAdapter({
           color: c.close >= c.open ? pal.cyan : pal.coral,
         });
         for (const hl of hlPosLineRefs.current) {
+          if (hl.inlinePillActive) continue;
           const pnl =
             (hl.side === "long"
               ? c.close - hl.entryPrice
@@ -2408,7 +2462,9 @@ export function FasedChartAdapter({
 
     suppressHistoryLoadRef.current = true;
     try {
-      cSeries.setData(deduped.map((c) => toMainSeriesPoint(c, seriesStyle)));
+      cSeries.setData(
+        deduped.map((c) => toMainSeriesPoint(c, seriesStyleRef.current)),
+      );
       vSeries.setData(
         deduped.map((c) => ({
           time: c.time as UTCTimestamp,
@@ -2703,7 +2759,8 @@ export function FasedChartAdapter({
       if (isOsc) {
         const pKey = `script:${plot.pane}`;
         let targetPane = paneMapRef.current.get(pKey);
-        if (!targetPane || !chart.panes().includes(targetPane)) {
+        const isFreshPane = !targetPane || !chart.panes().includes(targetPane);
+        if (isFreshPane) {
           targetPane = chart.addPane();
           targetPane.setStretchFactor(0.22);
           paneMapRef.current.set(pKey, targetPane);
@@ -2711,7 +2768,8 @@ export function FasedChartAdapter({
         const isHist =
           plot.tone === "hist" || /hist|macd_hist|delta/i.test(plot.name);
         if (isHist) {
-          const hist = targetPane.addSeries(HistogramSeries, {
+          const hist = targetPane!.addSeries(HistogramSeries, {
+            title: plot.name,
             color: plot.color || p.cyan,
             priceLineVisible: false,
             lastValueVisible: false,
@@ -2723,19 +2781,71 @@ export function FasedChartAdapter({
               color: pt.value >= 0 ? plot.color || p.ok : p.danger,
             })),
           );
+          if (isFreshPane) {
+            hist.createPriceLine({
+              price: 0,
+              color: p.border,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: false,
+              title: "",
+            });
+          }
           scriptSeriesRef.current.push(hist);
         } else {
-          const line = targetPane.addSeries(LineSeries, {
+          const line = targetPane!.addSeries(LineSeries, {
+            title: plot.name,
             color: plot.color || toneToColor(plot.tone, p),
             lineWidth: 2,
             priceLineVisible: false,
-            lastValueVisible: false,
+            lastValueVisible: true,
           });
           line.setData(deduped);
+          if (isFreshPane) {
+            const paneLow = `${plot.pane ?? ""} ${plot.name}`.toLowerCase();
+            if (paneLow.includes("rsi")) {
+              for (const lvl of [30, 70]) {
+                line.createPriceLine({
+                  price: lvl,
+                  color: p.border,
+                  lineWidth: 1,
+                  lineStyle: LineStyle.Dashed,
+                  axisLabelVisible: false,
+                  title: String(lvl),
+                });
+              }
+            } else if (paneLow.includes("stoch")) {
+              for (const lvl of [20, 80]) {
+                line.createPriceLine({
+                  price: lvl,
+                  color: p.border,
+                  lineWidth: 1,
+                  lineStyle: LineStyle.Dashed,
+                  axisLabelVisible: false,
+                  title: String(lvl),
+                });
+              }
+            } else if (
+              paneLow.includes("macd") ||
+              paneLow.includes("cci") ||
+              paneLow.includes("ao") ||
+              paneLow.includes("mom")
+            ) {
+              line.createPriceLine({
+                price: 0,
+                color: p.border,
+                lineWidth: 1,
+                lineStyle: LineStyle.Dashed,
+                axisLabelVisible: false,
+                title: "0",
+              });
+            }
+          }
           scriptSeriesRef.current.push(line);
         }
       } else {
         const line = chart.addSeries(LineSeries, {
+          title: plot.name,
           color: plot.color || toneToColor(plot.tone, p),
           lineWidth: 2,
           priceScaleId: "right",
@@ -3030,16 +3140,13 @@ export function FasedChartAdapter({
       )
         continue;
       const isBuy = pos.side === "buy";
-      const paperPnl = pos.unrealizedPnlUsd ?? 0;
-      const paperSign = paperPnl >= 0 ? "+" : "-";
-      const paperTitle = `PAPER ${isBuy ? "LONG" : "SHORT"} ${pos.quantity} · ${paperSign}$${Math.abs(paperPnl).toFixed(2)}`;
       const paperLine = cSeries.createPriceLine({
         price: pos.entryPrice,
         color: isBuy ? p.cyan : p.coral,
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
-        title: paperTitle,
+        title: "",
       });
       priceLinesRef.current.push(paperLine);
       hlPosLineRefs.current.push({
@@ -3048,7 +3155,8 @@ export function FasedChartAdapter({
         quantity: pos.quantity,
         entryPrice: pos.entryPrice,
         prefix: "PAPER ",
-        lastTitle: paperTitle,
+        lastTitle: "",
+        inlinePillActive: true,
       });
       if (pos.liquidationPrice > 0) {
         priceLinesRef.current.push(
@@ -3094,13 +3202,14 @@ export function FasedChartAdapter({
       const upnl = vPos.unrealizedPnl ?? 0;
       const sign = upnl >= 0 ? "+" : "-";
       const entryTitle = `${hlPrefix}${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`;
+      const hasInlinePill = venue.trim().toLowerCase() === "hyperliquid";
       const entryLine = cSeries.createPriceLine({
         price: vPos.entryPrice,
         color: isLong ? p.ok : p.danger,
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
-        title: entryTitle,
+        title: hasInlinePill ? "" : entryTitle,
       });
       priceLinesRef.current.push(entryLine);
       hlPosLineRefs.current.push({
@@ -3109,7 +3218,8 @@ export function FasedChartAdapter({
         quantity: vPos.quantity,
         entryPrice: vPos.entryPrice,
         prefix: hlPrefix,
-        lastTitle: entryTitle,
+        lastTitle: hasInlinePill ? "" : entryTitle,
+        inlinePillActive: hasInlinePill,
       });
       if ((vPos.liquidationPrice ?? 0) > 0) {
         priceLinesRef.current.push(
@@ -3126,22 +3236,38 @@ export function FasedChartAdapter({
     }
 
     for (const vOrd of venueOrders ?? []) {
-      if (vOrd.price <= 0 || !symMatch(vOrd.symbol, "hyperliquid")) continue;
+      const otLow = (vOrd.orderType || "").toLowerCase();
+      const isTrigger = Boolean(
+        vOrd.isTrigger ||
+        vOrd.isPositionTpsl ||
+        otLow.includes("stop") ||
+        otLow.includes("take profit") ||
+        otLow.includes("trigger") ||
+        otLow.includes("tpsl"),
+      );
+      const plotPrice =
+        isTrigger && vOrd.triggerPrice && vOrd.triggerPrice > 0
+          ? vOrd.triggerPrice
+          : vOrd.price;
+      if (plotPrice <= 0 || !symMatch(vOrd.symbol, "hyperliquid")) continue;
       const isBuy = vOrd.side.toLowerCase() === "buy";
-      const title = `${hlPrefix}${isBuy ? "BUY" : "SELL"} LMT ${vOrd.quantity}`;
+      const isTp = otLow.includes("take profit") || otLow.includes("tp");
+      const isSl = otLow.includes("stop") || otLow.includes("sl");
+      const tag = isTrigger ? (isTp ? "TP" : isSl ? "SL" : "STOP") : "LMT";
+      const title = `${hlPrefix}${isBuy ? "BUY" : "SELL"} ${tag} ${vOrd.quantity}`;
       const line = cSeries.createPriceLine({
-        price: vOrd.price,
-        color: isBuy ? p.ok : p.danger,
+        price: plotPrice,
+        color: isTrigger ? (isTp ? p.ok : p.coral) : isBuy ? p.ok : p.danger,
         lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
+        lineStyle: isTrigger ? LineStyle.Dotted : LineStyle.Dashed,
         axisLabelVisible: true,
         title,
       });
       priceLinesRef.current.push(line);
       draggableLinesRef.current.push({
         line,
-        origPrice: vOrd.price,
-        currentPrice: vOrd.price,
+        origPrice: plotPrice,
+        currentPrice: plotPrice,
         title,
         kind: "venue_order",
         id: vOrd.orderId,
@@ -3151,6 +3277,10 @@ export function FasedChartAdapter({
         symbol: vOrd.symbol,
         timeInForce: vOrd.timeInForce,
         reduceOnly: vOrd.reduceOnly,
+        isTrigger,
+        triggerPrice: isTrigger ? plotPrice : undefined,
+        triggerIsMarket: isTrigger ? otLow.includes("market") : undefined,
+        tpsl: isTrigger ? (isTp ? "tp" : isSl ? "sl" : undefined) : undefined,
         isLive: true,
       });
     }

@@ -43,6 +43,7 @@ export interface PlanTwapOverlay {
 export interface ChartDrawingsOverlayState {
   drawings: ChartDrawing[];
   selectedId: string | null;
+  draggingDrawingId?: string | null;
   ghostDraft?: {
     kind: DrawingToolMode;
     p1: DrawingTimePoint;
@@ -59,6 +60,63 @@ export interface ChartDrawingsOverlayState {
   planTwapOverlays?: PlanTwapOverlay[];
 }
 
+export function projectTimeToX(
+  ts: { timeToCoordinate: (time: Time) => number | null },
+  candles: readonly Candle[],
+  timeSec: number,
+): number | null {
+  if (!Number.isFinite(timeSec) || timeSec <= 0) return null;
+  const exact = ts.timeToCoordinate(timeSec as UTCTimestamp);
+  if (exact !== null && Number.isFinite(Number(exact))) {
+    return Number(exact);
+  }
+  const n = candles.length;
+  if (n === 0) return null;
+  if (n === 1) {
+    const onlyX = ts.timeToCoordinate(candles[0].time as UTCTimestamp);
+    return onlyX !== null ? Number(onlyX) : null;
+  }
+  // Binary search for largest index lo where candles[lo].time <= timeSec
+  let lo = 0;
+  let hi = n - 1;
+  if (timeSec <= candles[0].time) {
+    const x0 = ts.timeToCoordinate(candles[0].time as UTCTimestamp);
+    const x1 = ts.timeToCoordinate(candles[1].time as UTCTimestamp);
+    if (x0 === null) return null;
+    const dt = Math.max(1, candles[1].time - candles[0].time);
+    const dx = x1 !== null ? Number(x1) - Number(x0) : 8;
+    return Number(x0) + ((timeSec - candles[0].time) / dt) * dx;
+  }
+  if (timeSec >= candles[n - 1].time) {
+    const xLast = ts.timeToCoordinate(candles[n - 1].time as UTCTimestamp);
+    const xPrev = ts.timeToCoordinate(candles[n - 2].time as UTCTimestamp);
+    if (xLast === null) return null;
+    const dt = Math.max(1, candles[n - 1].time - candles[n - 2].time);
+    const dx = xPrev !== null ? Number(xLast) - Number(xPrev) : 8;
+    return Number(xLast) + ((timeSec - candles[n - 1].time) / dt) * dx;
+  }
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time <= timeSec) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const c0 = candles[lo];
+  const c1 = candles[hi];
+  const x0 = ts.timeToCoordinate(c0.time as UTCTimestamp);
+  const x1 = ts.timeToCoordinate(c1.time as UTCTimestamp);
+  if (x0 !== null && x1 !== null) {
+    const span = Math.max(1, c1.time - c0.time);
+    const frac = Math.max(0, Math.min(1, (timeSec - c0.time) / span));
+    return Number(x0) + (Number(x1) - Number(x0)) * frac;
+  }
+  if (x0 !== null) return Number(x0);
+  if (x1 !== null) return Number(x1);
+  return null;
+}
+
 type OverlayTheme = {
   text: string;
   surface: string;
@@ -71,10 +129,19 @@ type OverlayTheme = {
   border: string;
 };
 
+let cachedOverlayTheme: OverlayTheme | null = null;
+let cachedOverlayThemeSig = "";
+
 function readOverlayTheme(): OverlayTheme {
-  const s = getComputedStyle(document.documentElement);
+  const root = document.documentElement;
+  const sig = `${root.dataset.theme ?? ""}|${root.className}`;
+  if (cachedOverlayTheme && sig === cachedOverlayThemeSig) {
+    return cachedOverlayTheme;
+  }
+  const s = getComputedStyle(root);
   const g = (k: string, fb: string) => s.getPropertyValue(k).trim() || fb;
-  return {
+  cachedOverlayThemeSig = sig;
+  cachedOverlayTheme = {
     text: g("--wt-text", "#E6E9F0"),
     surface: g("--wt-surface", "#0F1218"),
     raised: g("--wt-raised-2", g("--wt-raised", "#1D222C")),
@@ -85,6 +152,7 @@ function readOverlayTheme(): OverlayTheme {
     warn: g("--wt-warn", "#E2BD74"),
     border: g("--wt-border-strong", "rgba(255, 255, 255, 0.12)"),
   };
+  return cachedOverlayTheme;
 }
 
 function drawRoundedRect(
@@ -140,9 +208,9 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
           // 0. Render rectangle zones ("rect").
           for (const d of st.drawings) {
             if (d.kind !== "rect" || !d.p2) continue;
-            const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+            const x1 = projectTimeToX(ts, st.candles, d.p1.time);
             const y1 = series.priceToCoordinate(d.p1.price);
-            const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+            const x2 = projectTimeToX(ts, st.candles, d.p2.time);
             const y2 = series.priceToCoordinate(d.p2.price);
             if (x1 === null || y1 === null || x2 === null || y2 === null) {
               continue;
@@ -191,8 +259,8 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               d.p2,
               d.p3,
             );
-            const x1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
-            const x2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+            const x1 = projectTimeToX(ts, st.candles, d.p1.time);
+            const x2 = projectTimeToX(ts, st.candles, d.p2.time);
             const yEntry = series.priceToCoordinate(rrPts.entry);
             const yStop = series.priceToCoordinate(rrPts.stop);
             const yTarget = series.priceToCoordinate(rrPts.target);
@@ -262,12 +330,101 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
             context.restore();
           }
 
+          // 0b2. Render trendline / channel / fib smoothly on canvas during active drag or off-bar TF projection.
+          for (const d of st.drawings) {
+            if (
+              !d.p2 ||
+              (d.kind !== "trendline" &&
+                d.kind !== "channel" &&
+                d.kind !== "fib")
+            ) {
+              continue;
+            }
+            const exact1 = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+            const exact2 = ts.timeToCoordinate(d.p2.time as UTCTimestamp);
+            const isDraggingThis = st.draggingDrawingId === d.id;
+            const needsProjectedFallback = exact1 === null || exact2 === null;
+            if (!isDraggingThis && !needsProjectedFallback) continue;
+            const x1 = projectTimeToX(ts, st.candles, d.p1.time);
+            const y1 = series.priceToCoordinate(d.p1.price);
+            const x2 = projectTimeToX(ts, st.candles, d.p2.time);
+            const y2 = series.priceToCoordinate(d.p2.price);
+            if (x1 === null || y1 === null || x2 === null || y2 === null) {
+              continue;
+            }
+            const nx1 = Number(x1);
+            const ny1 = Number(y1);
+            const nx2 = Number(x2);
+            const ny2 = Number(y2);
+            const stStyle = getDrawingStyle(d.id);
+            const strokeColor =
+              resolveDrawingSwatchColor(stStyle.color) ??
+              (d.kind === "fib"
+                ? colors.warn
+                : d.kind === "channel"
+                  ? colors.cyan
+                  : colors.coral);
+            context.save();
+            context.strokeStyle = strokeColor;
+            context.lineWidth = stStyle.lineWidth ?? 1.75;
+            if (stStyle.lineStyle === "dashed") {
+              context.setLineDash([5, 4]);
+            }
+            if (d.kind === "trendline") {
+              context.beginPath();
+              context.moveTo(nx1, ny1);
+              context.lineTo(nx2, ny2);
+              context.stroke();
+            } else if (d.kind === "channel") {
+              const x3 = d.p3 ? projectTimeToX(ts, st.candles, d.p3.time) : nx2;
+              const y3 = d.p3 ? series.priceToCoordinate(d.p3.price) : ny2 + 24;
+              const nx3 = x3 !== null ? Number(x3) : nx2;
+              const ny3 = y3 !== null ? Number(y3) : ny2 + 24;
+              const dx = nx2 - nx1;
+              const frac = Math.abs(dx) > 1 ? (nx3 - nx1) / dx : 0.5;
+              const baseYAt3 = ny1 + (ny2 - ny1) * frac;
+              const dyOff = ny3 - baseYAt3;
+              const py1 = ny1 + dyOff;
+              const py2 = ny2 + dyOff;
+              context.fillStyle = strokeColor;
+              context.globalAlpha = 0.12;
+              context.beginPath();
+              context.moveTo(nx1, ny1);
+              context.lineTo(nx2, ny2);
+              context.lineTo(nx2, py2);
+              context.lineTo(nx1, py1);
+              context.closePath();
+              context.fill();
+              context.globalAlpha = 0.92;
+              context.beginPath();
+              context.moveTo(nx1, ny1);
+              context.lineTo(nx2, ny2);
+              context.moveTo(nx1, py1);
+              context.lineTo(nx2, py2);
+              context.stroke();
+            } else if (d.kind === "fib") {
+              const leftX = Math.min(nx1, nx2);
+              const rightX = Math.max(nx1, nx2);
+              const hi = Math.max(ny1, ny2);
+              const lo = Math.min(ny1, ny2);
+              context.globalAlpha = 0.82;
+              for (const ratio of [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]) {
+                const ly = lo + (hi - lo) * ratio;
+                context.beginPath();
+                context.moveTo(leftX, ly);
+                context.lineTo(rightX, ly);
+                context.stroke();
+              }
+            }
+            context.restore();
+          }
+
           // 0c. Render live rubber-band ghost preview while actively placing a two/three-point tool.
           if (st.ghostDraft) {
             const { kind, p1, p2, p3 } = st.ghostDraft;
-            const x1 = ts.timeToCoordinate(p1.time as UTCTimestamp);
+            const x1 = projectTimeToX(ts, st.candles, p1.time);
             const y1 = series.priceToCoordinate(p1.price);
-            const x2 = ts.timeToCoordinate(p2.time as UTCTimestamp);
+            const x2 = projectTimeToX(ts, st.candles, p2.time);
             const y2 = series.priceToCoordinate(p2.price);
             if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
               const nx1 = Number(x1);
@@ -278,7 +435,7 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               context.setLineDash([5, 4]);
               context.lineWidth = 1.5;
               if (kind === "channel" && p3) {
-                const x3 = ts.timeToCoordinate(p3.time as UTCTimestamp);
+                const x3 = projectTimeToX(ts, st.candles, p3.time);
                 const y3 = series.priceToCoordinate(p3.price);
                 const nx3 = x3 !== null ? Number(x3) : nx2;
                 const ny3 = y3 !== null ? Number(y3) : ny2;
@@ -394,7 +551,7 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
           // 1. Render text note annotations.
           for (const d of st.drawings) {
             if (d.kind !== "text") continue;
-            const x = ts.timeToCoordinate(d.p1.time as UTCTimestamp);
+            const x = projectTimeToX(ts, st.candles, d.p1.time);
             const y = series.priceToCoordinate(d.p1.price);
             if (x === null || y === null) continue;
             if (x < -120 || x > w + 120 || y < -40 || y > h + 40) continue;
@@ -448,9 +605,9 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
           // 2. Render active Measure / Ruler overlay.
           if (st.measureBox) {
             const { p1, p2 } = st.measureBox;
-            const x1 = ts.timeToCoordinate(p1.time as UTCTimestamp);
+            const x1 = projectTimeToX(ts, st.candles, p1.time);
             const y1 = series.priceToCoordinate(p1.price);
-            const x2 = ts.timeToCoordinate(p2.time as UTCTimestamp);
+            const x2 = projectTimeToX(ts, st.candles, p2.time);
             const y2 = series.priceToCoordinate(p2.price);
             if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
               const rx = Math.min(Number(x1), Number(x2));
@@ -511,7 +668,7 @@ export class ChartDrawingsOverlayPrimitive implements ISeriesPrimitive<Time> {
               if (sel.p2) pts.push(sel.p2);
               if (sel.p3) pts.push(sel.p3);
               for (const pt of pts) {
-                const hx = ts.timeToCoordinate(pt.time as UTCTimestamp);
+                const hx = projectTimeToX(ts, st.candles, pt.time);
                 const hy = series.priceToCoordinate(pt.price);
                 if (hx === null || hy === null) continue;
                 if (hx < -12 || hx > w + 12 || hy < -12 || hy > h + 12)

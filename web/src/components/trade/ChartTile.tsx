@@ -487,7 +487,9 @@ export function ChartTile({
   const [slDraft, setSlDraft] = useState("");
   const inlinePosRafRef = useRef<number | null>(null);
   const tileCanvasRef = useRef<HTMLDivElement | null>(null);
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const countdownTextRef = useRef<HTMLSpanElement | null>(null);
+  const hoveringBarTimeRef = useRef<number | null>(null);
+  const latestBarTimeRef = useRef<number>(0);
   const [localDrawingsLocked, setLocalDrawingsLocked] = useState(false);
   const [localDrawingsHidden, setLocalDrawingsHidden] = useState(false);
   const effectiveDrawingsLocked = onToggleDrawingsLocked
@@ -669,6 +671,10 @@ export function ChartTile({
     let baseTimes: number[] = [];
     const mergedPlots: ScriptPlotSeries[] = [];
     const mergedSignals: ScriptSignalMarker[] = [];
+    const mcapFactor =
+      isSolanaVenue && priceMode === "mcap" && (seriesMeta?.supply ?? 0) > 0
+        ? seriesMeta!.supply!
+        : 1;
     for (const ind of activeIndicators) {
       if (!ind.visible) continue;
       const ev = evalByScript[ind.scriptId];
@@ -677,7 +683,21 @@ export function ChartTile({
         baseTimes = ev.times;
       }
       for (const pl of ev.plots) {
-        mergedPlots.push(ind.color ? { ...pl, color: ind.color } : pl);
+        const isOsc = Boolean(pl.pane && pl.pane !== "overlay");
+        const scaledValues =
+          !isOsc && mcapFactor !== 1
+            ? pl.values.map((v) =>
+                typeof v === "number" && Number.isFinite(v)
+                  ? v * mcapFactor
+                  : v,
+              )
+            : pl.values;
+        mergedPlots.push({
+          ...pl,
+          values: scaledValues,
+          ...(isOsc ? { pane: `${ind.scriptId}:${pl.pane}` } : {}),
+          ...(ind.color ? { color: ind.color } : {}),
+        });
       }
       for (const sg of ev.signals) {
         mergedSignals.push(sg);
@@ -688,7 +708,14 @@ export function ChartTile({
       scriptPlots: mergedPlots,
       scriptSignals: mergedSignals,
     };
-  }, [activeIndicators, evalByScript, indicatorsHidden]);
+  }, [
+    activeIndicators,
+    evalByScript,
+    indicatorsHidden,
+    isSolanaVenue,
+    priceMode,
+    seriesMeta?.supply,
+  ]);
 
   const effectiveReplayView =
     replayActive ||
@@ -905,11 +932,35 @@ export function ChartTile({
 
   useEffect(() => {
     if (!effectiveActive || isFootprint || isMini || replayActive) return;
-    const id = window.setInterval(() => {
-      setNowSec(Math.floor(Date.now() / 1000));
-    }, 1000);
+    const step = intervalSeconds(tile.interval);
+    if (!step) return;
+    // Unix epoch 0 (1970-01-01) is Thursday; Monday 00:00:00 UTC is +4 days = 345600s.
+    const WEEKLY_MONDAY_ANCHOR = 345600;
+    const updateCountdownDom = () => {
+      const el = countdownTextRef.current;
+      if (!el) return;
+      const now = Math.floor(Date.now() / 1000);
+      const refTs = Math.max(latestBarTimeRef.current || 0, now);
+      const closeAt =
+        step === 604800
+          ? Math.floor((refTs - WEEKLY_MONDAY_ANCHOR) / step) * step +
+            WEEKLY_MONDAY_ANCHOR +
+            step
+          : (Math.floor(refTs / step) + 1) * step;
+      const rem = Math.max(0, closeAt - now);
+      const hrs = Math.floor(rem / 3600);
+      const mins = Math.floor((rem % 3600) / 60);
+      const secs = rem % 60;
+      const pad = (n: number) => String(n).padStart(2, "0");
+      el.textContent =
+        hrs > 0
+          ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}`
+          : `${pad(mins)}:${pad(secs)}`;
+    };
+    updateCountdownDom();
+    const id = window.setInterval(updateCountdownDom, 1000);
     return () => window.clearInterval(id);
-  }, [effectiveActive, isFootprint, isMini, replayActive]);
+  }, [effectiveActive, isFootprint, isMini, replayActive, tile.interval]);
 
   const handleDeleteSingleDrawing = (drawingId: string) => {
     if (onDeleteDrawing) {
@@ -1465,25 +1516,28 @@ export function ChartTile({
           priceMode === "mcap"
             ? formatCompactMarketCap(v)
             : formatMarketPrice(v);
-        setTextSafe(openTextRef.current, fmtVal(scaled.open));
-        setTextSafe(highTextRef.current, fmtVal(scaled.high));
-        setTextSafe(lowTextRef.current, fmtVal(scaled.low));
-        setTextSafe(priceTextRef.current, fmtVal(scaled.close));
-        if (pctTextRef.current) {
-          const tickPct =
-            scaled.open > 0
-              ? ((scaled.close - scaled.open) / scaled.open) * 100
-              : 0;
+        latestBarTimeRef.current = scaled.time;
+        if (hoveringBarTimeRef.current === null) {
+          setTextSafe(openTextRef.current, fmtVal(scaled.open));
+          setTextSafe(highTextRef.current, fmtVal(scaled.high));
+          setTextSafe(lowTextRef.current, fmtVal(scaled.low));
+          setTextSafe(priceTextRef.current, fmtVal(scaled.close));
+          if (pctTextRef.current) {
+            const tickPct =
+              scaled.open > 0
+                ? ((scaled.close - scaled.open) / scaled.open) * 100
+                : 0;
+            setTextSafe(
+              pctTextRef.current,
+              `${tickPct >= 0 ? "+" : ""}${tickPct.toFixed(2)}%`,
+            );
+            pctTextRef.current.className = `mono ${tickPct >= 0 ? "wt-pos" : "wt-neg"}`;
+          }
           setTextSafe(
-            pctTextRef.current,
-            `${tickPct >= 0 ? "+" : ""}${tickPct.toFixed(2)}%`,
+            volTextRef.current,
+            `${volLabelRef.current} ${formatCompactVolume(scaled.volume)}`,
           );
-          pctTextRef.current.className = `mono ${tickPct >= 0 ? "wt-pos" : "wt-neg"}`;
         }
-        setTextSafe(
-          volTextRef.current,
-          `${volLabelRef.current} ${formatCompactVolume(scaled.volume)}`,
-        );
         if (posPnlRef.current && (tileLivePos || tilePaperPos)) {
           const pnl = tileLivePos
             ? (tileLivePos.side.toLowerCase() === "long"
@@ -1531,38 +1585,49 @@ export function ChartTile({
       setEvalByScript({});
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
     const evalLimit = Math.min(2000, Math.max(300, candlesRef.current.length));
-    void Promise.all(
-      ids.map(async (sid) => {
-        const entry = activeIndicators.find((i) => i.scriptId === sid);
-        try {
-          const res = await evaluateLabIndicator(core, {
-            scriptId: sid,
-            venue: tile.venue,
-            symbol: tile.symbol,
-            interval: tile.interval,
-            limit: evalLimit,
-            params: entry?.params,
-          });
-          return [
-            sid,
-            {
-              times: res.times ?? [],
-              plots: res.plots ?? [],
-              signals: res.signals ?? [],
-            },
-          ] as const;
-        } catch {
-          return [sid, { times: [], plots: [], signals: [] }] as const;
-        }
-      }),
-    ).then((entries) => {
-      if (cancelled) return;
-      setEvalByScript(Object.fromEntries(entries));
-    });
+    const evalVenue = effectiveHyperliquidStreamVenue(tile.venue, hlNetwork);
+    const evalSymbol = safeCoinId || tile.symbol;
+    const timer = window.setTimeout(() => {
+      void Promise.all(
+        ids.map(async (sid) => {
+          const entry = activeIndicators.find((i) => i.scriptId === sid);
+          try {
+            const res = await evaluateLabIndicator(
+              core,
+              {
+                scriptId: sid,
+                venue: evalVenue,
+                symbol: evalSymbol,
+                interval: tile.interval,
+                limit: evalLimit,
+                params: entry?.params,
+              },
+              controller.signal,
+            );
+            return [
+              sid,
+              {
+                times: res.times ?? [],
+                plots: res.plots ?? [],
+                signals: res.signals ?? [],
+              },
+            ] as const;
+          } catch {
+            return [sid, { times: [], plots: [], signals: [] }] as const;
+          }
+        }),
+      ).then((entries) => {
+        if (cancelled) return;
+        setEvalByScript(Object.fromEntries(entries));
+      });
+    }, 220);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
     };
   }, [
     activeScriptIdsKey,
@@ -1570,6 +1635,8 @@ export function ChartTile({
     candlesEvalKey,
     core.mode,
     core.request,
+    hlNetwork,
+    safeCoinId,
     tile.venue,
     tile.symbol,
     tile.interval,
@@ -2008,7 +2075,14 @@ export function ChartTile({
     setReplayPlaying(false);
     setReplayIndex(0);
     setReplaySim(createReplaySimState(accountEquityUsdRef.current));
-  }, [tile.venue, tile.symbol, tile.interval, isFootprint]);
+    onReplayCutoffChange?.(null);
+  }, [
+    tile.venue,
+    tile.symbol,
+    tile.interval,
+    isFootprint,
+    onReplayCutoffChange,
+  ]);
 
   useEffect(() => {
     if (
@@ -2335,6 +2409,7 @@ export function ChartTile({
 
   function handleHoverCrosshair(pt: CrosshairSyncPoint) {
     if (!latest || !priceTextRef.current || !volTextRef.current) return;
+    hoveringBarTimeRef.current = pt.time;
     let bar: {
       open: number;
       high: number;
@@ -2363,6 +2438,31 @@ export function ChartTile({
       `${t("Vol")} ${formatCompactVolume(bar.volume)}`,
     );
   }
+
+  useEffect(() => {
+    if (!latest) return;
+    if ("time" in latest && typeof latest.time === "number") {
+      latestBarTimeRef.current = latest.time;
+    }
+    if (hoveringBarTimeRef.current !== null) return;
+    const chgPct =
+      latest.open > 0 ? ((latest.close - latest.open) / latest.open) * 100 : 0;
+    setTextSafe(openTextRef.current, formatTileAxisVal(latest.open));
+    setTextSafe(highTextRef.current, formatTileAxisVal(latest.high));
+    setTextSafe(lowTextRef.current, formatTileAxisVal(latest.low));
+    setTextSafe(priceTextRef.current, formatTileAxisVal(latest.close));
+    if (pctTextRef.current) {
+      setTextSafe(
+        pctTextRef.current,
+        `${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%`,
+      );
+      pctTextRef.current.className = `mono ${chgPct >= 0 ? "wt-pos" : "wt-neg"}`;
+    }
+    setTextSafe(
+      volTextRef.current,
+      `${t("Vol")} ${formatCompactVolume(latest.volume)}`,
+    );
+  }, [latest, priceMode, t]);
 
   const symbolDisplay =
     tile.label ||
@@ -3456,9 +3556,27 @@ export function ChartTile({
               value={Math.min(replayIndex, Math.max(0, candles.length - 1))}
               onChange={(e) => {
                 setReplayPlaying(false);
+                const prevIdx = replayIndexRef.current;
                 const next = Number(e.target.value) || 0;
                 replayIndexRef.current = next;
                 setReplayIndex(next);
+                if (next < prevIdx) {
+                  setReplaySim(
+                    createReplaySimState(accountEquityUsdRef.current),
+                  );
+                } else if (next > prevIdx) {
+                  setReplaySim((cur) => {
+                    let st = cur;
+                    for (
+                      let i = prevIdx + 1;
+                      i <= next && i < candles.length;
+                      i++
+                    ) {
+                      st = stepReplayBar(st, candles[i]);
+                    }
+                    return st;
+                  });
+                }
                 if (candles[next]) {
                   onReplayCutoffChange?.(candles[next].time);
                 }
@@ -3741,7 +3859,34 @@ export function ChartTile({
           ref={tileCanvasRef}
           className={`trade-tile-canvas ${isHoveringChart ? "is-hovering" : ""}`}
           onPointerEnter={() => setIsHoveringChart(true)}
-          onPointerLeave={() => setIsHoveringChart(false)}
+          onPointerLeave={() => {
+            hoveringBarTimeRef.current = null;
+            setIsHoveringChart(false);
+            if (latest) {
+              const chgPct =
+                latest.open > 0
+                  ? ((latest.close - latest.open) / latest.open) * 100
+                  : 0;
+              setTextSafe(openTextRef.current, formatTileAxisVal(latest.open));
+              setTextSafe(highTextRef.current, formatTileAxisVal(latest.high));
+              setTextSafe(lowTextRef.current, formatTileAxisVal(latest.low));
+              setTextSafe(
+                priceTextRef.current,
+                formatTileAxisVal(latest.close),
+              );
+              if (pctTextRef.current) {
+                setTextSafe(
+                  pctTextRef.current,
+                  `${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%`,
+                );
+                pctTextRef.current.className = `mono ${chgPct >= 0 ? "wt-pos" : "wt-neg"}`;
+              }
+              setTextSafe(
+                volTextRef.current,
+                `${t("Vol")} ${formatCompactVolume(latest.volume)}`,
+              );
+            }
+          }}
         >
           {!isFootprint &&
             !showTechnicals &&
@@ -4209,37 +4354,25 @@ export function ChartTile({
                 >
                   <span className="trade-ohlc-kv">
                     <span className="subtle">O</span>{" "}
-                    <span ref={openTextRef} className="mono">
-                      {formatTileAxisVal(latest.open)}
-                    </span>
+                    <span ref={openTextRef} className="mono" />
                   </span>
                   <span className="trade-ohlc-kv">
                     <span className="subtle">H</span>{" "}
-                    <span ref={highTextRef} className="mono">
-                      {formatTileAxisVal(latest.high)}
-                    </span>
+                    <span ref={highTextRef} className="mono" />
                   </span>
                   <span className="trade-ohlc-kv">
                     <span className="subtle">L</span>{" "}
-                    <span ref={lowTextRef} className="mono">
-                      {formatTileAxisVal(latest.low)}
-                    </span>
+                    <span ref={lowTextRef} className="mono" />
                   </span>
                   <span className="trade-ohlc-kv">
                     <span className="subtle">C</span>{" "}
-                    <strong ref={priceTextRef} className="mono">
-                      {formatTileAxisVal(latest.close)}
-                    </strong>
+                    <strong ref={priceTextRef} className="mono" />
                   </span>
                   <span
                     ref={pctTextRef}
                     className={`mono ${latestMovePct >= 0 ? "wt-pos" : "wt-neg"}`}
-                  >
-                    {`${latestMovePct >= 0 ? "+" : ""}${latestMovePct.toFixed(2)}%`}
-                  </span>
-                  <span ref={volTextRef} className="mono">
-                    {`${t("Vol")} ${formatCompactVolume(latest.volume)}`}
-                  </span>
+                  />
+                  <span ref={volTextRef} className="mono" />
                 </span>
                 {(sourceLabel === "loading" || sourceLabel === "offline") && (
                   <span className="trade-source-pill">{sourceLabel}</span>
@@ -4412,36 +4545,13 @@ export function ChartTile({
                   !isMini &&
                   !replayActive &&
                   latest &&
-                  (() => {
-                    const step = intervalSeconds(tile.interval);
-                    if (!step) return null;
-                    const barTime =
-                      "time" in latest
-                        ? latest.time
-                        : (candles[candles.length - 1]?.time ?? nowSec);
-                    const rem = Math.max(
-                      0,
-                      (Math.floor(Math.max(barTime, nowSec) / step) + 1) *
-                        step -
-                        nowSec,
-                    );
-                    const hrs = Math.floor(rem / 3600);
-                    const mins = Math.floor((rem % 3600) / 60);
-                    const secs = rem % 60;
-                    const pad = (n: number) => String(n).padStart(2, "0");
-                    const label =
-                      hrs > 0
-                        ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}`
-                        : `${pad(mins)}:${pad(secs)}`;
-                    return (
-                      <span
-                        className="trade-source-pill mono trd-bar-countdown"
-                        data-testid={`chart-countdown-${tile.id}`}
-                      >
-                        {label}
-                      </span>
-                    );
-                  })()}
+                  intervalSeconds(tile.interval) && (
+                    <span
+                      ref={countdownTextRef}
+                      className="trade-source-pill mono trd-bar-countdown"
+                      data-testid={`chart-countdown-${tile.id}`}
+                    />
+                  )}
               </>
             ) : (
               <span>
@@ -4539,19 +4649,39 @@ export function ChartTile({
                 activeIndicators.map((ind) => {
                   const sc = labScripts.find((s) => s.id === ind.scriptId);
                   const ev = evalByScript[ind.scriptId];
-                  const lastPlotVal = (() => {
-                    const vals = ev?.plots?.[0]?.values;
-                    if (!vals) return null;
-                    for (let i = vals.length - 1; i >= 0; i--) {
-                      if (
-                        typeof vals[i] === "number" &&
-                        Number.isFinite(vals[i]!)
-                      ) {
-                        return vals[i]!;
+                  const mcapScale =
+                    isSolanaVenue &&
+                    priceMode === "mcap" &&
+                    (seriesMeta?.supply ?? 0) > 0
+                      ? seriesMeta!.supply!
+                      : 1;
+                  const plotReadouts = (ev?.plots ?? [])
+                    .slice(0, 4)
+                    .map((pl) => {
+                      const vals = pl.values;
+                      if (!vals) return null;
+                      for (let i = vals.length - 1; i >= 0; i--) {
+                        const v = vals[i];
+                        if (typeof v === "number" && Number.isFinite(v)) {
+                          const isOsc = Boolean(
+                            pl.pane && pl.pane !== "overlay",
+                          );
+                          const scaled =
+                            !isOsc && mcapScale !== 1 ? v * mcapScale : v;
+                          return {
+                            name: pl.name,
+                            value:
+                              !isOsc && mcapScale !== 1
+                                ? formatCompactMarketCap(scaled)
+                                : formatMarketPrice(scaled),
+                          };
+                        }
                       }
-                    }
-                    return null;
-                  })();
+                      return null;
+                    })
+                    .filter((x): x is { name: string; value: string } =>
+                      Boolean(x),
+                    );
                   return (
                     <div
                       key={ind.scriptId}
@@ -4560,9 +4690,13 @@ export function ChartTile({
                       <span className="trd-ind-name">
                         {sc?.name || ind.scriptId}
                       </span>
-                      {lastPlotVal !== null && (
+                      {plotReadouts.length > 0 && (
                         <span className="trd-ind-val mono">
-                          {formatMarketPrice(lastPlotVal)}
+                          {plotReadouts.length === 1
+                            ? plotReadouts[0].value
+                            : plotReadouts
+                                .map((pr) => `${pr.name} ${pr.value}`)
+                                .join(" · ")}
                         </span>
                       )}
                       <div className="trd-ind-actions">
