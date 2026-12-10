@@ -70,6 +70,7 @@ var allowedUpstreamWSHosts = map[string]bool{
 	"www.deribit.com":               true,
 	"ws.kraken.com":                 true,
 	"ws-feed.exchange.coinbase.com": true,
+	"mainnet.zklighter.elliot.ai":   true,
 }
 
 var cgnatPrefix = mustParseCIDR("100.64.0.0/10")

@@ -865,7 +865,11 @@ export function buildHyperliquidUserTopic(
   return vault ? `hl_user:${id}:${vault}` : `hl_user:${id}`;
 }
 
-export function buildAllMidsTopic(network?: "mainnet" | "testnet"): string {
+export function buildAllMidsTopic(
+  network?: "mainnet" | "testnet",
+  venue: "hyperliquid" | "lighter" = "hyperliquid",
+): string {
+  if (venue === "lighter") return "allmids:lighter";
   return network === "testnet"
     ? "allmids:hyperliquid_testnet"
     : "allmids:hyperliquid";

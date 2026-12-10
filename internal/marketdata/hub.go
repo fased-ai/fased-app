@@ -49,22 +49,24 @@ func (vr *venueRunner) poke() {
 // FeedHub manages strictly lazy, reference-counted upstream exchange WebSocket
 // connections and feeds real-time ticks/depth/liquidations into FeedCache and Bus.
 type FeedHub struct {
-	fixtureMode     bool
-	cache           *FeedCache
-	bus             *Bus
-	now             func() time.Time
-	wsEndpoints     map[string]string
-	idleGrace       time.Duration
-	emitInterval    time.Duration
-	bookEmitWindow  time.Duration
-	midsFlushWindow time.Duration
-	solanaPollFreq  time.Duration
-	solanaPriceFn   func(context.Context, string) (float64, bool)
-	hlCoinFn        func(context.Context, string, string) string
-	hlDexNamesFn    func(context.Context, string) []string
-	depthSnapshotFn func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
-	onReconnect     func(context.Context, string, []string, time.Time)
-	wsHTTP          *http.Client
+	fixtureMode       bool
+	cache             *FeedCache
+	bus               *Bus
+	now               func() time.Time
+	wsEndpoints       map[string]string
+	idleGrace         time.Duration
+	emitInterval      time.Duration
+	bookEmitWindow    time.Duration
+	midsFlushWindow   time.Duration
+	solanaPollFreq    time.Duration
+	solanaPriceFn     func(context.Context, string) (float64, bool)
+	hlCoinFn          func(context.Context, string, string) string
+	hlDexNamesFn      func(context.Context, string) []string
+	lighterMarketIDFn func(context.Context, string) (int, error)
+	onLighterStats    func(string, LighterMarketStats)
+	depthSnapshotFn   func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
+	onReconnect       func(context.Context, string, []string, time.Time)
+	wsHTTP            *http.Client
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -80,19 +82,21 @@ type FeedHub struct {
 }
 
 type hubOptions struct {
-	fixtureMode     bool
-	cache           *FeedCache
-	bus             *Bus
-	now             func() time.Time
-	wsEndpoints     map[string]string
-	idleGrace       time.Duration
-	emitInterval    time.Duration
-	solanaPollFreq  time.Duration
-	solanaPriceFn   func(context.Context, string) (float64, bool)
-	hlCoinFn        func(context.Context, string, string) string
-	hlDexNamesFn    func(context.Context, string) []string
-	depthSnapshotFn func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
-	onReconnect     func(context.Context, string, []string, time.Time)
+	fixtureMode       bool
+	cache             *FeedCache
+	bus               *Bus
+	now               func() time.Time
+	wsEndpoints       map[string]string
+	idleGrace         time.Duration
+	emitInterval      time.Duration
+	solanaPollFreq    time.Duration
+	solanaPriceFn     func(context.Context, string) (float64, bool)
+	hlCoinFn          func(context.Context, string, string) string
+	hlDexNamesFn      func(context.Context, string) []string
+	lighterMarketIDFn func(context.Context, string) (int, error)
+	onLighterStats    func(string, LighterMarketStats)
+	depthSnapshotFn   func(context.Context, string, string, bool) (OrderBookSnapshot, int64, error)
+	onReconnect       func(context.Context, string, []string, time.Time)
 }
 
 func newFeedHub(opts hubOptions) *FeedHub {
@@ -129,35 +133,37 @@ func newFeedHub(opts hubOptions) *FeedHub {
 		midsWin = defaultAllMidsFlushWindow
 	}
 	return &FeedHub{
-		fixtureMode:     opts.fixtureMode,
-		cache:           opts.cache,
-		bus:             opts.bus,
-		now:             opts.now,
-		wsEndpoints:     copiedOverrides,
-		idleGrace:       idle,
-		emitInterval:    emitIv,
-		bookEmitWindow:  bookWin,
-		midsFlushWindow: midsWin,
-		solanaPollFreq:  solPoll,
-		solanaPriceFn:   opts.solanaPriceFn,
-		hlCoinFn:        opts.hlCoinFn,
-		hlDexNamesFn:    opts.hlDexNamesFn,
-		depthSnapshotFn: opts.depthSnapshotFn,
-		onReconnect:     opts.onReconnect,
-		wsHTTP:          newUpstreamWSHttpClient(),
-		rootCtx:         rootCtx,
-		rootCancel:      rootCancel,
-		venues:          make(map[string]*venueRunner),
-		lastEmit:        make(map[string]time.Time),
-		bookPending:     make(map[string]*pendingBookEmit),
-		midsDirty:       make(map[string]map[string]float64),
-		midsTimers:      make(map[string]*time.Timer),
+		fixtureMode:       opts.fixtureMode,
+		cache:             opts.cache,
+		bus:               opts.bus,
+		now:               opts.now,
+		wsEndpoints:       copiedOverrides,
+		idleGrace:         idle,
+		emitInterval:      emitIv,
+		bookEmitWindow:    bookWin,
+		midsFlushWindow:   midsWin,
+		solanaPollFreq:    solPoll,
+		solanaPriceFn:     opts.solanaPriceFn,
+		hlCoinFn:          opts.hlCoinFn,
+		hlDexNamesFn:      opts.hlDexNamesFn,
+		lighterMarketIDFn: opts.lighterMarketIDFn,
+		onLighterStats:    opts.onLighterStats,
+		depthSnapshotFn:   opts.depthSnapshotFn,
+		onReconnect:       opts.onReconnect,
+		wsHTTP:            newUpstreamWSHttpClient(),
+		rootCtx:           rootCtx,
+		rootCancel:        rootCancel,
+		venues:            make(map[string]*venueRunner),
+		lastEmit:          make(map[string]time.Time),
+		bookPending:       make(map[string]*pendingBookEmit),
+		midsDirty:         make(map[string]map[string]float64),
+		midsTimers:        make(map[string]*time.Timer),
 	}
 }
 
 func supportsWSFeed(venue string) bool {
 	switch venue {
-	case VenueHyperliquid, VenueHyperliquidTestnet, VenueBinance, VenueBybit, VenueOKX, VenueDeribit, VenueKraken, VenueCoinbase, VenueSolana:
+	case VenueHyperliquid, VenueHyperliquidTestnet, VenueLighter, VenueBinance, VenueBybit, VenueOKX, VenueDeribit, VenueKraken, VenueCoinbase, VenueSolana:
 		return true
 	default:
 		return false
@@ -334,7 +340,7 @@ func (h *FeedHub) AcquireAllMids(venue string) func() {
 		return func() {}
 	}
 	v, err := NormalizeVenue(venue)
-	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet) {
+	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter) {
 		return func() {}
 	}
 	h.mu.Lock()

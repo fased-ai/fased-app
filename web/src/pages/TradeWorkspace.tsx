@@ -1273,6 +1273,49 @@ export function TradeWorkspace() {
     };
   }, [core.mode, core.request, hlNetwork, streamClient]);
 
+  // Seed Lighter mids via REST + subscribe to live market_stats/all WS stream
+  // whenever Lighter is enabled or active so Watchlist, Top Bar, Chart & Ticket stay synced.
+  const lighterAllMidsWanted =
+    Boolean(enabledExchanges?.includes("lighter")) ||
+    config.tiles.some((t) => t.venue.trim().toLowerCase() === "lighter");
+  useEffect(() => {
+    if (core.mode !== "ready" || !lighterAllMidsWanted) return;
+    let alive = true;
+    const ctrl = new AbortController();
+    void fetchAllMids(
+      core,
+      {
+        venue: "lighter",
+      },
+      ctrl.signal,
+    )
+      .then((res) => {
+        if (!alive || !res?.mids) return;
+        livePriceStore.applyAllMids("lighter", res.mids, res.timestamp);
+      })
+      .catch(() => {});
+
+    if (!streamClient) {
+      return () => {
+        alive = false;
+        ctrl.abort();
+      };
+    }
+    const topic = buildAllMidsTopic(undefined, "lighter");
+    const unsub = streamClient.subscribe(topic, (frame) => {
+      const payload = frame.payload as
+        { mids?: Record<string, number>; timestamp?: number } | undefined;
+      if (payload?.mids) {
+        livePriceStore.applyAllMids("lighter", payload.mids, payload.timestamp);
+      }
+    });
+    return () => {
+      alive = false;
+      ctrl.abort();
+      unsub();
+    };
+  }, [core.mode, core.request, lighterAllMidsWanted, streamClient]);
+
   useEffect(() => {
     if (optimisticOrders.length === 0) return;
     const timer = window.setInterval(() => {
@@ -2961,22 +3004,33 @@ export function TradeWorkspace() {
     }
   }
 
-  function loadWatchlistItem(item: WatchlistItem) {
+  const watchlistLoadSeqRef = useRef(0);
+  async function loadWatchlistItem(item: WatchlistItem) {
     if (!activeTile) return;
+    const reqSeq = ++watchlistLoadSeqRef.current;
+    const tileSnapshot = activeTile;
     const vLow = item.venue.trim().toLowerCase();
     const isHl = vLow === "hyperliquid";
     if (
       core.mode === "ready" &&
       vLow &&
       vLow !== "custom" &&
-      enabledExchanges &&
-      !enabledExchanges.includes(vLow)
+      (!enabledExchanges || !enabledExchanges.includes(vLow))
     ) {
+      try {
+        await updateDataPlugin(core, vLow, {
+          enabled: true,
+          dataFeedEnabled: true,
+        });
+      } catch {
+        // Proceed even if backend plugin toggle fails; tile displays honest upstream error.
+      }
+      if (watchlistLoadSeqRef.current !== reqSeq) return;
       setEnabledExchanges((prev) =>
-        prev && !prev.includes(vLow) ? [...prev, vLow] : prev,
+        prev ? (prev.includes(vLow) ? prev : [...prev, vLow]) : [vLow],
       );
-      void updateDataPlugin(core, vLow, { enabled: true }).catch(() => {});
     }
+    if (watchlistLoadSeqRef.current !== reqSeq) return;
     const matchedHl = isHl
       ? hlInstruments.find((it) =>
           matchInstrumentSymbol(
@@ -2989,18 +3043,16 @@ export function TradeWorkspace() {
         )
       : undefined;
     updateTile({
-      ...activeTile,
+      ...tileSnapshot,
       venue: item.venue,
       symbol: item.symbol,
       coinId: matchedHl?.coinId,
       label: item.label || undefined,
       pool: undefined,
-      ...(item.venue.trim().toLowerCase() !== "solana"
-        ? { priceMode: undefined }
-        : {}),
+      ...(vLow !== "solana" ? { priceMode: undefined } : {}),
       interval:
-        (item.interval as ChartTileConfig["interval"]) || activeTile.interval,
-      style: (item.style as ChartTileConfig["style"]) || activeTile.style,
+        (item.interval as ChartTileConfig["interval"]) || tileSnapshot.interval,
+      style: (item.style as ChartTileConfig["style"]) || tileSnapshot.style,
     });
   }
 
@@ -4566,11 +4618,15 @@ export function TradeWorkspace() {
           coreReady={core.mode === "ready"}
           onSelectMarket={async (sel) => {
             if (!activeTile) return;
+            const vLow = sel.venue.trim().toLowerCase();
             if (core.mode === "ready" && isReferenceOnlyVenue(sel.venue)) {
-              await updateDataPlugin(core, sel.venue, {
+              await updateDataPlugin(core, vLow, {
                 enabled: true,
                 dataFeedEnabled: true,
               }).catch(() => {});
+              setEnabledExchanges((prev) =>
+                prev ? (prev.includes(vLow) ? prev : [...prev, vLow]) : [vLow],
+              );
             }
             updateTile({
               ...activeTile,
@@ -4765,7 +4821,7 @@ export function TradeWorkspace() {
           onApplyModifyLine={handleApplyModifyLine}
           onAddPaperOrder={addPaperOrder}
           onClearOverlays={clearOverlays}
-          onLoadWatchlistItem={loadWatchlistItem}
+          onLoadWatchlistItem={(item) => void loadWatchlistItem(item)}
           onOpenNewsEvent={handleOpenNewsEvent}
           onCreateTaskFromEvent={handleCreateTaskFromEvent}
           onToggleFeeds={(enable) => void handleToggleFeeds(enable)}
