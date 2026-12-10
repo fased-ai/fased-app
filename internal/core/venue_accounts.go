@@ -2552,12 +2552,12 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			}
 			var pErr error
 			prep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, id, HyperliquidOrderPrepareRequest{
-				Symbol:      baseSym,
-				Side:        closeSide,
-				Quantity:    qty,
-				Price:       effPx,
-				OrderType:   "market",
-				Leverage:    lev,
+				Symbol:       baseSym,
+				Side:         closeSide,
+				Quantity:     qty,
+				Price:        effPx,
+				OrderType:    "market",
+				Leverage:     lev,
 				MarginMode:   strings.ToLower(strings.TrimSpace(pos.MarginMode)),
 				ReduceOnly:   true,
 				TimeInForce:  "Ioc",
@@ -2713,12 +2713,12 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		if !ok {
 			var pErr error
 			closePrep, _, pErr = h.store.prepareHLOrderAction(ctx, sessHash, id, HyperliquidOrderPrepareRequest{
-				Symbol:      baseSym,
-				Side:        closeSide,
-				Quantity:    pos.Quantity,
-				Price:       effClosePx,
-				OrderType:   "market",
-				Leverage:    lev,
+				Symbol:       baseSym,
+				Side:         closeSide,
+				Quantity:     pos.Quantity,
+				Price:        effClosePx,
+				OrderType:    "market",
+				Leverage:     lev,
 				MarginMode:   strings.ToLower(strings.TrimSpace(pos.MarginMode)),
 				ReduceOnly:   true,
 				TimeInForce:  "Ioc",
@@ -2764,12 +2764,12 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		// Prepare Leg 2: opposite-direction IOC open (fresh monotonic nonce after leg 1).
 		effOpenPx := effClosePx
 		openPrep, _, err := h.store.prepareHLOrderAction(ctx, sessHash, id, HyperliquidOrderPrepareRequest{
-			Symbol:      baseSym,
-			Side:        closeSide,
-			Quantity:    openQty,
-			Price:       effOpenPx,
-			OrderType:   "market",
-			Leverage:    lev,
+			Symbol:       baseSym,
+			Side:         closeSide,
+			Quantity:     openQty,
+			Price:        effOpenPx,
+			OrderType:    "market",
+			Leverage:     lev,
 			MarginMode:   strings.ToLower(strings.TrimSpace(pos.MarginMode)),
 			ReduceOnly:   false,
 			TimeInForce:  "Ioc",
