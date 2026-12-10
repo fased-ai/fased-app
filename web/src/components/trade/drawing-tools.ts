@@ -39,6 +39,113 @@ export interface RiskRewardPlan {
   notionalUsd: number;
 }
 
+export interface AnchoredVWAPState {
+  anchorTime: number;
+  pvSum: number;
+  vSum: number;
+  fallbackSum: number;
+  fallbackCount: number;
+  lastTime: number;
+  lastBarPv: number;
+  lastBarV: number;
+  lastBarTypical: number;
+  lastBarHasVol: boolean;
+  lastValue: number;
+  points: LineSeriesPoint[];
+}
+
+/**
+ * Seeds an O(1) incremental Anchored VWAP accumulator starting from anchorTime.
+ */
+export function createAnchoredVWAPState(
+  candles: Candle[],
+  anchorTime: number,
+): AnchoredVWAPState {
+  const st: AnchoredVWAPState = {
+    anchorTime,
+    pvSum: 0,
+    vSum: 0,
+    fallbackSum: 0,
+    fallbackCount: 0,
+    lastTime: -1,
+    lastBarPv: 0,
+    lastBarV: 0,
+    lastBarTypical: 0,
+    lastBarHasVol: false,
+    lastValue: Number.NaN,
+    points: [],
+  };
+  for (const c of candles) {
+    stepAnchoredVWAP(st, c);
+  }
+  return st;
+}
+
+/**
+ * Updates an AnchoredVWAPState in O(1) for either an in-bar tick or a new bar.
+ * Returns the latest LineSeriesPoint or null if before anchorTime / non-finite.
+ */
+export function stepAnchoredVWAP(
+  st: AnchoredVWAPState,
+  c: Candle,
+): LineSeriesPoint | null {
+  if (c.time < st.anchorTime) return null;
+  const typical = (c.high + c.low + c.close) / 3;
+  if (!Number.isFinite(typical)) return null;
+  const vol = Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 0;
+
+  if (c.time === st.lastTime) {
+    if (st.lastBarHasVol) {
+      st.pvSum -= st.lastBarPv;
+      st.vSum -= st.lastBarV;
+    } else if (st.lastBarTypical > 0 || st.fallbackCount > 0) {
+      if (st.vSum === 0 && st.fallbackCount > 0) {
+        st.fallbackSum -= st.lastBarTypical;
+        st.fallbackCount -= 1;
+      }
+    }
+  } else if (c.time < st.lastTime) {
+    return null;
+  }
+
+  let value: number;
+  if (vol > 0) {
+    const barPv = typical * vol;
+    st.pvSum += barPv;
+    st.vSum += vol;
+    st.lastBarPv = barPv;
+    st.lastBarV = vol;
+    st.lastBarTypical = typical;
+    st.lastBarHasVol = true;
+    value = st.pvSum / st.vSum;
+  } else if (st.vSum > 0) {
+    st.lastBarPv = 0;
+    st.lastBarV = 0;
+    st.lastBarTypical = 0;
+    st.lastBarHasVol = false;
+    value = st.pvSum / st.vSum;
+  } else {
+    st.fallbackSum += typical;
+    st.fallbackCount += 1;
+    st.lastBarPv = 0;
+    st.lastBarV = 0;
+    st.lastBarTypical = typical;
+    st.lastBarHasVol = false;
+    value = st.fallbackSum / st.fallbackCount;
+  }
+
+  const pt: LineSeriesPoint = { time: c.time, value };
+  if (c.time === st.lastTime && st.points.length > 0) {
+    st.points[st.points.length - 1] = pt;
+  } else {
+    st.points.push(pt);
+    if (st.points.length > 2000) st.points.shift();
+  }
+  st.lastTime = c.time;
+  st.lastValue = value;
+  return pt;
+}
+
 /**
  * Computes strictly causal Anchored VWAP starting from the first candle at or after anchorTime.
  */
@@ -47,29 +154,7 @@ export function computeAnchoredVWAP(
   anchorTime: number,
 ): LineSeriesPoint[] {
   if (!candles.length) return [];
-  let pvSum = 0;
-  let vSum = 0;
-  let fallbackSum = 0;
-  let fallbackCount = 0;
-  const out: LineSeriesPoint[] = [];
-  for (const c of candles) {
-    if (c.time < anchorTime) continue;
-    const typical = (c.high + c.low + c.close) / 3;
-    if (!Number.isFinite(typical)) continue;
-    const vol = Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 0;
-    if (vol > 0) {
-      pvSum += typical * vol;
-      vSum += vol;
-      out.push({ time: c.time, value: pvSum / vSum });
-    } else if (vSum > 0) {
-      out.push({ time: c.time, value: pvSum / vSum });
-    } else {
-      fallbackSum += typical;
-      fallbackCount += 1;
-      out.push({ time: c.time, value: fallbackSum / fallbackCount });
-    }
-  }
-  return out;
+  return createAnchoredVWAPState(candles, anchorTime).points;
 }
 
 /**

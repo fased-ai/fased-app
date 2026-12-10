@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { ShieldCheck, Star } from "../../icons";
+import { useLivePrice } from "../../live-price-store";
 import {
   formatCompactMarketCap,
   formatCompactVolume,
@@ -113,10 +114,69 @@ const HL_TABS: ReadonlyArray<{ id: HlTab; label: string; testId: string }> = [
   { id: "trending", label: "Trending", testId: "hl-tab-trending" },
 ];
 
+const LiveHlMarketPriceCells = memo(function LiveHlMarketPriceCells({
+  inst,
+  hlNetwork,
+}: {
+  inst: Instrument;
+  hlNetwork: "mainnet" | "testnet";
+}) {
+  const quote = useLivePrice("hyperliquid", inst.symbol, {
+    coinId: inst.coinId,
+    network: hlNetwork,
+  });
+  const price = quote?.price ?? inst.markPrice ?? 0;
+  const prev = quote?.prevDayPrice ?? inst.prevDayPrice ?? 0;
+  const chg = quote?.change24hPct ?? inst.change24hPct ?? 0;
+  const absDelta = prev > 0 && price > 0 ? price - prev : null;
+  return (
+    <>
+      <td className="mono">{price > 0 ? formatMarketPrice(price) : "—"}</td>
+      <td className={`mono ${chg >= 0 ? "wt-pos" : "wt-neg"}`}>
+        {price > 0
+          ? absDelta !== null
+            ? `${absDelta >= 0 ? "+" : "-"}${formatMarketPrice(Math.abs(absDelta))} / ${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`
+            : `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`
+          : "—"}
+      </td>
+    </>
+  );
+});
+
+const LiveSolanaMarketPriceSpan = memo(function LiveSolanaMarketPriceSpan({
+  mint,
+  fallbackPrice,
+  fallbackChangePct,
+}: {
+  mint: string;
+  fallbackPrice?: number;
+  fallbackChangePct?: number | null;
+}) {
+  const quote = useLivePrice("solana", mint);
+  const price = quote?.price ?? fallbackPrice ?? 0;
+  const chg =
+    quote?.change24hPct !== undefined ? quote.change24hPct : fallbackChangePct;
+  return (
+    <>
+      <span>{price > 0 ? `$${formatMarketPrice(price)}` : "—"}</span>
+      <span
+        className={
+          typeof chg === "number" ? (chg >= 0 ? "wt-pos" : "wt-neg") : "subtle"
+        }
+      >
+        {typeof chg === "number"
+          ? `${chg >= 0 ? "+" : ""}${chg.toFixed(1)}%`
+          : "—"}
+      </span>
+    </>
+  );
+});
+
 export function MarketPickerPopover({
   venues,
   activeVenue,
   activeSymbol,
+  hlNetwork = "mainnet",
   hlInstruments = [],
   solanaBalance,
   customFeeds = [],
@@ -128,6 +188,7 @@ export function MarketPickerPopover({
   venues: readonly string[];
   activeVenue: string;
   activeSymbol: string;
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   solanaBalance?: WalletBalanceResult | null;
   customFeeds?: CustomFeedSummary[];
@@ -913,10 +974,6 @@ export function MarketPickerPopover({
                   "hyperliquid",
                   inst.symbol,
                 );
-                const chg = inst.change24hPct ?? 0;
-                const price = inst.markPrice ?? 0;
-                const prev = inst.prevDayPrice ?? 0;
-                const absDelta = prev > 0 && price > 0 ? price - prev : null;
                 const displayPair = formatHyperliquidDisplayPair(inst);
                 const fund8h = formatHyperliquidFunding8h(inst);
                 return (
@@ -979,16 +1036,7 @@ export function MarketPickerPopover({
                         <span className="trd-hl-dex-pill mono">{inst.dex}</span>
                       )}
                     </td>
-                    <td className="mono">
-                      {price > 0 ? formatMarketPrice(price) : "—"}
-                    </td>
-                    <td className={`mono ${chg >= 0 ? "wt-pos" : "wt-neg"}`}>
-                      {price > 0
-                        ? absDelta !== null
-                          ? `${absDelta >= 0 ? "+" : "-"}${formatMarketPrice(Math.abs(absDelta))} / ${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`
-                          : `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`
-                        : "—"}
-                    </td>
+                    <LiveHlMarketPriceCells inst={inst} hlNetwork={hlNetwork} />
                     <td className="mono subtle">{fund8h}</td>
                     <td className="mono">
                       {(inst.volume24hUsd ?? 0) > 0
@@ -1057,7 +1105,6 @@ export function MarketPickerPopover({
             const selected =
               normActiveVenue === "solana" && activeSymbol === row.mint;
             const isFav = isFavoriteMarket(favorites, "solana", row.mint);
-            const chg = row.change24hPct;
             return (
               <div
                 key={row.mint}
@@ -1108,24 +1155,11 @@ export function MarketPickerPopover({
                   )}
                 </span>
                 <span className="trd-market-row-metrics mono">
-                  <span>
-                    {(row.priceUsd ?? 0) > 0
-                      ? `$${formatMarketPrice(row.priceUsd!)}`
-                      : "—"}
-                  </span>
-                  <span
-                    className={
-                      typeof chg === "number"
-                        ? chg >= 0
-                          ? "wt-pos"
-                          : "wt-neg"
-                        : "subtle"
-                    }
-                  >
-                    {typeof chg === "number"
-                      ? `${chg >= 0 ? "+" : ""}${chg.toFixed(1)}%`
-                      : "—"}
-                  </span>
+                  <LiveSolanaMarketPriceSpan
+                    mint={row.mint}
+                    fallbackPrice={row.priceUsd}
+                    fallbackChangePct={row.change24hPct}
+                  />
                   <span className="subtle">
                     {(row.marketCapUsd ?? 0) > 0
                       ? formatCompactMarketCap(row.marketCapUsd!)

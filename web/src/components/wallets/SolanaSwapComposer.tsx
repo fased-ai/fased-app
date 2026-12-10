@@ -550,6 +550,7 @@ export function SolanaSwapComposer({
   >("standard");
   const [jitoTipSol, setJitoTipSol] = useState("0.0001");
   const [priorityFeeSol, setPriorityFeeSol] = useState("0.00005");
+  const [fastSwap, setFastSwap] = useState(false);
   const [tokenAudit, setTokenAudit] = useState<SolanaTokenSecurityAudit | null>(
     null,
   );
@@ -1189,6 +1190,21 @@ export function SolanaSwapComposer({
         </label>
       </div>
 
+      <label
+        className="wt-checkbox-row"
+        title={t(
+          "Skip redundant preflight simulation when quote is less than 3 seconds old (policy and balance checks still apply)",
+        )}
+      >
+        <input
+          type="checkbox"
+          data-testid="solana-fast-swap-toggle"
+          checked={fastSwap}
+          onChange={(e) => setFastSwap(e.target.checked)}
+        />
+        <span>{t("Fast Swap")}</span>
+      </label>
+
       {tokenAudit && (
         <div className="trd-sol-audit-card" data-testid="sol-token-audit-card">
           <div className="trd-sol-audit-head">
@@ -1411,6 +1427,7 @@ export function SolanaSwapComposer({
             mevTipLamports,
             maxPriorityFeeLamports: maxPriorityFeeLamportsStr,
             prepareReview: true,
+            ...(fastSwap ? { fastSwap: true } : {}),
           })
         }
       >

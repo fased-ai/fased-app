@@ -2851,4 +2851,7 @@ export const trCopy: Record<string, string> = {
   Shortcuts: "Kısayollar",
   "Open full inbox": "Tam gelen kutusunu aç",
   "Search notifications": "Bildirimlerde ara",
+  "Submitting…": "Gönderiliyor…",
+  "Cancelling…": "İptal ediliyor…",
+  "Fast Swap": "Hızlı Takas",
 };

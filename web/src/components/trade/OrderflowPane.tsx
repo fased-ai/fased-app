@@ -32,11 +32,9 @@ import {
 } from "../../market-data";
 import type { TradeOrderPlan, TradePaperPosition } from "../../trade-engine";
 import type { VenueOpenOrder, VenuePosition } from "../../wallets";
+import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { mergeBookSnapshotIntoHeatmap } from "./orderflow-primitives";
-import { FootprintCanvas } from "./FootprintCanvas";
 import { CompositeTabView, OptionsGexTabView } from "./OrderflowAnalyticsTabs";
-
-export { FootprintCanvas };
 
 function formatAgeSec(unixSec: number, nowSec: number): string {
   const sec = Math.max(0, Math.floor(nowSec - unixSec));
@@ -57,6 +55,7 @@ export function OrderflowPane({
   venuePositions = [],
   venueOrders = [],
   tradePlans = [],
+  pendingCancelIds,
   onChangeTab,
   onPickPrice,
 }: {
@@ -73,12 +72,17 @@ export function OrderflowPane({
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
   tradePlans?: TradeOrderPlan[];
+  pendingCancelIds?: ReadonlySet<string>;
   onChangeTab: (tab: OrderflowTab) => void;
   onPickPrice?: (price: number, side: "buy" | "sell") => void;
   onSelectSymbol?: (venue: string, symbol: string) => void;
 }) {
   const { t } = useUI();
   const core = useCore();
+  const liveQuote = useLivePrice(venue, symbol, {
+    network:
+      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+  });
   const [book, setBook] = useState<OrderBookSnapshot | null>(null);
   const [heatmap, setHeatmap] = useState<OrderbookHeatmap | null>(null);
   const [domDepthMode, setDomDepthMode] = useState<"size" | "cum">("cum");
@@ -128,10 +132,17 @@ export function OrderflowPane({
       } else {
         fetchOrderBook(core, venue, symbol, 14, controller.signal, {
           network: isHlVenue ? hlNetwork : undefined,
+          force: reloadNonce > 0,
         })
           .then((res) => {
             if (mounted) {
               setBook(res);
+              if (res.midPrice > 0) {
+                livePriceStore.updatePrice(venue, symbol, res.midPrice, {
+                  network: isHlVenue ? hlNetwork : undefined,
+                  source: "book",
+                });
+              }
               setPaneLoading(false);
             }
           })
@@ -146,13 +157,23 @@ export function OrderflowPane({
         tapeSupported
           ? fetchTrades(core, venue, symbol, 40, controller.signal, {
               network: isHlVenue ? hlNetwork : undefined,
+              force: reloadNonce > 0,
             })
           : Promise.resolve([]),
         fetchLiquidations(core, baseAsset, "", 40, controller.signal),
       ])
         .then(([trRes, liqRes]) => {
           if (!mounted) return;
-          if (trRes.status === "fulfilled") setTrades(trRes.value);
+          if (trRes.status === "fulfilled") {
+            setTrades(trRes.value);
+            const lastTr = trRes.value[trRes.value.length - 1];
+            if (lastTr && lastTr.price > 0) {
+              livePriceStore.updatePrice(venue, symbol, lastTr.price, {
+                network: isHlVenue ? hlNetwork : undefined,
+                source: "trade",
+              });
+            }
+          }
           if (liqRes.status === "fulfilled") setLiquidations(liqRes.value);
           setPaneLoading(false);
         })
@@ -242,6 +263,15 @@ export function OrderflowPane({
             return;
           }
           setBook(snap);
+          if (snap.midPrice > 0) {
+            livePriceStore.updatePrice(venue, symbol, snap.midPrice, {
+              network:
+                venue.trim().toLowerCase() === "hyperliquid"
+                  ? hlNetwork
+                  : undefined,
+              source: "book",
+            });
+          }
         },
       );
     }
@@ -250,6 +280,15 @@ export function OrderflowPane({
         ? streamClient.subscribe(`trade:${streamVenue}:${symbol}`, (msg) => {
             const tick = msg.payload as TradeTick | undefined;
             if (!tick || typeof tick.price !== "number") return;
+            if (tick.price > 0) {
+              livePriceStore.updatePrice(venue, symbol, tick.price, {
+                network:
+                  venue.trim().toLowerCase() === "hyperliquid"
+                    ? hlNetwork
+                    : undefined,
+                source: "trade",
+              });
+            }
             setTrades((prev) => {
               if (
                 prev.some(
@@ -463,7 +502,11 @@ export function OrderflowPane({
             }
           }
           for (const vo of venueOrders) {
-            if (vo.price > 0 && symMatch(vo.symbol)) {
+            if (
+              vo.price > 0 &&
+              symMatch(vo.symbol) &&
+              !pendingCancelIds?.has(String(vo.orderId))
+            ) {
               activeMarkers.push({
                 price: vo.price,
                 tag: `LMT ${vo.side === "buy" ? "B" : "S"}`,
@@ -473,7 +516,16 @@ export function OrderflowPane({
           }
           for (const pl of tradePlans) {
             const planPx = pl.entryPrice ?? pl.triggerPrice ?? 0;
-            if (planPx > 0 && pl.status === "open" && symMatch(pl.symbol)) {
+            const isOpenPlan =
+              pl.status === "active" ||
+              pl.status === "pending" ||
+              pl.status === "queued";
+            if (
+              planPx > 0 &&
+              isOpenPlan &&
+              symMatch(pl.symbol) &&
+              !pendingCancelIds?.has(pl.id)
+            ) {
               activeMarkers.push({
                 price: planPx,
                 tag: `LMT ${pl.side === "buy" ? "B" : "S"}`,
@@ -592,7 +644,11 @@ export function OrderflowPane({
                   {book && (
                     <div className="trd-dom-mid-band mono">
                       <strong className="trd-dom-mid-px">
-                        {formatMarketPrice(book.midPrice)}
+                        {formatMarketPrice(
+                          book.midPrice > 0
+                            ? book.midPrice
+                            : (liveQuote?.price ?? 0),
+                        )}
                       </strong>
                       <span className="subtle">
                         {`${t("Spread")}: ${formatMarketPrice(book.spread)} (${spreadBps.toFixed(1)} bps)`}
@@ -777,7 +833,12 @@ export function OrderflowPane({
             <div className="trd-intel-kpis mono">
               <span>{t("Liq Map")}</span>
               <span>
-                {t("Mark")}: {formatMarketPrice(liqMap?.markPrice ?? 0)}
+                {t("Mark")}:{" "}
+                {formatMarketPrice(
+                  liveQuote && liveQuote.price > 0
+                    ? liveQuote.price
+                    : (liqMap?.markPrice ?? 0),
+                )}
               </span>
               <span>
                 {t("OI")}: ${formatCompactVolume(liqMap?.openInterestUsd ?? 0)}

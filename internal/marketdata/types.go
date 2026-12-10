@@ -237,6 +237,14 @@ type OrderBookSnapshot struct {
 	Fixture  bool             `json:"fixture,omitempty"`
 }
 
+// AllMidsPayload carries a full snapshot or coalesced diff of mid prices for a venue.
+type AllMidsPayload struct {
+	Venue     string             `json:"venue"`
+	Full      bool               `json:"full,omitempty"`
+	Mids      map[string]float64 `json:"mids"`
+	Timestamp int64              `json:"timestamp"`
+}
+
 // FootprintLevel aggregates bid/ask volume at a discrete price step within a bar.
 type FootprintLevel struct {
 	Price         float64 `json:"price"`

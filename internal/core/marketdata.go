@@ -211,6 +211,23 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, map[string]any{"instruments": items, "count": len(items)})
 
+	case rel == "mids":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		venueParam := effectiveMarketVenue(nonEmpty(q.Get("venue"), marketdata.VenueHyperliquid), q.Get("network"))
+		if !h.store.isMarketVenueEnabled(venueParam) {
+			writeJSON(w, 200, marketdata.AllMidsPayload{Venue: venueParam, Full: true, Mids: map[string]float64{}, Timestamp: h.store.now().UTC().UnixMilli()})
+			return
+		}
+		snap, mErr := svc.GetAllMids(ctx, venueParam)
+		if mErr != nil {
+			writeError(w, 400, mErr.Error())
+			return
+		}
+		writeJSON(w, 200, snap)
+
 	case rel == "candles":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")

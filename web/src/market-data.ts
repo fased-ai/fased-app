@@ -1427,6 +1427,81 @@ export async function fetchCandles(
 }
 
 const INSTRUMENTS_CACHE_TTL_MS = 15_000;
+import { livePriceStore } from "./live-price-store";
+
+const SHORT_TTL_CACHE_MAX = 96;
+const shortTTLCache = new Map<string, { value: unknown; fetchedAt: number }>();
+const shortTTLInflight = new Map<string, Promise<unknown>>();
+
+export function clearShortTTLCaches(): void {
+  shortTTLCache.clear();
+  shortTTLInflight.clear();
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason ?? new DOMException("Aborted", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () =>
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function cachedShortTTL<T>(
+  key: string,
+  ttlMs: number,
+  fetcher: () => Promise<T>,
+  signal?: AbortSignal,
+  force?: boolean,
+): Promise<T> {
+  if (!force) {
+    const hit = shortTTLCache.get(key);
+    if (hit && Date.now() - hit.fetchedAt < ttlMs) {
+      shortTTLCache.delete(key);
+      shortTTLCache.set(key, hit);
+      return Promise.resolve(hit.value as T);
+    }
+    const inflight = shortTTLInflight.get(key) as Promise<T> | undefined;
+    if (inflight) {
+      return raceWithSignal(inflight, signal);
+    }
+  }
+  const p = fetcher()
+    .then((val) => {
+      shortTTLCache.delete(key);
+      shortTTLCache.set(key, { value: val, fetchedAt: Date.now() });
+      while (shortTTLCache.size > SHORT_TTL_CACHE_MAX) {
+        const oldest = shortTTLCache.keys().next().value;
+        if (oldest !== undefined) shortTTLCache.delete(oldest);
+        else break;
+      }
+      return val;
+    })
+    .finally(() => {
+      shortTTLInflight.delete(key);
+    });
+  shortTTLInflight.set(key, p);
+  return raceWithSignal(p, signal);
+}
+
 const instrumentsCache = new Map<
   string,
   { items: Instrument[]; fetchedAt: number }
@@ -1435,6 +1510,51 @@ const instrumentsInflight = new Map<string, Promise<Instrument[]>>();
 
 export function clearInstrumentsCache() {
   instrumentsCache.clear();
+  clearShortTTLCaches();
+}
+
+export interface AllMidsSnapshot {
+  venue: string;
+  full?: boolean;
+  mids: Record<string, number>;
+  timestamp: number;
+}
+
+export async function fetchAllMids(
+  client: MarketRequestClient,
+  opts?: { venue?: string; network?: "mainnet" | "testnet"; force?: boolean },
+  signal?: AbortSignal,
+): Promise<AllMidsSnapshot> {
+  const venue = effectiveHyperliquidStreamVenue(
+    opts?.venue ?? "hyperliquid",
+    opts?.network,
+  );
+  if (client.mode !== "ready") {
+    return { venue, full: true, mids: {}, timestamp: 0 };
+  }
+  const q = new URLSearchParams({ venue });
+  if (opts?.network === "testnet") q.set("network", "testnet");
+  return cachedShortTTL(
+    `mids:${q.toString()}`,
+    2500,
+    async () => {
+      const snap = await client.request<AllMidsSnapshot>(
+        `market/mids?${q.toString()}`,
+        "GET",
+      );
+      if (snap?.mids) {
+        livePriceStore.applyAllMids(
+          snap.venue || venue,
+          snap.mids,
+          snap.timestamp,
+          opts?.network,
+        );
+      }
+      return snap ?? { venue, full: true, mids: {}, timestamp: 0 };
+    },
+    signal,
+    opts?.force,
+  );
 }
 
 export async function fetchInstruments(
@@ -1466,6 +1586,7 @@ export async function fetchInstruments(
     .then((res) => {
       const items = res.instruments ?? [];
       instrumentsCache.set(key, { items, fetchedAt: Date.now() });
+      livePriceStore.seedInstruments(items, opts?.network);
       return items;
     })
     .finally(() => {
@@ -1716,7 +1837,7 @@ export async function fetchOrderBook(
   symbol: string,
   limit = 14,
   signal?: AbortSignal,
-  opts?: { network?: "mainnet" | "testnet" },
+  opts?: { network?: "mainnet" | "testnet"; force?: boolean },
 ): Promise<OrderBookSnapshot> {
   if (client.mode !== "ready") {
     return {
@@ -1732,11 +1853,13 @@ export async function fetchOrderBook(
   }
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
   if (opts?.network === "testnet") q.set("network", "testnet");
-  return client.request<OrderBookSnapshot>(
-    `market/orderbook?${q.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/orderbook?${q.toString()}`;
+  return cachedShortTTL(
+    route,
+    2500,
+    () => client.request<OrderBookSnapshot>(route, "GET"),
     signal,
+    opts?.force,
   );
 }
 
@@ -1746,18 +1869,22 @@ export async function fetchTrades(
   symbol: string,
   limit = 40,
   signal?: AbortSignal,
-  opts?: { network?: "mainnet" | "testnet" },
+  opts?: { network?: "mainnet" | "testnet"; force?: boolean },
 ): Promise<TradeTick[]> {
   if (client.mode !== "ready") return [];
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
   if (opts?.network === "testnet") q.set("network", "testnet");
-  const res = await client.request<{ trades: TradeTick[] }>(
-    `market/trades?${q.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/trades?${q.toString()}`;
+  return cachedShortTTL(
+    route,
+    3000,
+    async () => {
+      const res = await client.request<{ trades: TradeTick[] }>(route, "GET");
+      return res.trades ?? [];
+    },
     signal,
+    opts?.force,
   );
-  return res.trades ?? [];
 }
 
 export async function fetchFootprint(
@@ -1771,6 +1898,7 @@ export async function fetchFootprint(
     stepSize?: number;
     tickMult?: number;
     network?: "mainnet" | "testnet";
+    force?: boolean;
   },
 ): Promise<FootprintSeries> {
   if (client.mode !== "ready") {
@@ -1799,11 +1927,13 @@ export async function fetchFootprint(
   if (opts?.network === "testnet") {
     q.set("network", "testnet");
   }
-  return client.request<FootprintSeries>(
-    `market/footprint?${q.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/footprint?${q.toString()}`;
+  return cachedShortTTL(
+    route,
+    6000,
+    () => client.request<FootprintSeries>(route, "GET"),
     signal,
+    opts?.force,
   );
 }
 
@@ -2256,10 +2386,11 @@ export async function fetchCrossExchangeComposite(
       history: [],
     };
   }
-  return client.request<CompositeSnapshot>(
-    `market/composite?base=${encodeURIComponent(cleanBase)}&windowSec=${windowSec}`,
-    "GET",
-    undefined,
+  const route = `market/composite?base=${encodeURIComponent(cleanBase)}&windowSec=${windowSec}`;
+  return cachedShortTTL(
+    route,
+    10_000,
+    () => client.request<CompositeSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -2270,7 +2401,7 @@ export async function fetchOrderbookHeatmap(
   symbol: string,
   limit = 48,
   signal?: AbortSignal,
-  opts?: { network?: "mainnet" | "testnet" },
+  opts?: { network?: "mainnet" | "testnet"; force?: boolean },
 ): Promise<OrderbookHeatmap> {
   if (client.mode !== "ready") {
     return {
@@ -2287,11 +2418,13 @@ export async function fetchOrderbookHeatmap(
   }
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
   if (opts?.network === "testnet") q.set("network", "testnet");
-  return client.request<OrderbookHeatmap>(
-    `market/heatmap?${q.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/heatmap?${q.toString()}`;
+  return cachedShortTTL(
+    route,
+    6000,
+    () => client.request<OrderbookHeatmap>(route, "GET"),
     signal,
+    opts?.force,
   );
 }
 
@@ -2302,7 +2435,7 @@ export async function fetchTPOProfile(
   interval = "30m",
   limit = 48,
   signal?: AbortSignal,
-  opts?: { network?: "mainnet" | "testnet" },
+  opts?: { network?: "mainnet" | "testnet"; force?: boolean },
 ): Promise<TPOSessionProfile> {
   if (client.mode !== "ready") {
     return {
@@ -2331,11 +2464,13 @@ export async function fetchTPOProfile(
     limit: String(limit),
   });
   if (opts?.network === "testnet") q.set("network", "testnet");
-  return client.request<TPOSessionProfile>(
-    `market/tpo?${q.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/tpo?${q.toString()}`;
+  return cachedShortTTL(
+    route,
+    20_000,
+    () => client.request<TPOSessionProfile>(route, "GET"),
     signal,
+    opts?.force,
   );
 }
 
@@ -2350,13 +2485,19 @@ export async function fetchLiquidations(
   const cleanBase = baseAssetFromSymbol(base);
   const qs = new URLSearchParams({ base: cleanBase, limit: String(limit) });
   if (venue) qs.set("venue", venue);
-  const res = await client.request<{ liquidations?: LiquidationEvent[] }>(
-    `market/liquidations?${qs.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/liquidations?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    10_000,
+    async () => {
+      const res = await client.request<{ liquidations?: LiquidationEvent[] }>(
+        route,
+        "GET",
+      );
+      return res.liquidations ?? [];
+    },
     signal,
   );
-  return res.liquidations ?? [];
 }
 
 export async function fetchOptionsGEX(
@@ -2397,10 +2538,11 @@ export async function fetchOptionsGEX(
     };
   }
   const qs = new URLSearchParams({ base: cleanBase, expiry: cleanExp });
-  return client.request<OptionsGEXSnapshot>(
-    `market/options/gex?${qs.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/options/gex?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    45_000,
+    () => client.request<OptionsGEXSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -2556,10 +2698,11 @@ export async function fetchHyperliquidIntel(
     };
   }
   const qs = new URLSearchParams({ window });
-  return client.request<HyperliquidIntelSnapshot>(
-    `market/intel/hyperliquid?${qs.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/intel/hyperliquid?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    45_000,
+    () => client.request<HyperliquidIntelSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -2579,10 +2722,11 @@ export async function fetchDeFiLlamaIntel(
       updatedAt: 0,
     };
   }
-  return client.request<DeFiLlamaIntelSnapshot>(
+  return cachedShortTTL(
     "market/intel/defillama",
-    "GET",
-    undefined,
+    60_000,
+    () =>
+      client.request<DeFiLlamaIntelSnapshot>("market/intel/defillama", "GET"),
     signal,
   );
 }
@@ -2596,10 +2740,11 @@ export async function fetchEconomicCalendar(
     return { events: [], days, source: "offline", updatedAt: 0 };
   }
   const qs = new URLSearchParams({ days: String(days) });
-  return client.request<EconomicCalendarSnapshot>(
-    `market/intel/calendar?${qs.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/intel/calendar?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    90_000,
+    () => client.request<EconomicCalendarSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -2620,10 +2765,11 @@ export async function fetchPerpsMatrix(
     };
   }
   const qs = new URLSearchParams({ limit: String(limit) });
-  return client.request<PerpsMatrixSnapshot>(
-    `market/intel/perps-matrix?${qs.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/intel/perps-matrix?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    20_000,
+    () => client.request<PerpsMatrixSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -2640,10 +2786,11 @@ export async function fetchScreenerHeatmap(
       updatedAt: 0,
     };
   }
-  return client.request<ScreenerHeatmapSnapshot>(
+  return cachedShortTTL(
     "market/intel/screener",
-    "GET",
-    undefined,
+    20_000,
+    () =>
+      client.request<ScreenerHeatmapSnapshot>("market/intel/screener", "GET"),
     signal,
   );
 }
@@ -2669,10 +2816,11 @@ export async function fetchEstimatedLiqMap(
     };
   }
   const qs = new URLSearchParams({ venue, symbol });
-  return client.request<EstimatedLiqMapSnapshot>(
-    `market/intel/liqmap?${qs.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/intel/liqmap?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    20_000,
+    () => client.request<EstimatedLiqMapSnapshot>(route, "GET"),
     signal,
   );
 }
@@ -2694,10 +2842,11 @@ export async function fetchSeasonality(
     };
   }
   const qs = new URLSearchParams({ venue, symbol });
-  return client.request<SeasonalitySnapshot>(
-    `market/intel/seasonality?${qs.toString()}`,
-    "GET",
-    undefined,
+  const route = `market/intel/seasonality?${qs.toString()}`;
+  return cachedShortTTL(
+    route,
+    120_000,
+    () => client.request<SeasonalitySnapshot>(route, "GET"),
     signal,
   );
 }

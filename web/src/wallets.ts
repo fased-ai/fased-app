@@ -455,6 +455,7 @@ export interface JupiterSwapQuoteRequest {
   mevTipLamports?: number;
   maxPriorityFeeLamports?: string;
   prepareReview?: boolean;
+  fastSwap?: boolean;
 }
 
 export interface JupiterSwapQuoteResponse {

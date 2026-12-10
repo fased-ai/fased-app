@@ -119,8 +119,26 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 	s.rec.lastError = ""
 	s.rec.mu.Unlock()
 
+	// Subscribe synchronously before starting the goroutine so events published
+	// immediately after UpdateRecorderConfig(Enabled: true) are never dropped.
+	var recFilters []Filter
+	if cfg.RecordTrades {
+		recFilters = append(recFilters, Filter{Type: "trade"})
+	}
+	if cfg.RecordLiquidations {
+		recFilters = append(recFilters, Filter{Type: "liquidation"})
+	}
+	var evCh <-chan Event
+	var unsub func()
+	if len(recFilters) > 0 {
+		evCh, unsub = s.SubscribeMulti(recFilters)
+	}
+
 	go func() {
 		defer close(done)
+		if unsub != nil {
+			defer unsub()
+		}
 
 		// Acquire lazy WS feeds for all configured symbols.
 		releases := make([]func(), 0, len(cfg.Symbols)+len(cfg.Symbols))
@@ -143,20 +161,6 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 				rel()
 			}
 		}()
-
-		var recFilters []Filter
-		if cfg.RecordTrades {
-			recFilters = append(recFilters, Filter{Type: "trade"})
-		}
-		if cfg.RecordLiquidations {
-			recFilters = append(recFilters, Filter{Type: "liquidation"})
-		}
-		var evCh <-chan Event
-		var unsub func()
-		if len(recFilters) > 0 {
-			evCh, unsub = s.SubscribeMulti(recFilters)
-			defer unsub()
-		}
 
 		snapInterval := time.Duration(max(1, cfg.SnapshotIntervalSec)) * time.Second
 		flushTicker := time.NewTicker(2 * time.Second)

@@ -1338,7 +1338,7 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		if err != nil {
 			return conditionEval{}, err
 		}
-		prog, err := fasedscript.Compile(src)
+		prog, err := fasedscript.CompileCached(cond.ScriptID, src)
 		if err != nil {
 			return conditionEval{}, fmt.Errorf("compile script %q: %w", cond.ScriptID, err)
 		}

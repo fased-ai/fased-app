@@ -63,6 +63,8 @@ type Client struct {
 
 	sfMu   sync.Mutex
 	sfCall *marketRefreshCall
+
+	wsPost *wsPostTransport
 }
 
 // ValidateOrigin requires an exact match to the pinned Hyperliquid mainnet or testnet origin.
@@ -120,11 +122,22 @@ func NewClient(network string) (*Client, error) {
 	}, nil
 }
 
-// CloseIdleConnections releases idle HTTP connections held by the Hyperliquid client.
+// CloseIdleConnections releases idle HTTP and persistent WS post connections.
 func (c *Client) CloseIdleConnections() {
-	if c != nil && c.http != nil {
+	if c == nil {
+		return
+	}
+	if c.wsPost != nil {
+		c.wsPost.Close()
+	}
+	if c.http != nil {
 		c.http.CloseIdleConnections()
 	}
+}
+
+// Close tears down any active WS post transport and idle HTTP connections cleanly.
+func (c *Client) Close() {
+	c.CloseIdleConnections()
 }
 
 // NewTestnetExecutionClient constructs an opt-in owner-authorized Hyperliquid
@@ -137,6 +150,7 @@ func NewTestnetExecutionClient() (*Client, error) {
 	}
 	c.controlled = true
 	c.testnetOnly = true
+	c.wsPost = newWSPostTransport("testnet")
 	return c, nil
 }
 
@@ -149,6 +163,7 @@ func NewMainnetCappedExecutionClient() (*Client, error) {
 	}
 	c.controlled = true
 	c.mainnetCapped = true
+	c.wsPost = newWSPostTransport("mainnet")
 	return c, nil
 }
 
@@ -190,6 +205,21 @@ func (c *Client) Controlled() bool {
 }
 func (c *Client) MainnetCapped() bool {
 	return c != nil && c.mainnetCapped
+}
+
+// postExchange sends a signed /exchange action via persistent WebSocket post when available,
+// falling back transparently to REST POST /exchange on transport or dial failure.
+func (c *Client) postExchange(ctx context.Context, reqBody any) ([]byte, error) {
+	if c != nil && c.wsPost != nil {
+		raw, responded, err := c.wsPost.PostAction(ctx, reqBody)
+		if err == nil {
+			return raw, nil
+		}
+		if responded || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return c.postJSON(ctx, "/exchange", reqBody)
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, reqBody any) ([]byte, error) {
@@ -1522,7 +1552,7 @@ func (c *Client) SubmitSignedOrder(ctx context.Context, intent venuecrypto.Hyper
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -1558,7 +1588,7 @@ func (c *Client) SubmitSignedModify(ctx context.Context, intent venuecrypto.Hype
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", OrderID: intent.OrderID, Message: err.Error()}, err
 	}
@@ -1574,7 +1604,7 @@ func (c *Client) SubmitSignedCancel(ctx context.Context, intent venuecrypto.Hype
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -1627,7 +1657,7 @@ func (c *Client) SubmitSignedUpdateLeverage(ctx context.Context, intent venuecry
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -2007,7 +2037,7 @@ func (c *Client) SubmitSignedBatchOrder(ctx context.Context, intent venuecrypto.
 	if err != nil {
 		return BatchOrderSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return BatchOrderSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -2023,7 +2053,7 @@ func (c *Client) SubmitSignedBatchModify(ctx context.Context, intent venuecrypto
 	if err != nil {
 		return BatchOrderSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return BatchOrderSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -2039,7 +2069,7 @@ func (c *Client) SubmitSignedBatchCancel(ctx context.Context, intent venuecrypto
 	if err != nil {
 		return BatchOrderSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return BatchOrderSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -2055,7 +2085,7 @@ func (c *Client) SubmitSignedUpdateIsolatedMargin(ctx context.Context, intent ve
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -2071,7 +2101,7 @@ func (c *Client) SubmitSignedTwapOrder(ctx context.Context, intent venuecrypto.H
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -2120,7 +2150,7 @@ func (c *Client) SubmitSignedTwapCancel(ctx context.Context, intent venuecrypto.
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}
@@ -2141,7 +2171,7 @@ func (c *Client) SubmitSignedScheduleCancel(ctx context.Context, intent venuecry
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
-	raw, err := c.postJSON(ctx, "/exchange", body)
+	raw, err := c.postExchange(ctx, body)
 	if err != nil {
 		return ExchangeSubmissionResult{State: "unknown", Message: err.Error()}, err
 	}

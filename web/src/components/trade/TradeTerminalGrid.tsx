@@ -30,6 +30,7 @@ import type { UniversalTask } from "../../tasks";
 import type { TradeWorkspaceStore } from "../../trade-workspaces";
 import type {
   CreateSolanaTriggerRequest,
+  OptimisticTradeOrder,
   SolanaTrigger,
   TradeAccountOption,
   TradeOrderRequest,
@@ -54,7 +55,6 @@ import type {
   WalletPublic,
   WalletSolanaPnLResponse,
 } from "../../wallets";
-import { ChartCopilotPanel } from "./ChartCopilotPanel";
 import { ChartTile } from "./ChartTile";
 import type {
   ChartLineModifyRequest,
@@ -75,6 +75,9 @@ import {
 import { WatchlistPanel } from "./WatchlistPanel";
 
 const TradeFreeformDock = lazy(() => import("./TradeFreeformDock"));
+const ChartCopilotPanel = lazy(() =>
+  import("./ChartCopilotPanel").then((m) => ({ default: m.ChartCopilotPanel })),
+);
 
 export function TradeTerminalGrid({
   t,
@@ -142,6 +145,9 @@ export function TradeTerminalGrid({
   rightDockOpen,
   wsStore,
   tradeBusy,
+  submittingOrder = false,
+  optimisticOrders = [],
+  pendingCancelIds,
   tradeError,
   tradeNotice,
   onSelectActiveTile,
@@ -301,6 +307,9 @@ export function TradeTerminalGrid({
   rightDockOpen: boolean;
   wsStore: TradeWorkspaceStore;
   tradeBusy: boolean;
+  submittingOrder?: boolean;
+  optimisticOrders?: OptimisticTradeOrder[];
+  pendingCancelIds?: ReadonlySet<string>;
   tradeError: string;
   tradeNotice: string;
   onSelectActiveTile: (tileId: string) => void;
@@ -723,6 +732,9 @@ export function TradeTerminalGrid({
         solanaBalance={solanaBalance}
         solanaPnL={solanaPnL}
         selectedVenueAccount={selectedVenueAccount ?? undefined}
+        hlNetwork={hlNetwork}
+        optimisticOrders={optimisticOrders}
+        pendingCancelIds={pendingCancelIds}
         venuePositions={venuePositions}
         venueOrders={venueOrders}
         spotBalances={spotBalances}
@@ -763,6 +775,7 @@ export function TradeTerminalGrid({
         interval={activeTile.interval}
         activeInstrument={activeInstrument}
         activeSolanaMeta={activeSolanaMeta}
+        hlNetwork={hlNetwork}
         hlInstruments={hlInstruments}
         trade={trade}
         paperAccount={paperAccount}
@@ -787,6 +800,7 @@ export function TradeTerminalGrid({
         onOpenTasks={onOpenTasksWorkspace}
         onSelectSolanaChartToken={onSelectSolanaChartToken}
         busy={tradeBusy}
+        submittingOrder={submittingOrder}
         error={tradeError}
         notice={tradeNotice}
         onClearJupiterQuote={onClearJupiterQuote}
@@ -818,6 +832,7 @@ export function TradeTerminalGrid({
       venuePositions={venuePositions}
       venueOrders={venueOrders}
       tradePlans={trade?.plans ?? []}
+      pendingCancelIds={pendingCancelIds}
       onChangeTab={onChangeOrderflowTab}
       onPickPrice={onPickPrice}
       onSelectSymbol={(v, sym) =>
@@ -831,6 +846,7 @@ export function TradeTerminalGrid({
       activeVenue={activeTile.venue}
       activeSymbol={activeTile.symbol}
       enabledVenues={enabledExchanges ?? undefined}
+      hlNetwork={hlNetwork}
       hlInstruments={hlInstruments}
       onSelectItem={onLoadWatchlistItem}
     />
@@ -868,41 +884,49 @@ export function TradeTerminalGrid({
   );
 
   const copilotNode = activeTile ? (
-    <ChartCopilotPanel
-      tileId={activeTile.id}
-      venue={activeTile.venue}
-      symbol={activeTile.symbol}
-      interval={activeTile.interval}
-      candles={
-        activeChartData?.tileId === activeTile.id ? activeChartData.candles : []
-      }
-      drawings={activeDrawings}
-      scriptName={activeScriptMeta?.name}
-      scriptSignals={
-        activeChartData?.tileId === activeTile.id ? activeChartData.signals : []
-      }
-      replayActive={
-        activeChartData?.tileId === activeTile.id
-          ? activeChartData.replayActive
-          : false
-      }
-      accountEquityUsd={accountEquityUsd}
-      livePositionSummary={
-        activeChartData?.tileId === activeTile.id
-          ? activeChartData.livePositionSummary
-          : undefined
-      }
-      onClose={onToggleRightDockOpen}
-      onPickPrice={onPickPrice}
-      onPrefillBracketOrder={onPrefillBracketOrder}
-      onOpenInChat={onOpenCopilotChat}
-      onOpenWorkflowGrid={onOpenWorkflowGrid}
-      onCaptureChartImage={
-        activeChartData?.tileId === activeTile.id
-          ? activeChartData.captureChartImage
-          : undefined
-      }
-    />
+    <Suspense
+      fallback={<div className="subtle trd-rpanel-msg">{t("Loading…")}</div>}
+    >
+      <ChartCopilotPanel
+        tileId={activeTile.id}
+        venue={activeTile.venue}
+        symbol={activeTile.symbol}
+        interval={activeTile.interval}
+        candles={
+          activeChartData?.tileId === activeTile.id
+            ? activeChartData.candles
+            : []
+        }
+        drawings={activeDrawings}
+        scriptName={activeScriptMeta?.name}
+        scriptSignals={
+          activeChartData?.tileId === activeTile.id
+            ? activeChartData.signals
+            : []
+        }
+        replayActive={
+          activeChartData?.tileId === activeTile.id
+            ? activeChartData.replayActive
+            : false
+        }
+        accountEquityUsd={accountEquityUsd}
+        livePositionSummary={
+          activeChartData?.tileId === activeTile.id
+            ? activeChartData.livePositionSummary
+            : undefined
+        }
+        onClose={onToggleRightDockOpen}
+        onPickPrice={onPickPrice}
+        onPrefillBracketOrder={onPrefillBracketOrder}
+        onOpenInChat={onOpenCopilotChat}
+        onOpenWorkflowGrid={onOpenWorkflowGrid}
+        onCaptureChartImage={
+          activeChartData?.tileId === activeTile.id
+            ? activeChartData.captureChartImage
+            : undefined
+        }
+      />
+    </Suspense>
   ) : null;
 
   const alertsNode = (
@@ -1207,6 +1231,7 @@ export function TradeTerminalGrid({
           activeInstrument={activeInstrument}
           activeSolanaMeta={activeSolanaMeta}
           enabledExchanges={enabledExchanges ?? undefined}
+          hlNetwork={hlNetwork}
           hlInstruments={hlInstruments}
           labScripts={labScripts}
           activeIndicators={activeIndicators}

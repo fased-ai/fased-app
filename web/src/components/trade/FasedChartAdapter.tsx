@@ -70,9 +70,12 @@ import {
   computeAnchoredVWAP,
   computeChannelLines,
   computeMeasureDelta,
+  createAnchoredVWAPState,
   normalizeRiskRewardPoints,
   snapPriceToCandleOHLC,
+  stepAnchoredVWAP,
   updateDrawingPoint,
+  type AnchoredVWAPState,
   type DrawingTimePoint,
   type MeasureDelta,
 } from "./drawing-tools";
@@ -463,8 +466,14 @@ export function FasedChartAdapter({
   seriesStyleRef.current = seriesStyle;
   const mountedSeriesStyleRef = useRef<ChartSeriesStyle>(seriesStyle);
   const avwapSeriesRef = useRef<
-    { series: ISeriesApi<"Line">; anchorTime: number }[]
+    {
+      drawingId: string;
+      series: ISeriesApi<"Line">;
+      anchorTime: number;
+      state: AnchoredVWAPState;
+    }[]
   >([]);
+  const lastPriceFormatKeyRef = useRef<string>("");
   const volumeProfileModeRef = useRef<VolumeProfileMode>(volumeProfileMode);
   volumeProfileModeRef.current = volumeProfileMode;
   const lastVpUpdateAtRef = useRef(0);
@@ -500,6 +509,7 @@ export function FasedChartAdapter({
       quantity: number;
       entryPrice: number;
       prefix?: string;
+      lastTitle: string;
     }[]
   >([]);
   const planGridLaddersRef = useRef<PlanGridLadderOverlay[]>([]);
@@ -1162,7 +1172,12 @@ export function FasedChartAdapter({
           }
         }
         if (d.kind === "avwap") {
-          const pts = computeAnchoredVWAP(candlesRef.current, d.p1.time);
+          const cachedAv = avwapSeriesRef.current.find(
+            (av) => av.drawingId === d.id,
+          );
+          const pts = cachedAv
+            ? cachedAv.state.points
+            : computeAnchoredVWAP(candlesRef.current, d.p1.time);
           const hoverTime = resolveTimeAtX(x);
           if (pts.length > 0 && hoverTime >= d.p1.time) {
             let bestPt = pts[0];
@@ -1569,7 +1584,7 @@ export function FasedChartAdapter({
       }
       const dragTime = resolveTimeAtX(localX);
       const snapped = resolvePriceAtY(localY, dragTime);
-      if (snapped === null) return;
+      if (snapped === null || snapped === activeDrag.item.currentPrice) return;
       activeDrag.item.currentPrice = snapped;
       activeDrag.item.line.applyOptions({ price: snapped });
     };
@@ -2028,11 +2043,15 @@ export function FasedChartAdapter({
         }
         const last = list[list.length - 1];
         if (c.time < last.time) return;
+        let evictedTime = -1;
         if (c.time === last.time) {
           list[list.length - 1] = c;
         } else {
           list.push(c);
-          if (list.length > 2000) list.shift();
+          if (list.length > 2000) {
+            const shifted = list.shift();
+            if (shifted) evictedTime = shifted.time;
+          }
         }
         activeSeries.update(toMainSeriesPoint(c, curStyle));
         vSeries.update({
@@ -2046,9 +2065,11 @@ export function FasedChartAdapter({
               ? c.close - hl.entryPrice
               : hl.entryPrice - c.close) * hl.quantity;
           const sign = pnl >= 0 ? "+" : "-";
-          hl.line.applyOptions({
-            title: `${hl.prefix ?? ""}${hl.side.toUpperCase()} ${hl.quantity} · ${sign}$${Math.abs(pnl).toFixed(2)}`,
-          });
+          const nextTitle = `${hl.prefix ?? ""}${hl.side.toUpperCase()} ${hl.quantity} · ${sign}$${Math.abs(pnl).toFixed(2)}`;
+          if (nextTitle !== hl.lastTitle) {
+            hl.lastTitle = nextTitle;
+            hl.line.applyOptions({ title: nextTitle });
+          }
         }
         callbacksRef.current.onScaleLayoutChange?.();
         if (
@@ -2081,9 +2102,15 @@ export function FasedChartAdapter({
           }
         }
         for (const av of avwapSeriesRef.current) {
-          const pts = computeAnchoredVWAP(list, av.anchorTime);
-          if (pts.length > 0) {
-            const lastPt = pts[pts.length - 1];
+          let lastPt: { time: number; value: number } | null = null;
+          if (evictedTime >= av.anchorTime) {
+            av.state = createAnchoredVWAPState(list, av.anchorTime);
+            const pts = av.state.points;
+            lastPt = pts.length > 0 ? pts[pts.length - 1] : null;
+          } else {
+            lastPt = stepAnchoredVWAP(av.state, c);
+          }
+          if (lastPt) {
             try {
               av.series.update({
                 time: lastPt.time as UTCTimestamp,
@@ -2263,9 +2290,15 @@ export function FasedChartAdapter({
       }
     }
     const bars = candlesRef.current;
+    lastPriceFormatKeyRef.current = "";
     if (bars.length > 0) {
       const refPrice = bars[bars.length - 1].close;
       const fmt = pricePrecisionFor(refPrice);
+      const fmtKey =
+        priceModeRef.current === "mcap"
+          ? "mcap"
+          : `${fmt.precision}:${fmt.minMove}`;
+      lastPriceFormatKeyRef.current = fmtKey;
       nextSeries.applyOptions({
         priceFormat:
           priceModeRef.current === "mcap"
@@ -2357,16 +2390,21 @@ export function FasedChartAdapter({
 
     const refPrice = deduped[deduped.length - 1].close;
     const fmt = pricePrecisionFor(refPrice);
-    cSeries.applyOptions({
-      priceFormat:
-        priceMode === "mcap"
-          ? {
-              type: "custom",
-              formatter: formatCompactMarketCap,
-              minMove: 1,
-            }
-          : { type: "price", ...fmt },
-    });
+    const fmtKey =
+      priceMode === "mcap" ? "mcap" : `${fmt.precision}:${fmt.minMove}`;
+    if (fmtKey !== lastPriceFormatKeyRef.current) {
+      lastPriceFormatKeyRef.current = fmtKey;
+      cSeries.applyOptions({
+        priceFormat:
+          priceMode === "mcap"
+            ? {
+                type: "custom",
+                formatter: formatCompactMarketCap,
+                minMove: 1,
+              }
+            : { type: "price", ...fmt },
+      });
+    }
 
     suppressHistoryLoadRef.current = true;
     try {
@@ -2907,7 +2945,8 @@ export function FasedChartAdapter({
           trendSeriesRef.current.push(mainLine, parallelLine);
         }
       } else if (d.kind === "avwap") {
-        const pts = computeAnchoredVWAP(candlesRef.current, d.p1.time);
+        const avState = createAnchoredVWAPState(candlesRef.current, d.p1.time);
+        const pts = avState.points;
         if (pts.length > 0) {
           const line = chart.addSeries(LineSeries, {
             color: customCol ?? p.cyan,
@@ -2924,7 +2963,12 @@ export function FasedChartAdapter({
             })),
           );
           trendSeriesRef.current.push(line);
-          avwapSeriesRef.current.push({ series: line, anchorTime: d.p1.time });
+          avwapSeriesRef.current.push({
+            drawingId: d.id,
+            series: line,
+            anchorTime: d.p1.time,
+            state: avState,
+          });
         }
       } else if ((d.kind === "long_rr" || d.kind === "short_rr") && d.p2) {
         const rrPts = normalizeRiskRewardPoints(
@@ -2988,13 +3032,14 @@ export function FasedChartAdapter({
       const isBuy = pos.side === "buy";
       const paperPnl = pos.unrealizedPnlUsd ?? 0;
       const paperSign = paperPnl >= 0 ? "+" : "-";
+      const paperTitle = `PAPER ${isBuy ? "LONG" : "SHORT"} ${pos.quantity} · ${paperSign}$${Math.abs(paperPnl).toFixed(2)}`;
       const paperLine = cSeries.createPriceLine({
         price: pos.entryPrice,
         color: isBuy ? p.cyan : p.coral,
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
-        title: `PAPER ${isBuy ? "LONG" : "SHORT"} ${pos.quantity} · ${paperSign}$${Math.abs(paperPnl).toFixed(2)}`,
+        title: paperTitle,
       });
       priceLinesRef.current.push(paperLine);
       hlPosLineRefs.current.push({
@@ -3003,6 +3048,7 @@ export function FasedChartAdapter({
         quantity: pos.quantity,
         entryPrice: pos.entryPrice,
         prefix: "PAPER ",
+        lastTitle: paperTitle,
       });
       if (pos.liquidationPrice > 0) {
         priceLinesRef.current.push(
@@ -3047,13 +3093,14 @@ export function FasedChartAdapter({
       const isLong = vPos.side.toLowerCase() === "long";
       const upnl = vPos.unrealizedPnl ?? 0;
       const sign = upnl >= 0 ? "+" : "-";
+      const entryTitle = `${hlPrefix}${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`;
       const entryLine = cSeries.createPriceLine({
         price: vPos.entryPrice,
         color: isLong ? p.ok : p.danger,
         lineWidth: 2,
         lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
-        title: `${hlPrefix}${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`,
+        title: entryTitle,
       });
       priceLinesRef.current.push(entryLine);
       hlPosLineRefs.current.push({
@@ -3062,6 +3109,7 @@ export function FasedChartAdapter({
         quantity: vPos.quantity,
         entryPrice: vPos.entryPrice,
         prefix: hlPrefix,
+        lastTitle: entryTitle,
       });
       if ((vPos.liquidationPrice ?? 0) > 0) {
         priceLinesRef.current.push(

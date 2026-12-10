@@ -32,6 +32,7 @@ import {
 } from "../../wallets";
 import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
+import { useLivePrice } from "../../live-price-store";
 import { MarketPickerPopover } from "./MarketPickerPopover";
 
 export function TradeHeaderBar({
@@ -119,17 +120,28 @@ export function TradeHeaderBar({
   const normVenue = activeTile?.venue.trim().toLowerCase() || "";
   const isHl = normVenue === "hyperliquid";
   const isSol = normVenue === "solana";
-  const changePct = isSol
-    ? (activeSolanaMeta?.change24hPct ?? undefined)
-    : activeInstrument?.change24hPct;
-  const vol24h = activeInstrument?.volume24hUsd;
+  const liveQuote = useLivePrice(activeTile?.venue, activeTile?.symbol, {
+    coinId: activeInstrument?.coinId ?? activeTile?.coinId,
+    network: isHl ? hlNetwork : undefined,
+  });
+  const changePct =
+    typeof liveQuote?.change24hPct === "number" &&
+    Number.isFinite(liveQuote.change24hPct)
+      ? liveQuote.change24hPct
+      : isSol
+        ? (activeSolanaMeta?.change24hPct ?? undefined)
+        : activeInstrument?.change24hPct;
+  const vol24h = liveQuote?.volume24hUsd ?? activeInstrument?.volume24hUsd;
   const funding8hText = isHl
     ? formatHyperliquidFunding8h(activeInstrument)
     : "—";
-  const oiUsd = activeInstrument?.openInterestUsd;
-  const displayPrice = isSol
-    ? activeSolanaMeta?.priceUsd
-    : activeInstrument?.markPrice;
+  const oiUsd = liveQuote?.openInterestUsd ?? activeInstrument?.openInterestUsd;
+  const displayPrice =
+    liveQuote && liveQuote.price > 0
+      ? liveQuote.price
+      : isSol
+        ? activeSolanaMeta?.priceUsd
+        : activeInstrument?.markPrice;
 
   return (
     <header className="wt-subbar trd-subbar trd-unified-bar">
@@ -202,6 +214,7 @@ export function TradeHeaderBar({
                   venues={enabledExchanges}
                   activeVenue={activeTile.venue}
                   activeSymbol={activeTile.symbol}
+                  hlNetwork={hlNetwork}
                   hlInstruments={hlInstruments}
                   solanaBalance={solanaBalance}
                   customFeeds={customFeeds}

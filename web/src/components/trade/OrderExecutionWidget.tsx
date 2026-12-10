@@ -46,6 +46,7 @@ import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
 import { TokenAvatar } from "../wallets/TokenAvatar";
 import { shortAddress } from "../wallets/wallet-helpers";
 import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
+import { useLivePrice } from "../../live-price-store";
 
 const PRIMARY_STRATEGIES: readonly {
   id: TradeStrategy;
@@ -87,11 +88,13 @@ export function OrderExecutionWidget({
   interval,
   activeInstrument = null,
   activeSolanaMeta = null,
+  hlNetwork = "mainnet",
   hlInstruments = [],
   trade,
   paperAccount = null,
   accounts = [],
   busy = false,
+  submittingOrder = false,
   error = "",
   notice = "",
   selectedAccountId,
@@ -130,11 +133,13 @@ export function OrderExecutionWidget({
   interval: Interval;
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   trade: TradeSnapshot | null;
   paperAccount?: TradePaperAccount | null;
   accounts?: TradeAccountOption[];
   busy?: boolean;
+  submittingOrder?: boolean;
   error?: string;
   notice?: string;
   selectedAccountId?: string;
@@ -463,10 +468,19 @@ export function OrderExecutionWidget({
     return raw.replace(/-USDC$/i, "").replace(/-PERP$/i, "") || raw;
   }, [effectiveInstrument?.base, effectiveSymbol]);
 
+  const liveQuote = useLivePrice(effectiveVenue, effectiveSymbol, {
+    coinId: effectiveInstrument?.coinId,
+    network: isHlVenue ? hlNetwork : undefined,
+  });
+  const liveMarkPrice =
+    liveQuote?.price ??
+    effectiveInstrument?.markPrice ??
+    (isSolanaWallet ? (activeSolanaMeta?.priceUsd ?? 0) : 0);
+
   const refMarkPrice = (() => {
     const ep = Number(entryPrice);
     if (strategy !== "market" && Number.isFinite(ep) && ep > 0) return ep;
-    return effectiveInstrument?.markPrice ?? 0;
+    return liveMarkPrice;
   })();
   const clampedLev = Math.min(
     Math.max(1, Number.parseInt(leverage, 10) || 1),
@@ -1035,9 +1049,12 @@ export function OrderExecutionWidget({
                   )}
                 </div>
                 <div className="trd-sol-meta-nums mono">
-                  {(activeSolanaMeta.priceUsd ?? 0) > 0 && (
+                  {(liveQuote?.price ?? activeSolanaMeta.priceUsd ?? 0) > 0 && (
                     <span>
-                      ${formatMarketPrice(activeSolanaMeta.priceUsd!)}
+                      $
+                      {formatMarketPrice(
+                        liveQuote?.price ?? activeSolanaMeta.priceUsd!,
+                      )}
                     </span>
                   )}
                   {(activeSolanaMeta.marketCapUsd ?? 0) > 0 && (
@@ -1527,52 +1544,49 @@ export function OrderExecutionWidget({
                     <label>
                       <span className="wt-amount-top">
                         <span>{t("Entry price")}</span>
-                        {effectiveInstrument?.markPrice &&
-                          effectiveInstrument.markPrice > 0 && (
-                            <span className="wt-chip-group">
-                              <button
-                                type="button"
-                                className="trade-mini-btn"
-                                data-testid="trade-bbo-btn"
-                                onClick={() => {
-                                  const px = effectiveInstrument.markPrice!;
-                                  const step =
-                                    effectiveInstrument.tickSize &&
-                                    effectiveInstrument.tickSize > 0
-                                      ? effectiveInstrument.tickSize
-                                      : px * 0.0001;
-                                  const bboPx =
-                                    side === "buy"
-                                      ? Math.max(step, px - step)
-                                      : px + step;
-                                  setEntryPrice(
-                                    Number(bboPx.toPrecision(5)).toString(),
-                                  );
-                                  if (strategy === "limit") {
-                                    setTimeInForce("Alo");
-                                  }
-                                }}
-                              >
-                                BBO
-                              </button>
-                              <button
-                                type="button"
-                                className="trade-mini-btn"
-                                data-testid="trade-mid-btn"
-                                onClick={() =>
-                                  setEntryPrice(
-                                    Number(
-                                      effectiveInstrument.markPrice!.toPrecision(
-                                        5,
-                                      ),
-                                    ).toString(),
-                                  )
+                        {liveMarkPrice > 0 && (
+                          <span className="wt-chip-group">
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              data-testid="trade-bbo-btn"
+                              onClick={() => {
+                                const px = liveMarkPrice;
+                                const step =
+                                  effectiveInstrument?.tickSize &&
+                                  effectiveInstrument.tickSize > 0
+                                    ? effectiveInstrument.tickSize
+                                    : px * 0.0001;
+                                const bboPx =
+                                  side === "buy"
+                                    ? Math.max(step, px - step)
+                                    : px + step;
+                                setEntryPrice(
+                                  Number(bboPx.toPrecision(5)).toString(),
+                                );
+                                if (strategy === "limit") {
+                                  setTimeInForce("Alo");
                                 }
-                              >
-                                Mid
-                              </button>
-                            </span>
-                          )}
+                              }}
+                            >
+                              BBO
+                            </button>
+                            <button
+                              type="button"
+                              className="trade-mini-btn"
+                              data-testid="trade-mid-btn"
+                              onClick={() =>
+                                setEntryPrice(
+                                  Number(
+                                    liveMarkPrice.toPrecision(5),
+                                  ).toString(),
+                                )
+                              }
+                            >
+                              Mid
+                            </button>
+                          </span>
+                        )}
                       </span>
                       <input
                         aria-label={t("Entry price")}
@@ -2050,6 +2064,7 @@ export function OrderExecutionWidget({
             className={`trd-submit-btn ${side === "buy" ? "is-buy" : "is-sell"}`}
             disabled={
               busy ||
+              submittingOrder ||
               Boolean(trade?.killSwitchActive) ||
               Boolean(selectedVenueAccount?.policy.frozen)
             }
@@ -2059,6 +2074,8 @@ export function OrderExecutionWidget({
                 <Shield size={15} aria-hidden="true" />
                 <span>{t("Emergency stop")}</span>
               </>
+            ) : submittingOrder ? (
+              <span>{t("Submitting…")}</span>
             ) : (
               <span>{`${side === "buy" ? buyLabel : sellLabel} ${submitTargetLabel}`}</span>
             )}

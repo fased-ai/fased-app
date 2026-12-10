@@ -118,6 +118,7 @@ type OrderRequest struct {
 	Grouping        string  `json:"grouping,omitempty"`
 	VaultAddress    string  `json:"vaultAddress,omitempty"`
 	PrepareID       string  `json:"prepareId,omitempty"`
+	FastSwap        bool    `json:"fastSwap,omitempty"`
 	AgentNote       string  `json:"agentNote,omitempty"`
 }
 

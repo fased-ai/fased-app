@@ -66,6 +66,7 @@ type HTTPHandler struct {
 	streamRegMu          sync.Mutex
 	streamRegNext        uint64
 	activeStreams        map[uint64]activeStreamEntry
+	streamFanout         *streamFanoutBroker
 	stepUpMu             sync.Mutex
 	stepUpTokens         map[string]stepUpEntry
 	passkeyRegMu         sync.Mutex
@@ -85,6 +86,7 @@ func NewHTTPHandler(store *Store, baseURL, publicOrigin string, assets fs.FS) (*
 		aiSlots:          make(chan struct{}, 2),
 		instanceLocation: "local",
 		startedAt:        time.Now().UTC(),
+		streamFanout:     newStreamFanoutBroker(),
 	}
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Scheme != "http" || !isLoopbackHost(base.Hostname()) {

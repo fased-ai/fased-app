@@ -60,6 +60,7 @@ export function TradeRightDock({
   activeInstrument,
   activeSolanaMeta,
   enabledExchanges,
+  hlNetwork = "mainnet",
   hlInstruments,
   labScripts,
   activeIndicators,
@@ -113,6 +114,7 @@ export function TradeRightDock({
   activeInstrument?: Instrument | null;
   activeSolanaMeta?: SolanaTokenMeta | null;
   enabledExchanges?: string[];
+  hlNetwork?: "mainnet" | "testnet";
   hlInstruments?: Instrument[];
   labScripts: readonly LabScript[];
   activeIndicators: readonly ChartIndicatorEntry[];
@@ -206,6 +208,7 @@ export function TradeRightDock({
                 activeInstrument={activeInstrument}
                 activeSolanaMeta={activeSolanaMeta}
                 enabledExchanges={enabledExchanges}
+                hlNetwork={hlNetwork}
                 hlInstruments={hlInstruments}
                 onSelectItem={onSelectWatchlistItem}
                 onSwitchToTrade={() => onSelectTab("trade")}

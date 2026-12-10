@@ -309,6 +309,10 @@ type WalletReview struct {
 	UnsignedMsgBase64    string      `json:"unsignedMsgBase64"`
 	SimulationOK         bool        `json:"simulationOk"`
 	SimulationError      string      `json:"simulationError,omitempty"`
+	SimulationSkipped    bool        `json:"simulationSkipped,omitempty"`
+	FastSwap             bool        `json:"fastSwap,omitempty"`
+	QuoteFetchedAtMs     int64       `json:"quoteFetchedAtMs,omitempty"`
+	CreatedAtMs          int64       `json:"createdAtMs,omitempty"`
 	SimPreview           *SimPreview `json:"simPreview,omitempty"`
 	IsBotOrAuto          bool        `json:"isBotOrAuto,omitempty"`
 	PanicEvacuate        bool        `json:"panicEvacuate,omitempty"`
@@ -473,6 +477,8 @@ type PrepareReviewRequest struct {
 	PanicEvacuate          bool                  `json:"panicEvacuate,omitempty"`
 	AllowBridgeDeposit     bool                  `json:"allowBridgeDeposit,omitempty"`
 	MevProtectMode         string                `json:"mevProtectMode,omitempty"` // standard | jito_turbo | helius_sender
+	FastSwap               bool                  `json:"fastSwap,omitempty"`
+	QuoteFetchedAtMs       int64                 `json:"quoteFetchedAtMs,omitempty"`
 	RawUnsignedTxBase64    string                `json:"rawUnsignedTxBase64,omitempty"`
 	AgentID                string                `json:"agentId,omitempty"`
 	SkillGrantID           string                `json:"skillGrantId,omitempty"`

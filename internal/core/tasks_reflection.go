@@ -1009,7 +1009,7 @@ func (s *Store) evalWorkflowFasedScriptCondition(ctx context.Context, task tasks
 	if !found {
 		return "", false, "", fmt.Errorf("fasedscript %q not found", scriptID)
 	}
-	prog, err := fasedscript.Compile(rec.Source)
+	prog, err := fasedscript.CompileCached(rec.ID, rec.Source)
 	if err != nil {
 		return "", false, "", err
 	}

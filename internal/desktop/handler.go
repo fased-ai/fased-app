@@ -1033,7 +1033,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/llms.txt":
 		return method == http.MethodGet || method == http.MethodHead
-	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/stream",
+	case "/api/v1/market/instruments", "/api/v1/market/mids", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/stream",
 		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/options/gex", "/api/v1/market/recorder/status",
 		"/api/v1/market/solana/pools", "/api/v1/market/solana/markers",
 		"/api/v1/market/intel/hyperliquid", "/api/v1/market/intel/defillama", "/api/v1/market/intel/calendar",
@@ -1290,7 +1290,7 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/instruments":
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/market/instruments" || r.URL.Path == "/api/v1/market/mids"):
 		for key := range q {
 			if key != "venue" && key != "network" {
 				return false
