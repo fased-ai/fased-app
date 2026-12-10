@@ -242,7 +242,16 @@ func (h *FeedHub) newSessionAdapter(
 ) wsVenueAdapter {
 	switch venue {
 	case VenueHyperliquid, VenueHyperliquidTestnet:
-		return &hyperliquidWSAdapter{venue: venue, now: h.now}
+		return &hyperliquidWSAdapter{
+			venue: venue,
+			now:   h.now,
+			dexNamesFn: func() []string {
+				if h.hlDexNamesFn == nil {
+					return nil
+				}
+				return h.hlDexNamesFn(sessCtx, venue)
+			},
+		}
 	case VenueBinance:
 		return &binanceWSAdapter{
 			now:        h.now,
@@ -484,9 +493,10 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 // --- Hyperliquid adapter ---
 
 type hyperliquidWSAdapter struct {
-	venue     string
-	now       func() time.Time
-	onAllMids func(map[string]float64)
+	venue      string
+	now        func() time.Time
+	onAllMids  func(map[string]float64)
+	dexNamesFn func() []string
 }
 
 func (a *hyperliquidWSAdapter) allMidsPayloads(method string) [][]byte {
@@ -497,15 +507,32 @@ func (a *hyperliquidWSAdapter) allMidsPayloads(method string) [][]byte {
 		},
 	})
 	out := [][]byte{mainRaw}
-	if a.effectiveVenue() == VenueHyperliquid {
-		xyzRaw, _ := json.Marshal(map[string]any{
+	var dexes []string
+	if a.dexNamesFn != nil {
+		dexes = a.dexNamesFn()
+	}
+	if len(dexes) == 0 && a.effectiveVenue() == VenueHyperliquid {
+		dexes = []string{"xyz"}
+	}
+	seen := make(map[string]struct{}, len(dexes))
+	for _, rawDex := range dexes {
+		d := strings.TrimSpace(rawDex)
+		if d == "" {
+			continue
+		}
+		low := strings.ToLower(d)
+		if _, dup := seen[low]; dup {
+			continue
+		}
+		seen[low] = struct{}{}
+		dexRaw, _ := json.Marshal(map[string]any{
 			"method": method,
 			"subscription": map[string]string{
 				"type": "allMids",
-				"dex":  "xyz",
+				"dex":  d,
 			},
 		})
-		out = append(out, xyzRaw)
+		out = append(out, dexRaw)
 	}
 	return out
 }

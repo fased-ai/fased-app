@@ -1089,6 +1089,10 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await expect(connectDlg).toBeVisible();
   await connectDlg.getByLabel("Account name").fill("HL Testnet E2E");
   await connectDlg.getByTestId("hl-network-testnet").click();
+  await expect(
+    connectDlg.getByTestId("hl-agent-mode-generate"),
+  ).toHaveAttribute("aria-pressed", "true");
+  await connectDlg.getByTestId("hl-agent-mode-import").click();
   await connectDlg
     .getByLabel("Main 0x address")
     .fill("0x1111111111111111111111111111111111111111");
@@ -1099,8 +1103,24 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
   await expect(connectDlg).toBeHidden();
 
   await expect(page.getByTestId("hl-perp-spot-btn")).toBeVisible();
+  await expect(page.getByTestId("hl-arb-deposit-withdraw-btn")).toBeVisible();
+  await expect(page.getByTestId("hl-generate-agent-btn")).toBeVisible();
   await expect(page.getByTestId("hl-approve-agent-btn")).toBeVisible();
   await expect(page.getByTestId("hl-subaccounts-btn")).toBeVisible();
+
+  // Verify shared Hyperliquid Funding Modal (Perp<->Spot, Arbitrum Deposit >= 5 USDC, L1 Withdraw locked to Main 0x).
+  await page.getByTestId("hl-arb-deposit-withdraw-btn").click();
+  await expect(page.getByTestId("hl-funding-form")).toBeVisible();
+  await page.getByTestId("hl-fund-tab-withdraw").click();
+  const withdrawDest = page.getByTestId("hl-withdraw-dest-input");
+  await expect(withdrawDest).toHaveAttribute("readonly", "");
+  await expect(withdrawDest).toHaveValue(
+    "0x1111111111111111111111111111111111111111",
+  );
+  await page.getByTestId("hl-withdraw-custom-dest-toggle").check();
+  await expect(withdrawDest).not.toHaveAttribute("readonly", "");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByTestId("hl-funding-form")).toBeHidden();
 
   // Switch to #trade and select the Testnet account.
   await page.goto(`${url}/#trade`);
@@ -1135,12 +1155,14 @@ test("Hyperliquid Testnet, Subaccount/Spot & L1 Controls parity (PR 5B.2)", asyn
     .click();
   await expect(page.getByTestId("trade-hl-twap-minutes")).toBeVisible();
 
-  // Verify Spot balances render cleanly in the Balances dock tab.
+  // Verify Perp + Spot balances & funding shortcuts render cleanly in the Balances dock tab.
   if (isMobile) {
     await page.getByTestId("trade-mobile-tab-positions").click();
   }
   await page.getByTestId("dock-tab-balances").click();
+  await expect(page.getByTestId("hl-perp-usdc-balance")).toBeVisible();
   await expect(page.getByTestId("hl-spot-balance-USDC")).toBeVisible();
+  await expect(page.getByTestId("dock-hl-transfer-btn")).toBeVisible();
 
   expect(errors).toEqual([]);
 });

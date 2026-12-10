@@ -732,25 +732,60 @@ func (c *Client) LookupMarket(ctx context.Context, symbol string) (MarketMeta, M
 	return MarketMeta{}, snap, false, nil
 }
 
+func addDecimalStrings(a, b string) string {
+	af, errA := strconv.ParseFloat(strings.TrimSpace(a), 64)
+	bf, errB := strconv.ParseFloat(strings.TrimSpace(b), 64)
+	if errA != nil {
+		af = 0
+	}
+	if errB != nil {
+		bf = 0
+	}
+	if af == 0 && bf == 0 {
+		if strings.TrimSpace(a) != "" {
+			return a
+		}
+		return b
+	}
+	return strconv.FormatFloat(af+bf, 'f', 6, 64)
+}
+
 func parseAccountStateWire(canon string, rawState []byte, rawOrders []byte, dexName string) (AccountState, error) {
 	var stateWire struct {
 		MarginSummary struct {
 			AccountValue    string `json:"accountValue"`
 			TotalMarginUsed string `json:"totalMarginUsed"`
+			TotalNtlPos     string `json:"totalNtlPos"`
+			TotalRawUsd     string `json:"totalRawUsd"`
 		} `json:"marginSummary"`
-		Withdrawable   string `json:"withdrawable"`
-		AssetPositions []struct {
+		CrossMarginSummary struct {
+			AccountValue    string `json:"accountValue"`
+			TotalMarginUsed string `json:"totalMarginUsed"`
+			TotalNtlPos     string `json:"totalNtlPos"`
+			TotalRawUsd     string `json:"totalRawUsd"`
+		} `json:"crossMarginSummary"`
+		CrossMaintenanceMarginUsed string `json:"crossMaintenanceMarginUsed"`
+		Withdrawable               string `json:"withdrawable"`
+		AssetPositions             []struct {
 			Position struct {
-				Coin          string `json:"coin"`
-				Szi           string `json:"szi"`
-				EntryPx       string `json:"entryPx"`
-				PositionValue string `json:"positionValue"`
-				UnrealizedPnl string `json:"unrealizedPnl"`
-				LiquidationPx string `json:"liquidationPx"`
-				Leverage      struct {
+				Coin           string `json:"coin"`
+				Szi            string `json:"szi"`
+				EntryPx        string `json:"entryPx"`
+				PositionValue  string `json:"positionValue"`
+				UnrealizedPnl  string `json:"unrealizedPnl"`
+				ReturnOnEquity string `json:"returnOnEquity"`
+				LiquidationPx  string `json:"liquidationPx"`
+				MarginUsed     string `json:"marginUsed"`
+				MaxLeverage    uint32 `json:"maxLeverage"`
+				Leverage       struct {
 					Type  string `json:"type"`
 					Value uint32 `json:"value"`
 				} `json:"leverage"`
+				CumFunding struct {
+					AllTime     string `json:"allTime"`
+					SinceOpen   string `json:"sinceOpen"`
+					SinceChange string `json:"sinceChange"`
+				} `json:"cumFunding"`
 			} `json:"position"`
 		} `json:"assetPositions"`
 	}
@@ -793,14 +828,20 @@ func parseAccountStateWire(canon string, rawState []byte, rawOrders []byte, dexN
 			continue
 		}
 		positions = append(positions, Position{
-			Symbol:           qualifyCoin(p.Coin),
-			Size:             p.Szi,
-			EntryPrice:       p.EntryPx,
-			PositionValue:    p.PositionValue,
-			UnrealizedPnL:    p.UnrealizedPnl,
-			LiquidationPrice: p.LiquidationPx,
-			Leverage:         p.Leverage.Value,
-			MarginMode:       p.Leverage.Type,
+			Symbol:                qualifyCoin(p.Coin),
+			Size:                  p.Szi,
+			EntryPrice:            p.EntryPx,
+			PositionValue:         p.PositionValue,
+			UnrealizedPnL:         p.UnrealizedPnl,
+			LiquidationPrice:      p.LiquidationPx,
+			Leverage:              p.Leverage.Value,
+			MaxLeverage:           p.MaxLeverage,
+			MarginMode:            p.Leverage.Type,
+			MarginUsed:            p.MarginUsed,
+			ReturnOnEquity:        p.ReturnOnEquity,
+			CumFundingAllTime:     p.CumFunding.AllTime,
+			CumFundingSinceOpen:   p.CumFunding.SinceOpen,
+			CumFundingSinceChange: p.CumFunding.SinceChange,
 		})
 	}
 	openOrders := make([]OpenOrder, 0, len(ordersWire))
@@ -825,13 +866,85 @@ func parseAccountStateWire(canon string, rawState []byte, rawOrders []byte, dexN
 		})
 	}
 	return AccountState{
-		Address:      canon,
-		AccountValue: stateWire.MarginSummary.AccountValue,
-		TotalMargin:  stateWire.MarginSummary.TotalMarginUsed,
-		Withdrawable: stateWire.Withdrawable,
-		Positions:    positions,
-		OpenOrders:   openOrders,
+		Address:                    canon,
+		AccountValue:               stateWire.MarginSummary.AccountValue,
+		TotalMargin:                stateWire.MarginSummary.TotalMarginUsed,
+		Withdrawable:               stateWire.Withdrawable,
+		TotalNtlPos:                stateWire.MarginSummary.TotalNtlPos,
+		TotalRawUsd:                stateWire.MarginSummary.TotalRawUsd,
+		CrossMaintenanceMarginUsed: stateWire.CrossMaintenanceMarginUsed,
+		CrossAccountValue:          stateWire.CrossMarginSummary.AccountValue,
+		CrossTotalMarginUsed:       stateWire.CrossMarginSummary.TotalMarginUsed,
+		CrossTotalNtlPos:           stateWire.CrossMarginSummary.TotalNtlPos,
+		CrossTotalRawUsd:           stateWire.CrossMarginSummary.TotalRawUsd,
+		Positions:                  positions,
+		OpenOrders:                 openOrders,
 	}, nil
+}
+
+// ParseTwapStates decodes Hyperliquid twapStates arrays (`[[twapId, {...}]]`) from either
+// the twapStates WS frame (`{"user":"...","states":[...]}`) or webData2 (`twapStates`).
+func ParseTwapStates(raw json.RawMessage) []TwapState {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil
+	}
+	var pairs [][]json.RawMessage
+	if trimmed[0] == '{' {
+		var wrapper struct {
+			States [][]json.RawMessage `json:"states"`
+		}
+		if json.Unmarshal(trimmed, &wrapper) != nil {
+			return nil
+		}
+		pairs = wrapper.States
+	} else {
+		if json.Unmarshal(trimmed, &pairs) != nil {
+			return nil
+		}
+	}
+	if len(pairs) == 0 {
+		return nil
+	}
+	out := make([]TwapState, 0, len(pairs))
+	for _, pair := range pairs {
+		if len(pair) < 2 {
+			continue
+		}
+		var twapID uint64
+		if json.Unmarshal(pair[0], &twapID) != nil || twapID == 0 {
+			continue
+		}
+		var item struct {
+			Coin        string `json:"coin"`
+			User        string `json:"user"`
+			Side        string `json:"side"`
+			Sz          string `json:"sz"`
+			ExecutedSz  string `json:"executedSz"`
+			ExecutedNtl string `json:"executedNtl"`
+			Minutes     int    `json:"minutes"`
+			ReduceOnly  bool   `json:"reduceOnly"`
+			Randomize   bool   `json:"randomize"`
+			Timestamp   int64  `json:"timestamp"`
+		}
+		if json.Unmarshal(pair[1], &item) != nil || strings.TrimSpace(item.Coin) == "" {
+			continue
+		}
+		out = append(out, TwapState{
+			TwapID:       twapID,
+			Coin:         strings.TrimSpace(item.Coin),
+			User:         strings.TrimSpace(item.User),
+			Side:         strings.TrimSpace(item.Side),
+			Size:         strings.TrimSpace(item.Sz),
+			ExecutedSize: strings.TrimSpace(item.ExecutedSz),
+			ExecutedNtl:  strings.TrimSpace(item.ExecutedNtl),
+			Minutes:      item.Minutes,
+			ReduceOnly:   item.ReduceOnly,
+			Randomize:    item.Randomize,
+			Timestamp:    item.Timestamp,
+		})
+	}
+	return out
 }
 
 func (c *Client) fetchOrdersForDex(ctx context.Context, canon, dex string) ([]byte, error) {
@@ -875,34 +988,93 @@ func (c *Client) FetchAccountStateForDex(ctx context.Context, address, dex strin
 }
 
 // FetchAccountState retrieves clearinghouseState, frontendOpenOrders, spotClearinghouseState,
-// and active HIP-3 perpDex positions/orders for a valid EIP-55 address.
+// and active HIP-3 perpDex equity/margin/positions/orders in parallel for a valid EIP-55 address.
 func (c *Client) FetchAccountState(ctx context.Context, address string) (AccountState, error) {
-	st, err := c.FetchAccountStateForDex(ctx, address, "")
-	if err != nil {
-		return AccountState{}, err
+	var (
+		coreState AccountState
+		coreErr   error
+		spots     []SpotBalance
+		dexNames  []string
+		wg        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		coreState, coreErr = c.FetchAccountStateForDex(ctx, address, "")
+	}()
+	go func() {
+		defer wg.Done()
+		if s, sErr := c.FetchSpotClearinghouseState(ctx, address); sErr == nil && len(s) > 0 {
+			spots = s
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		rawDexs, dErr := c.postJSON(ctx, "/info", map[string]any{"type": "perpDexs"})
+		if dErr != nil {
+			return
+		}
+		var rawList []json.RawMessage
+		if json.Unmarshal(rawDexs, &rawList) != nil {
+			return
+		}
+		for i, rawEntry := range rawList {
+			trimmed := strings.TrimSpace(string(rawEntry))
+			if i == 0 || trimmed == "" || trimmed == "null" {
+				continue
+			}
+			var entry struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(rawEntry, &entry) != nil || strings.TrimSpace(entry.Name) == "" {
+				continue
+			}
+			dexNames = append(dexNames, strings.TrimSpace(entry.Name))
+		}
+	}()
+	wg.Wait()
+	if coreErr != nil {
+		return AccountState{}, coreErr
 	}
-	if spots, sErr := c.FetchSpotClearinghouseState(ctx, address); sErr == nil && len(spots) > 0 {
+	st := coreState
+	if len(spots) > 0 {
 		st.SpotBalances = spots
 	}
-	if rawDexs, dErr := c.postJSON(ctx, "/info", map[string]any{"type": "perpDexs"}); dErr == nil {
-		var rawList []json.RawMessage
-		if json.Unmarshal(rawDexs, &rawList) == nil {
-			for i, rawEntry := range rawList {
-				trimmed := strings.TrimSpace(string(rawEntry))
-				if i == 0 || trimmed == "" || trimmed == "null" {
-					continue
+	if len(dexNames) > 0 {
+		results := make([]AccountState, len(dexNames))
+		okFlags := make([]bool, len(dexNames))
+		sem := make(chan struct{}, hip3MaxConcurrency)
+		var dexWG sync.WaitGroup
+		for idx, name := range dexNames {
+			dexWG.Add(1)
+			go func(i int, dex string) {
+				defer dexWG.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
 				}
-				var entry struct {
-					Name string `json:"name"`
+				defer func() { <-sem }()
+				if dexSt, dsErr := c.FetchAccountStateForDex(ctx, address, dex); dsErr == nil {
+					results[i] = dexSt
+					okFlags[i] = true
 				}
-				if json.Unmarshal(rawEntry, &entry) != nil || strings.TrimSpace(entry.Name) == "" {
-					continue
-				}
-				if dexSt, dsErr := c.FetchAccountStateForDex(ctx, address, strings.TrimSpace(entry.Name)); dsErr == nil {
-					st.Positions = append(st.Positions, dexSt.Positions...)
-					st.OpenOrders = append(st.OpenOrders, dexSt.OpenOrders...)
-				}
+			}(idx, name)
+		}
+		dexWG.Wait()
+		for i, ok := range okFlags {
+			if !ok {
+				continue
 			}
+			dexSt := results[i]
+			st.Positions = append(st.Positions, dexSt.Positions...)
+			st.OpenOrders = append(st.OpenOrders, dexSt.OpenOrders...)
+			st.AccountValue = addDecimalStrings(st.AccountValue, dexSt.AccountValue)
+			st.TotalMargin = addDecimalStrings(st.TotalMargin, dexSt.TotalMargin)
+			st.Withdrawable = addDecimalStrings(st.Withdrawable, dexSt.Withdrawable)
+			st.TotalNtlPos = addDecimalStrings(st.TotalNtlPos, dexSt.TotalNtlPos)
+			st.TotalRawUsd = addDecimalStrings(st.TotalRawUsd, dexSt.TotalRawUsd)
+			st.CrossMaintenanceMarginUsed = addDecimalStrings(st.CrossMaintenanceMarginUsed, dexSt.CrossMaintenanceMarginUsed)
 		}
 	}
 	return st, nil
@@ -2355,6 +2527,97 @@ func (c *Client) SubmitApproveAgent(ctx context.Context, network, agentAddress, 
 	raw, err := c.postJSON(ctx, "/exchange", map[string]any{
 		"action": action,
 		"nonce":  nonce,
+		"signature": map[string]any{
+			"r": rHex,
+			"s": sHex,
+			"v": v,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = parseUpdateLeverageResponse(raw)
+	return err
+}
+
+// BuildWithdrawPayload builds the POST /exchange action payload for Hyperliquid L1 withdraw3.
+func BuildWithdrawPayload(network, destination, amount string, timeMs uint64) (map[string]any, error) {
+	canonDest, err := venuecrypto.ValidateEthereumAddress(destination)
+	if err != nil {
+		return nil, err
+	}
+	amtNorm, err := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(amount))
+	if err != nil {
+		return nil, err
+	}
+	chain, sigChainID, _ := userSignedChainParams(network)
+	return map[string]any{
+		"type":             "withdraw3",
+		"hyperliquidChain": chain,
+		"signatureChainId": sigChainID,
+		"destination":      strings.ToLower(canonDest),
+		"amount":           amtNorm,
+		"time":             timeMs,
+	}, nil
+}
+
+// BuildWithdrawTypedData returns EIP-712 typed data JSON for browser/EVM wallet signing of withdraw3.
+func BuildWithdrawTypedData(network, destination, amount string, timeMs uint64) (map[string]any, error) {
+	canonDest, err := venuecrypto.ValidateEthereumAddress(destination)
+	if err != nil {
+		return nil, err
+	}
+	amtNorm, err := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(amount))
+	if err != nil {
+		return nil, err
+	}
+	chain, _, chainID := userSignedChainParams(network)
+	return map[string]any{
+		"domain": map[string]any{
+			"name":              "HyperliquidSignTransaction",
+			"version":           "1",
+			"chainId":           chainID,
+			"verifyingContract": "0x0000000000000000000000000000000000000000",
+		},
+		"primaryType": "HyperliquidTransaction:Withdraw",
+		"types": map[string]any{
+			"EIP712Domain": []map[string]string{
+				{"name": "name", "type": "string"},
+				{"name": "version", "type": "string"},
+				{"name": "chainId", "type": "uint256"},
+				{"name": "verifyingContract", "type": "address"},
+			},
+			"HyperliquidTransaction:Withdraw": []map[string]string{
+				{"name": "hyperliquidChain", "type": "string"},
+				{"name": "destination", "type": "string"},
+				{"name": "amount", "type": "string"},
+				{"name": "time", "type": "uint64"},
+			},
+		},
+		"message": map[string]any{
+			"hyperliquidChain": chain,
+			"destination":      strings.ToLower(canonDest),
+			"amount":           amtNorm,
+			"time":             timeMs,
+		},
+	}, nil
+}
+
+// SubmitWithdraw submits a signed EIP-712 Hyperliquid L1 withdraw3 action to POST /exchange.
+func (c *Client) SubmitWithdraw(ctx context.Context, network, destination, amount string, timeMs uint64, rHex, sHex string, v uint8) error {
+	if err := c.canSubmit(network); err != nil {
+		return err
+	}
+	action, err := BuildWithdrawPayload(network, destination, amount, timeMs)
+	if err != nil {
+		return err
+	}
+	if v == 0 || v == 1 {
+		v += 27
+	}
+	raw, err := c.postJSON(ctx, "/exchange", map[string]any{
+		"action": action,
+		"nonce":  timeMs,
 		"signature": map[string]any{
 			"r": rHex,
 			"s": sHex,

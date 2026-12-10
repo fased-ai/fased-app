@@ -1061,6 +1061,27 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	if len(parts) == 1 && parts[0] == "generate" {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req HyperliquidKeyRegisterRequest
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+			return
+		}
+		pub, err := s.svc.GenerateHyperliquidAgentKey(r.Context(), req)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, pub)
+		return
+	}
 	accountID, err := url.PathUnescape(parts[0])
 	if err != nil {
 		writeSockErr(w, err)

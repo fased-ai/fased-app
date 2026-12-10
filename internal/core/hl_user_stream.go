@@ -26,11 +26,14 @@ type hlUserStreamRunner struct {
 	network string
 	address string
 
-	mu     sync.Mutex
-	subs   map[uint64]chan hyperliquid.UserStreamEvent
-	nextID uint64
-	client *hyperliquid.UserStreamClient
-	cancel context.CancelFunc
+	mu             sync.Mutex
+	subs           map[uint64]chan hyperliquid.UserStreamEvent
+	nextID         uint64
+	client         *hyperliquid.UserStreamClient
+	cancel         context.CancelFunc
+	lastWebData2   *hyperliquid.UserStreamEvent
+	lastTwapStates *hyperliquid.UserStreamEvent
+	activeTwaps    []hyperliquid.TwapState
 }
 
 func (s *Store) subscribeHyperliquidUserStream(ctx context.Context, accountID, vaultAddress string) (<-chan hyperliquid.UserStreamEvent, func(), error) {
@@ -75,6 +78,20 @@ func (s *Store) subscribeHyperliquidUserStream(ctx context.Context, accountID, v
 	runner.nextID++
 	subID := runner.nextID
 	runner.subs[subID] = ch
+	if runner.lastWebData2 != nil {
+		cp := *runner.lastWebData2
+		select {
+		case ch <- cp:
+		default:
+		}
+	}
+	if runner.lastTwapStates != nil {
+		cp := *runner.lastTwapStates
+		select {
+		case ch <- cp:
+		default:
+		}
+	}
 	needStart := runner.client == nil && runner.cancel == nil && !(s.providerFixture && s.stage4HyperliquidClient(netName) == nil)
 	if needStart {
 		runCtx, cancel := context.WithCancel(context.Background())
@@ -82,6 +99,21 @@ func (s *Store) subscribeHyperliquidUserStream(ctx context.Context, accountID, v
 		client, startErr := hyperliquid.StartUserStream(runCtx, netName, targetAddr, func(evt hyperliquid.UserStreamEvent) {
 			s.handleHyperliquidUserStreamNotifications(evt)
 			runner.mu.Lock()
+			switch evt.Channel {
+			case "webData2":
+				cp := evt
+				runner.lastWebData2 = &cp
+				var wd struct {
+					TwapStates json.RawMessage `json:"twapStates"`
+				}
+				if json.Unmarshal(evt.Data, &wd) == nil && len(wd.TwapStates) > 0 {
+					runner.activeTwaps = hyperliquid.ParseTwapStates(wd.TwapStates)
+				}
+			case "twapStates":
+				cp := evt
+				runner.lastTwapStates = &cp
+				runner.activeTwaps = hyperliquid.ParseTwapStates(evt.Data)
+			}
 			for _, subCh := range runner.subs {
 				select {
 				case subCh <- evt:
@@ -167,6 +199,42 @@ func (s *Store) closeHLUserStreams() {
 			cancel()
 		}
 	}
+}
+
+func (s *Store) GetCachedHyperliquidTwapStates(ctx context.Context, accountID, vaultAddress string) ([]hyperliquid.TwapState, error) {
+	if s == nil {
+		return nil, errors.New("store unavailable")
+	}
+	rec, err := s.loadVenueAccountRecord(accountID)
+	if err != nil {
+		return nil, err
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return nil, errors.New("twap states only apply to Hyperliquid accounts")
+	}
+	targetAddr, err := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddress)
+	if err != nil {
+		return nil, err
+	}
+	netName := strings.ToLower(strings.TrimSpace(rec.Network))
+	if netName != "testnet" {
+		netName = "mainnet"
+	}
+	runnerKey := netName + "|" + strings.ToLower(targetAddr)
+	s.hlUserStreamsMu.Lock()
+	runner := s.hlUserStreams[runnerKey]
+	s.hlUserStreamsMu.Unlock()
+	if runner == nil {
+		return []hyperliquid.TwapState{}, nil
+	}
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.activeTwaps) == 0 {
+		return []hyperliquid.TwapState{}, nil
+	}
+	out := make([]hyperliquid.TwapState, len(runner.activeTwaps))
+	copy(out, runner.activeTwaps)
+	return out, nil
 }
 
 func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStreamEvent) {

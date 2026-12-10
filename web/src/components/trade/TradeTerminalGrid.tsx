@@ -133,6 +133,9 @@ export function TradeTerminalGrid({
   venueFills = [],
   venueFunding = [],
   venueTwapFills = [],
+  venueTwapStates = [],
+  dmsExpiresAtMs = 0,
+  onOpenHlFunding,
   intelEvents,
   showEvents,
   onToggleEvents,
@@ -291,6 +294,9 @@ export function TradeTerminalGrid({
   venueFills?: VenueUserFill[];
   venueFunding?: VenueUserFunding[];
   venueTwapFills?: HyperliquidTwapSliceFill[];
+  venueTwapStates?: import("../../wallets").HyperliquidTwapState[];
+  dmsExpiresAtMs?: number;
+  onOpenHlFunding?: (tab: "transfer" | "deposit" | "withdraw") => void;
   intelEvents: IntelEvent[];
   showEvents: boolean;
   onToggleEvents?: () => void;
@@ -750,6 +756,9 @@ export function TradeTerminalGrid({
         venueFills={venueFills}
         venueFunding={venueFunding}
         venueTwapFills={venueTwapFills}
+        venueTwapStates={venueTwapStates}
+        dmsExpiresAtMs={dmsExpiresAtMs}
+        onOpenHlFunding={onOpenHlFunding}
         tradeBusy={tradeBusy}
         onActiveTabChange={onBottomDockTabChange}
         onEvaluateTrades={onEvaluateTrades}
@@ -821,6 +830,7 @@ export function TradeTerminalGrid({
         onApproveBuilderFee={onApproveBuilderFee}
         mainnetLiveEnabled={mainnetLiveEnabled}
         onOpenSecuritySettings={onOpenSecuritySettings}
+        onOpenHlFunding={onOpenHlFunding}
         onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}
         onSubmitHyperliquidTwap={onSubmitHyperliquidTwap}
         onUpdatePaperAccount={onUpdatePaperAccount}

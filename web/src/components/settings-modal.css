@@ -240,6 +240,19 @@
   font-size: 13px;
   font-weight: 600;
 }
+.wt .settings-modal-check-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.wt .settings-modal-check-row input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
 .wt .settings-providers-grid {
   display: grid;
   grid-template-columns: 288px minmax(0, 1fr);

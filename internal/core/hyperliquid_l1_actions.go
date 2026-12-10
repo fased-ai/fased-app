@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1525,6 +1526,20 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		writeJSON(w, 200, map[string]any{"fills": fills, "count": len(fills)})
 		return true
 
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/twap/states"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/twap/states")
+		twaps, err := h.store.GetCachedHyperliquidTwapStates(ctx, id, vaultAddr)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return true
+		}
+		writeJSON(w, 200, map[string]any{"twaps": twaps, "count": len(twaps)})
+		return true
+
 	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/orders/batch"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
@@ -1910,7 +1925,11 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+			stepAction, stepTarget := "hyperliquid-key", "*"
+			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
+				stepAction, stepTarget = "evm-sign", evmID
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
 			if !ok {
 				return true
 			}
@@ -1939,7 +1958,11 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		callCtx := ctx
 		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+			stepAction, stepTarget := "hyperliquid-key", "*"
+			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
+				stepAction, stepTarget = "evm-sign", evmID
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
 			if !ok {
 				return true
 			}
@@ -1952,6 +1975,445 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		}
 		writeJSON(w, 200, res)
 		return true
+
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/generate-agent"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return true
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/generate-agent")
+		callCtx := ctx
+		if h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+			if !ok {
+				return true
+			}
+			callCtx = authCtx
+		}
+		acct, err := h.store.GenerateVenueAccountAgentKey(callCtx, id)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return true
+		}
+		writeJSON(w, 200, map[string]any{"account": acct, "agentAddress": acct.AgentAddress})
+		return true
+
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/withdraw"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return true
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/withdraw")
+		var req HyperliquidWithdrawRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return true
+		}
+		callCtx := ctx
+		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
+			stepAction, stepTarget := "hyperliquid-key", "*"
+			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
+				stepAction, stepTarget = "evm-sign", evmID
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
+			if !ok {
+				return true
+			}
+			callCtx = authCtx
+		}
+		res, err := h.store.ExecuteHyperliquidWithdraw(callCtx, id, req)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return true
+		}
+		writeJSON(w, 200, res)
+		return true
+
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/deposit"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return true
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/deposit")
+		var req HyperliquidArbitrumDepositRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return true
+		}
+		callCtx := ctx
+		if req.UseLocalWallet && !req.DryRun && h.hasAnyOwnerAuth(ctx) {
+			stepAction, stepTarget := "evm-send", "*"
+			if evmID, ok := h.store.resolveVenueLocalEVMWalletID(ctx, id, req.EVMWalletID); ok {
+				stepTarget = evmID
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, stepTarget)
+			if !ok {
+				return true
+			}
+			callCtx = authCtx
+		}
+		res, err := h.store.ExecuteHyperliquidArbitrumDeposit(callCtx, id, req)
+		if err != nil {
+			writeHyperliquidExecError(w, err)
+			return true
+		}
+		writeJSON(w, 200, res)
+		return true
 	}
 	return false
+}
+
+const (
+	hyperliquidMainnetBridge2Contract = "0x2Df1c51E09aECF9cacB7bc98cB1742757f163dF7"
+	hyperliquidMainnetArbUSDCContract = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+	hyperliquidTestnetBridge2Contract = "0x08cfc1B6b2dCF36A1480b99353A354AA8AC56f89"
+	hyperliquidTestnetArbUSDCContract = "0x1baAbB04529D43a73232B713C0FE471f7c7334d5"
+	hyperliquidMinBridgeDepositUSDC   = 5.0
+	hyperliquidMinWithdrawUSDC        = 2.0
+)
+
+func (s *Store) resolveVenueLocalEVMWalletID(ctx context.Context, accountID, overrideEVMWalletID string) (string, bool) {
+	rec, err := s.loadVenueAccountRecord(accountID)
+	if err != nil {
+		return "", false
+	}
+	return s.findMatchingCustodyEVMWallet(ctx, overrideEVMWalletID, rec.MainAddress)
+}
+
+// GenerateVenueAccountAgentKey generates a fresh secp256k1 agent key directly inside fased-signer
+// for an existing Hyperliquid API account (never exposing the private key outside the vault).
+func (s *Store) GenerateVenueAccountAgentKey(ctx context.Context, id string) (VenueAccountPublic, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return VenueAccountPublic{}, err
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return VenueAccountPublic{}, errors.New("agent key generation only applies to Hyperliquid accounts")
+	}
+	cs, csErr := s.custodyBackend()
+	if csErr != nil || cs == nil {
+		return VenueAccountPublic{}, errors.New("custody signer unavailable for Hyperliquid agent key generation")
+	}
+	pol := rec.Policy
+	maxNotionalMicro := uint64(0)
+	if pol.MaxOrderUSD > 0 {
+		maxNotionalMicro = uint64(pol.MaxOrderUSD * 1_000_000)
+	}
+	maxDailyMicro := uint64(0)
+	if pol.MaxDailyVolumeUSD > 0 {
+		maxDailyMicro = uint64(pol.MaxDailyVolumeUSD * 1_000_000)
+	}
+	autoApproveMicro := uint64(0)
+	if !rec.WithdrawalsEnabled && (pol.ApprovalMode == "bounded_auto" || pol.ApprovalMode == "semi_auto") && maxNotionalMicro > 0 {
+		autoApproveMicro = maxNotionalMicro
+	}
+	hlPub, hErr := cs.GenerateHyperliquidAgentKey(ctx, custody.HyperliquidKeyRegisterRequest{
+		AccountID:                rec.ID,
+		MainAddress:              rec.MainAddress,
+		VaultAddress:             rec.VaultAddress,
+		Network:                  rec.Network,
+		MaxNotionalMicroUSD:      maxNotionalMicro,
+		MaxDailyNotionalMicroUSD: maxDailyMicro,
+		MaxLeverage:              pol.MaxLeverage,
+		AllowedAssets:            normalizeHyperliquidPairAssets(pol.AllowedPairs),
+		AutoApproveMaxMicroUSD:   autoApproveMicro,
+	})
+	if hErr != nil {
+		return VenueAccountPublic{}, hErr
+	}
+	now := s.now().UTC().Unix()
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	list, lErr := s.loadVenueAccountsLocked()
+	if lErr != nil {
+		return VenueAccountPublic{}, lErr
+	}
+	for i := range list {
+		if list[i].ID == rec.ID {
+			list[i].AgentAddress = hlPub.AgentAddress
+			list[i].SealedAgentKey = nil
+			list[i].HasCredentials = true
+			list[i].CustodyV2Managed = true
+			list[i].UpdatedAt = now
+			if err := s.saveVenueAccountsLocked(list); err != nil {
+				return VenueAccountPublic{}, err
+			}
+			pub := list[i].VenueAccountPublic
+			enrichVenueBrokerPublic(&pub)
+			return pub, nil
+		}
+	}
+	return VenueAccountPublic{}, errors.New("venue account not found")
+}
+
+// HyperliquidWithdrawRequest prepares EIP-712 typed-data or signs & submits Hyperliquid L1 withdraw3.
+// Strictly Main-owner-only (agent keys cannot withdraw) and default-locked to own MainAddress.
+type HyperliquidWithdrawRequest struct {
+	Amount                 string `json:"amount"`
+	Destination            string `json:"destination,omitempty"`
+	AllowCustomDestination bool   `json:"allowCustomDestination,omitempty"`
+	UseLocalWallet         bool   `json:"useLocalWallet,omitempty"`
+	EVMWalletID            string `json:"evmWalletId,omitempty"`
+	TimeMs                 uint64 `json:"timeMs,omitempty"`
+	SignatureR             string `json:"r,omitempty"`
+	SignatureS             string `json:"s,omitempty"`
+	SignatureV             uint8  `json:"v,omitempty"`
+}
+
+// ExecuteHyperliquidWithdraw prepares EIP-712 typed-data or signs & submits Hyperliquid L1 withdraw3.
+func (s *Store) ExecuteHyperliquidWithdraw(ctx context.Context, id string, req HyperliquidWithdrawRequest) (map[string]any, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return nil, errors.New("withdraw3 only applies to Hyperliquid accounts")
+	}
+	mainAddr, mErr := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(rec.MainAddress))
+	if mErr != nil {
+		return nil, errors.New("Hyperliquid main 0x address required for withdraw3")
+	}
+	amtNorm, err := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(req.Amount))
+	if err != nil {
+		return nil, err
+	}
+	amtFloat, pErr := strconv.ParseFloat(amtNorm, 64)
+	if pErr != nil || !isFinitePos(amtFloat) || amtFloat < hyperliquidMinWithdrawUSDC {
+		return nil, fmt.Errorf("Hyperliquid withdraw3 requires at least %.0f USDC (covers $1 withdrawal fee)", hyperliquidMinWithdrawUSDC)
+	}
+	destRaw := strings.TrimSpace(req.Destination)
+	if destRaw == "" {
+		destRaw = mainAddr
+	}
+	canonDest, dErr := venuecrypto.ValidateEthereumAddress(destRaw)
+	if dErr != nil {
+		return nil, errors.New("invalid withdraw destination 0x address")
+	}
+	if !strings.EqualFold(canonDest, mainAddr) && !req.AllowCustomDestination {
+		return nil, errors.New("withdraw3 destination is locked to your Main 0x address; enable allowCustomDestination to withdraw to a different address")
+	}
+	timeMs := req.TimeMs
+	if timeMs == 0 {
+		timeMs = uint64(s.now().UTC().UnixMilli())
+	}
+	rHex := strings.TrimSpace(req.SignatureR)
+	sHex := strings.TrimSpace(req.SignatureS)
+	vVal := req.SignatureV
+
+	isTestnet := strings.EqualFold(strings.TrimSpace(rec.Network), "testnet")
+	if (rHex == "" || sHex == "") && req.UseLocalWallet {
+		if !isTestnet && !s.liveCustodyEnabled() {
+			return nil, errors.New("Mainnet live custody is locked; unlock Live Mainnet Trading in Settings -> Security to withdraw")
+		}
+		evmID, ok := s.findMatchingCustodyEVMWallet(ctx, req.EVMWalletID, mainAddr)
+		if !ok {
+			return nil, fmt.Errorf("no Custody V2 EVM wallet matches Hyperliquid main address %s (agent keys cannot withdraw)", mainAddr)
+		}
+		domain, structHash, hErr := venuecrypto.HyperliquidWithdrawStructHash(rec.Network, canonDest, amtNorm, timeMs)
+		if hErr != nil {
+			return nil, hErr
+		}
+		cs, _ := s.custodyBackend()
+		signed, sErr := cs.SignEVMTypedData(ctx, evmID, custody.EVMSignTypedDataRequest{
+			Domain:        domain,
+			StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
+		}, "user")
+		if sErr != nil {
+			return nil, sErr
+		}
+		rHex, sHex, vVal = signed.R, signed.S, signed.V
+	}
+
+	if rHex != "" && sHex != "" {
+		if !isTestnet && !s.liveCustodyEnabled() && !req.UseLocalWallet {
+			// External browser wallet signed directly on Mainnet; verify signature before forwarding.
+		}
+		if req.TimeMs == 0 && !req.UseLocalWallet {
+			return nil, errors.New("timeMs required with EIP-712 signature")
+		}
+		if vErr := venuecrypto.VerifyHyperliquidWithdrawSignature(mainAddr, rec.Network, canonDest, amtNorm, timeMs, rHex, sHex, vVal); vErr != nil {
+			return nil, fmt.Errorf("EIP-712 withdraw3 signature verification failed: %w", vErr)
+		}
+		if !(s.providerFixture && s.stage4HyperliquidClient(rec.Network) == nil) {
+			cli, cErr := s.resolveHyperliquidExecClient(rec.Network)
+			if cErr != nil {
+				return nil, cErr
+			}
+			if subErr := cli.SubmitWithdraw(ctx, rec.Network, canonDest, amtNorm, timeMs, rHex, sHex, vVal); subErr != nil {
+				return nil, subErr
+			}
+		}
+		return map[string]any{
+			"submitted":   true,
+			"amount":      amtNorm,
+			"destination": canonDest,
+			"timeMs":      timeMs,
+			"network":     rec.Network,
+		}, nil
+	}
+
+	typedData, err := hyperliquid.BuildWithdrawTypedData(rec.Network, canonDest, amtNorm, timeMs)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := hyperliquid.BuildWithdrawPayload(rec.Network, canonDest, amtNorm, timeMs)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"submitted":     false,
+		"timeMs":        timeMs,
+		"amount":        amtNorm,
+		"destination":   canonDest,
+		"mainAddress":   mainAddr,
+		"network":       rec.Network,
+		"typedData":     typedData,
+		"actionPayload": payload,
+	}, nil
+}
+
+// HyperliquidArbitrumDepositRequest prepares pinned Arbitrum USDC -> Bridge2 deposit calldata or executes
+// via a matching local Custody V2 EVM wallet (strict >= 5 USDC floor).
+type HyperliquidArbitrumDepositRequest struct {
+	Amount         string `json:"amount"`
+	UseLocalWallet bool   `json:"useLocalWallet,omitempty"`
+	EVMWalletID    string `json:"evmWalletId,omitempty"`
+	DryRun         bool   `json:"dryRun,omitempty"`
+}
+
+func formatUSDCToAtomic6(amtNorm string) (*big.Int, error) {
+	parts := strings.SplitN(amtNorm, ".", 2)
+	whole := parts[0]
+	frac := ""
+	if len(parts) == 2 {
+		frac = parts[1]
+	}
+	if len(frac) > 6 {
+		return nil, errors.New("USDC supports at most 6 decimal places")
+	}
+	for len(frac) < 6 {
+		frac += "0"
+	}
+	combined := strings.TrimLeft(whole+frac, "0")
+	if combined == "" {
+		return big.NewInt(0), nil
+	}
+	val, ok := new(big.Int).SetString(combined, 10)
+	if !ok {
+		return nil, errors.New("invalid USDC amount")
+	}
+	return val, nil
+}
+
+// ExecuteHyperliquidArbitrumDeposit validates >= 5 USDC against pinned official Arbitrum Bridge2 contracts
+// and either executes via local Custody V2 EVM wallet or returns exact ERC-20 transfer calldata for browser signing.
+func (s *Store) ExecuteHyperliquidArbitrumDeposit(ctx context.Context, id string, req HyperliquidArbitrumDepositRequest) (map[string]any, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return nil, errors.New("Arbitrum Bridge2 deposit only applies to Hyperliquid accounts")
+	}
+	mainAddr, mErr := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(rec.MainAddress))
+	if mErr != nil {
+		return nil, errors.New("Hyperliquid main 0x address required for Arbitrum USDC deposit")
+	}
+	amtNorm, err := venuecrypto.NormalizeHyperliquidDecimal(strings.TrimSpace(req.Amount))
+	if err != nil {
+		return nil, err
+	}
+	amtFloat, pErr := strconv.ParseFloat(amtNorm, 64)
+	if pErr != nil || !isFinitePos(amtFloat) || amtFloat < hyperliquidMinBridgeDepositUSDC {
+		return nil, fmt.Errorf("Hyperliquid Arbitrum Bridge2 requires at least %.0f USDC (deposits under 5 USDC are permanently lost)", hyperliquidMinBridgeDepositUSDC)
+	}
+	atomicAmt, aErr := formatUSDCToAtomic6(amtNorm)
+	if aErr != nil || atomicAmt.Cmp(big.NewInt(5_000_000)) < 0 {
+		return nil, fmt.Errorf("Hyperliquid Arbitrum Bridge2 requires at least %.0f USDC", hyperliquidMinBridgeDepositUSDC)
+	}
+
+	isTestnet := strings.EqualFold(strings.TrimSpace(rec.Network), "testnet")
+	chainID := uint64(42161)
+	chainHex := "0xa4b1"
+	chainName := "Arbitrum One"
+	usdcContract := hyperliquidMainnetArbUSDCContract
+	bridgeContract := hyperliquidMainnetBridge2Contract
+	if isTestnet {
+		chainID = 421614
+		chainHex = "0x66eee"
+		chainName = "Arbitrum Sepolia"
+		usdcContract = hyperliquidTestnetArbUSDCContract
+		bridgeContract = hyperliquidTestnetBridge2Contract
+	}
+
+	calldata, cErr := custody.EncodeERC20Transfer(bridgeContract, atomicAmt)
+	if cErr != nil {
+		return nil, cErr
+	}
+
+	if req.UseLocalWallet {
+		if !isTestnet && !req.DryRun && !s.liveCustodyEnabled() {
+			return nil, errors.New("Mainnet live custody is locked; unlock Live Mainnet Trading in Settings -> Security to deposit")
+		}
+		evmID, ok := s.findMatchingCustodyEVMWallet(ctx, req.EVMWalletID, mainAddr)
+		if !ok {
+			return nil, fmt.Errorf("no Custody V2 EVM wallet matches Hyperliquid main address %s (Bridge2 credits the sending 0x address)", mainAddr)
+		}
+		cs, csErr := s.custodyBackend()
+		if csErr != nil || cs == nil {
+			return nil, errors.New("custody signer unavailable")
+		}
+		entry, sendErr := cs.SendEVMTransfer(ctx, evmID, custody.EVMSendRequest{
+			ChainID:       chainID,
+			To:            bridgeContract,
+			AmountEth:     amtNorm,
+			TokenContract: usdcContract,
+			TokenSymbol:   "USDC",
+			Decimals:      6,
+			DryRun:        req.DryRun,
+		}, "user")
+		if sendErr != nil {
+			return nil, sendErr
+		}
+		return map[string]any{
+			"submitted":      !req.DryRun,
+			"dryRun":         req.DryRun,
+			"chainId":        chainID,
+			"chainName":      chainName,
+			"usdcContract":   usdcContract,
+			"bridgeContract": bridgeContract,
+			"amountUsdc":     amtNorm,
+			"amountAtomic":   atomicAmt.String(),
+			"evmWalletId":    evmID,
+			"senderExpected": mainAddr,
+			"txHash":         entry.TxHash,
+			"status":         entry.State,
+			"entry":          entry,
+		}, nil
+	}
+
+	return map[string]any{
+		"submitted":      false,
+		"chainId":        chainID,
+		"chainHex":       chainHex,
+		"chainName":      chainName,
+		"usdcContract":   usdcContract,
+		"bridgeContract": bridgeContract,
+		"amountUsdc":     amtNorm,
+		"amountAtomic":   atomicAmt.String(),
+		"calldata":       "0x" + hex.EncodeToString(calldata),
+		"senderExpected": mainAddr,
+		"minUsdc":        hyperliquidMinBridgeDepositUSDC,
+	}, nil
+}
+
+func isFinitePos(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }

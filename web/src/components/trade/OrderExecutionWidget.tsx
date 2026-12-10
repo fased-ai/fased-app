@@ -126,6 +126,7 @@ export function OrderExecutionWidget({
   onApproveBuilderFee,
   mainnetLiveEnabled = null,
   onOpenSecuritySettings,
+  onOpenHlFunding,
   onSubmitHyperliquidBatch,
   onSubmitHyperliquidTwap,
   onUpdatePaperAccount,
@@ -191,6 +192,7 @@ export function OrderExecutionWidget({
   onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void> | void;
   mainnetLiveEnabled?: boolean | null;
   onOpenSecuritySettings?: () => void;
+  onOpenHlFunding?: (tab: "transfer" | "deposit" | "withdraw") => void;
   onSubmitHyperliquidBatch?: (req: {
     grouping?: "na" | "normalTpsl" | "positionTpsl";
     vaultAddress?: string;
@@ -223,6 +225,8 @@ export function OrderExecutionWidget({
   const { t } = useUI();
   const [accountId, setAccountId] = useState(selectedAccountId || "paper");
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [customVaultOpen, setCustomVaultOpen] = useState(false);
+  const [customVaultDraft, setCustomVaultDraft] = useState("");
   const [solanaTab, setSolanaTab] = useState<
     | "swap"
     | "limit"
@@ -1310,27 +1314,105 @@ export function OrderExecutionWidget({
                 <div className="trd-acct-metrics mono">
                   <span>{`${t("Equity")} ${formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)}`}</span>
                   <span>{`${t("Max lev")} ${selectedVenueAccount.policy.maxLeverage || 1}x`}</span>
+                  {onOpenHlFunding && (
+                    <span className="trd-acct-inline-actions">
+                      <button
+                        type="button"
+                        className="trade-mini-btn"
+                        data-testid="ticket-hl-transfer-btn"
+                        onClick={() => onOpenHlFunding("transfer")}
+                      >
+                        {t("Perp ↔ Spot")}
+                      </button>
+                      <button
+                        type="button"
+                        className="trade-mini-btn"
+                        data-testid="ticket-hl-fund-btn"
+                        onClick={() => onOpenHlFunding("deposit")}
+                      >
+                        {t("Deposit / Withdraw")}
+                      </button>
+                    </span>
+                  )}
                 </div>
-                {subAccounts.length > 0 && onChangeVaultAddress && (
-                  <label className="trd-subacct-select">
-                    <span className="wt-field-label">{t("Subaccount")}</span>
-                    <select
-                      aria-label={t("Subaccount")}
-                      data-testid="trade-hl-subaccount-select"
-                      value={selectedVaultAddress}
-                      onChange={(e) => onChangeVaultAddress(e.target.value)}
-                    >
-                      <option value="">{t("Master account")}</option>
-                      {subAccounts.map((sa) => (
-                        <option
-                          key={sa.subAccountUser}
-                          value={sa.subAccountUser}
-                        >
-                          {`${sa.name} (${shortAddress(sa.subAccountUser)})`}
+                {onChangeVaultAddress && (
+                  <div className="trd-subacct-select">
+                    <span className="wt-field-label">
+                      {t("Subaccount / Vault")}
+                    </span>
+                    <div className="trd-dock-row-actions">
+                      <select
+                        aria-label={t("Subaccount / Vault")}
+                        data-testid="trade-hl-subaccount-select"
+                        value={
+                          subAccounts.some(
+                            (sa) => sa.subAccountUser === selectedVaultAddress,
+                          ) || selectedVaultAddress === ""
+                            ? selectedVaultAddress
+                            : "__custom__"
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === "__custom__") {
+                            setCustomVaultDraft(selectedVaultAddress);
+                            setCustomVaultOpen(true);
+                          } else {
+                            setCustomVaultOpen(false);
+                            onChangeVaultAddress(e.target.value);
+                          }
+                        }}
+                      >
+                        <option value="">{t("Master account")}</option>
+                        {subAccounts.map((sa) => (
+                          <option
+                            key={sa.subAccountUser}
+                            value={sa.subAccountUser}
+                          >
+                            {`${sa.name} (${shortAddress(sa.subAccountUser)})`}
+                          </option>
+                        ))}
+                        <option value="__custom__">
+                          {selectedVaultAddress &&
+                          !subAccounts.some(
+                            (sa) => sa.subAccountUser === selectedVaultAddress,
+                          )
+                            ? `${t("Vault")}: ${shortAddress(selectedVaultAddress)}`
+                            : t("External Vault 0x…")}
                         </option>
-                      ))}
-                    </select>
-                  </label>
+                      </select>
+                    </div>
+                    {customVaultOpen && (
+                      <div
+                        className="trd-dock-row-actions"
+                        style={{ marginTop: 4 }}
+                      >
+                        <input
+                          type="text"
+                          value={customVaultDraft}
+                          placeholder="0x..."
+                          data-testid="trade-hl-custom-vault-input"
+                          onChange={(e) => setCustomVaultDraft(e.target.value)}
+                          style={{ flex: 1, minWidth: 0 }}
+                        />
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid="trade-hl-custom-vault-apply"
+                          onClick={() => {
+                            const trimmed = customVaultDraft.trim();
+                            if (/^0x[0-9a-fA-F]{40}$/.test(trimmed)) {
+                              onChangeVaultAddress(trimmed);
+                              setCustomVaultOpen(false);
+                            } else if (trimmed === "") {
+                              onChangeVaultAddress("");
+                              setCustomVaultOpen(false);
+                            }
+                          }}
+                        >
+                          {t("Apply")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             )}

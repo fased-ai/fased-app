@@ -451,7 +451,7 @@ export function SettingsModal() {
                         className="settings-form-stack"
                         data-testid="mainnet-live-confirm-box"
                       >
-                        <label className="settings-modal-row">
+                        <label className="settings-modal-check-row">
                           <input
                             type="checkbox"
                             checked={mainnetConfirmChecked}

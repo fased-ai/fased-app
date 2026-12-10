@@ -208,16 +208,21 @@ type VenueBalanceSnapshot struct {
 
 // VenuePosition represents one live open position returned from an exchange API.
 type VenuePosition struct {
-	Venue            string  `json:"venue"`
-	Symbol           string  `json:"symbol"`
-	Side             string  `json:"side"` // long | short
-	Quantity         float64 `json:"quantity"`
-	EntryPrice       float64 `json:"entryPrice"`
-	MarkPrice        float64 `json:"markPrice,omitempty"`
-	LiquidationPrice float64 `json:"liquidationPrice,omitempty"`
-	UnrealizedPnL    float64 `json:"unrealizedPnl"`
-	Leverage         float64 `json:"leverage,omitempty"`
-	MarginMode       string  `json:"marginMode,omitempty"`
+	Venue               string  `json:"venue"`
+	Symbol              string  `json:"symbol"`
+	Side                string  `json:"side"` // long | short
+	Quantity            float64 `json:"quantity"`
+	EntryPrice          float64 `json:"entryPrice"`
+	MarkPrice           float64 `json:"markPrice,omitempty"`
+	LiquidationPrice    float64 `json:"liquidationPrice,omitempty"`
+	UnrealizedPnL       float64 `json:"unrealizedPnl"`
+	Leverage            float64 `json:"leverage,omitempty"`
+	MaxLeverage         float64 `json:"maxLeverage,omitempty"`
+	MarginMode          string  `json:"marginMode,omitempty"`
+	MarginUsed          float64 `json:"marginUsed,omitempty"`
+	ReturnOnEquity      float64 `json:"returnOnEquity,omitempty"`
+	CumFundingSinceOpen float64 `json:"cumFundingSinceOpen,omitempty"`
+	CumFundingAllTime   float64 `json:"cumFundingAllTime,omitempty"`
 }
 
 // VenueOpenOrder represents one resting live order on an exchange.

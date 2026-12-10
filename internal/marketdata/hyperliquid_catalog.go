@@ -500,3 +500,57 @@ func (s *Service) resolveHyperliquidCoinForVenue(ctx context.Context, venue, sym
 	}
 	return venueQuerySymbol(venue, clean)
 }
+
+// listHyperliquidPerpDexNames returns all active HIP-3 perpDex names for Mainnet or Testnet,
+// reading from the cached catalog first or querying POST /info {"type":"perpDexs"}.
+func (s *Service) listHyperliquidPerpDexNames(ctx context.Context, venue string) []string {
+	if s == nil {
+		return nil
+	}
+	if venue != VenueHyperliquidTestnet {
+		venue = VenueHyperliquid
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return
+		}
+		key := strings.ToLower(name)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, name)
+	}
+	if s.hlCatalogCache != nil {
+		if hit, ok := s.hlCatalogCache.get(hlCatalogCacheKey(venue)); ok && len(hit) > 0 {
+			for _, it := range hit {
+				if it.IsHip3 && strings.TrimSpace(it.Dex) != "" {
+					add(it.Dex)
+				}
+			}
+			if len(out) > 0 {
+				sort.Strings(out)
+				return out
+			}
+		}
+	}
+	if !s.fixtureMode && s.client != nil {
+		qCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if raw, err := s.client.postJSON(qCtx, hlInfoURLForVenue(venue), []byte(`{"type":"perpDexs"}`)); err == nil {
+			if entries, pErr := parseHyperliquidPerpDexs(raw); pErr == nil {
+				for _, e := range entries {
+					add(e.Name)
+				}
+			}
+		}
+	}
+	if len(out) == 0 && venue == VenueHyperliquid {
+		out = []string{"xyz"}
+	}
+	sort.Strings(out)
+	return out
+}

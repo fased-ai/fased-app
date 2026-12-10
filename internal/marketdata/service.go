@@ -123,6 +123,9 @@ func NewService(cfg Config) (*Service, error) {
 		hlCoinFn: func(hCtx context.Context, venue, sym string) string {
 			return svc.resolveHyperliquidCoinForVenue(hCtx, venue, sym)
 		},
+		hlDexNamesFn: func(hCtx context.Context, venue string) []string {
+			return svc.listHyperliquidPerpDexNames(hCtx, venue)
+		},
 		depthSnapshotFn: func(dCtx context.Context, venue, sym string, futures bool) (OrderBookSnapshot, int64, error) {
 			if svc.client == nil || venue != VenueBinance {
 				return OrderBookSnapshot{}, 0, errors.New("depth snapshot unavailable")
@@ -255,10 +258,11 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 	}
 	val, fErr := s.flight.Do("allmids:"+v, func() (any, error) {
 		infoURL := hlInfoURLForVenue(v)
+		dexes := s.listHyperliquidPerpDexNames(ctx, v)
 		var (
 			mainRaw []byte
 			mainErr error
-			xyzRaw  []byte
+			dexRaws = make([][]byte, len(dexes))
 			wg      sync.WaitGroup
 		)
 		wg.Add(1)
@@ -266,14 +270,26 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 			defer wg.Done()
 			mainRaw, mainErr = s.client.postJSON(ctx, infoURL, []byte(`{"type":"allMids"}`))
 		}()
-		if v == VenueHyperliquid {
+		sem := make(chan struct{}, 4)
+		for i, dex := range dexes {
+			d := strings.TrimSpace(dex)
+			if d == "" {
+				continue
+			}
 			wg.Add(1)
-			go func() {
+			go func(idx int, dexName string) {
 				defer wg.Done()
-				if raw, err := s.client.postJSON(ctx, infoURL, []byte(`{"type":"allMids","dex":"xyz"}`)); err == nil {
-					xyzRaw = raw
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
 				}
-			}()
+				defer func() { <-sem }()
+				body, _ := json.Marshal(map[string]string{"type": "allMids", "dex": dexName})
+				if raw, err := s.client.postJSON(ctx, infoURL, body); err == nil {
+					dexRaws[idx] = raw
+				}
+			}(i, d)
 		}
 		wg.Wait()
 		if mainErr != nil {
@@ -289,10 +305,13 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 				parsed[coin] = px
 			}
 		}
-		if len(xyzRaw) > 0 {
-			var xyzMap map[string]string
-			if json.Unmarshal(xyzRaw, &xyzMap) == nil {
-				for coin, pxStr := range xyzMap {
+		for _, dexRaw := range dexRaws {
+			if len(dexRaw) == 0 {
+				continue
+			}
+			var dexMap map[string]string
+			if json.Unmarshal(dexRaw, &dexMap) == nil {
+				for coin, pxStr := range dexMap {
 					if px, ok := parseFloatStrict(pxStr); ok && px > 0 && strings.TrimSpace(coin) != "" {
 						parsed[coin] = px
 					}

@@ -126,7 +126,7 @@ export function SendSwapModal({
     amountHuman: string;
     destinationChain: SolanaBridgeChain;
     destinationAddress: string;
-    provider: "relay" | "lifi";
+    provider: "relay";
   }) => Promise<SolanaBridgeQuoteResponse | null>;
   onPrepareBridge?: (req: {
     sourceAsset: "SOL" | "USDC";
@@ -134,7 +134,7 @@ export function SendSwapModal({
     destinationChain: SolanaBridgeChain;
     destinationAddress: string;
     depositAddress: string;
-    provider: "relay" | "lifi";
+    provider: "relay";
   }) => Promise<WalletReview | null>;
   onFetchSwapQuote: (req: {
     inputMint: string;
@@ -224,9 +224,7 @@ export function SendSwapModal({
   // Bridge state
   const [bridgeAsset, setBridgeAsset] = useState<"SOL" | "USDC">("SOL");
   const [bridgeChain, setBridgeChain] = useState<SolanaBridgeChain>("arbitrum");
-  const [bridgeProvider, setBridgeProvider] = useState<"relay" | "lifi">(
-    "relay",
-  );
+  const [bridgeProvider] = useState<"relay">("relay");
   const [bridgeDest, setBridgeDest] = useState(evmWallets[0]?.address ?? "");
   const [bridgeAmount, setBridgeAmount] = useState("");
   const [bridgeQuote, setBridgeQuote] =
@@ -500,8 +498,7 @@ export function SendSwapModal({
         destinationChain: bridgeQuote.destinationChain as SolanaBridgeChain,
         destinationAddress: bridgeQuote.destinationAddress,
         depositAddress: bridgeQuote.depositAddress,
-        provider: (bridgeQuote.provider === "lifi" ? "lifi" : "relay") as
-          "relay" | "lifi",
+        provider: "relay",
       });
       if (rev) setReview(rev);
     } catch (err) {
@@ -1021,31 +1018,7 @@ export function SendSwapModal({
               </label>
               <label className="wt-field">
                 <span>{t("Bridge Router")}</span>
-                <div
-                  className="f-seg"
-                  role="group"
-                  aria-label={t("Bridge Router")}
-                >
-                  {(
-                    [
-                      { id: "relay", label: "Relay" },
-                      { id: "lifi", label: "LI.FI" },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      aria-pressed={bridgeProvider === p.id}
-                      onClick={() => {
-                        setBridgeProvider(p.id);
-                        setBridgeQuote(null);
-                        setReview(null);
-                      }}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
+                <input value="Relay" readOnly />
               </label>
             </div>
 

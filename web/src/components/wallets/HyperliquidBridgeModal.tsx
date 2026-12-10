@@ -39,7 +39,7 @@ export function HyperliquidBridgeModal({
   const [destinationAddress, setDestinationAddress] = useState(
     defaultAccount?.mainAddress || defaultAccount?.agentAddress || "",
   );
-  const [provider, setProvider] = useState<"relay" | "lifi">("relay");
+  const [provider] = useState<"relay">("relay");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [quote, setQuote] = useState<HyperliquidBridgeQuoteResponse | null>(
@@ -157,15 +157,7 @@ export function HyperliquidBridgeModal({
             </label>
             <label className="wt-field">
               <span>{t("Bridge route")}</span>
-              <select
-                value={provider}
-                onChange={(e) =>
-                  setProvider(e.target.value as "relay" | "lifi")
-                }
-              >
-                <option value="relay">Relay Intent (~18s)</option>
-                <option value="lifi">LI.FI / CCTP</option>
-              </select>
+              <input value="Relay Intent (~18s)" readOnly />
             </label>
           </div>
           <label className="wt-field">

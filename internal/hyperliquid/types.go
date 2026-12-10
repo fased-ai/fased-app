@@ -156,14 +156,20 @@ func (s MarketSnapshot) LookupByAssetIndex(assetIndex uint32) (MarketMeta, bool)
 
 // Position describes an open perpetual position returned by clearinghouseState.
 type Position struct {
-	Symbol           string `json:"symbol"`
-	Size             string `json:"size"`
-	EntryPrice       string `json:"entryPrice"`
-	PositionValue    string `json:"positionValue"`
-	UnrealizedPnL    string `json:"unrealizedPnl"`
-	LiquidationPrice string `json:"liquidationPrice,omitempty"`
-	Leverage         uint32 `json:"leverage"`
-	MarginMode       string `json:"marginMode"`
+	Symbol                string `json:"symbol"`
+	Size                  string `json:"size"`
+	EntryPrice            string `json:"entryPrice"`
+	PositionValue         string `json:"positionValue"`
+	UnrealizedPnL         string `json:"unrealizedPnl"`
+	LiquidationPrice      string `json:"liquidationPrice,omitempty"`
+	Leverage              uint32 `json:"leverage"`
+	MaxLeverage           uint32 `json:"maxLeverage,omitempty"`
+	MarginMode            string `json:"marginMode"`
+	MarginUsed            string `json:"marginUsed,omitempty"`
+	ReturnOnEquity        string `json:"returnOnEquity,omitempty"`
+	CumFundingAllTime     string `json:"cumFundingAllTime,omitempty"`
+	CumFundingSinceOpen   string `json:"cumFundingSinceOpen,omitempty"`
+	CumFundingSinceChange string `json:"cumFundingSinceChange,omitempty"`
 }
 
 // OpenOrder describes an open resting or trigger order returned by frontendOpenOrders / openOrders.
@@ -213,15 +219,38 @@ type TwapSliceFill struct {
 	Fill   UserFill `json:"fill"`
 }
 
+// TwapState describes an active running native Hyperliquid TWAP order from twapStates / webData2.
+type TwapState struct {
+	TwapID       uint64 `json:"twapId"`
+	Coin         string `json:"coin"`
+	User         string `json:"user,omitempty"`
+	Side         string `json:"side"`
+	Size         string `json:"size"`
+	ExecutedSize string `json:"executedSize"`
+	ExecutedNtl  string `json:"executedNtl,omitempty"`
+	Minutes      int    `json:"minutes"`
+	ReduceOnly   bool   `json:"reduceOnly,omitempty"`
+	Randomize    bool   `json:"randomize,omitempty"`
+	Timestamp    int64  `json:"timestamp"`
+}
+
 // AccountState summarizes Hyperliquid clearinghouse margin state, open orders, and spot balances.
 type AccountState struct {
-	Address      string        `json:"address"`
-	AccountValue string        `json:"accountValue"`
-	TotalMargin  string        `json:"totalMarginUsed"`
-	Withdrawable string        `json:"withdrawable"`
-	Positions    []Position    `json:"positions"`
-	OpenOrders   []OpenOrder   `json:"openOrders"`
-	SpotBalances []SpotBalance `json:"spotBalances,omitempty"`
+	Address                    string        `json:"address"`
+	AccountValue               string        `json:"accountValue"`
+	TotalMargin                string        `json:"totalMarginUsed"`
+	Withdrawable               string        `json:"withdrawable"`
+	TotalNtlPos                string        `json:"totalNtlPos,omitempty"`
+	TotalRawUsd                string        `json:"totalRawUsd,omitempty"`
+	CrossMaintenanceMarginUsed string        `json:"crossMaintenanceMarginUsed,omitempty"`
+	CrossAccountValue          string        `json:"crossAccountValue,omitempty"`
+	CrossTotalMarginUsed       string        `json:"crossTotalMarginUsed,omitempty"`
+	CrossTotalNtlPos           string        `json:"crossTotalNtlPos,omitempty"`
+	CrossTotalRawUsd           string        `json:"crossTotalRawUsd,omitempty"`
+	Positions                  []Position    `json:"positions"`
+	OpenOrders                 []OpenOrder   `json:"openOrders"`
+	SpotBalances               []SpotBalance `json:"spotBalances,omitempty"`
+	TwapStates                 []TwapState   `json:"twapStates,omitempty"`
 }
 
 // UserFill describes a historical execution fill returned by POST /info (type=userFills).

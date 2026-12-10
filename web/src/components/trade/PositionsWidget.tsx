@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { ArrowUpDown, RefreshCw, Zap } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD, formatPrice } from "../../quantlab-desk";
@@ -17,6 +17,7 @@ import {
 import type {
   HyperliquidSpotBalance,
   HyperliquidTwapSliceFill,
+  HyperliquidTwapState,
   VenueAccountPublic,
   VenueOpenOrder,
   VenuePosition,
@@ -143,7 +144,10 @@ export function PositionsWidget({
   venueFills = [],
   venueFunding = [],
   venueTwapFills = [],
+  venueTwapStates = [],
+  dmsExpiresAtMs = 0,
   tradeBusy,
+  onOpenHlFunding,
   onActiveTabChange,
   onEvaluateTrades,
   onCancelTrade,
@@ -185,7 +189,10 @@ export function PositionsWidget({
   venueFills?: VenueUserFill[];
   venueFunding?: VenueUserFunding[];
   venueTwapFills?: HyperliquidTwapSliceFill[];
+  venueTwapStates?: HyperliquidTwapState[];
+  dmsExpiresAtMs?: number;
   tradeBusy: boolean;
+  onOpenHlFunding?: (tab: "transfer" | "deposit" | "withdraw") => void;
   onActiveTabChange?: (tab: BottomDockTab) => void;
   onEvaluateTrades: () => void;
   onCancelTrade: (id: string) => void;
@@ -252,7 +259,18 @@ export function PositionsWidget({
   const [orderEditId, setOrderEditId] = useState<string | null>(null);
   const [orderEditPrice, setOrderEditPrice] = useState("");
   const [orderEditQty, setOrderEditQty] = useState("");
-  const [dmsActive, setDmsActive] = useState(false);
+  const [dmsNowMs, setDmsNowMs] = useState(() => Date.now());
+  const dmsRemainingSec =
+    dmsExpiresAtMs > dmsNowMs
+      ? Math.max(0, Math.ceil((dmsExpiresAtMs - dmsNowMs) / 1000))
+      : 0;
+  const dmsActive = dmsExpiresAtMs > 0;
+  useEffect(() => {
+    if (dmsExpiresAtMs <= 0) return;
+    setDmsNowMs(Date.now());
+    const id = window.setInterval(() => setDmsNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [dmsExpiresAtMs]);
   const [confirmCancelAll, setConfirmCancelAll] = useState(false);
 
   function selectTab(next: BottomDockTab) {
@@ -321,9 +339,11 @@ export function PositionsWidget({
   const openOrderCount = restingVenueOrders.length + standardOpenPlans.length;
   const triggerCount =
     hlTriggerOrders.length + activeSolTriggers.length + triggerPlans.length;
-  const twapCount = activeTwapPlans.length + venueTwapFills.length;
+  const twapCount =
+    venueTwapStates.length + activeTwapPlans.length + venueTwapFills.length;
   const balancesCount =
     (paperAccount ? 1 : 0) +
+    (selectedVenueAccount?.accountType === "hyperliquid_api" ? 1 : 0) +
     spotBalances.length +
     (solanaBalance ? 1 + (solanaBalance.tokens?.length ?? 0) : 0);
   const fillsCount = venueFills.length + paperFills.length;
@@ -542,13 +562,20 @@ export function PositionsWidget({
                 className={`trade-mini-btn ${dmsActive ? "is-selected" : ""}`}
                 data-testid="trade-hl-dms-btn"
                 disabled={tradeBusy}
+                title={
+                  dmsActive
+                    ? t(
+                        "Auto-renewing dead-man's switch active; click to clear",
+                      )
+                    : t("Arm 5m auto-renewing dead-man's switch")
+                }
                 onClick={() => {
-                  const next = !dmsActive;
-                  setDmsActive(next);
-                  void onScheduleHyperliquidCancel(next ? 300 : 0);
+                  void onScheduleHyperliquidCancel(dmsActive ? 0 : 300);
                 }}
               >
-                {dmsActive ? t("Clear DMS") : t("DMS 5m")}
+                {dmsActive
+                  ? `${t("DMS")} ${String(Math.floor(dmsRemainingSec / 60)).padStart(2, "0")}:${String(dmsRemainingSec % 60).padStart(2, "0")}`
+                  : t("DMS 5m")}
               </button>
             )}
           {tab === "orders" &&
@@ -1336,6 +1363,53 @@ export function PositionsWidget({
               </tr>
             </thead>
             <tbody>
+              {venueTwapStates.map((ts) => {
+                const isBuy =
+                  ts.side === "B" || ts.side.toLowerCase() === "buy";
+                const tot = Number(ts.size) || 0;
+                const done = Number(ts.executedSize) || 0;
+                const pct = tot > 0 ? Math.min(100, (done / tot) * 100) : 0;
+                return (
+                  <tr
+                    key={`hl-active-twap-${ts.twapId}`}
+                    data-testid={`hl-active-twap-${ts.twapId}`}
+                  >
+                    <td className="mono">
+                      <strong>{ts.coin}</strong>{" "}
+                      <span className="trade-source-pill">{t("Running")}</span>
+                    </td>
+                    <td className={isBuy ? "wt-pos mono" : "wt-neg mono"}>
+                      {isBuy ? t("Buy") : t("Sell")}
+                    </td>
+                    <td className="is-num mono">
+                      {`${ts.executedSize || "0"} / ${ts.size} (${pct.toFixed(0)}%)`}
+                    </td>
+                    <td className="is-num mono subtle">{`${ts.minutes}m`}</td>
+                    <td className="is-num mono subtle">
+                      {ts.randomize ? t("Rand") : "—"}
+                    </td>
+                    <td className="mono subtle">#{ts.twapId}</td>
+                    <td className="mono subtle">
+                      {formatShortTime(ts.timestamp)}
+                    </td>
+                    <td className="is-num">
+                      {onCancelTwapOrder && (
+                        <button
+                          type="button"
+                          className="trade-mini-btn"
+                          data-testid={`hl-cancel-twap-btn-${ts.twapId}`}
+                          disabled={tradeBusy}
+                          onClick={() =>
+                            void onCancelTwapOrder(ts.twapId, ts.coin)
+                          }
+                        >
+                          {t("Cancel")}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {activeTwapPlans.map((pl) => (
                 <tr key={`ptwap-${pl.id}`}>
                   <td className="mono">
@@ -1408,6 +1482,7 @@ export function PositionsWidget({
           </table>
         )}
         {tab === "twap" &&
+          venueTwapStates.length === 0 &&
           activeTwapPlans.length === 0 &&
           venueTwapFills.length === 0 && (
             <p className="subtle trd-dock-empty">{t("No TWAP activity")}</p>
@@ -1447,6 +1522,55 @@ export function PositionsWidget({
                       {formatCurrencyUSD(paperAccount.unrealizedPnlUsd)}
                     </td>
                     <td className="is-num subtle">—</td>
+                  </tr>
+                )}
+
+                {selectedVenueAccount?.accountType === "hyperliquid_api" && (
+                  <tr
+                    key="hl-perp-usdc-balance"
+                    data-testid="hl-perp-usdc-balance"
+                  >
+                    <td className="mono">
+                      <strong>USDC</strong>
+                    </td>
+                    <td className="mono">
+                      {selectedVenueAccount.network === "testnet"
+                        ? "HL Perp (Testnet)"
+                        : "HL Perp"}
+                    </td>
+                    <td className="is-num mono">
+                      {formatCurrencyUSD(
+                        selectedVenueAccount.accountValueUsd ?? 0,
+                      )}
+                    </td>
+                    <td className="is-num mono subtle">
+                      {`${t("Avail")} ${formatCurrencyUSD(selectedVenueAccount.withdrawableUsd ?? 0)}`}
+                    </td>
+                    <td className="is-num mono subtle">
+                      {`${t("Margin")} ${formatCurrencyUSD(selectedVenueAccount.marginUsedUsd ?? 0)}`}
+                    </td>
+                    <td className="is-num">
+                      {onOpenHlFunding && (
+                        <div className="trd-dock-row-actions">
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            data-testid="dock-hl-transfer-btn"
+                            onClick={() => onOpenHlFunding("transfer")}
+                          >
+                            {t("Transfer")}
+                          </button>
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            data-testid="dock-hl-fund-btn"
+                            onClick={() => onOpenHlFunding("deposit")}
+                          >
+                            {t("Deposit / Withdraw")}
+                          </button>
+                        </div>
+                      )}
+                    </td>
                   </tr>
                 )}
 

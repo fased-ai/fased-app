@@ -2961,4 +2961,17 @@ export const trCopy: Record<string, string> = {
   "Flatten symbol": "Sembolü kapat",
   "Tighten stops": "Stopları daralt",
   "Pause bots": "Botları duraklat",
+  "Dead-man's switch armed (auto-renewing)":
+    "Ölü adam anahtarı etkin (otomatik yenilenen)",
+  "Deposit / Withdraw": "Yatır / Çek",
+  "Subaccount / Vault": "Alt Hesap / Kasa",
+  "External Vault 0x…": "Harici Kasa 0x…",
+  "Auto-renewing dead-man's switch active; click to clear":
+    "Otomatik yenilenen ölü adam anahtarı etkin; kaldırmak için tıklayın",
+  "Arm 5m auto-renewing dead-man's switch":
+    "5dk otomatik yenilenen ölü adam anahtarını etkinleştir",
+  DMS: "DMS",
+  Rand: "Rastg.",
+  Avail: "Kullanılabilir",
+  Transfer: "Transfer",
 };

@@ -584,6 +584,8 @@ func publicEVMRPCByChainID(chainID uint64) (string, string, bool) {
 		return "https://ethereum-rpc.publicnode.com", "Ethereum", true
 	case 42161:
 		return "https://arb1.arbitrum.io/rpc", "Arbitrum One", true
+	case 421614:
+		return "https://sepolia-rollup.arbitrum.io/rpc", "Arbitrum Sepolia", true
 	case 8453:
 		return "https://mainnet.base.org", "Base", true
 	case 10:
