@@ -3879,7 +3879,7 @@ export function TradeWorkspace() {
           onOpenTasksWorkspace={() => navigate("tasks")}
           onOpenStrategies={() => navigate("strategies")}
           onOpenJournal={() => navigate("journal")}
-          onOpenNews={() => navigate("news")}
+          onOpenNews={() => navigate("news/intel")}
           venueFills={venueFills}
           venueFunding={venueFunding}
           venueTwapFills={venueTwapFills}

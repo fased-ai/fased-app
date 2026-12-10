@@ -3,13 +3,16 @@ import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { Shield } from "../../icons";
 import {
+  fetchCohorts,
   fetchDeFiLlamaIntel,
   fetchEconomicCalendar,
   fetchEstimatedLiqMap,
   fetchHyperliquidIntel,
+  fetchMacroSeries,
   fetchPerpsMatrix,
   fetchScreenerHeatmap,
   fetchSeasonality,
+  fetchSECFilings,
   formatCompactVolume,
   formatMarketPrice,
   type CohortSnapshot,
@@ -26,6 +29,7 @@ import {
   type SeasonalitySnapshot,
 } from "../../market-data";
 import { MacroIntelTabView } from "./OrderflowAnalyticsTabs";
+import "./MarketIntelPanel.css";
 
 export type IntelSubTab =
   | "perps"
@@ -52,35 +56,107 @@ export function MarketIntelPanel({
   venue,
   symbol,
   reloadNonce = 0,
-  cohorts,
-  macro,
-  seriesId,
-  onSelectSeries,
-  cikDraft,
-  onCikDraftChange,
-  onCommitCIK,
-  secFilings,
+  allowedTabs,
+  defaultSubTab,
+  layout = "dock",
+  cohorts: cohortsProp,
+  macro: macroProp,
+  seriesId: seriesIdProp,
+  onSelectSeries: onSelectSeriesProp,
+  cikDraft: cikDraftProp,
+  onCikDraftChange: onCikDraftChangeProp,
+  onCommitCIK: onCommitCIKProp,
+  secFilings: secFilingsProp,
   onSelectSymbol,
   onCreateMacroTaskGate,
 }: {
   venue: string;
   symbol: string;
   reloadNonce?: number;
-  cohorts: CohortSnapshot | null;
-  macro: MacroPoint[];
-  seriesId: string;
-  onSelectSeries: (sid: string) => void;
-  cikDraft: string;
-  onCikDraftChange: (next: string) => void;
-  onCommitCIK: () => void;
-  secFilings: SECFiling[];
+  allowedTabs?: IntelSubTab[];
+  defaultSubTab?: IntelSubTab;
+  layout?: "dock" | "full";
+  cohorts?: CohortSnapshot | null;
+  macro?: MacroPoint[];
+  seriesId?: string;
+  onSelectSeries?: (sid: string) => void;
+  cikDraft?: string;
+  onCikDraftChange?: (next: string) => void;
+  onCommitCIK?: () => void;
+  secFilings?: SECFiling[];
   onSelectSymbol?: (venue: string, symbol: string) => void;
   onCreateMacroTaskGate?: (ev: EconomicCalendarEvent) => void;
 }) {
   const { t } = useUI();
   const core = useCore();
-  const [subTab, setSubTab] = useState<IntelSubTab>("perps");
+  const initialTab: IntelSubTab =
+    defaultSubTab && (!allowedTabs || allowedTabs.includes(defaultSubTab))
+      ? defaultSubTab
+      : allowedTabs && allowedTabs.length > 0
+        ? allowedTabs[0]
+        : "perps";
+  const [subTab, setSubTab] = useState<IntelSubTab>(initialTab);
   const [perpsSort, setPerpsSort] = useState<PerpsSortKey>("volume");
+
+  const [localCohorts, setLocalCohorts] = useState<CohortSnapshot | null>(null);
+  const [localMacro, setLocalMacro] = useState<MacroPoint[]>([]);
+  const [localSeriesId, setLocalSeriesId] = useState("CPIAUCSL");
+  const [localCikDraft, setLocalCikDraft] = useState("0000320193");
+  const [localCik, setLocalCik] = useState("");
+  const [localSecFilings, setLocalSecFilings] = useState<SECFiling[]>([]);
+
+  const cohorts = cohortsProp !== undefined ? cohortsProp : localCohorts;
+  const macro = macroProp !== undefined ? macroProp : localMacro;
+  const seriesId = seriesIdProp ?? localSeriesId;
+  const onSelectSeries = onSelectSeriesProp ?? setLocalSeriesId;
+  const cikDraft = cikDraftProp ?? localCikDraft;
+  const onCikDraftChange = onCikDraftChangeProp ?? setLocalCikDraft;
+  const onCommitCIK =
+    onCommitCIKProp ??
+    (() => {
+      const clean = localCikDraft.trim();
+      if (/^\d{1,10}$/.test(clean)) setLocalCik(clean);
+    });
+  const secFilings = secFilingsProp ?? localSecFilings;
+  const isFull = layout === "full";
+
+  useEffect(() => {
+    if (
+      allowedTabs &&
+      allowedTabs.length > 0 &&
+      !allowedTabs.includes(subTab)
+    ) {
+      setSubTab(allowedTabs[0]);
+    }
+  }, [allowedTabs, subTab]);
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      subTab !== "macro" ||
+      macroProp !== undefined
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    void Promise.allSettled([
+      fetchCohorts(core, "week", controller.signal),
+      fetchMacroSeries(core, seriesId, 12, controller.signal),
+      localCik
+        ? fetchSECFilings(core, localCik, 10, controller.signal)
+        : Promise.resolve([]),
+    ]).then(([cRes, mRes, sRes]) => {
+      if (!mounted) return;
+      if (cRes.status === "fulfilled") setLocalCohorts(cRes.value);
+      if (mRes.status === "fulfilled") setLocalMacro(mRes.value);
+      if (sRes.status === "fulfilled") setLocalSecFilings(sRes.value);
+    });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [core, core.mode, subTab, macroProp, seriesId, localCik, reloadNonce]);
 
   const [perps, setPerps] = useState<PerpsMatrixSnapshot | null>(null);
   const [hlIntel, setHlIntel] = useState<HyperliquidIntelSnapshot | null>(null);
@@ -174,7 +250,7 @@ export function MarketIntelPanel({
     return rows;
   }, [perps, perpsSort]);
 
-  const intelTabs: { id: IntelSubTab; label: string }[] = [
+  const allIntelTabs: { id: IntelSubTab; label: string }[] = [
     { id: "perps", label: "Perps" },
     { id: "hl", label: "HL" },
     { id: "defi", label: "DeFi" },
@@ -184,6 +260,12 @@ export function MarketIntelPanel({
     { id: "seasonality", label: "Seasonality" },
     { id: "macro", label: "Macro" },
   ];
+  const intelTabs =
+    allowedTabs && allowedTabs.length > 0
+      ? allowedTabs
+          .map((id) => allIntelTabs.find((x) => x.id === id))
+          .filter((x): x is { id: IntelSubTab; label: string } => Boolean(x))
+      : allIntelTabs;
 
   const handleTriggerMacroGate = (ev: EconomicCalendarEvent) => {
     if (onCreateMacroTaskGate) {
@@ -212,28 +294,30 @@ export function MarketIntelPanel({
 
   return (
     <div
-      className="trade-pane-body trd-intel-hub"
+      className={`trade-pane-body trd-intel-hub ${isFull ? "is-full" : ""}`}
       data-testid="market-intel-hub"
     >
-      <div
-        className="trd-intel-subnav"
-        role="tablist"
-        aria-label={t("Market Intel")}
-      >
-        {intelTabs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={subTab === item.id}
-            data-testid={`intel-subtab-${item.id}`}
-            className={`trade-venue-filter-btn ${subTab === item.id ? "is-selected" : ""}`}
-            onClick={() => setSubTab(item.id)}
-          >
-            {t(item.label)}
-          </button>
-        ))}
-      </div>
+      {intelTabs.length > 1 && (
+        <div
+          className="trd-intel-subnav"
+          role="tablist"
+          aria-label={t("Market Intel")}
+        >
+          {intelTabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={subTab === item.id}
+              data-testid={`intel-subtab-${item.id}`}
+              className={`trade-venue-filter-btn ${subTab === item.id ? "is-selected" : ""}`}
+              onClick={() => setSubTab(item.id)}
+            >
+              {t(item.label)}
+            </button>
+          ))}
+        </div>
+      )}
 
       {subTab === "perps" && (
         <div className="trd-intel-section" data-testid="intel-view-perps">
@@ -282,7 +366,7 @@ export function MarketIntelPanel({
                 {t("Vol")}
               </button>
             </div>
-            {sortedPerps.slice(0, 16).map((r) => (
+            {sortedPerps.slice(0, isFull ? 25 : 16).map((r) => (
               <button
                 key={`${r.venue}:${r.symbol}`}
                 type="button"
@@ -319,7 +403,7 @@ export function MarketIntelPanel({
             </span>
           </div>
           <ul className="trade-intel-list">
-            {(hlIntel?.vaults ?? []).slice(0, 6).map((v) => (
+            {(hlIntel?.vaults ?? []).slice(0, isFull ? 12 : 6).map((v) => (
               <li key={v.vaultAddress}>
                 <span>
                   {v.isHlp ? "HLP · " : ""}
@@ -365,7 +449,7 @@ export function MarketIntelPanel({
           </div>
           <h4 className="trd-intel-subhead">{t("Chains")}</h4>
           <ul className="trade-intel-list">
-            {(defi?.chains ?? []).slice(0, 6).map((ch) => (
+            {(defi?.chains ?? []).slice(0, isFull ? 12 : 6).map((ch) => (
               <li key={ch.name}>
                 <span>{ch.name}</span>
                 <span className="mono">

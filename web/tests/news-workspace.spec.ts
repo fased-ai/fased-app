@@ -87,8 +87,24 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
     .click();
   await venueGroup.getByRole("button", { name: "All", exact: true }).click();
 
-  // 3. Switch News Wire -> Macro & Filings tab and open Data & APIs settings modal.
+  // 3. Switch News Wire -> Macro & Filings -> Full-screen Market Intel (#news/intel) and open Data & APIs.
   await page.getByRole("tab", { name: /Macro & Filings/ }).click();
+  await page.getByTestId("news-tab-intel").click();
+  const fullIntel = page.getByTestId("news-intel-full");
+  await expect(fullIntel).toBeVisible();
+  await expect(fullIntel.getByTestId("intel-view-perps")).toBeVisible();
+  await fullIntel.getByTestId("intel-subtab-calendar").click();
+  await expect(fullIntel.getByTestId("intel-view-calendar")).toBeVisible();
+  await fullIntel.getByTestId("intel-subtab-screener").click();
+  await expect(fullIntel.getByTestId("intel-view-screener")).toBeVisible();
+  await fullIntel.getByTestId("intel-subtab-seasonality").click();
+  await expect(fullIntel.getByTestId("intel-view-seasonality")).toBeVisible();
+  await fullIntel.getByTestId("intel-subtab-defi").click();
+  await expect(fullIntel.getByTestId("intel-view-defi")).toBeVisible();
+  await fullIntel.getByTestId("intel-subtab-hl").click();
+  await expect(fullIntel.getByTestId("intel-view-hl")).toBeVisible();
+  await fullIntel.getByTestId("intel-subtab-macro").click();
+  await expect(fullIntel).toContainText("CPIAUCSL");
   await page.getByRole("tab", { name: /News Wire/ }).click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
   await page.getByTestId("news-data-apis-btn").click();
