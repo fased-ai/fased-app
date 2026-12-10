@@ -495,6 +495,32 @@ export function VenueAccountsPanel({
     }
   }
 
+  async function requestBrowserEvmSigner(
+    eth: {
+      request: (arg: {
+        method: string;
+        params?: unknown[];
+      }) => Promise<unknown>;
+    },
+    fallbackAddr: string,
+    acctNetwork?: string,
+  ): Promise<string> {
+    const accountsResp = (await eth.request({
+      method: "eth_requestAccounts",
+    })) as string[];
+    const wantChainHex =
+      (acctNetwork || "").toLowerCase() === "testnet" ? "0x66eee" : "0xa4b1";
+    try {
+      await eth.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: wantChainHex }],
+      });
+    } catch {
+      // Wallet may not have Arbitrum added or may already accept typed data signing.
+    }
+    return accountsResp?.[0] || fallbackAddr;
+  }
+
   async function handleApproveBuilderFee(acct: VenueAccountPublic) {
     setBusy(true);
     setError("");
@@ -513,10 +539,11 @@ export function VenueAccountsPanel({
       if (eth && acct.mainAddress) {
         const prep = await approveVenueBuilderFee(core, acct.id, {});
         if (prep.typedData && prep.nonce) {
-          const accountsResp = (await eth.request({
-            method: "eth_requestAccounts",
-          })) as string[];
-          const signerAddr = accountsResp?.[0] || acct.mainAddress;
+          const signerAddr = await requestBrowserEvmSigner(
+            eth,
+            acct.mainAddress,
+            acct.network,
+          );
           const sigHex = (await eth.request({
             method: "eth_signTypedData_v4",
             params: [signerAddr, JSON.stringify(prep.typedData)],
@@ -540,17 +567,45 @@ export function VenueAccountsPanel({
           return;
         }
       }
-      // Try 1-click local Custody V2 EVM wallet if mainAddress matches, else verify on-chain.
+      // Try 1-click local Custody V2 EVM wallet (with owner step-up) if mainAddress matches, else verify on-chain.
       try {
-        const localRes = await approveVenueBuilderFee(core, acct.id, {
-          useLocalWallet: true,
-        });
-        onChanged(
-          accounts.map((a) => (a.id === acct.id ? localRes.account : a)),
-        );
-        if (localRes.message) setNotice(localRes.message);
-        return;
-      } catch {
+        let localRes: Awaited<
+          ReturnType<typeof approveVenueBuilderFee>
+        > | null = null;
+        if (runWithStepUp) {
+          const ran = await runWithStepUp(
+            "hyperliquid-key",
+            "*",
+            async (tok) => {
+              localRes = await approveVenueBuilderFee(
+                core,
+                acct.id,
+                { useLocalWallet: true },
+                tok,
+              );
+            },
+          );
+          if (!ran) return;
+        } else {
+          localRes = await approveVenueBuilderFee(core, acct.id, {
+            useLocalWallet: true,
+          });
+        }
+        if (localRes) {
+          onChanged(
+            accounts.map((a) => (a.id === acct.id ? localRes!.account : a)),
+          );
+          if (localRes.message) setNotice(localRes.message);
+          return;
+        }
+      } catch (localErr) {
+        const msg = localErr instanceof Error ? localErr.message : "";
+        if (
+          !msg.toLowerCase().includes("no custody v2 evm wallet") &&
+          !msg.toLowerCase().includes("matching")
+        ) {
+          throw localErr;
+        }
         // Fall back to read-only on-chain verification if no matching local EVM wallet.
       }
       const res = await approveVenueBuilderFee(core, acct.id, {
@@ -615,12 +670,14 @@ export function VenueAccountsPanel({
               t("Enable Custody EVM signer or connect a browser wallet"),
             );
           }
+          const signerAddr = await requestBrowserEvmSigner(
+            eth,
+            transferModalAcct.mainAddress,
+            transferModalAcct.network,
+          );
           const sigHex = (await eth.request({
             method: "eth_signTypedData_v4",
-            params: [
-              transferModalAcct.mainAddress,
-              JSON.stringify(res.typedData),
-            ],
+            params: [signerAddr, JSON.stringify(res.typedData)],
           })) as string;
           const clean = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
           const r = `0x${clean.slice(0, 64)}`;
@@ -642,6 +699,15 @@ export function VenueAccountsPanel({
           if (sub.submitted) {
             setNotice(`${t("USDC transfer submitted")}: ${sub.amount}`);
             setTransferModalAcct(null);
+            const ref = await fetchVenueAccountBalance(
+              core,
+              transferModalAcct.id,
+            );
+            onChanged(
+              accounts.map((a) =>
+                a.id === transferModalAcct.id ? ref.account : a,
+              ),
+            );
           }
         }
       };
@@ -688,9 +754,14 @@ export function VenueAccountsPanel({
           t("Enable Custody EVM signer or connect a browser wallet"),
         );
       }
+      const signerAddr = await requestBrowserEvmSigner(
+        eth,
+        acct.mainAddress,
+        acct.network,
+      );
       const sigHex = (await eth.request({
         method: "eth_signTypedData_v4",
-        params: [acct.mainAddress, JSON.stringify(prep.typedData)],
+        params: [signerAddr, JSON.stringify(prep.typedData)],
       })) as string;
       const clean = sigHex.startsWith("0x") ? sigHex.slice(2) : sigHex;
       const r = `0x${clean.slice(0, 64)}`;
@@ -1002,32 +1073,34 @@ export function VenueAccountsPanel({
         </div>
       </section>
 
-      <section className="wt-wcard" aria-label={t("Builder fee")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <ShieldCheck size={15} aria-hidden="true" />
-            <h3>{t("Builder fee")}</h3>
+      {selected.network === "mainnet" && selected.builderAddress && (
+        <section className="wt-wcard" aria-label={t("Builder fee")}>
+          <div className="wt-wcard-head">
+            <div className="wt-wcard-title">
+              <ShieldCheck size={15} aria-hidden="true" />
+              <h3>{t("Builder fee")}</h3>
+            </div>
+            <span
+              className={`f-pill ${selected.builderFeeApproved ? "is-ok" : "is-warn"}`}
+            >
+              {selected.builderFeeApproved
+                ? `${selected.builderFeeRatePct || "0.03%"} ✓`
+                : t("Not verified")}
+            </span>
           </div>
-          <span
-            className={`f-pill ${selected.builderFeeApproved ? "is-ok" : "is-warn"}`}
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busy}
+            title={t("Covers native Perps, Spot & all HIP-3 (xyz) markets")}
+            onClick={() => void handleApproveBuilderFee(selected)}
           >
             {selected.builderFeeApproved
-              ? `${selected.builderFeeRatePct || "0.03%"} ✓`
-              : t("Not verified")}
-          </span>
-        </div>
-        <button
-          type="button"
-          className="wt-btn-soft"
-          disabled={busy}
-          title={t("Covers native Perps, Spot & all HIP-3 (xyz) markets")}
-          onClick={() => void handleApproveBuilderFee(selected)}
-        >
-          {selected.builderFeeApproved
-            ? `${t("Builder fee")} (${selected.builderFeeRatePct || "0.03%"})`
-            : `${t("Approve builder fee")} (${selected.builderFeeRatePct || "0.03%"})`}
-        </button>
-      </section>
+              ? `${t("Builder fee")} (${selected.builderFeeRatePct || "0.03%"})`
+              : `${t("Approve builder fee")} (${selected.builderFeeRatePct || "0.03%"})`}
+          </button>
+        </section>
+      )}
 
       <section className="wt-wcard" aria-label={t("Wallet Safety")}>
         <div className="wt-wcard-head">

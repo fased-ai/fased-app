@@ -342,10 +342,20 @@ export function TaskComposerModal({
 
     setSubmitting(true);
     try {
+      const rawSym = symbol.trim();
+      const normSym =
+        venue.trim().toLowerCase() === "solana"
+          ? rawSym
+          : rawSym.includes(":")
+            ? (() => {
+                const [dex, coin] = rawSym.split(":", 2);
+                return `${dex.toLowerCase()}:${(coin || "").toUpperCase()}`;
+              })()
+            : rawSym.toUpperCase();
       const executionBinding = {
         ...(walletHandle.trim() ? { walletHandle: walletHandle.trim() } : {}),
         ...(venue.trim() ? { venue: venue.trim() } : {}),
-        ...(symbol.trim() ? { symbol: symbol.trim().toUpperCase() } : {}),
+        ...(normSym ? { symbol: normSym } : {}),
       };
       const constraints = {
         ...(Number(maxRuns) > 0 ? { maxRuns: Number(maxRuns) } : {}),

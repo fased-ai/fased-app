@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,7 +45,8 @@ type Config struct {
 	IdleLockTimeout         time.Duration // Optional override for automatic in-memory master-key zeroization timeout
 	RequireOwnerAuth        bool
 	OwnerBootstrapTokenFile string // Optional 0600 one-time root-minted token file for initial app.sock owner enrollment (deleted on first use or 5 failures)
-	AllowMainnetCustody     bool   // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
+	AllowMainnetCustody     bool   // Must be explicitly enabled (--allow-mainnet-custody or vault toggle) to sign non-WEN Mainnet transactions in daemon mode
+	ForbidMainnetCustody    bool   // Hard CLI lockdown (--forbid-mainnet-custody) preventing Mainnet custody signing even if vault toggle was set
 	MinOwnerPassChars       int    // Optional local-only minimum owner password length (6..12; defaults to 12)
 	AllowLoopbackRPC        bool
 	KEKSource               providersecrets.Source        // Optional override in tests
@@ -61,43 +63,44 @@ type Config struct {
 // Service owns private wallet keys, encrypted execution RPCs, fail-closed policies,
 // immutable transaction reviews, and the durable broadcast ledger.
 type Service struct {
-	dir               string
-	lockFile          *os.File
-	db                *sql.DB
-	masterKey         []byte
-	auditHMACKey      []byte
-	kekProtection     string
-	cfg               Config
-	now               func() time.Time
-	rpcRT             *rpcRuntime
-	rpcCacheBlocked   atomic.Bool
-	txCacheWrites     atomic.Uint64
-	mu                sync.Mutex
-	evmSendMu         sync.Mutex
-	evmSendLocks      map[string]*sync.Mutex
-	proofMu           sync.Mutex
-	ownerProofs       map[string]ownerProofEntry
-	passkeyChallenges map[string]passkeyChallengeEntry
-	kdfSlots          chan struct{}
-	authFailMu        sync.Mutex
-	authFailTimes     []time.Time
-	authConsecFails   int
-	authLockUntil     time.Time
-	bpfVerifiedMu     sync.Mutex
-	bpfVerified       map[string]bpfVerifiedRecord
-	bpfVerifyFlight   callFlight[struct{}]
-	vaultLocked       bool
-	vaultLockedAt     int64
-	vaultLockedReason string
-	idleLockAfter     time.Duration
-	lastActivityAt    time.Time
-	idleStopCh        chan struct{}
-	idleDoneCh        chan struct{}
-	idleResetCh       chan struct{}
-	closed            bool
-	kdfTime           uint32
-	kdfMemory         uint32
-	kdfThreads        uint8
+	dir                string
+	lockFile           *os.File
+	db                 *sql.DB
+	masterKey          []byte
+	auditHMACKey       []byte
+	kekProtection      string
+	cfg                Config
+	now                func() time.Time
+	rpcRT              *rpcRuntime
+	rpcCacheBlocked    atomic.Bool
+	txCacheWrites      atomic.Uint64
+	mu                 sync.Mutex
+	evmSendMu          sync.Mutex
+	evmSendLocks       map[string]*sync.Mutex
+	proofMu            sync.Mutex
+	ownerProofs        map[string]ownerProofEntry
+	passkeyChallenges  map[string]passkeyChallengeEntry
+	kdfSlots           chan struct{}
+	authFailMu         sync.Mutex
+	authFailTimes      []time.Time
+	authConsecFails    int
+	authLockUntil      time.Time
+	bpfVerifiedMu      sync.Mutex
+	bpfVerified        map[string]bpfVerifiedRecord
+	bpfVerifyFlight    callFlight[struct{}]
+	vaultLocked        bool
+	vaultLockedAt      int64
+	vaultLockedReason  string
+	mainnetLiveEnabled bool
+	idleLockAfter      time.Duration
+	lastActivityAt     time.Time
+	idleStopCh         chan struct{}
+	idleDoneCh         chan struct{}
+	idleResetCh        chan struct{}
+	closed             bool
+	kdfTime            uint32
+	kdfMemory          uint32
+	kdfThreads         uint8
 }
 
 func sqliteURI(path string) string {
@@ -381,6 +384,8 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_nonce BLOB`)
 		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_ciphertext BLOB`)
 		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN idle_lock_minutes INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN mainnet_live_enabled INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN mainnet_live_updated_at INTEGER NOT NULL DEFAULT 0`)
 		_, _ = s.db.ExecContext(ctx, `ALTER TABLE ledger ADD COLUMN cluster TEXT NOT NULL DEFAULT ''`)
 		_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN hd_root_id TEXT NOT NULL DEFAULT ''`)
 		_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN derivation_path TEXT NOT NULL DEFAULT ''`)
@@ -533,6 +538,10 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 		if err := s.db.QueryRowContext(ctx, `SELECT idle_lock_minutes FROM signer_meta WHERE id = 1`).Scan(&idleMins); err == nil && idleMins > 0 {
 			s.idleLockAfter = time.Duration(idleMins) * time.Minute
 		}
+	}
+	var mainnetLiveInt int
+	if err := s.db.QueryRowContext(ctx, `SELECT mainnet_live_enabled FROM signer_meta WHERE id = 1`).Scan(&mainnetLiveInt); err == nil {
+		s.mainnetLiveEnabled = mainnetLiveInt != 0
 	}
 	var nonce, ct []byte
 	if err := s.db.QueryRowContext(ctx, `SELECT audit_hmac_nonce, audit_hmac_ciphertext FROM signer_meta WHERE id = 1`).Scan(&nonce, &ct); err != nil {
@@ -824,21 +833,88 @@ func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	kekProt := firstStr(s.kekProtection, KEKFileDevOnly)
 	sockPath := s.cfg.SocketPath
 	requireOwner := s.cfg.RequireOwnerAuth
+	mainnetAllowed := s.isMainnetCustodyAllowedLocked()
+	mainnetForbidden := s.cfg.ForbidMainnetCustody
+	mainnetSource := "disabled"
+	switch {
+	case mainnetForbidden:
+		mainnetSource = "forbidden"
+	case s.cfg.AllowMainnetCustody:
+		mainnetSource = "cli"
+	case s.mainnetLiveEnabled:
+		mainnetSource = "vault"
+	}
 	s.mu.Unlock()
 	return SecurityStatus{
-		ProcessIsolated:   false,
-		KEKProtection:     kekProt,
-		OwnerAuthEnforced: hasOwner || passkeyCount > 0 || requireOwner,
-		PasskeyCount:      passkeyCount,
-		PasskeyEnabled:    passkeyCount > 0,
-		VaultLocked:       vaultLocked,
-		IdleLockMinutes:   idleMins,
-		LastActivityAt:    lastAct,
-		AuditCount:        auditCount,
-		AuditAnchorValid:  auditAnchorValid,
-		SocketPath:        sockPath,
-		AllowedPeerUID:    os.Getuid(),
+		ProcessIsolated:      false,
+		KEKProtection:        kekProt,
+		OwnerAuthEnforced:    hasOwner || passkeyCount > 0 || requireOwner,
+		PasskeyCount:         passkeyCount,
+		PasskeyEnabled:       passkeyCount > 0,
+		VaultLocked:          vaultLocked,
+		IdleLockMinutes:      idleMins,
+		LastActivityAt:       lastAct,
+		MainnetLiveEnabled:   mainnetAllowed,
+		MainnetLiveSource:    mainnetSource,
+		MainnetLiveForbidden: mainnetForbidden,
+		AuditCount:           auditCount,
+		AuditAnchorValid:     auditAnchorValid,
+		SocketPath:           sockPath,
+		AllowedPeerUID:       os.Getuid(),
 	}, nil
+}
+
+func (s *Service) isMainnetCustodyAllowedLocked() bool {
+	if s == nil {
+		return false
+	}
+	if s.cfg.ForbidMainnetCustody {
+		return false
+	}
+	return s.cfg.AllowMainnetCustody || s.mainnetLiveEnabled
+}
+
+func (s *Service) isMainnetCustodyAllowed() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isMainnetCustodyAllowedLocked()
+}
+
+// SetMainnetLiveEnabled toggles and persists the signer-authoritative Mainnet live custody state in vault.sqlite.
+// Rejected if the daemon was started with --forbid-mainnet-custody.
+func (s *Service) SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor string) (SecurityStatus, error) {
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return SecurityStatus{}, errors.New("custody store closed")
+	}
+	if enabled && s.cfg.ForbidMainnetCustody {
+		s.mu.Unlock()
+		return SecurityStatus{}, fmt.Errorf("%w: mainnet custody signing is locked by --forbid-mainnet-custody", ErrPolicyDenied)
+	}
+	nowSec := s.now().UTC().Unix()
+	val := 0
+	action := "mainnet_live_disabled"
+	detail := "Disabled Mainnet live custody signing inside fased-signer vault"
+	if enabled {
+		val = 1
+		action = "mainnet_live_enabled"
+		detail = "Enabled Mainnet live custody signing inside fased-signer vault"
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE signer_meta SET mainnet_live_enabled = ?, mainnet_live_updated_at = ? WHERE id = 1`,
+		val, nowSec,
+	); err != nil {
+		s.mu.Unlock()
+		return SecurityStatus{}, err
+	}
+	s.mainnetLiveEnabled = enabled
+	_ = s.appendAuditLocked(ctx, "*", action, firstStr(strings.TrimSpace(actor), "owner"), detail, "")
+	s.mu.Unlock()
+	return s.SecurityStatus(ctx)
 }
 
 // SetFastKDFForTests lowers Argon2id parameters strictly inside automated tests.

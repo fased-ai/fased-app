@@ -633,8 +633,8 @@ WHERE k.account_id = ?`, day, acctID).Scan(
 	if wantNet != "" && wantNet != pub.Network {
 		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: hyperliquid network mismatch (stored=%s requested=%s)", ErrPolicyDenied, pub.Network, wantNet)
 	}
-	if pub.Network == "mainnet" && !s.cfg.AllowMainnetCustody {
-		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: mainnet Hyperliquid custody signing is locked inside fased-signer (start with --allow-mainnet-custody to unlock)", ErrPolicyDenied)
+	if pub.Network == "mainnet" && !s.isMainnetCustodyAllowedLocked() {
+		return HyperliquidKeyPublic{}, nil, 0, fmt.Errorf("%w: mainnet Hyperliquid custody signing is locked inside fased-signer (enable Live Mainnet Trading in Settings -> Security or start with --allow-mainnet-custody)", ErrPolicyDenied)
 	}
 	if nonce == 0 {
 		// Atomic server-side monotonic nonce minting: eliminates a separate ListHyperliquidAgentKeys
@@ -934,7 +934,16 @@ func validateHyperliquidOrderBoundsLocked(pub HyperliquidKeyPublic, intent venue
 	if effectivePriceBps == 0 {
 		effectivePriceBps = defaultHyperliquidMaxPriceBpsDeviation
 	}
-	if policy.MaxOrderPriceBpsDeviation > 0 && policy.MaxOrderPriceBpsDeviation < effectivePriceBps {
+	// Resting non-IOC Limit orders (Gtc/Alo) and Triggers need wider room for dip buys,
+	// take-profit limits, and Scaled ladders while keeping Market/IOC strictly at 500 bps.
+	if !strings.EqualFold(strings.TrimSpace(intent.TimeInForce), "Ioc") &&
+		effectivePriceBps == defaultHyperliquidMaxPriceBpsDeviation &&
+		policy.MaxOrderPriceBpsDeviation > effectivePriceBps {
+		effectivePriceBps = policy.MaxOrderPriceBpsDeviation
+		if effectivePriceBps > 5000 {
+			effectivePriceBps = 5000
+		}
+	} else if policy.MaxOrderPriceBpsDeviation > 0 && policy.MaxOrderPriceBpsDeviation < effectivePriceBps {
 		effectivePriceBps = policy.MaxOrderPriceBpsDeviation
 	}
 	if effectivePriceBps > 0 {
@@ -973,6 +982,114 @@ func validateHyperliquidOrderBoundsLocked(pub HyperliquidKeyPublic, intent venue
 	return notional, effectiveDailyCap, nil
 }
 
+// HyperliquidLeverageSync carries an optional pre-order leverage/margin-mode sync intent
+// signed atomically under the same authorized order/batch/TWAP call.
+type HyperliquidLeverageSync struct {
+	Intent venuecrypto.HyperliquidUpdateLeverageIntent
+	Signed *venuecrypto.HyperliquidSignedAction
+}
+
+type hlLeverageSyncCtxKey struct{}
+
+// WithHyperliquidLeverageSync attaches a pre-order leverage sync request/sink to ctx.
+func WithHyperliquidLeverageSync(ctx context.Context, sync *HyperliquidLeverageSync) context.Context {
+	if sync == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, hlLeverageSyncCtxKey{}, sync)
+}
+
+// HyperliquidLeverageSyncFromCtx extracts the pre-order leverage sync carrier from ctx.
+func HyperliquidLeverageSyncFromCtx(ctx context.Context) *HyperliquidLeverageSync {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(hlLeverageSyncCtxKey{}).(*HyperliquidLeverageSync)
+	return v
+}
+
+func (s *Service) maybeSignBundledHyperliquidLeverageLocked(
+	ctx context.Context,
+	pub *HyperliquidKeyPublic,
+	privBytes []byte,
+	targetAssetIndex uint32,
+	targetOrderLev uint32,
+	orderNonce uint64,
+	policy venuecrypto.HyperliquidPolicy,
+	nowSec int64,
+) (uint64, error) {
+	syncLev := HyperliquidLeverageSyncFromCtx(ctx)
+	if syncLev == nil {
+		return orderNonce, nil
+	}
+	levIntent := syncLev.Intent
+	if venuecrypto.IsHyperliquidSpotAssetIndex(targetAssetIndex) || targetAssetIndex > venuecrypto.HyperliquidMaxAssetIndex {
+		return orderNonce, fmt.Errorf("%w: spot assets do not support leverage sync", ErrPolicyDenied)
+	}
+	if levIntent.AssetIndex != targetAssetIndex {
+		return orderNonce, fmt.Errorf("%w: bundled leverage asset index %d does not match order asset %d", ErrPolicyDenied, levIntent.AssetIndex, targetAssetIndex)
+	}
+	if targetOrderLev > 0 && levIntent.Leverage != targetOrderLev {
+		return orderNonce, fmt.Errorf("%w: bundled leverage %dx does not match order leverage %dx", ErrPolicyDenied, levIntent.Leverage, targetOrderLev)
+	}
+	if err := guardHyperliquidIntentTarget(*pub, levIntent.Asset, levIntent.AssetIndex, true, &policy); err != nil {
+		return orderNonce, err
+	}
+	effectiveLev := uint32(venuecrypto.HyperliquidMaxHardLeverage)
+	if pub.MaxLeverage > 0 && pub.MaxLeverage < effectiveLev {
+		effectiveLev = pub.MaxLeverage
+	}
+	if policy.MaxLeverage > 0 && policy.MaxLeverage < effectiveLev {
+		effectiveLev = policy.MaxLeverage
+	}
+	if levIntent.Leverage == 0 || levIntent.Leverage > effectiveLev {
+		return orderNonce, fmt.Errorf("%w: leverage %dx exceeds effective cap %dx", ErrPolicyDenied, levIntent.Leverage, effectiveLev)
+	}
+	levNonce := levIntent.Nonce
+	if levNonce == 0 {
+		nowMs := uint64(s.now().UTC().UnixMilli())
+		if nowMs <= pub.LastNonce {
+			levNonce = pub.LastNonce + 1
+		} else {
+			levNonce = nowMs
+		}
+		if orderNonce > 0 && levNonce >= orderNonce {
+			if orderNonce > pub.LastNonce+1 {
+				levNonce = orderNonce - 1
+			} else {
+				return orderNonce, fmt.Errorf("%w: insufficient nonce gap for bundled leverage sync", ErrPolicyDenied)
+			}
+		}
+	} else {
+		if levNonce <= pub.LastNonce {
+			return orderNonce, fmt.Errorf("%w: hyperliquid leverage nonce %d must exceed last signed nonce %d", ErrPolicyDenied, levNonce, pub.LastNonce)
+		}
+		if orderNonce > 0 && levNonce >= orderNonce {
+			return orderNonce, fmt.Errorf("%w: bundled leverage nonce %d must precede order nonce %d", ErrPolicyDenied, levNonce, orderNonce)
+		}
+	}
+	levIntent.Nonce = levNonce
+	actionMP, err := venuecrypto.EncodeHyperliquidUpdateLeverageAction(levIntent)
+	if err != nil {
+		return orderNonce, err
+	}
+	signedLev, err := s.signAndCommitHyperliquidActionLocked(
+		ctx, *pub, privBytes, actionMP, levNonce, nowSec, policy.VaultAddress, 0, 0,
+		"hyperliquid_leverage_signed",
+		fmt.Sprintf("Signed HL %s bundled updateLeverage %s %dx cross=%t nonce=%d", pub.Network, levIntent.Asset, levIntent.Leverage, levIntent.IsCross, levNonce),
+	)
+	if err != nil {
+		return orderNonce, err
+	}
+	pub.LastNonce = levNonce
+	syncLev.Intent = levIntent
+	syncLev.Signed = &signedLev
+	if orderNonce <= levNonce {
+		orderNonce = levNonce + 1
+	}
+	return orderNonce, nil
+}
+
 // SignHyperliquidOrder validates signer-authoritative policy (caller can only tighten), enforces monotonic
 // SQLite nonce, atomic daily notional cap, price deviation collar, and Mainnet custody gate,
 // and computes a native secp256k1/EIP-712 Hyperliquid order signature inside fased-signer.
@@ -990,11 +1107,27 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid policy expired", ErrPolicyDenied)
 	}
 
+	rawNonce := intent.Nonce
 	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	if rawNonce == 0 && HyperliquidLeverageSyncFromCtx(ctx) != nil {
+		resolvedNonce = 0
+	}
+	resolvedNonce, err = s.maybeSignBundledHyperliquidLeverageLocked(ctx, &pub, privBytes, intent.AssetIndex, intent.Leverage, resolvedNonce, policy, nowSec)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if resolvedNonce == 0 {
+		nowMs := uint64(s.now().UTC().UnixMilli())
+		if nowMs <= pub.LastNonce {
+			resolvedNonce = pub.LastNonce + 1
+		} else {
+			resolvedNonce = nowMs
+		}
+	}
 	intent.Nonce = resolvedNonce
 
 	notional, effectiveDailyCap, err := validateHyperliquidOrderBoundsLocked(pub, intent, &policy)
@@ -1456,11 +1589,27 @@ func (s *Service) SignHyperliquidBatchOrder(ctx context.Context, accountID strin
 	if len(intent.Orders) == 0 || len(intent.Orders) > 20 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batch order requires 1..20 legs", ErrPolicyDenied)
 	}
+	rawNonce := intent.Nonce
 	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	if rawNonce == 0 && HyperliquidLeverageSyncFromCtx(ctx) != nil {
+		resolvedNonce = 0
+	}
+	resolvedNonce, err = s.maybeSignBundledHyperliquidLeverageLocked(ctx, &pub, privBytes, intent.Orders[0].AssetIndex, intent.Orders[0].Leverage, resolvedNonce, policy, nowSec)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if resolvedNonce == 0 {
+		nowMs := uint64(s.now().UTC().UnixMilli())
+		if nowMs <= pub.LastNonce {
+			resolvedNonce = pub.LastNonce + 1
+		} else {
+			resolvedNonce = nowMs
+		}
+	}
 	intent.Nonce = resolvedNonce
 
 	var openNotional uint64
@@ -1672,11 +1821,27 @@ func (s *Service) SignHyperliquidTwapOrder(ctx context.Context, accountID string
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid twap intent expired", ErrPolicyDenied)
 	}
+	rawNonce := intent.Nonce
 	pub, privBytes, resolvedNonce, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+	if rawNonce == 0 && HyperliquidLeverageSyncFromCtx(ctx) != nil {
+		resolvedNonce = 0
+	}
+	resolvedNonce, err = s.maybeSignBundledHyperliquidLeverageLocked(ctx, &pub, privBytes, intent.AssetIndex, 0, resolvedNonce, policy, nowSec)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if resolvedNonce == 0 {
+		nowMs := uint64(s.now().UTC().UnixMilli())
+		if nowMs <= pub.LastNonce {
+			resolvedNonce = pub.LastNonce + 1
+		} else {
+			resolvedNonce = nowMs
+		}
+	}
 	intent.Nonce = resolvedNonce
 
 	if err := guardHyperliquidIntentTarget(pub, intent.Asset, intent.AssetIndex, true, &policy); err != nil {

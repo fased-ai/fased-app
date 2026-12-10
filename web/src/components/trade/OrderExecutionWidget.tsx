@@ -124,6 +124,8 @@ export function OrderExecutionWidget({
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
   onApproveBuilderFee,
+  mainnetLiveEnabled = null,
+  onOpenSecuritySettings,
   onSubmitHyperliquidBatch,
   onSubmitHyperliquidTwap,
   onUpdatePaperAccount,
@@ -187,6 +189,8 @@ export function OrderExecutionWidget({
     marginMode: "isolated" | "cross";
   }) => Promise<void> | void;
   onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void> | void;
+  mainnetLiveEnabled?: boolean | null;
+  onOpenSecuritySettings?: () => void;
   onSubmitHyperliquidBatch?: (req: {
     grouping?: "na" | "normalTpsl" | "positionTpsl";
     vaultAddress?: string;
@@ -521,9 +525,10 @@ export function OrderExecutionWidget({
     isHlSpot && selectedVenueAccount
       ? (spotQuoteAvailUsdc ?? 0)
       : selectedVenueAccount
-        ? selectedVenueAccount.withdrawableUsd ||
-          selectedVenueAccount.accountValueUsd ||
-          0
+        ? typeof selectedVenueAccount.withdrawableUsd === "number" &&
+          Number.isFinite(selectedVenueAccount.withdrawableUsd)
+          ? selectedVenueAccount.withdrawableUsd
+          : (selectedVenueAccount.accountValueUsd ?? 0)
         : execMode === "paper" && paperAccount
           ? paperAccount.freeMarginUsd
           : (trade?.policy.maxOrderNotionalUsd ?? 10000);
@@ -1103,6 +1108,30 @@ export function OrderExecutionWidget({
                 </div>
               </div>
             )}
+
+            {isHlVenue &&
+              execMode === "live" &&
+              selectedVenueAccount?.network === "mainnet" &&
+              mainnetLiveEnabled === false &&
+              onOpenSecuritySettings && (
+                <div
+                  className="trd-builder-fee-bar"
+                  data-testid="trade-unlock-mainnet-bar"
+                >
+                  <span className="trd-builder-fee-label">
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>{t("Live Mainnet Trading")}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="trade-mini-btn is-selected"
+                    data-testid="trade-unlock-mainnet-btn"
+                    onClick={onOpenSecuritySettings}
+                  >
+                    {t("Unlock")}
+                  </button>
+                </div>
+              )}
 
             {isHlVenue &&
               execMode === "live" &&

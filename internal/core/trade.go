@@ -479,7 +479,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 				return
 			}
 			req.Mode = trade.ModeManual
-			if strings.EqualFold(norm.Venue, marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(norm.AccountID), "venue:") {
+			if strings.EqualFold(norm.Venue, marketdata.VenueHyperliquid) && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(norm.AccountID), "@")), "venue:") {
 				if vRec, _, ok := h.store.resolveHyperliquidCustodyV2Account(ctx, norm.AccountID); ok && vRec != nil {
 					if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, vRec.ID); gErr != nil {
 						writeHyperliquidExecError(w, gErr)
@@ -487,6 +487,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 					}
 					if strings.EqualFold(vRec.Network, "testnet") {
 						orderCtx = withTradeMarketVenue(orderCtx, marketdata.VenueHyperliquidTestnet)
+						req.MarketVenue = marketdata.VenueHyperliquidTestnet
 					}
 					needsImmediateLive := norm.Strategy == trade.StrategyMarket ||
 						norm.Strategy == trade.StrategyLimit ||
@@ -495,7 +496,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						norm.Strategy == trade.StrategyTrailingATR ||
 						norm.Strategy == trade.StrategyDCA ||
 						norm.Strategy == trade.StrategyTWAP ||
-						(norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0)
+						norm.Strategy == trade.StrategyBracket
 					if needsImmediateLive {
 						hasOwner := h.hasAnyOwnerAuth(ctx)
 						sessHash := tokenHash(token)
@@ -514,6 +515,8 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 							prepStrategy = trade.StrategyMarket
 						} else if norm.Strategy == trade.StrategyTrailingATR || (norm.Strategy == trade.StrategyBracket && norm.EntryPrice == 0) {
 							prepStrategy = trade.StrategyMarket
+						} else if norm.Strategy == trade.StrategyBracket && norm.EntryPrice > 0 {
+							prepStrategy = trade.StrategyLimit
 						} else if norm.Strategy == trade.StrategyStopMarket || norm.Strategy == trade.StrategyStopLimit {
 							prepStrategy = "trigger"
 							if prepTriggerPrice <= 0 && norm.StopPrice > 0 {
@@ -528,8 +531,10 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 						if prepStrategy == trade.StrategyMarket && norm.Strategy != trade.StrategyMarket {
 							prepPrice = 0
 						}
-						if prepStrategy == "trigger" && prepTriggerIsMarket && prepPrice <= 0 {
-							prepPrice = prepTriggerPrice
+						if prepStrategy == "trigger" && prepTriggerIsMarket {
+							// Leave prepPrice = 0 so prepareHLOrderAction applies the ±1.5% slippage cushion
+							// around prepTriggerPrice so fast-moving market triggers cross the book reliably.
+							prepPrice = 0
 						}
 						if (norm.TargetPrice > 0 || norm.StopPrice > 0) && prepTPSL == "" && norm.Strategy != trade.StrategyStopMarket && norm.Strategy != trade.StrategyStopLimit {
 							oppSide := trade.SideSell
@@ -548,31 +553,36 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 							}
 							if norm.TargetPrice > 0 {
 								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: norm.TargetPrice,
+									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
 									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
 									TriggerPrice: norm.TargetPrice, TriggerIsMarket: true, TPSL: "tp",
 								})
 							}
 							if norm.StopPrice > 0 {
 								batchReq.Orders = append(batchReq.Orders, HyperliquidOrderPrepareRequest{
-									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: norm.StopPrice,
+									Symbol: norm.Symbol, Side: oppSide, Quantity: prepQty, Price: 0,
 									OrderType: "trigger", Leverage: norm.Leverage, ReduceOnly: true, TimeInForce: "Gtc",
 									TriggerPrice: norm.StopPrice, TriggerIsMarket: true, TPSL: "sl",
 								})
 							}
-							prep, _, bErr := h.store.prepareHLBatchOrderAction(ctx, sessHash, vRec.ID, batchReq, hasOwner)
-							if bErr != nil {
-								writeHyperliquidExecError(w, bErr)
-								return
+							var (
+								prep *hlPreparedAction
+								pOK  bool
+							)
+							if strings.TrimSpace(norm.PrepareID) != "" || presented != "" {
+								prep, pOK = h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindBatchOrder, norm.PrepareID, presented, "")
 							}
-							if strings.TrimSpace(norm.PrepareID) != "" {
-								var ok bool
-								prep, ok = h.store.lookupHLPrepared(sessHash, vRec.ID, hlPrepKindBatchOrder, norm.PrepareID, presented, prep.RequestFingerprint)
-								if !ok {
+							if !pOK {
+								if strings.TrimSpace(norm.PrepareID) != "" {
 									writeError(w, 400, "prepared action missing or expired; prepare again")
 									return
 								}
-							} else {
+								var bErr error
+								prep, _, bErr = h.store.prepareHLBatchOrderAction(ctx, sessHash, vRec.ID, batchReq, hasOwner)
+								if bErr != nil {
+									writeHyperliquidExecError(w, bErr)
+									return
+								}
 								h.store.storeHLPrepared(prep)
 							}
 							if prep.RequiresStepUp || (hasOwner && presented != "") {
@@ -645,7 +655,7 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 							return
 						}
 						var stepOK bool
-						orderCtx, stepOK = h.requireStepUpCtx(w, r, token, "execute", "venue:"+vRec.ID)
+						orderCtx, stepOK = h.requireStepUpCtx(w, r, token, "hyperliquid-sign", vRec.ID)
 						if !stepOK {
 							return
 						}

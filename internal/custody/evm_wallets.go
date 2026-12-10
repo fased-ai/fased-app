@@ -1475,8 +1475,8 @@ func (s *Service) SendEVMTransfer(ctx context.Context, walletID string, req EVMS
 		if req.ChainID > 0 && cid != req.ChainID {
 			return fmt.Errorf("EVM RPC chainId %d does not match requested chainId %d", cid, req.ChainID)
 		}
-		if !req.DryRun && !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody && !isEVMTestnetChainID(cid) {
-			return fmt.Errorf("%w: Mainnet EVM signing is disabled (restart signer with --allow-mainnet-custody)", ErrPolicyDenied)
+		if !req.DryRun && !s.cfg.FixtureMode && !s.isMainnetCustodyAllowed() && !isEVMTestnetChainID(cid) {
+			return fmt.Errorf("%w: Mainnet EVM signing is disabled (enable Live Mainnet Trading in Settings -> Security or start signer with --allow-mainnet-custody)", ErrPolicyDenied)
 		}
 		var nonceHex, balHex string
 		if nErr := evmJSONRPCCall(ctx, client, ep, "eth_getTransactionCount", []any{w.Address, "pending"}, &nonceHex); nErr != nil {
@@ -1860,8 +1860,8 @@ func (s *Service) SignEVMTypedData(ctx context.Context, walletID string, req EVM
 	if req.Domain.ChainID != nil && req.Domain.ChainID.IsUint64() {
 		domainChainID = req.Domain.ChainID.Uint64()
 	}
-	if !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody && (domainChainID == 0 || !isEVMTestnetChainID(domainChainID)) {
-		return EVMSignedTypedData{}, fmt.Errorf("%w: Mainnet EVM signing is disabled (restart signer with --allow-mainnet-custody)", ErrPolicyDenied)
+	if !s.cfg.FixtureMode && !s.isMainnetCustodyAllowed() && (domainChainID == 0 || !isEVMTestnetChainID(domainChainID)) {
+		return EVMSignedTypedData{}, fmt.Errorf("%w: Mainnet EVM signing is disabled (enable Live Mainnet Trading in Settings -> Security or start signer with --allow-mainnet-custody)", ErrPolicyDenied)
 	}
 	digest := venuecrypto.EIP712Digest(domSep, structHash)
 

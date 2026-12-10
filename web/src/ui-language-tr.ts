@@ -2939,4 +2939,12 @@ export const trCopy: Record<string, string> = {
   Corrob: "Doğrulama",
   "Sync feeds to populate empirical source lag and corroboration metrics.":
     "Kaynak gecikme ve doğrulama metriklerini doldurmak için akışları senkronize edin.",
+  "Live Mainnet Trading": "Canlı Mainnet İşlemleri",
+  "Locked by CLI": "CLI ile Kilitli",
+  "Enabled (CLI)": "Etkin (CLI)",
+  "Update failed": "Güncelleme başarısız",
+  "Lock Mainnet": "Mainnet'i Kilitle",
+  "Enable Live Mainnet": "Canlı Mainnet'i Etkinleştir",
+  "I understand real Mainnet funds can be executed within my wallet limits.":
+    "Cüzdan limitlerim dahilinde gerçek Mainnet fonlarının kullanılabileceğini anlıyorum.",
 };

@@ -107,6 +107,9 @@ type Store struct {
 	custodyOwnerClient            *custody.SocketClient
 	custodyBootstrapTokenFile     string
 	allowLiveCustody              bool
+	forbidLiveCustody             bool
+	signerMainnetLive             bool
+	signerMainnetCheckedAt        time.Time
 	dir                           string
 	instanceID                    string
 	pauseFault                    func(string) error // Test-only interruption injection, never configuration or IPC.

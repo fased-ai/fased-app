@@ -216,6 +216,8 @@ export function TradeTerminalGrid({
   onSetLinkGroup,
   onApplyTemplate,
   onOpenDataApis,
+  mainnetLiveEnabled = null,
+  onOpenSecuritySettings,
   onRefreshTasks,
   onOpenTasksWorkspace,
   onOpenIndicators,
@@ -443,6 +445,8 @@ export function TradeTerminalGrid({
   onSetLinkGroup: (group: TradeLinkGroup) => void;
   onApplyTemplate: (templateId: string) => void;
   onOpenDataApis: () => void;
+  mainnetLiveEnabled?: boolean | null;
+  onOpenSecuritySettings?: () => void;
   onRefreshTasks: () => void;
   onOpenTasksWorkspace: () => void;
   onOpenIndicators?: () => void;
@@ -741,6 +745,8 @@ export function TradeTerminalGrid({
         venueOrders={venueOrders}
         spotBalances={spotBalances}
         activeMarkPrice={activeInstrument?.markPrice ?? 0}
+        activeVenue={activeTile?.venue}
+        activeSymbol={activeTile?.symbol}
         venueFills={venueFills}
         venueFunding={venueFunding}
         venueTwapFills={venueTwapFills}
@@ -813,6 +819,8 @@ export function TradeTerminalGrid({
         onCreateSolanaTrigger={onCreateSolanaTrigger}
         onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
         onApproveBuilderFee={onApproveBuilderFee}
+        mainnetLiveEnabled={mainnetLiveEnabled}
+        onOpenSecuritySettings={onOpenSecuritySettings}
         onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}
         onSubmitHyperliquidTwap={onSubmitHyperliquidTwap}
         onUpdatePaperAccount={onUpdatePaperAccount}

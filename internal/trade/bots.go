@@ -20,10 +20,11 @@ var (
 
 // LiveExecReceipt records a verified live execution result returned by Core's Stage 4 router.
 type LiveExecReceipt struct {
-	VenueOrderID string
-	TxSignature  string
-	FilledPrice  float64
-	Immediate    bool
+	VenueOrderID    string
+	TxSignature     string
+	FilledPrice     float64
+	Immediate       bool
+	ExchangeManaged bool
 }
 
 // TradeBot persists an automated FasedScript or AI Agent trading worker.

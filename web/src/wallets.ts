@@ -1946,6 +1946,32 @@ export async function reverseHyperliquidPosition(
   );
 }
 
+export type MainnetLiveStatus = {
+  mainnetLiveEnabled: boolean;
+  mainnetLiveSource: "cli" | "vault" | "disabled" | "forbidden" | string;
+  mainnetLiveForbidden: boolean;
+};
+
+export async function fetchMainnetLiveStatus(
+  core: CoreRequestOnly,
+): Promise<MainnetLiveStatus> {
+  return core.request("security/mainnet-live", "GET");
+}
+
+export async function updateMainnetLiveStatus(
+  core: CoreRequestOnly,
+  enabled: boolean,
+  stepUpToken?: string,
+): Promise<MainnetLiveStatus> {
+  return core.request(
+    "security/mainnet-live",
+    "PUT",
+    { enabled },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
 export async function approveVenueBuilderFee(
   core: CoreRequestOnly,
   id: string,

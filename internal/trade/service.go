@@ -154,6 +154,7 @@ func (s *Service) execLiveLeg(ctx context.Context, p OrderPlan, side string, qty
 	}
 	return s.cfg.LiveExecutor(ctx, OrderRequest{
 		Venue:           p.Venue,
+		MarketVenue:     p.MarketVenue,
 		Symbol:          p.Symbol,
 		Interval:        p.Interval,
 		Mode:            p.Mode,
@@ -174,6 +175,7 @@ func (s *Service) execLiveLeg(ctx context.Context, p OrderPlan, side string, qty
 		TriggerIsMarket: p.TriggerIsMarket,
 		TPSL:            p.TPSL,
 		Grouping:        p.Grouping,
+		VaultAddress:    p.VaultAddress,
 	}, refPrice)
 }
 
@@ -303,7 +305,11 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 	var candles []marketdata.Candle
 	var markPrice float64
 	if s.cfg.MarketReader != nil {
-		c, cErr := s.readCandles(ctx, req.Venue, req.Symbol, req.Interval, 64)
+		readVenue := strings.TrimSpace(req.MarketVenue)
+		if readVenue == "" {
+			readVenue = req.Venue
+		}
+		c, cErr := s.readCandles(ctx, readVenue, req.Symbol, req.Interval, 64)
 		if cErr != nil && (req.EntryPrice == 0 || req.Strategy == StrategyTrailingATR || req.Strategy == StrategyMarket || req.ExecutionMode == ExecutionModeLive) {
 			return OrderPlan{}, cErr
 		}
@@ -473,6 +479,7 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 	plan := OrderPlan{
 		ID:              id,
 		Venue:           req.Venue,
+		MarketVenue:     strings.TrimSpace(req.MarketVenue),
 		Symbol:          req.Symbol,
 		Interval:        req.Interval,
 		Mode:            req.Mode,
@@ -546,6 +553,11 @@ func (s *Service) prepareSubmitOrder(ctx context.Context, pre submitOrderPreflig
 				entryReq.Strategy = StrategyMarket
 				return plan, pol, entryReq, pre.refPrice, true, nil
 			}
+			if strings.EqualFold(req.Venue, marketdata.VenueHyperliquid) {
+				entryReq := req
+				entryReq.Strategy = StrategyLimit
+				return plan, pol, entryReq, pre.refPrice, true, nil
+			}
 			plan.Status = StatusActive
 			return plan, pol, OrderRequest{}, 0, false, nil
 		case StrategyTrailingATR:
@@ -598,10 +610,24 @@ func applyLiveSubmitReceipt(plan *OrderPlan, pre submitOrderPreflight, receipt L
 		}
 	case StrategyBracket:
 		plan.EntryPrice = refPrice
-		plan.FilledQty = req.Quantity
-		plan.AvgFillPrice = refPrice
-		plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
-		plan.Status = StatusActive
+		if receipt.ExchangeManaged {
+			// Native exchange TP/SL batch (e.g. Hyperliquid normalTpsl) manages exit legs on L1;
+			// mark ExchangeManaged so local EvaluateActive never fires a duplicate close order.
+			plan.ExchangeManaged = true
+			if receipt.Immediate || req.EntryPrice == 0 {
+				plan.FilledQty = req.Quantity
+				plan.AvgFillPrice = refPrice
+				plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+				plan.Status = StatusFilled
+			} else {
+				plan.Status = StatusActive
+			}
+		} else {
+			plan.FilledQty = req.Quantity
+			plan.AvgFillPrice = refPrice
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, pre.markPrice)
+			plan.Status = StatusActive
+		}
 	case StrategyTrailingATR:
 		plan.EntryPrice = refPrice
 		plan.FilledQty = req.Quantity
@@ -790,11 +816,18 @@ func (s *Service) fetchCandlesMap(ctx context.Context, plans []OrderPlan) map[tr
 		return cache
 	}
 	for _, p := range plans {
-		k := tradeFeedKey{p.Venue, p.Symbol, p.Interval}
+		if p.ExchangeManaged {
+			continue
+		}
+		feedVenue := strings.TrimSpace(p.MarketVenue)
+		if feedVenue == "" {
+			feedVenue = p.Venue
+		}
+		k := tradeFeedKey{feedVenue, p.Symbol, p.Interval}
 		if _, ok := cache[k]; ok {
 			continue
 		}
-		if c, err := s.readCandles(ctx, p.Venue, p.Symbol, p.Interval, 64); err == nil {
+		if c, err := s.readCandles(ctx, feedVenue, p.Symbol, p.Interval, 64); err == nil {
 			cache[k] = c
 		} else {
 			cache[k] = nil
@@ -856,8 +889,15 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	var pendingCloses []paperCloseEvent
 
 	for _, orig := range active {
+		if orig.ExchangeManaged {
+			continue
+		}
 		sum.Evaluated++
-		candles := candleCache[tradeFeedKey{orig.Venue, orig.Symbol, orig.Interval}]
+		feedVenue := strings.TrimSpace(orig.MarketVenue)
+		if feedVenue == "" {
+			feedVenue = orig.Venue
+		}
+		candles := candleCache[tradeFeedKey{feedVenue, orig.Symbol, orig.Interval}]
 		if len(candles) == 0 {
 			continue
 		}

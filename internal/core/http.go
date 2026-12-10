@@ -335,6 +335,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/auth/session-lock":
 		h.sessionLockAPI(w, r)
 		return
+	case "/api/v1/security/mainnet-live":
+		h.securityMainnetLiveAPI(w, r)
+		return
 	case "/api/v1/auth/claim", "/api/v1/auth/login":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

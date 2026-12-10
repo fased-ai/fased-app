@@ -720,6 +720,9 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 	if err != nil {
 		return nil, "", err
 	}
+	if !strings.EqualFold(tif, "Ioc") {
+		policy.MaxOrderPriceBpsDeviation = 5000
+	}
 	if strings.TrimSpace(req.VaultAddress) != "" {
 		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, rec, req.VaultAddress)
 		if vErr != nil {
@@ -847,20 +850,38 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 	if err != nil {
 		return trade.LiveExecReceipt{}, err
 	}
-	if prep.ReserveLevNonce > 0 && prep.OrderIntent.Leverage > 0 {
-		if rec, rErr := s.loadVenueAccountRecord(prep.AccountID); rErr == nil {
-			mktMeta := hyperliquid.MarketMeta{
+	var levSync *custody.HyperliquidLeverageSync
+	if prep.ReserveLevNonce > 0 && prep.OrderIntent.Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(prep.OrderIntent.AssetIndex) {
+		isCross := strings.EqualFold(strings.TrimSpace(prep.TargetMarginMode), "cross")
+		levSync = &custody.HyperliquidLeverageSync{
+			Intent: venuecrypto.HyperliquidUpdateLeverageIntent{
+				Network:    prep.Policy.Network,
+				Asset:      prep.OrderIntent.Asset,
 				AssetIndex: prep.OrderIntent.AssetIndex,
-				Symbol:     prep.OrderIntent.Asset,
-			}
-			_ = s.ensureHyperliquidLeverageSynced(ctx, client, cs, rec, mktMeta, prep.OrderIntent.Leverage, prep.TargetMarginMode, prep.Policy.VaultAddress, prep.IsFixture, prep.ReserveLevNonce)
+				Leverage:   prep.OrderIntent.Leverage,
+				IsCross:    isCross,
+				Nonce:      prep.ReserveLevNonce,
+				ExpiresAt:  s.now().UTC().Unix() + 60,
+			},
 		}
 	}
 	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+	if levSync != nil {
+		signCtx = custody.WithHyperliquidLeverageSync(signCtx, levSync)
+	}
 	signed, sErr := cs.SignHyperliquidOrder(signCtx, prep.AccountID, prep.OrderIntent, prep.Policy)
 	cancelSign()
 	if sErr != nil {
 		return trade.LiveExecReceipt{}, sErr
+	}
+	if levSync != nil && levSync.Signed != nil {
+		levCtx, cancelLev := context.WithTimeout(ctx, 5*time.Second)
+		_, levErr := client.SubmitSignedUpdateLeverage(levCtx, levSync.Intent, levSync.Signed, prep.Policy.VaultAddress)
+		cancelLev()
+		if levErr != nil {
+			return trade.LiveExecReceipt{}, fmt.Errorf("sync Hyperliquid leverage (%s %dx): %w", levSync.Intent.Asset, levSync.Intent.Leverage, levErr)
+		}
+		s.recordHyperliquidLeverageSynced(prep.AccountID, prep.Policy.VaultAddress, levSync.Intent.Asset, levSync.Intent.Leverage, levSync.Intent.IsCross)
 	}
 	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
 	res, subErr := client.SubmitSignedOrder(subCtx, prep.OrderIntent, &signed, prep.Policy.VaultAddress)

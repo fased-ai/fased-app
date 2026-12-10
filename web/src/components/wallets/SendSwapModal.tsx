@@ -141,7 +141,11 @@ export function SendSwapModal({
     outputMint: string;
     amountHuman: string;
     slippageBps: number;
+    dynamicSlippage?: boolean;
     mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+    mevTipLamports?: number;
+    maxPriorityFeeLamports?: string;
+    fastSwap?: boolean;
     inputDecimals?: number;
     outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
@@ -150,7 +154,11 @@ export function SendSwapModal({
     outputMint: string;
     amountHuman: string;
     slippageBps: number;
+    dynamicSlippage?: boolean;
     mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+    mevTipLamports?: number;
+    maxPriorityFeeLamports?: string;
+    fastSwap?: boolean;
     inputDecimals?: number;
     outputDecimals?: number;
   }) => Promise<JupiterSwapQuoteResponse | null>;
@@ -541,7 +549,11 @@ export function SendSwapModal({
                 outputMint: req.outputMint,
                 amountHuman: req.amountHuman || "",
                 slippageBps: req.slippageBps || 50,
+                dynamicSlippage: req.dynamicSlippage,
                 mevProtectMode: req.mevProtectMode,
+                mevTipLamports: req.mevTipLamports,
+                maxPriorityFeeLamports: req.maxPriorityFeeLamports,
+                fastSwap: req.fastSwap,
                 inputDecimals: req.inputDecimals,
                 outputDecimals: req.outputDecimals,
               })
@@ -554,7 +566,11 @@ export function SendSwapModal({
                   outputMint: req.outputMint,
                   amountHuman: req.amountHuman || "",
                   slippageBps: req.slippageBps || 50,
+                  dynamicSlippage: req.dynamicSlippage,
                   mevProtectMode: req.mevProtectMode,
+                  mevTipLamports: req.mevTipLamports,
+                  maxPriorityFeeLamports: req.maxPriorityFeeLamports,
+                  fastSwap: req.fastSwap,
                   inputDecimals: req.inputDecimals,
                   outputDecimals: req.outputDecimals,
                 });

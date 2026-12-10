@@ -137,7 +137,16 @@ export function PriceAlertsManager() {
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    const sym = symbol.trim().toUpperCase();
+    const rawSym = symbol.trim();
+    const sym =
+      venue.trim().toLowerCase() === "solana"
+        ? rawSym
+        : rawSym.includes(":")
+          ? (() => {
+              const [dex, coin] = rawSym.split(":", 2);
+              return `${dex.toLowerCase()}:${(coin || "").toUpperCase()}`;
+            })()
+          : rawSym.toUpperCase();
     const px = Number(thresholdInput);
     if (core.mode !== "ready" || !sym || !Number.isFinite(px) || px <= 0) {
       return;
