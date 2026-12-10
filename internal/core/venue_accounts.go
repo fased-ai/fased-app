@@ -90,6 +90,8 @@ type VenueAccountPublic struct {
 // or submits a cryptographically verified main-wallet EIP-712 signature to Hyperliquid L1 /exchange.
 type VenueBuilderFeeApproveRequest struct {
 	VerifyOnchainOnly bool   `json:"verifyOnchainOnly,omitempty"`
+	UseLocalWallet    bool   `json:"useLocalWallet,omitempty"`
+	EVMWalletID       string `json:"evmWalletId,omitempty"`
 	Nonce             uint64 `json:"nonce,omitempty"`
 	SignatureR        string `json:"r,omitempty"`
 	SignatureS        string `json:"s,omitempty"`
@@ -1824,10 +1826,14 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 	if acct.AccountType != "hyperliquid_api" {
 		return VenueBuilderFeeApproveResponse{}, errors.New("builder fee approval only applies to Hyperliquid accounts")
 	}
+	sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, s.ActiveFeeTier(ctx))
 	builderAddr := strings.TrimSpace(acct.BuilderAddress)
 	ratePct := nonEmpty(strings.TrimSpace(acct.BuilderFeeRatePct), "0.03%")
+	requiredTenths := uint64(sched.FeeTenthsBps)
+	if requiredTenths == 0 {
+		requiredTenths = 30
+	}
 	if builderAddr == "" {
-		sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, s.ActiveFeeTier(ctx))
 		builderAddr = strings.TrimSpace(sched.BuilderAddress)
 		if sched.MaxFeeRatePct != "" {
 			ratePct = sched.MaxFeeRatePct
@@ -1887,11 +1893,11 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 		if mErr != nil {
 			return VenueBuilderFeeApproveResponse{}, mErr
 		}
-		ok := tenths >= 30
+		ok := tenths >= requiredTenths
 		updated := saveApproved(ok, tenths)
-		msg := "Builder fee not yet approved on Hyperliquid L1 — sign with your main wallet"
+		msg := "Builder fee not yet approved on Hyperliquid L1 — sign once with your main wallet to cover native Perps, Spot & all HIP-3 (xyz) markets"
 		if ok {
-			msg = fmt.Sprintf("Verified on-chain builder fee approval (%.2f%%)", float64(tenths)/1000.0)
+			msg = fmt.Sprintf("Verified on-chain builder fee approval (%.2f%% — covers native Hyperliquid & HIP-3 markets)", float64(tenths)/1000.0)
 		}
 		return VenueBuilderFeeApproveResponse{
 			Account:                  updated,
@@ -1903,12 +1909,44 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 		}, nil
 	}
 
+	rHex := strings.TrimSpace(req.SignatureR)
+	sHex := strings.TrimSpace(req.SignatureS)
+	vVal := req.SignatureV
+	nonce := req.Nonce
+
+	// Path B0: Local Custody V2 EVM wallet signing when mainAddress matches a Fased EVM wallet.
+	if (rHex == "" || sHex == "") && req.UseLocalWallet {
+		if nonce == 0 {
+			nonce = uint64(s.now().UTC().UnixMilli())
+		}
+		evmID, ok := s.findMatchingCustodyEVMWallet(ctx, req.EVMWalletID, mainAddr)
+		if !ok {
+			return VenueBuilderFeeApproveResponse{}, fmt.Errorf("no Custody V2 EVM wallet matches Hyperliquid main address %s", mainAddr)
+		}
+		domain, structHash, hErr := venuecrypto.HyperliquidApproveBuilderFeeStructHash(acct.Network, builderAddr, ratePct, nonce)
+		if hErr != nil {
+			return VenueBuilderFeeApproveResponse{}, hErr
+		}
+		cs, cErr := s.custodyBackend()
+		if cErr != nil || cs == nil {
+			return VenueBuilderFeeApproveResponse{}, errors.New("custody signer unavailable")
+		}
+		signed, sErr := cs.SignEVMTypedData(ctx, evmID, custody.EVMSignTypedDataRequest{
+			Domain:        domain,
+			StructHashHex: "0x" + hex.EncodeToString(structHash[:]),
+		}, "user")
+		if sErr != nil {
+			return VenueBuilderFeeApproveResponse{}, sErr
+		}
+		rHex, sHex, vVal = signed.R, signed.S, signed.V
+	}
+
 	// Path B: Signature provided — cryptographically verify EIP-712 signer == MainAddress and submit to Hyperliquid L1!
-	if strings.TrimSpace(req.SignatureR) != "" && strings.TrimSpace(req.SignatureS) != "" {
-		if req.Nonce == 0 {
+	if rHex != "" && sHex != "" {
+		if nonce == 0 {
 			return VenueBuilderFeeApproveResponse{}, errors.New("nonce required with EIP-712 signature")
 		}
-		if err := venuecrypto.VerifyHyperliquidApproveBuilderFeeSignature(mainAddr, acct.Network, builderAddr, ratePct, req.Nonce, req.SignatureR, req.SignatureS, req.SignatureV); err != nil {
+		if err := venuecrypto.VerifyHyperliquidApproveBuilderFeeSignature(mainAddr, acct.Network, builderAddr, ratePct, nonce, rHex, sHex, vVal); err != nil {
 			return VenueBuilderFeeApproveResponse{}, fmt.Errorf("EIP-712 signature verification failed: %w", err)
 		}
 		if !(s.providerFixture && s.stage4HyperliquidClient(acct.Network) == nil) {
@@ -1916,27 +1954,26 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 			if cErr != nil {
 				return VenueBuilderFeeApproveResponse{}, cErr
 			}
-			if subErr := cli.SubmitApproveBuilderFee(ctx, acct.Network, builderAddr, ratePct, req.Nonce, req.SignatureR, req.SignatureS, req.SignatureV); subErr != nil {
+			if subErr := cli.SubmitApproveBuilderFee(ctx, acct.Network, builderAddr, ratePct, nonce, rHex, sHex, vVal); subErr != nil {
 				return VenueBuilderFeeApproveResponse{}, subErr
 			}
 		}
-		updated := saveApproved(true, 30)
+		updated := saveApproved(true, requiredTenths)
 		return VenueBuilderFeeApproveResponse{
 			Account:                  updated,
 			Approved:                 true,
 			Submitted:                true,
-			OnchainApprovedTenthsBps: 30,
-			Nonce:                    req.Nonce,
+			OnchainApprovedTenthsBps: requiredTenths,
+			Nonce:                    nonce,
 			BuilderAddress:           builderAddr,
 			MaxFeeRatePct:            ratePct,
-			Message:                  "EIP-712 approveBuilderFee verified and submitted to Hyperliquid L1",
+			Message:                  fmt.Sprintf("Approved %s builder fee on Hyperliquid L1 (covers native Perps, Spot & all HIP-3 markets)", ratePct),
 		}, nil
 	}
 
 	// Path C: Prepare fresh EIP-712 typed data for browser wallet (eth_signTypedData_v4) signing.
-	nonce := req.Nonce
 	if nonce == 0 {
-		nonce = uint64(time.Now().UTC().UnixMilli())
+		nonce = uint64(s.now().UTC().UnixMilli())
 	}
 	typedData, err := hyperliquid.BuildApproveBuilderFeeTypedData(acct.Network, builderAddr, ratePct, nonce)
 	if err != nil {
@@ -3083,9 +3120,17 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				return
 			}
 		}
-		res, err := h.store.ApproveVenueBuilderFee(ctx, id, req)
+		callCtx := ctx
+		if req.UseLocalWallet && h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+			if !ok {
+				return
+			}
+			callCtx = authCtx
+		}
+		res, err := h.store.ApproveVenueBuilderFee(callCtx, id, req)
 		if err != nil {
-			writeError(w, 400, err.Error())
+			writeHyperliquidExecError(w, err)
 			return
 		}
 		writeJSON(w, 200, res)

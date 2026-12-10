@@ -234,6 +234,7 @@ export function TradeTerminalGrid({
   onBatchSolanaSwap,
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
+  onApproveBuilderFee,
 }: {
   t: (key: string) => string;
   config: TradeWorkspaceConfig;
@@ -472,6 +473,7 @@ export function TradeTerminalGrid({
     leverage: number;
     marginMode: "isolated" | "cross";
   }) => Promise<void>;
+  onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void>;
 }) {
   const CHART_HEIGHT_STORAGE_KEY = "fased.trade.chartHeightPx.v1";
 
@@ -810,6 +812,7 @@ export function TradeTerminalGrid({
         onBatchSolanaSwap={onBatchSolanaSwap}
         onCreateSolanaTrigger={onCreateSolanaTrigger}
         onUpdateHyperliquidLeverage={onUpdateHyperliquidLeverage}
+        onApproveBuilderFee={onApproveBuilderFee}
         onSubmitHyperliquidBatch={onSubmitHyperliquidBatch}
         onSubmitHyperliquidTwap={onSubmitHyperliquidTwap}
         onUpdatePaperAccount={onUpdatePaperAccount}

@@ -123,6 +123,7 @@ export function OrderExecutionWidget({
   onBatchSolanaSwap,
   onCreateSolanaTrigger,
   onUpdateHyperliquidLeverage,
+  onApproveBuilderFee,
   onSubmitHyperliquidBatch,
   onSubmitHyperliquidTwap,
   onUpdatePaperAccount,
@@ -185,6 +186,7 @@ export function OrderExecutionWidget({
     leverage: number;
     marginMode: "isolated" | "cross";
   }) => Promise<void> | void;
+  onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void> | void;
   onSubmitHyperliquidBatch?: (req: {
     grouping?: "na" | "normalTpsl" | "positionTpsl";
     vaultAddress?: string;
@@ -900,6 +902,36 @@ export function OrderExecutionWidget({
                       </strong>
                     </div>
                   )}
+                  {isHlVenue &&
+                    execMode === "live" &&
+                    selectedVenueAccount?.network === "mainnet" &&
+                    selectedVenueAccount.builderAddress && (
+                      <div>
+                        <span
+                          title={t(
+                            "Covers native Perps, Spot & all HIP-3 (xyz) markets",
+                          )}
+                        >
+                          {t("Builder fee")}
+                        </span>
+                        {selectedVenueAccount.builderFeeApproved ? (
+                          <strong className="mono wt-pos">
+                            {`${selectedVenueAccount.builderFeeRatePct || "0.03%"} ✓`}
+                          </strong>
+                        ) : (
+                          <button
+                            type="button"
+                            className="trade-mini-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              void onApproveBuilderFee?.(selectedVenueAccount)
+                            }
+                          >
+                            {t("Approve")}
+                          </button>
+                        )}
+                      </div>
+                    )}
                 </div>
               </div>
             )}
@@ -1071,6 +1103,37 @@ export function OrderExecutionWidget({
                 </div>
               </div>
             )}
+
+            {isHlVenue &&
+              execMode === "live" &&
+              selectedVenueAccount?.network === "mainnet" &&
+              selectedVenueAccount.builderAddress &&
+              !selectedVenueAccount.builderFeeApproved &&
+              onApproveBuilderFee && (
+                <div
+                  className="trd-builder-fee-bar"
+                  data-testid="trade-approve-builder-fee-bar"
+                  title={t(
+                    "Covers native Perps, Spot & all HIP-3 (xyz) markets",
+                  )}
+                >
+                  <span className="trd-builder-fee-label">
+                    <ShieldCheck size={13} aria-hidden="true" />
+                    <span>{`${t("Builder fee")} (${selectedVenueAccount.builderFeeRatePct || "0.03%"})`}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="trade-mini-btn is-selected"
+                    data-testid="trade-approve-builder-fee-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void onApproveBuilderFee(selectedVenueAccount)
+                    }
+                  >
+                    {t("Approve")}
+                  </button>
+                </div>
+              )}
 
             {execMode === "paper" && !isSolanaWallet && paperAccount && (
               <div

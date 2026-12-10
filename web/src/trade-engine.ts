@@ -429,6 +429,9 @@ export interface TradeAccountOption {
   role?: string;
   custody?: string;
   cluster?: string;
+  builderFeeApproved?: boolean;
+  builderFeeRatePct?: string;
+  builderAddress?: string;
 }
 
 export interface TradeBot {

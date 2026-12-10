@@ -45,12 +45,13 @@ type marketRefreshCall struct {
 
 // Client is a bounded Hyperliquid Exchange & Info REST adapter.
 type Client struct {
-	network       string
-	origin        string
-	http          *http.Client
-	controlled    bool
-	testnetOnly   bool
-	mainnetCapped bool
+	network        string
+	origin         string
+	http           *http.Client
+	controlled     bool
+	testnetOnly    bool
+	mainnetCapped  bool
+	custodyMainnet bool
 
 	cacheMu    sync.RWMutex
 	cachedSnap MarketSnapshot
@@ -163,6 +164,19 @@ func NewMainnetCappedExecutionClient() (*Client, error) {
 	}
 	c.controlled = true
 	c.mainnetCapped = true
+	c.wsPost = newWSPostTransport("mainnet")
+	return c, nil
+}
+
+// NewCustodyMainnetExecutionClient constructs a Custody V2 owner-authorized Hyperliquid
+// Mainnet execution client pinned strictly to MainnetAPIOrigin.
+func NewCustodyMainnetExecutionClient() (*Client, error) {
+	c, err := NewClient("mainnet")
+	if err != nil {
+		return nil, err
+	}
+	c.controlled = true
+	c.custodyMainnet = true
 	c.wsPost = newWSPostTransport("mainnet")
 	return c, nil
 }
@@ -1536,7 +1550,7 @@ func (c *Client) canSubmit(network string) error {
 	if network != c.network || (c.testnetOnly && network != "testnet") {
 		return ErrExecutionDisabled
 	}
-	if network == "mainnet" && !venuecrypto.HyperliquidActivationEnabled && !c.mainnetCapped {
+	if network == "mainnet" && !venuecrypto.HyperliquidActivationEnabled && !c.mainnetCapped && !c.custodyMainnet {
 		return ErrExecutionDisabled
 	}
 	return nil

@@ -6713,6 +6713,25 @@
   max-width: 145px;
 }
 
+.trd-builder-fee-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  font-size: 11px;
+}
+
+.trd-builder-fee-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--wt-text);
+  font-weight: 500;
+}
+
 .trd-wl-table .trd-watch-del {
   width: 18px;
   height: 18px;

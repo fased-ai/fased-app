@@ -22,6 +22,7 @@ import {
   fetchVenueAccountFills,
   fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
+  approveVenueBuilderFee,
   fetchVenueAccountPositions,
   fetchVenueAccountSpotBalances,
   fetchVenueAccountSubAccounts,
@@ -2048,6 +2049,100 @@ export function TradeWorkspace() {
     } catch (err) {
       setTradeError(
         err instanceof Error ? err.message : t("Reverse position failed"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleApproveBuilderFee(acct: VenueAccountPublic) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      const eth = (
+        window as unknown as {
+          ethereum?: {
+            request: (arg: {
+              method: string;
+              params?: unknown[];
+            }) => Promise<unknown>;
+          };
+        }
+      ).ethereum;
+      if (eth && acct.mainAddress) {
+        const prep = await approveVenueBuilderFee(core, acct.id, {});
+        if (prep.typedData && prep.nonce) {
+          const accountsResp = (await eth.request({
+            method: "eth_requestAccounts",
+          })) as string[];
+          const signerAddr = accountsResp?.[0] || acct.mainAddress;
+          const sigHex = (await eth.request({
+            method: "eth_signTypedData_v4",
+            params: [signerAddr, JSON.stringify(prep.typedData)],
+          })) as string;
+          const clean = sigHex.replace(/^0x/i, "");
+          if (clean.length !== 130) {
+            throw new Error("Unexpected EIP-712 signature length from wallet");
+          }
+          const r = "0x" + clean.slice(0, 64);
+          const s = "0x" + clean.slice(64, 128);
+          let v = parseInt(clean.slice(128, 130), 16);
+          if (v < 27) v += 27;
+          const sub = await approveVenueBuilderFee(core, acct.id, {
+            nonce: prep.nonce,
+            r,
+            s,
+            v,
+          });
+          setVenueAccounts((prev) =>
+            prev.map((a) => (a.id === acct.id ? sub.account : a)),
+          );
+          setTradeNotice(sub.message || t("Builder fee approved"));
+          return;
+        }
+      }
+      // Try 1-click local Custody V2 EVM wallet if mainAddress matches, else verify on-chain.
+      try {
+        let localRes: Awaited<
+          ReturnType<typeof approveVenueBuilderFee>
+        > | null = null;
+        const ok = await stepUp.runWithStepUp(
+          "hyperliquid-key",
+          "*",
+          async (tok) => {
+            localRes = await approveVenueBuilderFee(
+              core,
+              acct.id,
+              { useLocalWallet: true },
+              tok,
+            );
+          },
+        );
+        if (ok && localRes) {
+          const confirmed = localRes as Awaited<
+            ReturnType<typeof approveVenueBuilderFee>
+          >;
+          setVenueAccounts((prev) =>
+            prev.map((a) => (a.id === acct.id ? confirmed.account : a)),
+          );
+          setTradeNotice(confirmed.message || t("Builder fee approved"));
+          return;
+        }
+      } catch {
+        // No matching local EVM wallet; fall through to live on-chain maxBuilderFee verification.
+      }
+      const res = await approveVenueBuilderFee(core, acct.id, {
+        verifyOnchainOnly: true,
+      });
+      setVenueAccounts((prev) =>
+        prev.map((a) => (a.id === acct.id ? res.account : a)),
+      );
+      setTradeNotice(res.message || t("Builder fee verified"));
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Could not verify builder fee"),
       );
     } finally {
       setTradeBusy(false);
@@ -4276,6 +4371,11 @@ export function TradeWorkspace() {
           onUpdateHyperliquidLeverage={
             selectedVenueAccount?.accountType === "hyperliquid_api"
               ? handleUpdateHyperliquidLeverage
+              : undefined
+          }
+          onApproveBuilderFee={
+            selectedVenueAccount?.accountType === "hyperliquid_api"
+              ? handleApproveBuilderFee
               : undefined
           }
           onSubmitHyperliquidBatch={
