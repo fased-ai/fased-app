@@ -1,5 +1,4 @@
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -7,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { CandlestickChart, GripHorizontal, Play } from "../../icons";
 import {
   symbolOverlayKey,
@@ -75,8 +75,8 @@ import {
 } from "./TradeRightDockPanels";
 import { WatchlistPanel } from "./WatchlistPanel";
 
-const TradeFreeformDock = lazy(() => import("./TradeFreeformDock"));
-const ChartCopilotPanel = lazy(() =>
+const TradeFreeformDock = lazyWithRetry(() => import("./TradeFreeformDock"));
+const ChartCopilotPanel = lazyWithRetry(() =>
   import("./ChartCopilotPanel").then((m) => ({ default: m.ChartCopilotPanel })),
 );
 

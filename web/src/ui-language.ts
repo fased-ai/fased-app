@@ -1,3 +1,5 @@
+import { attemptChunkReloadOnce, isChunkLoadError } from "./lib/chunk-recovery";
+
 export const languages = {
   en: "English",
   ru: "Русский",
@@ -74,6 +76,12 @@ export function ensureLanguageLoaded(language: Language): Promise<void> {
     pending = importLocaleModule(language)
       .then(({ locale }) => {
         loadedLocales.set(language, locale);
+      })
+      .catch((err) => {
+        if (isChunkLoadError(err)) {
+          attemptChunkReloadOnce();
+        }
+        throw err;
       })
       .finally(() => {
         loadingPromises.delete(language);

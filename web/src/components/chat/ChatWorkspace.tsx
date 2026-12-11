@@ -1,11 +1,5 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazyWithRetry } from "../../lib/chunk-recovery";
 import {
   createMemoryV2,
   deleteThreadV2,
@@ -49,12 +43,12 @@ import "../settings-modal.css";
 import "../../pages/HubWorkspaces.css";
 import "./chat.css";
 
-const AgentProfileSettings = lazy(() =>
+const AgentProfileSettings = lazyWithRetry(() =>
   import("../../pages/AgentProfileSettings").then((m) => ({
     default: m.AgentProfileSettings,
   })),
 );
-const LocalMcpAccessSection = lazy(() =>
+const LocalMcpAccessSection = lazyWithRetry(() =>
   import("../LocalMcpAccessSection").then((m) => ({
     default: m.LocalMcpAccessSection,
   })),

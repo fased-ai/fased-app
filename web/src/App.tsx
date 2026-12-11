@@ -1,11 +1,5 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazyWithRetry } from "./lib/chunk-recovery";
 import { ShellFooterVersion } from "./components/ShellFooterVersion";
 import { ShellNavigation } from "./components/ShellNavigation";
 import { StatusDotRail, type StatusDotItem } from "./components/StatusDotRail";
@@ -27,54 +21,54 @@ import {
   useWorkspaceTelemetrySlots,
 } from "./components/WorkspaceTelemetry";
 
-const Overview = lazy(() =>
+const Overview = lazyWithRetry(() =>
   import("./pages/Overview").then((m) => ({ default: m.Overview })),
 );
 
-const Wallets = lazy(() =>
+const Wallets = lazyWithRetry(() =>
   import("./pages/Wallets").then((m) => ({ default: m.Wallets })),
 );
-const TradeWorkspace = lazy(() =>
+const TradeWorkspace = lazyWithRetry(() =>
   import("./pages/TradeWorkspace").then((m) => ({
     default: m.TradeWorkspace,
   })),
 );
-const NewsWorkspace = lazy(() =>
+const NewsWorkspace = lazyWithRetry(() =>
   import("./pages/NewsWorkspace").then((m) => ({
     default: m.NewsWorkspace,
   })),
 );
-const TasksWorkspace = lazy(() =>
+const TasksWorkspace = lazyWithRetry(() =>
   import("./pages/TasksWorkspace").then((m) => ({
     default: m.TasksWorkspace,
   })),
 );
-const MineWorkspace = lazy(() =>
+const MineWorkspace = lazyWithRetry(() =>
   import("./pages/MineWorkspace").then((m) => ({
     default: m.MineWorkspace,
   })),
 );
-const ChatWorkspace = lazy(() =>
+const ChatWorkspace = lazyWithRetry(() =>
   import("./components/chat/ChatWorkspace").then((m) => ({
     default: m.ChatWorkspace,
   })),
 );
-const DataApisWorkspace = lazy(() =>
+const DataApisWorkspace = lazyWithRetry(() =>
   import("./pages/DataApisWorkspace").then((m) => ({
     default: m.DataApisWorkspace,
   })),
 );
-const NotificationsWorkspace = lazy(() =>
+const NotificationsWorkspace = lazyWithRetry(() =>
   import("./pages/NotificationsWorkspace").then((m) => ({
     default: m.NotificationsWorkspace,
   })),
 );
-const StrategiesWorkspace = lazy(() =>
+const StrategiesWorkspace = lazyWithRetry(() =>
   import("./pages/StrategiesWorkspace").then((m) => ({
     default: m.StrategiesWorkspace,
   })),
 );
-const JournalWorkspace = lazy(() =>
+const JournalWorkspace = lazyWithRetry(() =>
   import("./pages/JournalWorkspace").then((m) => ({
     default: m.JournalWorkspace,
   })),

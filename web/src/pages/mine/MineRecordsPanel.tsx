@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { Dialog } from "../../components/shared";
 import { useUI } from "../../ui-preferences";
 import type {
@@ -43,7 +44,7 @@ import {
   resolveTxStatusMeta,
 } from "./mine-trading-ux";
 
-const MineTradingJournal = lazy(() =>
+const MineTradingJournal = lazyWithRetry(() =>
   import("./MineTradingJournal").then((m) => ({
     default: m.MineTradingJournal,
   })),
