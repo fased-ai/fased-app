@@ -1172,6 +1172,9 @@ export function NewsWorkspace() {
               setWireTab("wire");
               if (route !== "news/wire") navigate("news/wire");
             }}
+            onFeedsActivated={() => {
+              void loadAll();
+            }}
           />
         ) : wireTab === "intel" ? (
           <div className="f-panel nws-intel-full" data-testid="news-intel-full">

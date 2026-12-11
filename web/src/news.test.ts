@@ -53,6 +53,20 @@ import { deduplicateHeadlines } from "./components/news/NewsHeadlineDedupe";
 import { layoutTreemapTiles } from "./components/news/MarketSentimentTreemap";
 import { classifyDivergenceSignal } from "./components/news/AssetCatalystMatrix";
 import {
+  addPaneInstance,
+  createDefaultDeskStore,
+  createWorkspaceFromTemplate,
+  filterWatchlistForTopic,
+  NEWS_DESK_TEMPLATES,
+  NEWS_PANE_CATALOG,
+  removePaneInstance,
+  reorderPanes,
+  resizePane,
+  resolveEffectiveTopic,
+  snapColSpan,
+  updatePaneConfig,
+} from "./components/news/news-desk-templates";
+import {
   buildNewsEventWorkflowGraph,
   buildPolymarketWorkflowGraph,
   buildStrategyWorkflowGraph,
@@ -761,5 +775,94 @@ describe("news helpers and API wrappers", () => {
     expect(classifyDivergenceSignal(6.5, 0.4, 3)).toBe("priced_in");
     expect(classifyDivergenceSignal(2.4, 0.35, 3)).toBe("aligned");
     expect(classifyDivergenceSignal(1.0, 0.0, 0)).toBe("quiet");
+  });
+
+  it("manages 8 desk templates, Bento reorder/resize, multi-instance addPane, and Hybrid Follow Desk / Pin Filter sync (PR 6F.2)", () => {
+    expect(NEWS_DESK_TEMPLATES).toHaveLength(8);
+    expect(NEWS_PANE_CATALOG.length).toBeGreaterThanOrEqual(16);
+
+    const store = createDefaultDeskStore();
+    expect(store.activeDeskId).toBe("markets-command");
+    const marketsDesk = store.desks["markets-command"];
+    // Default Markets Command uses Heatmap hero, NOT permanent Situation Map.
+    expect(marketsDesk.panes[0].kind).toBe("heatmap");
+    expect(marketsDesk.panes.some((p) => p.kind === "map")).toBe(false);
+
+    // Geopolitics & War Room uses Situation Map hero and specifies auto-packs.
+    const geoDesk = createWorkspaceFromTemplate("geo-war-room");
+    expect(geoDesk.panes[0].kind).toBe("map");
+    expect(geoDesk.autoPacks).toContain("geo-energy");
+    expect(geoDesk.autoPacks).toContain("telegram-osint-geo");
+
+    // Drag-to-reorder swaps panes cleanly.
+    const reordered = reorderPanes(
+      marketsDesk.panes,
+      marketsDesk.panes[1].instanceId,
+      marketsDesk.panes[0].instanceId,
+    );
+    expect(reordered[0].instanceId).toBe(marketsDesk.panes[1].instanceId);
+
+    // Corner resize snapping & persistence helpers.
+    expect(snapColSpan(5.4)).toBe(6);
+    expect(snapColSpan(9.2)).toBe(8);
+    expect(snapColSpan(11.1)).toBe(12);
+    const resized = resizePane(
+      marketsDesk.panes,
+      marketsDesk.panes[0].instanceId,
+      8,
+      3,
+    );
+    expect(resized[0].colSpan).toBe(8);
+    expect(resized[0].rowSpan).toBe(3);
+
+    // Multi-instance Add Pane allows adding a 2nd independent pinned wire.
+    const withSecondWire = addPaneInstance(marketsDesk.panes, "wire", {
+      scopeMode: "pinned",
+      pinnedTopic: "crypto",
+      pinnedLane: "fast",
+    });
+    expect(withSecondWire.filter((p) => p.kind === "wire")).toHaveLength(2);
+    const secondWire = withSecondWire[withSecondWire.length - 1];
+    expect(resolveEffectiveTopic("geo", secondWire)).toBe("crypto");
+    expect(resolveEffectiveTopic("geo", marketsDesk.panes[0])).toBe("geo");
+
+    // Pinning and removing panes cleanly (never deletes the final remaining pane).
+    const updated = updatePaneConfig(
+      withSecondWire,
+      marketsDesk.panes[0].instanceId,
+      { scopeMode: "pinned", pinnedTopic: "macro" },
+    );
+    expect(resolveEffectiveTopic("crypto", updated[0])).toBe("macro");
+    const pruned = removePaneInstance(updated, secondWire.instanceId);
+    expect(pruned.length).toBe(marketsDesk.panes.length);
+    expect(removePaneInstance([pruned[0]], pruned[0].instanceId)).toHaveLength(
+      1,
+    );
+
+    // Hybrid Follow Desk Watchlist topic filtering.
+    const sampleWl = [
+      { venue: "hyperliquid", symbol: "BTC", section: "Crypto" },
+      { venue: "lighter", symbol: "NVDA", section: "Stocks" },
+      { venue: "hyperliquid", symbol: "SPX", section: "Indices" },
+      { venue: "hyperliquid", symbol: "GOLD", section: "Commodities" },
+      { venue: "hyperliquid", symbol: "EURUSD", section: "Forex" },
+    ];
+    expect(
+      filterWatchlistForTopic(sampleWl, "crypto").map((i) => i.symbol),
+    ).toEqual(["BTC"]);
+    expect(
+      filterWatchlistForTopic(sampleWl, "equities").map((i) => i.symbol),
+    ).toEqual(["NVDA", "SPX"]);
+    expect(
+      filterWatchlistForTopic(sampleWl, "commodities").map((i) => i.symbol),
+    ).toEqual(["GOLD", "EURUSD"]);
+    expect(
+      filterWatchlistForTopic(sampleWl, "macro").map((i) => i.symbol),
+    ).toEqual(["BTC", "SPX", "GOLD", "EURUSD"]);
+    expect(
+      filterWatchlistForTopic(sampleWl, "crypto", "Stocks").map(
+        (i) => i.symbol,
+      ),
+    ).toEqual(["NVDA"]);
   });
 });
