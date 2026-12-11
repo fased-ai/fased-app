@@ -1306,3 +1306,25 @@ func TestDesktopProxyWave3To10WalletRoutes(t *testing.T) {
 		t.Fatal("expected needsExtendedTimeout(\"/api/v1/health\") = false")
 	}
 }
+
+func TestPR6C2DesktopProxyIntelRoutes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		method string
+		url    string
+		want   bool
+	}{
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/match-markets?title=Fed+cuts+rates&tickers=BTC&category=macro&limit=2&live=1", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/match-markets?storyId=st-1&limit=2", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/match-markets?evil=1", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/intel/match-markets", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/intel/connectors/test", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/connectors/test", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		if got := PublicRequestAllowed(req); got != tc.want {
+			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
+		}
+	}
+}

@@ -21,6 +21,7 @@ import {
   fetchIntelMap,
   fetchIntelPulse,
   fetchIntelStories,
+  fetchMatchedMarkets,
   fetchPredictions,
   formatCatalystLabel,
   formatCompactUSD,
@@ -35,6 +36,7 @@ import {
   venueDisplayName,
   type IntelEvent,
   type IntelMapSummary,
+  type MatchedPredictionMarket,
   type NewsAnalysis,
   type PredictionArbitrage,
   type PredictionList,
@@ -147,6 +149,11 @@ export function NewsWorkspace() {
     PolymarketSearchMarket[] | null
   >(null);
   const [polySearching, setPolySearching] = useState(false);
+  const [matchedMarkets, setMatchedMarkets] = useState<
+    MatchedPredictionMarket[]
+  >([]);
+  const [matchingMarkets, setMatchingMarkets] = useState(false);
+  const matchReqRef = useRef(0);
   const [selectedId, setSelectedId] = useState(() => consumeNewsFocusEvent());
 
   const singleCategoryParam = categories.length === 1 ? categories[0] : "";
@@ -491,6 +498,45 @@ export function NewsWorkspace() {
   const selectedAnalysis = selectedEvent?.storyId
     ? (analysesByStory[selectedEvent.storyId] ?? null)
     : null;
+
+  useEffect(() => {
+    if (
+      reqCore.mode !== "ready" ||
+      !selectedEvent ||
+      (wireTab !== "wire" && wireTab !== "macro")
+    ) {
+      setMatchedMarkets([]);
+      setMatchingMarkets(false);
+      return;
+    }
+    const epoch = ++matchReqRef.current;
+    setMatchingMarkets(true);
+    const timer = window.setTimeout(() => {
+      void fetchMatchedMarkets(reqCore, {
+        storyId: selectedEvent.storyId,
+        title: selectedEvent.title,
+        summary: selectedEvent.summary,
+        tickers: selectedEvent.tickers,
+        category: selectedEvent.category,
+        limit: 2,
+        live: true,
+      })
+        .then((res) => {
+          if (!mountedRef.current || epoch !== matchReqRef.current) return;
+          setMatchedMarkets(res.markets ?? []);
+        })
+        .catch(() => {
+          if (!mountedRef.current || epoch !== matchReqRef.current) return;
+          setMatchedMarkets([]);
+        })
+        .finally(() => {
+          if (mountedRef.current && epoch === matchReqRef.current) {
+            setMatchingMarkets(false);
+          }
+        });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [reqCore, selectedEvent, wireTab]);
 
   const sentimentPulse = useMemo(() => {
     let bullish = 0;
@@ -1404,6 +1450,8 @@ export function NewsWorkspace() {
               selectedEvent={selectedEvent}
               selectedAnalysis={selectedAnalysis}
               analyzingStory={analyzingStory}
+              matchedMarkets={matchedMarkets}
+              matchingMarkets={matchingMarkets}
               sentimentPulse={sentimentPulse}
               sentiment4D={pulseSnapshot?.sentiment4D}
               predictions={predictions}
@@ -1419,6 +1467,7 @@ export function NewsWorkspace() {
               }}
               onCreateAlertFromEvent={createAlertFromEvent}
               onCreateTaskFromArbitrage={createTaskFromArbitrage}
+              onTradeMarket={(mkt) => setTradePolyMarket(mkt)}
             />
           </div>
         )}

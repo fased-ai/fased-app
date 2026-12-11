@@ -52,6 +52,7 @@ export type IntelSource = {
     | "x_list"
     | "finnhub"
     | "cryptopanic"
+    | "telegram_channel"
     | "fased_cloud_news"
     | "worldmonitor_sidecar";
   endpoint: string;
@@ -970,6 +971,75 @@ export function saveXListConfig(
   return core.request<XListStatus>("intel/x-list", "PUT", input);
 }
 
+export type MatchedPredictionMarket = PredictionMarket & {
+  matchScore: number;
+  matchReasons?: string[];
+};
+
+export type IntelConnectorTarget =
+  | "local_llm"
+  | "x_list"
+  | "alpaca"
+  | "finnhub"
+  | "cryptopanic"
+  | "telegram_channel";
+
+export type IntelConnectorTestResult = {
+  ok: boolean;
+  target: string;
+  statusCode?: number;
+  latencyMs: number;
+  sampleCount?: number;
+  detail?: string;
+  error?: string;
+};
+
 export function auditXListMembership(core: CoreRequestOnly) {
   return core.request<XMembershipAuditResult>("intel/x-list/audit", "POST", {});
+}
+
+export function fetchMatchedMarkets(
+  core: CoreRequestOnly,
+  params: {
+    storyId?: string;
+    title: string;
+    summary?: string;
+    tickers?: string[];
+    category?: string;
+    limit?: number;
+    live?: boolean;
+  },
+) {
+  const q = new URLSearchParams();
+  if (params.storyId) q.set("storyId", params.storyId);
+  if (params.title) q.set("title", params.title);
+  if (params.summary) q.set("summary", params.summary.slice(0, 260));
+  if (params.tickers && params.tickers.length > 0) {
+    q.set("tickers", params.tickers.slice(0, 8).join(","));
+  }
+  if (params.category) q.set("category", params.category);
+  q.set("limit", String(params.limit ?? 2));
+  if (params.live) q.set("live", "1");
+  return core.request<{
+    markets: MatchedPredictionMarket[];
+    query: string;
+    cachedCount: number;
+    liveSearched: boolean;
+  }>(`intel/match-markets?${q.toString()}`);
+}
+
+export function testIntelConnector(
+  core: CoreRequestOnly,
+  req: {
+    target: IntelConnectorTarget;
+    channel?: string;
+    endpoint?: string;
+    model?: string;
+  },
+) {
+  return core.request<IntelConnectorTestResult>(
+    "intel/connectors/test",
+    "POST",
+    req,
+  );
 }

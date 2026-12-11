@@ -82,6 +82,7 @@ const (
 	KindXList            = "x_list"
 	KindFinnhub          = "finnhub"
 	KindCryptoPanic      = "cryptopanic"
+	KindTelegramChannel  = "telegram_channel"
 
 	VenuePolymarket = "polymarket"
 	VenueKalshi     = "kalshi"
@@ -141,6 +142,7 @@ var (
 		KindXList:            true,
 		KindFinnhub:          true,
 		KindCryptoPanic:      true,
+		KindTelegramChannel:  true,
 	}
 
 	wsSourceKinds = map[string]bool{
@@ -541,6 +543,13 @@ func ValidateSourceEndpoint(rawURL, kind string, allowLocalhost bool) (string, e
 	} else if scheme != "https" {
 		return "", fmt.Errorf("unsupported source scheme %q", u.Scheme)
 	}
+	if kind == KindTelegramChannel && !isFixtureEndpoint(trimmed) {
+		_, canonical, err := NormalizeTelegramChannelEndpoint(trimmed)
+		if err != nil {
+			return "", err
+		}
+		return canonical, nil
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		addr, ok := netip.AddrFromSlice(ip)
 		if !ok {
@@ -610,7 +619,15 @@ func ValidateSourceInput(in SourceInput) (SourceInput, error) {
 	if in.AllowLocalhost && kind != KindSidecar {
 		return SourceInput{}, errors.New("allowLocalhost is restricted to worldmonitor_sidecar sources")
 	}
-	endpoint, err := ValidateSourceEndpoint(in.Endpoint, kind, allowLocalhost)
+	rawEndpoint := in.Endpoint
+	if kind == KindTelegramChannel && !isFixtureEndpoint(rawEndpoint) {
+		_, canonical, err := NormalizeTelegramChannelEndpoint(rawEndpoint)
+		if err != nil {
+			return SourceInput{}, err
+		}
+		rawEndpoint = canonical
+	}
+	endpoint, err := ValidateSourceEndpoint(rawEndpoint, kind, allowLocalhost)
 	if err != nil {
 		return SourceInput{}, err
 	}
@@ -628,11 +645,15 @@ func ValidateSourceInput(in SourceInput) (SourceInput, error) {
 	}
 	lane := strings.ToLower(strings.TrimSpace(in.Lane))
 	if lane != LaneFast && lane != LaneBroad {
-		if wsSourceKinds[kind] || kind == KindSEC8K || kind == KindNASDAQHalts {
+		if wsSourceKinds[kind] || kind == KindSEC8K || kind == KindNASDAQHalts || kind == KindTelegramChannel {
 			lane = LaneFast
 		} else {
 			lane = LaneBroad
 		}
+	}
+	pollSec := in.PollIntervalSec
+	if pollSec <= 0 && kind == KindTelegramChannel {
+		pollSec = 60
 	}
 	tier := in.Tier
 	if tier < TierWire || tier > TierCommunity {
@@ -656,7 +677,7 @@ func ValidateSourceInput(in SourceInput) (SourceInput, error) {
 		Tier:            tier,
 		SourceType:      strings.ToLower(strings.TrimSpace(in.SourceType)),
 		PropagandaRisk:  risk,
-		PollIntervalSec: in.PollIntervalSec,
+		PollIntervalSec: pollSec,
 		Enabled:         &enabledVal,
 		AllowLocalhost:  allowLocalhost,
 	}, nil

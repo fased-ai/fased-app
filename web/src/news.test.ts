@@ -11,6 +11,7 @@ import {
   fetchIntelPulse,
   fetchIntelSources,
   fetchIntelStories,
+  fetchMatchedMarkets,
   fetchNewsOutcomes,
   fetchPredictions,
   fetchSourceScorecards,
@@ -30,6 +31,7 @@ import {
   saveTriageConfig,
   saveXListConfig,
   syncIntelSources,
+  testIntelConnector,
   toggleIntelPack,
   triageIntelStory,
   venueDisplayName,
@@ -390,6 +392,51 @@ describe("news helpers and API wrappers", () => {
         { "X-Fased-Step-Up": "su_tok_4" },
       ],
       ["predictions/polymarket/journal/sync", "POST", {}],
+    ]);
+  });
+
+  it("calls PR 6C.2 matched Polymarket headline and connector diagnostics APIs", async () => {
+    const request = vi.fn(
+      async (_path: string, _method?: string, _body?: unknown) => ({}) as never,
+    );
+    const core = { request };
+    await fetchMatchedMarkets(core, {
+      storyId: "st-fed-1",
+      title: "Fed cuts rates",
+      tickers: ["BTC"],
+      category: "macro",
+      limit: 2,
+      live: true,
+    });
+    await testIntelConnector(core, {
+      target: "telegram_channel",
+      channel: "@WatcherGuru",
+    });
+    await testIntelConnector(core, {
+      target: "local_llm",
+      endpoint: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:14b",
+    });
+
+    expect(request.mock.calls).toEqual([
+      [
+        "intel/match-markets?storyId=st-fed-1&title=Fed+cuts+rates&tickers=BTC&category=macro&limit=2&live=1",
+        undefined,
+      ].slice(0, 1),
+      [
+        "intel/connectors/test",
+        "POST",
+        { target: "telegram_channel", channel: "@WatcherGuru" },
+      ],
+      [
+        "intel/connectors/test",
+        "POST",
+        {
+          target: "local_llm",
+          endpoint: "http://127.0.0.1:11434/v1",
+          model: "qwen2.5:14b",
+        },
+      ],
     ]);
   });
 });

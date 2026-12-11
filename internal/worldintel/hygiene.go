@@ -317,7 +317,13 @@ func CanonicalPublisherFamily(sourceName, endpoint string) string {
 		}
 	}
 	if u, err := url.Parse(strings.TrimSpace(endpoint)); err == nil && u.Hostname() != "" {
-		return canonicalDomainFamily(u.Hostname())
+		host := strings.ToLower(u.Hostname())
+		if host == "t.me" || host == "telegram.me" {
+			if handle, hErr := NormalizeTelegramChannelHandle(endpoint); hErr == nil {
+				return "telegram:" + strings.ToLower(handle)
+			}
+		}
+		return canonicalDomainFamily(host)
 	}
 	if lower != "" {
 		return lower
