@@ -10,7 +10,7 @@ import {
 
 installCoreFixture(false);
 
-test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert handoff to #tasks, chart pins & Dark/Light AA contrast", async ({
+test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), prediction filters, Directory, DAG handoff, chart pins & Dark/Light AA contrast", async ({
   page,
   isMobile,
 }) => {
@@ -35,19 +35,55 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
     if (m.type() === "error") errors.push(m.text());
   });
 
-  // 1. Navigate to #intel legacy alias and verify canonical News 3-pane terminal renders.
+  // 1. Navigate to #intel legacy alias and verify unified News Command Terminal renders by default.
   await page.goto(`${url}/#intel`);
   await expect(
     page.getByRole("heading", { name: "News", exact: true, level: 1 }),
   ).toBeVisible();
+  await expect(page.getByTestId("news-command-terminal")).toBeVisible();
+  await expect(page.getByTestId("news-situation-map")).toBeVisible();
+  await expect(page.getByTestId("terminal-wire-list")).toBeVisible();
   await expect(page.getByTestId("news-sentiment-pulse")).toBeVisible();
+  await expect(page.getByTestId("terminal-panel-watchlist")).toBeVisible();
+  await expect(page.getByTestId("terminal-panel-predictions")).toBeVisible();
+  const liveTvPanel = page.getByTestId("terminal-panel-livetv");
+  await expect(liveTvPanel).toBeVisible();
+  await expect(liveTvPanel.locator("iframe")).toHaveCount(0);
+  await expect(page.getByTestId("terminal-panel-calendar")).toBeVisible();
+  await expect(page.getByTestId("terminal-panel-screener")).toBeVisible();
+  await expect(page.getByTestId("terminal-panel-workflows")).toBeVisible();
 
-  // Auto-selected reader is populated immediately without requiring a click.
+  // Auto-selected inline Story Trade Card is populated immediately without requiring a click.
   await expect(page.getByTestId("intel-inspector")).not.toContainText(
     "Select a headline to inspect details.",
   );
 
-  // Verify Sidecar is gone and Policy + Conflict + Global exist.
+  // Desk Lens switching & Panels customizer popover.
+  await page.getByTestId("terminal-lens-macro").click();
+  await expect(page.getByTestId("terminal-lens-macro")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByTestId("terminal-lens-all").click();
+  await page.getByTestId("terminal-panels-btn").click();
+  await expect(page.getByTestId("terminal-panels-popover")).toBeVisible();
+  await page.getByTestId("terminal-panels-btn").click();
+
+  // 2. Verify Live Predictions spread & venue filter inside Command Terminal.
+  const predList = page.getByTestId("intel-predictions-list");
+  await expect(predList).toContainText("Polymarket 62%");
+  await expect(predList).toContainText("Kalshi 48%");
+  const venueGroup = page.getByRole("group", {
+    name: "Prediction venue",
+    exact: true,
+  });
+  await venueGroup
+    .getByRole("button", { name: "Polymarket", exact: true })
+    .click();
+  await venueGroup.getByRole("button", { name: "All", exact: true }).click();
+
+  // 2b. Switch to News Wire tab (#news/wire) and verify 3-pane filter rail (Category, Regions, Sort).
+  await page.getByTestId("news-tab-wire").click();
   const catGroup = page.getByRole("group", { name: "Category", exact: true });
   await expect(catGroup).not.toContainText("Sidecar");
   await expect(catGroup).toContainText("Policy");
@@ -73,19 +109,6 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
     .click();
   await sortGroup.getByRole("button", { name: "Latest", exact: true }).click();
   await regionGroup.getByRole("button", { name: /^All/ }).click();
-
-  // 2. Verify right-rail Prediction Markets spread & venue filter.
-  const predList = page.getByTestId("intel-predictions-list");
-  await expect(predList).toContainText("Polymarket 62%");
-  await expect(predList).toContainText("Kalshi 48%");
-  const venueGroup = page.getByRole("group", {
-    name: "Prediction venue",
-    exact: true,
-  });
-  await venueGroup
-    .getByRole("button", { name: "Polymarket", exact: true })
-    .click();
-  await venueGroup.getByRole("button", { name: "All", exact: true }).click();
 
   // 3. Switch News Wire -> Pulse (4D Sentiment + 5 Visual Boards) -> Macro & Filings -> Full-screen Market Intel (#news/intel) -> Predictions -> Data & APIs.
   await page.getByTestId("news-tab-pulse").click();
@@ -135,9 +158,11 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
   await expect(dataHub.getByTestId("news-stage2-triage-form")).toBeVisible();
   await expect(dataHub.getByTestId("news-xlist-form")).toBeVisible();
   await expect(dataHub.getByTestId("news-source-scorecard")).toBeVisible();
+  await expect(dataHub.getByTestId("news-feed-catalog")).toBeVisible();
+  await expect(dataHub.getByTestId("dir-filter-lang")).toBeVisible();
   await dataHub.getByTestId("pack-toggle-core-macro").click();
   await page.goto(`${url}/#news`);
-  await expect(page.getByTestId("intel-events-list")).toBeVisible();
+  await expect(page.getByTestId("news-command-terminal")).toBeVisible();
 
   // 3b. Verify Breaking Flash Ribbon + Audio Squawk toggle (muted by default), opt-in Live Streams modal (zero background iframes), and Story Impact Graph toggle.
   await expect(page.getByTestId("news-breaking-ribbon")).toBeVisible();
@@ -217,7 +242,13 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
       );
     }, theme);
     await page.reload();
-    for (const hash of ["#news", "#news/map", "#news/pulse", "#overview"]) {
+    for (const hash of [
+      "#news",
+      "#news/wire",
+      "#news/map",
+      "#news/pulse",
+      "#overview",
+    ]) {
       await page.goto(`${url}/${hash}`);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const report = await auditPageAccessibility(page, {
@@ -236,10 +267,12 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
         overflow,
         `[${theme}] ${hash} horizontal overflow on mobile=${isMobile}`,
       ).toBeLessThanOrEqual(0);
-      if (hash === "#news") {
+      if (hash === "#news" || hash === "#news/wire") {
         await expect(page.locator(".nws-card-title").first()).toBeVisible();
         const wrapCheck = await page.evaluate(() => {
-          const list = document.querySelector(".nws-wire-scroll");
+          const list =
+            document.querySelector(".nws-wire-scroll") ||
+            document.querySelector(".nws-cmd-wire-list");
           const titles = Array.from(
             document.querySelectorAll(".nws-card-title"),
           ).map((el) => ({

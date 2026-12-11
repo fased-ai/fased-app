@@ -46,6 +46,7 @@ import {
 import { computeChokepointStatuses } from "./components/news/world-map-geo";
 import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
 import { playSquawkChime } from "./components/news/NewsBreakingRibbon";
+import { deduplicateHeadlines } from "./components/news/NewsHeadlineDedupe";
 import {
   buildNewsEventWorkflowGraph,
   buildPolymarketWorkflowGraph,
@@ -618,5 +619,52 @@ describe("news helpers and API wrappers", () => {
         undefined,
       ],
     ]);
+  });
+
+  it("deduplicates syndication headlines by storyId and Jaccard title similarity (PR 6E.2)", () => {
+    const dupes: IntelEvent[] = [
+      {
+        ...sampleEvents[0],
+        id: "ev-a",
+        sourceName: "Reuters",
+        storyId: "story-fed-1",
+        title: "Federal Reserve signals slower pace of interest rate cuts",
+        publishedAt: 1760004000,
+        importance: 86,
+      },
+      {
+        ...sampleEvents[0],
+        id: "ev-b",
+        sourceName: "Bloomberg",
+        storyId: "story-fed-1",
+        title: "Fed officials signal slower pace for rate cuts",
+        publishedAt: 1760003900,
+        importance: 75,
+      },
+      {
+        ...sampleEvents[0],
+        id: "ev-c",
+        sourceName: "AP News",
+        storyId: undefined,
+        title:
+          "Federal Reserve signals slower pace of interest rate cuts today",
+        publishedAt: 1760003800,
+        importance: 60,
+      },
+      {
+        ...sampleEvents[2],
+        id: "ev-unique",
+        storyId: "story-quake",
+        title: "Tokyo offshore tremor shakes eastern Honshu",
+        publishedAt: 1760003700,
+      },
+    ];
+    const groups = deduplicateHeadlines(dupes);
+    expect(groups.length).toBe(2);
+    expect(groups[0].primary.id).toBe("ev-a");
+    expect(groups[0].totalSources).toBe(3);
+    expect(groups[0].corroborating.map((e) => e.id)).toEqual(["ev-b", "ev-c"]);
+    expect(groups[1].primary.id).toBe("ev-unique");
+    expect(groups[1].totalSources).toBe(1);
   });
 });
