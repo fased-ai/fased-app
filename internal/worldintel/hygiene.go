@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	// StorySimilarityThreshold matches WorldMonitor's dual-view lexical cosine merge threshold.
+	// StorySimilarityThreshold is the dual-view lexical cosine merge threshold.
 	StorySimilarityThreshold = 0.604
 	lexicalVectorDims        = 512
 	maxLLMTitleChars         = 280
@@ -35,7 +35,7 @@ var (
 	// Trailing publisher attribution suffixes ("... - Reuters", "... | Bloomberg").
 	reTrailingPublisher = regexp.MustCompile(`\s+[-|—–]\s+[A-Z0-9][A-Za-z0-9&.'\s]{1,42}$`)
 
-	// Noise & editorial classifiers ported from WorldMonitor.
+	// Noise & editorial classifiers.
 	reConsumerOffer = regexp.MustCompile(`(?i)\b(best deals?|%\s*off|promo\s+codes?|coupon\s+codes?|black\s+friday|cyber\s+monday|prime\s+day\s+deals?|save\s+\$\d+|gift\s+guide|shopping\s+deals?)\b`)
 	reOpinionURL    = regexp.MustCompile(`(?i)/(opinion|opinions|views|commentary|editorial|op-ed|columnists)(?:/|$|\?)`)
 	reOpinionTitle  = regexp.MustCompile(`(?i)^(opinion|editorial|commentary|op-ed|column|letter|guest\s+view)\s*[:|\-—]`)
@@ -245,7 +245,7 @@ func CheckPublisherLinkGate(src SourceConfig, itemURL string) (string, bool) {
 	return "", false
 }
 
-// ClassifyNoise evaluates WorldMonitor's editorial, deal-spam, historical, and live-blog gates.
+// ClassifyNoise evaluates editorial, deal-spam, historical, and live-blog gates.
 func ClassifyNoise(title, summary, itemURL string, now time.Time) NoiseFlags {
 	combined := strings.TrimSpace(title + " " + summary)
 	flags := NoiseFlags{
@@ -428,7 +428,7 @@ func extractStoryIndexTokens(rawTitle string) []string {
 }
 
 // BuildLexicalVector builds a 512-dim L2-normalized signed feature-hashed vector matching
-// WorldMonitor's story-identity weights: words (2.0), bigrams (1.5), char 4-grams (1.0),
+// Story-identity weights: words (2.0), bigrams (1.5), char 4-grams (1.0),
 // CJK/non-ASCII bigrams (1.5), entity-shaped tokens (x3.0), and numeric tokens (x2.0).
 func BuildLexicalVector(rawTitle string) [lexicalVectorDims]float32 {
 	var vec [lexicalVectorDims]float32
@@ -532,7 +532,7 @@ func CosineSim512(a, b [lexicalVectorDims]float32) float64 {
 	return dot
 }
 
-// RewordedReportMatch implements WorldMonitor's cross-publisher reworded-report rescue:
+// RewordedReportMatch implements cross-publisher reworded-report rescue:
 // Jaccard >= 1/3 AND >= 4 shared non-numeric non-stopword terms.
 func RewordedReportMatch(titleA, titleB string) bool {
 	a := nonNumericContentTokens(StripTrailingPublisher(titleA))
@@ -612,7 +612,7 @@ func propagandaRiskWeight(risk string) float64 {
 	}
 }
 
-// ComputeImportanceScore computes WorldMonitor's 0-100 newsworthiness score:
+// ComputeImportanceScore computes the 0-100 newsworthiness score:
 // 0.55*severity + 0.20*tier + 0.15*corroboration + 0.10*recency24h + diplomacy boost,
 // with historical/opinion/deal-spam downgrades.
 func ComputeImportanceScore(urgency01 float64, tier, uniquePublishers int, ageHours float64, title string, flags NoiseFlags) int {
@@ -648,7 +648,7 @@ func ComputeImportanceScore(urgency01 float64, tier, uniquePublishers int, ageHo
 	return rounded
 }
 
-// ComputeCredibilityScore computes WorldMonitor's 0-100 truthfulness/provenance score:
+// ComputeCredibilityScore computes the 0-100 truthfulness/provenance score:
 // 0.30*tier + 0.50*propagandaRisk + 0.20*corroboration, hard-capped <= 40 for high-risk outlets.
 func ComputeCredibilityScore(tier int, propagandaRisk string, uniquePublishers int) int {
 	corrob := float64(minInt(maxInt(uniquePublishers, 1), 5)) * 20.0
@@ -666,7 +666,7 @@ func ComputeCredibilityScore(tier int, propagandaRisk string, uniquePublishers i
 	return rounded
 }
 
-// ComputeStoryPhase maps mention count and story age into WorldMonitor's 4 lifecycle phases.
+// ComputeStoryPhase maps mention count and story age into 4 lifecycle phases.
 func ComputeStoryPhase(mentionCount int, ageHours, sinceLastSeenHours float64) string {
 	if sinceLastSeenHours >= 24.0 {
 		return PhaseFading

@@ -1,6 +1,6 @@
 package worldintel
 
-// curatedCatalogSources returns the Phase 6D curated WorldMonitor high-alpha direct RSS
+// curatedCatalogSources returns the curated high-alpha direct RSS
 // and public Telegram OSINT sources (all 0-by-default opt-in, appended after indices 0..32).
 func curatedCatalogSources() []SourceConfig {
 	rss := func(id, name, endpoint, cat, reg, pack string, tier int, srcType, risk string, pollSec int) SourceConfig {
@@ -70,7 +70,7 @@ func curatedCatalogSources() []SourceConfig {
 		rss("businessinsider-rss", "Business Insider", "https://feeds.businessinsider.com/custom/all", CategoryEquities, RegionNA, "equities-wires", TierEstablished, "market", RiskLow, 240),
 
 		// AI, Semis & Tech Pack
-		rss("venturebeat-ai", "VentureBeat AI", "https://venturebeat.com/category/ai/feed/", CategoryEquities, RegionNA, "ai-semis-tech", TierSpecialty, "tech", RiskLow, 300),
+		rss("venturebeat-ai", "VentureBeat AI", "https://venturebeat.com/category/ai/feed/", CategoryEquities, RegionNA, "ai-semis-tech", TierSpecialty, "tech", RiskLow, 600),
 		rss("theverge-ai", "The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", CategoryEquities, RegionNA, "ai-semis-tech", TierSpecialty, "tech", RiskLow, 300),
 		rss("mit-techreview-ai", "MIT Tech Review AI", "https://www.technologyreview.com/topic/artificial-intelligence/feed", CategoryEquities, RegionNA, "ai-semis-tech", TierEstablished, "tech", RiskLow, 300),
 		rss("politico-tech", "Politico Tech Policy", "https://rss.politico.com/technology.xml", CategoryPolicy, RegionNA, "ai-semis-tech", TierEstablished, "tech", RiskLow, 300),
@@ -115,7 +115,7 @@ func curatedCatalogSources() []SourceConfig {
 		tg("tg-france24-en", "Telegram · France 24 EN", "france24_en", CategoryGeopolitics, RegionEU, "telegram-breaking", TierEstablished, "mainstream", RiskMedium, 90),
 		tg("tg-wamnews-en", "Telegram · WAM Emirates Wire", "wamnews_en", CategoryGeopolitics, RegionMENA, "telegram-breaking", TierWire, "wire", RiskMedium, 90),
 
-		// Telegram OSINT Conflict & Geopolitics Pack (WorldMonitor 71-channel highlights)
+		// Telegram OSINT Conflict & Geopolitics Pack (curated OSINT channels)
 		tg("tg-osintdefender", "Telegram · OSINTdefender", "OSINTdefender", CategoryConflict, RegionGlobal, "telegram-osint-geo", TierSpecialty, "intel", RiskMedium, 60),
 		tg("tg-auroraintel", "Telegram · Aurora Intel", "AuroraIntel", CategoryConflict, RegionGlobal, "telegram-osint-geo", TierSpecialty, "intel", RiskMedium, 60),
 		tg("tg-clashreport", "Telegram · Clash Report", "ClashReport", CategoryConflict, RegionGlobal, "telegram-osint-geo", TierSpecialty, "intel", RiskMedium, 60),

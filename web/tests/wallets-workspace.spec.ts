@@ -873,7 +873,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       "Trade-only Exchange API Keys",
     );
 
-    // Dedicated 5th tab Usage & APIs focuses strictly on Helius billing, BYOK Chart Providers, & Quotas (no RocketX/Jupiter user API key forms).
+    // Dedicated 5th tab Usage & APIs focuses strictly on Helius billing, Chart Data Providers, & Quotas (no RocketX/Jupiter user API key forms).
     await walletsSubbar.getByRole("tab", { name: "Usage & APIs" }).click();
     await expect(page.getByLabel("Usage & APIs")).toContainText("Helius RPC");
     await expect(page.getByLabel("Usage & APIs")).toContainText(
@@ -881,7 +881,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     );
     await expect(page.getByLabel("Usage & APIs")).toContainText("Investigate");
     await expect(page.getByLabel("Usage & APIs")).toContainText(
-      "Chart Data Providers (BYOK)",
+      "Chart Data Providers",
     );
     await expect(page.getByLabel("Usage & APIs")).toContainText("Birdeye");
     await expect(page.getByLabel("Usage & APIs")).toContainText(

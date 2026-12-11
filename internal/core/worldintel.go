@@ -195,6 +195,33 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 		}
 
+	case strings.HasPrefix(rel, "sources/") && strings.HasSuffix(rel, "/retry"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "sources/"), "/retry")
+		if id == "" || strings.Contains(id, "/") {
+			writeError(w, 400, "invalid source id")
+			return
+		}
+		src, syncRes, err := svc.RetrySource(ctx, id)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, 404, "intel source not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"source": src,
+			"sync":   syncRes,
+		})
+
 	case strings.HasPrefix(rel, "sources/") && strings.HasSuffix(rel, "/toggle"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

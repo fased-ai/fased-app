@@ -92,7 +92,7 @@ func CuratedSourcePacks() []SourcePack {
 			ID:          "telegram-osint-geo",
 			Name:        "Telegram OSINT Conflict & Geo",
 			Category:    CategoryConflict,
-			Description: "WorldMonitor curated OSINT Telegram wires (OSINTdefender, Aurora Intel, Clash Report, DeepState UA, Iran Intl, Middle East Eye, Bellingcat, NEXTA, RN Intel).",
+			Description: "Curated OSINT Telegram wires (OSINTdefender, Aurora Intel, Clash Report, DeepState UA, Iran Intl, Middle East Eye, Bellingcat, NEXTA, RN Intel).",
 			SourceIDs: []string{
 				"tg-osintdefender", "tg-auroraintel", "tg-clashreport", "tg-deepstateua",
 				"tg-iranintl-en", "tg-middleeasteye", "tg-englishabuali", "tg-warfareanalysis",

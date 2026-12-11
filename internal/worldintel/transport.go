@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	defaultFetchTimeout   = 10 * time.Second
-	maxBreakerBackoff     = 15 * time.Minute
+	defaultFetchTimeout   = 15 * time.Second
+	maxBreakerBackoff     = 30 * time.Minute
 	baseBreakerBackoff    = 15 * time.Second
 	maxHostBreakerEntries = 256
 )
@@ -74,6 +74,10 @@ func (r *hostBreakerRegistry) recordSuccess(host string) {
 	delete(r.hosts, host)
 }
 
+func (r *hostBreakerRegistry) resetHost(host string) {
+	r.recordSuccess(strings.ToLower(strings.TrimSpace(host)))
+}
+
 func (r *hostBreakerRegistry) recordFailure(host string, now time.Time, retryAfter time.Duration) {
 	if r == nil || host == "" {
 		return
@@ -96,7 +100,7 @@ func (r *hostBreakerRegistry) recordFailure(host string, now time.Time, retryAft
 	backoff := retryAfter
 	if backoff <= 0 {
 		if st.failures < 2 {
-			return // Allow 1 transient miss before tripping cooldown (WorldMonitor MAX_FAILURES=2)
+			return // Allow 1 transient miss before tripping host cooldown
 		}
 		shift := st.failures - 2
 		if shift > 6 {
@@ -142,9 +146,9 @@ func newHTTPClient(override http.RoundTripper, kind string, allowLocalhost bool)
 	if transport == nil {
 		transport = netguard.NewSafeTransport(netguard.Options{
 			AllowLoopback:         allowLocalhost,
-			DialTimeout:           5 * time.Second,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ResponseHeaderTimeout: 8 * time.Second,
+			DialTimeout:           6 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 12 * time.Second,
 			IdleConnTimeout:       30 * time.Second,
 			MaxIdleConns:          24,
 			MaxIdleConnsPerHost:   6,

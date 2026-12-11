@@ -1,6 +1,6 @@
 package worldintel
 
-// CuratedXAccount represents a verified WorldMonitor X (Twitter) news account with immutable numeric ID.
+// CuratedXAccount represents a verified X (Twitter) news account with immutable numeric ID.
 type CuratedXAccount struct {
 	Handle    string `json:"handle"`
 	AccountID string `json:"accountId"`
@@ -10,8 +10,8 @@ type CuratedXAccount struct {
 	Tier      int    `json:"tier"`
 }
 
-// CuratedXAccounts returns all 65 verified WorldMonitor news/OSINT/cyber X accounts with immutable accountIds
-// for 1-click pinning inside the BYOK X API v2 Single-List poller.
+// CuratedXAccounts returns all 65 verified news/OSINT/cyber X accounts with immutable accountIds
+// for 1-click pinning inside the X API v2 Single-List poller.
 func CuratedXAccounts() []CuratedXAccount {
 	return []CuratedXAccount{
 		{Handle: "Reuters", AccountID: "1652541", Name: "Reuters", Topic: "breaking", Region: "global", Tier: 1},

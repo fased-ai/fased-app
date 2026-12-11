@@ -3,6 +3,7 @@ import {
   Activity,
   CircleHelp,
   Database,
+  ExternalLink,
   KeyRound,
   Pause,
   Play,
@@ -12,6 +13,7 @@ import {
   Shield,
   Trash2,
 } from "../../icons";
+import { getApiProviderGuide } from "../shared/api-provider-guides";
 import {
   DATA_PLUGINS_CHANGED_EVENT,
   fetchDataPlugins,
@@ -722,7 +724,7 @@ export function WalletUsageApisPanel({
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
             <Database size={14} aria-hidden="true" />
-            <h3>{t("Chart Data Providers (BYOK)")}</h3>
+            <h3>{t("Chart Data Providers")}</h3>
           </div>
         </div>
         <div className="wt-engine-quota-list">
@@ -731,6 +733,7 @@ export function WalletUsageApisPanel({
             <span className="f-mono wt-wmeta-note">{t("Default · Free")}</span>
           </div>
           {byokPlugins.map((p) => {
+            const guide = getApiProviderGuide(p.id);
             const statusText =
               p.enabled && p.hasApiKey
                 ? t("Active")
@@ -744,7 +747,31 @@ export function WalletUsageApisPanel({
                 data-testid={`byok-provider-${p.id}`}
               >
                 <div className="wt-byok-meta">
-                  <strong>{p.name}</strong>
+                  <span className="nws-api-name-row">
+                    <strong>{p.name}</strong>
+                    {guide && (
+                      <span
+                        className="wt-help-ico"
+                        data-tooltip={t(guide.help)}
+                        title={t(guide.help)}
+                        aria-label={t(guide.help)}
+                      >
+                        <CircleHelp size={12} aria-hidden="true" />
+                      </span>
+                    )}
+                    {guide && (
+                      <a
+                        className="nws-api-key-link"
+                        href={guide.docsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={t("Get API key")}
+                      >
+                        <span>{t("Get API key")}</span>
+                        <ExternalLink size={10} aria-hidden="true" />
+                      </a>
+                    )}
+                  </span>
                   <span className="f-mono wt-wmeta-note">
                     {statusText}
                     {p.maskedApiKey ? ` · ${p.maskedApiKey}` : ""}

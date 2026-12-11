@@ -26,6 +26,8 @@ type ServiceQuotaRule struct {
 	ServiceID         string           `json:"serviceId"` // openai | anthropic | google | deepseek | xai | openrouter | helius | evm_rpc | jupiter | birdeye | telegram
 	Category          string           `json:"category"`  // ai_provider | data_api
 	Label             string           `json:"label"`
+	Unit              string           `json:"unit,omitempty"`       // usd | credits | cu | requests
+	FreePublic        bool             `json:"freePublic,omitempty"` // true for zero-key public APIs (rate-limited by requests, no billing)
 	MaxDailyUSD       float64          `json:"maxDailyUsd,omitempty"`
 	MaxMonthlyUSD     float64          `json:"maxMonthlyUsd,omitempty"`
 	MaxRequestsPerMin int              `json:"maxRequestsPerMin,omitempty"`
@@ -260,24 +262,24 @@ func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 	month := now.UTC().Format("2006-01")
 	ts := now.UTC().Unix()
 	return []ServiceQuotaRule{
-		{ServiceID: "openai", Category: "ai_provider", Label: "OpenAI", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "google", Category: "ai_provider", Label: "Google Gemini", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "openrouter", Category: "ai_provider", Label: "OpenRouter", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "rocketx", Category: "data_api", Label: "RocketX PAL (Private Send)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "geckoterminal", Category: "data_api", Label: "GeckoTerminal Solana OHLCV", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "dexscreener", Category: "data_api", Label: "DexScreener Solana Pools", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "birdeye", Category: "data_api", Label: "Birdeye Solana OHLCV (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "coingecko_pro", Category: "data_api", Label: "CoinGecko Pro On-Chain (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "mobula", Category: "data_api", Label: "Mobula Solana Data (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "rugcheck", Category: "data_api", Label: "RugCheck Solana Audit", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "goplus", Category: "data_api", Label: "GoPlus Token Security (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "finnhub", Category: "data_api", Label: "Finnhub Macro & News (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "tradingeconomics", Category: "data_api", Label: "TradingEconomics Calendar (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
-		{ServiceID: "cryptopanic", Category: "data_api", Label: "CryptoPanic Feed (BYOK)", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "openai", Category: "ai_provider", Label: "OpenAI", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "anthropic", Category: "ai_provider", Label: "Anthropic", Unit: "usd", MaxDailyUSD: 20, MaxMonthlyUSD: 250, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "google", Category: "ai_provider", Label: "Google Gemini", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "openrouter", Category: "ai_provider", Label: "OpenRouter", Unit: "usd", MaxDailyUSD: 15, MaxMonthlyUSD: 200, MaxRequestsPerMin: 60, FailClosed: true, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "helius", Category: "data_api", Label: "Solana RPC", Unit: "credits", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "evm_rpc", Category: "data_api", Label: "EVM RPC", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "jupiter", Category: "data_api", Label: "Jupiter Swap & Tokens API", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "rocketx", Category: "data_api", Label: "RocketX PAL (Private Send)", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "geckoterminal", Category: "data_api", Label: "GeckoTerminal Solana OHLCV", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "dexscreener", Category: "data_api", Label: "DexScreener Solana Pools", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "birdeye", Category: "data_api", Label: "Birdeye Solana OHLCV", Unit: "cu", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "coingecko_pro", Category: "data_api", Label: "CoinGecko Pro On-Chain", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "mobula", Category: "data_api", Label: "Mobula Solana Data", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "rugcheck", Category: "data_api", Label: "RugCheck Solana Audit", Unit: "requests", FreePublic: true, DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "goplus", Category: "data_api", Label: "GoPlus Token Security", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "finnhub", Category: "data_api", Label: "Finnhub Macro & News", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "tradingeconomics", Category: "data_api", Label: "TradingEconomics Calendar", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
+		{ServiceID: "cryptopanic", Category: "data_api", Label: "CryptoPanic Feed", Unit: "requests", DailyCreditBudget: 0, MaxRequestsPerMin: 0, FailClosed: false, DayUTC: day, MonthUTC: month, UpdatedAt: ts},
 	}
 }
 
@@ -327,12 +329,22 @@ func (s *Store) loadServiceQuotasLocked(now time.Time) ([]ServiceQuotaRule, erro
 		s.quotasLoaded = true
 		return s.quotasCache, nil
 	}
+	defs := defaultServiceQuotas(now)
+	defByID := make(map[string]ServiceQuotaRule, len(defs))
+	for _, d := range defs {
+		defByID[d.ServiceID] = d
+	}
 	seen := make(map[string]bool, len(list))
 	for i := range list {
 		refreshQuotaRollover(&list[i], now)
+		if def, ok := defByID[list[i].ServiceID]; ok {
+			list[i].Label = def.Label
+			list[i].Unit = def.Unit
+			list[i].FreePublic = def.FreePublic
+		}
 		seen[list[i].ServiceID] = true
 	}
-	for _, def := range defaultServiceQuotas(now) {
+	for _, def := range defs {
 		if !seen[def.ServiceID] {
 			list = append(list, def)
 		}

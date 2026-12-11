@@ -72,7 +72,7 @@ const (
 	KindSECForm4         = "sec_form4"
 	KindSEC8K            = "sec_8k"
 	KindNASDAQHalts      = "nasdaq_halts"
-	KindSidecar          = "worldmonitor_sidecar"
+	KindSidecar          = "custom_json"
 	KindFasedCloudNews   = "fased_cloud_news"
 	KindTreeOfAlphaWS    = "treeofalpha_ws"
 	KindAlpacaNewsWS     = "alpaca_news_ws"
@@ -173,10 +173,13 @@ type SourceConfig struct {
 	Enabled         bool   `json:"enabled"`
 	AllowLocalhost  bool   `json:"allowLocalhost"`
 	BuiltIn         bool   `json:"builtIn"`
-	LastSyncAt      int64  `json:"lastSyncAt,omitempty"`
-	LastError       string `json:"lastError,omitempty"`
-	FreshnessStatus string `json:"freshnessStatus,omitempty"`
-	AgeSeconds      int64  `json:"ageSeconds,omitempty"`
+	LastSyncAt          int64  `json:"lastSyncAt,omitempty"`
+	LastError           string `json:"lastError,omitempty"`
+	ConsecutiveFailures int    `json:"consecutiveFailures,omitempty"`
+	NextRetryAt         int64  `json:"nextRetryAt,omitempty"`
+	HealthState         string `json:"healthState,omitempty"` // healthy | cooldown | error | disabled
+	FreshnessStatus     string `json:"freshnessStatus,omitempty"`
+	AgeSeconds          int64  `json:"ageSeconds,omitempty"`
 }
 
 // SourceInput creates or updates a SourceConfig cleanly.
@@ -536,7 +539,7 @@ func ValidateSourceEndpoint(rawURL, kind string, allowLocalhost bool) (string, e
 	isWSKind := wsSourceKinds[kind]
 	if scheme == "http" {
 		if !isSidecar || !allowLocalhost || !isLoopbackHostname(host) {
-			return "", errors.New("plaintext http:// source allowed only for worldmonitor_sidecar with allowLocalhost=true and loopback host")
+			return "", errors.New("plaintext http:// source allowed only for custom_json with allowLocalhost=true and loopback host")
 		}
 		return u.String(), nil
 	}
@@ -562,7 +565,7 @@ func ValidateSourceEndpoint(rawURL, kind string, allowLocalhost bool) (string, e
 		addr = addr.Unmap()
 		if addr.IsLoopback() {
 			if !isSidecar || !allowLocalhost {
-				return "", errors.New("loopback IP allowed only for worldmonitor_sidecar with allowLocalhost=true")
+				return "", errors.New("loopback IP allowed only for custom_json with allowLocalhost=true")
 			}
 			return u.String(), nil
 		}
@@ -621,7 +624,7 @@ func ValidateSourceInput(in SourceInput) (SourceInput, error) {
 	}
 	allowLocalhost := in.AllowLocalhost && kind == KindSidecar
 	if in.AllowLocalhost && kind != KindSidecar {
-		return SourceInput{}, errors.New("allowLocalhost is restricted to worldmonitor_sidecar sources")
+		return SourceInput{}, errors.New("allowLocalhost is restricted to custom_json sources")
 	}
 	rawEndpoint := in.Endpoint
 	if kind == KindTelegramChannel && !isFixtureEndpoint(rawEndpoint) {

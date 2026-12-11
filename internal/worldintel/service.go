@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -465,15 +466,90 @@ func (s *Service) ensureFixtureSeed(ctx context.Context) error {
 	return s.store.upsertPredictions(ctx, preds)
 }
 
-func computeFreshnessSLO(src SourceConfig, nowSec int64) (string, int64) {
-	if !src.Enabled {
-		return "disabled", 0
+func isTransientFeedError(errMsg string) bool {
+	low := strings.ToLower(strings.TrimSpace(errMsg))
+	if low == "" {
+		return false
 	}
+	for _, tok := range []string{
+		"http 429",
+		"http 500",
+		"http 502",
+		"http 503",
+		"http 504",
+		"timeout",
+		"deadline exceeded",
+		"circuit breaker",
+		"connection reset",
+		"eof",
+		"temporary",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func computeAdaptiveBackoffSec(prevFailures int, errMsg string, sourceID string) int64 {
+	failures := prevFailures + 1
+	var base int64
+	if isTransientFeedError(errMsg) {
+		switch {
+		case failures <= 1:
+			base = 300 // 5m
+		case failures == 2:
+			base = 900 // 15m
+		case failures == 3:
+			base = 1800 // 30m
+		default:
+			base = 3600 // 60m
+		}
+	} else {
+		switch {
+		case failures <= 1:
+			base = 1800 // 30m
+		case failures == 2:
+			base = 3600 // 60m
+		default:
+			base = 7200 // 120m
+		}
+	}
+	// Deterministic 0-20% spread so multiple rate-limited sources do not retry simultaneously.
+	var hash uint32 = 2166136261
+	for i := 0; i < len(sourceID); i++ {
+		hash ^= uint32(sourceID[i])
+		hash *= 16777619
+	}
+	jitterPct := int64(hash % 21)
+	return base + (base*jitterPct)/100
+}
+
+func computeHealthState(src SourceConfig) string {
+	if !src.Enabled {
+		return "disabled"
+	}
+	if strings.TrimSpace(src.LastError) == "" {
+		return "healthy"
+	}
+	if isTransientFeedError(src.LastError) && src.ConsecutiveFailures < 3 {
+		return "cooldown"
+	}
+	return "error"
+}
+
+func computeFreshnessSLO(src SourceConfig, nowSec int64) (string, int64) {
 	var age int64
-	if src.LastSyncAt > 0 && nowSec > src.LastSyncAt {
+	if src.LastSyncAt > 0 && nowSec >= src.LastSyncAt {
 		age = nowSec - src.LastSyncAt
 	}
+	if !src.Enabled {
+		return "disabled", age
+	}
 	if strings.TrimSpace(src.LastError) != "" {
+		if computeHealthState(src) == "cooldown" {
+			return "cooldown", age
+		}
 		return "error", age
 	}
 	if src.LastSyncAt <= 0 || age > 3600 {
@@ -485,7 +561,7 @@ func computeFreshnessSLO(src SourceConfig, nowSec int64) (string, int64) {
 	return "fresh", age
 }
 
-// ListSources returns built-in and custom WorldIntel sources with live freshness SLO telemetry.
+// ListSources returns built-in and custom intel sources with live freshness and self-healing health telemetry.
 func (s *Service) ListSources(ctx context.Context) ([]SourceConfig, error) {
 	sources, err := s.store.listSources(ctx)
 	if err != nil {
@@ -493,12 +569,34 @@ func (s *Service) ListSources(ctx context.Context) ([]SourceConfig, error) {
 	}
 	nowSec := s.now().UTC().Unix()
 	for i := range sources {
+		sources[i].HealthState = computeHealthState(sources[i])
 		sources[i].FreshnessStatus, sources[i].AgeSeconds = computeFreshnessSLO(sources[i], nowSec)
 	}
 	return sources, nil
 }
 
-// SaveSource validates and persists a WorldIntel feed or local sidecar configuration.
+// RetrySource clears any adaptive backoff and host circuit breaker for one source and syncs it immediately.
+func (s *Service) RetrySource(ctx context.Context, sourceID string) (SourceConfig, SyncResult, error) {
+	id := strings.TrimSpace(sourceID)
+	src, err := s.store.getSource(ctx, id)
+	if err != nil {
+		return SourceConfig{}, SyncResult{}, err
+	}
+	if u, uErr := url.Parse(strings.TrimSpace(src.Endpoint)); uErr == nil && u.Hostname() != "" {
+		s.breakers.resetHost(u.Hostname())
+	}
+	_ = s.store.resetSourceBackoff(ctx, id)
+	res, syncErr := s.Sync(ctx, id)
+	updated, gErr := s.store.getSource(ctx, id)
+	if gErr == nil {
+		nowSec := s.now().UTC().Unix()
+		updated.HealthState = computeHealthState(updated)
+		updated.FreshnessStatus, updated.AgeSeconds = computeFreshnessSLO(updated, nowSec)
+	}
+	return updated, res, syncErr
+}
+
+// SaveSource validates and persists an intel feed configuration.
 func (s *Service) SaveSource(ctx context.Context, in SourceInput) (SourceConfig, error) {
 	return s.store.saveSource(ctx, in)
 }
@@ -1077,7 +1175,10 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 			if !s.fixtureMode && (wsSourceKinds[src.Kind] || src.Kind == KindXList) {
 				continue
 			}
-			// Scheduled SyncDue respects per-source PollIntervalSec to avoid redundant HTTP traffic.
+			// Scheduled SyncDue respects adaptive self-healing backoff and per-source PollIntervalSec.
+			if !force && src.NextRetryAt > nowSec {
+				continue
+			}
 			if !force && src.PollIntervalSec > 0 && src.LastSyncAt > 0 && nowSec-src.LastSyncAt < int64(src.PollIntervalSec) {
 				continue
 			}
@@ -1094,14 +1195,15 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 	}
 	var resMu sync.Mutex
 	var errs map[string]string
-	recordErr := func(id string, err error) {
+	recordErr := func(src SourceConfig, err error) {
 		resMu.Lock()
 		if errs == nil {
 			errs = map[string]string{}
 		}
-		errs[id] = err.Error()
+		errs[src.ID] = err.Error()
 		resMu.Unlock()
-		_ = s.store.markSourceSync(ctx, id, nowSec, err.Error())
+		backoffSec := computeAdaptiveBackoffSec(src.ConsecutiveFailures, err.Error(), src.ID)
+		_ = s.store.markSourceSync(ctx, src.ID, nowSec, err.Error(), nowSec+backoffSec)
 	}
 
 	workers := syncBroadWorkers
@@ -1123,7 +1225,7 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 		go func() {
 			defer wg.Done()
 			for src := range jobs {
-				srcCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				srcCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 				var evCount, predCount int
 				var err error
 				if s.fixtureMode && (s.httpTransport == nil || isFixtureEndpoint(src.Endpoint)) {
@@ -1158,7 +1260,7 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 				}
 				cancel()
 				if err != nil {
-					recordErr(src.ID, err)
+					recordErr(src, err)
 					continue
 				}
 				resMu.Lock()
@@ -1166,7 +1268,7 @@ func (s *Service) syncInternal(ctx context.Context, sourceID string, force bool)
 				res.EventCount += evCount
 				res.PredictionCount += predCount
 				resMu.Unlock()
-				_ = s.store.markSourceSync(ctx, src.ID, nowSec, "")
+				_ = s.store.markSourceSync(ctx, src.ID, nowSec, "", 0)
 			}
 		}()
 	}
@@ -1601,7 +1703,7 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
 	case KindSidecar:
-		events, err := ParseWorldMonitorSidecarJSON(raw, src, nowSec)
+		events, err := ParseCustomJSONFeed(raw, src, nowSec)
 		if err != nil {
 			return 0, 0, err
 		}

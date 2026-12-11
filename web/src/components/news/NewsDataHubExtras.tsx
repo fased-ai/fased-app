@@ -1,7 +1,17 @@
 import "../../pages/NewsWorkspace.css";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Radio, RefreshCw, ShieldCheck, Sparkles } from "../../icons";
-import { notifyDataPluginsChanged } from "../../data-plugins";
+import { useCallback, useEffect, useState } from "react";
+import {
+  CircleHelp,
+  ExternalLink,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+} from "../../icons";
+import {
+  notifyDataPluginsChanged,
+  type DataPluginView,
+} from "../../data-plugins";
 import {
   auditXListMembership,
   bulkToggleDirectory,
@@ -13,6 +23,7 @@ import {
   fetchSourceScorecards,
   fetchTriageConfig,
   fetchXListStatus,
+  retryIntelSource,
   saveIntelSource,
   saveTriageConfig,
   saveXListConfig,
@@ -34,6 +45,7 @@ import {
 import { formatLanguageLabel } from "./live-streams-catalog";
 import type { AgentV2CoreClient } from "../../agents-v2";
 import { ToggleSwitch } from "../shared";
+import { getApiProviderGuide } from "../shared/api-provider-guides";
 
 type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
 
@@ -41,19 +53,51 @@ export interface NewsDataHubExtrasProps {
   core: CoreRequestOnly;
   t: (key: string) => string;
   onPacksChanged?: () => void;
-  apiPluginsPanel?: ReactNode;
+  newsApiPlugins?: DataPluginView[];
+  onSavePluginKey?: (
+    pluginId: string,
+    patch: {
+      enabled?: boolean;
+      dataFeedEnabled?: boolean;
+      endpoint?: string;
+      apiKey?: string;
+      apiSecret?: string;
+    },
+  ) => Promise<void>;
 }
 
 type MacroHubTab = "packs" | "directory" | "ai" | "health";
+
+function formatRetryIn(
+  nextRetryAt: number | undefined,
+  nowSec: number,
+): string {
+  if (!nextRetryAt || nextRetryAt <= nowSec) return "soon";
+  const diff = nextRetryAt - nowSec;
+  if (diff < 60) return `${diff}s`;
+  const mins = Math.ceil(diff / 60);
+  if (mins < 60) return `${mins}m`;
+  return `${Math.round(mins / 60)}h`;
+}
 
 export function NewsDataHubExtras({
   core,
   t,
   onPacksChanged,
-  apiPluginsPanel,
+  newsApiPlugins = [],
+  onSavePluginKey,
 }: NewsDataHubExtrasProps) {
   const [macroTab, setMacroTab] = useState<MacroHubTab>("packs");
   const [activeSearch, setActiveSearch] = useState("");
+  const [expandedApiId, setExpandedApiId] = useState<string>("");
+  const [apiDraftKeys, setApiDraftKeys] = useState<Record<string, string>>({});
+  const [apiDraftSecrets, setApiDraftSecrets] = useState<
+    Record<string, string>
+  >({});
+  const [apiDraftEndpoints, setApiDraftEndpoints] = useState<
+    Record<string, string>
+  >({});
+  const [retryingId, setRetryingId] = useState<string>("");
   const [packs, setPacks] = useState<SourcePackStatus[]>([]);
   const [scorecards, setScorecards] = useState<SourceScorecard[]>([]);
   const [triageCfg, setTriageCfg] = useState<Stage2TriageConfig | null>(null);
@@ -394,7 +438,7 @@ export function NewsDataHubExtras({
         pinnedAccounts: pins,
       });
       setXStatus(saved);
-      setStatusMsg(`${t("Pinned WorldMonitor X accounts")}: ${pins.length}`);
+      setStatusMsg(`${t("Pinned curated X accounts")}: ${pins.length}`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load X catalog"),
@@ -404,13 +448,42 @@ export function NewsDataHubExtras({
     }
   }
 
+  async function onRetrySource(sourceId: string) {
+    setRetryingId(sourceId);
+    setError("");
+    setStatusMsg("");
+    try {
+      const res = await retryIntelSource(core, sourceId);
+      setAllSources((prev) =>
+        prev.map((s) => (s.id === sourceId ? res.source : s)),
+      );
+      if (res.source.lastError) {
+        setError(`${res.source.name}: ${res.source.lastError}`);
+      } else {
+        setStatusMsg(`${res.source.name}: ${t("Healthy")}`);
+      }
+      onPacksChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Retry failed"));
+    } finally {
+      setRetryingId("");
+    }
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
   const tgSources = allSources.filter((s) => s.kind === "telegram_channel");
   const sourceById = new Map(allSources.map((s) => [s.id, s]));
   const activeSources = allSources.filter((s) => s.enabled);
-  const erroredSources = activeSources.filter((s) =>
-    Boolean(s.lastError && s.lastError.trim()),
+  const coolingSources = activeSources.filter(
+    (s) => s.healthState === "cooldown",
   );
-  const healthyActiveCount = activeSources.length - erroredSources.length;
+  const erroredSources = activeSources.filter(
+    (s) =>
+      s.healthState === "error" ||
+      (!s.healthState && Boolean(s.lastError && s.lastError.trim())),
+  );
+  const healthyActiveCount =
+    activeSources.length - erroredSources.length - coolingSources.length;
   const activeSearchLower = activeSearch.trim().toLowerCase();
   const filteredActiveSources = activeSearchLower
     ? activeSources.filter(
@@ -536,15 +609,23 @@ export function NewsDataHubExtras({
             ) : (
               <div className="nws-active-feeds-scroll">
                 {filteredActiveSources.map((src) => {
-                  const hasErr = Boolean(src.lastError && src.lastError.trim());
+                  const isCooling = src.healthState === "cooldown";
+                  const hasErr =
+                    src.healthState === "error" ||
+                    (!src.healthState &&
+                      Boolean(src.lastError && src.lastError.trim()));
                   return (
                     <div key={src.id} className="nws-catalog-row">
                       <div className="nws-catalog-info">
                         <span className="nws-active-feed-name">
                           <span
                             className="cli-status-dot"
-                            data-state={hasErr ? "error" : "ready"}
-                            title={hasErr ? src.lastError : t("Healthy")}
+                            data-state={
+                              hasErr ? "error" : isCooling ? "warn" : "ready"
+                            }
+                            title={
+                              hasErr || isCooling ? src.lastError : t("Healthy")
+                            }
                             aria-hidden="true"
                           />
                           <strong className="nws-scorecard-name">
@@ -552,7 +633,13 @@ export function NewsDataHubExtras({
                           </strong>
                         </span>
                         <span className="f-mono nws-pill-count">
-                          {`${(src.category || "news").toUpperCase()} · ${(src.region || "global").toUpperCase()}${hasErr ? ` · ${src.lastError!.slice(0, 60)}` : ""}`}
+                          {`${(src.category || "news").toUpperCase()} · ${(src.region || "global").toUpperCase()}${
+                            isCooling
+                              ? ` · ${t("Cooling down")} (${formatRetryIn(src.nextRetryAt, nowSec)})`
+                              : hasErr
+                                ? ` · ${src.lastError!.slice(0, 60)}`
+                                : ""
+                          }`}
                         </span>
                       </div>
                       <ToggleSwitch
@@ -787,150 +874,408 @@ export function NewsDataHubExtras({
             </form>
           )}
 
-          {/* 2c. BYOK Connector Diagnostics */}
+          {/* Unified News & Data APIs (X + Finnhub + CryptoPanic + TradingEconomics + Alpaca) */}
           <section
             className="nws-hub-section"
-            data-testid="news-byok-diagnostics"
+            data-testid="news-unified-apis-card"
           >
             <div className="settings-modal-row">
               <strong className="nws-hub-title">
                 <ShieldCheck size={13} aria-hidden="true" />
-                <span>{t("Connector Diagnostics")}</span>
+                <span>{t("News & Data APIs")}</span>
               </strong>
+              <span className="f-mono nws-pill-count">
+                {t("Optional API keys")}
+              </span>
             </div>
-            <div className="nws-diag-grid">
-              {(
-                [
-                  ["x_list", "X List"],
-                  ["alpaca", "Alpaca"],
-                  ["finnhub", "Finnhub"],
-                  ["cryptopanic", "CryptoPanic"],
-                ] as const
-              ).map(([target, label]) => {
-                const res = probeResults[target];
+
+            <div className="nws-unified-api-list">
+              {/* Row 1: X (Twitter) API v2 Single-List */}
+              {(() => {
+                const guide = getApiProviderGuide("x_list");
+                const isOpen = expandedApiId === "x_list";
+                const probe = probeResults.x_list;
+                const configured = Boolean(
+                  xStatus?.hasBearerToken && xStatus?.listId,
+                );
                 return (
-                  <div key={target} className="nws-diag-chip">
-                    <div className="nws-diag-chip-head">
-                      <strong>{label}</strong>
-                      <button
-                        type="button"
-                        className="secondary"
-                        data-testid={`test-connector-${target}`}
-                        disabled={busy || probeBusy === target}
-                        onClick={() => void onTestConnector(target)}
-                      >
-                        {probeBusy === target ? t("Testing…") : t("Test")}
-                      </button>
+                  <div
+                    className="nws-unified-api-row"
+                    data-testid="news-xlist-form"
+                  >
+                    <div className="nws-unified-api-head">
+                      <div className="nws-catalog-info">
+                        <span className="nws-api-name-row">
+                          <span
+                            className="cli-status-dot"
+                            data-state={configured ? "ready" : "disabled"}
+                            aria-hidden="true"
+                          />
+                          <strong>{t("X (Twitter) List")}</strong>
+                          {guide && (
+                            <span
+                              className="wt-help-ico"
+                              data-tooltip={t(guide.help)}
+                              title={t(guide.help)}
+                              aria-label={t(guide.help)}
+                            >
+                              <CircleHelp size={12} aria-hidden="true" />
+                            </span>
+                          )}
+                          {guide && (
+                            <a
+                              className="nws-api-key-link"
+                              href={guide.docsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <span>{t("Get API key")}</span>
+                              <ExternalLink size={10} aria-hidden="true" />
+                            </a>
+                          )}
+                        </span>
+                        <span className="f-mono nws-pill-count">
+                          {configured && xStatus
+                            ? `${xStatus.budget.dailySettled}/${xStatus.budget.dailyLimit}d · ${xStatus.budget.monthlySettled}/${xStatus.budget.monthlyLimit}m · $${(xStatus.budget.monthlyCostMicroUsd / 1_000_000).toFixed(2)}`
+                            : t("Optional key")}
+                        </span>
+                      </div>
+                      <div className="nws-unified-api-actions">
+                        <button
+                          type="button"
+                          className="secondary"
+                          data-testid="test-connector-x_list"
+                          disabled={busy || probeBusy === "x_list"}
+                          onClick={() => void onTestConnector("x_list")}
+                        >
+                          {probeBusy === "x_list" ? t("Testing…") : t("Test")}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary"
+                          data-testid="configure-api-x_list"
+                          onClick={() =>
+                            setExpandedApiId(isOpen ? "" : "x_list")
+                          }
+                        >
+                          {isOpen ? t("Close") : t("Configure")}
+                        </button>
+                      </div>
                     </div>
-                    {res && (
+                    {probe && (
                       <span
-                        className={`nws-diag-status f-mono ${res.ok ? "is-ok" : "is-err"}`}
-                        data-testid={`probe-result-${target}`}
+                        className={`nws-diag-status f-mono ${probe.ok ? "is-ok" : "is-err"}`}
+                        data-testid="probe-result-x_list"
                       >
-                        {res.ok
-                          ? `${res.detail || t("OK")} · ${res.latencyMs}ms`
-                          : res.error || t("Failed")}
+                        {probe.ok
+                          ? `${probe.detail || t("OK")} · ${probe.latencyMs}ms`
+                          : probe.error || t("Failed")}
                       </span>
+                    )}
+                    {isOpen && (
+                      <form
+                        className="nws-unified-api-body"
+                        onSubmit={(e) => void onSaveXList(e)}
+                      >
+                        <div className="nws-hub-form-row">
+                          <label className="nws-hub-field">
+                            <span>{t("List ID")}</span>
+                            <input
+                              type="text"
+                              value={xListId}
+                              placeholder="1900000000000000000"
+                              onChange={(e) => setXListId(e.target.value)}
+                            />
+                          </label>
+                          <label className="nws-hub-field">
+                            <span>
+                              {xStatus?.hasBearerToken
+                                ? `${t("Bearer Token")} (${xStatus.bearerMasked || "saved"})`
+                                : t("Bearer Token")}
+                            </span>
+                            <input
+                              type="password"
+                              autoComplete="off"
+                              value={xBearer}
+                              placeholder={
+                                xStatus?.hasBearerToken ? "••••••••" : "AAAA..."
+                              }
+                              onChange={(e) => setXBearer(e.target.value)}
+                            />
+                          </label>
+                          <label className="nws-hub-field nws-hub-field-sm">
+                            <span>{t("Daily cap")}</span>
+                            <input
+                              type="number"
+                              min={5}
+                              max={10000}
+                              value={xDailyLimit}
+                              onChange={(e) => setXDailyLimit(e.target.value)}
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            className="primary"
+                            disabled={busy}
+                          >
+                            {t("Save")}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={busy || !xListId.trim()}
+                            onClick={() => void onAuditXList()}
+                          >
+                            {t("Audit ($0)")}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            data-testid="load-curated-x-pins-btn"
+                            disabled={busy}
+                            onClick={() => void onLoadCuratedXPins()}
+                          >
+                            {t("Pin 65 X accounts")}
+                          </button>
+                        </div>
+                        {xAudit && (
+                          <p className="subtle f-mono">
+                            {`${xAudit.listName || xAudit.listId} · ${xAudit.memberCount} members${xAudit.issues?.length ? ` · ${xAudit.issues.join(", ")}` : " · OK"}`}
+                          </p>
+                        )}
+                      </form>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Rows 2-5: Finnhub, CryptoPanic, TradingEconomics, Alpaca */}
+              {newsApiPlugins.map((pl) => {
+                const guide = getApiProviderGuide(pl.id);
+                const isOpen = expandedApiId === pl.id;
+                const probeTarget = (
+                  pl.id === "finnhub" ||
+                  pl.id === "cryptopanic" ||
+                  pl.id === "alpaca"
+                    ? pl.id
+                    : null
+                ) as IntelConnectorTarget | null;
+                const probe = probeTarget
+                  ? probeResults[probeTarget]
+                  : undefined;
+                const draftKey = apiDraftKeys[pl.id] ?? "";
+                const draftSecret = apiDraftSecrets[pl.id] ?? "";
+                const draftEp = apiDraftEndpoints[pl.id] ?? pl.endpoint ?? "";
+                return (
+                  <div
+                    key={pl.id}
+                    className="nws-unified-api-row"
+                    data-testid={`news-api-row-${pl.id}`}
+                  >
+                    <div className="nws-unified-api-head">
+                      <div className="nws-catalog-info">
+                        <span className="nws-api-name-row">
+                          <span
+                            className="cli-status-dot"
+                            data-state={
+                              pl.enabled && pl.hasApiKey
+                                ? "ready"
+                                : pl.hasApiKey
+                                  ? "warn"
+                                  : "disabled"
+                            }
+                            aria-hidden="true"
+                          />
+                          <strong>{pl.name}</strong>
+                          {guide && (
+                            <span
+                              className="wt-help-ico"
+                              data-tooltip={t(guide.help)}
+                              title={t(guide.help)}
+                              aria-label={t(guide.help)}
+                            >
+                              <CircleHelp size={12} aria-hidden="true" />
+                            </span>
+                          )}
+                          {guide && (
+                            <a
+                              className="nws-api-key-link"
+                              href={guide.docsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <span>{t("Get API key")}</span>
+                              <ExternalLink size={10} aria-hidden="true" />
+                            </a>
+                          )}
+                        </span>
+                        <span className="f-mono nws-pill-count">
+                          {pl.hasApiKey
+                            ? `${t("Saved")} (${pl.maskedApiKey || "••••"})${pl.enabled ? ` · ${t("Active")}` : ""}`
+                            : `${t("Optional key")}${guide ? ` · ${t(guide.tier)}` : ""}`}
+                        </span>
+                      </div>
+                      <div className="nws-unified-api-actions">
+                        {probeTarget && (
+                          <button
+                            type="button"
+                            className="secondary"
+                            data-testid={`test-connector-${probeTarget}`}
+                            disabled={busy || probeBusy === probeTarget}
+                            onClick={() => void onTestConnector(probeTarget)}
+                          >
+                            {probeBusy === probeTarget
+                              ? t("Testing…")
+                              : t("Test")}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="secondary"
+                          data-testid={`configure-api-${pl.id}`}
+                          onClick={() => setExpandedApiId(isOpen ? "" : pl.id)}
+                        >
+                          {isOpen ? t("Close") : t("Configure")}
+                        </button>
+                      </div>
+                    </div>
+                    {probe && (
+                      <span
+                        className={`nws-diag-status f-mono ${probe.ok ? "is-ok" : "is-err"}`}
+                        data-testid={`probe-result-${probeTarget}`}
+                      >
+                        {probe.ok
+                          ? `${probe.detail || t("OK")} · ${probe.latencyMs}ms`
+                          : probe.error || t("Failed")}
+                      </span>
+                    )}
+                    {isOpen && onSavePluginKey && (
+                      <form
+                        className="nws-unified-api-body"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void (async () => {
+                            setBusy(true);
+                            setError("");
+                            setStatusMsg("");
+                            try {
+                              await onSavePluginKey(pl.id, {
+                                enabled: true,
+                                dataFeedEnabled: true,
+                                endpoint: draftEp.trim() || pl.endpoint,
+                                ...(draftKey.trim()
+                                  ? { apiKey: draftKey.trim() }
+                                  : {}),
+                                ...(pl.id === "alpaca" && draftSecret.trim()
+                                  ? { apiSecret: draftSecret.trim() }
+                                  : {}),
+                              });
+                              setApiDraftKeys((prev) => ({
+                                ...prev,
+                                [pl.id]: "",
+                              }));
+                              setApiDraftSecrets((prev) => ({
+                                ...prev,
+                                [pl.id]: "",
+                              }));
+                              setStatusMsg(`${pl.name}: ${t("Saved")}`);
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : t("Save failed"),
+                              );
+                            } finally {
+                              setBusy(false);
+                            }
+                          })();
+                        }}
+                      >
+                        <div className="nws-hub-form-row">
+                          <label className="nws-hub-field">
+                            <span>{t("API key")}</span>
+                            <input
+                              type="password"
+                              autoComplete="off"
+                              value={draftKey}
+                              placeholder={
+                                pl.hasApiKey
+                                  ? pl.maskedApiKey || "••••••••"
+                                  : t("Enter API key")
+                              }
+                              onChange={(e) =>
+                                setApiDraftKeys((prev) => ({
+                                  ...prev,
+                                  [pl.id]: e.target.value,
+                                }))
+                              }
+                            />
+                          </label>
+                          {pl.id === "alpaca" && (
+                            <label className="nws-hub-field">
+                              <span>{t("API Secret")}</span>
+                              <input
+                                type="password"
+                                autoComplete="off"
+                                value={draftSecret}
+                                placeholder={
+                                  pl.hasApiSecret
+                                    ? "••••••••"
+                                    : t("Enter API secret")
+                                }
+                                onChange={(e) =>
+                                  setApiDraftSecrets((prev) => ({
+                                    ...prev,
+                                    [pl.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </label>
+                          )}
+                          <label className="nws-hub-field">
+                            <span>{t("Endpoint")}</span>
+                            <input
+                              type="text"
+                              value={draftEp}
+                              placeholder="https://..."
+                              onChange={(e) =>
+                                setApiDraftEndpoints((prev) => ({
+                                  ...prev,
+                                  [pl.id]: e.target.value,
+                                }))
+                              }
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            className="primary"
+                            disabled={busy}
+                          >
+                            {t("Save")}
+                          </button>
+                          {pl.enabled && (
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={busy}
+                              onClick={() =>
+                                void onSavePluginKey(pl.id, {
+                                  enabled: false,
+                                  dataFeedEnabled: false,
+                                })
+                              }
+                            >
+                              {t("Disable")}
+                            </button>
+                          )}
+                        </div>
+                      </form>
                     )}
                   </div>
                 );
               })}
             </div>
           </section>
-
-          {/* 3. X API v2 Single-List Poller */}
-          <form
-            className="nws-hub-section"
-            onSubmit={(e) => void onSaveXList(e)}
-            data-testid="news-xlist-form"
-          >
-            <div className="settings-modal-row">
-              <strong className="nws-hub-title">
-                <ShieldCheck size={13} aria-hidden="true" />
-                <span>{t("X API v2 Single-List")}</span>
-              </strong>
-              {xStatus && (
-                <span className="f-mono nws-pill-count">
-                  {`${xStatus.budget.dailySettled}/${xStatus.budget.dailyLimit}d · ${xStatus.budget.monthlySettled}/${xStatus.budget.monthlyLimit}m · $${(xStatus.budget.monthlyCostMicroUsd / 1_000_000).toFixed(2)}`}
-                </span>
-              )}
-            </div>
-            <div className="nws-hub-form-row">
-              <label className="nws-hub-field">
-                <span>{t("List ID")}</span>
-                <input
-                  type="text"
-                  value={xListId}
-                  placeholder="1900000000000000000"
-                  onChange={(e) => setXListId(e.target.value)}
-                />
-              </label>
-              <label className="nws-hub-field">
-                <span>
-                  {xStatus?.hasBearerToken
-                    ? `${t("Bearer Token")} (${xStatus.bearerMasked || "saved"})`
-                    : t("Bearer Token")}
-                </span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={xBearer}
-                  placeholder={xStatus?.hasBearerToken ? "••••••••" : "AAAA..."}
-                  onChange={(e) => setXBearer(e.target.value)}
-                />
-              </label>
-              <label className="nws-hub-field nws-hub-field-sm">
-                <span>{t("Daily cap")}</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={10000}
-                  value={xDailyLimit}
-                  onChange={(e) => setXDailyLimit(e.target.value)}
-                />
-              </label>
-              <button type="submit" className="secondary" disabled={busy}>
-                {t("Save")}
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                disabled={busy || !xListId.trim()}
-                onClick={() => void onAuditXList()}
-              >
-                {t("Audit ($0)")}
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                data-testid="load-worldmonitor-x-pins-btn"
-                disabled={busy}
-                onClick={() => void onLoadCuratedXPins()}
-              >
-                {t("Pin 65 X accounts")}
-              </button>
-            </div>
-            {xAudit && (
-              <p className="subtle f-mono">
-                {`${xAudit.listName || xAudit.listId} · ${xAudit.memberCount} members${xAudit.issues?.length ? ` · ${xAudit.issues.join(", ")}` : " · OK"}`}
-              </p>
-            )}
-          </form>
-
-          {apiPluginsPanel && (
-            <section
-              className="nws-hub-section"
-              data-testid="news-byok-keys-panel"
-            >
-              <div className="settings-modal-row">
-                <strong className="nws-hub-title">
-                  <ShieldCheck size={13} aria-hidden="true" />
-                  <span>{t("API Credentials")}</span>
-                </strong>
-              </div>
-              {apiPluginsPanel}
-            </section>
-          )}
         </>
       )}
 
@@ -1116,12 +1461,64 @@ export function NewsDataHubExtras({
               <strong>{healthyActiveCount}</strong>
             </div>
             <div
+              className={`nws-health-kpi ${coolingSources.length > 0 ? "is-warn" : ""}`}
+            >
+              <span>{t("Cooling down")}</span>
+              <strong>{coolingSources.length}</strong>
+            </div>
+            <div
               className={`nws-health-kpi ${erroredSources.length > 0 ? "is-err" : ""}`}
             >
               <span>{t("Errors")}</span>
               <strong>{erroredSources.length}</strong>
             </div>
           </div>
+
+          {coolingSources.length > 0 && (
+            <section
+              className="nws-hub-section"
+              data-testid="news-cooling-feeds"
+            >
+              <div className="settings-modal-row">
+                <strong className="nws-hub-title">
+                  <span>{t("Self-healing cooldown")}</span>
+                </strong>
+                <span className="f-mono nws-pill-count">
+                  {coolingSources.length}
+                </span>
+              </div>
+              <div className="nws-active-feeds-scroll">
+                {coolingSources.map((src) => (
+                  <div key={src.id} className="nws-catalog-row">
+                    <div className="nws-catalog-info">
+                      <strong className="nws-scorecard-name">{src.name}</strong>
+                      <span className="f-mono nws-diag-status is-warn">
+                        {`${t("Retrying in")} ${formatRetryIn(src.nextRetryAt, nowSec)} · ${src.lastError}`}
+                      </span>
+                    </div>
+                    <div className="nws-unified-api-actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy || retryingId === src.id}
+                        onClick={() => void onRetrySource(src.id)}
+                      >
+                        {retryingId === src.id ? t("Retrying…") : t("Retry")}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => void onToggleSingleSource(src.id, false)}
+                      >
+                        {t("Mute")}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {erroredSources.length > 0 && (
             <section
@@ -1145,14 +1542,24 @@ export function NewsDataHubExtras({
                         {src.lastError}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={busy}
-                      onClick={() => void onToggleSingleSource(src.id, false)}
-                    >
-                      {t("Mute")}
-                    </button>
+                    <div className="nws-unified-api-actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy || retryingId === src.id}
+                        onClick={() => void onRetrySource(src.id)}
+                      >
+                        {retryingId === src.id ? t("Retrying…") : t("Retry")}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => void onToggleSingleSource(src.id, false)}
+                      >
+                        {t("Mute")}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

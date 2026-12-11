@@ -1,16 +1,10 @@
 import { useEffect, useState } from "react";
 import {
   deleteExternalMCPClient,
-  evaluateDecision,
-  formatDecisionAnswerSummary,
-  getDecisionConfig,
   listExternalMCPClients,
   parseAllowedToolsInput,
-  saveDecisionConfig,
   saveExternalMCPClient,
   syncExternalMCPClient,
-  type DecisionEvaluateResponse,
-  type DecisionStatus,
   type ExternalMCPServer,
 } from "../integrations";
 import { useUI } from "../ui-preferences";
@@ -19,15 +13,6 @@ import { useWorkspace } from "../workspace";
 export function IntegrationsPanel() {
   const { t } = useUI();
   const { core } = useWorkspace();
-
-  const [jevStatus, setJevStatus] = useState<DecisionStatus | null>(null);
-  const [jevModel, setJevModel] = useState("jev-latest");
-  const [jevKey, setJevKey] = useState("");
-  const [jevBusy, setJevBusy] = useState(false);
-  const [jevError, setJevError] = useState("");
-  const [jevResult, setJevResult] = useState<DecisionEvaluateResponse | null>(
-    null,
-  );
 
   const [clients, setClients] = useState<ExternalMCPServer[]>([]);
   const [mcpId, setMcpId] = useState("");
@@ -43,19 +28,14 @@ export function IntegrationsPanel() {
   useEffect(() => {
     let cancelled = false;
     if (core.mode !== "ready") return;
-    void Promise.all([
-      getDecisionConfig(core),
-      listExternalMCPClients(core),
-    ]).then(
-      ([dec, mcp]) => {
+    void listExternalMCPClients(core).then(
+      (mcp) => {
         if (cancelled) return;
-        setJevStatus(dec);
-        if (dec.model) setJevModel(dec.model);
         setClients(mcp.clients ?? []);
       },
       (err) => {
         if (cancelled) return;
-        setJevError(err instanceof Error ? err.message : t("Status unknown"));
+        setMcpError(err instanceof Error ? err.message : t("Status unknown"));
       },
     );
     return () => {
@@ -64,46 +44,6 @@ export function IntegrationsPanel() {
   }, [core, t]);
 
   if (core.mode !== "ready") return null;
-
-  async function runJevSave(clearKey: boolean) {
-    if (jevBusy) return;
-    setJevBusy(true);
-    setJevError("");
-    try {
-      const updated = await saveDecisionConfig(core, {
-        model: jevModel.trim() || undefined,
-        apiKey: clearKey ? undefined : jevKey.trim() || undefined,
-        clearKey,
-      });
-      setJevStatus(updated);
-      setJevKey("");
-    } catch (err) {
-      setJevError(err instanceof Error ? err.message : "Could not save config");
-    } finally {
-      setJevBusy(false);
-    }
-  }
-
-  async function runJevTriage() {
-    if (jevBusy) return;
-    setJevBusy(true);
-    setJevError("");
-    try {
-      const res = await evaluateDecision(core, {
-        state: "Verified spot inflow breakout across BTC and SOL perps",
-        model: jevModel.trim() || undefined,
-        questions: {
-          urgency: { type: "noul", instructions: "Urgent signal?" },
-          bias: { type: "choice", choices: ["bullish", "bearish"] },
-        },
-      });
-      setJevResult(res);
-    } catch (err) {
-      setJevError(err instanceof Error ? err.message : "Evaluation failed");
-    } finally {
-      setJevBusy(false);
-    }
-  }
 
   async function saveMCPClient() {
     if (mcpBusyId) return;
@@ -169,93 +109,6 @@ export function IntegrationsPanel() {
 
   return (
     <>
-      <div className="settings-modal-card" data-testid="jev-card">
-        <div className="settings-modal-row">
-          <strong>{t("TypeSafe Jev")}</strong>
-          <span className="pill">
-            {jevStatus?.configured ? t("Configured") : t("Fallback")}
-          </span>
-        </div>
-        <dl className="settings-detail-kv">
-          <div>
-            <dt>{t("Endpoint")}</dt>
-            <dd className="mono">
-              {jevStatus?.endpoint ?? "https://api.typesafe.ai/v1/systemone"}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("Model")}</dt>
-            <dd className="mono">{jevStatus?.model ?? "jev-latest"}</dd>
-          </div>
-          <div>
-            <dt>{t("API key")}</dt>
-            <dd>{jevStatus?.configured ? t("Saved") : t("Not set")}</dd>
-          </div>
-        </dl>
-        <form
-          className="settings-inline-form"
-          aria-label={t("TypeSafe Jev")}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void runJevSave(false);
-          }}
-        >
-          <input
-            type="text"
-            aria-label={t("Model")}
-            placeholder={t("Model")}
-            value={jevModel}
-            disabled={jevBusy}
-            onChange={(e) => setJevModel(e.target.value)}
-          />
-          <input
-            type="password"
-            autoComplete="off"
-            aria-label={t("API key")}
-            placeholder={t("API key")}
-            value={jevKey}
-            disabled={jevBusy}
-            onChange={(e) => setJevKey(e.target.value)}
-          />
-          <button type="submit" className="primary" disabled={jevBusy}>
-            {t("Save")}
-          </button>
-          {jevStatus?.configured && (
-            <button
-              type="button"
-              className="secondary"
-              disabled={jevBusy}
-              onClick={() => void runJevSave(true)}
-            >
-              {t("Clear key")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="secondary"
-            disabled={jevBusy}
-            onClick={() => void runJevTriage()}
-          >
-            {t("Test triage")}
-          </button>
-        </form>
-        {jevResult && (
-          <dl className="settings-detail-kv" data-testid="jev-triage-result">
-            <div>
-              <dt>{jevResult.provider}</dt>
-              <dd className="mono">{`${jevResult.latencyMs}ms`}</dd>
-            </div>
-            {Object.entries(jevResult.answers ?? {}).map(([key, ans]) => (
-              <div key={key}>
-                <dt>{key}</dt>
-                <dd className="mono">{formatDecisionAnswerSummary(ans)}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        {jevError && <p role="alert">{jevError}</p>}
-      </div>
-
       <div className="settings-modal-card" data-testid="external-mcp-card">
         <div className="settings-modal-row">
           <strong>{t("External MCP")}</strong>

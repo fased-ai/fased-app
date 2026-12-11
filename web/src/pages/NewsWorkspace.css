@@ -5382,8 +5382,14 @@
 
 .nws-health-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .nws-health-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .nws-health-kpi {
@@ -5406,8 +5412,54 @@
   color: var(--wt-ok);
 }
 
+.nws-health-kpi.is-warn strong {
+  color: var(--wt-warn);
+}
+
 .nws-health-kpi.is-err strong {
   color: var(--wt-danger);
+}
+
+.nws-diag-status.is-warn {
+  color: var(--wt-warn);
+}
+
+.nws-unified-api-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nws-unified-api-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.nws-unified-api-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nws-unified-api-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nws-unified-api-body {
+  padding-top: 8px;
+  border-top: 1px solid var(--wt-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .nws-macro-plugin-grid {

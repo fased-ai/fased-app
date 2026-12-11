@@ -148,10 +148,10 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "coingecko_pro", Name: "CoinGecko Pro On-Chain", Category: PluginCatExchanges, Kind: "solana_ohlcv", Endpoint: "https://pro-api.coingecko.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "mobula", Name: "Mobula Solana Data", Category: PluginCatExchanges, Kind: "solana_ohlcv", Endpoint: "https://api.mobula.io", SupportsFeed: true, BuiltIn: true},
 		{ID: "rugcheck", Name: "RugCheck Solana Audit", Category: PluginCatExchanges, Kind: "solana_security", Endpoint: "https://api.rugcheck.xyz", SupportsFeed: true, BuiltIn: true},
-		{ID: "goplus", Name: "GoPlus Token Security (BYOK)", Category: PluginCatExchanges, Kind: "solana_security", Endpoint: "https://api.gopluslabs.io", SupportsFeed: true, BuiltIn: true},
-		{ID: "finnhub", Name: "Finnhub Macro & News (BYOK)", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://finnhub.io", SupportsFeed: true, BuiltIn: true},
-		{ID: "tradingeconomics", Name: "TradingEconomics Calendar (BYOK)", Category: PluginCatNews, Kind: "macro_calendar", Endpoint: "https://api.tradingeconomics.com", SupportsFeed: true, BuiltIn: true},
-		{ID: "cryptopanic", Name: "CryptoPanic Feed (BYOK)", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://cryptopanic.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "goplus", Name: "GoPlus Token Security", Category: PluginCatExchanges, Kind: "solana_security", Endpoint: "https://api.gopluslabs.io", SupportsFeed: true, BuiltIn: true},
+		{ID: "finnhub", Name: "Finnhub Macro & News", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://finnhub.io", SupportsFeed: true, BuiltIn: true},
+		{ID: "tradingeconomics", Name: "TradingEconomics Calendar", Category: PluginCatNews, Kind: "macro_calendar", Endpoint: "https://api.tradingeconomics.com", SupportsFeed: true, BuiltIn: true},
+		{ID: "cryptopanic", Name: "CryptoPanic Feed", Category: PluginCatNews, Kind: "macro_news", Endpoint: "https://cryptopanic.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "alpaca", Name: "Alpaca Markets", Category: PluginCatExchanges, Endpoint: "https://data.alpaca.markets", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: true, AllowLocalhost: true, BuiltIn: true},
 		{ID: "fred", Name: "FRED Macro Series", Category: PluginCatExchanges, Endpoint: "https://fred.stlouisfed.org", SupportsFeed: true, BuiltIn: true},
@@ -363,6 +363,9 @@ func mergePluginDefaults(doc *dataPluginsDoc) {
 	}
 	for _, p := range doc.Plugins {
 		if !seen[p.ID] {
+			if p.ID == "worldmonitor-local" || p.ID == "kalshi-open" {
+				continue
+			}
 			merged = append(merged, p)
 		}
 	}

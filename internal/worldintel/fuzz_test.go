@@ -46,7 +46,7 @@ func FuzzWorldIntelParsers(f *testing.F) {
 		_, _ = ParseTreeOfAlphaFrame(data, src, now*1000)
 		_, _ = ParseAlpacaNewsFrame(data, src, now*1000)
 		_, _ = ParseBlueskyJetstreamFrame(data, src, nil, now*1000)
-		_, _ = ParseWorldMonitorSidecarJSON(data, src, now)
+		_, _ = ParseCustomJSONFeed(data, src, now)
 
 		if len(data) <= 1024 {
 			raw := string(data)

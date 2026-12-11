@@ -97,21 +97,6 @@ func DefaultSources() []SourceConfig {
 			BuiltIn:         true,
 		},
 		{
-			ID:             "worldmonitor-local",
-			Name:           "WorldMonitor Local Sidecar",
-			Kind:           KindSidecar,
-			Endpoint:       "http://127.0.0.1:3000/api/events",
-			Category:       CategorySidecar,
-			Region:         RegionGlobal,
-			Lane:           LaneBroad,
-			Tier:           TierSpecialty,
-			SourceType:     "intel",
-			PropagandaRisk: RiskLow,
-			Enabled:        false,
-			AllowLocalhost: true,
-			BuiltIn:        true,
-		},
-		{
 			ID:             "worldbank-gdp",
 			Name:           "World Bank Global Macro (CPI)",
 			Kind:           KindWorldBank,
@@ -326,7 +311,7 @@ func DefaultSources() []SourceConfig {
 			Tier:            TierEstablished,
 			SourceType:      "market",
 			PropagandaRisk:  RiskLow,
-			PollIntervalSec: 180,
+			PollIntervalSec: 600,
 			Enabled:         false,
 			BuiltIn:         true,
 		},
@@ -1288,8 +1273,8 @@ func checkSafeXMLTokens(raw []byte) error {
 	return nil
 }
 
-// ParseWorldMonitorSidecarJSON parses clean-room local sidecar JSON event feeds.
-func ParseWorldMonitorSidecarJSON(raw []byte, src SourceConfig, now int64) ([]IntelEvent, error) {
+// ParseCustomJSONFeed parses clean-room custom JSON event feeds.
+func ParseCustomJSONFeed(raw []byte, src SourceConfig, now int64) ([]IntelEvent, error) {
 	type rawSidecarItem struct {
 		ID          string   `json:"id"`
 		Title       string   `json:"title"`
