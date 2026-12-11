@@ -864,7 +864,7 @@ func (s *Service) GetPulseSnapshot(ctx context.Context, hours int, category stri
 	tickerSet := make(map[string]bool)
 	for _, st := range stories {
 		for _, tk := range st.Tickers {
-			if norm := NormalizeTicker(tk); norm != "" {
+			if norm := NormalizeTicker(tk); norm != "" && !noisyEnglishTickers[norm] {
 				tickerSet[norm] = true
 			}
 		}

@@ -55,6 +55,13 @@ func TestPR6F1NoisySportsAndMicroMarketFiltering(t *testing.T) {
 		{"Spread: Vikings (-4.5)", "nfl-spread-vikings", "prediction"},
 		{"Dota 2: Natus Vincere vs Team Liquid (BO3) - DreamLeague Playoffs", "dota2-navi-liquid", "prediction"},
 		{"Bitcoin Up or Down 15m", "btc-up-or-down-15m", "crypto"},
+		{"Will Real Sociedad de Fútbol win on 2026-12-10?", "real-sociedad-win-2026-12-10", "prediction"},
+		{"Will Bayer 04 Leverkusen win on 2026-12-10?", "bayer-leverkusen-win-2026-12-10", "prediction"},
+		{"Will AC Milan win on 2026-12-10?", "ac-milan-win-2026-12-10", "prediction"},
+	}
+	// Stop-word false-positive tickers from breaking wires (e.g., Tree of Alpha "THE") are stripped.
+	if got := filterNoisyTickers([]string{"BTC", "THE", "FOR", "ETH"}); !slices.Equal(got, []string{"BTC", "ETH"}) {
+		t.Fatalf("expected noisy English tickers stripped, got %v", got)
 	}
 	tracker := NewOddsVelocityTracker(0, 0.10)
 	for _, tc := range noisyCases {

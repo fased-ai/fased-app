@@ -132,6 +132,23 @@ export function MarketSentimentTreemap({
   const [colorMode, setColorMode] = useState<ColorMode>("price");
 
   const tiles = useMemo<TreemapAssetTile[]>(() => {
+    const noisyStop = new Set([
+      "THE",
+      "AND",
+      "FOR",
+      "ALL",
+      "ARE",
+      "NOT",
+      "YOU",
+      "NEW",
+      "NOW",
+      "HAS",
+      "WAS",
+      "OUT",
+      "BUY",
+      "ITS",
+      "ONE",
+    ]);
     const storyStats = new Map<
       string,
       { count: number; bull: number; bear: number }
@@ -139,7 +156,7 @@ export function MarketSentimentTreemap({
     for (const ev of events) {
       for (const rawTk of ev.tickers ?? []) {
         const sym = baseTickerFromSymbol(rawTk);
-        if (!sym) continue;
+        if (!sym || noisyStop.has(sym)) continue;
         const cur = storyStats.get(sym) ?? { count: 0, bull: 0, bear: 0 };
         cur.count += 1;
         if (ev.sentiment === "bullish") cur.bull += 1;
@@ -157,7 +174,7 @@ export function MarketSentimentTreemap({
     const byBase = new Map<string, TreemapAssetTile>();
     for (const inst of instruments) {
       const base = baseTickerFromSymbol(inst.base || inst.symbol);
-      if (!base) continue;
+      if (!base || noisyStop.has(base)) continue;
       if (filterSymbols && filterSymbols.size > 0 && !filterSymbols.has(base)) {
         continue;
       }
@@ -194,10 +211,11 @@ export function MarketSentimentTreemap({
 
     // Backfill news-mentioned tickers even if not in live instruments yet.
     for (const [sym, tp] of tapeBySym.entries()) {
-      if (byBase.has(sym)) continue;
+      if (byBase.has(sym) || noisyStop.has(sym)) continue;
       if (filterSymbols && filterSymbols.size > 0 && !filterSymbols.has(sym)) {
         continue;
       }
+      if (!tp.lastPrice && tp.storyCount === 0) continue;
       byBase.set(sym, {
         symbol: sym,
         label: sym,

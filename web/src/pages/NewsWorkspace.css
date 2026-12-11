@@ -3825,6 +3825,15 @@
   cursor: pointer;
 }
 
+.nws-scatter-pt:focus {
+  outline: none;
+}
+
+.nws-scatter-pt:focus-visible .nws-scatter-dot {
+  stroke: var(--shell-accent);
+  stroke-width: 2.4;
+}
+
 .nws-scatter-dot {
   fill: var(--wt-raised-2);
   stroke: var(--wt-text-2);
@@ -4338,6 +4347,21 @@
 .nws-bento-body::-webkit-scrollbar {
   width: 7px;
   height: 7px;
+}
+
+.nws-bento-body > .nws-vis-card > .nws-cmd-card-head > .nws-cmd-card-title {
+  display: none;
+}
+
+.nws-bento-body > .nws-vis-card > .nws-cmd-card-head {
+  justify-content: flex-end;
+  min-height: 0;
+}
+
+.nws-bento-body
+  > .nws-vis-card
+  > .nws-cmd-card-head:not(:has(button, span.nws-pill-count)) {
+  display: none;
 }
 
 .nws-bento-body > .nws-cmd-card,
