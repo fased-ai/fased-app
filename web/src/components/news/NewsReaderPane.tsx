@@ -341,6 +341,7 @@ export function NewsReaderPane({
               <button
                 type="button"
                 className="wt-btn-rose-sm"
+                data-testid="story-ask-chat-btn"
                 title={t("Ask in Chat")}
                 onClick={() => onAskAgent(selectedEvent)}
               >
