@@ -205,13 +205,33 @@ func dialChecked(
 	}
 	// Whole-set DNS rejection: if ANY resolved record is non-public/disallowed,
 	// reject the entire dial rather than silently skipping poisoned records.
-	targets := make([]netip.Addr, 0, len(ips))
+	var v4, v6 []netip.Addr
 	for _, raw := range ips {
 		ip := raw.Unmap()
 		if err := ipAllowedForHost(ip, host, false, opts); err != nil {
 			return nil, err
 		}
-		targets = append(targets, ip)
+		if ip.Is4() {
+			if network != "tcp6" {
+				v4 = append(v4, ip)
+			}
+		} else {
+			if network != "tcp4" {
+				v6 = append(v6, ip)
+			}
+		}
+	}
+	// Interleave IPv4 and IPv6 targets (Happy Eyeballs family diversity) so hosts
+	// returning >= 6 AAAA records before A records (e.g. CloudFront/Polymarket)
+	// never exhaust the 6-attempt cap on unreachable IPv6 addresses.
+	targets := make([]netip.Addr, 0, len(v4)+len(v6))
+	for i := 0; i < len(v4) || i < len(v6); i++ {
+		if i < len(v4) {
+			targets = append(targets, v4[i])
+		}
+		if i < len(v6) {
+			targets = append(targets, v6[i])
+		}
 	}
 	var lastErr error
 	for i, target := range targets {
