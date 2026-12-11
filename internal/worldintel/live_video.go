@@ -14,7 +14,7 @@ import (
 const (
 	liveVideoCacheTTL   = 15 * time.Minute
 	liveVideoMaxEntries = 64
-	liveVideoMaxBytes   = 512 * 1024
+	liveVideoMaxBytes   = 2 * 1024 * 1024
 )
 
 var (
@@ -113,6 +113,7 @@ func (s *Service) ResolveLiveVideo(ctx context.Context, channelID string) (LiveV
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Cookie", "SOCS=CAESEwgDEgk2MTk4NDYwODMaAmVuIAEaBgiA_LyaBg")
 
 	resp, err := client.Do(req)
 	if err != nil {

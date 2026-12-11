@@ -184,6 +184,8 @@ export interface NewsCommandTerminalProps {
     label?: string;
     headline?: string;
     publishedAt?: number;
+    markPrice?: number;
+    change24hPct?: number;
   }) => void;
   onTradeMarket: (market: PredictionMarket) => void;
   onAskAgent: (ev: IntelEvent) => void;
@@ -449,9 +451,25 @@ export function NewsCommandTerminal({
     label?: string,
     headline?: string,
     publishedAt?: number,
+    markPrice?: number,
+    change24hPct?: number,
   ) {
     if (onQuickTrade) {
-      onQuickTrade({ symbol, venue, sentiment, label, headline, publishedAt });
+      const base = baseTickerFromSymbol(symbol);
+      const cached =
+        (venue
+          ? instLookup.get(`${venue.toLowerCase()}:${symbol.toUpperCase()}`)
+          : undefined) ?? instLookup.get(`*:${base}`);
+      onQuickTrade({
+        symbol,
+        venue,
+        sentiment,
+        label,
+        headline,
+        publishedAt,
+        markPrice: markPrice ?? cached?.markPrice,
+        change24hPct: change24hPct ?? cached?.change24hPct,
+      });
       return;
     }
     onOpenTickerChart(symbol, sentiment, venue);
@@ -899,6 +917,10 @@ export function NewsCommandTerminal({
                     item.venue,
                     undefined,
                     item.label || item.symbol,
+                    undefined,
+                    undefined,
+                    live?.markPrice,
+                    live?.change24hPct,
                   )
                 }
               >
@@ -1211,7 +1233,18 @@ export function NewsCommandTerminal({
               <button
                 type="button"
                 className="wt-btn-soft nws-cmd-mini-btn"
-                onClick={() => handleTradeAsset(row.symbol, row.venue)}
+                onClick={() =>
+                  handleTradeAsset(
+                    row.symbol,
+                    row.venue,
+                    undefined,
+                    row.symbol,
+                    undefined,
+                    undefined,
+                    row.price,
+                    row.chg,
+                  )
+                }
               >
                 {t("Trade")}
               </button>
