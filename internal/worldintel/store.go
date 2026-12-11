@@ -221,13 +221,6 @@ SET lane = CASE WHEN lane = '' THEN ? ELSE lane END,
     poll_interval_sec = CASE WHEN poll_interval_sec = 0 THEN ? ELSE poll_interval_sec END
 WHERE id = ? AND built_in = 1
 `, lane, src.PackID, tier, src.SourceType, risk, src.PollIntervalSec, src.ID)
-		if src.ID == "kalshi-open" {
-			_, _ = s.db.Exec(`
-UPDATE intel_sources
-SET endpoint = ?
-WHERE id = 'kalshi-open' AND built_in = 1 AND endpoint = 'https://api.elections.kalshi.com/trade-api/v2/markets?status=open&limit=40'
-`, src.Endpoint)
-		}
 		if src.ID == "bluesky-jetstream" {
 			// Fail closed against unfiltered global Bluesky firehose endpoints (no wantedDids=).
 			// Auto-disable the default unfiltered connector and purge any previously ingested firehose spam.
@@ -249,6 +242,10 @@ WHERE story_id IN (
 			}
 		}
 	}
+	// Purge retired non-tradable Kalshi built-in source and any cached Kalshi rows so
+	// #news displays strictly tradable Polymarket markets.
+	_, _ = s.db.Exec(`DELETE FROM intel_sources WHERE id = 'kalshi-open' AND built_in = 1`)
+	_, _ = s.db.Exec(`DELETE FROM intel_predictions WHERE lower(venue) = 'kalshi'`)
 	return nil
 }
 

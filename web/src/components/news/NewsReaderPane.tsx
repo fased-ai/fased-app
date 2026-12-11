@@ -17,7 +17,6 @@ import {
   formatRelativeTime,
   formatSignedDeltaPct,
   newsPriorityLabel,
-  venueDisplayName,
   type FourDSentiment,
   type IntelEvent,
   type MatchedPredictionMarket,
@@ -35,7 +34,7 @@ import {
 } from "./NewsVisualAtoms";
 import { StoryImpactGraph } from "./StoryImpactGraph";
 
-export type PredictionVenueFilter = "" | "polymarket" | "kalshi";
+export type PredictionVenueFilter = "" | "polymarket";
 
 export interface SentimentPulseSummary {
   bullish: number;
@@ -85,17 +84,17 @@ export function NewsReaderPane({
   marketTape,
   sentimentPulse,
   sentiment4D,
-  predictions,
+  predictions: _predictions,
   visibleMarkets,
-  predVenue,
+  predVenue: _predVenue,
   sentimentText,
   sentimentTone,
-  onSelectPredVenue,
+  onSelectPredVenue: _onSelectPredVenue,
   onOpenTickerChart,
   onAskAgent,
   onAnalyzeEvent,
   onCreateAlertFromEvent,
-  onCreateTaskFromArbitrage,
+  onCreateTaskFromArbitrage: _onCreateTaskFromArbitrage,
   onTradeMarket,
 }: NewsReaderPaneProps) {
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
@@ -473,104 +472,56 @@ export function NewsReaderPane({
       <div className="f-panel nws-markets">
         <div className="nws-markets-head">
           <h2 className="nws-card-heading">{t("Prediction Markets")}</h2>
-          <div
-            className="f-seg nws-venue-seg"
-            role="group"
-            aria-label={t("Prediction venue")}
-          >
-            {(
-              [
-                ["", "All"],
-                ["polymarket", "Polymarket"],
-                ["kalshi", "Kalshi"],
-              ] as const
-            ).map(([v, lbl]) => (
-              <button
-                key={v || "all"}
-                type="button"
-                aria-pressed={predVenue === v}
-                onClick={() => onSelectPredVenue(v)}
-              >
-                {v === "" ? t(lbl) : lbl}
-              </button>
-            ))}
-          </div>
+          <span className="f-pill f-mono">Polymarket</span>
         </div>
 
         <div className="nws-markets-list" data-testid="intel-predictions-list">
-          {(predictions?.arbitrage ?? []).map((arb) => (
-            <article className="nws-arb-card" key={arb.id}>
-              <div className="nws-mkt-top">
-                <strong>{arb.topic}</strong>
-                <span className="f-pill is-warn f-mono">
-                  {t("Spread")} {arb.spreadPct.toFixed(1)}%
-                </span>
-              </div>
-              <div className="nws-mkt-meta f-mono">
-                <span className="f-pill">
-                  Polymarket {formatProbPct(arb.polymarketProb)}
-                </span>
-                <span className="f-pill">
-                  Kalshi {formatProbPct(arb.kalshiProb)}
-                </span>
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  onClick={() => onCreateTaskFromArbitrage(arb)}
-                >
-                  <Zap size={11} aria-hidden="true" />
-                  <span>{t("Create Task")}</span>
-                </button>
-              </div>
-            </article>
-          ))}
-
-          {visibleMarkets.map((mkt) => {
-            const delta = formatSignedDeltaPct(mkt.change24h);
-            const end = formatMarketEndDate(mkt.endDate);
-            const href = safeHttpsHref(mkt.url);
-            return (
-              <article className="nws-mkt-card" key={mkt.id}>
-                <div className="nws-mkt-top">
-                  {href ? (
-                    <a
-                      href={href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="nws-mkt-link"
-                    >
-                      {mkt.question}
-                    </a>
-                  ) : (
-                    <strong>{mkt.question}</strong>
-                  )}
-                  <span className="f-pill f-mono">
-                    {formatProbPct(mkt.yesProb)}
-                  </span>
-                </div>
-                <div className="nws-prob-bar">
-                  <div
-                    className={`nws-prob-fill ${mkt.venue.toLowerCase() === "kalshi" ? "is-kalshi" : "is-poly"}`}
-                    style={{
-                      width: `${Math.max(4, Math.min(100, mkt.yesProb * 100))}%`,
-                    }}
-                  />
-                </div>
-                <div className="nws-mkt-meta">
-                  <span className="f-pill">{venueDisplayName(mkt.venue)}</span>
-                  <span className="f-mono nws-mkt-stat">
-                    {formatCompactUSD(mkt.volume24h)}
-                  </span>
-                  {delta && (
-                    <span
-                      className={`f-mono nws-mkt-delta ${delta.startsWith("+") ? "is-bull" : "is-bear"}`}
-                    >
-                      {delta}
+          {visibleMarkets
+            .filter((mkt) => mkt.venue.toLowerCase() === "polymarket")
+            .map((mkt) => {
+              const delta = formatSignedDeltaPct(mkt.change24h);
+              const end = formatMarketEndDate(mkt.endDate);
+              const href = safeHttpsHref(mkt.url);
+              return (
+                <article className="nws-mkt-card" key={mkt.id}>
+                  <div className="nws-mkt-top">
+                    {href ? (
+                      <a
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="nws-mkt-link"
+                      >
+                        {mkt.question}
+                      </a>
+                    ) : (
+                      <strong>{mkt.question}</strong>
+                    )}
+                    <span className="f-pill f-mono">
+                      {formatProbPct(mkt.yesProb)}
                     </span>
-                  )}
-                  {end && <span className="f-mono nws-mkt-stat">{end}</span>}
-                  {mkt.venue.toLowerCase() === "polymarket" &&
-                    onTradeMarket && (
+                  </div>
+                  <div className="nws-prob-bar">
+                    <div
+                      className="nws-prob-fill is-poly"
+                      style={{
+                        width: `${Math.max(4, Math.min(100, mkt.yesProb * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="nws-mkt-meta">
+                    <span className="f-mono nws-mkt-stat">
+                      {formatCompactUSD(mkt.volume24h)}
+                    </span>
+                    {delta && (
+                      <span
+                        className={`f-mono nws-mkt-delta ${delta.startsWith("+") ? "is-bull" : "is-bear"}`}
+                      >
+                        {delta}
+                      </span>
+                    )}
+                    {end && <span className="f-mono nws-mkt-stat">{end}</span>}
+                    {onTradeMarket && (
                       <button
                         type="button"
                         className="wt-btn-soft nws-poly-trade-btn"
@@ -579,17 +530,18 @@ export function NewsReaderPane({
                         {t("Trade")}
                       </button>
                     )}
-                </div>
-              </article>
-            );
-          })}
+                  </div>
+                </article>
+              );
+            })}
 
-          {visibleMarkets.length === 0 &&
-            (predictions?.arbitrage?.length ?? 0) === 0 && (
-              <p className="nws-empty-inline">
-                {t("No active markets for this filter.")}
-              </p>
-            )}
+          {visibleMarkets.filter(
+            (mkt) => mkt.venue.toLowerCase() === "polymarket",
+          ).length === 0 && (
+            <p className="nws-empty-inline">
+              {t("No active markets for this filter.")}
+            </p>
+          )}
         </div>
       </div>
     </aside>

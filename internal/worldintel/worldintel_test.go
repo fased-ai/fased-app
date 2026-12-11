@@ -131,8 +131,13 @@ func TestServiceFixtureModeAndMockSyncAndBus(t *testing.T) {
 		t.Fatalf("unexpected map summary: len=%d clusters=%d err=%v", len(summary.Events), len(summary.Clusters), err)
 	}
 	preds, err := svc.ListPredictions(context.Background(), PredictionFilter{})
-	if err != nil || len(preds.Markets) < 3 || len(preds.Arbitrage) < 1 {
-		t.Fatalf("unexpected predictions/arbitrage: %+v err=%v", preds, err)
+	if err != nil || len(preds.Markets) < 3 {
+		t.Fatalf("unexpected predictions: %+v err=%v", preds, err)
+	}
+	for _, m := range preds.Markets {
+		if m.Venue == VenueKalshi {
+			t.Fatalf("expected retired Kalshi venue omitted from fixtures, got %+v", m)
+		}
 	}
 	if called {
 		t.Fatalf("FixtureMode must not dial network")
@@ -249,8 +254,18 @@ func TestWorldBankConflictAndSECForm4ParsersAndFreshnessSLO(t *testing.T) {
 	t.Parallel()
 	now := int64(1760000000)
 
+	findDefault := func(id string) SourceConfig {
+		for _, s := range DefaultSources() {
+			if s.ID == id {
+				return s
+			}
+		}
+		t.Fatalf("default source %q not found", id)
+		return SourceConfig{}
+	}
+
 	wbRaw := []byte(`[{"page":1},[{"indicator":{"id":"FP.CPI.TOTL.ZG","value":"Inflation CPI"},"country":{"id":"US","value":"United States"},"countryiso3code":"USA","date":"2026","value":2.75}]]`)
-	wbSrc := DefaultSources()[7]
+	wbSrc := findDefault("worldbank-gdp")
 	wbEvents, err := ParseWorldBankJSON(wbRaw, wbSrc, now)
 	if err != nil || len(wbEvents) != 1 || wbEvents[0].Category != CategoryMacro || !wbEvents[0].Untrusted {
 		t.Fatalf("ParseWorldBankJSON failed: %+v err=%v", wbEvents, err)
@@ -258,7 +273,7 @@ func TestWorldBankConflictAndSECForm4ParsersAndFreshnessSLO(t *testing.T) {
 
 	ucdpRaw := []byte(`{"Result":[{"id":1,"country":"Ukraine","region":"Europe","side_a":"SideA","side_b":"SideB","date_start":"2026-11-20","best":12,"latitude":48.5,"longitude":37.5,"where_description":"Donetsk"}]}`)
 	acledRaw := []byte(`{"data":[{"event_id_cnty":"SYR1","event_date":"2026-11-21","event_type":"Armed clash","country":"Syria","region":"Middle East","location":"Aleppo","notes":"Shelling near highway","fatalities":"3","latitude":"36.2","longitude":"37.16"}]}`)
-	confSrc := DefaultSources()[8]
+	confSrc := findDefault("ucdp-conflict")
 	ucdpEvents, err := ParseConflictJSON(ucdpRaw, confSrc, now)
 	if err != nil || len(ucdpEvents) != 1 || ucdpEvents[0].Urgency < 0.85 {
 		t.Fatalf("ParseConflictJSON(UCDP) failed: %+v err=%v", ucdpEvents, err)
@@ -269,7 +284,7 @@ func TestWorldBankConflictAndSECForm4ParsersAndFreshnessSLO(t *testing.T) {
 	}
 
 	form4Raw := []byte(`<?xml version="1.0"?><ownershipDocument><issuer><issuerName>Coinbase Global</issuerName><issuerTradingSymbol>COIN</issuerTradingSymbol></issuer><reportingOwner><reportingOwnerId><rptOwnerName>Armstrong Brian</rptOwnerName></reportingOwnerId></reportingOwner><nonDerivativeTable><nonDerivativeTransaction><transactionDate><value>2026-11-20</value></transactionDate><transactionCoding><transactionCode>S</transactionCode></transactionCoding><transactionAmounts><transactionShares><value>2500</value></transactionShares><transactionPricePerShare><value>310</value></transactionPricePerShare></transactionAmounts></nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>`)
-	f4Src := DefaultSources()[9]
+	f4Src := findDefault("sec-form4-insiders")
 	f4Events, err := ParseSECForm4Feed(form4Raw, f4Src, now)
 	if err != nil || len(f4Events) != 1 || len(f4Events[0].Tickers) == 0 || f4Events[0].Tickers[0] != "COIN" {
 		t.Fatalf("ParseSECForm4Feed failed: %+v err=%v", f4Events, err)

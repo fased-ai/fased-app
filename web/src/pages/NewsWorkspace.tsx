@@ -12,7 +12,14 @@ import {
 } from "../icons";
 import { safeHttpsHref } from "../agents-v2";
 import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
-import { parseTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "../market-data";
+import {
+  fetchAllMids,
+  parseTradeWorkspaceConfig,
+  TRADE_STORAGE_KEY,
+} from "../market-data";
+import { buildAllMidsTopic } from "../stream-store";
+import { livePriceStore } from "../live-price-store";
+import { cleanDisplayTicker } from "../unified-markets";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import {
@@ -34,7 +41,6 @@ import {
   syncIntelSources,
   toggleIntelPack,
   triageIntelStory,
-  venueDisplayName,
   type IntelEvent,
   type IntelMapSummary,
   type MatchedPredictionMarket,
@@ -671,11 +677,57 @@ export function NewsWorkspace() {
     };
   }, [filteredEvents]);
 
+  // Seed & stream live Hyperliquid + Lighter mids into shared livePriceStore so
+  // #news Watchlist, Heatmap, Matrix & Screener tick in real time in sync with #trade.
+  useEffect(() => {
+    if (reqCore.mode !== "ready") return;
+    let alive = true;
+    const ctrl = new AbortController();
+    for (const venue of ["hyperliquid", "lighter"] as const) {
+      void fetchAllMids(reqCore, { venue, network: "mainnet" }, ctrl.signal)
+        .then((res) => {
+          if (!alive || !res?.mids) return;
+          livePriceStore.applyAllMids(
+            venue,
+            res.mids,
+            res.timestamp,
+            "mainnet",
+          );
+        })
+        .catch(() => {});
+    }
+    if (!streamClient) {
+      return () => {
+        alive = false;
+        ctrl.abort();
+      };
+    }
+    const unsubs = (["hyperliquid", "lighter"] as const).map((venue) =>
+      streamClient.subscribe(buildAllMidsTopic("mainnet", venue), (frame) => {
+        const payload = frame.payload as
+          { mids?: Record<string, number>; timestamp?: number } | undefined;
+        if (payload?.mids) {
+          livePriceStore.applyAllMids(
+            venue,
+            payload.mids,
+            payload.timestamp,
+            "mainnet",
+          );
+        }
+      }),
+    );
+    return () => {
+      alive = false;
+      ctrl.abort();
+      for (const unsub of unsubs) unsub();
+    };
+  }, [reqCore, streamClient]);
+
   const visibleMarkets = useMemo(() => {
-    const list = predictions?.markets ?? [];
-    if (!predVenue) return list;
-    return list.filter((m) => m.venue.toLowerCase() === predVenue);
-  }, [predictions, predVenue]);
+    return (predictions?.markets ?? []).filter(
+      (m) => m.venue.toLowerCase() === "polymarket",
+    );
+  }, [predictions]);
 
   function openTickerChart(symbol: string, sentiment?: string, venue?: string) {
     try {
@@ -1293,28 +1345,7 @@ export function NewsWorkspace() {
                   </button>
                 )}
               </form>
-              <div
-                className="f-seg nws-venue-seg"
-                role="group"
-                aria-label={t("Prediction venue")}
-              >
-                {(
-                  [
-                    ["", "All"],
-                    ["polymarket", "Polymarket"],
-                    ["kalshi", "Kalshi"],
-                  ] as const
-                ).map(([v, lbl]) => (
-                  <button
-                    key={v || "all"}
-                    type="button"
-                    aria-pressed={predVenue === v}
-                    onClick={() => setPredVenue(v)}
-                  >
-                    {v === "" ? t(lbl) : lbl}
-                  </button>
-                ))}
-              </div>
+              <span className="f-pill f-mono">Polymarket</span>
             </div>
             <PolymarketPositionsPanel
               onTradePosition={(mkt) => setTradePolyMarket(mkt)}
@@ -1398,36 +1429,6 @@ export function NewsWorkspace() {
               )
             ) : (
               <>
-                {(predictions?.arbitrage?.length ?? 0) > 0 && (
-                  <div className="nws-pred-arb-grid">
-                    {predictions!.arbitrage.map((arb) => (
-                      <article className="nws-arb-card" key={arb.id}>
-                        <div className="nws-mkt-top">
-                          <strong>{arb.topic}</strong>
-                          <span className="f-pill is-warn f-mono">
-                            {t("Spread")} {arb.spreadPct.toFixed(1)}%
-                          </span>
-                        </div>
-                        <div className="nws-mkt-meta f-mono">
-                          <span className="f-pill">
-                            Polymarket {formatProbPct(arb.polymarketProb)}
-                          </span>
-                          <span className="f-pill">
-                            Kalshi {formatProbPct(arb.kalshiProb)}
-                          </span>
-                          <button
-                            type="button"
-                            className="wt-btn-soft"
-                            onClick={() => createTaskFromArbitrage(arb)}
-                          >
-                            <Zap size={11} aria-hidden="true" />
-                            <span>{t("Create Task")}</span>
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
                 <div className="nws-pred-grid">
                   {visibleMarkets.map((mkt) => {
                     const delta = formatSignedDeltaPct(mkt.change24h);
@@ -1438,7 +1439,6 @@ export function NewsWorkspace() {
                       Math.min(99, Math.round(mkt.yesProb * 100)),
                     );
                     const noPct = 100 - yesPct;
-                    const isPoly = mkt.venue.toLowerCase() === "polymarket";
                     return (
                       <article className="nws-mkt-card" key={mkt.id}>
                         <div className="nws-mkt-top">
@@ -1466,11 +1466,6 @@ export function NewsWorkspace() {
                           />
                         </div>
                         <div className="nws-mkt-meta">
-                          {!isPoly && (
-                            <span className="f-pill">
-                              {venueDisplayName(mkt.venue)}
-                            </span>
-                          )}
                           <span className="f-mono nws-mkt-stat">
                             {formatCompactUSD(mkt.volume24h)}
                           </span>
@@ -1484,30 +1479,24 @@ export function NewsWorkspace() {
                           {end && (
                             <span className="f-mono nws-mkt-stat">{end}</span>
                           )}
-                          {isPoly ? (
-                            <div className="nws-odds-pair nws-odds-pair-end">
-                              <button
-                                type="button"
-                                className="nws-odds-btn is-yes f-mono"
-                                title={t("Buy YES")}
-                                onClick={() => openPolyTrade(mkt, "YES")}
-                              >
-                                {`YES ${yesPct}¢`}
-                              </button>
-                              <button
-                                type="button"
-                                className="nws-odds-btn is-no f-mono"
-                                title={t("Buy NO")}
-                                onClick={() => openPolyTrade(mkt, "NO")}
-                              >
-                                {`NO ${noPct}¢`}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="f-pill nws-mkt-readonly">
-                              {`${yesPct}¢ · ${t("Data only")}`}
-                            </span>
-                          )}
+                          <div className="nws-odds-pair nws-odds-pair-end">
+                            <button
+                              type="button"
+                              className="nws-odds-btn is-yes f-mono"
+                              title={t("Buy YES")}
+                              onClick={() => openPolyTrade(mkt, "YES")}
+                            >
+                              {`YES ${yesPct}¢`}
+                            </button>
+                            <button
+                              type="button"
+                              className="nws-odds-btn is-no f-mono"
+                              title={t("Buy NO")}
+                              onClick={() => openPolyTrade(mkt, "NO")}
+                            >
+                              {`NO ${noPct}¢`}
+                            </button>
+                          </div>
                         </div>
                       </article>
                     );
@@ -1645,17 +1634,24 @@ export function NewsWorkspace() {
                               {ev.region.toUpperCase()}
                             </span>
                           )}
-                          {ev.tickers?.slice(0, 4).map((tk) => (
-                            <button
-                              key={tk}
-                              type="button"
-                              className="nws-ticker-chip f-mono"
-                              onClick={() => openTickerChart(tk)}
-                            >
-                              <AssetBadge symbol={tk} size="xs" />
-                              <span>{tk}</span>
-                            </button>
-                          ))}
+                          {ev.tickers?.slice(0, 4).map((tk) => {
+                            const cleanTk = cleanDisplayTicker(tk);
+                            return (
+                              <button
+                                key={tk}
+                                type="button"
+                                className="nws-ticker-chip f-mono"
+                                onClick={() => openTickerChart(tk)}
+                              >
+                                <AssetBadge
+                                  symbol={tk}
+                                  label={cleanTk}
+                                  size="xs"
+                                />
+                                <span>{cleanTk}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
 

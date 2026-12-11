@@ -48,6 +48,11 @@ import {
   type SolanaTokenMeta,
 } from "../../wallets";
 import { TokenAvatar } from "../wallets/TokenAvatar";
+import { MarketAssetIcon } from "../shared/MarketAssetIcon";
+import {
+  cleanDisplayTicker,
+  invalidateUnifiedWatchlists,
+} from "../../unified-markets";
 import { shortAddress } from "../wallets/wallet-helpers";
 
 const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
@@ -84,10 +89,8 @@ function displayWatchlistSymbol(
       ? shortAddress(item.symbol)
       : item.symbol;
   }
-  if (item.label) return item.label;
-  const raw = item.symbol.trim();
-  if (raw.includes(":")) return raw.split(":", 2)[1];
-  return raw;
+  if (item.label) return cleanDisplayTicker(item.symbol, item.label);
+  return cleanDisplayTicker(item.symbol);
 }
 
 const WatchlistRowMetrics = memo(function WatchlistRowMetrics({
@@ -518,6 +521,7 @@ export function WatchlistPanel({
     try {
       const saved = await saveWatchlist(core, next);
       setLists([saved, ...lists.slice(1)]);
+      invalidateUnifiedWatchlists();
       window.dispatchEvent(new Event("fased:watchlists-updated"));
       return true;
     } catch (err) {
@@ -1037,15 +1041,12 @@ export function WatchlistPanel({
                                 size={20}
                               />
                             ) : (
-                              <span
-                                className="trd-wl-monogram mono"
-                                aria-hidden="true"
-                              >
-                                {displayLabel
-                                  .replace(/[^A-Za-z0-9]/g, "")
-                                  .slice(0, 2)
-                                  .toUpperCase() || "?"}
-                              </span>
+                              <MarketAssetIcon
+                                symbol={item.symbol}
+                                venue={item.venue}
+                                label={displayLabel}
+                                size={18}
+                              />
                             )}
                             <strong title={item.symbol}>{displayLabel}</strong>
                             {item.venue !== "hyperliquid" && (

@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { LayoutGrid } from "../../icons";
+import { useLivePrice } from "../../live-price-store";
 import type { Instrument } from "../../market-data";
 import {
   baseTickerFromSymbol,
@@ -7,6 +8,7 @@ import {
   type IntelEvent,
   type TapeTickerPulse,
 } from "../../news";
+import { cleanDisplayTicker } from "../../unified-markets";
 import { AssetBadge } from "./NewsVisualAtoms";
 
 export interface TreemapAssetTile {
@@ -174,7 +176,7 @@ export function MarketSentimentTreemap({
 
     const byBase = new Map<string, TreemapAssetTile>();
     for (const inst of instruments) {
-      const base = baseTickerFromSymbol(inst.base || inst.symbol);
+      const base = cleanDisplayTicker(inst.symbol, inst.base);
       if (!base || noisyStop.has(base)) continue;
       if (filterSymbols && filterSymbols.size > 0 && !filterSymbols.has(base)) {
         continue;
@@ -295,63 +297,105 @@ export function MarketSentimentTreemap({
         <p className="nws-empty-inline">{t("No market data yet")}</p>
       ) : (
         <div className="nws-treemap-stage" data-testid="treemap-stage">
-          {layout.map(({ tile, x, y, w, h }) => {
-            const toneCls = tileToneClass(tile, colorMode);
-            const compact = w < 18 || h < 22;
-            const sentLabel =
-              tile.toneScore > 0.1
-                ? "bullish"
-                : tile.toneScore < -0.1
-                  ? "bearish"
-                  : "neutral";
-            return (
-              <button
-                key={`${tile.venue}-${tile.symbol}`}
-                type="button"
-                data-testid={`treemap-tile-${tile.label}`}
-                className={`nws-treemap-tile ${toneCls} ${compact ? "is-compact" : ""}`}
-                style={{
-                  left: `${x}%`,
-                  top: `${y}%`,
-                  width: `${w}%`,
-                  height: `${h}%`,
-                }}
-                title={`${tile.label} ${formatPriceShort(tile.price)} · ${formatSignedPct(tile.change24hPct)} · ${tile.storyCount} ${t("stories")}`}
-                onClick={() =>
-                  onQuickTrade({
-                    symbol: tile.symbol,
-                    venue: tile.venue,
-                    sentiment: sentLabel,
-                    label: tile.label,
-                    markPrice: tile.price,
-                    change24hPct: tile.change24hPct,
-                  })
-                }
-              >
-                <span className="nws-treemap-sym f-mono">
-                  {!compact && <AssetBadge symbol={tile.label} size="xs" />}
-                  <span>{tile.label}</span>
-                </span>
-                <span className="nws-treemap-val f-mono">
-                  {colorMode === "sentiment"
-                    ? `${tile.toneScore >= 0 ? "+" : ""}${Math.round(tile.toneScore * 100)}`
-                    : formatSignedPct(tile.change24hPct)}
-                </span>
-                {!compact && (
-                  <span className="nws-treemap-sub f-mono">
-                    {[
-                      formatPriceShort(tile.price),
-                      tile.storyCount > 0 ? `${tile.storyCount}n` : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          {layout.map(({ tile, x, y, w, h }) => (
+            <LiveTreemapTile
+              key={`${tile.venue}-${tile.symbol}`}
+              tile={tile}
+              x={x}
+              y={y}
+              w={w}
+              h={h}
+              colorMode={colorMode}
+              t={t}
+              onQuickTrade={onQuickTrade}
+            />
+          ))}
         </div>
       )}
     </article>
   );
 }
+
+const LiveTreemapTile = memo(function LiveTreemapTile({
+  tile,
+  x,
+  y,
+  w,
+  h,
+  colorMode,
+  t,
+  onQuickTrade,
+}: {
+  tile: TreemapAssetTile;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  colorMode: ColorMode;
+  t: (k: string) => string;
+  onQuickTrade: MarketSentimentTreemapProps["onQuickTrade"];
+}) {
+  const live = useLivePrice(tile.venue, tile.symbol);
+  const price = live?.price ?? tile.price;
+  const change24hPct = live?.change24hPct ?? tile.change24hPct;
+  const effectiveTile = { ...tile, price, change24hPct };
+  const toneCls = tileToneClass(effectiveTile, colorMode);
+  const compact = w < 18 || h < 22;
+  const sentLabel =
+    tile.toneScore > 0.1
+      ? "bullish"
+      : tile.toneScore < -0.1
+        ? "bearish"
+        : "neutral";
+  return (
+    <button
+      type="button"
+      data-testid={`treemap-tile-${tile.label}`}
+      className={`nws-treemap-tile ${toneCls} ${compact ? "is-compact" : ""}`}
+      style={{
+        left: `${x}%`,
+        top: `${y}%`,
+        width: `${w}%`,
+        height: `${h}%`,
+      }}
+      title={`${tile.label} ${formatPriceShort(price)} · ${formatSignedPct(change24hPct)} · ${tile.storyCount} ${t("stories")}`}
+      onClick={() =>
+        onQuickTrade({
+          symbol: tile.symbol,
+          venue: tile.venue,
+          sentiment: sentLabel,
+          label: tile.label,
+          markPrice: price,
+          change24hPct,
+        })
+      }
+    >
+      <span className="nws-treemap-sym f-mono">
+        {!compact && (
+          <AssetBadge
+            symbol={tile.symbol}
+            venue={tile.venue}
+            label={tile.label}
+            size="xs"
+          />
+        )}
+        <span>{tile.label}</span>
+      </span>
+      <span className="nws-treemap-val f-mono">
+        {colorMode === "sentiment"
+          ? `${tile.toneScore >= 0 ? "+" : ""}${Math.round(tile.toneScore * 100)}`
+          : formatSignedPct(change24hPct)}
+      </span>
+      {!compact && (
+        <span className="nws-treemap-sub f-mono">
+          {[
+            formatPriceShort(price),
+            tile.storyCount > 0 ? `${tile.storyCount}n` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+      )}
+    </button>
+  );
+});
