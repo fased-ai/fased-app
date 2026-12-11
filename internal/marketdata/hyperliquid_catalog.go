@@ -416,12 +416,20 @@ func (s *Service) listHyperliquidInstrumentsForVenue(ctx context.Context, venue 
 			if pdErr != nil || len(dexs) == 0 {
 				return
 			}
+			dexs = selectTrackedHyperliquidPerpDexs(dexs, venue == VenueHyperliquidTestnet)
+			sem := make(chan struct{}, 4)
 			var dexWg sync.WaitGroup
 			for _, dex := range dexs {
 				d := dex
 				dexWg.Add(1)
 				go func() {
 					defer dexWg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-fCtx.Done():
+						return
+					}
 					body, _ := json.Marshal(map[string]any{"type": "metaAndAssetCtxs", "dex": d.Name})
 					if rawHip3, hErr := s.client.postJSON(fCtx, infoURL, body); hErr == nil {
 						if hip3Items, hpErr := parseHyperliquidHip3MetaAndAssetCtxsForVenue(venue, d.Name, d.Index, rawHip3, nowSec); hpErr == nil && len(hip3Items) > 0 {
@@ -542,16 +550,70 @@ func (s *Service) listHyperliquidPerpDexNames(ctx context.Context, venue string)
 		defer cancel()
 		if raw, err := s.client.postJSON(qCtx, hlInfoURLForVenue(venue), []byte(`{"type":"perpDexs"}`)); err == nil {
 			if entries, pErr := parseHyperliquidPerpDexs(raw); pErr == nil {
-				for _, e := range entries {
+				for _, e := range selectTrackedHyperliquidPerpDexs(entries, venue == VenueHyperliquidTestnet) {
 					add(e.Name)
 				}
 			}
 		}
 	}
-	if len(out) == 0 && venue == VenueHyperliquid {
+	if len(out) == 0 && (venue == VenueHyperliquid || venue == VenueHyperliquidTestnet) {
 		out = []string{"xyz"}
 	}
 	sort.Strings(out)
+	return out
+}
+
+const maxTrackedHyperliquidPerpDexs = 16
+
+var canonicalHyperliquidPerpDexPriority = []string{
+	"xyz", "flx", "vntl", "hyna", "km", "abcd", "cash", "para", "mkts", "io",
+}
+
+// selectTrackedHyperliquidPerpDexs bounds HIP-3 fan-out while preserving exact L1 dex Index values.
+// Hyperliquid Testnet hosts 250+ permissionless test DEXes that would otherwise trigger HTTP 429 storms.
+func selectTrackedHyperliquidPerpDexs(all []hlPerpDexEntry, isTestnet bool) []hlPerpDexEntry {
+	if len(all) <= maxTrackedHyperliquidPerpDexs {
+		out := make([]hlPerpDexEntry, len(all))
+		copy(out, all)
+		return out
+	}
+	byLower := make(map[string]hlPerpDexEntry, len(all))
+	for _, entry := range all {
+		k := strings.ToLower(strings.TrimSpace(entry.Name))
+		if k != "" {
+			if _, exists := byLower[k]; !exists {
+				byLower[k] = entry
+			}
+		}
+	}
+	out := make([]hlPerpDexEntry, 0, maxTrackedHyperliquidPerpDexs)
+	picked := make(map[string]struct{}, maxTrackedHyperliquidPerpDexs)
+	for _, pref := range canonicalHyperliquidPerpDexPriority {
+		if entry, ok := byLower[pref]; ok {
+			out = append(out, entry)
+			picked[pref] = struct{}{}
+		}
+	}
+	if isTestnet {
+		if len(out) > 0 {
+			return out
+		}
+		if len(all) > 4 {
+			return append([]hlPerpDexEntry(nil), all[:4]...)
+		}
+		return append([]hlPerpDexEntry(nil), all...)
+	}
+	for _, entry := range all {
+		if len(out) >= maxTrackedHyperliquidPerpDexs {
+			break
+		}
+		k := strings.ToLower(strings.TrimSpace(entry.Name))
+		if _, ok := picked[k]; ok {
+			continue
+		}
+		picked[k] = struct{}{}
+		out = append(out, entry)
+	}
 	return out
 }
 

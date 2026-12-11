@@ -68,4 +68,23 @@ func TestHyperliquidPR4AParsingAndCatalog(t *testing.T) {
 			t.Fatalf("venueQuerySymbol(BTC-USDC) = %q", got)
 		}
 	})
+
+	t.Run("selectTrackedHyperliquidPerpDexs caps Testnet 295-dex fan-out while preserving L1 Index", func(t *testing.T) {
+		all := make([]hlPerpDexEntry, 0, 295)
+		for i := 1; i <= 295; i++ {
+			name := "junk" + string(rune('a'+(i%26))) + string(rune('0'+(i%10)))
+			if i == 173 {
+				name = "xyz"
+			}
+			all = append(all, hlPerpDexEntry{Name: name, Index: i})
+		}
+		tn := selectTrackedHyperliquidPerpDexs(all, true)
+		if len(tn) != 1 || tn[0].Name != "xyz" || tn[0].Index != 173 {
+			t.Fatalf("expected Testnet tracked dexes to be [xyz@173], got %+v", tn)
+		}
+		mn := selectTrackedHyperliquidPerpDexs(all, false)
+		if len(mn) != maxTrackedHyperliquidPerpDexs || mn[0].Name != "xyz" || mn[0].Index != 173 {
+			t.Fatalf("expected Mainnet tracked dexes capped at %d with xyz@173 first, got len=%d first=%+v", maxTrackedHyperliquidPerpDexs, len(mn), mn[0])
+		}
+	})
 }
