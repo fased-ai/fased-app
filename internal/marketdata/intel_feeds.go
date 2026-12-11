@@ -2,6 +2,7 @@ package marketdata
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -744,8 +745,15 @@ func (c *upstreamClient) fetchForexFactoryCalendar(ctx context.Context, now time
 	seen := make(map[string]bool, len(rawAll))
 	out := make([]EconomicCalendarEvent, 0, len(rawAll))
 	for _, r := range rawAll {
-		imp := strings.ToLower(strings.TrimSpace(r.Impact))
-		if imp != "high" && imp != "medium" {
+		rawImp := strings.ToLower(strings.TrimSpace(r.Impact))
+		imp := rawImp
+		isHoliday := false
+		switch rawImp {
+		case "high", "medium", "low":
+		case "holiday":
+			imp = "low"
+			isHoliday = true
+		default:
 			continue
 		}
 		ts, ok := parseCalendarTimestamp(r.Date)
@@ -762,7 +770,12 @@ func (c *upstreamClient) fetchForexFactoryCalendar(ctx context.Context, now time
 			continue
 		}
 		short, cat := classifyMacroEvent(title)
-		id := fmt.Sprintf("ff-%s-%s-%d", strings.ToLower(country), strings.ToLower(short), ts.Unix())
+		if isHoliday {
+			short = "Holiday"
+			cat = "Holiday"
+		}
+		sum := sha256.Sum256([]byte(strings.ToLower(country + "|" + title)))
+		id := fmt.Sprintf("ff-%s-%d-%x", strings.ToLower(country), ts.Unix(), sum[:4])
 		if seen[id] {
 			continue
 		}
@@ -803,28 +816,38 @@ func classifyMacroEvent(title string) (shortLabel, category string) {
 		return "CPI", "Inflation"
 	case strings.Contains(up, "PPI") || strings.Contains(up, "PRODUCER PRICE"):
 		return "PPI", "Inflation"
-	case strings.Contains(up, "PCE"):
+	case strings.Contains(up, "PCE") || strings.Contains(up, "INFLATION"):
 		return "PCE", "Inflation"
-	case strings.Contains(up, "FOMC") || strings.Contains(up, "FEDERAL FUNDS"):
+	case strings.Contains(up, "FOMC") || strings.Contains(up, "FEDERAL FUNDS") || strings.Contains(up, "POWELL"):
 		return "FOMC", "Central Bank"
-	case strings.Contains(up, "ECB"):
+	case strings.Contains(up, "ECB") || strings.Contains(up, "LAGARDE"):
 		return "ECB", "Central Bank"
 	case strings.Contains(up, "BOJ"):
 		return "BOJ", "Central Bank"
 	case strings.Contains(up, "BOE") || strings.Contains(up, "BANK OF ENGLAND"):
 		return "BOE", "Central Bank"
-	case strings.Contains(up, "NON-FARM") || strings.Contains(up, "NONFARM") || strings.Contains(up, "NFP"):
+	case strings.Contains(up, "RBA") || strings.Contains(up, "BOC") || strings.Contains(up, "RBNZ") || strings.Contains(up, "SNB") || strings.Contains(up, "PBOC") || strings.Contains(up, "SPEAKS") || strings.Contains(up, "RATE") || strings.Contains(up, "MONETARY POLICY"):
+		return "Central Bank", "Central Bank"
+	case strings.Contains(up, "NON-FARM") || strings.Contains(up, "NONFARM") || strings.Contains(up, "NFP") || strings.Contains(up, "ADP"):
 		return "NFP", "Labor"
-	case strings.Contains(up, "UNEMPLOYMENT") || strings.Contains(up, "JOBLESS CLAIMS"):
-		return "Claims", "Labor"
+	case strings.Contains(up, "UNEMPLOYMENT") || strings.Contains(up, "JOBLESS") || strings.Contains(up, "CLAIMS") || strings.Contains(up, "JOLTS") || strings.Contains(up, "EMPLOYMENT") || strings.Contains(up, "PAYROLL") || strings.Contains(up, "WAGE"):
+		return "Labor", "Labor"
+	case strings.Contains(up, "CRUDE OIL") || strings.Contains(up, "NATURAL GAS") || strings.Contains(up, "EIA") || strings.Contains(up, "INVENTORIES"):
+		return "Energy", "Energy"
 	case strings.Contains(up, "GDP"):
 		return "GDP", "Growth"
 	case strings.Contains(up, "RETAIL SALES"):
 		return "Retail", "Growth"
-	case strings.Contains(up, "PMI") || strings.Contains(up, "ISM"):
+	case strings.Contains(up, "PMI") || strings.Contains(up, "ISM") || strings.Contains(up, "INDUSTRIAL") || strings.Contains(up, "MANUFACTURING"):
 		return "PMI", "Growth"
-	case strings.Contains(up, "RATE") || strings.Contains(up, "MONETARY POLICY"):
-		return "Rates", "Central Bank"
+	case strings.Contains(up, "HOME") || strings.Contains(up, "HOUSING") || strings.Contains(up, "BUILDING PERMITS"):
+		return "Housing", "Housing"
+	case strings.Contains(up, "CONFIDENCE") || strings.Contains(up, "SENTIMENT") || strings.Contains(up, "MICHIGAN") || strings.Contains(up, "ZEW") || strings.Contains(up, "IFO"):
+		return "Sentiment", "Sentiment"
+	case strings.Contains(up, "TRADE BALANCE") || strings.Contains(up, "CURRENT ACCOUNT") || strings.Contains(up, "EXPORT") || strings.Contains(up, "IMPORT"):
+		return "Trade", "Trade"
+	case strings.Contains(up, "AUCTION") || strings.Contains(up, "BOND") || strings.Contains(up, "TREASURY"):
+		return "Bonds", "Bonds"
 	default:
 		fields := strings.Fields(title)
 		if len(fields) > 0 {

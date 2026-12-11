@@ -22,7 +22,6 @@ import {
 import {
   computeChokepointStatuses,
   corridorToPath,
-  LANDMASS_PATHS,
   MAP_HEIGHT,
   MAP_REGIONS,
   MAP_WIDTH,
@@ -30,6 +29,7 @@ import {
   projectLatLon,
   type ChokepointStatus,
 } from "./world-map-geo";
+import { WORLD_COUNTRIES } from "./world-map-countries";
 
 export type MapLayerKey =
   "events" | "clusters" | "chokepoints" | "conflict" | "energy" | "seismic";
@@ -168,14 +168,28 @@ export function NewsSituationMap({
   const regionPreset =
     MAP_REGIONS.find((r) => r.id === regionId) ?? MAP_REGIONS[0];
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const countryHeat = useMemo(() => {
+    const map = new Map<string, { count: number; maxUrgency: number }>();
+    for (const ev of geoEvents) {
+      const cc = (ev.countryCode || "").trim().toUpperCase();
+      if (!cc) continue;
+      const cur = map.get(cc) ?? { count: 0, maxUrgency: 0 };
+      cur.count += 1;
+      if (ev.urgency > cur.maxUrgency) cur.maxUrgency = ev.urgency;
+      map.set(cc, cur);
+    }
+    return map;
+  }, [geoEvents]);
+
   const computedViewBox = useMemo(() => {
     const [bx, by, bw, bh] = regionPreset.viewBox;
     const w = bw / zoom;
     const h = bh / zoom;
     const cx = bx + bw / 2 + pan[0];
     const cy = by + bh / 2 + pan[1];
-    const vx = Math.max(-60, Math.min(MAP_WIDTH - w + 60, cx - w / 2));
-    const vy = Math.max(-30, Math.min(MAP_HEIGHT - h + 30, cy - h / 2));
+    const vx = Math.max(-120, Math.min(MAP_WIDTH - w + 120, cx - w / 2));
+    const vy = Math.max(-50, Math.min(MAP_HEIGHT - h + 50, cy - h / 2));
     return `${vx.toFixed(1)} ${vy.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`;
   }, [regionPreset, zoom, pan]);
 
@@ -235,10 +249,12 @@ export function NewsSituationMap({
     <div className="nws-map-view" data-testid="news-situation-map">
       <div className="f-panel nws-map-hud">
         <div className="nws-map-hud-group">
-          <span className="nws-map-hud-title">
-            <Globe2 size={13} aria-hidden="true" />
-            <span>{t("Situation Map")}</span>
-          </span>
+          {!compact && (
+            <span className="nws-map-hud-title">
+              <Globe2 size={13} aria-hidden="true" />
+              <span>{t("Situation Map")}</span>
+            </span>
+          )}
           <div className="f-seg" role="group" aria-label={t("Region")}>
             {MAP_REGIONS.map((r) => (
               <button
@@ -311,7 +327,9 @@ export function NewsSituationMap({
 
       <div className={`nws-map-grid ${compact ? "is-compact" : ""}`}>
         <div
+          ref={stageRef}
           className={`f-panel nws-map-stage ${dragging ? "is-dragging" : ""}`}
+          onDragStart={(e) => e.preventDefault()}
           onWheel={(e) => {
             if (!e.ctrlKey && !e.metaKey && zoom === 1 && e.deltaY > 0) return;
             e.preventDefault();
@@ -322,6 +340,10 @@ export function NewsSituationMap({
             if ((e.target as HTMLElement).closest("[data-map-interactive]")) {
               return;
             }
+            e.stopPropagation();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {}
             setDragging(true);
             dragOriginRef.current = {
               x: e.clientX,
@@ -332,18 +354,27 @@ export function NewsSituationMap({
           }}
           onPointerMove={(e) => {
             if (!dragging || !dragOriginRef.current) return;
-            const dx = (e.clientX - dragOriginRef.current.x) * (0.7 / zoom);
-            const dy = (e.clientY - dragOriginRef.current.y) * (0.7 / zoom);
+            const rect = stageRef.current?.getBoundingClientRect();
+            const [, , bw, bh] = regionPreset.viewBox;
+            const scaleX =
+              rect && rect.width > 0 ? bw / zoom / rect.width : 1 / zoom;
+            const scaleY =
+              rect && rect.height > 0 ? bh / zoom / rect.height : 1 / zoom;
+            const dx = (e.clientX - dragOriginRef.current.x) * scaleX;
+            const dy = (e.clientY - dragOriginRef.current.y) * scaleY;
             setPan([
               dragOriginRef.current.px - dx,
               dragOriginRef.current.py - dy,
             ]);
           }}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
+            try {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            } catch {}
             setDragging(false);
             dragOriginRef.current = null;
           }}
-          onPointerLeave={() => {
+          onPointerCancel={() => {
             setDragging(false);
             dragOriginRef.current = null;
           }}
@@ -396,11 +427,31 @@ export function NewsSituationMap({
               })}
             </g>
 
-            {/* Vector continents */}
+            {/* Natural Earth 110m real world country boundaries + live event heat shading */}
             <g className="nws-map-land">
-              {LANDMASS_PATHS.map((land) => (
-                <path key={land.id} d={land.d} />
-              ))}
+              {WORLD_COUNTRIES.map((country) => {
+                const heat = countryHeat.get(country.code);
+                const heatCls = !heat
+                  ? ""
+                  : heat.maxUrgency >= 0.72 || heat.count >= 5
+                    ? "is-heat-high"
+                    : heat.maxUrgency >= 0.5 || heat.count >= 2
+                      ? "is-heat-med"
+                      : "is-heat-low";
+                return (
+                  <path
+                    key={`${country.code}-${country.name}`}
+                    d={country.d}
+                    className={`nws-map-country ${heatCls}`}
+                    onMouseEnter={() =>
+                      setHoveredLabel(
+                        heat ? `${country.name} · ${heat.count}` : country.name,
+                      )
+                    }
+                    onMouseLeave={() => setHoveredLabel("")}
+                  />
+                );
+              })}
             </g>
 
             {/* Maritime sea lanes */}

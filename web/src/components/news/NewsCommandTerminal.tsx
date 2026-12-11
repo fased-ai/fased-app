@@ -291,6 +291,11 @@ export function NewsCommandTerminal({
   const [seasonSymbol, setSeasonSymbol] = useState<"BTC" | "ETH" | "SOL">(
     "BTC",
   );
+  const [calImpact, setCalImpact] = useState<"all" | "high" | "medium" | "low">(
+    "all",
+  );
+  const [calCategory, setCalCategory] = useState("all");
+  const [calRegion, setCalRegion] = useState("all");
 
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(() =>
     defaultWatchlistItems(),
@@ -463,7 +468,7 @@ export function NewsCommandTerminal({
       fetchInstruments(core, "hyperliquid", controller.signal).catch(() => []),
       fetchInstruments(core, "lighter", controller.signal).catch(() => []),
       fetchWatchlists(core, controller.signal).catch(() => []),
-      fetchEconomicCalendar(core, 7, controller.signal).catch(() => null),
+      fetchEconomicCalendar(core, 14, controller.signal).catch(() => null),
       fetchScreenerHeatmap(core, controller.signal).catch(() => null),
       fetchPerpsMatrix(core, 12, controller.signal).catch(() => null),
       fetchSeasonality(
@@ -609,12 +614,56 @@ export function NewsCommandTerminal({
     }
   }
 
+  const calendarCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of calendar?.events ?? []) {
+      if (ev.category) set.add(ev.category);
+    }
+    return Array.from(set).sort();
+  }, [calendar]);
+
+  const calendarRegions = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of calendar?.events ?? []) {
+      const c = (ev.country || "").trim().toUpperCase();
+      if (c) set.add(c);
+    }
+    return Array.from(set).sort();
+  }, [calendar]);
+
+  const nextHighImpact = useMemo(() => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hit = (calendar?.events ?? []).find(
+      (ev) => ev.impact === "high" && ev.time >= nowSec,
+    );
+    if (!hit) return null;
+    const diffMin = Math.max(1, Math.round((hit.time - nowSec) / 60));
+    const countdown =
+      diffMin < 60
+        ? `${diffMin}m`
+        : diffMin < 1440
+          ? `${Math.floor(diffMin / 60)}h ${diffMin % 60}m`
+          : `${Math.floor(diffMin / 1440)}d ${Math.floor((diffMin % 1440) / 60)}h`;
+    return { label: hit.shortLabel || hit.title, countdown };
+  }, [calendar]);
+
   const upcomingCalendar = useMemo(() => {
     const nowSec = Math.floor(Date.now() / 1000) - 3600;
     const all = calendar?.events ?? [];
-    const future = all.filter((e) => e.time >= nowSec);
-    return (future.length > 0 ? future : all).slice(0, 8);
-  }, [calendar]);
+    const base = all.filter((e) => e.time >= nowSec);
+    const pool = base.length > 0 ? base : all;
+    return pool.filter((ev) => {
+      if (calImpact !== "all" && ev.impact !== calImpact) return false;
+      if (calCategory !== "all" && ev.category !== calCategory) return false;
+      if (
+        calRegion !== "all" &&
+        (ev.country || "").trim().toUpperCase() !== calRegion
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [calendar, calImpact, calCategory, calRegion]);
 
   const sentiment4D = pulseSnapshot?.sentiment4D;
 
@@ -641,7 +690,7 @@ export function NewsCommandTerminal({
     isPrimary: boolean,
   ): ReactNode {
     const paneEvents = computeEventsForPane(pane);
-    const deduped = deduplicateHeadlines(paneEvents, 60);
+    const deduped = deduplicateHeadlines(paneEvents, 160);
     return (
       <section
         className="f-panel nws-cmd-wire-card"
@@ -674,7 +723,7 @@ export function NewsCommandTerminal({
               {t("No stories synced yet for this window.")}
             </p>
           ) : (
-            deduped.slice(0, 30).map((item) => {
+            deduped.map((item) => {
               const ev = item.primary;
               const isSelected = activeEvent?.id === ev.id;
               const isExpanded = expandedClusterId === ev.id;
@@ -1092,8 +1141,12 @@ export function NewsCommandTerminal({
       pane.scopeMode === "pinned" && pane.pinnedPredVenue !== undefined
         ? pane.pinnedPredVenue
         : predVenue;
-    let list = predictions?.markets ?? [];
-    if (activeVenue) {
+    const allMarkets = predictions?.markets ?? [];
+    const hasKalshi = allMarkets.some(
+      (m) => m.venue.toLowerCase() === "kalshi",
+    );
+    let list = allMarkets;
+    if (activeVenue && hasKalshi) {
       list = list.filter((m) => m.venue.toLowerCase() === activeVenue);
     }
     if (
@@ -1113,7 +1166,7 @@ export function NewsCommandTerminal({
       });
       if (matched.length > 0) list = matched;
     }
-    const visible = list.slice(0, 10);
+    const visible = list.slice(0, 20);
 
     return (
       <article
@@ -1124,41 +1177,43 @@ export function NewsCommandTerminal({
             : `terminal-pred-${pane.instanceId}`
         }
       >
-        <div className="nws-cmd-card-head">
-          <div
-            className="nws-cmd-pills-inline"
-            role="group"
-            aria-label={t("Prediction venue")}
-          >
-            {(
-              [
-                ["", "All"],
-                ["polymarket", "Polymarket"],
-                ["kalshi", "Kalshi"],
-              ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v || "all"}
-                type="button"
-                className={`nws-cat-pill ${activeVenue === v ? "is-active" : ""}`}
-                onClick={() => {
-                  if (pane.scopeMode === "pinned") {
-                    updateActiveDesk((d) => ({
-                      ...d,
-                      panes: updatePaneConfig(d.panes, pane.instanceId, {
-                        pinnedPredVenue: v,
-                      }),
-                    }));
-                  } else {
-                    onSelectPredVenue(v);
-                  }
-                }}
-              >
-                {v ? label : t(label)}
-              </button>
-            ))}
+        {hasKalshi && (
+          <div className="nws-cmd-card-head">
+            <div
+              className="nws-cmd-pills-inline"
+              role="group"
+              aria-label={t("Prediction venue")}
+            >
+              {(
+                [
+                  ["", "All"],
+                  ["polymarket", "Polymarket"],
+                  ["kalshi", "Kalshi"],
+                ] as const
+              ).map(([v, label]) => (
+                <button
+                  key={v || "all"}
+                  type="button"
+                  className={`nws-cat-pill ${activeVenue === v ? "is-active" : ""}`}
+                  onClick={() => {
+                    if (pane.scopeMode === "pinned") {
+                      updateActiveDesk((d) => ({
+                        ...d,
+                        panes: updatePaneConfig(d.panes, pane.instanceId, {
+                          pinnedPredVenue: v,
+                        }),
+                      }));
+                    } else {
+                      onSelectPredVenue(v);
+                    }
+                  }}
+                >
+                  {v ? label : t(label)}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
         <div
           className="nws-cmd-pred-list"
           data-testid={isPrimary ? "intel-predictions-list" : undefined}
@@ -1464,35 +1519,95 @@ export function NewsCommandTerminal({
       className="f-panel nws-cmd-card"
       data-testid="terminal-panel-calendar"
     >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <Calendar size={13} aria-hidden="true" />
-          <span>{t("Upcoming")}</span>
-        </strong>
-        <button
-          type="button"
-          className="wt-btn-soft nws-cmd-mini-btn"
-          onClick={createMacroBlackoutTask}
-        >
-          <Zap size={10} aria-hidden="true" />
-          <span>{t("Macro Blackout")}</span>
-        </button>
+      <div className="nws-cmd-card-head nws-cal-toolbar">
+        <div className="nws-cmd-pills-inline">
+          {(
+            [
+              ["all", "All"],
+              ["high", "High"],
+              ["medium", "Med"],
+              ["low", "Low"],
+            ] as const
+          ).map(([imp, lbl]) => (
+            <button
+              key={imp}
+              type="button"
+              data-testid={`cal-impact-${imp}`}
+              className={`nws-cat-pill ${calImpact === imp ? "is-active" : ""}`}
+              onClick={() => setCalImpact(imp)}
+            >
+              {t(lbl)}
+            </button>
+          ))}
+        </div>
+        <div className="nws-cal-controls">
+          {calendarCategories.length > 1 && (
+            <select
+              className="nws-cmd-mini-select"
+              data-testid="cal-category-select"
+              aria-label={t("Category")}
+              value={calCategory}
+              onChange={(e) => setCalCategory(e.target.value)}
+            >
+              <option value="all">{t("All")}</option>
+              {calendarCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          )}
+          {calendarRegions.length > 1 && (
+            <select
+              className="nws-cmd-mini-select"
+              data-testid="cal-region-select"
+              aria-label={t("Region")}
+              value={calRegion}
+              onChange={(e) => setCalRegion(e.target.value)}
+            >
+              <option value="all">{t("All")}</option>
+              {calendarRegions.map((reg) => (
+                <option key={reg} value={reg}>
+                  {reg}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            className="f-icon-btn"
+            title={t("Macro Blackout")}
+            aria-label={t("Macro Blackout")}
+            onClick={createMacroBlackoutTask}
+          >
+            <Zap size={12} aria-hidden="true" />
+          </button>
+        </div>
       </div>
+      {nextHighImpact && (
+        <div className="nws-cal-next f-mono" data-testid="cal-next-high">
+          <Calendar size={11} aria-hidden="true" />
+          <span>{`${nextHighImpact.label} · ${nextHighImpact.countdown}`}</span>
+        </div>
+      )}
       <div className="nws-cmd-cal-list">
         {upcomingCalendar.length === 0 ? (
           <p className="nws-empty-inline">{t("No upcoming macro events")}</p>
         ) : (
           upcomingCalendar.map((ev) => (
-            <div key={ev.id} className="nws-cmd-cal-row">
+            <div
+              key={ev.id}
+              className={`nws-cmd-cal-row is-imp-${ev.impact || "low"}`}
+            >
               <span
                 className={`f-pill f-mono ${ev.impact === "high" ? "is-danger" : ""}`}
               >
                 {ev.country || ev.impact.toUpperCase()}
               </span>
               <div className="nws-cmd-cal-info">
-                <strong>{ev.shortLabel || ev.title}</strong>
+                <strong>{ev.title}</strong>
                 <span className="f-mono nws-pill-count">
-                  {`${formatCalTime(ev.time)}${ev.forecast ? ` · Est ${ev.forecast}` : ""}${ev.previous ? ` · Prev ${ev.previous}` : ""}`}
+                  {`${formatCalTime(ev.time)} · ${ev.category}${ev.forecast ? ` · Est ${ev.forecast}` : ""}${ev.previous ? ` · Prev ${ev.previous}` : ""}`}
                 </span>
               </div>
             </div>

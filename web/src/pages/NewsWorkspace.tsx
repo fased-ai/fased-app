@@ -275,7 +275,7 @@ export function NewsWorkspace() {
         fetchIntelStories(reqCore, {
           category: singleCategoryParam,
           hours,
-          limit: 120,
+          limit: 200,
         }).catch(() => null),
       ]);
       if (!mountedRef.current || epoch !== mapReqRef.current) return;

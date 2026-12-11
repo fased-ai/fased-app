@@ -46,6 +46,7 @@ import {
   venueDisplayName,
   type IntelEvent,
 } from "./news";
+import { WORLD_COUNTRIES } from "./components/news/world-map-countries";
 import { computeChokepointStatuses } from "./components/news/world-map-geo";
 import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
 import { playSquawkChime } from "./components/news/NewsBreakingRibbon";
@@ -864,5 +865,13 @@ describe("news helpers and API wrappers", () => {
         (i) => i.symbol,
       ),
     ).toEqual(["NVDA"]);
+
+    // Natural Earth 110m vector world map dataset integrity (PR 6G.1).
+    expect(WORLD_COUNTRIES.length).toBeGreaterThanOrEqual(160);
+    for (const c of WORLD_COUNTRIES.slice(0, 20)) {
+      expect(c.d.startsWith("M")).toBe(true);
+      expect(c.name.length).toBeGreaterThan(1);
+      expect(c.code.length).toBeGreaterThanOrEqual(2);
+    }
   });
 });

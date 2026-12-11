@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestPR6F1ClassifyEventTopicsAndPredictions(t *testing.T) {
@@ -125,5 +126,21 @@ func TestPR6F1ActivateSourcePacksIdempotent(t *testing.T) {
 
 	if _, _, _, err := svc.ActivateSourcePacks(context.Background(), []string{"nonexistent-pack"}); err == nil {
 		t.Fatalf("expected error for unknown pack")
+	}
+}
+
+func TestPR6G1ExpiredAndResolvedPredictionsFiltered(t *testing.T) {
+	now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+	if !IsExpiredOrResolvedPrediction(PredictionMarket{EndDate: "2026-12-10", YesProb: 0.55}, now) {
+		t.Fatal("expected past endDate prediction to be filtered as expired")
+	}
+	if !IsExpiredOrResolvedPrediction(PredictionMarket{EndDate: "2027-01-30", YesProb: 0.999}, now) {
+		t.Fatal("expected >=99.5% resolved prediction to be filtered")
+	}
+	if !IsExpiredOrResolvedPrediction(PredictionMarket{EndDate: "2027-01-30", YesProb: 0.002}, now) {
+		t.Fatal("expected <=0.5% resolved prediction to be filtered")
+	}
+	if IsExpiredOrResolvedPrediction(PredictionMarket{EndDate: "2027-01-30", YesProb: 0.42}, now) {
+		t.Fatal("expected live unresolved future prediction to remain active")
 	}
 }
