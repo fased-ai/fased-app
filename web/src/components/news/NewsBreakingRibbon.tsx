@@ -1,5 +1,9 @@
 import { Radio, Volume2, VolumeX, Zap } from "../../icons";
-import { formatRelativeTime, type IntelEvent } from "../../news";
+import {
+  displayEventTitle,
+  formatRelativeTime,
+  type IntelEvent,
+} from "../../news";
 import { cleanDisplayTicker } from "../../unified-markets";
 import {
   AssetBadge,
@@ -114,7 +118,7 @@ export function NewsBreakingRibbon({
               type="button"
               className={`nws-breaking-chip ${ev.lane === "fast" ? "is-fast" : ""} ${sentCls}`}
               onClick={() => onSelectEvent(ev)}
-              title={`${ev.sourceName}: ${ev.title}`}
+              title={`${ev.sourceName}: ${displayEventTitle(ev)}`}
             >
               <NewsCategoryIcon category={ev.category} size={11} t={t} />
               {ev.lane === "fast" && (
@@ -126,7 +130,7 @@ export function NewsBreakingRibbon({
                   <span>{cleanDisplayTicker(ev.tickers[0])}</span>
                 </span>
               )}
-              <span className="nws-breaking-text">{ev.title}</span>
+              <span className="nws-breaking-text">{displayEventTitle(ev)}</span>
               <SourceMonogramBadge
                 sourceName={ev.sourceName}
                 verified={ev.verified}

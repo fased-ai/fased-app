@@ -814,7 +814,49 @@ WHERE id NOT IN (
 	SELECT id FROM intel_predictions ORDER BY updated_at DESC, volume_24h DESC LIMIT ?
 )`, maxPredictionsRetained)
 
+	if nowMs > translationRetentionMs {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM news_translations WHERE created_at < ?`, nowMs-translationRetentionMs)
+	}
+
 	return tx.Commit()
+}
+
+func (s *store) getEvent(ctx context.Context, id string) (IntelEvent, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return IntelEvent{}, false, errors.New("worldintel store closed")
+	}
+	var ev IntelEvent
+	var tickJSON string
+	var verifiedInt, linkInt, opInt, histInt int
+	err := s.reader().QueryRowContext(ctx, `
+SELECT id, source_id, source_name, category, title, summary, url, region, country_code,
+       lat, lon, tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified,
+       received_at_ms, body_sha256, lane, story_id, catalyst, importance, credibility, phase,
+       unique_publishers, velocity, link_verified, is_opinion, is_historical
+FROM intel_events
+WHERE id = ?
+`, id).Scan(
+		&ev.ID, &ev.SourceID, &ev.SourceName, &ev.Category, &ev.Title, &ev.Summary, &ev.URL,
+		&ev.Region, &ev.CountryCode, &ev.Lat, &ev.Lon, &tickJSON, &ev.PublishedAt, &ev.IngestedAt,
+		&ev.Urgency, &ev.Sentiment, &ev.Confidence, &ev.ScoreProvider, &verifiedInt,
+		&ev.ReceivedAtMs, &ev.BodySHA256, &ev.Lane, &ev.StoryID, &ev.Catalyst, &ev.Importance, &ev.Credibility, &ev.Phase,
+		&ev.UniquePublishers, &ev.Velocity, &linkInt, &opInt, &histInt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return IntelEvent{}, false, nil
+		}
+		return IntelEvent{}, false, err
+	}
+	ev.Verified = verifiedInt != 0
+	ev.LinkVerified = linkInt != 0
+	ev.IsOpinion = opInt != 0
+	ev.IsHistorical = histInt != 0
+	ev.Untrusted = true
+	_ = json.Unmarshal([]byte(tickJSON), &ev.Tickers)
+	return ev, true, nil
 }
 
 func (s *store) listEvents(ctx context.Context, filter EventFilter) ([]IntelEvent, error) {

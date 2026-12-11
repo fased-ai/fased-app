@@ -12095,4 +12095,82 @@ export const pageCopy = {
     "输入 API Secret",
     "API 시크릿 입력",
   ],
+  "News AI & Translation": [
+    "ИИ новостей и перевод",
+    "IA de noticias y traducción",
+    "新闻 AI 与翻译",
+    "뉴스 AI 및 번역",
+  ],
+  "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.":
+    [
+      "Использует подключённых ИИ-провайдеров (локальный Ollama/LM Studio за $0 или облако) для анализа срочных новостей и кэшированного перевода заголовков.",
+      "Reutiliza tus proveedores de IA conectados (Ollama/LM Studio local a $0 o nube) para análisis de noticias y traducción en caché.",
+      "复用您已连接的 AI 提供商（本地 Ollama/LM Studio $0 或云端）进行突发新闻分析与缓存标题翻译。",
+      "연결된 AI 공급자(로컬 Ollama/LM Studio $0 또는 클라우드)를 재사용해 속보 분석과 캐시된 헤드라인 번역을 수행합니다.",
+    ],
+  "Manage AI Providers": [
+    "ИИ-провайдеры",
+    "Gestionar proveedores IA",
+    "管理 AI 提供商",
+    "AI 공급자 관리",
+  ],
+  "Enable AI News Triage": [
+    "Включить ИИ-анализ новостей",
+    "Activar análisis IA de noticias",
+    "启用 AI 新闻筛选",
+    "AI 뉴스 분석 사용",
+  ],
+  "Custom local URL (Ollama / LM Studio)": [
+    "Свой локальный URL (Ollama / LM Studio)",
+    "URL local personalizada (Ollama / LM Studio)",
+    "自定义本地 URL（Ollama / LM Studio）",
+    "사용자 지정 로컬 URL (Ollama / LM Studio)",
+  ],
+  "Auto-translate headlines": [
+    "Автоперевод заголовков",
+    "Traducir titulares automáticamente",
+    "自动翻译标题",
+    "헤드라인 자동 번역",
+  ],
+  "Translate to": ["Переводить на", "Traducir a", "翻译为", "번역 언어"],
+  "No AI provider connected yet. Connect local Ollama or a cloud provider in AI Providers.":
+    [
+      "ИИ-провайдер пока не подключён. Подключите локальный Ollama или облако в разделе ИИ-провайдеры.",
+      "Aún no hay un proveedor de IA conectado. Conecta Ollama local o un proveedor en la nube en Proveedores de IA.",
+      "尚未连接 AI 提供商。请在「AI 提供商」中连接本地 Ollama 或云端模型。",
+      "아직 연결된 AI 공급자가 없습니다. AI 공급자에서 로컬 Ollama 또는 클라우드 공급자를 연결하세요.",
+    ],
+  "Connect AI Provider": [
+    "Подключить ИИ-провайдер",
+    "Conectar proveedor IA",
+    "连接 AI 提供商",
+    "AI 공급자 연결",
+  ],
+  "News AI settings saved": [
+    "Настройки ИИ новостей сохранены",
+    "Ajustes de IA de noticias guardados",
+    "新闻 AI 设置已保存",
+    "뉴스 AI 설정이 저장되었습니다",
+  ],
+  Translate: ["Перевести", "Traducir", "翻译", "번역"],
+  Translated: ["Переведено", "Traducido", "已翻译", "번역됨"],
+  Original: ["Оригинал", "Original", "原文", "원문"],
+  "Show original": [
+    "Показать оригинал",
+    "Ver original",
+    "查看原文",
+    "원문 보기",
+  ],
+  "Show translated": [
+    "Показать перевод",
+    "Ver traducción",
+    "查看译文",
+    "번역 보기",
+  ],
+  "Translation failed": [
+    "Ошибка перевода",
+    "Error de traducción",
+    "翻译失败",
+    "번역 실패",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

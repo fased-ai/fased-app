@@ -14,10 +14,12 @@ import (
 
 // ConnectorProbeRequest identifies a single non-mutating connector diagnostic probe.
 type ConnectorProbeRequest struct {
-	Target   string `json:"target"`
-	Channel  string `json:"channel,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
+	Target     string `json:"target"`
+	Channel    string `json:"channel,omitempty"`
+	Endpoint   string `json:"endpoint,omitempty"`
+	Model      string `json:"model,omitempty"`
+	AccountRef string `json:"accountRef,omitempty"`
+	Provider   string `json:"provider,omitempty"`
 }
 
 // ConnectorProbeResult returns sanitized reachability, latency, and sample counts.

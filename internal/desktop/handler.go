@@ -1201,7 +1201,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/sync", "/api/v1/intel/packs/activate", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test", "/api/v1/intel/directory/toggle", "/api/v1/intel/directory/bulk":
+	case "/api/v1/intel/sync", "/api/v1/intel/packs/activate", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test", "/api/v1/intel/directory/toggle", "/api/v1/intel/directory/bulk", "/api/v1/intel/translate":
 		return method == http.MethodPost
 	case "/api/v1/predictions/polymarket/book", "/api/v1/predictions/polymarket/orders", "/api/v1/predictions/polymarket/l2-status", "/api/v1/predictions/polymarket/readiness", "/api/v1/predictions/polymarket/positions", "/api/v1/predictions/polymarket/search":
 		return method == http.MethodGet
@@ -1659,7 +1659,7 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/events":
 		for key := range q {
 			switch key {
-			case "category", "region", "ticker", "q", "minUrgency", "since", "lang", "limit":
+			case "category", "region", "ticker", "q", "minUrgency", "since", "lang", "translateLang", "limit":
 			default:
 				return false
 			}
@@ -1668,7 +1668,7 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/stories":
 		for key := range q {
 			switch key {
-			case "category", "catalyst", "region", "ticker", "lane", "q", "minImportance", "minCredibility", "excludeNoise", "hours", "lang", "limit":
+			case "category", "catalyst", "region", "ticker", "lane", "q", "minImportance", "minCredibility", "excludeNoise", "hours", "lang", "translateLang", "limit":
 			default:
 				return false
 			}
@@ -1690,7 +1690,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/map":
 		for key := range q {
-			if key != "category" && key != "minUrgency" && key != "hours" {
+			if key != "category" && key != "minUrgency" && key != "hours" && key != "translateLang" {
 				return false
 			}
 		}

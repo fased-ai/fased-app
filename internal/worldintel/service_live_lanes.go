@@ -213,7 +213,10 @@ LIMIT ?`, limit)
 
 func (s *Service) maybeScheduleStoryFollowups(ctx context.Context, src SourceConfig, stories []CanonicalStory, nowSec int64) {
 	cfg := s.GetStage2Config()
-	autoOn := cfg.Enabled && cfg.AutoTriage && (cfg.LocalEnabled || (cfg.EscalateToCloud && s.cloudTriage != nil))
+	hasConnectedAI := s.aiComplete != nil && (cfg.ProviderAccountRef != "" || cfg.Provider != "")
+	autoOn := cfg.Enabled && cfg.AutoTriage && (hasConnectedAI || cfg.LocalEnabled || (cfg.EscalateToCloud && s.cloudTriage != nil))
+	translateLang := NormalizeTranslateLang(cfg.TranslateTargetLang)
+	autoTransOn := cfg.AutoTranslate && translateLang != "" && (hasConnectedAI || cfg.LocalEnabled || s.fixtureMode)
 
 	// Collect primary tickers for high-importance stories to seed zero-cost outcome checkpoints.
 	var symList []string
@@ -237,6 +240,13 @@ func (s *Service) maybeScheduleStoryFollowups(ctx context.Context, src SourceCon
 			if pass, _ := Stage1PassesFilter(st, cfg); pass {
 				s.enqueueAutoTriage(st.StoryID)
 			}
+		}
+		if autoTransOn && DetectHeadlineLanguage(st.Title, st.Summary) != translateLang {
+			evID := ""
+			if len(st.EventIDs) > 0 {
+				evID = st.EventIDs[0]
+			}
+			s.enqueueAutoTranslate(evID, st.StoryID, translateLang)
 		}
 		if st.Importance >= 65 && len(st.Tickers) > 0 && len(snaps) > 0 {
 			sym := strings.ToUpper(strings.TrimSpace(st.Tickers[0]))

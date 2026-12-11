@@ -62,11 +62,13 @@ export function DataPluginsPanel({
   controlledSubTab,
   hideSubTabs = false,
   onOpenWalletsUsage,
+  onOpenAIProviders,
 }: {
   initialSubTab?: string;
   controlledSubTab?: DataHubSubTab;
   hideSubTabs?: boolean;
   onOpenWalletsUsage?: () => void;
+  onOpenAIProviders?: () => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -526,6 +528,7 @@ export function DataPluginsPanel({
           core={core}
           t={t}
           onPacksChanged={() => void load()}
+          onManageAIProviders={onOpenAIProviders}
           newsApiPlugins={plugins.filter((p) =>
             ["finnhub", "cryptopanic", "tradingeconomics", "alpaca"].includes(
               p.id,

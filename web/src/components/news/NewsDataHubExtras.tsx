@@ -1,6 +1,7 @@
 import "../../pages/NewsWorkspace.css";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowRight,
   CircleHelp,
   ExternalLink,
   Radio,
@@ -8,6 +9,8 @@ import {
   ShieldCheck,
   Sparkles,
 } from "../../icons";
+import { useAIConnection } from "../../ai-connection";
+import { useUI } from "../../ui-preferences";
 import {
   notifyDataPluginsChanged,
   type DataPluginView,
@@ -23,6 +26,7 @@ import {
   fetchSourceScorecards,
   fetchTriageConfig,
   fetchXListStatus,
+  NEWS_TRANSLATE_LANGUAGES,
   retryIntelSource,
   saveIntelSource,
   saveTriageConfig,
@@ -53,6 +57,7 @@ export interface NewsDataHubExtrasProps {
   core: CoreRequestOnly;
   t: (key: string) => string;
   onPacksChanged?: () => void;
+  onManageAIProviders?: () => void;
   newsApiPlugins?: DataPluginView[];
   onSavePluginKey?: (
     pluginId: string,
@@ -84,9 +89,23 @@ export function NewsDataHubExtras({
   core,
   t,
   onPacksChanged,
+  onManageAIProviders,
   newsApiPlugins = [],
   onSavePluginKey,
 }: NewsDataHubExtrasProps) {
+  const { language: uiLanguage } = useUI();
+  const aiConn = useAIConnection();
+  const connectedAIAccounts = useMemo(() => {
+    const view = aiConn.view;
+    if (!view) return [];
+    const list =
+      view.connections && view.connections.length > 0
+        ? view.connections
+        : view.ref
+          ? [view]
+          : [];
+    return list.filter((c) => Boolean(c.ref && !c.disabled));
+  }, [aiConn.view]);
   const [macroTab, setMacroTab] = useState<MacroHubTab>("packs");
   const [activeSearch, setActiveSearch] = useState("");
   const [expandedApiId, setExpandedApiId] = useState<string>("");
@@ -272,7 +291,8 @@ export function NewsDataHubExtras({
     try {
       const saved = await saveTriageConfig(core, triageCfg);
       setTriageCfg(saved);
-      setStatusMsg(t("Stage-2 triage saved"));
+      notifyDataPluginsChanged();
+      setStatusMsg(t("News AI settings saved"));
     } catch (err) {
       setError(
         err instanceof Error
@@ -324,7 +344,13 @@ export function NewsDataHubExtras({
 
   async function onTestConnector(
     target: IntelConnectorTarget,
-    extra?: { channel?: string; endpoint?: string; model?: string },
+    extra?: {
+      channel?: string;
+      endpoint?: string;
+      model?: string;
+      accountRef?: string;
+      provider?: string;
+    },
   ) {
     setProbeBusy(target);
     setError("");
@@ -754,125 +780,324 @@ export function NewsDataHubExtras({
       {/* TAB 3: AI & APIs */}
       {macroTab === "ai" && (
         <>
-          {triageCfg && (
-            <form
-              className="nws-hub-section"
-              onSubmit={(e) => void onSaveTriage(e)}
-              data-testid="news-stage2-triage-form"
-            >
-              <div className="settings-modal-row">
-                <strong className="nws-hub-title">
-                  <Sparkles size={13} aria-hidden="true" />
-                  <span>{t("Stage-2 Local LLM Triage")}</span>
-                </strong>
-                <ToggleSwitch
-                  checked={triageCfg.enabled}
-                  label={t("Enable Stage-2 LLM Triage")}
-                  hideLabel
-                  onChange={(checked) =>
-                    setTriageCfg({ ...triageCfg, enabled: checked })
-                  }
-                />
-              </div>
-              <div className="nws-hub-form-row">
-                <label className="nws-hub-field">
-                  <span>{t("Loopback Endpoint")}</span>
-                  <input
-                    type="text"
-                    value={triageCfg.localEndpoint ?? ""}
-                    placeholder="http://127.0.0.1:11434/v1"
-                    onChange={(e) =>
-                      setTriageCfg({
-                        ...triageCfg,
-                        localEnabled: true,
-                        localEndpoint: e.target.value,
-                      })
-                    }
-                  />
-                </label>
-                <label className="nws-hub-field">
-                  <span>{t("Model")}</span>
-                  <input
-                    type="text"
-                    value={triageCfg.localModel ?? ""}
-                    placeholder="qwen2.5:14b"
-                    onChange={(e) =>
-                      setTriageCfg({ ...triageCfg, localModel: e.target.value })
-                    }
-                  />
-                </label>
-                <label className="nws-hub-field nws-hub-field-sm">
-                  <span>{t("Cloud Escalate ≥")}</span>
-                  <input
-                    type="number"
-                    min={50}
-                    max={100}
-                    value={triageCfg.escalateThreshold}
-                    onChange={(e) =>
-                      setTriageCfg({
-                        ...triageCfg,
-                        escalateThreshold:
-                          Number.parseInt(e.target.value, 10) || 80,
-                      })
-                    }
-                  />
-                </label>
-                <label className="nws-hub-check">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(triageCfg.autoTriage)}
-                    onChange={(e) =>
-                      setTriageCfg({
-                        ...triageCfg,
-                        autoTriage: e.target.checked,
-                      })
-                    }
-                  />
-                  <span>{t("Auto-triage breaking")}</span>
-                </label>
-                <label className="nws-hub-check">
-                  <input
-                    type="checkbox"
-                    checked={triageCfg.escalateToCloud}
-                    onChange={(e) =>
-                      setTriageCfg({
-                        ...triageCfg,
-                        escalateToCloud: e.target.checked,
-                      })
-                    }
-                  />
-                  <span>{t("Cloud escalate")}</span>
-                </label>
-                <button type="submit" className="secondary" disabled={busy}>
-                  {t("Save")}
-                </button>
-                <button
-                  type="button"
-                  className="secondary"
-                  data-testid="test-local-llm-btn"
-                  disabled={busy || probeBusy === "local_llm"}
-                  onClick={() =>
-                    void onTestConnector("local_llm", {
-                      endpoint: triageCfg.localEndpoint,
-                      model: triageCfg.localModel,
-                    })
-                  }
+          {triageCfg &&
+            (() => {
+              const selectedRef = triageCfg.providerAccountRef || "";
+              const usingCustomLocal = !selectedRef && triageCfg.localEnabled;
+              const selectValue = selectedRef
+                ? selectedRef
+                : usingCustomLocal
+                  ? "__custom_local__"
+                  : connectedAIAccounts[0]?.ref || "__custom_local__";
+              const activeAccount = connectedAIAccounts.find(
+                (a) => a.ref === selectedRef,
+              );
+              const isLocalSelected =
+                selectValue === "__custom_local__" ||
+                activeAccount?.provider === "local" ||
+                activeAccount?.authMethod === "local";
+              const modelOptions = (aiConn.view?.catalog?.models ?? []).filter(
+                (m) =>
+                  !activeAccount ||
+                  m.connectionRef === activeAccount.ref ||
+                  m.provider === activeAccount.provider,
+              );
+              const activeProbeKey: IntelConnectorTarget =
+                selectValue === "__custom_local__"
+                  ? "local_llm"
+                  : "ai_provider";
+              const activeProbe =
+                probeResults[activeProbeKey] ?? probeResults.local_llm;
+              return (
+                <form
+                  className="nws-hub-section"
+                  onSubmit={(e) => void onSaveTriage(e)}
+                  data-testid="news-stage2-triage-form"
                 >
-                  {probeBusy === "local_llm" ? t("Testing…") : t("Test")}
-                </button>
-              </div>
-              {probeResults.local_llm && (
-                <p
-                  className={`nws-diag-status f-mono ${probeResults.local_llm.ok ? "is-ok" : "is-err"}`}
-                  data-testid="probe-result-local_llm"
-                >
-                  {probeResults.local_llm.ok
-                    ? `${probeResults.local_llm.detail || t("OK")} · ${probeResults.local_llm.latencyMs}ms`
-                    : `${probeResults.local_llm.error || t("Failed")} · ${probeResults.local_llm.latencyMs}ms`}
-                </p>
-              )}
-            </form>
-          )}
+                  <div className="settings-modal-row">
+                    <strong className="nws-hub-title">
+                      <Sparkles size={13} aria-hidden="true" />
+                      <span>{t("News AI & Translation")}</span>
+                      <span
+                        className="wt-help-ico"
+                        data-tooltip={t(
+                          "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.",
+                        )}
+                        title={t(
+                          "Reuses your connected AI Providers (local Ollama/LM Studio at $0 or cloud) for optional breaking-news thesis analysis and cached headline translation.",
+                        )}
+                      >
+                        <CircleHelp size={12} aria-hidden="true" />
+                      </span>
+                    </strong>
+                    <div className="nws-unified-api-actions">
+                      {onManageAIProviders && (
+                        <button
+                          type="button"
+                          className="nws-ai-manage-link"
+                          data-testid="manage-ai-providers-link"
+                          onClick={onManageAIProviders}
+                        >
+                          <span>{t("Manage AI Providers")}</span>
+                          <ArrowRight size={11} aria-hidden="true" />
+                        </button>
+                      )}
+                      <ToggleSwitch
+                        checked={triageCfg.enabled}
+                        label={t("Enable AI News Triage")}
+                        hideLabel
+                        onChange={(checked) =>
+                          setTriageCfg({ ...triageCfg, enabled: checked })
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="nws-hub-form-row">
+                    <label className="nws-hub-field">
+                      <span>{t("AI Provider")}</span>
+                      <select
+                        data-testid="news-ai-provider-select"
+                        value={selectValue}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "__custom_local__") {
+                            setTriageCfg({
+                              ...triageCfg,
+                              providerAccountRef: "",
+                              provider: "",
+                              localEnabled: true,
+                              localEndpoint:
+                                triageCfg.localEndpoint ||
+                                "http://127.0.0.1:11434/v1",
+                            });
+                          } else {
+                            const acct = connectedAIAccounts.find(
+                              (a) => a.ref === val,
+                            );
+                            setTriageCfg({
+                              ...triageCfg,
+                              providerAccountRef: val,
+                              provider: acct?.provider || "",
+                              model: acct?.model || triageCfg.model || "",
+                              localEnabled: false,
+                            });
+                          }
+                        }}
+                      >
+                        {connectedAIAccounts.map((acct) => {
+                          const isLocal =
+                            acct.provider === "local" ||
+                            acct.authMethod === "local";
+                          const costTag = isLocal
+                            ? "$0 Local"
+                            : acct.provider || "AI";
+                          const lockTag = acct.locked
+                            ? ` · ${t("Locked")}`
+                            : "";
+                          return (
+                            <option key={acct.ref} value={acct.ref}>
+                              {`${acct.name || acct.provider || "AI"} (${costTag}${lockTag})`}
+                            </option>
+                          );
+                        })}
+                        <option value="__custom_local__">
+                          {t("Custom local URL (Ollama / LM Studio)")}
+                        </option>
+                      </select>
+                    </label>
+                    {selectValue === "__custom_local__" && (
+                      <label className="nws-hub-field">
+                        <span>{t("Loopback Endpoint")}</span>
+                        <input
+                          type="text"
+                          value={triageCfg.localEndpoint ?? ""}
+                          placeholder="http://127.0.0.1:11434/v1"
+                          onChange={(e) =>
+                            setTriageCfg({
+                              ...triageCfg,
+                              providerAccountRef: "",
+                              provider: "",
+                              localEnabled: true,
+                              localEndpoint: e.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                    <label className="nws-hub-field">
+                      <span>{t("Model")}</span>
+                      <input
+                        type="text"
+                        list="news-ai-model-options"
+                        value={
+                          selectValue === "__custom_local__"
+                            ? (triageCfg.localModel ?? "")
+                            : (triageCfg.model ?? activeAccount?.model ?? "")
+                        }
+                        placeholder={activeAccount?.model || "qwen2.5:14b"}
+                        onChange={(e) =>
+                          selectValue === "__custom_local__"
+                            ? setTriageCfg({
+                                ...triageCfg,
+                                localModel: e.target.value,
+                              })
+                            : setTriageCfg({
+                                ...triageCfg,
+                                model: e.target.value,
+                              })
+                        }
+                      />
+                      {modelOptions.length > 0 && (
+                        <datalist id="news-ai-model-options">
+                          {modelOptions.slice(0, 24).map((m) => (
+                            <option key={m.id} value={m.id} />
+                          ))}
+                        </datalist>
+                      )}
+                    </label>
+                    <button type="submit" className="primary" disabled={busy}>
+                      {t("Save")}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      data-testid="test-local-llm-btn"
+                      disabled={busy || probeBusy === activeProbeKey}
+                      onClick={() =>
+                        selectValue === "__custom_local__"
+                          ? void onTestConnector("local_llm", {
+                              endpoint: triageCfg.localEndpoint,
+                              model: triageCfg.localModel,
+                            })
+                          : void onTestConnector("ai_provider", {
+                              accountRef: selectValue,
+                              provider: activeAccount?.provider,
+                              model:
+                                triageCfg.model || activeAccount?.model || "",
+                            })
+                      }
+                    >
+                      {probeBusy === activeProbeKey ? t("Testing…") : t("Test")}
+                    </button>
+                  </div>
+                  <div className="nws-hub-form-row">
+                    <label className="nws-hub-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(triageCfg.autoTriage)}
+                        onChange={(e) =>
+                          setTriageCfg({
+                            ...triageCfg,
+                            autoTriage: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>{t("Auto-triage breaking")}</span>
+                    </label>
+                    <label className="nws-hub-check">
+                      <input
+                        type="checkbox"
+                        data-testid="news-auto-translate-toggle"
+                        checked={Boolean(triageCfg.autoTranslate)}
+                        onChange={(e) =>
+                          setTriageCfg({
+                            ...triageCfg,
+                            autoTranslate: e.target.checked,
+                            translateTargetLang:
+                              triageCfg.translateTargetLang ||
+                              uiLanguage ||
+                              "en",
+                          })
+                        }
+                      />
+                      <span>{t("Auto-translate headlines")}</span>
+                    </label>
+                    <label className="nws-hub-field nws-hub-field-sm">
+                      <span>{t("Translate to")}</span>
+                      <select
+                        data-testid="news-translate-lang-select"
+                        value={
+                          triageCfg.translateTargetLang || uiLanguage || "en"
+                        }
+                        onChange={(e) =>
+                          setTriageCfg({
+                            ...triageCfg,
+                            translateTargetLang: e.target.value,
+                          })
+                        }
+                      >
+                        {NEWS_TRANSLATE_LANGUAGES.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {isLocalSelected && (
+                      <>
+                        <label className="nws-hub-check">
+                          <input
+                            type="checkbox"
+                            checked={triageCfg.escalateToCloud}
+                            onChange={(e) =>
+                              setTriageCfg({
+                                ...triageCfg,
+                                escalateToCloud: e.target.checked,
+                              })
+                            }
+                          />
+                          <span>{t("Cloud escalate")}</span>
+                        </label>
+                        {triageCfg.escalateToCloud && (
+                          <label className="nws-hub-field nws-hub-field-sm">
+                            <span>{t("Cloud Escalate ≥")}</span>
+                            <input
+                              type="number"
+                              min={50}
+                              max={100}
+                              value={triageCfg.escalateThreshold}
+                              onChange={(e) =>
+                                setTriageCfg({
+                                  ...triageCfg,
+                                  escalateThreshold:
+                                    Number.parseInt(e.target.value, 10) || 80,
+                                })
+                              }
+                            />
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  {connectedAIAccounts.length === 0 && onManageAIProviders && (
+                    <div className="nws-ai-empty-hint">
+                      <span className="subtle">
+                        {t(
+                          "No AI provider connected yet. Connect local Ollama or a cloud provider in AI Providers.",
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={onManageAIProviders}
+                      >
+                        {t("Connect AI Provider")}
+                      </button>
+                    </div>
+                  )}
+                  {activeProbe && (
+                    <p
+                      className={`nws-diag-status f-mono ${activeProbe.ok ? "is-ok" : "is-err"}`}
+                      data-testid="probe-result-local_llm"
+                    >
+                      {activeProbe.ok
+                        ? `${activeProbe.detail || t("OK")} · ${activeProbe.latencyMs}ms`
+                        : `${activeProbe.error || t("Failed")} · ${activeProbe.latencyMs}ms`}
+                    </p>
+                  )}
+                </form>
+              );
+            })()}
 
           {/* Unified News & Data APIs (X + Finnhub + CryptoPanic + TradingEconomics + Alpaca) */}
           <section

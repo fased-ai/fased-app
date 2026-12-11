@@ -26,11 +26,13 @@ import {
   baseTickerFromSymbol,
   buildIntelChatPrompt,
   consumeNewsFocusEvent,
+  displayEventTitle,
   fetchIntelMap,
   fetchIntelPulse,
   fetchIntelStories,
   fetchMatchedMarkets,
   fetchPredictions,
+  fetchTriageConfig,
   formatCatalystLabel,
   formatCompactUSD,
   formatMarketEndDate,
@@ -41,6 +43,7 @@ import {
   setTradeNewsHandoff,
   syncIntelSources,
   toggleIntelPack,
+  translateIntelItem,
   triageIntelStory,
   type IntelEvent,
   type IntelMapSummary,
@@ -50,6 +53,7 @@ import {
   type PredictionList,
   type PredictionMarket,
   type PulseSnapshot,
+  type Stage2TriageConfig,
 } from "../news";
 import {
   NewsFilterRail,
@@ -129,7 +133,7 @@ function readPortfolioTickers(): Set<string> {
 }
 
 export function NewsWorkspace() {
-  const { t } = useUI();
+  const { t, language } = useUI();
   const {
     core,
     route,
@@ -183,6 +187,10 @@ export function NewsWorkspace() {
   const [analysesByStory, setAnalysesByStory] = useState<
     Record<string, NewsAnalysis>
   >({});
+  const [triageCfg, setTriageCfg] = useState<Stage2TriageConfig | null>(null);
+  const [translatingEventId, setTranslatingEventId] = useState("");
+  const effectiveTranslateLang =
+    triageCfg?.translateTargetLang || language || "en";
   const [predictions, setPredictions] = useState<PredictionList | null>(null);
   const [tradePolyMarket, setTradePolyMarket] =
     useState<PredictionMarket | null>(null);
@@ -271,7 +279,11 @@ export function NewsWorkspace() {
     setBusy(true);
     try {
       const [mapRes, plugRes, pulseRes, storiesRes] = await Promise.all([
-        fetchIntelMap(reqCore, { category: singleCategoryParam, hours }),
+        fetchIntelMap(reqCore, {
+          category: singleCategoryParam,
+          hours,
+          translateLang: effectiveTranslateLang,
+        }),
         fetchDataPlugins(reqCore),
         fetchIntelPulse(reqCore, {
           hours: Math.min(168, Math.max(1, hours)),
@@ -281,6 +293,7 @@ export function NewsWorkspace() {
           category: singleCategoryParam,
           hours,
           lang: langFilter,
+          translateLang: effectiveTranslateLang,
           limit: 200,
         }).catch(() => null),
       ]);
@@ -302,7 +315,32 @@ export function NewsWorkspace() {
         setBusy(false);
       }
     }
-  }, [reqCore, singleCategoryParam, hours, langFilter, t]);
+  }, [
+    reqCore,
+    singleCategoryParam,
+    hours,
+    langFilter,
+    effectiveTranslateLang,
+    t,
+  ]);
+
+  useEffect(() => {
+    if (reqCore.mode !== "ready") return;
+    let cancelled = false;
+    const loadCfg = () => {
+      void fetchTriageConfig(reqCore)
+        .then((cfg) => {
+          if (!cancelled) setTriageCfg(cfg);
+        })
+        .catch(() => {});
+    };
+    loadCfg();
+    window.addEventListener(DATA_PLUGINS_CHANGED_EVENT, loadCfg);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(DATA_PLUGINS_CHANGED_EVENT, loadCfg);
+    };
+  }, [reqCore]);
 
   const loadPredictions = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
@@ -811,6 +849,42 @@ export function NewsWorkspace() {
     }
   }
 
+  async function handleTranslateEvent(ev: IntelEvent) {
+    if (!ev?.id || translatingEventId || reqCore.mode !== "ready") return;
+    const targetLang = effectiveTranslateLang || "en";
+    setTranslatingEventId(ev.id);
+    setError("");
+    try {
+      const tr = await translateIntelItem(reqCore, {
+        id: ev.id,
+        storyId: ev.storyId,
+        targetLang,
+      });
+      if (!mountedRef.current) return;
+      setMapSummary((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          events: prev.events.map((item) =>
+            item.id === ev.id || (ev.storyId && item.storyId === ev.storyId)
+              ? {
+                  ...item,
+                  translatedLang: tr.targetLang,
+                  translatedTitle: tr.title,
+                  translatedSummary: tr.summary || item.translatedSummary,
+                }
+              : item,
+          ),
+        };
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setError(err instanceof Error ? err.message : t("Translation failed"));
+    } finally {
+      if (mountedRef.current) setTranslatingEventId("");
+    }
+  }
+
   function createAlertFromEvent(ev: IntelEvent) {
     try {
       const topMarket =
@@ -1198,6 +1272,8 @@ export function NewsWorkspace() {
             selectedEvent={selectedEvent}
             selectedAnalysis={selectedAnalysis}
             analyzingStory={analyzingStory}
+            translatingEvent={translatingEventId === selectedEvent?.id}
+            translateTargetLang={effectiveTranslateLang}
             matchedMarkets={matchedMarkets}
             pulseSnapshot={pulseSnapshot}
             sentimentPulse={sentimentPulse}
@@ -1214,6 +1290,7 @@ export function NewsWorkspace() {
             onAnalyzeEvent={(ev) => {
               if (ev.storyId) void handleAnalyzeStoryId(ev.storyId);
             }}
+            onTranslateEvent={(ev) => void handleTranslateEvent(ev)}
             onCreateAlertFromEvent={createAlertFromEvent}
             onCreateTaskFromArbitrage={createTaskFromArbitrage}
             onLaunchDeskBrief={launchDeskBrief}
@@ -1530,7 +1607,7 @@ export function NewsWorkspace() {
                             className="nws-card-title"
                             onClick={() => setSelectedId(ev.id)}
                           >
-                            {ev.title}
+                            {displayEventTitle(ev)}
                           </button>
                           {age && <span className="nws-age f-mono">{age}</span>}
                         </div>
@@ -1719,6 +1796,8 @@ export function NewsWorkspace() {
               selectedEvent={selectedEvent}
               selectedAnalysis={selectedAnalysis}
               analyzingStory={analyzingStory}
+              translatingEvent={translatingEventId === selectedEvent?.id}
+              translateTargetLang={effectiveTranslateLang}
               matchedMarkets={matchedMarkets}
               matchingMarkets={matchingMarkets}
               marketTape={pulseSnapshot?.marketTape}
@@ -1735,6 +1814,7 @@ export function NewsWorkspace() {
               onAnalyzeEvent={(ev) => {
                 if (ev.storyId) void handleAnalyzeStoryId(ev.storyId);
               }}
+              onTranslateEvent={(ev) => void handleTranslateEvent(ev)}
               onCreateAlertFromEvent={createAlertFromEvent}
               onCreateTaskFromArbitrage={createTaskFromArbitrage}
               onTradeMarket={openPolyTrade}

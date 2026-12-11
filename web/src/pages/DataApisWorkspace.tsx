@@ -132,6 +132,7 @@ export function DataApisWorkspace() {
                 controlledSubTab={activeTab}
                 hideSubTabs
                 onOpenWalletsUsage={() => navigate("wallets/usage")}
+                onOpenAIProviders={() => navigate("data/ai")}
               />
               {activeTab === "quotas" && (
                 <ServiceQuotasSection

@@ -7,6 +7,8 @@ import {
   buildIntelChatPrompt,
   bulkToggleDirectory,
   deleteIntelSource,
+  displayEventSummary,
+  displayEventTitle,
   eventMatchesTopic,
   fetchCuratedXCatalog,
   fetchIntelDirectory,
@@ -43,6 +45,7 @@ import {
   toggleDirectoryEntry,
   toggleIntelPack,
   toggleIntelSource,
+  translateIntelItem,
   triageIntelStory,
   venueDisplayName,
   type IntelEvent,
@@ -918,5 +921,37 @@ describe("news helpers and API wrappers", () => {
         "El banco central anuncia nuevas medidas para la inflación",
       ),
     ).toBe(false);
+  });
+
+  it("calls PR 6I.2 headline translation API, forwards translateLang, and toggles display title", async () => {
+    const request = vi.fn(
+      async (_path: string, _method?: string, _body?: unknown) => ({}) as never,
+    );
+    const core = { request };
+    await fetchIntelMap(core, { hours: 24, translateLang: "ru" });
+    await translateIntelItem(core, {
+      id: "ev-1",
+      storyId: "st-1",
+      targetLang: "ru",
+    });
+    expect(request.mock.calls).toEqual([
+      ["intel/map?hours=24&translateLang=ru"],
+      [
+        "intel/translate",
+        "POST",
+        { id: "ev-1", storyId: "st-1", targetLang: "ru" },
+      ],
+    ]);
+
+    const ev = {
+      title: "Fed holds rates",
+      summary: "Steady policy.",
+      translatedTitle: "ФРС сохранила ставку",
+      translatedSummary: "Стабильная политика.",
+    };
+    expect(displayEventTitle(ev, false)).toBe("ФРС сохранила ставку");
+    expect(displayEventTitle(ev, true)).toBe("Fed holds rates");
+    expect(displayEventSummary(ev, false)).toBe("Стабильная политика.");
+    expect(displayEventSummary(ev, true)).toBe("Steady policy.");
   });
 });
