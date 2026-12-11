@@ -1,5 +1,4 @@
 import {
-  lazy,
   memo,
   Suspense,
   useEffect,
@@ -7,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { safeHttpsHref, type AgentV2CoreClient } from "../../agents-v2";
 import { DATA_PLUGINS_CHANGED_EVENT } from "../../data-plugins";
 import { useLivePrice } from "../../live-price-store";
@@ -134,7 +134,7 @@ import {
 } from "./NewsVisualAtoms";
 import { StoryImpactGraph } from "./StoryImpactGraph";
 
-const LazyNewsFreeformDock = lazy(() => import("./NewsFreeformDock"));
+const LazyNewsFreeformDock = lazyWithRetry(() => import("./NewsFreeformDock"));
 const LAYOUT_MODE_KEY = "fased.news.layout.mode.v1";
 
 function readLayoutMode(): "command" | "freeform" {

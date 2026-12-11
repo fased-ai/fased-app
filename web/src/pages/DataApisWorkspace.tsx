@@ -1,6 +1,7 @@
 import "../components/settings-modal.css";
 import "./HubWorkspaces.css";
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { Suspense, useEffect, useRef } from "react";
+import { lazyWithRetry } from "../lib/chunk-recovery";
 import { Database, Plug, Wallet } from "../icons";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
@@ -11,7 +12,7 @@ import {
 } from "../components/DataPluginsPanel";
 import { ServiceQuotasSection } from "../components/ServiceQuotasSection";
 
-const AIConnectionSettings = lazy(() =>
+const AIConnectionSettings = lazyWithRetry(() =>
   import("./AIConnection").then((m) => ({ default: m.AIConnectionSettings })),
 );
 

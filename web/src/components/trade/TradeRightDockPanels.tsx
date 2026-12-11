@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazyWithRetry } from "../../lib/chunk-recovery";
 import { useCore } from "../../core";
 import { useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
@@ -85,7 +86,7 @@ import {
 import { isIndicatorScript } from "../../hub-library";
 import { WatchlistPanel } from "./WatchlistPanel";
 
-const MarketIntelPanel = lazy(() =>
+const MarketIntelPanel = lazyWithRetry(() =>
   import("./MarketIntelPanel").then((m) => ({ default: m.MarketIntelPanel })),
 );
 
