@@ -3374,4 +3374,6 @@ export const trCopy: Record<string, string> = {
   "template packs": "şablon paketi",
   Maximize: "Büyüt",
   Upcoming: "Yaklaşan",
+  "Agent Approved": "Ajan Onaylı",
+  "Agent Unapproved": "Ajan Onaysız",
 };

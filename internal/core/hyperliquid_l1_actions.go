@@ -1434,6 +1434,13 @@ func (s *Store) ExecuteHyperliquidApproveAgent(ctx context.Context, id string, r
 		return nil, errors.New("valid agentAddress required for approveAgent")
 	}
 	agentName := nonEmpty(strings.TrimSpace(req.AgentName), "FasedAgent")
+	// Hyperliquid L1 enforces a strict 16-byte max on approveAgent.agentName.
+	if len(agentName) > 16 {
+		agentName = strings.TrimSpace(agentName[:16])
+		if agentName == "" {
+			agentName = "FasedAgent"
+		}
+	}
 	nonce := req.Nonce
 	if nonce == 0 {
 		nonce = uint64(s.now().UTC().UnixMilli())
@@ -1479,11 +1486,24 @@ func (s *Store) ExecuteHyperliquidApproveAgent(ctx context.Context, id string, r
 				return nil, subErr
 			}
 		}
+		venueAccountsMu.Lock()
+		if list, lErr := s.loadVenueAccountsLocked(); lErr == nil {
+			for i := range list {
+				if list[i].ID == rec.ID {
+					list[i].AgentApproved = true
+					list[i].UpdatedAt = s.now().UTC().Unix()
+					_ = s.saveVenueAccountsLocked(list)
+					break
+				}
+			}
+		}
+		venueAccountsMu.Unlock()
 		return map[string]any{
-			"submitted":    true,
-			"agentAddress": canonAgent,
-			"agentName":    agentName,
-			"nonce":        nonce,
+			"submitted":     true,
+			"agentAddress":  canonAgent,
+			"agentName":     agentName,
+			"agentApproved": true,
+			"nonce":         nonce,
 		}, nil
 	}
 
@@ -2069,6 +2089,13 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 						return custody.EVMSignTypedDataRequest{}, nil, errors.New("valid agentAddress required for approveAgent")
 					}
 					agentName := nonEmpty(strings.TrimSpace(req.AgentName), "FasedAgent")
+					// Hyperliquid L1 enforces a strict 16-byte max on approveAgent.agentName.
+					if len(agentName) > 16 {
+						agentName = strings.TrimSpace(agentName[:16])
+						if agentName == "" {
+							agentName = "FasedAgent"
+						}
+					}
 					fixedReq := req
 					if fixedReq.Nonce == 0 {
 						fixedReq.Nonce = uint64(h.store.now().UTC().UnixMilli())
@@ -2341,6 +2368,7 @@ func (s *Store) GenerateVenueAccountAgentKey(ctx context.Context, id string) (Ve
 	for i := range list {
 		if list[i].ID == rec.ID {
 			list[i].AgentAddress = hlPub.AgentAddress
+			list[i].AgentApproved = false
 			list[i].SealedAgentKey = nil
 			list[i].HasCredentials = true
 			list[i].CustodyV2Managed = true

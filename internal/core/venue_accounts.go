@@ -60,6 +60,7 @@ type VenueAccountPublic struct {
 	Network                       string                     `json:"network,omitempty"`
 	MainAddress                   string                     `json:"mainAddress,omitempty"`
 	AgentAddress                  string                     `json:"agentAddress,omitempty"`
+	AgentApproved                 bool                       `json:"agentApproved,omitempty"`
 	VaultAddress                  string                     `json:"vaultAddress,omitempty"`
 	LighterAccountIndex           int64                      `json:"lighterAccountIndex,omitempty"`
 	LighterApiKeyIndex            uint8                      `json:"lighterApiKeyIndex,omitempty"`
@@ -1281,6 +1282,20 @@ func (s *Store) FetchVenueAccountBalanceForVault(ctx context.Context, id, vaultA
 				}
 			}
 		}
+		if strings.TrimSpace(acct.AgentAddress) != "" && strings.TrimSpace(acct.MainAddress) != "" {
+			if agents, aErr := cli.FetchExtraAgents(ctx, acct.MainAddress); aErr == nil {
+				nowMs := s.now().UTC().UnixMilli()
+				approved := false
+				for _, ag := range agents {
+					if strings.EqualFold(strings.TrimSpace(ag.Address), strings.TrimSpace(acct.AgentAddress)) &&
+						(ag.ValidUntil == 0 || ag.ValidUntil > nowMs) {
+						approved = true
+						break
+					}
+				}
+				acct.AgentApproved = approved
+			}
+		}
 	}
 	if strings.TrimSpace(vaultAddr) != "" && !strings.EqualFold(strings.TrimSpace(vaultAddr), strings.TrimSpace(acct.VaultAddress)) {
 		enrichVenueBrokerPublic(&acct)
@@ -1305,6 +1320,7 @@ func (s *Store) FetchVenueAccountBalanceForVault(ctx context.Context, id, vaultA
 				fresh[i].OpenOrders = acct.OpenOrders
 				fresh[i].ApprovedBuilderFeeTenthsBps = acct.ApprovedBuilderFeeTenthsBps
 				fresh[i].BuilderFeeApproved = acct.BuilderFeeApproved
+				fresh[i].AgentApproved = acct.AgentApproved
 				fresh[i].BalanceFetchedAt = acct.BalanceFetchedAt
 				fresh[i].UpdatedAt = now
 				_ = s.saveVenueAccountsLocked(fresh)
@@ -1334,6 +1350,14 @@ func (s *Store) TestVenueAccountConnection(ctx context.Context, id string) (Venu
 		start := time.Now()
 		updated, fErr := s.FetchVenueAccountBalance(ctx, rec.ID)
 		lat := time.Since(start).Milliseconds()
+		msg := fmt.Sprintf("Connected to Hyperliquid (%s) in %dms · $%.2f", rec.Network, lat, updated.AccountValueUSD)
+		if strings.TrimSpace(updated.AgentAddress) != "" {
+			if updated.AgentApproved {
+				msg += " · Agent approved"
+			} else {
+				msg += " · Click Approve Agent to authorize trading"
+			}
+		}
 		probe := cex.ConnectionProbeResult{
 			OK:           fErr == nil,
 			Venue:        "hyperliquid",
@@ -1341,7 +1365,7 @@ func (s *Store) TestVenueAccountConnection(ctx context.Context, id string) (Venu
 			LatencyMs:    lat,
 			EquityUSD:    updated.AccountValueUSD,
 			AvailableUSD: updated.WithdrawableUSD,
-			Message:      fmt.Sprintf("Connected to Hyperliquid (%s) in %dms", rec.Network, lat),
+			Message:      msg,
 		}
 		if fErr != nil {
 			probe.Message = fErr.Error()

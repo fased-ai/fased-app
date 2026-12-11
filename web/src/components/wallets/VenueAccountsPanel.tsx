@@ -15,6 +15,7 @@ import {
   Trash2,
   Zap,
 } from "../../icons";
+import { listEVMWallets } from "../../evm-wallets";
 import { handoffTaskDraftToTasks } from "../../tasks";
 import {
   approveLighterIntegrator,
@@ -958,15 +959,54 @@ export function VenueAccountsPanel({
     const accountsResp = (await eth.request({
       method: "eth_requestAccounts",
     })) as string[];
-    const wantChainHex =
-      (acctNetwork || "").toLowerCase() === "testnet" ? "0x66eee" : "0xa4b1";
+    const isTestnet = (acctNetwork || "").toLowerCase() === "testnet";
+    const wantChainHex = isTestnet ? "0x66eee" : "0xa4b1";
     try {
       await eth.request({
         method: "wallet_switchEthereumChain",
         params: [{ chainId: wantChainHex }],
       });
-    } catch {
-      // Wallet may not have Arbitrum added or may already accept typed data signing.
+    } catch (switchErr) {
+      const code =
+        typeof switchErr === "object" &&
+        switchErr !== null &&
+        "code" in switchErr
+          ? Number((switchErr as { code?: unknown }).code)
+          : 0;
+      if (code === 4902) {
+        try {
+          await eth.request({
+            method: "wallet_addEthereumChain",
+            params: [
+              isTestnet
+                ? {
+                    chainId: "0x66eee",
+                    chainName: "Arbitrum Sepolia",
+                    nativeCurrency: {
+                      name: "ETH",
+                      symbol: "ETH",
+                      decimals: 18,
+                    },
+                    rpcUrls: ["https://sepolia-rollup.arbitrum.io/rpc"],
+                    blockExplorerUrls: ["https://sepolia.arbiscan.io"],
+                  }
+                : {
+                    chainId: "0xa4b1",
+                    chainName: "Arbitrum One",
+                    nativeCurrency: {
+                      name: "ETH",
+                      symbol: "ETH",
+                      decimals: 18,
+                    },
+                    rpcUrls: ["https://arb1.arbitrum.io/rpc"],
+                    blockExplorerUrls: ["https://arbiscan.io"],
+                  },
+            ],
+          });
+        } catch {
+          // User declined adding chain; continue to let wallet reject/sign cleanly.
+        }
+      }
     }
     return accountsResp?.[0] || fallbackAddr;
   }
@@ -1072,6 +1112,16 @@ export function VenueAccountsPanel({
     setBusy(true);
     setError("");
     setNotice("");
+    const markApproved = (agentName?: string) => {
+      onChanged(
+        accounts.map((a) =>
+          a.id === acct.id ? { ...a, agentApproved: true } : a,
+        ),
+      );
+      setNotice(
+        `${t("Agent approved on Hyperliquid")}: ${agentName || acct.name}`,
+      );
+    };
     const signApproveWithBrowserWallet = async () => {
       const prep = await executeHyperliquidApproveAgent(core, acct.id, {
         agentAddress: acct.agentAddress,
@@ -1079,9 +1129,7 @@ export function VenueAccountsPanel({
         useLocalWallet: false,
       });
       if (prep.submitted) {
-        setNotice(
-          `${t("Agent approved on Hyperliquid")}: ${prep.agentName || acct.name}`,
-        );
+        markApproved(prep.agentName);
         return;
       }
       const eth = (
@@ -1122,12 +1170,30 @@ export function VenueAccountsPanel({
         v,
       });
       if (sub.submitted) {
-        setNotice(
-          `${t("Agent approved on Hyperliquid")}: ${sub.agentName || acct.name}`,
-        );
+        markApproved(sub.agentName);
       }
     };
     try {
+      const hasBrowserEth = Boolean(
+        (window as unknown as { ethereum?: unknown }).ethereum,
+      );
+      let hasMatchingLocalEvm = false;
+      if (acct.mainAddress) {
+        try {
+          const evmRes = await listEVMWallets(core);
+          hasMatchingLocalEvm = (evmRes.wallets ?? []).some(
+            (w) =>
+              w.address.trim().toLowerCase() ===
+              acct.mainAddress!.trim().toLowerCase(),
+          );
+        } catch {
+          hasMatchingLocalEvm = false;
+        }
+      }
+      if (!hasMatchingLocalEvm && hasBrowserEth) {
+        await signApproveWithBrowserWallet();
+        return;
+      }
       const runLocal = async (stepUpToken?: string) => {
         const res = await executeHyperliquidApproveAgent(
           core,
@@ -1140,7 +1206,7 @@ export function VenueAccountsPanel({
           stepUpToken,
         );
         if (res.submitted) {
-          setNotice(`${t("Agent approved on Hyperliquid")}: ${res.agentName}`);
+          markApproved(res.agentName);
         }
       };
       try {
@@ -2334,11 +2400,26 @@ export function VenueAccountsPanel({
                   <div className="wt-whero-id">
                     <h2>{selected.name}</h2>
                     <span className="f-pill">Hyperliquid</span>
+                    <span className="f-pill f-mono">
+                      {selected.network === "testnet"
+                        ? t("Testnet")
+                        : t("Mainnet")}
+                    </span>
                     <span
                       className={`wt-wstatus-pill is-${selected.policy.frozen ? "danger" : "ok"}`}
                     >
                       {selected.policy.frozen ? t("Frozen") : t("Active")}
                     </span>
+                    {selected.agentAddress && (
+                      <span
+                        className={`f-pill ${selected.agentApproved ? "is-ok" : "is-warn"}`}
+                        data-testid="hl-agent-approval-status"
+                      >
+                        {selected.agentApproved
+                          ? t("Agent Approved")
+                          : t("Agent Unapproved")}
+                      </span>
+                    )}
                   </div>
                   <div className="wt-whero-actions">
                     <button
@@ -2513,7 +2594,11 @@ export function VenueAccountsPanel({
                     {selected.agentAddress && (
                       <button
                         type="button"
-                        className="wt-btn-soft"
+                        className={
+                          selected.agentApproved
+                            ? "wt-btn-soft"
+                            : "wt-btn-rose-sm"
+                        }
                         data-testid="hl-approve-agent-btn"
                         disabled={busy}
                         onClick={() => void handleApproveAgent(selected)}

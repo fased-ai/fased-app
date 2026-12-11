@@ -11886,4 +11886,16 @@ export const pageCopy = {
   ],
   Maximize: ["Развернуть", "Maximizar", "最大化", "최대화"],
   Upcoming: ["Ближайшие", "Próximos", "即将公布", "예정"],
+  "Agent Approved": [
+    "Агент одобрен",
+    "Agente aprobado",
+    "代理已批准",
+    "에이전트 승인됨",
+  ],
+  "Agent Unapproved": [
+    "Агент не одобрен",
+    "Agente sin aprobar",
+    "代理未批准",
+    "에이전트 미승인",
+  ],
 } satisfies Record<string, [string, string, string, string]>;
