@@ -156,23 +156,23 @@ var (
 
 // SourceConfig describes a persistent clean-room intelligence or prediction feed source.
 type SourceConfig struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Kind            string `json:"kind"`
-	Endpoint        string `json:"endpoint"`
-	Category        string `json:"category"`
-	Region          string `json:"region"`
-	Lane            string `json:"lane,omitempty"`
-	PackID          string `json:"packId,omitempty"`
-	Tier            int    `json:"tier,omitempty"`
-	SourceType      string `json:"sourceType,omitempty"`
-	PropagandaRisk  string `json:"propagandaRisk,omitempty"`
-	PollIntervalSec int    `json:"pollIntervalSec,omitempty"`
-	ETag            string `json:"etag,omitempty"`
-	LastModified    string `json:"lastModified,omitempty"`
-	Enabled         bool   `json:"enabled"`
-	AllowLocalhost  bool   `json:"allowLocalhost"`
-	BuiltIn         bool   `json:"builtIn"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	Kind                string `json:"kind"`
+	Endpoint            string `json:"endpoint"`
+	Category            string `json:"category"`
+	Region              string `json:"region"`
+	Lane                string `json:"lane,omitempty"`
+	PackID              string `json:"packId,omitempty"`
+	Tier                int    `json:"tier,omitempty"`
+	SourceType          string `json:"sourceType,omitempty"`
+	PropagandaRisk      string `json:"propagandaRisk,omitempty"`
+	PollIntervalSec     int    `json:"pollIntervalSec,omitempty"`
+	ETag                string `json:"etag,omitempty"`
+	LastModified        string `json:"lastModified,omitempty"`
+	Enabled             bool   `json:"enabled"`
+	AllowLocalhost      bool   `json:"allowLocalhost"`
+	BuiltIn             bool   `json:"builtIn"`
 	LastSyncAt          int64  `json:"lastSyncAt,omitempty"`
 	LastError           string `json:"lastError,omitempty"`
 	ConsecutiveFailures int    `json:"consecutiveFailures,omitempty"`
