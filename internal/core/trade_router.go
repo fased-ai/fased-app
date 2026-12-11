@@ -237,7 +237,9 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	)
 
 	effPrice := req.EntryPrice
-	if effPrice <= 0 {
+	if req.Strategy == trade.StrategyMarket && refPrice > 0 {
+		effPrice = refPrice
+	} else if effPrice <= 0 {
 		effPrice = refPrice
 	}
 

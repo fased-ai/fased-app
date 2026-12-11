@@ -439,18 +439,20 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		if px <= 0 {
 			px = savedPlan.EntryPrice
 		}
-		s.emitTradeAlert(ctx, tradeAlert{
-			severity:  "info",
-			tone:      "success",
-			category:  "fill",
-			eventKey:  "fills",
-			sound:     "fill",
-			venue:     savedPlan.Venue,
-			symbol:    savedPlan.Symbol,
-			title:     fmt.Sprintf("Live %s %s: %s", strings.ToUpper(savedPlan.Side), statusWord, savedPlan.Symbol),
-			body:      fmt.Sprintf("%s %.6g @ %.4f (%s)", savedPlan.Venue, savedPlan.Quantity, px, savedPlan.Strategy),
-			dedupeKey: "live-plan:" + savedPlan.ID + ":" + savedPlan.VenueOrderID,
-		})
+		if !strings.EqualFold(savedPlan.Venue, "hyperliquid") && !strings.EqualFold(savedPlan.Venue, "lighter") {
+			s.emitTradeAlert(ctx, tradeAlert{
+				severity:  "info",
+				tone:      "success",
+				category:  "fill",
+				eventKey:  "fills",
+				sound:     "fill",
+				venue:     savedPlan.Venue,
+				symbol:    savedPlan.Symbol,
+				title:     fmt.Sprintf("Live %s %s: %s", strings.ToUpper(savedPlan.Side), statusWord, savedPlan.Symbol),
+				body:      fmt.Sprintf("%s %.6g @ %.4f (%s)", savedPlan.Venue, savedPlan.Quantity, px, savedPlan.Strategy),
+				dedupeKey: "live-plan:" + savedPlan.ID + ":" + savedPlan.VenueOrderID,
+			})
+		}
 		return savedPlan, nil
 	}
 
@@ -1546,6 +1548,106 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 		s.notifyPaperStateChanged()
 	}
 	return cancelledPlan, nil
+}
+
+func isSingleLegVenueStrategy(strategy string) bool {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case StrategyMarket, StrategyLimit, StrategyStopMarket, StrategyStopLimit, StrategyBracket, StrategyOCO:
+		return true
+	default:
+		return false
+	}
+}
+
+func planMatchesVenueOrderID(p OrderPlan, oid string) bool {
+	if strings.TrimSpace(p.VenueOrderID) == oid {
+		return true
+	}
+	for _, existing := range p.VenueOrderIDs {
+		if strings.TrimSpace(existing) == oid {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkVenueOrderTerminal reconciles an active live single-order plan in trade.sqlite
+// when its authoritative exchange order is cancelled, rejected, or filled on-venue.
+func (s *Service) MarkVenueOrderTerminal(ctx context.Context, venueOrderID, status string) int {
+	cleanOID := strings.TrimSpace(venueOrderID)
+	if s == nil || cleanOID == "" {
+		return 0
+	}
+	targetStatus := strings.TrimSpace(status)
+	if targetStatus == "" {
+		targetStatus = StatusCancelled
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
+	if err != nil {
+		return 0
+	}
+	nowSec := s.now().UTC().Unix()
+	updated := 0
+	for _, p := range activePlans {
+		if p.Simulated || !isSingleLegVenueStrategy(p.Strategy) {
+			continue
+		}
+		if !planMatchesVenueOrderID(p, cleanOID) {
+			continue
+		}
+		p.Status = targetStatus
+		p.UpdatedAt = nowSec
+		if s.store.savePlan(ctx, p) == nil {
+			updated++
+		}
+	}
+	return updated
+}
+
+// SyncVenueOrderModified updates a matching active live plan's venue order ID / price / quantity
+// after a native on-venue modify replaces the resting order ID.
+func (s *Service) SyncVenueOrderModified(ctx context.Context, oldOrderID, newOrderID string, newPrice, newQty float64) int {
+	cleanOld := strings.TrimSpace(oldOrderID)
+	if s == nil || cleanOld == "" {
+		return 0
+	}
+	cleanNew := strings.TrimSpace(newOrderID)
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
+	if err != nil {
+		return 0
+	}
+	nowSec := s.now().UTC().Unix()
+	updated := 0
+	for _, p := range activePlans {
+		if p.Simulated || !planMatchesVenueOrderID(p, cleanOld) {
+			continue
+		}
+		if cleanNew != "" && cleanNew != cleanOld {
+			if strings.TrimSpace(p.VenueOrderID) == cleanOld {
+				p.VenueOrderID = cleanNew
+			}
+			for i, existing := range p.VenueOrderIDs {
+				if strings.TrimSpace(existing) == cleanOld {
+					p.VenueOrderIDs[i] = cleanNew
+				}
+			}
+		}
+		if newPrice > 0 {
+			p.EntryPrice = newPrice
+		}
+		if newQty > 0 {
+			p.Quantity = newQty
+		}
+		p.UpdatedAt = nowSec
+		if s.store.savePlan(ctx, p) == nil {
+			updated++
+		}
+	}
+	return updated
 }
 
 // SetKillSwitch activates or clears the trade engine kill switch and halts all active plans immediately

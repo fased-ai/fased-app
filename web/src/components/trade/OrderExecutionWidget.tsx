@@ -283,6 +283,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const stratMenuRef = useRef<HTMLDivElement | null>(null);
   const limitsMenuRef = useRef<HTMLDivElement | null>(null);
+  const userEditedQtyRef = useRef(false);
+  const autoSizedKeyRef = useRef("");
 
   useEffect(() => {
     if (!quickSellPreset?.mint) return;
@@ -491,7 +493,9 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
 
   useEffect(() => {
     setUsdcDraft(null);
-  }, [effectiveVenue, effectiveSymbol]);
+    userEditedQtyRef.current = false;
+    autoSizedKeyRef.current = "";
+  }, [effectiveVenue, effectiveSymbol, accountId]);
 
   const hlBaseUnit = useMemo(() => {
     if (effectiveInstrument?.base) {
@@ -510,6 +514,74 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
     liveQuote?.price ??
     effectiveInstrument?.markPrice ??
     (isSolanaWallet ? (activeSolanaMeta?.priceUsd ?? 0) : 0);
+
+  // Auto-size untouched default quantity to a safe order notional (~$25 on live venue accounts,
+  // ~$100 on paper) so high-priced assets like BTC never default to "1 BTC" ($46,000+).
+  useEffect(() => {
+    if (isSolanaWallet || userEditedQtyRef.current) return;
+    if (!Number.isFinite(liveMarkPrice) || liveMarkPrice <= 0) return;
+    const sizeKey = `${effectiveVenue}:${effectiveSymbol}:${accountId}`;
+    if (autoSizedKeyRef.current === sizeKey) return;
+    const targetUsd =
+      execMode === "live" && selectedVenueAccount
+        ? Math.max(
+            12,
+            Math.min(
+              25,
+              selectedVenueAccount.policy.maxOrderUsd > 0
+                ? selectedVenueAccount.policy.maxOrderUsd * 0.5
+                : 25,
+            ),
+          )
+        : 100;
+    const dec =
+      typeof effectiveInstrument?.szDecimals === "number" &&
+      effectiveInstrument.szDecimals >= 0
+        ? Math.min(effectiveInstrument.szDecimals, 6)
+        : liveMarkPrice >= 1000
+          ? 5
+          : liveMarkPrice >= 10
+            ? 3
+            : 2;
+    const step = Math.pow(10, -dec);
+    const rawQty = targetUsd / liveMarkPrice;
+    const rounded = Math.ceil(rawQty / step) * step;
+    if (Number.isFinite(rounded) && rounded > 0) {
+      autoSizedKeyRef.current = sizeKey;
+      setQty(Number(rounded.toFixed(dec)).toString());
+    }
+  }, [
+    accountId,
+    effectiveInstrument?.szDecimals,
+    effectiveSymbol,
+    effectiveVenue,
+    execMode,
+    isSolanaWallet,
+    liveMarkPrice,
+    selectedVenueAccount,
+  ]);
+
+  // Pre-fill blank Limit/Bracket/Stop-Limit entry price with live mark price when switching strategy.
+  useEffect(() => {
+    if (
+      (strategy === "limit" ||
+        strategy === "bracket" ||
+        strategy === "stop_limit") &&
+      !entryPrice.trim() &&
+      Number.isFinite(liveMarkPrice) &&
+      liveMarkPrice > 0
+    ) {
+      const decimals =
+        liveMarkPrice >= 1000
+          ? 1
+          : liveMarkPrice >= 10
+            ? 2
+            : liveMarkPrice >= 0.1
+              ? 4
+              : 6;
+      setEntryPrice(Number(liveMarkPrice.toFixed(decimals)).toString());
+    }
+  }, [strategy, liveMarkPrice]);
 
   const refMarkPrice = (() => {
     const ep = Number(entryPrice);
@@ -812,7 +884,9 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       executionMode: execMode,
     };
     const ep = Number(entryPrice);
-    if (Number.isFinite(ep) && ep > 0) req.entryPrice = ep;
+    if (strategy !== "market" && Number.isFinite(ep) && ep > 0) {
+      req.entryPrice = ep;
+    }
     if (strategy === "bracket" || strategy === "oco") {
       const sp = Number(stopPrice);
       const tp = Number(targetPrice);
@@ -1784,6 +1858,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                                     factor
                                   ).toFixed(dec);
                                 setUsdcDraft(null);
+                                userEditedQtyRef.current = true;
                                 if (useSpotBaseSizing) {
                                   const b = (effectiveSpotBaseAvail ?? 0) * pct;
                                   setQty(floorDec(b));
@@ -1813,6 +1888,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                               className={`trade-mini-btn ${qty === preset ? "is-selected" : ""}`}
                               onClick={() => {
                                 setUsdcDraft(null);
+                                userEditedQtyRef.current = true;
                                 setQty(preset);
                               }}
                             >
@@ -1834,6 +1910,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                         value={qty}
                         onChange={(e) => {
                           setUsdcDraft(null);
+                          userEditedQtyRef.current = true;
                           setQty(e.target.value);
                         }}
                       />
@@ -1854,6 +1931,7 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
                           value={displayUsdcInput}
                           onChange={(e) => {
                             const next = e.target.value;
+                            userEditedQtyRef.current = true;
                             setUsdcDraft(next);
                             const n = Number(next);
                             if (
