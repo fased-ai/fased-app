@@ -15,6 +15,66 @@ if (manifestPubKeyHex && !/^[0-9a-fA-F]{64}$/.test(manifestPubKeyHex)) {
   throw Error("FASED_MANIFEST_PUBKEY_HEX must be 64 hex characters");
 }
 
+function resolveReleaseFeeLdflags(env) {
+  const out = [];
+  const add = (envKey, symbol, pattern, label, transform = (v) => v) => {
+    const raw = (env[envKey] || "").trim();
+    if (!raw) return;
+    if (!pattern.test(raw)) {
+      throw Error(`${envKey} must be a valid ${label}`);
+    }
+    out.push(
+      `-X github.com/fased-ai/fased-app/internal/onchain.${symbol}=${transform(raw)}`,
+    );
+  };
+  add(
+    "FASED_SOLANA_FEE_TREASURY",
+    "FasedSolanaFeeTreasury",
+    /^[1-9A-HJ-NP-Za-km-z]{32,44}$/,
+    "Base58 Solana address",
+  );
+  add(
+    "FASED_HL_BUILDER_ADDRESS",
+    "FasedHyperliquidBuilderAddress",
+    /^0x[0-9a-fA-F]{40}$/,
+    "0x EVM address",
+    (v) => v.toLowerCase(),
+  );
+  add(
+    "FASED_LIGHTER_INTEGRATOR_ACCOUNT_INDEX",
+    "FasedLighterIntegratorAccountIndex",
+    /^[1-9][0-9]{0,14}$/,
+    "positive Lighter account index",
+  );
+  add(
+    "FASED_LIGHTER_INTEGRATOR_TAKER_FEE",
+    "FasedLighterIntegratorTakerFee",
+    /^(?:0|[1-9][0-9]{0,2}|1000)$/,
+    "Lighter taker fee ticks (0..1000)",
+  );
+  add(
+    "FASED_LIGHTER_INTEGRATOR_MAKER_FEE",
+    "FasedLighterIntegratorMakerFee",
+    /^(?:0|[1-9][0-9]{0,2}|1000)$/,
+    "Lighter maker fee ticks (0..1000)",
+  );
+  add(
+    "FASED_POLYMARKET_BUILDER_CODE",
+    "FasedPolymarketBuilderCode",
+    /^[0-9a-zA-Z_-]{1,80}$/,
+    "Polymarket builder code",
+  );
+  add(
+    "FASED_CLOUD_PROXY_URL",
+    "FasedCloudProxyURL",
+    /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:\/[a-zA-Z0-9._~/-]*)?$/,
+    "HTTPS cloud proxy URL",
+  );
+  return out;
+}
+
+const releaseFeeFlags = resolveReleaseFeeLdflags(process.env);
+
 function resolveDevVersion() {
   try {
     const described = execFileSync(
@@ -60,6 +120,7 @@ const flags = [
     ? [
         `-X github.com/fased-ai/fased-app/internal/core.Version=${version}`,
         `-X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true`,
+        ...releaseFeeFlags,
       ]
     : devVersion
       ? [`-X github.com/fased-ai/fased-app/internal/core.Version=${devVersion}`]

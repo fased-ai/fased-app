@@ -1002,6 +1002,9 @@ func allowed(method, route string) bool {
 			case 1:
 				return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(vParts[0])
 			case 2:
+				if vParts[0] == "lighter" && vParts[1] == "lookup" {
+					return method == http.MethodGet
+				}
 				if !validPathSegment(vParts[0]) {
 					return false
 				}
@@ -1022,9 +1025,13 @@ func allowed(method, route string) bool {
 				if method == http.MethodGet && vParts[1] == "twap" && (vParts[2] == "fills" || vParts[2] == "states") {
 					return true
 				}
+				if method == http.MethodGet && vParts[1] == "lighter" && vParts[2] == "nonce" {
+					return true
+				}
 				return method == http.MethodPost &&
 					((vParts[1] == "positions" && (vParts[2] == "close" || vParts[2] == "reverse")) ||
-						(vParts[1] == "orders" && (vParts[2] == "prepare" || vParts[2] == "confirm" || vParts[2] == "batch" || vParts[2] == "batch-modify" || vParts[2] == "batch-cancel")))
+						(vParts[1] == "orders" && (vParts[2] == "prepare" || vParts[2] == "confirm" || vParts[2] == "batch" || vParts[2] == "batch-modify" || vParts[2] == "batch-cancel")) ||
+						(vParts[1] == "lighter" && (vParts[2] == "register-key" || vParts[2] == "approve-integrator" || vParts[2] == "auth-token")))
 			case 4:
 				return method == http.MethodPost && validPathSegment(vParts[0]) &&
 					((vParts[1] == "orders" && validPathSegment(vParts[2]) && (vParts[3] == "cancel" || vParts[3] == "modify")) ||
@@ -1919,6 +1926,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") && strings.HasSuffix(r.URL.Path, "/history"):
 		for key := range q {
 			if key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/wallets/venues/lighter/lookup":
+		for key := range q {
+			if key != "l1Address" && key != "network" {
 				return false
 			}
 		}

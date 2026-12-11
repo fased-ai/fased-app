@@ -176,8 +176,8 @@ func TestReleaseFeePinningIgnoresEnvOverride(t *testing.T) {
 
 func TestVenueBrokerTagReleasePinningAndFormatting(t *testing.T) {
 	origRel := FasedReleaseBuild
-	origBin, origOKX, origByb, origKra, origCB, origLit :=
-		FasedBinanceBrokerID, FasedOKXBrokerTag, FasedBybitReferer, FasedKrakenPartnerID, FasedCoinbasePartnerID, FasedLighterIntegratorID
+	origBin, origOKX, origByb, origKra, origCB :=
+		FasedBinanceBrokerID, FasedOKXBrokerTag, FasedBybitReferer, FasedKrakenPartnerID, FasedCoinbasePartnerID
 	t.Cleanup(func() {
 		FasedReleaseBuild = origRel
 		FasedBinanceBrokerID = origBin
@@ -185,7 +185,6 @@ func TestVenueBrokerTagReleasePinningAndFormatting(t *testing.T) {
 		FasedBybitReferer = origByb
 		FasedKrakenPartnerID = origKra
 		FasedCoinbasePartnerID = origCB
-		FasedLighterIntegratorID = origLit
 	})
 
 	// 1. Dev build reads env broker tags cleanly and formats Binance 36-char clientOrderId.
@@ -195,13 +194,11 @@ func TestVenueBrokerTagReleasePinningAndFormatting(t *testing.T) {
 	FasedBybitReferer = ""
 	FasedKrakenPartnerID = ""
 	FasedCoinbasePartnerID = ""
-	FasedLighterIntegratorID = ""
 	t.Setenv("FASED_BINANCE_BROKER_ID", "FASED99")
 	t.Setenv("FASED_OKX_BROKER_TAG", "fasedokx01")
 	t.Setenv("FASED_BYBIT_REFERER", "FASED_BYBIT")
 	t.Setenv("FASED_KRAKEN_PARTNER_ID", "fasedkrk")
 	t.Setenv("FASED_COINBASE_PARTNER_ID", "fasedcb")
-	t.Setenv("FASED_LIGHTER_INTEGRATOR_ID", "fasedlt")
 
 	if bt := EffectiveVenueBrokerTag("binance"); !bt.Enabled || bt.ClientOrderPrefix != "x-FASED99" {
 		t.Fatalf("unexpected binance tag: %+v", bt)
@@ -219,8 +216,9 @@ func TestVenueBrokerTagReleasePinningAndFormatting(t *testing.T) {
 	if bt := EffectiveVenueBrokerTag("coinbase"); !bt.Enabled || bt.HeaderName != "X-CB-PARTNER-ID" {
 		t.Fatalf("unexpected coinbase tag: %+v", bt)
 	}
-	if bt := EffectiveVenueBrokerTag("lighter"); !bt.Enabled || bt.HeaderName != "X-Lighter-Integrator" || bt.HeaderValue != "fasedlt" {
-		t.Fatalf("unexpected lighter tag: %+v", bt)
+	// Lighter uses signed protocol L2TxAttributes integrator fees, never an HTTP header.
+	if bt := EffectiveVenueBrokerTag("lighter"); bt.Enabled || bt.HeaderName != "" {
+		t.Fatalf("expected lighter HTTP broker header removed, got %+v", bt)
 	}
 
 	// 2. Release build pins compile-time constants and strictly ignores attacker env overrides.
@@ -271,5 +269,62 @@ func TestPolymarketBuilderScheduleAndM62bNoBinaryRocketXSecret(t *testing.T) {
 	FasedCloudProxyURL = "http://insecure.example.com"
 	if got := ConfiguredCloudProxyURL(); got != "" {
 		t.Fatalf("expected non-https cloud proxy URL rejected, got %q", got)
+	}
+}
+
+func TestLighterProtocolIntegratorFeeScheduleAndReleasePinning(t *testing.T) {
+	origRel := FasedReleaseBuild
+	origIdx, origTaker, origMaker := FasedLighterIntegratorAccountIndex, FasedLighterIntegratorTakerFee, FasedLighterIntegratorMakerFee
+	t.Cleanup(func() {
+		FasedReleaseBuild = origRel
+		FasedLighterIntegratorAccountIndex = origIdx
+		FasedLighterIntegratorTakerFee = origTaker
+		FasedLighterIntegratorMakerFee = origMaker
+	})
+
+	// 1. Unset -> disabled cleanly.
+	FasedReleaseBuild = ""
+	FasedLighterIntegratorAccountIndex = ""
+	FasedLighterIntegratorTakerFee = ""
+	FasedLighterIntegratorMakerFee = ""
+	t.Setenv("FASED_LIGHTER_INTEGRATOR_ACCOUNT_INDEX", "")
+	if s := EffectiveLighterIntegratorFee("mainnet", FeeTierStandard); s.Enabled || s.AccountIndex != 0 {
+		t.Fatalf("expected disabled schedule when unset, got %+v", s)
+	}
+
+	// 2. Dev env configures mainnet integrator fee (3 bps taker / 1 bps maker), testnet stays 0.
+	t.Setenv("FASED_LIGHTER_INTEGRATOR_ACCOUNT_INDEX", "424242")
+	t.Setenv("FASED_LIGHTER_INTEGRATOR_TAKER_FEE", "300")
+	t.Setenv("FASED_LIGHTER_INTEGRATOR_MAKER_FEE", "100")
+	if s := EffectiveLighterIntegratorFee("testnet", FeeTierStandard); s.Enabled || s.TakerFee != 0 {
+		t.Fatalf("expected disabled integrator fee on testnet, got %+v", s)
+	}
+	std := EffectiveLighterIntegratorFee("mainnet", FeeTierStandard)
+	if !std.Enabled || std.AccountIndex != 424242 || std.TakerFee != 300 || std.MakerFee != 100 || std.TakerFeeRatePct != "0.03%" || std.MakerFeeRatePct != "0.01%" {
+		t.Fatalf("unexpected mainnet standard lighter schedule: %+v", std)
+	}
+	staker := EffectiveLighterIntegratorFee("mainnet", FeeTierWensatStaker)
+	if !staker.Enabled || staker.TakerFee != 150 || staker.MakerFee != 50 {
+		t.Fatalf("unexpected staker lighter schedule: %+v", staker)
+	}
+	pro := EffectiveLighterIntegratorFee("mainnet", FeeTierFcodePro)
+	if pro.Enabled || pro.TakerFee != 0 || pro.MakerFee != 0 {
+		t.Fatalf("unexpected pro lighter schedule: %+v", pro)
+	}
+
+	// 3. Release builds strictly pin compile-time -ldflags and reject attacker env overrides.
+	FasedReleaseBuild = "true"
+	FasedLighterIntegratorAccountIndex = "77777"
+	FasedLighterIntegratorTakerFee = "250"
+	FasedLighterIntegratorMakerFee = "50"
+	t.Setenv("FASED_LIGHTER_INTEGRATOR_ACCOUNT_INDEX", "999999")
+	t.Setenv("FASED_LIGHTER_INTEGRATOR_TAKER_FEE", "999")
+	pinned := EffectiveLighterIntegratorFee("mainnet", FeeTierStandard)
+	if !pinned.Enabled || pinned.AccountIndex != 77777 || pinned.TakerFee != 250 || pinned.MakerFee != 50 {
+		t.Fatalf("SECURITY FAILURE: env overrode pinned Lighter integrator schedule: %+v", pinned)
+	}
+	FasedLighterIntegratorAccountIndex = ""
+	if s := EffectiveLighterIntegratorFee("mainnet", FeeTierStandard); s.Enabled {
+		t.Fatalf("SECURITY FAILURE: release build accepted env Lighter integrator injection: %+v", s)
 	}
 }

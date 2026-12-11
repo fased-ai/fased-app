@@ -465,7 +465,7 @@ func (s *Service) BeginPasskeyAssertion(ctx context.Context, rpID, origin, actio
 	}
 	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))
 	switch act {
-	case "execute", "execute-batch", "evm-send", "evm-sign", "trigger-order", "polymarket-approve", "polymarket-redeem", "hyperliquid-sign":
+	case "execute", "execute-batch", "evm-send", "evm-sign", "trigger-order", "polymarket-approve", "polymarket-redeem", "hyperliquid-sign", "lighter-sign":
 		if len(cleanBinding) != 64 {
 			return PasskeyAssertOptions{}, fmt.Errorf("%w: %s passkey assertion must bind to exact 64-hex digest", ErrOwnerAuthRequired, act)
 		}

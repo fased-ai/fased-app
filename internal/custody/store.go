@@ -219,6 +219,35 @@ CREATE TABLE IF NOT EXISTS hyperliquid_daily_usage (
 	PRIMARY KEY (account_id, day_utc)
 );
 
+CREATE TABLE IF NOT EXISTS lighter_keys (
+	account_id TEXT PRIMARY KEY,
+	main_address TEXT NOT NULL DEFAULT '',
+	l2_account_index INTEGER NOT NULL DEFAULT 0,
+	api_key_index INTEGER NOT NULL DEFAULT 3,
+	public_key_hex TEXT NOT NULL,
+	network TEXT NOT NULL DEFAULT 'testnet',
+	key_nonce BLOB NOT NULL,
+	key_ciphertext BLOB NOT NULL,
+	last_nonce INTEGER NOT NULL DEFAULT -1,
+	max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+	max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+	max_leverage INTEGER NOT NULL DEFAULT 5,
+	allowed_assets_json TEXT NOT NULL DEFAULT '[]',
+	max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
+	auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
+	integrator_approved INTEGER NOT NULL DEFAULT 0,
+	frozen INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS lighter_daily_usage (
+	account_id TEXT NOT NULL,
+	day_utc TEXT NOT NULL,
+	spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (account_id, day_utc)
+);
+
 CREATE TABLE IF NOT EXISTS wallet_keys (
 	wallet_id TEXT PRIMARY KEY REFERENCES wallets(id) ON DELETE CASCADE,
 	key_nonce BLOB,
@@ -371,7 +400,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 	return svc, nil
 }
 
-const custodySchemaVersion = 5
+const custodySchemaVersion = 6
 
 func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	var userVersion int
@@ -441,6 +470,33 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 			}
 		}
 		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hyperliquid_daily_usage (
+			account_id TEXT NOT NULL,
+			day_utc TEXT NOT NULL,
+			spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (account_id, day_utc)
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS lighter_keys (
+			account_id TEXT PRIMARY KEY,
+			main_address TEXT NOT NULL DEFAULT '',
+			l2_account_index INTEGER NOT NULL DEFAULT 0,
+			api_key_index INTEGER NOT NULL DEFAULT 3,
+			public_key_hex TEXT NOT NULL,
+			network TEXT NOT NULL DEFAULT 'testnet',
+			key_nonce BLOB NOT NULL,
+			key_ciphertext BLOB NOT NULL,
+			last_nonce INTEGER NOT NULL DEFAULT -1,
+			max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+			max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+			max_leverage INTEGER NOT NULL DEFAULT 5,
+			allowed_assets_json TEXT NOT NULL DEFAULT '[]',
+			max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
+			auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
+			integrator_approved INTEGER NOT NULL DEFAULT 0,
+			frozen INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS lighter_daily_usage (
 			account_id TEXT NOT NULL,
 			day_utc TEXT NOT NULL,
 			spent_micro_usd INTEGER NOT NULL DEFAULT 0,

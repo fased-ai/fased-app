@@ -587,6 +587,9 @@ func (s *Store) countCurrentCustodyWallets(ctx context.Context) (count int, avai
 	if hls, hErr := cs.ListHyperliquidAgentKeys(ctx); hErr == nil {
 		count += len(hls)
 	}
+	if lts, lErr := cs.ListLighterAPIKeys(ctx); lErr == nil {
+		count += len(lts)
+	}
 	return count, available, locked, passkeyEnabled
 }
 
@@ -747,6 +750,7 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 			HDRoots:           bundle.Meta.HDRoots,
 			EVMWallets:        bundle.Meta.EVMWallets,
 			HyperliquidKeys:   bundle.Meta.HyperliquidKeys,
+			LighterKeys:       bundle.Meta.LighterKeys,
 			VaultWallets:      bundle.Meta.VaultWallets,
 			VaultKeysExcluded: bundle.Meta.VaultKeysExcluded,
 		}
@@ -769,7 +773,7 @@ func (s *Store) CreateFullEncryptedBackupStream(ctx context.Context, w io.Writer
 
 	walletCount := 0
 	if manifest.CustodyMeta != nil {
-		walletCount = manifest.CustodyMeta.SolanaWallets + manifest.CustodyMeta.EVMWallets + manifest.CustodyMeta.HyperliquidKeys
+		walletCount = manifest.CustodyMeta.SolanaWallets + manifest.CustodyMeta.EVMWallets + manifest.CustodyMeta.HyperliquidKeys + manifest.CustodyMeta.LighterKeys
 	} else {
 		walletCount, _, _, _ = s.countCurrentCustodyWallets(ctx)
 	}
@@ -952,6 +956,7 @@ func stageAndVerifyEncryptedStream(ctx context.Context, baseDir string, src io.R
 					HDRoots:           cMeta.HDRoots,
 					EVMWallets:        cMeta.EVMWallets,
 					HyperliquidKeys:   cMeta.HyperliquidKeys,
+					LighterKeys:       cMeta.LighterKeys,
 					VaultWallets:      cMeta.VaultWallets,
 					VaultKeysExcluded: verified.Manifest.VaultKeysExcluded,
 				}
@@ -1232,6 +1237,7 @@ func (s *Store) ApplyEncryptedBackupRestore(ctx context.Context, src io.Reader, 
 			HDRoots:           meta.HDRoots,
 			EVMWallets:        meta.EVMWallets,
 			HyperliquidKeys:   meta.HyperliquidKeys,
+			LighterKeys:       meta.LighterKeys,
 			VaultWallets:      meta.VaultWallets,
 			VaultKeysExcluded: verified.Manifest.VaultKeysExcluded,
 		}

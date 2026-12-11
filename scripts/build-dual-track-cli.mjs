@@ -150,10 +150,71 @@ export function main() {
   if (manifestPubKeyHex && !/^[0-9a-fA-F]{64}$/.test(manifestPubKeyHex)) {
     throw new Error("FASED_MANIFEST_PUBKEY_HEX must be 64 hex characters");
   }
+  const releaseFeeLdflags = [];
+  const addFeeLdflag = (
+    envKey,
+    symbol,
+    pattern,
+    label,
+    transform = (v) => v,
+  ) => {
+    const raw = (process.env[envKey] || "").trim();
+    if (!raw) return;
+    if (!pattern.test(raw)) {
+      throw new Error(`${envKey} must be a valid ${label}`);
+    }
+    releaseFeeLdflags.push(
+      `-X github.com/fased-ai/fased-app/internal/onchain.${symbol}=${transform(raw)}`,
+    );
+  };
+  addFeeLdflag(
+    "FASED_SOLANA_FEE_TREASURY",
+    "FasedSolanaFeeTreasury",
+    /^[1-9A-HJ-NP-Za-km-z]{32,44}$/,
+    "Base58 Solana address",
+  );
+  addFeeLdflag(
+    "FASED_HL_BUILDER_ADDRESS",
+    "FasedHyperliquidBuilderAddress",
+    /^0x[0-9a-fA-F]{40}$/,
+    "0x EVM address",
+    (v) => v.toLowerCase(),
+  );
+  addFeeLdflag(
+    "FASED_LIGHTER_INTEGRATOR_ACCOUNT_INDEX",
+    "FasedLighterIntegratorAccountIndex",
+    /^[1-9][0-9]{0,14}$/,
+    "positive Lighter account index",
+  );
+  addFeeLdflag(
+    "FASED_LIGHTER_INTEGRATOR_TAKER_FEE",
+    "FasedLighterIntegratorTakerFee",
+    /^(?:0|[1-9][0-9]{0,2}|1000)$/,
+    "Lighter taker fee ticks (0..1000)",
+  );
+  addFeeLdflag(
+    "FASED_LIGHTER_INTEGRATOR_MAKER_FEE",
+    "FasedLighterIntegratorMakerFee",
+    /^(?:0|[1-9][0-9]{0,2}|1000)$/,
+    "Lighter maker fee ticks (0..1000)",
+  );
+  addFeeLdflag(
+    "FASED_POLYMARKET_BUILDER_CODE",
+    "FasedPolymarketBuilderCode",
+    /^[0-9a-zA-Z_-]{1,80}$/,
+    "Polymarket builder code",
+  );
+  addFeeLdflag(
+    "FASED_CLOUD_PROXY_URL",
+    "FasedCloudProxyURL",
+    /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:\/[a-zA-Z0-9._~/-]*)?$/,
+    "HTTPS cloud proxy URL",
+  );
   const ldflags = [
     "-s -w",
     `-X github.com/fased-ai/fased-app/internal/core.Version=${version}`,
     "-X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true",
+    ...releaseFeeLdflags,
     ...(manifestPubKeyHex
       ? [
           `-X github.com/fased-ai/fased-app/internal/update.ManifestPubKeyHex=${manifestPubKeyHex.toLowerCase()}`,

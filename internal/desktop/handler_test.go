@@ -1009,6 +1009,16 @@ func TestWalletVenueAccountSubRoutes(t *testing.T) {
 		{http.MethodDelete, "http://wails.localhost/api/v1/wallets/venues/ven_123/orders/ord_1/cancel", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/orders/../cancel", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/unknown", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/lighter/lookup?l1Address=0x0000000000000000000000000000000000000001&network=testnet", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/lighter/lookup?l1Address=0x01&evil=1", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/lighter/lookup", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/lighter/nonce", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/lighter/nonce", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/lighter/register-key", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/lighter/register-key", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/lighter/approve-integrator", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/lighter/auth-token", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/lighter/auth-token", false},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.url, nil)

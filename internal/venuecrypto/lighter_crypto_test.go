@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
+	"strings"
 	"testing"
 )
 
@@ -126,5 +128,335 @@ func TestLighterKeyDerivationAndNonCanonicalRejection(t *testing.T) {
 	digest2, _, err := LighterCreateOrderHash(300, 1, 1_760_000_000_000, 42, 0, 0, 777, 1000, 250000, 0, 0, 1, 0, 0, 1_760_003_600_000)
 	if err != nil || hex.EncodeToString(digest[:]) != hex.EncodeToString(digest2[:]) {
 		t.Fatalf("tx hash nondeterministic: %x vs %x", digest, digest2)
+	}
+}
+
+func TestPR5H2LighterAllL2TxTypesIntegratorAttrsAndAuthToken(t *testing.T) {
+	t.Parallel()
+
+	// 1. Key generation + round-trip hex parsing.
+	privLE, pubLE, err := GenerateLighterPrivateKey()
+	if err != nil {
+		t.Fatalf("GenerateLighterPrivateKey: %v", err)
+	}
+	sk, parsedLE, err := ParseLighterPrivateKeyHex("0x" + hex.EncodeToString(privLE[:]))
+	if err != nil {
+		t.Fatalf("ParseLighterPrivateKeyHex: %v", err)
+	}
+	defer sk.SetInt64(0)
+	if parsedLE != privLE || LighterPubKeyFromScalar(sk) != pubLE {
+		t.Fatalf("parsed key mismatch")
+	}
+
+	// 2. Network/chain validation: Testnet 300 allowed, Mainnet 304 gated by allowMainnet.
+	if _, _, err := ValidateLighterNetworkAndChainCustodyV2("mainnet", 304, false); err == nil {
+		t.Fatal("expected mainnet rejected when allowMainnet=false")
+	}
+	if netName, cid, err := ValidateLighterNetworkAndChainCustodyV2("mainnet", 0, true); err != nil || netName != "mainnet" || cid != 304 {
+		t.Fatalf("expected mainnet 304 allowed, got (%q, %d, %v)", netName, cid, err)
+	}
+	if netName, cid, err := ValidateLighterNetworkAndChainCustodyV2("testnet", 0, false); err != nil || netName != "testnet" || cid != 300 {
+		t.Fatalf("expected testnet 300 allowed, got (%q, %d, %v)", netName, cid, err)
+	}
+	if _, _, err := ValidateLighterNetworkAndChainCustodyV2("testnet", 304, true); err == nil {
+		t.Fatal("expected mismatched testnet/304 rejected")
+	}
+
+	verifySigned := func(t *testing.T, signed LighterSignedTx, wantTxType uint8) {
+		t.Helper()
+		if signed.TxType != wantTxType {
+			t.Fatalf("txType = %d, want %d", signed.TxType, wantTxType)
+		}
+		pkB, err := hex.DecodeString(signed.PublicKeyHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hB, err := hex.DecodeString(signed.TxHashHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sB, err := hex.DecodeString(signed.SignatureHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := LighterVerifySignature(pkB, hB, sB); err != nil {
+			t.Fatalf("txType %d sig verify failed: %v", wantTxType, err)
+		}
+	}
+
+	const (
+		expAt   int64 = 1_760_000_600_000
+		ordExp  int64 = 1_760_600_000_000
+		acctIdx int64 = 141
+		keyIdx  uint8 = 3
+	)
+
+	// 3. L2CreateOrder (Tx 14) with vs without signed Integrator Fee attributes.
+	orderBase := LighterOrderIntent{
+		Network:           "mainnet",
+		ChainID:           304,
+		OperationID:       "op-ord-1",
+		Asset:             "BTC",
+		EstimatedMicroUSD: 100_000_000,
+		AccountIndex:      acctIdx,
+		ApiKeyIndex:       keyIdx,
+		MarketIndex:       4096, // Verify >255 market index works
+		ClientOrderIndex:  1001,
+		BaseAmount:        1000,
+		Price:             500000,
+		IsAsk:             0,
+		OrderType:         LighterOrderTypeLimit,
+		TimeInForce:       LighterTIFGoodTillTime,
+		ReduceOnly:        0,
+		OrderExpiry:       ordExp,
+		Nonce:             1,
+		ExpiredAt:         expAt,
+	}
+	signedNoInteg, err := SignLighterCreateOrderTx(sk, orderBase, true)
+	if err != nil {
+		t.Fatalf("SignLighterCreateOrderTx(no attrs): %v", err)
+	}
+	verifySigned(t, signedNoInteg, LighterTxTypeCreateOrder)
+
+	orderWithInteg := orderBase
+	orderWithInteg.Attributes = LighterIntegratorAttrs{
+		IntegratorAccountIndex: 424242,
+		IntegratorTakerFee:     300,
+		IntegratorMakerFee:     100,
+	}
+	signedWithInteg, err := SignLighterCreateOrderTx(sk, orderWithInteg, true)
+	if err != nil {
+		t.Fatalf("SignLighterCreateOrderTx(with integrator): %v", err)
+	}
+	verifySigned(t, signedWithInteg, LighterTxTypeCreateOrder)
+	if signedNoInteg.TxHashHex == signedWithInteg.TxHashHex {
+		t.Fatal("expected integrator fee attributes to change Poseidon2 tx hash")
+	}
+	if !strings.Contains(signedWithInteg.TxInfoJSON, `"L2TxAttributes"`) || !strings.Contains(signedWithInteg.TxInfoJSON, `"1":424242`) {
+		t.Fatalf("expected serialized L2TxAttributes in txInfoJson: %s", signedWithInteg.TxInfoJSON)
+	}
+
+	// Non-zero integrator fees without integrator account index MUST fail closed.
+	badInteg := orderBase
+	badInteg.Attributes = LighterIntegratorAttrs{IntegratorTakerFee: 300}
+	if _, err := SignLighterCreateOrderTx(sk, badInteg, true); err == nil {
+		t.Fatal("expected integrator fee without integratorAccountIndex to fail closed")
+	}
+
+	// 4. L2ChangePubKey (Tx 8) + exact L1 message format + AttachLighterL1Sig.
+	changeTx, err := SignLighterChangePubKeyTx(sk, LighterChangePubKeyIntent{
+		Network:      "testnet",
+		ChainID:      300,
+		OperationID:  "op-cpk-1",
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		Nonce:        0,
+		ExpiredAt:    expAt,
+	}, "", false)
+	if err != nil {
+		t.Fatalf("SignLighterChangePubKeyTx: %v", err)
+	}
+	verifySigned(t, changeTx, LighterTxTypeChangePubKey)
+	wantL1Prefix := "Register Lighter Account\n\npubkey: 0x" + hex.EncodeToString(pubLE[:]) +
+		"\nnonce: 0x0000000000000000\naccount index: 0x000000000000008d\napi key index: 0x0000000000000003\nOnly sign this message for a trusted client!"
+	if changeTx.MessageToSign != wantL1Prefix {
+		t.Fatalf("L2ChangePubKey L1 message mismatch:\ngot:  %q\nwant: %q", changeTx.MessageToSign, wantL1Prefix)
+	}
+	dummyL1Sig := "0x" + strings.Repeat("ab", 65)
+	withL1, err := AttachLighterL1Sig(changeTx.TxInfoJSON, dummyL1Sig)
+	if err != nil {
+		t.Fatalf("AttachLighterL1Sig: %v", err)
+	}
+	var parsedCPK map[string]any
+	if err := json.Unmarshal([]byte(withL1), &parsedCPK); err != nil || parsedCPK["L1Sig"] != dummyL1Sig {
+		t.Fatalf("AttachLighterL1Sig output invalid: %v (%s)", err, withL1)
+	}
+
+	// 5. L2CancelOrder (Tx 15) & L2CancelAllOrders (Tx 16) w/ CancelAllMarketIndex.
+	cancelTx, err := SignLighterCancelOrderTx(sk, LighterCancelIntent{
+		Network:      "testnet",
+		ChainID:      300,
+		OperationID:  "op-cxl-1",
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		MarketIndex:  4096,
+		OrderIndex:   1001,
+		Nonce:        2,
+		ExpiredAt:    expAt,
+	}, false)
+	if err != nil {
+		t.Fatalf("SignLighterCancelOrderTx: %v", err)
+	}
+	verifySigned(t, cancelTx, LighterTxTypeCancelOrder)
+
+	mkt := int64(4096)
+	cancelAllTx, err := SignLighterCancelAllOrdersTx(sk, LighterCancelAllIntent{
+		Network:      "testnet",
+		ChainID:      300,
+		OperationID:  "op-cxlall-1",
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		TimeInForce:  LighterCancelAllImmediate,
+		Time:         0,
+		Nonce:        3,
+		ExpiredAt:    expAt,
+		Attributes:   LighterIntegratorAttrs{CancelAllMarketIndex: &mkt},
+	}, false)
+	if err != nil {
+		t.Fatalf("SignLighterCancelAllOrdersTx: %v", err)
+	}
+	verifySigned(t, cancelAllTx, LighterTxTypeCancelAll)
+	// Scheduled cancel-all with specific market index MUST fail closed.
+	if _, err := SignLighterCancelAllOrdersTx(sk, LighterCancelAllIntent{
+		Network:      "testnet",
+		ChainID:      300,
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		TimeInForce:  LighterCancelAllScheduled,
+		Time:         expAt,
+		Nonce:        3,
+		ExpiredAt:    expAt,
+		Attributes:   LighterIntegratorAttrs{CancelAllMarketIndex: &mkt},
+	}, false); err == nil {
+		t.Fatal("expected scheduled market-specific cancel-all to fail closed")
+	}
+
+	// 6. L2ModifyOrder (Tx 17).
+	modTx, err := SignLighterModifyOrderTx(sk, LighterModifyIntent{
+		Network:      "mainnet",
+		ChainID:      304,
+		OperationID:  "op-mod-1",
+		Asset:        "BTC",
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		MarketIndex:  4096,
+		OrderIndex:   1001,
+		BaseAmount:   2000,
+		Price:        505000,
+		TriggerPrice: 0,
+		Nonce:        4,
+		ExpiredAt:    expAt,
+		Attributes:   orderWithInteg.Attributes,
+	}, true)
+	if err != nil {
+		t.Fatalf("SignLighterModifyOrderTx: %v", err)
+	}
+	verifySigned(t, modTx, LighterTxTypeModifyOrder)
+
+	// 7. L2UpdateLeverage (Tx 20) & L2UpdateMargin (Tx 29 incl. >2^32 hi/lo split).
+	levTx, err := SignLighterUpdateLeverageTx(sk, LighterUpdateLeverageIntent{
+		Network:      "mainnet",
+		ChainID:      304,
+		OperationID:  "op-lev-1",
+		Asset:        "BTC",
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		MarketIndex:  4096,
+		Leverage:     10,
+		MarginMode:   LighterMarginModeIsolated,
+		Nonce:        5,
+		ExpiredAt:    expAt,
+	}, true)
+	if err != nil {
+		t.Fatalf("SignLighterUpdateLeverageTx: %v", err)
+	}
+	verifySigned(t, levTx, LighterTxTypeUpdateLev)
+
+	marginTx, err := SignLighterUpdateMarginTx(sk, LighterUpdateMarginIntent{
+		Network:      "mainnet",
+		ChainID:      304,
+		OperationID:  "op-mgn-1",
+		Asset:        "BTC",
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		MarketIndex:  4096,
+		USDCAmount:   5_000_000_000, // > 2^32 (tests 32-bit lo/hi Goldilocks split)
+		Direction:    LighterMarginAdd,
+		Nonce:        6,
+		ExpiredAt:    expAt,
+	}, true)
+	if err != nil {
+		t.Fatalf("SignLighterUpdateMarginTx: %v", err)
+	}
+	verifySigned(t, marginTx, LighterTxTypeUpdateMargin)
+
+	// 8. L2CreateGroupedOrders (Tx 28 OTO).
+	grpTx, err := SignLighterGroupedOrdersTx(sk, LighterGroupedOrdersIntent{
+		Network:      "testnet",
+		ChainID:      300,
+		OperationID:  "op-grp-1",
+		Asset:        "BTC",
+		AccountIndex: acctIdx,
+		ApiKeyIndex:  keyIdx,
+		GroupingType: LighterGroupingOTO,
+		Orders: []LighterGroupedOrderLeg{
+			{MarketIndex: 4096, ClientOrderIndex: 10, BaseAmount: 1000, Price: 500000, IsAsk: 0, OrderType: LighterOrderTypeLimit, TimeInForce: LighterTIFGoodTillTime, OrderExpiry: ordExp},
+			{MarketIndex: 4096, ClientOrderIndex: 11, BaseAmount: 0, Price: 520000, IsAsk: 1, OrderType: LighterOrderTypeTakeProfit, TimeInForce: LighterTIFImmediateOrCancel, ReduceOnly: 1, TriggerPrice: 515000, OrderExpiry: ordExp},
+		},
+		Nonce:     7,
+		ExpiredAt: expAt,
+	}, false)
+	if err != nil {
+		t.Fatalf("SignLighterGroupedOrdersTx: %v", err)
+	}
+	verifySigned(t, grpTx, LighterTxTypeGroupedOrders)
+
+	// 9. L2ApproveIntegrator (Tx 45) + exact L1 message + revocation guard.
+	approveTx, err := SignLighterApproveIntegratorTx(sk, LighterApproveIntegratorIntent{
+		Network:                "mainnet",
+		ChainID:                304,
+		OperationID:            "op-int-1",
+		AccountIndex:           acctIdx,
+		ApiKeyIndex:            keyIdx,
+		IntegratorAccountIndex: 424242,
+		MaxPerpsTakerFee:       300,
+		MaxPerpsMakerFee:       100,
+		MaxSpotTakerFee:        300,
+		MaxSpotMakerFee:        100,
+		ApprovalExpiry:         ordExp,
+		Nonce:                  8,
+		ExpiredAt:              expAt,
+	}, "", true)
+	if err != nil {
+		t.Fatalf("SignLighterApproveIntegratorTx: %v", err)
+	}
+	verifySigned(t, approveTx, LighterTxTypeApproveInteg)
+	if !strings.HasPrefix(approveTx.MessageToSign, "Approve Integrator\n\nnonce: 0x0000000000000008\naccount index: 0x000000000000008d\napi key index: 0x0000000000000003\nintegrator account index: 0x0000000000067932\n") {
+		t.Fatalf("unexpected ApproveIntegrator L1 message: %q", approveTx.MessageToSign)
+	}
+	if !strings.Contains(approveTx.MessageToSign, "\nchainId: 0x0000000000000130\nOnly sign this message for a trusted client!") {
+		t.Fatalf("expected chainId 304 (0x130) in ApproveIntegrator L1 message: %q", approveTx.MessageToSign)
+	}
+	// Revocation with non-zero fee MUST fail closed.
+	if _, err := SignLighterApproveIntegratorTx(sk, LighterApproveIntegratorIntent{
+		Network:                "mainnet",
+		ChainID:                304,
+		AccountIndex:           acctIdx,
+		ApiKeyIndex:            keyIdx,
+		IntegratorAccountIndex: 424242,
+		MaxPerpsTakerFee:       300,
+		ApprovalExpiry:         0,
+		Nonce:                  9,
+		ExpiredAt:              expAt,
+	}, "", true); err == nil {
+		t.Fatal("expected revocation with non-zero fee to fail closed")
+	}
+
+	// 10. Private Auth Token sign + verify round-trip.
+	token, err := LighterCreateAuthToken(sk, 1_760_000_900, acctIdx, keyIdx)
+	if err != nil {
+		t.Fatalf("LighterCreateAuthToken: %v", err)
+	}
+	dl, gotAcct, gotKey, err := LighterVerifyAuthToken(pubLE[:], token)
+	if err != nil || dl != 1_760_000_900 || gotAcct != acctIdx || gotKey != keyIdx {
+		t.Fatalf("LighterVerifyAuthToken = (%d,%d,%d,%v)", dl, gotAcct, gotKey, err)
+	}
+	// Mutated token MUST fail verification (guarantee last hex char differs from original).
+	tamperChar := "0"
+	if token[len(token)-1] == '0' {
+		tamperChar = "1"
+	}
+	if _, _, _, err := LighterVerifyAuthToken(pubLE[:], token[:len(token)-1]+tamperChar); err == nil {
+		t.Fatal("expected tampered auth token rejected")
 	}
 }

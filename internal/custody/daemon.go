@@ -122,6 +122,8 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/wallets/", ss.handleWalletSubroute)
 	mux.HandleFunc("/v1/hyperliquid/keys", ss.handleHyperliquidKeys)
 	mux.HandleFunc("/v1/hyperliquid/keys/", ss.handleHyperliquidKeySubroute)
+	mux.HandleFunc("/v1/lighter/keys", ss.handleLighterKeys)
+	mux.HandleFunc("/v1/lighter/keys/", ss.handleLighterKeySubroute)
 	mux.HandleFunc("/v1/evm/rpc/default", ss.handleEVMDefaultRPC)
 	mux.HandleFunc("/v1/evm/wallets", ss.handleEVMWallets)
 	mux.HandleFunc("/v1/evm/wallets/create", ss.handleEVMCreateWallet)

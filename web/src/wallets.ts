@@ -1100,15 +1100,122 @@ export interface HyperliquidTwapState {
   timestamp: number;
 }
 
+export interface LighterSubAccountSummary {
+  index: number;
+  accountType: number;
+  l1Address?: string;
+  collateralUsd: number;
+  availableBalanceUsd: number;
+  pendingOrderCount?: number;
+  status: number;
+  accountTradingMode?: number;
+}
+
+export interface LighterL1LookupResult {
+  network: string;
+  chainId: number;
+  l1Address: string;
+  subAccounts: LighterSubAccountSummary[];
+}
+
+export interface LighterApiKeyInfo {
+  accountIndex: number;
+  apiKeyIndex: number;
+  nonce: number;
+  publicKey: string;
+  keyType: number;
+}
+
+export interface LighterNonceStatus {
+  network: string;
+  accountIndex: number;
+  apiKeyIndex: number;
+  nextNonce: number;
+  localPublicKeyHex?: string;
+  registeredOnchain: boolean;
+  registeredPublicKey?: string;
+  apiKeys?: LighterApiKeyInfo[];
+}
+
+export interface LighterRegisterKeyRequest {
+  useLocalWallet?: boolean;
+  evmWalletId?: string;
+  accountIndex?: number;
+  apiKeyIndex?: number;
+  nonce?: number;
+  expiredAt?: number;
+  prepareId?: string;
+  l1Sig?: string;
+}
+
+export interface LighterRegisterKeyResponse {
+  account: VenueAccountPublic;
+  submitted: boolean;
+  registered: boolean;
+  prepareId?: string;
+  txHash?: string;
+  txType?: number;
+  messageToSign?: string;
+  nonce: number;
+  expiredAt?: number;
+  message?: string;
+}
+
+export interface LighterApproveIntegratorRequest {
+  useLocalWallet?: boolean;
+  evmWalletId?: string;
+  integratorAccountIndex?: number;
+  maxPerpsTakerFee?: number;
+  maxPerpsMakerFee?: number;
+  maxSpotTakerFee?: number;
+  maxSpotMakerFee?: number;
+  approvalExpiry?: number;
+  nonce?: number;
+  expiredAt?: number;
+  prepareId?: string;
+  l1Sig?: string;
+}
+
+export interface LighterApproveIntegratorResponse {
+  account: VenueAccountPublic;
+  approved: boolean;
+  submitted: boolean;
+  prepareId?: string;
+  txHash?: string;
+  txType?: number;
+  messageToSign?: string;
+  nonce: number;
+  expiredAt?: number;
+  integratorAccountIndex?: number;
+  takerFeeRatePct?: string;
+  makerFeeRatePct?: string;
+  message?: string;
+}
+
+export interface LighterAuthTokenResult {
+  accountId: string;
+  network: string;
+  l2AccountIndex: number;
+  apiKeyIndex: number;
+  token: string;
+  deadlineUnixSec: number;
+}
+
 export interface VenueAccountPublic {
   id: string;
   name: string;
-  accountType: "hyperliquid_api" | "cex_api";
+  accountType: "hyperliquid_api" | "lighter_api" | "cex_api";
   venue: string;
   network?: string;
   mainAddress?: string;
   agentAddress?: string;
   vaultAddress?: string;
+  lighterAccountIndex?: number;
+  lighterApiKeyIndex?: number;
+  lighterPublicKeyHex?: string;
+  lighterKeyRegistered?: boolean;
+  lighterNextNonce?: number;
+  lighterSubAccounts?: LighterSubAccountSummary[];
   spotBalances?: HyperliquidSpotBalance[];
   maskedKey?: string;
   hasCredentials: boolean;
@@ -1118,6 +1225,11 @@ export interface VenueAccountPublic {
   builderFeeRatePct?: string;
   builderAddress?: string;
   approvedBuilderFeeTenthsBps?: number;
+  integratorAccountIndex?: number;
+  integratorTakerFee?: number;
+  integratorMakerFee?: number;
+  integratorFeeApproved?: boolean;
+  integratorFeeRatePct?: string;
   accountValueUsd?: number;
   withdrawableUsd?: number;
   marginUsedUsd?: number;
@@ -1212,12 +1324,15 @@ export interface VenueBuilderFeeApproveResponse {
 
 export interface CreateVenueAccountRequest {
   name: string;
-  accountType: "hyperliquid_api" | "cex_api";
+  accountType: "hyperliquid_api" | "lighter_api" | "cex_api";
   venue: string;
   network?: string;
   mainAddress?: string;
   agentAddress?: string;
   vaultAddress?: string;
+  lighterAccountIndex?: number;
+  lighterApiKeyIndex?: number;
+  lighterPrivateKey?: string;
   apiKey?: string;
   apiSecret?: string;
   passphrase?: string;
@@ -1800,13 +1915,81 @@ export async function generateVenueAccountAgentKey(
   core: CoreRequestOnly,
   id: string,
   stepUpToken?: string,
-): Promise<{ account: VenueAccountPublic; agentAddress: string }> {
+): Promise<{
+  account: VenueAccountPublic;
+  agentAddress?: string;
+  lighterPublicKeyHex?: string;
+}> {
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/generate-agent`,
     "POST",
     {},
     undefined,
     stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function lookupLighterAccountsByL1(
+  core: CoreRequestOnly,
+  l1Address: string,
+  network: "mainnet" | "testnet" = "mainnet",
+): Promise<LighterL1LookupResult> {
+  const qs = new URLSearchParams({
+    l1Address: l1Address.trim(),
+    network,
+  }).toString();
+  return core.request(`wallets/venues/lighter/lookup?${qs}`, "GET");
+}
+
+export async function fetchLighterNonceStatus(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<LighterNonceStatus> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/lighter/nonce`,
+    "GET",
+  );
+}
+
+export async function registerLighterAccountKey(
+  core: CoreRequestOnly,
+  id: string,
+  req: LighterRegisterKeyRequest,
+  stepUpToken?: string,
+): Promise<LighterRegisterKeyResponse> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/lighter/register-key`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function approveLighterIntegrator(
+  core: CoreRequestOnly,
+  id: string,
+  req: LighterApproveIntegratorRequest,
+  stepUpToken?: string,
+): Promise<LighterApproveIntegratorResponse> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/lighter/approve-integrator`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function mintLighterAuthToken(
+  core: CoreRequestOnly,
+  id: string,
+  deadlineUnixSec?: number,
+): Promise<LighterAuthTokenResult> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/lighter/auth-token`,
+    "POST",
+    deadlineUnixSec ? { deadlineUnixSec } : {},
   );
 }
 
