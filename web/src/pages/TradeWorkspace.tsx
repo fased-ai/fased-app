@@ -11,6 +11,12 @@ import {
   HyperliquidFundingModal,
   type HyperliquidFundingTab,
 } from "../components/wallets/HyperliquidFundingModal";
+import { useBrowserWalletPicker } from "../components/wallets/BrowserWalletPickerModal";
+import {
+  discoverBrowserEvmProviders,
+  extractWalletErrorMessage,
+  signEip712WithBrowserWallet,
+} from "../components/wallets/browser-evm-signer";
 import { SimulationDiffCard } from "../components/wallets/SimulationDiffCard";
 import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import { useWalletStepUp } from "../components/wallets/useWalletStepUp";
@@ -24,6 +30,7 @@ import {
   executeBatchSolanaSwap,
   executeNativeWalletReview,
   fetchSolanaTokenAudit,
+  fetchVenueAccountBalance,
   fetchVenueAccountFills,
   fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
@@ -308,6 +315,8 @@ export function TradeWorkspace() {
   const [tradeBusy, setTradeBusy] = useState(false);
   const [tradeError, setTradeError] = useState("");
   const [tradeNotice, setTradeNotice] = useState("");
+  const { resolveBrowserProvider, walletPickerModal } =
+    useBrowserWalletPicker(t);
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
   const [mainnetLiveEnabled, setMainnetLiveEnabled] = useState<boolean | null>(
     null,
@@ -1025,20 +1034,24 @@ export function TradeWorkspace() {
       const epoch = ++venueAcctReqRef.current;
       const vault = vaultOverride !== undefined ? vaultOverride : activeHlVault;
       try {
-        const [posRes, ordRes, spotRes, acctRes] = await Promise.all([
+        const [posRes, ordRes, spotRes, balRes] = await Promise.all([
           fetchVenueAccountPositions(core, acctId, vault || undefined),
           fetchVenueAccountOpenOrders(core, acctId, vault || undefined),
           fetchVenueAccountSpotBalances(core, acctId, vault || undefined).catch(
             () => ({ balances: [], count: 0 }),
           ),
-          listVenueAccounts(core).catch(() => null),
+          fetchVenueAccountBalance(core, acctId, vault || undefined).catch(
+            () => null,
+          ),
         ]);
         if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
         setVenuePositions(posRes.positions ?? []);
         setVenueOrders(ordRes.orders ?? []);
         setHlSpotBalances(spotRes.balances ?? []);
-        if (acctRes?.accounts) {
-          setVenueAccounts(acctRes.accounts);
+        if (balRes?.account) {
+          setVenueAccounts((prev) =>
+            prev.map((a) => (a.id === acctId ? balRes.account : a)),
+          );
         }
       } catch {
         if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
@@ -2683,46 +2696,33 @@ export function TradeWorkspace() {
     setTradeError("");
     setTradeNotice("");
     try {
-      const eth = (
-        window as unknown as {
-          ethereum?: {
-            request: (arg: {
-              method: string;
-              params?: unknown[];
-            }) => Promise<unknown>;
-          };
-        }
-      ).ethereum;
-      if (eth && acct.mainAddress) {
-        const prep = await approveVenueBuilderFee(core, acct.id, {});
-        if (prep.typedData && prep.nonce) {
-          const accountsResp = (await eth.request({
-            method: "eth_requestAccounts",
-          })) as string[];
-          const signerAddr = accountsResp?.[0] || acct.mainAddress;
-          const sigHex = (await eth.request({
-            method: "eth_signTypedData_v4",
-            params: [signerAddr, JSON.stringify(prep.typedData)],
-          })) as string;
-          const clean = sigHex.replace(/^0x/i, "");
-          if (clean.length !== 130) {
-            throw new Error("Unexpected EIP-712 signature length from wallet");
+      const browserProviders = await discoverBrowserEvmProviders();
+      if (browserProviders.length > 0 && acct.mainAddress) {
+        const picked = await resolveBrowserProvider(
+          acct.mainAddress,
+          browserProviders,
+        );
+        if (picked) {
+          const prep = await approveVenueBuilderFee(core, acct.id, {});
+          if (prep.typedData && prep.nonce) {
+            const { r, s, v } = await signEip712WithBrowserWallet({
+              expectedAddress: acct.mainAddress,
+              network: acct.network,
+              typedData: prep.typedData,
+              provider: picked.provider,
+            });
+            const sub = await approveVenueBuilderFee(core, acct.id, {
+              nonce: prep.nonce,
+              r,
+              s,
+              v,
+            });
+            setVenueAccounts((prev) =>
+              prev.map((a) => (a.id === acct.id ? sub.account : a)),
+            );
+            setTradeNotice(sub.message || t("Builder fee approved"));
+            return;
           }
-          const r = "0x" + clean.slice(0, 64);
-          const s = "0x" + clean.slice(64, 128);
-          let v = parseInt(clean.slice(128, 130), 16);
-          if (v < 27) v += 27;
-          const sub = await approveVenueBuilderFee(core, acct.id, {
-            nonce: prep.nonce,
-            r,
-            s,
-            v,
-          });
-          setVenueAccounts((prev) =>
-            prev.map((a) => (a.id === acct.id ? sub.account : a)),
-          );
-          setTradeNotice(sub.message || t("Builder fee approved"));
-          return;
         }
       }
       // Try 1-click local Custody V2 EVM wallet if mainAddress matches, else verify on-chain.
@@ -2764,7 +2764,7 @@ export function TradeWorkspace() {
       setTradeNotice(res.message || t("Builder fee verified"));
     } catch (err) {
       setTradeError(
-        err instanceof Error ? err.message : t("Could not verify builder fee"),
+        extractWalletErrorMessage(err, t("Could not verify builder fee")),
       );
     } finally {
       setTradeBusy(false);
@@ -5447,6 +5447,7 @@ export function TradeWorkspace() {
           }}
         />
       )}
+      {walletPickerModal}
     </section>
   );
 }

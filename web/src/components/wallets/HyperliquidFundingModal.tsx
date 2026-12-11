@@ -18,6 +18,7 @@ import {
   sendArbitrumTxWithBrowserWallet,
   signEip712WithBrowserWallet,
 } from "./browser-evm-signer";
+import { useBrowserWalletPicker } from "./BrowserWalletPickerModal";
 
 export type HyperliquidFundingTab = "transfer" | "deposit" | "withdraw";
 
@@ -42,6 +43,8 @@ export function HyperliquidFundingModal({
   onClose: () => void;
 }) {
   const { t } = useUI();
+  const { resolveBrowserProvider, walletPickerModal } =
+    useBrowserWalletPicker(t);
   const [tab, setTab] = useState<HyperliquidFundingTab>(initialTab);
   const [amount, setAmount] = useState(initialTab === "deposit" ? "10" : "50");
   const [toPerp, setToPerp] = useState(true);
@@ -105,10 +108,13 @@ export function HyperliquidFundingModal({
         if (!prep.typedData || !prep.nonce) {
           throw new Error(t("Could not prepare EIP-712 transfer payload"));
         }
+        const picked = await resolveBrowserProvider(account.mainAddress);
+        if (!picked) throw new NoBrowserWalletError();
         const { r, s, v } = await signEip712WithBrowserWallet({
           expectedAddress: account.mainAddress,
           network: account.network,
           typedData: prep.typedData,
+          provider: picked.provider,
         });
         await executeHyperliquidUsdClassTransfer(core, account.id, {
           amount: amt,
@@ -163,12 +169,15 @@ export function HyperliquidFundingModal({
         if (!prep.calldata || !prep.usdcContract) {
           throw new Error(t("Could not prepare Arbitrum deposit transaction"));
         }
+        const picked = await resolveBrowserProvider(account.mainAddress);
+        if (!picked) throw new NoBrowserWalletError();
         const { txHash } = await sendArbitrumTxWithBrowserWallet({
           expectedAddress: account.mainAddress,
           network: account.network,
           to: prep.usdcContract,
           data: prep.calldata,
           value: "0x0",
+          provider: picked.provider,
         });
         const msg = `${t("Deposit submitted on")} ${chainLabel}${txHash ? ` (${txHash.slice(0, 10)}…)` : ""}`;
         setStatusMsg(msg);
@@ -223,10 +232,13 @@ export function HyperliquidFundingModal({
       if (!prep.typedData || !prep.timeMs) {
         throw new Error(t("Could not prepare EIP-712 withdraw payload"));
       }
+      const picked = await resolveBrowserProvider(account.mainAddress);
+      if (!picked) throw new NoBrowserWalletError();
       const { r, s, v } = await signEip712WithBrowserWallet({
         expectedAddress: account.mainAddress,
         network: account.network,
         typedData: prep.typedData,
+        provider: picked.provider,
       });
       await executeHyperliquidWithdraw(core, account.id, {
         amount: amt,
@@ -472,6 +484,7 @@ export function HyperliquidFundingModal({
           </button>
         </div>
       </form>
+      {walletPickerModal}
     </Dialog>
   );
 }

@@ -27,7 +27,9 @@ import {
   NoBrowserWalletError,
   signEip712WithBrowserWallet,
   signPersonalMessageWithBrowserWallet,
+  type DiscoveredEvmProvider,
 } from "./browser-evm-signer";
+import { useBrowserWalletPicker } from "./BrowserWalletPickerModal";
 import {
   approveLighterIntegrator,
   approveVenueBuilderFee,
@@ -212,6 +214,8 @@ export function VenueAccountsPanel({
   } | null>(null);
   const accountsRef = useRef(accounts);
   accountsRef.current = accounts;
+  const { resolveBrowserProvider, walletPickerModal } =
+    useBrowserWalletPicker(t);
 
   // Per-account live HL analytics cache
   const [detailCache, setDetailCache] = useState<
@@ -735,7 +739,14 @@ export function VenueAccountsPanel({
       setNotice(done.message || t("Lighter API key registered"));
       await loadLighterNonce(done.account);
     };
-    const signWithBrowser = async () => {
+    const signWithBrowser = async (
+      browserProviders?: DiscoveredEvmProvider[],
+    ) => {
+      const picked = await resolveBrowserProvider(
+        acct.mainAddress,
+        browserProviders,
+      );
+      if (!picked) throw new NoBrowserWalletError();
       const runBrowser = async (tok?: string) => {
         const prepFinal = await registerLighterAccountKey(
           core,
@@ -756,6 +767,7 @@ export function VenueAccountsPanel({
           {
             expectedAddress: acct.mainAddress,
             message: prepFinal.messageToSign,
+            provider: picked.provider,
           },
         );
         const done = await registerLighterAccountKey(core, acct.id, {
@@ -775,7 +787,7 @@ export function VenueAccountsPanel({
       const browserProviders = await discoverBrowserEvmProviders();
       if (!hasLocal) {
         if (browserProviders.length > 0) {
-          await signWithBrowser();
+          await signWithBrowser(browserProviders);
           return;
         }
         await openDesktopBrowserSignModal(acct, "lighter-register");
@@ -837,7 +849,14 @@ export function VenueAccountsPanel({
       onChanged(accounts.map((a) => (a.id === acct.id ? done.account : a)));
       setNotice(done.message || t("Lighter integrator approved"));
     };
-    const signWithBrowser = async () => {
+    const signWithBrowser = async (
+      browserProviders?: DiscoveredEvmProvider[],
+    ) => {
+      const picked = await resolveBrowserProvider(
+        acct.mainAddress,
+        browserProviders,
+      );
+      if (!picked) throw new NoBrowserWalletError();
       const runBrowser = async (tok?: string) => {
         const prepFinal = await approveLighterIntegrator(
           core,
@@ -856,6 +875,7 @@ export function VenueAccountsPanel({
           {
             expectedAddress: acct.mainAddress,
             message: prepFinal.messageToSign,
+            provider: picked.provider,
           },
         );
         const done = await approveLighterIntegrator(core, acct.id, {
@@ -875,7 +895,7 @@ export function VenueAccountsPanel({
       const browserProviders = await discoverBrowserEvmProviders();
       if (!hasLocal) {
         if (browserProviders.length > 0) {
-          await signWithBrowser();
+          await signWithBrowser(browserProviders);
           return;
         }
         await openDesktopBrowserSignModal(acct, "lighter-integrator");
@@ -1116,12 +1136,18 @@ export function VenueAccountsPanel({
       const browserProviders = await discoverBrowserEvmProviders();
 
       if (!hasLocal && browserProviders.length > 0 && acct.mainAddress) {
+        const picked = await resolveBrowserProvider(
+          acct.mainAddress,
+          browserProviders,
+        );
+        if (!picked) throw new NoBrowserWalletError();
         const prep = await approveVenueBuilderFee(core, acct.id, {});
         if (prep.typedData && prep.nonce) {
           const { r, s, v } = await signEip712WithBrowserWallet({
             expectedAddress: acct.mainAddress,
             network: acct.network,
             typedData: prep.typedData,
+            provider: picked.provider,
           });
           const sub = await approveVenueBuilderFee(core, acct.id, {
             nonce: prep.nonce,
@@ -1202,7 +1228,14 @@ export function VenueAccountsPanel({
         `${t("Agent approved on Hyperliquid")}: ${agentName || acct.name}`,
       );
     };
-    const signApproveWithBrowserWallet = async () => {
+    const signApproveWithBrowserWallet = async (
+      browserProviders?: DiscoveredEvmProvider[],
+    ) => {
+      const picked = await resolveBrowserProvider(
+        acct.mainAddress,
+        browserProviders,
+      );
+      if (!picked) throw new NoBrowserWalletError();
       const prep = await executeHyperliquidApproveAgent(core, acct.id, {
         agentAddress: acct.agentAddress,
         agentName: acct.name,
@@ -1221,6 +1254,7 @@ export function VenueAccountsPanel({
         expectedAddress: acct.mainAddress,
         network: acct.network,
         typedData: prep.typedData,
+        provider: picked.provider,
       });
       const sub = await executeHyperliquidApproveAgent(core, acct.id, {
         agentAddress: prep.agentAddress || acct.agentAddress,
@@ -1239,7 +1273,7 @@ export function VenueAccountsPanel({
       const browserProviders = await discoverBrowserEvmProviders();
       if (!hasLocal) {
         if (browserProviders.length > 0) {
-          await signApproveWithBrowserWallet();
+          await signApproveWithBrowserWallet(browserProviders);
           return;
         }
         await openDesktopBrowserSignModal(acct, "approve-agent");
@@ -3627,6 +3661,7 @@ export function VenueAccountsPanel({
           onClose={() => setTransferModalAcct(null)}
         />
       )}
+      {walletPickerModal}
     </>
   );
 }

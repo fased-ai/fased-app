@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  discoverBrowserEvmProviders,
   extractWalletErrorMessage,
+  findConnectedBrowserEvmProvider,
   NoBrowserWalletError,
   pickBrowserEvmProvider,
   sendArbitrumTxWithBrowserWallet,
@@ -240,5 +242,86 @@ describe("browser-evm-signer", () => {
     });
     expect(txRes.txHash).toBe("0xabc123");
     expect(txAttempts).toBe(2);
+  });
+
+  it("skips spoofed legacy window.ethereum when EIP-6963 providers are announced and supports explicit provider selection", async () => {
+    const spoofedWindowEth: BrowserEthereumProvider = {
+      isMetaMask: true,
+      request: vi.fn(async () => {
+        throw new Error("spoofed window.ethereum should not be called");
+      }),
+    };
+    const phantom: BrowserEthereumProvider = {
+      isPhantom: true,
+      request: vi.fn(async ({ method }) => {
+        if (method === "eth_accounts") return [];
+        if (method === "eth_requestAccounts") {
+          return ["0xE963c638959E8d15269ED65Ac101da08b536Fafa"];
+        }
+        if (method === "eth_chainId") return "0x66eee";
+        if (method === "eth_signTypedData_v4") return SAMPLE_SIG;
+        return null;
+      }),
+    };
+    const metamask: BrowserEthereumProvider = {
+      isMetaMask: true,
+      request: vi.fn(async ({ method }) => {
+        if (method === "eth_accounts") return [];
+        return null;
+      }),
+    };
+    const win = installMockWindow(spoofedWindowEth);
+    const listener = () => {
+      win.dispatchEvent(
+        new CustomEvent("eip6963:announceProvider", {
+          detail: {
+            info: {
+              name: "Phantom",
+              rdns: "app.phantom",
+              icon: "data:image/svg+xml;base64,PHN2Zy8+",
+            },
+            provider: phantom,
+          },
+        }),
+      );
+      win.dispatchEvent(
+        new CustomEvent("eip6963:announceProvider", {
+          detail: {
+            info: {
+              name: "MetaMask",
+              rdns: "io.metamask",
+              icon: "data:image/svg+xml;base64,PHN2Zy8+",
+            },
+            provider: metamask,
+          },
+        }),
+      );
+    };
+    win.addEventListener("eip6963:requestProvider", listener);
+    try {
+      const providers = await discoverBrowserEvmProviders(10);
+      expect(providers.map((p) => p.rdns)).toEqual([
+        "io.metamask",
+        "app.phantom",
+      ]);
+      expect(providers[0].icon).toContain("data:image/svg+xml");
+      expect(
+        await findConnectedBrowserEvmProvider(
+          providers,
+          "0xE963c638959E8d15269ED65Ac101da08b536Fafa",
+        ),
+      ).toBeNull();
+
+      const res = await signEip712WithBrowserWallet({
+        expectedAddress: "0xE963c638959E8d15269ED65Ac101da08b536Fafa",
+        network: "testnet",
+        typedData: SAMPLE_TYPED_DATA,
+        provider: phantom,
+      });
+      expect(res.v).toBe(27);
+      expect(spoofedWindowEth.request).not.toHaveBeenCalled();
+    } finally {
+      win.removeEventListener("eip6963:requestProvider", listener);
+    }
   });
 });

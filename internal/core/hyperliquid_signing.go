@@ -339,19 +339,13 @@ func (s *Store) requiresHyperliquidOrderStepUp(ctx context.Context, cs custody.B
 		if keys, err := cs.ListHyperliquidAgentKeys(ctx); err == nil {
 			for _, k := range keys {
 				if k.AccountID == rec.ID {
-					if strings.EqualFold(strings.TrimSpace(k.Network), "mainnet") {
-						return true
-					}
-					if k.AutoApproveMaxMicroUSD == 0 {
+					if k.Frozen || k.AutoApproveMaxMicroUSD == 0 {
 						return true
 					}
 					return notional > k.AutoApproveMaxMicroUSD
 				}
 			}
 		}
-	}
-	if strings.EqualFold(strings.TrimSpace(rec.Network), "mainnet") {
-		return true
 	}
 	if rec.Policy.ApprovalMode == "manual_review" || rec.WithdrawalsEnabled || rec.Policy.Frozen {
 		return true
@@ -924,6 +918,10 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 	if res.State == "filled" {
 		statusWord = "filled"
 	}
+	dedupeKey := fmt.Sprintf("hl-ws:order:%d:%s", res.OrderID, strings.ToLower(res.State))
+	if res.State == "filled" && res.OrderID > 0 {
+		dedupeKey = fmt.Sprintf("hl-fill:%d", res.OrderID)
+	}
 	s.recordTradeNotification(ctx, trade.TradeNotification{
 		Severity:  "info",
 		Tone:      "success",
@@ -934,7 +932,7 @@ func (s *Store) executePreparedHLOrder(ctx context.Context, prep *hlPreparedActi
 		Symbol:    prep.OrderIntent.Asset,
 		Title:     fmt.Sprintf("Hyperliquid %s %s: %s", sideWord, statusWord, prep.OrderIntent.Asset),
 		Body:      fmt.Sprintf("%s @ %.4f (oid #%d)", prep.OrderIntent.Size, filledPx, res.OrderID),
-		DedupeKey: fmt.Sprintf("hl-ws:order:%d:%s", res.OrderID, strings.ToLower(res.State)),
+		DedupeKey: dedupeKey,
 	})
 	return trade.LiveExecReceipt{
 		VenueOrderID: strconv.FormatUint(res.OrderID, 10),
@@ -969,6 +967,20 @@ func (s *Store) executePreparedHLModify(ctx context.Context, prep *hlPreparedAct
 	res, subErr := client.SubmitSignedModify(subCtx, prep.ModifyIntent, &signed, prep.Policy.VaultAddress)
 	cancelSub()
 	if subErr == nil {
+		if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+			oldOID := strconv.FormatUint(prep.ModifyIntent.OrderID, 10)
+			newOID := ""
+			if res.OrderID > 0 {
+				newOID = strconv.FormatUint(res.OrderID, 10)
+			}
+			newPx, _ := strconv.ParseFloat(strings.TrimSpace(prep.ModifyIntent.Order.LimitPrice), 64)
+			newSz, _ := strconv.ParseFloat(strings.TrimSpace(prep.ModifyIntent.Order.Size), 64)
+			if newOID != "" {
+				ts.SyncVenueOrderModified(ctx, oldOID, newOID, newPx, newSz)
+			} else {
+				ts.MarkVenueOrderTerminal(ctx, oldOID, trade.StatusCancelled)
+			}
+		}
 		s.recordTradeNotification(ctx, trade.TradeNotification{
 			Severity:  "info",
 			Tone:      "info",

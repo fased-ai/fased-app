@@ -603,6 +603,43 @@ func addUint64Checked(a, b uint64) (uint64, error) {
 	return a + b, nil
 }
 
+func formatMicroUSD(micro uint64) string {
+	return fmt.Sprintf("$%.2f", float64(micro)/1_000_000.0)
+}
+
+// EffectiveHyperliquidBatchOrderNotional returns the effective risk notional for a Hyperliquid batch order
+// and reports whether every leg is a protective reduce-only positionTpsl exit (mutually exclusive OCO TP/SL).
+// For grouping=="positionTpsl" where every leg is ReduceOnly + Trigger, only one leg can ever fill, so
+// exposure is max(legNotional). All other batches (scale/normalTpsl/na) sum every leg with overflow checks.
+func EffectiveHyperliquidBatchOrderNotional(grouping string, orders []venuecrypto.HyperliquidOrderIntent) (uint64, bool, error) {
+	if len(orders) == 0 || len(orders) > 20 {
+		return 0, false, fmt.Errorf("%w: batch order requires 1..20 legs", ErrPolicyDenied)
+	}
+	isPosTpsl := strings.EqualFold(strings.TrimSpace(grouping), "positionTpsl")
+	allReduceOnlyTriggers := isPosTpsl
+	var maxLeg uint64
+	for i, leg := range orders {
+		n, err := venuecrypto.ComputeNotionalMicroUSD(leg.LimitPrice, leg.Size)
+		if err != nil {
+			return 0, false, fmt.Errorf("%w: batch leg %d notional invalid: %v", ErrPolicyDenied, i, err)
+		}
+		if !leg.ReduceOnly || leg.Trigger == nil {
+			allReduceOnlyTriggers = false
+		}
+		if n > maxLeg {
+			maxLeg = n
+		}
+	}
+	if allReduceOnlyTriggers {
+		return maxLeg, true, nil
+	}
+	total, err := SumHyperliquidBatchOrderNotional(orders)
+	if err != nil {
+		return 0, false, err
+	}
+	return total, false, nil
+}
+
 // SumHyperliquidBatchOrderNotional sums ALL legs (including ReduceOnly) with overflow-checked uint64 math.
 func SumHyperliquidBatchOrderNotional(orders []venuecrypto.HyperliquidOrderIntent) (uint64, error) {
 	if len(orders) == 0 || len(orders) > 20 {
@@ -879,14 +916,10 @@ func (s *Service) RequiresHyperliquidNotionalStepUp(ctx context.Context, account
 	if err != nil {
 		return true, nil
 	}
-	var netName string
 	var autoApprove int64
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT network, auto_approve_max_micro_usd FROM hyperliquid_keys WHERE account_id = ?`, acctID,
-	).Scan(&netName, &autoApprove); err != nil {
-		return true, nil
-	}
-	if strings.EqualFold(strings.TrimSpace(netName), "mainnet") {
+		`SELECT auto_approve_max_micro_usd FROM hyperliquid_keys WHERE account_id = ?`, acctID,
+	).Scan(&autoApprove); err != nil {
 		return true, nil
 	}
 	if autoApprove <= 0 {
@@ -1289,15 +1322,19 @@ func validateHyperliquidOrderBoundsLocked(pub HyperliquidKeyPublic, intent venue
 		effectiveNotional = policy.MaxNotionalMicroUSD
 	}
 	if notional > effectiveNotional {
-		return 0, 0, fmt.Errorf("%w: notional %d exceeds effective cap %d", ErrPolicyDenied, notional, effectiveNotional)
+		return 0, 0, fmt.Errorf("%w: order notional %s exceeds max order cap %s", ErrPolicyDenied, formatMicroUSD(notional), formatMicroUSD(effectiveNotional))
 	}
 
 	effectiveDailyCap = pub.MaxDailyNotionalMicroUSD
 	if effectiveDailyCap == 0 {
 		effectiveDailyCap = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
 	}
-	if notional > effectiveDailyCap || pub.DailySpentMicroUSD > math.MaxUint64-notional || pub.DailySpentMicroUSD+notional > effectiveDailyCap {
-		return 0, 0, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, pub.DailySpentMicroUSD, effectiveDailyCap)
+	// Never trap a trader inside an open position: reduceOnly protective exits (Stop Loss, Take Profit,
+	// and position closes) bypass the daily open-volume cap while still enforcing per-order & price bounds.
+	if !intent.ReduceOnly {
+		if notional > effectiveDailyCap || pub.DailySpentMicroUSD > math.MaxUint64-notional || pub.DailySpentMicroUSD+notional > effectiveDailyCap {
+			return 0, 0, fmt.Errorf("%w: order notional %s + daily volume %s exceeds daily cap %s", ErrPolicyDenied, formatMicroUSD(notional), formatMicroUSD(pub.DailySpentMicroUSD), formatMicroUSD(effectiveDailyCap))
+		}
 	}
 
 	// Signer-authoritative price deviation collar: caller policy.MaxOrderPriceBpsDeviation may
@@ -1555,31 +1592,33 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO hyperliquid_daily_usage(account_id, day_utc, spent_micro_usd) VALUES (?, ?, 0)`,
-		pub.AccountID, day,
-	); err != nil {
-		return venuecrypto.HyperliquidSignedAction{}, err
-	}
-	var spentRaw int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT spent_micro_usd FROM hyperliquid_daily_usage WHERE account_id = ? AND day_utc = ?`,
-		pub.AccountID, day,
-	).Scan(&spentRaw); err != nil {
-		return venuecrypto.HyperliquidSignedAction{}, err
-	}
-	if spentRaw < 0 {
-		spentRaw = 0
-	}
-	curSpent := uint64(spentRaw)
-	if curSpent > math.MaxUint64-notional || curSpent+notional > effectiveDailyCap {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, curSpent, effectiveDailyCap)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE hyperliquid_daily_usage SET spent_micro_usd = spent_micro_usd + ? WHERE account_id = ? AND day_utc = ?`,
-		int64(notional), pub.AccountID, day,
-	); err != nil {
-		return venuecrypto.HyperliquidSignedAction{}, err
+	if !intent.ReduceOnly {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO hyperliquid_daily_usage(account_id, day_utc, spent_micro_usd) VALUES (?, ?, 0)`,
+			pub.AccountID, day,
+		); err != nil {
+			return venuecrypto.HyperliquidSignedAction{}, err
+		}
+		var spentRaw int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT spent_micro_usd FROM hyperliquid_daily_usage WHERE account_id = ? AND day_utc = ?`,
+			pub.AccountID, day,
+		).Scan(&spentRaw); err != nil {
+			return venuecrypto.HyperliquidSignedAction{}, err
+		}
+		if spentRaw < 0 {
+			spentRaw = 0
+		}
+		curSpent := uint64(spentRaw)
+		if curSpent > math.MaxUint64-notional || curSpent+notional > effectiveDailyCap {
+			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: order notional %s + daily volume %s exceeds daily cap %s", ErrPolicyDenied, formatMicroUSD(notional), formatMicroUSD(curSpent), formatMicroUSD(effectiveDailyCap))
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE hyperliquid_daily_usage SET spent_micro_usd = spent_micro_usd + ? WHERE account_id = ? AND day_utc = ?`,
+			int64(notional), pub.AccountID, day,
+		); err != nil {
+			return venuecrypto.HyperliquidSignedAction{}, err
+		}
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE hyperliquid_keys SET last_nonce = ?, updated_at = ? WHERE account_id = ? AND last_nonce < ?`,
@@ -1944,7 +1983,7 @@ func (s *Service) signAndCommitHyperliquidActionLocked(
 		}
 		curSpent := uint64(spentRaw)
 		if curSpent > math.MaxUint64-spendNotional || curSpent+spendNotional > effectiveDailyCap {
-			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, spendNotional, curSpent, effectiveDailyCap)
+			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: order notional %s + daily volume %s exceeds daily cap %s", ErrPolicyDenied, formatMicroUSD(spendNotional), formatMicroUSD(curSpent), formatMicroUSD(effectiveDailyCap))
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE hyperliquid_daily_usage SET spent_micro_usd = spent_micro_usd + ? WHERE account_id = ? AND day_utc = ?`,
@@ -2017,7 +2056,6 @@ func (s *Service) SignHyperliquidBatchOrder(ctx context.Context, accountID strin
 	defer clear(privBytes)
 
 	// Validate all legs and overflow-checked batch totals BEFORE committing any bundled leverage nonce.
-	var totalNotional uint64
 	var dailyCap uint64
 	for i, leg := range intent.Orders {
 		if leg.Network == "" {
@@ -2029,15 +2067,15 @@ func (s *Service) SignHyperliquidBatchOrder(ctx context.Context, accountID strin
 		if leg.ExpiresAt == 0 {
 			leg.ExpiresAt = intent.ExpiresAt
 		}
-		legNotional, capVal, bErr := validateHyperliquidOrderBoundsLocked(pub, leg, &policy, verifiedMids[i])
+		_, capVal, bErr := validateHyperliquidOrderBoundsLocked(pub, leg, &policy, verifiedMids[i])
 		if bErr != nil {
 			return venuecrypto.HyperliquidSignedAction{}, bErr
 		}
 		dailyCap = capVal
-		totalNotional, bErr = addUint64Checked(totalNotional, legNotional)
-		if bErr != nil {
-			return venuecrypto.HyperliquidSignedAction{}, bErr
-		}
+	}
+	effectiveBatchNotional, isPosTpslExit, sumErr := EffectiveHyperliquidBatchOrderNotional(intent.Grouping, intent.Orders)
+	if sumErr != nil {
+		return venuecrypto.HyperliquidSignedAction{}, sumErr
 	}
 	effectiveNotionalCap := venuecrypto.HyperliquidMaxHardNotionalMicroUSD
 	if pub.MaxNotionalMicroUSD > 0 && pub.MaxNotionalMicroUSD < effectiveNotionalCap {
@@ -2046,11 +2084,15 @@ func (s *Service) SignHyperliquidBatchOrder(ctx context.Context, accountID strin
 	if policy.MaxNotionalMicroUSD > 0 && policy.MaxNotionalMicroUSD < effectiveNotionalCap {
 		effectiveNotionalCap = policy.MaxNotionalMicroUSD
 	}
-	if totalNotional > effectiveNotionalCap {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batch notional %d exceeds cap %d", ErrPolicyDenied, totalNotional, effectiveNotionalCap)
+	if effectiveBatchNotional > effectiveNotionalCap {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batch notional %s exceeds max order cap %s", ErrPolicyDenied, formatMicroUSD(effectiveBatchNotional), formatMicroUSD(effectiveNotionalCap))
 	}
-	if totalNotional > dailyCap || pub.DailySpentMicroUSD > math.MaxUint64-totalNotional || pub.DailySpentMicroUSD+totalNotional > dailyCap {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batch notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, totalNotional, pub.DailySpentMicroUSD, dailyCap)
+	batchSpendNotional := effectiveBatchNotional
+	if isPosTpslExit {
+		// Mutually exclusive position TP/SL protective exits must never be blocked by daily open-volume limits.
+		batchSpendNotional = 0
+	} else if effectiveBatchNotional > dailyCap || pub.DailySpentMicroUSD > math.MaxUint64-effectiveBatchNotional || pub.DailySpentMicroUSD+effectiveBatchNotional > dailyCap {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: batch notional %s + daily volume %s exceeds daily cap %s", ErrPolicyDenied, formatMicroUSD(effectiveBatchNotional), formatMicroUSD(pub.DailySpentMicroUSD), formatMicroUSD(dailyCap))
 	}
 
 	if rawNonce == 0 && HyperliquidLeverageSyncFromCtx(ctx) != nil {
@@ -2075,7 +2117,7 @@ func (s *Service) SignHyperliquidBatchOrder(ctx context.Context, accountID strin
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	return s.signAndCommitHyperliquidActionLocked(
-		ctx, pub, privBytes, actionMP, intent.Nonce, nowSec, policy.VaultAddress, totalNotional, dailyCap,
+		ctx, pub, privBytes, actionMP, intent.Nonce, nowSec, policy.VaultAddress, batchSpendNotional, dailyCap,
 		"hyperliquid_batch_order_signed",
 		fmt.Sprintf("Signed HL %s batch order legs=%d grouping=%s nonce=%d", pub.Network, len(intent.Orders), intent.Grouping, intent.Nonce),
 	)

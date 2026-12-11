@@ -10,6 +10,7 @@ export interface BrowserEthereumProvider {
 export interface DiscoveredEvmProvider {
   name: string;
   rdns: string;
+  icon?: string;
   provider: BrowserEthereumProvider;
 }
 
@@ -132,24 +133,32 @@ export async function discoverBrowserEvmProviders(
 ): Promise<DiscoveredEvmProvider[]> {
   if (typeof window === "undefined") return [];
   const seen = new Set<BrowserEthereumProvider>();
+  const seenRdns = new Set<string>();
   const list: DiscoveredEvmProvider[] = [];
 
   const pushProvider = (
     provider: BrowserEthereumProvider | undefined,
     name?: string,
     rdns?: string,
+    icon?: string,
   ) => {
     if (!provider || typeof provider.request !== "function") return;
     if (seen.has(provider)) return;
-    seen.add(provider);
     const inferred = providerLabel(provider);
+    const cleanRdns = (rdns || inferred.rdns).trim() || "injected";
+    const normRdns = cleanRdns.toLowerCase();
+    if (normRdns !== "injected" && seenRdns.has(normRdns)) return;
+    seen.add(provider);
+    if (normRdns !== "injected") seenRdns.add(normRdns);
     list.push({
       name: (name || inferred.name).trim() || "Browser Wallet",
-      rdns: (rdns || inferred.rdns).trim() || "injected",
+      rdns: cleanRdns,
+      icon: typeof icon === "string" && icon.trim() ? icon.trim() : undefined,
       provider,
     });
   };
 
+  let eip6963Found = 0;
   if (
     typeof window.addEventListener === "function" &&
     typeof window.dispatchEvent === "function"
@@ -157,7 +166,14 @@ export async function discoverBrowserEvmProviders(
     const onAnnounce = (ev: Event) => {
       const detail = (ev as CustomEvent<Eip6963AnnounceDetail>).detail;
       if (detail?.provider) {
-        pushProvider(detail.provider, detail.info?.name, detail.info?.rdns);
+        const before = list.length;
+        pushProvider(
+          detail.provider,
+          detail.info?.name,
+          detail.info?.rdns,
+          detail.info?.icon,
+        );
+        if (list.length > before) eip6963Found++;
       }
     };
     window.addEventListener("eip6963:announceProvider", onAnnounce);
@@ -171,15 +187,21 @@ export async function discoverBrowserEvmProviders(
     }
   }
 
-  const injected = (window as unknown as { ethereum?: BrowserEthereumProvider })
-    .ethereum;
-  if (injected) {
-    if (Array.isArray(injected.providers)) {
-      for (const sub of injected.providers) {
-        pushProvider(sub);
+  // Only fall back to legacy window.ethereum when EIP-6963 announced no providers.
+  // When EIP-6963 is active (MetaMask + Phantom + Rabby), window.ethereum is often a
+  // spoofing proxy (e.g. Phantom's evmAsk.js reporting isMetaMask=true) that hijacks prompts.
+  if (eip6963Found === 0) {
+    const injected = (
+      window as unknown as { ethereum?: BrowserEthereumProvider }
+    ).ethereum;
+    if (injected) {
+      if (Array.isArray(injected.providers)) {
+        for (const sub of injected.providers) {
+          pushProvider(sub);
+        }
       }
+      pushProvider(injected);
     }
-    pushProvider(injected);
   }
 
   list.sort(
@@ -188,6 +210,24 @@ export async function discoverBrowserEvmProviders(
       providerPriority(a.rdns, a.provider),
   );
   return list;
+}
+
+export async function findConnectedBrowserEvmProvider(
+  providers: DiscoveredEvmProvider[],
+  expectedAddress?: string,
+): Promise<DiscoveredEvmProvider | null> {
+  const want = (expectedAddress || "").trim().toLowerCase();
+  if (!want || providers.length === 0) return null;
+  const probed = await Promise.all(
+    providers.map(async (entry) => ({
+      entry,
+      accounts: await readAccountsQuietly(entry.provider),
+    })),
+  );
+  const exactMatch = probed.find((item) =>
+    item.accounts.some((addr) => addr.trim().toLowerCase() === want),
+  );
+  return exactMatch ? exactMatch.entry : null;
 }
 
 async function readAccountsQuietly(
@@ -411,12 +451,14 @@ export async function signEip712WithBrowserWallet(opts: {
   expectedAddress?: string;
   network?: string;
   typedData: Record<string, unknown>;
+  provider?: BrowserEthereumProvider;
 }): Promise<{ r: string; s: string; v: number; signerAddr: string }> {
-  const picked = await pickBrowserEvmProvider(opts.expectedAddress);
-  if (!picked) {
+  const provider =
+    opts.provider ??
+    (await pickBrowserEvmProvider(opts.expectedAddress))?.provider;
+  if (!provider) {
     throw new NoBrowserWalletError();
   }
-  const { provider } = picked;
   let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
   await ensureArbitrumChain(provider, opts.network);
   const serialized = JSON.stringify(opts.typedData);
@@ -451,12 +493,14 @@ export async function sendArbitrumTxWithBrowserWallet(opts: {
   to: string;
   data: string;
   value?: string;
+  provider?: BrowserEthereumProvider;
 }): Promise<{ txHash: string; signerAddr: string }> {
-  const picked = await pickBrowserEvmProvider(opts.expectedAddress);
-  if (!picked) {
+  const provider =
+    opts.provider ??
+    (await pickBrowserEvmProvider(opts.expectedAddress))?.provider;
+  if (!provider) {
     throw new NoBrowserWalletError();
   }
-  const { provider } = picked;
   let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
   await ensureArbitrumChain(provider, opts.network);
 
@@ -493,12 +537,14 @@ export async function sendArbitrumTxWithBrowserWallet(opts: {
 export async function signPersonalMessageWithBrowserWallet(opts: {
   expectedAddress?: string;
   message: string;
+  provider?: BrowserEthereumProvider;
 }): Promise<{ signature: string; signerAddr: string }> {
-  const picked = await pickBrowserEvmProvider(opts.expectedAddress);
-  if (!picked) {
+  const provider =
+    opts.provider ??
+    (await pickBrowserEvmProvider(opts.expectedAddress))?.provider;
+  if (!provider) {
     throw new NoBrowserWalletError();
   }
-  const { provider } = picked;
   let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
 
   let signature: string;
