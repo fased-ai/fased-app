@@ -1,7 +1,13 @@
 import type { AgentV2CoreClient } from "./agents-v2";
 
+export type PolymarketBookLevel = {
+  price: number;
+  size: number;
+};
+
 export type PolymarketMarketBook = {
   marketId: string;
+  conditionId?: string;
   slug?: string;
   question: string;
   rulesPrimary: string;
@@ -21,6 +27,10 @@ export type PolymarketMarketBook = {
   noBestBid: number;
   noBestAsk: number;
   noMid: number;
+  yesBids?: PolymarketBookLevel[];
+  yesAsks?: PolymarketBookLevel[];
+  noBids?: PolymarketBookLevel[];
+  noAsks?: PolymarketBookLevel[];
   spreadPct: number;
   liquidityUsd: number;
   volume24hUsd: number;
@@ -72,6 +82,8 @@ export type PolymarketOrderRequest = {
   executionMode: "paper" | "live";
   walletId?: string;
   network?: "polygon" | "amoy";
+  signatureType?: 0 | 1 | 2;
+  funderAddress?: string;
   storyId?: string;
   clusterKey?: string;
 };
@@ -162,6 +174,7 @@ export type PolymarketOrderSyncResult = {
 export type PolymarketPolygonReadiness = {
   walletId: string;
   address: string;
+  funderAddress?: string;
   network: string;
   chainId: number;
   polBalance: number;
@@ -323,4 +336,184 @@ export async function syncPolymarketOrders(
     sync: PolymarketOrderSyncResult;
     orders: PolymarketOrderRecord[];
   }>("predictions/polymarket/orders/sync", "POST", { walletId, network });
+}
+
+export type PolymarketPosition = {
+  walletId?: string;
+  proxyWallet?: string;
+  tokenId: string;
+  conditionId: string;
+  title: string;
+  slug?: string;
+  eventSlug?: string;
+  outcome: string;
+  outcomeIndex: number;
+  currentSize: number;
+  avgPrice: number;
+  currentPrice: number;
+  entryCostUsd: number;
+  entryFeesUsd: number;
+  currentValueUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  totalPnlUsd: number;
+  percentPnl: number;
+  status: string;
+  redeemable: boolean;
+  mergeable?: boolean;
+  negRisk: boolean;
+  endDate?: string;
+  firstEntryAt?: number;
+  lastEventAt?: number;
+  url?: string;
+};
+
+export type PolymarketPositionsSummary = {
+  walletId?: string;
+  address?: string;
+  funderAddress?: string;
+  totalValueUsd: number;
+  totalCostUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  redeemableCount: number;
+  redeemableValueUsd: number;
+  positions: PolymarketPosition[];
+  fixture?: boolean;
+  checkedAt: number;
+};
+
+export type PolymarketSearchMarket = {
+  id: string;
+  conditionId?: string;
+  venue: string;
+  slug?: string;
+  question: string;
+  category?: string;
+  yesProb: number;
+  noProb: number;
+  volumeUsd: number;
+  liquidityUsd: number;
+  negRisk: boolean;
+  endDateIso?: string;
+  url?: string;
+  fixture?: boolean;
+};
+
+export type PolymarketWalletConfig = {
+  walletId: string;
+  signatureType: 0 | 1 | 2;
+  funderAddress?: string;
+  updatedAt?: number;
+};
+
+export type PolymarketRedeemRequest = {
+  walletId: string;
+  network?: "polygon" | "amoy";
+  conditionId: string;
+  negRisk?: boolean;
+  yesAmountAtoms?: string;
+  noAmountAtoms?: string;
+  dryRun?: boolean;
+};
+
+export type PolymarketRedeemResult = {
+  walletId: string;
+  address: string;
+  network: string;
+  chainId: number;
+  contract: string;
+  conditionId: string;
+  negRisk: boolean;
+  txHash?: string;
+  state: string;
+  error?: string;
+};
+
+export async function fetchPolymarketPositions(
+  core: AgentV2CoreClient,
+  walletId?: string,
+  force = false,
+): Promise<{ summary: PolymarketPositionsSummary }> {
+  const qs = new URLSearchParams();
+  if (walletId) qs.set("walletId", walletId);
+  if (force) qs.set("force", "1");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return core.request<{ summary: PolymarketPositionsSummary }>(
+    `predictions/polymarket/positions${suffix}`,
+    "GET",
+  );
+}
+
+export async function searchPolymarketMarkets(
+  core: AgentV2CoreClient,
+  q: string,
+  limit = 20,
+): Promise<{ markets: PolymarketSearchMarket[]; count: number }> {
+  const qs = new URLSearchParams({ q, limit: String(limit) });
+  return core.request<{ markets: PolymarketSearchMarket[]; count: number }>(
+    `predictions/polymarket/search?${qs.toString()}`,
+    "GET",
+  );
+}
+
+export async function fetchPolymarketWalletConfig(
+  core: AgentV2CoreClient,
+  walletId: string,
+): Promise<{ config: PolymarketWalletConfig }> {
+  const qs = new URLSearchParams({ walletId });
+  return core.request<{ config: PolymarketWalletConfig }>(
+    `predictions/polymarket/wallet-config?${qs.toString()}`,
+    "GET",
+  );
+}
+
+export async function savePolymarketWalletConfig(
+  core: AgentV2CoreClient,
+  config: PolymarketWalletConfig,
+): Promise<{ config: PolymarketWalletConfig }> {
+  return core.request<{ config: PolymarketWalletConfig }>(
+    "predictions/polymarket/wallet-config",
+    "PUT",
+    config,
+  );
+}
+
+export async function redeemPolymarketPosition(
+  core: AgentV2CoreClient,
+  req: PolymarketRedeemRequest,
+  stepUpToken?: string,
+): Promise<{
+  redeem: PolymarketRedeemResult;
+  summary: PolymarketPositionsSummary;
+}> {
+  return core.request<{
+    redeem: PolymarketRedeemResult;
+    summary: PolymarketPositionsSummary;
+  }>(
+    "predictions/polymarket/redeem",
+    "POST",
+    {
+      walletId: req.walletId,
+      network: req.network ?? "polygon",
+      conditionId: req.conditionId,
+      negRisk: req.negRisk,
+      yesAmountAtoms: req.yesAmountAtoms,
+      noAmountAtoms: req.noAmountAtoms,
+      dryRun: req.dryRun,
+    },
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+}
+
+export async function syncPolymarketJournal(core: AgentV2CoreClient): Promise<{
+  synced: number;
+  skipped: number;
+}> {
+  return core.request<{ synced: number; skipped: number }>(
+    "predictions/polymarket/journal/sync",
+    "POST",
+    {},
+  );
 }

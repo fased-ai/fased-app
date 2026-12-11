@@ -52,6 +52,8 @@ import {
   type EVMRPCStatus,
   type EVMWallet,
 } from "../evm-wallets";
+import { fetchPolymarketPositions } from "../predictions";
+import type { SolanaBridgeChain } from "../wallets";
 import { AllWalletsOverview } from "../components/wallets/AllWalletsOverview";
 import { WalletUsageApisPanel } from "../components/wallets/WalletUsageApisPanel";
 import type { CreateModalTab } from "../components/wallets/CreateWalletModal";
@@ -113,6 +115,20 @@ export function WalletsWorkspace() {
       setWalletSection((prev) => (prev === next ? prev : next));
     }
   }, [route]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPolymarketPositions(core)
+      .then((res) => {
+        if (!cancelled) setPolymarketUsd(res.summary?.totalValueUsd ?? 0);
+      })
+      .catch(() => {
+        if (!cancelled) setPolymarketUsd(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [core]);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -269,7 +285,49 @@ export function WalletsWorkspace() {
     mode: SendSwapMode;
     mint: string;
     decimals: string;
+    bridgeChain?: SolanaBridgeChain;
+    bridgeDest?: string;
   }>({ open: false, mode: "send", mint: "", decimals: "6" });
+  const [polymarketUsd, setPolymarketUsd] = useState(0);
+
+  useEffect(() => {
+    const rawHash = window.location.hash || "";
+    const qIdx = rawHash.indexOf("?");
+    if (qIdx < 0) return;
+    const params = new URLSearchParams(rawHash.slice(qIdx + 1));
+    const bridge = params.get("bridge");
+    if (!bridge) return;
+    const dest = params.get("dest") || "";
+    const validChains: SolanaBridgeChain[] = [
+      "arbitrum",
+      "base",
+      "ethereum",
+      "optimism",
+      "polygon",
+      "hypercore",
+      "hyperevm",
+    ];
+    const chain = validChains.includes(bridge as SolanaBridgeChain)
+      ? (bridge as SolanaBridgeChain)
+      : "polygon";
+    const firstSol = wallets.find((w) => !w.policy.archived);
+    if (firstSol) {
+      setWalletSection("solana");
+      setSelectedId(firstSol.id);
+      setSendModal({
+        open: true,
+        mode: "bridge",
+        mint: "",
+        decimals: "6",
+        bridgeChain: chain,
+        bridgeDest: dest,
+      });
+      window.history.replaceState(null, "", rawHash.slice(0, qIdx));
+    } else if (evmWallets.length > 0) {
+      setWalletSection("evm");
+      window.history.replaceState(null, "", "#wallets/evm");
+    }
+  }, [route, wallets, evmWallets.length]);
   const [backupOpen, setBackupOpen] = useState(false);
   const [backupResult, setBackupResult] = useState<{
     fingerprint: string;
@@ -672,10 +730,11 @@ export function WalletsWorkspace() {
     const val = Number(balances[w.id]?.sol || "0");
     return Number.isFinite(val) ? sum + val : sum;
   }, 0);
-  const totalUsd = activeWallets.reduce((sum, w) => {
-    const val = balances[w.id]?.totalUsd ?? 0;
-    return Number.isFinite(val) ? sum + val : sum;
-  }, 0);
+  const totalUsd =
+    activeWallets.reduce((sum, w) => {
+      const val = balances[w.id]?.totalUsd ?? 0;
+      return Number.isFinite(val) ? sum + val : sum;
+    }, 0) + (polymarketUsd > 0 ? polymarketUsd : 0);
   const hasThreeCols = Boolean(
     walletSection === "solana" && selected && !viewingAll && !selectedCluster,
   );
@@ -987,6 +1046,7 @@ export function WalletsWorkspace() {
                   <AllWalletsOverview
                     wallets={wallets}
                     balances={balances}
+                    polymarketUsd={polymarketUsd}
                     t={t}
                     onSelectWallet={(id) => {
                       setSelectedId(id);

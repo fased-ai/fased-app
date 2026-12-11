@@ -40,7 +40,13 @@ import {
   cancelPolymarketOrder,
   derivePolymarketL2Creds,
   fetchPolymarketL2Status,
+  fetchPolymarketPositions,
   fetchPolymarketReadiness,
+  fetchPolymarketWalletConfig,
+  redeemPolymarketPosition,
+  savePolymarketWalletConfig,
+  searchPolymarketMarkets,
+  syncPolymarketJournal,
   syncPolymarketOrders,
 } from "./predictions";
 
@@ -331,6 +337,59 @@ describe("news helpers and API wrappers", () => {
         undefined,
         { "X-Fased-Step-Up": "su_tok_3" },
       ],
+    ]);
+
+    request.mockClear();
+    await fetchPolymarketPositions(core, "evm-1", true);
+    await searchPolymarketMarkets(core, "fed", 12);
+    await fetchPolymarketWalletConfig(core, "evm-1");
+    await savePolymarketWalletConfig(core, {
+      walletId: "evm-1",
+      signatureType: 2,
+      funderAddress: "0x1234567890abcdef1234567890abcdef12345678",
+    });
+    await redeemPolymarketPosition(
+      core,
+      {
+        walletId: "evm-1",
+        network: "polygon",
+        conditionId:
+          "0x2222222222222222222222222222222222222222222222222222222222222222",
+      },
+      "su_tok_4",
+    );
+    await syncPolymarketJournal(core);
+
+    expect(request.mock.calls).toEqual([
+      ["predictions/polymarket/positions?walletId=evm-1&force=1", "GET"],
+      ["predictions/polymarket/search?q=fed&limit=12", "GET"],
+      ["predictions/polymarket/wallet-config?walletId=evm-1", "GET"],
+      [
+        "predictions/polymarket/wallet-config",
+        "PUT",
+        {
+          walletId: "evm-1",
+          signatureType: 2,
+          funderAddress: "0x1234567890abcdef1234567890abcdef12345678",
+        },
+      ],
+      [
+        "predictions/polymarket/redeem",
+        "POST",
+        {
+          walletId: "evm-1",
+          network: "polygon",
+          conditionId:
+            "0x2222222222222222222222222222222222222222222222222222222222222222",
+          negRisk: undefined,
+          yesAmountAtoms: undefined,
+          noAmountAtoms: undefined,
+          dryRun: undefined,
+        },
+        undefined,
+        { "X-Fased-Step-Up": "su_tok_4" },
+      ],
+      ["predictions/polymarket/journal/sync", "POST", {}],
     ]);
   });
 });

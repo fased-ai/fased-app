@@ -43,6 +43,7 @@ const (
 type PolygonReadiness struct {
 	WalletID               string  `json:"walletId"`
 	Address                string  `json:"address"`
+	FunderAddress          string  `json:"funderAddress,omitempty"`
 	Network                string  `json:"network"`
 	ChainID                uint64  `json:"chainId"`
 	POLBalance             float64 `json:"polBalance"`
@@ -130,16 +131,32 @@ func (c *PolymarketClient) InvalidateReadinessCache(address string) {
 // CheckPolygonReadiness queries Polygon balances (POL, USDC.e, Native USDC) and Polymarket
 // USDC.e + CTF Exchange/NegRisk allowances in a single batched JSON-RPC round trip.
 func (c *PolymarketClient) CheckPolygonReadiness(ctx context.Context, walletID, address, network, rpcURL string, negRisk bool, force bool) (PolygonReadiness, error) {
+	return c.CheckPolygonReadinessWithFunder(ctx, walletID, address, "", network, rpcURL, negRisk, force)
+}
+
+// CheckPolygonReadinessWithFunder checks POL gas on the EOA signer address and USDC.e/CTF balances &
+// allowances on funderAddr (falling back to the EOA signer address when funderAddr is empty).
+func (c *PolymarketClient) CheckPolygonReadinessWithFunder(ctx context.Context, walletID, address, funderAddr, network, rpcURL string, negRisk bool, force bool) (PolygonReadiness, error) {
 	canonAddr, err := venuecrypto.ValidateEthereumAddress(address)
 	if err != nil {
 		return PolygonReadiness{}, fmt.Errorf("invalid EVM address: %w", err)
+	}
+	collateralAddr := canonAddr
+	canonFunder := ""
+	if strings.TrimSpace(funderAddr) != "" {
+		cf, fErr := venuecrypto.ValidateEthereumAddress(funderAddr)
+		if fErr != nil {
+			return PolygonReadiness{}, fmt.Errorf("invalid funderAddress: %w", fErr)
+		}
+		collateralAddr = cf
+		canonFunder = cf
 	}
 	cs, err := contractsForPolygonNetwork(network)
 	if err != nil {
 		return PolygonReadiness{}, err
 	}
 	now := c.now().UTC()
-	cacheKey := fmt.Sprintf("%s|%d|%t", strings.ToLower(canonAddr), cs.chainID, negRisk)
+	cacheKey := fmt.Sprintf("%s|%s|%d|%t", strings.ToLower(canonAddr), strings.ToLower(collateralAddr), cs.chainID, negRisk)
 	if !force {
 		c.mu.RLock()
 		if entry, ok := c.readinessCache[cacheKey]; ok && now.Before(entry.expiresAt) {
@@ -155,6 +172,7 @@ func (c *PolymarketClient) CheckPolygonReadiness(ctx context.Context, walletID, 
 		out := PolygonReadiness{
 			WalletID:               strings.TrimSpace(walletID),
 			Address:                canonAddr,
+			FunderAddress:          canonFunder,
 			Network:                cs.network,
 			ChainID:                cs.chainID,
 			POLBalance:             1.25,
@@ -201,16 +219,16 @@ func (c *PolymarketClient) CheckPolygonReadiness(ctx context.Context, walletID, 
 		}
 	}
 
-	balOfData := encodeBalanceOfCalldata(canonAddr)
+	balOfData := encodeBalanceOfCalldata(collateralAddr)
 	batch := []rpcReq{
 		{JSONRPC: "2.0", ID: 1, Method: "eth_getBalance", Params: []any{canonAddr, "latest"}},
 		ethCall(2, cs.usdcE, balOfData),
-		ethCall(4, cs.usdcE, encodeAllowanceCalldata(canonAddr, cs.ctfExchange)),
-		ethCall(5, cs.usdcE, encodeAllowanceCalldata(canonAddr, cs.negRiskExchange)),
-		ethCall(6, cs.usdcE, encodeAllowanceCalldata(canonAddr, cs.negRiskAdapter)),
-		ethCall(7, cs.ctf, encodeIsApprovedForAllCalldata(canonAddr, cs.ctfExchange)),
-		ethCall(8, cs.ctf, encodeIsApprovedForAllCalldata(canonAddr, cs.negRiskExchange)),
-		ethCall(9, cs.ctf, encodeIsApprovedForAllCalldata(canonAddr, cs.negRiskAdapter)),
+		ethCall(4, cs.usdcE, encodeAllowanceCalldata(collateralAddr, cs.ctfExchange)),
+		ethCall(5, cs.usdcE, encodeAllowanceCalldata(collateralAddr, cs.negRiskExchange)),
+		ethCall(6, cs.usdcE, encodeAllowanceCalldata(collateralAddr, cs.negRiskAdapter)),
+		ethCall(7, cs.ctf, encodeIsApprovedForAllCalldata(collateralAddr, cs.ctfExchange)),
+		ethCall(8, cs.ctf, encodeIsApprovedForAllCalldata(collateralAddr, cs.negRiskExchange)),
+		ethCall(9, cs.ctf, encodeIsApprovedForAllCalldata(collateralAddr, cs.negRiskAdapter)),
 	}
 	if cs.nativeUSDC != "" {
 		batch = append(batch, ethCall(3, cs.nativeUSDC, balOfData))
@@ -261,6 +279,7 @@ func (c *PolymarketClient) CheckPolygonReadiness(ctx context.Context, walletID, 
 	out := PolygonReadiness{
 		WalletID:               strings.TrimSpace(walletID),
 		Address:                canonAddr,
+		FunderAddress:          canonFunder,
 		Network:                cs.network,
 		ChainID:                cs.chainID,
 		POLBalance:             round4(polBal),

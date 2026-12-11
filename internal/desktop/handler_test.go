@@ -644,6 +644,13 @@ func TestNativeWorldIntelRoutesAndSSE(t *testing.T) {
 		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/readiness?evil=1", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/predictions/polymarket/approve", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/approve", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/positions?walletId=evm-1&force=1", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/positions?bad=1", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/search?q=fed&limit=10", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/predictions/polymarket/wallet-config?walletId=evm-1", true},
+		{http.MethodPut, "http://wails.localhost/api/v1/predictions/polymarket/wallet-config", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/predictions/polymarket/redeem", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/predictions/polymarket/journal/sync", true},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.url, nil)

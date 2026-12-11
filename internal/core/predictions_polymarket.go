@@ -24,6 +24,7 @@ type predictionsRuntime struct {
 	client          *predictions.PolymarketClient
 	store           *predictions.Store
 	fixtureApproved map[string]bool
+	fixtureRedeemed map[string]bool
 }
 
 func (p *predictionsRuntime) Close() error {
@@ -222,6 +223,12 @@ func (s *Store) ExecutePolymarketOrder(ctx context.Context, req predictions.Orde
 		if wErr != nil {
 			return predictions.OrderRecord{}, fmt.Errorf("EVM wallet lookup failed: %w", wErr)
 		}
+		if req.SignatureType == 0 && strings.TrimSpace(req.FunderAddress) == "" {
+			if wCfg, cfgErr := s.GetPolymarketWalletConfig(ew.ID); cfgErr == nil && wCfg.SignatureType > 0 {
+				req.SignatureType = wCfg.SignatureType
+				req.FunderAddress = wCfg.FunderAddress
+			}
+		}
 		intent, domain, structHash, exactShares, bErr := predictions.BuildOrderIntent(req, book, ew.Address, now)
 		if bErr != nil {
 			return predictions.OrderRecord{}, bErr
@@ -298,7 +305,7 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 	}
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/predictions/"), "/")
 	reqTimeout := 20 * time.Second
-	if rel == "polymarket/approve" {
+	if rel == "polymarket/approve" || rel == "polymarket/redeem" {
 		reqTimeout = 45 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
@@ -578,6 +585,129 @@ func (h *HTTPHandler) predictionsAPI(w http.ResponseWriter, r *http.Request, tok
 			"approval":  result,
 			"readiness": readiness,
 		})
+
+	case "polymarket/positions":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		q := r.URL.Query()
+		force := strings.EqualFold(strings.TrimSpace(q.Get("force")), "true") || strings.TrimSpace(q.Get("force")) == "1"
+		summary, err := h.store.ListPolymarketPositions(ctx, q.Get("walletId"), force)
+		if err != nil {
+			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
+				writeCustodyError(w, err)
+				return
+			}
+			writeError(w, 502, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"summary": summary})
+
+	case "polymarket/redeem":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var req struct {
+			WalletID       string `json:"walletId"`
+			Network        string `json:"network"`
+			ConditionID    string `json:"conditionId"`
+			NegRisk        bool   `json:"negRisk,omitempty"`
+			YesAmountAtoms string `json:"yesAmountAtoms,omitempty"`
+			NoAmountAtoms  string `json:"noAmountAtoms,omitempty"`
+			DryRun         bool   `json:"dryRun,omitempty"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
+			writeError(w, 400, "invalid JSON payload")
+			return
+		}
+		execCtx := ctx
+		if !req.DryRun {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "polymarket-redeem", nonEmpty(strings.TrimSpace(req.WalletID), "*"))
+			if !ok {
+				return
+			}
+			execCtx = authCtx
+		}
+		result, positions, err := h.store.RedeemPolymarketPosition(execCtx, req.WalletID, req.Network, req.ConditionID, req.NegRisk, req.YesAmountAtoms, req.NoAmountAtoms, req.DryRun)
+		if err != nil {
+			if errors.Is(err, custody.ErrVaultLocked) || errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) || errors.Is(err, custody.ErrWalletNotFound) {
+				writeCustodyError(w, err)
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"redeem":  result,
+			"summary": positions,
+		})
+
+	case "polymarket/search":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		q := r.URL.Query()
+		limit, lErr := queryPositiveInt(q.Get("limit"), 20, 50)
+		if lErr != nil {
+			writeError(w, 400, lErr.Error())
+			return
+		}
+		markets, err := h.store.SearchPolymarketMarkets(ctx, q.Get("q"), limit)
+		if err != nil {
+			if strings.Contains(err.Error(), "required") {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeError(w, 502, err.Error())
+			return
+		}
+		if markets == nil {
+			markets = []predictions.SearchMarketResult{}
+		}
+		writeJSON(w, 200, map[string]any{
+			"markets": markets,
+			"count":   len(markets),
+		})
+
+	case "polymarket/wallet-config":
+		switch r.Method {
+		case http.MethodGet:
+			cfg, err := h.store.GetPolymarketWalletConfig(r.URL.Query().Get("walletId"))
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"config": cfg})
+		case http.MethodPut:
+			var cfg PolymarketWalletConfig
+			if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&cfg); err != nil {
+				writeError(w, 400, "invalid JSON payload")
+				return
+			}
+			saved, err := h.store.SavePolymarketWalletConfig(cfg)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"config": saved})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case "polymarket/journal/sync":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		res, err := h.store.SyncPolymarketJournal(ctx)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
 
 	default:
 		writeError(w, 404, "unknown predictions route")

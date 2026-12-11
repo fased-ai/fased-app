@@ -73,6 +73,8 @@ export function SendSwapModal({
   initialMode = "send",
   initialMint = "",
   initialDecimals = "6",
+  initialBridgeChain = "arbitrum",
+  initialBridgeDest = "",
   busy,
   t,
   onClose,
@@ -95,6 +97,8 @@ export function SendSwapModal({
   initialMode?: SendSwapMode;
   initialMint?: string;
   initialDecimals?: string;
+  initialBridgeChain?: SolanaBridgeChain;
+  initialBridgeDest?: string;
   busy: boolean;
   t: (key: string) => string;
   onClose: () => void;
@@ -223,9 +227,12 @@ export function SendSwapModal({
 
   // Bridge state
   const [bridgeAsset, setBridgeAsset] = useState<"SOL" | "USDC">("SOL");
-  const [bridgeChain, setBridgeChain] = useState<SolanaBridgeChain>("arbitrum");
+  const [bridgeChain, setBridgeChain] =
+    useState<SolanaBridgeChain>(initialBridgeChain);
   const [bridgeProvider] = useState<"relay">("relay");
-  const [bridgeDest, setBridgeDest] = useState(evmWallets[0]?.address ?? "");
+  const [bridgeDest, setBridgeDest] = useState(
+    initialBridgeDest || evmWallets[0]?.address || "",
+  );
   const [bridgeAmount, setBridgeAmount] = useState("");
   const [bridgeQuote, setBridgeQuote] =
     useState<SolanaBridgeQuoteResponse | null>(null);

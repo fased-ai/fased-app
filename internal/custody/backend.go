@@ -108,6 +108,7 @@ type Backend interface {
 	SendEVMTransfer(ctx context.Context, walletID string, req EVMSendRequest, actor string) (EVMLedgerEntry, error)
 	SignEVMTypedData(ctx context.Context, walletID string, req EVMSignTypedDataRequest, actor string) (EVMSignedTypedData, error)
 	ApprovePolymarketContracts(ctx context.Context, walletID string, req PolymarketApprovalRequest, actor string) (PolymarketApprovalResult, error)
+	RedeemPolymarketPosition(ctx context.Context, walletID string, req PolymarketRedeemRequest, actor string) (PolymarketRedeemResult, error)
 	ListEVMLedger(ctx context.Context, walletID string, limit int) ([]EVMLedgerEntry, error)
 	ExportEVMEncryptedRecovery(ctx context.Context, walletID, passphrase, actor string) ([]byte, string, error)
 	ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (EVMWalletPublic, error)

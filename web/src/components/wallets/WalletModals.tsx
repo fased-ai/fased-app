@@ -19,6 +19,7 @@ import {
   type PrivateSendConfig,
   type RawKeyExport,
   type RentReclaimResponse,
+  type SolanaBridgeChain,
   type SolanaWallet,
   type VenueAccountPublic,
   type WalletBalanceResult,
@@ -152,6 +153,8 @@ export function WalletModals({
     mode: SendSwapMode;
     mint: string;
     decimals: string;
+    bridgeChain?: SolanaBridgeChain;
+    bridgeDest?: string;
   };
   setSendModal: Dispatch<
     SetStateAction<{
@@ -159,6 +162,8 @@ export function WalletModals({
       mode: SendSwapMode;
       mint: string;
       decimals: string;
+      bridgeChain?: SolanaBridgeChain;
+      bridgeDest?: string;
     }>
   >;
   exportKeyOpen: boolean;
@@ -346,6 +351,8 @@ export function WalletModals({
           initialMode={sendModal.mode}
           initialMint={sendModal.mint}
           initialDecimals={sendModal.decimals}
+          initialBridgeChain={sendModal.bridgeChain}
+          initialBridgeDest={sendModal.bridgeDest}
           busy={busy}
           t={t}
           onClose={() => setSendModal((p) => ({ ...p, open: false }))}

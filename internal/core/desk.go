@@ -496,6 +496,16 @@ func (s *Store) syncUnifiedJournal(ctx context.Context, svc *desk.Service) (map[
 		}
 	}
 
+	// 4. Sync Polymarket CLOB V2 closed trade round-trips (Data API v2 FIFO matched per tokenId).
+	for _, je := range s.collectPolymarketJournalEntries(ctx, nowMs) {
+		inserted, uErr := svc.UpsertExternalJournalEntry(ctx, je)
+		if uErr != nil || !inserted {
+			skipped++
+		} else {
+			synced++
+		}
+	}
+
 	items, err := svc.ListJournalFiltered(ctx, desk.JournalFilter{Limit: 2500})
 	if err != nil {
 		return nil, err
