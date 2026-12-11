@@ -26,7 +26,6 @@ export function CreateClusterModal({
   const [role, setRole] = useState<WalletRole>("trading");
   const [maxPerTxSol, setMaxPerTxSol] = useState("0.5");
   const [maxDailySol, setMaxDailySol] = useState("2.5");
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>("semi_auto");
   const [error, setError] = useState("");
 
   async function handleSubmit(e: FormEvent) {
@@ -44,7 +43,7 @@ export function CreateClusterModal({
         role,
         maxPerTxSol: maxPerTxSol.trim(),
         maxDailySol: maxDailySol.trim(),
-        approvalMode,
+        approvalMode: role === "vault" ? "manual_review" : "bounded_auto",
       });
       if (ok) onClose();
     } catch (err) {
@@ -81,32 +80,17 @@ export function CreateClusterModal({
               />
             </label>
           </div>
-          <div className="wt-wform-row2">
-            <label className="wt-field">
-              <span>{t("Role")}</span>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as WalletRole)}
-              >
-                <option value="trading">{t("Trading")}</option>
-                <option value="agent">{t("Tasks & Agents")}</option>
-                <option value="mining">{t("Mining")}</option>
-              </select>
-            </label>
-            <label className="wt-field">
-              <span>{t("Approval mode")}</span>
-              <select
-                value={approvalMode}
-                onChange={(e) =>
-                  setApprovalMode(e.target.value as ApprovalMode)
-                }
-              >
-                <option value="manual_review">{t("Manual review")}</option>
-                <option value="semi_auto">{t("Semi-auto")}</option>
-                <option value="bounded_auto">{t("Bounded auto")}</option>
-              </select>
-            </label>
-          </div>
+          <label className="wt-field">
+            <span>{t("Role")}</span>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as WalletRole)}
+            >
+              <option value="trading">{t("Trading")}</option>
+              <option value="agent">{t("Tasks & Agents")}</option>
+              <option value="mining">{t("Mining")}</option>
+            </select>
+          </label>
           <div className="wt-wform-row2">
             <label className="wt-field">
               <span>{t("Max per tx (SOL)")}</span>

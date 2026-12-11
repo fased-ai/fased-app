@@ -233,6 +233,7 @@ export function TradeWorkspace() {
     navigate,
     openSettingsModal,
     launchChatPrompt,
+    pushNotification,
   } = useWorkspace();
 
   const [wsStore, setWsStore] = useState<TradeWorkspaceStore>(() =>
@@ -269,7 +270,18 @@ export function TradeWorkspace() {
   const [labScripts, setLabScripts] = useState<LabScript[]>([]);
   const [trade, setTrade] = useState<TradeSnapshot | null>(null);
   const [accounts, setAccounts] = useState<TradeAccountOption[]>([]);
-  const [selectedAccountId, setSelectedAccountId] = useState("paper");
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [selectedAccountId, setSelectedAccountId] = useState<string>(() => {
+    try {
+      const saved =
+        typeof window !== "undefined"
+          ? window.localStorage.getItem("fased.trade.selectedAccount.v1")
+          : null;
+      return saved && saved.trim() ? saved.trim() : "paper";
+    } catch {
+      return "paper";
+    }
+  });
   const [initialSolanaMint, setInitialSolanaMint] = useState("");
   const [solanaBalance, setSolanaBalance] =
     useState<WalletBalanceResult | null>(null);
@@ -313,8 +325,56 @@ export function TradeWorkspace() {
     nonce: number;
   } | null>(null);
   const [tradeBusy, setTradeBusy] = useState(false);
-  const [tradeError, setTradeError] = useState("");
-  const [tradeNotice, setTradeNotice] = useState("");
+  const setTradeError = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "trade",
+        category: "reject",
+        tone: "error",
+        styleOverride: "toast",
+        title: clean,
+        dedupeKey: `trade-err:${clean}`,
+        durationMs: 5500,
+      });
+    },
+    [pushNotification],
+  );
+  const setTradeNotice = useCallback(
+    (msg: string) => {
+      const clean = msg.trim();
+      if (!clean) return;
+      pushNotification({
+        source: "trade",
+        category: "order",
+        tone: "success",
+        styleOverride: "toast",
+        title: clean,
+        dedupeKey: `trade-notice:${clean}`,
+        durationMs: 3600,
+      });
+    },
+    [pushNotification],
+  );
+  useEffect(() => {
+    try {
+      if (typeof window !== "undefined" && selectedAccountId) {
+        window.localStorage.setItem(
+          "fased.trade.selectedAccount.v1",
+          selectedAccountId,
+        );
+      }
+    } catch {
+      // Ignore storage quota / privacy mode errors.
+    }
+  }, [selectedAccountId]);
+  useEffect(() => {
+    if (!accountsLoaded || selectedAccountId === "paper") return;
+    if (!accounts.some((a) => a.id === selectedAccountId)) {
+      setSelectedAccountId("paper");
+    }
+  }, [accountsLoaded, accounts, selectedAccountId]);
   const { resolveBrowserProvider, walletPickerModal } =
     useBrowserWalletPicker(t);
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
@@ -637,7 +697,7 @@ export function TradeWorkspace() {
         listSolanaTriggers(core),
       ]);
       if (!mountedRef.current || epoch !== tradeReqRef.current) return;
-      const visibleAccounts = accs.filter(
+      const filteredAccounts = accs.filter(
         (a) =>
           a.id === "paper" ||
           a.kind === "paper" ||
@@ -647,8 +707,20 @@ export function TradeWorkspace() {
           a.venue?.toLowerCase() === "hyperliquid" ||
           a.venue?.toLowerCase() === "lighter",
       );
+      const visibleAccounts = filteredAccounts.some((a) => a.id === "paper")
+        ? filteredAccounts
+        : [
+            {
+              id: "paper",
+              label: "Paper",
+              kind: "paper" as const,
+              executionMode: "paper" as const,
+            },
+            ...filteredAccounts,
+          ];
       setTrade(snap);
       setAccounts(visibleAccounts);
+      setAccountsLoaded(true);
       setBots(bts);
       setSolanaTriggers(trigs);
     } catch {}
@@ -4863,33 +4935,6 @@ export function TradeWorkspace() {
       )}
 
       <div className="trd-body">
-        {tradeError && (
-          <div className="trd-banner-error trd-banner-row" role="alert">
-            <span>{tradeError}</span>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t("Dismiss")}
-              onClick={() => setTradeError("")}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </div>
-        )}
-        {tradeNotice && !tradeError && (
-          <div className="trd-banner-notice trd-banner-row" role="status">
-            <span>{tradeNotice}</span>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t("Dismiss")}
-              onClick={() => setTradeNotice("")}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </div>
-        )}
-
         <TradeTerminalGrid
           t={t}
           config={config}
@@ -5010,8 +5055,6 @@ export function TradeWorkspace() {
           submittingOrder={submittingOrder}
           optimisticOrders={optimisticOrders}
           pendingCancelIds={pendingCancelIds}
-          tradeError={tradeError}
-          tradeNotice={tradeNotice}
           onSelectActiveTile={(tileId) =>
             setConfig((prev) =>
               prev.activeTileId === tileId

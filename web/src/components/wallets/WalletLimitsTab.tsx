@@ -21,7 +21,6 @@ import type {
 import type { MiningDraft } from "./WalletOverviewTab";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
-  approvalModeLabel,
   formatSolFromLamports,
   normalizeClusterChoice,
   solToLamportsString,
@@ -115,7 +114,6 @@ export function WalletLimitsTab({
   const [autoMaxUsd, setAutoMaxUsd] = useState("");
   const [maxDailyUsd, setMaxDailyUsd] = useState("");
   const [maxWeeklyUsd, setMaxWeeklyUsd] = useState("");
-  const [autoConfirmManual, setAutoConfirmManual] = useState(false);
   const [dailyLossUsd, setDailyLossUsd] = useState("");
   const [maxTxHour, setMaxTxHour] = useState("");
   const [maxTxDay, setMaxTxDay] = useState("");
@@ -160,7 +158,6 @@ export function WalletLimitsTab({
         : "",
     );
     setAutoMaxUsd(p.autoApproveMaxUsd ? String(p.autoApproveMaxUsd) : "");
-    setAutoConfirmManual(Boolean(p.autoConfirmManual));
     setMaxDailyUsd(p.maxDailyUsd ? String(p.maxDailyUsd) : "");
     setMaxWeeklyUsd(p.maxWeeklyUsd ? String(p.maxWeeklyUsd) : "");
     setDailyLossUsd(p.dailyLossCapUsd ? String(p.dailyLossCapUsd) : "");
@@ -200,6 +197,7 @@ export function WalletLimitsTab({
 
   const vaultLocked = wallet.role === "vault" || wallet.role === "watch";
   const isMining = wallet.role === "mining";
+  const isPolicyCappedAuto = !vaultLocked;
   const otherWallets = wallets.filter((w) => w.id !== wallet.id);
 
   function parsePosNum(raw: string): number {
@@ -213,24 +211,21 @@ export function WalletLimitsTab({
       Math.min(5000, Math.round((parsePosNum(slippagePct) || 0.5) * 100)),
     );
     const roundSolNum = Math.max(0.01, parsePosNum(maxPerTxSol) || 0.5);
-    const effectiveApproval: ApprovalMode = isMining
+    const effectiveApproval: ApprovalMode = isPolicyCappedAuto
       ? "bounded_auto"
-      : draft.approvalMode;
+      : "manual_review";
     const next: WalletPolicy = {
       ...draft,
       approvalMode: effectiveApproval,
-      autoApproveMaxUsd: isMining
-        ? Math.max(250, parsePosNum(autoMaxUsd), Math.round(roundSolNum * 1000))
-        : effectiveApproval === "bounded_auto"
-          ? parsePosNum(autoMaxUsd)
-          : 0,
-      autoConfirmManual: isMining
-        ? true
-        : wallet.role === "vault"
-          ? false
-          : effectiveApproval === "bounded_auto"
-            ? autoConfirmManual
-            : false,
+      autoApproveMaxUsd: isPolicyCappedAuto
+        ? Math.max(
+            250,
+            parsePosNum(autoMaxUsd),
+            parsePosNum(maxDailyUsd),
+            Math.round(roundSolNum * 1000),
+          )
+        : 0,
+      autoConfirmManual: isPolicyCappedAuto,
       solCap: {
         ...draft.solCap,
         maxPerTxRaw: solToLamportsString(maxPerTxSol),
@@ -327,7 +322,7 @@ export function WalletLimitsTab({
             <ShieldCheck size={15} aria-hidden="true" />
             <h3>{t("Approval & Limits")}</h3>
           </div>
-          {isMining && (
+          {isPolicyCappedAuto ? (
             <span
               className="wt-exec-badge"
               aria-label={t("Automatic (Policy-Capped)")}
@@ -336,59 +331,12 @@ export function WalletLimitsTab({
             >
               <Zap size={13} aria-hidden="true" />
             </span>
+          ) : (
+            <span className="f-pill f-mono">{t("Manual")}</span>
           )}
         </div>
 
         <div className="wt-form-stack">
-          {!isMining && (
-            <div className="wt-field">
-              <span className="wt-field-help-head">
-                <span>{t("Approval mode")}</span>
-                <span
-                  className="wt-help-icon"
-                  role="img"
-                  aria-label={t(
-                    "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
-                  )}
-                  data-tooltip={t(
-                    "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
-                  )}
-                >
-                  <CircleHelp size={12} aria-hidden="true" />
-                </span>
-              </span>
-              <div
-                className="wt-seg"
-                role="group"
-                aria-label={t("Approval mode")}
-              >
-                {(
-                  [
-                    "manual_review",
-                    "semi_auto",
-                    "bounded_auto",
-                  ] as ApprovalMode[]
-                ).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={draft.approvalMode === mode}
-                    disabled={vaultLocked && mode !== "manual_review"}
-                    onClick={() => {
-                      setDraft((prev) => ({ ...prev, approvalMode: mode }));
-                      if (mode === "bounded_auto" && !vaultLocked) {
-                        if (!parsePosNum(autoMaxUsd)) setAutoMaxUsd("250");
-                        setAutoConfirmManual(true);
-                      }
-                    }}
-                  >
-                    {t(approvalModeLabel(mode, wallet.role))}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <div className="wt-policy-grid">
             {!vaultLocked && (
               <label className="wt-field">
@@ -442,32 +390,6 @@ export function WalletLimitsTab({
               </label>
             </div>
           )}
-
-          {!isMining &&
-            draft.approvalMode === "bounded_auto" &&
-            !vaultLocked && (
-              <>
-                <label className="wt-field">
-                  <span>{t("Auto-approve ceiling (USD)")}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="1"
-                    value={autoMaxUsd}
-                    onChange={(e) => setAutoMaxUsd(e.target.value)}
-                    placeholder="250"
-                  />
-                </label>
-                <label className="wt-toggle-row">
-                  <span>{t("Auto-confirm manual actions within limits")}</span>
-                  <input
-                    type="checkbox"
-                    checked={autoConfirmManual}
-                    onChange={(e) => setAutoConfirmManual(e.target.checked)}
-                  />
-                </label>
-              </>
-            )}
 
           {!isMining && !vaultLocked && (
             <>

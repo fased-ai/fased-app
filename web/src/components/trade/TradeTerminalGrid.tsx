@@ -154,8 +154,6 @@ export function TradeTerminalGrid({
   submittingOrder = false,
   optimisticOrders = [],
   pendingCancelIds,
-  tradeError,
-  tradeNotice,
   onSelectActiveTile,
   onUpdateTile,
   onAddDrawing,
@@ -335,8 +333,6 @@ export function TradeTerminalGrid({
   submittingOrder?: boolean;
   optimisticOrders?: OptimisticTradeOrder[];
   pendingCancelIds?: ReadonlySet<string>;
-  tradeError: string;
-  tradeNotice: string;
   onSelectActiveTile: (tileId: string) => void;
   onUpdateTile: (next: ChartTileConfig) => void;
   onAddDrawing: (tile: ChartTileConfig, d: ChartDrawing) => void;
@@ -876,8 +872,6 @@ export function TradeTerminalGrid({
         onSelectSolanaChartToken={onSelectSolanaChartToken}
         busy={tradeBusy}
         submittingOrder={submittingOrder}
-        error={tradeError}
-        notice={tradeNotice}
         onClearJupiterQuote={onClearJupiterQuote}
         onSubmitTrade={onSubmitTrade}
         onQuoteJupiterSwap={onQuoteJupiterSwap}

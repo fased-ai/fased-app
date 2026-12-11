@@ -374,7 +374,7 @@ func defaultEVMPolicy(role string, allowAgents *bool) EVMPolicy {
 			ag = *allowAgents
 		}
 		return EVMPolicy{
-			ApprovalMode:  ApprovalSemiAuto,
+			ApprovalMode:  ApprovalBoundedAuto,
 			MaxPerTxWei:   "100000000000000000",  // 0.1 ETH
 			MaxDailyWei:   "1000000000000000000", // 1.0 ETH
 			MinReserveWei: "5000000000000000",    // 0.005 ETH gas floor

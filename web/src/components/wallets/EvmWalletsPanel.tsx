@@ -105,15 +105,6 @@ function evmNativeSymbol(chainId: number): string {
   return chainId === 137 ? "POL" : "ETH";
 }
 
-function evmApprovalLabel(
-  mode: EVMApprovalMode,
-  t: (k: string) => string,
-): string {
-  if (mode === "manual_review") return t("Manual");
-  if (mode === "semi_auto") return t("Hybrid");
-  return t("Auto");
-}
-
 function evmExplorerBaseUrl(chainId: number): string {
   switch (chainId) {
     case 42161:
@@ -477,7 +468,7 @@ export function EvmWalletsPanel({
   );
   const [createRole, setCreateRole] = useState<"trading" | "vault">("trading");
   const [createName, setCreateName] = useState("");
-  const [createAllowAgents, setCreateAllowAgents] = useState(true);
+  const [createAllowAgents, setCreateAllowAgents] = useState(false);
   const [createRpcUrl, setCreateRpcUrl] = useState("");
   const [watchName, setWatchName] = useState("");
   const [watchAddress, setWatchAddress] = useState("");
@@ -509,12 +500,10 @@ export function EvmWalletsPanel({
     () => wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null,
     [wallets, selectedId],
   );
-  const [approvalMode, setApprovalMode] =
-    useState<EVMApprovalMode>("semi_auto");
   const [maxPerTxEth, setMaxPerTxEth] = useState("0.1");
   const [maxDailyEth, setMaxDailyEth] = useState("1");
   const [minReserveEth, setMinReserveEth] = useState("0.005");
-  const [allowAgents, setAllowAgents] = useState(true);
+  const [allowAgents, setAllowAgents] = useState(false);
   const [recipientsText, setRecipientsText] = useState("");
   const [sweepDest, setSweepDest] = useState("");
   const [rpcOverrideUrl, setRpcOverrideUrl] = useState("");
@@ -542,7 +531,6 @@ export function EvmWalletsPanel({
 
   useEffect(() => {
     if (!selected) return;
-    setApprovalMode(selected.policy.approvalMode || "manual_review");
     setMaxPerTxEth(formatEthFromWei(selected.policy.maxPerTxWei));
     setMaxDailyEth(formatEthFromWei(selected.policy.maxDailyWei));
     setMinReserveEth(formatEthFromWei(selected.policy.minReserveWei));
@@ -719,7 +707,9 @@ export function EvmWalletsPanel({
     try {
       const nextPolicy = {
         ...selected.policy,
-        approvalMode,
+        approvalMode: (selected.role === "trading"
+          ? "bounded_auto"
+          : "manual_review") as EVMApprovalMode,
         maxPerTxWei: ethToWeiString(maxPerTxEth),
         maxDailyWei: ethToWeiString(maxDailyEth),
         minReserveWei: ethToWeiString(minReserveEth),
@@ -1040,56 +1030,21 @@ export function EvmWalletsPanel({
             <ShieldCheck size={15} aria-hidden="true" />
             <h3>{t("Approval & Limits")}</h3>
           </div>
-          <span className="f-pill f-mono">
-            {evmApprovalLabel(approvalMode, t)}
-          </span>
+          {selected.role === "trading" ? (
+            <span
+              className="wt-exec-badge"
+              aria-label={t("Automatic (Policy-Capped)")}
+              data-tooltip={`${t("Execution")}: ${t("Automatic (Policy-Capped)")}`}
+              data-tooltip-align="right"
+            >
+              <Zap size={13} aria-hidden="true" />
+            </span>
+          ) : (
+            <span className="f-pill f-mono">{t("Manual")}</span>
+          )}
         </div>
 
         <div className="wt-form-stack">
-          <div className="wt-field">
-            <span className="wt-field-help-head">
-              <span>{t("Approval mode")}</span>
-              <span
-                className="wt-help-icon"
-                role="img"
-                aria-label={t(
-                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
-                )}
-                data-tooltip={t(
-                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
-                )}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
-            </span>
-            <div
-              className="wt-seg"
-              role="group"
-              aria-label={t("Approval mode")}
-            >
-              {(
-                [
-                  "manual_review",
-                  "semi_auto",
-                  "bounded_auto",
-                ] as EVMApprovalMode[]
-              ).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={approvalMode === mode}
-                  disabled={
-                    (selected.role === "vault" || selected.role === "watch") &&
-                    mode !== "manual_review"
-                  }
-                  onClick={() => setApprovalMode(mode)}
-                >
-                  {evmApprovalLabel(mode, t)}
-                </button>
-              ))}
-            </div>
-          </div>
-
           <div className="wt-policy-grid">
             {selected.role !== "vault" && selected.role !== "watch" && (
               <label className="wt-field">

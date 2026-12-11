@@ -95,8 +95,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   accounts = [],
   busy = false,
   submittingOrder = false,
-  error = "",
-  notice = "",
   selectedAccountId,
   selectedVenueAccount = null,
   subAccounts = [],
@@ -144,8 +142,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   accounts?: TradeAccountOption[];
   busy?: boolean;
   submittingOrder?: boolean;
-  error?: string;
-  notice?: string;
   selectedAccountId?: string;
   selectedVenueAccount?: VenueAccountPublic | null;
   subAccounts?: HyperliquidSubAccountSummary[];
@@ -378,12 +374,15 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   }, [selectedAccountId]);
 
   useEffect(() => {
-    if (!accountOptions.some((a) => a.id === accountId)) {
+    if (
+      accounts.length > 0 &&
+      !accountOptions.some((a) => a.id === accountId)
+    ) {
       const next = accountOptions[0].id;
       setAccountId(next);
       onAccountChange?.(next);
     }
-  }, [accountOptions, accountId]);
+  }, [accounts.length, accountOptions, accountId]);
 
   const selectedAccount =
     accountOptions.find((a) => a.id === accountId) ?? accountOptions[0];
@@ -2499,8 +2498,6 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
       </div>
 
       <div className="trd-composer-foot">
-        {error && <p className="trade-pane-error">{error}</p>}
-        {notice && <p className="wt-notice-ok">{notice}</p>}
         {!isSolanaWallet &&
           !(isRefOnly && !refExpanded) &&
           (trade?.killSwitchActive ? (

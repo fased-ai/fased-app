@@ -332,7 +332,11 @@ func normalizeVenuePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueA
 	case "manual_review", "semi_auto", "bounded_auto":
 		out.ApprovalMode = mode
 	default:
-		out.ApprovalMode = "manual_review"
+		if withdrawalsEnabled {
+			out.ApprovalMode = "manual_review"
+		} else {
+			out.ApprovalMode = "bounded_auto"
+		}
 	}
 	if withdrawalsEnabled && (out.ApprovalMode != "manual_review" || out.AllowTasks || out.AllowAgents) {
 		return VenueAccountPolicy{}, errors.New("API keys with withdrawals enabled cannot run autonomous tasks or bots — disable withdrawals on your exchange API key first")
