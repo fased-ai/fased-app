@@ -3409,4 +3409,12 @@ export const trCopy: Record<string, string> = {
   Previous: "Önceki",
   "Macro & SEC": "Makro ve SEC",
   "FRED Macro": "FRED Makro",
+  "Active & Packs": "Aktif ve Paketler",
+  Directory: "Dizin",
+  "AI & APIs": "YZ ve API'ler",
+  "Health & Scorecard": "Sağlık ve Skor Kartı",
+  "English only": "Yalnızca İngilizce",
+  "Active Feeds": "Aktif Akışlar",
+  Errors: "Hatalar",
+  "API Credentials": "API Anahtarları",
 };

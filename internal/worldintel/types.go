@@ -346,6 +346,7 @@ type StoryFilter struct {
 	MinCredibility int
 	SinceMs        int64
 	ExcludeNoise   bool
+	Lang           string
 	Limit          int
 }
 
@@ -411,6 +412,7 @@ type EventFilter struct {
 	Query      string
 	MinUrgency float64
 	Since      int64
+	Lang       string
 	Limit      int
 }
 

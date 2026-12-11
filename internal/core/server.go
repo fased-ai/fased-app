@@ -630,7 +630,7 @@ func (s *Server) startAgentTasks() {
 					return
 				}
 				syncCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-				res, syncErr := svc.Sync(syncCtx, "")
+				res, syncErr := svc.SyncDue(syncCtx)
 				stop()
 				if syncErr != nil && !errors.Is(syncErr, context.Canceled) {
 					coreLogger.Warn("worldintel background sync held", "err", sanitizeDiagValue(syncErr.Error(), 200))

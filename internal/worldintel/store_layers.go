@@ -1186,6 +1186,9 @@ func (r *storyRing) query(filter StoryFilter, nowMs int64) []CanonicalStory {
 		if filter.ExcludeNoise && (st.IsOpinion || st.IsHistorical) {
 			continue
 		}
+		if filter.Lang != "" && !MatchesLanguageFilter(filter.Lang, st.Title, st.Summary) {
+			continue
+		}
 		if tk != "" && !containsString(st.Tickers, tk) {
 			continue
 		}

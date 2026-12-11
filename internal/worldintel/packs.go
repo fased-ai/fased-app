@@ -21,7 +21,7 @@ func CuratedSourcePacks() []SourcePack {
 			Category:    CategoryCrypto,
 			Description: "Tree of Alpha WS push, Bloomberg Crypto, CoinDesk, The Block, Cointelegraph, Decrypt, The Defiant, Chainwire, and CryptoPanic (BYOK).",
 			SourceIDs: []string{
-				"treeofalpha-ws", "coindesk-rss", "theblock-rss", "globenewswire-crypto", "cryptopanic",
+				"treeofalpha-ws", "coindesk-rss", "theblock-rss", "cryptopanic",
 				"cointelegraph-rss", "decrypt-rss", "thedefiant-rss", "chainwire-rss",
 				"cryptoslate-rss", "bitcoinmagazine-rss", "unchained-rss", "bloomberg-crypto",
 			},
@@ -54,9 +54,9 @@ func CuratedSourcePacks() []SourcePack {
 			ID:          "geo-energy",
 			Name:        "Geopolitics, Defense & Maritime",
 			Category:    CategoryGeopolitics,
-			Description: "GDELT, UCDP conflict, USGS seismic, gCaptain maritime chokepoints, Defense One, Breaking Defense, Al Jazeera, DW, BBC Asia, SCMP, Kyiv Independent, and Iran Intl.",
+			Description: "GDELT, USGS seismic, gCaptain maritime chokepoints, Defense One, Breaking Defense, Al Jazeera, DW, BBC Asia, SCMP, Kyiv Independent, and Iran Intl.",
 			SourceIDs: []string{
-				"gdelt-global", "ucdp-conflict", "eia-energy", "cisa-advisories", "usgs-quakes",
+				"gdelt-global", "eia-energy", "cisa-advisories", "usgs-quakes",
 				"gcaptain-maritime", "defenseone-rss", "breakingdefense-rss", "aljazeera-world",
 				"dw-world", "bbc-asia", "france24-apac", "scmp-asia", "kyivindependent-rss", "iranintl-rss",
 			},

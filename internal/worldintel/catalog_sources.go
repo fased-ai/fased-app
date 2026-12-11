@@ -44,16 +44,16 @@ func curatedCatalogSources() []SourceConfig {
 		// Core Macro & Central Banks additions
 		rss("bis-speeches", "BIS Central Bank Speeches", "https://www.bis.org/doclist/cbspeeches.rss", CategoryMacro, RegionGlobal, "core-macro", TierWire, "gov", RiskLow, 300),
 		rss("bloomberg-markets", "Bloomberg Markets", "https://www.bloomberg.com/feeds/markets/news.rss", CategoryMacro, RegionGlobal, "core-macro", TierWire, "market", RiskLow, 180),
-		rss("ft-home", "Financial Times", "https://www.ft.com/rss/home", CategoryMacro, RegionEU, "core-macro", TierEstablished, "market", RiskLow, 240),
+		rss("ft-home", "Financial Times", "https://www.ft.com/rss/home/international", CategoryMacro, RegionEU, "core-macro", TierEstablished, "market", RiskLow, 240),
 		rss("marketwatch-top", "MarketWatch Top Stories", "https://feeds.content.dowjones.io/public/rss/mw_topstories", CategoryMacro, RegionNA, "core-macro", TierEstablished, "market", RiskLow, 180),
 		rss("cnbc-markets", "CNBC Markets", "https://www.cnbc.com/id/100003114/device/rss/rss.html", CategoryMacro, RegionNA, "core-macro", TierEstablished, "market", RiskLow, 180),
-		rss("yahoo-finance", "Yahoo Finance Top Stories", "https://finance.yahoo.com/rss/topstories", CategoryMacro, RegionNA, "core-macro", TierSpecialty, "market", RiskLow, 240),
+		rss("yahoo-finance", "Yahoo Finance Top Stories", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC,BTC-USD&region=US&lang=en-US", CategoryMacro, RegionNA, "core-macro", TierSpecialty, "market", RiskLow, 240),
 		rss("politico-policy", "Politico Policy & Politics", "https://rss.politico.com/politics-news.xml", CategoryPolicy, RegionNA, "core-macro", TierEstablished, "mainstream", RiskLow, 240),
 
 		// Crypto & DeFi additions
 		rss("cointelegraph-rss", "Cointelegraph", "https://cointelegraph.com/rss", CategoryCrypto, RegionGlobal, "crypto-fast-lane", TierSpecialty, "market", RiskLow, 180),
 		rss("decrypt-rss", "Decrypt Crypto", "https://decrypt.co/feed", CategoryCrypto, RegionGlobal, "crypto-fast-lane", TierSpecialty, "market", RiskLow, 180),
-		rss("thedefiant-rss", "The Defiant DeFi", "https://thedefiant.io/feed", CategoryCrypto, RegionGlobal, "crypto-fast-lane", TierSpecialty, "market", RiskLow, 240),
+		rss("thedefiant-rss", "The Defiant DeFi", "https://thedefiant.io/api/feed", CategoryCrypto, RegionGlobal, "crypto-fast-lane", TierSpecialty, "market", RiskLow, 240),
 		rss("chainwire-rss", "Chainwire Crypto PR", "https://chainwire.org/feed/", CategoryCrypto, RegionGlobal, "crypto-fast-lane", TierSpecialty, "wire", RiskLow, 180),
 		rss("cryptoslate-rss", "CryptoSlate", "https://cryptoslate.com/feed/", CategoryCrypto, RegionGlobal, "crypto-fast-lane", TierSpecialty, "market", RiskLow, 240),
 		rss("bitcoinmagazine-rss", "Bitcoin Magazine", "https://bitcoinmagazine.com/feed", CategoryCrypto, RegionGlobal, "crypto-fast-lane", TierSpecialty, "market", RiskLow, 300),
@@ -67,7 +67,7 @@ func curatedCatalogSources() []SourceConfig {
 		rss("prnewswire-releases", "PR Newswire Releases", "https://www.prnewswire.com/rss/news-releases-list.rss", CategoryEquities, RegionNA, "equities-wires", TierEstablished, "wire", RiskLow, 180),
 		rss("seekingalpha-currents", "Seeking Alpha Market Currents", "https://seekingalpha.com/market_currents.xml", CategoryEquities, RegionNA, "equities-wires", TierEstablished, "market", RiskLow, 180),
 		rss("foxbusiness-latest", "Fox Business Latest", "https://moxie.foxbusiness.com/google-publisher/latest.xml", CategoryEquities, RegionNA, "equities-wires", TierEstablished, "market", RiskMedium, 240),
-		rss("businessinsider-rss", "Business Insider", "https://www.businessinsider.com/rss", CategoryEquities, RegionNA, "equities-wires", TierEstablished, "market", RiskLow, 240),
+		rss("businessinsider-rss", "Business Insider", "https://feeds.businessinsider.com/custom/all", CategoryEquities, RegionNA, "equities-wires", TierEstablished, "market", RiskLow, 240),
 
 		// AI, Semis & Tech Pack
 		rss("venturebeat-ai", "VentureBeat AI", "https://venturebeat.com/category/ai/feed/", CategoryEquities, RegionNA, "ai-semis-tech", TierSpecialty, "tech", RiskLow, 300),
@@ -92,12 +92,12 @@ func curatedCatalogSources() []SourceConfig {
 		// Commodities, Oil & Metals Pack
 		rss("oilprice-main", "OilPrice.com", "https://oilprice.com/rss/main", CategoryEnergy, RegionGlobal, "commodities-metals", TierEstablished, "market", RiskLow, 240),
 		rss("rigzone-energy", "Rigzone Oil & Gas", "https://www.rigzone.com/news/rss/rigzone_latest.aspx", CategoryEnergy, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 300),
-		rss("eia-press", "US EIA Press Room", "https://www.eia.gov/rss/press_room.xml", CategoryEnergy, RegionNA, "commodities-metals", TierWire, "gov", RiskLow, 300),
+		rss("eia-press", "US EIA Press Room", "https://www.eia.gov/rss/press_rss.xml", CategoryEnergy, RegionNA, "commodities-metals", TierWire, "gov", RiskLow, 300),
 		rss("ft-energy", "FT Energy", "https://www.ft.com/energy?format=rss", CategoryEnergy, RegionEU, "commodities-metals", TierEstablished, "market", RiskLow, 300),
 		rss("mining-com", "Mining.com Metals", "https://www.mining.com/feed/", CategoryEnergy, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 300),
 		rss("seekingalpha-metals", "Seeking Alpha Gold & Metals", "https://seekingalpha.com/tag/gold-and-precious-metals.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 300),
-		rss("goldseek-rss", "GoldSeek Bullion", "https://www.goldseek.com/rss.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 360),
-		rss("silverseek-rss", "SilverSeek Metals", "https://www.silverseek.com/rss.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 360),
+		rss("goldseek-rss", "GoldSeek Bullion", "https://goldseek.com/rss.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 360),
+		rss("silverseek-rss", "SilverSeek Metals", "https://silverseek.com/rss.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 360),
 		rss("northernminer-rss", "Northern Miner", "https://www.northernminer.com/feed/", CategoryEnergy, RegionNA, "commodities-metals", TierSpecialty, "market", RiskLow, 360),
 
 		// Cyber & Security Pack
