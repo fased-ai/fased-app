@@ -44,7 +44,7 @@ func ParseSEC8KFeed(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 			} `xml:"link"`
 		} `xml:"entry"`
 	}
-	if err := xml.Unmarshal(raw, &atom); err != nil || atom.XMLName.Local != "feed" {
+	if err := decodeXMLWithCharset(raw, &atom); err != nil || atom.XMLName.Local != "feed" {
 		return nil, errors.New("invalid SEC EDGAR Atom feed")
 	}
 
@@ -181,7 +181,7 @@ func ParseNASDAQHaltsRSS(raw []byte, src SourceConfig, now int64) ([]IntelEvent,
 			} `xml:"item"`
 		} `xml:"channel"`
 	}
-	if err := xml.Unmarshal(raw, &rss); err != nil || rss.XMLName.Local != "rss" {
+	if err := decodeXMLWithCharset(raw, &rss); err != nil || rss.XMLName.Local != "rss" {
 		return nil, errors.New("invalid NASDAQ halts RSS feed")
 	}
 

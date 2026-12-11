@@ -62,11 +62,25 @@ export function NewsBreakingRibbon({
   onToggleSquawk,
   onSelectEvent,
 }: NewsBreakingRibbonProps) {
-  const highPriority = events.filter(
+  // Exclude stale pinned/archived notices (e.g. years-old Telegram channel pins)
+  // relative to the freshest headline in the feed so Breaking stays genuinely live.
+  const newestPub = events.reduce(
+    (max, ev) => (ev.publishedAt > max ? ev.publishedAt : max),
+    0,
+  );
+  const freshCutoff = newestPub > 0 ? newestPub - 48 * 3600 : 0;
+  const freshEvents =
+    freshCutoff > 0
+      ? events.filter(
+          (ev) => ev.publishedAt === 0 || ev.publishedAt >= freshCutoff,
+        )
+      : events;
+  const pool = freshEvents.length > 0 ? freshEvents : events;
+  const highPriority = pool.filter(
     (ev) =>
       ev.lane === "fast" || ev.urgency >= 0.7 || (ev.importance ?? 0) >= 65,
   );
-  const flashes = (highPriority.length > 0 ? highPriority : events).slice(0, 6);
+  const flashes = (highPriority.length > 0 ? highPriority : pool).slice(0, 6);
 
   if (flashes.length === 0) {
     return null;

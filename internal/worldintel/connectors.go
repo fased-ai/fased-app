@@ -192,7 +192,7 @@ func DefaultSources() []SourceConfig {
 			ID:              "sec-s3-13d",
 			Name:            "SEC EDGAR S-3 Dilution & 13D Stakes",
 			Kind:            KindSEC8K,
-			Endpoint:        "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=SC%2013D&count=25&output=atom",
+			Endpoint:        "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=SC%2013D&count=20&output=atom",
 			Category:        CategoryEquities,
 			Region:          RegionNA,
 			Lane:            LaneFast,
@@ -1115,26 +1115,52 @@ func ParseRSSOrAtom(raw []byte, src SourceConfig, now int64) ([]IntelEvent, erro
 				} `xml:"link"`
 			} `xml:"entry"`
 		}
-		if err := decodeXMLWithCharset(raw, &atom); err != nil || atom.XMLName.Local != "feed" {
-			return nil, errors.New("unsupported or invalid RSS/Atom feed")
-		}
-		for _, ent := range atom.Entries {
-			link := ""
-			for _, l := range ent.Links {
-				rel := strings.ToLower(strings.TrimSpace(l.Rel))
-				if rel == "alternate" {
-					link = l.Href
-					break
+		if err := decodeXMLWithCharset(raw, &atom); err == nil && atom.XMLName.Local == "feed" {
+			for _, ent := range atom.Entries {
+				link := ""
+				for _, l := range ent.Links {
+					rel := strings.ToLower(strings.TrimSpace(l.Rel))
+					if rel == "alternate" {
+						link = l.Href
+						break
+					}
+					if rel == "" && link == "" {
+						link = l.Href
+					}
 				}
-				if rel == "" && link == "" {
-					link = l.Href
+				pub := strings.TrimSpace(ent.Published)
+				if pub == "" {
+					pub = strings.TrimSpace(ent.Updated)
 				}
+				items = append(items, rawFeedItem{title: ent.Title, link: link, pub: pub, desc: ent.Summary})
 			}
-			pub := strings.TrimSpace(ent.Published)
-			if pub == "" {
-				pub = strings.TrimSpace(ent.Updated)
+		} else {
+			// RSS 1.0 / RDF (<rdf:RDF>) used by central banks such as BIS speeches.
+			var rdf struct {
+				XMLName xml.Name `xml:"RDF"`
+				Items   []struct {
+					About       string `xml:"about,attr"`
+					Title       string `xml:"title"`
+					Link        string `xml:"link"`
+					Description string `xml:"description"`
+					DCDate      string `xml:"http://purl.org/dc/elements/1.1/ date"`
+					Date        string `xml:"date"`
+				} `xml:"item"`
 			}
-			items = append(items, rawFeedItem{title: ent.Title, link: link, pub: pub, desc: ent.Summary})
+			if err := decodeXMLWithCharset(raw, &rdf); err != nil || rdf.XMLName.Local != "RDF" {
+				return nil, errors.New("unsupported or invalid RSS/Atom feed")
+			}
+			for _, it := range rdf.Items {
+				link := strings.TrimSpace(it.Link)
+				if link == "" {
+					link = strings.TrimSpace(it.About)
+				}
+				pub := strings.TrimSpace(it.DCDate)
+				if pub == "" {
+					pub = strings.TrimSpace(it.Date)
+				}
+				items = append(items, rawFeedItem{title: it.Title, link: link, pub: pub, desc: it.Description})
+			}
 		}
 	}
 

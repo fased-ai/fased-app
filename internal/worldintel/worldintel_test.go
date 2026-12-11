@@ -471,3 +471,67 @@ func TestParseKalshiV2EventsDollarsAndMVEFilter(t *testing.T) {
 		t.Fatalf("unexpected Kalshi v2 parsed market: %+v", m)
 	}
 }
+
+func TestParseSEC8KISO88591AndBISRDF10(t *testing.T) {
+	now := int64(1797015000)
+
+	secRaw := []byte("<?xml version=\"1.0\" encoding=\"ISO-8859-1\" ?>\n" +
+		"<feed xmlns=\"http://www.w3.org/2005/Atom\">\n" +
+		"<title>Latest Filings</title>\n" +
+		"<entry>\n" +
+		"<title>8-K - ACME CORP (0001234567) (Filer)</title>\n" +
+		"<link rel=\"alternate\" type=\"text/html\" href=\"https://www.sec.gov/Archives/edgar/data/1234567/index.htm\"/>\n" +
+		"<summary type=\"html\">&lt;b&gt;Filed:&lt;/b&gt; 2026-12-11 Item 2.02 Results of Operations (ACME) caf\xe9</summary>\n" +
+		"<updated>2026-12-11T13:20:00-05:00</updated>\n" +
+		"<category scheme=\"https://www.sec.gov/\" label=\"form type\" term=\"8-K\"/>\n" +
+		"<id>urn:tag:sec.gov,2008:accession-number=0001234567-26-000001</id>\n" +
+		"</entry>\n" +
+		"</feed>")
+	secSrc := SourceConfig{
+		ID:       "sec-8k-filings",
+		Name:     "SEC EDGAR Form 8-K",
+		Endpoint: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&count=40&output=atom",
+		Category: CategoryEquities,
+		Region:   RegionNA,
+	}
+	secEvents, err := ParseSEC8KFeed(secRaw, secSrc, now)
+	if err != nil {
+		t.Fatalf("ParseSEC8KFeed ISO-8859-1 failed: %v", err)
+	}
+	if len(secEvents) != 1 {
+		t.Fatalf("expected 1 SEC 8-K event, got %d", len(secEvents))
+	}
+	if secEvents[0].Catalyst != CatalystEarnings || secEvents[0].Urgency < 0.80 {
+		t.Fatalf("unexpected SEC 8-K catalyst/urgency: %+v", secEvents[0])
+	}
+
+	bisRaw := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<rdf:RDF xmlns="http://purl.org/rss/1.0/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel rdf:about="https://www.bis.org/doclist/cbspeeches.rss">
+    <title>Central bankers' speeches</title>
+  </channel>
+  <item rdf:about="https://www.bis.org/speeches/20261211-innovation-payments">
+    <title>Innovation in payments and finance</title>
+    <link>https://www.bis.org/speeches/20261211-innovation-payments</link>
+    <description>Speech by First Deputy Governor on central bank payment rails.</description>
+    <dc:date>2026-12-11T00:00:00Z</dc:date>
+  </item>
+</rdf:RDF>`)
+	bisSrc := SourceConfig{
+		ID:       "bis-speeches",
+		Name:     "BIS Central Bank Speeches",
+		Endpoint: "https://www.bis.org/doclist/cbspeeches.rss",
+		Category: CategoryMacro,
+		Region:   RegionGlobal,
+	}
+	bisEvents, err := ParseRSSOrAtom(bisRaw, bisSrc, now)
+	if err != nil {
+		t.Fatalf("ParseRSSOrAtom RDF 1.0 failed: %v", err)
+	}
+	if len(bisEvents) != 1 {
+		t.Fatalf("expected 1 BIS RDF event, got %d", len(bisEvents))
+	}
+	if bisEvents[0].Title != "Innovation in payments and finance" || bisEvents[0].URL != "https://www.bis.org/speeches/20261211-innovation-payments" {
+		t.Fatalf("unexpected BIS RDF event: %+v", bisEvents[0])
+	}
+}

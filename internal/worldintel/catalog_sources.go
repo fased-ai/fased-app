@@ -94,7 +94,7 @@ func curatedCatalogSources() []SourceConfig {
 		rss("rigzone-energy", "Rigzone Oil & Gas", "https://www.rigzone.com/news/rss/rigzone_latest.aspx", CategoryEnergy, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 300),
 		rss("eia-press", "US EIA Press Room", "https://www.eia.gov/rss/press_rss.xml", CategoryEnergy, RegionNA, "commodities-metals", TierWire, "gov", RiskLow, 300),
 		rss("ft-energy", "FT Energy", "https://www.ft.com/energy?format=rss", CategoryEnergy, RegionEU, "commodities-metals", TierEstablished, "market", RiskLow, 300),
-		rss("mining-com", "Mining.com Metals", "https://www.mining.com/feed/", CategoryEnergy, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 300),
+		rss("mining-com", "Mining.com Metals", "https://www.mining.com/feed/", CategoryEnergy, RegionGlobal, "", TierSpecialty, "market", RiskLow, 300),
 		rss("seekingalpha-metals", "Seeking Alpha Gold & Metals", "https://seekingalpha.com/tag/gold-and-precious-metals.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 300),
 		rss("goldseek-rss", "GoldSeek Bullion", "https://goldseek.com/rss.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 360),
 		rss("silverseek-rss", "SilverSeek Metals", "https://silverseek.com/rss.xml", CategoryMacro, RegionGlobal, "commodities-metals", TierSpecialty, "market", RiskLow, 360),
