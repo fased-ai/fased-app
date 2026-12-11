@@ -103,12 +103,6 @@ function lighterExplorerUrl(addr: string, network?: string): string {
   return `https://app.lighter.xyz/explorer/accounts/${encodeURIComponent(addr)}`;
 }
 
-function hlApprovalLabel(mode: string, t: (k: string) => string): string {
-  if (mode === "manual_review") return t("Manual");
-  if (mode === "bounded_auto") return t("Auto");
-  return t("Hybrid");
-}
-
 function hypurrAddressUrl(addr: string, network?: string): string {
   if ((network || "").toLowerCase() === "testnet") {
     return `https://app.hyperliquid-testnet.xyz/explorer/address/${encodeURIComponent(addr)}`;
@@ -239,9 +233,6 @@ export function VenueAccountsPanel({
   }, [hlAccounts, selectedId]);
   const viewingAll = selectedId === ALL_HL_ID && hlAccounts.length > 0;
 
-  const [approvalMode, setApprovalMode] = useState<
-    "manual_review" | "semi_auto" | "bounded_auto"
-  >("semi_auto");
   const [draftMaxOrder, setDraftMaxOrder] = useState("500");
   const [draftMaxDailyVol, setDraftMaxDailyVol] = useState("2500");
   const [draftMaxDailyLoss, setDraftMaxDailyLoss] = useState("1000");
@@ -275,7 +266,6 @@ export function VenueAccountsPanel({
 
   useEffect(() => {
     if (!selected) return;
-    setApprovalMode(selected.policy.approvalMode || "semi_auto");
     setDraftMaxOrder(String(selected.policy.maxOrderUsd ?? 500));
     setDraftMaxDailyVol(String(selected.policy.maxDailyVolumeUsd ?? 2500));
     setDraftMaxDailyLoss(String(selected.policy.maxDailyLossUsd ?? 1000));
@@ -618,7 +608,7 @@ export function VenueAccountsPanel({
             generateAgentKey,
             withdrawalsEnabled: false,
             policy: {
-              approvalMode: "semi_auto" as const,
+              approvalMode: "bounded_auto" as const,
               maxOrderUsd: Number(maxOrderUsd) || 500,
               maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
               maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
@@ -645,7 +635,7 @@ export function VenueAccountsPanel({
             generateAgentKey,
             withdrawalsEnabled: false,
             policy: {
-              approvalMode: "semi_auto" as const,
+              approvalMode: "bounded_auto" as const,
               maxOrderUsd: Number(maxOrderUsd) || 500,
               maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
               maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
@@ -1022,7 +1012,9 @@ export function VenueAccountsPanel({
     setNotice("");
     const nextPolicy = {
       ...selected.policy,
-      approvalMode,
+      approvalMode: (selected.withdrawalsEnabled
+        ? "manual_review"
+        : "bounded_auto") as "manual_review" | "bounded_auto",
       maxOrderUsd: Math.max(1, Number(draftMaxOrder) || 500),
       maxDailyVolumeUsd: Math.max(1, Number(draftMaxDailyVol) || 2500),
       maxDailyLossUsd: Math.max(1, Number(draftMaxDailyLoss) || 1000),
@@ -1461,48 +1453,21 @@ export function VenueAccountsPanel({
             <ShieldCheck size={15} aria-hidden="true" />
             <h3>{t("Approval & Limits")}</h3>
           </div>
-          <span className="f-pill f-mono">
-            {hlApprovalLabel(approvalMode, t)}
-          </span>
+          {selected.withdrawalsEnabled ? (
+            <span className="f-pill f-mono">{t("Manual")}</span>
+          ) : (
+            <span
+              className="wt-exec-badge"
+              aria-label={t("Automatic (Policy-Capped)")}
+              data-tooltip={`${t("Execution")}: ${t("Automatic (Policy-Capped)")}`}
+              data-tooltip-align="right"
+            >
+              <Zap size={13} aria-hidden="true" />
+            </span>
+          )}
         </div>
 
         <div className="wt-form-stack">
-          <div className="wt-field">
-            <span className="wt-field-help-head">
-              <span>{t("Approval mode")}</span>
-              <span
-                className="wt-help-icon"
-                role="img"
-                aria-label={t(
-                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
-                )}
-                data-tooltip={t(
-                  "Manual: confirm every tx · Hybrid: auto below cap, confirm above · Auto: auto-sign within policy limits",
-                )}
-              >
-                <CircleHelp size={12} aria-hidden="true" />
-              </span>
-            </span>
-            <div
-              className="wt-seg"
-              role="group"
-              aria-label={t("Approval mode")}
-            >
-              {(["manual_review", "semi_auto", "bounded_auto"] as const).map(
-                (mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={approvalMode === mode}
-                    onClick={() => setApprovalMode(mode)}
-                  >
-                    {hlApprovalLabel(mode, t)}
-                  </button>
-                ),
-              )}
-            </div>
-          </div>
-
           <div className="wt-policy-grid">
             <label className="wt-field">
               <span>{t("Max order (USD)")}</span>

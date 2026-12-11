@@ -391,7 +391,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
 
   await tile1.getByTestId("draw-tool-alert_line-tile-1").click();
   await chartHost.click({ position: { x: 140, y: 125 } });
-  await expect(page.locator(".trd-banner-notice")).toContainText("Alert armed");
+  await expect(
+    page.locator(".f-ntf-toast").filter({ hasText: "Alert armed" }).first(),
+  ).toBeVisible();
 
   await tile1.getByTestId("draw-tool-none-tile-1").click();
   await tile1.getByTestId("chart-clear-drawings-tile-1").click();

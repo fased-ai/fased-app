@@ -711,8 +711,11 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(overview).toContainText("Hyperliquid");
     await ensureControlsVisible();
     await expect(
-      controls.getByRole("button", { name: "Manual", exact: true }),
+      controls.getByLabel("Automatic (Policy-Capped)", { exact: true }),
     ).toBeVisible();
+    await expect(
+      controls.getByRole("button", { name: "Manual", exact: true }),
+    ).toHaveCount(0);
 
     // All Wallets portfolio rollup appears in sidebar with 2+ wallets.
     await page.getByRole("button", { name: /All Wallets/ }).click();
