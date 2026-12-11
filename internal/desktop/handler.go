@@ -130,7 +130,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'self' wails://wails; script-src 'self' wails://wails; style-src 'self' wails://wails; img-src 'self' wails://wails data:; connect-src 'self' wails://wails ws://wails.localhost wss://wails.localhost; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self' wails://wails; script-src 'self' wails://wails; style-src 'self' wails://wails; img-src 'self' wails://wails data:; connect-src 'self' wails://wails ws://wails.localhost wss://wails.localhost; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
 	if r.Host != "wails" && r.Host != "wails.localhost" {
 		fail(w, 403, "unexpected desktop host")
 		return
@@ -1074,11 +1074,11 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/mcp/clients":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/match-markets", "/api/v1/intel/x-list/catalog", "/api/v1/intel/stream":
+	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/match-markets", "/api/v1/intel/x-list/catalog", "/api/v1/intel/directory", "/api/v1/intel/live-video/resolve", "/api/v1/intel/stream":
 		return method == http.MethodGet
 	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/sync", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test":
+	case "/api/v1/intel/sync", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test", "/api/v1/intel/directory/toggle", "/api/v1/intel/directory/bulk":
 		return method == http.MethodPost
 	case "/api/v1/predictions/polymarket/book", "/api/v1/predictions/polymarket/orders", "/api/v1/predictions/polymarket/l2-status", "/api/v1/predictions/polymarket/readiness", "/api/v1/predictions/polymarket/positions", "/api/v1/predictions/polymarket/search":
 		return method == http.MethodGet
@@ -1516,6 +1516,22 @@ func allowedQuery(r *http.Request) bool {
 			switch key {
 			case "storyId", "title", "summary", "tickers", "category", "limit", "live":
 			default:
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/directory":
+		for key := range q {
+			switch key {
+			case "lang", "topic", "category", "region", "method", "q", "enabledOnly", "offset", "limit":
+			default:
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/live-video/resolve":
+		for key := range q {
+			if key != "channel" {
 				return false
 			}
 		}

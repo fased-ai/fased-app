@@ -500,6 +500,110 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		accounts := worldintel.CuratedXAccounts()
 		writeJSON(w, 200, map[string]any{"accounts": accounts, "count": len(accounts)})
 
+	case rel == "directory":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		offset := 0
+		if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" {
+			parsed, pErr := strconv.Atoi(rawOff)
+			if pErr != nil || parsed < 0 {
+				writeError(w, 400, "offset must be a non-negative integer")
+				return
+			}
+			offset = parsed
+		}
+		limit, err := queryPositiveInt(q.Get("limit"), 40, 100)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		enabledOnly := strings.EqualFold(strings.TrimSpace(q.Get("enabledOnly")), "true") || strings.TrimSpace(q.Get("enabledOnly")) == "1"
+		res, err := svc.ListDirectory(ctx, worldintel.DirectoryFilter{
+			Lang:        q.Get("lang"),
+			Topic:       q.Get("topic"),
+			Category:    q.Get("category"),
+			Region:      q.Get("region"),
+			Method:      q.Get("method"),
+			Query:       q.Get("q"),
+			EnabledOnly: enabledOnly,
+			Offset:      offset,
+			Limit:       limit,
+		})
+		if err != nil {
+			writeError(w, 500, "feed directory unavailable")
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case rel == "directory/toggle":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		}
+		if !decodeJSON(w, r, &in) {
+			return
+		}
+		src, entry, err := svc.ToggleDirectoryEntry(ctx, in.ID, in.Enabled)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if src.ID != "" {
+			h.store.syncWorldIntelSourceState(src.ID, src)
+		}
+		h.store.notifyWorldIntelConfigChanged()
+		writeJSON(w, 200, map[string]any{"entry": entry, "source": src})
+
+	case rel == "directory/bulk":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			IDs     []string `json:"ids"`
+			Enabled bool     `json:"enabled"`
+		}
+		if !decodeJSON(w, r, &in) {
+			return
+		}
+		updated, err := svc.BulkToggleDirectory(ctx, in.IDs, in.Enabled)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		for _, src := range updated {
+			if src.ID != "" {
+				h.store.syncWorldIntelSourceState(src.ID, src)
+			}
+		}
+		h.store.notifyWorldIntelConfigChanged()
+		writeJSON(w, 200, map[string]any{"updated": len(updated), "sources": updated})
+
+	case rel == "live-video/resolve":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		ch := strings.TrimSpace(q.Get("channel"))
+		res, err := svc.ResolveLiveVideo(ctx, ch)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
 	case rel == "match-markets":
 		h.worldIntelMatchMarketsAPI(ctx, w, r, svc)
 

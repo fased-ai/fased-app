@@ -16,7 +16,11 @@ func TestSecurityHeadersAndOrigins(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
 	SetSecurityHeaders(rec)
-	if rec.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "default-src 'self'") {
+	csp := rec.Header().Get("Content-Security-Policy")
+	if rec.Header().Get("X-Frame-Options") != "DENY" ||
+		!strings.Contains(csp, "default-src 'self'") ||
+		!strings.Contains(csp, "frame-src https://www.youtube-nocookie.com") ||
+		!strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Fatalf("unexpected security headers: %v", rec.Header())
 	}
 	if !IsLoopbackHost("127.0.0.1") || !IsLoopbackHost("::1") || IsLoopbackHost("10.0.0.1") || IsLoopbackHost("localhost") {

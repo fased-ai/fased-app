@@ -1071,3 +1071,104 @@ export function testIntelConnector(
     req,
   );
 }
+
+export type DirectoryEntry = {
+  id: string;
+  name: string;
+  url: string;
+  kind: "rss" | "telegram_channel" | string;
+  method: "direct" | "google_news" | "telegram" | string;
+  lang: string;
+  category: string;
+  topic: string;
+  region: string;
+  tier: number;
+  risk: string;
+  enabled?: boolean;
+  sourceId?: string;
+};
+
+export type DirectoryFacet = {
+  value: string;
+  count: number;
+};
+
+export type DirectoryResponse = {
+  total: number;
+  filtered: number;
+  enabledCount: number;
+  offset: number;
+  limit: number;
+  items: DirectoryEntry[];
+  languages: DirectoryFacet[];
+  topics: DirectoryFacet[];
+  regions: DirectoryFacet[];
+  methods: DirectoryFacet[];
+};
+
+export type LiveVideoResolution = {
+  channelId: string;
+  videoId?: string;
+  live: boolean;
+  embedUrl?: string;
+  resolvedAt: number;
+};
+
+export function fetchIntelDirectory(
+  core: CoreRequestOnly,
+  params: {
+    lang?: string;
+    topic?: string;
+    category?: string;
+    region?: string;
+    method?: string;
+    q?: string;
+    enabledOnly?: boolean;
+    offset?: number;
+    limit?: number;
+  } = {},
+) {
+  const q = new URLSearchParams();
+  if (params.lang) q.set("lang", params.lang);
+  if (params.topic) q.set("topic", params.topic);
+  if (params.category) q.set("category", params.category);
+  if (params.region) q.set("region", params.region);
+  if (params.method) q.set("method", params.method);
+  if (params.q) q.set("q", params.q);
+  if (params.enabledOnly) q.set("enabledOnly", "1");
+  if (params.offset && params.offset > 0)
+    q.set("offset", String(params.offset));
+  q.set("limit", String(params.limit ?? 40));
+  return core.request<DirectoryResponse>(`intel/directory?${q.toString()}`);
+}
+
+export function toggleDirectoryEntry(
+  core: CoreRequestOnly,
+  id: string,
+  enabled: boolean,
+) {
+  return core.request<{ entry: DirectoryEntry; source?: IntelSource }>(
+    "intel/directory/toggle",
+    "POST",
+    { id, enabled },
+  );
+}
+
+export function bulkToggleDirectory(
+  core: CoreRequestOnly,
+  ids: string[],
+  enabled: boolean,
+) {
+  return core.request<{ updated: number; sources: IntelSource[] }>(
+    "intel/directory/bulk",
+    "POST",
+    { ids, enabled },
+  );
+}
+
+export function resolveLiveVideo(core: CoreRequestOnly, channelId: string) {
+  const q = new URLSearchParams({ channel: channelId });
+  return core.request<LiveVideoResolution>(
+    `intel/live-video/resolve?${q.toString()}`,
+  );
+}
