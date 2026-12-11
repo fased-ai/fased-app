@@ -1105,7 +1105,9 @@ func (s *Store) evaluateFasedScriptBot(ctx context.Context, bot trade.TradeBot, 
 	if err != nil {
 		return "", "", "", err
 	}
-	res, err := prog.Eval(candles, nil)
+	evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
+	res, err := prog.EvalContext(evalCtx, candles, nil)
+	cancelEval()
 	if err != nil {
 		return "", "", "", err
 	}

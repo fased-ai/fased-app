@@ -3,19 +3,21 @@ package hub
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Config parameterizes the Stage 6 Community Hub service.
 type Config struct {
-	DataDir           string
-	FixtureMode       bool
-	Now               func() time.Time
-	MaintainerPubKeys []string
+	DataDir              string
+	FixtureMode          bool
+	Now                  func() time.Time
+	MaintainerPubKeys    []string
+	LocalAuthorPubKeyHex string
 }
 
 // Service manages signed Community Hub package verification, storage, and installation.
@@ -23,7 +25,11 @@ type Service struct {
 	store             *store
 	fixtureMode       bool
 	now               func() time.Time
+	mu                sync.RWMutex
 	maintainerPubKeys []string
+	revokedKeys       []string
+	maintainerEpoch   int64
+	localAuthorPubHex string
 }
 
 // NewService opens <dataDir>/hub/hub.sqlite and seeds verified fixture packages when empty in FixtureMode.
@@ -36,7 +42,7 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := append([]string(nil), OfficialMaintainerPubKeys...)
+	keys := OfficialMaintainerPubKeysCopy()
 	for _, k := range cfg.MaintainerPubKeys {
 		if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
 			keys = append(keys, trimmed)
@@ -47,6 +53,20 @@ func NewService(cfg Config) (*Service, error) {
 		fixtureMode:       cfg.FixtureMode,
 		now:               nowFn,
 		maintainerPubKeys: keys,
+		localAuthorPubHex: strings.ToLower(strings.TrimSpace(cfg.LocalAuthorPubKeyHex)),
+	}
+	if persisted, ok, lErr := st.loadMaintainerState(context.Background()); lErr == nil && ok {
+		svc.maintainerEpoch = persisted.Epoch
+		svc.revokedKeys = persisted.RevokedPubKeys
+		if len(persisted.ActivePubKeys) > 0 {
+			merged := append([]string(nil), persisted.ActivePubKeys...)
+			for _, k := range cfg.MaintainerPubKeys {
+				if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" && !isPinnedPubKey(trimmed, persisted.RevokedPubKeys) {
+					merged = append(merged, trimmed)
+				}
+			}
+			svc.maintainerPubKeys = merged
+		}
 	}
 	if cfg.FixtureMode {
 		if err := svc.seedDefaultPackages(context.Background()); err != nil {
@@ -57,6 +77,74 @@ func NewService(cfg Config) (*Service, error) {
 	return svc, nil
 }
 
+// SetLocalAuthorPubKeyHex registers this node's own Hub author public key so locally validated
+// self-exported packages retain their QuantLab Verified4Gate status.
+func (s *Service) SetLocalAuthorPubKeyHex(pubHex string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.localAuthorPubHex = strings.ToLower(strings.TrimSpace(pubHex))
+	s.mu.Unlock()
+}
+
+func (s *Service) effectiveMaintainerKeys() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.maintainerPubKeys))
+	for _, k := range s.maintainerPubKeys {
+		if !isPinnedPubKey(k, s.revokedKeys) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func (s *Service) applyDynamicTrust(pkg *Package) {
+	if pkg == nil {
+		return
+	}
+	isBuiltin := pkg.TrustTier == TrustTierBuiltin
+	keys := s.effectiveMaintainerKeys()
+	pkg.TrustTier = ResolveTrustTier(*pkg, keys, isBuiltin)
+	s.mu.RLock()
+	localPub := s.localAuthorPubHex
+	s.mu.RUnlock()
+	if pkg.TrustTier != TrustTierBuiltin && pkg.TrustTier != TrustTierMaintainerVerified {
+		if localPub == "" || !strings.EqualFold(strings.TrimSpace(pkg.AuthorPubKeyHex), localPub) {
+			pkg.Verified4Gate = false
+		}
+	}
+}
+
+// ApplySignedMaintainers verifies and persists a 2-of-N signed maintainer rotation/revocation manifest.
+func (s *Service) ApplySignedMaintainers(ctx context.Context, doc SignedMaintainersManifest, trustedRootKeys []string) error {
+	if s == nil || s.store == nil {
+		return errors.New("hub service closed")
+	}
+	s.mu.Lock()
+	minEpoch := s.maintainerEpoch
+	s.mu.Unlock()
+
+	active, revoked, err := VerifySignedMaintainersManifest(doc, trustedRootKeys, minEpoch, s.now().UTC().Unix())
+	if err != nil {
+		return err
+	}
+	if err := s.store.saveMaintainerState(ctx, persistedMaintainerState{
+		Epoch:          doc.Epoch,
+		ActivePubKeys:  active,
+		RevokedPubKeys: revoked,
+	}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.maintainerEpoch = doc.Epoch
+	s.maintainerPubKeys = active
+	s.revokedKeys = revoked
+	s.mu.Unlock()
+	return nil
+}
+
 // Close releases the Hub SQLite connection.
 func (s *Service) Close() error {
 	if s == nil || s.store == nil {
@@ -65,9 +153,9 @@ func (s *Service) Close() error {
 	return s.store.close()
 }
 
-func deterministicFixtureKey(label string) ed25519.PrivateKey {
-	seed := sha256.Sum256([]byte("fased-hub-fixture-author:" + label))
-	return ed25519.NewKeyFromSeed(seed[:])
+func generateEphemeralBuiltinKey() (ed25519.PrivateKey, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	return priv, err
 }
 
 func (s *Service) seedDefaultPackages(ctx context.Context) error {
@@ -79,7 +167,10 @@ func (s *Service) seedDefaultPackages(ctx context.Context) error {
 	for _, p := range existing {
 		existingIDs[p.ID] = true
 	}
-	priv := deterministicFixtureKey("community-publisher")
+	priv, err := generateEphemeralBuiltinKey()
+	if err != nil {
+		return err
+	}
 	nowUnix := s.now().UTC().Unix()
 	samples := []Package{
 		{
@@ -191,6 +282,7 @@ plot("Lower Band", basis - mult * dev, "danger", "overlay");`,
 }
 
 // List returns Community Hub packages along with the WEN SAT hold metadata.
+// Trust tiers and Verified4Gate claims are recomputed dynamically on every read.
 func (s *Service) List(ctx context.Context) (ListView, error) {
 	if s == nil || s.store == nil {
 		return ListView{}, errors.New("hub service closed")
@@ -198,6 +290,9 @@ func (s *Service) List(ctx context.Context) (ListView, error) {
 	pkgs, err := s.store.listPackages(ctx)
 	if err != nil {
 		return ListView{}, err
+	}
+	for i := range pkgs {
+		s.applyDynamicTrust(&pkgs[i])
 	}
 	return ListView{
 		WENHeld:     true,
@@ -207,7 +302,7 @@ func (s *Service) List(ctx context.Context) (ListView, error) {
 	}, nil
 }
 
-// Publish verifies the Ed25519 signature, size limit, and (for fasedscript) AST compilation
+// Publish verifies the Ed25519 v3 signature, size limit, and (for fasedscript) AST compilation
 // before persisting a package into hub.sqlite.
 func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, error) {
 	if s == nil || s.store == nil {
@@ -228,6 +323,7 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 		PriceMonthlyFCOD:       req.PriceMonthlyFCOD,
 		PlatformFeePct:         req.PlatformFeePct,
 		Verified4Gate:          req.Verified4Gate,
+		SourceID:               strings.ToLower(strings.TrimSpace(req.SourceID)),
 		Payload:                req.Payload,
 		SignatureHex:           req.SignatureHex,
 		SATBond: SATBondMetadata{
@@ -236,26 +332,35 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 		},
 		CreatedAt: s.now().UTC().Unix(),
 	}
-	if err := VerifyPackage(&pkg); err != nil {
+	if err := VerifyPackageStrictV3(&pkg); err != nil {
 		return Package{}, err
 	}
-	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+	keys := s.effectiveMaintainerKeys()
+	if _, err := VerifyMaintainerApproval(&pkg, keys); err != nil {
 		return Package{}, err
 	}
-	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, false)
-	// TOFU author-key pinning: refuse re-publishing an existing package ID under a different Ed25519 key.
+	pkg.TrustTier = ResolveTrustTier(pkg, keys, false)
+	// Never permit external Publish or remote sync to overwrite a TrustTierBuiltin package.
 	if existing, gErr := s.store.getPackage(ctx, pkg.ID); gErr == nil {
+		if existing.TrustTier == TrustTierBuiltin {
+			return Package{}, ErrBuiltinImmutable
+		}
+		if existing.SourceID == DefaultGitHubHubSourceID && pkg.SourceID != "" && pkg.SourceID != DefaultGitHubHubSourceID {
+			return Package{}, ErrOfficialSourceProtected
+		}
 		if !strings.EqualFold(existing.AuthorPubKeyHex, pkg.AuthorPubKeyHex) {
 			return Package{}, fmt.Errorf("%w (hub TOFU violation)", ErrAuthorMismatch)
-		}
-		if existing.TrustTier == TrustTierBuiltin {
-			pkg.TrustTier = TrustTierBuiltin
 		}
 	}
 	if err := s.store.savePackage(ctx, pkg); err != nil {
 		return Package{}, err
 	}
-	return s.store.getPackage(ctx, pkg.ID)
+	saved, err := s.store.getPackage(ctx, pkg.ID)
+	if err != nil {
+		return Package{}, err
+	}
+	s.applyDynamicTrust(&saved)
+	return saved, nil
 }
 
 // GetVerified fetches and re-verifies a stored package's signature and AST without marking it installed.
@@ -268,14 +373,13 @@ func (s *Service) GetVerified(ctx context.Context, packageID string) (Package, e
 	if err != nil {
 		return Package{}, err
 	}
-	isBuiltin := pkg.TrustTier == TrustTierBuiltin
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
-	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+	if _, err := VerifyMaintainerApproval(&pkg, s.effectiveMaintainerKeys()); err != nil {
 		return Package{}, err
 	}
-	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, isBuiltin)
+	s.applyDynamicTrust(&pkg)
 	return pkg, nil
 }
 
@@ -289,14 +393,13 @@ func (s *Service) Install(ctx context.Context, packageID string) (Package, error
 	if err != nil {
 		return Package{}, err
 	}
-	isBuiltin := pkg.TrustTier == TrustTierBuiltin
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
-	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+	if _, err := VerifyMaintainerApproval(&pkg, s.effectiveMaintainerKeys()); err != nil {
 		return Package{}, err
 	}
-	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, isBuiltin)
+	s.applyDynamicTrust(&pkg)
 	if err := s.store.markInstalled(ctx, cleanID); err != nil {
 		return Package{}, err
 	}
@@ -326,14 +429,13 @@ func (s *Service) GetVersion(ctx context.Context, packageID, version string) (Pa
 	if err != nil {
 		return Package{}, err
 	}
-	isBuiltin := pkg.TrustTier == TrustTierBuiltin
 	if err := VerifyPackage(&pkg); err != nil {
 		return Package{}, err
 	}
-	if _, err := VerifyMaintainerApproval(&pkg, s.maintainerPubKeys); err != nil {
+	if _, err := VerifyMaintainerApproval(&pkg, s.effectiveMaintainerKeys()); err != nil {
 		return Package{}, err
 	}
-	pkg.TrustTier = ResolveTrustTier(pkg, s.maintainerPubKeys, isBuiltin)
+	s.applyDynamicTrust(&pkg)
 	return pkg, nil
 }
 

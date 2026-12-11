@@ -7,6 +7,7 @@ export type AgentThread = {
   summary?: string;
   sourceKind?: string;
   sourceRef?: string;
+  taintedAt?: number;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -51,6 +52,7 @@ export type AgentApproval = {
   summary: string;
   payloadJson: string;
   status: "pending" | "approved" | "rejected" | "expired" | string;
+  tainted?: boolean;
   decisionNote?: string;
   createdAt: number;
   decidedAt?: number;

@@ -176,7 +176,9 @@ func (s *Service) EvaluateIndicator(ctx context.Context, req EvalIndicatorReques
 		return EvalIndicatorResult{}, err
 	}
 
-	ev, err := prog.Eval(candles, normCfg.Params)
+	evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
+	ev, err := prog.EvalContext(evalCtx, candles, normCfg.Params)
+	cancelEval()
 	if err != nil {
 		return EvalIndicatorResult{}, err
 	}
@@ -213,7 +215,9 @@ func (s *Service) RunBacktest(ctx context.Context, req BacktestRequest) (Backtes
 	if err != nil {
 		return BacktestResult{}, err
 	}
-	ev, err := prog.Eval(candles, cfg.Params)
+	evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
+	ev, err := prog.EvalContext(evalCtx, candles, cfg.Params)
+	cancelEval()
 	if err != nil {
 		return BacktestResult{}, err
 	}
@@ -342,7 +346,9 @@ func (s *Service) OptimizeParameters(ctx context.Context, req OptimizeRequest) (
 		if err := optCtx.Err(); err != nil {
 			return OptimizeResult{}, err
 		}
-		ev, eErr := prog.Eval(candles, params)
+		cellCtx, cancelCell := context.WithTimeout(optCtx, fasedscript.DefaultEvalTimeout)
+		ev, eErr := prog.EvalContext(cellCtx, candles, params)
+		cancelCell()
 		if eErr != nil {
 			continue
 		}

@@ -196,6 +196,24 @@ func wrapUntrustedContextBlock(tag, body string) string {
 	return fmt.Sprintf("<%s_%s>\n%s\n</%s_%s>", tag, nonce, neutral, tag, nonce)
 }
 
+type agentThreadIDCtxKey struct{}
+
+func withAgentThreadID(ctx context.Context, threadID string) context.Context {
+	id := strings.TrimSpace(threadID)
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, agentThreadIDCtxKey{}, id)
+}
+
+func agentThreadIDFromCtx(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(agentThreadIDCtxKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
 func isUntrustedExternalTool(name string) bool {
 	switch strings.TrimSpace(name) {
 	case "fetch_web_page", "web_search", "search_news", "get_world_intel",
@@ -203,6 +221,9 @@ func isUntrustedExternalTool(name string) bool {
 		"call_external_mcp_tool", "delegate_to_agent",
 		"list_notifications", "get_macro_or_sec",
 		"list_desk_journal", "list_desk_lessons",
+		"analyze_journal", "list_lab_scripts", "list_strategies",
+		"list_tasks", "tasks_list", "tasks_runs", "tasks_lessons", "tasks_reflections",
+		"list_watchlists", "list_event_triggers",
 		"search_memories", "get_token_price", "get_swap_quote", "get_sol_token_safety":
 		return true
 	default:
@@ -212,7 +233,7 @@ func isUntrustedExternalTool(name string) bool {
 
 func isEgressToolBlockedWhenTainted(name string) bool {
 	switch strings.TrimSpace(name) {
-	case "fetch_web_page", "web_search", "call_external_mcp_tool":
+	case "fetch_web_page", "web_search", "call_external_mcp_tool", "jev_evaluate":
 		return true
 	default:
 		return false
@@ -226,7 +247,8 @@ func allowTelegramButtonsForApproval(toolName, payloadJSON string, turnTainted b
 	switch strings.TrimSpace(toolName) {
 	case "request_secret", "draft_trade_order", "draft_hub_install",
 		"draft_live_trade_order", "draft_trade_modify", "draft_trade_cancel",
-		"draft_position_close", "draft_hl_leverage", "edit_workflow_graph":
+		"draft_position_close", "draft_hl_leverage", "edit_workflow_graph",
+		"draft_task_control", "draft_kill_switch":
 		return false
 	case "workflow_trade_order":
 		return true
@@ -331,6 +353,10 @@ func selectPromptMemories(ctx context.Context, s *Store, profileID, query string
 			if seen[m.ID] || isV2DraftScope(m.Scope) {
 				continue
 			}
+			// Never auto-recall untrusted Hub skill packages into global prompt context.
+			if strings.EqualFold(m.Source, "hub_untrusted") && strings.EqualFold(m.Scope, "skill") {
+				continue
+			}
 			seen[m.ID] = true
 			selected = append(selected, m)
 			if len(selected) >= promptMemLimit {
@@ -342,6 +368,9 @@ func selectPromptMemories(ctx context.Context, s *Store, profileID, query string
 	if hits, err := s.SearchMemories(ctx, profileID, query, promptMemLimit+4); err == nil {
 		for _, m := range hits {
 			if seen[m.ID] || isV2DraftScope(m.Scope) {
+				continue
+			}
+			if strings.EqualFold(m.Source, "hub_untrusted") && strings.EqualFold(m.Scope, "skill") {
 				continue
 			}
 			seen[m.ID] = true
@@ -1153,7 +1182,9 @@ func (s *Store) ResolveAgentV2ApprovalWithSecret(ctx context.Context, approvalID
 			tc.Status = "completed"
 			tc.ResultJSON = encodeToolResultJSON(res)
 		} else if ap.ToolName == "workflow_trade_order" {
-			res, execErr := s.executeWorkflowOrderApproval(ctx, ap.ID, json.RawMessage(tc.ArgsJSON))
+			apTainted := ap.Tainted || s.IsApprovalTainted(ctx, ap.ID)
+			execCtx := withAgentThreadID(WithTaintState(ctx, apTainted), thread.ID)
+			res, execErr := s.executeWorkflowOrderApproval(execCtx, ap.ID, json.RawMessage(tc.ArgsJSON))
 			ap, err = s.DecideApproval(ctx, approvalID, newStatus, note)
 			if err != nil {
 				return AgentV2ApprovalResult{}, err
@@ -1167,6 +1198,7 @@ func (s *Store) ResolveAgentV2ApprovalWithSecret(ctx context.Context, approvalID
 				tc.ResultJSON = encodeToolResultJSON(res)
 			}
 		} else {
+			apTainted := ap.Tainted || s.IsApprovalTainted(ctx, ap.ID)
 			ap, err = s.DecideApproval(ctx, approvalID, newStatus, note)
 			if err != nil {
 				return AgentV2ApprovalResult{}, err
@@ -1177,7 +1209,8 @@ func (s *Store) ResolveAgentV2ApprovalWithSecret(ctx context.Context, approvalID
 				tc.ErrorText = "tool no longer registered"
 				tc.ResultJSON = encodeToolResultJSON(map[string]any{"status": "error", "error": tc.ErrorText})
 			} else {
-				res, execErr := entry.execute(ctx, s, thread.ProfileID, json.RawMessage(tc.ArgsJSON))
+				execCtx := withAgentThreadID(WithTaintState(ctx, apTainted), thread.ID)
+				res, execErr := entry.execute(execCtx, s, thread.ProfileID, json.RawMessage(tc.ArgsJSON))
 				if execErr != nil {
 					tc.Status = "error"
 					tc.ErrorText = execErr.Error()

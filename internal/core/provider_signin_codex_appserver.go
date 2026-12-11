@@ -272,9 +272,10 @@ func codexRunnerIdentity(runner providerCLIRunner) string {
 
 func spawnCodexAppServerSession(runner interactiveCLIRunner, key codexAppServerKey, gen uint64, extraArgs, extraEnv []string) (*codexAppServerSession, error) {
 	sessCtx, cancel := context.WithCancel(context.Background())
-	args := make([]string, 0, 2+len(extraArgs))
+	args := make([]string, 0, 6+len(extraArgs))
 	args = append(args, "app-server", "--stdio")
 	args = append(args, extraArgs...)
+	args = append(args, "-c", "features.shell_tool=false", "-c", `web_search="disabled"`)
 
 	var launchEnv []string
 	if len(extraEnv) > 0 {

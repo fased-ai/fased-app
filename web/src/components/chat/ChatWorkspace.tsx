@@ -1038,6 +1038,11 @@ function ChatWorkspaceInner({
               messages={visibleMessages}
               lastAssistantId={lastAssistantId}
               activeThreadId={v2.detail?.thread.id}
+              threadTainted={
+                Boolean(v2.detail?.thread.taintedAt) ||
+                v2.detail?.thread.sourceKind === "automation" ||
+                v2.detail?.thread.sourceKind === "mcp"
+              }
               streaming={v2.streaming}
               streamDraft={v2.streamDraft}
               resolvingApprovalId={v2.resolvingApprovalId}

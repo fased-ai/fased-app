@@ -100,6 +100,13 @@ func toolDelegateToAgent(ctx context.Context, s *Store, callerProfileID string, 
 	defer cancel()
 	childCtx = context.WithValue(childCtx, delegateDepthContextKey{}, depth+1)
 
+	subTainted := IsContextTainted(ctx)
+	for _, m := range selectPromptMemories(childCtx, s, targetProfile.ID, task) {
+		if strings.EqualFold(m.Source, "hub_untrusted") {
+			subTainted = true
+			break
+		}
+	}
 	instructions := buildAgentV2Instructions(childCtx, s, targetProfile.ID, "", task)
 	instructions += "\n\nDelegation mode: you are a read-only specialist answering a delegated brief from another workspace agent. Return a concise, factual synthesis using only read tools."
 
@@ -121,7 +128,6 @@ func toolDelegateToAgent(ctx context.Context, s *Store, callerProfileID string, 
 		finalText   string
 		toolsUsed   []string
 		seenTools   = map[string]bool{}
-		subTainted  = IsContextTainted(ctx)
 		totalIn     int64
 		totalOut    int64
 		totalCached int64
@@ -237,6 +243,7 @@ func toolDelegateToAgent(ctx context.Context, s *Store, callerProfileID string, 
 		"model":        targetProvider.Model,
 		"summary":      strings.TrimSpace(finalText),
 		"toolsUsed":    toolsUsed,
+		"tainted":      subTainted,
 		"inputTokens":  totalIn,
 		"outputTokens": totalOut,
 		"cachedTokens": totalCached,

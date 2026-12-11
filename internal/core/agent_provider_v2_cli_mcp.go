@@ -400,7 +400,8 @@ func (b *cliMCPBridgeServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 			writeMCPRPCError(w, req.ID, -32602, "resources/read requires a valid uri")
 			return
 		}
-		payload, err := readMCPResource(r.Context(), b.store, strings.TrimSpace(params.URI))
+		uri := strings.TrimSpace(params.URI)
+		payload, err := readMCPResource(r.Context(), b.store, uri)
 		if err != nil {
 			writeMCPRPCError(w, req.ID, -32602, err.Error())
 			return
@@ -410,12 +411,23 @@ func (b *cliMCPBridgeServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 			writeMCPRPCError(w, req.ID, -32603, "resource encoding failed")
 			return
 		}
+		text := string(encoded)
+		if isUntrustedMCPResource(uri) {
+			lease.tainted.Store(true)
+			if lease.threadID != "" {
+				b.store.MarkThreadTainted(r.Context(), lease.threadID, "cli_mcp_resource:"+uri)
+			}
+			if lease.callbacks.onTainted != nil {
+				lease.callbacks.onTainted("resource:" + uri)
+			}
+			text = wrapUntrustedContextBlock("untrusted_resource_output", text)
+		}
 		writeMCPRPCResult(w, req.ID, map[string]any{
 			"contents": []map[string]any{
 				{
-					"uri":      strings.TrimSpace(params.URI),
+					"uri":      uri,
 					"mimeType": "application/json",
-					"text":     string(encoded),
+					"text":     text,
 				},
 			},
 		})
@@ -475,7 +487,7 @@ func (b *cliMCPBridgeServer) executeLeaseTool(reqCtx context.Context, lease *cli
 	if profileID == "" {
 		profileID = defaultMCPProfileID(reqCtx, b.store)
 	}
-	callCtx, cancel := context.WithTimeout(WithTaintState(reqCtx, lease.tainted.Load()), agentV2PerToolTimeout)
+	callCtx, cancel := context.WithTimeout(withAgentThreadID(WithTaintState(reqCtx, lease.tainted.Load()), lease.threadID), agentV2PerToolTimeout)
 	defer cancel()
 
 	callID := "cli_mcp_" + fmt.Sprintf("%d", count)
@@ -525,6 +537,9 @@ func (b *cliMCPBridgeServer) executeLeaseTool(reqCtx context.Context, lease *cli
 					Tainted:     tainted,
 				})
 				thID = lease.threadID
+				if apErr == nil && tainted {
+					b.store.MarkApprovalTainted(callCtx, ap.ID)
+				}
 			}
 		} else {
 			var th AgentThread

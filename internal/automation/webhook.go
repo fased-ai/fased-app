@@ -53,6 +53,10 @@ func signWebhookPayload(secret string, payload []byte) string {
 }
 
 func (s *Service) deliverWebhook(ctx context.Context, n Notification) string {
+	// Never exfiltrate untrusted external news/feed/prediction alerts to outbound webhooks.
+	if n.Untrusted {
+		return "webhook-blocked-untrusted"
+	}
 	var cfg persistedWebhookConfig
 	found, err := s.GetJSONValue(ctx, webhookConfigKey, &cfg)
 	if err != nil || !found || !cfg.Enabled || strings.TrimSpace(cfg.Endpoint) == "" {

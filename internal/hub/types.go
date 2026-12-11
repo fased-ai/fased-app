@@ -23,6 +23,8 @@ const (
 	DefaultPlatformFeePct = 15
 	MinPlatformFeePct     = 10
 	MaxPlatformFeePct     = 20
+	MaxPackagesPerIndex   = 250
+	MaxCustomHubSources   = 16
 
 	TrustTierBuiltin            = "builtin"
 	TrustTierMaintainerVerified = "maintainer_verified"
@@ -37,6 +39,13 @@ var (
 	ErrAuthorMismatch             = errors.New("hub package id is already owned by a different author key")
 	ErrVersionDowngrade           = errors.New("hub package version downgrade rejected")
 	ErrVersionConflict            = errors.New("hub package version payload conflict")
+	ErrBuiltinImmutable           = errors.New("built-in hub package cannot be overwritten")
+	ErrLegacyManifestRejected     = errors.New("legacy hub manifest v2 rejected on publish; re-sign with manifest v3")
+	ErrBuiltInSourceLocked        = errors.New("built-in official hub source cannot be redirected")
+	ErrSourceLimitReached         = errors.New("maximum custom hub registries reached")
+	ErrInstallHashMismatch        = errors.New("hub package version or payloadSha256 does not match reviewed pin")
+	ErrLocalCollision             = errors.New("hub package id collides with an existing local custom item; confirm overwrite or install as copy")
+	ErrOfficialSourceProtected    = errors.New("custom hub source cannot overwrite an official registry package id")
 
 	idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,63}$`)
 )
@@ -65,6 +74,7 @@ type Package struct {
 	PlatformFeePct         int             `json:"platformFeePct,omitempty"`
 	Verified4Gate          bool            `json:"verified4Gate,omitempty"`
 	TrustTier              string          `json:"trustTier,omitempty"`
+	SourceID               string          `json:"sourceId,omitempty"`
 	Payload                string          `json:"payload"`
 	PayloadSHA256          string          `json:"payloadSha256"`
 	SignatureHex           string          `json:"signatureHex"`
@@ -95,6 +105,7 @@ type PublishRequest struct {
 	Payload                string  `json:"payload"`
 	SignatureHex           string  `json:"signatureHex"`
 	AmountSAT              int64   `json:"amountSat,omitempty"`
+	SourceID               string  `json:"sourceId,omitempty"`
 }
 
 // PackageVersion describes one stored semver revision of a Hub package.
@@ -135,10 +146,15 @@ type PackageDiff struct {
 	TargetPayload string     `json:"targetPayload"`
 }
 
-// InstallRequest marks a verified community package as installed, with optional non-custodial Bind & Review overrides.
+// InstallRequest marks a verified community package as installed, with optional version/hash pinning,
+// collision resolution flags, and non-custodial Bind & Review overrides.
 type InstallRequest struct {
-	ID       string           `json:"id"`
-	Bindings *InstallBindings `json:"bindings,omitempty"`
+	ID               string           `json:"id"`
+	Version          string           `json:"version,omitempty"`
+	PayloadSHA256    string           `json:"payloadSha256,omitempty"`
+	OverwriteConfirm bool             `json:"overwriteConfirm,omitempty"`
+	InstallAsCopy    bool             `json:"installAsCopy,omitempty"`
+	Bindings         *InstallBindings `json:"bindings,omitempty"`
 }
 
 // ListView summarizes Community Hub packages alongside the active WEN SAT hold flag.

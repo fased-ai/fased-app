@@ -129,6 +129,7 @@ export function ChartCopilotPanel({
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<AgentV2Message[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<AgentApproval[]>([]);
+  const [threadTainted, setThreadTainted] = useState(false);
   const [resolvingApprovalId, setResolvingApprovalId] = useState("");
   const [attachChart, setAttachChart] = useState(false);
   const [lastChartLabel, setLastChartLabel] = useState("");
@@ -170,12 +171,14 @@ export function ChartCopilotPanel({
         if (threadIdRef.current !== tid) return;
         setMessages(detail.messages ?? []);
         setPendingApprovals(detail.pendingApprovals ?? []);
+        setThreadTainted(Boolean(detail.thread?.taintedAt));
       } catch {
         if (threadIdRef.current === tid) {
           saveCopilotThreadId(threadKey, "");
           threadIdRef.current = "";
           setMessages([]);
           setPendingApprovals([]);
+          setThreadTainted(false);
         }
       }
     },
@@ -212,6 +215,7 @@ export function ChartCopilotPanel({
     threadIdRef.current = "";
     setMessages([]);
     setPendingApprovals([]);
+    setThreadTainted(false);
     setReply("");
     setStatusError("");
     setStreaming(false);
@@ -695,13 +699,17 @@ export function ChartCopilotPanel({
                       : m.content}
                   </span>
                 ) : (
-                  <MarkdownMessage text={m.content} />
+                  <MarkdownMessage text={m.content} tainted={threadTainted} />
                 )}
               </div>
             ))}
           {(reply || streaming) && (
             <div className="trd-copilot-reply">
-              {reply ? <MarkdownMessage text={reply} /> : t("Thinking")}
+              {reply ? (
+                <MarkdownMessage text={reply} tainted={threadTainted} />
+              ) : (
+                t("Thinking")
+              )}
             </div>
           )}
         </div>

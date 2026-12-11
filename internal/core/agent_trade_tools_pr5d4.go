@@ -754,14 +754,42 @@ func executeEditWorkflowGraph(ctx context.Context, s *Store, _ string, rawArgs j
 	if err != nil {
 		return nil, err
 	}
+	cur, err := eng.Store().GetTask(ctx, a.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	tainted := IsContextTainted(ctx) || cur.Tainted
+	if !tainted {
+		if thID := agentThreadIDFromCtx(ctx); thID != "" {
+			if ts, _ := s.GetThreadTaint(ctx, thID); ts > 0 {
+				tainted = true
+			}
+		}
+	}
 	updated, err := eng.Store().SaveWorkflowGraph(ctx, a.TaskID, a.Graph)
 	if err != nil {
 		return nil, err
 	}
+	// Editing a workflow graph from a tainted context (or rewriting an active live task)
+	// must downgrade approval policy and pause execution until owner step-up re-reviews.
+	if tainted || (updated.Status == tasks.StatusActive && updated.NeedsOwnerStepUpToActivate()) {
+		if tainted {
+			updated.Tainted = true
+		}
+		updated.ApprovalPolicy = tasks.ApprovalManual
+		if updated.Status == tasks.StatusActive {
+			updated.Status = tasks.StatusPaused
+			updated.LastError = "workflow graph edited via agent approval; owner re-review required"
+		}
+		if saved, uErr := eng.Store().UpdateTask(ctx, updated); uErr == nil {
+			updated = saved
+		}
+	}
 	return map[string]any{
-		"status": "updated",
-		"task":   updated,
-		"nodes":  len(a.Graph.Nodes),
-		"edges":  len(a.Graph.Edges),
+		"status":  "updated",
+		"task":    updated,
+		"tainted": updated.Tainted,
+		"nodes":   len(a.Graph.Nodes),
+		"edges":   len(a.Graph.Edges),
 	}, nil
 }

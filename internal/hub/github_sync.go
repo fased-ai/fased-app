@@ -80,6 +80,9 @@ func NormalizeHubSourceURL(raw string, allowLoopback bool) (repo, indexURL strin
 	if pErr != nil || parsed.Host == "" {
 		return "", "", errors.New("invalid hub source URL; use owner/repo or https://.../index.json")
 	}
+	if parsed.User != nil {
+		return "", "", errors.New("hub source URL must not embed userinfo credentials")
+	}
 	scheme := strings.ToLower(parsed.Scheme)
 	host := strings.ToLower(parsed.Hostname())
 	isLoopback := host == "127.0.0.1" || host == "localhost" || host == "::1"
@@ -172,11 +175,17 @@ func FetchGitHubHubIndex(ctx context.Context, client *http.Client, indexURL stri
 		if err := json.Unmarshal(raw, &pkgs); err != nil {
 			return nil, fmt.Errorf("decode github hub index array: %w", err)
 		}
+		if len(pkgs) > MaxPackagesPerIndex {
+			return nil, fmt.Errorf("github hub index exceeds %d package limit", MaxPackagesPerIndex)
+		}
 		return pkgs, nil
 	}
 	var doc GitHubIndexDocument
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("decode github hub index: %w", err)
+	}
+	if len(doc.Packages) > MaxPackagesPerIndex {
+		return nil, fmt.Errorf("github hub index exceeds %d package limit", MaxPackagesPerIndex)
 	}
 	return doc.Packages, nil
 }

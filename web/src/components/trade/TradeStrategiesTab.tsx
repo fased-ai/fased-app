@@ -88,11 +88,14 @@ import {
   forkHubPackage,
   installHubPackage,
   isIndicatorScript,
+  isLocalCollisionError,
   isStrategyHubPackage,
   listHubPackages,
   listHubSources,
+  MAX_SCRIPT_IMPORT_BYTES,
   parseScriptBundle,
   serializeScriptBundle,
+  type HubInstallPin,
   type HubPackage,
   type HubSource,
   type InstallBindings,
@@ -181,6 +184,14 @@ export function TradeStrategiesTab({
     null,
   );
   const [inspectHubPkg, setInspectHubPkg] = useState<HubPackage | null>(null);
+  const [pendingWorkflowSeed, setPendingWorkflowSeed] = useState<{
+    templateId: string;
+    venue?: string;
+    symbol?: string;
+    lowerPrice?: number;
+    upperPrice?: number;
+    levels?: number;
+  } | null>(null);
   const [tradingTasks, setTradingTasks] = useState<UniversalTask[]>([]);
   const [installedTaskNotice, setInstalledTaskNotice] = useState("");
 
@@ -443,7 +454,8 @@ export function TradeStrategiesTab({
     [venue, symbol, loadLab, t],
   );
 
-  // Pick up Copilot "Grid workflow" handoff if present.
+  // Pick up Copilot or visual action workflow handoff and require explicit confirmation
+  // before creating any task (never auto-create tasks on navigation).
   useEffect(() => {
     if (core.mode !== "ready") return;
     try {
@@ -460,12 +472,19 @@ export function TradeStrategiesTab({
       };
       setStudioMode("workflow");
       if (parsed.templateId) {
-        void deployWorkflowTemplate(parsed.templateId, parsed);
+        setPendingWorkflowSeed({
+          templateId: parsed.templateId,
+          venue: parsed.venue,
+          symbol: parsed.symbol,
+          lowerPrice: parsed.lowerPrice,
+          upperPrice: parsed.upperPrice,
+          levels: parsed.levels,
+        });
       }
     } catch {
       /* ignore malformed seed */
     }
-  }, [core.mode, deployWorkflowTemplate]);
+  }, [core.mode]);
 
   useEffect(() => {
     if (studioMode !== "workflow" || tradingTasks.length === 0) return;
@@ -832,14 +851,25 @@ export function TradeStrategiesTab({
     }
   }
 
-  async function onInstallHub(pkgId: string, bindings?: InstallBindings) {
+  async function onInstallHub(
+    pkgId: string,
+    bindings?: InstallBindings,
+    pin?: HubInstallPin,
+  ) {
     if (core.mode !== "ready") return;
     setBusy(true);
     setError("");
     setNotice("");
     setInstalledTaskNotice("");
+    const matched = hubPackages.find((p) => p.id === pkgId) ?? null;
     try {
-      const pkg = await installHubPackage(core, pkgId, bindings);
+      const pkg = await installHubPackage(core, pkgId, {
+        bindings,
+        version: pin?.version ?? matched?.version,
+        payloadSha256: pin?.payloadSha256 ?? matched?.payloadSha256,
+        overwriteConfirm: pin?.overwriteConfirm,
+        installAsCopy: pin?.installAsCopy,
+      });
       await loadLab();
       if (pkg.kind === "task_flow") {
         setInstalledTaskNotice(pkg.deployedSummary || pkg.name);
@@ -854,9 +884,15 @@ export function TradeStrategiesTab({
         setNotice(`${t("Installed")}: ${pkg.name}`);
       }
     } catch (err) {
+      if (isLocalCollisionError(err) && matched && !inspectHubPkg) {
+        setInspectHubPkg(matched);
+      }
       setError(
         err instanceof Error ? err.message : t("Failed to install package"),
       );
+      if (inspectHubPkg) {
+        throw err;
+      }
     } finally {
       setBusy(false);
     }
@@ -922,7 +958,12 @@ export function TradeStrategiesTab({
 
   function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    if (file.size > MAX_SCRIPT_IMPORT_BYTES) {
+      setError("Script bundle exceeds 64 KiB limit");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") setImportRaw(reader.result);
@@ -1138,6 +1179,44 @@ export function TradeStrategiesTab({
             </div>
           </aside>
           <section className="trd-pane-card trd-workflow-canvas-host">
+            {pendingWorkflowSeed && (
+              <div
+                className="trd-wf-head-bar"
+                data-testid="strat-wf-seed-confirm"
+                role="region"
+                aria-label={t("Confirm")}
+              >
+                <div className="trd-pane-title-row">
+                  <strong className="mono">
+                    {`${pendingWorkflowSeed.templateId} · ${pendingWorkflowSeed.venue || venue} ${pendingWorkflowSeed.symbol || symbol}`}
+                  </strong>
+                </div>
+                <div className="trd-inline-actions">
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    data-testid="strat-wf-seed-deploy-btn"
+                    disabled={busy || core.mode !== "ready"}
+                    onClick={() => {
+                      const seed = pendingWorkflowSeed;
+                      setPendingWorkflowSeed(null);
+                      void deployWorkflowTemplate(seed.templateId, seed);
+                    }}
+                  >
+                    <Play size={11} aria-hidden="true" />
+                    <span>{t("Deploy")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="trade-mini-btn"
+                    data-testid="strat-wf-seed-cancel-btn"
+                    onClick={() => setPendingWorkflowSeed(null)}
+                  >
+                    {t("Cancel")}
+                  </button>
+                </div>
+              </div>
+            )}
             {activeWorkflowTask ? (
               <>
                 <div
@@ -2404,8 +2483,8 @@ export function TradeStrategiesTab({
         pkg={inspectHubPkg}
         core={core}
         busy={busy}
-        onInstall={async (id, bindings) => {
-          await onInstallHub(id, bindings);
+        onInstall={async (id, bindings, pin) => {
+          await onInstallHub(id, bindings, pin);
           setInspectHubPkg(null);
         }}
         onFork={async (id, bindings) => {
