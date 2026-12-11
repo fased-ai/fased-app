@@ -104,8 +104,22 @@ function buildDefaultNewsDockLayout(
     return;
   }
 
-  // Left column: Situation Map + Watchlist/Screener
+  // Build 3 balanced full-height columns first, then split each column vertically.
   api.addPanel({ id: "map", component: "map", title: titles.map });
+  api.addPanel({
+    id: "wire",
+    component: "wire",
+    title: titles.wire,
+    position: { referencePanel: "map", direction: "right" },
+  });
+  api.addPanel({
+    id: "predictions",
+    component: "predictions",
+    title: titles.predictions,
+    position: { referencePanel: "wire", direction: "right" },
+  });
+
+  // Left column bottom: Tradable Watchlist / Screener & Seasonality
   api.addPanel({
     id: "watchlist",
     component: "watchlist",
@@ -119,13 +133,7 @@ function buildDefaultNewsDockLayout(
     position: { referencePanel: "watchlist", direction: "within" },
   });
 
-  // Center column: Live Wire + Story Card / 4D Pulse
-  api.addPanel({
-    id: "wire",
-    component: "wire",
-    title: titles.wire,
-    position: { referencePanel: "map", direction: "right" },
-  });
+  // Center column bottom: Story Card / 4D Pulse & Risk
   api.addPanel({
     id: "story",
     component: "story",
@@ -139,13 +147,7 @@ function buildDefaultNewsDockLayout(
     position: { referencePanel: "story", direction: "within" },
   });
 
-  // Right column: Live Predictions / Calendar / Workflows + Live TV
-  api.addPanel({
-    id: "predictions",
-    component: "predictions",
-    title: titles.predictions,
-    position: { referencePanel: "wire", direction: "right" },
-  });
+  // Right column top tabs + bottom Global Live TV
   api.addPanel({
     id: "calendar",
     component: "calendar",

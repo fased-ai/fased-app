@@ -2752,15 +2752,18 @@
   color: var(--wt-text);
 }
 
+:root.wt select.nws-cmd-mini-select,
 .nws-cmd-mini-select {
-  height: 24px;
-  padding: 0 6px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 22px 0 8px;
+  line-height: 24px;
   border: 0;
   border-radius: var(--radius-xs);
   background: var(--wt-raised);
   color: var(--wt-text);
   font-size: 11px;
-  max-width: 120px;
+  max-width: 132px;
 }
 
 .nws-cmd-panel-menu-wrap {
@@ -3376,7 +3379,8 @@
 
 .nws-ff-dock-host {
   flex: 1 1 auto;
-  min-height: 520px;
+  height: 100%;
+  min-height: 440px;
   min-width: 0;
   border-radius: var(--radius-md);
   overflow: hidden;

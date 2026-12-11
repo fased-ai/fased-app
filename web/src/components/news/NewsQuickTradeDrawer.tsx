@@ -22,6 +22,8 @@ export interface NewsQuickTradeTarget {
   label?: string;
   headline?: string;
   publishedAt?: number;
+  markPrice?: number;
+  change24hPct?: number;
 }
 
 export interface NewsQuickTradeDrawerProps {
@@ -159,8 +161,12 @@ export function NewsQuickTradeDrawer({
   }, [instruments, target]);
 
   const effectiveSymbol = resolvedInstrument?.symbol || target?.symbol || "";
-  const livePrice = resolvedInstrument?.markPrice ?? 0;
-  const chg24h = resolvedInstrument?.change24hPct;
+  const livePrice =
+    (resolvedInstrument?.markPrice && resolvedInstrument.markPrice > 0
+      ? resolvedInstrument.markPrice
+      : undefined) ??
+    (target?.markPrice && target.markPrice > 0 ? target.markPrice : 0);
+  const chg24h = resolvedInstrument?.change24hPct ?? target?.change24hPct;
 
   useEffect(() => {
     if (orderType === "limit" && !limitPrice && livePrice > 0) {
@@ -198,10 +204,8 @@ export function NewsQuickTradeDrawer({
       ? parsedLimit
       : livePrice;
   const estQty =
-    Number.isFinite(parsedUsd) && parsedUsd > 0
-      ? refPrice > 0
-        ? Number((parsedUsd / refPrice).toPrecision(5))
-        : Number(parsedUsd.toFixed(4))
+    Number.isFinite(parsedUsd) && parsedUsd > 0 && refPrice > 0
+      ? Number((parsedUsd / refPrice).toPrecision(5))
       : 0;
 
   async function handleSubmit(e: React.FormEvent) {
@@ -391,7 +395,9 @@ export function NewsQuickTradeDrawer({
                   {filteredAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.executionMode === "paper"
-                        ? `${a.label} (${t("Paper")})`
+                        ? a.label.toLowerCase().includes("paper")
+                          ? t("Paper")
+                          : `${a.label} (${t("Paper")})`
                         : `${a.label} (${t("Live")})`}
                     </option>
                   ))}
@@ -547,11 +553,13 @@ export function NewsQuickTradeDrawer({
                 type="submit"
                 className="primary nws-qt-submit"
                 data-testid="quick-trade-submit-btn"
-                disabled={submitting || core.mode !== "ready"}
+                disabled={submitting || core.mode !== "ready" || estQty <= 0}
               >
                 {submitting
                   ? t("Submitting…")
-                  : `${t(side === "buy" ? "Buy / Long" : "Sell / Short")} ${baseTickerFromSymbol(effectiveSymbol)} · ${isLive ? t("Live") : t("Paper")}`}
+                  : refPrice <= 0
+                    ? t("Loading…")
+                    : `${t(side === "buy" ? "Buy / Long" : "Sell / Short")} ${baseTickerFromSymbol(effectiveSymbol)} · ${isLive ? t("Live") : t("Paper")}`}
               </button>
 
               <div className="nws-qt-foot-links">

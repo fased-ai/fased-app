@@ -149,4 +149,13 @@ func TestResolveLiveVideoExtractionAndValidation(t *testing.T) {
 	if _, ok := ExtractLiveYouTubeVideoID(`<html><link rel="canonical" href="https://www.youtube.com/watch?v=abc12345678"></html>`); ok {
 		t.Fatalf("expected non-live HTML to return ok=false")
 	}
+
+	// Regression: YouTube /live pages place canonical/isLive around ~900 KiB; verify 2 MiB reader captures it.
+	if liveVideoMaxBytes < 2*1024*1024 {
+		t.Fatalf("expected liveVideoMaxBytes >= 2 MiB, got %d", liveVideoMaxBytes)
+	}
+	bigHTML := strings.Repeat("x", 920*1024) + liveHTML
+	if vid, ok := ExtractLiveYouTubeVideoID(bigHTML); !ok || vid != "gCNeDWCI0vo" {
+		t.Fatalf("expected >900 KiB YouTube live HTML to extract videoId, got ok=%v vid=%q", ok, vid)
+	}
 }
