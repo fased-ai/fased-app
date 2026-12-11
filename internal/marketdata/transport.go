@@ -56,6 +56,7 @@ var allowedUpstreamHosts = map[string]bool{
 	"cryptopanic.com":             true,
 	"api.tradingeconomics.com":    true,
 	"mainnet.zklighter.elliot.ai": true,
+	"api.testnet.lighter.xyz":     true,
 	"query1.finance.yahoo.com":    true,
 }
 
@@ -71,6 +72,7 @@ var allowedUpstreamWSHosts = map[string]bool{
 	"ws.kraken.com":                 true,
 	"ws-feed.exchange.coinbase.com": true,
 	"mainnet.zklighter.elliot.ai":   true,
+	"api.testnet.lighter.xyz":       true,
 }
 
 var cgnatPrefix = mustParseCIDR("100.64.0.0/10")

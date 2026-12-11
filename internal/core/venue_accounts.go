@@ -51,42 +51,53 @@ type VenueAccountPolicy struct {
 	Frozen            bool     `json:"frozen"`
 }
 
-// VenueAccountPublic is the safe API representation of a Hyperliquid API wallet or CEX API account.
+// VenueAccountPublic is the safe API representation of a Hyperliquid, Lighter, or CEX API account.
 type VenueAccountPublic struct {
-	ID                            string                    `json:"id"`
-	Name                          string                    `json:"name"`
-	AccountType                   string                    `json:"accountType"` // hyperliquid_api | cex_api
-	Venue                         string                    `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit
-	Network                       string                    `json:"network,omitempty"`
-	MainAddress                   string                    `json:"mainAddress,omitempty"`
-	AgentAddress                  string                    `json:"agentAddress,omitempty"`
-	VaultAddress                  string                    `json:"vaultAddress,omitempty"`
-	SpotBalances                  []hyperliquid.SpotBalance `json:"spotBalances,omitempty"`
-	MaskedKey                     string                    `json:"maskedKey,omitempty"`
-	HasCredentials                bool                      `json:"hasCredentials"`
-	CustodyV2Managed              bool                      `json:"custodyV2Managed,omitempty"`
-	WithdrawalsEnabled            bool                      `json:"withdrawalsEnabled"`
-	BuilderFeeApproved            bool                      `json:"builderFeeApproved,omitempty"`
-	BuilderFeeRatePct             string                    `json:"builderFeeRatePct,omitempty"`
-	BuilderAddress                string                    `json:"builderAddress,omitempty"`
-	ApprovedBuilderFeeTenthsBps   uint64                    `json:"approvedBuilderFeeTenthsBps,omitempty"`
-	AccountValueUSD               float64                   `json:"accountValueUsd,omitempty"`
-	WithdrawableUSD               float64                   `json:"withdrawableUsd,omitempty"`
-	MarginUsedUSD                 float64                   `json:"marginUsedUsd,omitempty"`
-	TotalNtlPosUSD                float64                   `json:"totalNtlPosUsd,omitempty"`
-	TotalRawUSD                   float64                   `json:"totalRawUsd,omitempty"`
-	CrossMaintenanceMarginUsedUSD float64                   `json:"crossMaintenanceMarginUsedUsd,omitempty"`
-	OpenPositions                 int                       `json:"openPositions,omitempty"`
-	OpenOrders                    int                       `json:"openOrders,omitempty"`
-	BalanceFetchedAt              int64                     `json:"balanceFetchedAt,omitempty"`
-	BrokerTagEnabled              bool                      `json:"brokerTagEnabled,omitempty"`
-	BrokerRebateNote              string                    `json:"brokerRebateNote,omitempty"`
-	LastConnectionOK              bool                      `json:"lastConnectionOk,omitempty"`
-	LastConnectionNote            string                    `json:"lastConnectionNote,omitempty"`
-	LastTestedAt                  int64                     `json:"lastTestedAt,omitempty"`
-	Policy                        VenueAccountPolicy        `json:"policy"`
-	CreatedAt                     int64                     `json:"createdAt"`
-	UpdatedAt                     int64                     `json:"updatedAt"`
+	ID                            string                     `json:"id"`
+	Name                          string                     `json:"name"`
+	AccountType                   string                     `json:"accountType"` // hyperliquid_api | lighter_api | cex_api
+	Venue                         string                     `json:"venue"`       // hyperliquid | lighter | binance | kraken | coinbase | okx | bybit
+	Network                       string                     `json:"network,omitempty"`
+	MainAddress                   string                     `json:"mainAddress,omitempty"`
+	AgentAddress                  string                     `json:"agentAddress,omitempty"`
+	VaultAddress                  string                     `json:"vaultAddress,omitempty"`
+	LighterAccountIndex           int64                      `json:"lighterAccountIndex,omitempty"`
+	LighterApiKeyIndex            uint8                      `json:"lighterApiKeyIndex,omitempty"`
+	LighterPublicKeyHex           string                     `json:"lighterPublicKeyHex,omitempty"`
+	LighterKeyRegistered          bool                       `json:"lighterKeyRegistered,omitempty"`
+	LighterNextNonce              int64                      `json:"lighterNextNonce,omitempty"`
+	LighterSubAccounts            []LighterSubAccountSummary `json:"lighterSubAccounts,omitempty"`
+	IntegratorAccountIndex        int64                      `json:"integratorAccountIndex,omitempty"`
+	IntegratorTakerFee            uint32                     `json:"integratorTakerFee,omitempty"`
+	IntegratorMakerFee            uint32                     `json:"integratorMakerFee,omitempty"`
+	IntegratorFeeApproved         bool                       `json:"integratorFeeApproved,omitempty"`
+	IntegratorFeeRatePct          string                     `json:"integratorFeeRatePct,omitempty"`
+	SpotBalances                  []hyperliquid.SpotBalance  `json:"spotBalances,omitempty"`
+	MaskedKey                     string                     `json:"maskedKey,omitempty"`
+	HasCredentials                bool                       `json:"hasCredentials"`
+	CustodyV2Managed              bool                       `json:"custodyV2Managed,omitempty"`
+	WithdrawalsEnabled            bool                       `json:"withdrawalsEnabled"`
+	BuilderFeeApproved            bool                       `json:"builderFeeApproved,omitempty"`
+	BuilderFeeRatePct             string                     `json:"builderFeeRatePct,omitempty"`
+	BuilderAddress                string                     `json:"builderAddress,omitempty"`
+	ApprovedBuilderFeeTenthsBps   uint64                     `json:"approvedBuilderFeeTenthsBps,omitempty"`
+	AccountValueUSD               float64                    `json:"accountValueUsd,omitempty"`
+	WithdrawableUSD               float64                    `json:"withdrawableUsd,omitempty"`
+	MarginUsedUSD                 float64                    `json:"marginUsedUsd,omitempty"`
+	TotalNtlPosUSD                float64                    `json:"totalNtlPosUsd,omitempty"`
+	TotalRawUSD                   float64                    `json:"totalRawUsd,omitempty"`
+	CrossMaintenanceMarginUsedUSD float64                    `json:"crossMaintenanceMarginUsedUsd,omitempty"`
+	OpenPositions                 int                        `json:"openPositions,omitempty"`
+	OpenOrders                    int                        `json:"openOrders,omitempty"`
+	BalanceFetchedAt              int64                      `json:"balanceFetchedAt,omitempty"`
+	BrokerTagEnabled              bool                       `json:"brokerTagEnabled,omitempty"`
+	BrokerRebateNote              string                     `json:"brokerRebateNote,omitempty"`
+	LastConnectionOK              bool                       `json:"lastConnectionOk,omitempty"`
+	LastConnectionNote            string                     `json:"lastConnectionNote,omitempty"`
+	LastTestedAt                  int64                      `json:"lastTestedAt,omitempty"`
+	Policy                        VenueAccountPolicy         `json:"policy"`
+	CreatedAt                     int64                      `json:"createdAt"`
+	UpdatedAt                     int64                      `json:"updatedAt"`
 }
 
 // VenueBuilderFeeApproveRequest either prepares EIP-712 typed-data, verifies on-chain maxBuilderFee,
@@ -124,21 +135,24 @@ type venueAccountRecord struct {
 }
 
 type CreateVenueAccountRequest struct {
-	Name               string             `json:"name"`
-	AccountType        string             `json:"accountType"` // hyperliquid_api | cex_api
-	Venue              string             `json:"venue"`
-	Network            string             `json:"network,omitempty"`
-	MainAddress        string             `json:"mainAddress,omitempty"`
-	AgentAddress       string             `json:"agentAddress,omitempty"`
-	VaultAddress       string             `json:"vaultAddress,omitempty"`
-	APIKey             string             `json:"apiKey,omitempty"`
-	APISecret          string             `json:"apiSecret,omitempty"`
-	Passphrase         string             `json:"passphrase,omitempty"`
-	AgentPrivateKey    string             `json:"agentPrivateKey,omitempty"`
-	GenerateAgentKey   bool               `json:"generateAgentKey,omitempty"`
-	WithdrawalsEnabled bool               `json:"withdrawalsEnabled,omitempty"`
-	BuilderFeeApproved bool               `json:"builderFeeApproved,omitempty"`
-	Policy             VenueAccountPolicy `json:"policy"`
+	Name                string             `json:"name"`
+	AccountType         string             `json:"accountType"` // hyperliquid_api | lighter_api | cex_api
+	Venue               string             `json:"venue"`
+	Network             string             `json:"network,omitempty"`
+	MainAddress         string             `json:"mainAddress,omitempty"`
+	AgentAddress        string             `json:"agentAddress,omitempty"`
+	VaultAddress        string             `json:"vaultAddress,omitempty"`
+	LighterAccountIndex int64              `json:"lighterAccountIndex,omitempty"`
+	LighterApiKeyIndex  *uint8             `json:"lighterApiKeyIndex,omitempty"`
+	LighterPrivateKey   string             `json:"lighterPrivateKey,omitempty"`
+	APIKey              string             `json:"apiKey,omitempty"`
+	APISecret           string             `json:"apiSecret,omitempty"`
+	Passphrase          string             `json:"passphrase,omitempty"`
+	AgentPrivateKey     string             `json:"agentPrivateKey,omitempty"`
+	GenerateAgentKey    bool               `json:"generateAgentKey,omitempty"`
+	WithdrawalsEnabled  bool               `json:"withdrawalsEnabled,omitempty"`
+	BuilderFeeApproved  bool               `json:"builderFeeApproved,omitempty"`
+	Policy              VenueAccountPolicy `json:"policy"`
 }
 
 type HyperliquidBridgeQuoteRequest struct {
@@ -420,10 +434,14 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 	acctType := strings.ToLower(strings.TrimSpace(req.AccountType))
 	if venue == "hyperliquid" {
 		acctType = "hyperliquid_api"
+	} else if venue == "lighter" {
+		acctType = "lighter_api"
 	}
 	switch acctType {
 	case "hyperliquid_api":
 		venue = "hyperliquid"
+	case "lighter_api":
+		venue = "lighter"
 	case "cex_api":
 		switch venue {
 		case "binance", "kraken", "coinbase", "okx", "bybit":
@@ -537,6 +555,101 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 		} else {
 			rec.BuilderFeeRatePct = "0.03%"
 		}
+	} else if acctType == "lighter_api" {
+		if rec.Network != "mainnet" && rec.Network != "testnet" {
+			return VenueAccountPublic{}, errors.New("Lighter network must be mainnet or testnet")
+		}
+		if strings.TrimSpace(req.MainAddress) != "" {
+			canonMain, mErr := venuecrypto.ValidateEthereumAddress(req.MainAddress)
+			if mErr != nil {
+				return VenueAccountPublic{}, errors.New("invalid Lighter main 0x address")
+			}
+			rec.MainAddress = canonMain
+		}
+		apiKeyIdx := venuecrypto.LighterDefaultApiKeyIndex
+		if req.LighterApiKeyIndex != nil {
+			if *req.LighterApiKeyIndex > venuecrypto.LighterMaxApiKeyIndex {
+				return VenueAccountPublic{}, fmt.Errorf("Lighter API key index must be 0..%d", venuecrypto.LighterMaxApiKeyIndex)
+			}
+			apiKeyIdx = *req.LighterApiKeyIndex
+		}
+		acctIdx := req.LighterAccountIndex
+		if acctIdx < 0 || acctIdx > venuecrypto.LighterMaxAccountIndex {
+			return VenueAccountPublic{}, errors.New("Lighter account index out of range")
+		}
+		// Best-effort accountsByL1Address auto-discovery if accountIndex wasn't explicitly specified.
+		if acctIdx == 0 && rec.MainAddress != "" {
+			if lookup, lErr := s.FetchLighterAccountsByL1Address(ctx, rec.Network, rec.MainAddress); lErr == nil && len(lookup.SubAccounts) > 0 {
+				acctIdx = lookup.SubAccounts[0].Index
+				rec.LighterSubAccounts = lookup.SubAccounts
+				rec.AccountValueUSD = lookup.SubAccounts[0].CollateralUSD
+				rec.WithdrawableUSD = lookup.SubAccounts[0].AvailableBalanceUSD
+			}
+		}
+		privHex := strings.TrimSpace(req.LighterPrivateKey)
+		if privHex == "" {
+			privHex = strings.TrimSpace(req.AgentPrivateKey)
+		}
+		if rec.MainAddress == "" && acctIdx == 0 && privHex == "" && !req.GenerateAgentKey {
+			return VenueAccountPublic{}, errors.New("Lighter Main 0x address, account index, or ECgFp5 API key required")
+		}
+		rec.LighterAccountIndex = acctIdx
+		rec.LighterApiKeyIndex = apiKeyIdx
+		if privHex != "" || req.GenerateAgentKey {
+			cs, csErr := s.custodyBackend()
+			if csErr != nil || cs == nil {
+				return VenueAccountPublic{}, errors.New("custody signer unavailable for Lighter ECgFp5 key sealing")
+			}
+			maxNotionalMicro := uint64(0)
+			if pol.MaxOrderUSD > 0 {
+				maxNotionalMicro = uint64(pol.MaxOrderUSD * 1_000_000)
+			}
+			maxDailyMicro := uint64(0)
+			if pol.MaxDailyVolumeUSD > 0 {
+				maxDailyMicro = uint64(pol.MaxDailyVolumeUSD * 1_000_000)
+			}
+			autoApproveMicro := uint64(0)
+			if !rec.WithdrawalsEnabled && (pol.ApprovalMode == "bounded_auto" || pol.ApprovalMode == "semi_auto") && maxNotionalMicro > 0 {
+				autoApproveMicro = maxNotionalMicro
+			}
+			ltReq := custody.LighterKeyRegisterRequest{
+				AccountID:                id,
+				MainAddress:              rec.MainAddress,
+				L2AccountIndex:           acctIdx,
+				ApiKeyIndex:              apiKeyIdx,
+				PrivateKeyHex:            privHex,
+				Network:                  rec.Network,
+				MaxNotionalMicroUSD:      maxNotionalMicro,
+				MaxDailyNotionalMicroUSD: maxDailyMicro,
+				MaxLeverage:              pol.MaxLeverage,
+				AllowedAssets:            normalizeHyperliquidPairAssets(pol.AllowedPairs),
+				AutoApproveMaxMicroUSD:   autoApproveMicro,
+			}
+			var (
+				ltPub custody.LighterKeyPublic
+				lErr  error
+			)
+			if req.GenerateAgentKey && privHex == "" {
+				ltPub, lErr = cs.GenerateLighterAPIKey(ctx, ltReq)
+			} else {
+				ltPub, lErr = cs.RegisterLighterAPIKey(ctx, ltReq)
+			}
+			if lErr != nil {
+				return VenueAccountPublic{}, lErr
+			}
+			rec.LighterPublicKeyHex = ltPub.PublicKeyHex
+			rec.LighterAccountIndex = ltPub.L2AccountIndex
+			rec.LighterApiKeyIndex = ltPub.ApiKeyIndex
+			rec.SealedAgentKey = nil // Never store Lighter ECgFp5 private scalars in venue-accounts.json
+			rec.HasCredentials = true
+			rec.CustodyV2Managed = true
+		}
+		if sched := onchain.EffectiveLighterIntegratorFee(rec.Network, s.ActiveFeeTier(ctx)); sched.Enabled {
+			rec.IntegratorAccountIndex = sched.AccountIndex
+			rec.IntegratorTakerFee = sched.TakerFee
+			rec.IntegratorMakerFee = sched.MakerFee
+			rec.IntegratorFeeRatePct = sched.TakerFeeRatePct
+		}
 	} else {
 		key := strings.TrimSpace(req.APIKey)
 		sec := strings.TrimSpace(req.APISecret)
@@ -637,6 +750,33 @@ func (s *Store) UpdateVenueAccountPolicy(ctx context.Context, id string, pol Ven
 		}); sErr != nil {
 			return VenueAccountPublic{}, sErr
 		}
+	} else if target.AccountType == "lighter_api" && target.CustodyV2Managed {
+		cs, csErr := s.custodyBackend()
+		if csErr != nil || cs == nil {
+			return VenueAccountPublic{}, errors.New("custody signer unavailable for Lighter policy sync")
+		}
+		maxNotionalMicro := uint64(0)
+		if norm.MaxOrderUSD > 0 {
+			maxNotionalMicro = uint64(norm.MaxOrderUSD * 1_000_000)
+		}
+		maxDailyMicro := uint64(0)
+		if norm.MaxDailyVolumeUSD > 0 {
+			maxDailyMicro = uint64(norm.MaxDailyVolumeUSD * 1_000_000)
+		}
+		autoApproveMicro := uint64(0)
+		if !target.WithdrawalsEnabled && !norm.Frozen && (norm.ApprovalMode == "bounded_auto" || norm.ApprovalMode == "semi_auto") && maxNotionalMicro > 0 {
+			autoApproveMicro = maxNotionalMicro
+		}
+		if _, sErr := cs.UpdateLighterAPIKeyPolicy(ctx, target.ID, custody.LighterKeyPolicyUpdateRequest{
+			MaxNotionalMicroUSD:      maxNotionalMicro,
+			MaxDailyNotionalMicroUSD: maxDailyMicro,
+			MaxLeverage:              norm.MaxLeverage,
+			AllowedAssets:            normalizeHyperliquidPairAssets(norm.AllowedPairs),
+			AutoApproveMaxMicroUSD:   autoApproveMicro,
+			Frozen:                   norm.Frozen,
+		}); sErr != nil {
+			return VenueAccountPublic{}, sErr
+		}
 	}
 
 	venueAccountsMu.Lock()
@@ -711,6 +851,14 @@ func (s *Store) DeleteVenueAccount(ctx context.Context, id string) error {
 			return errors.New("custody signer unavailable for Hyperliquid key removal")
 		}
 		if _, dErr := cs.DeleteHyperliquidAgentKey(ctx, deletedRec.ID); dErr != nil && !errors.Is(dErr, custody.ErrWalletNotFound) {
+			return dErr
+		}
+	} else if deletedRec.AccountType == "lighter_api" && deletedRec.CustodyV2Managed {
+		cs, csErr := s.custodyBackend()
+		if csErr != nil || cs == nil {
+			return errors.New("custody signer unavailable for Lighter key removal")
+		}
+		if _, dErr := cs.DeleteLighterAPIKey(ctx, deletedRec.ID); dErr != nil && !errors.Is(dErr, custody.ErrWalletNotFound) {
 			return dErr
 		}
 	}
@@ -1018,6 +1166,9 @@ func (s *Store) FetchVenueAccountBalanceForVault(ctx context.Context, id, vaultA
 	clean := rec.ID
 	now := time.Now().UTC().Unix()
 
+	if acct.AccountType == "lighter_api" {
+		return s.FetchLighterAccountBalance(ctx, rec.ID)
+	}
 	if acct.AccountType == "cex_api" {
 		if !cex.ValidVenue(acct.Venue) {
 			return acct, nil
@@ -1176,6 +1327,9 @@ func (s *Store) TestVenueAccountConnection(ctx context.Context, id string) (Venu
 		return VenueAccountPublic{}, cex.ConnectionProbeResult{}, err
 	}
 	now := time.Now().UTC().Unix()
+	if rec.AccountType == "lighter_api" {
+		return s.TestLighterAccountConnection(ctx, rec.ID)
+	}
 	if rec.AccountType == "hyperliquid_api" {
 		start := time.Now()
 		updated, fErr := s.FetchVenueAccountBalance(ctx, rec.ID)
@@ -1296,6 +1450,9 @@ func (s *Store) FetchVenueAccountPositionsForVault(ctx context.Context, id, vaul
 			Leverage:         3,
 			MarginMode:       "isolated",
 		}}, nil
+	}
+	if rec.AccountType == "lighter_api" {
+		return []cex.VenuePosition{}, nil
 	}
 	if rec.AccountType == "hyperliquid_api" {
 		queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
@@ -1431,6 +1588,9 @@ func (s *Store) FetchVenueAccountOpenOrdersForVault(ctx context.Context, id, vau
 			Quantity:  0.01,
 			Status:    "open",
 		}}, nil
+	}
+	if rec.AccountType == "lighter_api" {
+		return []cex.VenueOpenOrder{}, nil
 	}
 	if rec.AccountType == "hyperliquid_api" {
 		queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
@@ -1599,6 +1759,9 @@ func (s *Store) CancelVenueAccountOrderForVault(ctx context.Context, id, symbol,
 	}
 	if s.providerFixture {
 		return nil
+	}
+	if rec.AccountType == "lighter_api" {
+		return errors.New("Lighter order cancellation is enabled in PR 5H.3")
 	}
 	if rec.AccountType == "hyperliquid_api" {
 		oidStr := strings.TrimSpace(orderID)
@@ -2370,6 +2533,9 @@ func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyperli
 }
 
 func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
+	if h.handleLighterVenueRoute(w, r, token, rel) {
+		return
+	}
 	if h.handleHyperliquidL1ExtendedRoute(w, r, token, rel) {
 		return
 	}
@@ -2394,12 +2560,18 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			callCtx := ctx
-			if (strings.TrimSpace(req.AgentPrivateKey) != "" || req.GenerateAgentKey) && h.hasAnyOwnerAuth(ctx) {
+			isLighterReq := strings.EqualFold(strings.TrimSpace(req.Venue), "lighter") || strings.EqualFold(strings.TrimSpace(req.AccountType), "lighter_api")
+			hasSealedKeyReq := strings.TrimSpace(req.AgentPrivateKey) != "" || strings.TrimSpace(req.LighterPrivateKey) != "" || req.GenerateAgentKey
+			if hasSealedKeyReq && h.hasAnyOwnerAuth(ctx) {
 				regNet := "mainnet"
 				if strings.EqualFold(strings.TrimSpace(req.Network), "testnet") {
 					regNet = "testnet"
 				}
-				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "register:"+regNet)
+				stepAction := "hyperliquid-key"
+				if isLighterReq {
+					stepAction = "lighter-key"
+				}
+				authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, "register:"+regNet)
 				if !ok {
 					return
 				}
@@ -3236,8 +3408,12 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			callCtx := ctx
-			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && rec.AccountType == "hyperliquid_api" && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
-				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", id)
+			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && (rec.AccountType == "hyperliquid_api" || rec.AccountType == "lighter_api") && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
+				stepAction := "hyperliquid-key"
+				if rec.AccountType == "lighter_api" {
+					stepAction = "lighter-key"
+				}
+				authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, id)
 				if !ok {
 					return
 				}
@@ -3258,8 +3434,12 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			callCtx := ctx
-			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && rec.AccountType == "hyperliquid_api" && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
-				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", id)
+			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && (rec.AccountType == "hyperliquid_api" || rec.AccountType == "lighter_api") && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
+				stepAction := "hyperliquid-key"
+				if rec.AccountType == "lighter_api" {
+					stepAction = "lighter-key"
+				}
+				authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, id)
 				if !ok {
 					return
 				}

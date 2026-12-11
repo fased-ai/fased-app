@@ -74,6 +74,7 @@ type CustodyMeta struct {
 	HDRoots           int  `json:"hdRoots"`
 	EVMWallets        int  `json:"evmWallets"`
 	HyperliquidKeys   int  `json:"hyperliquidKeys"`
+	LighterKeys       int  `json:"lighterKeys,omitempty"`
 	VaultWallets      int  `json:"vaultWallets"`
 	VaultKeysExcluded bool `json:"vaultKeysExcluded,omitempty"`
 }

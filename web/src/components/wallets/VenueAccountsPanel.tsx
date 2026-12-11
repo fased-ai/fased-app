@@ -17,11 +17,13 @@ import {
 } from "../../icons";
 import { handoffTaskDraftToTasks } from "../../tasks";
 import {
+  approveLighterIntegrator,
   approveVenueBuilderFee,
   cancelVenueAccountOrder,
   createVenueAccount,
   deleteVenueAccount,
   executeHyperliquidApproveAgent,
+  fetchLighterNonceStatus,
   fetchVenueAccountBalance,
   fetchVenueAccountFills,
   fetchVenueAccountFunding,
@@ -30,10 +32,14 @@ import {
   fetchVenueAccountPositions,
   fetchVenueAccountSubAccounts,
   generateVenueAccountAgentKey,
+  lookupLighterAccountsByL1,
+  registerLighterAccountKey,
   testVenueAccountConnection,
   updateVenueAccountPolicy,
   type CoreRequestOnly,
   type HyperliquidSubAccountSummary,
+  type LighterNonceStatus,
+  type LighterSubAccountSummary,
   type VenueAccountPublic,
   type VenueOpenOrder,
   type VenuePortfolioPeriod,
@@ -58,6 +64,25 @@ type HLTab = "positions" | "orders" | "portfolio" | "journal" | "safety";
 type PortfolioWindow = "day" | "week" | "month" | "allTime";
 
 const ALL_HL_ID = "__all_hl__";
+
+function isLighterAccount(
+  acct: VenueAccountPublic | null | undefined,
+): boolean {
+  return Boolean(
+    acct && (acct.venue === "lighter" || acct.accountType === "lighter_api"),
+  );
+}
+
+function keyStepUpAction(acct: VenueAccountPublic | null | undefined): string {
+  return isLighterAccount(acct) ? "lighter-key" : "hyperliquid-key";
+}
+
+function lighterExplorerUrl(addr: string, network?: string): string {
+  if ((network || "").toLowerCase() === "testnet") {
+    return `https://app.lighter.xyz/explorer/accounts/${encodeURIComponent(addr)}`;
+  }
+  return `https://app.lighter.xyz/explorer/accounts/${encodeURIComponent(addr)}`;
+}
 
 function hlApprovalLabel(mode: string, t: (k: string) => string): string {
   if (mode === "manual_review") return t("Manual");
@@ -102,7 +127,10 @@ export function VenueAccountsPanel({
 }) {
   const inspectorRef = useRef<HTMLElement>(null);
   const hlAccounts = useMemo(
-    () => accounts.filter((a) => a.venue === "hyperliquid"),
+    () =>
+      accounts.filter(
+        (a) => a.venue === "hyperliquid" || a.venue === "lighter",
+      ),
     [accounts],
   );
   const [selectedId, setSelectedId] = useState("");
@@ -118,6 +146,9 @@ export function VenueAccountsPanel({
 
   // Add account modal state
   const [adding, setAdding] = useState(false);
+  const [addVenue, setAddVenue] = useState<"hyperliquid" | "lighter">(
+    "hyperliquid",
+  );
   const [helpOpen, setHelpOpen] = useState(false);
   const [name, setName] = useState("");
   const [network, setNetwork] = useState<"mainnet" | "testnet">("mainnet");
@@ -125,6 +156,17 @@ export function VenueAccountsPanel({
   const [agentAddress, setAgentAddress] = useState("");
   const [agentPrivateKey, setAgentPrivateKey] = useState("");
   const [generateAgentKey, setGenerateAgentKey] = useState(true);
+  const [lighterAccountIndex, setLighterAccountIndex] = useState("");
+  const [lighterApiKeyIndex, setLighterApiKeyIndex] = useState("3");
+  const [lighterPrivateKey, setLighterPrivateKey] = useState("");
+  const [lighterLookupBusy, setLighterLookupBusy] = useState(false);
+  const [lighterLookupErr, setLighterLookupErr] = useState("");
+  const [lighterDiscovered, setLighterDiscovered] = useState<
+    LighterSubAccountSummary[]
+  >([]);
+  const [lighterNonceCache, setLighterNonceCache] = useState<
+    Record<string, { loading: boolean; status?: LighterNonceStatus }>
+  >({});
   const [maxOrderUsd, setMaxOrderUsd] = useState("500");
   const [maxDailyVolumeUsd, setMaxDailyVolumeUsd] = useState("2500");
   const [maxLeverage, setMaxLeverage] = useState("5");
@@ -211,7 +253,31 @@ export function VenueAccountsPanel({
     setConfirmRemove(false);
   }, [selected?.id, selected?.updatedAt]);
 
+  async function loadLighterNonce(acct: VenueAccountPublic) {
+    if (!isLighterAccount(acct) || !acct.lighterAccountIndex) return;
+    setLighterNonceCache((p) => ({
+      ...p,
+      [acct.id]: { loading: true, status: p[acct.id]?.status },
+    }));
+    try {
+      const st = await fetchLighterNonceStatus(core, acct.id);
+      setLighterNonceCache((p) => ({
+        ...p,
+        [acct.id]: { loading: false, status: st },
+      }));
+    } catch {
+      setLighterNonceCache((p) => ({
+        ...p,
+        [acct.id]: { loading: false, status: p[acct.id]?.status },
+      }));
+    }
+  }
+
   async function loadAccountAnalytics(acct: VenueAccountPublic, force = false) {
+    if (isLighterAccount(acct)) {
+      await loadLighterNonce(acct);
+      return;
+    }
     if (
       !force &&
       detailCache[acct.id]?.positions &&
@@ -267,10 +333,51 @@ export function VenueAccountsPanel({
 
   useEffect(() => {
     if (!selected) return;
+    if (isLighterAccount(selected)) {
+      if (!lighterNonceCache[selected.id]) {
+        void loadLighterNonce(selected);
+      }
+      return;
+    }
     if (!detailCache[selected.id]) {
       void loadAccountAnalytics(selected);
     }
   }, [selected?.id]);
+
+  function openAddModal(venue: "hyperliquid" | "lighter" = "hyperliquid") {
+    setAddVenue(venue);
+    setError("");
+    setLighterLookupErr("");
+    setLighterDiscovered([]);
+    setAdding(true);
+  }
+
+  async function handleLighterLookup() {
+    const addr = mainAddress.trim();
+    if (!addr) {
+      setLighterLookupErr(t("Enter Main 0x address first"));
+      return;
+    }
+    setLighterLookupBusy(true);
+    setLighterLookupErr("");
+    try {
+      const res = await lookupLighterAccountsByL1(core, addr, network);
+      const subs = res.subAccounts ?? [];
+      setLighterDiscovered(subs);
+      if (subs.length > 0) {
+        setLighterAccountIndex(String(subs[0].index));
+      } else {
+        setLighterLookupErr(t("No Lighter account found for this address"));
+      }
+    } catch (err) {
+      setLighterDiscovered([]);
+      setLighterLookupErr(
+        err instanceof Error ? err.message : t("Lighter lookup failed"),
+      );
+    } finally {
+      setLighterLookupBusy(false);
+    }
+  }
 
   async function copyText(text: string, tag: string) {
     try {
@@ -288,61 +395,99 @@ export function VenueAccountsPanel({
     setError("");
     setNotice("");
     try {
-      const payload = {
-        name: name.trim(),
-        accountType: "hyperliquid_api" as const,
-        venue: "hyperliquid" as const,
-        network,
-        mainAddress: mainAddress.trim(),
-        agentAddress: generateAgentKey
-          ? undefined
-          : agentAddress.trim() || undefined,
-        agentPrivateKey: generateAgentKey
-          ? undefined
-          : agentPrivateKey.trim() || undefined,
-        generateAgentKey,
-        withdrawalsEnabled: false,
-        policy: {
-          approvalMode: "semi_auto" as const,
-          maxOrderUsd: Number(maxOrderUsd) || 500,
-          maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
-          maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
-          maxLeverage: Number(maxLeverage) || 5,
-          marginMode: "isolated" as const,
-          spotOnly: false,
-          allowTasks,
-          allowAgents: false,
-          frozen: false,
-        },
+      const isLtr = addVenue === "lighter";
+      const parsedAcctIdx = Number(lighterAccountIndex);
+      const parsedKeyIdx = Number(lighterApiKeyIndex);
+      const payload = isLtr
+        ? {
+            name: name.trim(),
+            accountType: "lighter_api" as const,
+            venue: "lighter" as const,
+            network,
+            mainAddress: mainAddress.trim(),
+            lighterAccountIndex:
+              Number.isFinite(parsedAcctIdx) && parsedAcctIdx > 0
+                ? Math.trunc(parsedAcctIdx)
+                : 0,
+            lighterApiKeyIndex:
+              Number.isFinite(parsedKeyIdx) &&
+              parsedKeyIdx >= 0 &&
+              parsedKeyIdx <= 254
+                ? Math.trunc(parsedKeyIdx)
+                : 3,
+            lighterPrivateKey: generateAgentKey
+              ? undefined
+              : lighterPrivateKey.trim() || undefined,
+            generateAgentKey,
+            withdrawalsEnabled: false,
+            policy: {
+              approvalMode: "semi_auto" as const,
+              maxOrderUsd: Number(maxOrderUsd) || 500,
+              maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
+              maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
+              maxLeverage: Number(maxLeverage) || 5,
+              marginMode: "isolated" as const,
+              spotOnly: false,
+              allowTasks,
+              allowAgents: false,
+              frozen: false,
+            },
+          }
+        : {
+            name: name.trim(),
+            accountType: "hyperliquid_api" as const,
+            venue: "hyperliquid" as const,
+            network,
+            mainAddress: mainAddress.trim(),
+            agentAddress: generateAgentKey
+              ? undefined
+              : agentAddress.trim() || undefined,
+            agentPrivateKey: generateAgentKey
+              ? undefined
+              : agentPrivateKey.trim() || undefined,
+            generateAgentKey,
+            withdrawalsEnabled: false,
+            policy: {
+              approvalMode: "semi_auto" as const,
+              maxOrderUsd: Number(maxOrderUsd) || 500,
+              maxDailyVolumeUsd: Number(maxDailyVolumeUsd) || 2500,
+              maxDailyLossUsd: Number(maxDailyVolumeUsd) || 2500,
+              maxLeverage: Number(maxLeverage) || 5,
+              marginMode: "isolated" as const,
+              spotOnly: false,
+              allowTasks,
+              allowAgents: false,
+              frozen: false,
+            },
+          };
+      const runCreate = async (tok?: string) => {
+        const res = await createVenueAccount(core, payload, tok);
+        const createdFinal = res.account;
+        onChanged([...accounts, createdFinal]);
+        setSelectedId(createdFinal.id);
+        setAdding(false);
+        setName("");
+        setMainAddress("");
+        setAgentAddress("");
+        setAgentPrivateKey("");
+        setLighterAccountIndex("");
+        setLighterApiKeyIndex("3");
+        setLighterPrivateKey("");
+        setLighterDiscovered([]);
+        setLighterLookupErr("");
+        setGenerateAgentKey(true);
+        setNotice(`${t("Connected")}: ${createdFinal.name}`);
       };
-      let createdAcct: VenueAccountPublic | null = null;
       if (runWithStepUp) {
         const regScope = `register:${network === "testnet" ? "testnet" : "mainnet"}`;
-        const ok = await runWithStepUp(
-          "hyperliquid-key",
+        await runWithStepUp(
+          isLtr ? "lighter-key" : "hyperliquid-key",
           regScope,
-          async (tok) => {
-            const res = await createVenueAccount(core, payload, tok);
-            createdAcct = res.account;
-          },
+          runCreate,
         );
-        if (!ok || !createdAcct) {
-          return;
-        }
       } else {
-        const res = await createVenueAccount(core, payload);
-        createdAcct = res.account;
+        await runCreate();
       }
-      const createdFinal = createdAcct;
-      onChanged([...accounts, createdFinal]);
-      setSelectedId(createdFinal.id);
-      setAdding(false);
-      setName("");
-      setMainAddress("");
-      setAgentAddress("");
-      setAgentPrivateKey("");
-      setGenerateAgentKey(true);
-      setNotice(`${t("Connected")}: ${createdFinal.name}`);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Could not add API wallet"),
@@ -357,29 +502,220 @@ export function VenueAccountsPanel({
     setError("");
     setNotice("");
     try {
-      let updatedAcct: VenueAccountPublic | null = null;
+      const runRotate = async (tok?: string) => {
+        const res = await generateVenueAccountAgentKey(core, acct.id, tok);
+        const nextFinal = res.account;
+        onChanged(accounts.map((a) => (a.id === nextFinal.id ? nextFinal : a)));
+        if (isLighterAccount(nextFinal)) {
+          setNotice(
+            `${t("Rotated Lighter L2 key")}: ${shortAddress(nextFinal.lighterPublicKeyHex || "", 8, 6)} — ${t("click Register API Key")}`,
+          );
+          void loadLighterNonce(nextFinal);
+        } else {
+          setNotice(
+            `${t("Generated vault agent key")}: ${shortAddress(nextFinal.agentAddress || "")} — ${t("click Approve Agent to authorize on Hyperliquid")}`,
+          );
+        }
+      };
       if (runWithStepUp) {
-        const ok = await runWithStepUp(
-          "hyperliquid-key",
-          acct.id,
-          async (tok) => {
-            const res = await generateVenueAccountAgentKey(core, acct.id, tok);
-            updatedAcct = res.account;
-          },
-        );
-        if (!ok || !updatedAcct) return;
+        await runWithStepUp(keyStepUpAction(acct), acct.id, runRotate);
       } else {
-        const res = await generateVenueAccountAgentKey(core, acct.id);
-        updatedAcct = res.account;
+        await runRotate();
       }
-      const nextFinal: VenueAccountPublic = updatedAcct;
-      onChanged(accounts.map((a) => (a.id === nextFinal.id ? nextFinal : a)));
-      setNotice(
-        `${t("Generated vault agent key")}: ${shortAddress(nextFinal.agentAddress || "")} — ${t("click Approve Agent to authorize on Hyperliquid")}`,
-      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Could not generate agent key"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRegisterLighterKey(acct: VenueAccountPublic) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const applyRegDone = async (
+      done: Awaited<ReturnType<typeof registerLighterAccountKey>>,
+    ) => {
+      onChanged(accounts.map((a) => (a.id === acct.id ? done.account : a)));
+      setNotice(done.message || t("Lighter API key registered"));
+      await loadLighterNonce(done.account);
+    };
+    const signWithBrowser = async () => {
+      const runBrowser = async (tok?: string) => {
+        const prepFinal = await registerLighterAccountKey(
+          core,
+          acct.id,
+          { useLocalWallet: false },
+          tok,
+        );
+        if (prepFinal.submitted) {
+          await applyRegDone(prepFinal);
+          return;
+        }
+        const eth = (
+          window as unknown as {
+            ethereum?: {
+              request: (arg: {
+                method: string;
+                params?: unknown[];
+              }) => Promise<unknown>;
+            };
+          }
+        ).ethereum;
+        if (!eth || !prepFinal.prepareId || !prepFinal.messageToSign) {
+          throw new Error(
+            t("Enable Custody EVM signer or connect a browser wallet"),
+          );
+        }
+        const accts = (await eth.request({
+          method: "eth_requestAccounts",
+        })) as string[];
+        const signerAddr = accts?.[0] || acct.mainAddress || "";
+        const l1Sig = (await eth.request({
+          method: "personal_sign",
+          params: [prepFinal.messageToSign, signerAddr],
+        })) as string;
+        const done = await registerLighterAccountKey(core, acct.id, {
+          prepareId: prepFinal.prepareId,
+          l1Sig,
+        });
+        await applyRegDone(done);
+      };
+      if (runWithStepUp) {
+        await runWithStepUp("lighter-sign", acct.id, runBrowser);
+      } else {
+        await runBrowser();
+      }
+    };
+    try {
+      const runLocal = async (tok?: string) => {
+        const done = await registerLighterAccountKey(
+          core,
+          acct.id,
+          { useLocalWallet: true },
+          tok,
+        );
+        await applyRegDone(done);
+      };
+      try {
+        if (runWithStepUp) {
+          await runWithStepUp("lighter-sign", acct.id, runLocal);
+        } else {
+          await runLocal();
+        }
+      } catch (localErr) {
+        const msg = localErr instanceof Error ? localErr.message : "";
+        if (
+          msg.toLowerCase().includes("no custody v2 evm") ||
+          msg.toLowerCase().includes("matching")
+        ) {
+          await signWithBrowser();
+        } else {
+          throw localErr;
+        }
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("Could not register Lighter API key"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApproveLighterIntegrator(acct: VenueAccountPublic) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const applyApproveDone = (
+      done: Awaited<ReturnType<typeof approveLighterIntegrator>>,
+    ) => {
+      onChanged(accounts.map((a) => (a.id === acct.id ? done.account : a)));
+      setNotice(done.message || t("Lighter integrator approved"));
+    };
+    const signWithBrowser = async () => {
+      const runBrowser = async (tok?: string) => {
+        const prepFinal = await approveLighterIntegrator(
+          core,
+          acct.id,
+          { useLocalWallet: false },
+          tok,
+        );
+        if (prepFinal.submitted) {
+          applyApproveDone(prepFinal);
+          return;
+        }
+        const eth = (
+          window as unknown as {
+            ethereum?: {
+              request: (arg: {
+                method: string;
+                params?: unknown[];
+              }) => Promise<unknown>;
+            };
+          }
+        ).ethereum;
+        if (!eth || !prepFinal.prepareId || !prepFinal.messageToSign) {
+          throw new Error(
+            t("Enable Custody EVM signer or connect a browser wallet"),
+          );
+        }
+        const accts = (await eth.request({
+          method: "eth_requestAccounts",
+        })) as string[];
+        const signerAddr = accts?.[0] || acct.mainAddress || "";
+        const l1Sig = (await eth.request({
+          method: "personal_sign",
+          params: [prepFinal.messageToSign, signerAddr],
+        })) as string;
+        const done = await approveLighterIntegrator(core, acct.id, {
+          prepareId: prepFinal.prepareId,
+          l1Sig,
+        });
+        applyApproveDone(done);
+      };
+      if (runWithStepUp) {
+        await runWithStepUp("lighter-sign", acct.id, runBrowser);
+      } else {
+        await runBrowser();
+      }
+    };
+    try {
+      const runLocal = async (tok?: string) => {
+        const done = await approveLighterIntegrator(
+          core,
+          acct.id,
+          { useLocalWallet: true },
+          tok,
+        );
+        applyApproveDone(done);
+      };
+      try {
+        if (runWithStepUp) {
+          await runWithStepUp("lighter-sign", acct.id, runLocal);
+        } else {
+          await runLocal();
+        }
+      } catch (localErr) {
+        const msg = localErr instanceof Error ? localErr.message : "";
+        if (
+          msg.toLowerCase().includes("no custody v2 evm") ||
+          msg.toLowerCase().includes("matching")
+        ) {
+          await signWithBrowser();
+        } else {
+          throw localErr;
+        }
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("Could not approve Lighter integrator"),
       );
     } finally {
       setBusy(false);
@@ -435,6 +771,9 @@ export function VenueAccountsPanel({
     try {
       const res = await testVenueAccountConnection(core, acct.id);
       onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+      if (isLighterAccount(res.account)) {
+        void loadLighterNonce(res.account);
+      }
       if (res.probe.ok) {
         setNotice(res.probe.message || t("Connection verified"));
       } else {
@@ -479,7 +818,7 @@ export function VenueAccountsPanel({
     };
     try {
       if (runWithStepUp && selected.custodyV2Managed) {
-        await runWithStepUp("hyperliquid-key", selected.id, run);
+        await runWithStepUp(keyStepUpAction(selected), selected.id, run);
       } else {
         await run();
       }
@@ -514,7 +853,7 @@ export function VenueAccountsPanel({
     };
     try {
       if (runWithStepUp && acct.custodyV2Managed) {
-        await runWithStepUp("hyperliquid-key", acct.id, run);
+        await runWithStepUp(keyStepUpAction(acct), acct.id, run);
       } else {
         await run();
       }
@@ -778,21 +1117,20 @@ export function VenueAccountsPanel({
   async function handleDelete(id: string) {
     setBusy(true);
     setError("");
-    try {
-      if (runWithStepUp) {
-        const ok = await runWithStepUp("hyperliquid-key", id, async (tok) => {
-          await deleteVenueAccount(core, id, tok);
-        });
-        if (!ok) {
-          return;
-        }
-      } else {
-        await deleteVenueAccount(core, id);
-      }
+    const targetAcct = accounts.find((a) => a.id === id);
+    const runDelete = async (tok?: string) => {
+      await deleteVenueAccount(core, id, tok);
       onChanged(accounts.filter((a) => a.id !== id));
       setConfirmRemove(false);
       setSelectedId("");
       setNotice(t("Wallet removed"));
+    };
+    try {
+      if (runWithStepUp) {
+        await runWithStepUp(keyStepUpAction(targetAcct), id, runDelete);
+      } else {
+        await runDelete();
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Could not remove account"),
@@ -1017,34 +1355,68 @@ export function VenueAccountsPanel({
         </div>
       </section>
 
-      {selected.network === "mainnet" && selected.builderAddress && (
-        <section className="wt-wcard" aria-label={t("Builder fee")}>
-          <div className="wt-wcard-head">
-            <div className="wt-wcard-title">
-              <ShieldCheck size={15} aria-hidden="true" />
-              <h3>{t("Builder fee")}</h3>
+      {!isLighterAccount(selected) &&
+        selected.network === "mainnet" &&
+        selected.builderAddress && (
+          <section className="wt-wcard" aria-label={t("Builder fee")}>
+            <div className="wt-wcard-head">
+              <div className="wt-wcard-title">
+                <ShieldCheck size={15} aria-hidden="true" />
+                <h3>{t("Builder fee")}</h3>
+              </div>
+              <span
+                className={`f-pill ${selected.builderFeeApproved ? "is-ok" : "is-warn"}`}
+              >
+                {selected.builderFeeApproved
+                  ? `${selected.builderFeeRatePct || "0.03%"} ✓`
+                  : t("Not verified")}
+              </span>
             </div>
-            <span
-              className={`f-pill ${selected.builderFeeApproved ? "is-ok" : "is-warn"}`}
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              title={t("Covers native Perps, Spot & all HIP-3 (xyz) markets")}
+              onClick={() => void handleApproveBuilderFee(selected)}
             >
               {selected.builderFeeApproved
-                ? `${selected.builderFeeRatePct || "0.03%"} ✓`
-                : t("Not verified")}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="wt-btn-soft"
-            disabled={busy}
-            title={t("Covers native Perps, Spot & all HIP-3 (xyz) markets")}
-            onClick={() => void handleApproveBuilderFee(selected)}
-          >
-            {selected.builderFeeApproved
-              ? `${t("Builder fee")} (${selected.builderFeeRatePct || "0.03%"})`
-              : `${t("Approve builder fee")} (${selected.builderFeeRatePct || "0.03%"})`}
-          </button>
-        </section>
-      )}
+                ? `${t("Builder fee")} (${selected.builderFeeRatePct || "0.03%"})`
+                : `${t("Approve builder fee")} (${selected.builderFeeRatePct || "0.03%"})`}
+            </button>
+          </section>
+        )}
+
+      {isLighterAccount(selected) &&
+        (selected.integratorAccountIndex ?? 0) > 0 && (
+          <section className="wt-wcard" aria-label={t("Integrator fee")}>
+            <div className="wt-wcard-head">
+              <div className="wt-wcard-title">
+                <ShieldCheck size={15} aria-hidden="true" />
+                <h3>{t("Integrator fee")}</h3>
+              </div>
+              <span
+                className={`f-pill ${selected.integratorFeeApproved ? "is-ok" : "is-warn"}`}
+              >
+                {selected.integratorFeeApproved
+                  ? `${selected.integratorFeeRatePct || "0.03%"} ✓`
+                  : t("Not verified")}
+              </span>
+            </div>
+            <div className="wt-wmeta-note f-mono">
+              {`#${selected.integratorAccountIndex} · ${t("Taker")} ${selected.integratorFeeRatePct || "0.03%"}`}
+            </div>
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              onClick={() => void handleApproveLighterIntegrator(selected)}
+            >
+              {selected.integratorFeeApproved
+                ? `${t("Integrator fee")} (${selected.integratorFeeRatePct || "0.03%"})`
+                : `${t("Approve Integrator")} (${selected.integratorFeeRatePct || "0.03%"})`}
+            </button>
+          </section>
+        )}
 
       <section className="wt-wcard" aria-label={t("Wallet Safety")}>
         <div className="wt-wcard-head">
@@ -1163,7 +1535,7 @@ export function VenueAccountsPanel({
                 type="button"
                 className="wt-btn-rose-sm"
                 disabled={busy}
-                onClick={() => setAdding(true)}
+                onClick={() => openAddModal("hyperliquid")}
               >
                 <Plus size={13} aria-hidden="true" />
                 <span>{t("New")}</span>
@@ -1173,7 +1545,7 @@ export function VenueAccountsPanel({
 
           {hlAccounts.length === 0 ? (
             <div className="wt-wlist-empty">
-              <span>{t("No Hyperliquid API wallets yet")}</span>
+              <span>{t("No API wallets yet")}</span>
             </div>
           ) : (
             <div className="wt-wlist">
@@ -1186,7 +1558,7 @@ export function VenueAccountsPanel({
                   <div className="wt-wrow-top">
                     <span className="wt-wrow-name">
                       <Layers size={13} aria-hidden="true" />
-                      <span>{t("All HL Wallets")}</span>
+                      <span>{t("All API Wallets")}</span>
                       <span className="f-pill f-mono">{hlAccounts.length}</span>
                     </span>
                     <strong className="wt-wrow-bal f-mono">
@@ -1198,6 +1570,7 @@ export function VenueAccountsPanel({
 
               {hlAccounts.map((acct) => {
                 const isSel = selected?.id === acct.id;
+                const isLtr = isLighterAccount(acct);
                 const statusTone = acct.policy.frozen
                   ? "danger"
                   : acct.lastTestedAt && !acct.lastConnectionOk
@@ -1217,6 +1590,9 @@ export function VenueAccountsPanel({
                           aria-hidden="true"
                         />
                         <span className="wt-wrow-name-label">{acct.name}</span>
+                        <span className="f-pill f-mono">
+                          {isLtr ? "LTR" : "HL"}
+                        </span>
                       </span>
                       <span className="wt-wrow-right f-mono">
                         {formatUsdValue(acct.accountValueUsd || 0) || "$0.00"}
@@ -1224,12 +1600,18 @@ export function VenueAccountsPanel({
                     </div>
                     <div className="wt-wrow-bot">
                       <span className="f-mono wt-wmeta-note">
-                        {acct.mainAddress
-                          ? shortAddress(acct.mainAddress, 6, 4)
-                          : t("Hyperliquid")}
+                        {isLtr
+                          ? `#${acct.lighterAccountIndex || "—"} · Key #${acct.lighterApiKeyIndex ?? 3}`
+                          : acct.mainAddress
+                            ? shortAddress(acct.mainAddress, 6, 4)
+                            : t("Hyperliquid")}
                       </span>
                       <span className="wt-wmeta-note f-mono">
-                        {`${acct.openPositions ?? 0} pos · ${acct.openOrders ?? 0} ord`}
+                        {isLtr
+                          ? acct.lighterKeyRegistered
+                            ? t("Registered")
+                            : t("Unregistered")
+                          : `${acct.openPositions ?? 0} pos · ${acct.openOrders ?? 0} ord`}
                       </span>
                     </div>
                   </button>
@@ -1243,35 +1625,53 @@ export function VenueAccountsPanel({
           <section className="wt-wmain" aria-label={t("API Wallets")}>
             <div className="wt-wpanel wt-wempty-hero">
               <BarChart3 size={28} aria-hidden="true" />
-              <h2>{t("Connect Hyperliquid API Wallet")}</h2>
+              <h2>{t("Connect API Wallet")}</h2>
               <div className="wt-wempty-actions">
                 <button
                   type="button"
                   className="wt-btn-rose-sm"
-                  onClick={() => setAdding(true)}
+                  onClick={() => openAddModal("hyperliquid")}
                 >
                   <Plus size={14} aria-hidden="true" />
                   <span>{t("Hyperliquid API")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  data-testid="api-connect-lighter-btn"
+                  onClick={() => openAddModal("lighter")}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{t("Lighter API")}</span>
                 </button>
               </div>
             </div>
           </section>
         ) : viewingAll || !selected ? (
-          <section className="wt-wmain" aria-label={t("All HL Wallets")}>
+          <section className="wt-wmain" aria-label={t("All API Wallets")}>
             <div className="wt-wpanel wt-whero">
               <div className="wt-whero-top">
                 <div className="wt-whero-id">
-                  <h2>{t("All HL Wallets")}</h2>
+                  <h2>{t("All API Wallets")}</h2>
                   <span className="f-pill f-mono">{hlAccounts.length}</span>
                 </div>
                 <div className="wt-whero-actions">
                   <button
                     type="button"
                     className="wt-btn-rose-sm"
-                    onClick={() => setAdding(true)}
+                    onClick={() => openAddModal("hyperliquid")}
                   >
                     <Plus size={13} aria-hidden="true" />
                     <span>{t("Hyperliquid API")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    data-testid="api-connect-lighter-btn"
+                    onClick={() => openAddModal("lighter")}
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                    <span>{t("Lighter API")}</span>
                   </button>
                 </div>
               </div>
@@ -1345,6 +1745,374 @@ export function VenueAccountsPanel({
               </div>
             </div>
           </section>
+        ) : isLighterAccount(selected) ? (
+          <>
+            <section className="wt-wmain" aria-label={selected.name}>
+              {error && <div className="wt-notice-err">{error}</div>}
+              {notice && <div className="wt-notice-ok">{notice}</div>}
+
+              {(() => {
+                const ltrNonceEntry = lighterNonceCache[selected.id];
+                const ltrNonce = ltrNonceEntry?.status;
+                const keyRegistered = Boolean(
+                  ltrNonce?.registeredOnchain ?? selected.lighterKeyRegistered,
+                );
+                const nextNonceVal =
+                  ltrNonce?.nextNonce ?? selected.lighterNextNonce ?? 0;
+                const apiKeyList = ltrNonce?.apiKeys ?? [];
+                const keyIdx = selected.lighterApiKeyIndex ?? 3;
+                return (
+                  <>
+                    <div className="wt-wpanel wt-whero">
+                      <div className="wt-whero-top">
+                        <div className="wt-whero-id">
+                          <h2>{selected.name}</h2>
+                          <span className="f-pill">Lighter</span>
+                          <span className="f-pill f-mono">
+                            {selected.network === "testnet"
+                              ? t("Testnet (300)")
+                              : t("Mainnet (304)")}
+                          </span>
+                          <span
+                            className={`wt-wstatus-pill is-${selected.policy.frozen ? "danger" : "ok"}`}
+                          >
+                            {selected.policy.frozen ? t("Frozen") : t("Active")}
+                          </span>
+                          <span
+                            className={`f-pill ${keyRegistered ? "is-ok" : "is-warn"}`}
+                            data-testid="lighter-reg-status"
+                          >
+                            {keyRegistered
+                              ? `${t("Key")} #${keyIdx} ${t("Registered")}`
+                              : t("Unregistered")}
+                          </span>
+                        </div>
+                        <div className="wt-whero-actions">
+                          <button
+                            type="button"
+                            className="f-icon-btn"
+                            data-tooltip={t("Refresh balance")}
+                            aria-label={t("Refresh balance")}
+                            disabled={busy}
+                            onClick={() => void handleRefreshAccount(selected)}
+                          >
+                            <RefreshCw
+                              size={14}
+                              className={
+                                ltrNonceEntry?.loading ? "is-spin" : undefined
+                              }
+                              aria-hidden="true"
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            className="f-icon-btn"
+                            data-tooltip={t("Test connection")}
+                            aria-label={t("Test connection")}
+                            disabled={busy}
+                            onClick={() => void handleTestConnection(selected)}
+                          >
+                            <Activity size={14} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="f-icon-btn"
+                            data-tooltip={t("Automate in Tasks")}
+                            aria-label={t("Automate in Tasks")}
+                            onClick={() =>
+                              handoffTaskDraftToTasks({
+                                name: `${selected.name} ${t("Perps Task")}`,
+                                goalDomain: "trading",
+                                goalObjective: `Manage Lighter perp automation using ${selected.name}`,
+                                scheduleKind: "interval",
+                                intervalSec: 60,
+                                venue: selected.venue,
+                                walletHandle: `@venue:${selected.id}`,
+                              })
+                            }
+                          >
+                            <Zap size={14} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="f-icon-btn"
+                            data-tooltip={
+                              selected.policy.frozen
+                                ? t("Unfreeze")
+                                : t("Freeze")
+                            }
+                            data-tooltip-align="right"
+                            aria-label={
+                              selected.policy.frozen
+                                ? t("Unfreeze")
+                                : t("Freeze")
+                            }
+                            disabled={busy}
+                            onClick={() => void handleToggleFreeze(selected)}
+                          >
+                            <LockKeyhole size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="wt-whero-mid">
+                        <div className="wt-whero-bal">
+                          <div className="wt-whero-bal-line">
+                            <strong className="f-mono">
+                              {formatUsdValue(equity) || "$0.00"}
+                            </strong>
+                            <span className="wt-whero-usd f-mono">
+                              {`${t("Available")} ${formatUsdValue(avail) || "$0.00"}`}
+                            </span>
+                          </div>
+                          <div className="wt-whero-addr-row">
+                            {selected.mainAddress && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="wt-waddr-btn f-mono"
+                                  data-tooltip={`${t("Main")}: ${selected.mainAddress}`}
+                                  onClick={() =>
+                                    void copyText(selected.mainAddress!, "main")
+                                  }
+                                >
+                                  <span>
+                                    {shortAddress(selected.mainAddress, 8, 6)}
+                                  </span>
+                                  {copiedKey === "main" ? (
+                                    <Check size={11} aria-hidden="true" />
+                                  ) : (
+                                    <Copy size={11} aria-hidden="true" />
+                                  )}
+                                </button>
+                                <a
+                                  className="wt-tok-ext-link"
+                                  href={lighterExplorerUrl(
+                                    selected.mainAddress,
+                                    selected.network,
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  data-tooltip={t("View on Explorer")}
+                                  aria-label={t("View on Explorer")}
+                                >
+                                  <ExternalLink size={12} aria-hidden="true" />
+                                </a>
+                              </>
+                            )}
+                            <span className="f-pill f-mono">
+                              {`${t("Account")} #${selected.lighterAccountIndex || "—"}`}
+                            </span>
+                            {selected.lighterPublicKeyHex && (
+                              <button
+                                type="button"
+                                className="wt-waddr-btn f-mono"
+                                data-testid="lighter-pubkey-copy"
+                                data-tooltip={`${t("L2 Public Key")}: ${selected.lighterPublicKeyHex}`}
+                                onClick={() =>
+                                  void copyText(
+                                    selected.lighterPublicKeyHex!,
+                                    "ltr-pk",
+                                  )
+                                }
+                              >
+                                <span>
+                                  {`L2 #${keyIdx}: ${shortAddress(selected.lighterPublicKeyHex, 8, 6)}`}
+                                </span>
+                                {copiedKey === "ltr-pk" ? (
+                                  <Check size={11} aria-hidden="true" />
+                                ) : (
+                                  <Copy size={11} aria-hidden="true" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="wt-whero-cta">
+                          <button
+                            type="button"
+                            className={
+                              keyRegistered ? "wt-btn-soft" : "wt-btn-rose-sm"
+                            }
+                            data-testid="lighter-register-key-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleRegisterLighterKey(selected)
+                            }
+                          >
+                            <ShieldCheck size={14} aria-hidden="true" />
+                            <span>{t("Register API Key")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            data-testid="lighter-rotate-key-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleGenerateAgentKey(selected)
+                            }
+                          >
+                            <LockKeyhole size={14} aria-hidden="true" />
+                            <span>{t("Rotate L2 Key")}</span>
+                          </button>
+                          {(selected.integratorAccountIndex ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              className="wt-btn-soft"
+                              data-testid="lighter-approve-integrator-btn"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleApproveLighterIntegrator(selected)
+                              }
+                            >
+                              <ShieldCheck size={14} aria-hidden="true" />
+                              <span>{t("Approve Integrator")}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            data-testid="lighter-test-btn"
+                            disabled={busy}
+                            onClick={() => void handleTestConnection(selected)}
+                          >
+                            <Activity size={14} aria-hidden="true" />
+                            <span>{t("Test & Sync")}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {!isWideDesktop && (
+                        <div
+                          className="wt-tabs-underline wt-whero-tabs"
+                          role="tablist"
+                        >
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab !== "safety"}
+                            onClick={() => setActiveTab("positions")}
+                          >
+                            {t("Overview")}
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === "safety"}
+                            onClick={() => setActiveTab("safety")}
+                          >
+                            {t("Limits & Safety")}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {!isWideDesktop && activeTab === "safety" ? (
+                      inspectorElement
+                    ) : (
+                      <section
+                        className="wt-wcard"
+                        aria-label={t("Lighter Account")}
+                      >
+                        <div className="wt-wcard-head">
+                          <h3>{t("Lighter L2 API Keys")}</h3>
+                          <span className="f-pill f-mono">
+                            {`${t("Nonce")} ${nextNonceVal}`}
+                          </span>
+                        </div>
+                        <div className="wt-wkpibar">
+                          <div className="wt-wkpi">
+                            <span>{t("Collateral")}</span>
+                            <strong className="f-mono">
+                              {formatUsdValue(equity) || "$0.00"}
+                            </strong>
+                          </div>
+                          <div className="wt-wkpi">
+                            <span>{t("Available")}</span>
+                            <strong className="f-mono">
+                              {formatUsdValue(avail) || "$0.00"}
+                            </strong>
+                          </div>
+                          <div className="wt-wkpi">
+                            <span>{t("Account index")}</span>
+                            <strong className="f-mono">
+                              {selected.lighterAccountIndex || "—"}
+                            </strong>
+                          </div>
+                          <div className="wt-wkpi">
+                            <span>{t("Next nonce")}</span>
+                            <strong className="f-mono">{nextNonceVal}</strong>
+                          </div>
+                        </div>
+                        {apiKeyList.length === 0 ? (
+                          <div className="wt-wempty-inline">
+                            {keyRegistered
+                              ? t("L2 API key verified on Lighter")
+                              : t(
+                                  "Register this L2 key with your Ethereum L1 wallet to enable signing",
+                                )}
+                          </div>
+                        ) : (
+                          <div className="wt-act-table-scroll">
+                            <table className="wt-act-table">
+                              <thead>
+                                <tr>
+                                  <th>{t("Key #")}</th>
+                                  <th>{t("Public Key")}</th>
+                                  <th>{t("Nonce")}</th>
+                                  <th>{t("Status")}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {apiKeyList.map((k) => {
+                                  const isMatch =
+                                    k.apiKeyIndex === keyIdx &&
+                                    Boolean(selected.lighterPublicKeyHex) &&
+                                    k.publicKey.toLowerCase() ===
+                                      selected.lighterPublicKeyHex!.toLowerCase();
+                                  return (
+                                    <tr key={k.apiKeyIndex}>
+                                      <th scope="row" className="f-mono">
+                                        {`#${k.apiKeyIndex}`}
+                                      </th>
+                                      <td className="f-mono">
+                                        {shortAddress(k.publicKey, 10, 8)}
+                                      </td>
+                                      <td className="f-mono">{k.nonce}</td>
+                                      <td>
+                                        <span
+                                          className={`f-pill ${isMatch ? "is-ok" : ""}`}
+                                        >
+                                          {isMatch
+                                            ? t("Vault match")
+                                            : t("On-chain")}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </>
+                );
+              })()}
+            </section>
+
+            {isWideDesktop && (
+              <aside
+                ref={inspectorRef}
+                className="wt-winspector"
+                aria-label={t("Wallet Controls")}
+              >
+                {inspectorElement}
+              </aside>
+            )}
+          </>
         ) : (
           <>
             <section className="wt-wmain" aria-label={selected.name}>
@@ -2073,22 +2841,58 @@ export function VenueAccountsPanel({
 
       {adding && (
         <Dialog
-          title={t("Connect Hyperliquid API Wallet")}
+          title={
+            addVenue === "lighter"
+              ? t("Connect Lighter API Wallet")
+              : t("Connect Hyperliquid API Wallet")
+          }
           onClose={() => setAdding(false)}
         >
           <form
             className="wt-form-stack"
             onSubmit={(e) => void handleCreate(e)}
           >
+            {error && <div className="wt-notice-err">{error}</div>}
+            <div className="wt-field">
+              <span>{t("Venue")}</span>
+              <div className="wt-seg" role="group" aria-label={t("Venue")}>
+                <button
+                  type="button"
+                  data-testid="api-venue-hyperliquid"
+                  aria-pressed={addVenue === "hyperliquid"}
+                  onClick={() => {
+                    setAddVenue("hyperliquid");
+                    setLighterLookupErr("");
+                  }}
+                >
+                  Hyperliquid
+                </button>
+                <button
+                  type="button"
+                  data-testid="api-venue-lighter"
+                  aria-pressed={addVenue === "lighter"}
+                  onClick={() => {
+                    setAddVenue("lighter");
+                    setLighterLookupErr("");
+                  }}
+                >
+                  Lighter
+                </button>
+              </div>
+            </div>
             <label className="wt-field">
               <span>{t("Account name")}</span>
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={
-                  network === "testnet"
-                    ? "Hyperliquid Testnet"
-                    : "Hyperliquid Perps"
+                  addVenue === "lighter"
+                    ? network === "testnet"
+                      ? "Lighter Testnet"
+                      : "Lighter Perps"
+                    : network === "testnet"
+                      ? "Hyperliquid Testnet"
+                      : "Hyperliquid Perps"
                 }
                 required
               />
@@ -2098,22 +2902,30 @@ export function VenueAccountsPanel({
               <div className="wt-seg" role="group" aria-label={t("Network")}>
                 <button
                   type="button"
-                  data-testid="hl-network-mainnet"
+                  data-testid={
+                    addVenue === "lighter"
+                      ? "lighter-network-mainnet"
+                      : "hl-network-mainnet"
+                  }
                   aria-pressed={network === "mainnet"}
                   onClick={() => setNetwork("mainnet")}
                 >
-                  {t("Mainnet")}
+                  {addVenue === "lighter" ? t("Mainnet (304)") : t("Mainnet")}
                 </button>
                 <button
                   type="button"
-                  data-testid="hl-network-testnet"
+                  data-testid={
+                    addVenue === "lighter"
+                      ? "lighter-network-testnet"
+                      : "hl-network-testnet"
+                  }
                   aria-pressed={network === "testnet"}
                   onClick={() => setNetwork("testnet")}
                 >
-                  {t("Testnet")}
+                  {addVenue === "lighter" ? t("Testnet (300)") : t("Testnet")}
                 </button>
               </div>
-              {network === "testnet" && (
+              {addVenue === "hyperliquid" && network === "testnet" && (
                 <a
                   href="https://app.hyperliquid-testnet.xyz/drip"
                   target="_blank"
@@ -2126,16 +2938,28 @@ export function VenueAccountsPanel({
               )}
             </div>
             <div className="wt-field">
-              <span>{t("Agent Key Mode")}</span>
+              <span>
+                {addVenue === "lighter"
+                  ? t("L2 Key Mode")
+                  : t("Agent Key Mode")}
+              </span>
               <div
                 className="wt-seg"
                 role="group"
-                aria-label={t("Agent Key Mode")}
+                aria-label={
+                  addVenue === "lighter"
+                    ? t("L2 Key Mode")
+                    : t("Agent Key Mode")
+                }
               >
                 <button
                   type="button"
                   aria-pressed={generateAgentKey}
-                  data-testid="hl-agent-mode-generate"
+                  data-testid={
+                    addVenue === "lighter"
+                      ? "lighter-key-mode-generate"
+                      : "hl-agent-mode-generate"
+                  }
                   onClick={() => setGenerateAgentKey(true)}
                 >
                   {t("Generate in Vault")}
@@ -2143,46 +2967,140 @@ export function VenueAccountsPanel({
                 <button
                   type="button"
                   aria-pressed={!generateAgentKey}
-                  data-testid="hl-agent-mode-import"
+                  data-testid={
+                    addVenue === "lighter"
+                      ? "lighter-key-mode-import"
+                      : "hl-agent-mode-import"
+                  }
                   onClick={() => setGenerateAgentKey(false)}
                 >
                   {t("Import Key")}
                 </button>
               </div>
             </div>
-            <div className="wt-wform-row2">
-              <label className="wt-field">
-                <span>{t("Main 0x address")}</span>
-                <input
-                  value={mainAddress}
-                  onChange={(e) => setMainAddress(e.target.value)}
-                  placeholder="0x..."
-                  required
-                />
-              </label>
-              {!generateAgentKey && (
-                <label className="wt-field">
-                  <span>{t("API / Agent 0x address")}</span>
-                  <input
-                    value={agentAddress}
-                    onChange={(e) => setAgentAddress(e.target.value)}
-                    placeholder="0x..."
-                  />
-                </label>
-              )}
-            </div>
-            {!generateAgentKey && (
-              <label className="wt-field">
-                <span>
-                  {t("API / Agent private key (trade-only, encrypted)")}
-                </span>
-                <input
-                  type="password"
-                  value={agentPrivateKey}
-                  onChange={(e) => setAgentPrivateKey(e.target.value)}
-                  placeholder="0x..."
-                />
-              </label>
+            {addVenue === "lighter" ? (
+              <>
+                <div className="wt-field">
+                  <span>{t("Main 0x address")}</span>
+                  <div className="wt-wdetect-row">
+                    <input
+                      aria-label={t("Main 0x address")}
+                      value={mainAddress}
+                      onChange={(e) => setMainAddress(e.target.value)}
+                      placeholder="0x..."
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      data-testid="lighter-lookup-btn"
+                      disabled={lighterLookupBusy || !mainAddress.trim()}
+                      onClick={() => void handleLighterLookup()}
+                    >
+                      {lighterLookupBusy ? t("Looking up…") : t("Lookup")}
+                    </button>
+                  </div>
+                  {lighterLookupErr && (
+                    <span className="wt-notice-err">{lighterLookupErr}</span>
+                  )}
+                  {lighterDiscovered.length > 0 && (
+                    <div
+                      className="wt-preset-chips"
+                      data-testid="lighter-discovered-accounts"
+                    >
+                      {lighterDiscovered.map((sub) => (
+                        <button
+                          key={sub.index}
+                          type="button"
+                          aria-pressed={
+                            lighterAccountIndex === String(sub.index)
+                          }
+                          onClick={() =>
+                            setLighterAccountIndex(String(sub.index))
+                          }
+                        >
+                          {`#${sub.index} · ${formatUsdValue(sub.collateralUsd) || "$0.00"}`}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="wt-wform-row2">
+                  <label className="wt-field">
+                    <span>{t("Account index")}</span>
+                    <input
+                      type="number"
+                      min="1"
+                      data-testid="lighter-account-index-input"
+                      value={lighterAccountIndex}
+                      onChange={(e) => setLighterAccountIndex(e.target.value)}
+                      placeholder="141"
+                      required
+                    />
+                  </label>
+                  <label className="wt-field">
+                    <span>{t("API key index")}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="254"
+                      data-testid="lighter-apikey-index-input"
+                      value={lighterApiKeyIndex}
+                      onChange={(e) => setLighterApiKeyIndex(e.target.value)}
+                    />
+                  </label>
+                </div>
+                {!generateAgentKey && (
+                  <label className="wt-field">
+                    <span>{t("L2 private key (40-byte hex, encrypted)")}</span>
+                    <input
+                      type="password"
+                      data-testid="lighter-private-key-input"
+                      value={lighterPrivateKey}
+                      onChange={(e) => setLighterPrivateKey(e.target.value)}
+                      placeholder="0x..."
+                      required
+                    />
+                  </label>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="wt-wform-row2">
+                  <label className="wt-field">
+                    <span>{t("Main 0x address")}</span>
+                    <input
+                      value={mainAddress}
+                      onChange={(e) => setMainAddress(e.target.value)}
+                      placeholder="0x..."
+                      required
+                    />
+                  </label>
+                  {!generateAgentKey && (
+                    <label className="wt-field">
+                      <span>{t("API / Agent 0x address")}</span>
+                      <input
+                        value={agentAddress}
+                        onChange={(e) => setAgentAddress(e.target.value)}
+                        placeholder="0x..."
+                      />
+                    </label>
+                  )}
+                </div>
+                {!generateAgentKey && (
+                  <label className="wt-field">
+                    <span>
+                      {t("API / Agent private key (trade-only, encrypted)")}
+                    </span>
+                    <input
+                      type="password"
+                      value={agentPrivateKey}
+                      onChange={(e) => setAgentPrivateKey(e.target.value)}
+                      placeholder="0x..."
+                    />
+                  </label>
+                )}
+              </>
             )}
             <div className="wt-wform-row3">
               <label className="wt-field">

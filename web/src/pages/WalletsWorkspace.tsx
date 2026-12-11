@@ -738,7 +738,9 @@ export function WalletsWorkspace() {
   const hasThreeCols = Boolean(
     walletSection === "solana" && selected && !viewingAll && !selectedCluster,
   );
-  const hlAccounts = venueAccounts.filter((a) => a.venue === "hyperliquid");
+  const hlAccounts = venueAccounts.filter(
+    (a) => a.venue === "hyperliquid" || a.venue === "lighter",
+  );
   const vaultLocked = Boolean(vaultLockStatus?.locked);
 
   return (

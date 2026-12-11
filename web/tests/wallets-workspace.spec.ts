@@ -1343,3 +1343,286 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
     await rpcStub.close();
   }
 });
+
+test("PR 5H.2 Lighter API wallet onboarding, L1 lookup, key registration, rotation & step-up removal", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(60_000);
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (err) => consoleErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (
+      msg.type() === "error" &&
+      !msg.text().includes("status of 403 (Forbidden)")
+    ) {
+      consoleErrors.push(msg.text());
+    }
+  });
+
+  let registeredOnMock = false;
+  let lastCreatedAccount: Record<string, unknown> | null = null;
+  await page.route(
+    "**/api/v1/wallets/venues/lighter/lookup*",
+    async (route) => {
+      const u = new URL(route.request().url());
+      const l1Address = u.searchParams.get("l1Address") || "";
+      const network = u.searchParams.get("network") || "testnet";
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          network,
+          chainId: network === "testnet" ? 300 : 304,
+          l1Address,
+          subAccounts: [
+            {
+              index: 141,
+              accountType: 0,
+              l1Address,
+              collateralUsd: 10000,
+              availableBalanceUsd: 9250,
+              status: 1,
+            },
+          ],
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/*/lighter/nonce*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          network: "testnet",
+          accountIndex: 141,
+          apiKeyIndex: 3,
+          nextNonce: registeredOnMock ? 1 : 0,
+          registeredOnchain: registeredOnMock,
+          apiKeys: registeredOnMock
+            ? [
+                {
+                  accountIndex: 141,
+                  apiKeyIndex: 3,
+                  nonce: 1,
+                  publicKey: String(
+                    lastCreatedAccount?.lighterPublicKeyHex || "",
+                  ),
+                  keyType: 0,
+                },
+              ]
+            : [],
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/wallets/venues/*/lighter/register-key",
+    async (route) => {
+      const stepUpHeader = route.request().headers()["x-fased-step-up"];
+      if (!stepUpHeader) {
+        // Let real Core compute and return the real digest-bound 403 step_up_required challenge!
+        await route.continue();
+        return;
+      }
+      registeredOnMock = true;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          account: {
+            ...(lastCreatedAccount || {}),
+            lighterKeyRegistered: true,
+            lighterNextNonce: 1,
+          },
+          submitted: true,
+          registered: true,
+          txHash: "0xlighter_e2e_tx8",
+          txType: 8,
+          nonce: 0,
+          message:
+            "Lighter API key #3 registered on testnet with local EVM wallet",
+        }),
+      });
+    },
+  );
+  await page.route("**/api/v1/wallets/venues/*/test", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        account: {
+          ...(lastCreatedAccount || {}),
+          lighterKeyRegistered: registeredOnMock,
+          accountValueUsd: 10000,
+          withdrawableUsd: 9250,
+          lastConnectionOk: true,
+        },
+        probe: {
+          ok: true,
+          venue: "lighter",
+          environment: "testnet",
+          latencyMs: 12,
+          equityUsd: 10000,
+          availableUsd: 9250,
+          message:
+            "Connected to Lighter (testnet) in 12ms · Acct #141 · Key #3 registered · Nonce 1",
+        },
+      }),
+    });
+  });
+  page.on("response", async (resp) => {
+    if (
+      resp.request().method() === "POST" &&
+      resp.url().endsWith("/api/v1/wallets/venues") &&
+      resp.status() === 201
+    ) {
+      const json = (await resp.json().catch(() => null)) as {
+        account?: Record<string, unknown>;
+      } | null;
+      if (json?.account) lastCreatedAccount = json.account;
+    }
+  });
+
+  await page.goto(url);
+  const claim = JSON.parse(
+    await readFile(join(dir, "claim-code.json"), "utf8"),
+  );
+  await openOwnerSetup(page, claim.code);
+  await revealControl(page, page.getByLabel("Create owner password"), "");
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page.getByRole("button", { name: "Claim workspace" }).click();
+  await expect(
+    page.getByRole("button", { name: "Sign out", exact: true }),
+  ).toBeVisible();
+
+  const confirmStepUp = async () => {
+    const confirmDialog = page.getByRole("dialog", {
+      name: "Owner Confirmation",
+      exact: true,
+    });
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog
+      .getByLabel("Owner password", { exact: true })
+      .fill(fixturePassword);
+    await confirmDialog
+      .getByRole("button", { name: "Confirm", exact: true })
+      .click();
+    await expect(confirmDialog).toBeHidden();
+  };
+
+  // 1. Create a local Custody V2 EVM wallet so Register API Key executes atomic local L1 personal_sign.
+  await page.goto(url + "/#wallets/evm");
+  await page
+    .getByRole("button", { name: "Create EVM Wallet", exact: true })
+    .click();
+  const evmDlg = page.getByRole("dialog", {
+    name: "Add EVM Wallet",
+    exact: true,
+  });
+  await expect(evmDlg).toBeVisible();
+  await evmDlg.getByLabel("Wallet name").fill("Lighter L1 Signer");
+  await evmDlg
+    .getByRole("button", { name: "Create EVM Wallet", exact: true })
+    .click();
+  await expect(evmDlg).toBeHidden();
+  await expect(page.locator(".wt-wlist")).toContainText("Lighter L1 Signer");
+
+  const localEvmAddr =
+    (await page
+      .locator(".wt-whero-addr-row .wt-waddr-btn")
+      .first()
+      .getAttribute("data-tooltip")) ?? "";
+  expect(localEvmAddr).toMatch(/^0x[0-9a-fA-F]{40}$/);
+
+  // 2. Open #wallets/api and connect a Lighter Testnet API wallet with L1 lookup + Vault key generation.
+  await page
+    .locator(".wt-wallets-subbar")
+    .getByRole("tab", { name: /^API Wallets / })
+    .click();
+  await page.getByTestId("api-connect-lighter-btn").click();
+  const ltrDlg = page.getByRole("dialog", {
+    name: "Connect Lighter API Wallet",
+    exact: true,
+  });
+  await expect(ltrDlg).toBeVisible();
+  await expect(ltrDlg.getByTestId("api-venue-lighter")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await ltrDlg.getByLabel("Account name").fill("Lighter Testnet E2E");
+  await ltrDlg.getByTestId("lighter-network-testnet").click();
+  await expect(ltrDlg.getByTestId("lighter-key-mode-generate")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await ltrDlg.getByLabel("Main 0x address").fill(localEvmAddr);
+  await ltrDlg.getByTestId("lighter-lookup-btn").click();
+  await expect(ltrDlg.getByTestId("lighter-discovered-accounts")).toContainText(
+    "#141",
+  );
+  await expect(ltrDlg.getByTestId("lighter-account-index-input")).toHaveValue(
+    "141",
+  );
+  await ltrDlg
+    .getByRole("button", { name: "Connect API wallet", exact: true })
+    .click();
+  await confirmStepUp();
+  await expect(ltrDlg).toBeHidden();
+
+  await expect(page.locator(".wt-venue-panel")).toContainText(
+    "Lighter Testnet E2E",
+  );
+  await expect(page.getByTestId("lighter-pubkey-copy")).toBeVisible();
+  await expect(page.getByTestId("lighter-reg-status")).toContainText(
+    "Unregistered",
+  );
+
+  // 3. Register API Key (Tx 8) with local Custody V2 EVM L1 signer via digest-bound step-up!
+  await page.getByTestId("lighter-register-key-btn").click();
+  await confirmStepUp();
+  await expect(page.getByTestId("lighter-reg-status")).toContainText(
+    "Registered",
+  );
+
+  // 4. Test & Sync live connection.
+  await page.getByTestId("lighter-test-btn").click();
+  await expect(page.locator(".wt-notice-ok")).toContainText("Lighter");
+
+  // 5. Rotate L2 key (resets registered status cleanly with step-up).
+  const initialPubText = await page
+    .getByTestId("lighter-pubkey-copy")
+    .innerText();
+  await page.getByTestId("lighter-rotate-key-btn").click();
+  await confirmStepUp();
+  await expect(page.locator(".wt-notice-ok")).toContainText("Rotated");
+  const rotatedPubText = await page
+    .getByTestId("lighter-pubkey-copy")
+    .innerText();
+  expect(rotatedPubText).not.toBe(initialPubText);
+
+  // 6. Save policy limits & remove wallet via step-up.
+  if (isMobile) {
+    await page
+      .getByRole("tab", { name: "Limits & Safety", exact: true })
+      .click();
+  }
+  await page.getByRole("button", { name: "Save limits", exact: true }).click();
+  await confirmStepUp();
+  await expect(page.locator(".wt-notice-ok")).toContainText("Limits saved");
+
+  await page
+    .getByRole("button", { name: "Remove wallet", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Confirm remove", exact: true })
+    .click();
+  await confirmStepUp();
+  await expect(page.locator(".wt-wlist-empty")).toContainText(
+    "No API wallets yet",
+  );
+
+  expect(consoleErrors).toEqual([]);
+});

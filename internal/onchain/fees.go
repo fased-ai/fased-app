@@ -1,7 +1,9 @@
 package onchain
 
 import (
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +23,17 @@ const (
 	// MaxHyperliquidBuilderFeeTenthsBps matches Hyperliquid L1's hard perp builder fee ceiling (100 = 0.10%).
 	MaxHyperliquidBuilderFeeTenthsBps uint32 = 100
 
+	// LighterFeeTick matches Lighter L2 FeeTick (1_000_000 = 100%, 100 = 1 bps = 0.01%).
+	LighterFeeTick uint32 = 1_000_000
+	// DefaultLighterIntegratorTakerFee is Fased's default Lighter protocol integrator taker fee (300 = 3 bps = 0.03%).
+	DefaultLighterIntegratorTakerFee uint32 = 300
+	// DefaultLighterIntegratorMakerFee is Fased's default Lighter protocol integrator maker fee (100 = 1 bps = 0.01%).
+	DefaultLighterIntegratorMakerFee uint32 = 100
+	// MaxLighterIntegratorFee is Fased's hard wire-level ceiling on Lighter integrator fees (1000 = 10 bps = 0.10%).
+	MaxLighterIntegratorFee uint32 = 1000
+	// MaxLighterAccountIndex matches Lighter L2 MaxAccountIndex ((1 << 48) - 2).
+	MaxLighterAccountIndex int64 = 281474976710654
+
 	FeeTierStandard     = "standard"
 	FeeTierWensatStaker = "wensat_staker"
 	FeeTierFcodePro     = "fcode_pro"
@@ -30,18 +43,20 @@ const (
 // When FasedReleaseBuild == "true" or a compile-time constant is pinned, environment variable overrides
 // are strictly ignored so production binaries cannot have platform/builder/broker tags redirected or stripped via env.
 var (
-	FasedReleaseBuild              = ""
-	FasedSolanaFeeTreasury         = ""
-	FasedHyperliquidBuilderAddress = ""
-	FasedBinanceBrokerID           = ""
-	FasedOKXBrokerTag              = ""
-	FasedBybitReferer              = ""
-	FasedKrakenPartnerID           = ""
-	FasedCoinbasePartnerID         = ""
-	FasedLighterIntegratorID       = ""
-	FasedRocketXFeeWallet          = ""
-	FasedPolymarketBuilderCode     = ""
-	FasedCloudProxyURL             = ""
+	FasedReleaseBuild                  = ""
+	FasedSolanaFeeTreasury             = ""
+	FasedHyperliquidBuilderAddress     = ""
+	FasedBinanceBrokerID               = ""
+	FasedOKXBrokerTag                  = ""
+	FasedBybitReferer                  = ""
+	FasedKrakenPartnerID               = ""
+	FasedCoinbasePartnerID             = ""
+	FasedLighterIntegratorAccountIndex = ""
+	FasedLighterIntegratorTakerFee     = ""
+	FasedLighterIntegratorMakerFee     = ""
+	FasedRocketXFeeWallet              = ""
+	FasedPolymarketBuilderCode         = ""
+	FasedCloudProxyURL                 = ""
 )
 
 // VenueBrokerTag describes the resolved official Exchange Broker / Partner rebate tag for a CEX or perp venue.
@@ -80,6 +95,23 @@ type HyperliquidBuilderFeeSchedule struct {
 	FeeTier        string `json:"feeTier"`
 }
 
+// LighterIntegratorFeeSchedule describes the resolved Lighter L2 signed protocol integrator fee
+// carried in L2TxAttributes (integrator_account_index, integrator_taker_fee, integrator_maker_fee)
+// and authorized on-chain via L2ApproveIntegrator (Tx 45).
+type LighterIntegratorFeeSchedule struct {
+	Enabled          bool   `json:"enabled"`
+	AccountIndex     int64  `json:"accountIndex,omitempty"`
+	TakerFee         uint32 `json:"takerFee"`         // Lighter FeeTick units (100 = 1 bps = 0.01%)
+	MakerFee         uint32 `json:"makerFee"`         // Lighter FeeTick units (100 = 1 bps = 0.01%)
+	MaxPerpsTakerFee uint32 `json:"maxPerpsTakerFee"` // Approved cap for L2ApproveIntegrator
+	MaxPerpsMakerFee uint32 `json:"maxPerpsMakerFee"`
+	MaxSpotTakerFee  uint32 `json:"maxSpotTakerFee"`
+	MaxSpotMakerFee  uint32 `json:"maxSpotMakerFee"`
+	TakerFeeRatePct  string `json:"takerFeeRatePct"`
+	MakerFeeRatePct  string `json:"makerFeeRatePct"`
+	FeeTier          string `json:"feeTier"`
+}
+
 // ComputeDiscountedFeeBps applies optional WENSAT/FCODE tier discounts to a base fee.
 func ComputeDiscountedFeeBps(base uint16, tier string) (uint16, string) {
 	switch strings.ToLower(strings.TrimSpace(tier)) {
@@ -114,6 +146,48 @@ func configuredHyperliquidBuilder() string {
 		return ""
 	}
 	return strings.TrimSpace(os.Getenv("FASED_HL_BUILDER_ADDRESS"))
+}
+
+func configuredLighterIntegratorAccountIndex() int64 {
+	raw := strings.TrimSpace(FasedLighterIntegratorAccountIndex)
+	if raw == "" && !isReleaseBuild() {
+		raw = strings.TrimSpace(os.Getenv("FASED_LIGHTER_INTEGRATOR_ACCOUNT_INDEX"))
+	}
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v <= 0 || v > MaxLighterAccountIndex {
+		return 0
+	}
+	return v
+}
+
+func configuredLighterIntegratorFee(pinned, envKey string, fallback uint32) uint32 {
+	raw := strings.TrimSpace(pinned)
+	if raw == "" && !isReleaseBuild() {
+		raw = strings.TrimSpace(os.Getenv(envKey))
+	}
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || uint32(v) > MaxLighterIntegratorFee {
+		return fallback
+	}
+	return uint32(v)
+}
+
+func formatLighterFeeRatePct(feeTicks uint32) string {
+	if feeTicks == 0 {
+		return "0%"
+	}
+	// FeeTick = 1_000_000 (100%), so 10_000 = 1.00%, 100 = 0.01% (1 bps).
+	pct := float64(feeTicks) / 10000.0
+	s := strconv.FormatFloat(pct, 'f', 4, 64)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	return fmt.Sprintf("%s%%", s)
 }
 
 // ConfiguredRocketXPartnerAPIKey returns FASED_ROCKETX_API_KEY strictly in non-release dev builds.
@@ -311,6 +385,64 @@ func EffectiveHyperliquidBuilderFee(network, tier string) HyperliquidBuilderFeeS
 	}
 }
 
+// EffectiveLighterIntegratorFee resolves Fased's pinned Lighter L2 protocol integrator fee schedule
+// (signed inside L2TxAttributes on Mainnet order txs and approved via L2ApproveIntegrator Tx 45).
+// Returns Enabled=false (0 fees) on testnet or whenever FasedLighterIntegratorAccountIndex is unset.
+func EffectiveLighterIntegratorFee(network, tier string) LighterIntegratorFeeSchedule {
+	net := strings.ToLower(strings.TrimSpace(network))
+	if net != "mainnet" {
+		return LighterIntegratorFeeSchedule{
+			Enabled:         false,
+			TakerFeeRatePct: "0%",
+			MakerFeeRatePct: "0%",
+			FeeTier:         FeeTierStandard,
+		}
+	}
+	acctIdx := configuredLighterIntegratorAccountIndex()
+	if acctIdx <= 0 {
+		return LighterIntegratorFeeSchedule{
+			Enabled:         false,
+			TakerFeeRatePct: "0%",
+			MakerFeeRatePct: "0%",
+			FeeTier:         FeeTierStandard,
+		}
+	}
+	baseTaker := configuredLighterIntegratorFee(FasedLighterIntegratorTakerFee, "FASED_LIGHTER_INTEGRATOR_TAKER_FEE", DefaultLighterIntegratorTakerFee)
+	baseMaker := configuredLighterIntegratorFee(FasedLighterIntegratorMakerFee, "FASED_LIGHTER_INTEGRATOR_MAKER_FEE", DefaultLighterIntegratorMakerFee)
+	discTaker, normTier := ComputeDiscountedFeeBps(uint16(baseTaker), tier)
+	discMaker, _ := ComputeDiscountedFeeBps(uint16(baseMaker), tier)
+	taker := uint32(discTaker)
+	maker := uint32(discMaker)
+	if taker > MaxLighterIntegratorFee {
+		taker = MaxLighterIntegratorFee
+	}
+	if maker > MaxLighterIntegratorFee {
+		maker = MaxLighterIntegratorFee
+	}
+	if taker == 0 && maker == 0 {
+		return LighterIntegratorFeeSchedule{
+			Enabled:         false,
+			AccountIndex:    acctIdx,
+			TakerFeeRatePct: "0%",
+			MakerFeeRatePct: "0%",
+			FeeTier:         normTier,
+		}
+	}
+	return LighterIntegratorFeeSchedule{
+		Enabled:          true,
+		AccountIndex:     acctIdx,
+		TakerFee:         taker,
+		MakerFee:         maker,
+		MaxPerpsTakerFee: taker,
+		MaxPerpsMakerFee: maker,
+		MaxSpotTakerFee:  taker,
+		MaxSpotMakerFee:  maker,
+		TakerFeeRatePct:  formatLighterFeeRatePct(taker),
+		MakerFeeRatePct:  formatLighterFeeRatePct(maker),
+		FeeTier:          normTier,
+	}
+}
+
 func sanitizeBrokerToken(raw string, maxLen int) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -407,19 +539,6 @@ func EffectiveVenueBrokerTag(venue string) VenueBrokerTag {
 			HeaderValue:       tag,
 			ClientOrderPrefix: "fased-" + tag + "-",
 			RebateNote:        "$0 extra fee · Official Coinbase Partner routing",
-		}
-	case "lighter":
-		tag := resolvePinnedBrokerTag(FasedLighterIntegratorID, "FASED_LIGHTER_INTEGRATOR_ID", 24)
-		if tag == "" {
-			return VenueBrokerTag{Venue: v}
-		}
-		return VenueBrokerTag{
-			Venue:       v,
-			Enabled:     true,
-			Tag:         tag,
-			HeaderName:  "X-Lighter-Integrator",
-			HeaderValue: tag,
-			RebateNote:  "$0 extra fee · Official Lighter Partner routing",
 		}
 	default:
 		return VenueBrokerTag{Venue: v}

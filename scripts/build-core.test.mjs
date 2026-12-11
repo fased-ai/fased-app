@@ -92,6 +92,52 @@ test("build-core builds fased-app with optional release version ldflags and reje
     });
     assert.notEqual(badPub.status, 0);
 
+    const feeBuild = spawnSync(
+      process.execPath,
+      ["scripts/build-core.mjs", "--version=0.7.7"],
+      {
+        cwd: dir,
+        env: {
+          ...env,
+          FASED_LIGHTER_INTEGRATOR_ACCOUNT_INDEX: "424242",
+          FASED_LIGHTER_INTEGRATOR_TAKER_FEE: "300",
+          FASED_LIGHTER_INTEGRATOR_MAKER_FEE: "100",
+          FASED_HL_BUILDER_ADDRESS:
+            "0xABCDEF0123456789ABCDEF0123456789ABCDEF01",
+        },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(feeBuild.status, 0, feeBuild.stderr);
+    const feeArgs = await readFile(join(dir, "args"), "utf8");
+    assert.ok(
+      feeArgs.includes(
+        "internal/onchain.FasedLighterIntegratorAccountIndex=424242",
+      ),
+    );
+    assert.ok(
+      feeArgs.includes("internal/onchain.FasedLighterIntegratorTakerFee=300"),
+    );
+    assert.ok(
+      feeArgs.includes("internal/onchain.FasedLighterIntegratorMakerFee=100"),
+    );
+    assert.ok(
+      feeArgs.includes(
+        "internal/onchain.FasedHyperliquidBuilderAddress=0xabcdef0123456789abcdef0123456789abcdef01",
+      ),
+    );
+
+    const badLighterFee = spawnSync(
+      process.execPath,
+      ["scripts/build-core.mjs", "--version=0.7.7"],
+      {
+        cwd: dir,
+        env: { ...env, FASED_LIGHTER_INTEGRATOR_TAKER_FEE: "5000" },
+        encoding: "utf8",
+      },
+    );
+    assert.notEqual(badLighterFee.status, 0);
+
     // Inside a git repository with a semver release tag, un-versioned dev builds
     // stamp <tag>-dev+<shortSha> without enabling release tags or flags.
     const gitEnv = {

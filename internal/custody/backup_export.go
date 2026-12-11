@@ -34,6 +34,7 @@ type CustodyBackupMeta struct {
 	HDRoots           int  `json:"hdRoots"`
 	EVMWallets        int  `json:"evmWallets"`
 	HyperliquidKeys   int  `json:"hyperliquidKeys"`
+	LighterKeys       int  `json:"lighterKeys,omitempty"`
 	VaultWallets      int  `json:"vaultWallets"`
 	VaultKeysExcluded bool `json:"vaultKeysExcluded,omitempty"`
 }
@@ -102,6 +103,7 @@ func countCustodyMeta(ctx context.Context, db *sql.DB, excludeVaultKeys bool) Cu
 	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM evm_wallets WHERE role = 'vault'`).Scan(&evmVaults)
 	meta.VaultWallets += evmVaults
 	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM hyperliquid_keys`).Scan(&meta.HyperliquidKeys)
+	_ = db.QueryRowContext(ctx, `SELECT COUNT(1) FROM lighter_keys`).Scan(&meta.LighterKeys)
 	return meta
 }
 
@@ -326,7 +328,7 @@ func (s *Service) isFreshEmptyCustody(ctx context.Context) bool {
 		return false
 	}
 	meta := countCustodyMeta(ctx, s.db, false)
-	return meta.SolanaWallets == 0 && meta.EVMWallets == 0 && meta.HyperliquidKeys == 0 && meta.HDRoots == 0
+	return meta.SolanaWallets == 0 && meta.EVMWallets == 0 && meta.HyperliquidKeys == 0 && meta.LighterKeys == 0 && meta.HDRoots == 0
 }
 
 func configureCustodySQLite(db *sql.DB) error {

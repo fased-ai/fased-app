@@ -1016,6 +1016,120 @@ func (c *SocketClient) SignHyperliquidScheduleCancel(ctx context.Context, accoun
 	return out, err
 }
 
+func (c *SocketClient) RegisterLighterAPIKey(ctx context.Context, req LighterKeyRegisterRequest) (LighterKeyPublic, error) {
+	var out LighterKeyPublic
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys", req, &out)
+	return out, err
+}
+
+func (c *SocketClient) GenerateLighterAPIKey(ctx context.Context, req LighterKeyRegisterRequest) (LighterKeyPublic, error) {
+	var out LighterKeyPublic
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/generate", req, &out)
+	return out, err
+}
+
+func (c *SocketClient) UpdateLighterAPIKeyPolicy(ctx context.Context, accountID string, req LighterKeyPolicyUpdateRequest) (LighterKeyPublic, error) {
+	var out LighterKeyPublic
+	err := c.do(ctx, http.MethodPatch, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/policy", req, &out)
+	return out, err
+}
+
+func (c *SocketClient) ListLighterAPIKeys(ctx context.Context) ([]LighterKeyPublic, error) {
+	var resp struct {
+		Keys []LighterKeyPublic `json:"keys"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/lighter/keys", nil, &resp)
+	return resp.Keys, err
+}
+
+func (c *SocketClient) DeleteLighterAPIKey(ctx context.Context, accountID string) (bool, error) {
+	var resp struct {
+		Deleted bool `json:"deleted"`
+	}
+	err := c.do(ctx, http.MethodDelete, "/v1/lighter/keys/"+url.PathEscape(accountID), nil, &resp)
+	return resp.Deleted, err
+}
+
+func (c *SocketClient) SignLighterOrder(ctx context.Context, accountID string, intent venuecrypto.LighterOrderIntent, policy venuecrypto.LighterPolicy) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-order", map[string]any{
+		"intent": intent, "policy": policy,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterModify(ctx context.Context, accountID string, intent venuecrypto.LighterModifyIntent, policy venuecrypto.LighterPolicy) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-modify", map[string]any{
+		"intent": intent, "policy": policy,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterCancel(ctx context.Context, accountID string, intent venuecrypto.LighterCancelIntent) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{
+		"intent": intent,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterCancelAll(ctx context.Context, accountID string, intent venuecrypto.LighterCancelAllIntent) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-cancel-all", map[string]any{
+		"intent": intent,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterUpdateLeverage(ctx context.Context, accountID string, intent venuecrypto.LighterUpdateLeverageIntent) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
+		"intent": intent,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterUpdateMargin(ctx context.Context, accountID string, intent venuecrypto.LighterUpdateMarginIntent) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-margin", map[string]any{
+		"intent": intent,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterGroupedOrders(ctx context.Context, accountID string, intent venuecrypto.LighterGroupedOrdersIntent, policy venuecrypto.LighterPolicy) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-grouped", map[string]any{
+		"intent": intent, "policy": policy,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterChangePubKey(ctx context.Context, accountID string, intent venuecrypto.LighterChangePubKeyIntent, localEVMWalletID string) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-change-pubkey", map[string]any{
+		"intent": intent, "localEvmWalletId": localEVMWalletID,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterApproveIntegrator(ctx context.Context, accountID string, intent venuecrypto.LighterApproveIntegratorIntent, localEVMWalletID string) (venuecrypto.LighterSignedTx, error) {
+	var out venuecrypto.LighterSignedTx
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-approve-integrator", map[string]any{
+		"intent": intent, "localEvmWalletId": localEVMWalletID,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignLighterAuthToken(ctx context.Context, accountID string, deadlineUnixSec int64) (LighterAuthTokenResult, error) {
+	var out LighterAuthTokenResult
+	err := c.do(ctx, http.MethodPost, "/v1/lighter/keys/"+url.PathEscape(accountID)+"/sign-auth-token", map[string]any{
+		"deadlineUnixSec": deadlineUnixSec,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) GetVaultLockStatus(ctx context.Context) (VaultLockStatus, error) {
 	var out VaultLockStatus
 	err := c.do(ctx, http.MethodGet, "/v1/vault/lock", nil, &out)

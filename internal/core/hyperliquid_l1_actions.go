@@ -2062,13 +2062,30 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 			return true
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/generate-agent")
+		isLighter := false
+		if rec, rErr := h.store.loadVenueAccountRecord(id); rErr == nil && rec.AccountType == "lighter_api" {
+			isLighter = true
+		}
 		callCtx := ctx
 		if h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", id)
+			stepAction := "hyperliquid-key"
+			if isLighter {
+				stepAction = "lighter-key"
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, stepAction, id)
 			if !ok {
 				return true
 			}
 			callCtx = authCtx
+		}
+		if isLighter {
+			acct, err := h.store.RotateLighterAccountKey(callCtx, id)
+			if err != nil {
+				writeHyperliquidExecError(w, err)
+				return true
+			}
+			writeJSON(w, 200, map[string]any{"account": acct, "lighterPublicKeyHex": acct.LighterPublicKeyHex})
+			return true
 		}
 		acct, err := h.store.GenerateVenueAccountAgentKey(callCtx, id)
 		if err != nil {

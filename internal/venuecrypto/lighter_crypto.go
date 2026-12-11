@@ -11,19 +11,25 @@ import (
 )
 
 const (
-	goldilocksMod                  = uint64(0xffffffff00000001)
-	goldilocksEps                  = uint64(0xffffffff)
-	goldilocksTwoAdicity           = 32
-	goldilocksPowerOfTwoGen        = uint64(7277203076849721926)
-	fp5W                           = uint64(3)
-	fp5DthRoot                     = uint64(1041288259238279555)
-	poseidon2Width                 = 12
-	poseidon2Rate                  = 8
-	poseidon2RoundsF               = 8
-	poseidon2RoundsP               = 22
-	LighterTxTypeCreateOrder uint8 = 14
-	LighterTxTypeCancelOrder uint8 = 15
-	LighterTxTypeUpdateLev   uint8 = 20
+	goldilocksMod                    = uint64(0xffffffff00000001)
+	goldilocksEps                    = uint64(0xffffffff)
+	goldilocksTwoAdicity             = 32
+	goldilocksPowerOfTwoGen          = uint64(7277203076849721926)
+	fp5W                             = uint64(3)
+	fp5DthRoot                       = uint64(1041288259238279555)
+	poseidon2Width                   = 12
+	poseidon2Rate                    = 8
+	poseidon2RoundsF                 = 8
+	poseidon2RoundsP                 = 22
+	LighterTxTypeChangePubKey  uint8 = 8
+	LighterTxTypeCreateOrder   uint8 = 14
+	LighterTxTypeCancelOrder   uint8 = 15
+	LighterTxTypeCancelAll     uint8 = 16
+	LighterTxTypeModifyOrder   uint8 = 17
+	LighterTxTypeUpdateLev     uint8 = 20
+	LighterTxTypeGroupedOrders uint8 = 28
+	LighterTxTypeUpdateMargin  uint8 = 29
+	LighterTxTypeApproveInteg  uint8 = 45
 )
 
 var (
@@ -622,6 +628,39 @@ func LighterPoseidon2HashToFp5(elems []uint64) [5]uint64 {
 		gCanon(perm[3]),
 		gCanon(perm[4]),
 	}
+}
+
+// lighterPoseidon2HashNoPad outputs the 4-limb HashOut used by L2CreateGroupedOrders (Tx 28).
+func lighterPoseidon2HashNoPad(elems []uint64) [4]uint64 {
+	h := LighterPoseidon2HashToFp5(elems)
+	return [4]uint64{h[0], h[1], h[2], h[3]}
+}
+
+func lighterPoseidon2HashTwoToOne(a, b [4]uint64) [4]uint64 {
+	return lighterPoseidon2HashNoPad([]uint64{a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]})
+}
+
+// lighterBytesToGoldilocksArray matches elliottech/poseidon_crypto/field/goldilocks.ArrayFromCanonicalLittleEndianBytes.
+func lighterBytesToGoldilocksArray(in []byte) ([]uint64, error) {
+	if len(in) == 0 {
+		return nil, errors.New("empty byte slice for Goldilocks encoding")
+	}
+	nChunks := (len(in) + 7) / 8
+	out := make([]uint64, 0, nChunks)
+	for i := 0; i < len(in); i += 8 {
+		var chunk [8]byte
+		end := i + 8
+		if end > len(in) {
+			end = len(in)
+		}
+		copy(chunk[:], in[i:end])
+		v := binary.LittleEndian.Uint64(chunk[:])
+		if v >= goldilocksMod {
+			return nil, errors.New("non-canonical Goldilocks chunk in byte array")
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 type ecgfp5Point struct {

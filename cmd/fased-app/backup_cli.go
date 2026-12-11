@@ -562,6 +562,7 @@ func runFullEncryptedCLIBackup(opts fullCLIBackupOpts, out, errOut io.Writer) er
 			HDRoots:           cMeta.HDRoots,
 			EVMWallets:        cMeta.EVMWallets,
 			HyperliquidKeys:   cMeta.HyperliquidKeys,
+			LighterKeys:       cMeta.LighterKeys,
 			VaultWallets:      cMeta.VaultWallets,
 			VaultKeysExcluded: opts.excludeVaultKeys,
 		}
