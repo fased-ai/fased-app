@@ -4,6 +4,7 @@ import {
   Database,
   ExternalLink,
   MessageSquare,
+  Monitor,
   RefreshCw,
   Search,
   Sparkles,
@@ -57,8 +58,20 @@ import {
 import { NewsPulseBoard } from "../components/news/NewsPulseBoard";
 import { NewsSituationMap } from "../components/news/NewsSituationMap";
 import { NewsEventStudyPanel } from "../components/news/NewsEventStudyPanel";
+import {
+  NEWS_SQUAWK_STORAGE_KEY,
+  NewsBreakingRibbon,
+  playSquawkChime,
+  readSquawkEnabled,
+} from "../components/news/NewsBreakingRibbon";
+import { NewsLiveStreamsModal } from "../components/news/NewsLiveStreamsModal";
 import { PolymarketPositionsPanel } from "../components/news/PolymarketPositionsPanel";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
+import {
+  buildNewsEventWorkflowGraph,
+  buildPolymarketWorkflowGraph,
+  buildStrategyWorkflowGraph,
+} from "../components/trade/strategy-workflow-templates";
 import {
   searchPolymarketMarkets,
   type PolymarketSearchMarket,
@@ -103,8 +116,9 @@ export function NewsWorkspace() {
       instanceId: core.instanceId,
       request: core.request,
       stream: core.stream,
+      streamGet: core.streamGet,
     }),
-    [core.mode, core.instanceId, core.request, core.stream],
+    [core.mode, core.instanceId, core.request, core.stream, core.streamGet],
   );
 
   const [deskPreset, setDeskPreset] = useState<DeskPreset>("all");
@@ -160,6 +174,20 @@ export function NewsWorkspace() {
   const [matchingMarkets, setMatchingMarkets] = useState(false);
   const matchReqRef = useRef(0);
   const [selectedId, setSelectedId] = useState(() => consumeNewsFocusEvent());
+  const [squawkEnabled, setSquawkEnabled] = useState(() => readSquawkEnabled());
+  const squawkEnabledRef = useRef(squawkEnabled);
+  squawkEnabledRef.current = squawkEnabled;
+  const [streamsOpen, setStreamsOpen] = useState(false);
+
+  const toggleSquawk = useCallback(() => {
+    setSquawkEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(NEWS_SQUAWK_STORAGE_KEY, next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  }, []);
 
   const singleCategoryParam = categories.length === 1 ? categories[0] : "";
 
@@ -367,6 +395,7 @@ export function NewsWorkspace() {
         let merged = false;
         if (payload?.event?.id) {
           const incomingEv = payload.event;
+          let isBrandNew = false;
           setMapSummary((prev) => {
             if (!prev) return prev;
             const prevEvents = prev.events ?? [];
@@ -376,10 +405,20 @@ export function NewsWorkspace() {
               nextEvents = prevEvents.slice();
               nextEvents[idx] = { ...nextEvents[idx], ...incomingEv };
             } else {
+              isBrandNew = true;
               nextEvents = [incomingEv, ...prevEvents].slice(0, 400);
             }
             return { ...prev, events: nextEvents };
           });
+          if (
+            isBrandNew &&
+            squawkEnabledRef.current &&
+            (incomingEv.lane === "fast" ||
+              incomingEv.urgency >= 0.7 ||
+              (incomingEv.importance ?? 0) >= 70)
+          ) {
+            playSquawkChime();
+          }
           merged = true;
         }
         if (payload?.prediction?.id) {
@@ -670,6 +709,9 @@ export function NewsWorkspace() {
 
   function createAlertFromEvent(ev: IntelEvent) {
     try {
+      const topMarket =
+        selectedEvent?.id === ev.id ? (matchedMarkets[0] ?? null) : null;
+      const workflowGraph = buildNewsEventWorkflowGraph(ev, topMarket);
       sessionStorage.setItem(
         "fased.task.draft.v1",
         JSON.stringify({
@@ -677,8 +719,9 @@ export function NewsWorkspace() {
           goalDomain: "news",
           goalObjective: `Monitor & react to ${ev.sentiment} ${ev.category} catalyst: ${ev.title.slice(0, 140)}`,
           scheduleKind: "event",
-          eventFilter: "world.urgent",
+          eventFilter: ev.lane === "fast" ? "news.fast" : "world.urgent",
           symbol: ev.tickers?.[0] || "",
+          workflowGraph,
         }),
       );
     } catch {}
@@ -687,15 +730,23 @@ export function NewsWorkspace() {
 
   function createTaskFromArbitrage(arb: PredictionArbitrage) {
     try {
+      const workflowGraph = buildStrategyWorkflowGraph(
+        "wf-news-poly-kalshi-spread-guard",
+        {
+          venue: "hyperliquid",
+          symbol: arb.tickers?.[0] || "BTC",
+        },
+      );
       sessionStorage.setItem(
         "fased.task.draft.v1",
         JSON.stringify({
           name: `Arb Watch: ${arb.topic.slice(0, 48)}`,
-          goalDomain: "trading",
+          goalDomain: "news",
           goalObjective: `Track Polymarket (${formatProbPct(arb.polymarketProb)}) vs Kalshi (${formatProbPct(arb.kalshiProb)}) ${arb.spreadPct.toFixed(1)}% spread on ${arb.topic}`,
           scheduleKind: "event",
-          eventFilter: "world.prediction",
+          eventFilter: "prediction.odds_shift",
           symbol: arb.tickers?.[0] || "",
+          workflowGraph,
         }),
       );
     } catch {}
@@ -970,6 +1021,16 @@ export function NewsWorkspace() {
           <button
             type="button"
             className="f-icon-btn"
+            data-testid="news-live-streams-btn"
+            title={t("Live Streams")}
+            aria-label={t("Live Streams")}
+            onClick={() => setStreamsOpen(true)}
+          >
+            <Monitor size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="f-icon-btn"
             title={t("Sync")}
             aria-label={t("Sync")}
             disabled={busy || reqCore.mode !== "ready"}
@@ -993,6 +1054,20 @@ export function NewsWorkspace() {
           </button>
         </div>
       </header>
+
+      <NewsBreakingRibbon
+        t={t}
+        events={rawEvents}
+        squawkEnabled={squawkEnabled}
+        onToggleSquawk={toggleSquawk}
+        onSelectEvent={(ev) => {
+          setSelectedId(ev.id);
+          if (wireTab !== "wire") {
+            setWireTab("wire");
+            if (route !== "news") navigate("news");
+          }
+        }}
+      />
 
       <div className="nws-body">
         {error && (
@@ -1569,11 +1644,13 @@ export function NewsWorkspace() {
 
             <NewsReaderPane
               t={t}
+              core={reqCore}
               selectedEvent={selectedEvent}
               selectedAnalysis={selectedAnalysis}
               analyzingStory={analyzingStory}
               matchedMarkets={matchedMarkets}
               matchingMarkets={matchingMarkets}
+              marketTape={pulseSnapshot?.marketTape}
               sentimentPulse={sentimentPulse}
               sentiment4D={pulseSnapshot?.sentiment4D}
               predictions={predictions}
@@ -1634,20 +1711,30 @@ export function NewsWorkspace() {
         market={tradePolyMarket}
         onClose={() => setTradePolyMarket(null)}
         onAutomate={(mkt) => {
-          window.sessionStorage.setItem(
-            "fased.tasks.handoff",
-            JSON.stringify({
-              name: `Polymarket · ${mkt.question.slice(0, 42)}`,
-              goalDomain: "news",
-              goalObjective: `Execute Polymarket YES/NO rule-audited order on: ${mkt.question}`,
-              scheduleKind: "event",
-              eventFilter: "world.urgent",
-              execMode: "standalone",
-              approvalPolicy: "manual",
-            }),
-          );
+          try {
+            const workflowGraph = buildPolymarketWorkflowGraph(mkt);
+            window.sessionStorage.setItem(
+              "fased.task.draft.v1",
+              JSON.stringify({
+                name: `Polymarket · ${mkt.question.slice(0, 42)}`,
+                goalDomain: "news",
+                goalObjective: `Execute Polymarket YES/NO rule-audited order on: ${mkt.question}`,
+                scheduleKind: "event",
+                eventFilter: "prediction.odds_shift",
+                execMode: "hybrid",
+                approvalPolicy: "manual",
+                workflowGraph,
+              }),
+            );
+          } catch {}
           navigate("tasks");
         }}
+      />
+
+      <NewsLiveStreamsModal
+        open={streamsOpen}
+        t={t}
+        onClose={() => setStreamsOpen(false)}
       />
     </section>
   );

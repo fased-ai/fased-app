@@ -14,6 +14,7 @@ import {
   type SwarmRequest,
   type TaskLibraries,
   type UniversalTask,
+  type WorkflowGraph,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
 import type { EVMWallet } from "../evm-wallets";
@@ -42,6 +43,7 @@ export type TaskComposerDraftSeed = {
   execMode?: ExecMode;
   approvalPolicy?: ApprovalPolicy;
   macroBlackoutMin?: number;
+  workflowGraph?: WorkflowGraph;
 };
 
 type IntervalUnit = "sec" | "min" | "hr";
@@ -423,6 +425,9 @@ export function TaskComposerModal({
           constraints,
           status: activateNow ? "active" : "draft",
           createdVia: "ui",
+          ...(initialDraft?.workflowGraph?.nodes?.length
+            ? { workflowGraph: initialDraft.workflowGraph }
+            : {}),
         });
       }
       onClose();
@@ -533,6 +538,12 @@ export function TaskComposerModal({
             >
               {t("Workflow")}
             </button>
+          </div>
+        )}
+
+        {!isEdit && (initialDraft?.workflowGraph?.nodes?.length ?? 0) > 0 && (
+          <div className="f-pill f-mono" data-testid="composer-attached-dag">
+            {`${t("Visual DAG attached")} · ${initialDraft!.workflowGraph!.nodes.length} ${t("nodes")}`}
           </div>
         )}
 

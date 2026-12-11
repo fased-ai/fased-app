@@ -239,6 +239,9 @@ export function TradeStrategiesTab({
   const [validationRun, setValidationRun] =
     useState<ValidationRunRecord | null>(null);
   const [recentRuns, setRecentRuns] = useState<ValidationRunSummary[]>([]);
+  const [wfCatFilter, setWfCatFilter] = useState<"all" | "trading" | "news">(
+    "all",
+  );
   const [importOpen, setImportOpen] = useState(false);
   const [importRaw, setImportRaw] = useState("");
   const [busy, setBusy] = useState(false);
@@ -269,43 +272,58 @@ export function TradeStrategiesTab({
     const curCore = coreRef.current;
     if (curCore.mode !== "ready") return;
     try {
-      const [scRes, runsRes, hubRes, srcRes, taskRes, feedsRes, accRes] =
-        await Promise.all([
-          listLabScripts(curCore),
-          listLabRuns(curCore, 12),
-          listHubPackages(curCore).catch(() => ({
-            wenHeld: true,
-            satStatus: "deferred_wen_hold",
-            packages: [] as HubPackage[],
-            fixtureMode: false,
-          })),
-          listHubSources(curCore).catch(() => ({
-            sources: [] as HubSource[],
-            count: 0,
-          })),
-          listUniversalTasks(curCore, { goal: "trading", limit: 15 }).catch(
-            () => [] as UniversalTask[],
-          ),
-          fetchCustomFeeds(curCore).catch(() => [] as CustomFeedSummary[]),
-          getTradeAccounts(curCore).catch(
-            () =>
-              [
-                {
-                  id: "paper",
-                  label: "Paper",
-                  kind: "paper",
-                  executionMode: "paper",
-                },
-              ] as TradeAccountOption[],
-          ),
-        ]);
+      const [
+        scRes,
+        runsRes,
+        hubRes,
+        srcRes,
+        taskRes,
+        newsTaskRes,
+        feedsRes,
+        accRes,
+      ] = await Promise.all([
+        listLabScripts(curCore),
+        listLabRuns(curCore, 12),
+        listHubPackages(curCore).catch(() => ({
+          wenHeld: true,
+          satStatus: "deferred_wen_hold",
+          packages: [] as HubPackage[],
+          fixtureMode: false,
+        })),
+        listHubSources(curCore).catch(() => ({
+          sources: [] as HubSource[],
+          count: 0,
+        })),
+        listUniversalTasks(curCore, { goal: "trading", limit: 15 }).catch(
+          () => [] as UniversalTask[],
+        ),
+        listUniversalTasks(curCore, { goal: "news", limit: 15 }).catch(
+          () => [] as UniversalTask[],
+        ),
+        fetchCustomFeeds(curCore).catch(() => [] as CustomFeedSummary[]),
+        getTradeAccounts(curCore).catch(
+          () =>
+            [
+              {
+                id: "paper",
+                label: "Paper",
+                kind: "paper",
+                executionMode: "paper",
+              },
+            ] as TradeAccountOption[],
+        ),
+      ]);
       const list = scRes.scripts ?? [];
       setScripts(list);
       onScriptsChangedRef.current?.(list);
       setRecentRuns(runsRes.runs ?? []);
       setHubPackages(hubRes.packages ?? []);
       setHubSources(srcRes.sources ?? []);
-      setTradingTasks(taskRes ?? []);
+      const mergedTasksMap = new Map<string, UniversalTask>();
+      for (const tk of [...(taskRes ?? []), ...(newsTaskRes ?? [])]) {
+        mergedTasksMap.set(tk.id, tk);
+      }
+      setTradingTasks(Array.from(mergedTasksMap.values()));
       setCustomFeeds(feedsRes ?? []);
       setTradeAccounts(
         accRes.length > 0
@@ -384,7 +402,7 @@ export function TradeStrategiesTab({
               eventFilter:
                 opts?.triggerMode === "webhook"
                   ? "webhook.tradingview"
-                  : "world.urgent",
+                  : tpl.eventFilter || "world.urgent",
             };
       const lossCap =
         opts?.dailyLossCapUsd && opts.dailyLossCapUsd > 0
@@ -398,7 +416,7 @@ export function TradeStrategiesTab({
           name: opts?.scriptName
             ? `${opts.scriptName} · ${useSymbol}`
             : `${useSymbol} ${tpl.name}`,
-          goalDomain: "trading",
+          goalDomain: tpl.category === "news" ? "news" : "trading",
           goalObjective: tpl.description,
           scheduleKind: schedKind,
           scheduleSpec: schedSpec,
@@ -1137,14 +1155,52 @@ export function TradeStrategiesTab({
           <aside className="trd-pane-card trd-strat-rail">
             <div className="trd-pane-head">
               <h2>{t("Templates")}</h2>
+              <div
+                className="trd-inline-actions"
+                data-testid="strat-wf-cat-filter"
+              >
+                {(["all", "trading", "news"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    data-testid={`strat-wf-cat-${cat}`}
+                    className={`trade-mini-btn ${wfCatFilter === cat ? "is-active" : ""}`}
+                    onClick={() => setWfCatFilter(cat)}
+                  >
+                    {cat === "all"
+                      ? t("All")
+                      : cat === "trading"
+                        ? t("Trading")
+                        : t("News")}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="trd-scroll-list">
-              {STRATEGY_WORKFLOW_TEMPLATES.map((tpl) => (
+              {STRATEGY_WORKFLOW_TEMPLATES.filter(
+                (tpl) =>
+                  wfCatFilter === "all" ||
+                  (tpl.category ?? "trading") === wfCatFilter,
+              ).map((tpl) => (
                 <div key={tpl.id} className="trd-list-row">
                   <strong className="trd-row-title">{t(tpl.name)}</strong>
                   <div className="subtle">{tpl.description}</div>
                   <div className="trd-row-meta">
-                    <span className="trade-source-pill">{tpl.execMode}</span>
+                    <span className="trade-source-pill">
+                      {tpl.category === "news" ? t("News") : tpl.execMode}
+                    </span>
+                    {tpl.category === "news" && (
+                      <button
+                        type="button"
+                        className="trade-mini-btn"
+                        data-testid={`event-study-${tpl.id}`}
+                        onClick={() => {
+                          window.location.hash = "#news/study";
+                        }}
+                      >
+                        {t("Event Study")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="wt-btn-rose-sm"

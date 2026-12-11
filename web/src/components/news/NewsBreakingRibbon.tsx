@@ -1,0 +1,118 @@
+import { Radio, Volume2, VolumeX } from "../../icons";
+import { formatRelativeTime, type IntelEvent } from "../../news";
+
+export const NEWS_SQUAWK_STORAGE_KEY = "fased.news.squawk.v1";
+
+export function readSquawkEnabled(): boolean {
+  try {
+    return localStorage.getItem(NEWS_SQUAWK_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function playSquawkChime(): void {
+  try {
+    const AudioCtx =
+      typeof window !== "undefined"
+        ? window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext
+        : undefined;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(1174.66, now + 0.08);
+    gain.gain.setValueAtTime(0.05, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 350);
+  } catch {
+    // ignore audio autoplay or headless errors
+  }
+}
+
+export interface NewsBreakingRibbonProps {
+  t: (key: string) => string;
+  events: IntelEvent[];
+  squawkEnabled: boolean;
+  onToggleSquawk: () => void;
+  onSelectEvent: (ev: IntelEvent) => void;
+}
+
+export function NewsBreakingRibbon({
+  t,
+  events,
+  squawkEnabled,
+  onToggleSquawk,
+  onSelectEvent,
+}: NewsBreakingRibbonProps) {
+  const highPriority = events.filter(
+    (ev) =>
+      ev.lane === "fast" || ev.urgency >= 0.7 || (ev.importance ?? 0) >= 65,
+  );
+  const flashes = (highPriority.length > 0 ? highPriority : events).slice(0, 6);
+
+  if (flashes.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      className="nws-breaking-ribbon"
+      data-testid="news-breaking-ribbon"
+      role="region"
+      aria-label={t("Breaking")}
+    >
+      <span className="nws-breaking-badge f-mono">
+        <Radio size={11} aria-hidden="true" />
+        <span>{t("Breaking")}</span>
+      </span>
+      <div className="nws-breaking-track">
+        {flashes.map((ev) => (
+          <button
+            key={ev.id}
+            type="button"
+            className={`nws-breaking-chip ${ev.lane === "fast" ? "is-fast" : ""}`}
+            onClick={() => onSelectEvent(ev)}
+            title={ev.title}
+          >
+            {ev.tickers?.[0] && (
+              <span className="nws-breaking-tk f-mono">{ev.tickers[0]}</span>
+            )}
+            <span className="nws-breaking-text">{ev.title}</span>
+            {ev.publishedAt > 0 && (
+              <span className="nws-breaking-age f-mono">
+                {formatRelativeTime(ev.publishedAt)}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        className={`f-icon-btn nws-squawk-btn ${squawkEnabled ? "is-active" : ""}`}
+        data-testid="news-squawk-toggle"
+        aria-pressed={squawkEnabled}
+        title={squawkEnabled ? t("Squawk on") : t("Squawk muted")}
+        aria-label={t("Audio Squawk")}
+        onClick={onToggleSquawk}
+      >
+        {squawkEnabled ? (
+          <Volume2 size={13} aria-hidden="true" />
+        ) : (
+          <VolumeX size={13} aria-hidden="true" />
+        )}
+      </button>
+    </div>
+  );
+}

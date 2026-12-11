@@ -40,6 +40,14 @@ import {
   type IntelEvent,
 } from "./news";
 import { computeChokepointStatuses } from "./components/news/world-map-geo";
+import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
+import { playSquawkChime } from "./components/news/NewsBreakingRibbon";
+import {
+  buildNewsEventWorkflowGraph,
+  buildPolymarketWorkflowGraph,
+  buildStrategyWorkflowGraph,
+  STRATEGY_WORKFLOW_TEMPLATES,
+} from "./components/trade/strategy-workflow-templates";
 import {
   approvePolymarketContracts,
   cancelPolymarketOrder,
@@ -501,5 +509,61 @@ describe("news helpers and API wrappers", () => {
     const hormuz = statuses.find((s) => s.point.id === "hormuz");
     expect(hormuz?.level).toBe("critical");
     expect(hormuz?.nearbyEvents.length).toBe(2);
+  });
+
+  it("builds valid news-to-trade strategy workflow templates and event/polymarket DAGs (PR 6D.2)", () => {
+    const newsTemplates = STRATEGY_WORKFLOW_TEMPLATES.filter(
+      (t) => t.category === "news",
+    );
+    expect(newsTemplates.length).toBe(6);
+
+    for (const tpl of newsTemplates) {
+      const g = buildStrategyWorkflowGraph(tpl.id, {
+        venue: "hyperliquid",
+        symbol: "BTC",
+      });
+      expect(g.nodes.length).toBeGreaterThanOrEqual(5);
+      expect(g.edges.length).toBeGreaterThanOrEqual(4);
+      const nodeIds = new Set(g.nodes.map((n) => n.id));
+      for (const edge of g.edges) {
+        expect(nodeIds.has(edge.source)).toBe(true);
+        expect(nodeIds.has(edge.target)).toBe(true);
+      }
+    }
+
+    const evGraph = buildNewsEventWorkflowGraph(sampleEvents[0], {
+      id: "poly-btc-100k",
+      slug: "btc-100k",
+      question: "Will BTC hit $100k?",
+    });
+    expect(evGraph.nodes.map((n) => n.subtype)).toEqual([
+      "news_event",
+      "news_gate",
+      "prediction_book",
+      "news_thesis",
+      "polymarket_order",
+      "news_outcome_eval",
+    ]);
+
+    const polyGraph = buildPolymarketWorkflowGraph({
+      id: "poly-fed-cut",
+      slug: "fed-rate-cut",
+      question: "Will the Fed cut rates?",
+      yesProb: 0.62,
+    });
+    expect(polyGraph.nodes[0].subtype).toBe("prediction_shift");
+    expect(polyGraph.nodes.some((n) => n.subtype === "polymarket_order")).toBe(
+      true,
+    );
+
+    expect(CURATED_LIVE_STREAMS.length).toBeGreaterThanOrEqual(6);
+    for (const s of CURATED_LIVE_STREAMS) {
+      expect(s.watchUrl.startsWith("https://")).toBe(true);
+      expect(s.embedUrl.startsWith("https://www.youtube-nocookie.com/")).toBe(
+        true,
+      );
+    }
+
+    expect(() => playSquawkChime()).not.toThrow();
   });
 });

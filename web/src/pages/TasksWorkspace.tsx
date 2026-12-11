@@ -481,7 +481,11 @@ export function TasksWorkspace() {
   }, [tasks]);
 
   async function handleCreateTask(input: Partial<UniversalTask>) {
-    const created = await createUniversalTask(reqCore, input);
+    const { workflowGraph, ...createPayload } = input;
+    const created = await createUniversalTask(reqCore, createPayload);
+    if (workflowGraph && workflowGraph.nodes.length > 0) {
+      await saveTaskGraph(reqCore, created.id, workflowGraph);
+    }
     if (composerState?.draftMemoryId) {
       await reqCore
         .request(
@@ -493,7 +497,9 @@ export function TasksWorkspace() {
     }
     await loadTasks();
     setSelectedId(created.id);
-    setActiveTab("tasks");
+    setActiveTab(
+      workflowGraph && workflowGraph.nodes.length > 0 ? "workflows" : "tasks",
+    );
   }
 
   async function handleUpdateTask(id: string, input: Partial<UniversalTask>) {
