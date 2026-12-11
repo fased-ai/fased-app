@@ -296,7 +296,8 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 429, ErrRateLimited.Error())
 			return
 		}
-		if r.Context().Value(privateIPCKey{}) != true && !h.loginBackoff.Allow(h.store.now()) {
+		localBackoffKey := "local:" + h.ratePeerKey(r)
+		if r.Context().Value(privateIPCKey{}) != true && !h.loginBackoff.AllowKey(h.store.now(), localBackoffKey) {
 			writeError(w, 429, ErrRateLimited.Error())
 			return
 		}
@@ -336,7 +337,7 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		if hasSignerAuth {
 			if _, _, authErr := cs.AuthorizeOwnerAction(r.Context(), request.Password, "unlock", "local"); authErr != nil {
-				h.loginBackoff.RecordFailure(h.store.now())
+				h.loginBackoff.RecordFailureKey(h.store.now(), localBackoffKey)
 				h.store.RecordSecurityAudit(r.Context(), "auth.local_unlock.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
 				writeError(w, 401, "Incorrect owner password.")
 				return
@@ -362,7 +363,7 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "session unavailable")
 			return
 		}
-		h.loginBackoff.Reset()
+		h.loginBackoff.ResetKey(localBackoffKey)
 		h.store.RecordSecurityAudit(r.Context(), "auth.local_unlock.succeeded", h.ratePeerKey(r), r.URL.Path, "ok", "")
 	default:
 		writeError(w, 400, "unsupported Local access request")

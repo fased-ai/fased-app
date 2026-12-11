@@ -63,7 +63,7 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config, allowCreate 
 			return nil, "", errors.New("CREDENTIALS_DIRECTORY outside trusted systemd credential path")
 		}
 		credPath := filepath.Join(credDir, systemdKEKCredName)
-		raw, err := readCredentialRegularFile(credPath, 4096)
+		raw, err := readCredentialRegularFile(credPath, 4096, true)
 		if err != nil || len(raw) == 0 {
 			return nil, "", fmt.Errorf("%w: systemd credential %s unavailable: %v", ErrProtectedKEKUnavailable, systemdKEKCredName, err)
 		}
@@ -127,7 +127,7 @@ func ProbeOSKEKAvailable(ctx context.Context, dataDir string) bool {
 	return errors.Is(err, providersecrets.ErrMissing)
 }
 
-func readCredentialRegularFile(path string, maxBytes int64) ([]byte, error) {
+func readCredentialRegularFile(path string, maxBytes int64, allowSystemdACL bool) ([]byte, error) {
 	f, err := openNoFollowReadOnly(path)
 	if err != nil {
 		return nil, err
@@ -146,8 +146,20 @@ func readCredentialRegularFile(path string, maxBytes int64) ([]byte, error) {
 	if info.Size() <= 0 || info.Size() > maxBytes {
 		return nil, errors.New("credential file empty or oversized")
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o037 != 0 {
-		return nil, errors.New("credential file permissions too permissive")
+	if runtime.GOOS != "windows" {
+		perm := info.Mode().Perm()
+		if perm&0o077 != 0 {
+			// On Linux systemd LoadCredential, a root-owned 0440 credential file carries an
+			// exact POSIX ACL mask granting read-only access solely to the service UID.
+			// Generic 0440/0640 group-readable files without exactServiceACL are strictly rejected.
+			if allowSystemdACL && perm == 0o440 {
+				if aclErr := verifySystemdCredentialACL(f); aclErr != nil {
+					return nil, aclErr
+				}
+			} else {
+				return nil, errors.New("credential file permissions too permissive")
+			}
+		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil || int64(len(raw)) > maxBytes {
@@ -241,7 +253,7 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 		}
 	}()
 
-	if rawSealed, sErr := readCredentialRegularFile(sealedPath, 64*1024); sErr == nil {
+	if rawSealed, sErr := readCredentialRegularFile(sealedPath, 64*1024, false); sErr == nil {
 		var env sealedMasterKeyEnvelope
 		jErr := json.Unmarshal(rawSealed, &env)
 		clear(rawSealed)
@@ -269,7 +281,7 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 	}
 
 	// Check for unsealed dev key (either reuse as dev-only or upgrade into sealed envelope if KEK is present).
-	if rawLegacy, lErr := readCredentialRegularFile(legacyPath, masterKeyBytes); lErr == nil {
+	if rawLegacy, lErr := readCredentialRegularFile(legacyPath, masterKeyBytes, false); lErr == nil {
 		if len(rawLegacy) != masterKeyBytes {
 			clear(rawLegacy)
 			return nil, "", errors.New("corrupt signer master key")

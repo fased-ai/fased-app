@@ -322,13 +322,29 @@ func normalizeVenuePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueA
 	if withdrawalsEnabled && (out.ApprovalMode != "manual_review" || out.AllowTasks || out.AllowAgents) {
 		return VenueAccountPolicy{}, errors.New("API keys with withdrawals enabled cannot run autonomous tasks or bots — disable withdrawals on your exchange API key first")
 	}
-	if out.MaxOrderUSD <= 0 {
+	const maxVenueUSD = 1_000_000_000.0
+	for _, f := range []struct {
+		name string
+		val  float64
+	}{
+		{"maxOrderUsd", out.MaxOrderUSD},
+		{"maxDailyVolumeUsd", out.MaxDailyVolumeUSD},
+		{"maxDailyLossUsd", out.MaxDailyLossUSD},
+	} {
+		if math.IsNaN(f.val) || math.IsInf(f.val, 0) || f.val < 0 || f.val > maxVenueUSD {
+			return VenueAccountPolicy{}, fmt.Errorf("invalid %s policy value", f.name)
+		}
+	}
+	if out.MaxOrderUSD == 0 {
 		out.MaxOrderUSD = 500
 	}
-	if out.MaxDailyVolumeUSD <= 0 {
+	if out.MaxDailyVolumeUSD == 0 {
 		out.MaxDailyVolumeUSD = out.MaxOrderUSD * 5
+		if out.MaxDailyVolumeUSD > maxVenueUSD {
+			out.MaxDailyVolumeUSD = maxVenueUSD
+		}
 	}
-	if out.MaxDailyLossUSD <= 0 {
+	if out.MaxDailyLossUSD == 0 {
 		out.MaxDailyLossUSD = out.MaxOrderUSD
 	}
 	if out.MaxLeverage > venuecrypto.HyperliquidMaxHardLeverage {
@@ -2379,7 +2395,11 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			}
 			callCtx := ctx
 			if (strings.TrimSpace(req.AgentPrivateKey) != "" || req.GenerateAgentKey) && h.hasAnyOwnerAuth(ctx) {
-				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+				regNet := "mainnet"
+				if strings.EqualFold(strings.TrimSpace(req.Network), "testnet") {
+					regNet = "testnet"
+				}
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "register:"+regNet)
 				if !ok {
 					return
 				}
@@ -3192,11 +3212,8 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 				writeJSON(w, 200, res)
 				return
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
-			if !ok {
-				return
-			}
-			callCtx = authCtx
+			writeError(w, 400, "no Custody V2 EVM wallet matching this Hyperliquid main address")
+			return
 		}
 		res, err := h.store.ApproveVenueBuilderFee(callCtx, id, req)
 		if err != nil {
@@ -3220,7 +3237,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			}
 			callCtx := ctx
 			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && rec.AccountType == "hyperliquid_api" && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
-				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", id)
 				if !ok {
 					return
 				}
@@ -3242,7 +3259,7 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			}
 			callCtx := ctx
 			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && rec.AccountType == "hyperliquid_api" && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
-				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", id)
 				if !ok {
 					return
 				}

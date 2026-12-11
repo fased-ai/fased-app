@@ -34,6 +34,13 @@ func (rt *soakHLTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	case "/info":
 		reqType, _ := payload["type"].(string)
 		switch reqType {
+		case "allMids":
+			dex, _ := payload["dex"].(string)
+			if dex == "xyz" {
+				respBody = `{"xyz:XYZ100":"26659","xyz:NVDA":"130.75"}`
+			} else {
+				respBody = `{"BTC":"96420","ETH":"3420.5","SOL":"214.8","PURR/USDC":"0.245","@0":"0.245"}`
+			}
 		case "metaAndAssetCtxs":
 			dex, _ := payload["dex"].(string)
 			if dex == "xyz" {

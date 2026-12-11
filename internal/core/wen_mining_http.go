@@ -1171,7 +1171,8 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				custody.SolanaATAProgram,
 				prog,
 			}
-			if fcodProg, _, ok := custody.EffectiveFcodStakingConfig(in.Mining.Cluster); ok && fcodProg != "" {
+			vm, _ := cust.GetVerifiedMiningManifest(ctx)
+			if fcodProg, _, _, ok := custody.EffectiveFcodStakingConfigFromManifest(in.Mining.Cluster, vm); ok && fcodProg != "" {
 				progs = append(progs, fcodProg)
 			}
 			progs = append(progs, cur.Policy.Programs...)

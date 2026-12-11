@@ -87,7 +87,8 @@ func (Native) Key(ctx context.Context, instance string, create bool) ([]byte, er
 	defer clear(hexKey)
 
 	// Feed add-generic-password over stdin to `security -i` so the secret
-	// never enters argv / ps listings.
+	// never enters argv / ps listings. Omit -U so concurrent creators never
+	// clobber an already-stored Keychain item.
 	var cmdBuf bytes.Buffer
 	cmdBuf.WriteString("add-generic-password -s ")
 	cmdBuf.WriteString(macKeychainService)
@@ -95,7 +96,7 @@ func (Native) Key(ctx context.Context, instance string, create bool) ([]byte, er
 	cmdBuf.WriteString(instance)
 	cmdBuf.WriteString(` -l "Fased background access" -w `)
 	cmdBuf.Write(hexKey)
-	cmdBuf.WriteString(" -U\n")
+	cmdBuf.WriteString("\n")
 	stdinBytes := cmdBuf.Bytes()
 	defer clear(stdinBytes)
 
@@ -103,6 +104,19 @@ func (Native) Key(ctx context.Context, instance string, create bool) ([]byte, er
 	clear(out)
 	if err != nil {
 		clear(key)
+		// If a concurrent process won the race and created the Keychain item
+		// (errSecDuplicateItem / exit 45), re-read the winning key instead of failing.
+		if retryOut, _, rErr := macSecurityRunner(ctx, nil, "find-generic-password", "-s", macKeychainService, "-a", instance, "-w"); rErr == nil {
+			rawHex := strings.TrimSpace(string(retryOut))
+			clear(retryOut)
+			existing, decErr := hex.DecodeString(rawHex)
+			if decErr == nil && len(existing) == 32 {
+				return existing, nil
+			}
+			clear(existing)
+		} else {
+			clear(retryOut)
+		}
 		return nil, ErrUnavailable
 	}
 	return key, nil

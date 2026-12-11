@@ -995,9 +995,6 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		}
 		lastNonce := previewNonce - 1
 		collarBps := uint32(500)
-		if !strings.EqualFold(tif, "Ioc") {
-			collarBps = 5000
-		}
 		policy := venuecrypto.HyperliquidPolicy{
 			Version:                   1,
 			Network:                   vRec.Network,

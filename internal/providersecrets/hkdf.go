@@ -9,11 +9,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+var warnedPlaintextKeys sync.Map
+
+func warnPlaintextKeyFallback(keyPath, purpose string) {
+	clean := filepath.Clean(keyPath)
+	if _, already := warnedPlaintextKeys.LoadOrStore(clean, struct{}{}); !already {
+		slog.Warn("providersecrets using plaintext file_0600 key storage because OS credential store is unavailable",
+			"file", filepath.Base(clean),
+			"purpose", purpose,
+		)
+	}
+}
 
 const (
 	sealedKeyMagic = "FASED-SEALED-KEY:v1\n"
@@ -117,11 +131,18 @@ func writeKeyAtomic(keyPath string, data []byte) error {
 // LoadOrCreateSealedKey loads or initializes a 32-byte data encryption key at keyPath,
 // sealing it under an HKDF-SHA256 subkey derived from src (fased-provider-task-key) whenever
 // an OS credential store or systemd-creds key is available. Legacy 32-byte plaintext keys are
-// transparently migrated to the sealed envelope format in place.
+// transparently migrated to the sealed envelope format in place under an exclusive lockfile.
 func LoadOrCreateSealedKey(ctx context.Context, src Source, keyPath, purpose string, requireOS bool) ([]byte, string, error) {
 	if strings.TrimSpace(keyPath) == "" || strings.TrimSpace(purpose) == "" {
 		return nil, "", errors.New("key path and purpose required")
 	}
+	cleanPath := filepath.Clean(keyPath)
+	unlock, lockErr := acquireKeyFileLock(cleanPath + ".lock")
+	if lockErr != nil {
+		return nil, "", lockErr
+	}
+	defer unlock()
+
 	kek := resolveDerivedSubkey(ctx, src, purpose)
 	defer func() {
 		if kek != nil {
@@ -129,24 +150,30 @@ func LoadOrCreateSealedKey(ctx context.Context, src Source, keyPath, purpose str
 		}
 	}()
 
-	raw, err := os.ReadFile(keyPath)
-	if err == nil {
+	if linfo, lErr := os.Lstat(cleanPath); lErr == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+			return nil, "", fmt.Errorf("key file %s must be a regular non-symlink file", filepath.Base(cleanPath))
+		}
+		raw, err := os.ReadFile(cleanPath)
+		if err != nil {
+			return nil, "", err
+		}
 		defer clear(raw)
 		if bytes.HasPrefix(raw, []byte(sealedKeyMagic)) {
 			if kek == nil {
-				return nil, "", fmt.Errorf("%w: sealed key %s requires OS credential store", ErrUnavailable, filepath.Base(keyPath))
+				return nil, "", fmt.Errorf("%w: sealed key %s requires OS credential store", ErrUnavailable, filepath.Base(cleanPath))
 			}
 			body := raw[len(sealedKeyMagic):]
 			if len(body) <= sealNonceSize {
-				return nil, "", fmt.Errorf("corrupted sealed key %s", filepath.Base(keyPath))
+				return nil, "", fmt.Errorf("corrupted sealed key %s", filepath.Base(cleanPath))
 			}
 			plain, openErr := Open(kek, body[:sealNonceSize], body[sealNonceSize:], []byte(purpose))
 			if openErr != nil {
-				return nil, "", fmt.Errorf("open sealed key %s: %w", filepath.Base(keyPath), openErr)
+				return nil, "", fmt.Errorf("open sealed key %s: %w", filepath.Base(cleanPath), openErr)
 			}
 			if len(plain) != 32 {
 				clear(plain)
-				return nil, "", fmt.Errorf("invalid sealed key length in %s", filepath.Base(keyPath))
+				return nil, "", fmt.Errorf("invalid sealed key length in %s", filepath.Base(cleanPath))
 			}
 			return plain, "os_hkdf", nil
 		}
@@ -159,7 +186,7 @@ func LoadOrCreateSealedKey(ctx context.Context, src Source, keyPath, purpose str
 					clear(key)
 					return nil, "", sealErr
 				}
-				if wErr := writeKeyAtomic(keyPath, sealed); wErr != nil {
+				if wErr := writeKeyAtomic(cleanPath, sealed); wErr != nil {
 					clear(key)
 					return nil, "", wErr
 				}
@@ -167,18 +194,18 @@ func LoadOrCreateSealedKey(ctx context.Context, src Source, keyPath, purpose str
 			}
 			if requireOS {
 				clear(key)
-				return nil, "", fmt.Errorf("%w: OS credential store required for %s", ErrUnavailable, filepath.Base(keyPath))
+				return nil, "", fmt.Errorf("%w: OS credential store required for %s", ErrUnavailable, filepath.Base(cleanPath))
 			}
+			warnPlaintextKeyFallback(cleanPath, purpose)
 			return key, "file_0600", nil
 		}
-		return nil, "", fmt.Errorf("corrupted key length in %s", filepath.Base(keyPath))
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, "", err
+		return nil, "", fmt.Errorf("corrupted key length in %s", filepath.Base(cleanPath))
+	} else if !errors.Is(lErr, os.ErrNotExist) {
+		return nil, "", lErr
 	}
 
 	if kek == nil && requireOS {
-		return nil, "", fmt.Errorf("%w: OS credential store required to create %s", ErrUnavailable, filepath.Base(keyPath))
+		return nil, "", fmt.Errorf("%w: OS credential store required to create %s", ErrUnavailable, filepath.Base(cleanPath))
 	}
 	key := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
@@ -194,33 +221,15 @@ func LoadOrCreateSealedKey(ctx context.Context, src Source, keyPath, purpose str
 		}
 		payload = sealed
 		mode = "os_hkdf"
+	} else {
+		warnPlaintextKeyFallback(cleanPath, purpose)
 	}
 
-	// Atomically create without clobbering a concurrent writer.
-	f, openErr := os.OpenFile(keyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if openErr == nil {
-		_, writeErr := f.Write(payload)
-		closeErr := f.Close()
-		if writeErr != nil {
-			_ = os.Remove(keyPath)
-			clear(key)
-			return nil, "", writeErr
-		}
-		if closeErr != nil {
-			clear(key)
-			return nil, "", closeErr
-		}
-		return key, mode, nil
+	// Write atomically via temp-file + fsync + rename under the exclusive lockfile so concurrent
+	// readers never see a zero-byte or partial key and concurrent creators never clobber.
+	if wErr := writeKeyAtomic(cleanPath, payload); wErr != nil {
+		clear(key)
+		return nil, "", wErr
 	}
-	clear(key)
-	if errors.Is(openErr, os.ErrExist) {
-		for attempt := 0; attempt < 5; attempt++ {
-			loaded, loadedMode, lErr := LoadOrCreateSealedKey(ctx, src, keyPath, purpose, requireOS)
-			if lErr == nil {
-				return loaded, loadedMode, nil
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	return nil, "", openErr
+	return key, mode, nil
 }

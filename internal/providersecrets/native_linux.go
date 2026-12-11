@@ -5,7 +5,9 @@ package providersecrets
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,6 +79,22 @@ func (Native) Key(ctx context.Context, instance string, create bool) ([]byte, er
 		}
 		if !create {
 			return nil, ErrMissing
+		}
+		// Serialize concurrent Secret Service first-time creation with a per-instance lockfile
+		// and re-check SearchItems so parallel startups never create duplicate keyring items.
+		lockBase := fmt.Sprintf("/run/user/%d", os.Geteuid())
+		if st, sErr := os.Stat(lockBase); sErr != nil || !st.IsDir() {
+			lockBase = os.TempDir()
+		}
+		sum := sha256.Sum256([]byte("fased-secret-service:" + instance))
+		unlock, lErr := acquireKeyFileLock(filepath.Join(lockBase, "fased-secret-"+hex.EncodeToString(sum[:8])+".lock"))
+		if lErr == nil {
+			defer unlock()
+			var reUnlocked, reLocked []dbus.ObjectPath
+			if err = service.CallWithContext(ctx, "org.freedesktop.Secret.Service.SearchItems", 0, attrs).Store(&reUnlocked, &reLocked); err != nil || len(reLocked) > 0 || len(reUnlocked) > 1 {
+				return nil, ErrUnavailable
+			}
+			unlocked = reUnlocked
 		}
 	}
 	var output dbus.Variant

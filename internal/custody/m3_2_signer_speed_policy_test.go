@@ -456,12 +456,20 @@ func TestSignHyperliquidOrderSignerAuthoritativePolicyDailyCapAndStepUp(t *testi
 	kek := make([]byte, 32)
 	_, _ = rand.Read(kek)
 
+	mockAllMidsRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"BTC":"50000","ETH":"3000"}`)),
+		}, nil
+	})
 	svc, err := NewService(Config{
 		DataDir:          dir,
 		DaemonMode:       true,
 		FastKDF:          true,
 		RequireOwnerAuth: true,
 		KEKSource:        m31KEKSource{key: kek},
+		RPCTransport:     mockAllMidsRT,
 		Now:              func() time.Time { return nowTime },
 	})
 	if err != nil {
@@ -494,7 +502,7 @@ func TestSignHyperliquidOrderSignerAuthoritativePolicyDailyCapAndStepUp(t *testi
 		t.Fatalf("ConfigureOwnerAuth: %v", err)
 	}
 
-	regProof, _, err := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "*")
+	regProof, _, err := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "ven_hl_auth")
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction(hyperliquid-key): %v", err)
 	}

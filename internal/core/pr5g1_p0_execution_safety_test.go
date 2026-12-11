@@ -173,7 +173,7 @@ func TestPR5G1FiveEndpointHyperliquidStepUpDigestRetryAndBundledLeverage(t *test
 
 	// Create Testnet HL Custody V2 account with manual_review (forces step-up on EVERY order!).
 	agentPriv := "1111111111111111111111111111111111111111111111111111111111111111"
-	regTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "hyperliquid-key", "*", "")
+	regTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "hyperliquid-key", "register:testnet", "")
 	code, data := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues", ts.URL, token, csrf, regTok, map[string]any{
 		"name":            "HL Testnet StepUp",
 		"venue":           "hyperliquid",

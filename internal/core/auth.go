@@ -47,6 +47,46 @@ func passwordHash(password string, salt []byte) []byte {
 	return vault.DeriveKey(password, salt, kdfTime, kdfMemory, kdfThreads)
 }
 
+func resolveRowKDFParams(tParam, mParam uint32, pParam uint8) (uint32, uint32, uint8, error) {
+	if tParam == 0 && mParam == 0 && pParam == 0 {
+		// Pre-PR-S1b legacy row without stored params: use active build KDF defaults.
+		return kdfTime, kdfMemory, kdfThreads, nil
+	}
+	if tParam < 1 || tParam > 16 || pParam < 1 || pParam > 8 || mParam < 64 || mParam > 512*1024 {
+		return 0, 0, 0, errors.New("stored Argon2id parameters out of safe bounds")
+	}
+	if onchain.IsReleaseBuild() && mParam < 16*1024 {
+		return 0, 0, 0, errors.New("stored Argon2id memory parameter below release minimum")
+	}
+	return tParam, mParam, pParam, nil
+}
+
+func ensureInstanceKDFColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(instance)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			cols[strings.ToLower(name)] = true
+		}
+	}
+	_ = rows.Close()
+	for _, col := range []string{"password_kdf_time", "password_kdf_memory", "password_kdf_threads"} {
+		if !cols[col] {
+			if _, err := db.ExecContext(ctx, `ALTER TABLE instance ADD COLUMN `+col+` INTEGER NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func validPassword(password string) bool {
 	return auth.ValidPassword(password)
 }
@@ -127,7 +167,7 @@ func (s *Store) Claim(ctx context.Context, code, password string) (string, error
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	// Recheck the claim inside the conditional write; another process may claim first.
-	result, err := s.db.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,claim_hash=NULL,claim_expires=NULL WHERE id=1 AND password_hash IS NULL AND claim_hash=? AND claim_expires>?", salt, derived, hash, s.now().Unix())
+	result, err := s.db.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,password_kdf_time=?,password_kdf_memory=?,password_kdf_threads=?,claim_hash=NULL,claim_expires=NULL WHERE id=1 AND password_hash IS NULL AND claim_hash=? AND claim_expires>?", salt, derived, kdfTime, kdfMemory, kdfThreads, hash, s.now().Unix())
 	if err != nil {
 		return "", metadataWriteError(err)
 	}
@@ -146,13 +186,19 @@ func (s *Store) Login(ctx context.Context, password string) (string, error) {
 		return "", ErrUnauthorized
 	}
 	var salt, expected []byte
-	if err := s.db.QueryRowContext(ctx, "SELECT password_salt,password_hash FROM instance WHERE id=1 AND password_hash IS NOT NULL").Scan(&salt, &expected); err != nil {
+	var tParam, mParam uint32
+	var pParam uint8
+	if err := s.db.QueryRowContext(ctx, "SELECT password_salt,password_hash,COALESCE(password_kdf_time,0),COALESCE(password_kdf_memory,0),COALESCE(password_kdf_threads,0) FROM instance WHERE id=1 AND password_hash IS NOT NULL").Scan(&salt, &expected, &tParam, &mParam, &pParam); err != nil {
 		return "", ErrUnauthorized
 	}
 	if passwordDisabled(salt) {
 		return "", ErrUnauthorized
 	}
-	derived := passwordHash(password, salt)
+	rt, rm, rp, kErr := resolveRowKDFParams(tParam, mParam, pParam)
+	if kErr != nil {
+		return "", ErrUnauthorized
+	}
+	derived := vault.DeriveKey(password, salt, rt, rm, rp)
 	defer clear(derived)
 	if subtle.ConstantTimeCompare(derived, expected) != 1 {
 		return "", ErrUnauthorized
@@ -166,13 +212,19 @@ func (s *Store) VerifyOwnerPassword(ctx context.Context, password string) error 
 		return ErrUnauthorized
 	}
 	var salt, expected []byte
-	if err := s.db.QueryRowContext(ctx, "SELECT password_salt,password_hash FROM instance WHERE id=1 AND password_hash IS NOT NULL").Scan(&salt, &expected); err != nil {
+	var tParam, mParam uint32
+	var pParam uint8
+	if err := s.db.QueryRowContext(ctx, "SELECT password_salt,password_hash,COALESCE(password_kdf_time,0),COALESCE(password_kdf_memory,0),COALESCE(password_kdf_threads,0) FROM instance WHERE id=1 AND password_hash IS NOT NULL").Scan(&salt, &expected, &tParam, &mParam, &pParam); err != nil {
 		return ErrUnauthorized
 	}
 	if len(expected) == 0 || passwordDisabled(salt) {
 		return ErrUnauthorized
 	}
-	derived := passwordHash(password, salt)
+	rt, rm, rp, kErr := resolveRowKDFParams(tParam, mParam, pParam)
+	if kErr != nil {
+		return ErrUnauthorized
+	}
+	derived := vault.DeriveKey(password, salt, rt, rm, rp)
 	defer clear(derived)
 	if subtle.ConstantTimeCompare(derived, expected) != 1 {
 		return ErrUnauthorized
@@ -210,7 +262,7 @@ func (s *Store) setLocalOwnerPasswordKeeping(ctx context.Context, password, keep
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,claim_hash=NULL,claim_expires=NULL WHERE id=1", newSalt, derived); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,password_kdf_time=?,password_kdf_memory=?,password_kdf_threads=?,claim_hash=NULL,claim_expires=NULL WHERE id=1", newSalt, derived, kdfTime, kdfMemory, kdfThreads); err != nil {
 		return metadataWriteError(err)
 	}
 	// Revoke all other pre-existing passwordless sessions immediately upon setting owner password.
@@ -257,7 +309,7 @@ func (s *Store) ChangeOwnerPasswordKeeping(ctx context.Context, currentPassword,
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,claim_hash=NULL,claim_expires=NULL WHERE id=1", newSalt, derived); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE instance SET password_salt=?,password_hash=?,password_kdf_time=?,password_kdf_memory=?,password_kdf_threads=?,claim_hash=NULL,claim_expires=NULL WHERE id=1", newSalt, derived, kdfTime, kdfMemory, kdfThreads); err != nil {
 		return 0, metadataWriteError(err)
 	}
 	var res sql.Result

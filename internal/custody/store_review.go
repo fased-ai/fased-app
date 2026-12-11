@@ -943,6 +943,16 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
 			}
 		}
+		if q.PlatformFeeBPS > 0 {
+			if strings.TrimSpace(q.FeeOwner) == "" || strings.TrimSpace(q.FeeAccount) == "" {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: platformFeeBps requires explicit feeOwner and feeAccount", ErrPolicyDenied)
+			}
+			if pinnedTreasury := onchain.ConfiguredSolanaFeeTreasury(); pinnedTreasury != "" && strings.TrimSpace(q.FeeOwner) != pinnedTreasury {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: swap feeOwner %s does not match pinned Fased fee treasury", ErrPolicyDenied, q.FeeOwner)
+			}
+		}
 		if vErr := onchain.ValidateInstructions(q); vErr != nil {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, vErr)

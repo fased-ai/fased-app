@@ -83,6 +83,11 @@ func EffectiveFcodStakingConfig(cluster string) (programID, fcodMint string, ok 
 	var prog, mint string
 	switch c {
 	case "mainnet-beta":
+		// Release builds strictly forbid env-injected Mainnet FCOD staking overrides;
+		// Mainnet FCOD staking must come exclusively from a verified signed manifest.
+		if onchain.IsReleaseBuild() {
+			return "", "", false
+		}
 		if strings.ToLower(strings.TrimSpace(os.Getenv("FASED_FCOD_MAINNET_ENABLED"))) != "true" {
 			return "", "", false
 		}
@@ -846,6 +851,9 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		if !slices.Contains(w.Policy.Programs, SolanaTokenProgram) || !slices.Contains(w.Policy.Programs, SolanaATAProgram) {
 			return out, fmt.Errorf("%w: SPL Token and Associated Token programs must be allowed in wallet policy", ErrPolicyDenied)
 		}
+		if !slices.Contains(w.Policy.Programs, fcodProg) {
+			return out, fmt.Errorf("%w: FCOD staking program %s must be allowed in wallet policy", ErrPolicyDenied, fcodProg)
+		}
 		pdas, pErr := onchain.DeriveFcodVaultPDAs(fcodProg, fcodMint)
 		if pErr != nil {
 			return out, fmt.Errorf("%w: invalid FCOD vault configuration: %v", ErrPolicyDenied, pErr)
@@ -882,8 +890,12 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	if !slices.Contains(w.Policy.Programs, progID) {
 		return out, fmt.Errorf("%w: WEN mining program %s must be allowed in wallet policy", ErrPolicyDenied, progID)
 	}
-	if strat := strings.ToLower(strings.TrimSpace(m.StrategyID)); strat != "" && len(mPol.AllowedStrategies) > 0 {
-		if !slices.Contains(mPol.AllowedStrategies, strat) {
+	if len(mPol.AllowedStrategies) > 0 {
+		strat := strings.ToLower(strings.TrimSpace(m.StrategyID))
+		if op == MiningOpCommit && strat == "" {
+			return out, fmt.Errorf("%w: strategyId is required when AllowedStrategies is configured", ErrPolicyDenied)
+		}
+		if strat != "" && !slices.Contains(mPol.AllowedStrategies, strat) {
 			return out, fmt.Errorf("%w: strategy %q is not in AllowedStrategies", ErrPolicyDenied, strat)
 		}
 	}
@@ -1044,14 +1056,20 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 				}
 			}
 		}
-		if w.Policy.SOLCap.MaxPerTxRaw == 0 || amt+out.EstFeeLamports > w.Policy.SOLCap.MaxPerTxRaw {
+		if amt > math.MaxUint64-out.EstFeeLamports {
+			return out, fmt.Errorf("%w: commit+fee overflows uint64", ErrPolicyDenied)
+		}
+		totalCommitLamports := amt + out.EstFeeLamports
+		if w.Policy.SOLCap.MaxPerTxRaw == 0 || totalCommitLamports > w.Policy.SOLCap.MaxPerTxRaw {
 			return out, fmt.Errorf("%w: commit+fee exceeds per-tx SOL cap", ErrPolicyDenied)
 		}
 		dailyMax := w.Policy.SOLCap.MaxDailyRaw
 		if mPol.MaxDailySOLLamports > 0 && (dailyMax == 0 || mPol.MaxDailySOLLamports < dailyMax) {
 			dailyMax = mPol.MaxDailySOLLamports
 		}
-		if dailyMax == 0 || w.DailySpentLamports+w.DailyReservedLamports+amt+out.EstFeeLamports > dailyMax {
+		if dailyMax == 0 || w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
+			w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-totalCommitLamports ||
+			w.DailySpentLamports+w.DailyReservedLamports+totalCommitLamports > dailyMax {
 			return out, fmt.Errorf("%w: commit+fee exceeds remaining daily mining SOL cap", ErrPolicyDenied)
 		}
 		if err := s.checkMiningRoundCapLocked(ctx, w, cluster, m.RoundSlot, amt); err != nil {
@@ -1147,22 +1165,36 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		if op == MiningOpClaimBtcBatch && out.EntriesMask == 0 {
 			out.EntriesMask = 0x01
 		}
-		defaultBtcMint := onchain.WENMiningDevnetBTCMint
+		pinnedBtcMint := ""
 		if cluster == "mainnet-beta" {
-			defaultBtcMint = onchain.WENMiningMainnetBTCMint
-			if vm != nil {
-				if cl, ok := vm.Payload.Clusters["mainnet-beta"]; ok && strings.TrimSpace(cl.BTCMint) != "" {
-					defaultBtcMint = strings.TrimSpace(cl.BTCMint)
+			if vm == nil || !vm.Compatible {
+				return out, fmt.Errorf("%w: signed compatible manifest required to pin Mainnet BTC mint", ErrPolicyDenied)
+			}
+			cl, ok := vm.Payload.Clusters["mainnet-beta"]
+			if !ok || strings.TrimSpace(cl.BTCMint) == "" {
+				return out, fmt.Errorf("%w: Mainnet manifest missing pinned btcMint", ErrPolicyDenied)
+			}
+			pinnedBtcMint = strings.TrimSpace(cl.BTCMint)
+		} else {
+			pinnedBtcMint = onchain.WENMiningDevnetBTCMint
+			if progID == onchain.WENMiningDevnetQAProgramID {
+				pinnedBtcMint = onchain.WENMiningDevnetQABTCMint
+			} else if vm != nil && vm.Compatible {
+				if cl, ok := vm.Payload.Clusters["devnet"]; ok && cl.Status == "active" && strings.TrimSpace(cl.ProgramID) == progID && strings.TrimSpace(cl.BTCMint) != "" {
+					pinnedBtcMint = strings.TrimSpace(cl.BTCMint)
 				}
 			}
 		}
 		btcMint := strings.TrimSpace(m.BtcMint)
 		if btcMint == "" && !fullSolEscape {
-			btcMint = defaultBtcMint
+			btcMint = pinnedBtcMint
 		}
 		if btcMint != "" {
 			if _, _, err := ValidateSolanaPublicAddress(btcMint); err != nil {
 				return out, fmt.Errorf("invalid BTC mint: %w", err)
+			}
+			if btcMint != pinnedBtcMint {
+				return out, fmt.Errorf("%w: BTC mint %s does not match pinned cluster BTC mint %s", ErrPolicyDenied, btcMint, pinnedBtcMint)
 			}
 		}
 		out.BTCMint = btcMint
@@ -1340,12 +1372,18 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			if amt < onchain.WENMiningMinCommitLamports {
 				return out, fmt.Errorf("%w: session deposit below minimum %d", ErrPolicyDenied, onchain.WENMiningMinCommitLamports)
 			}
-			if w.Policy.SOLCap.MaxPerTxRaw == 0 || amt+out.EstFeeLamports > w.Policy.SOLCap.MaxPerTxRaw ||
-				w.DailySpentLamports+w.DailyReservedLamports+amt+out.EstFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
+			if amt > math.MaxUint64-out.EstFeeLamports {
+				return out, fmt.Errorf("%w: session deposit+fee overflows uint64", ErrPolicyDenied)
+			}
+			totalDepositLamports := amt + out.EstFeeLamports
+			if w.Policy.SOLCap.MaxPerTxRaw == 0 || totalDepositLamports > w.Policy.SOLCap.MaxPerTxRaw ||
+				w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
+				w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-totalDepositLamports ||
+				w.DailySpentLamports+w.DailyReservedLamports+totalDepositLamports > w.Policy.SOLCap.MaxDailyRaw {
 				return out, fmt.Errorf("%w: session deposit exceeds SOL caps", ErrPolicyDenied)
 			}
 			if mPol != nil && mPol.MaxDailySOLLamports > 0 &&
-				w.DailySpentLamports+w.DailyReservedLamports+amt+out.EstFeeLamports > mPol.MaxDailySOLLamports {
+				w.DailySpentLamports+w.DailyReservedLamports+totalDepositLamports > mPol.MaxDailySOLLamports {
 				return out, fmt.Errorf("%w: session deposit exceeds mining daily SOL cap", ErrPolicyDenied)
 			}
 			out.AmountLamports = amt

@@ -31,6 +31,10 @@ func defaultCustodyEndpoint(vaultDir string, isOwner bool) string {
 	return filepath.Join(vaultDir, name)
 }
 
+func listenCustodyTransportWithRole(target string, allowedPeerUID int, mode os.FileMode, socketGID int, _ bool) (net.Listener, string, error) {
+	return listenCustodyTransport(target, allowedPeerUID, mode, socketGID)
+}
+
 func listenCustodyTransport(target string, allowedPeerUID int, mode os.FileMode, socketGID int) (net.Listener, string, error) {
 	clean := strings.TrimSpace(target)
 	if clean == "" {

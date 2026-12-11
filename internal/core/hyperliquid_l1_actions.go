@@ -459,6 +459,9 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 		if nErr != nil {
 			return nil, "", nErr
 		}
+		if totalNotionalMicro > math.MaxUint64-notionalMicro {
+			return nil, "", errors.New("batch order notional overflows uint64")
+		}
 		totalNotionalMicro += notionalMicro
 		modeReq := trade.OrderRequest{
 			Venue: "hyperliquid", Symbol: mkt.Symbol, Side: side, Quantity: leg.Quantity, Leverage: lev, ReduceOnly: leg.ReduceOnly, Mode: trade.ModeManual,
@@ -466,11 +469,13 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 		if pErr := s.validateVenueAccountOrderPolicy(ctx, rec, modeReq, leg.Quantity*px); pErr != nil {
 			return nil, "", fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
 		}
+		isCross := !isSpot && !mkt.OnlyIsolated && strings.EqualFold(strings.TrimSpace(leg.MarginMode), "cross")
 		intent := venuecrypto.HyperliquidOrderIntent{
 			Network:            policy.Network,
 			Asset:              mkt.Symbol,
 			AssetIndex:         mkt.AssetIndex,
 			IsBuy:              side == trade.SideBuy,
+			IsCross:            isCross,
 			LimitPrice:         pxStr,
 			Size:               sizeStr,
 			ReferenceMarkPrice: strings.TrimSpace(mkt.MarkPrice),
@@ -485,9 +490,7 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 		intents = append(intents, intent)
 		fpParts = append(fpParts, mkt.Symbol, side, sizeStr, strconv.FormatFloat(leg.Price, 'f', -1, 64), strconv.FormatFloat(leg.TriggerPrice, 'f', -1, 64), tif, tpsl)
 	}
-	if hasRestingLeg {
-		policy.MaxOrderPriceBpsDeviation = 5000
-	}
+	_ = hasRestingLeg
 	batchIntent := venuecrypto.HyperliquidBatchOrderIntent{
 		Network:   policy.Network,
 		Orders:    intents,
@@ -501,13 +504,22 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 	}
 	fp := hlFingerprint(fpParts...)
 	needStepUp := s.requiresHyperliquidNotionalStepUp(ctx, cs, rec, totalNotionalMicro, hasOwnerAuth)
+	var batchSyncLev *venuecrypto.HyperliquidUpdateLeverageIntent
+	if levNonce > 0 && len(batchIntent.Orders) > 0 && batchIntent.Orders[0].Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(batchIntent.Orders[0].AssetIndex) {
+		batchSyncLev = &venuecrypto.HyperliquidUpdateLeverageIntent{
+			AssetIndex: batchIntent.Orders[0].AssetIndex,
+			Leverage:   batchIntent.Orders[0].Leverage,
+			IsCross:    strings.EqualFold(strings.TrimSpace(req.Orders[0].MarginMode), "cross"),
+			Nonce:      levNonce,
+		}
+	}
 	prep := &hlPreparedAction{
 		ID:                 newHLPrepareID(),
 		SessionHash:        sessionHash,
 		AccountID:          rec.ID,
 		Kind:               hlPrepKindBatchOrder,
 		RequestFingerprint: fp,
-		BindingDigest:      custody.HyperliquidBatchOrderProofDigest(rec.ID, batchIntent, policy),
+		BindingDigest:      custody.HyperliquidBatchOrderProofDigestWithLeverageSync(rec.ID, batchIntent, policy, batchSyncLev),
 		RequiresStepUp:     needStepUp,
 		IsFixture:          isFixture || fixtureFallback,
 		ExpiresAt:          s.now().Add(hlPreparedTTL),
@@ -777,12 +789,12 @@ func (s *Store) prepareHLBatchModifyAction(ctx context.Context, sessionHash, acc
 			}
 		}
 		tif := nonEmpty(strings.TrimSpace(m.Order.TimeInForce), "Gtc")
-		if !strings.EqualFold(tif, "Ioc") {
-			policy.MaxOrderPriceBpsDeviation = 5000
-		}
 		notionalMicro, nErr := venuecrypto.ComputeNotionalMicroUSD(pxStr, sizeStr)
 		if nErr != nil {
 			return nil, "", nErr
+		}
+		if totalNotionalMicro > math.MaxUint64-notionalMicro {
+			return nil, "", errors.New("batch modify notional overflows uint64")
 		}
 		totalNotionalMicro += notionalMicro
 		items = append(items, venuecrypto.HyperliquidModifyIntent{
@@ -878,8 +890,8 @@ func (s *Store) prepareHLIsolatedMarginAction(ctx context.Context, sessionHash, 
 	if err != nil {
 		return nil, "", err
 	}
-	if math.IsNaN(req.DeltaUSD) || math.IsInf(req.DeltaUSD, 0) || req.DeltaUSD == 0 {
-		return nil, "", errors.New("deltaUsd must be non-zero")
+	if math.IsNaN(req.DeltaUSD) || math.IsInf(req.DeltaUSD, 0) || req.DeltaUSD == 0 || math.Abs(req.DeltaUSD) > 1_000_000_000 {
+		return nil, "", errors.New("deltaUsd must be non-zero and within bounds")
 	}
 	deltaMicro := int64(math.Round(req.DeltaUSD * 1_000_000))
 	if deltaMicro == 0 {
@@ -1060,13 +1072,22 @@ func (s *Store) prepareHLTwapOrderAction(ctx context.Context, sessionHash, accou
 	}
 	notionalMicro, _ := venuecrypto.ComputeNotionalMicroUSD(markStr, sizeStr)
 	fp := hlFingerprint(accountID, "twap", mkt.Symbol, side, sizeStr, strconv.FormatUint(uint64(req.DurationMinutes), 10), strconv.FormatBool(req.Randomize), strings.ToLower(vaultAddr))
+	var twapSyncLev *venuecrypto.HyperliquidUpdateLeverageIntent
+	if levNonce > 0 && intent.Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(intent.AssetIndex) {
+		twapSyncLev = &venuecrypto.HyperliquidUpdateLeverageIntent{
+			AssetIndex: intent.AssetIndex,
+			Leverage:   intent.Leverage,
+			IsCross:    strings.EqualFold(strings.TrimSpace(req.MarginMode), "cross"),
+			Nonce:      levNonce,
+		}
+	}
 	return &hlPreparedAction{
 		ID:                 newHLPrepareID(),
 		SessionHash:        sessionHash,
 		AccountID:          rec.ID,
 		Kind:               hlPrepKindTwapOrder,
 		RequestFingerprint: fp,
-		BindingDigest:      custody.HyperliquidTwapOrderProofDigest(rec.ID, intent, policy),
+		BindingDigest:      custody.HyperliquidTwapOrderProofDigestWithLeverageSync(rec.ID, intent, policy, twapSyncLev),
 		RequiresStepUp:     s.requiresHyperliquidNotionalStepUp(ctx, cs, rec, notionalMicro, hasOwnerAuth),
 		IsFixture:          isFixture || fixtureFallback,
 		ExpiresAt:          s.now().Add(hlPreparedTTL),
@@ -1960,11 +1981,8 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 				writeJSON(w, 200, res)
 				return true
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
-			if !ok {
-				return true
-			}
-			callCtx = authCtx
+			writeError(w, 400, "no Custody V2 EVM wallet matching this Hyperliquid main address")
+			return true
 		}
 		res, err := h.store.ExecuteHyperliquidUsdClassTransfer(callCtx, id, req)
 		if err != nil {
@@ -2024,11 +2042,8 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 				writeJSON(w, 200, res)
 				return true
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
-			if !ok {
-				return true
-			}
-			callCtx = authCtx
+			writeError(w, 400, "no Custody V2 EVM wallet matching this Hyperliquid main address")
+			return true
 		}
 		res, err := h.store.ExecuteHyperliquidApproveAgent(callCtx, id, req)
 		if err != nil {
@@ -2049,7 +2064,7 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/generate-agent")
 		callCtx := ctx
 		if h.hasAnyOwnerAuth(ctx) {
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", id)
 			if !ok {
 				return true
 			}
@@ -2116,11 +2131,8 @@ func (h *HTTPHandler) handleHyperliquidL1ExtendedRoute(w http.ResponseWriter, r 
 				writeJSON(w, 200, res)
 				return true
 			}
-			authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
-			if !ok {
-				return true
-			}
-			callCtx = authCtx
+			writeError(w, 400, "no Custody V2 EVM wallet matching this Hyperliquid main address")
+			return true
 		}
 		res, err := h.store.ExecuteHyperliquidWithdraw(callCtx, id, req)
 		if err != nil {

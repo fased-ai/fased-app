@@ -202,6 +202,17 @@ func isValidEVMAddress(raw string) bool {
 	return true
 }
 
+// ConfiguredSolanaFeeTreasury returns the effective pinned Solana platform fee treasury pubkey (empty when unset).
+func ConfiguredSolanaFeeTreasury() string {
+	return configuredSolanaTreasury()
+}
+
+// IsPreferredSolanaFeeMint reports whether mint is one of the pre-initialized liquid Solana
+// treasury fee mints (wSOL, USDC, USDT, JitoSOL, mSOL).
+func IsPreferredSolanaFeeMint(mint string) bool {
+	return isPreferredFeeMint(mint)
+}
+
 func isPreferredFeeMint(mint string) bool {
 	switch strings.TrimSpace(mint) {
 	case SOL, USDC,
@@ -214,9 +225,8 @@ func isPreferredFeeMint(mint string) bool {
 	}
 }
 
-// EffectiveSolanaPlatformFee resolves the pinned Fased Jupiter Swap v2 fee account and bps.
-// Returns Enabled=false (0 bps) on non-mainnet clusters or whenever no valid Treasury pubkey is pinned.
-func EffectiveSolanaPlatformFee(cluster, inputMint, outputMint, inputProg, outputProg, tier string) SolanaFeeSchedule {
+// SolanaPlatformFeeForMint derives a SolanaFeeSchedule for an explicit verified feeMint and on-chain token program.
+func SolanaPlatformFeeForMint(cluster, feeMint, feeProg, tier string) SolanaFeeSchedule {
 	cl := strings.ToLower(strings.TrimSpace(cluster))
 	if cl != "mainnet-beta" && cl != "mainnet" {
 		return SolanaFeeSchedule{Enabled: false, FeeBps: 0, FeeTier: FeeTierStandard}
@@ -232,19 +242,8 @@ func EffectiveSolanaPlatformFee(cluster, inputMint, outputMint, inputProg, outpu
 	if bps == 0 || bps > MaxSolanaPlatformFeeBps {
 		return SolanaFeeSchedule{Enabled: false, FeeBps: 0, FeeTier: normTier}
 	}
-	inProg := inputProg
-	if !IsTokenProgram(inProg) {
-		inProg = Token
-	}
-	outProg := outputProg
-	if !IsTokenProgram(outProg) {
-		outProg = Token
-	}
-	// Prefer collecting in a major quote asset (SOL/USDC/USDT/LST) when one side matches;
-	// otherwise default to the output mint ATA (Jupiter ExactIn accepts either input or output mint).
-	feeMint, feeProg := outputMint, outProg
-	if isPreferredFeeMint(inputMint) && !isPreferredFeeMint(outputMint) {
-		feeMint, feeProg = inputMint, inProg
+	if !IsTokenProgram(feeProg) {
+		return SolanaFeeSchedule{Enabled: false, FeeBps: 0, FeeTier: normTier}
 	}
 	ata, err := TokenAccountForProgram(treasury, feeMint, feeProg)
 	if err != nil {
@@ -255,8 +254,36 @@ func EffectiveSolanaPlatformFee(cluster, inputMint, outputMint, inputProg, outpu
 		FeeBps:     bps,
 		FeeOwner:   treasury,
 		FeeAccount: ata,
-		FeeMint:    feeMint,
+		FeeMint:    strings.TrimSpace(feeMint),
 		FeeTier:    normTier,
+	}
+}
+
+// EffectiveSolanaPlatformFee resolves the pinned Fased Jupiter Swap v2 fee account and bps.
+// Returns Enabled=false (0 bps) on non-mainnet clusters, whenever no valid Treasury pubkey is pinned,
+// or on exotic token-to-token pairs where neither leg is a preferred liquid mint (avoiding AccountNotInitialized reverts).
+func EffectiveSolanaPlatformFee(cluster, inputMint, outputMint, inputProg, outputProg, tier string) SolanaFeeSchedule {
+	cl := strings.ToLower(strings.TrimSpace(cluster))
+	if cl != "mainnet-beta" && cl != "mainnet" {
+		return SolanaFeeSchedule{Enabled: false, FeeBps: 0, FeeTier: FeeTierStandard}
+	}
+	inProg := inputProg
+	if !IsTokenProgram(inProg) {
+		inProg = Token
+	}
+	outProg := outputProg
+	if !IsTokenProgram(outProg) {
+		outProg = Token
+	}
+	switch {
+	case isPreferredFeeMint(outputMint):
+		return SolanaPlatformFeeForMint(cluster, outputMint, outProg, tier)
+	case isPreferredFeeMint(inputMint):
+		return SolanaPlatformFeeForMint(cluster, inputMint, inProg, tier)
+	default:
+		// Exotic pair (neither leg is a pre-initialized liquid fee mint) -> safe 0 bps fallback.
+		_, normTier := ComputeDiscountedFeeBps(DefaultSolanaPlatformFeeBps, tier)
+		return SolanaFeeSchedule{Enabled: false, FeeBps: 0, FeeTier: normTier}
 	}
 }
 

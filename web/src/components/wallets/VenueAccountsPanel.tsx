@@ -317,10 +317,15 @@ export function VenueAccountsPanel({
       };
       let createdAcct: VenueAccountPublic | null = null;
       if (runWithStepUp) {
-        const ok = await runWithStepUp("hyperliquid-key", "*", async (tok) => {
-          const res = await createVenueAccount(core, payload, tok);
-          createdAcct = res.account;
-        });
+        const regScope = `register:${network === "testnet" ? "testnet" : "mainnet"}`;
+        const ok = await runWithStepUp(
+          "hyperliquid-key",
+          regScope,
+          async (tok) => {
+            const res = await createVenueAccount(core, payload, tok);
+            createdAcct = res.account;
+          },
+        );
         if (!ok || !createdAcct) {
           return;
         }
@@ -354,10 +359,14 @@ export function VenueAccountsPanel({
     try {
       let updatedAcct: VenueAccountPublic | null = null;
       if (runWithStepUp) {
-        const ok = await runWithStepUp("hyperliquid-key", "*", async (tok) => {
-          const res = await generateVenueAccountAgentKey(core, acct.id, tok);
-          updatedAcct = res.account;
-        });
+        const ok = await runWithStepUp(
+          "hyperliquid-key",
+          acct.id,
+          async (tok) => {
+            const res = await generateVenueAccountAgentKey(core, acct.id, tok);
+            updatedAcct = res.account;
+          },
+        );
         if (!ok || !updatedAcct) return;
       } else {
         const res = await generateVenueAccountAgentKey(core, acct.id);
@@ -470,7 +479,7 @@ export function VenueAccountsPanel({
     };
     try {
       if (runWithStepUp && selected.custodyV2Managed) {
-        await runWithStepUp("hyperliquid-key", "*", run);
+        await runWithStepUp("hyperliquid-key", selected.id, run);
       } else {
         await run();
       }
@@ -505,7 +514,7 @@ export function VenueAccountsPanel({
     };
     try {
       if (runWithStepUp && acct.custodyV2Managed) {
-        await runWithStepUp("hyperliquid-key", "*", run);
+        await runWithStepUp("hyperliquid-key", acct.id, run);
       } else {
         await run();
       }
@@ -613,18 +622,14 @@ export function VenueAccountsPanel({
           ReturnType<typeof approveVenueBuilderFee>
         > | null = null;
         if (runWithStepUp) {
-          const ran = await runWithStepUp(
-            "hyperliquid-key",
-            "*",
-            async (tok) => {
-              localRes = await approveVenueBuilderFee(
-                core,
-                acct.id,
-                { useLocalWallet: true },
-                tok,
-              );
-            },
-          );
+          const ran = await runWithStepUp("evm-sign", acct.id, async (tok) => {
+            localRes = await approveVenueBuilderFee(
+              core,
+              acct.id,
+              { useLocalWallet: true },
+              tok,
+            );
+          });
           if (!ran) return;
         } else {
           localRes = await approveVenueBuilderFee(core, acct.id, {
@@ -739,7 +744,7 @@ export function VenueAccountsPanel({
       };
       try {
         if (runWithStepUp) {
-          await runWithStepUp("hyperliquid-key", "*", runLocal);
+          await runWithStepUp("evm-sign", acct.id, runLocal);
         } else {
           await runLocal();
         }
@@ -775,7 +780,7 @@ export function VenueAccountsPanel({
     setError("");
     try {
       if (runWithStepUp) {
-        const ok = await runWithStepUp("hyperliquid-key", "*", async (tok) => {
+        const ok = await runWithStepUp("hyperliquid-key", id, async (tok) => {
           await deleteVenueAccount(core, id, tok);
         });
         if (!ok) {

@@ -137,7 +137,21 @@ func TestFcodCustodyOpsRequireEnvConfigAndOwnerAuth(t *testing.T) {
 		t.Fatalf("expected ErrPolicyDenied without Mainnet FCOD config, got %v", err)
 	}
 
-	// 1b. Devnet without manual env vars defaults cleanly to pinned Devnet FCOD vault.
+	// 1b. Devnet without fcodProg in wallet Policy.Programs -> MUST fail closed with ErrPolicyDenied.
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:  w.ID,
+		Operation: MiningOpFcodDeposit,
+		WENMining: &WENMiningRequest{Cluster: "devnet", FcodAmountAtoms: 1_000_000_000},
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied when fcodProg is absent from Policy.Programs, got %v", err)
+	}
+
+	// Allowlist pinned Devnet FCOD program in wallet policy.
+	pol.Programs = append(pol.Programs, onchain.FcodStakingDevnetProgramID)
+	w, err = svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy(add devnet fcodProg): %v", err)
+	}
 	if revDef, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:  w.ID,
 		Operation: MiningOpFcodDeposit,
@@ -146,13 +160,18 @@ func TestFcodCustodyOpsRequireEnvConfigAndOwnerAuth(t *testing.T) {
 		t.Fatalf("expected pinned Devnet FCOD defaults (%s), got rev=%+v err=%v", onchain.FcodStakingDevnetProgramID, revDef, err)
 	}
 
-	// 2. With valid Devnet FCOD vault env config -> owner PrepareReview succeeds, autonomous actor denied!
+	// 2. With valid Devnet FCOD vault env config -> owner PrepareReview succeeds once allowlisted, autonomous actor denied!
 	progPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	mintPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	fcodProg := Base58Encode(progPub)
 	fcodMint := Base58Encode(mintPub)
 	t.Setenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID", fcodProg)
 	t.Setenv("FASED_FCOD_DEVNET_MINT", fcodMint)
+	pol.Programs = append(pol.Programs, fcodProg)
+	w, err = svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy(add custom fcodProg): %v", err)
+	}
 
 	rev, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:  w.ID,

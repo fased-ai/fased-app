@@ -720,9 +720,6 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 	if err != nil {
 		return nil, "", err
 	}
-	if !strings.EqualFold(tif, "Ioc") {
-		policy.MaxOrderPriceBpsDeviation = 5000
-	}
 	if strings.TrimSpace(req.VaultAddress) != "" {
 		vaultAddr, vErr := s.resolveHyperliquidExecVault(ctx, cs, rec, req.VaultAddress)
 		if vErr != nil {
@@ -819,7 +816,16 @@ func (s *Store) prepareHLOrderAction(ctx context.Context, sessionHash, accountID
 		prep.BindingDigest = custody.HyperliquidModifyProofDigest(rec.ID, prep.ModifyIntent, policy)
 	} else {
 		prep.OrderIntent = preview.Intent
-		prep.BindingDigest = custody.HyperliquidOrderProofDigest(rec.ID, preview.Intent, policy)
+		var syncLevDigest *venuecrypto.HyperliquidUpdateLeverageIntent
+		if levNonce > 0 && preview.Intent.Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(preview.Intent.AssetIndex) {
+			syncLevDigest = &venuecrypto.HyperliquidUpdateLeverageIntent{
+				AssetIndex: preview.Intent.AssetIndex,
+				Leverage:   preview.Intent.Leverage,
+				IsCross:    strings.EqualFold(strings.TrimSpace(req.MarginMode), "cross"),
+				Nonce:      levNonce,
+			}
+		}
+		prep.BindingDigest = custody.HyperliquidOrderProofDigestWithLeverageSync(rec.ID, preview.Intent, policy, syncLevDigest)
 	}
 	return prep, fp, nil
 }

@@ -12,8 +12,13 @@ import (
 )
 
 func verifyCredentialOwner(info os.FileInfo) error {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 && st.Uid != uint32(os.Geteuid()) {
-		return errors.New("credential file owned by unexpected uid")
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		if st.Uid != 0 && st.Uid != uint32(os.Geteuid()) {
+			return errors.New("credential file owned by unexpected uid")
+		}
+		if st.Nlink > 1 {
+			return errors.New("credential file must not have multiple hard links")
+		}
 	}
 	return nil
 }

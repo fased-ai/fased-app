@@ -117,7 +117,7 @@ func setupPhase1CHyperliquidHTTPTest(t *testing.T, approvalMode string) (*Store,
 	if err != nil {
 		t.Fatalf("custodyBackend: %v", err)
 	}
-	regProof, _, err := cs.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "*")
+	regProof, _, err := cs.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "register:testnet")
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction: %v", err)
 	}

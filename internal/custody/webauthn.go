@@ -465,7 +465,7 @@ func (s *Service) BeginPasskeyAssertion(ctx context.Context, rpID, origin, actio
 	}
 	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))
 	switch act {
-	case "execute", "execute-batch", "evm-send", "evm-sign", "trigger-order", "polymarket-approve", "polymarket-redeem":
+	case "execute", "execute-batch", "evm-send", "evm-sign", "trigger-order", "polymarket-approve", "polymarket-redeem", "hyperliquid-sign":
 		if len(cleanBinding) != 64 {
 			return PasskeyAssertOptions{}, fmt.Errorf("%w: %s passkey assertion must bind to exact 64-hex digest", ErrOwnerAuthRequired, act)
 		}
@@ -576,9 +576,22 @@ func (s *Service) FinishPasskeyAssertion(ctx context.Context, req PasskeyAssertF
 		s.recordOwnerAuthFailure(s.now().UTC())
 		return "", time.Time{}, "", "", "", fmt.Errorf("%w: passkey user presence and verification required", ErrOwnerAuthRequired)
 	}
+	if flags&authDataFlagAT != 0 {
+		s.recordOwnerAuthFailure(s.now().UTC())
+		return "", time.Time{}, "", "", "", fmt.Errorf("%w: assertion authenticatorData must not set AT flag", ErrOwnerAuthRequired)
+	}
 	if flags&authDataFlagBS != 0 && flags&authDataFlagBE == 0 {
 		s.recordOwnerAuthFailure(s.now().UTC())
 		return "", time.Time{}, "", "", "", fmt.Errorf("%w: invalid WebAuthn L3 backup flags (BS=1 with BE=0)", ErrOwnerAuthRequired)
+	}
+	if flags&authDataFlagED != 0 {
+		if err := validateCBORExtensionMap(authData[37:]); err != nil {
+			s.recordOwnerAuthFailure(s.now().UTC())
+			return "", time.Time{}, "", "", "", fmt.Errorf("%w: invalid WebAuthn assertion extensions: %v", ErrOwnerAuthRequired, err)
+		}
+	} else if len(authData) != 37 {
+		s.recordOwnerAuthFailure(s.now().UTC())
+		return "", time.Time{}, "", "", "", fmt.Errorf("%w: unexpected trailing bytes in assertion authenticatorData", ErrOwnerAuthRequired)
 	}
 	newSignCount := binary.BigEndian.Uint32(authData[33:37])
 
@@ -730,6 +743,9 @@ func parseAttestedAuthData(authData []byte, expectedRPID string) (parsedAttestat
 	if flags&authDataFlagUP == 0 || flags&authDataFlagUV == 0 || flags&authDataFlagAT == 0 {
 		return parsedAttestation{}, errors.New("authenticatorData missing UP, UV, or AT flag")
 	}
+	if flags&authDataFlagBS != 0 && flags&authDataFlagBE == 0 {
+		return parsedAttestation{}, errors.New("invalid WebAuthn L3 backup flags (BS=1 with BE=0)")
+	}
 	signCount := binary.BigEndian.Uint32(authData[33:37])
 	// Bytes 37..53 are AAGUID (16 bytes); 53..55 is credentialIdLength (big-endian uint16).
 	credLen := int(binary.BigEndian.Uint16(authData[53:55]))
@@ -740,9 +756,17 @@ func parseAttestedAuthData(authData []byte, expectedRPID string) (parsedAttestat
 	copy(credID, authData[55:55+credLen])
 
 	coseBytes := authData[55+credLen:]
-	alg, pub, err := parseCOSEPublicKey(coseBytes)
+	alg, pub, consumed, err := parseCOSEPublicKeyPrefix(coseBytes)
 	if err != nil {
 		return parsedAttestation{}, err
+	}
+	trailing := coseBytes[consumed:]
+	if flags&authDataFlagED != 0 {
+		if err := validateCBORExtensionMap(trailing); err != nil {
+			return parsedAttestation{}, fmt.Errorf("invalid WebAuthn registration extensions: %w", err)
+		}
+	} else if len(trailing) != 0 {
+		return parsedAttestation{}, errors.New("trailing bytes in COSE public key")
 	}
 	return parsedAttestation{
 		credentialID: credID,
@@ -917,18 +941,44 @@ func extractAuthDataFromAttestationObject(raw []byte) ([]byte, error) {
 	return ad, nil
 }
 
-func parseCOSEPublicKey(raw []byte) (int, storedPasskeyPubKey, error) {
+func validateCBORExtensionMap(raw []byte) error {
+	if len(raw) == 0 {
+		return errors.New("ED flag set but extension data empty")
+	}
 	rd := &cborReader{b: raw}
 	v, err := rd.readValue(0)
 	if err != nil {
-		return 0, storedPasskeyPubKey{}, fmt.Errorf("decode COSE key: %w", err)
+		return err
 	}
 	if rd.pos != len(raw) {
+		return errors.New("trailing bytes after WebAuthn extension map")
+	}
+	if _, ok := v.(map[any]any); !ok {
+		return errors.New("WebAuthn extension data must be a CBOR map")
+	}
+	return nil
+}
+
+func parseCOSEPublicKey(raw []byte) (int, storedPasskeyPubKey, error) {
+	alg, pub, consumed, err := parseCOSEPublicKeyPrefix(raw)
+	if err != nil {
+		return 0, storedPasskeyPubKey{}, err
+	}
+	if consumed != len(raw) {
 		return 0, storedPasskeyPubKey{}, errors.New("trailing bytes in COSE public key")
+	}
+	return alg, pub, nil
+}
+
+func parseCOSEPublicKeyPrefix(raw []byte) (int, storedPasskeyPubKey, int, error) {
+	rd := &cborReader{b: raw}
+	v, err := rd.readValue(0)
+	if err != nil {
+		return 0, storedPasskeyPubKey{}, 0, fmt.Errorf("decode COSE key: %w", err)
 	}
 	m, ok := v.(map[any]any)
 	if !ok {
-		return 0, storedPasskeyPubKey{}, errors.New("COSE key must be CBOR map")
+		return 0, storedPasskeyPubKey{}, 0, errors.New("COSE key must be CBOR map")
 	}
 	kty, _ := m[int64(1)].(int64)
 	alg, _ := m[int64(3)].(int64)
@@ -940,35 +990,35 @@ func parseCOSEPublicKey(raw []byte) (int, storedPasskeyPubKey, error) {
 		// EC2 P-256
 		yBytes, _ := m[int64(-3)].([]byte)
 		if len(xBytes) != 32 || len(yBytes) != 32 {
-			return 0, storedPasskeyPubKey{}, errors.New("invalid P-256 COSE coordinates")
+			return 0, storedPasskeyPubKey{}, 0, errors.New("invalid P-256 COSE coordinates")
 		}
 		x := new(big.Int).SetBytes(xBytes)
 		y := new(big.Int).SetBytes(yBytes)
 		if !elliptic.P256().IsOnCurve(x, y) {
-			return 0, storedPasskeyPubKey{}, errors.New("P-256 COSE key not on curve")
+			return 0, storedPasskeyPubKey{}, 0, errors.New("P-256 COSE key not on curve")
 		}
 		return coseAlgES256, storedPasskeyPubKey{
 			Crv: "P-256",
 			X:   base64.RawURLEncoding.EncodeToString(xBytes),
 			Y:   base64.RawURLEncoding.EncodeToString(yBytes),
-		}, nil
+		}, rd.pos, nil
 	case kty == 1 && alg == coseAlgEdDSA && crv == 6:
 		// OKP Ed25519: verify canonical curve encoding AND reject low-order/identity torsion points.
 		if len(xBytes) != ed25519.PublicKeySize {
-			return 0, storedPasskeyPubKey{}, errors.New("invalid Ed25519 COSE key length")
+			return 0, storedPasskeyPubKey{}, 0, errors.New("invalid Ed25519 COSE key length")
 		}
 		pt, pErr := (&edwards25519.Point{}).SetBytes(xBytes)
 		if pErr != nil {
-			return 0, storedPasskeyPubKey{}, errors.New("invalid Ed25519 COSE curve point")
+			return 0, storedPasskeyPubKey{}, 0, errors.New("invalid Ed25519 COSE curve point")
 		}
 		if (&edwards25519.Point{}).MultByCofactor(pt).Equal(edwards25519.NewIdentityPoint()) == 1 {
-			return 0, storedPasskeyPubKey{}, errors.New("Ed25519 COSE key is a forbidden low-order or identity point")
+			return 0, storedPasskeyPubKey{}, 0, errors.New("Ed25519 COSE key is a forbidden low-order or identity point")
 		}
 		return coseAlgEdDSA, storedPasskeyPubKey{
 			Crv: "Ed25519",
 			X:   base64.RawURLEncoding.EncodeToString(xBytes),
-		}, nil
+		}, rd.pos, nil
 	default:
-		return 0, storedPasskeyPubKey{}, fmt.Errorf("unsupported COSE passkey algorithm (kty=%d alg=%d crv=%d); use ES256 or Ed25519", kty, alg, crv)
+		return 0, storedPasskeyPubKey{}, 0, fmt.Errorf("unsupported COSE passkey algorithm (kty=%d alg=%d crv=%d); use ES256 or Ed25519", kty, alg, crv)
 	}
 }

@@ -47,13 +47,38 @@ func defaultCustodyEndpoint(vaultDir string, isOwner bool) string {
 	return windowsPipeNameFor(vaultDir, suffix)
 }
 
-func listenCustodyTransport(target string, _ int, _ os.FileMode, _ int) (net.Listener, string, error) {
+// winPipeDuplexAccess grants read/write + pipe-instance creation for the local server accept loop
+// without granting WRITE_DAC or WRITE_OWNER (0x0012019f = STANDARD_RIGHTS_READ | SYNCHRONIZE |
+// FILE_READ_DATA | FILE_WRITE_DATA | FILE_CREATE_PIPE_INSTANCE | FILE_READ_EA | FILE_WRITE_EA |
+// FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES).
+const (
+	winPipeDuplexAccess        = "0x0012019f"
+	winPipeRejectRemoteClients = uint32(0x00000008) // PIPE_REJECT_REMOTE_CLIENTS
+)
+
+func buildWindowsPipeSDDL(userSID string, isOwner bool) string {
+	// Explicitly deny Network Logon (NU) and Anonymous (AN) SIDs at the DACL layer in addition
+	// to FILE_PIPE_REJECT_REMOTE_CLIENTS enforced by go-winio. Owner pipes strictly exclude SYSTEM.
+	if isOwner {
+		return "D:P(D;;GA;;;NU)(D;;GA;;;AN)(A;;" + winPipeDuplexAccess + ";;;" + userSID + ")"
+	}
+	return "D:P(D;;GA;;;NU)(D;;GA;;;AN)(A;;" + winPipeDuplexAccess + ";;;" + userSID + ")(A;;" + winPipeDuplexAccess + ";;;SY)"
+}
+
+func listenCustodyTransport(target string, allowedPeerUID int, mode os.FileMode, socketGID int) (net.Listener, string, error) {
+	return listenCustodyTransportWithRole(target, allowedPeerUID, mode, socketGID, false)
+}
+
+func listenCustodyTransportWithRole(target string, _ int, _ os.FileMode, _ int, isOwner bool) (net.Listener, string, error) {
 	pipeName := normalizeWindowsPipeEndpoint(target)
 	tokUser, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, "", err
 	}
-	sddl := "D:P(A;;GA;;;SY)(A;;GA;;;" + tokUser.User.Sid.String() + ")"
+	// Reference winPipeRejectRemoteClients explicitly; go-winio sets FILE_PIPE_REJECT_REMOTE_CLIENTS
+	// (NT equivalent of PIPE_REJECT_REMOTE_CLIENTS) on every server pipe handle.
+	_ = winPipeRejectRemoteClients
+	sddl := buildWindowsPipeSDDL(tokUser.User.Sid.String(), isOwner)
 	ln, err := winio.ListenPipe(pipeName, &winio.PipeConfig{
 		SecurityDescriptor: sddl,
 		MessageMode:        false,

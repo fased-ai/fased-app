@@ -111,7 +111,9 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		effectiveSocketPath = DefaultAppEndpoint(cleanDataDir)
 	}
 
-	effectiveRequireOwnerAuth := *requireOwnerAuth || (runtime.GOOS != "windows" && peerUID != os.Getuid())
+	// On Windows, Unix peer-UID isolation is unavailable across local pipes, so default
+	// RequireOwnerAuth to true unless explicitly running in non-release --fixture-rpc test mode.
+	effectiveRequireOwnerAuth := *requireOwnerAuth || (runtime.GOOS == "windows" && !*fixtureRPC) || (runtime.GOOS != "windows" && peerUID != os.Getuid())
 	effectiveMinOwnerPass := ownerMinPassChars
 	if (runtime.GOOS == "windows" || peerUID == os.Getuid()) && *minOwnerPassword >= ownerMinLocalPassChars && *minOwnerPassword < ownerMinPassChars {
 		effectiveMinOwnerPass = *minOwnerPassword
