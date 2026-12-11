@@ -55,6 +55,7 @@ export function TradeHeaderBar({
   onToggleWatchlist,
   feedsActive,
   feedsBusy,
+  portfolioPill,
   workspaceMenu,
   killSwitchActive,
   tradeBusy,
@@ -84,6 +85,7 @@ export function TradeHeaderBar({
   onToggleWatchlist?: () => void;
   feedsActive: boolean;
   feedsBusy: boolean;
+  portfolioPill?: ReactNode;
   workspaceMenu?: ReactNode;
   killSwitchActive: boolean;
   tradeBusy: boolean;
@@ -550,6 +552,7 @@ export function TradeHeaderBar({
       </div>
 
       <div className="wt-subbar-actions trd-subbar-right">
+        {portfolioPill}
         {workspaceMenu}
 
         {(onOpenStrategies || onOpenJournal || onOpenDataApis) && (

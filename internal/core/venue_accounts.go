@@ -46,9 +46,15 @@ type VenueAccountPolicy struct {
 	MarginMode        string   `json:"marginMode,omitempty"` // isolated | cross
 	SpotOnly          bool     `json:"spotOnly,omitempty"`
 	AllowedPairs      []string `json:"allowedPairs,omitempty"`
-	AllowTasks        bool     `json:"allowTasks"`
-	AllowAgents       bool     `json:"allowAgents"`
-	Frozen            bool     `json:"frozen"`
+	AllowTasks         bool     `json:"allowTasks"`
+	AllowAgents        bool     `json:"allowAgents"`
+	Frozen             bool     `json:"frozen"`
+	LiveTradingEnabled *bool    `json:"liveTradingEnabled,omitempty"`
+}
+
+func venueBoolPtr(v bool) *bool {
+	b := v
+	return &b
 }
 
 // VenueAccountPublic is the safe API representation of a Hyperliquid, Lighter, or CEX API account.
@@ -204,6 +210,9 @@ func (s *Store) venueAccountsPath() string {
 
 func cloneVenueAccountRecord(in venueAccountRecord) venueAccountRecord {
 	out := in
+	if in.Policy.LiveTradingEnabled != nil {
+		out.Policy.LiveTradingEnabled = venueBoolPtr(*in.Policy.LiveTradingEnabled)
+	}
 	if len(in.Policy.AllowedPairs) > 0 {
 		out.Policy.AllowedPairs = append([]string(nil), in.Policy.AllowedPairs...)
 	}
@@ -461,6 +470,12 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 	if err != nil {
 		return VenueAccountPublic{}, err
 	}
+	netName := nonEmpty(strings.ToLower(strings.TrimSpace(req.Network)), "mainnet")
+	// Never allow creating a Mainnet account pre-enabled for live trading unless Mainnet
+	// live custody is already unlocked on the signer.
+	if netName != "testnet" && pol.LiveTradingEnabled != nil && *pol.LiveTradingEnabled && !s.liveCustodyEnabled() {
+		pol.LiveTradingEnabled = venueBoolPtr(false)
+	}
 
 	var b [6]byte
 	_, _ = rand.Read(b[:])
@@ -473,7 +488,7 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 			Name:               name,
 			AccountType:        acctType,
 			Venue:              venue,
-			Network:            nonEmpty(strings.ToLower(strings.TrimSpace(req.Network)), "mainnet"),
+			Network:            netName,
 			WithdrawalsEnabled: req.WithdrawalsEnabled,
 			BuilderFeeApproved: req.BuilderFeeApproved,
 			Policy:             pol,
@@ -796,6 +811,13 @@ func (s *Store) UpdateVenueAccountPolicy(ctx context.Context, id string, pol Ven
 			if nErr != nil {
 				return VenueAccountPublic{}, nErr
 			}
+			// Preserve per-wallet live trading activation across general limit updates;
+			// live activation is mutated exclusively via PUT /wallets/venues/{id}/live-trading.
+			if list2[i].Policy.LiveTradingEnabled != nil {
+				norm2.LiveTradingEnabled = venueBoolPtr(*list2[i].Policy.LiveTradingEnabled)
+			} else {
+				norm2.LiveTradingEnabled = nil
+			}
 			list2[i].Policy = norm2
 			if builderApproved != nil {
 				list2[i].BuilderFeeApproved = *builderApproved
@@ -804,10 +826,69 @@ func (s *Store) UpdateVenueAccountPolicy(ctx context.Context, id string, pol Ven
 			if err := s.saveVenueAccountsLocked(list2); err != nil {
 				return VenueAccountPublic{}, err
 			}
-			return list2[i].VenueAccountPublic, nil
+			pub := list2[i].VenueAccountPublic
+			enrichVenueBrokerPublic(&pub)
+			return pub, nil
 		}
 	}
 	return VenueAccountPublic{}, errors.New("venue account not found")
+}
+
+// SetVenueAccountLiveTrading activates or pauses live Mainnet trading for a single API wallet.
+// When enabling a Mainnet wallet, any other Mainnet API wallets without an explicit setting are
+// pinned to false so enabling one wallet never silently activates sibling Mainnet wallets.
+func (s *Store) SetVenueAccountLiveTrading(_ context.Context, id string, enabled bool) (VenueAccountPublic, error) {
+	clean := strings.TrimSpace(id)
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	list, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		return VenueAccountPublic{}, err
+	}
+	idx := -1
+	for i := range list {
+		if list[i].ID == clean {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return VenueAccountPublic{}, errors.New("venue account not found")
+	}
+	if strings.EqualFold(strings.TrimSpace(list[idx].Network), "testnet") {
+		pub := list[idx].VenueAccountPublic
+		enrichVenueBrokerPublic(&pub)
+		return pub, nil
+	}
+	if enabled {
+		for j := range list {
+			if j == idx || strings.EqualFold(strings.TrimSpace(list[j].Network), "testnet") {
+				continue
+			}
+			if list[j].Policy.LiveTradingEnabled == nil {
+				list[j].Policy.LiveTradingEnabled = venueBoolPtr(false)
+			}
+		}
+	}
+	list[idx].Policy.LiveTradingEnabled = venueBoolPtr(enabled)
+	list[idx].UpdatedAt = time.Now().UTC().Unix()
+	if err := s.saveVenueAccountsLocked(list); err != nil {
+		return VenueAccountPublic{}, err
+	}
+	pub := list[idx].VenueAccountPublic
+	enrichVenueBrokerPublic(&pub)
+	return pub, nil
+}
+
+// checkVenueAccountMainnetLiveEnabled enforces per-wallet Mainnet live activation.
+func (s *Store) checkVenueAccountMainnetLiveEnabled(rec venueAccountRecord) error {
+	if strings.EqualFold(strings.TrimSpace(rec.Network), "testnet") {
+		return nil
+	}
+	if rec.Policy.LiveTradingEnabled != nil && !*rec.Policy.LiveTradingEnabled {
+		return fmt.Errorf("%w: live trading is disabled on %q; enable Live Trading on this wallet in Wallets -> API Wallets", custody.ErrPolicyDenied, rec.Name)
+	}
+	return nil
 }
 
 func (s *Store) FreezeAllVenueAccounts(_ context.Context) int {
@@ -1051,6 +1132,9 @@ func isVenueSpotSymbol(venue, symbol string) bool {
 func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequest, estUSD float64) error {
 	if rec.Policy.Frozen {
 		return fmt.Errorf("venue account %q is frozen", rec.Name)
+	}
+	if !strings.EqualFold(strings.TrimSpace(rec.Network), "testnet") && rec.Policy.LiveTradingEnabled != nil && !*rec.Policy.LiveTradingEnabled {
+		return fmt.Errorf("live trading is disabled on %q; enable Live Trading on this wallet in Wallets -> API Wallets", rec.Name)
 	}
 	isAuto := req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent
 	if isAuto {
@@ -1665,6 +1749,79 @@ func (s *Store) FetchVenueAccountOpenOrdersForVault(ctx context.Context, id, vau
 		return nil, cErr
 	}
 	return s.venueCEXClient().FetchOpenOrders(ctx, rec.Venue, rec.Network, creds)
+}
+
+// FetchVenueAccountOrderHistory returns historical filled, cancelled, and rejected orders.
+func (s *Store) FetchVenueAccountOrderHistory(ctx context.Context, id string) ([]hyperliquid.HistoricalOrder, error) {
+	return s.FetchVenueAccountOrderHistoryForVault(ctx, id, "")
+}
+
+// FetchVenueAccountOrderHistoryForVault returns historical orders optionally scoped to a Hyperliquid subaccount/vault.
+func (s *Store) FetchVenueAccountOrderHistoryForVault(ctx context.Context, id, vaultAddr string) ([]hyperliquid.HistoricalOrder, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if rec.AccountType == "lighter_api" {
+		return s.FetchLighterAccountOrderHistory(ctx, rec)
+	}
+	if s.providerFixture {
+		now := time.Now().UnixMilli()
+		return []hyperliquid.HistoricalOrder{
+			{
+				OrderID:         700001,
+				Coin:            "BTC",
+				Side:            "B",
+				LimitPx:         "60450",
+				Sz:              "0",
+				OrigSz:          "0.02",
+				Timestamp:       now - 3600_000,
+				StatusTimestamp: now - 3599_000,
+				Status:          "filled",
+				OrderType:       "Limit",
+				TimeInForce:     "Gtc",
+			},
+			{
+				OrderID:         700002,
+				Coin:            "ETH",
+				Side:            "A",
+				LimitPx:         "3350",
+				Sz:              "0.50",
+				OrigSz:          "0.50",
+				Timestamp:       now - 7200_000,
+				StatusTimestamp: now - 7000_000,
+				Status:          "canceled",
+				OrderType:       "Limit",
+				TimeInForce:     "Alo",
+			},
+		}, nil
+	}
+	if rec.AccountType != "hyperliquid_api" {
+		return []hyperliquid.HistoricalOrder{}, nil
+	}
+	queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
+	if qErr != nil {
+		return nil, qErr
+	}
+	cli, cErr := s.hyperliquidInfoClient(rec.Network)
+	if cErr != nil {
+		return nil, cErr
+	}
+	orders, hErr := cli.FetchHistoricalOrders(ctx, queryAddr)
+	if hErr != nil {
+		return nil, hErr
+	}
+	// Resolve Spot @<idx> coin identifiers into human symbols using the cached market catalog.
+	if snap, mErr := cli.FetchAllMarkets(ctx); mErr == nil {
+		for i := range orders {
+			if strings.HasPrefix(orders[i].Coin, "@") {
+				if meta, ok := snap.LookupMarket(orders[i].Coin); ok && strings.TrimSpace(meta.Symbol) != "" {
+					orders[i].Coin = meta.Symbol
+				}
+			}
+		}
+	}
+	return orders, nil
 }
 
 // FetchVenueAccountFills returns recent execution fills for a Hyperliquid API wallet.
@@ -3237,6 +3394,18 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, map[string]any{"orders": orders, "count": len(orders)})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/order-history"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/order-history")
+		orders, err := h.store.FetchVenueAccountOrderHistoryForVault(ctx, id, vaultAddr)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"orders": orders, "count": len(orders)})
 	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/fills"):
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")
@@ -3470,6 +3639,86 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, res)
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/live-trading"):
+		if r.Method != http.MethodPut {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/live-trading")
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		rec, rErr := h.store.loadVenueAccountRecord(id)
+		if rErr != nil {
+			writeError(w, 404, "venue account not found")
+			return
+		}
+		isTestnet := strings.EqualFold(strings.TrimSpace(rec.Network), "testnet")
+		h.store.custodyMu.Lock()
+		forbidCore := h.store.forbidLiveCustody
+		h.store.custodyMu.Unlock()
+		if in.Enabled && !isTestnet {
+			if forbidCore {
+				writeError(w, 403, "mainnet custody execution is locked by --forbid-live-custody")
+				return
+			}
+			authCtx, stepOK := h.requireStepUpCtx(w, r, token, "custody-mainnet-toggle", "*")
+			if !stepOK {
+				return
+			}
+			if svc, cErr := h.store.custodyBackend(); cErr == nil && svc != nil {
+				sec, sErr := svc.SecurityStatus(authCtx)
+				if sErr != nil {
+					writeCustodyError(w, sErr)
+					return
+				}
+				if sec.MainnetLiveForbidden {
+					writeError(w, 403, "mainnet custody signing is locked by --forbid-mainnet-custody")
+					return
+				}
+				if !sec.MainnetLiveEnabled {
+					sec, sErr = svc.SetMainnetLiveEnabled(authCtx, true, "owner")
+					if sErr != nil {
+						writeCustodyError(w, sErr)
+						return
+					}
+				}
+				h.store.setCachedSignerMainnetLive(sec.MainnetLiveEnabled && !sec.MainnetLiveForbidden)
+			}
+		}
+		updated, uErr := h.store.SetVenueAccountLiveTrading(ctx, id, in.Enabled)
+		if uErr != nil {
+			writeError(w, 400, uErr.Error())
+			return
+		}
+		var (
+			mainnetEnabled   = !forbidCore && h.store.liveCustodyEnabled()
+			mainnetForbidden = forbidCore
+			mainnetSource    = "disabled"
+		)
+		if svc, cErr := h.store.custodyBackend(); cErr == nil && svc != nil {
+			if sec, sErr := svc.SecurityStatus(ctx); sErr == nil {
+				mainnetForbidden = forbidCore || sec.MainnetLiveForbidden
+				mainnetSource = sec.MainnetLiveSource
+				mainnetEnabled = !mainnetForbidden && h.store.liveCustodyEnabled()
+			}
+		}
+		if mainnetForbidden {
+			mainnetSource = "forbidden"
+		}
+		h.store.RecordSecurityAudit(ctx, "security.venue_live_trading.updated", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("account=%s enabled=%t", id, in.Enabled))
+		writeJSON(w, 200, map[string]any{
+			"account":              updated,
+			"mainnetLiveEnabled":   mainnetEnabled,
+			"mainnetLiveSource":    mainnetSource,
+			"mainnetLiveForbidden": mainnetForbidden,
+		})
 	case strings.HasPrefix(rel, "venues/"):
 		id := strings.TrimPrefix(rel, "venues/")
 		switch r.Method {

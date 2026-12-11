@@ -21,6 +21,7 @@ import type {
   HyperliquidTwapSliceFill,
   HyperliquidTwapState,
   VenueAccountPublic,
+  VenueHistoricalOrder,
   VenueOpenOrder,
   VenuePosition,
   VenueUserFill,
@@ -38,6 +39,7 @@ export type BottomDockTab =
   | "triggers"
   | "twap"
   | "balances"
+  | "history"
   | "fills"
   | "funding";
 
@@ -235,6 +237,7 @@ export function PositionsWidget({
   pendingCancelIds,
   venuePositions = [],
   venueOrders = [],
+  venueOrderHistory = [],
   spotBalances = [],
   activeMarkPrice = 0,
   activeVenue = "",
@@ -296,6 +299,7 @@ export function PositionsWidget({
   pendingCancelIds?: ReadonlySet<string>;
   venuePositions?: VenuePosition[];
   venueOrders?: VenueOpenOrder[];
+  venueOrderHistory?: VenueHistoricalOrder[];
   spotBalances?: HyperliquidSpotBalance[];
   activeMarkPrice?: number;
   activeVenue?: string;
@@ -742,6 +746,30 @@ export function PositionsWidget({
           sortDir,
         );
 
+  const sortedOrderHistory = useMemoOrderHistoryRows(
+    venueOrderHistory,
+    allPlans,
+    solanaTriggers,
+    sortCol,
+    sortDir,
+    isSelectedVenueApi,
+    selectedVenueId,
+    selectedVenueName,
+    szDecimalsBySymbol,
+  );
+  const orderHistoryCount = sortedOrderHistory.length;
+  const orderHistorySummary = useMemo(() => {
+    let filled = 0;
+    let cancelled = 0;
+    let rejected = 0;
+    for (const r of sortedOrderHistory) {
+      if (r.statusTone === "pos") filled++;
+      else if (r.statusTone === "neg") rejected++;
+      else cancelled++;
+    }
+    return { count: sortedOrderHistory.length, filled, cancelled, rejected };
+  }, [sortedOrderHistory]);
+
   const sortedFills = useMemoFillRows(
     venueFills,
     paperFills,
@@ -1082,6 +1110,34 @@ export function PositionsWidget({
       );
       return;
     }
+    if (tab === "history") {
+      downloadDockCsv(
+        `fased-order-history-${stamp}.csv`,
+        [
+          "Time",
+          "Venue",
+          "Symbol",
+          "Side",
+          "Type",
+          "Price",
+          "Filled",
+          "Size",
+          "Status",
+        ],
+        sortedOrderHistory.map((h) => [
+          formatShortTime(h.time),
+          h.venueLabel,
+          h.symbol,
+          h.side.toUpperCase(),
+          h.orderTypeLabel,
+          h.price > 0 ? h.price : "",
+          h.filledSize,
+          h.origSize,
+          h.statusLabel,
+        ]),
+      );
+      return;
+    }
     if (tab === "fills") {
       downloadDockCsv(
         `fased-fills-${stamp}.csv`,
@@ -1141,6 +1197,11 @@ export function PositionsWidget({
               { id: "triggers", label: "Triggers", count: triggerCount },
               { id: "twap", label: "TWAP", count: twapCount },
               { id: "balances", label: "Balances", count: balancesCount },
+              {
+                id: "history",
+                label: "Order History",
+                count: orderHistoryCount,
+              },
               { id: "fills", label: "Fills", count: fillsCount },
               { id: "funding", label: "Funding", count: fundingCount },
             ] as const
@@ -2740,6 +2801,99 @@ export function PositionsWidget({
           </div>
         )}
 
+        {tab === "history" && (
+          <>
+            {orderHistorySummary.count > 0 && (
+              <div className="trd-dock-subsummary mono">
+                <span>
+                  {t("Orders")}: <strong>{orderHistorySummary.count}</strong>
+                </span>
+                <span>
+                  {t("Filled")}:{" "}
+                  <strong className="wt-pos">
+                    {orderHistorySummary.filled}
+                  </strong>
+                </span>
+                <span>
+                  {t("Cancelled")}:{" "}
+                  <strong>{orderHistorySummary.cancelled}</strong>
+                </span>
+                {orderHistorySummary.rejected > 0 && (
+                  <span>
+                    {t("Rejected")}:{" "}
+                    <strong className="wt-neg">
+                      {orderHistorySummary.rejected}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            )}
+            <table
+              className="trd-dock-table"
+              data-testid="dock-order-history-table"
+            >
+              <thead>
+                <tr>
+                  <SortHeader col="time" label="Time" />
+                  <th>{t("Venue")}</th>
+                  <SortHeader col="symbol" label="Symbol" />
+                  <SortHeader col="side" label="Side" />
+                  <th>{t("Type")}</th>
+                  <SortHeader col="price" label="Price" align="right" />
+                  <SortHeader col="size" label="Filled / Size" align="right" />
+                  <SortHeader col="status" label="Status" />
+                </tr>
+              </thead>
+              <tbody>
+                {sortedOrderHistory.map((row) => (
+                  <tr key={row.key}>
+                    <td className="mono subtle">{formatShortTime(row.time)}</td>
+                    <td className="mono">{row.venueLabel}</td>
+                    <td className="mono">
+                      {onSelectSymbol && row.venueId ? (
+                        <button
+                          type="button"
+                          className="trd-link-btn mono"
+                          onClick={() =>
+                            onSelectSymbol(row.venueId!, row.symbol)
+                          }
+                        >
+                          <strong>{row.symbol}</strong>
+                        </button>
+                      ) : (
+                        <strong>{row.symbol}</strong>
+                      )}
+                    </td>
+                    <td
+                      className={`mono ${row.side === "buy" ? "wt-pos" : "wt-neg"}`}
+                    >
+                      {row.side === "buy" ? t("Buy") : t("Sell")}
+                    </td>
+                    <td className="mono subtle">
+                      {row.orderTypeLabel}
+                      {row.reduceOnly ? ` · ${t("RO")}` : ""}
+                    </td>
+                    <td className="is-num mono">
+                      {row.price > 0 ? formatPrice(row.price) : t("Market")}
+                    </td>
+                    <td className="is-num mono">{row.sizeDisplay}</td>
+                    <td className="mono">
+                      <span
+                        className={`trade-source-pill ${row.statusTone === "pos" ? "wt-pos" : row.statusTone === "neg" ? "wt-neg" : "subtle"}`}
+                      >
+                        {t(row.statusLabel)}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
+        {tab === "history" && sortedOrderHistory.length === 0 && (
+          <p className="subtle trd-dock-empty">{t("No order history yet")}</p>
+        )}
+
         {tab === "fills" && (
           <>
             {fillsSummary.count > 0 && (
@@ -2993,4 +3147,230 @@ function useMemoFillRows(
     },
     sortDir,
   );
+}
+
+function classifyHistoricalOrderStatus(rawStatus: string): {
+  label: string;
+  tone: "pos" | "neg" | "muted";
+} {
+  const clean = (rawStatus || "").trim();
+  const low = clean.toLowerCase();
+  if (
+    low === "filled" ||
+    low === "executed" ||
+    low === "completed" ||
+    low === "triggered"
+  ) {
+    return {
+      label: low === "triggered" ? "Triggered" : "Filled",
+      tone: "pos",
+    };
+  }
+  if (
+    low.includes("reject") ||
+    low === "failed" ||
+    low === "killed" ||
+    low === "margincanceled" ||
+    low === "liquidatedcanceled"
+  ) {
+    return {
+      label:
+        low === "margincanceled"
+          ? "Margin Cancel"
+          : low === "killed"
+            ? "Killed"
+            : low === "failed"
+              ? "Failed"
+              : "Rejected",
+      tone: "neg",
+    };
+  }
+  if (low === "expired") {
+    return { label: "Expired", tone: "muted" };
+  }
+  if (low.includes("cancel")) {
+    return { label: "Cancelled", tone: "muted" };
+  }
+  return { label: clean || "Closed", tone: "muted" };
+}
+
+function useMemoOrderHistoryRows(
+  venueOrderHistory: readonly VenueHistoricalOrder[],
+  allPlans: readonly TradeOrderPlan[],
+  solanaTriggers: readonly SolanaTrigger[],
+  sortCol: string,
+  sortDir: SortDir,
+  isSelectedVenueApi: boolean,
+  venueId: string,
+  venueLabel: string,
+  szDecimalsBySymbol: ReadonlyMap<string, number>,
+) {
+  return useMemo(() => {
+    const rows: Array<{
+      key: string;
+      time: number;
+      venueId?: string;
+      venueLabel: string;
+      symbol: string;
+      side: "buy" | "sell";
+      orderTypeLabel: string;
+      reduceOnly?: boolean;
+      price: number;
+      filledSize: number;
+      origSize: number;
+      sizeDisplay: string;
+      statusLabel: string;
+      statusTone: "pos" | "neg" | "muted";
+    }> = [];
+
+    for (let idx = 0; idx < venueOrderHistory.length; idx++) {
+      const o = venueOrderHistory[idx];
+      const st = classifyHistoricalOrderStatus(o.status);
+      const origSz = Number(o.origSz || o.sz || 0) || 0;
+      const remSz = Number(o.sz || 0) || 0;
+      const filledSz =
+        st.tone === "pos" && origSz > 0 ? origSz : Math.max(0, origSz - remSz);
+      const szDec = szDecimalsBySymbol.get((o.coin || "").trim().toUpperCase());
+      const side: "buy" | "sell" =
+        (o.side || "").toUpperCase() === "B" ||
+        (o.side || "").toLowerCase() === "buy"
+          ? "buy"
+          : "sell";
+      const limitPx = Number(o.limitPx || 0) || 0;
+      const trigPx = Number(o.triggerPx || 0) || 0;
+      const effPx = limitPx > 0 ? limitPx : trigPx;
+      const typeParts = [
+        o.orderType || (o.isTrigger ? "Trigger" : "Limit"),
+        o.tif || "",
+      ].filter(Boolean);
+      rows.push({
+        key: `vh-${o.oid || idx}-${o.statusTimestamp || o.timestamp}-${idx}`,
+        time: o.statusTimestamp || o.timestamp || 0,
+        venueId,
+        venueLabel,
+        symbol: o.coin,
+        side,
+        orderTypeLabel: typeParts.join(" · "),
+        reduceOnly: Boolean(o.reduceOnly),
+        price: effPx,
+        filledSize: filledSz,
+        origSize: origSz,
+        sizeDisplay:
+          origSz > 0
+            ? `${formatSizeWithDecimals(filledSz, szDec)} / ${formatSizeWithDecimals(origSz, szDec)}`
+            : "—",
+        statusLabel: st.label,
+        statusTone: st.tone,
+      });
+    }
+
+    const activeStatuses = new Set(["active", "pending", "queued", "running"]);
+    if (!isSelectedVenueApi) {
+      for (const pl of allPlans) {
+        const stLow = (pl.status || "").trim().toLowerCase();
+        if (activeStatuses.has(stLow)) continue;
+        const st = classifyHistoricalOrderStatus(pl.status);
+        const effPx =
+          pl.avgFillPrice && pl.avgFillPrice > 0
+            ? pl.avgFillPrice
+            : pl.entryPrice && pl.entryPrice > 0
+              ? pl.entryPrice
+              : pl.triggerPrice || 0;
+        const origSz = pl.quantity || 0;
+        const filledSz =
+          pl.filledQty && pl.filledQty > 0
+            ? pl.filledQty
+            : st.tone === "pos"
+              ? origSz
+              : 0;
+        const szDec = szDecimalsBySymbol.get(
+          (pl.symbol || "").trim().toUpperCase(),
+        );
+        rows.push({
+          key: `pl-${pl.id}`,
+          time: pl.updatedAt || pl.createdAt || 0,
+          venueId: pl.venue,
+          venueLabel: pl.simulated
+            ? `Paper · ${venueDisplayName(pl.venue)}`
+            : venueDisplayName(pl.venue),
+          symbol: pl.symbol,
+          side: pl.side === "sell" ? "sell" : "buy",
+          orderTypeLabel: strategyDisplayName(pl.strategy),
+          reduceOnly: Boolean(pl.reduceOnly),
+          price: effPx,
+          filledSize: filledSz,
+          origSize: origSz,
+          sizeDisplay:
+            origSz > 0
+              ? `${formatSizeWithDecimals(filledSz, szDec)} / ${formatSizeWithDecimals(origSz, szDec)}`
+              : "—",
+          statusLabel: st.label,
+          statusTone: st.tone,
+        });
+      }
+    }
+
+    const activeSolStatuses = new Set([
+      "active",
+      "waiting_entry",
+      "armed_exit",
+      "paused",
+    ]);
+    for (const tr of solanaTriggers) {
+      const stLow = (tr.status || "").trim().toLowerCase();
+      if (activeSolStatuses.has(stLow)) continue;
+      const st = classifyHistoricalOrderStatus(tr.status);
+      const px = tr.lastPriceUsd || tr.entryPriceUsd || tr.targetPriceUsd || 0;
+      const amt = tr.amountHuman || "";
+      rows.push({
+        key: `st-${tr.id}`,
+        time: tr.updatedAt || tr.createdAt || 0,
+        venueId: "solana",
+        venueLabel: "Solana",
+        symbol:
+          tr.outputSymbol && tr.inputSymbol
+            ? `${tr.inputSymbol}→${tr.outputSymbol}`
+            : tr.outputSymbol || tr.inputSymbol || "SOL",
+        side:
+          tr.inputSymbol === "SOL" ||
+          tr.inputSymbol === "USDC" ||
+          tr.inputSymbol === "USDT"
+            ? "buy"
+            : "sell",
+        orderTypeLabel: tr.kind.toUpperCase().replace(/_/g, " "),
+        price: px,
+        filledSize: st.tone === "pos" ? Number(amt) || 0 : 0,
+        origSize: Number(amt) || 0,
+        sizeDisplay: amt || "—",
+        statusLabel: st.label,
+        statusTone: st.tone,
+      });
+    }
+
+    if (sortCol === "default") {
+      return sortDockRows(rows, (r) => r.time, "desc");
+    }
+    return sortDockRows(
+      rows,
+      (r) => {
+        if (sortCol === "symbol") return r.symbol;
+        if (sortCol === "side") return r.side;
+        if (sortCol === "price") return r.price;
+        if (sortCol === "size") return r.origSize;
+        if (sortCol === "status") return r.statusLabel;
+        return r.time;
+      },
+      sortDir,
+    );
+  }, [
+    venueOrderHistory,
+    allPlans,
+    solanaTriggers,
+    sortCol,
+    sortDir,
+    isSelectedVenueApi,
+    venueId,
+    venueLabel,
+    szDecimalsBySymbol,
+  ]);
 }

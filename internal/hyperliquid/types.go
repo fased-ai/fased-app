@@ -270,6 +270,28 @@ type UserFill struct {
 	Crossed   bool   `json:"crossed,omitempty"`
 }
 
+// HistoricalOrder describes an executed, cancelled, or rejected order returned by
+// POST /info (type=historicalOrders).
+type HistoricalOrder struct {
+	OrderID          uint64 `json:"oid"`
+	ClientOrderID    string `json:"cloid,omitempty"`
+	Coin             string `json:"coin"`
+	Side             string `json:"side"` // B | A
+	LimitPx          string `json:"limitPx"`
+	Sz               string `json:"sz"`
+	OrigSz           string `json:"origSz"`
+	Timestamp        int64  `json:"timestamp"`
+	StatusTimestamp  int64  `json:"statusTimestamp"`
+	Status           string `json:"status"`
+	OrderType        string `json:"orderType,omitempty"`
+	TimeInForce      string `json:"tif,omitempty"`
+	ReduceOnly       bool   `json:"reduceOnly,omitempty"`
+	IsTrigger        bool   `json:"isTrigger,omitempty"`
+	TriggerPx        string `json:"triggerPx,omitempty"`
+	TriggerCondition string `json:"triggerCondition,omitempty"`
+	IsPositionTpsl   bool   `json:"isPositionTpsl,omitempty"`
+}
+
 // UserFunding describes a periodic funding payment returned by POST /info (type=userFunding).
 type UserFunding struct {
 	Time        int64  `json:"time"`

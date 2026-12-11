@@ -209,10 +209,12 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	if isHLCustodyV2 && hlCustodyRec != nil {
 		if strings.EqualFold(strings.TrimSpace(hlCustodyRec.Network), "testnet") {
 			hlCustodyAllowed = true
+		} else if err := s.checkVenueAccountMainnetLiveEnabled(*hlCustodyRec); err != nil {
+			return trade.LiveExecReceipt{}, err
 		} else if s.liveCustodyEnabled() {
 			hlCustodyAllowed = true
 		} else {
-			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; enable Live Mainnet Trading in Settings -> Security or switch to Paper / Testnet", custody.ErrPolicyDenied)
+			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; enable Live Trading on this wallet in Wallets -> API Wallets or switch to Paper / Testnet", custody.ErrPolicyDenied)
 		}
 	}
 	ltCustodyRec, _, isLTCustodyV2 := s.resolveLighterCustodyV2Account(ctx, req.AccountID)
@@ -220,10 +222,12 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	if isLTCustodyV2 && ltCustodyRec != nil {
 		if strings.EqualFold(strings.TrimSpace(ltCustodyRec.Network), "testnet") {
 			ltCustodyAllowed = true
+		} else if err := s.checkVenueAccountMainnetLiveEnabled(*ltCustodyRec); err != nil {
+			return trade.LiveExecReceipt{}, err
 		} else if s.liveCustodyEnabled() {
 			ltCustodyAllowed = true
 		} else {
-			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Lighter execution is locked; enable Live Mainnet Trading in Settings -> Security or switch to Paper / Testnet", custody.ErrPolicyDenied)
+			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Lighter execution is locked; enable Live Trading on this wallet in Wallets -> API Wallets or switch to Paper / Testnet", custody.ErrPolicyDenied)
 		}
 	}
 	if !hasProfile && !hlCustodyAllowed && !ltCustodyAllowed && !(resolvedWallet != nil && s.liveCustodyEnabled()) {
@@ -639,7 +643,7 @@ func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, 
 			})
 			return pooledHLExecCustodyMainnet, pooledHLExecCustodyMainnetErr
 		}
-		return nil, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; enable Live Mainnet Trading in Settings -> Security or switch to Paper / Testnet", custody.ErrPolicyDenied)
+		return nil, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; enable Live Trading on this wallet in Wallets -> API Wallets or switch to Paper / Testnet", custody.ErrPolicyDenied)
 	}
 	pooledHLExecTestnetOnce.Do(func() {
 		pooledHLExecTestnet, pooledHLExecTestnetErr = hyperliquid.NewTestnetExecutionClient()

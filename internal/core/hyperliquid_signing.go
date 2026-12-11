@@ -451,6 +451,9 @@ func (s *Store) checkHyperliquidAccountTradingGuard(ctx context.Context, id stri
 	if rec.Policy.Frozen {
 		return venueAccountRecord{}, fmt.Errorf("%w: venue account %q is frozen", custody.ErrPolicyDenied, rec.Name)
 	}
+	if err := s.checkVenueAccountMainnetLiveEnabled(rec); err != nil {
+		return venueAccountRecord{}, err
+	}
 	if s.isGlobalKillActive(ctx) || s.isCustodyGlobalFrozen(ctx) {
 		return venueAccountRecord{}, errGlobalKillSwitchActive
 	}

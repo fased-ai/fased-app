@@ -123,7 +123,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   onUpdateHyperliquidLeverage,
   onApproveBuilderFee,
   mainnetLiveEnabled = null,
-  onOpenSecuritySettings,
+  mainnetLiveForbidden = false,
+  onEnableWalletLive,
   onOpenHlFunding,
   onSubmitHyperliquidBatch,
   onSubmitHyperliquidTwap,
@@ -187,7 +188,8 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   }) => Promise<void> | void;
   onApproveBuilderFee?: (acct: VenueAccountPublic) => Promise<void> | void;
   mainnetLiveEnabled?: boolean | null;
-  onOpenSecuritySettings?: () => void;
+  mainnetLiveForbidden?: boolean;
+  onEnableWalletLive?: () => Promise<void> | void;
   onOpenHlFunding?: (tab: "transfer" | "deposit" | "withdraw") => void;
   onSubmitHyperliquidBatch?: (req: {
     grouping?: "na" | "normalTpsl" | "positionTpsl";
@@ -1304,27 +1306,50 @@ export const OrderExecutionWidget = memo(function OrderExecutionWidget({
               </div>
             )}
 
-            {isHlVenue &&
-              execMode === "live" &&
-              selectedVenueAccount?.network === "mainnet" &&
-              mainnetLiveEnabled === false &&
-              onOpenSecuritySettings && (
+            {execMode === "live" &&
+              (((isHlVenue || isLighterVenue) &&
+                selectedVenueAccount?.network === "mainnet" &&
+                (mainnetLiveForbidden ||
+                  mainnetLiveEnabled === false ||
+                  selectedVenueAccount.policy.liveTradingEnabled === false)) ||
+                (isSolanaWallet &&
+                  selectedAccountId &&
+                  selectedAccountId.startsWith("@wallet:") &&
+                  (() => {
+                    const solW = allSolanaWallets.find(
+                      (w) =>
+                        w.id === selectedAccountId.slice("@wallet:".length),
+                    );
+                    const cl = (solW?.rpc?.cluster || "").toLowerCase();
+                    return (
+                      cl !== "devnet" &&
+                      cl !== "testnet" &&
+                      (mainnetLiveForbidden || mainnetLiveEnabled === false)
+                    );
+                  })())) && (
                 <div
                   className="trd-builder-fee-bar"
-                  data-testid="trade-unlock-mainnet-bar"
+                  data-testid="trade-enable-wallet-live-bar"
                 >
                   <span className="trd-builder-fee-label">
                     <ShieldCheck size={13} aria-hidden="true" />
-                    <span>{t("Live Mainnet Trading")}</span>
+                    <span>
+                      {mainnetLiveForbidden
+                        ? t("Locked by CLI")
+                        : t("Live Trading")}
+                    </span>
                   </span>
-                  <button
-                    type="button"
-                    className="trade-mini-btn is-selected"
-                    data-testid="trade-unlock-mainnet-btn"
-                    onClick={onOpenSecuritySettings}
-                  >
-                    {t("Unlock")}
-                  </button>
+                  {!mainnetLiveForbidden && onEnableWalletLive && (
+                    <button
+                      type="button"
+                      className="trade-mini-btn is-selected"
+                      data-testid="trade-enable-wallet-live-btn"
+                      disabled={busy}
+                      onClick={() => void onEnableWalletLive()}
+                    >
+                      {t("Enable Live")}
+                    </button>
+                  )}
                 </div>
               )}
 

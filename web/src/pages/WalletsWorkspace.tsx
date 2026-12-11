@@ -16,6 +16,7 @@ import {
 } from "../icons";
 import { setTradeSolanaHandoff } from "../trade-engine";
 import {
+  fetchMainnetLiveStatus,
   fetchVaultLockStatus,
   fetchWalletBalance,
   fetchWalletBalancesSummary,
@@ -31,9 +32,11 @@ import {
   renameWallet,
   renameWalletCluster,
   scanReclaimRent,
+  updateMainnetLiveStatus,
   type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
+  type MainnetLiveStatus,
   type OnchainTxRecord,
   type RawKeyExport,
   type SolanaWallet,
@@ -188,6 +191,27 @@ export function WalletsWorkspace() {
   const [evmDefaultRpc, setEvmDefaultRpc] = useState<EVMRPCStatus | null>(null);
   const [evmDefaultRpcOpen, setEvmDefaultRpcOpen] = useState(false);
   const [evmRawKeyExportAllowed, setEvmRawKeyExportAllowed] = useState(false);
+  const [mainnetLive, setMainnetLive] = useState<MainnetLiveStatus | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    let cancelled = false;
+    const loadMainnet = () => {
+      void fetchMainnetLiveStatus(core)
+        .then((res) => {
+          if (!cancelled) setMainnetLive(res);
+        })
+        .catch(() => {});
+    };
+    loadMainnet();
+    window.addEventListener("fased:mainnet-live-changed", loadMainnet);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("fased:mainnet-live-changed", loadMainnet);
+    };
+  }, [core.mode, core.request]);
 
   const [busy, setBusy] = useState(false);
   const [error, setErrorState] = useState("");
@@ -1172,10 +1196,47 @@ export function WalletsWorkspace() {
                     name: p.name,
                   }))}
                   rawKeyExportAllowed={rawKeyExportAllowed}
+                  mainnetLive={mainnetLive}
                   vaultLocked={vaultLocked}
                   busy={busy}
                   copiedAddress={actions.copiedAddress}
                   t={t}
+                  onEnableMainnetLive={async () => {
+                    setBusy(true);
+                    setError("");
+                    try {
+                      await stepUp.runWithStepUp(
+                        "custody-mainnet-toggle",
+                        "*",
+                        async (tok) => {
+                          const next = await updateMainnetLiveStatus(
+                            core,
+                            true,
+                            tok,
+                          );
+                          setMainnetLive(next);
+                          window.dispatchEvent(
+                            new Event("fased:mainnet-live-changed"),
+                          );
+                          setNotice(
+                            `${selected.name}: ${t("Live trading enabled")}`,
+                          );
+                        },
+                        undefined,
+                        undefined,
+                        [
+                          { label: t("Wallet"), value: selected.name },
+                          { label: t("Network"), value: t("Mainnet") },
+                        ],
+                      );
+                    } catch (err) {
+                      setError(
+                        err instanceof Error ? err.message : t("Update failed"),
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
                   onCopyAddress={actions.copyAddress}
                   onRefreshBalance={(w) => refreshWalletBalance(w, false, true)}
                   onRefreshHistory={(id) => loadHistory(id, true)}

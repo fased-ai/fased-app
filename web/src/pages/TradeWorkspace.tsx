@@ -34,6 +34,7 @@ import {
   fetchVenueAccountFills,
   fetchVenueAccountFunding,
   fetchVenueAccountOpenOrders,
+  fetchVenueAccountOrderHistory,
   approveVenueBuilderFee,
   fetchVenueAccountPositions,
   fetchVenueAccountSpotBalances,
@@ -41,6 +42,7 @@ import {
   fetchVenueAccountTwapSliceFills,
   fetchVenueAccountTwapStates,
   fetchWalletBalance,
+  fetchWalletBalancesSummary,
   fetchWalletSolanaPnL,
   listVenueAccounts,
   listWalletActivity,
@@ -50,11 +52,13 @@ import {
   quoteTradeJupiterSwap,
   reverseHyperliquidPosition,
   scheduleHyperliquidCancel,
+  setVenueAccountLiveTrading,
   SOLANA_COMMON_TOKENS,
   submitHyperliquidBatchOrder,
   submitHyperliquidTwapOrder,
   updateHyperliquidIsolatedMargin,
   updateHyperliquidLeverage,
+  updateMainnetLiveStatus,
   type BatchSwapRequest,
   type BatchSwapResponse,
   type HyperliquidSpotBalance,
@@ -67,6 +71,7 @@ import {
   type SolanaTokenSecurityAudit,
   type SolanaWallet,
   type VenueAccountPublic,
+  type VenueHistoricalOrder,
   type VenueOpenOrder,
   type VenuePosition,
   type VenueUserFill,
@@ -183,6 +188,7 @@ import { listAgentApprovals } from "../agents-v2";
 import { listUniversalTasks, type UniversalTask } from "../tasks";
 import { StatusDotRail } from "../components/StatusDotRail";
 import { TradeHeaderBar } from "../components/trade/TradeHeaderBar";
+import { TradePortfolioPill } from "../components/trade/TradePortfolioPill";
 import { TradeTerminalGrid } from "../components/trade/TradeTerminalGrid";
 import type { ChartLineModifyRequest } from "../components/trade/FasedChartAdapter";
 import type { BottomDockTab } from "../components/trade/PositionsWidget";
@@ -381,10 +387,17 @@ export function TradeWorkspace() {
   const [mainnetLiveEnabled, setMainnetLiveEnabled] = useState<boolean | null>(
     null,
   );
+  const [mainnetLiveForbidden, setMainnetLiveForbidden] = useState(false);
   const [solanaWallets, setSolanaWallets] = useState<SolanaWallet[]>([]);
+  const [solanaBalancesSummary, setSolanaBalancesSummary] = useState<
+    Record<string, WalletBalanceResult>
+  >({});
   const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
   const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
   const [venueOrders, setVenueOrders] = useState<VenueOpenOrder[]>([]);
+  const [venueOrderHistory, setVenueOrderHistory] = useState<
+    VenueHistoricalOrder[]
+  >([]);
   const [hlSpotBalances, setHlSpotBalances] = useState<
     HyperliquidSpotBalance[]
   >([]);
@@ -1191,6 +1204,7 @@ export function TradeWorkspace() {
     if (!selectedVenueAccount) {
       setVenuePositions([]);
       setVenueOrders([]);
+      setVenueOrderHistory([]);
       setHlSpotBalances([]);
       setVenueFills([]);
       setVenueFunding([]);
@@ -1285,7 +1299,14 @@ export function TradeWorkspace() {
     async (acctId: string, dockTab: BottomDockTab, vault?: string) => {
       if (core.mode !== "ready" || !acctId) return;
       try {
-        if (dockTab === "fills") {
+        if (dockTab === "history") {
+          const res = await fetchVenueAccountOrderHistory(
+            core,
+            acctId,
+            vault || undefined,
+          );
+          if (mountedRef.current) setVenueOrderHistory(res.orders ?? []);
+        } else if (dockTab === "fills") {
           const res = await fetchVenueAccountFills(
             core,
             acctId,
@@ -1324,7 +1345,8 @@ export function TradeWorkspace() {
     if (
       core.mode !== "ready" ||
       !selectedVenueAccount ||
-      (activeBottomDockTab !== "fills" &&
+      (activeBottomDockTab !== "history" &&
+        activeBottomDockTab !== "fills" &&
         activeBottomDockTab !== "funding" &&
         activeBottomDockTab !== "twap")
     ) {
@@ -1930,7 +1952,15 @@ export function TradeWorkspace() {
       .then((res) => {
         if (!cancelled) {
           setPasskeyEnabled(Boolean(res.security?.passkeyEnabled));
-          setSolanaWallets(res.wallets ?? []);
+          const list = res.wallets ?? [];
+          setSolanaWallets(list);
+          if (list.length > 0) {
+            void fetchWalletBalancesSummary(core)
+              .then((bals) => {
+                if (!cancelled) setSolanaBalancesSummary(bals);
+              })
+              .catch(() => {});
+          }
         }
       })
       .catch(() => {});
@@ -1949,8 +1979,10 @@ export function TradeWorkspace() {
     const loadMainnetStatus = () => {
       void fetchMainnetLiveStatus(core)
         .then((res) => {
-          if (!cancelled)
+          if (!cancelled) {
             setMainnetLiveEnabled(Boolean(res.mainnetLiveEnabled));
+            setMainnetLiveForbidden(Boolean(res.mainnetLiveForbidden));
+          }
         })
         .catch(() => {});
     };
@@ -4159,6 +4191,69 @@ export function TradeWorkspace() {
     });
   }
 
+  async function handleEnableSelectedWalletLive() {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      if (selectedVenueAccount && selectedVenueAccount.network === "mainnet") {
+        const acct = selectedVenueAccount;
+        await stepUp.runWithStepUp(
+          "custody-mainnet-toggle",
+          "*",
+          async (tok) => {
+            const res = await setVenueAccountLiveTrading(
+              core,
+              acct.id,
+              true,
+              tok,
+            );
+            setMainnetLiveEnabled(Boolean(res.mainnetLiveEnabled));
+            setMainnetLiveForbidden(Boolean(res.mainnetLiveForbidden));
+            setVenueAccounts((prev) =>
+              prev.map((a) => (a.id === res.account.id ? res.account : a)),
+            );
+            window.dispatchEvent(new Event("fased:mainnet-live-changed"));
+            setTradeNotice(`${acct.name}: ${t("Live trading enabled")}`);
+          },
+          undefined,
+          undefined,
+          [
+            { label: t("Wallet"), value: acct.name },
+            { label: t("Network"), value: t("Mainnet") },
+          ],
+        );
+      } else if (selectedAccountId.startsWith("@wallet:")) {
+        const wid = selectedAccountId.slice("@wallet:".length);
+        const solW = solanaWallets.find((w) => w.id === wid);
+        await stepUp.runWithStepUp(
+          "custody-mainnet-toggle",
+          "*",
+          async (tok) => {
+            const next = await updateMainnetLiveStatus(core, true, tok);
+            setMainnetLiveEnabled(Boolean(next.mainnetLiveEnabled));
+            setMainnetLiveForbidden(Boolean(next.mainnetLiveForbidden));
+            window.dispatchEvent(new Event("fased:mainnet-live-changed"));
+            setTradeNotice(
+              `${solW?.name || t("Solana")}: ${t("Live trading enabled")}`,
+            );
+          },
+          undefined,
+          undefined,
+          [
+            { label: t("Wallet"), value: solW?.name || t("Solana") },
+            { label: t("Network"), value: t("Mainnet") },
+          ],
+        );
+      }
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Update failed"));
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
   async function handleEvaluateTrades() {
     if (core.mode !== "ready" || tradeBusy) return;
     setTradeBusy(true);
@@ -4796,6 +4891,45 @@ export function TradeWorkspace() {
           onToggleWatchlist={() => void handleToggleWatchlist()}
           feedsActive={feedsActive}
           feedsBusy={feedsBusy}
+          portfolioPill={
+            <TradePortfolioPill
+              core={core}
+              coreReady={core.mode === "ready"}
+              t={t}
+              selectedAccountId={selectedAccountId}
+              paperAccount={paperAccount}
+              paperPositions={openPaperPositions}
+              paperActivePlans={(trade?.plans ?? []).filter(
+                (p) =>
+                  p.simulated &&
+                  (p.status === "active" ||
+                    p.status === "pending" ||
+                    p.status === "queued"),
+              )}
+              venueAccounts={venueAccounts}
+              selectedVenuePositions={venuePositions}
+              selectedVenueOrders={venueOrders}
+              solanaWallets={solanaWallets}
+              solanaBalancesById={solanaBalancesSummary}
+              onSelectAccount={(nextId) => setSelectedAccountId(nextId)}
+              onJumpToPosition={({ accountId, venue, symbol }) => {
+                setSelectedAccountId(accountId);
+                if (activeTile && venue && symbol) {
+                  updateTile({
+                    ...activeTile,
+                    venue: venue.trim().toLowerCase(),
+                    symbol: symbol.trim(),
+                    coinId: undefined,
+                    label: symbol.trim(),
+                    pool: undefined,
+                  });
+                }
+              }}
+              onVenueAccountsRefreshed={(nextAccounts) =>
+                setVenueAccounts(nextAccounts)
+              }
+            />
+          }
           workspaceMenu={
             <TradeWorkspaceMenu
               store={wsStore}
@@ -5038,6 +5172,7 @@ export function TradeWorkspace() {
           venueAccounts={venueAccounts}
           venuePositions={selectedVenueAccount ? venuePositions : []}
           venueOrders={selectedVenueAccount ? venueOrders : []}
+          venueOrderHistory={selectedVenueAccount ? venueOrderHistory : []}
           spotBalances={hlSpotBalances}
           intelEvents={intelEvents}
           showEvents={showEvents}
@@ -5157,7 +5292,8 @@ export function TradeWorkspace() {
           }
           onOpenDataApis={() => navigate("data/exchanges")}
           mainnetLiveEnabled={mainnetLiveEnabled}
-          onOpenSecuritySettings={() => openSettingsModal("security")}
+          mainnetLiveForbidden={mainnetLiveForbidden}
+          onEnableWalletLive={handleEnableSelectedWalletLive}
           onRefreshTasks={() => void refreshTradingTasks()}
           onOpenTasksWorkspace={() => navigate("tasks")}
           onOpenStrategies={() => navigate("strategies")}

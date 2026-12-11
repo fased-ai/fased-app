@@ -2018,3 +2018,316 @@ test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, liv
 
   expect(errors).toEqual([]);
 });
+
+test("PR 6A: top-bar Portfolio pill, Order History dock tab, and per-wallet Mainnet live activation", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(12_000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+
+  const hlMainAcct = {
+    id: "ven_hl_main6a",
+    name: "HL Mainnet Desk",
+    accountType: "hyperliquid_api",
+    venue: "hyperliquid",
+    network: "mainnet",
+    mainAddress: "0x1111111111111111111111111111111111111111",
+    agentAddress: "0x2222222222222222222222222222222222222222",
+    agentApproved: true,
+    hasCredentials: true,
+    custodyV2Managed: true,
+    withdrawalsEnabled: false,
+    accountValueUsd: 1250.5,
+    withdrawableUsd: 1100.0,
+    openPositions: 1,
+    openOrders: 1,
+    policy: {
+      approvalMode: "bounded_auto",
+      maxOrderUsd: 500,
+      maxDailyVolumeUsd: 2500,
+      maxDailyLossUsd: 500,
+      maxLeverage: 10,
+      marginMode: "isolated",
+      allowTasks: true,
+      allowAgents: false,
+      frozen: false,
+      liveTradingEnabled: false,
+    },
+    createdAt: 1700000000,
+    updatedAt: 1700000000,
+  };
+
+  await page.route("**/api/v1/wallets/venues", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ accounts: [hlMainAcct] }),
+    });
+  });
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/balance*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ account: hlMainAcct }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/spot-balances*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ balances: [] }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/subaccounts*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ subAccounts: [] }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/fills*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ fills: [], count: 0 }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/funding*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ funding: [], count: 0 }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/portfolio*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ periods: [], count: 0 }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/twap/*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ fills: [], twaps: [], count: 0 }),
+      });
+    },
+  );
+
+  await page.route("**/api/v1/trade/accounts", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        accounts: [
+          {
+            id: "paper",
+            label: "Paper",
+            kind: "paper",
+            venue: "paper",
+            executionMode: "paper",
+            equityUsd: 10000,
+            cashUsd: 10000,
+          },
+          {
+            id: "venue:ven_hl_main6a",
+            label: "HL Mainnet Desk",
+            kind: "exchange",
+            venue: "hyperliquid",
+            cluster: "mainnet",
+            executionMode: "live",
+            address: hlMainAcct.mainAddress,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/positions*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          positions: [
+            {
+              venue: "hyperliquid",
+              symbol: "ETH",
+              side: "buy",
+              quantity: 0.5,
+              entryPrice: 3100,
+              markPrice: 3180,
+              unrealizedPnl: 40,
+              leverage: 5,
+              marginMode: "cross",
+            },
+          ],
+          count: 1,
+        }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/orders*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          orders: [
+            {
+              venue: "hyperliquid",
+              orderId: "77001",
+              symbol: "BTC",
+              side: "buy",
+              orderType: "limit",
+              price: 60000,
+              quantity: 0.01,
+              status: "open",
+            },
+          ],
+          count: 1,
+        }),
+      });
+    },
+  );
+
+  await page.route(
+    "**/api/v1/wallets/venues/ven_hl_main6a/order-history*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          orders: [
+            {
+              oid: 77099,
+              coin: "BTC",
+              side: "B",
+              limitPx: "61250",
+              sz: "0",
+              origSz: "0.02",
+              timestamp: 1700000100000,
+              statusTimestamp: 1700000200000,
+              status: "filled",
+              orderType: "Limit",
+              tif: "Gtc",
+            },
+            {
+              oid: 77098,
+              coin: "ETH",
+              side: "A",
+              limitPx: "3400",
+              sz: "0.5",
+              origSz: "0.5",
+              timestamp: 1700000050000,
+              statusTimestamp: 1700000090000,
+              status: "canceled",
+              orderType: "Limit",
+              tif: "Alo",
+            },
+          ],
+          count: 2,
+        }),
+      });
+    },
+  );
+
+  await page.goto(`${url}/#trade`);
+  await expect(page.getByTestId("trade-market-picker-btn")).toBeVisible();
+
+  // 1. Top-Bar Multi-Wallet Portfolio pill aggregates live equity & positions across wallets.
+  const pill = page.getByTestId("trade-portfolio-pill");
+  await expect(pill).toBeVisible();
+  await expect(pill).toContainText("$1,250.50");
+  await pill.click();
+  const popover = page.getByTestId("trade-portfolio-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText("HL Mainnet Desk");
+  await expect(popover).toContainText("Paper");
+  // Clicking the HL Mainnet position jumps straight to that wallet + ETH symbol!
+  await popover.getByTestId("portfolio-pos-row-0").click();
+  await expect(popover).toHaveCount(0);
+  await expect(page.getByTestId("trade-market-picker-btn")).toHaveAttribute(
+    "data-symbol",
+    "ETH",
+  );
+
+  // 2. Per-wallet Enable Live bar appears directly in #trade (not Settings -> Security).
+  if (isMobile) {
+    await page.getByTestId("trade-mobile-tab-trade").click();
+  }
+  await expect(page.getByTestId("trade-enable-wallet-live-bar")).toBeVisible();
+  await expect(page.getByTestId("trade-enable-wallet-live-btn")).toBeVisible();
+
+  // 3. Order History dock tab displays live filled & cancelled historical orders.
+  if (!isMobile) {
+    const dock = page.getByTestId("trade-bottom-dock");
+    await dock.getByTestId("dock-tab-history").click();
+    const histTable = dock.getByTestId("dock-order-history-table");
+    await expect(histTable).toBeVisible();
+    await expect(histTable).toContainText("BTC");
+    await expect(histTable).toContainText("Filled");
+    await expect(histTable).toContainText("ETH");
+    await expect(histTable).toContainText("Cancelled");
+  }
+
+  // 4. Per-wallet Live Trading card lives in #wallets/api (not global Settings -> Security).
+  await page.goto(`${url}/#wallets/api`);
+  if (isMobile) {
+    await page.getByRole("tab", { name: "Limits & Safety" }).click();
+  }
+  await expect(page.getByTestId("venue-live-trading-card")).toBeVisible();
+  await expect(page.getByTestId("venue-live-trading-toggle-btn")).toContainText(
+    "Enable Live",
+  );
+
+  // 5. Settings -> Security no longer exposes the global Live Mainnet toggle card.
+  await page.goto(`${url}/#settings/security`);
+  await expect(page.getByTestId("mainnet-live-settings-card")).toHaveCount(0);
+
+  expect(errors).toEqual([]);
+});
