@@ -11,12 +11,12 @@ import (
 )
 
 // TestPR6APerWalletMainnetLiveActivationAndOrderHistory verifies:
-// 1. PUT /api/v1/wallets/venues/{id}/live-trading enforces owner step-up when enabling a Mainnet API wallet,
-//    unlocks signer Mainnet capability, activates ONLY that wallet, and pins sibling Mainnet wallets to false.
-// 2. General policy updates (PATCH /venues/{id}) cannot silently override per-wallet liveTradingEnabled=false.
-// 3. Disabling live trading on a single wallet pauses execution on that wallet immediately while leaving
-//    other enabled Mainnet wallets untouched, and respects --forbid-live-custody.
-// 4. GET /api/v1/wallets/venues/{id}/order-history returns historical filled/cancelled orders.
+//  1. PUT /api/v1/wallets/venues/{id}/live-trading enforces owner step-up when enabling a Mainnet API wallet,
+//     unlocks signer Mainnet capability, activates ONLY that wallet, and pins sibling Mainnet wallets to false.
+//  2. General policy updates (PATCH /venues/{id}) cannot silently override per-wallet liveTradingEnabled=false.
+//  3. Disabling live trading on a single wallet pauses execution on that wallet immediately while leaving
+//     other enabled Mainnet wallets untouched, and respects --forbid-live-custody.
+//  4. GET /api/v1/wallets/venues/{id}/order-history returns historical filled/cancelled orders.
 func TestPR6APerWalletMainnetLiveActivationAndOrderHistory(t *testing.T) {
 	s := fixtureStore(t)
 	s.providerFixture = false

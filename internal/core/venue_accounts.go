@@ -38,14 +38,14 @@ const (
 
 // VenueAccountPolicy enforces unified capital guardrails across Hyperliquid API wallets and CEX API accounts.
 type VenueAccountPolicy struct {
-	ApprovalMode      string   `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
-	MaxOrderUSD       float64  `json:"maxOrderUsd"`
-	MaxDailyVolumeUSD float64  `json:"maxDailyVolumeUsd"`
-	MaxDailyLossUSD   float64  `json:"maxDailyLossUsd"`
-	MaxLeverage       uint32   `json:"maxLeverage,omitempty"`
-	MarginMode        string   `json:"marginMode,omitempty"` // isolated | cross
-	SpotOnly          bool     `json:"spotOnly,omitempty"`
-	AllowedPairs      []string `json:"allowedPairs,omitempty"`
+	ApprovalMode       string   `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
+	MaxOrderUSD        float64  `json:"maxOrderUsd"`
+	MaxDailyVolumeUSD  float64  `json:"maxDailyVolumeUsd"`
+	MaxDailyLossUSD    float64  `json:"maxDailyLossUsd"`
+	MaxLeverage        uint32   `json:"maxLeverage,omitempty"`
+	MarginMode         string   `json:"marginMode,omitempty"` // isolated | cross
+	SpotOnly           bool     `json:"spotOnly,omitempty"`
+	AllowedPairs       []string `json:"allowedPairs,omitempty"`
 	AllowTasks         bool     `json:"allowTasks"`
 	AllowAgents        bool     `json:"allowAgents"`
 	Frozen             bool     `json:"frozen"`
