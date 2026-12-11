@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -23,16 +23,6 @@ type Store struct {
 	db     *sql.DB
 	mu     sync.RWMutex
 	closed bool
-}
-
-func sqliteURI(path string) string {
-	sl := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(sl, "/") {
-		sl = "/" + sl
-	}
-	sl = strings.ReplaceAll(sl, "?", "%3F")
-	sl = strings.ReplaceAll(sl, "#", "%23")
-	return "file://" + sl
 }
 
 // OpenStore initializes the SQLite WAL order store under <dataDir>/predictions/polymarket.sqlite.
@@ -45,12 +35,16 @@ func OpenStore(dataDir string) (*Store, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "polymarket.sqlite")
-	dsn := sqliteURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -84,6 +78,7 @@ func (s *Store) Close() error {
 	}
 	s.closed = true
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		return s.db.Close()
 	}
 	return nil

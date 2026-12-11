@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useUI } from "../../ui-preferences";
 import {
   formatCompactVolume,
@@ -23,10 +23,18 @@ export type CanvasPalette = {
   violet: string;
 };
 
+let cachedCanvasPaletteKey = "";
+let cachedCanvasPalette: CanvasPalette | null = null;
+
 export function getCanvasPalette(): CanvasPalette {
-  const s = getComputedStyle(document.documentElement);
+  const root = document.documentElement;
+  const key = `${root.dataset.theme ?? ""}|${root.className}`;
+  if (cachedCanvasPalette && cachedCanvasPaletteKey === key) {
+    return cachedCanvasPalette;
+  }
+  const s = getComputedStyle(root);
   const g = (k: string, fb: string) => s.getPropertyValue(k).trim() || fb;
-  return {
+  cachedCanvasPalette = {
     surface: g("--wt-surface", "#0F1218"),
     raised: g("--wt-raised", "#161A22"),
     raised2: g("--wt-raised-2", "#1D222C"),
@@ -37,6 +45,8 @@ export function getCanvasPalette(): CanvasPalette {
     coral: g("--wt-danger-fill", g("--wt-coral", "#E0566F")),
     violet: g("--wt-warn-fill", g("--wt-coral", "#E5476A")),
   };
+  cachedCanvasPaletteKey = key;
+  return cachedCanvasPalette;
 }
 
 function fmtCell(v: number): string {
@@ -46,7 +56,7 @@ function fmtCell(v: number): string {
   return v.toFixed(1);
 }
 
-export function FootprintCanvas({
+export const FootprintCanvas = memo(function FootprintCanvas({
   bars,
   stepSize = 0,
   tickMult = 1,
@@ -109,10 +119,14 @@ export function FootprintCanvas({
       const w = Math.max(parent?.clientWidth ?? 300, 220);
       const h = Math.max(parent?.clientHeight ?? 240, 180);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+      const targetW = Math.floor(w * dpr);
+      const targetH = Math.floor(h * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        canvas.style.width = `${w}px`;
+        canvas.style.height = `${h}px`;
+      }
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
@@ -624,4 +638,4 @@ export function FootprintCanvas({
       )}
     </div>
   );
-}
+});

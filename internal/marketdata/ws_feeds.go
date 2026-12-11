@@ -18,7 +18,30 @@ import (
 const (
 	wsReadLimitBytes = 16 << 20 // 16 MiB max upstream WS frame (Coinbase level2_batch / OKX snapshots)
 	wsWriteTimeout   = 5 * time.Second
+	maxL2BookLevels  = 200
 )
+
+type wsLazyBookSetter interface {
+	setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot))
+}
+
+func emitStateBook(
+	lazy func(canonSym string, build func() OrderBookSnapshot),
+	emitBook func(string, OrderBookSnapshot),
+	state *l2BookState,
+	venue, canonSym string,
+	tsMs int64,
+) {
+	if lazy != nil {
+		lazy(canonSym, func() OrderBookSnapshot {
+			return state.snapshot(venue, canonSym, tsMs, 25)
+		})
+		return
+	}
+	if emitBook != nil {
+		emitBook(canonSym, state.snapshot(venue, canonSym, tsMs, 25))
+	}
+}
 
 type wsVenueAdapter interface {
 	subscribePayloads(canonSyms []string) [][]byte
@@ -488,6 +511,11 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 	emitBook := func(canonSym string, snap OrderBookSnapshot) {
 		h.ingestOrderBook(vr.venue, canonSym, snap)
 	}
+	if lazySetter, ok := adapter.(wsLazyBookSetter); ok {
+		lazySetter.setLazyBookEmitter(func(canonSym string, build func() OrderBookSnapshot) {
+			h.ingestOrderBookLazy(vr.venue, canonSym, build)
+		})
+	}
 	emitLiq := func(ev LiquidationEvent) {
 		h.ingestLiquidation(ev)
 	}
@@ -717,6 +745,7 @@ func (a *hyperliquidWSAdapter) handleFrame(
 // --- Shared mutable L2 orderbook delta helper (with snapshot-before-delta gate) ---
 
 type l2BookState struct {
+	mu          sync.Mutex
 	bids        map[float64]float64
 	asks        map[float64]float64
 	initialized bool
@@ -731,21 +760,55 @@ func newL2BookState() *l2BookState {
 }
 
 func (b *l2BookState) reset() {
+	b.mu.Lock()
 	clear(b.bids)
 	clear(b.asks)
 	b.initialized = false
 	b.lastSeq = 0
+	b.mu.Unlock()
 }
 
 func (b *l2BookState) resetSnapshot(seq int64) {
+	b.mu.Lock()
 	clear(b.bids)
 	clear(b.asks)
 	b.initialized = true
 	b.lastSeq = seq
+	b.mu.Unlock()
+}
+
+func (b *l2BookState) pruneSideLocked(side map[float64]float64, keepTop int, descending bool) {
+	if len(side) <= keepTop {
+		return
+	}
+	prices := make([]float64, 0, len(side))
+	for px := range side {
+		prices = append(prices, px)
+	}
+	if descending {
+		sort.Slice(prices, func(i, j int) bool { return prices[i] > prices[j] })
+	} else {
+		sort.Slice(prices, func(i, j int) bool { return prices[i] < prices[j] })
+	}
+	for _, px := range prices[keepTop:] {
+		delete(side, px)
+	}
+}
+
+func (b *l2BookState) depthCounts() (bids, asks int) {
+	b.mu.Lock()
+	bids = len(b.bids)
+	asks = len(b.asks)
+	b.mu.Unlock()
+	return bids, asks
 }
 
 func (b *l2BookState) seedSnapshotLevels(bids, asks []OrderBookLevel, seq int64) {
-	b.resetSnapshot(seq)
+	b.mu.Lock()
+	clear(b.bids)
+	clear(b.asks)
+	b.initialized = true
+	b.lastSeq = seq
 	for _, lv := range bids {
 		if lv.Price > 0 && lv.Size > 0 {
 			b.bids[lv.Price] = lv.Size
@@ -756,9 +819,17 @@ func (b *l2BookState) seedSnapshotLevels(bids, asks []OrderBookLevel, seq int64)
 			b.asks[lv.Price] = lv.Size
 		}
 	}
+	if len(b.bids) > maxL2BookLevels {
+		b.pruneSideLocked(b.bids, maxL2BookLevels, true)
+	}
+	if len(b.asks) > maxL2BookLevels {
+		b.pruneSideLocked(b.asks, maxL2BookLevels, false)
+	}
+	b.mu.Unlock()
 }
 
 func (b *l2BookState) applyPairs(bidsPairs, asksPairs [][2]float64) {
+	b.mu.Lock()
 	for _, lv := range bidsPairs {
 		if lv[0] <= 0 {
 			continue
@@ -779,18 +850,35 @@ func (b *l2BookState) applyPairs(bidsPairs, asksPairs [][2]float64) {
 			b.asks[lv[0]] = lv[1]
 		}
 	}
+	// Hysteresis prune: trim far-from-BBO levels once side exceeds 2x cap (400 -> top 200).
+	if len(b.bids) > maxL2BookLevels*2 {
+		b.pruneSideLocked(b.bids, maxL2BookLevels, true)
+	}
+	if len(b.asks) > maxL2BookLevels*2 {
+		b.pruneSideLocked(b.asks, maxL2BookLevels, false)
+	}
+	b.mu.Unlock()
 }
 
 func (b *l2BookState) snapshot(venue, symbol string, tsMs int64, maxLevels int) OrderBookSnapshot {
 	if maxLevels <= 0 {
 		maxLevels = 25
 	}
+	b.mu.Lock()
 	bids := make([]OrderBookLevel, 0, len(b.bids))
 	for px, sz := range b.bids {
 		if sz > 0 {
 			bids = append(bids, OrderBookLevel{Price: px, Size: sz})
 		}
 	}
+	asks := make([]OrderBookLevel, 0, len(b.asks))
+	for px, sz := range b.asks {
+		if sz > 0 {
+			asks = append(asks, OrderBookLevel{Price: px, Size: sz})
+		}
+	}
+	b.mu.Unlock()
+
 	sort.Slice(bids, func(i, j int) bool { return bids[i].Price > bids[j].Price })
 	if len(bids) > maxLevels {
 		bids = bids[:maxLevels]
@@ -801,12 +889,6 @@ func (b *l2BookState) snapshot(venue, symbol string, tsMs int64, maxLevels int) 
 		bids[i].Total = runBid
 	}
 
-	asks := make([]OrderBookLevel, 0, len(b.asks))
-	for px, sz := range b.asks {
-		if sz > 0 {
-			asks = append(asks, OrderBookLevel{Price: px, Size: sz})
-		}
-	}
 	sort.Slice(asks, func(i, j int) bool { return asks[i].Price < asks[j].Price })
 	if len(asks) > maxLevels {
 		asks = asks[:maxLevels]
@@ -861,10 +943,15 @@ type binanceWSAdapter struct {
 	isOverride bool
 	ctx        context.Context
 	depthFn    func(ctx context.Context, venue, symbol string, futures bool) (OrderBookSnapshot, int64, error)
+	lazyBook   func(canonSym string, build func() OrderBookSnapshot)
 	reqID      int64
 	mu         sync.Mutex
 	books      map[string]*binanceDiffBookState
 	wg         sync.WaitGroup
+}
+
+func (a *binanceWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
+	a.lazyBook = fn
 }
 
 func (a *binanceWSAdapter) pingInterval() time.Duration { return 0 }
@@ -876,6 +963,12 @@ func (a *binanceWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
 }
 
 func (a *binanceWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	a.mu.Lock()
+	for _, sym := range canonSyms {
+		delete(a.books, strings.ToUpper(strings.TrimSpace(sym)))
+		delete(a.books, sym)
+	}
+	a.mu.Unlock()
 	return a.opPayloads("UNSUBSCRIBE", canonSyms)
 }
 
@@ -986,9 +1079,9 @@ func (a *binanceWSAdapter) ensureSnapshotAsync(
 		if ts <= 0 && a.now != nil {
 			ts = a.now().UTC().UnixMilli()
 		}
-		outSnap := stCur.book.snapshot(VenueBinance, canon, ts, 25)
+		bookRef := stCur.book
 		a.mu.Unlock()
-		emitBook(canon, outSnap)
+		emitStateBook(a.lazyBook, emitBook, bookRef, VenueBinance, canon, ts)
 	}()
 }
 
@@ -1194,9 +1287,9 @@ func (a *binanceWSAdapter) handleFrame(
 		if evt.FinalID > 0 {
 			st.book.lastSeq = evt.FinalID
 		}
-		snap := st.book.snapshot(VenueBinance, canon, ts, 25)
+		bookRef := st.book
 		a.mu.Unlock()
-		emitBook(canon, snap)
+		emitStateBook(a.lazyBook, emitBook, bookRef, VenueBinance, canon, ts)
 		return
 	}
 
@@ -1230,8 +1323,14 @@ func (a *binanceWSAdapter) handleFrame(
 // --- Bybit v5 adapter (snapshot-before-delta gate + allLiquidation) ---
 
 type bybitWSAdapter struct {
-	now   func() time.Time
-	books map[string]*l2BookState
+	now      func() time.Time
+	lazyBook func(canonSym string, build func() OrderBookSnapshot)
+	mu       sync.Mutex
+	books    map[string]*l2BookState
+}
+
+func (a *bybitWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
+	a.lazyBook = fn
 }
 
 func (a *bybitWSAdapter) pingInterval() time.Duration { return 20 * time.Second }
@@ -1242,6 +1341,12 @@ func (a *bybitWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
 }
 
 func (a *bybitWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	a.mu.Lock()
+	for _, sym := range canonSyms {
+		delete(a.books, sym)
+		delete(a.books, strings.ToUpper(strings.TrimSpace(sym)))
+	}
+	a.mu.Unlock()
 	return a.opPayloads("unsubscribe", canonSyms)
 }
 
@@ -1372,6 +1477,7 @@ func (a *bybitWSAdapter) handleFrame(
 		if json.Unmarshal(env.Data, &d) != nil || d.S == "" {
 			return
 		}
+		a.mu.Lock()
 		if a.books == nil {
 			a.books = make(map[string]*l2BookState)
 		}
@@ -1380,6 +1486,7 @@ func (a *bybitWSAdapter) handleFrame(
 			state = newL2BookState()
 			a.books[d.S] = state
 		}
+		a.mu.Unlock()
 		seq := d.Seq
 		if seq <= 0 {
 			seq = d.U
@@ -1395,15 +1502,21 @@ func (a *bybitWSAdapter) handleFrame(
 			state.lastSeq = seq
 		}
 		state.applyPairs(parseStringLevelPairs(d.B), parseStringLevelPairs(d.A))
-		emitBook(d.S, state.snapshot(VenueBybit, d.S, env.Ts, 25))
+		emitStateBook(a.lazyBook, emitBook, state, VenueBybit, d.S, env.Ts)
 	}
 }
 
 // --- OKX v5 public WS adapter (trades, seqId-gated books, liquidation-orders) ---
 
 type okxWSAdapter struct {
-	now   func() time.Time
-	books map[string]*l2BookState
+	now      func() time.Time
+	lazyBook func(canonSym string, build func() OrderBookSnapshot)
+	mu       sync.Mutex
+	books    map[string]*l2BookState
+}
+
+func (a *okxWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
+	a.lazyBook = fn
 }
 
 func (a *okxWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
@@ -1414,6 +1527,12 @@ func (a *okxWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
 }
 
 func (a *okxWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	a.mu.Lock()
+	for _, sym := range canonSyms {
+		delete(a.books, sym)
+		delete(a.books, venueQuerySymbol(VenueOKX, sym))
+	}
+	a.mu.Unlock()
 	return a.opPayloads("unsubscribe", canonSyms)
 }
 
@@ -1515,6 +1634,7 @@ func (a *okxWSAdapter) handleFrame(
 		if json.Unmarshal(env.Data, &rows) != nil || env.Arg.InstID == "" {
 			return
 		}
+		a.mu.Lock()
 		if a.books == nil {
 			a.books = make(map[string]*l2BookState)
 		}
@@ -1523,6 +1643,7 @@ func (a *okxWSAdapter) handleFrame(
 			state = newL2BookState()
 			a.books[env.Arg.InstID] = state
 		}
+		a.mu.Unlock()
 		for _, d := range rows {
 			ts, _ := strconv.ParseInt(strings.TrimSpace(d.Ts), 10, 64)
 			if ts <= 0 {
@@ -1544,7 +1665,7 @@ func (a *okxWSAdapter) handleFrame(
 				}
 			}
 			state.applyPairs(parseStringLevelPairs(d.Bids), parseStringLevelPairs(d.Asks))
-			emitBook(env.Arg.InstID, state.snapshot(VenueOKX, env.Arg.InstID, ts, 25))
+			emitStateBook(a.lazyBook, emitBook, state, VenueOKX, env.Arg.InstID, ts)
 		}
 
 	case "liquidation-orders":
@@ -1601,9 +1722,15 @@ func (a *okxWSAdapter) handleFrame(
 // --- Deribit v2 WS adapter (JSON-RPC 2.0 book.<instr>.100ms & trades.<instr>.100ms) ---
 
 type deribitWSAdapter struct {
-	now   func() time.Time
-	reqID int64
-	books map[string]*l2BookState
+	now      func() time.Time
+	lazyBook func(canonSym string, build func() OrderBookSnapshot)
+	reqID    int64
+	mu       sync.Mutex
+	books    map[string]*l2BookState
+}
+
+func (a *deribitWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
+	a.lazyBook = fn
 }
 
 func (a *deribitWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
@@ -1622,6 +1749,12 @@ func (a *deribitWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
 }
 
 func (a *deribitWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	a.mu.Lock()
+	for _, sym := range canonSyms {
+		delete(a.books, sym)
+		delete(a.books, venueQuerySymbol(VenueDeribit, sym))
+	}
+	a.mu.Unlock()
 	return a.opPayloads("public/unsubscribe", canonSyms)
 }
 
@@ -1746,6 +1879,7 @@ func (a *deribitWSAdapter) handleFrame(
 		if json.Unmarshal(env.Params.Data, &d) != nil || d.InstrumentName == "" {
 			return
 		}
+		a.mu.Lock()
 		if a.books == nil {
 			a.books = make(map[string]*l2BookState)
 		}
@@ -1754,6 +1888,7 @@ func (a *deribitWSAdapter) handleFrame(
 			state = newL2BookState()
 			a.books[d.InstrumentName] = state
 		}
+		a.mu.Unlock()
 		if d.Type == "snapshot" {
 			state.resetSnapshot(d.ChangeID)
 		} else {
@@ -1773,15 +1908,21 @@ func (a *deribitWSAdapter) handleFrame(
 			ts = nowMs
 		}
 		state.applyPairs(parseDeribitBookLevels(d.Bids), parseDeribitBookLevels(d.Asks))
-		emitBook(d.InstrumentName, state.snapshot(VenueDeribit, d.InstrumentName, ts, 25))
+		emitStateBook(a.lazyBook, emitBook, state, VenueDeribit, d.InstrumentName, ts)
 	}
 }
 
 // --- Kraken v2 adapter (snapshot-before-delta gated) ---
 
 type krakenWSAdapter struct {
-	books map[string]*l2BookState
-	now   func() time.Time
+	mu       sync.Mutex
+	books    map[string]*l2BookState
+	now      func() time.Time
+	lazyBook func(canonSym string, build func() OrderBookSnapshot)
+}
+
+func (a *krakenWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
+	a.lazyBook = fn
 }
 
 func (a *krakenWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
@@ -1814,6 +1955,12 @@ func (a *krakenWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
 }
 
 func (a *krakenWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	a.mu.Lock()
+	for _, sym := range canonSyms {
+		delete(a.books, sym)
+		delete(a.books, krakenFromWSSymbol(krakenToWSSymbol(sym)))
+	}
+	a.mu.Unlock()
 	return a.opPayloads("unsubscribe", canonSyms)
 }
 
@@ -1918,19 +2065,21 @@ func (a *krakenWSAdapter) handleFrame(
 		if json.Unmarshal(env.Data, &rows) != nil {
 			return
 		}
-		if a.books == nil {
-			a.books = make(map[string]*l2BookState)
-		}
 		for _, r := range rows {
 			if r.Symbol == "" {
 				continue
 			}
 			canon := krakenFromWSSymbol(r.Symbol)
+			a.mu.Lock()
+			if a.books == nil {
+				a.books = make(map[string]*l2BookState)
+			}
 			state, ok := a.books[canon]
 			if !ok {
 				state = newL2BookState()
 				a.books[canon] = state
 			}
+			a.mu.Unlock()
 			if env.Type == "snapshot" {
 				state.resetSnapshot(0)
 			} else if !state.initialized {
@@ -1946,7 +2095,7 @@ func (a *krakenWSAdapter) handleFrame(
 				asksPairs = append(asksPairs, [2]float64{ak.Price, ak.Qty})
 			}
 			state.applyPairs(bidsPairs, asksPairs)
-			emitBook(canon, state.snapshot(VenueKraken, canon, parseKrakenTimestampMs(r.Timestamp, nowMs), 25))
+			emitStateBook(a.lazyBook, emitBook, state, VenueKraken, canon, parseKrakenTimestampMs(r.Timestamp, nowMs))
 		}
 	}
 }
@@ -1954,8 +2103,14 @@ func (a *krakenWSAdapter) handleFrame(
 // ---- Coinbase Exchange WebSocket adapter (level2_batch + matches, zero fake Size:1 book) ----
 
 type coinbaseWSAdapter struct {
-	now   func() time.Time
-	books map[string]*l2BookState
+	now      func() time.Time
+	lazyBook func(canonSym string, build func() OrderBookSnapshot)
+	mu       sync.Mutex
+	books    map[string]*l2BookState
+}
+
+func (a *coinbaseWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
+	a.lazyBook = fn
 }
 
 func (a *coinbaseWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
@@ -1963,6 +2118,11 @@ func (a *coinbaseWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
 }
 
 func (a *coinbaseWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	a.mu.Lock()
+	for _, sym := range canonSyms {
+		delete(a.books, sym)
+	}
+	a.mu.Unlock()
 	return a.opPayloads("unsubscribe", canonSyms)
 }
 
@@ -2018,6 +2178,7 @@ func (a *coinbaseWSAdapter) handleFrame(
 
 	switch msg.Type {
 	case "snapshot":
+		a.mu.Lock()
 		if a.books == nil {
 			a.books = make(map[string]*l2BookState)
 		}
@@ -2026,16 +2187,19 @@ func (a *coinbaseWSAdapter) handleFrame(
 			state = newL2BookState()
 			a.books[msg.ProductID] = state
 		}
+		a.mu.Unlock()
 		state.resetSnapshot(0)
 		state.applyPairs(parseStringLevelPairs(msg.Bids), parseStringLevelPairs(msg.Asks))
-		emitBook(msg.ProductID, state.snapshot(VenueCoinbase, msg.ProductID, tsMs, 25))
+		emitStateBook(a.lazyBook, emitBook, state, VenueCoinbase, msg.ProductID, tsMs)
 
 	case "l2update":
-		if a.books == nil {
-			return
+		a.mu.Lock()
+		var state *l2BookState
+		if a.books != nil {
+			state = a.books[msg.ProductID]
 		}
-		state, ok := a.books[msg.ProductID]
-		if !ok || !state.initialized {
+		a.mu.Unlock()
+		if state == nil || !state.initialized {
 			return
 		}
 		var bidsPairs, asksPairs [][2]float64
@@ -2058,7 +2222,7 @@ func (a *coinbaseWSAdapter) handleFrame(
 			return
 		}
 		state.applyPairs(bidsPairs, asksPairs)
-		emitBook(msg.ProductID, state.snapshot(VenueCoinbase, msg.ProductID, tsMs, 25))
+		emitStateBook(a.lazyBook, emitBook, state, VenueCoinbase, msg.ProductID, tsMs)
 
 	case "match", "last_match":
 		px, okP := parseFloatStrict(msg.Price)
@@ -2107,11 +2271,16 @@ type lighterWSAdapter struct {
 	marketIDFn    func(ctx context.Context, symbol string) (int, error)
 	onAllMids     func(map[string]float64)
 	onMarketStats func(canonSym string, stats LighterMarketStats)
+	lazyBook      func(canonSym string, build func() OrderBookSnapshot)
 
 	mu      sync.Mutex
 	books   map[string]*l2BookState
 	idToSym map[int]string
 	symToID map[string]int
+}
+
+func (a *lighterWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
+	a.lazyBook = fn
 }
 
 func (a *lighterWSAdapter) pingPayload() []byte {
@@ -2367,9 +2536,8 @@ func (a *lighterWSAdapter) handleFrame(
 			tsRaw = msg.Timestamp
 		}
 		tsMs := normalizeLighterTimestampMs(tsRaw, a.now)
-		snap := state.snapshot(VenueLighter, canon, tsMs, 25)
 		a.mu.Unlock()
-		emitBook(canon, snap)
+		emitStateBook(a.lazyBook, emitBook, state, VenueLighter, canon, tsMs)
 
 	case "update/trade":
 		// Emit live trade & liquidation ticks on incremental updates only (skip initial snapshot replay).

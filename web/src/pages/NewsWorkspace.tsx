@@ -348,11 +348,49 @@ export function NewsWorkspace() {
             return { ...prev, markets: nextMarkets };
           });
         }
-      } else if (
-        frame.event === "event" ||
-        frame.event === "odds_shift" ||
-        frame.event === "analysis"
-      ) {
+      } else if (frame.event === "event" || frame.event === "odds_shift") {
+        // Incrementally merge pushed SSE event & prediction payloads into React state
+        // without triggering a full 5-endpoint REST refetch on every headline.
+        const payload = frame.payload as
+          | {
+              event?: IntelEvent;
+              prediction?: PredictionMarket;
+            }
+          | undefined;
+        let merged = false;
+        if (payload?.event?.id) {
+          const incomingEv = payload.event;
+          setMapSummary((prev) => {
+            if (!prev) return prev;
+            const prevEvents = prev.events ?? [];
+            const idx = prevEvents.findIndex((e) => e.id === incomingEv.id);
+            let nextEvents: IntelEvent[];
+            if (idx >= 0) {
+              nextEvents = prevEvents.slice();
+              nextEvents[idx] = { ...nextEvents[idx], ...incomingEv };
+            } else {
+              nextEvents = [incomingEv, ...prevEvents].slice(0, 400);
+            }
+            return { ...prev, events: nextEvents };
+          });
+          merged = true;
+        }
+        if (payload?.prediction?.id) {
+          const incomingPred = payload.prediction;
+          setPredictions((prev) => {
+            if (!prev) return prev;
+            const idx = prev.markets.findIndex((m) => m.id === incomingPred.id);
+            if (idx < 0) return prev;
+            const nextMarkets = prev.markets.slice();
+            nextMarkets[idx] = { ...nextMarkets[idx], ...incomingPred };
+            return { ...prev, markets: nextMarkets };
+          });
+          merged = true;
+        }
+        if (!merged) {
+          scheduleReload(false);
+        }
+      } else if (frame.event === "analysis") {
         scheduleReload(false);
       }
     });

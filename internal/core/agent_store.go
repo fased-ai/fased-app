@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 const (
@@ -134,14 +136,35 @@ type AgentThreadDetail struct {
 }
 
 type agentV2Store struct {
-	db *sql.DB
+	db     *sql.DB
+	readDB *sql.DB
+}
+
+func (a *agentV2Store) reader() *sql.DB {
+	if a != nil && a.readDB != nil {
+		return a.readDB
+	}
+	if a == nil {
+		return nil
+	}
+	return a.db
 }
 
 func (a *agentV2Store) close() error {
-	if a == nil || a.db == nil {
+	if a == nil {
 		return nil
 	}
-	return a.db.Close()
+	var err error
+	if a.readDB != nil {
+		err = errors.Join(err, a.readDB.Close())
+		a.readDB = nil
+	}
+	if a.db != nil {
+		sqliteutil.UnregisterDB(a.db)
+		err = errors.Join(err, a.db.Close())
+		a.db = nil
+	}
+	return err
 }
 
 func (s *Store) ensureAgentV2(ctx context.Context) (*agentV2Store, error) {
@@ -403,13 +426,74 @@ CREATE TABLE IF NOT EXISTS approval_taint(
 	approval_id TEXT PRIMARY KEY REFERENCES approvals(id) ON DELETE CASCADE,
 	tainted INTEGER NOT NULL DEFAULT 1
 );
+CREATE INDEX IF NOT EXISTS idx_messages_role_created ON messages(role, created_at DESC);
 `); err != nil {
 		return nil, fmt.Errorf("init agent taint tables: %w", err)
 	}
+	_ = sqliteutil.EnsureIncrementalVacuum(ctx, db, dbPath, sqliteutil.SafeAutoVacuumMaxBytes)
+	sqliteutil.RegisterDB(dbPath, db)
 	v2 := &agentV2Store{db: db}
+	if rdb, rErr := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		ReadOnly:     true,
+		CacheSizeKB:  -4000,
+		MaxOpenConns: 4,
+		MaxIdleConns: 2,
+	}); rErr == nil {
+		v2.readDB = rdb
+	}
 	s.agentV2 = v2
 	cleanup = false
 	return v2, nil
+}
+
+// PruneAgentHistoryByProfile enforces profiles.history_days retention by removing
+// expired non-archived threads (with zero pending approvals) and their cascaded rows.
+func (s *Store) PruneAgentHistoryByProfile(ctx context.Context) (int64, error) {
+	s.agentV2Mu.Lock()
+	v2 := s.agentV2
+	s.agentV2Mu.Unlock()
+	if v2 == nil || v2.db == nil {
+		return 0, nil
+	}
+	rows, err := v2.reader().QueryContext(ctx, `SELECT id, history_days FROM profiles WHERE history_days > 0`)
+	if err != nil {
+		return 0, err
+	}
+	type profRet struct {
+		id   string
+		days int
+	}
+	var retentions []profRet
+	for rows.Next() {
+		var p profRet
+		if rows.Scan(&p.id, &p.days) == nil && p.days > 0 {
+			retentions = append(retentions, p)
+		}
+	}
+	_ = rows.Close()
+	if len(retentions) == 0 {
+		return 0, nil
+	}
+	nowUnix := s.now().Unix()
+	var total int64
+	for _, p := range retentions {
+		cutoff := nowUnix - int64(p.days)*86400
+		res, dErr := v2.db.ExecContext(ctx, `
+DELETE FROM threads
+WHERE profile_id = ?
+  AND archived = 0
+  AND updated_at < ?
+  AND NOT EXISTS (
+    SELECT 1 FROM approvals a WHERE a.thread_id = threads.id AND a.status = 'pending'
+  )`, p.id, cutoff)
+		if dErr != nil {
+			return total, dErr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	return total, nil
 }
 
 // MarkThreadTainted persistently records that untrusted external content entered threadID.
@@ -597,7 +681,7 @@ LIMIT 200`
 	if includeArchived {
 		archivedFlag = 1
 	}
-	rows, err := v2.db.QueryContext(ctx, query, profileID, profileID, archivedFlag)
+	rows, err := v2.reader().QueryContext(ctx, query, profileID, profileID, archivedFlag)
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +724,7 @@ func (s *Store) ListTaskThreadLinks(ctx context.Context, profileID string) (Task
 		}
 	}
 	profileID = strings.TrimSpace(profileID)
-	rows, err := v2.db.QueryContext(ctx, `
+	rows, err := v2.reader().QueryContext(ctx, `
 SELECT r.run_id, r.task_id, r.thread_id
 FROM task_run_threads r
 JOIN threads t ON t.id = r.thread_id
@@ -671,7 +755,7 @@ func (s *Store) getThreadRow(ctx context.Context, v2 *agentV2Store, id string) (
 	}
 	var t AgentThread
 	var arch int
-	err := v2.db.QueryRowContext(ctx,
+	err := v2.reader().QueryRowContext(ctx,
 		`SELECT id,profile_id,title,connection_ref,model,summary,source_kind,source_ref,archived,created_at,updated_at FROM threads WHERE id=?`,
 		id,
 	).Scan(&t.ID, &t.ProfileID, &t.Title, &t.ConnectionRef, &t.Model, &t.Summary, &t.SourceKind, &t.SourceRef, &arch, &t.CreatedAt, &t.UpdatedAt)
@@ -683,7 +767,7 @@ func (s *Store) getThreadRow(ctx context.Context, v2 *agentV2Store, id string) (
 	}
 	t.Archived = arch != 0
 	var taintedAt int64
-	if err := v2.db.QueryRowContext(ctx, `SELECT COALESCE(tainted_at, 0) FROM thread_taint WHERE thread_id=?`, id).Scan(&taintedAt); err == nil && taintedAt > 0 {
+	if err := v2.reader().QueryRowContext(ctx, `SELECT COALESCE(tainted_at, 0) FROM thread_taint WHERE thread_id=?`, id).Scan(&taintedAt); err == nil && taintedAt > 0 {
 		t.TaintedAt = taintedAt
 	}
 	return t, nil
@@ -715,26 +799,26 @@ func (s *Store) GetThreadPage(ctx context.Context, id string, limit, beforeSeq i
 		limit = 500
 	}
 	var totalMsgs int
-	if err := v2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE thread_id=?`, id).Scan(&totalMsgs); err != nil {
+	if err := v2.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE thread_id=?`, id).Scan(&totalMsgs); err != nil {
 		return AgentThreadDetail{}, err
 	}
 	var msgRows *sql.Rows
 	if limit > 0 {
 		if beforeSeq > 0 {
-			msgRows, err = v2.db.QueryContext(ctx,
+			msgRows, err = v2.reader().QueryContext(ctx,
 				`SELECT id,thread_id,seq,role,content,reasoning,status,model,provider,call_id,tool_name,input_tokens,output_tokens,cached_tokens,error_text,created_at
 				 FROM messages WHERE thread_id=? AND seq<? ORDER BY seq DESC LIMIT ?`,
 				id, beforeSeq, limit+1,
 			)
 		} else {
-			msgRows, err = v2.db.QueryContext(ctx,
+			msgRows, err = v2.reader().QueryContext(ctx,
 				`SELECT id,thread_id,seq,role,content,reasoning,status,model,provider,call_id,tool_name,input_tokens,output_tokens,cached_tokens,error_text,created_at
 				 FROM messages WHERE thread_id=? ORDER BY seq DESC LIMIT ?`,
 				id, limit+1,
 			)
 		}
 	} else {
-		msgRows, err = v2.db.QueryContext(ctx,
+		msgRows, err = v2.reader().QueryContext(ctx,
 			`SELECT id,thread_id,seq,role,content,reasoning,status,model,provider,call_id,tool_name,input_tokens,output_tokens,cached_tokens,error_text,created_at
 			 FROM messages WHERE thread_id=? ORDER BY seq ASC`,
 			id,
@@ -778,7 +862,7 @@ func (s *Store) GetThreadPage(ctx context.Context, id string, limit, beforeSeq i
 		msgIdx[m.ID] = i
 	}
 
-	tcRows, err := v2.db.QueryContext(ctx,
+	tcRows, err := v2.reader().QueryContext(ctx,
 		`SELECT id,thread_id,message_id,call_id,tool_name,tier,args_json,status,result_json,error_text,created_at,completed_at
 		 FROM tool_calls WHERE thread_id=? ORDER BY created_at ASC, id ASC`,
 		id,
@@ -802,7 +886,7 @@ func (s *Store) GetThreadPage(ctx context.Context, id string, limit, beforeSeq i
 	}
 	tcRows.Close()
 
-	apRows, err := v2.db.QueryContext(ctx,
+	apRows, err := v2.reader().QueryContext(ctx,
 		`SELECT a.id,a.thread_id,a.message_id,a.tool_call_id,a.tool_name,a.title,a.summary,a.payload_json,a.status,a.decision_note,a.created_at,a.decided_at,COALESCE(at.tainted,0)
 		 FROM approvals a
 		 LEFT JOIN approval_taint at ON at.approval_id = a.id
@@ -1385,7 +1469,7 @@ func (s *Store) ListPinnedMemories(ctx context.Context, profileID string, exclud
 	if excludeDrafts {
 		draftFilter = " AND NOT (length(scope) >= 6 AND substr(scope, length(scope) - 5) = '_draft')"
 	}
-	rows, err := v2.db.QueryContext(ctx,
+	rows, err := v2.reader().QueryContext(ctx,
 		`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
 		 FROM memories
 		 WHERE pinned = 1 AND (? = '' OR profile_id = '' OR profile_id = ?)`+draftFilter+`
@@ -1455,7 +1539,7 @@ func (s *Store) ListMemoriesByScope(ctx context.Context, profileID, scope string
 	if limit > 100 {
 		limit = 100
 	}
-	rows, err := v2.db.QueryContext(ctx,
+	rows, err := v2.reader().QueryContext(ctx,
 		`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
 		 FROM memories
 		 WHERE scope = ? AND (? = '' OR profile_id = '' OR profile_id = ?)
@@ -1507,7 +1591,7 @@ func (s *Store) SearchMemories(ctx context.Context, profileID, query string, lim
 	}
 
 	if qTrim == "" {
-		rows, err := v2.db.QueryContext(ctx,
+		rows, err := v2.reader().QueryContext(ctx,
 			`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
 			 FROM memories WHERE (? = '' OR profile_id = '' OR profile_id = ?)
 			 ORDER BY pinned DESC, updated_at DESC LIMIT ?`,
@@ -1528,7 +1612,7 @@ func (s *Store) SearchMemories(ctx context.Context, profileID, query string, lim
 		}
 		rows.Close()
 	} else if fts := sanitizeFTSQuery(qTrim); fts != "" {
-		rows, err := v2.db.QueryContext(ctx,
+		rows, err := v2.reader().QueryContext(ctx,
 			`SELECT m.id,m.profile_id,m.scope,m.title,m.content,m.tags,m.pinned,m.source,m.created_at,m.updated_at
 			 FROM memories_fts f
 			 JOIN memories m ON m.id = f.memory_id
@@ -1553,7 +1637,7 @@ func (s *Store) SearchMemories(ctx context.Context, profileID, query string, lim
 		rows.Close()
 	} else {
 		likePattern := "%" + qTrim + "%"
-		rows, err := v2.db.QueryContext(ctx,
+		rows, err := v2.reader().QueryContext(ctx,
 			`SELECT id,profile_id,scope,title,content,tags,pinned,source,created_at,updated_at
 			 FROM memories
 			 WHERE (? = '' OR profile_id = '' OR profile_id = ?)

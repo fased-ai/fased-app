@@ -6,11 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -27,16 +27,6 @@ type store struct {
 	mu  sync.Mutex
 }
 
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
-}
-
 func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("equities DataDir required")
@@ -46,12 +36,16 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, equitiesDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -83,6 +77,7 @@ CREATE INDEX IF NOT EXISTS idx_equities_orders_created ON equities_orders(create
 
 func (s *store) close() error {
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		return s.db.Close()
 	}
 	return nil

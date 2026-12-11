@@ -11,11 +11,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -32,16 +32,6 @@ type store struct {
 	db     *sql.DB
 	mu     sync.RWMutex
 	closed bool
-}
-
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
 }
 
 func loadOrCreateKey(dir string, src providersecrets.Source) ([]byte, error) {
@@ -63,14 +53,14 @@ func openStore(dataDir string, src providersecrets.Source) (*store, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, mcpDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	const ddl = `
@@ -334,6 +324,7 @@ func (s *store) close() error {
 		s.key[i] = 0
 	}
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		err := s.db.Close()
 		s.db = nil
 		return err

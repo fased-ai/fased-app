@@ -1,0 +1,294 @@
+package sqliteutil
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const (
+	DefaultBusyTimeoutMs     = 5000
+	DefaultJournalSizeLimit  = 8 * 1024 * 1024  // 8 MiB WAL cap
+	DefaultMmapBytes         = 64 * 1024 * 1024 // 64 MiB
+	DefaultCacheSizeKB       = -4000            // ~4 MiB
+	SafeAutoVacuumMaxBytes   = 64 * 1024 * 1024 // Skip startup VACUUM on DBs >= 64 MiB
+	DefaultIncrementalPages  = 200
+	WALTruncateThresholdSize = 4 * 1024 * 1024
+)
+
+type Durability string
+
+const (
+	SynchronousFull   Durability = "FULL"
+	SynchronousNormal Durability = "NORMAL"
+)
+
+// OpenOptions controls SQLite connection pragmas, pool sizes, and safe auto-vacuum migration.
+type OpenOptions struct {
+	Durability              Durability
+	ReadOnly                bool
+	BusyTimeoutMs           int
+	CacheSizeKB             int
+	MmapBytes               int64
+	JournalSizeLimit        int64
+	MaxOpenConns            int
+	MaxIdleConns            int
+	EnableIncrementalVacuum bool
+	RegisterForMaintenance  bool
+}
+
+// FileURI constructs a cross-platform SQLite file:// URI safe on Windows drive letters
+// (e.g. C:\path -> file:///C:/path) and POSIX paths containing '?' or '#'.
+func FileURI(path string, rawQuery string) string {
+	slashPath := filepath.ToSlash(path)
+	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
+	escaped = strings.ReplaceAll(escaped, "#", "%23")
+	base := "file://" + escaped
+	if strings.TrimSpace(rawQuery) != "" {
+		return base + "?" + rawQuery
+	}
+	return base
+}
+
+// Open initializes a SQLite database handle with standardized WAL, busy_timeout,
+// foreign_keys, temp_store, journal_size_limit, cache_size, and safe incremental auto_vacuum.
+func Open(path string, opts OpenOptions) (*sql.DB, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("sqlite path required")
+	}
+	busyMs := opts.BusyTimeoutMs
+	if busyMs <= 0 {
+		busyMs = DefaultBusyTimeoutMs
+	}
+	cacheKB := opts.CacheSizeKB
+	if cacheKB == 0 {
+		cacheKB = DefaultCacheSizeKB
+	}
+	mmapBytes := opts.MmapBytes
+	if mmapBytes == 0 {
+		mmapBytes = DefaultMmapBytes
+	}
+	journalLimit := opts.JournalSizeLimit
+	if journalLimit <= 0 {
+		journalLimit = DefaultJournalSizeLimit
+	}
+	dur := opts.Durability
+	if dur == "" {
+		dur = SynchronousNormal
+	}
+
+	var q []string
+	if opts.ReadOnly {
+		q = append(q,
+			"mode=ro",
+			"_pragma=query_only(1)",
+			fmt.Sprintf("_pragma=busy_timeout(%d)", busyMs),
+			fmt.Sprintf("_pragma=cache_size(%d)", cacheKB),
+			"_pragma=temp_store(MEMORY)",
+		)
+	} else {
+		q = append(q,
+			fmt.Sprintf("_pragma=busy_timeout(%d)", busyMs),
+			"_pragma=journal_mode(WAL)",
+			fmt.Sprintf("_pragma=synchronous(%s)", dur),
+			"_pragma=foreign_keys(ON)",
+			fmt.Sprintf("_pragma=cache_size(%d)", cacheKB),
+			"_pragma=temp_store(MEMORY)",
+			fmt.Sprintf("_pragma=journal_size_limit(%d)", journalLimit),
+		)
+	}
+	if mmapBytes > 0 {
+		q = append(q, fmt.Sprintf("_pragma=mmap_size(%d)", mmapBytes))
+	}
+
+	db, err := sql.Open("sqlite", FileURI(path, strings.Join(q, "&")))
+	if err != nil {
+		return nil, err
+	}
+	if opts.ReadOnly {
+		maxOpen := opts.MaxOpenConns
+		if maxOpen <= 0 {
+			maxOpen = 4
+		}
+		maxIdle := opts.MaxIdleConns
+		if maxIdle <= 0 || maxIdle > maxOpen {
+			maxIdle = min(2, maxOpen)
+		}
+		db.SetMaxOpenConns(maxOpen)
+		db.SetMaxIdleConns(maxIdle)
+	} else {
+		maxOpen := opts.MaxOpenConns
+		if maxOpen <= 0 {
+			maxOpen = 1
+		}
+		db.SetMaxOpenConns(maxOpen)
+		if opts.MaxIdleConns > 0 {
+			db.SetMaxIdleConns(min(opts.MaxIdleConns, maxOpen))
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	if !opts.ReadOnly && opts.EnableIncrementalVacuum {
+		_ = EnsureIncrementalVacuum(ctx, db, path, SafeAutoVacuumMaxBytes)
+	}
+	if !opts.ReadOnly && opts.RegisterForMaintenance {
+		RegisterDB(path, db)
+	}
+	return db, nil
+}
+
+// EnsureIncrementalVacuum enables PRAGMA auto_vacuum=INCREMENTAL (2) on writable DBs.
+// When an existing DB has auto_vacuum=0 (NONE), it runs the one-time VACUUM migration
+// ONLY when the file is smaller than maxVacuumBytes (default 64 MiB) so large live DBs
+// never stall startup.
+func EnsureIncrementalVacuum(ctx context.Context, db *sql.DB, dbPath string, maxVacuumBytes int64) error {
+	if db == nil {
+		return nil
+	}
+	if maxVacuumBytes <= 0 {
+		maxVacuumBytes = SafeAutoVacuumMaxBytes
+	}
+	var mode int
+	if err := db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&mode); err != nil {
+		return err
+	}
+	if mode == 2 {
+		return nil
+	}
+	var fileSize int64
+	if info, err := os.Stat(dbPath); err == nil {
+		fileSize = info.Size()
+	}
+	if fileSize >= maxVacuumBytes {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL;"); err != nil {
+		return err
+	}
+	// SQLite requires VACUUM to apply an auto_vacuum mode change on an already-initialized file.
+	if fileSize > 0 {
+		if _, err := db.ExecContext(ctx, "VACUUM;"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MaintainOptions controls periodic or shutdown SQLite maintenance.
+type MaintainOptions struct {
+	IncrementalPages int
+	ForceTruncate    bool
+	RunOptimize      bool
+}
+
+// Maintain runs bounded incremental_vacuum, WAL checkpoint (upgrading to TRUNCATE when
+// the WAL sidecar reaches 4 MiB or ForceTruncate is set), and optional PRAGMA optimize.
+func Maintain(ctx context.Context, db *sql.DB, dbPath string, opts MaintainOptions) error {
+	if db == nil {
+		return nil
+	}
+	pages := opts.IncrementalPages
+	if pages > 0 {
+		_, _ = db.ExecContext(ctx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", pages))
+	}
+	mode := "PASSIVE"
+	if opts.ForceTruncate {
+		mode = "TRUNCATE"
+	} else if dbPath != "" {
+		if walInfo, err := os.Lstat(dbPath + "-wal"); err == nil && walInfo.Mode().IsRegular() && walInfo.Size() >= WALTruncateThresholdSize {
+			mode = "TRUNCATE"
+		}
+	}
+	var busy, logPages, checkpointed int
+	err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+mode+")").Scan(&busy, &logPages, &checkpointed)
+	if opts.RunOptimize && err == nil {
+		_, _ = db.ExecContext(ctx, "PRAGMA optimize")
+	}
+	return err
+}
+
+// In-process registry mapping canonical DB file paths to live writable *sql.DB handles
+// so periodic WAL checkpoints and clean shutdown reuse active handles instead of fighting
+// locks with transient sql.Open connections.
+var (
+	regMu sync.RWMutex
+	regDB = map[string]*sql.DB{}
+)
+
+func canonicalRegPath(path string) string {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	return filepath.Clean(clean)
+}
+
+// RegisterDB registers a live writable SQLite handle for in-process maintenance.
+func RegisterDB(path string, db *sql.DB) {
+	key := canonicalRegPath(path)
+	if key == "" || db == nil {
+		return
+	}
+	regMu.Lock()
+	regDB[key] = db
+	regMu.Unlock()
+}
+
+// UnregisterDB removes a handle from the in-process maintenance registry.
+func UnregisterDB(db *sql.DB) {
+	if db == nil {
+		return
+	}
+	regMu.Lock()
+	for k, v := range regDB {
+		if v == db {
+			delete(regDB, k)
+		}
+	}
+	regMu.Unlock()
+}
+
+// LookupRegisteredDB returns the active in-process handle for path, if registered.
+func LookupRegisteredDB(path string) *sql.DB {
+	key := canonicalRegPath(path)
+	if key == "" {
+		return nil
+	}
+	regMu.RLock()
+	db := regDB[key]
+	regMu.RUnlock()
+	return db
+}
+
+// CloseWithCheckpoint checkpoints WAL cleanly, unregisters db, and closes it.
+func CloseWithCheckpoint(db *sql.DB, dbPath string) error {
+	if db == nil {
+		return nil
+	}
+	UnregisterDB(db)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = Maintain(ctx, db, dbPath, MaintainOptions{ForceTruncate: true})
+	cancel()
+	return db.Close()
+}

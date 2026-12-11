@@ -34,6 +34,7 @@ type pendingBookEmit struct {
 	venue    string
 	canonSym string
 	snap     OrderBookSnapshot
+	build    func() OrderBookSnapshot
 	dirty    bool
 	lastEmit time.Time
 	timer    *time.Timer
@@ -297,9 +298,25 @@ func (h *FeedHub) release(venue, canon, displaySym string) {
 	cur := vr.refs[canon]
 	if cur <= 1 {
 		delete(vr.refs, canon)
-		delete(h.lastEmit, vKey(venue, canon))
+		canonKey := vKey(venue, canon)
+		delete(h.lastEmit, canonKey)
+		if pb, exists := h.bookPending[canonKey]; exists {
+			if pb.timer != nil {
+				pb.timer.Stop()
+				pb.timer = nil
+			}
+			delete(h.bookPending, canonKey)
+		}
 		if displaySym != "" && displaySym != canon {
-			delete(h.lastEmit, vKey(venue, displaySym))
+			dispKey := vKey(venue, displaySym)
+			delete(h.lastEmit, dispKey)
+			if pb, exists := h.bookPending[dispKey]; exists {
+				if pb.timer != nil {
+					pb.timer.Stop()
+					pb.timer = nil
+				}
+				delete(h.bookPending, dispKey)
+			}
 		}
 		vr.poke()
 	} else {
@@ -579,7 +596,7 @@ func (h *FeedHub) ingestTradeForSymbol(venue, canonSym string, t TradeTick) {
 		if !h.bus.HasSubscribers(Event{Type: "footprint", Venue: venue, Symbol: canonSym, Interval: iv}) {
 			continue
 		}
-		if bars, _, has := h.cache.GetCandles(venue, canonSym, iv, 8); has && len(bars) > 0 {
+		if bars, _, has := h.cache.GetCandles(venue, canonSym, iv, 1); has && len(bars) > 0 {
 			startMs := bars[0].Time * 1000
 			ticks := h.cache.TradesInRange(venue, canonSym, startMs, nowMs+1000)
 			if fpBars, err := ComputeFootprintAndProfile(bars, ticks, 0); err == nil && len(fpBars) > 0 {
@@ -594,6 +611,68 @@ func (h *FeedHub) ingestTradeForSymbol(venue, canonSym string, t TradeTick) {
 			}
 		}
 	}
+}
+
+func (h *FeedHub) ingestOrderBookLazy(venue, canonSym string, build func() OrderBookSnapshot) {
+	if h.cache == nil || build == nil {
+		return
+	}
+	if h.bookEmitWindow <= 0 {
+		h.ingestOrderBook(venue, canonSym, build())
+		return
+	}
+	now := h.now()
+	key := vKey(venue, canonSym)
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	pb, ok := h.bookPending[key]
+	if !ok {
+		pb = &pendingBookEmit{venue: venue, canonSym: canonSym}
+		h.bookPending[key] = pb
+	}
+	if pb.lastEmit.IsZero() || now.Sub(pb.lastEmit) >= h.bookEmitWindow {
+		pb.lastEmit = now
+		pb.dirty = false
+		pb.build = nil
+		if pb.timer != nil {
+			pb.timer.Stop()
+			pb.timer = nil
+		}
+		h.mu.Unlock()
+		snap := build()
+		targets := h.resolveEmitSymbols(venue, canonSym)
+		tsMs := now.UTC().UnixMilli()
+		for _, targetSym := range targets {
+			s := snap
+			s.Symbol = targetSym
+			h.cache.SetOrderBook(venue, targetSym, s)
+			if h.bus != nil {
+				h.bus.Publish(Event{
+					Type:      "orderbook",
+					Venue:     venue,
+					Symbol:    targetSym,
+					Timestamp: tsMs,
+					Payload:   s,
+				})
+			}
+		}
+		return
+	}
+	pb.build = build
+	pb.dirty = true
+	if pb.timer == nil {
+		wait := h.bookEmitWindow - now.Sub(pb.lastEmit)
+		if wait < 5*time.Millisecond {
+			wait = 5 * time.Millisecond
+		}
+		pb.timer = time.AfterFunc(wait, func() {
+			h.flushPendingBook(key)
+		})
+	}
+	h.mu.Unlock()
 }
 
 func (h *FeedHub) ingestOrderBook(venue, canonSym string, snap OrderBookSnapshot) {
@@ -681,12 +760,36 @@ func (h *FeedHub) flushPendingBook(key string) {
 		return
 	}
 	snap := pb.snap
+	build := pb.build
 	venue := pb.venue
 	canonSym := pb.canonSym
 	pb.dirty = false
+	pb.build = nil
 	pb.timer = nil
 	pb.lastEmit = h.now()
 	h.mu.Unlock()
+	if build != nil {
+		snap = build()
+		targets := h.resolveEmitSymbols(venue, canonSym)
+		tsMs := h.now().UTC().UnixMilli()
+		for _, targetSym := range targets {
+			s := snap
+			s.Symbol = targetSym
+			if h.cache != nil {
+				h.cache.SetOrderBook(venue, targetSym, s)
+			}
+			if h.bus != nil {
+				h.bus.Publish(Event{
+					Type:      "orderbook",
+					Venue:     venue,
+					Symbol:    targetSym,
+					Timestamp: tsMs,
+					Payload:   s,
+				})
+			}
+		}
+		return
+	}
 	if h.bus != nil {
 		h.bus.Publish(Event{
 			Type:      "orderbook",

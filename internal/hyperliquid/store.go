@@ -13,15 +13,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
 const (
-	orderStoreDirName   = "hyperliquid"
-	orderStoreDBName    = "orders.sqlite"
-	defaultOrderLimit   = 64
-	metaLastNonceKey    = "last_nonce"
-	orderStoreBusyPragm = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	orderStoreDirName = "hyperliquid"
+	orderStoreDBName  = "orders.sqlite"
+	defaultOrderLimit = 64
+	metaLastNonceKey  = "last_nonce"
 )
 
 // OrderStore durably persists Hyperliquid controlled order records and
@@ -30,16 +30,6 @@ type OrderStore struct {
 	mu     sync.Mutex
 	db     *sql.DB
 	closed bool
-}
-
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
 }
 
 // OpenOrderStore opens or creates `<dataDir>/hyperliquid/orders.sqlite` with
@@ -53,11 +43,16 @@ func OpenOrderStore(dataDir string) (*OrderStore, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, orderStoreDBName)
-	db, err := sql.Open("sqlite", sqliteFileURI(dbPath)+orderStoreBusyPragm)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousFull,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -113,7 +108,31 @@ func (s *OrderStore) Close() error {
 		return nil
 	}
 	s.closed = true
+	sqliteutil.UnregisterDB(s.db)
 	return s.db.Close()
+}
+
+// PruneOldOrders caps hyperliquid_orders to the newest keepLimit terminal records.
+func (s *OrderStore) PruneOldOrders(ctx context.Context, keepLimit int) (int64, error) {
+	if s == nil || keepLimit <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return 0, nil
+	}
+	res, err := s.db.ExecContext(ctx, `
+DELETE FROM hyperliquid_orders
+WHERE state NOT IN ('open', 'pending', 'resting', 'submitted')
+  AND id NOT IN (
+	SELECT id FROM hyperliquid_orders ORDER BY updated_at DESC, nonce DESC LIMIT ?
+  )`, keepLimit)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // LoadState returns up to `limit` most recent orders (ordered oldest-to-newest

@@ -379,11 +379,12 @@ type oddsObservation struct {
 // OddsVelocityTracker monitors Polymarket/Kalshi probability updates and emits fast-lane
 // synthetic shift events when |Δprob| >= threshold within the sliding window (default 10% in 15m).
 type OddsVelocityTracker struct {
-	mu       sync.Mutex
-	window   time.Duration
-	minDelta float64
-	history  map[string][]oddsObservation
-	cooldown map[string]int64
+	mu          sync.Mutex
+	window      time.Duration
+	minDelta    float64
+	history     map[string][]oddsObservation
+	cooldown    map[string]int64
+	lastPruneMs int64
 }
 
 // NewOddsVelocityTracker constructs a bounded odds-jump detector.
@@ -409,6 +410,10 @@ func (t *OddsVelocityTracker) Observe(m PredictionMarket, nowMs int64) (*IntelEv
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	if (len(t.history) > 256 || nowMs-t.lastPruneMs >= 5*60_000) && nowMs > 0 {
+		t.pruneStaleLocked(nowMs)
+	}
 
 	cutoff := nowMs - t.window.Milliseconds()
 	hist := t.history[m.ID]
@@ -470,6 +475,56 @@ func (t *OddsVelocityTracker) Observe(m PredictionMarket, nowMs int64) (*IntelEv
 		Untrusted:    true,
 	}
 	return ev, true
+}
+
+func (t *OddsVelocityTracker) pruneStaleLocked(nowMs int64) int {
+	t.lastPruneMs = nowMs
+	maxAgeMs := max(t.window.Milliseconds()*2, int64(time.Hour/time.Millisecond))
+	staleCutoff := nowMs - maxAgeMs
+	evicted := 0
+	for id, hist := range t.history {
+		if len(hist) == 0 || hist[len(hist)-1].tsMs < staleCutoff {
+			delete(t.history, id)
+			evicted++
+		}
+	}
+	for id, ts := range t.cooldown {
+		if ts < staleCutoff {
+			delete(t.cooldown, id)
+		}
+	}
+	return evicted
+}
+
+// PruneStale evicts closed or inactive market histories and expired cooldown entries.
+func (t *OddsVelocityTracker) PruneStale(nowMs int64) int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.pruneStaleLocked(nowMs)
+}
+
+// EvictMarket removes state for a closed/resolved prediction market immediately.
+func (t *OddsVelocityTracker) EvictMarket(marketID string) {
+	if t == nil || marketID == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.history, marketID)
+	delete(t.cooldown, marketID)
+	t.mu.Unlock()
+}
+
+// TrackedMarkets returns the number of active markets retained in memory.
+func (t *OddsVelocityTracker) TrackedMarkets() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.history)
 }
 
 // NextCentralBankPollInterval returns 3s burst polling inside ±2m of any scheduled high-impact

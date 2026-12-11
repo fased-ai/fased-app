@@ -316,6 +316,7 @@ func recomputeLiquidationsLocked(acc PaperAccount, openPos []PaperPosition) {
 }
 
 func (s *Service) applyPaperFillLocked(ctx context.Context, spec paperFillSpec) (paperFillResult, error) {
+	s.flushDirtyPaperMarksLocked(ctx)
 	var res paperFillResult
 	if !isFinitePositive(spec.Quantity) || !isFinitePositive(spec.RefPrice) {
 		return res, errors.New("paper fill requires positive finite quantity and reference price")
@@ -1142,6 +1143,9 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 	if tsSec <= 0 {
 		tsSec = s.now().UTC().Unix()
 	}
+	if handled, fErr := s.fastProcessTick(ctx, normVenue, normSym, price, tsSec); fErr != nil || handled {
+		return 0, fErr
+	}
 	candle := marketdata.Candle{
 		Time:  tsSec,
 		Open:  price,
@@ -1150,7 +1154,9 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 		Close: price,
 	}
 
+	s.paperTickSlowPath.Add(1)
 	s.opMu.Lock()
+	s.flushDirtyPaperMarksLocked(ctx)
 	if halted, _, kErr := s.isKillHalted(ctx); kErr != nil || halted {
 		s.opMu.Unlock()
 		return 0, kErr
@@ -1200,6 +1206,7 @@ func (s *Service) ProcessTick(ctx context.Context, venue, symbol string, price f
 	if len(markCloses) > 0 || len(markAlerts) > 0 {
 		updates++
 	}
+	_, _ = s.rebuildPaperWatchLocked(ctx)
 	s.opMu.Unlock()
 
 	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, pendingFills, totalLoss)
@@ -1221,6 +1228,9 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 	}
 	if tsSec <= 0 {
 		tsSec = s.now().UTC().Unix()
+	}
+	if handled, fErr := s.fastProcessAllMids(ctx, normVenue, mids, tsSec); fErr != nil || handled {
+		return 0, fErr
 	}
 
 	upperMids := make(map[string]float64, len(mids))
@@ -1252,7 +1262,9 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 		return 0, false
 	}
 
+	s.paperTickSlowPath.Add(1)
 	s.opMu.Lock()
+	s.flushDirtyPaperMarksLocked(ctx)
 	if halted, _, kErr := s.isKillHalted(ctx); kErr != nil || halted {
 		s.opMu.Unlock()
 		return 0, kErr
@@ -1318,6 +1330,7 @@ func (s *Service) ProcessAllMids(ctx context.Context, venue string, mids map[str
 			updates++
 		}
 	}
+	_, _ = s.rebuildPaperWatchLocked(ctx)
 	s.opMu.Unlock()
 
 	s.dispatchPaperSideEffects(ctx, pendingCloses, pendingAlerts, pendingFills, totalLoss)
@@ -1333,6 +1346,7 @@ func (s *Service) MarkPaperPositions(ctx context.Context) (int, error) {
 		return 0, errors.New("trade service unavailable")
 	}
 	s.opMu.Lock()
+	s.flushDirtyPaperMarksLocked(ctx)
 	openPos, err := s.store.listPaperPositions(ctx, "open", 500)
 	s.opMu.Unlock()
 	if err != nil {
@@ -1408,6 +1422,7 @@ func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, par
 		return PaperPosition{}, errors.New("trade service unavailable")
 	}
 	s.opMu.Lock()
+	s.flushDirtyPaperMarksLocked(ctx)
 	pos, ok, err := s.findOpenPaperPositionLocked(ctx, idOrSymbol)
 	s.opMu.Unlock()
 	if err != nil {
@@ -1432,6 +1447,7 @@ func (s *Service) ClosePaperPosition(ctx context.Context, idOrSymbol string, par
 
 	nowSec := s.now().UTC().Unix()
 	s.opMu.Lock()
+	s.flushDirtyPaperMarksLocked(ctx)
 	pos, ok, err = s.findOpenPaperPositionLocked(ctx, pos.ID)
 	if err != nil {
 		s.opMu.Unlock()
@@ -1492,6 +1508,7 @@ func (s *Service) ReversePaperPosition(ctx context.Context, idOrSymbol string) (
 		return PaperPosition{}, errors.New("trade service unavailable")
 	}
 	s.opMu.Lock()
+	s.flushDirtyPaperMarksLocked(ctx)
 	pos, ok, err := s.findOpenPaperPositionLocked(ctx, idOrSymbol)
 	s.opMu.Unlock()
 	if err != nil {
@@ -1585,6 +1602,7 @@ func (s *Service) UpdatePaperPositionTPSL(ctx context.Context, idOrSymbol string
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	s.flushDirtyPaperMarksLocked(ctx)
 
 	pos, ok, err := s.findOpenPaperPositionLocked(ctx, idOrSymbol)
 	if err != nil {
@@ -1766,6 +1784,7 @@ func (s *Service) ResetPaperAccount(ctx context.Context, initialCapital float64)
 	if err := s.store.resetPaperStateTx(ctx, acc, cancelledPlans); err != nil {
 		return PaperAccount{}, err
 	}
+	s.invalidatePaperWatch()
 	computePaperAccountSummary(&acc, nil)
 	s.notifyPaperStateChanged()
 	return acc, nil

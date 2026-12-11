@@ -686,7 +686,32 @@ func (s *Server) startAgentTasks() {
 					if _, pErr := mdSvc.PruneOldPartitions(365); pErr != nil {
 						coreLogger.Warn("marketdata partition prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
 					}
+					mc, mStop := context.WithTimeout(ctx, 10*time.Second)
+					if _, rErr := mdSvc.PruneRecorderPartitions(mc); rErr != nil && !errors.Is(rErr, context.Canceled) {
+						coreLogger.Warn("marketdata recorder partition prune held", "err", sanitizeDiagValue(rErr.Error(), 200))
+					}
+					mStop()
 				}
+				ac, aStop := context.WithTimeout(ctx, 10*time.Second)
+				if _, pErr := s.Store.PruneAgentHistoryByProfile(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
+					coreLogger.Warn("agent history retention prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+				}
+				if tEng := s.Store.loadedTasksEngine(); tEng != nil && tEng.Store() != nil {
+					if _, pErr := tEng.Store().PruneRetention(ac, 500, 50); pErr != nil && !errors.Is(pErr, context.Canceled) {
+						coreLogger.Warn("tasks retention prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+					}
+				}
+				if solSvc := s.Store.loadedSolTokens(); solSvc != nil {
+					if _, _, pErr := solSvc.PruneCache(ac, 10000, 2000); pErr != nil && !errors.Is(pErr, context.Canceled) {
+						coreLogger.Warn("soltokens cache prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+					}
+				}
+				if wiSvc := s.Store.loadedWorldIntelService(); wiSvc != nil {
+					if pErr := wiSvc.PruneRetention(ac); pErr != nil && !errors.Is(pErr, context.Canceled) {
+						coreLogger.Warn("worldintel retention prune held", "err", sanitizeDiagValue(pErr.Error(), 200))
+					}
+				}
+				aStop()
 			}
 		}
 	}()
@@ -743,6 +768,9 @@ func (s *Server) Close(ctx context.Context) error {
 	_ = os.Remove(filepath.Join(s.dir, "endpoint.json"))
 	_ = os.Remove(filepath.Join(s.dir, localBootstrapNonceFile))
 	evictCodexAppServerSessions()
+	cpCtx, cpCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = s.Store.CheckpointWALOnShutdown(cpCtx)
+	cpCancel()
 	return errors.Join(err, s.Store.Close(), s.Lock.Close())
 }
 

@@ -172,57 +172,120 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		pruneTicker := time.NewTicker(1 * time.Hour)
 		defer pruneTicker.Stop()
 
+		type recFlushBatch struct {
+			trades []RecordedTrade
+			liqs   []LiquidationEvent
+		}
+		flushCh := make(chan recFlushBatch, 2)
+		var flushHasRetry atomic.Bool
+		var flushWG sync.WaitGroup
+		flushWG.Add(1)
+		go func() {
+			defer flushWG.Done()
+			var retryTrades []RecordedTrade
+			var retryLiqs []LiquidationEvent
+			for batch := range flushCh {
+				if len(batch.trades) > 0 {
+					retryTrades = append(retryTrades, batch.trades...)
+				}
+				if len(batch.liqs) > 0 {
+					retryLiqs = append(retryLiqs, batch.liqs...)
+				}
+				if len(retryTrades) == 0 && len(retryLiqs) == 0 {
+					flushHasRetry.Store(false)
+					continue
+				}
+				fCtx, fCancel := context.WithTimeout(context.Background(), 4*time.Second)
+				flushed := false
+				var lastErrMsg string
+				if len(retryTrades) > 0 {
+					if err := s.store.InsertRecordedTrades(fCtx, retryTrades); err == nil {
+						flushed = true
+						retryTrades = retryTrades[:0]
+					} else {
+						lastErrMsg = err.Error()
+						if len(retryTrades) > maxPendingRecTrades {
+							retryTrades = append([]RecordedTrade(nil), retryTrades[len(retryTrades)-maxPendingRecTrades:]...)
+						}
+					}
+				}
+				if len(retryLiqs) > 0 {
+					if err := s.store.InsertRecordedLiquidations(fCtx, retryLiqs); err == nil {
+						flushed = true
+						retryLiqs = retryLiqs[:0]
+					} else {
+						if lastErrMsg == "" {
+							lastErrMsg = err.Error()
+						}
+						if len(retryLiqs) > maxPendingRecLiqs {
+							retryLiqs = append([]LiquidationEvent(nil), retryLiqs[len(retryLiqs)-maxPendingRecLiqs:]...)
+						}
+					}
+				}
+				fCancel()
+				flushHasRetry.Store(len(retryTrades) > 0 || len(retryLiqs) > 0)
+				if flushed || lastErrMsg != "" {
+					s.rec.mu.Lock()
+					if flushed {
+						s.rec.lastFlushAt = s.now().UTC().Unix()
+						if lastErrMsg == "" {
+							s.rec.lastError = ""
+						}
+					}
+					if lastErrMsg != "" {
+						s.rec.lastError = lastErrMsg
+					}
+					s.rec.mu.Unlock()
+				}
+			}
+		}()
+
 		var pendingTrades []RecordedTrade
 		var pendingLiqs []LiquidationEvent
 
-		flushBuffers := func() {
-			fCtx, fCancel := context.WithTimeout(context.Background(), 4*time.Second)
-			defer fCancel()
-			flushed := false
-			var lastErrMsg string
-			if len(pendingTrades) > 0 {
-				if err := s.store.InsertRecordedTrades(fCtx, pendingTrades); err == nil {
-					flushed = true
-					pendingTrades = pendingTrades[:0]
-				} else {
-					lastErrMsg = err.Error()
-					if len(pendingTrades) > maxPendingRecTrades {
-						pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
-					}
-				}
+		// enqueueFlush swaps double buffers and hands off SQLite persistence asynchronously so the WS loop never stalls.
+		enqueueFlush := func(blocking bool) {
+			if len(pendingTrades) == 0 && len(pendingLiqs) == 0 && !flushHasRetry.Load() {
+				return
 			}
-			if len(pendingLiqs) > 0 {
-				if err := s.store.InsertRecordedLiquidations(fCtx, pendingLiqs); err == nil {
-					flushed = true
-					pendingLiqs = pendingLiqs[:0]
-				} else {
-					if lastErrMsg == "" {
-						lastErrMsg = err.Error()
-					}
-					if len(pendingLiqs) > maxPendingRecLiqs {
-						pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
-					}
-				}
+			batch := recFlushBatch{
+				trades: pendingTrades,
+				liqs:   pendingLiqs,
 			}
-			if flushed || lastErrMsg != "" {
-				s.rec.mu.Lock()
-				if flushed {
-					s.rec.lastFlushAt = s.now().UTC().Unix()
-					if lastErrMsg == "" {
-						s.rec.lastError = ""
-					}
+			if blocking {
+				pendingTrades = nil
+				pendingLiqs = nil
+				flushCh <- batch
+				return
+			}
+			select {
+			case flushCh <- batch:
+				if len(batch.trades) > 0 {
+					pendingTrades = make([]RecordedTrade, 0, min(max(len(batch.trades), 64), 512))
 				}
-				if lastErrMsg != "" {
-					s.rec.lastError = lastErrMsg
+				if len(batch.liqs) > 0 {
+					pendingLiqs = make([]LiquidationEvent, 0, min(max(len(batch.liqs), 16), 128))
 				}
-				s.rec.mu.Unlock()
+			default:
+				// Backpressure: keep accumulating bounded in-memory buffers until worker drains.
+				if len(pendingTrades) > maxPendingRecTrades {
+					pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
+				}
+				if len(pendingLiqs) > maxPendingRecLiqs {
+					pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
+				}
 			}
 		}
 
 		var bgWG sync.WaitGroup
 		var snapBusy atomic.Bool
 		var derivBusy atomic.Bool
-		defer bgWG.Wait()
+		defer func() {
+			bgWG.Wait()
+			enqueueFlush(true)
+			close(flushCh)
+			flushWG.Wait()
+		}()
 
 		spawnCaptureSnapshots := func() {
 			if !cfg.RecordOrderbook || !snapBusy.CompareAndSwap(false, true) {
@@ -234,7 +297,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 				defer snapBusy.Store(false)
 				sCtx, sCancel := context.WithTimeout(ctx, 6*time.Second)
 				defer sCancel()
-				anySaved := false
+				snapBatch := make([]OrderBookSnapshot, 0, len(cfg.Symbols))
 				for _, t := range cfg.Symbols {
 					if sCtx.Err() != nil {
 						return
@@ -243,14 +306,14 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 					if err != nil {
 						continue
 					}
-					if err := s.store.InsertRecordedBookSnapshot(sCtx, book); err == nil {
-						anySaved = true
-					}
+					snapBatch = append(snapBatch, book)
 				}
-				if anySaved {
-					s.rec.mu.Lock()
-					s.rec.lastFlushAt = s.now().UTC().Unix()
-					s.rec.mu.Unlock()
+				if len(snapBatch) > 0 {
+					if err := s.store.InsertRecordedBookSnapshots(sCtx, snapBatch); err == nil {
+						s.rec.mu.Lock()
+						s.rec.lastFlushAt = s.now().UTC().Unix()
+						s.rec.mu.Unlock()
+					}
 				}
 			}()
 		}
@@ -309,11 +372,9 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		for {
 			select {
 			case <-ctx.Done():
-				flushBuffers()
 				return
 			case ev, ok := <-evCh:
 				if !ok {
-					flushBuffers()
 					return
 				}
 				switch ev.Type {
@@ -358,7 +419,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 						pendingTrades = append([]RecordedTrade(nil), pendingTrades[len(pendingTrades)-maxPendingRecTrades:]...)
 					}
 					if len(pendingTrades) >= 200 {
-						flushBuffers()
+						enqueueFlush(false)
 					}
 				case "liquidation":
 					if !cfg.RecordLiquidations {
@@ -370,12 +431,12 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 							pendingLiqs = append([]LiquidationEvent(nil), pendingLiqs[len(pendingLiqs)-maxPendingRecLiqs:]...)
 						}
 						if len(pendingLiqs) >= 50 {
-							flushBuffers()
+							enqueueFlush(false)
 						}
 					}
 				}
 			case <-flushTicker.C:
-				flushBuffers()
+				enqueueFlush(false)
 			case <-snapTicker.C:
 				spawnCaptureSnapshots()
 			case <-derivTicker.C:

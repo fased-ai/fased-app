@@ -386,6 +386,47 @@ func fnvFeatureBucket(feature string) (uint32, float32) {
 	return idx, sign
 }
 
+// extractStoryIndexTokens extracts normalized inverted-index keys from a headline matching
+// BuildLexicalVector and RewordedReportMatch features so candidate retrieval never misses a match.
+func extractStoryIndexTokens(rawTitle string) []string {
+	clean := StripTrailingPublisher(rawTitle)
+	if clean == "" {
+		return nil
+	}
+	rawWords := strings.FieldsFunc(clean, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '$' && r != '%'
+	})
+	seen := make(map[string]struct{}, len(rawWords)*2)
+	out := make([]string, 0, len(rawWords)*2)
+	add := func(tok string) {
+		if _, ok := seen[tok]; ok {
+			return
+		}
+		seen[tok] = struct{}{}
+		out = append(out, tok)
+	}
+	for _, w := range rawWords {
+		if w == "" {
+			continue
+		}
+		lw := strings.ToLower(strings.TrimPrefix(w, "$"))
+		if len(lw) < 2 || lexicalStopwords[lw] {
+			continue
+		}
+		add("w:" + lw)
+		runes := []rune(lw)
+		if len(runes) >= 5 && isASCIIString(lw) {
+			add("p4:" + string(runes[:4]))
+			add("s4:" + string(runes[len(runes)-4:]))
+		} else if !isASCIIString(lw) && len(runes) >= 2 {
+			for j := 0; j+2 <= len(runes); j++ {
+				add("c2:" + string(runes[j:j+2]))
+			}
+		}
+	}
+	return out
+}
+
 // BuildLexicalVector builds a 512-dim L2-normalized signed feature-hashed vector matching
 // WorldMonitor's story-identity weights: words (2.0), bigrams (1.5), char 4-grams (1.0),
 // CJK/non-ASCII bigrams (1.5), entity-shaped tokens (x3.0), and numeric tokens (x2.0).

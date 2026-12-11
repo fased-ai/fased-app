@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/scheduler"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -120,12 +121,16 @@ func NewStore(dataDir string, now func() time.Time) (*Store, error) {
 		return nil, fmt.Errorf("create tasks dir: %w", err)
 	}
 	dbPath := filepath.Join(dir, "tasks.sqlite")
-	uri := sqliteFileURI(dbPath, "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)")
-	db, err := sql.Open("sqlite", uri)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open tasks sqlite: %w", err)
 	}
-	db.SetMaxOpenConns(1)
 	if err := os.Chmod(dbPath, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
 		_ = db.Close()
 		return nil, fmt.Errorf("chmod tasks sqlite: %w", err)
@@ -150,7 +155,53 @@ func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	sqliteutil.UnregisterDB(s.db)
 	return s.db.Close()
+}
+
+// PruneRetention bounds per-task run and revision history so long-running deployments
+// do not accumulate unbounded task_runs / task_revisions rows.
+func (s *Store) PruneRetention(ctx context.Context, maxRunsPerTask, maxRevisionsPerTask int) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var total int64
+	if maxRunsPerTask > 0 {
+		res, err := s.db.ExecContext(ctx, `
+DELETE FROM task_runs
+WHERE id IN (
+	SELECT id FROM (
+		SELECT id, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC, id DESC) AS rn
+		FROM task_runs
+	) WHERE rn > ?
+)`, maxRunsPerTask)
+		if err != nil {
+			return total, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	if maxRevisionsPerTask > 0 {
+		res, err := s.db.ExecContext(ctx, `
+DELETE FROM task_revisions
+WHERE status NOT IN ('active', 'promoted') AND id IN (
+	SELECT id FROM (
+		SELECT id, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY version DESC, created_at DESC) AS rn
+		FROM task_revisions
+		WHERE status NOT IN ('active', 'promoted')
+	) WHERE rn > ?
+)`, maxRevisionsPerTask)
+		if err != nil {
+			return total, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	return total, nil
 }
 
 func migrateTasksSchema(ctx context.Context, db *sql.DB) error {
@@ -330,6 +381,7 @@ CREATE TABLE IF NOT EXISTS task_signal_dedupe (
   claimed_at INTEGER NOT NULL,
   PRIMARY KEY (task_id, node_id, bar_time, signal_kind)
 );
+CREATE INDEX IF NOT EXISTS idx_tasks_status_next_run ON tasks(status, next_run_at);
 CREATE INDEX IF NOT EXISTS idx_task_signal_dedupe_ts ON task_signal_dedupe(claimed_at);`
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("migrate tasks sqlite: %w", err)

@@ -378,27 +378,65 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 
 // InsertRecordedBookSnapshot persists a compact packed-float64 L2 snapshot into its daily partition.
 func (s *Store) InsertRecordedBookSnapshot(ctx context.Context, snap OrderBookSnapshot) error {
-	if snap.Time <= 0 || (len(snap.Bids) == 0 && len(snap.Asks) == 0) {
+	return s.InsertRecordedBookSnapshots(ctx, []OrderBookSnapshot{snap})
+}
+
+// InsertRecordedBookSnapshots persists a batch of L2 snapshots grouped by UTC day in single SQLite transactions.
+func (s *Store) InsertRecordedBookSnapshots(ctx context.Context, snaps []OrderBookSnapshot) error {
+	if len(snaps) == 0 {
 		return nil
 	}
-	tsSec := snap.Time / 1000
-	if tsSec <= 0 {
-		tsSec = s.now().UTC().Unix()
+	type daySnap struct {
+		snap  OrderBookSnapshot
+		tsSec int64
 	}
-	dayKey := recorderDayKeyForUnixSec(tsSec)
-	h, err := s.borrowRecorderPartitionDB(dayKey, true)
-	if err != nil {
-		return err
+	grouped := make(map[string][]daySnap)
+	for _, snap := range snaps {
+		if snap.Time <= 0 || (len(snap.Bids) == 0 && len(snap.Asks) == 0) {
+			continue
+		}
+		tsSec := snap.Time / 1000
+		if tsSec <= 0 {
+			tsSec = s.now().UTC().Unix()
+		}
+		dayKey := recorderDayKeyForUnixSec(tsSec)
+		grouped[dayKey] = append(grouped[dayKey], daySnap{snap: snap, tsSec: tsSec})
 	}
-	defer s.releasePartitionDB(h)
-	bidsBlob := encodeOrderBookLevelsBlob(snap.Bids, 32)
-	asksBlob := encodeOrderBookLevelsBlob(snap.Asks, 32)
-	_, err = h.db.ExecContext(ctx, `
+	writeDay := func(dayKey string, batch []daySnap) error {
+		h, err := s.borrowRecorderPartitionDB(dayKey, true)
+		if err != nil {
+			return err
+		}
+		defer s.releasePartitionDB(h)
+		tx, err := h.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		stmt, err := tx.PrepareContext(ctx, `
 INSERT OR REPLACE INTO rec_book_snapshots (venue, symbol, ts_sec, mid, spread, bids_blob, asks_blob)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		snap.Venue, snap.Symbol, tsSec, snap.MidPrice, snap.Spread, bidsBlob, asksBlob,
-	)
-	return err
+VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, item := range batch {
+			bidsBlob := encodeOrderBookLevelsBlob(item.snap.Bids, 32)
+			asksBlob := encodeOrderBookLevelsBlob(item.snap.Asks, 32)
+			if _, err := stmt.ExecContext(ctx,
+				item.snap.Venue, item.snap.Symbol, item.tsSec, item.snap.MidPrice, item.snap.Spread, bidsBlob, asksBlob,
+			); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
+	for dayKey, batch := range grouped {
+		if err := writeDay(dayKey, batch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // InsertRecordedDerivatives persists a batch of funding/OI snapshots into their daily partitions.
