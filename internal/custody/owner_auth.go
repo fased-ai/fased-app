@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	ownerProofHeader       = "X-Fased-Signer-Proof"
-	ownerProofTTL          = 90 * time.Second
-	ownerMinPassChars      = 8
-	ownerMinLocalPassChars = 6
-	ownerMaxPassBytes      = 1024
+	ownerProofHeader         = "X-Fased-Signer-Proof"
+	ownerProofTTL            = 90 * time.Second
+	ownerMinPassChars        = 8
+	ownerMinLocalPassChars   = 6
+	ownerMaxPassBytes        = 1024
 	maxOwnerProofs           = 64
 	ownerMaxFailsPerMn       = 5
 	batchManifestTTL         = 120 * time.Second

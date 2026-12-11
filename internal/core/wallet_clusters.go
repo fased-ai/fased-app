@@ -1244,10 +1244,10 @@ func (s *Store) prepareReclaimRent(ctx context.Context, req RentReclaimRequest) 
 		Items:              make([]RentReclaimAccountItem, 0),
 	}
 	type preparedReclaimOp struct {
-		walletID  string
-		rev       custody.WalletReview
-		itemIdxs  []int
-		isDust    bool
+		walletID string
+		rev      custody.WalletReview
+		itemIdxs []int
+		isDust   bool
 	}
 	preparedOps := make([]preparedReclaimOp, 0)
 	manifestItems := make([]custody.BatchManifestItem, 0)

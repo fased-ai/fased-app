@@ -101,9 +101,9 @@ func TestSprint1BAuxInstructionDrainProtection(t *testing.T) {
 	validAccounts := [][32]byte{owner, wsolATA, sysProg, tokProg, trigProg}
 	validTx := buildCustomLegacyTx(t, 1, validAccounts, []testIxSpec{
 		{progIdx: 2, accts: []byte{0, 1}, data: sysTransferData},
-		{progIdx: 3, accts: []byte{1}, data: []byte{17}},       // SyncNative
-		{progIdx: 4, accts: []byte{0, 1}, data: trigInitData},  // JupiterTriggerV1 initialize_order
-		{progIdx: 3, accts: []byte{1, 0, 0}, data: []byte{9}},  // CloseAccount -> owner
+		{progIdx: 3, accts: []byte{1}, data: []byte{17}},      // SyncNative
+		{progIdx: 4, accts: []byte{0, 1}, data: trigInitData}, // JupiterTriggerV1 initialize_order
+		{progIdx: 3, accts: []byte{1, 0, 0}, data: []byte{9}}, // CloseAccount -> owner
 	}, nil)
 	pkt, err := ExtractAndValidateJupiterTriggerPacket(validTx, owner)
 	if err != nil {
