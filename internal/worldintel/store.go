@@ -228,6 +228,26 @@ SET endpoint = ?
 WHERE id = 'kalshi-open' AND built_in = 1 AND endpoint = 'https://api.elections.kalshi.com/trade-api/v2/markets?status=open&limit=40'
 `, src.Endpoint)
 		}
+		if src.ID == "bluesky-jetstream" {
+			// Fail closed against unfiltered global Bluesky firehose endpoints (no wantedDids=).
+			// Auto-disable the default unfiltered connector and purge any previously ingested firehose spam.
+			if res, err := s.db.Exec(`
+UPDATE intel_sources
+SET enabled = 0, pack_id = ''
+WHERE id = 'bluesky-jetstream' AND built_in = 1 AND instr(endpoint, 'wantedDids=') = 0
+`); err == nil {
+				if n, _ := res.RowsAffected(); n > 0 {
+					_, _ = s.db.Exec(`
+DELETE FROM news_stories
+WHERE story_id IN (
+	SELECT story_id FROM intel_events
+	WHERE source_id = 'bluesky-jetstream' AND story_id != ''
+)`)
+					_, _ = s.db.Exec(`DELETE FROM news_raw WHERE source_id = 'bluesky-jetstream'`)
+					_, _ = s.db.Exec(`DELETE FROM intel_events WHERE source_id = 'bluesky-jetstream'`)
+				}
+			}
+		}
 	}
 	return nil
 }

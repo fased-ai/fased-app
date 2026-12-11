@@ -4513,6 +4513,11 @@
   border-left-color: var(--wt-border);
 }
 
+.nws-cmd-cal-row.is-past strong {
+  font-weight: 500;
+  color: var(--wt-text-2);
+}
+
 /* PR 6G.2 — Icon-First Bento Chrome, Asset Badges, Source Monograms, Odds Pills & Micro-Bars */
 
 .nws-bento-ico {

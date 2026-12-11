@@ -258,7 +258,7 @@ func DefaultSources() []SourceConfig {
 			Category:       CategoryMacro,
 			Region:         RegionGlobal,
 			Lane:           LaneFast,
-			PackID:         "equities-wires",
+			PackID:         "",
 			Tier:           TierSpecialty,
 			SourceType:     "other",
 			PropagandaRisk: RiskUnknown,

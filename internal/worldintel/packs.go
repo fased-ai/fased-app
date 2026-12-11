@@ -39,7 +39,7 @@ func CuratedSourcePacks() []SourcePack {
 			Category:    CategoryEquities,
 			Description: "Business Wire, PR Newswire, Seeking Alpha, Fox Business, Business Insider, Bluesky Jetstream, Finnhub & Alpaca News WS (BYOK).",
 			SourceIDs: []string{
-				"businesswire-finance", "bluesky-jetstream", "alpaca-news-ws", "finnhub-news",
+				"businesswire-finance", "alpaca-news-ws", "finnhub-news",
 				"prnewswire-releases", "seekingalpha-currents", "foxbusiness-latest", "businessinsider-rss",
 			},
 		},
