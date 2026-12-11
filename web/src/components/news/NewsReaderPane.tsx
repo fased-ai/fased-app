@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { safeHttpsHref } from "../../agents-v2";
 import {
   CandlestickChart,
@@ -7,6 +8,7 @@ import {
   Sparkles,
   Zap,
 } from "../../icons";
+import type { MarketRequestClient } from "../../market-data";
 import {
   formatCatalystLabel,
   formatCompactUSD,
@@ -23,7 +25,10 @@ import {
   type PredictionArbitrage,
   type PredictionList,
   type PredictionMarket,
+  type TapeTickerPulse,
 } from "../../news";
+import { NewsReactionSparkline } from "./NewsReactionSparkline";
+import { StoryImpactGraph } from "./StoryImpactGraph";
 
 export type PredictionVenueFilter = "" | "polymarket" | "kalshi";
 
@@ -38,11 +43,13 @@ export interface SentimentPulseSummary {
 
 export interface NewsReaderPaneProps {
   t: (key: string) => string;
+  core?: MarketRequestClient;
   selectedEvent: IntelEvent | null;
   selectedAnalysis?: NewsAnalysis | null;
   analyzingStory?: boolean;
   matchedMarkets?: MatchedPredictionMarket[];
   matchingMarkets?: boolean;
+  marketTape?: TapeTickerPulse[];
   sentimentPulse: SentimentPulseSummary;
   sentiment4D?: FourDSentiment | null;
   predictions: PredictionList | null;
@@ -61,11 +68,13 @@ export interface NewsReaderPaneProps {
 
 export function NewsReaderPane({
   t,
+  core,
   selectedEvent,
   selectedAnalysis,
   analyzingStory,
   matchedMarkets,
   matchingMarkets,
+  marketTape,
   sentimentPulse,
   sentiment4D,
   predictions,
@@ -81,6 +90,8 @@ export function NewsReaderPane({
   onCreateTaskFromArbitrage,
   onTradeMarket,
 }: NewsReaderPaneProps) {
+  const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
+
   return (
     <aside className="nws-right" aria-label={t("Reader and markets")}>
       <article className="f-panel nws-reader" data-testid="intel-inspector">
@@ -96,11 +107,38 @@ export function NewsReaderPane({
                   <span className="nws-fast-tag f-mono">{t("Fast")}</span>
                 )}
               </span>
-              {selectedEvent.publishedAt > 0 && (
-                <span className="nws-age f-mono">
-                  {formatRelativeTime(selectedEvent.publishedAt)}
-                </span>
-              )}
+              <div className="nws-reader-meta-right">
+                <div
+                  className="nws-reader-view-seg"
+                  role="group"
+                  data-testid="reader-view-toggle"
+                  aria-label={t("Impact Graph")}
+                >
+                  <button
+                    type="button"
+                    data-testid="reader-view-summary"
+                    aria-pressed={readerView === "summary"}
+                    className={readerView === "summary" ? "is-active" : ""}
+                    onClick={() => setReaderView("summary")}
+                  >
+                    {t("Summary")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reader-view-graph"
+                    aria-pressed={readerView === "graph"}
+                    className={readerView === "graph" ? "is-active" : ""}
+                    onClick={() => setReaderView("graph")}
+                  >
+                    {t("Impact Graph")}
+                  </button>
+                </div>
+                {selectedEvent.publishedAt > 0 && (
+                  <span className="nws-age f-mono">
+                    {formatRelativeTime(selectedEvent.publishedAt)}
+                  </span>
+                )}
+              </div>
             </div>
 
             <h2 className="nws-reader-title">{selectedEvent.title}</h2>
@@ -156,31 +194,58 @@ export function NewsReaderPane({
               )}
             </div>
 
-            {selectedEvent.summary && (
-              <p className="nws-reader-summary">{selectedEvent.summary}</p>
-            )}
-
-            {selectedAnalysis && (
-              <div
-                className="nws-analysis-box"
-                data-testid="intel-story-analysis"
-              >
-                <div className="nws-analysis-head f-mono">
-                  <span>{`${t("Thesis")} · ${selectedAnalysis.action.toUpperCase()}`}</span>
-                  <span>
-                    {`Mat ${selectedAnalysis.materiality} · Surp ${selectedAnalysis.surprise} · ${selectedAnalysis.horizon}`}
-                  </span>
-                  <span className="nws-pill-count">
-                    {selectedAnalysis.provider}
-                  </span>
-                </div>
-                <p className="nws-analysis-body">{selectedAnalysis.thesis}</p>
-                {selectedAnalysis.invalidation && (
-                  <p className="nws-analysis-inv">
-                    {selectedAnalysis.invalidation}
-                  </p>
+            {readerView === "graph" ? (
+              <StoryImpactGraph
+                t={t}
+                event={selectedEvent}
+                matchedMarkets={matchedMarkets}
+                marketTape={marketTape}
+                onOpenTickerChart={onOpenTickerChart}
+                onTradeMarket={onTradeMarket}
+                onCreateAlertFromEvent={onCreateAlertFromEvent}
+              />
+            ) : (
+              <>
+                {selectedEvent.summary && (
+                  <p className="nws-reader-summary">{selectedEvent.summary}</p>
                 )}
-              </div>
+
+                {selectedAnalysis && (
+                  <div
+                    className="nws-analysis-box"
+                    data-testid="intel-story-analysis"
+                  >
+                    <div className="nws-analysis-head f-mono">
+                      <span>{`${t("Thesis")} · ${selectedAnalysis.action.toUpperCase()}`}</span>
+                      <span>
+                        {`Mat ${selectedAnalysis.materiality} · Surp ${selectedAnalysis.surprise} · ${selectedAnalysis.horizon}`}
+                      </span>
+                      <span className="nws-pill-count">
+                        {selectedAnalysis.provider}
+                      </span>
+                    </div>
+                    <p className="nws-analysis-body">
+                      {selectedAnalysis.thesis}
+                    </p>
+                    {selectedAnalysis.invalidation && (
+                      <p className="nws-analysis-inv">
+                        {selectedAnalysis.invalidation}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {core && selectedEvent.tickers?.[0] && (
+                  <NewsReactionSparkline
+                    core={core}
+                    symbol={selectedEvent.tickers[0]}
+                    publishedAt={selectedEvent.publishedAt}
+                    sentiment={selectedEvent.sentiment}
+                    t={t}
+                    onOpenTickerChart={onOpenTickerChart}
+                  />
+                )}
+              </>
             )}
 
             {(selectedEvent.tickers?.length ?? 0) > 0 && (

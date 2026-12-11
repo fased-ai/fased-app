@@ -364,6 +364,8 @@ export const TASK_GOAL_FILTERS: Array<{ id: "" | GoalDomain; label: string }> =
 
 export const TASK_EVENT_TOPICS: Array<{ value: string; label: string }> = [
   { value: "world.urgent", label: "Breaking news" },
+  { value: "news.fast", label: "Fast-lane news" },
+  { value: "prediction.odds_shift", label: "Prediction odds shift" },
   { value: "market.tick", label: "Market update" },
   { value: "mining.round.opened", label: "Mining round" },
   { value: "mining.round.settled", label: "Mining round settled" },
@@ -382,6 +384,7 @@ export function handoffTaskDraftToTasks(draft: {
   walletHandle?: string;
   venue?: string;
   symbol?: string;
+  workflowGraph?: WorkflowGraph;
 }): void {
   try {
     sessionStorage.setItem("fased.task.draft.v1", JSON.stringify(draft));

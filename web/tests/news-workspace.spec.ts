@@ -139,7 +139,28 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
   await page.goto(`${url}/#news`);
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
 
-  // 4. Verify live "Create Task" handoff from News reader into #tasks Universal Task composer.
+  // 3b. Verify Breaking Flash Ribbon + Audio Squawk toggle (muted by default), opt-in Live Streams modal (zero background iframes), and Story Impact Graph toggle.
+  await expect(page.getByTestId("news-breaking-ribbon")).toBeVisible();
+  const squawkBtn = page.getByTestId("news-squawk-toggle");
+  await expect(squawkBtn).toHaveAttribute("aria-pressed", "false");
+  await squawkBtn.click();
+  await expect(squawkBtn).toHaveAttribute("aria-pressed", "true");
+  await squawkBtn.click();
+  await expect(squawkBtn).toHaveAttribute("aria-pressed", "false");
+
+  await page.getByTestId("news-live-streams-btn").click();
+  const streamsModal = page.getByTestId("news-live-streams-modal");
+  await expect(streamsModal).toBeVisible();
+  await expect(streamsModal.locator("iframe")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(streamsModal).toHaveCount(0);
+
+  await page.getByTestId("reader-view-graph").click();
+  await expect(page.getByTestId("story-impact-graph")).toBeVisible();
+  await page.getByTestId("reader-view-summary").click();
+  await expect(page.getByTestId("story-impact-graph")).toHaveCount(0);
+
+  // 4. Verify live "Create Task" handoff from News reader into #tasks Universal Task composer with pre-wired visual DAG.
   await page
     .getByTestId("intel-inspector")
     .getByRole("button", { name: "Create Task", exact: true })
@@ -149,6 +170,9 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
     exact: true,
   });
   await expect(taskDlg).toBeVisible();
+  await expect(taskDlg.getByTestId("composer-attached-dag")).toContainText(
+    "6 nodes",
+  );
   await expect(
     taskDlg.getByLabel("Task name", { exact: true }),
   ).not.toHaveValue("");
@@ -193,7 +217,7 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
       );
     }, theme);
     await page.reload();
-    for (const hash of ["#news", "#news/pulse", "#overview"]) {
+    for (const hash of ["#news", "#news/map", "#news/pulse", "#overview"]) {
       await page.goto(`${url}/${hash}`);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const report = await auditPageAccessibility(page, {
