@@ -2284,14 +2284,16 @@
 }
 
 .nws-reader-view-seg button {
-  height: 20px;
-  padding: 0 7px;
+  height: 22px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--wt-text-2);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -2396,12 +2398,11 @@
   padding: 8px;
   border-radius: var(--radius-sm);
   background: var(--wt-raised);
-  overflow-x: auto;
+  overflow: hidden;
 }
 
 .nws-impact-svg {
   width: 100%;
-  min-width: 340px;
   height: auto;
   display: block;
 }
@@ -2537,9 +2538,9 @@
 
 .nws-stream-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--wt-raised);
@@ -2547,16 +2548,24 @@
 
 .nws-stream-meta {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
+}
+
+.nws-stream-meta strong {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nws-stream-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 @media (max-width: 768px) {

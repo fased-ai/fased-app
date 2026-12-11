@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CandlestickChart } from "../../icons";
 import {
   fetchCandles,
+  fetchInstruments,
   type Candle,
   type MarketRequestClient,
 } from "../../market-data";
@@ -18,6 +19,12 @@ export interface NewsReactionSparklineProps {
 
 const SKIP_SYMBOLS = new Set([
   "USD",
+  "USDT",
+  "USDC",
+  "USDE",
+  "DAI",
+  "FDUSD",
+  "PYUSD",
   "EUR",
   "GBP",
   "JPY",
@@ -41,6 +48,33 @@ type CachedSeries = {
 
 const reactionCache = new Map<string, CachedSeries>();
 const CACHE_TTL_MS = 60_000;
+
+let hlSymbolSetCache: { fetchedAt: number; symbols: Set<string> } | null = null;
+const HL_SYMBOLS_TTL_MS = 300_000;
+
+async function resolveHyperliquidSymbols(
+  core: MarketRequestClient,
+  signal: AbortSignal,
+): Promise<Set<string>> {
+  if (
+    hlSymbolSetCache &&
+    Date.now() - hlSymbolSetCache.fetchedAt < HL_SYMBOLS_TTL_MS
+  ) {
+    return hlSymbolSetCache.symbols;
+  }
+  const instruments = await fetchInstruments(core, "hyperliquid", signal);
+  const set = new Set<string>();
+  for (const inst of instruments) {
+    const base = baseTickerFromSymbol(inst.base || inst.symbol || "");
+    if (base) set.add(base);
+    const sym = baseTickerFromSymbol(inst.symbol || "");
+    if (sym) set.add(sym);
+  }
+  if (set.size > 0) {
+    hlSymbolSetCache = { fetchedAt: Date.now(), symbols: set };
+  }
+  return set;
+}
 
 function formatCompactPrice(px: number): string {
   if (!Number.isFinite(px) || px <= 0) return "—";
@@ -82,17 +116,26 @@ export function NewsReactionSparkline({
     }
     const controller = new AbortController();
     let active = true;
-    void fetchCandles(
-      core,
-      "hyperliquid",
-      cleanSym,
-      "5m",
-      "standard",
-      48,
-      controller.signal,
-    )
+    void resolveHyperliquidSymbols(core, controller.signal)
+      .then((hlSymbols) => {
+        if (!active) return null;
+        if (hlSymbols.size > 0 && !hlSymbols.has(cleanSym)) {
+          reactionCache.set(cleanSym, { fetchedAt: Date.now(), candles: [] });
+          setCandles([]);
+          return null;
+        }
+        return fetchCandles(
+          core,
+          "hyperliquid",
+          cleanSym,
+          "5m",
+          "standard",
+          48,
+          controller.signal,
+        );
+      })
       .then((series) => {
-        if (!active) return;
+        if (!active || !series) return;
         const rows = Array.isArray(series?.candles) ? series.candles : [];
         reactionCache.set(cleanSym, { fetchedAt: Date.now(), candles: rows });
         setCandles(rows);
