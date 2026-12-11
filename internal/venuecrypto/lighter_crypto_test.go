@@ -451,8 +451,12 @@ func TestPR5H2LighterAllL2TxTypesIntegratorAttrsAndAuthToken(t *testing.T) {
 	if err != nil || dl != 1_760_000_900 || gotAcct != acctIdx || gotKey != keyIdx {
 		t.Fatalf("LighterVerifyAuthToken = (%d,%d,%d,%v)", dl, gotAcct, gotKey, err)
 	}
-	// Mutated token MUST fail verification.
-	if _, _, _, err := LighterVerifyAuthToken(pubLE[:], token[:len(token)-2]+"00"); err == nil {
+	// Mutated token MUST fail verification (guarantee last hex char differs from original).
+	tamperChar := "0"
+	if token[len(token)-1] == '0' {
+		tamperChar = "1"
+	}
+	if _, _, _, err := LighterVerifyAuthToken(pubLE[:], token[:len(token)-1]+tamperChar); err == nil {
 		t.Fatal("expected tampered auth token rejected")
 	}
 }
