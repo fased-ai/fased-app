@@ -1283,50 +1283,106 @@ func (s *Store) vaultSealKey(ctx context.Context, passphrase string, salt []byte
 	if !s.osVaultSecretsAvailableLocked(ctx) {
 		return nil, false, errors.New("vault passphrase or system credential protection required")
 	}
-	osKey, err := s.taskSecretKey(ctx, create)
-	if err != nil || len(osKey) != 32 {
-		clear(osKey)
+	dek, err := s.aiVaultDEK(ctx, create)
+	if err != nil || len(dek) != 32 {
+		clear(dek)
 		return nil, false, errors.New("system credential protection unavailable")
 	}
-	derived := deriveOSVaultKey(osKey, salt)
-	clear(osKey)
+	derived := deriveOSVaultKey(dek, salt)
+	clear(dek)
 	return derived, true, nil
 }
 
-func (s *Store) aiVaultAAD(v aiVaultEnvelope) []byte {
-	var aad string
+func (s *Store) aiVaultAADBase(v aiVaultEnvelope) string {
 	switch v.Version {
 	case 8:
 		kind := "live"
 		if v.TestOnly {
 			kind = "fixture"
 		}
-		aad = "fased-cli-provider-v8:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref + ":" + kind
+		return "fased-cli-provider-v8:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref + ":" + kind
 	case 7:
-		aad = "fased-anthropic-workspace-v7:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref
+		return "fased-anthropic-workspace-v7:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref
 	case 6:
 		kind := "live"
 		if v.TestOnly {
 			kind = "fixture"
 		}
-		aad = "fased-local-provider-v6:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref + ":" + kind
+		return "fased-local-provider-v6:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref + ":" + kind
 	case 5:
 		kind := "live"
 		if v.TestOnly {
 			kind = "fixture"
 		}
-		aad = "fased-provider-signin-v5:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref + ":" + kind
+		return "fased-provider-signin-v5:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref + ":" + kind
 	case 1:
-		aad = "fased-api-vault-v1:" + s.instanceID + ":" + v.Ref
+		return "fased-api-vault-v1:" + s.instanceID + ":" + v.Ref
 	case 2:
-		aad = "fased-api-vault-v2:" + s.instanceID + ":openai:" + v.Mode + ":" + v.Ref
+		return "fased-api-vault-v2:" + s.instanceID + ":openai:" + v.Mode + ":" + v.Ref
 	default:
-		aad = "fased-api-vault-v4:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref
+		return "fased-api-vault-v4:" + s.instanceID + ":" + v.Provider + ":" + v.Mode + ":" + v.Ref
 	}
+}
+
+// aiVaultAAD returns the portable AAD (no directory path or numeric UID lock-in).
+func (s *Store) aiVaultAAD(v aiVaultEnvelope) []byte {
+	aad := s.aiVaultAADBase(v)
+	if v.OSProtected {
+		aad += ":os:v2"
+	}
+	return []byte(aad)
+}
+
+// aiVaultAADLegacy reproduces the pre-PR-S4 path+UID-bound AAD strictly for read-migration.
+func (s *Store) aiVaultAADLegacy(v aiVaultEnvelope) []byte {
+	aad := s.aiVaultAADBase(v)
 	if v.OSProtected {
 		aad += ":os:" + s.dir + ":" + strconv.Itoa(os.Geteuid())
 	}
 	return []byte(aad)
+}
+
+func openAIGCM(key []byte, v aiVaultEnvelope, aad []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Open(nil, v.Nonce, v.Ciphertext, aad)
+}
+
+func (s *Store) openOSProtectedAIVaultRaw(ctx context.Context, v aiVaultEnvelope, cachedDEK []byte) ([]byte, bool, error) {
+	// 1. Portable v2 DEK + portable AAD (:os:v2).
+	if len(cachedDEK) == 32 {
+		key := deriveOSVaultKey(cachedDEK, v.Salt)
+		plain, err := openAIGCM(key, v, s.aiVaultAAD(v))
+		clear(key)
+		if err == nil {
+			return plain, false, nil
+		}
+	} else if dek, err := s.aiVaultDEK(ctx, false); err == nil && len(dek) == 32 {
+		key := deriveOSVaultKey(dek, v.Salt)
+		clear(dek)
+		plain, oErr := openAIGCM(key, v, s.aiVaultAAD(v))
+		clear(key)
+		if oErr == nil {
+			return plain, false, nil
+		}
+	}
+	// 2. Legacy read-migration: pre-PR-S4 envelopes sealed with s.instanceID keychain entry + :os:<dir>:<euid>.
+	if legacyOSKey, err := s.legacyTaskSecretKey(ctx); err == nil && len(legacyOSKey) == 32 {
+		key := deriveOSVaultKey(legacyOSKey, v.Salt)
+		clear(legacyOSKey)
+		plain, oErr := openAIGCM(key, v, s.aiVaultAADLegacy(v))
+		clear(key)
+		if oErr == nil {
+			return plain, true, nil
+		}
+	}
+	return nil, false, errors.New("vault unlock failed")
 }
 
 func (s *Store) openAIVault(v aiVaultEnvelope, passphrase string) ([]byte, error) {
@@ -1341,34 +1397,27 @@ func (s *Store) openAIVaultWithPreKey(ctx context.Context, v aiVaultEnvelope, pa
 	if !validAIVaultMode(v) {
 		return nil, errors.New("vault mode unavailable")
 	}
-	var key []byte
+	var plain []byte
+	var err error
 	if v.OSProtected {
 		if passphrase != "" || s.isFixtureTaskSecrets() {
 			return nil, errors.New("vault unlock failed")
 		}
-		osKey, err := s.taskSecretKey(ctx, false)
-		if err != nil || len(osKey) != 32 {
-			clear(osKey)
-			return nil, errors.New("vault unlock failed")
-		}
-		key = deriveOSVaultKey(osKey, v.Salt)
-		clear(osKey)
+		plain, _, err = s.openOSProtectedAIVaultRaw(ctx, v, nil)
 	} else {
 		if !validPassword(passphrase) {
 			return nil, errors.New("vault unlock failed")
 		}
-		key = pre.keyFor(passphrase, v.Salt)
+		key := pre.keyFor(passphrase, v.Salt)
+		plain, err = openAIGCM(key, v, s.aiVaultAAD(v))
+		clear(key)
 	}
-	block, _ := aes.NewCipher(key)
-	clear(key)
-	gcm, _ := cipher.NewGCM(block)
-	plain, err := gcm.Open(nil, v.Nonce, v.Ciphertext, s.aiVaultAAD(v))
-	valid := validAICredential(aiVaultMode(v), string(plain))
-	if v.Version == 8 {
+	valid := err == nil && validAICredential(aiVaultMode(v), string(plain))
+	if err == nil && v.Version == 8 {
 		cred, ok := parseCLIProviderCredential(plain)
 		valid = ok && cred.Provider == v.Provider
 	}
-	if v.Version == 7 {
+	if err == nil && v.Version == 7 {
 		_, valid = parseAnthropicWorkspace(plain, aiVaultMode(v))
 	}
 	if err != nil || !valid {
@@ -1398,13 +1447,14 @@ func (s *Store) restoreOSProtectedConnections(ctx context.Context) {
 	if !hasOS {
 		return
 	}
-	osKey, err := s.taskSecretKey(ctx, false)
-	if err != nil || len(osKey) != 32 {
-		clear(osKey)
-		return
-	}
-	defer clear(osKey)
-	for _, env := range col.Accounts {
+	cachedDEK, _ := s.aiVaultDEK(ctx, false)
+	defer func() {
+		if cachedDEK != nil {
+			clear(cachedDEK)
+		}
+	}()
+	migratedAny := false
+	for i, env := range col.Accounts {
 		if !env.OSProtected || !validAIVaultMode(env) || !s.aiVaultModeAllowed(env) {
 			continue
 		}
@@ -1412,22 +1462,41 @@ func (s *Store) restoreOSProtectedConnections(ctx context.Context) {
 		if state.manuallyLocked || state.planPaused {
 			continue
 		}
-		key := deriveOSVaultKey(osKey, env.Salt)
-		block, _ := aes.NewCipher(key)
-		clear(key)
-		gcm, _ := cipher.NewGCM(block)
-		plain, err := gcm.Open(nil, env.Nonce, env.Ciphertext, s.aiVaultAAD(env))
-		valid := validAICredential(aiVaultMode(env), string(plain))
-		if env.Version == 8 {
+		plain, wasLegacy, err := s.openOSProtectedAIVaultRaw(ctx, env, cachedDEK)
+		valid := err == nil && validAICredential(aiVaultMode(env), string(plain))
+		if err == nil && env.Version == 8 {
 			cred, ok := parseCLIProviderCredential(plain)
 			valid = ok && cred.Provider == env.Provider
 		}
-		if env.Version == 7 {
+		if err == nil && env.Version == 7 {
 			_, valid = parseAnthropicWorkspace(plain, aiVaultMode(env))
 		}
 		if err != nil || !valid {
 			clear(plain)
 			continue
+		}
+		if wasLegacy {
+			// Transparently migrate legacy path+UID-bound envelope to portable :os:v2 DEK sealing.
+			if len(cachedDEK) != 32 {
+				cachedDEK, _ = s.aiVaultDEK(ctx, true)
+			}
+			if len(cachedDEK) == 32 {
+				newSalt := make([]byte, 16)
+				newNonce := make([]byte, 12)
+				if _, sErr := rand.Read(newSalt); sErr == nil {
+					if _, nErr := rand.Read(newNonce); nErr == nil {
+						env.Salt = newSalt
+						env.Nonce = newNonce
+						k := deriveOSVaultKey(cachedDEK, env.Salt)
+						blk, _ := aes.NewCipher(k)
+						clear(k)
+						g, _ := cipher.NewGCM(blk)
+						env.Ciphertext = g.Seal(nil, env.Nonce, plain, s.aiVaultAAD(env))
+						col.Accounts[i] = env
+						migratedAny = true
+					}
+				}
+			}
 		}
 		if env.Version == 5 {
 			if aiVaultMode(env) == "openai-signin" {
@@ -1450,6 +1519,9 @@ func (s *Store) restoreOSProtectedConnections(ctx context.Context) {
 		clear(plain)
 		state.osProtected = true
 		state.expires = 0
+	}
+	if migratedAny {
+		_ = s.writeAIVaultCollection(col)
 	}
 }
 

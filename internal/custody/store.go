@@ -991,6 +991,7 @@ func (s *Service) Close() error {
 	s.proofMu.Unlock()
 	var dbErr error
 	if s.db != nil {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
 		dbErr = s.db.Close()
 		s.db = nil
 	}

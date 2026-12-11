@@ -23,13 +23,14 @@ import (
 )
 
 const (
-	cexDirName       = "cex"
-	cexDBName        = "cex.sqlite"
-	cexKeyName       = "cex.key"
-	maxOrders        = 200
-	sealedKeyMagic   = "FASED-SEALED-V1:"
-	cexVaultCredName = "fased-cex-master-key"
-	sealNonceSize    = 12
+	cexDirName        = "cex"
+	cexDBName         = "cex.sqlite"
+	cexKeyName        = "cex.key"
+	maxOrders         = 200
+	sealedKeyMagic    = "FASED-SEALED-V1:"
+	cexVaultCredName  = "fased-cex-master-key"
+	cexKeyHKDFPurpose = "fased-cex-master-key:v1"
+	sealNonceSize     = 12
 )
 
 var cexMasterAAD = []byte("fased-cex-master-v1")
@@ -49,143 +50,53 @@ type store struct {
 	mu         sync.Mutex
 }
 
-func resolveVaultKey(src providersecrets.Source, name string) []byte {
+// OpenLegacyMasterKey unwraps pre-consolidation FASED-SEALED-V1 cex.key files sealed
+// directly under the legacy fased-cex-master-key keychain entry.
+func OpenLegacyMasterKey(ctx context.Context, src providersecrets.Source, raw []byte) ([]byte, error) {
+	if !bytes.HasPrefix(raw, []byte(sealedKeyMagic)) {
+		return nil, errors.New("not a legacy sealed cex key")
+	}
 	if src == nil {
-		return nil
+		return nil, providersecrets.ErrUnavailable
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	k, err := src.Key(ctx, name, true)
-	if err != nil || len(k) != 32 {
-		if k != nil {
-			clear(k)
+	osKey, err := src.Key(ctx, cexVaultCredName, false)
+	if err != nil || len(osKey) != 32 {
+		if osKey != nil {
+			clear(osKey)
 		}
-		return nil
+		return nil, errors.New("sealed cex master key requires OS credential store")
 	}
-	return k
-}
-
-func writeKeyFileAtomic(keyPath string, data []byte) error {
-	dir := filepath.Dir(keyPath)
-	f, err := os.CreateTemp(dir, ".cex-key-*")
-	if err != nil {
-		return err
+	defer clear(osKey)
+	body := raw[len(sealedKeyMagic):]
+	if len(body) <= sealNonceSize {
+		return nil, errors.New("corrupted sealed cex master key")
 	}
-	tmpPath := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
+	plain, openErr := providersecrets.Open(osKey, body[:sealNonceSize], body[sealNonceSize:], cexMasterAAD)
+	if openErr != nil {
+		return nil, fmt.Errorf("open sealed cex master key: %w", openErr)
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
+	if len(plain) != 32 {
+		clear(plain)
+		return nil, errors.New("invalid sealed cex master key length")
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, keyPath); err != nil {
-		return err
-	}
-	_ = os.Chmod(keyPath, 0o600)
-	if df, dErr := os.Open(dir); dErr == nil {
-		_ = df.Sync()
-		_ = df.Close()
-	}
-	cleanup = false
-	return nil
-}
-
-func sealMasterBytes(osKey, rawKey []byte) ([]byte, error) {
-	nonce, ct, err := providersecrets.Seal(osKey, rawKey, cexMasterAAD)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]byte, 0, len(sealedKeyMagic)+len(nonce)+len(ct))
-	out = append(out, sealedKeyMagic...)
-	out = append(out, nonce...)
-	out = append(out, ct...)
-	return out, nil
+	return plain, nil
 }
 
 func loadOrCreateMasterKey(dir string, src providersecrets.Source) ([32]byte, string, error) {
 	var key [32]byte
-	osKey := resolveVaultKey(src, cexVaultCredName)
-	defer func() {
-		if osKey != nil {
-			clear(osKey)
-		}
-	}()
-
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	keyPath := filepath.Join(dir, cexKeyName)
-	raw, err := os.ReadFile(keyPath)
-	if err == nil {
-		defer clear(raw)
-		if bytes.HasPrefix(raw, []byte(sealedKeyMagic)) {
-			if osKey == nil {
-				return key, "", errors.New("sealed cex master key requires OS credential store")
-			}
-			body := raw[len(sealedKeyMagic):]
-			if len(body) <= sealNonceSize {
-				return key, "", errors.New("corrupted sealed cex master key")
-			}
-			plain, openErr := providersecrets.Open(osKey, body[:sealNonceSize], body[sealNonceSize:], cexMasterAAD)
-			if openErr != nil {
-				return key, "", fmt.Errorf("open sealed cex master key: %w", openErr)
-			}
-			defer clear(plain)
-			if len(plain) != 32 {
-				return key, "", errors.New("invalid sealed cex master key length")
-			}
-			copy(key[:], plain)
-			return key, "os_vault", nil
-		}
-		if len(raw) == 32 {
-			copy(key[:], raw)
-			if osKey != nil {
-				sealed, sealErr := sealMasterBytes(osKey, key[:])
-				if sealErr != nil {
-					return key, "", sealErr
-				}
-				if wErr := writeKeyFileAtomic(keyPath, sealed); wErr != nil {
-					return key, "", wErr
-				}
-				return key, "os_vault", nil
-			}
-			return key, "file_0600", nil
-		}
-		return key, "", errors.New("invalid cex master key format")
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	plain, mode, err := providersecrets.LoadOrCreateSealedKeyWithLegacy(ctx, src, keyPath, cexKeyHKDFPurpose, false, OpenLegacyMasterKey)
+	if err != nil {
 		return key, "", err
 	}
-
-	if _, err := io.ReadFull(rand.Reader, key[:]); err != nil {
-		return key, "", err
-	}
-	if osKey != nil {
-		sealed, sealErr := sealMasterBytes(osKey, key[:])
-		if sealErr != nil {
-			return key, "", sealErr
-		}
-		if wErr := writeKeyFileAtomic(keyPath, sealed); wErr != nil {
-			return key, "", wErr
-		}
+	defer clear(plain)
+	copy(key[:], plain)
+	if mode == "os_hkdf" {
 		return key, "os_vault", nil
 	}
-	if wErr := writeKeyFileAtomic(keyPath, key[:]); wErr != nil {
-		return key, "", wErr
-	}
-	return key, "file_0600", nil
+	return key, mode, nil
 }
 
 func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Source) (*store, error) {

@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"io"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -113,6 +114,9 @@ type Backend interface {
 	ListEVMLedger(ctx context.Context, walletID string, limit int) ([]EVMLedgerEntry, error)
 	ExportEVMEncryptedRecovery(ctx context.Context, walletID, passphrase, actor string) ([]byte, string, error)
 	ImportEVMEncryptedRecovery(ctx context.Context, archiveRaw []byte, passphrase, name, role, primaryRPCURL string) (EVMWalletPublic, error)
+
+	ExportCustodyBackup(ctx context.Context, dstSQLite io.Writer, opts CustodyBackupOptions, actor string) (CustodyBackupBundle, error)
+	RestoreCustodyBackup(ctx context.Context, srcSQLite io.Reader, rawMasterKey []byte, actor string) (CustodyBackupMeta, error)
 }
 
 var (

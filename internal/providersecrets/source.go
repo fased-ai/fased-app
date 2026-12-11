@@ -13,7 +13,17 @@ import (
 var ErrUnavailable = errors.New("protected credential storage unavailable")
 var ErrMissing = errors.New("protected credential key not created")
 
-const CredentialName = "fased-provider-task-key"
+const (
+	// AppMasterKeyName is the canonical OS keychain / systemd-creds root for all
+	// non-custody Fased application DEKs (derived via HKDF-SHA256).
+	AppMasterKeyName = "fased-app-master-key"
+	// SignerKEKName is the strictly process-isolated OS keychain / systemd-creds root
+	// used exclusively by fased-signer to seal signer-master.key.
+	SignerKEKName = "fased-signer-kek"
+	// CredentialName is the legacy systemd-creds / keychain identifier retained for
+	// seamless read-migration of existing installations.
+	CredentialName = "fased-provider-task-key"
+)
 
 type Source interface {
 	Key(context.Context, string, bool) ([]byte, error)

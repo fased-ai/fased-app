@@ -342,3 +342,82 @@ test("Deferred Mining preserves existing links and disabled authority across cor
   expect(after.capabilities.walletSigner).toBe(false);
   expect(after.capabilities.financialExecution).toBe(false);
 });
+
+test("System encrypted portable backup, 24-word recovery key, verify, and onboarding restore dialog", async ({
+  page,
+}) => {
+  await page.goto(url);
+  const claim = JSON.parse(
+    await readFile(join(dir, "claim-code.json"), "utf8"),
+  );
+  await openOwnerSetup(page, claim.code);
+  await revealControl(page, page.getByLabel("Create owner password"), "");
+
+  // 1. First-run unclaimed gate offers on-demand Restore from backup dialog cleanly.
+  const gateRestoreBtn = page.getByTestId("core-gate-restore-btn");
+  await expect(gateRestoreBtn).toBeVisible();
+  await gateRestoreBtn.click();
+  await expect(page.getByTestId("system-restore-modal-body")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("system-restore-modal-body")).toHaveCount(0);
+
+  // Claim workspace and open Settings -> System (#settings/diagnostics).
+  await page.getByLabel("Create owner password").fill(fixturePassword);
+  await page.getByRole("button", { name: "Claim workspace" }).click();
+  await expect(
+    page.getByRole("button", { name: "Sign out", exact: true }),
+  ).toBeVisible();
+
+  await page.goto(url + "/#settings/diagnostics");
+  await expect(page.getByTestId("system-backup-card")).toBeVisible();
+  await expect(page.getByTestId("system-backup-freshness")).toContainText(
+    "Never backed up",
+  );
+
+  // 2. Open Encrypted Backup modal, generate 24-word recovery key, and download .fasedbackup.
+  await page.getByTestId("system-download-backup-btn").click();
+  await expect(page.getByTestId("system-backup-modal-form")).toBeVisible();
+  await page.getByTestId("system-generate-recovery-key-btn").click();
+  const keyBox = page.getByTestId("system-recovery-key-box");
+  await expect(keyBox).toBeVisible();
+  const wordItems = keyBox.locator(".sys-recovery-grid li");
+  await expect(wordItems).toHaveCount(24);
+  const words = (await wordItems.allInnerTexts()).map((txt) =>
+    txt.replace(/^\d+\.\s*/, "").trim(),
+  );
+  const recoveryKey = words.join(" ");
+  expect(words.length).toBe(24);
+
+  await page.getByTestId("system-recovery-saved-checkbox").check();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByTestId("system-confirm-backup-btn").click();
+
+  // Complete owner step-up dialog cleanly.
+  const stepUpDialog = page.getByRole("dialog", { name: "Owner Confirmation" });
+  await expect(stepUpDialog).toBeVisible({ timeout: 5000 });
+  await stepUpDialog.getByLabel("Owner password").fill(fixturePassword);
+  await stepUpDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/\.fasedbackup$/);
+  const savedBackupPath = join(dir, "e2e-verified.fasedbackup");
+  await download.saveAs(savedBackupPath);
+
+  // Freshness indicator updates to Last backup after encrypted backup completes.
+  await expect(page.getByTestId("system-backup-freshness")).toContainText(
+    "Last backup",
+  );
+
+  // 3. Open Restore Backup modal, upload .fasedbackup, and verify format + DB summary.
+  await page.getByTestId("system-restore-backup-btn").click();
+  await expect(page.getByTestId("system-restore-modal-body")).toBeVisible();
+  await page
+    .getByTestId("system-restore-file-input")
+    .setInputFiles(savedBackupPath);
+  await page.getByTestId("system-restore-passphrase-input").fill(recoveryKey);
+  await page.getByTestId("system-verify-backup-btn").click();
+  const verifySummary = page.getByTestId("system-restore-verify-summary");
+  await expect(verifySummary).toBeVisible({ timeout: 15000 });
+  await expect(verifySummary).toContainText("fased-backup/2");
+});

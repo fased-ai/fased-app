@@ -1242,6 +1242,66 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+:root.wt dialog.dialog.sys-backup-modal {
+  width: min(560px, calc(100vw - 24px));
+  max-width: min(560px, calc(100vw - 24px));
+}
+.wt .sys-backup-form {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px 16px;
+}
+.wt .sys-field-stack,
+.wt .sys-check-stack {
+  display: grid;
+  gap: 8px;
+}
+.wt .sys-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--wt-text);
+  cursor: pointer;
+}
+.wt .sys-check-indent {
+  padding-left: 22px;
+  color: var(--wt-muted);
+}
+.wt .sys-recovery-box,
+.wt .sys-verify-summary {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+.wt .sys-recovery-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.wt .sys-recovery-grid li {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  color: var(--wt-text);
+}
+.wt .sys-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+@media (max-width: 520px) {
+  .wt .sys-recovery-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 :root.wt dialog.dialog.cmd-palette-modal {
   width: min(540px, calc(100vw - 24px));
   max-width: min(540px, calc(100vw - 24px));

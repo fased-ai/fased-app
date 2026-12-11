@@ -4,32 +4,41 @@ import {
   Activity,
   Database,
   Download,
+  LockKeyhole,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Upload,
 } from "../icons";
 import {
-  decodeBase64ToBytes,
+  downloadZeroSecretsBackup,
+  fetchBackupStatus,
   fetchSupportBundle,
   fetchSystemAuditLog,
   fetchSystemDoctor,
+  formatBackupAge,
   formatSystemBytes,
   formatSystemUptime,
-  requestSystemBackup,
   triggerBrowserDownload,
   type SystemAuditLogView,
+  type SystemBackupStatus,
   type SystemDoctorView,
 } from "../system-admin";
 import { useUI } from "../ui-preferences";
+import { SystemBackupRestoreModal } from "./SystemBackupRestoreModal";
 
 export function SystemAdminPanel() {
   const { t } = useUI();
   const core = useCore();
   const [doctor, setDoctor] = useState<SystemDoctorView | null>(null);
   const [audit, setAudit] = useState<SystemAuditLogView | null>(null);
+  const [backupStatus, setBackupStatus] = useState<SystemBackupStatus | null>(
+    null,
+  );
   const [loading, setLoading] = useState(false);
-  const [backupBusy, setBackupBusy] = useState(false);
+  const [zeroSecretsBusy, setZeroSecretsBusy] = useState(false);
   const [bundleBusy, setBundleBusy] = useState(false);
+  const [modalMode, setModalMode] = useState<"backup" | "restore" | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -38,9 +47,10 @@ export function SystemAdminPanel() {
     setLoading(true);
     setError("");
     try {
-      const [docRes, audRes] = await Promise.allSettled([
+      const [docRes, audRes, bkRes] = await Promise.allSettled([
         fetchSystemDoctor(core),
         fetchSystemAuditLog(core, 50),
+        fetchBackupStatus(core),
       ]);
       if (docRes.status === "fulfilled") {
         setDoctor(docRes.value);
@@ -54,6 +64,9 @@ export function SystemAdminPanel() {
       if (audRes.status === "fulfilled") {
         setAudit(audRes.value);
       }
+      if (bkRes.status === "fulfilled") {
+        setBackupStatus(bkRes.value);
+      }
     } finally {
       setLoading(false);
     }
@@ -64,23 +77,22 @@ export function SystemAdminPanel() {
     void refreshAll();
   }, [core.mode, refreshAll]);
 
-  async function handleDownloadBackup() {
-    setBackupBusy(true);
+  async function handleDownloadZeroSecrets() {
+    setZeroSecretsBusy(true);
     setError("");
     setStatusMsg("");
     try {
-      const env = await requestSystemBackup(core);
-      const bytes = decodeBase64ToBytes(env.contentBase64);
-      const blob = new Blob([bytes], { type: "application/gzip" });
-      triggerBrowserDownload(blob, env.filename || "fased-state-backup.tar.gz");
-      setStatusMsg(`${env.filename} (${formatSystemBytes(env.bytes)})`);
+      const res = await downloadZeroSecretsBackup(core);
+      setStatusMsg(`${res.filename} (${formatSystemBytes(res.bytes)})`);
       void fetchSystemAuditLog(core, 50)
         .then(setAudit)
         .catch(() => {});
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("State backup failed."));
+      setError(
+        err instanceof Error ? err.message : t("Zero-secrets export failed."),
+      );
     } finally {
-      setBackupBusy(false);
+      setZeroSecretsBusy(false);
     }
   }
 
@@ -104,6 +116,15 @@ export function SystemAdminPanel() {
     } finally {
       setBundleBusy(false);
     }
+  }
+
+  function freshnessBadgeText(st: SystemBackupStatus): string {
+    if (!st.lastBackupAt) return t("Never backed up");
+    if (st.walletsCreatedSince > 0) {
+      return `${st.walletsCreatedSince} ${t("new wallets since backup")}`;
+    }
+    const age = formatBackupAge(st.lastBackupAt);
+    return `${t("Last backup")}: ${age}`;
   }
 
   return (
@@ -221,20 +242,45 @@ export function SystemAdminPanel() {
         <div className="settings-modal-row">
           <strong className="sys-card-title">
             <Database size={13} aria-hidden="true" />
-            <span>{t("Backup & diagnostics")}</span>
+            <span>{t("Backup & restore")}</span>
           </strong>
-          <span className="pill">{t("Zero secrets")}</span>
+          {backupStatus && (
+            <span
+              className={`pill ${backupStatus.staleWarning ? "sys-pill-warn" : "sys-pill-ok"}`}
+              data-testid="system-backup-freshness"
+            >
+              {freshnessBadgeText(backupStatus)}
+            </span>
+          )}
         </div>
         <div className="sys-action-row">
           <button
             type="button"
             className="primary"
             data-testid="system-download-backup-btn"
-            disabled={backupBusy}
-            onClick={() => void handleDownloadBackup()}
+            onClick={() => setModalMode("backup")}
+          >
+            <LockKeyhole size={13} aria-hidden="true" />
+            <span>{t("Encrypted backup")}</span>
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="system-restore-backup-btn"
+            onClick={() => setModalMode("restore")}
+          >
+            <Upload size={13} aria-hidden="true" />
+            <span>{t("Restore backup")}</span>
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="system-download-zero-secrets-btn"
+            disabled={zeroSecretsBusy}
+            onClick={() => void handleDownloadZeroSecrets()}
           >
             <Download size={13} aria-hidden="true" />
-            <span>{t("Download state backup")}</span>
+            <span>{t("Zero-secrets export")}</span>
           </button>
           <button
             type="button"
@@ -244,14 +290,9 @@ export function SystemAdminPanel() {
             onClick={() => void handleDownloadSupportBundle()}
           >
             <Download size={13} aria-hidden="true" />
-            <span>{t("Download support bundle")}</span>
+            <span>{t("Support bundle")}</span>
           </button>
         </div>
-        <p className="subtle sys-note">
-          {t(
-            "Wallet keys are excluded from state backups. Export encrypted wallet recovery files in Wallets.",
-          )}
-        </p>
         {statusMsg && (
           <p className="subtle mono" role="status">
             {statusMsg}
@@ -307,6 +348,18 @@ export function SystemAdminPanel() {
           </div>
         )}
       </div>
+
+      {modalMode && (
+        <SystemBackupRestoreModal
+          mode={modalMode}
+          status={backupStatus}
+          onClose={() => setModalMode(null)}
+          onCompleted={(msg) => {
+            setStatusMsg(msg);
+            void refreshAll();
+          }}
+        />
+      )}
     </>
   );
 }

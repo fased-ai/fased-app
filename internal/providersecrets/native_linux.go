@@ -32,8 +32,17 @@ func (Native) Key(ctx context.Context, instance string, create bool) ([]byte, er
 			(!strings.HasPrefix(directory, "/run/credentials/") && !strings.HasPrefix(directory, userCredPrefix)) {
 			return nil, ErrUnavailable
 		}
-		name := filepath.Join(directory, CredentialName)
-		f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		// Prefer the consolidated fased-app-master-key systemd credential, falling back
+		// seamlessly to legacy fased-provider-task-key on upgraded hosts.
+		var f *os.File
+		var err error
+		for _, credName := range []string{AppMasterKeyName, CredentialName} {
+			name := filepath.Join(directory, credName)
+			f, err = os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+			if err == nil {
+				break
+			}
+		}
 		if err != nil {
 			return nil, ErrUnavailable
 		}

@@ -1,0 +1,149 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRecoveryKey24UniquenessAndEntropy(t *testing.T) {
+	t.Parallel()
+	// Verify all 256 wordlist entries are unique non-empty lowercase ASCII words.
+	seen := make(map[string]bool, 256)
+	for i, w := range recoveryWords256 {
+		if w == "" || w != strings.ToLower(w) {
+			t.Fatalf("invalid word at index %d: %q", i, w)
+		}
+		if seen[w] {
+			t.Fatalf("duplicate recovery word %q at index %d", w, i)
+		}
+		seen[w] = true
+	}
+
+	words1, joined1, err := GenerateRecoveryKey24()
+	if err != nil || len(words1) != 24 || len(joined1) < 100 {
+		t.Fatalf("GenerateRecoveryKey24 #1 unexpected: len=%d err=%v", len(words1), err)
+	}
+	words2, joined2, err := GenerateRecoveryKey24()
+	if err != nil || len(words2) != 24 || joined1 == joined2 {
+		t.Fatalf("GenerateRecoveryKey24 #2 unexpected or collided: err=%v", err)
+	}
+}
+
+func TestStreamingEncryptedArchiveRoundTripAndTamperRejection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	stageSrc := t.TempDir()
+	coreBytes := bytes.Repeat([]byte("sqlite-core-payload-0123456789"), 4000) // ~120 KiB -> spans multiple 64 KiB chunks!
+	if err := os.WriteFile(filepath.Join(stageSrc, "core.sqlite"), coreBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageSrc, "address-book.json"), []byte(`{"entries":[{"label":"treasury"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	coreSum, coreSize, err := FileSHA256(filepath.Join(stageSrc, "core.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	abSum, abSize, err := FileSHA256(filepath.Join(stageSrc, "address-book.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, pass, err := GenerateRecoveryKey24()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := ManifestV2{
+		Version:              "0.7.7-test",
+		CreatedAt:            time.Now().UTC().Unix(),
+		Mode:                 "full",
+		CustodyVaultIncluded: true,
+		Files: map[string]FileRecord{
+			"core.sqlite":       {SHA256: coreSum, Size: coreSize},
+			"address-book.json": {SHA256: abSum, Size: abSize},
+		},
+	}
+	bag := &PortableKeybag{
+		AppDEKs: map[string][]byte{
+			"ai-vault.key": bytes.Repeat([]byte{0x42}, 32),
+		},
+		SignerMasterKey: bytes.Repeat([]byte{0x99}, 32),
+		CustodyMeta:     &CustodyMeta{SolanaWallets: 2, EVMWallets: 1, HyperliquidKeys: 1},
+	}
+
+	var archiveBuf bytes.Buffer
+	written, err := StreamEncryptedArchive(ctx, &archiveBuf, stageSrc, ArchiveHeader{
+		CreatedAt:       manifest.CreatedAt,
+		AppVersion:      manifest.Version,
+		Mode:            "full",
+		CustodyIncluded: true,
+	}, manifest, pass, bag)
+	if err != nil || written != int64(archiveBuf.Len()) {
+		t.Fatalf("StreamEncryptedArchive failed: written=%d buf=%d err=%v", written, archiveBuf.Len(), err)
+	}
+	rawArchive := archiveBuf.Bytes()
+	if !IsEncryptedBackupPrefix(rawArchive) {
+		t.Fatal("expected FASEDBK2 prefix")
+	}
+	if bytes.Contains(rawArchive, []byte("treasury")) || bytes.Contains(rawArchive, bytes.Repeat([]byte{0x99}, 16)) {
+		t.Fatal("plaintext leaked into encrypted backup archive")
+	}
+
+	// 1. PeekHeader succeeds without passphrase.
+	hdr, err := PeekHeader(bytes.NewReader(rawArchive))
+	if err != nil || hdr.Format != FormatV2 || !hdr.CustodyIncluded {
+		t.Fatalf("PeekHeader unexpected: %+v err=%v", hdr, err)
+	}
+
+	// 2. Round-trip ExtractAndVerifyEncrypted restores exact bytes & keybag.
+	stageDst := t.TempDir()
+	allowed := func(name string) bool {
+		return name == "core.sqlite" || IsAllowedStateJSONPath(name)
+	}
+	verified, err := ExtractAndVerifyEncrypted(ctx, bytes.NewReader(rawArchive), stageDst, pass, allowed)
+	if err != nil {
+		t.Fatalf("ExtractAndVerifyEncrypted failed: %v", err)
+	}
+	defer verified.Keybag.Clear()
+	if verified.Keybag == nil || !bytes.Equal(verified.Keybag.SignerMasterKey, bytes.Repeat([]byte{0x99}, 32)) {
+		t.Fatalf("restored keybag signer master key mismatch")
+	}
+	if !bytes.Equal(verified.Keybag.AppDEKs["ai-vault.key"], bytes.Repeat([]byte{0x42}, 32)) {
+		t.Fatalf("restored keybag AppDEK mismatch")
+	}
+	gotCore, err := os.ReadFile(filepath.Join(stageDst, "core.sqlite"))
+	if err != nil || !bytes.Equal(gotCore, coreBytes) {
+		t.Fatalf("restored core.sqlite mismatch: err=%v len=%d", err, len(gotCore))
+	}
+
+	// 3. Wrong passphrase fails closed with ErrInvalidPassphrase.
+	if _, err := ExtractAndVerifyEncrypted(ctx, bytes.NewReader(rawArchive), t.TempDir(), "wrong-passphrase-1234", allowed); !errors.Is(err, ErrInvalidPassphrase) {
+		t.Fatalf("expected ErrInvalidPassphrase, got %v", err)
+	}
+
+	// 4. Truncated archive fails integrity check.
+	if _, err := ExtractAndVerifyEncrypted(ctx, bytes.NewReader(rawArchive[:len(rawArchive)-10]), t.TempDir(), pass, allowed); err == nil {
+		t.Fatal("expected truncated archive to fail")
+	}
+
+	// 5. Trailing garbage after final chunk fails integrity check.
+	withTrailing := append(append([]byte(nil), rawArchive...), 0xDE, 0xAD)
+	if _, err := ExtractAndVerifyEncrypted(ctx, bytes.NewReader(withTrailing), t.TempDir(), pass, allowed); err == nil {
+		t.Fatal("expected trailing-bytes archive to fail")
+	}
+
+	// 6. Bit flip in ciphertext fails GCM authentication.
+	flipped := append([]byte(nil), rawArchive...)
+	flipped[len(flipped)-20] ^= 0x01
+	if _, err := ExtractAndVerifyEncrypted(ctx, bytes.NewReader(flipped), t.TempDir(), pass, allowed); err == nil {
+		t.Fatal("expected bit-flipped archive to fail")
+	}
+}

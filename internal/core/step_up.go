@@ -335,7 +335,7 @@ func isWalletScopedStepUpAction(act string) bool {
 
 func signerActionRequiresOwnerProof(act string) bool {
 	switch act {
-	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete", "vault-unlock", "vault-policy", "hyperliquid-key", "hyperliquid-sign", "evm-send", "evm-sign", "default-rpc", "polymarket-approve", "polymarket-redeem", "custody-mainnet-toggle":
+	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete", "vault-unlock", "vault-policy", "hyperliquid-key", "hyperliquid-sign", "evm-send", "evm-sign", "default-rpc", "polymarket-approve", "polymarket-redeem", "custody-mainnet-toggle", "system-backup", "system-restore":
 		return true
 	default:
 		return false

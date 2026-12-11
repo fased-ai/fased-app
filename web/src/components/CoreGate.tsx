@@ -5,8 +5,15 @@ import logo from "../assets/fased-logo.svg";
 import logoLight from "../assets/fased-logo-light.svg";
 import { captureOwnerSetup } from "../owner-setup";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, ExternalLink, KeyRound, ShieldCheck } from "../icons";
+import {
+  ArrowRight,
+  ExternalLink,
+  KeyRound,
+  ShieldCheck,
+  Upload,
+} from "../icons";
 import { useCore } from "../core";
+import { SystemBackupRestoreModal } from "./SystemBackupRestoreModal";
 import {
   isWebAuthnAvailable,
   listOwnerPasskeys,
@@ -71,6 +78,7 @@ export function CoreGate({ children }: { children: ReactNode }) {
   } | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState("");
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const handoff = ownerHandoff(core.connection);
   const recoveryCommands = handoff?.recovery ?? [];
   const native = ["wails", "wails.localhost"].includes(
@@ -656,6 +664,16 @@ export function CoreGate({ children }: { children: ReactNode }) {
                   {uiText("Skip for now")}
                 </button>
               )}
+              <button
+                type="button"
+                className="secondary"
+                data-testid="core-gate-restore-btn"
+                disabled={core.saving}
+                onClick={() => setRestoreModalOpen(true)}
+              >
+                <Upload size={14} aria-hidden="true" />
+                <span>{uiText("Restore from backup")}</span>
+              </button>
             </div>
           </form>
         ) : passkeyPrompt ? (
@@ -1061,6 +1079,19 @@ export function CoreGate({ children }: { children: ReactNode }) {
                     : uiText("Sign in")}
                 <ArrowRight size={15} />
               </button>
+              {core.mode === "unclaimed" &&
+                (Boolean(code) || core.localAccess) && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="core-gate-restore-btn"
+                    disabled={core.saving}
+                    onClick={() => setRestoreModalOpen(true)}
+                  >
+                    <Upload size={14} aria-hidden="true" />
+                    <span>{uiText("Restore from backup")}</span>
+                  </button>
+                )}
               {core.mode === "locked" &&
                 core.passkeyLoginAvailable &&
                 isWebAuthnAvailable() && (
@@ -1124,6 +1155,13 @@ export function CoreGate({ children }: { children: ReactNode }) {
           !passkeyPrompt && (
             <RemoteConnection expanded={core.mode === "error"} />
           )}
+        {restoreModalOpen && (
+          <SystemBackupRestoreModal
+            mode="restore"
+            claimCode={code || undefined}
+            onClose={() => setRestoreModalOpen(false)}
+          />
+        )}
       </section>
     </main>
   );

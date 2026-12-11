@@ -260,8 +260,8 @@ func TestSwarmSeedOSVaultSealingAndMigration(t *testing.T) {
 	_ = svc.Close()
 
 	keyFile, err := os.ReadFile(filepath.Join(dir, "swarm", "swarm.key"))
-	if err != nil || !bytes.HasPrefix(keyFile, []byte(sealedSwarmKeyMagic)) {
-		t.Fatalf("expected sealed swarm.key prefix, got len=%d err=%v", len(keyFile), err)
+	if err != nil || !bytes.HasPrefix(keyFile, []byte(providersecrets.SealedKeyMagic)) {
+		t.Fatalf("expected consolidated HKDF sealed swarm.key prefix, got len=%d err=%v", len(keyFile), err)
 	}
 
 	// Unavailable secret source refuses to open sealed swarm seed cleanly.

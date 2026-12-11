@@ -1,13 +1,9 @@
 package core
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/backup"
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 const systemDoctorLowDiskBytes = 512 * 1024 * 1024
@@ -202,6 +200,37 @@ func (h *HTTPHandler) systemAdminAPI(w http.ResponseWriter, r *http.Request, tok
 		writeJSON(w, http.StatusOK, view)
 		return
 
+	case "/api/v1/system/backup/status":
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		writeJSON(w, http.StatusOK, h.store.BuildBackupStatus(ctx))
+		return
+
+	case "/api/v1/system/backup/recovery-key":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		words, key, err := backup.GenerateRecoveryKey24()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not generate recovery key")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"recoveryKey": key,
+			"words":       words,
+			"entropyBits": 192,
+		})
+		return
+
 	case "/api/v1/system/backup":
 		if r.Method != http.MethodPost {
 			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -210,32 +239,23 @@ func (h *HTTPHandler) systemAdminAPI(w http.ResponseWriter, r *http.Request, tok
 		if !h.v2Mutation(w, r, token, false) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		defer cancel()
-		archiveBytes, err := h.buildStateBackupArchive(ctx)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "could not create state backup")
+		h.handleSystemBackupPost(w, r, token)
+		return
+
+	case "/api/v1/system/restore/verify":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		h.store.RecordSecurityAudit(r.Context(), "system.backup.downloaded", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("bytes=%d", len(archiveBytes)))
-		ts := time.Now().UTC().Format("20060102-150405")
-		filename := fmt.Sprintf("fased-state-%s.tar.gz", ts)
-		if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("envelope")), "json") {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"filename":             filename,
-				"contentType":          "application/gzip",
-				"bytes":                len(archiveBytes),
-				"contentBase64":        base64.StdEncoding.EncodeToString(archiveBytes),
-				"custodyVaultIncluded": false,
-			})
+		h.handleSystemRestoreVerify(w, r, token)
+		return
+
+	case "/api/v1/system/restore":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		w.Header().Set("Content-Type", "application/gzip")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-		w.Header().Set("X-Fased-Custody-Included", "false")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(archiveBytes)
+		h.handleSystemRestore(w, r, token)
 		return
 
 	case "/api/v1/system/support-bundle":
@@ -311,141 +331,279 @@ type coreBackupManifest struct {
 	CustodyVaultIncluded bool              `json:"custodyVaultIncluded"`
 }
 
-func (h *HTTPHandler) buildStateBackupArchive(ctx context.Context) ([]byte, error) {
-	if h.store == nil || strings.TrimSpace(h.store.dir) == "" {
-		return nil, errors.New("state directory unavailable")
-	}
-	absData := h.store.dir
-	coreDBPath := filepath.Join(absData, "core.sqlite")
-	if _, err := os.Stat(coreDBPath); err != nil {
-		return nil, err
-	}
-	stageDir, err := os.MkdirTemp(absData, ".fased-web-backup-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(stageDir)
-	_ = os.Chmod(stageDir, 0o700)
+func (h *HTTPHandler) handleSystemBackupPost(w http.ResponseWriter, r *http.Request, token string) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 
-	manifest := coreBackupManifest{
-		Schema:               1,
-		Version:              Version,
-		CreatedAt:            time.Now().UTC().Unix(),
-		Files:                map[string]string{},
-		CustodyVaultIncluded: false,
+	var req struct {
+		Mode              string `json:"mode"`
+		Passphrase        string `json:"passphrase"`
+		IncludeCustody    *bool  `json:"includeCustody"`
+		ExcludeVaultKeys  bool   `json:"excludeVaultKeys"`
+		IncludeMarketData bool   `json:"includeMarketData"`
+	}
+	if r.Body != nil {
+		raw, rErr := io.ReadAll(io.LimitReader(r.Body, 16*1024))
+		if rErr != nil {
+			writeError(w, http.StatusBadRequest, "could not read backup request")
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid backup request JSON")
+				return
+			}
+		}
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		if req.Passphrase != "" {
+			mode = "full"
+		} else {
+			mode = "zero_secrets"
+		}
 	}
 
-	hashFile := func(p string) (string, error) {
-		f, err := os.Open(p)
+	if mode == "full" {
+		if len(req.Passphrase) < backup.MinPassphraseLength {
+			writeAuthCodeError(w, http.StatusBadRequest, fmt.Sprintf("backup passphrase must be at least %d characters", backup.MinPassphraseLength), "passphrase_too_short")
+			return
+		}
+		includeCustody := true
+		if req.IncludeCustody != nil {
+			includeCustody = *req.IncludeCustody
+		}
+		callCtx, ok := h.requireStepUpIfOwnerAuthConfigured(w, r, token, "system-backup", "*", false)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(callCtx, 5*time.Minute)
+		defer cancel()
+
+		tmp, err := os.CreateTemp(h.store.dir, ".fased-http-backup-*.fasedbackup")
 		if err != nil {
-			return "", err
+			writeError(w, http.StatusInternalServerError, "could not stage encrypted backup")
+			return
+		}
+		tmpPath := tmp.Name()
+		defer func() { _ = os.Remove(tmpPath) }()
+		_ = tmp.Chmod(0o600)
+
+		written, manifest, err := h.store.CreateFullEncryptedBackupStream(ctx, tmp, FullBackupOptions{
+			Passphrase:        req.Passphrase,
+			IncludeCustody:    includeCustody,
+			ExcludeVaultKeys:  req.ExcludeVaultKeys,
+			IncludeMarketData: req.IncludeMarketData,
+		}, h.ratePeerKey(r))
+		closeErr := tmp.Close()
+		if err != nil {
+			switch {
+			case errors.Is(err, backup.ErrWeakPassphrase):
+				writeAuthCodeError(w, http.StatusBadRequest, err.Error(), "passphrase_too_short")
+			case errors.Is(err, custody.ErrVaultLocked):
+				writeAuthCodeError(w, http.StatusLocked, "custody vault is locked; unlock custody before exporting wallets", "custody_locked")
+			case errors.Is(err, custody.ErrOwnerAuthRequired):
+				writeAuthCodeError(w, http.StatusForbidden, "owner verification required for custody backup", "step_up_required")
+			default:
+				writeError(w, http.StatusInternalServerError, sanitizeDiagValue(err.Error(), 180))
+			}
+			return
+		}
+		if closeErr != nil {
+			writeError(w, http.StatusInternalServerError, "could not finalize backup stream")
+			return
+		}
+
+		f, err := os.Open(tmpPath)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not open staged backup")
+			return
 		}
 		defer f.Close()
-		sum := sha256.New()
-		if _, err := io.Copy(sum, f); err != nil {
-			return "", err
-		}
-		return hex.EncodeToString(sum.Sum(nil)), nil
+
+		h.store.RecordSecurityAudit(r.Context(), "system.backup.encrypted.downloaded", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("bytes=%d custody=%t excludeVault=%t", written, manifest.CustodyVaultIncluded, manifest.VaultKeysExcluded))
+		ts := time.Now().UTC().Format("20060102-150405")
+		filename := fmt.Sprintf("fased-backup-%s.fasedbackup", ts)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		w.Header().Set("Content-Length", strconv.FormatInt(written, 10))
+		w.Header().Set("X-Fased-Backup-Format", backup.FormatV2)
+		w.Header().Set("X-Fased-Custody-Included", strconv.FormatBool(manifest.CustodyVaultIncluded))
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(w, f, buf)
+		return
 	}
 
-	dbPaths := append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(absData)...)
-	for _, relPath := range dbPaths {
-		src := filepath.Join(absData, filepath.FromSlash(relPath))
-		if _, statErr := os.Stat(src); errors.Is(statErr, os.ErrNotExist) {
-			continue
-		}
-		dst := filepath.Join(stageDir, filepath.FromSlash(relPath))
-		if mkErr := os.MkdirAll(filepath.Dir(dst), 0o700); mkErr != nil {
-			return nil, mkErr
-		}
-		if err := SnapshotSQLite(ctx, src, dst); err != nil {
-			return nil, err
-		}
-		sum, err := hashFile(dst)
-		if err != nil {
-			return nil, err
-		}
-		manifest.Files[relPath] = sum
+	if mode != "zero_secrets" {
+		writeError(w, http.StatusBadRequest, "unsupported backup mode (use full or zero_secrets)")
+		return
 	}
 
-	for _, name := range []string{"server-config.json", "model-manifest.json", "ai-credentials.json"} {
-		src := filepath.Join(absData, name)
-		info, statErr := os.Lstat(src)
-		if statErr != nil || !info.Mode().IsRegular() {
-			continue
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("envelope")), "json") {
+		var buf bytes.Buffer
+		if _, err := h.store.CreateZeroSecretsBackupStream(ctx, &buf, req.IncludeMarketData); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not create state backup")
+			return
 		}
-		if name == "ai-credentials.json" {
-			manifest.HasAIVault = true
-		}
-		raw, rErr := os.ReadFile(src)
-		if rErr != nil {
-			return nil, rErr
-		}
-		dst := filepath.Join(stageDir, name)
-		if wErr := os.WriteFile(dst, raw, 0o600); wErr != nil {
-			return nil, wErr
-		}
-		sum, err := hashFile(dst)
-		if err != nil {
-			return nil, err
-		}
-		manifest.Files[name] = sum
+		archiveBytes := buf.Bytes()
+		h.store.RecordSecurityAudit(r.Context(), "system.backup.downloaded", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("mode=zero_secrets bytes=%d", len(archiveBytes)))
+		ts := time.Now().UTC().Format("20060102-150405")
+		filename := fmt.Sprintf("fased-state-%s.tar.gz", ts)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"filename":             filename,
+			"contentType":          "application/gzip",
+			"bytes":                len(archiveBytes),
+			"contentBase64":        base64.StdEncoding.EncodeToString(archiveBytes),
+			"custodyVaultIncluded": false,
+			"zeroSecrets":          true,
+		})
+		return
 	}
 
-	manifestRaw, err := json.MarshalIndent(manifest, "", "  ")
+	tmp, err := os.CreateTemp(h.store.dir, ".fased-http-zerosecrets-*.tar.gz")
 	if err != nil {
-		return nil, err
+		writeError(w, http.StatusInternalServerError, "could not stage state backup")
+		return
 	}
-	manifestPath := filepath.Join(stageDir, "backup-manifest.json")
-	if err := os.WriteFile(manifestPath, append(manifestRaw, '\n'), 0o600); err != nil {
-		return nil, err
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	_ = tmp.Chmod(0o600)
+
+	written, err := h.store.CreateZeroSecretsBackupStream(ctx, tmp, req.IncludeMarketData)
+	closeErr := tmp.Close()
+	if err != nil || closeErr != nil {
+		writeError(w, http.StatusInternalServerError, "could not create state backup")
+		return
+	}
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not open staged backup")
+		return
+	}
+	defer f.Close()
+
+	h.store.RecordSecurityAudit(r.Context(), "system.backup.downloaded", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("mode=zero_secrets bytes=%d", written))
+	ts := time.Now().UTC().Format("20060102-150405")
+	filename := fmt.Sprintf("fased-state-%s.tar.gz", ts)
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Content-Length", strconv.FormatInt(written, 10))
+	w.Header().Set("X-Fased-Backup-Format", "fased-backup/1-zero-secrets")
+	w.Header().Set("X-Fased-Custody-Included", "false")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	buf := make([]byte, 32*1024)
+	_, _ = io.CopyBuffer(w, f, buf)
+}
+
+func (h *HTTPHandler) authorizeBackupRestoreRequest(w http.ResponseWriter, r *http.Request, token string, requireStepUp bool) (context.Context, bool) {
+	if token != "" && h.ownerSession(r, token) {
+		if !h.binaryMutation(w, r) || !h.csrf(w, r, token) {
+			return nil, false
+		}
+		if requireStepUp {
+			return h.requireStepUpIfOwnerAuthConfigured(w, r, token, "system-restore", "*", false)
+		}
+		return r.Context(), true
 	}
 
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
+	// Pre-auth onboarding restore is permitted ONLY when:
+	// 1. Workspace is unclaimed AND caller supplies the valid X-Fased-Claim-Code, OR
+	// 2. Local OS owner on a brand-new unconfigured workspace with zero password and zero wallets.
+	if !h.binaryMutation(w, r) {
+		return nil, false
+	}
+	if okRate, wait := h.allowRateWait(r, "system-restore-preauth", 12); !okRate {
+		h.writeRateLimitError(w, wait)
+		return nil, false
+	}
+	claimCode := strings.TrimSpace(r.Header.Get("X-Fased-Claim-Code"))
+	if claimCode != "" && h.store.VerifyUnclaimedClaimCode(r.Context(), claimCode) {
+		if h.instanceLocation == "local" && r.Context().Value(remoteIdentityKey{}) == nil && !h.checkLoopbackPeerUID(r, false) {
+			writeError(w, http.StatusForbidden, "Local OS owner access required")
+			return nil, false
+		}
+		return r.Context(), true
+	}
+	if (h.localOwnerAllowed() || h.protectedLocalOwnerAllowed()) &&
+		(h.checkLoopbackPeerUID(r, false) || r.Context().Value(privateIPCKey{}) == true) &&
+		h.store.IsFreshUnconfiguredLocal(r.Context()) {
+		return r.Context(), true
+	}
+	writeError(w, http.StatusUnauthorized, "owner authentication or valid first-run claim code required")
+	return nil, false
+}
 
-	names := make([]string, 0, len(manifest.Files)+1)
-	names = append(names, "backup-manifest.json")
-	for k := range manifest.Files {
-		names = append(names, k)
+func (h *HTTPHandler) handleSystemRestoreVerify(w http.ResponseWriter, r *http.Request, token string) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+
+	authCtx, ok := h.authorizeBackupRestoreRequest(w, r, token, false)
+	if !ok {
+		return
 	}
-	sort.Strings(names)
-	for _, name := range names {
-		srcPath := filepath.Join(stageDir, filepath.FromSlash(name))
-		info, sErr := os.Stat(srcPath)
-		if sErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return nil, sErr
-		}
-		hdr := &tar.Header{
-			Name:    name,
-			Mode:    0o600,
-			Size:    info.Size(),
-			ModTime: info.ModTime().UTC(),
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return nil, err
-		}
-		f, oErr := os.Open(srcPath)
-		if oErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return nil, oErr
-		}
-		_, cErr := io.Copy(tw, f)
-		_ = f.Close()
-		if cErr != nil {
-			_ = tw.Close()
-			_ = gz.Close()
-			return nil, cErr
-		}
+	passphrase := r.Header.Get("X-Fased-Backup-Passphrase")
+	if passphrase == "" {
+		writeAuthCodeError(w, http.StatusBadRequest, "backup passphrase or 24-word recovery key is required", "missing_passphrase")
+		return
 	}
-	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(authCtx, 4*time.Minute)
+	defer cancel()
+
+	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxSingleFileBytes)
+	res, err := h.store.VerifyEncryptedBackupStream(ctx, r.Body, passphrase)
+	if err != nil {
+		writeRestoreError(w, err)
+		return
 	}
-	return buf.Bytes(), nil
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPHandler) handleSystemRestore(w http.ResponseWriter, r *http.Request, token string) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+
+	authCtx, ok := h.authorizeBackupRestoreRequest(w, r, token, true)
+	if !ok {
+		return
+	}
+	passphrase := r.Header.Get("X-Fased-Backup-Passphrase")
+	if passphrase == "" {
+		writeAuthCodeError(w, http.StatusBadRequest, "backup passphrase or 24-word recovery key is required", "missing_passphrase")
+		return
+	}
+	ctx, cancel := context.WithTimeout(authCtx, 5*time.Minute)
+	defer cancel()
+
+	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxSingleFileBytes)
+	res, err := h.store.ApplyEncryptedBackupRestore(ctx, r.Body, passphrase, h.ratePeerKey(r))
+	if err != nil {
+		writeRestoreError(w, err)
+		return
+	}
+	h.clearAllStepUp()
+	h.store.RecordSecurityAudit(r.Context(), "system.backup.restored", h.ratePeerKey(r), r.URL.Path, "ok", fmt.Sprintf("files=%d deks=%d custody=%t", res.FileCount, res.AppDEKsResealed, res.CustodyRestored))
+	writeJSON(w, http.StatusOK, res)
+}
+
+func writeRestoreError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, backup.ErrInvalidPassphrase):
+		writeAuthCodeError(w, http.StatusBadRequest, "incorrect backup passphrase or recovery key", "invalid_passphrase")
+	case errors.Is(err, backup.ErrInvalidFormat), errors.Is(err, backup.ErrArchiveCorrupt):
+		writeAuthCodeError(w, http.StatusBadRequest, sanitizeDiagValue(err.Error(), 180), "invalid_backup")
+	case errors.Is(err, custody.ErrOwnerAuthRequired):
+		writeAuthCodeError(w, http.StatusForbidden, "owner verification required to restore custody vault", "step_up_required")
+	default:
+		writeError(w, http.StatusInternalServerError, sanitizeDiagValue(err.Error(), 180))
+	}
 }

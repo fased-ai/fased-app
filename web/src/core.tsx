@@ -203,6 +203,30 @@ function useCoreState() {
     },
     [lock],
   );
+  const rawFetch = useCallback(
+    async (route: string, init: RequestInit = {}): Promise<Response> => {
+      const headers = new Headers(init.headers);
+      if (
+        token.current &&
+        route !== "health" &&
+        !headers.has("Authorization")
+      ) {
+        headers.set("Authorization", `Bearer ${token.current}`);
+      }
+      const method = (init.method || "GET").toUpperCase();
+      if (method !== "GET" && csrf.current && !headers.has("X-CSRF-Token")) {
+        headers.set("X-CSRF-Token", csrf.current);
+      }
+      return fetch(`/api/v1/${route}`, {
+        ...init,
+        method,
+        headers,
+        credentials: route === "health" ? "omit" : "same-origin",
+        cache: "no-store",
+      });
+    },
+    [],
+  );
   const consumeSSEStream = useCallback(
     async (
       route: string,
@@ -914,6 +938,7 @@ function useCoreState() {
       signerPasswordConfigured,
       mode,
       request,
+      rawFetch,
       stream,
       streamGet,
       setup,
@@ -957,6 +982,7 @@ function useCoreState() {
       getSessionLastActivityMs,
       mode,
       request,
+      rawFetch,
       stream,
       streamGet,
       setup,

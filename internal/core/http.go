@@ -203,7 +203,12 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if needsExtendedWriteDeadline(r.URL.Path) {
 		rc := http.NewResponseController(w)
-		_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Minute))
+		deadline := time.Now().Add(2 * time.Minute)
+		if r.URL.Path == "/api/v1/system/backup" || r.URL.Path == "/api/v1/system/restore" || r.URL.Path == "/api/v1/system/restore/verify" {
+			deadline = time.Now().Add(5 * time.Minute)
+			_ = rc.SetReadDeadline(deadline)
+		}
+		_ = rc.SetWriteDeadline(deadline)
 	}
 	switch r.URL.Path {
 	case "/api/v1/auth/devices":
@@ -364,6 +369,20 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/v1/security/mainnet-live":
 		h.securityMainnetLiveAPI(w, r)
+		return
+	case "/api/v1/system/restore/verify":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		h.handleSystemRestoreVerify(w, r, h.resolveStreamSession(r))
+		return
+	case "/api/v1/system/restore":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		h.handleSystemRestore(w, r, h.resolveStreamSession(r))
 		return
 	case "/api/v1/auth/claim", "/api/v1/auth/login":
 		if r.Method != http.MethodPost {
@@ -958,6 +977,22 @@ func (h *HTTPHandler) mutation(w http.ResponseWriter, r *http.Request) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
 		writeError(w, 415, "JSON content type required")
+		return false
+	}
+	return true
+}
+func (h *HTTPHandler) binaryMutation(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return false
+	}
+	if !h.origins[r.Header.Get("Origin")] {
+		writeError(w, 403, "same-origin request required")
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/octet-stream" {
+		writeError(w, 415, "application/octet-stream content type required")
 		return false
 	}
 	return true
