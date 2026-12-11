@@ -18,10 +18,12 @@ import (
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
+	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/soltokens"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 func (s *Store) deskService() (*desk.Service, error) {
@@ -382,7 +384,7 @@ func (s *Store) syncUnifiedJournal(ctx context.Context, svc *desk.Service) (map[
 				if p.Simulated || strings.EqualFold(p.ExecutionMode, trade.ExecutionModePaper) {
 					continue
 				}
-				if strings.EqualFold(p.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(p.Venue, marketdata.VenueHyperliquidTestnet) || strings.EqualFold(p.Venue, marketdata.VenueSolana) {
+				if strings.EqualFold(p.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(p.Venue, marketdata.VenueHyperliquidTestnet) || strings.EqualFold(p.Venue, marketdata.VenueLighter) || strings.EqualFold(p.Venue, marketdata.VenueLighterTestnet) || strings.EqualFold(p.Venue, marketdata.VenueSolana) {
 					continue
 				}
 				if p.Status != trade.StatusFilled && p.Status != trade.StatusCompleted && p.Status != trade.StatusTriggered && p.FilledQty <= 0 {
@@ -470,15 +472,22 @@ func (s *Store) syncUnifiedJournal(ctx context.Context, svc *desk.Service) (map[
 		}
 	}
 
-	// 2. Sync round-trip matched Hyperliquid fills (Mainnet + Testnet, paginated, subaccounts, Perp + Spot FIFO, candle MAE/MFE).
+	// 2. Sync round-trip matched Hyperliquid & Lighter fills (Mainnet + Testnet, FIFO Perp + Spot, candle MAE/MFE).
 	if venues, vErr := s.ListVenueAccounts(ctx); vErr == nil {
 		for _, v := range venues {
-			if !strings.EqualFold(v.Venue, marketdata.VenueHyperliquid) && !strings.EqualFold(v.Venue, marketdata.VenueHyperliquidTestnet) {
+			if strings.EqualFold(v.Venue, marketdata.VenueHyperliquid) || strings.EqualFold(v.Venue, marketdata.VenueHyperliquidTestnet) {
+				hlSynced, hlSkipped := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, v.Network, nowMs)
+				synced += hlSynced
+				skipped += hlSkipped
 				continue
 			}
-			hlSynced, hlSkipped := s.syncHyperliquidVenueAccountToJournal(ctx, svc, v.ID, v.Network, nowMs)
-			synced += hlSynced
-			skipped += hlSkipped
+			if strings.EqualFold(v.Venue, marketdata.VenueLighter) || strings.EqualFold(v.Venue, marketdata.VenueLighterTestnet) || v.AccountType == "lighter_api" {
+				if rec, rErr := s.loadVenueAccountRecord(v.ID); rErr == nil {
+					ltSynced, ltSkipped := s.syncLighterVenueAccountToJournal(ctx, svc, rec, nowMs)
+					synced += ltSynced
+					skipped += ltSkipped
+				}
+			}
 		}
 	}
 
@@ -1305,4 +1314,211 @@ func shortMintLabel(mint string) string {
 		return strings.ToUpper(m)
 	}
 	return m[:4] + "…" + m[len(m)-4:]
+}
+
+func (s *Store) syncLighterVenueAccountToJournal(ctx context.Context, svc *desk.Service, rec venueAccountRecord, nowMs int64) (int, int) {
+	if s == nil || svc == nil || rec.AccountType != "lighter_api" || rec.LighterAccountIndex <= 0 {
+		return 0, 0
+	}
+	cli, snap, isFixture, err := s.loadLighterMarketsForExec(ctx, rec.Network)
+	if err != nil || isFixture || cli == nil {
+		return 0, 0
+	}
+	cs, cErr := s.custodyBackend()
+	if cErr != nil || cs == nil {
+		return 0, 0
+	}
+	authTok, aErr := s.lighterAuthTokenForAccount(ctx, cs, rec)
+	if aErr != nil {
+		return 0, 0
+	}
+	trades, err := cli.FetchAccountTrades(ctx, rec.LighterAccountIndex, authTok, 500)
+	if err != nil || len(trades) == 0 {
+		return 0, 0
+	}
+	symByMarket := make(map[int64]string, 64)
+	if snap != nil {
+		for _, m := range snap.Markets {
+			symByMarket[m.MarketID] = m.Symbol
+		}
+	}
+	entries := matchLighterRoundTrips(rec.ID, rec.Network, rec.LighterAccountIndex, trades, symByMarket, nowMs)
+	s.enrichJournalEntriesWithCandleExcursion(ctx, entries, nil)
+	synced, skipped := 0, 0
+	for _, je := range entries {
+		inserted, uErr := svc.UpsertExternalJournalEntry(ctx, je)
+		if uErr != nil || !inserted {
+			skipped++
+		} else {
+			synced++
+		}
+	}
+	return synced, skipped
+}
+
+func matchLighterRoundTrips(venueID, network string, accountIndex int64, rawTrades []lighter.AccountTrade, symByMarket map[int64]string, nowMs int64) []desk.JournalEntry {
+	if len(rawTrades) == 0 {
+		return nil
+	}
+	ordered := make([]lighter.AccountTrade, len(rawTrades))
+	copy(ordered, rawTrades)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].TimestampMs != ordered[j].TimestampMs {
+			return ordered[i].TimestampMs < ordered[j].TimestampMs
+		}
+		return ordered[i].TradeID < ordered[j].TradeID
+	})
+
+	type ltLot struct {
+		side       string // "BUY" | "SELL"
+		qty        float64
+		price      float64
+		feePerUnit float64
+		openTimeMs int64
+	}
+	lotsBySym := make(map[string][]ltLot)
+	out := make([]desk.JournalEntry, 0, len(ordered)/2)
+	mode := "live"
+	if strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		mode = "testnet"
+	}
+
+	for idx, tr := range ordered {
+		px := tr.Price
+		sz := tr.Size
+		if px <= 0 || sz <= 0 || math.IsNaN(px) || math.IsNaN(sz) {
+			continue
+		}
+		sym := strings.ToUpper(strings.TrimSpace(tr.Symbol))
+		if sym == "" {
+			sym = strings.ToUpper(strings.TrimSpace(symByMarket[tr.MarketID]))
+		}
+		if sym == "" {
+			sym = fmt.Sprintf("MKT-%d", tr.MarketID)
+		}
+		isBuy := tr.BidAccountID == accountIndex
+		isSell := tr.AskAccountID == accountIndex
+		if !isBuy && !isSell {
+			continue
+		}
+		// Self-trade on same account has zero net position delta.
+		if isBuy && isSell {
+			continue
+		}
+		tradeSide := "BUY"
+		feeRateMicro := tr.TakerFee
+		if isBuy {
+			if !tr.IsMakerAsk {
+				feeRateMicro = tr.MakerFee
+			}
+		} else {
+			tradeSide = "SELL"
+			if tr.IsMakerAsk {
+				feeRateMicro = tr.MakerFee
+			}
+		}
+		notional := tr.USDAmount
+		if notional <= 0 {
+			notional = px * sz
+		}
+		feeUSD := 0.0
+		if feeRateMicro > 0 && notional > 0 {
+			feeUSD = notional * (feeRateMicro / float64(venuecrypto.LighterFeeTick))
+		}
+		tsMs := tr.TimestampMs
+		if tsMs > 0 && tsMs < 1_000_000_000_000 {
+			tsMs *= 1000
+		}
+		if tsMs <= 0 {
+			tsMs = nowMs
+		}
+
+		queue := lotsBySym[sym]
+		rem := sz
+		var (
+			closedQty   float64
+			weightedIn  float64
+			entryFeeSum float64
+			openTimeMs  int64
+			closedSide  string
+		)
+		for rem > 1e-12 && len(queue) > 0 && queue[0].side != tradeSide {
+			lot := queue[0]
+			take := math.Min(rem, lot.qty)
+			if openTimeMs == 0 || (lot.openTimeMs > 0 && lot.openTimeMs < openTimeMs) {
+				openTimeMs = lot.openTimeMs
+			}
+			closedSide = lot.side
+			closedQty += take
+			weightedIn += take * lot.price
+			entryFeeSum += take * lot.feePerUnit
+			lot.qty -= take
+			rem -= take
+			if lot.qty <= 1e-12 {
+				queue = queue[1:]
+			} else {
+				queue[0] = lot
+			}
+		}
+		if closedQty > 1e-12 {
+			avgEntry := weightedIn / closedQty
+			exitFeeShare := feeUSD * (closedQty / sz)
+			totalFee := entryFeeSum + exitFeeShare
+			var grossPnL float64
+			if closedSide == "BUY" {
+				grossPnL = (px - avgEntry) * closedQty
+			} else {
+				grossPnL = (avgEntry - px) * closedQty
+			}
+			netPnL := grossPnL - totalFee
+			outcome := desk.OutcomeClosedFlat
+			if netPnL > 0.0001 {
+				outcome = desk.OutcomeClosedWin
+			} else if netPnL < -0.0001 {
+				outcome = desk.OutcomeClosedLoss
+			}
+			if openTimeMs <= 0 {
+				openTimeMs = tsMs
+			}
+			hashIn := fmt.Sprintf("lt|%s|%s|%d|%d|%d", venueID, sym, tr.TradeID, tsMs, idx)
+			sum := sha256.Sum256([]byte(hashIn))
+			id := "lt_" + hex.EncodeToString(sum[:12])
+			out = append(out, desk.JournalEntry{
+				ID:         id,
+				CycleID:    "lighter_sync",
+				TicketID:   strconv.FormatInt(tr.TradeID, 10),
+				Seat:       desk.SeatID("lighter"),
+				Source:     "lighter",
+				Venue:      marketdata.VenueLighter,
+				Symbol:     sym,
+				ScriptID:   "lighter-exec",
+				Side:       closedSide,
+				Mode:       mode,
+				Outcome:    outcome,
+				Score:      8.0,
+				EntryPrice: avgEntry,
+				ExitPrice:  px,
+				Quantity:   closedQty,
+				FeeUSD:     math.Round(totalFee*10000) / 10000,
+				PnLUSD:     math.Round(netPnL*10000) / 10000,
+				SetupTag:   "lighter",
+				Reason:     "Lighter L2 matched round-trip",
+				CreatedAt:  openTimeMs,
+				ClosedAt:   tsMs,
+				UpdatedAt:  tsMs,
+			})
+		}
+		if rem > 1e-12 {
+			remFee := feeUSD * (rem / sz)
+			queue = append(queue, ltLot{
+				side:       tradeSide,
+				qty:        rem,
+				price:      px,
+				feePerUnit: remFee / rem,
+				openTimeMs: tsMs,
+			})
+		}
+		lotsBySym[sym] = queue
+	}
+	return out
 }

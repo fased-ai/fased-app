@@ -72,6 +72,11 @@ func (h *FeedHub) endpointsForVenue(venue string) ([]string, bool) {
 			"wss://mainnet.zklighter.elliot.ai/stream?readonly=true",
 			"wss://mainnet.zklighter.elliot.ai/stream",
 		}, false
+	case VenueLighterTestnet:
+		return []string{
+			"wss://api.testnet.lighter.xyz/stream?readonly=true",
+			"wss://api.testnet.lighter.xyz/stream",
+		}, false
 	case VenueBinance:
 		return []string{
 			"wss://fstream.binance.com/stream",
@@ -314,8 +319,9 @@ func (h *FeedHub) newSessionAdapter(
 			now:   h.now,
 			books: make(map[string]*l2BookState),
 		}
-	case VenueLighter:
+	case VenueLighter, VenueLighterTestnet:
 		return &lighterWSAdapter{
+			venue:      venue,
 			ctx:        sessCtx,
 			now:        h.now,
 			marketIDFn: h.lighterMarketIDFn,
@@ -530,7 +536,7 @@ func (h *FeedHub) runVenueSession(ctx context.Context, vr *venueRunner, isReconn
 		}
 		ltAdapter.onMarketStats = func(canonSym string, stats LighterMarketStats) {
 			if h.onLighterStats != nil {
-				h.onLighterStats(canonSym, stats)
+				h.onLighterStats(vr.venue, canonSym, stats)
 			}
 		}
 	}
@@ -2266,9 +2272,10 @@ func (a *coinbaseWSAdapter) handleFrame(
 // --- Lighter adapter (order_book/{id}, trade/{id}, market_stats/{id}, market_stats/all) ---
 
 type lighterWSAdapter struct {
+	venue         string
 	ctx           context.Context
 	now           func() time.Time
-	marketIDFn    func(ctx context.Context, symbol string) (int, error)
+	marketIDFn    func(ctx context.Context, venue, symbol string) (int, error)
 	onAllMids     func(map[string]float64)
 	onMarketStats func(canonSym string, stats LighterMarketStats)
 	lazyBook      func(canonSym string, build func() OrderBookSnapshot)
@@ -2277,6 +2284,13 @@ type lighterWSAdapter struct {
 	books   map[string]*l2BookState
 	idToSym map[int]string
 	symToID map[string]int
+}
+
+func (a *lighterWSAdapter) effectiveVenue() string {
+	if strings.TrimSpace(a.venue) != "" {
+		return a.venue
+	}
+	return VenueLighter
 }
 
 func (a *lighterWSAdapter) setLazyBookEmitter(fn func(canonSym string, build func() OrderBookSnapshot)) {
@@ -2322,7 +2336,7 @@ func (a *lighterWSAdapter) resolveMarketID(canon string) (int, bool) {
 		parent = context.Background()
 	}
 	rCtx, cancel := context.WithTimeout(parent, 5*time.Second)
-	id, err := a.marketIDFn(rCtx, key)
+	id, err := a.marketIDFn(rCtx, a.effectiveVenue(), key)
 	cancel()
 	if err != nil {
 		return 0, false
@@ -2537,7 +2551,7 @@ func (a *lighterWSAdapter) handleFrame(
 		}
 		tsMs := normalizeLighterTimestampMs(tsRaw, a.now)
 		a.mu.Unlock()
-		emitStateBook(a.lazyBook, emitBook, state, VenueLighter, canon, tsMs)
+		emitStateBook(a.lazyBook, emitBook, state, a.effectiveVenue(), canon, tsMs)
 
 	case "update/trade":
 		// Emit live trade & liquidation ticks on incremental updates only (skip initial snapshot replay).
@@ -2592,7 +2606,7 @@ func (a *lighterWSAdapter) handleFrame(
 					liqSide = "short"
 				}
 				emitLiq(LiquidationEvent{
-					Venue:       VenueLighter,
+					Venue:       a.effectiveVenue(),
 					Symbol:      canon,
 					Base:        NormalizeBaseAsset(canon),
 					Time:        tsMs,
@@ -2630,7 +2644,7 @@ func (a *lighterWSAdapter) handleFrame(
 					liqSide = "short"
 				}
 				emitLiq(LiquidationEvent{
-					Venue:       VenueLighter,
+					Venue:       a.effectiveVenue(),
 					Symbol:      canon,
 					Base:        NormalizeBaseAsset(canon),
 					Time:        tsMs,

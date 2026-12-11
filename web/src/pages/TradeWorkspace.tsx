@@ -71,6 +71,7 @@ import {
 import {
   buildAllMidsTopic,
   buildHyperliquidUserTopic,
+  buildLighterUserTopic,
   CrosshairBus,
 } from "../stream-store";
 import { livePriceStore } from "../live-price-store";
@@ -350,6 +351,9 @@ export function TradeWorkspace() {
   const [drawingHistoryTick, setDrawingHistoryTick] = useState(0);
   const [activeHlVault, setActiveHlVault] = useState("");
   const [hlInstruments, setHlInstruments] = useState<Instrument[]>([]);
+  const [lighterInstruments, setLighterInstruments] = useState<Instrument[]>(
+    [],
+  );
   const [watchlists, setWatchlists] = useState<Watchlist[]>([]);
   const [watchlistBusy, setWatchlistBusy] = useState(false);
   const [customFeeds, setCustomFeeds] = useState<CustomFeedSummary[]>([]);
@@ -454,6 +458,24 @@ export function TradeWorkspace() {
     [selectedVenueAccount?.network, selectedVenueAccount?.venue],
   );
 
+  const lighterNetwork = useMemo<"mainnet" | "testnet">(
+    () =>
+      selectedVenueAccount?.venue?.toLowerCase() === "lighter" &&
+      selectedVenueAccount.network?.toLowerCase() === "testnet"
+        ? "testnet"
+        : "mainnet",
+    [selectedVenueAccount?.network, selectedVenueAccount?.venue],
+  );
+
+  const isActiveVenueApi =
+    selectedVenueAccount?.accountType === "hyperliquid_api" ||
+    selectedVenueAccount?.accountType === "lighter_api";
+
+  const activeVenueSignAction =
+    selectedVenueAccount?.accountType === "lighter_api"
+      ? "lighter-sign"
+      : "hyperliquid-sign";
+
   const refreshHlCatalog = useCallback(
     async (force = false) => {
       if (core.mode !== "ready") {
@@ -471,6 +493,25 @@ export function TradeWorkspace() {
       }
     },
     [core, hlNetwork],
+  );
+
+  const refreshLighterCatalog = useCallback(
+    async (force = false) => {
+      if (core.mode !== "ready") {
+        setLighterInstruments([]);
+        return;
+      }
+      try {
+        const items = await fetchInstruments(core, "lighter", undefined, {
+          ...(force ? { force: true } : {}),
+          network: lighterNetwork,
+        });
+        if (mountedRef.current) setLighterInstruments(items);
+      } catch {
+        /* keep cached catalog if temporarily unreachable */
+      }
+    },
+    [core, lighterNetwork],
   );
 
   const refreshPlugins = useCallback(async () => {
@@ -594,7 +635,8 @@ export function TradeWorkspace() {
           a.kind === "solana" ||
           a.kind === "hardware" ||
           a.id.startsWith("@wallet:") ||
-          a.venue?.toLowerCase() === "hyperliquid",
+          a.venue?.toLowerCase() === "hyperliquid" ||
+          a.venue?.toLowerCase() === "lighter",
       );
       setTrade(snap);
       setAccounts(visibleAccounts);
@@ -1277,7 +1319,13 @@ export function TradeWorkspace() {
   // whenever Lighter is enabled or active so Watchlist, Top Bar, Chart & Ticket stay synced.
   const lighterAllMidsWanted =
     Boolean(enabledExchanges?.includes("lighter")) ||
+    selectedVenueAccount?.accountType === "lighter_api" ||
     config.tiles.some((t) => t.venue.trim().toLowerCase() === "lighter");
+  useEffect(() => {
+    if (core.mode === "ready" && lighterAllMidsWanted) {
+      void refreshLighterCatalog();
+    }
+  }, [core.mode, lighterAllMidsWanted, lighterNetwork, refreshLighterCatalog]);
   useEffect(() => {
     if (core.mode !== "ready" || !lighterAllMidsWanted) return;
     let alive = true;
@@ -1286,12 +1334,18 @@ export function TradeWorkspace() {
       core,
       {
         venue: "lighter",
+        network: lighterNetwork,
       },
       ctrl.signal,
     )
       .then((res) => {
         if (!alive || !res?.mids) return;
-        livePriceStore.applyAllMids("lighter", res.mids, res.timestamp);
+        livePriceStore.applyAllMids(
+          "lighter",
+          res.mids,
+          res.timestamp,
+          lighterNetwork,
+        );
       })
       .catch(() => {});
 
@@ -1301,12 +1355,17 @@ export function TradeWorkspace() {
         ctrl.abort();
       };
     }
-    const topic = buildAllMidsTopic(undefined, "lighter");
+    const topic = buildAllMidsTopic(lighterNetwork, "lighter");
     const unsub = streamClient.subscribe(topic, (frame) => {
       const payload = frame.payload as
         { mids?: Record<string, number>; timestamp?: number } | undefined;
       if (payload?.mids) {
-        livePriceStore.applyAllMids("lighter", payload.mids, payload.timestamp);
+        livePriceStore.applyAllMids(
+          "lighter",
+          payload.mids,
+          payload.timestamp,
+          lighterNetwork,
+        );
       }
     });
     return () => {
@@ -1314,7 +1373,13 @@ export function TradeWorkspace() {
       ctrl.abort();
       unsub();
     };
-  }, [core.mode, core.request, lighterAllMidsWanted, streamClient]);
+  }, [
+    core.mode,
+    core.request,
+    lighterAllMidsWanted,
+    lighterNetwork,
+    streamClient,
+  ]);
 
   useEffect(() => {
     if (optimisticOrders.length === 0) return;
@@ -1562,9 +1627,126 @@ export function TradeWorkspace() {
 
   useEffect(() => {
     if (
+      !streamClient ||
       core.mode !== "ready" ||
       !selectedVenueAccount ||
-      selectedVenueAccount.accountType !== "hyperliquid_api" ||
+      selectedVenueAccount.accountType !== "lighter_api"
+    ) {
+      return;
+    }
+    const acctId = selectedVenueAccount.id;
+    const topic = buildLighterUserTopic(acctId);
+    let syncTimer: number | undefined;
+    const unsub = streamClient.subscribe(topic, (env) => {
+      const payload = (
+        env as {
+          payload?: {
+            kind?: string;
+            collateral?: number;
+            available?: number;
+            positions?: Array<{
+              symbol?: string;
+              sign?: number;
+              position?: number;
+              avgEntryPrice?: number;
+              positionValue?: number;
+              unrealizedPnl?: number;
+              liquidationPrice?: number;
+              initialMarginFraction?: number;
+              marginMode?: number;
+              allocatedMargin?: number;
+            }>;
+          };
+        }
+      )?.payload;
+      if (!payload) return;
+      if (
+        (payload.kind === "account" || payload.kind === "positions") &&
+        Array.isArray(payload.positions)
+      ) {
+        const nextPos: VenuePosition[] = payload.positions
+          .filter((p) => (p.position ?? 0) > 0 && Boolean(p.symbol))
+          .map((p) => {
+            const sz = Math.abs(p.position ?? 0);
+            const posVal = Math.abs(p.positionValue ?? 0);
+            const entry = p.avgEntryPrice ?? 0;
+            const imf = p.initialMarginFraction ?? 0;
+            const lev =
+              imf > 100
+                ? Math.max(1, Math.round(10000 / imf))
+                : imf > 0
+                  ? Math.max(1, Math.round(100 / imf))
+                  : 1;
+            const marginUsed =
+              (p.allocatedMargin ?? 0) > 0
+                ? p.allocatedMargin!
+                : posVal > 0
+                  ? posVal / lev
+                  : 0;
+            const uPnl = p.unrealizedPnl ?? 0;
+            return {
+              venue: "lighter",
+              symbol: p.symbol!,
+              side: (p.sign ?? 1) < 0 ? "short" : "long",
+              quantity: sz,
+              entryPrice: entry,
+              markPrice: sz > 0 && posVal > 0 ? posVal / sz : entry,
+              liquidationPrice: p.liquidationPrice ?? 0,
+              unrealizedPnl: uPnl,
+              leverage: lev,
+              marginMode: p.marginMode === 1 ? "isolated" : "cross",
+              marginUsed,
+              returnOnEquity: marginUsed > 0 ? uPnl / marginUsed : 0,
+            };
+          });
+        setVenuePositions(nextPos);
+        if ((payload.collateral ?? 0) > 0 || (payload.available ?? 0) > 0) {
+          setVenueAccounts((prev) =>
+            prev.map((a) =>
+              a.id === acctId
+                ? {
+                    ...a,
+                    ...(payload.collateral && payload.collateral > 0
+                      ? { accountValueUsd: payload.collateral }
+                      : {}),
+                    ...(payload.available && payload.available > 0
+                      ? { withdrawableUsd: payload.available }
+                      : {}),
+                    openPositions: nextPos.length,
+                  }
+                : a,
+            ),
+          );
+        }
+      }
+      if (payload.kind === "orders" || payload.kind === "trades") {
+        if (syncTimer) window.clearTimeout(syncTimer);
+        syncTimer = window.setTimeout(() => {
+          void refreshVenueAccountState(acctId);
+          void refreshVenueHistoryTabs(acctId, activeBottomDockTab);
+        }, 350);
+      }
+    });
+    return () => {
+      if (syncTimer) window.clearTimeout(syncTimer);
+      unsub();
+    };
+  }, [
+    activeBottomDockTab,
+    core.mode,
+    refreshVenueAccountState,
+    refreshVenueHistoryTabs,
+    selectedVenueAccount?.accountType,
+    selectedVenueAccount?.id,
+    streamClient,
+  ]);
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      !selectedVenueAccount ||
+      (selectedVenueAccount.accountType !== "hyperliquid_api" &&
+        selectedVenueAccount.accountType !== "lighter_api") ||
       hlDmsExpiresAtMs <= 0
     ) {
       return;
@@ -1671,9 +1853,10 @@ export function TradeWorkspace() {
       .then((res) => {
         if (!cancelled) {
           setVenueAccounts(
-            (res.accounts ?? []).filter(
-              (a) => a.venue.toLowerCase() === "hyperliquid",
-            ),
+            (res.accounts ?? []).filter((a) => {
+              const v = a.venue.toLowerCase();
+              return v === "hyperliquid" || v === "lighter";
+            }),
           );
         }
       })
@@ -2367,7 +2550,7 @@ export function TradeWorkspace() {
     ];
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           const out = await closeHyperliquidPosition(
@@ -2425,7 +2608,7 @@ export function TradeWorkspace() {
     ];
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           const out = await reverseHyperliquidPosition(
@@ -2450,7 +2633,7 @@ export function TradeWorkspace() {
               },
             ];
             await stepUp.runWithStepUp(
-              leg2.action || "hyperliquid-sign",
+              leg2.action || activeVenueSignAction,
               leg2.walletId || acctId,
               async (openTok) => {
                 await reverseHyperliquidPosition(
@@ -2609,7 +2792,7 @@ export function TradeWorkspace() {
     ];
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           await updateHyperliquidLeverage(
@@ -2664,7 +2847,7 @@ export function TradeWorkspace() {
     const acctId = selectedVenueAccount.id;
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           await submitHyperliquidBatchOrder(core, acctId, req, stepUpToken);
@@ -2701,7 +2884,7 @@ export function TradeWorkspace() {
     const acctId = selectedVenueAccount.id;
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           await submitHyperliquidTwapOrder(core, acctId, req, stepUpToken);
@@ -2765,7 +2948,7 @@ export function TradeWorkspace() {
     const acctId = selectedVenueAccount.id;
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           await updateHyperliquidIsolatedMargin(
@@ -2871,7 +3054,7 @@ export function TradeWorkspace() {
           },
         ];
         await stepUp.runWithStepUp(
-          "hyperliquid-sign",
+          activeVenueSignAction,
           acctId,
           async (stepUpToken) => {
             const tifRaw = (req.timeInForce || "").trim().toLowerCase();
@@ -3089,16 +3272,26 @@ export function TradeWorkspace() {
     setTradeError("");
     setTradeNotice("");
     const acctLower = (req.accountId || "").trim().toLowerCase();
+    const normReqVenue = req.venue.trim().toLowerCase();
     const isHlCustodyLive =
       req.executionMode === "live" &&
-      req.venue.trim().toLowerCase() === "hyperliquid" &&
+      normReqVenue === "hyperliquid" &&
       acctLower.startsWith("venue:");
-    const stepAction = isHlCustodyLive ? "hyperliquid-sign" : "execute";
-    const stepTarget = isHlCustodyLive
-      ? (req.accountId || "").trim().slice("venue:".length)
-      : req.accountId?.startsWith("@wallet:")
-        ? req.accountId.slice("@wallet:".length)
-        : `trade:${req.venue}`;
+    const isLighterCustodyLive =
+      req.executionMode === "live" &&
+      normReqVenue === "lighter" &&
+      acctLower.startsWith("venue:");
+    const stepAction = isLighterCustodyLive
+      ? "lighter-sign"
+      : isHlCustodyLive
+        ? "hyperliquid-sign"
+        : "execute";
+    const stepTarget =
+      isHlCustodyLive || isLighterCustodyLive
+        ? (req.accountId || "").trim().slice("venue:".length)
+        : req.accountId?.startsWith("@wallet:")
+          ? req.accountId.slice("@wallet:".length)
+          : `trade:${req.venue}`;
     const acctLabel =
       selectedVenueAccount?.name ||
       accounts.find((a) => a.id === req.accountId)?.label ||
@@ -3244,7 +3437,7 @@ export function TradeWorkspace() {
     ];
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           const tifRaw = (order.timeInForce || "").trim().toLowerCase();
@@ -3402,7 +3595,7 @@ export function TradeWorkspace() {
     const acctId = selectedVenueAccount.id;
     try {
       await stepUp.runWithStepUp(
-        "hyperliquid-sign",
+        activeVenueSignAction,
         acctId,
         async (stepUpToken) => {
           void stepUpToken;
@@ -4165,25 +4358,31 @@ export function TradeWorkspace() {
       : "—";
   const killActive = Boolean(trade?.killSwitchActive);
   const activeInstrument = useMemo(() => {
-    if (
-      !activeTile ||
-      activeTile.venue.trim().toLowerCase() !== "hyperliquid"
-    ) {
-      return null;
+    if (!activeTile) return null;
+    const vLow = activeTile.venue.trim().toLowerCase();
+    if (vLow === "hyperliquid") {
+      const safeActiveCoinId = effectiveHyperliquidTileCoinId(activeTile);
+      return (
+        hlInstruments.find((it) =>
+          matchInstrumentSymbol(
+            "hyperliquid",
+            activeTile.symbol,
+            it.symbol,
+            safeActiveCoinId,
+            it.coinId,
+          ),
+        ) ?? null
+      );
     }
-    const safeActiveCoinId = effectiveHyperliquidTileCoinId(activeTile);
-    return (
-      hlInstruments.find((it) =>
-        matchInstrumentSymbol(
-          "hyperliquid",
-          activeTile.symbol,
-          it.symbol,
-          safeActiveCoinId,
-          it.coinId,
-        ),
-      ) ?? null
-    );
-  }, [activeTile, hlInstruments]);
+    if (vLow === "lighter") {
+      return (
+        lighterInstruments.find((it) =>
+          matchInstrumentSymbol("lighter", activeTile.symbol, it.symbol),
+        ) ?? null
+      );
+    }
+    return null;
+  }, [activeTile, hlInstruments, lighterInstruments]);
 
   const activeSolanaMint = useMemo(() => {
     if (!activeTile || activeTile.venue.trim().toLowerCase() !== "solana") {
@@ -4503,7 +4702,11 @@ export function TradeWorkspace() {
           activeInstrument={activeInstrument}
           activeSolanaMeta={activeSolanaMeta}
           enabledExchanges={chartVenueChoices}
-          hlNetwork={hlNetwork}
+          hlNetwork={
+            activeTile?.venue.trim().toLowerCase() === "lighter"
+              ? lighterNetwork
+              : hlNetwork
+          }
           hlInstruments={hlInstruments}
           customFeeds={customFeeds}
           solanaBalance={solanaBalance}
@@ -4708,7 +4911,11 @@ export function TradeWorkspace() {
           activeTile={activeTile}
           visibleTiles={visibleTiles}
           enabledExchanges={chartVenueChoices}
-          hlNetwork={hlNetwork}
+          hlNetwork={
+            activeTile?.venue.trim().toLowerCase() === "lighter"
+              ? lighterNetwork
+              : hlNetwork
+          }
           hlInstruments={hlInstruments}
           activeInstrument={activeInstrument}
           activeSolanaMeta={activeSolanaMeta}
@@ -4768,9 +4975,21 @@ export function TradeWorkspace() {
           quickSellPreset={quickSellPreset}
           selectedAccountId={selectedAccountId}
           selectedVenueAccount={selectedVenueAccount}
-          subAccounts={hlSubAccounts}
-          selectedVaultAddress={activeHlVault}
-          onChangeVaultAddress={setActiveHlVault}
+          subAccounts={
+            selectedVenueAccount?.accountType === "hyperliquid_api"
+              ? hlSubAccounts
+              : []
+          }
+          selectedVaultAddress={
+            selectedVenueAccount?.accountType === "hyperliquid_api"
+              ? activeHlVault
+              : ""
+          }
+          onChangeVaultAddress={
+            selectedVenueAccount?.accountType === "hyperliquid_api"
+              ? setActiveHlVault
+              : undefined
+          }
           venueAccounts={venueAccounts}
           venuePositions={selectedVenueAccount ? venuePositions : []}
           venueOrders={selectedVenueAccount ? venueOrders : []}
@@ -4834,19 +5053,13 @@ export function TradeWorkspace() {
             void handleCancelVenueOrder(acctId, ordId, sym)
           }
           onCancelAllVenueOrders={
-            selectedVenueAccount?.accountType === "hyperliquid_api"
-              ? handleCancelAllVenueOrders
-              : undefined
+            isActiveVenueApi ? handleCancelAllVenueOrders : undefined
           }
           onUpdateIsolatedMargin={
-            selectedVenueAccount?.accountType === "hyperliquid_api"
-              ? handleUpdateIsolatedMargin
-              : undefined
+            isActiveVenueApi ? handleUpdateIsolatedMargin : undefined
           }
           onScheduleHyperliquidCancel={
-            selectedVenueAccount?.accountType === "hyperliquid_api"
-              ? handleScheduleHyperliquidCancel
-              : undefined
+            isActiveVenueApi ? handleScheduleHyperliquidCancel : undefined
           }
           onCloseVenuePosition={handleCloseVenuePosition}
           onReverseVenuePosition={handleReverseVenuePosition}
@@ -4988,7 +5201,8 @@ export function TradeWorkspace() {
             navigate(
               selectedAccountId.startsWith("venue:") ||
                 (!selectedAccountId.startsWith("@wallet:") &&
-                  activeTile?.venue === "hyperliquid")
+                  (activeTile?.venue === "hyperliquid" ||
+                    activeTile?.venue === "lighter"))
                 ? "wallets/api"
                 : "wallets/solana",
             )
@@ -5000,9 +5214,7 @@ export function TradeWorkspace() {
           onBatchSolanaSwap={handleBatchSolanaSwap}
           onCreateSolanaTrigger={(req) => handleCreateSolanaTrigger(req)}
           onUpdateHyperliquidLeverage={
-            selectedVenueAccount?.accountType === "hyperliquid_api"
-              ? handleUpdateHyperliquidLeverage
-              : undefined
+            isActiveVenueApi ? handleUpdateHyperliquidLeverage : undefined
           }
           onApproveBuilderFee={
             selectedVenueAccount?.accountType === "hyperliquid_api"
@@ -5010,14 +5222,10 @@ export function TradeWorkspace() {
               : undefined
           }
           onSubmitHyperliquidBatch={
-            selectedVenueAccount?.accountType === "hyperliquid_api"
-              ? handleSubmitHyperliquidBatch
-              : undefined
+            isActiveVenueApi ? handleSubmitHyperliquidBatch : undefined
           }
           onSubmitHyperliquidTwap={
-            selectedVenueAccount?.accountType === "hyperliquid_api"
-              ? handleSubmitHyperliquidTwap
-              : undefined
+            isActiveVenueApi ? handleSubmitHyperliquidTwap : undefined
           }
         />
       </div>

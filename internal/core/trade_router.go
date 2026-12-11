@@ -215,7 +215,18 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Hyperliquid execution is locked; enable Live Mainnet Trading in Settings -> Security or switch to Paper / Testnet", custody.ErrPolicyDenied)
 		}
 	}
-	if !hasProfile && !hlCustodyAllowed && !(resolvedWallet != nil && s.liveCustodyEnabled()) {
+	ltCustodyRec, _, isLTCustodyV2 := s.resolveLighterCustodyV2Account(ctx, req.AccountID)
+	ltCustodyAllowed := false
+	if isLTCustodyV2 && ltCustodyRec != nil {
+		if strings.EqualFold(strings.TrimSpace(ltCustodyRec.Network), "testnet") {
+			ltCustodyAllowed = true
+		} else if s.liveCustodyEnabled() {
+			ltCustodyAllowed = true
+		} else {
+			return trade.LiveExecReceipt{}, fmt.Errorf("%w: mainnet Lighter execution is locked; enable Live Mainnet Trading in Settings -> Security or switch to Paper / Testnet", custody.ErrPolicyDenied)
+		}
+	}
+	if !hasProfile && !hlCustodyAllowed && !ltCustodyAllowed && !(resolvedWallet != nil && s.liveCustodyEnabled()) {
 		return trade.LiveExecReceipt{}, errors.New("live execution disabled (--execution-profile=off); switch account to Paper or connect a Custody V2 wallet")
 	}
 
@@ -245,6 +256,9 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	switch strings.ToLower(strings.TrimSpace(req.Venue)) {
 	case marketdata.VenueHyperliquid:
 		rec, err = s.executeLiveHyperliquidOrder(ctx, req, effPrice)
+
+	case marketdata.VenueLighter:
+		rec, err = s.executeLiveLighterOrder(ctx, req, effPrice)
 
 	case marketdata.VenueSolana, "onchain":
 		if resolvedWallet != nil && custodyBackend != nil {
@@ -582,6 +596,8 @@ func (s *Store) cancelLiveTradeRoute(ctx context.Context, plan trade.OrderPlan) 
 		return st5.cex.Client().CancelLiveOrder(ctx, v, env, creds, sym, strings.TrimSpace(plan.VenueOrderID))
 	case marketdata.VenueHyperliquid:
 		return s.cancelLiveHyperliquidOrder(ctx, plan)
+	case marketdata.VenueLighter:
+		return s.cancelLiveLighterOrder(ctx, plan)
 	default:
 		return nil
 	}

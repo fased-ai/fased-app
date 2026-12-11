@@ -156,7 +156,7 @@ func defaultDataPluginsCatalog() []dataPluginRecord {
 		{ID: "ibkr", Name: "Interactive Brokers", Category: PluginCatExchanges, Endpoint: "https://127.0.0.1:5000", SupportsFeed: true, SupportsTrading: true, AllowLocalhost: true, BuiltIn: true},
 		{ID: "fred", Name: "FRED Macro Series", Category: PluginCatExchanges, Endpoint: "https://fred.stlouisfed.org", SupportsFeed: true, BuiltIn: true},
 		{ID: "sec_edgar", Name: "SEC EDGAR Filings", Category: PluginCatExchanges, Endpoint: "https://data.sec.gov", SupportsFeed: true, BuiltIn: true},
-		{ID: "lighter", Name: "Lighter Public Market Data", Category: PluginCatExchanges, Endpoint: "https://mainnet.zklighter.elliot.ai", SupportsFeed: true, BuiltIn: true},
+		{ID: "lighter", Name: "Lighter", Category: PluginCatExchanges, Endpoint: "https://mainnet.zklighter.elliot.ai", SupportsFeed: true, SupportsTrading: true, BuiltIn: true},
 		{ID: "yahoo", Name: "Global Cash Indices (SPX / NDQ / DJI / VIX / DXY)", Category: PluginCatExchanges, Endpoint: "https://query1.finance.yahoo.com", SupportsFeed: true, BuiltIn: true},
 		{ID: "custom", Name: "Custom CSV / Webhook Feeds", Category: PluginCatExchanges, SupportsFeed: true, BuiltIn: true},
 		// Chain RPC Providers (all disabled until explicitly configured/activated by user)
@@ -1028,7 +1028,7 @@ func pluginIDsForMarketVenue(venue string) []string {
 		return []string{"fred"}
 	case marketdata.VenueSEC:
 		return []string{"sec_edgar"}
-	case marketdata.VenueLighter:
+	case marketdata.VenueLighter, marketdata.VenueLighterTestnet:
 		return []string{"lighter"}
 	case marketdata.VenueYahoo:
 		return []string{"yahoo"}

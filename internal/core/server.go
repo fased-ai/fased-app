@@ -403,7 +403,7 @@ func (s *Server) startAgentTasks() {
 							continue
 						}
 						wanted[v+"|"+strings.ToUpper(sym)] = [2]string{v, sym}
-						if v == marketdata.VenueHyperliquid || v == marketdata.VenueHyperliquidTestnet || v == marketdata.VenueLighter {
+						if v == marketdata.VenueHyperliquid || v == marketdata.VenueHyperliquidTestnet || v == marketdata.VenueLighter || v == marketdata.VenueLighterTestnet {
 							wantedAllMids[v] = struct{}{}
 						}
 					}

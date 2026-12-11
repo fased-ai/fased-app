@@ -61,8 +61,8 @@ type Service struct {
 	liqMapCache         *ttlCache[EstimatedLiqMapSnapshot]
 	seasonalityCache    *ttlCache[SeasonalitySnapshot]
 	lighterStatsMu      sync.RWMutex
-	lighterLiveStats    map[string]LighterMarketStats
-	lighterLastGood     []Instrument
+	lighterLiveStats    map[string]map[string]LighterMarketStats
+	lighterLastGood     map[string][]Instrument
 	yahooLastGood       []Instrument
 	rec                 recorderRuntime
 	fixtureMode         bool
@@ -111,7 +111,8 @@ func NewService(cfg Config) (*Service, error) {
 		screenerCache:       newTTLCache[ScreenerHeatmapSnapshot](8, nowFn),
 		liqMapCache:         newTTLCache[EstimatedLiqMapSnapshot](64, nowFn),
 		seasonalityCache:    newTTLCache[SeasonalitySnapshot](64, nowFn),
-		lighterLiveStats:    make(map[string]LighterMarketStats),
+		lighterLiveStats:    make(map[string]map[string]LighterMarketStats),
+		lighterLastGood:     make(map[string][]Instrument),
 		fixtureMode:         cfg.FixtureMode,
 		now:                 nowFn,
 	}
@@ -131,21 +132,25 @@ func NewService(cfg Config) (*Service, error) {
 		hlDexNamesFn: func(hCtx context.Context, venue string) []string {
 			return svc.listHyperliquidPerpDexNames(hCtx, venue)
 		},
-		lighterMarketIDFn: func(lCtx context.Context, sym string) (int, error) {
+		lighterMarketIDFn: func(lCtx context.Context, venue, sym string) (int, error) {
 			if svc.client == nil {
 				return 0, errors.New("lighter client unavailable")
 			}
-			return svc.client.resolveLighterMarketID(lCtx, sym)
+			return svc.client.resolveLighterMarketIDForVenue(lCtx, venue, sym)
 		},
-		onLighterStats: func(canonSym string, stats LighterMarketStats) {
+		onLighterStats: func(venue, canonSym string, stats LighterMarketStats) {
 			if canonSym == "" {
 				return
 			}
+			canonVenue := lighterCanonicalVenue(venue)
 			svc.lighterStatsMu.Lock()
 			if svc.lighterLiveStats == nil {
-				svc.lighterLiveStats = make(map[string]LighterMarketStats)
+				svc.lighterLiveStats = make(map[string]map[string]LighterMarketStats)
 			}
-			svc.lighterLiveStats[canonSym] = stats
+			if svc.lighterLiveStats[canonVenue] == nil {
+				svc.lighterLiveStats[canonVenue] = make(map[string]LighterMarketStats)
+			}
+			svc.lighterLiveStats[canonVenue][canonSym] = stats
 			svc.lighterStatsMu.Unlock()
 		},
 		depthSnapshotFn: func(dCtx context.Context, venue, sym string, futures bool) (OrderBookSnapshot, int64, error) {
@@ -252,7 +257,7 @@ func (s *Service) MarkIntervalActive(venue, symbol, interval string) {
 // serving from FeedCache when fresh (< 5s) or fetching via singleflight REST /info allMids.
 func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPayload, error) {
 	v, err := NormalizeVenue(rawVenue)
-	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter) {
+	if err != nil || (v != VenueHyperliquid && v != VenueHyperliquidTestnet && v != VenueLighter && v != VenueLighterTestnet) {
 		return AllMidsPayload{}, fmt.Errorf("allMids unsupported for venue %q", rawVenue)
 	}
 	nowMs := s.now().UTC().UnixMilli()
@@ -261,8 +266,8 @@ func (s *Service) GetAllMids(ctx context.Context, rawVenue string) (AllMidsPaylo
 			return AllMidsPayload{Venue: v, Full: true, Mids: mids, Timestamp: updatedMs}, nil
 		}
 	}
-	if v == VenueLighter {
-		items, lErr := s.listLighterInstruments(ctx)
+	if v == VenueLighter || v == VenueLighterTestnet {
+		items, lErr := s.listLighterInstrumentsForVenue(ctx, v)
 		if lErr != nil {
 			return AllMidsPayload{}, lErr
 		}
@@ -537,10 +542,14 @@ func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]In
 			}
 		}
 	}
-	if wantVenue == "" || wantVenue == VenueLighter {
-		lighterItems, lErr := s.listLighterInstruments(ctx)
+	if wantVenue == "" || wantVenue == VenueLighter || wantVenue == VenueLighterTestnet {
+		ltVenue := VenueLighter
+		if wantVenue == VenueLighterTestnet {
+			ltVenue = VenueLighterTestnet
+		}
+		lighterItems, lErr := s.listLighterInstrumentsForVenue(ctx, ltVenue)
 		if lErr != nil {
-			if wantVenue == VenueLighter {
+			if wantVenue == VenueLighter || wantVenue == VenueLighterTestnet {
 				return nil, lErr
 			}
 		} else if len(lighterItems) > 0 {
@@ -557,7 +566,7 @@ func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]In
 			all = append(all, yahooItems...)
 		}
 	}
-	if wantVenue != VenueHyperliquid && wantVenue != VenueHyperliquidTestnet && wantVenue != VenueLighter && wantVenue != VenueYahoo {
+	if wantVenue != VenueHyperliquid && wantVenue != VenueHyperliquidTestnet && wantVenue != VenueLighter && wantVenue != VenueLighterTestnet && wantVenue != VenueYahoo {
 		for _, inst := range defaultInstrumentsCatalog(nowSec) {
 			if inst.Venue != VenueHyperliquid {
 				all = append(all, inst)

@@ -804,6 +804,7 @@ export function TradeJournalTab({
               <option value="ALL">{t("All sources")}</option>
               <option value="paper">{t("Paper")}</option>
               <option value="hyperliquid">Hyperliquid</option>
+              <option value="lighter">Lighter</option>
               <option value="trade">Trade Engine</option>
               <option value="solana">Solana</option>
               <option value="csv">CSV</option>
@@ -1547,6 +1548,7 @@ export function TradeJournalTab({
                   onChange={(e) => setLogVenue(e.target.value)}
                 >
                   <option value="hyperliquid">Hyperliquid</option>
+                  <option value="lighter">Lighter</option>
                   <option value="solana">Solana</option>
                   <option value="paper">{t("Paper")}</option>
                 </select>
@@ -2027,6 +2029,7 @@ export function TradeJournalTab({
                   data-testid="journal-csv-venue"
                 >
                   <option value="hyperliquid">Hyperliquid</option>
+                  <option value="lighter">Lighter</option>
                   <option value="solana">Solana</option>
                   <option value="binance">Binance</option>
                   <option value="bybit">Bybit</option>

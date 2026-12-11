@@ -21,6 +21,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/decision"
 	"github.com/fased-ai/fased-app/internal/desk"
+	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/mcpclient"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
@@ -155,6 +156,16 @@ type Store struct {
 	hlLevSynced                   map[string]hlLevSyncState
 	hlPinnedVaultMu               sync.Mutex
 	hlPinnedVault                 map[string]string
+	lighterClientsMu              sync.Mutex
+	lighterClients                map[string]*lighter.Client
+	lighterAuthMu                 sync.Mutex
+	lighterAuthCache              map[string]custody.LighterAuthTokenResult
+	lighterPreparedMu             sync.Mutex
+	lighterPrepared               map[string]*lighterPreparedAction
+	lighterUserStreamsMu          sync.Mutex
+	lighterUserStreams            map[string]*lighterUserStreamRunner
+	lighterAutoSyncMu             sync.Mutex
+	lighterAutoSyncTimers         map[string]*time.Timer
 	venueCacheValid               bool
 	venueCacheMissing             bool
 	venueCacheModTime             int64
@@ -400,6 +411,7 @@ func (s *Store) Close() error {
 		wiErr = errors.Join(wiErr, pred.Close())
 	}
 	s.closeHLUserStreams()
+	s.closeLighterUserStreams()
 	s.automationMu.Lock()
 	auto := s.automationSvc
 	tg := s.telegramSvc

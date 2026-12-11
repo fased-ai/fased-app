@@ -1437,6 +1437,9 @@ func (s *Store) FetchVenueAccountPositionsForVault(ctx context.Context, id, vaul
 	if err != nil {
 		return nil, err
 	}
+	if rec.AccountType == "lighter_api" {
+		return s.FetchLighterAccountPositions(ctx, rec)
+	}
 	if s.providerFixture {
 		return []cex.VenuePosition{{
 			Venue:            rec.Venue,
@@ -1450,9 +1453,6 @@ func (s *Store) FetchVenueAccountPositionsForVault(ctx context.Context, id, vaul
 			Leverage:         3,
 			MarginMode:       "isolated",
 		}}, nil
-	}
-	if rec.AccountType == "lighter_api" {
-		return []cex.VenuePosition{}, nil
 	}
 	if rec.AccountType == "hyperliquid_api" {
 		queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
@@ -1577,6 +1577,9 @@ func (s *Store) FetchVenueAccountOpenOrdersForVault(ctx context.Context, id, vau
 	if err != nil {
 		return nil, err
 	}
+	if rec.AccountType == "lighter_api" {
+		return s.FetchLighterAccountOpenOrders(ctx, rec)
+	}
 	if s.providerFixture {
 		return []cex.VenueOpenOrder{{
 			Venue:     rec.Venue,
@@ -1588,9 +1591,6 @@ func (s *Store) FetchVenueAccountOpenOrdersForVault(ctx context.Context, id, vau
 			Quantity:  0.01,
 			Status:    "open",
 		}}, nil
-	}
-	if rec.AccountType == "lighter_api" {
-		return []cex.VenueOpenOrder{}, nil
 	}
 	if rec.AccountType == "hyperliquid_api" {
 		queryAddr, qErr := s.resolveHyperliquidReadAddress(ctx, rec, vaultAddr)
@@ -1650,6 +1650,9 @@ func (s *Store) FetchVenueAccountFillsForVault(ctx context.Context, id, vaultAdd
 	if err != nil {
 		return nil, err
 	}
+	if rec.AccountType == "lighter_api" {
+		return s.FetchLighterAccountFills(ctx, rec)
+	}
 	if s.providerFixture {
 		now := time.Now().UnixMilli()
 		return []hyperliquid.UserFill{
@@ -1682,6 +1685,9 @@ func (s *Store) FetchVenueAccountFundingForVault(ctx context.Context, id, vaultA
 	if err != nil {
 		return nil, err
 	}
+	if rec.AccountType == "lighter_api" {
+		return s.FetchLighterAccountFunding(ctx, rec)
+	}
 	if s.providerFixture {
 		now := time.Now().UnixMilli()
 		return []hyperliquid.UserFunding{
@@ -1712,6 +1718,9 @@ func (s *Store) FetchVenueAccountPortfolioForVault(ctx context.Context, id, vaul
 	rec, err := s.loadVenueAccountRecord(id)
 	if err != nil {
 		return nil, err
+	}
+	if rec.AccountType == "lighter_api" {
+		return s.FetchLighterAccountPortfolio(ctx, rec)
 	}
 	if s.providerFixture {
 		now := time.Now().UnixMilli()
@@ -1757,11 +1766,15 @@ func (s *Store) CancelVenueAccountOrderForVault(ctx context.Context, id, symbol,
 	if err != nil {
 		return err
 	}
+	if rec.AccountType == "lighter_api" {
+		return s.cancelLiveLighterOrder(ctx, trade.OrderPlan{
+			AccountID:    "venue:" + rec.ID,
+			Symbol:       strings.TrimSpace(symbol),
+			VenueOrderID: strings.TrimSpace(orderID),
+		})
+	}
 	if s.providerFixture {
 		return nil
-	}
-	if rec.AccountType == "lighter_api" {
-		return errors.New("Lighter order cancellation is enabled in PR 5H.3")
 	}
 	if rec.AccountType == "hyperliquid_api" {
 		oidStr := strings.TrimSpace(orderID)
@@ -2673,6 +2686,10 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		if strings.TrimSpace(req.VaultAddress) == "" {
 			req.VaultAddress = strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
 		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenueLeverage(w, r, ctx, token, id, req)
+			return
+		}
 		hasOwner := h.hasAnyOwnerAuth(ctx)
 		sessHash := tokenHash(token)
 		rec, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id)
@@ -2754,6 +2771,10 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
 			return
 		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenueOrderPrepare(w, r, ctx, token, id, req)
+			return
+		}
 		prep, _, err := h.store.prepareHLOrderAction(ctx, tokenHash(token), id, req, hlPrepKindOrder, 0, h.hasAnyOwnerAuth(ctx), nil)
 		if err != nil {
 			writeHyperliquidExecError(w, err)
@@ -2785,6 +2806,10 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			PrepareID string `json:"prepareId"`
 		}
 		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
+			return
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenueOrderConfirm(w, r, ctx, token, id, req.PrepareID)
 			return
 		}
 		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id); gErr != nil {
@@ -2835,6 +2860,10 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		}
 		if strings.TrimSpace(req.VaultAddress) == "" {
 			req.VaultAddress = strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenuePositionClose(w, r, ctx, token, id, req)
+			return
 		}
 		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id); gErr != nil {
 			writeHyperliquidExecError(w, gErr)
@@ -2954,6 +2983,10 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		}
 		var req HyperliquidPositionActionRequest
 		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
+			return
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenuePositionReverse(w, r, ctx, token, id, req)
 			return
 		}
 		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, id); gErr != nil {
@@ -3226,6 +3259,10 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 		}
 		if strings.TrimSpace(req.VaultAddress) == "" {
 			req.VaultAddress = strings.TrimSpace(r.URL.Query().Get("vaultAddress"))
+		}
+		if vRec, lErr := h.store.loadVenueAccountRecord(acctID); lErr == nil && vRec.AccountType == "lighter_api" {
+			h.handleLighterVenueOrderModify(w, r, ctx, token, acctID, oid, req)
+			return
 		}
 		if _, gErr := h.store.checkHyperliquidAccountTradingGuard(ctx, acctID); gErr != nil {
 			writeHyperliquidExecError(w, gErr)

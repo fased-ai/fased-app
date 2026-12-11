@@ -3197,12 +3197,14 @@ export function FasedChartAdapter({
     }
 
     for (const vPos of venuePositions ?? []) {
-      if (vPos.quantity <= 0 || !symMatch(vPos.symbol, "hyperliquid")) continue;
+      const posVenue = (vPos.venue || "hyperliquid").trim().toLowerCase();
+      if (vPos.quantity <= 0 || !symMatch(vPos.symbol, posVenue)) continue;
       const isLong = vPos.side.toLowerCase() === "long";
       const upnl = vPos.unrealizedPnl ?? 0;
       const sign = upnl >= 0 ? "+" : "-";
       const entryTitle = `${hlPrefix}${vPos.side.toUpperCase()} ${vPos.quantity} · ${sign}$${Math.abs(upnl).toFixed(2)}`;
-      const hasInlinePill = venue.trim().toLowerCase() === "hyperliquid";
+      const vCur = venue.trim().toLowerCase();
+      const hasInlinePill = vCur === "hyperliquid" || vCur === "lighter";
       const entryLine = cSeries.createPriceLine({
         price: vPos.entryPrice,
         color: isLong ? p.ok : p.danger,
@@ -3249,7 +3251,8 @@ export function FasedChartAdapter({
         isTrigger && vOrd.triggerPrice && vOrd.triggerPrice > 0
           ? vOrd.triggerPrice
           : vOrd.price;
-      if (plotPrice <= 0 || !symMatch(vOrd.symbol, "hyperliquid")) continue;
+      const ordVenue = (vOrd.venue || "hyperliquid").trim().toLowerCase();
+      if (plotPrice <= 0 || !symMatch(vOrd.symbol, ordVenue)) continue;
       const isBuy = vOrd.side.toLowerCase() === "buy";
       const isTp = otLow.includes("take profit") || otLow.includes("tp");
       const isSl = otLow.includes("stop") || otLow.includes("sl");

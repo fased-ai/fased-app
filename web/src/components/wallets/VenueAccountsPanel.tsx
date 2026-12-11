@@ -135,6 +135,9 @@ export function VenueAccountsPanel({
   );
   const [selectedId, setSelectedId] = useState("");
   const [activeTab, setActiveTab] = useState<HLTab>("positions");
+  const [lighterTab, setLighterTab] = useState<
+    "overview" | "positions" | "orders" | "safety"
+  >("overview");
   const [portfolioWindow, setPortfolioWindow] =
     useState<PortfolioWindow>("day");
   const [journalView, setJournalView] = useState<"fills" | "funding">("fills");
@@ -253,6 +256,10 @@ export function VenueAccountsPanel({
     setConfirmRemove(false);
   }, [selected?.id, selected?.updatedAt]);
 
+  useEffect(() => {
+    setLighterTab("overview");
+  }, [selected?.id]);
+
   async function loadLighterNonce(acct: VenueAccountPublic) {
     if (!isLighterAccount(acct) || !acct.lighterAccountIndex) return;
     setLighterNonceCache((p) => ({
@@ -271,6 +278,42 @@ export function VenueAccountsPanel({
         [acct.id]: { loading: false, status: p[acct.id]?.status },
       }));
     }
+  }
+
+  async function loadLighterLivePositionsAndOrders(acct: VenueAccountPublic) {
+    if (!isLighterAccount(acct)) return;
+    setDetailCache((p) => ({
+      ...p,
+      [acct.id]: {
+        loading: true,
+        positions: p[acct.id]?.positions ?? [],
+        orders: p[acct.id]?.orders ?? [],
+        fills: p[acct.id]?.fills ?? [],
+        funding: p[acct.id]?.funding ?? [],
+        periods: p[acct.id]?.periods ?? [],
+      },
+    }));
+    const [posRes, ordRes] = await Promise.allSettled([
+      fetchVenueAccountPositions(core, acct.id),
+      fetchVenueAccountOpenOrders(core, acct.id),
+    ]);
+    setDetailCache((p) => ({
+      ...p,
+      [acct.id]: {
+        loading: false,
+        positions:
+          posRes.status === "fulfilled"
+            ? (posRes.value.positions ?? [])
+            : (p[acct.id]?.positions ?? []),
+        orders:
+          ordRes.status === "fulfilled"
+            ? (ordRes.value.orders ?? [])
+            : (p[acct.id]?.orders ?? []),
+        fills: p[acct.id]?.fills ?? [],
+        funding: p[acct.id]?.funding ?? [],
+        periods: p[acct.id]?.periods ?? [],
+      },
+    }));
   }
 
   async function loadAccountAnalytics(acct: VenueAccountPublic, force = false) {
@@ -871,9 +914,28 @@ export function VenueAccountsPanel({
     setBusy(true);
     setError("");
     try {
-      await cancelVenueAccountOrder(core, selected.id, orderId, symbol);
+      const signAction = isLighterAccount(selected)
+        ? "lighter-sign"
+        : "hyperliquid-sign";
+      if (runWithStepUp && selected.custodyV2Managed) {
+        await runWithStepUp(signAction, selected.id, async (tok) => {
+          await cancelVenueAccountOrder(
+            core,
+            selected.id,
+            orderId,
+            symbol,
+            tok,
+          );
+        });
+      } else {
+        await cancelVenueAccountOrder(core, selected.id, orderId, symbol);
+      }
       setNotice(`${t("Order cancelled")} · ${symbol}`);
-      await loadAccountAnalytics(selected, true);
+      if (isLighterAccount(selected)) {
+        await loadLighterLivePositionsAndOrders(selected);
+      } else {
+        await loadAccountAnalytics(selected, true);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Could not cancel order"),
@@ -1983,33 +2045,181 @@ export function VenueAccountsPanel({
                         </div>
                       </div>
 
-                      {!isWideDesktop && (
-                        <div
-                          className="wt-tabs-underline wt-whero-tabs"
-                          role="tablist"
+                      <div
+                        className="wt-tabs-underline wt-whero-tabs"
+                        role="tablist"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={lighterTab === "overview"}
+                          onClick={() => setLighterTab("overview")}
                         >
+                          {t("Overview")}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          data-testid="lighter-tab-positions"
+                          aria-selected={lighterTab === "positions"}
+                          onClick={() => {
+                            setLighterTab("positions");
+                            void loadLighterLivePositionsAndOrders(selected);
+                          }}
+                        >
+                          {`${t("Positions")}${positions.length > 0 ? ` (${positions.length})` : ""}`}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          data-testid="lighter-tab-orders"
+                          aria-selected={lighterTab === "orders"}
+                          onClick={() => {
+                            setLighterTab("orders");
+                            void loadLighterLivePositionsAndOrders(selected);
+                          }}
+                        >
+                          {`${t("Orders")}${orders.length > 0 ? ` (${orders.length})` : ""}`}
+                        </button>
+                        {!isWideDesktop && (
                           <button
                             type="button"
                             role="tab"
-                            aria-selected={activeTab !== "safety"}
-                            onClick={() => setActiveTab("positions")}
-                          >
-                            {t("Overview")}
-                          </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={activeTab === "safety"}
-                            onClick={() => setActiveTab("safety")}
+                            aria-selected={lighterTab === "safety"}
+                            onClick={() => setLighterTab("safety")}
                           >
                             {t("Limits & Safety")}
                           </button>
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
 
-                    {!isWideDesktop && activeTab === "safety" ? (
+                    {!isWideDesktop && lighterTab === "safety" ? (
                       inspectorElement
+                    ) : lighterTab === "positions" ? (
+                      <section className="wt-wcard" aria-label={t("Positions")}>
+                        <div className="wt-wcard-head">
+                          <h3>{t("Open Positions")}</h3>
+                          <span className="f-pill f-mono">
+                            {positions.length}
+                          </span>
+                        </div>
+                        {curAnalytics?.loading ? (
+                          <div className="wt-wempty-inline">
+                            {t("Loading positions…")}
+                          </div>
+                        ) : positions.length === 0 ? (
+                          <div className="wt-wempty-inline">
+                            {t("No open positions")}
+                          </div>
+                        ) : (
+                          <div className="wt-act-table-scroll">
+                            <table className="wt-act-table">
+                              <thead>
+                                <tr>
+                                  <th>{t("Market")}</th>
+                                  <th>{t("Side")}</th>
+                                  <th>{t("Size")}</th>
+                                  <th>{t("Entry")}</th>
+                                  <th>{t("Unrealized PnL")}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {positions.map((pos) => (
+                                  <tr key={`${pos.symbol}-${pos.side}`}>
+                                    <th scope="row">{pos.symbol}</th>
+                                    <td
+                                      className={
+                                        pos.side === "long"
+                                          ? "is-up"
+                                          : "is-down"
+                                      }
+                                    >
+                                      {pos.side.toUpperCase()}
+                                    </td>
+                                    <td className="f-mono">
+                                      {formatReadableAmount(
+                                        String(pos.quantity),
+                                      )}
+                                    </td>
+                                    <td className="f-mono">
+                                      {formatReadableAmount(
+                                        String(pos.entryPrice),
+                                      )}
+                                    </td>
+                                    <td
+                                      className={`f-mono ${pos.unrealizedPnl >= 0 ? "is-up" : "is-down"}`}
+                                    >
+                                      {`${pos.unrealizedPnl >= 0 ? "+" : "-"}${formatUsdValue(Math.abs(pos.unrealizedPnl)) || "$0.00"}`}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </section>
+                    ) : lighterTab === "orders" ? (
+                      <section className="wt-wcard" aria-label={t("Orders")}>
+                        <div className="wt-wcard-head">
+                          <h3>{t("Open Orders")}</h3>
+                          <span className="f-pill f-mono">{orders.length}</span>
+                        </div>
+                        {curAnalytics?.loading ? (
+                          <div className="wt-wempty-inline">
+                            {t("Loading…")}
+                          </div>
+                        ) : orders.length === 0 ? (
+                          <div className="wt-wempty-inline">
+                            {t("No open resting orders")}
+                          </div>
+                        ) : (
+                          <div className="wt-act-table-scroll">
+                            <table className="wt-act-table">
+                              <thead>
+                                <tr>
+                                  <th>{t("Market")}</th>
+                                  <th>{t("Side")}</th>
+                                  <th>{t("Price")}</th>
+                                  <th>{t("Size")}</th>
+                                  <th aria-label={t("Actions")} />
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {orders.map((ord) => (
+                                  <tr key={ord.orderId}>
+                                    <th scope="row">{ord.symbol}</th>
+                                    <td>{ord.side}</td>
+                                    <td className="f-mono">
+                                      {formatReadableAmount(String(ord.price))}
+                                    </td>
+                                    <td className="f-mono">
+                                      {formatReadableAmount(
+                                        String(ord.quantity),
+                                      )}
+                                    </td>
+                                    <td>
+                                      <button
+                                        type="button"
+                                        className="wt-btn-soft is-danger"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void handleCancelOrder(
+                                            ord.orderId,
+                                            ord.symbol,
+                                          )
+                                        }
+                                      >
+                                        {t("Cancel")}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </section>
                     ) : (
                       <section
                         className="wt-wcard"

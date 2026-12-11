@@ -1118,6 +1118,7 @@ func (s *Store) closeNonCustodyEnginesLocked() {
 	}
 
 	s.closeHLUserStreams()
+	s.closeLighterUserStreams()
 
 	s.automationMu.Lock()
 	auto := s.automationSvc

@@ -158,8 +158,8 @@ type upstreamClient struct {
 	cooldownMu    sync.Mutex
 	cooldownUntil map[string]time.Time
 	lighterMu     sync.RWMutex
-	lighterIDs    map[string]int
-	lighterAt     time.Time
+	lighterIDs    map[string]map[string]int
+	lighterAt     map[string]time.Time
 	now           func() time.Time
 }
 
@@ -182,6 +182,8 @@ func newUpstreamClient(override http.RoundTripper) *upstreamClient {
 		poolCache:     newTTLCache[string](256, nil),
 		poolFlight:    newCallGroup(),
 		cooldownUntil: make(map[string]time.Time),
+		lighterIDs:    make(map[string]map[string]int),
+		lighterAt:     make(map[string]time.Time),
 		now:           time.Now,
 	}
 }

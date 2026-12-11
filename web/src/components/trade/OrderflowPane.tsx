@@ -393,9 +393,11 @@ export const OrderflowPane = memo(function OrderflowPane({
 }) {
   const { t } = useUI();
   const core = useCore();
+  const venueNorm = venue.trim().toLowerCase();
+  const isNetworkedVenue =
+    venueNorm === "hyperliquid" || venueNorm === "lighter";
   const liveQuote = useLivePrice(venue, symbol, {
-    network:
-      venue.trim().toLowerCase() === "hyperliquid" ? hlNetwork : undefined,
+    network: isNetworkedVenue ? hlNetwork : undefined,
   });
   const [book, setBook] = useState<OrderBookSnapshot | null>(null);
   const [heatmap, setHeatmap] = useState<OrderbookHeatmap | null>(null);
@@ -435,7 +437,9 @@ export const OrderflowPane = memo(function OrderflowPane({
     if (core.mode !== "ready") return;
     const controller = new AbortController();
     let mounted = true;
-    const isHlVenue = venue.trim().toLowerCase() === "hyperliquid";
+    const isHlVenue =
+      venue.trim().toLowerCase() === "hyperliquid" ||
+      venue.trim().toLowerCase() === "lighter";
     setPaneError("");
     setPaneLoading(true);
 
@@ -579,10 +583,7 @@ export const OrderflowPane = memo(function OrderflowPane({
           setBook(snap);
           if (snap.midPrice > 0) {
             livePriceStore.updatePrice(venue, symbol, snap.midPrice, {
-              network:
-                venue.trim().toLowerCase() === "hyperliquid"
-                  ? hlNetwork
-                  : undefined,
+              network: isNetworkedVenue ? hlNetwork : undefined,
               source: "book",
             });
           }
@@ -640,10 +641,7 @@ export const OrderflowPane = memo(function OrderflowPane({
             if (!tick || typeof tick.price !== "number") return;
             if (tick.price > 0) {
               livePriceStore.updatePrice(venue, symbol, tick.price, {
-                network:
-                  venue.trim().toLowerCase() === "hyperliquid"
-                    ? hlNetwork
-                    : undefined,
+                network: isNetworkedVenue ? hlNetwork : undefined,
                 source: "trade",
               });
             }

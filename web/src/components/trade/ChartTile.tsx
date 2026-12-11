@@ -774,16 +774,18 @@ export const ChartTile = memo(function ChartTile({
   const safeCoinId = effectiveHyperliquidTileCoinId(tile);
 
   const tileLivePos = useMemo(() => {
-    if (tile.venue.trim().toLowerCase() !== "hyperliquid") return null;
+    const vLow = tile.venue.trim().toLowerCase();
+    if (vLow !== "hyperliquid" && vLow !== "lighter") return null;
     return (
       venuePositions.find(
         (p) =>
           p.quantity > 0 &&
+          (!p.venue || p.venue.trim().toLowerCase() === vLow) &&
           matchInstrumentSymbol(
-            "hyperliquid",
+            vLow,
             tile.symbol,
             p.symbol,
-            safeCoinId,
+            vLow === "hyperliquid" ? safeCoinId : undefined,
           ),
       ) ?? null
     );
@@ -930,7 +932,8 @@ export const ChartTile = memo(function ChartTile({
           mode: isSolanaVenue ? priceMode : undefined,
           provider: isSolanaVenue ? activeProvider : undefined,
           network:
-            tile.venue.trim().toLowerCase() === "hyperliquid"
+            tile.venue.trim().toLowerCase() === "hyperliquid" ||
+            tile.venue.trim().toLowerCase() === "lighter"
               ? hlNetwork
               : undefined,
         },
@@ -1398,7 +1401,8 @@ export const ChartTile = memo(function ChartTile({
     const controller = new AbortController();
     let mounted = true;
 
-    const isHlTile = tile.venue.trim().toLowerCase() === "hyperliquid";
+    const vTileLow = tile.venue.trim().toLowerCase();
+    const isHlTile = vTileLow === "hyperliquid" || vTileLow === "lighter";
     if (isFootprint) {
       setCandles([]);
       setSeriesMeta(null);
@@ -1584,7 +1588,8 @@ export const ChartTile = memo(function ChartTile({
           livePriceStore.updatePrice(tile.venue, tile.symbol, payload.close, {
             coinId: safeCoinId,
             network:
-              tile.venue.trim().toLowerCase() === "hyperliquid"
+              tile.venue.trim().toLowerCase() === "hyperliquid" ||
+              tile.venue.trim().toLowerCase() === "lighter"
                 ? hlNetwork
                 : undefined,
             source: "candle",
@@ -1766,7 +1771,8 @@ export const ChartTile = memo(function ChartTile({
     }
     const controller = new AbortController();
     let mounted = true;
-    const isHl = tile.venue.trim().toLowerCase() === "hyperliquid";
+    const vLow = tile.venue.trim().toLowerCase();
+    const isHl = vLow === "hyperliquid" || vLow === "lighter";
     fetchOrderbookHeatmap(
       core,
       tile.venue,
@@ -1852,7 +1858,8 @@ export const ChartTile = memo(function ChartTile({
       "30m",
       48,
       controller.signal,
-      tile.venue.trim().toLowerCase() === "hyperliquid"
+      tile.venue.trim().toLowerCase() === "hyperliquid" ||
+        tile.venue.trim().toLowerCase() === "lighter"
         ? { network: hlNetwork }
         : undefined,
     )
@@ -2496,7 +2503,8 @@ export const ChartTile = memo(function ChartTile({
         mode: isSolanaVenue ? priceMode : undefined,
         provider: isSolanaVenue ? activeProvider : undefined,
         network:
-          tile.venue.trim().toLowerCase() === "hyperliquid"
+          tile.venue.trim().toLowerCase() === "hyperliquid" ||
+          tile.venue.trim().toLowerCase() === "lighter"
             ? hlNetwork
             : undefined,
       },
@@ -4287,7 +4295,8 @@ export const ChartTile = memo(function ChartTile({
                 {
                   coinId: safeCoinId,
                   network:
-                    tile.venue.trim().toLowerCase() === "hyperliquid"
+                    tile.venue.trim().toLowerCase() === "hyperliquid" ||
+                    tile.venue.trim().toLowerCase() === "lighter"
                       ? hlNetwork
                       : undefined,
                 },
@@ -4424,7 +4433,7 @@ export const ChartTile = memo(function ChartTile({
                               source: isLive ? "venue" : "paper",
                               positionId: isLive ? undefined : tilePaperPos?.id,
                               venue: isLive
-                                ? "hyperliquid"
+                                ? tileLivePos!.venue || tile.venue
                                 : tilePaperPos!.venue,
                               symbol: isLive
                                 ? tileLivePos!.symbol

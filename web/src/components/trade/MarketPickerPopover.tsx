@@ -340,7 +340,12 @@ export function MarketPickerPopover({
     }
     let alive = true;
     setLoadingRefInst(true);
-    void fetchInstruments(core, draftVenue)
+    void fetchInstruments(
+      core,
+      draftVenue,
+      undefined,
+      draftVenue === "lighter" ? { network: hlNetwork } : undefined,
+    )
       .then(async (items) => {
         if (!alive) return;
         if (items.length === 0) {
@@ -350,12 +355,16 @@ export function MarketPickerPopover({
           }).catch(() => {});
           const retried = await fetchInstruments(core, draftVenue, undefined, {
             force: true,
+            ...(draftVenue === "lighter" ? { network: hlNetwork } : {}),
           }).catch(() => []);
           if (!alive) return;
           items = retried;
         }
         if (items.length > 0) {
-          livePriceStore.seedInstruments(items);
+          livePriceStore.seedInstruments(
+            items,
+            draftVenue === "lighter" ? hlNetwork : undefined,
+          );
         }
         setRefInstruments(items);
         setLoadingRefInst(false);
@@ -368,7 +377,7 @@ export function MarketPickerPopover({
     return () => {
       alive = false;
     };
-  }, [core, draftVenue]);
+  }, [core, draftVenue, hlNetwork]);
 
   useEffect(() => {
     if (draftVenue !== "solana" || core.mode !== "ready") {
@@ -670,7 +679,7 @@ export function MarketPickerPopover({
           draftVenue === "yahoo" && inst.base ? `${inst.symbol}` : inst.symbol,
       }));
     }
-    if (isReferenceOnlyVenue(draftVenue)) {
+    if (isReferenceOnlyVenue(draftVenue) || draftVenue === "lighter") {
       return filteredRefPresets.map((p) => ({
         venue: draftVenue,
         symbol: p.symbol,
@@ -1440,7 +1449,11 @@ export function MarketPickerPopover({
                           {inst.category}
                         </span>
                       )}
-                      <span className="trd-market-badge">{t("Read-only")}</span>
+                      {isReferenceOnlyVenue(draftVenue) && (
+                        <span className="trd-market-badge">
+                          {t("Read-only")}
+                        </span>
+                      )}
                     </td>
                     <td className="mono">
                       {(inst.markPrice ?? 0) > 0
@@ -1465,73 +1478,74 @@ export function MarketPickerPopover({
         </div>
       )}
 
-      {isReferenceOnlyVenue(draftVenue) && !useRichRefTable && (
-        <div
-          className="trd-market-picker-list"
-          role="listbox"
-          aria-label={venueDisplayName(draftVenue)}
-        >
-          {loadingRefInst && (
-            <div className="trd-market-picker-empty">
-              <span className="subtle">{t("Loading markets...")}</span>
-            </div>
-          )}
-          {filteredRefPresets.map((preset, idx) => {
-            const selected =
-              normActiveVenue === draftVenue &&
-              activeSymbol.toUpperCase() === preset.symbol.toUpperCase();
-            const isFav = isFavoriteMarket(
-              favorites,
-              draftVenue,
-              preset.symbol,
-            );
-            return (
-              <div
-                key={`${draftVenue}:${preset.symbol}`}
-                role="option"
-                data-kb-idx={idx}
-                aria-selected={selected || kbIndex === idx}
-                tabIndex={-1}
-                className={`trd-market-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
-                data-symbol={preset.symbol}
-                onClick={() => {
-                  onSelect({
-                    venue: draftVenue,
-                    symbol: preset.symbol,
-                    label: preset.label,
-                  });
-                  onClose();
-                }}
-              >
-                <span className="trd-market-row-main">
-                  <button
-                    type="button"
-                    className={`icon-button trd-fav-btn ${isFav ? "is-starred" : ""}`}
-                    data-testid={`market-fav-${draftVenue}-${preset.symbol}`}
-                    aria-label={t("Favorite market")}
-                    onClick={(e) =>
-                      handleToggleFav(e, {
-                        venue: draftVenue,
-                        symbol: preset.symbol,
-                        label: preset.label,
-                      })
-                    }
-                  >
-                    <Star size={11} aria-hidden="true" />
-                  </button>
-                  <strong>{preset.label}</strong>
-                  <span className="trd-market-badge">{t("Read-only")}</span>
-                </span>
-                <span className="trd-market-row-metrics mono">
-                  <span className="subtle">
-                    {preset.subtitle || preset.symbol}
-                  </span>
-                </span>
+      {(isReferenceOnlyVenue(draftVenue) || draftVenue === "lighter") &&
+        !useRichRefTable && (
+          <div
+            className="trd-market-picker-list"
+            role="listbox"
+            aria-label={venueDisplayName(draftVenue)}
+          >
+            {loadingRefInst && (
+              <div className="trd-market-picker-empty">
+                <span className="subtle">{t("Loading markets...")}</span>
               </div>
-            );
-          })}
-        </div>
-      )}
+            )}
+            {filteredRefPresets.map((preset, idx) => {
+              const selected =
+                normActiveVenue === draftVenue &&
+                activeSymbol.toUpperCase() === preset.symbol.toUpperCase();
+              const isFav = isFavoriteMarket(
+                favorites,
+                draftVenue,
+                preset.symbol,
+              );
+              return (
+                <div
+                  key={`${draftVenue}:${preset.symbol}`}
+                  role="option"
+                  data-kb-idx={idx}
+                  aria-selected={selected || kbIndex === idx}
+                  tabIndex={-1}
+                  className={`trd-market-row ${selected ? "is-selected" : ""} ${kbIndex === idx ? "is-kb-active" : ""}`}
+                  data-symbol={preset.symbol}
+                  onClick={() => {
+                    onSelect({
+                      venue: draftVenue,
+                      symbol: preset.symbol,
+                      label: preset.label,
+                    });
+                    onClose();
+                  }}
+                >
+                  <span className="trd-market-row-main">
+                    <button
+                      type="button"
+                      className={`icon-button trd-fav-btn ${isFav ? "is-starred" : ""}`}
+                      data-testid={`market-fav-${draftVenue}-${preset.symbol}`}
+                      aria-label={t("Favorite market")}
+                      onClick={(e) =>
+                        handleToggleFav(e, {
+                          venue: draftVenue,
+                          symbol: preset.symbol,
+                          label: preset.label,
+                        })
+                      }
+                    >
+                      <Star size={11} aria-hidden="true" />
+                    </button>
+                    <strong>{preset.label}</strong>
+                    <span className="trd-market-badge">{t("Read-only")}</span>
+                  </span>
+                  <span className="trd-market-row-metrics mono">
+                    <span className="subtle">
+                      {preset.subtitle || preset.symbol}
+                    </span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
     </form>
   );
 }

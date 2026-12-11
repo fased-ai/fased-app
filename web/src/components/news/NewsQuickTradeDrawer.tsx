@@ -265,12 +265,18 @@ export function NewsQuickTradeDrawer({
 
     const acctLower = selectedAccount.id.trim().toLowerCase();
     const isHlLive = venue === "hyperliquid" && acctLower.startsWith("venue:");
-    const stepAction = isHlLive ? "hyperliquid-sign" : "execute";
-    const stepTarget = isHlLive
-      ? selectedAccount.id.trim().slice("venue:".length)
-      : selectedAccount.id.startsWith("@wallet:")
-        ? selectedAccount.id.slice("@wallet:".length)
-        : `trade:${venue}`;
+    const isLighterLive = venue === "lighter" && acctLower.startsWith("venue:");
+    const stepAction = isLighterLive
+      ? "lighter-sign"
+      : isHlLive
+        ? "hyperliquid-sign"
+        : "execute";
+    const stepTarget =
+      isHlLive || isLighterLive
+        ? selectedAccount.id.trim().slice("venue:".length)
+        : selectedAccount.id.startsWith("@wallet:")
+          ? selectedAccount.id.slice("@wallet:".length)
+          : `trade:${venue}`;
 
     const summary: SummaryRow[] = [
       { label: t("Account"), value: selectedAccount.label },

@@ -3323,4 +3323,6 @@ export const trCopy: Record<string, string> = {
   "Public Key": "Genel Anahtar",
   "Vault match": "Kasa eşleşmesi",
   "On-chain": "Zincir üstü",
+  "Lighter L2 key unregistered": "Lighter L2 anahtarı kayıtlı değil",
+  Register: "Kaydet",
 };

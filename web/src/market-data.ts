@@ -175,6 +175,9 @@ export function effectiveHyperliquidStreamVenue(
   if (v === "hyperliquid" && hlNetwork === "testnet") {
     return "hyperliquid_testnet";
   }
+  if (v === "lighter" && hlNetwork === "testnet") {
+    return "lighter_testnet";
+  }
   return v;
 }
 
@@ -1014,14 +1017,18 @@ export const CHART_VENUES: readonly Venue[] = [
   "custom",
 ];
 
-export const ACTIVE_TRADE_VENUES: readonly Venue[] = ["hyperliquid", "solana"];
+export const ACTIVE_TRADE_VENUES: readonly Venue[] = [
+  "hyperliquid",
+  "lighter",
+  "solana",
+];
 export const ACTIVE_CHART_VENUES: readonly Venue[] = [
   "hyperliquid",
+  "lighter",
   "solana",
   "custom",
 ];
 export const REFERENCE_FEED_VENUES: readonly Venue[] = [
-  "lighter",
   "yahoo",
   "binance",
   "coinbase",
@@ -1041,7 +1048,6 @@ export const ALL_CHART_VENUES: readonly Venue[] = [
 ];
 
 const REFERENCE_ONLY_VENUE_SET = new Set<string>([
-  "lighter",
   "yahoo",
   "binance",
   "coinbase",
@@ -1062,7 +1068,13 @@ export function isReferenceOnlyVenue(venue: string): boolean {
 
 export function isActiveTradeVenue(venue: string): boolean {
   const norm = venue.trim().toLowerCase();
-  return norm === "hyperliquid" || norm === "solana";
+  return (
+    norm === "hyperliquid" ||
+    norm === "hyperliquid_testnet" ||
+    norm === "lighter" ||
+    norm === "lighter_testnet" ||
+    norm === "solana"
+  );
 }
 
 export const DOM_SUPPORTED_VENUES = new Set([
@@ -1245,6 +1257,7 @@ export function venueDisplayName(venue: string): string {
     case "fred":
       return "FRED";
     case "lighter":
+    case "lighter_testnet":
       return "Lighter";
     case "yahoo":
       return "Indices";
