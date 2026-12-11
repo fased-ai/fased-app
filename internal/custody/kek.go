@@ -81,24 +81,19 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config, allowCreate 
 		if src == nil {
 			src = providersecrets.Native{}
 		}
-		instID := custodyKEKInstanceID(dir)
-		// On Linux, if a legacy sealed vault exists created under the raw path key, check it read-only first
-		// so existing local installations keep unlocking without disruption.
-		if runtime.GOOS == "linux" && cfg.KEKSource == nil {
-			if _, statErr := os.Stat(filepath.Join(dir, sealedMasterKeyName)); statErr == nil {
-				if legacyKey, lErr := src.Key(ctx, dir, false); lErr == nil && len(legacyKey) == masterKeyBytes {
-					return legacyKey, KEKOSKeychain, nil
-				}
-			}
-		}
-		key, err := src.Key(ctx, instID, allowCreate)
+		// Prefer the consolidated path-independent SignerKEKName ("fased-signer-kek"),
+		// falling back read-only to legacy per-dir instance IDs so existing local vaults
+		// unlock cleanly and transparently migrate on open.
+		key, err := src.Key(ctx, providersecrets.SignerKEKName, allowCreate)
 		if err == nil && len(key) == masterKeyBytes {
 			return key, KEKOSKeychain, nil
 		}
+		if key != nil {
+			clear(key)
+		}
 		if err != nil {
 			srcErr = err
-		} else if key != nil {
-			clear(key)
+		} else {
 			srcErr = errors.New("invalid OS KEK key length")
 		}
 		if cfg.RequireOSKEK && srcErr != nil {
@@ -230,6 +225,98 @@ func sealMasterKeyEnvelope(sealedPath, protection string, kek, masterKey []byte)
 	return writePrivateAtomicFile(sealedPath, append(raw, '\n'))
 }
 
+func openSealedMasterKeyWithLegacyKEKs(ctx context.Context, dir string, cfg Config, env sealedMasterKeyEnvelope) ([]byte, bool) {
+	if cfg.FixtureMode && cfg.KEKSource == nil {
+		return nil, false
+	}
+	src := cfg.KEKSource
+	if src == nil {
+		src = providersecrets.Native{}
+	}
+	candidates := []string{custodyKEKInstanceID(dir)}
+	if runtime.GOOS == "linux" && cfg.KEKSource == nil {
+		candidates = append(candidates, dir)
+	}
+	for _, id := range candidates {
+		legacyK, lErr := src.Key(ctx, id, false)
+		if lErr != nil || len(legacyK) != masterKeyBytes {
+			if legacyK != nil {
+				clear(legacyK)
+			}
+			continue
+		}
+		plain, oErr := vault.OpenAESGCM(legacyK, env.Nonce, env.Ciphertext, []byte(masterKeyWrapAAD))
+		clear(legacyK)
+		if oErr == nil && len(plain) == masterKeyBytes {
+			return plain, true
+		}
+		if plain != nil {
+			clear(plain)
+		}
+	}
+	return nil, false
+}
+
+// ResealMasterKey writes an existing 32-byte signer master key into signerDataDir/signer-vault,
+// sealing it under the current machine's canonical fased-signer-kek (systemd-creds or OS keychain)
+// whenever available and removing any stale plaintext signer-master.key file.
+func ResealMasterKey(ctx context.Context, signerDataDir string, cfg Config, rawMasterKey []byte) (string, error) {
+	if len(rawMasterKey) != masterKeyBytes {
+		return "", errors.New("signer master key must be 32 bytes")
+	}
+	vaultDir := filepath.Join(strings.TrimSpace(signerDataDir), vaultDirName)
+	if err := os.MkdirAll(vaultDir, 0o700); err != nil {
+		return "", err
+	}
+	kek, protection, err := resolveSigningKEK(ctx, vaultDir, cfg, true)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if kek != nil {
+			clear(kek)
+		}
+	}()
+	sealedPath := filepath.Join(vaultDir, sealedMasterKeyName)
+	legacyPath := filepath.Join(vaultDir, masterKeyName)
+	if kek != nil {
+		if err := sealMasterKeyEnvelope(sealedPath, protection, kek, rawMasterKey); err != nil {
+			return "", err
+		}
+		_ = os.Remove(legacyPath)
+		return protection, nil
+	}
+	if cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK) {
+		return "", ErrProtectedKEKUnavailable
+	}
+	if err := writePrivateAtomicFile(legacyPath, rawMasterKey); err != nil {
+		return "", err
+	}
+	_ = os.Remove(sealedPath)
+	return KEKFileDevOnly, nil
+}
+
+// LoadMasterKeyFromDir unwraps the existing 32-byte signer master key from signerDataDir/signer-vault
+// without creating a new key if absent (used by offline CLI full encrypted backup).
+func LoadMasterKeyFromDir(ctx context.Context, signerDataDir string, cfg Config) ([]byte, string, error) {
+	vaultDir := filepath.Join(strings.TrimSpace(signerDataDir), vaultDirName)
+	return loadExistingMasterKeyWithKEK(ctx, vaultDir, cfg)
+}
+
+// AcquireSignerLock acquires the single-instance vault lock in signerDataDir/signer-vault
+// so offline CLI restore cannot race with a live fased-signer process.
+func AcquireSignerLock(signerDataDir string) (func(), error) {
+	vaultDir := filepath.Join(strings.TrimSpace(signerDataDir), vaultDirName)
+	if err := os.MkdirAll(vaultDir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := acquireVaultLock(vaultDir)
+	if err != nil {
+		return nil, err
+	}
+	return func() { releaseVaultLock(f) }, nil
+}
+
 func loadOrCreateMasterKeyWithKEK(ctx context.Context, dir string, cfg Config) ([]byte, string, error) {
 	return loadMasterKeyWithKEK(ctx, dir, cfg, true)
 }
@@ -262,20 +349,30 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 			clear(env.Ciphertext)
 			return nil, "", errors.New("corrupt sealed signer master key")
 		}
-		if kek == nil {
+		if kek != nil {
+			if masterKey, oErr := vault.OpenAESGCM(kek, env.Nonce, env.Ciphertext, []byte(masterKeyWrapAAD)); oErr == nil && len(masterKey) == masterKeyBytes {
+				clear(env.Nonce)
+				clear(env.Ciphertext)
+				_ = os.Chmod(sealedPath, 0o600)
+				return masterKey, protection, nil
+			}
+		}
+		// Transparent migration from legacy per-dir KEKs (fased-signer-<hash> / raw Linux path) -> fased-signer-kek.
+		if masterKey, ok := openSealedMasterKeyWithLegacyKEKs(ctx, dir, cfg, env); ok {
 			clear(env.Nonce)
 			clear(env.Ciphertext)
-			return nil, "", fmt.Errorf("signer master key is sealed by %s, but KEK is unavailable", firstStr(env.KEKProtection, "protected-kek"))
+			if kek != nil {
+				_ = sealMasterKeyEnvelope(sealedPath, protection, kek, masterKey)
+			}
+			_ = os.Chmod(sealedPath, 0o600)
+			return masterKey, KEKOSKeychain, nil
 		}
-		masterKey, oErr := vault.OpenAESGCM(kek, env.Nonce, env.Ciphertext, []byte(masterKeyWrapAAD))
 		clear(env.Nonce)
 		clear(env.Ciphertext)
-		if oErr != nil || len(masterKey) != masterKeyBytes {
-			clear(masterKey)
-			return nil, "", errors.New("failed to unwrap sealed signer master key with current KEK")
+		if kek == nil {
+			return nil, "", fmt.Errorf("signer master key is sealed by %s, but KEK is unavailable", firstStr(env.KEKProtection, "protected-kek"))
 		}
-		_ = os.Chmod(sealedPath, 0o600)
-		return masterKey, protection, nil
+		return nil, "", errors.New("failed to unwrap sealed signer master key with current KEK")
 	} else if !errors.Is(sErr, os.ErrNotExist) {
 		return nil, "", sErr
 	}

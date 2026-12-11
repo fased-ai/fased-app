@@ -200,6 +200,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 	eng, err := wenmining.NewEngine(wenmining.Config{
 		DataDir:              s.dir,
 		Custody:              cust,
+		KEKSource:            s.taskSecretSource(),
 		FixtureMode:          isFixture,
 		RequireActivation:    !isFixture,
 		DefaultDevnetProfile: defProfile,

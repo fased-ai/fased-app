@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/custody"
+)
+
+func TestPRS4CLIFullEncryptedBackupVerifyRestoreAndLockGuard(t *testing.T) {
+	ctx := context.Background()
+	srcData := filepath.Join(t.TempDir(), "src-data")
+	srcSigner := filepath.Join(t.TempDir(), "src-signer")
+	if err := core.EnsurePrivateDirectory(srcData); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.EnsurePrivateDirectory(srcSigner); err != nil {
+		t.Fatal(err)
+	}
+	st, err := core.OpenStore(srcData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	cs, err := custody.NewService(custody.Config{DataDir: srcSigner, AllowInsecureDevKEK: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := cs.CreateNativeWallet(ctx, "CLITrader1", custody.RoleTrading, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cs.Close()
+
+	// Seed a non-secret user JSON file to prove full coverage.
+	if err := os.WriteFile(filepath.Join(srcData, "address-book.json"), []byte(`{"entries":[{"name":"alice"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. CLI `backup --full --generate-recovery-key` writes .fasedbackup.
+	archivePath := filepath.Join(t.TempDir(), "full-cli.fasedbackup")
+	var out, errOut bytes.Buffer
+	if err := stateBackupCommand("backup", []string{
+		"--full",
+		"--generate-recovery-key",
+		"--data-dir", srcData,
+		"--signer-data-dir", srcSigner,
+		"--out", archivePath,
+		"--json",
+	}, &out, &errOut); err != nil {
+		t.Fatalf("backup --full failed: %v (stderr=%s)", err, errOut.String())
+	}
+	var bkRes struct {
+		Format               string `json:"format"`
+		CustodyVaultIncluded bool   `json:"custodyVaultIncluded"`
+		RecoveryKey          string `json:"recoveryKey"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &bkRes); err != nil {
+		t.Fatal(err)
+	}
+	if bkRes.Format != "fased-backup/2" || !bkRes.CustodyVaultIncluded || len(strings.Fields(bkRes.RecoveryKey)) != 24 {
+		t.Fatalf("unexpected backup --full result: %+v", bkRes)
+	}
+
+	passFile := filepath.Join(t.TempDir(), "pass.txt")
+	if err := os.WriteFile(passFile, []byte(bkRes.RecoveryKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. CLI `backup verify` succeeds with 24-word recovery key.
+	out.Reset()
+	errOut.Reset()
+	if err := stateBackupCommand("backup", []string{
+		"verify",
+		"--from", archivePath,
+		"--passphrase-file", passFile,
+		"--json",
+	}, &out, &errOut); err != nil {
+		t.Fatalf("backup verify failed: %v", err)
+	}
+	var vRes core.BackupVerifyResult
+	if err := json.Unmarshal(out.Bytes(), &vRes); err != nil || !vRes.Valid || !vRes.CustodyIncluded {
+		t.Fatalf("unexpected verify output: %+v err=%v", vRes, err)
+	}
+
+	// 3. CLI `restore` refuses overwriting a live locked signer directory!
+	dstData := filepath.Join(t.TempDir(), "dst-data")
+	dstSigner := filepath.Join(t.TempDir(), "dst-signer")
+	_ = core.EnsurePrivateDirectory(dstSigner)
+	liveSigner, err := custody.NewService(custody.Config{DataDir: dstSigner, AllowInsecureDevKEK: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if err := stateBackupCommand("restore", []string{
+		"--data-dir", dstData,
+		"--signer-data-dir", dstSigner,
+		"--from", archivePath,
+		"--passphrase-file", passFile,
+		"--json",
+	}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "stop fased-signer") {
+		_ = liveSigner.Close()
+		t.Fatalf("expected active signer lock rejection, got %v", err)
+	}
+	_ = liveSigner.Close()
+
+	// 4. Once signer is stopped, CLI `restore` writes signer-vault/custody.sqlite + re-seals master key + restores wallet!
+	out.Reset()
+	errOut.Reset()
+	if err := stateBackupCommand("restore", []string{
+		"--data-dir", dstData,
+		"--signer-data-dir", dstSigner,
+		"--from", archivePath,
+		"--passphrase-file", passFile,
+		"--force",
+		"--json",
+	}, &out, &errOut); err != nil {
+		t.Fatalf("CLI restore failed: %v (stderr=%s)", err, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(dstSigner, "signer-vault", "custody.sqlite")); err != nil {
+		t.Fatalf("expected signer-vault/custody.sqlite on restored signer dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstData, "address-book.json")); err != nil {
+		t.Fatalf("expected restored address-book.json: %v", err)
+	}
+	restoredCust, err := custody.NewService(custody.Config{DataDir: dstSigner, AllowInsecureDevKEK: true})
+	if err != nil {
+		t.Fatalf("reopen restored custody service: %v", err)
+	}
+	defer restoredCust.Close()
+	ws, err := restoredCust.ListWallets(ctx)
+	if err != nil || len(ws) != 1 || ws[0].PublicKey != w.PublicKey {
+		t.Fatalf("restored custody wallet mismatch: %+v err=%v", ws, err)
+	}
+
+	// 5. CLI `backup --zero-secrets` writes scrubbed archive without custody or secrets.
+	zsPath := filepath.Join(t.TempDir(), "zero-secrets.tar.gz")
+	out.Reset()
+	errOut.Reset()
+	if err := stateBackupCommand("backup", []string{
+		"--zero-secrets",
+		"--data-dir", srcData,
+		"--out", zsPath,
+		"--json",
+	}, &out, &errOut); err != nil {
+		t.Fatalf("backup --zero-secrets failed: %v", err)
+	}
+	var zsRes map[string]any
+	if err := json.Unmarshal(out.Bytes(), &zsRes); err != nil || zsRes["zeroSecrets"] != true || zsRes["custodyVaultIncluded"] != false {
+		t.Fatalf("unexpected zero-secrets result: %+v err=%v", zsRes, err)
+	}
+}

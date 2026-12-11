@@ -100,6 +100,8 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/owner/batch-manifest", ss.handleOwnerBatchManifest)
 	mux.HandleFunc("/v1/owner/passkeys", ss.handleOwnerPasskeys)
 	mux.HandleFunc("/v1/owner/passkeys/", ss.handleOwnerPasskeySubroute)
+	mux.HandleFunc("/v1/owner/custody-backup", ss.handleOwnerCustodyBackup)
+	mux.HandleFunc("/v1/owner/custody-restore", ss.handleOwnerCustodyRestore)
 	if isOwnerSocket {
 		mux.HandleFunc("/v1/owner/import-raw", ss.handleOwnerImportRaw)
 		mux.HandleFunc("/v1/owner/export-raw", ss.handleOwnerExportRaw)
@@ -2356,6 +2358,102 @@ func (rw *rpcMeterResponseWriter) stampHeaders() {
 func (rw *rpcMeterResponseWriter) WriteHeader(code int) {
 	rw.stampHeaders()
 	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (s *SocketServer) handleOwnerCustodyBackup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Minute))
+	var req struct {
+		ExcludeVaultKeys bool   `json:"excludeVaultKeys,omitempty"`
+		Actor            string `json:"actor,omitempty"`
+	}
+	if err := decodeSockBody(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeSockErr(w, err)
+		return
+	}
+	if !s.requireOwnerProof(w, r, "system-backup", "*") {
+		return
+	}
+	// Stage snapshot into a 0600 temp file so we can return any vault-locked/error status cleanly before headers flush.
+	tmp, err := os.CreateTemp(s.svc.dir, ".sock-backup-*.sqlite")
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	_ = tmp.Chmod(0o600)
+
+	bundle, err := s.svc.ExportCustodyBackup(r.Context(), tmp, CustodyBackupOptions{ExcludeVaultKeys: req.ExcludeVaultKeys}, req.Actor)
+	closeErr := tmp.Close()
+	if err != nil {
+		if bundle.MasterKey != nil {
+			clear(bundle.MasterKey)
+		}
+		writeSockErr(w, err)
+		return
+	}
+	defer clear(bundle.MasterKey)
+	if closeErr != nil {
+		writeSockErr(w, closeErr)
+		return
+	}
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if err := writeCustodyWireHeader(w, custodyWireHeader{
+		MasterKey: bundle.MasterKey,
+		Meta:      bundle.Meta,
+	}); err != nil {
+		return
+	}
+	buf := make([]byte, 32*1024)
+	_, _ = io.CopyBuffer(w, f, buf)
+}
+
+func (s *SocketServer) handleOwnerCustodyRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Minute))
+
+	// Allow unauthenticated restore ONLY on a brand-new empty signer with zero owner auth & zero keys (first-run onboarding).
+	if !s.svc.isFreshEmptyCustody(r.Context()) {
+		if !s.requireOwnerProof(w, r, "system-restore", "*") {
+			return
+		}
+	}
+
+	hdr, err := readCustodyWireHeader(r.Body)
+	if err != nil {
+		writeSockErr(w, fmt.Errorf("invalid custody restore header: %w", err))
+		return
+	}
+	defer clear(hdr.MasterKey)
+	meta, err := s.svc.RestoreCustodyBackup(r.Context(), r.Body, hdr.MasterKey, hdr.Actor)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, map[string]any{"ok": true, "meta": meta})
+}
+
+func (rw *rpcMeterResponseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
 }
 
 func (rw *rpcMeterResponseWriter) Write(p []byte) (int, error) {

@@ -841,7 +841,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 
 func isWildcardAllowedOwnerAction(act string) bool {
 	switch act {
-	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle":
+	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle", "system-backup", "system-restore":
 		return true
 	default:
 		return false

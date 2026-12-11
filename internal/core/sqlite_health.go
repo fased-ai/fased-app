@@ -155,6 +155,11 @@ func isValidPartitionDigits(s string) bool {
 	return true
 }
 
+// IsMarketDataPartitionRelPath reports whether rel is a bulky marketdata candles/recorder partition SQLite DB.
+func IsMarketDataPartitionRelPath(rel string) bool {
+	return isMarketDataPartitionRelPath(rel)
+}
+
 func isMarketDataPartitionRelPath(rel string) bool {
 	if !strings.HasPrefix(rel, "marketdata/") || !strings.HasSuffix(rel, ".sqlite") {
 		return false

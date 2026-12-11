@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -214,109 +213,76 @@ type sealedPluginKeyEnvelope struct {
 	Ciphertext []byte `json:"ciphertext"`
 }
 
+const dataPluginsKeyPurpose = "fased-data-plugins-key:v1"
+
 func dataPluginsKEKInstanceID(dir string) string {
 	sum := sha256.Sum256([]byte("fased-data-plugins-kek-instance:v1\x00" + filepath.Clean(dir)))
 	return "fased-data-plugins-" + hex.EncodeToString(sum[:16])
 }
 
-func (s *Store) pluginSecretKey(create bool) ([]byte, error) {
-	sealedPath := filepath.Join(s.dir, "data-plugins.key.sealed")
-	keyPath := filepath.Join(s.dir, "data-plugins.key")
-	_, sealedStatErr := os.Stat(sealedPath)
-	sealedExists := sealedStatErr == nil
-
-	var kek []byte
-	if s.taskSecrets != nil {
-		instID := dataPluginsKEKInstanceID(s.dir)
-		if k, err := s.taskSecrets.Key(context.Background(), instID, create && !sealedExists); err == nil && len(k) == 32 {
-			kek = k
-			defer clear(kek)
-		}
-	}
-
-	if rawSealed, err := readPrivateFile(sealedPath); err == nil {
+func openLegacyDataPluginsSealedKey(dir string) providersecrets.LegacyKeyOpener {
+	return func(ctx context.Context, src providersecrets.Source, raw []byte) ([]byte, error) {
 		var env sealedPluginKeyEnvelope
-		if jErr := json.Unmarshal(rawSealed, &env); jErr != nil || env.Version != 1 {
+		if jErr := json.Unmarshal(raw, &env); jErr != nil || env.Version != 1 {
 			return nil, errors.New("corrupt sealed data-plugins key")
 		}
-		if len(kek) == 32 {
-			if plain, oErr := providersecrets.Open(kek, env.Nonce, env.Ciphertext, []byte("fased-data-plugins-kek:v1")); oErr == nil && len(plain) == 32 {
-				return plain, nil
-			}
-		}
-		// On Linux, fallback read-only to legacy key ID (s.dir+":data-plugins") for pre-upgrade sealed files.
-		if runtime.GOOS == "linux" && s.taskSecrets != nil {
-			if legacyK, lErr := s.taskSecrets.Key(context.Background(), s.dir+":data-plugins", false); lErr == nil && len(legacyK) == 32 {
-				defer clear(legacyK)
-				if plain, oErr := providersecrets.Open(legacyK, env.Nonce, env.Ciphertext, []byte("fased-data-plugins-kek:v1")); oErr == nil && len(plain) == 32 {
-					return plain, nil
-				}
-			}
-		}
-		if len(kek) != 32 {
+		if src == nil {
 			return nil, providersecrets.ErrUnavailable
 		}
-		return nil, errors.New("failed to unwrap sealed data-plugins key")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		// Try legacy per-dir hashed instance ID first, then Linux raw-path fallback.
+		candidates := []string{dataPluginsKEKInstanceID(dir)}
+		if runtime.GOOS == "linux" {
+			candidates = append(candidates, dir+":data-plugins")
+		}
+		for _, id := range candidates {
+			legacyK, lErr := src.Key(ctx, id, false)
+			if lErr != nil || len(legacyK) != 32 {
+				if legacyK != nil {
+					clear(legacyK)
+				}
+				continue
+			}
+			plain, oErr := providersecrets.Open(legacyK, env.Nonce, env.Ciphertext, []byte("fased-data-plugins-kek:v1"))
+			clear(legacyK)
+			if oErr == nil && len(plain) == 32 {
+				return plain, nil
+			}
+			if plain != nil {
+				clear(plain)
+			}
+		}
+		return nil, errors.New("failed to unwrap legacy sealed data-plugins key")
+	}
+}
+
+func (s *Store) pluginSecretKey(create bool) ([]byte, error) {
+	ctx := context.Background()
+	sealedPath := filepath.Join(s.dir, "data-plugins.key.sealed")
+	legacyPlainPath := filepath.Join(s.dir, "data-plugins.key")
+
+	// Migrate legacy plaintext data-plugins.key into data-plugins.key.sealed if sealed file does not exist yet.
+	if _, sErr := os.Stat(sealedPath); errors.Is(sErr, os.ErrNotExist) {
+		if raw, pErr := readPrivateFile(legacyPlainPath); pErr == nil && len(raw) == 32 {
+			defer clear(raw)
+			if _, sealErr := providersecrets.SealRawKey(ctx, s.taskSecrets, sealedPath, dataPluginsKeyPurpose, raw, false); sealErr == nil {
+				_ = os.Remove(legacyPlainPath)
+			}
+			out := make([]byte, 32)
+			copy(out, raw)
+			return out, nil
+		}
 	}
 
-	raw, err := readPrivateFile(keyPath)
-	if err == nil && len(raw) == 32 {
-		if len(kek) == 32 {
-			if n, ct, sErr := providersecrets.Seal(kek, raw, []byte("fased-data-plugins-kek:v1")); sErr == nil {
-				if wErr := WritePrivateJSON(sealedPath, sealedPluginKeyEnvelope{Version: 1, Nonce: n, Ciphertext: ct}); wErr == nil {
-					_ = os.Remove(keyPath)
-				}
-			}
-		}
-		return raw, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) && err != nil {
-		return nil, err
-	}
+	legacyOpener := openLegacyDataPluginsSealedKey(s.dir)
 	if !create {
-		return nil, os.ErrNotExist
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	if len(kek) == 32 {
-		n, ct, sErr := providersecrets.Seal(kek, key, []byte("fased-data-plugins-kek:v1"))
-		if sErr == nil {
-			if wErr := WritePrivateJSON(sealedPath, sealedPluginKeyEnvelope{Version: 1, Nonce: n, Ciphertext: ct}); wErr == nil {
-				return key, nil
-			}
-		}
+		key, _, err := providersecrets.LoadExistingSealedKeyWithLegacy(ctx, s.taskSecrets, sealedPath, dataPluginsKeyPurpose, legacyOpener)
+		return key, err
 	}
 	if err := privateDir(s.dir); err != nil {
 		return nil, err
 	}
-	f, err := os.CreateTemp(s.dir, ".dpk-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(f.Name())
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if _, err := f.Write(key); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(f.Name(), keyPath); err != nil {
-		return nil, err
-	}
-	return key, nil
+	key, _, err := providersecrets.LoadOrCreateSealedKeyWithLegacy(ctx, s.taskSecrets, sealedPath, dataPluginsKeyPurpose, false, legacyOpener)
+	return key, err
 }
 
 func (s *Store) sealPluginValue(pluginID, field, plain string) (*sealedPluginSecret, error) {

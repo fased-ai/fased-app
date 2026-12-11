@@ -56,9 +56,9 @@ func TestSection3ADataPluginsCanonicalKEKID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sealPluginValue: %v", err)
 	}
-	if src.lastInst != dataPluginsKEKInstanceID(s.dir) || src.createCalls != 1 {
-		t.Fatalf("expected canonical instance %q with 1 create call, got inst=%q createCalls=%d",
-			dataPluginsKEKInstanceID(s.dir), src.lastInst, src.createCalls)
+	if src.lastInst != providersecrets.AppMasterKeyName || src.createCalls != 1 {
+		t.Fatalf("expected consolidated instance %q with 1 create call, got inst=%q createCalls=%d",
+			providersecrets.AppMasterKeyName, src.lastInst, src.createCalls)
 	}
 	if _, err := os.Stat(filepath.Join(s.dir, "data-plugins.key.sealed")); err != nil {
 		t.Fatalf("expected data-plugins.key.sealed on disk: %v", err)

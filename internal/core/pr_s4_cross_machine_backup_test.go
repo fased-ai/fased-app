@@ -1,0 +1,936 @@
+package core
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/fased-ai/fased-app/internal/automation"
+	"github.com/fased-ai/fased-app/internal/backup"
+	"github.com/fased-ai/fased-app/internal/cex"
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/decision"
+	"github.com/fased-ai/fased-app/internal/mcpclient"
+	"github.com/fased-ai/fased-app/internal/predictions"
+	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/swarm"
+	"github.com/fased-ai/fased-app/internal/wenmining"
+)
+
+// prs4MachineKeyring simulates an isolated OS Keychain / DPAPI / systemd-creds root for one machine.
+type prs4MachineKeyring struct {
+	mu   sync.Mutex
+	seed byte
+	keys map[string][]byte
+}
+
+func newPRS4MachineKeyring(seed byte) *prs4MachineKeyring {
+	return &prs4MachineKeyring{seed: seed, keys: make(map[string][]byte)}
+}
+
+func (m *prs4MachineKeyring) Key(_ context.Context, instanceID string, create bool) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.keys[instanceID]; ok {
+		out := make([]byte, len(existing))
+		copy(out, existing)
+		return out, nil
+	}
+	if !create {
+		return nil, providersecrets.ErrMissing
+	}
+	k := bytes.Repeat([]byte{m.seed}, 32)
+	for i := range k {
+		k[i] ^= byte((i*17 + len(instanceID)) & 0xff)
+	}
+	m.keys[instanceID] = k
+	out := make([]byte, 32)
+	copy(out, k)
+	return out, nil
+}
+
+func (m *prs4MachineKeyring) Description() string { return "test-os-keyring" }
+
+func TestPRS4CrossMachineDisasterRecoveryEndToEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// === MACHINE A (Original host at path A with OS Keyring A) ===
+	dirA := filepath.Join(t.TempDir(), "machine-a-core")
+	signerDirA := filepath.Join(t.TempDir(), "machine-a-signer")
+	if err := EnsurePrivateDirectory(dirA); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDirectory(signerDirA); err != nil {
+		t.Fatal(err)
+	}
+	keyringA := newPRS4MachineKeyring(0xA1)
+
+	storeA, err := openStoreWithTaskSecrets(dirA, keyringA)
+	if err != nil {
+		t.Fatalf("openStoreWithTaskSecrets A: %v", err)
+	}
+	t.Cleanup(func() { _ = storeA.Close() })
+
+	custA, err := custody.NewService(custody.Config{
+		DataDir:      signerDirA,
+		RequireOSKEK: true,
+		KEKSource:    keyringA,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService A: %v", err)
+	}
+	t.Cleanup(func() { _ = custA.Close() })
+	storeA.custodySvc = custA
+
+	// 1. Create Solana Trader, Solana Vault, HD cluster, EVM Trader, EVM Vault, and Hyperliquid Agent Key.
+	solTraderA, err := custA.CreateNativeWallet(ctx, "SolTraderA", custody.RoleTrading, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet trader: %v", err)
+	}
+	solVaultA, err := custA.CreateNativeWallet(ctx, "SolVaultA", custody.RoleVault, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet vault: %v", err)
+	}
+	_, hdWalletsA, err := custA.CreateNativeWalletCluster(ctx, "HDWalletA", 2, custody.RoleTrading, "https://api.devnet.solana.com")
+	if err != nil || len(hdWalletsA) != 2 {
+		t.Fatalf("CreateNativeWalletCluster: %v len=%d", err, len(hdWalletsA))
+	}
+	evmTraderA, err := custA.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{
+		Name: "EVMTraderA",
+		Role: custody.EVMRoleTrading,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet trader: %v", err)
+	}
+	evmVaultA, err := custA.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{
+		Name: "EVMVaultA",
+		Role: custody.EVMRoleVault,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet vault: %v", err)
+	}
+	hlKeyA, err := custA.GenerateHyperliquidAgentKey(ctx, custody.HyperliquidKeyRegisterRequest{
+		AccountID:   "hl-acct-1",
+		Network:     "testnet",
+		MainAddress: evmTraderA.Address,
+	})
+	if err != nil {
+		t.Fatalf("GenerateHyperliquidAgentKey: %v", err)
+	}
+
+	// 2. Seed OS-protected AI credential (portable :os:v2 backed by ai-vault.key).
+	localModels := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data":   []map[string]any{{"id": "gemma4:e2b", "object": "model", "owned_by": "local"}},
+		})
+	}))
+	t.Cleanup(localModels.Close)
+	aiAddedA, err := storeA.ChangeAIConnection(ctx, AIConnectionCommand{
+		Action:         "add",
+		Provider:       "local",
+		Name:           "PRS4 Local AI",
+		Endpoint:       localModels.URL + "/v1",
+		CredentialMode: "local",
+	})
+	if err != nil || !aiAddedA.OSProtected || aiAddedA.Ref == "" {
+		t.Fatalf("ChangeAIConnection OS-protected: %+v err=%v", aiAddedA, err)
+	}
+
+	// 3. Seed data-plugins secret + Polymarket L2 credentials + predictions/polymarket.sqlite.
+	pluginSecret := "helius-prs4-secret-api-key-5544"
+	sealedPlug, err := storeA.sealPluginValue("helius", "apiKey", pluginSecret)
+	if err != nil {
+		t.Fatalf("sealPluginValue: %v", err)
+	}
+	plugDoc := dataPluginsDoc{
+		Version: 1,
+		Plugins: []dataPluginRecord{{
+			ID:           "helius",
+			Enabled:      true,
+			SealedAPIKey: sealedPlug,
+		}},
+	}
+	plugRaw, _ := json.MarshalIndent(plugDoc, "", "  ")
+	if err := os.WriteFile(filepath.Join(dirA, "data-plugins.json"), plugRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	polyAPIKey := "poly-key-prs4-111"
+	polySecret := "poly-secret-prs4-222"
+	polyPass := "poly-pass-prs4-333"
+	polyKey := polymarketL2Key(evmTraderA.ID, predictions.PolygonMainnetChainID)
+	polyPluginID := "polymarket-l2:" + polyKey
+	sealedPolyKey, _ := storeA.sealPluginValue(polyPluginID, "apiKey", polyAPIKey)
+	sealedPolySec, _ := storeA.sealPluginValue(polyPluginID, "secret", polySecret)
+	sealedPolyPass, _ := storeA.sealPluginValue(polyPluginID, "passphrase", polyPass)
+	if err := storeA.savePolymarketL2DocLocked(polymarketL2StoreDoc{
+		Version: 1,
+		Entries: map[string]sealedPolymarketL2Entry{
+			polyKey: {
+				WalletID:         evmTraderA.ID,
+				Address:          evmTraderA.Address,
+				ChainID:          predictions.PolygonMainnetChainID,
+				DerivedAt:        1700000000,
+				SealedAPIKey:     sealedPolyKey,
+				SealedSecret:     sealedPolySec,
+				SealedPassphrase: sealedPolyPass,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("savePolymarketL2DocLocked: %v", err)
+	}
+	// Seed predictions/polymarket.sqlite (DB #23).
+	if err := os.MkdirAll(filepath.Join(dirA, "predictions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	polyDB, err := sql.Open("sqlite", filepath.Join(dirA, "predictions", "polymarket.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := polyDB.Exec(`CREATE TABLE poly_note(id TEXT PRIMARY KEY, val TEXT); INSERT INTO poly_note VALUES('n1','btc-100k');`); err != nil {
+		t.Fatal(err)
+	}
+	_ = polyDB.Close()
+
+	// 4. Seed Automation KV secret (Telegram), Decision Jev secret, MCP server token, CEX credential.
+	autoSvcA, err := automation.NewService(automation.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
+	if err != nil {
+		t.Fatalf("automation.NewService A: %v", err)
+	}
+	tgSecret := map[string]string{"botToken": "123456:PRS4-TELEGRAM-SECRET-TOKEN"}
+	if err := autoSvcA.SetJSONValue(ctx, "telegram_config", tgSecret); err != nil {
+		t.Fatalf("automation SetJSONValue: %v", err)
+	}
+	_ = autoSvcA.Close()
+
+	decSvcA, err := decision.NewService(decision.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
+	if err != nil {
+		t.Fatalf("decision.NewService A: %v", err)
+	}
+	jevAPIKey := "jev-prs4-secret-llm-key-8899"
+	if _, err := decSvcA.SaveConfig(ctx, decision.ConfigUpdate{Model: "gpt-4o-mini", APIKey: jevAPIKey}); err != nil {
+		t.Fatalf("decision SaveConfig: %v", err)
+	}
+	_ = decSvcA.Close()
+
+	mcpSvcA, err := mcpclient.NewService(mcpclient.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
+	if err != nil {
+		t.Fatalf("mcpclient.NewService A: %v", err)
+	}
+	boolTrue := true
+	mcpSecret := "mcp-prs4-bearer-token-7766"
+	if _, err := mcpSvcA.SaveServer(ctx, mcpclient.ServerInput{
+		ID:        "srv-a",
+		Name:      "Remote Tools",
+		Endpoint:  "https://mcp.example.com/rpc",
+		AuthToken: mcpSecret,
+		Enabled:   &boolTrue,
+		ReadOnly:  &boolTrue,
+	}); err != nil {
+		t.Fatalf("mcpclient SaveServer: %v", err)
+	}
+	_ = mcpSvcA.Close()
+
+	cexSvcA, err := cex.NewService(cex.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
+	if err != nil {
+		t.Fatalf("cex.NewService A: %v", err)
+	}
+	if _, err := cexSvcA.SaveCredential(ctx, cex.CredentialInput{
+		Venue:       "binance",
+		Label:       "Main",
+		Environment: "testnet",
+		APIKey:      "binance-prs4-key-4433",
+		APISecret:   "binance-prs4-secret-2211",
+		Permissions: []string{"read", "trade"},
+	}); err != nil {
+		t.Fatalf("cex SaveCredential: %v", err)
+	}
+	_ = cexSvcA.Close()
+
+	// 5. Seed WEN mining salt-master.key + mining.sqlite commit salt, Hub author.key, and Swarm swarm.key.
+	wenEngA, err := wenmining.NewEngine(wenmining.Config{DataDir: dirA, FixtureMode: true, KEKSource: keyringA})
+	if err != nil {
+		t.Fatalf("wenmining.NewEngine A: %v", err)
+	}
+	saltMasterA, _, err := providersecrets.LoadExistingSealedKeyWithLegacy(ctx, keyringA, filepath.Join(dirA, "mining", "salt-master.key"), "fased-wen-lv1x-salts:v1", nil)
+	if err != nil || len(saltMasterA) != 32 {
+		t.Fatalf("load salt-master.key A: %v", err)
+	}
+	_ = wenEngA.Close()
+
+	hubKeyA, err := storeA.localHubAuthorKey(ctx)
+	if err != nil {
+		t.Fatalf("localHubAuthorKey A: %v", err)
+	}
+	hubPubA := hex.EncodeToString(hubKeyA.Public().(ed25519.PublicKey))
+
+	swarmSvcA, err := swarm.NewService(swarm.Config{DataDir: dirA, FixtureMode: true, SecretSource: keyringA})
+	if err != nil {
+		t.Fatalf("swarm.NewService A: %v", err)
+	}
+	swarmStatusA, err := swarmSvcA.Status(ctx)
+	if err != nil || swarmStatusA.Config.LocalPeerID == "" {
+		t.Fatalf("swarm Status A: %v", err)
+	}
+	_ = swarmSvcA.Close()
+
+	// 6. Seed ALL 9 non-secret user JSONs.
+	for i, rel := range backup.NonSecretUserJSONFiles {
+		p := filepath.Join(dirA, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		payload := map[string]any{"file": rel, "marker": i + 100}
+		raw, _ := json.Marshal(payload)
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 7. Create streaming encrypted fased-backup/2 archive with a 24-word recovery key!
+	words, recoveryKey, err := backup.GenerateRecoveryKey24()
+	if err != nil || len(words) != 24 {
+		t.Fatalf("GenerateRecoveryKey24: %v len=%d", err, len(words))
+	}
+	var archiveBuf bytes.Buffer
+	written, manifest, err := storeA.CreateFullEncryptedBackupStream(ctx, &archiveBuf, FullBackupOptions{
+		Passphrase:     recoveryKey,
+		IncludeCustody: true,
+	}, "owner-a")
+	if err != nil {
+		t.Fatalf("CreateFullEncryptedBackupStream: %v", err)
+	}
+	if written == 0 || !manifest.CustodyVaultIncluded || manifest.CustodyMeta == nil {
+		t.Fatalf("unexpected backup manifest: written=%d manifest=%+v", written, manifest)
+	}
+	if manifest.CustodyMeta.SolanaWallets != 4 || manifest.CustodyMeta.EVMWallets != 2 || manifest.CustodyMeta.HyperliquidKeys != 1 {
+		t.Fatalf("unexpected custody counts: %+v", manifest.CustodyMeta)
+	}
+
+	// === MACHINE B (Brand-new directory, brand-new signer dir, brand-new OS Keyring B!) ===
+	dirB := filepath.Join(t.TempDir(), "machine-b-fresh-core")
+	signerDirB := filepath.Join(t.TempDir(), "machine-b-fresh-signer")
+	if err := EnsurePrivateDirectory(dirB); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDirectory(signerDirB); err != nil {
+		t.Fatal(err)
+	}
+	keyringB := newPRS4MachineKeyring(0xB9) // Completely distinct OS KEK seed — zero access to keyringA!
+
+	storeB, err := openStoreWithTaskSecrets(dirB, keyringB)
+	if err != nil {
+		t.Fatalf("openStoreWithTaskSecrets B: %v", err)
+	}
+	t.Cleanup(func() { _ = storeB.Close() })
+
+	custB, err := custody.NewService(custody.Config{
+		DataDir:      signerDirB,
+		RequireOSKEK: true,
+		KEKSource:    keyringB,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService B: %v", err)
+	}
+	t.Cleanup(func() { _ = custB.Close() })
+	storeB.custodySvc = custB
+
+	// Wrong passphrase MUST fail verification with ErrInvalidPassphrase.
+	if _, err := storeB.VerifyEncryptedBackupStream(ctx, bytes.NewReader(archiveBuf.Bytes()), "wrong-passphrase-12345"); !errors.Is(err, backup.ErrInvalidPassphrase) {
+		t.Fatalf("expected ErrInvalidPassphrase, got %v", err)
+	}
+
+	// Correct 24-word recovery key verifies cleanly.
+	verifyRes, err := storeB.VerifyEncryptedBackupStream(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey)
+	if err != nil || !verifyRes.Valid || verifyRes.AppDEKCount < 7 || !verifyRes.CustodyIncluded {
+		t.Fatalf("VerifyEncryptedBackupStream failed: %+v err=%v", verifyRes, err)
+	}
+
+	// Apply live cross-machine restore onto Machine B!
+	restoreRes, err := storeB.ApplyEncryptedBackupRestore(ctx, bytes.NewReader(archiveBuf.Bytes()), recoveryKey, "owner-b")
+	if err != nil {
+		t.Fatalf("ApplyEncryptedBackupRestore: %v", err)
+	}
+	if !restoreRes.Restored || !restoreRes.CustodyRestored || restoreRes.AppDEKsResealed < 7 {
+		t.Fatalf("unexpected restore result: %+v", restoreRes)
+	}
+
+	// === PROVE EVERY SINGLE KEY, WALLET, SECRET & FILE WORKS ON MACHINE B WITH KEYRING B ===
+
+	// A. Solana Trader, Vault, and HD child wallets match 100%.
+	solListB, err := custB.ListWallets(ctx)
+	if err != nil || len(solListB) != 4 {
+		t.Fatalf("Machine B ListWallets: err=%v len=%d", err, len(solListB))
+	}
+	gotSolPubs := map[string]bool{}
+	for _, w := range solListB {
+		gotSolPubs[w.PublicKey] = true
+	}
+	for _, wantPub := range []string{solTraderA.PublicKey, solVaultA.PublicKey, hdWalletsA[0].PublicKey, hdWalletsA[1].PublicKey} {
+		if !gotSolPubs[wantPub] {
+			t.Fatalf("missing restored Solana pubkey %s on Machine B", wantPub)
+		}
+	}
+
+	// B. EVM Trader & Vault match 100% AND EVM Trader signs cleanly on Machine B!
+	evmListB, err := custB.ListEVMWallets(ctx)
+	if err != nil || len(evmListB) != 2 {
+		t.Fatalf("Machine B ListEVMWallets: err=%v len=%d", err, len(evmListB))
+	}
+	foundEVMVault := false
+	for _, ew := range evmListB {
+		if ew.Address == evmVaultA.Address {
+			foundEVMVault = true
+		}
+	}
+	if !foundEVMVault {
+		t.Fatalf("missing restored EVM Vault address %s on Machine B", evmVaultA.Address)
+	}
+	domain, structHash, err := predictions.BuildClobAuthTypedData(evmTraderA.Address, 1700000100, 0, predictions.PolygonAmoyChainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sigB, sErr := custB.SignEVMTypedData(ctx, evmTraderA.ID, custody.EVMSignTypedDataRequest{
+		Domain:        domain,
+		PrimaryType:   "ClobAuth",
+		StructHashHex: hex.EncodeToString(structHash[:]),
+	}, "owner-b"); sErr != nil || sigB.Hex == "" {
+		t.Fatalf("Machine B EVM Trader failed to sign after restore: %v", sErr)
+	}
+
+	// C. Hyperliquid agent key matches 100%.
+	hlKeysB, err := custB.ListHyperliquidAgentKeys(ctx)
+	if err != nil || len(hlKeysB) != 1 || hlKeysB[0].AgentAddress != hlKeyA.AgentAddress {
+		t.Fatalf("Machine B Hyperliquid keys mismatch: %+v err=%v", hlKeysB, err)
+	}
+
+	// D. OS-protected AI credential auto-unlocked on Machine B!
+	aiViewB, err := storeB.AIConnection(aiAddedA.Ref)
+	if err != nil || aiViewB.Locked || !aiViewB.OSProtected || aiViewB.Ref != aiAddedA.Ref {
+		t.Fatalf("Machine B OS-protected AI vault failed to auto-unlock: %+v err=%v", aiViewB, err)
+	}
+	envB, err := storeB.readAIVault(aiAddedA.Ref)
+	if err != nil {
+		t.Fatalf("Machine B readAIVault: %v", err)
+	}
+	plainAIB, err := storeB.openAIVaultWithContext(ctx, envB, "")
+	if err != nil || !strings.Contains(string(plainAIB), localModels.URL) {
+		t.Fatalf("Machine B openAIVaultWithContext mismatch: plain=%q err=%v", string(plainAIB), err)
+	}
+
+	// E. Data-plugin secret & Polymarket L2 credentials decrypt cleanly on Machine B!
+	rawPlugB, err := os.ReadFile(filepath.Join(dirB, "data-plugins.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plugDocB dataPluginsDoc
+	if err := json.Unmarshal(rawPlugB, &plugDocB); err != nil {
+		t.Fatal(err)
+	}
+	gotPlugSecret, err := storeB.unsealPluginValue("helius", "apiKey", plugDocB.Plugins[0].SealedAPIKey)
+	if err != nil || gotPlugSecret != pluginSecret {
+		t.Fatalf("Machine B data-plugins unseal mismatch: got %q err=%v", gotPlugSecret, err)
+	}
+
+	polyCredsB, err := storeB.loadPolymarketL2Creds(evmTraderA.ID, predictions.PolygonMainnetChainID)
+	if err != nil || polyCredsB.APIKey != polyAPIKey || polyCredsB.Secret != polySecret || polyCredsB.Passphrase != polyPass {
+		t.Fatalf("Machine B Polymarket L2 creds mismatch: %+v err=%v", polyCredsB, err)
+	}
+	polyDBB, err := sql.Open("sqlite", filepath.Join(dirB, "predictions", "polymarket.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noteVal string
+	if err := polyDBB.QueryRow(`SELECT val FROM poly_note WHERE id='n1'`).Scan(&noteVal); err != nil || noteVal != "btc-100k" {
+		t.Fatalf("Machine B polymarket.sqlite row mismatch: val=%q err=%v", noteVal, err)
+	}
+	_ = polyDBB.Close()
+
+	// F. Automation Telegram KV, Decision Jev, MCP Client, and CEX credentials decrypt cleanly on Machine B!
+	autoSvcB, err := automation.NewService(automation.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
+	if err != nil {
+		t.Fatalf("automation.NewService B: %v", err)
+	}
+	var gotTG map[string]string
+	if ok, gErr := autoSvcB.GetJSONValue(ctx, "telegram_config", &gotTG); gErr != nil || !ok || gotTG["botToken"] != tgSecret["botToken"] {
+		t.Fatalf("Machine B Telegram secret mismatch: ok=%t got=%+v err=%v", ok, gotTG, gErr)
+	}
+	_ = autoSvcB.Close()
+
+	decSvcB, err := decision.NewService(decision.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
+	if err != nil {
+		t.Fatalf("decision.NewService B: %v", err)
+	}
+	if stB, sErr := decSvcB.Status(ctx); sErr != nil || !stB.Configured {
+		t.Fatalf("Machine B decision status mismatch: %+v err=%v", stB, sErr)
+	}
+	_ = decSvcB.Close()
+
+	mcpSvcB, err := mcpclient.NewService(mcpclient.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
+	if err != nil {
+		t.Fatalf("mcpclient.NewService B: %v", err)
+	}
+	if srvsB, sErr := mcpSvcB.ListServers(ctx); sErr != nil || len(srvsB) != 1 || !srvsB[0].HasAuthToken {
+		t.Fatalf("Machine B mcpclient servers mismatch: %+v err=%v", srvsB, sErr)
+	}
+	_ = mcpSvcB.Close()
+
+	cexSvcB, err := cex.NewService(cex.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
+	if err != nil {
+		t.Fatalf("cex.NewService B: %v", err)
+	}
+	if stB, sErr := cexSvcB.Status(ctx); sErr != nil || len(stB.Credentials) != 1 {
+		t.Fatalf("Machine B CEX credentials mismatch: %+v err=%v", stB, sErr)
+	}
+	_ = cexSvcB.Close()
+
+	// G. WEN salt-master.key matches byte-for-byte AND is re-sealed under keyringB (unreadable by keyringA!).
+	saltMasterB, modeB, err := providersecrets.LoadExistingSealedKeyWithLegacy(ctx, keyringB, filepath.Join(dirB, "mining", "salt-master.key"), "fased-wen-lv1x-salts:v1", nil)
+	if err != nil || modeB != "os_hkdf" || !bytes.Equal(saltMasterA, saltMasterB) {
+		t.Fatalf("Machine B WEN salt-master.key mismatch: mode=%s err=%v", modeB, err)
+	}
+	if _, _, errA := providersecrets.LoadExistingSealedKeyWithLegacy(ctx, keyringA, filepath.Join(dirB, "mining", "salt-master.key"), "fased-wen-lv1x-salts:v1", nil); errA == nil {
+		t.Fatal("expected Machine B re-sealed salt-master.key to reject Machine A keyring")
+	}
+
+	// H. Hub author Ed25519 pubkey & Swarm PeerID match 100%!
+	hubKeyB, err := storeB.localHubAuthorKey(ctx)
+	if err != nil {
+		t.Fatalf("localHubAuthorKey B: %v", err)
+	}
+	if hubPubB := hex.EncodeToString(hubKeyB.Public().(ed25519.PublicKey)); hubPubB != hubPubA {
+		t.Fatalf("Machine B Hub author pubkey mismatch: got %s want %s", hubPubB, hubPubA)
+	}
+
+	swarmSvcB, err := swarm.NewService(swarm.Config{DataDir: dirB, FixtureMode: true, SecretSource: keyringB})
+	if err != nil {
+		t.Fatalf("swarm.NewService B: %v", err)
+	}
+	swarmStatusB, err := swarmSvcB.Status(ctx)
+	if err != nil || swarmStatusB.Config.LocalPeerID != swarmStatusA.Config.LocalPeerID {
+		t.Fatalf("Machine B Swarm PeerID mismatch: got %q want %q (err=%v)", swarmStatusB.Config.LocalPeerID, swarmStatusA.Config.LocalPeerID, err)
+	}
+	_ = swarmSvcB.Close()
+
+	// I. All 9 non-secret user JSONs restored cleanly.
+	for i, rel := range backup.NonSecretUserJSONFiles {
+		raw, err := os.ReadFile(filepath.Join(dirB, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("missing restored non-secret JSON %s: %v", rel, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil || int(doc["marker"].(float64)) != i+100 {
+			t.Fatalf("unexpected restored JSON %s: %s", rel, string(raw))
+		}
+	}
+
+	// J. Machine B's signer-master.key.sealed rejects Machine A's keyring!
+	if _, _, errA := custody.LoadMasterKeyFromDir(ctx, signerDirB, custody.Config{RequireOSKEK: true, KEKSource: keyringA}); errA == nil {
+		t.Fatal("expected Machine B signer-master.key.sealed to reject Machine A keyring")
+	}
+}
+
+func TestPRS4ExcludeVaultKeysAndHonestZeroSecretsExport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	dir := filepath.Join(t.TempDir(), "core")
+	signerDir := filepath.Join(t.TempDir(), "signer")
+	if err := EnsurePrivateDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePrivateDirectory(signerDir); err != nil {
+		t.Fatal(err)
+	}
+	kr := newPRS4MachineKeyring(0xC3)
+	store, err := openStoreWithTaskSecrets(dir, kr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	cust, err := custody.NewService(custody.Config{DataDir: signerDir, RequireOSKEK: true, KEKSource: kr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cust.Close() })
+	store.custodySvc = cust
+
+	if _, err := cust.CreateNativeWallet(ctx, "SolTrader", custody.RoleTrading, "https://api.devnet.solana.com"); err != nil {
+		t.Fatal(err)
+	}
+	solVault, err := cust.CreateNativeWallet(ctx, "SolVault", custody.RoleVault, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cust.CreateNativeEVMWallet(ctx, custody.EVMCreateWalletRequest{Name: "EVMVault", Role: custody.EVMRoleVault}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed secret markers across core.sqlite + engine DBs + sealed JSONs.
+	code, err := store.IssueClaimCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Claim(ctx, code.Code, "OwnerPass123!"); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		secretPlugin = "helius-ZERO-LEAK-PLUG-556677"
+		secretTG     = "999:ZERO-LEAK-TELEGRAM-889900"
+		secretSalt   = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	)
+	localModelsZS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"data":   []map[string]any{{"id": "gemma4:e2b", "object": "model", "owned_by": "local"}},
+		})
+	}))
+	t.Cleanup(localModelsZS.Close)
+	if _, err := store.ChangeAIConnection(ctx, AIConnectionCommand{
+		Action:         "add",
+		Provider:       "local",
+		Name:           "ZeroLeakAI",
+		Endpoint:       localModelsZS.URL + "/v1",
+		CredentialMode: "local",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp, _ := store.sealPluginValue("helius", "apiKey", secretPlugin)
+	rawP, _ := json.Marshal(dataPluginsDoc{Version: 1, Plugins: []dataPluginRecord{{ID: "helius", SealedAPIKey: sp}}})
+	_ = os.WriteFile(filepath.Join(dir, "data-plugins.json"), rawP, 0o600)
+
+	autoSvc, err := automation.NewService(automation.Config{DataDir: dir, FixtureMode: true, SecretSource: kr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = autoSvc.SetJSONValue(ctx, "telegram_config", map[string]string{"botToken": secretTG})
+	_ = autoSvc.Close()
+
+	// Seed a WEN mining entry with plaintext/sealed salt marker.
+	wenEng, err := wenmining.NewEngine(wenmining.Config{DataDir: dir, FixtureMode: true, KEKSource: kr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = wenEng.Close()
+	mDB, err := sql.Open("sqlite", filepath.Join(dir, "mining", "mining.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = mDB.Exec(`INSERT INTO mining_entries(id, wallet_id, cluster, round_slot, kind, salt_hex, created_at) VALUES('e1','w1','devnet',1,'commit',?,1)`, secretSalt)
+	_ = mDB.Close()
+
+	// 1. Test ExcludeVaultKeys scrubs vault private keys in the backup while retaining Trader keys.
+	var bkBuf bytes.Buffer
+	_, manifest, err := store.CreateFullEncryptedBackupStream(ctx, &bkBuf, FullBackupOptions{
+		Passphrase:       "StrongBackupPass!2026",
+		IncludeCustody:   true,
+		ExcludeVaultKeys: true,
+	}, "owner")
+	if err != nil {
+		t.Fatalf("CreateFullEncryptedBackupStream ExcludeVaultKeys: %v", err)
+	}
+	if !manifest.VaultKeysExcluded {
+		t.Fatal("expected manifest.VaultKeysExcluded=true")
+	}
+	stageCheck := t.TempDir()
+	verified, err := backup.ExtractAndVerifyEncrypted(ctx, bytes.NewReader(bkBuf.Bytes()), stageCheck, "StrongBackupPass!2026", IsAllowedBackupStatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearKeybag(verified.Keybag)
+	cDB, err := sql.Open("sqlite", filepath.Join(stageCheck, filepath.FromSlash(backup.CustodyArchiveEntry)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vaultCT []byte
+	if err := cDB.QueryRow(`SELECT key_ciphertext FROM wallet_keys WHERE wallet_id = ?`, solVault.ID).Scan(&vaultCT); err != nil {
+		t.Fatal(err)
+	}
+	if len(vaultCT) != 0 {
+		t.Fatalf("expected vault key_ciphertext to be scrubbed when ExcludeVaultKeys=true, got %d bytes", len(vaultCT))
+	}
+	var traderNonEmpty int
+	if err := cDB.QueryRow(`SELECT COUNT(1) FROM wallet_keys WHERE length(key_ciphertext) > 0`).Scan(&traderNonEmpty); err != nil || traderNonEmpty != 1 {
+		t.Fatalf("expected 1 intact Trader wallet key, got %d (err=%v)", traderNonEmpty, err)
+	}
+	_ = cDB.Close()
+
+	// 2. Test Honest Zero-Secrets Export leaks ZERO secret files, ZERO secret rows, and ZERO secret markers!
+	var zsBuf bytes.Buffer
+	if _, err := store.CreateZeroSecretsBackupStream(ctx, &zsBuf, false); err != nil {
+		t.Fatalf("CreateZeroSecretsBackupStream: %v", err)
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(zsBuf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gz)
+	var allRawBytes bytes.Buffer
+	seenEntries := map[string]bool{}
+	for {
+		hdr, nextErr := tr.Next()
+		if errors.Is(nextErr, io.EOF) {
+			break
+		}
+		if nextErr != nil {
+			t.Fatal(nextErr)
+		}
+		seenEntries[hdr.Name] = true
+		data, _ := io.ReadAll(tr)
+		allRawBytes.Write(data)
+		// Assert zero secret tables survive in core.sqlite.
+		if hdr.Name == "core.sqlite" {
+			tmpCore := filepath.Join(t.TempDir(), "zs-core.sqlite")
+			_ = os.WriteFile(tmpCore, data, 0o600)
+			zdb, _ := sql.Open("sqlite", tmpCore)
+			var csrfCount, sessCount int
+			var pwHash []byte
+			_ = zdb.QueryRow(`SELECT COUNT(1) FROM instance_security_meta WHERE k = 'csrf_secret'`).Scan(&csrfCount)
+			_ = zdb.QueryRow(`SELECT COUNT(1) FROM sessions`).Scan(&sessCount)
+			_ = zdb.QueryRow(`SELECT password_hash FROM instance WHERE id = 1`).Scan(&pwHash)
+			_ = zdb.Close()
+			if csrfCount != 0 || sessCount != 0 || len(pwHash) != 0 {
+				t.Fatalf("zero-secrets core.sqlite leaked auth data: csrf=%d sess=%d pwHash=%d", csrfCount, sessCount, len(pwHash))
+			}
+		}
+	}
+	_ = gz.Close()
+
+	for _, forbidden := range append(append([]string(nil), backup.SealedSecretJSONFiles...), backup.CustodyArchiveEntry) {
+		if seenEntries[forbidden] {
+			t.Fatalf("zero-secrets export included forbidden secret file %s", forbidden)
+		}
+	}
+	rawStr := allRawBytes.String()
+	for _, needle := range []string{localModelsZS.URL, secretPlugin, secretTG, secretSalt} {
+		if strings.Contains(rawStr, needle) {
+			t.Fatalf("zero-secrets export leaked secret marker %q in archive bytes!", needle)
+		}
+	}
+}
+
+func TestPRS4HTTPBackupRestoreFreshnessAndOnboarding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Source Server A (authenticated owner with password + custody signer).
+	dirA := filepath.Join(t.TempDir(), "http-a")
+	signerDirA := filepath.Join(t.TempDir(), "http-signer-a")
+	_ = EnsurePrivateDirectory(dirA)
+	_ = EnsurePrivateDirectory(signerDirA)
+	krA := newPRS4MachineKeyring(0xD1)
+	storeA, err := openStoreWithTaskSecrets(dirA, krA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storeA.Close() })
+	custA, err := custody.NewService(custody.Config{DataDir: signerDirA, RequireOSKEK: true, KEKSource: krA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = custA.Close() })
+	storeA.custodySvc = custA
+
+	ownerPW := "OwnerPassPRS4!2026"
+	codeA, err := storeA.IssueClaimCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenA, err := storeA.Claim(ctx, codeA.Code, ownerPW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := custA.ConfigureOwnerAuth(ctx, ownerPW); err != nil {
+		t.Fatal(err)
+	}
+	csrfA := storeA.CSRFToken(tokenA)
+	if _, err := custA.CreateNativeWallet(ctx, "HTTPWallet1", custody.RoleTrading, "https://api.devnet.solana.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	tsA := httptest.NewUnstartedServer(nil)
+	hA, err := NewHTTPHandler(storeA, "http://"+tsA.Listener.Addr().String(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsA.Config.Handler = hA
+	tsA.Start()
+	t.Cleanup(tsA.Close)
+
+	// 1. Backup status initially warns never_backed_up.
+	stResp := doV2JSONRequest(t, http.MethodGet, tsA.URL+"/api/v1/system/backup/status", tsA.URL, tokenA, "", "", "application/json")
+	if stResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /backup/status: %d", stResp.StatusCode)
+	}
+	var st1 BackupStatusView
+	_ = json.NewDecoder(stResp.Body).Decode(&st1)
+	_ = stResp.Body.Close()
+	if !st1.StaleWarning || st1.StaleReason != "never_backed_up" || st1.CurrentWalletCount != 1 {
+		t.Fatalf("unexpected initial backup status: %+v", st1)
+	}
+
+	// 2. Generate 24-word recovery key via HTTP.
+	rkResp := doV2JSONRequest(t, http.MethodPost, tsA.URL+"/api/v1/system/backup/recovery-key", tsA.URL, tokenA, csrfA, "", "application/json")
+	if rkResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /backup/recovery-key: %d", rkResp.StatusCode)
+	}
+	var rkData struct {
+		RecoveryKey string   `json:"recoveryKey"`
+		Words       []string `json:"words"`
+	}
+	_ = json.NewDecoder(rkResp.Body).Decode(&rkData)
+	_ = rkResp.Body.Close()
+	if len(rkData.Words) != 24 || rkData.RecoveryKey == "" {
+		t.Fatalf("unexpected recovery key response: %+v", rkData)
+	}
+
+	// 3. POST /api/v1/system/backup mode=full requires step-up when owner password is set!
+	bkReqBody, _ := json.Marshal(map[string]any{
+		"mode":           "full",
+		"passphrase":     rkData.RecoveryKey,
+		"includeCustody": true,
+	})
+	noStepResp := doV2JSONRequest(t, http.MethodPost, tsA.URL+"/api/v1/system/backup", tsA.URL, tokenA, csrfA, string(bkReqBody), "application/json")
+	_ = noStepResp.Body.Close()
+	if noStepResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 step-up required without X-Fased-Step-Up, got %d", noStepResp.StatusCode)
+	}
+
+	// 4. Mint step-up token for action="system-backup" and download streaming .fasedbackup!
+	suBody, _ := json.Marshal(map[string]any{"password": ownerPW, "action": "system-backup", "walletId": "*"})
+	suResp := doV2JSONRequest(t, http.MethodPost, tsA.URL+"/api/v1/auth/step-up", tsA.URL, tokenA, csrfA, string(suBody), "application/json")
+	var suOut struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	_ = json.NewDecoder(suResp.Body).Decode(&suOut)
+	_ = suResp.Body.Close()
+	if suOut.StepUpToken == "" {
+		t.Fatalf("failed to obtain system-backup step-up token (status=%d)", suResp.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, tsA.URL+"/api/v1/system/backup", bytes.NewReader(bkReqBody))
+	req.Header.Set("Authorization", "Bearer "+tokenA)
+	req.Header.Set("X-CSRF-Token", csrfA)
+	req.Header.Set("Origin", tsA.URL)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Fased-Step-Up", suOut.StepUpToken)
+	bkResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveBytes, _ := io.ReadAll(bkResp.Body)
+	_ = bkResp.Body.Close()
+	if bkResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /backup full failed: %d %s", bkResp.StatusCode, string(archiveBytes))
+	}
+	if bkResp.Header.Get("X-Fased-Backup-Format") != backup.FormatV2 || bkResp.Header.Get("X-Fased-Custody-Included") != "true" {
+		t.Fatalf("unexpected backup response headers: %+v", bkResp.Header)
+	}
+
+	// 5. Backup status is now fresh; creating another wallet triggers staleWarning=new_wallets!
+	stResp2 := doV2JSONRequest(t, http.MethodGet, tsA.URL+"/api/v1/system/backup/status", tsA.URL, tokenA, "", "", "application/json")
+	var st2 BackupStatusView
+	_ = json.NewDecoder(stResp2.Body).Decode(&st2)
+	_ = stResp2.Body.Close()
+	if st2.StaleWarning || !st2.LastBackupCustody || st2.LastWalletCount != 1 {
+		t.Fatalf("expected fresh backup status after full backup, got %+v", st2)
+	}
+	if _, err := custA.CreateNativeWallet(ctx, "HTTPWallet2", custody.RoleTrading, "https://api.devnet.solana.com"); err != nil {
+		t.Fatal(err)
+	}
+	stResp3 := doV2JSONRequest(t, http.MethodGet, tsA.URL+"/api/v1/system/backup/status", tsA.URL, tokenA, "", "", "application/json")
+	var st3 BackupStatusView
+	_ = json.NewDecoder(stResp3.Body).Decode(&st3)
+	_ = stResp3.Body.Close()
+	if !st3.StaleWarning || st3.StaleReason != "new_wallets" || st3.WalletsCreatedSince != 1 {
+		t.Fatalf("expected new_wallets freshness warning, got %+v", st3)
+	}
+
+	// 6. Fresh Unclaimed Server B restores via pre-auth X-Fased-Claim-Code!
+	dirB := filepath.Join(t.TempDir(), "http-b")
+	signerDirB := filepath.Join(t.TempDir(), "http-signer-b")
+	_ = EnsurePrivateDirectory(dirB)
+	_ = EnsurePrivateDirectory(signerDirB)
+	krB := newPRS4MachineKeyring(0xE2)
+	storeB, err := openStoreWithTaskSecrets(dirB, krB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storeB.Close() })
+	custB, err := custody.NewService(custody.Config{DataDir: signerDirB, RequireOSKEK: true, KEKSource: krB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = custB.Close() })
+	storeB.custodySvc = custB
+
+	claimB, err := storeB.IssueClaimCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsB := httptest.NewUnstartedServer(nil)
+	hB, err := NewHTTPHandler(storeB, "http://"+tsB.Listener.Addr().String(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsB.Config.Handler = hB
+	tsB.Start()
+	t.Cleanup(tsB.Close)
+
+	// Wrong passphrase returns HTTP 400 invalid_passphrase (NEVER 401!).
+	badReq, _ := http.NewRequest(http.MethodPost, tsB.URL+"/api/v1/system/restore/verify", bytes.NewReader(archiveBytes))
+	badReq.Header.Set("Origin", tsB.URL)
+	badReq.Header.Set("Content-Type", "application/octet-stream")
+	badReq.Header.Set("X-Fased-Claim-Code", claimB.Code)
+	badReq.Header.Set("X-Fased-Backup-Passphrase", "wrong-key-9999999")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var badErr map[string]string
+	_ = json.NewDecoder(badResp.Body).Decode(&badErr)
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest || badErr["code"] != "invalid_passphrase" {
+		t.Fatalf("expected 400 invalid_passphrase, got %d %+v", badResp.StatusCode, badErr)
+	}
+
+	// Correct 24-word recovery key verifies & restores onto Server B cleanly!
+	restReq, _ := http.NewRequest(http.MethodPost, tsB.URL+"/api/v1/system/restore", bytes.NewReader(archiveBytes))
+	restReq.Header.Set("Origin", tsB.URL)
+	restReq.Header.Set("Content-Type", "application/octet-stream")
+	restReq.Header.Set("X-Fased-Claim-Code", claimB.Code)
+	restReq.Header.Set("X-Fased-Backup-Passphrase", rkData.RecoveryKey)
+	restResp, err := http.DefaultClient.Do(restReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restOut BackupRestoreResult
+	_ = json.NewDecoder(restResp.Body).Decode(&restOut)
+	_ = restResp.Body.Close()
+	if restResp.StatusCode != http.StatusOK || !restOut.Restored || !restOut.CustodyRestored {
+		t.Fatalf("pre-auth onboarding restore failed: status=%d out=%+v", restResp.StatusCode, restOut)
+	}
+	wsB, err := custB.ListWallets(ctx)
+	if err != nil || len(wsB) != 1 || wsB[0].Name != "HTTPWallet1" {
+		t.Fatalf("expected restored HTTPWallet1 on Server B, got %+v err=%v", wsB, err)
+	}
+}

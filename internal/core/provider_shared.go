@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -446,18 +447,47 @@ func legacySignInModelPolicy(model string) *OpenAIModelPolicy {
 	return &copy
 }
 
-func (s *Store) taskSecretKey(ctx context.Context, create bool) ([]byte, error) {
-	source := s.taskSecrets
-	if source == nil {
-		source = providersecrets.Native{}
+const aiVaultKeyPurpose = "fased-ai-credentials-key:v1"
+
+func (s *Store) taskSecretSource() providersecrets.Source {
+	if s.taskSecrets != nil {
+		return s.taskSecrets
 	}
-	return source.Key(ctx, s.instanceID, create)
+	return providersecrets.Native{}
+}
+
+func (s *Store) taskSecretKey(ctx context.Context, create bool) ([]byte, error) {
+	return providersecrets.ResolveAppMasterKey(ctx, s.taskSecretSource(), create)
+}
+
+func (s *Store) legacyTaskSecretKey(ctx context.Context) ([]byte, error) {
+	return s.taskSecretSource().Key(ctx, s.instanceID, false)
+}
+
+func (s *Store) aiVaultDEKPath() string {
+	return filepath.Join(s.dir, "ai-vault.key")
+}
+
+// aiVaultDEK returns the portable 32-byte data encryption key for OS-protected
+// ai-credentials.json entries, sealed under fased-app-master-key via HKDF.
+func (s *Store) aiVaultDEK(ctx context.Context, create bool) ([]byte, error) {
+	src := s.taskSecretSource()
+	keyPath := s.aiVaultDEKPath()
+	if !create {
+		key, _, err := providersecrets.LoadExistingSealedKeyWithLegacy(ctx, src, keyPath, aiVaultKeyPurpose, nil)
+		return key, err
+	}
+	if err := privateDir(s.dir); err != nil {
+		return nil, err
+	}
+	key, _, err := providersecrets.LoadOrCreateSealedKey(ctx, src, keyPath, aiVaultKeyPurpose, true)
+	return key, err
 }
 
 func (s *Store) probeTaskSecrets(ctx context.Context) bool {
 	key, err := s.taskSecretKey(ctx, false)
 	defer clear(key)
-	s.persistentTaskAccessAvailable = err == nil && len(key) == 32 || errors.Is(err, providersecrets.ErrMissing)
+	s.persistentTaskAccessAvailable = (err == nil && len(key) == 32) || errors.Is(err, providersecrets.ErrMissing)
 	return s.persistentTaskAccessAvailable
 }
 

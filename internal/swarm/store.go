@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,10 +26,43 @@ const (
 	maxSignals          = 200
 	sealedSwarmKeyMagic = "FASED-SEALED-V1:"
 	swarmVaultCredName  = "fased-swarm-seed-key"
+	swarmKeyHKDFPurpose = "fased-swarm-seed-key:v1"
 	swarmSealNonceSize  = 12
 )
 
 var swarmSeedAAD = []byte("fased-swarm-seed-v1")
+
+// OpenLegacySwarmSeed unwraps pre-consolidation FASED-SEALED-V1 swarm.key files sealed
+// directly under the legacy fased-swarm-seed-key keychain entry.
+func OpenLegacySwarmSeed(ctx context.Context, src providersecrets.Source, raw []byte) ([]byte, error) {
+	if !bytes.HasPrefix(raw, []byte(sealedSwarmKeyMagic)) {
+		return nil, errors.New("not a legacy sealed swarm key")
+	}
+	if src == nil {
+		return nil, providersecrets.ErrUnavailable
+	}
+	osKey, err := src.Key(ctx, swarmVaultCredName, false)
+	if err != nil || len(osKey) != 32 {
+		if osKey != nil {
+			clear(osKey)
+		}
+		return nil, errors.New("sealed swarm seed requires OS credential store")
+	}
+	defer clear(osKey)
+	body := raw[len(sealedSwarmKeyMagic):]
+	if len(body) <= swarmSealNonceSize {
+		return nil, errors.New("corrupted sealed swarm seed")
+	}
+	plain, openErr := providersecrets.Open(osKey, body[:swarmSealNonceSize], body[swarmSealNonceSize:], swarmSeedAAD)
+	if openErr != nil {
+		return nil, fmt.Errorf("open sealed swarm seed: %w", openErr)
+	}
+	if len(plain) != ed25519.SeedSize {
+		clear(plain)
+		return nil, errors.New("invalid sealed swarm seed length")
+	}
+	return plain, nil
+}
 
 type store struct {
 	dir        string
@@ -40,34 +71,6 @@ type store struct {
 	keyStorage string
 	now        func() time.Time
 	mu         sync.Mutex
-}
-
-func resolveVaultKey(src providersecrets.Source, name string) []byte {
-	if src == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	k, err := src.Key(ctx, name, true)
-	if err != nil || len(k) != 32 {
-		if k != nil {
-			clear(k)
-		}
-		return nil
-	}
-	return k
-}
-
-func sealSwarmSeedBytes(osKey, seed []byte) ([]byte, error) {
-	nonce, ct, err := providersecrets.Seal(osKey, seed, swarmSeedAAD)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]byte, 0, len(sealedSwarmKeyMagic)+len(nonce)+len(ct))
-	out = append(out, sealedSwarmKeyMagic...)
-	out = append(out, nonce...)
-	out = append(out, ct...)
-	return out, nil
 }
 
 func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Source) (*store, error) {
@@ -149,158 +152,63 @@ CREATE INDEX IF NOT EXISTS idx_swarm_signals_ts ON swarm_signals(verified_at DES
 	return st, nil
 }
 
-func writeSwarmKeyFile(path string, data []byte) error {
-	if len(data) != ed25519.SeedSize && !bytes.HasPrefix(data, []byte(sealedSwarmKeyMagic)) {
-		return errors.New("swarm key seed must be 32 bytes or sealed envelope")
+func (s *store) ensureConfigRow(ctx context.Context, src providersecrets.Source) error {
+	keyPath := filepath.Join(s.dir, swarmKeyName)
+
+	// Migrate legacy DB-stored local_seed into consolidated swarm.key when key file does not yet exist.
+	if _, statErr := os.Stat(keyPath); errors.Is(statErr, os.ErrNotExist) {
+		var seedBytes []byte
+		dbErr := s.db.QueryRowContext(ctx, `SELECT local_seed FROM swarm_config WHERE id = 1`).Scan(&seedBytes)
+		if dbErr == nil && len(seedBytes) == ed25519.SeedSize {
+			defer clear(seedBytes)
+			mode, sErr := providersecrets.SealRawKey(ctx, src, keyPath, swarmKeyHKDFPurpose, seedBytes, false)
+			if sErr != nil {
+				return sErr
+			}
+			copy(s.seed[:], seedBytes)
+			if mode == "os_hkdf" {
+				s.keyStorage = "os_vault"
+			} else {
+				s.keyStorage = mode
+			}
+			_, err := s.db.ExecContext(ctx, `UPDATE swarm_config SET local_seed = X'' WHERE id = 1`)
+			return err
+		}
+		if seedBytes != nil {
+			clear(seedBytes)
+		}
+		if dbErr != nil && !errors.Is(dbErr, sql.ErrNoRows) {
+			return dbErr
+		}
 	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".swarm.key.*")
+
+	plain, mode, err := providersecrets.LoadOrCreateSealedKeyWithLegacy(ctx, src, keyPath, swarmKeyHKDFPurpose, false, OpenLegacySwarmSeed)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	_ = os.Chmod(path, 0o600)
-	return nil
-}
-
-func (s *store) persistSwarmSeed(keyPath string, seed, osKey []byte) error {
-	if osKey != nil {
-		sealed, err := sealSwarmSeedBytes(osKey, seed)
-		if err != nil {
-			return err
-		}
-		if err := writeSwarmKeyFile(keyPath, sealed); err != nil {
-			return err
-		}
+	defer clear(plain)
+	copy(s.seed[:], plain)
+	if mode == "os_hkdf" {
 		s.keyStorage = "os_vault"
+	} else {
+		s.keyStorage = mode
+	}
+
+	var existingSeed []byte
+	rowErr := s.db.QueryRowContext(ctx, `SELECT local_seed FROM swarm_config WHERE id = 1`).Scan(&existingSeed)
+	if rowErr == nil {
+		if len(existingSeed) > 0 {
+			clear(existingSeed)
+			if _, err := s.db.ExecContext(ctx, `UPDATE swarm_config SET local_seed = X'' WHERE id = 1`); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	if err := writeSwarmKeyFile(keyPath, seed); err != nil {
-		return err
+	if !errors.Is(rowErr, sql.ErrNoRows) {
+		return rowErr
 	}
-	s.keyStorage = "file_0600"
-	return nil
-}
-
-func (s *store) ensureConfigRow(ctx context.Context, src providersecrets.Source) error {
-	osKey := resolveVaultKey(src, swarmVaultCredName)
-	defer func() {
-		if osKey != nil {
-			clear(osKey)
-		}
-	}()
-
-	keyPath := filepath.Join(s.dir, swarmKeyName)
-	keyBytes, keyErr := os.ReadFile(keyPath)
-	if keyErr == nil {
-		defer clear(keyBytes)
-		if bytes.HasPrefix(keyBytes, []byte(sealedSwarmKeyMagic)) {
-			if osKey == nil {
-				return errors.New("sealed swarm seed requires OS credential store")
-			}
-			body := keyBytes[len(sealedSwarmKeyMagic):]
-			if len(body) <= swarmSealNonceSize {
-				return errors.New("corrupted sealed swarm seed")
-			}
-			plain, openErr := providersecrets.Open(osKey, body[:swarmSealNonceSize], body[swarmSealNonceSize:], swarmSeedAAD)
-			if openErr != nil {
-				return fmt.Errorf("open sealed swarm seed: %w", openErr)
-			}
-			defer clear(plain)
-			if len(plain) != ed25519.SeedSize {
-				return errors.New("invalid sealed swarm seed length")
-			}
-			copy(s.seed[:], plain)
-			s.keyStorage = "os_vault"
-		} else if len(keyBytes) == ed25519.SeedSize {
-			copy(s.seed[:], keyBytes)
-			if osKey != nil {
-				if err := s.persistSwarmSeed(keyPath, s.seed[:], osKey); err != nil {
-					return err
-				}
-			} else {
-				s.keyStorage = "file_0600"
-			}
-		} else {
-			return errors.New("invalid swarm key format")
-		}
-
-		var existingSeed []byte
-		rowErr := s.db.QueryRowContext(ctx, `SELECT local_seed FROM swarm_config WHERE id = 1`).Scan(&existingSeed)
-		if rowErr == nil {
-			if len(existingSeed) > 0 {
-				clear(existingSeed)
-				if _, err := s.db.ExecContext(ctx, `UPDATE swarm_config SET local_seed = X'' WHERE id = 1`); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		if !errors.Is(rowErr, sql.ErrNoRows) {
-			return rowErr
-		}
-		localPeerID := "peer-" + hex.EncodeToString(s.seed[:6])
-		nowUnix := s.now().UTC().Unix()
-		_, err := s.db.ExecContext(ctx, `
-INSERT INTO swarm_config(id, enabled, copy_mode, local_peer_id, local_seed, updated_at)
-VALUES(1, 0, 'shadow', ?, X'', ?)
-`, localPeerID, nowUnix)
-		return err
-	}
-	if !errors.Is(keyErr, os.ErrNotExist) {
-		return keyErr
-	}
-
-	var seedBytes []byte
-	err := s.db.QueryRowContext(ctx, `SELECT local_seed FROM swarm_config WHERE id = 1`).Scan(&seedBytes)
-	if err == nil && len(seedBytes) == ed25519.SeedSize {
-		defer clear(seedBytes)
-		if wErr := s.persistSwarmSeed(keyPath, seedBytes, osKey); wErr != nil {
-			return wErr
-		}
-		copy(s.seed[:], seedBytes)
-		_, err = s.db.ExecContext(ctx, `UPDATE swarm_config SET local_seed = X'' WHERE id = 1`)
-		return err
-	}
-	if seedBytes != nil {
-		clear(seedBytes)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-
-	var seed [32]byte
-	if _, rErr := io.ReadFull(rand.Reader, seed[:]); rErr != nil {
-		return rErr
-	}
-	if wErr := s.persistSwarmSeed(keyPath, seed[:], osKey); wErr != nil {
-		clear(seed[:])
-		return wErr
-	}
-	copy(s.seed[:], seed[:])
-	localPeerID := "peer-" + hex.EncodeToString(seed[:6])
-	clear(seed[:])
+	localPeerID := "peer-" + hex.EncodeToString(s.seed[:6])
 	nowUnix := s.now().UTC().Unix()
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO swarm_config(id, enabled, copy_mode, local_peer_id, local_seed, updated_at)

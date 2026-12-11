@@ -315,8 +315,8 @@ func TestCEXMasterKeyOSVaultSealingAndMigration(t *testing.T) {
 	_ = svc.Close()
 
 	rawKeyFile, err := os.ReadFile(filepath.Join(dir, "cex", "cex.key"))
-	if err != nil || !bytes.HasPrefix(rawKeyFile, []byte(sealedKeyMagic)) {
-		t.Fatalf("expected sealed prefix on cex.key, got len=%d err=%v", len(rawKeyFile), err)
+	if err != nil || !bytes.HasPrefix(rawKeyFile, []byte(providersecrets.SealedKeyMagic)) {
+		t.Fatalf("expected consolidated HKDF sealed prefix on cex.key, got len=%d err=%v", len(rawKeyFile), err)
 	}
 
 	// Reopen with same vault source preserves sealed credentials.

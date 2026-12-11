@@ -236,8 +236,8 @@ func TestCorePR2BackupCustodyNoticeAndIncludeCustodyRestore(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dstDir, "core.sqlite")); err != nil {
 		t.Fatalf("missing restored core.sqlite: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dstSignerDir, "custody.sqlite")); err != nil {
-		t.Fatalf("missing restored custody.sqlite in --signer-data-dir: %v", err)
+	if _, err := os.Stat(filepath.Join(dstSignerDir, "signer-vault", "custody.sqlite")); err != nil {
+		t.Fatalf("missing restored signer-vault/custody.sqlite in --signer-data-dir: %v", err)
 	}
 }
 

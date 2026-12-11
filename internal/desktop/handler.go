@@ -206,11 +206,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "desktop origin required")
 		return
 	}
-	reqLimit := RequestBodyLimit(r.URL.Path)
-	body, err := io.ReadAll(io.LimitReader(r.Body, reqLimit+1))
-	if err != nil || int64(len(body)) > reqLimit {
-		fail(w, 413, "request too large")
-		return
+	isStreamUpload := isStreamingUploadRoute(r.URL.Path)
+	var body []byte
+	if !isStreamUpload {
+		reqLimit := RequestBodyLimit(r.URL.Path)
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, reqLimit+1))
+		if err != nil || int64(len(body)) > reqLimit {
+			fail(w, 413, "request too large")
+			return
+		}
 	}
 	if r.URL.Path == "/api/v1/installation/connect" {
 		if !h.connectLimiter.Allow(time.Now(), "desktop-connect", 10) {
@@ -330,8 +335,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(code)
 		return
 	}
-	response, err := forward(r.Context(), client, r, body)
-	if err != nil && pooled {
+	var response *http.Response
+	if isStreamUpload {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBackupRestoreUploadBytes)
+		response, err = forwardStream(r.Context(), client, r)
+	} else {
+		response, err = forward(r.Context(), client, r, body)
+	}
+	if err != nil && pooled && !isStreamUpload {
 		h.evictPooledClient(client)
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			freshClient, _, _, freshPooled, aErr := h.acquireClient(r.Context())
@@ -353,6 +364,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer response.Body.Close()
+	if r.URL.Path == "/api/v1/system/restore" && response.StatusCode == http.StatusOK {
+		h.mu.Lock()
+		h.instance = ""
+		h.mu.Unlock()
+		if pooled {
+			h.evictPooledClient(client)
+		}
+	}
 	if r.URL.Path == "/api/v1/mcp" && response.StatusCode == http.StatusAccepted {
 		n, readErr := io.Copy(io.Discard, io.LimitReader(response.Body, 1025))
 		if readErr != nil || n > 1024 {
@@ -419,6 +438,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", ct)
 		if disp := strings.TrimSpace(response.Header.Get("Content-Disposition")); disp != "" {
 			w.Header().Set("Content-Disposition", disp)
+		}
+		if fmtHdr := strings.TrimSpace(response.Header.Get("X-Fased-Backup-Format")); fmtHdr != "" {
+			w.Header().Set("X-Fased-Backup-Format", fmtHdr)
+		}
+		if custodyHdr := strings.TrimSpace(response.Header.Get("X-Fased-Custody-Included")); custodyHdr != "" {
+			w.Header().Set("X-Fased-Custody-Included", custodyHdr)
 		}
 	} else {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1103,9 +1128,9 @@ func allowed(method, route string) bool {
 		return method == "GET"
 	case "/api/v1/updates/apply":
 		return method == "GET" || method == "POST"
-	case "/api/v1/system/doctor", "/api/v1/system/audit-log", "/api/v1/system/support-bundle":
+	case "/api/v1/system/doctor", "/api/v1/system/audit-log", "/api/v1/system/support-bundle", "/api/v1/system/backup/status":
 		return method == http.MethodGet
-	case "/api/v1/system/backup":
+	case "/api/v1/system/backup", "/api/v1/system/backup/recovery-key", "/api/v1/system/restore", "/api/v1/system/restore/verify":
 		return method == http.MethodPost
 	case "/api/v1/setup":
 		return method == "GET" || method == "PUT"
@@ -1229,6 +1254,44 @@ func allowed(method, route string) bool {
 func PublicRequestAllowed(r *http.Request) bool {
 	return !strings.HasPrefix(r.URL.Path, "/api/v1/installation/") && allowed(r.Method, r.URL.Path) && allowedQuery(r)
 }
+
+const maxBackupRestoreUploadBytes int64 = 2 * 1024 * 1024 * 1024
+
+func isStreamingUploadRoute(route string) bool {
+	return route == "/api/v1/system/restore" || route == "/api/v1/system/restore/verify"
+}
+
+func forwardStream(ctx context.Context, client *core.Client, original *http.Request) (*http.Response, error) {
+	r, err := http.NewRequestWithContext(ctx, original.Method, client.Endpoint.URL+original.URL.RequestURI(), original.Body)
+	if err != nil {
+		return nil, err
+	}
+	if original.ContentLength >= 0 && original.ContentLength <= maxBackupRestoreUploadBytes {
+		r.ContentLength = original.ContentLength
+	}
+	for _, name := range []string{
+		"Authorization",
+		"Content-Type",
+		"X-CSRF-Token",
+		"Accept",
+		"X-Fased-Pair",
+		"X-Fased-Step-Up",
+		"X-Fased-Backup-Passphrase",
+		"X-Fased-Backup-Filename",
+		"X-Fased-Claim-Code",
+	} {
+		if value := original.Header.Get(name); value != "" {
+			r.Header.Set(name, value)
+		}
+	}
+	if r.Method != "GET" {
+		r.Header.Set("Origin", client.Endpoint.URL)
+	}
+	httpClient := *client.HTTP
+	httpClient.Timeout = 5 * time.Minute
+	return httpClient.Do(r)
+}
+
 func forward(ctx context.Context, client *core.Client, original *http.Request, body []byte) (*http.Response, error) {
 	r, err := http.NewRequestWithContext(ctx, original.Method, client.Endpoint.URL+original.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
@@ -1245,6 +1308,8 @@ func forward(ctx context.Context, client *core.Client, original *http.Request, b
 	httpClient := *client.HTTP
 	if StreamingRoute(original.URL.Path) {
 		httpClient.Timeout = 0
+	} else if original.URL.Path == "/api/v1/system/backup" {
+		httpClient.Timeout = 5 * time.Minute
 	} else if needsExtendedTimeout(original.URL.Path) {
 		if httpClient.Timeout > 0 && httpClient.Timeout < 2*time.Minute {
 			httpClient.Timeout = 2 * time.Minute
@@ -1288,7 +1353,7 @@ func allowedPassthroughContentType(route, ct string) bool {
 	case "/api/v1/wallets/export/tax-csv":
 		return strings.HasPrefix(ct, "text/csv")
 	case "/api/v1/system/backup":
-		return strings.HasPrefix(ct, "application/gzip")
+		return strings.HasPrefix(ct, "application/gzip") || strings.HasPrefix(ct, "application/octet-stream")
 	case "/api/v1/market/points":
 		return strings.HasPrefix(ct, "application/json") ||
 			strings.HasPrefix(ct, "application/x-ndjson") ||
@@ -1302,7 +1367,7 @@ func responseLimit(route string) int64 {
 	// The agent view includes the bounded 512 KiB document plus JSON escaping,
 	// progress and view fields. Other routes keep their original small bound.
 	if route == "/api/v1/system/backup" {
-		return 64 * 1024 * 1024
+		return 2 * 1024 * 1024 * 1024
 	}
 	if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents/v2/") {
 		return 4 * 1024 * 1024
