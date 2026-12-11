@@ -599,6 +599,23 @@ func defaultMCPProfileID(ctx context.Context, s *Store) string {
 	return "operator"
 }
 
+func isUntrustedMCPResource(uri string) bool {
+	switch strings.TrimSpace(uri) {
+	case "fased://intel/events",
+		"fased://hub/packages",
+		"fased://tasks",
+		"fased://memories",
+		"fased://strategies",
+		"fased://lab/scripts",
+		"fased://market/watchlists",
+		"fased://automation/triggers",
+		"fased://swarm/status":
+		return true
+	default:
+		return false
+	}
+}
+
 func readMCPResource(ctx context.Context, s *Store, uri string) (any, error) {
 	if s == nil {
 		return nil, errors.New("workspace store unavailable")

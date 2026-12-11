@@ -181,6 +181,10 @@ export function TradeWorkspaceMenu({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    if (file.size > 256 * 1024) {
+      setImportError("Workspace backup file exceeds 256 KiB limit");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === "string" ? reader.result : "";

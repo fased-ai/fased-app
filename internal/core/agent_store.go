@@ -682,6 +682,10 @@ func (s *Store) getThreadRow(ctx context.Context, v2 *agentV2Store, id string) (
 		return AgentThread{}, err
 	}
 	t.Archived = arch != 0
+	var taintedAt int64
+	if err := v2.db.QueryRowContext(ctx, `SELECT COALESCE(tainted_at, 0) FROM thread_taint WHERE thread_id=?`, id).Scan(&taintedAt); err == nil && taintedAt > 0 {
+		t.TaintedAt = taintedAt
+	}
 	return t, nil
 }
 
@@ -799,8 +803,10 @@ func (s *Store) GetThreadPage(ctx context.Context, id string, limit, beforeSeq i
 	tcRows.Close()
 
 	apRows, err := v2.db.QueryContext(ctx,
-		`SELECT id,thread_id,message_id,tool_call_id,tool_name,title,summary,payload_json,status,decision_note,created_at,decided_at
-		 FROM approvals WHERE thread_id=? ORDER BY created_at ASC, id ASC`,
+		`SELECT a.id,a.thread_id,a.message_id,a.tool_call_id,a.tool_name,a.title,a.summary,a.payload_json,a.status,a.decision_note,a.created_at,a.decided_at,COALESCE(at.tainted,0)
+		 FROM approvals a
+		 LEFT JOIN approval_taint at ON at.approval_id = a.id
+		 WHERE a.thread_id=? ORDER BY a.created_at ASC, a.id ASC`,
 		id,
 	)
 	if err != nil {
@@ -809,10 +815,12 @@ func (s *Store) GetThreadPage(ctx context.Context, id string, limit, beforeSeq i
 	pending := []AgentApproval{}
 	for apRows.Next() {
 		var ap AgentApproval
-		if err := apRows.Scan(&ap.ID, &ap.ThreadID, &ap.MessageID, &ap.ToolCallID, &ap.ToolName, &ap.Title, &ap.Summary, &ap.PayloadJSON, &ap.Status, &ap.DecisionNote, &ap.CreatedAt, &ap.DecidedAt); err != nil {
+		var apTainted int
+		if err := apRows.Scan(&ap.ID, &ap.ThreadID, &ap.MessageID, &ap.ToolCallID, &ap.ToolName, &ap.Title, &ap.Summary, &ap.PayloadJSON, &ap.Status, &ap.DecisionNote, &ap.CreatedAt, &ap.DecidedAt, &apTainted); err != nil {
 			apRows.Close()
 			return AgentThreadDetail{}, err
 		}
+		ap.Tainted = apTainted != 0 || thread.TaintedAt > 0
 		if idx, ok := msgIdx[ap.MessageID]; ok {
 			msgs[idx].Approvals = append(msgs[idx].Approvals, ap)
 		}
@@ -1056,6 +1064,9 @@ func (s *Store) CreateApproval(ctx context.Context, ap AgentApproval) (AgentAppr
 	if err != nil {
 		return AgentApproval{}, err
 	}
+	if ap.Tainted {
+		_, _ = v2.db.ExecContext(ctx, `INSERT OR REPLACE INTO approval_taint(approval_id, tainted) VALUES(?, 1)`, ap.ID)
+	}
 	return ap, nil
 }
 
@@ -1074,6 +1085,9 @@ func (s *Store) GetApproval(ctx context.Context, id string) (AgentApproval, erro
 	).Scan(&ap.ID, &ap.ThreadID, &ap.MessageID, &ap.ToolCallID, &ap.ToolName, &ap.Title, &ap.Summary, &ap.PayloadJSON, &ap.Status, &ap.DecisionNote, &ap.CreatedAt, &ap.DecidedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentApproval{}, ErrApprovalNotFound
+	}
+	if err == nil {
+		ap.Tainted = s.IsApprovalTainted(ctx, ap.ID)
 	}
 	return ap, err
 }

@@ -12,6 +12,7 @@ const (
 	MaxEvalSteps      = 500_000
 	MaxRecursionDepth = 32
 	MaxCallDepth      = 16
+	MaxHTFDepth       = 2
 	MaxLoopIters      = 10_000
 	MaxInputs         = 12
 	MaxPlots          = 8
@@ -29,7 +30,13 @@ func (f NullableFloat) MarshalJSON() ([]byte, error) {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return []byte("null"), nil
 	}
+	if math.Abs(v) > 1e15 {
+		return []byte(strconv.FormatFloat(v, 'g', -1, 64)), nil
+	}
 	rounded := math.Round(v*1e6) / 1e6
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) {
+		return []byte("null"), nil
+	}
 	return []byte(strconv.FormatFloat(rounded, 'f', -1, 64)), nil
 }
 

@@ -22,10 +22,150 @@ func marshalCanonicalJSON(v any) []byte {
 	return bytes.TrimRight(buf.Bytes(), "\n")
 }
 
-// OfficialMaintainerPubKeys pins the Ed25519 public keys authorized to countersign
-// maintainer_verified packages published through fased-ai/fased-hub.
-var OfficialMaintainerPubKeys = []string{
+// officialMaintainerPubKeys pins the default Ed25519 public keys authorized to countersign
+// maintainer_verified packages published through fased-ai/fased-hub. Unexported so callers
+// cannot mutate trust roots at runtime.
+var officialMaintainerPubKeys = []string{
 	"506ece76e8985bb2ae0b314b565f10dee8ca8f104742628503d63d4a19af019f",
+}
+
+// OfficialMaintainerPubKeysCopy returns a defensive copy of the pinned maintainer keys.
+func OfficialMaintainerPubKeysCopy() []string {
+	return append([]string(nil), officialMaintainerPubKeys...)
+}
+
+// RootKeySignature binds a root Ed25519 key's signature over a signed maintainers manifest.
+type RootKeySignature struct {
+	RootPubKeyHex string `json:"rootPubKeyHex"`
+	SignatureHex  string `json:"signatureHex"`
+}
+
+// SignedMaintainersManifest enables 2-of-3 quorum maintainer key rotation and revocation
+// with monotonic epoch anti-rollback and expiry enforcement.
+type SignedMaintainersManifest struct {
+	Schema         string             `json:"schema"`
+	Epoch          int64              `json:"epoch"`
+	ExpiresAt      int64              `json:"expiresAt"`
+	ActivePubKeys  []string           `json:"activePubKeys"`
+	RevokedPubKeys []string           `json:"revokedPubKeys,omitempty"`
+	RootSignatures []RootKeySignature `json:"rootSignatures"`
+}
+
+func canonicalMaintainersManifestBytes(doc SignedMaintainersManifest) []byte {
+	active := make([]string, 0, len(doc.ActivePubKeys))
+	for _, k := range doc.ActivePubKeys {
+		if c := strings.ToLower(strings.TrimSpace(k)); c != "" {
+			active = append(active, c)
+		}
+	}
+	slices.Sort(active)
+	revoked := make([]string, 0, len(doc.RevokedPubKeys))
+	for _, k := range doc.RevokedPubKeys {
+		if c := strings.ToLower(strings.TrimSpace(k)); c != "" {
+			revoked = append(revoked, c)
+		}
+	}
+	slices.Sort(revoked)
+	payload := struct {
+		Schema         string   `json:"schema"`
+		Epoch          int64    `json:"epoch"`
+		ExpiresAt      int64    `json:"expiresAt"`
+		ActivePubKeys  []string `json:"activePubKeys"`
+		RevokedPubKeys []string `json:"revokedPubKeys,omitempty"`
+	}{
+		Schema:         "fased-hub-maintainers/1",
+		Epoch:          doc.Epoch,
+		ExpiresAt:      doc.ExpiresAt,
+		ActivePubKeys:  active,
+		RevokedPubKeys: revoked,
+	}
+	return marshalCanonicalJSON(payload)
+}
+
+// SignMaintainersManifest attaches a root key signature over a maintainers rotation/revocation manifest.
+func SignMaintainersManifest(rootPriv ed25519.PrivateKey, doc *SignedMaintainersManifest) error {
+	if doc == nil || len(rootPriv) != ed25519.PrivateKeySize {
+		return errors.New("valid root Ed25519 private key and manifest required")
+	}
+	doc.Schema = "fased-hub-maintainers/1"
+	pubHex := hex.EncodeToString(rootPriv.Public().(ed25519.PublicKey))
+	sigHex := hex.EncodeToString(ed25519.Sign(rootPriv, canonicalMaintainersManifestBytes(*doc)))
+	for i := range doc.RootSignatures {
+		if strings.EqualFold(doc.RootSignatures[i].RootPubKeyHex, pubHex) {
+			doc.RootSignatures[i].SignatureHex = sigHex
+			return nil
+		}
+	}
+	doc.RootSignatures = append(doc.RootSignatures, RootKeySignature{
+		RootPubKeyHex: pubHex,
+		SignatureHex:  sigHex,
+	})
+	return nil
+}
+
+// VerifySignedMaintainersManifest verifies a 2-of-N (minimum 2 distinct trusted root keys)
+// maintainer rotation/revocation manifest, enforcing monotonic epoch and expiry.
+func VerifySignedMaintainersManifest(doc SignedMaintainersManifest, trustedRootKeys []string, minEpoch, nowUnix int64) (active []string, revoked []string, err error) {
+	if strings.TrimSpace(doc.Schema) != "fased-hub-maintainers/1" {
+		return nil, nil, errors.New("unsupported maintainers manifest schema")
+	}
+	if doc.Epoch <= minEpoch {
+		return nil, nil, fmt.Errorf("maintainers manifest epoch %d must exceed %d (rollback rejected)", doc.Epoch, minEpoch)
+	}
+	if doc.ExpiresAt <= nowUnix {
+		return nil, nil, errors.New("maintainers manifest expired")
+	}
+	if len(trustedRootKeys) < 2 {
+		return nil, nil, errors.New("at least 2 trusted root keys required for quorum verification")
+	}
+	msg := canonicalMaintainersManifestBytes(doc)
+	validRoots := make(map[string]struct{})
+	for _, rs := range doc.RootSignatures {
+		pubHex := strings.ToLower(strings.TrimSpace(rs.RootPubKeyHex))
+		if !isPinnedPubKey(pubHex, trustedRootKeys) {
+			continue
+		}
+		if _, dup := validRoots[pubHex]; dup {
+			continue
+		}
+		pub, pErr := hex.DecodeString(pubHex)
+		sig, sErr := hex.DecodeString(strings.ToLower(strings.TrimSpace(rs.SignatureHex)))
+		if pErr != nil || len(pub) != ed25519.PublicKeySize || sErr != nil || len(sig) != ed25519.SignatureSize {
+			continue
+		}
+		if ed25519.Verify(pub, msg, sig) {
+			validRoots[pubHex] = struct{}{}
+		}
+	}
+	if len(validRoots) < 2 {
+		return nil, nil, fmt.Errorf("maintainers manifest requires >= 2 valid root signatures, got %d", len(validRoots))
+	}
+	revokedSet := make(map[string]struct{}, len(doc.RevokedPubKeys))
+	for _, rk := range doc.RevokedPubKeys {
+		c := strings.ToLower(strings.TrimSpace(rk))
+		if b, dErr := hex.DecodeString(c); dErr == nil && len(b) == ed25519.PublicKeySize {
+			if _, dup := revokedSet[c]; !dup {
+				revokedSet[c] = struct{}{}
+				revoked = append(revoked, c)
+			}
+		}
+	}
+	activeSeen := make(map[string]struct{}, len(doc.ActivePubKeys))
+	for _, ak := range doc.ActivePubKeys {
+		c := strings.ToLower(strings.TrimSpace(ak))
+		if _, isRev := revokedSet[c]; isRev {
+			continue
+		}
+		if b, dErr := hex.DecodeString(c); dErr == nil && len(b) == ed25519.PublicKeySize {
+			if _, dup := activeSeen[c]; !dup {
+				activeSeen[c] = struct{}{}
+				active = append(active, c)
+			}
+		}
+	}
+	slices.Sort(active)
+	slices.Sort(revoked)
+	return active, revoked, nil
 }
 
 type canonicalManifestV3 struct {
@@ -208,8 +348,19 @@ func canonicalManifestV2Bytes(pkg Package) []byte {
 	))
 }
 
-// VerifyPackage validates manifest bounds, Ed25519 signature, and payload AST/schema integrity.
+// VerifyPackageStrictV3 validates manifest bounds, strict fased-hub-manifest/3 Ed25519 signature
+// (rejecting legacy v2 manifests), and payload AST/schema integrity. Used on all Publish/Sync calls.
+func VerifyPackageStrictV3(pkg *Package) error {
+	return verifyPackageInternal(pkg, false)
+}
+
+// VerifyPackage validates manifest bounds, Ed25519 signature (allowing read-only legacy v2
+// author-only packages already stored prior to v3 upgrade), and payload AST/schema integrity.
 func VerifyPackage(pkg *Package) error {
+	return verifyPackageInternal(pkg, true)
+}
+
+func verifyPackageInternal(pkg *Package, allowLegacyV2 bool) error {
 	if err := ValidatePackageFields(pkg); err != nil {
 		return err
 	}
@@ -222,8 +373,11 @@ func VerifyPackage(pkg *Package) error {
 		return ErrSignatureInvalid
 	}
 	if !ed25519.Verify(pub, CanonicalManifestBytes(*pkg), sig) {
-		// Allow existing pre-PR5D.3 v2 author-only signatures stored locally before v3 upgrade.
-		if pkg.MaintainerPubKeyHex != "" || pkg.MaintainerSignatureHex != "" || !ed25519.Verify(pub, canonicalManifestV2Bytes(*pkg), sig) {
+		if pkg.MaintainerPubKeyHex == "" && pkg.MaintainerSignatureHex == "" && ed25519.Verify(pub, canonicalManifestV2Bytes(*pkg), sig) {
+			if !allowLegacyV2 {
+				return ErrLegacyManifestRejected
+			}
+		} else {
 			return ErrSignatureInvalid
 		}
 	}

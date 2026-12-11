@@ -435,6 +435,10 @@ func (e *Engine) InstantiateTemplate(ctx context.Context, templateID string, ove
 	if overrides.CreatedVia != "" {
 		def.CreatedVia = overrides.CreatedVia
 	}
+	if overrides.Tainted || def.Tainted {
+		def.Tainted = true
+		def.ApprovalPolicy = ApprovalManual
+	}
 	if overrides.Status != "" {
 		def.Status = overrides.Status
 	} else {

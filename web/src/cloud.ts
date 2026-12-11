@@ -274,8 +274,22 @@ export async function listHubPackages(
 export async function installHubPackage(
   core: AgentV2CoreClient,
   id: string,
+  pin?: {
+    version?: string;
+    payloadSha256?: string;
+    overwriteConfirm?: boolean;
+    installAsCopy?: boolean;
+  },
 ): Promise<HubPackage> {
-  return core.request<HubPackage>("hub/install", "POST", { id });
+  return core.request<HubPackage>("hub/install", "POST", {
+    id,
+    ...(pin?.version?.trim() ? { version: pin.version.trim() } : {}),
+    ...(pin?.payloadSha256?.trim()
+      ? { payloadSha256: pin.payloadSha256.trim() }
+      : {}),
+    ...(pin?.overwriteConfirm ? { overwriteConfirm: true } : {}),
+    ...(pin?.installAsCopy ? { installAsCopy: true } : {}),
+  });
 }
 
 export type RunnerAlertTarget = {

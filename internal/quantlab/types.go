@@ -30,25 +30,27 @@ var safeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // ScriptRecord stores a validated FasedScript indicator or strategy definition.
 type ScriptRecord struct {
-	ID          string                  `json:"id"`
-	Name        string                  `json:"name"`
-	Category    string                  `json:"category"`
-	Description string                  `json:"description,omitempty"`
-	Source      string                  `json:"source"`
-	BuiltIn     bool                    `json:"builtIn"`
-	Inputs      []fasedscript.InputSpec `json:"inputs,omitempty"`
-	CreatedAt   int64                   `json:"createdAt"`
-	UpdatedAt   int64                   `json:"updatedAt"`
+	ID           string                  `json:"id"`
+	Name         string                  `json:"name"`
+	Category     string                  `json:"category"`
+	Description  string                  `json:"description,omitempty"`
+	Source       string                  `json:"source"`
+	BuiltIn      bool                    `json:"builtIn"`
+	UntrustedHub bool                    `json:"untrustedHub,omitempty"`
+	Inputs       []fasedscript.InputSpec `json:"inputs,omitempty"`
+	CreatedAt    int64                   `json:"createdAt"`
+	UpdatedAt    int64                   `json:"updatedAt"`
 }
 
 // ScriptInput creates or updates a custom FasedScript document cleanly.
 type ScriptInput struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Category    string `json:"category,omitempty"`
-	Description string `json:"description,omitempty"`
-	Source      string `json:"source"`
-	Note        string `json:"note,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Category     string `json:"category,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Source       string `json:"source"`
+	Note         string `json:"note,omitempty"`
+	UntrustedHub bool   `json:"untrustedHub,omitempty"`
 }
 
 // ScriptVersion captures a saved historical snapshot of a custom FasedScript.

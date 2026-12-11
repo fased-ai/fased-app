@@ -347,11 +347,41 @@ export function parseTaskFlowMeta(
   }
 }
 
+export const MAX_SCRIPT_IMPORT_BYTES = 64 * 1024;
+
+export type HubInstallPin = {
+  version?: string;
+  payloadSha256?: string;
+  overwriteConfirm?: boolean;
+  installAsCopy?: boolean;
+};
+
+export type HubInstallOptions = HubInstallPin & {
+  bindings?: InstallBindings;
+};
+
+export function isLocalCollisionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /already exists|local.*collision/i.test(msg);
+}
+
 export function installHubPackage(
   core: CoreRequester,
   id: string,
-  bindings?: InstallBindings,
+  bindingsOrOpts?: InstallBindings | HubInstallOptions,
 ): Promise<HubPackage> {
+  const isOpts =
+    Boolean(bindingsOrOpts) &&
+    typeof bindingsOrOpts === "object" &&
+    ("bindings" in bindingsOrOpts! ||
+      "version" in bindingsOrOpts! ||
+      "payloadSha256" in bindingsOrOpts! ||
+      "overwriteConfirm" in bindingsOrOpts! ||
+      "installAsCopy" in bindingsOrOpts!);
+  const opts: HubInstallOptions = isOpts
+    ? (bindingsOrOpts as HubInstallOptions)
+    : { bindings: bindingsOrOpts as InstallBindings | undefined };
+  const bindings = opts.bindings;
   const cleanBindings =
     bindings &&
     (bindings.venue?.trim() ||
@@ -373,6 +403,12 @@ export function installHubPackage(
       : undefined;
   return core.request<HubPackage>("hub/install", "POST", {
     id,
+    ...(opts.version?.trim() ? { version: opts.version.trim() } : {}),
+    ...(opts.payloadSha256?.trim()
+      ? { payloadSha256: opts.payloadSha256.trim() }
+      : {}),
+    ...(opts.overwriteConfirm ? { overwriteConfirm: true } : {}),
+    ...(opts.installAsCopy ? { installAsCopy: true } : {}),
     ...(cleanBindings ? { bindings: cleanBindings } : {}),
   });
 }

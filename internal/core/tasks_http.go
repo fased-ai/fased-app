@@ -1589,7 +1589,7 @@ func previewDraftTaskV2(_ context.Context, _ *Store, _ string, rawArgs json.RawM
 	}, nil
 }
 
-func executeDraftTaskV2(ctx context.Context, s *Store, threadID string, rawArgs json.RawMessage) (any, error) {
+func executeDraftTaskV2(ctx context.Context, s *Store, profileOrThreadID string, rawArgs json.RawMessage) (any, error) {
 	a, err := parseDraftTaskV2Args(rawArgs)
 	if err != nil {
 		return nil, err
@@ -1599,10 +1599,18 @@ func executeDraftTaskV2(ctx context.Context, s *Store, threadID string, rawArgs 
 		return nil, err
 	}
 	tainted := IsContextTainted(ctx)
-	if !tainted && strings.TrimSpace(threadID) != "" {
-		if ts, _ := s.GetThreadTaint(ctx, threadID); ts > 0 {
+	lookupThreadID := agentThreadIDFromCtx(ctx)
+	if lookupThreadID == "" {
+		lookupThreadID = strings.TrimSpace(profileOrThreadID)
+	}
+	if !tainted && lookupThreadID != "" {
+		if ts, _ := s.GetThreadTaint(ctx, lookupThreadID); ts > 0 {
 			tainted = true
 		}
+	}
+	approvalPolicy := tasks.ApprovalPolicy(strings.TrimSpace(a.ApprovalPolicy))
+	if tainted {
+		approvalPolicy = tasks.ApprovalManual
 	}
 	overrides := tasks.Task{
 		Name:           a.Name,
@@ -1611,7 +1619,7 @@ func executeDraftTaskV2(ctx context.Context, s *Store, threadID string, rawArgs 
 		ScheduleKind:   tasks.ScheduleKind(strings.TrimSpace(a.ScheduleKind)),
 		ScheduleSpec:   tasks.ScheduleSpec{IntervalSec: a.IntervalSec},
 		ExecMode:       tasks.ExecMode(strings.TrimSpace(a.ExecMode)),
-		ApprovalPolicy: tasks.ApprovalPolicy(strings.TrimSpace(a.ApprovalPolicy)),
+		ApprovalPolicy: approvalPolicy,
 		ExecutionBinding: tasks.ExecutionBinding{
 			Venue:     strings.TrimSpace(a.Venue),
 			Symbol:    strings.ToUpper(strings.TrimSpace(a.Symbol)),
@@ -1733,6 +1741,13 @@ func executeDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs js
 	why := nonEmpty(a.Reason, "agent approved action")
 	switch a.Action {
 	case "activate":
+		cur, gErr := eng.Store().GetTask(ctx, a.TaskID)
+		if gErr != nil {
+			return nil, gErr
+		}
+		if cur.NeedsOwnerStepUpToActivate() || IsContextTainted(ctx) {
+			return nil, errors.New("task activation requires explicit owner step-up in the Tasks panel")
+		}
 		tk, err := eng.Activate(ctx, a.TaskID)
 		if err != nil {
 			return nil, err
@@ -1751,6 +1766,11 @@ func executeDraftTaskControl(ctx context.Context, s *Store, _ string, rawArgs js
 		}
 		return map[string]any{"status": "stopped", "task": tk}, nil
 	case "run_now":
+		if IsContextTainted(ctx) {
+			if cur, gErr := eng.Store().GetTask(ctx, a.TaskID); gErr == nil && cur.NeedsOwnerStepUpToActivate() {
+				return nil, errors.New("tainted context cannot directly execute live or tainted tasks")
+			}
+		}
 		run, err := eng.RunTaskNow(ctx, a.TaskID, tasks.RunInput{TriggerSource: "agent_approved"})
 		if err != nil {
 			return nil, err

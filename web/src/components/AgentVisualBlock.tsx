@@ -81,6 +81,7 @@ function runVisualAction(action: VisualActionItem) {
           venue: action.venue || "hyperliquid",
           symbol: action.symbol || "BTC",
           interval: action.interval || "1h",
+          requireConfirm: true,
         }),
       );
       window.location.hash = "#strategies";
@@ -96,7 +97,10 @@ function runVisualAction(action: VisualActionItem) {
   }
 }
 
-function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
+function renderStructuredSpec(
+  spec: FasedVisualSpec,
+  tainted = false,
+): ReactNode {
   if (spec.type === "metrics") {
     return (
       <div className="cht-visual-metrics">
@@ -177,6 +181,24 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
   }
 
   if (spec.type === "actions") {
+    if (tainted) {
+      return (
+        <div
+          className="cht-visual-actions-row"
+          data-testid="agent-action-card-suppressed"
+        >
+          {spec.actions.map((act, idx) => (
+            <span
+              key={`${act.kind}-${idx}`}
+              className="cht-visual-action-btn"
+              aria-disabled="true"
+            >
+              {act.label}
+            </span>
+          ))}
+        </div>
+      );
+    }
     return (
       <div className="cht-visual-actions-row" data-testid="agent-action-card">
         {spec.actions.map((act, idx) => (
@@ -254,10 +276,12 @@ export function AgentVisualBlock({
   lang,
   code,
   defaultView = "preview",
+  tainted = false,
 }: {
   lang: string;
   code: string;
   defaultView?: "preview" | "code";
+  tainted?: boolean;
 }) {
   const { t } = useUI();
   const [view, setView] = useState<"preview" | "code">(defaultView);
@@ -318,7 +342,7 @@ export function AgentVisualBlock({
       {effectiveView === "preview" && canPreview ? (
         <div className="cht-visual-body">
           {visualSpec ? (
-            renderStructuredSpec(visualSpec)
+            renderStructuredSpec(visualSpec, tainted)
           ) : (
             <div className="cht-visual-html">
               {createElement(

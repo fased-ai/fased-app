@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
 )
 
 const (
-	MaxStringBytes = 1024
-	MaxAllocBytes  = 16 * 1024 * 1024
+	MaxStringBytes     = 1024
+	MaxAllocBytes      = 16 * 1024 * 1024
+	DefaultEvalTimeout = 2 * time.Second
 )
 
 type valKind int
@@ -131,6 +133,7 @@ type vm struct {
 	steps      int
 	allocBytes int
 	callDepth  int
+	htfDepth   int
 	loopDepth  int
 	barIndex   int
 	recurName  string
@@ -140,10 +143,19 @@ type vm struct {
 	recurIsB   bool
 }
 
-// Eval executes an immutable compiled FasedScript Program against causal OHLCV bars.
-// Safe for concurrent calls across goroutines with distinct parameter overrides.
+func (m *vm) newChildScope(parent *envScope) (*envScope, error) {
+	if err := m.chargeAlloc(128); err != nil {
+		return nil, err
+	}
+	return newScope(parent), nil
+}
+
+// Eval executes an immutable compiled FasedScript Program against causal OHLCV bars
+// with a bounded 2s safety deadline. Safe for concurrent calls across goroutines.
 func (p *Program) Eval(candles []marketdata.Candle, params map[string]float64) (EvalResult, error) {
-	return p.EvalContext(context.Background(), candles, params)
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultEvalTimeout)
+	defer cancel()
+	return p.EvalContext(ctx, candles, params)
 }
 
 // EvalContext executes an immutable compiled FasedScript Program with context cancellation/deadline support.
@@ -342,6 +354,12 @@ func (m *vm) recurAt(idx int) val {
 		if idx >= 0 && idx < len(m.recurBool) {
 			return val{kind: valBool, b: m.recurBool[idx]}
 		}
+		if m.recurInit.kind == valSeriesBool && len(m.recurInit.sb) > 0 {
+			return val{kind: valBool, b: m.recurInit.sb[0]}
+		}
+		if m.recurInit.kind == valSeriesFloat && len(m.recurInit.sf) > 0 {
+			return val{kind: valBool, b: isFinite(m.recurInit.sf[0]) && m.recurInit.sf[0] != 0}
+		}
 		return val{kind: valBool, b: asScalarBool(m.recurInit)}
 	}
 	if idx >= 0 && idx < len(m.recurFloat) {
@@ -489,7 +507,10 @@ func (m *vm) execStmt(st stmt, scope *envScope) error {
 		return scope.assign(s.name, v)
 
 	case *blockStmt:
-		child := newScope(scope)
+		child, err := m.newChildScope(scope)
+		if err != nil {
+			return err
+		}
 		for _, inner := range s.stmts {
 			if err := m.execStmt(inner, child); err != nil {
 				return err
@@ -514,7 +535,10 @@ func (m *vm) execStmt(st stmt, scope *envScope) error {
 		return nil
 
 	case *forStmt:
-		loopScope := newScope(scope)
+		loopScope, err := m.newChildScope(scope)
+		if err != nil {
+			return err
+		}
 		if s.init != nil {
 			if err := m.execStmt(s.init, loopScope); err != nil {
 				return err
@@ -805,6 +829,9 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 		return val{kind: valNull}, nil
 
 	case *arrayExpr:
+		if err := m.chargeAlloc(maxIntVal(1, len(e.elems)) * 32); err != nil {
+			return val{}, err
+		}
 		arr := make([]val, 0, len(e.elems))
 		for _, el := range e.elems {
 			ev, err := m.evalExpr(el, scope)
@@ -816,6 +843,9 @@ func (m *vm) evalExpr(ex expr, scope *envScope) (val, error) {
 		return val{kind: valArray, arr: arr}, nil
 
 	case *objectExpr:
+		if err := m.chargeAlloc(maxIntVal(1, len(e.fields)) * 64); err != nil {
+			return val{}, err
+		}
 		obj := make(map[string]val, len(e.fields))
 		for _, f := range e.fields {
 			fv, err := m.evalExpr(f.val, scope)
@@ -868,7 +898,10 @@ func (m *vm) callUserFunc(uf *userFunc, args []val, line int) (val, error) {
 	}
 	m.callDepth++
 	defer func() { m.callDepth-- }()
-	callScope := newScope(uf.closure)
+	callScope, err := m.newChildScope(uf.closure)
+	if err != nil {
+		return val{}, err
+	}
 	for i, paramName := range uf.params {
 		var argVal val
 		if i < len(args) {
@@ -910,6 +943,12 @@ func inferBaseIntervalSec(candles []marketdata.Candle) int64 {
 }
 
 func (m *vm) evalHTF(args []expr, scope *envScope, line int) (val, error) {
+	if m.barIndex >= 0 {
+		return val{}, fmt.Errorf("line %d: htf() cannot be called inside per-bar var recurrence", line)
+	}
+	if m.htfDepth >= MaxHTFDepth {
+		return val{}, fmt.Errorf("line %d: htf nesting depth exceeds maximum %d", line, MaxHTFDepth)
+	}
 	if len(args) < 2 {
 		return val{}, fmt.Errorf("line %d: htf(timeframe, expr) requires 2 arguments", line)
 	}
@@ -950,6 +989,7 @@ func (m *vm) evalHTF(args []expr, scope *envScope, line int) (val, error) {
 		steps:      m.steps,
 		allocBytes: m.allocBytes,
 		callDepth:  m.callDepth,
+		htfDepth:   m.htfDepth + 1,
 		barIndex:   -1,
 	}
 	childRoot := newScope(nil)
@@ -1072,10 +1112,6 @@ func asScalarBool(v val) bool {
 		return isFinite(v.f) && v.f != 0
 	case valStr:
 		return v.s != ""
-	case valSeriesBool:
-		return len(v.sb) > 0 && v.sb[len(v.sb)-1]
-	case valSeriesFloat:
-		return len(v.sf) > 0 && isFinite(v.sf[len(v.sf)-1]) && v.sf[len(v.sf)-1] != 0
 	default:
 		return false
 	}
@@ -1126,12 +1162,18 @@ func (m *vm) toFloatSeries(v val) ([]float64, error) {
 	case valSeriesFloat:
 		return v.sf, nil
 	case valFloat:
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return nil, err
+		}
 		out := make([]float64, m.barCount)
 		for i := range out {
 			out[i] = v.f
 		}
 		return out, nil
 	case valBool:
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return nil, err
+		}
 		out := make([]float64, m.barCount)
 		if v.b {
 			for i := range out {
@@ -1140,6 +1182,9 @@ func (m *vm) toFloatSeries(v val) ([]float64, error) {
 		}
 		return out, nil
 	case valSeriesBool:
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return nil, err
+		}
 		out := make([]float64, m.barCount)
 		for i := 0; i < m.barCount && i < len(v.sb); i++ {
 			if v.sb[i] {
@@ -1186,6 +1231,9 @@ func (m *vm) evalUnary(op tokenKind, rhs val) (val, error) {
 			if err != nil {
 				return val{}, err
 			}
+			if err := m.chargeAlloc(len(sb)); err != nil {
+				return val{}, err
+			}
 			out := make([]bool, len(sb))
 			for i, b := range sb {
 				out[i] = !b
@@ -1196,6 +1244,9 @@ func (m *vm) evalUnary(op tokenKind, rhs val) (val, error) {
 
 	case tokMinus:
 		if rhs.kind == valSeriesFloat {
+			if err := m.chargeAlloc(len(rhs.sf) * 8); err != nil {
+				return val{}, err
+			}
 			out := make([]float64, len(rhs.sf))
 			for i, f := range rhs.sf {
 				out[i] = -f
@@ -1379,6 +1430,9 @@ func (m *vm) evalVecTernary(cond, tVal, fVal val) (val, error) {
 	if err != nil {
 		return val{}, err
 	}
+	if err := m.chargeAlloc(m.barCount * 8); err != nil {
+		return val{}, err
+	}
 	out := make([]float64, m.barCount)
 	for i := 0; i < m.barCount; i++ {
 		if cb[i] {
@@ -1468,7 +1522,38 @@ var builtinNames = []string{
 	"abs", "min", "max", "clamp", "sqrt", "log", "pow", "round", "floor", "ceil",
 }
 
+func isFullSeriesRollingBuiltin(name string) bool {
+	switch name {
+	case "sma", "ema", "rma", "wma", "dema", "tema", "hma", "vwma",
+		"rsi", "atr", "vwap",
+		"supertrend", "adx", "stochK", "stochD", "cci", "mfi", "obv", "cmf", "williamsR",
+		"keltnerUpper", "keltnerLower", "ichimokuTenkan", "ichimokuKijun",
+		"stddev", "stdDev", "bbBasis", "bbUpper", "bbLower",
+		"macdLine", "macdSignal", "macdHist",
+		"highest", "lowest", "roc", "shift", "zscore", "zScore",
+		"pivothigh", "pivotHigh", "pivotlow", "pivotLow",
+		"htf", "cum", "barsSince", "valueWhen",
+		"volumeRatio", "volume_ratio",
+		"crossover", "crossOver", "crossunder", "crossUnder",
+		"rising", "falling":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *vm) chargeRollingSteps(period int) error {
+	extraCost := (m.barCount * maxIntVal(1, period)) / 8
+	if extraCost < 1 {
+		extraCost = 1
+	}
+	return m.step(extraCost)
+}
+
 func (m *vm) callBuiltin(name string, args []val) (val, error) {
+	if m.barIndex >= 0 && isFullSeriesRollingBuiltin(name) {
+		return val{}, fmt.Errorf("full-series indicator %q cannot be called inside per-bar var recurrence (precompute outside var recurrence)", name)
+	}
 	if err := m.step(maxIntVal(1, m.barCount/64)); err != nil {
 		return val{}, err
 	}
@@ -1769,6 +1854,11 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		if err := m.chargeAlloc(m.barCount * 8); err != nil {
 			return val{}, err
 		}
+		if name != "adx" {
+			if err := m.chargeRollingSteps(period); err != nil {
+				return val{}, err
+			}
+		}
 		var res []float64
 		switch name {
 		case "adx":
@@ -1805,6 +1895,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			dPeriod = p
 		}
 		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		if err := m.chargeRollingSteps(kPeriod + dPeriod); err != nil {
 			return val{}, err
 		}
 		return val{kind: valSeriesFloat, sf: StochD(m.candles, kPeriod, dPeriod)}, nil
@@ -1846,9 +1939,15 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			}
 			period = p
 		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
 		return val{kind: valSeriesFloat, sf: ATR(m.candles, period)}, nil
 
 	case "vwap":
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
 		return val{kind: valSeriesFloat, sf: VWAP(m.candles)}, nil
 
 	case "bbUpper", "bbLower":
@@ -1870,6 +1969,12 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 				return val{}, errors.New("bollinger multiplier must be positive")
 			}
 			mult = mv
+		}
+		if err := m.chargeAlloc(m.barCount * 16); err != nil {
+			return val{}, err
+		}
+		if err := m.chargeRollingSteps(period); err != nil {
+			return val{}, err
 		}
 		if name == "bbUpper" {
 			return val{kind: valSeriesFloat, sf: BBUpper(src, period, mult)}, nil
@@ -1900,6 +2005,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 				return val{}, err
 			}
 		}
+		if err := m.chargeAlloc(m.barCount * 24); err != nil {
+			return val{}, err
+		}
 		l, s, h := MACD(src, fast, slow, sig)
 		switch name {
 		case "macdLine":
@@ -1926,6 +2034,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		if lag > 5000 {
 			return val{}, errors.New("shift lag exceeds maximum 5000 bars")
 		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
 		out, err := Shift(src, lag)
 		if err != nil {
 			return val{}, err
@@ -1940,6 +2051,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 				return val{}, err
 			}
 			period = p
+		}
+		if err := m.chargeAlloc(m.barCount * 24); err != nil {
+			return val{}, err
 		}
 		volS := make([]float64, m.barCount)
 		for i, c := range m.candles {
@@ -1966,6 +2080,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if err := m.chargeAlloc(m.barCount); err != nil {
+			return val{}, err
+		}
 		return val{kind: valSeriesBool, sb: Crossover(a, b)}, nil
 
 	case "crossunder", "crossUnder":
@@ -1978,6 +2095,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		}
 		b, err := m.toFloatSeries(args[1])
 		if err != nil {
+			return val{}, err
+		}
+		if err := m.chargeAlloc(m.barCount); err != nil {
 			return val{}, err
 		}
 		return val{kind: valSeriesBool, sb: Crossunder(a, b)}, nil
@@ -1996,6 +2116,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 				return val{}, err
 			}
 		}
+		if err := m.chargeAlloc(m.barCount); err != nil {
+			return val{}, err
+		}
 		if name == "rising" {
 			return val{kind: valSeriesBool, sb: Rising(src, lookback)}, nil
 		}
@@ -2006,6 +2129,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		var leftVal, rightVal val
 		if len(args) == 2 {
 			leftVal, rightVal = args[0], args[1]
+			if err := m.chargeAlloc(m.barCount * 8); err != nil {
+				return val{}, err
+			}
 			src = make([]float64, m.barCount)
 			for i, c := range m.candles {
 				if name == "pivothigh" || name == "pivotHigh" {
@@ -2033,6 +2159,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 			return val{}, err
 		}
 		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
+		if err := m.chargeRollingSteps(leftBars + rightBars); err != nil {
 			return val{}, err
 		}
 		if name == "pivothigh" || name == "pivotHigh" {
@@ -2121,6 +2250,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if err := m.chargeAlloc(len(src) * 8); err != nil {
+			return val{}, err
+		}
 		return val{kind: valSeriesFloat, sf: NZ(src, fallback)}, nil
 
 	case "abs", "sqrt", "log", "round", "floor", "ceil":
@@ -2138,6 +2270,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 				return val{}, err
 			}
 			return val{kind: valFloat, f: fn(f)}, nil
+		}
+		if err := m.chargeAlloc(len(arg0.sf) * 8); err != nil {
+			return val{}, err
 		}
 		out := make([]float64, len(arg0.sf))
 		for i, v := range arg0.sf {
@@ -2173,6 +2308,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if err := m.chargeAlloc(m.barCount * 8); err != nil {
+			return val{}, err
+		}
 		out := make([]float64, m.barCount)
 		for i := 0; i < m.barCount; i++ {
 			out[i] = pairScalarMath(name, as[i], bs[i])
@@ -2203,6 +2341,9 @@ func (m *vm) callBuiltin(name string, args []val) (val, error) {
 				return val{}, err
 			}
 			return val{kind: valFloat, f: math.Min(hi, math.Max(lo, x))}, nil
+		}
+		if err := m.chargeAlloc(len(arg0.sf) * 8); err != nil {
+			return val{}, err
 		}
 		out := make([]float64, len(arg0.sf))
 		for i, x := range arg0.sf {

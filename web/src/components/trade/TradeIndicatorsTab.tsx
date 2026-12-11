@@ -42,10 +42,13 @@ import {
   installHubPackage,
   isIndicatorHubPackage,
   isIndicatorScript,
+  isLocalCollisionError,
   listHubPackages,
   listHubSources,
+  MAX_SCRIPT_IMPORT_BYTES,
   parseScriptBundle,
   serializeScriptBundle,
+  type HubInstallPin,
   type HubPackage,
   type HubSource,
 } from "../../hub-library";
@@ -374,13 +377,19 @@ export function TradeIndicatorsTab({
     }
   }
 
-  async function onInstallHub(pkgId: string) {
+  async function onInstallHub(pkgId: string, pin?: HubInstallPin) {
     if (core.mode !== "ready") return;
     setBusy(true);
     setError("");
     setNotice("");
+    const matched = hubPackages.find((p) => p.id === pkgId) ?? null;
     try {
-      const pkg = await installHubPackage(core, pkgId);
+      const pkg = await installHubPackage(core, pkgId, {
+        version: pin?.version ?? matched?.version,
+        payloadSha256: pin?.payloadSha256 ?? matched?.payloadSha256,
+        overwriteConfirm: pin?.overwriteConfirm,
+        installAsCopy: pin?.installAsCopy,
+      });
       await loadData();
       setRailMode("library");
       setSelectedScriptId(pkg.id);
@@ -390,9 +399,15 @@ export function TradeIndicatorsTab({
       setScriptSourceInput(pkg.payload);
       setNotice(`${t("Installed")}: ${pkg.name}`);
     } catch (err) {
+      if (isLocalCollisionError(err) && matched && !inspectHubPkg) {
+        setInspectHubPkg(matched);
+      }
       setError(
         err instanceof Error ? err.message : t("Failed to install package"),
       );
+      if (inspectHubPkg) {
+        throw err;
+      }
     } finally {
       setBusy(false);
     }
@@ -417,7 +432,12 @@ export function TradeIndicatorsTab({
 
   function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    if (file.size > MAX_SCRIPT_IMPORT_BYTES) {
+      setError("Script bundle exceeds 64 KiB limit");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") setImportRaw(reader.result);
@@ -963,8 +983,8 @@ export function TradeIndicatorsTab({
         pkg={inspectHubPkg}
         core={core}
         busy={busy}
-        onInstall={async (id) => {
-          await onInstallHub(id);
+        onInstall={async (id, _bindings, pin) => {
+          await onInstallHub(id, pin);
           setInspectHubPkg(null);
         }}
         onNotice={setNotice}

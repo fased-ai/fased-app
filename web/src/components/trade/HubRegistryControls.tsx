@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type {
   CoreRequester,
+  HubInstallPin,
   HubPackage,
   HubPackageDiff,
   HubPackageVersion,
@@ -13,6 +14,7 @@ import {
   formatSignedHubPackageJson,
   getHubPackageDiff,
   hubTrustTierBadge,
+  isLocalCollisionError,
   listHubPackageVersions,
   parseTaskFlowMeta,
   saveHubSource,
@@ -318,6 +320,7 @@ export function HubInspectModal({
   onInstall: (
     pkgId: string,
     bindings?: InstallBindings,
+    pin?: HubInstallPin,
   ) => Promise<void> | void;
   onFork?: (pkgId: string, bindings?: InstallBindings) => Promise<void> | void;
   onNotice: (msg: string) => void;
@@ -331,6 +334,7 @@ export function HubInspectModal({
   const [diff, setDiff] = useState<HubPackageDiff | null>(null);
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState("");
+  const [collisionPrompt, setCollisionPrompt] = useState("");
   const [copied, setCopied] = useState(false);
   const [bindVenue, setBindVenue] = useState("");
   const [bindSymbol, setBindSymbol] = useState("");
@@ -344,6 +348,7 @@ export function HubInspectModal({
     setViewMode("diff");
     setDiff(null);
     setErrMsg("");
+    setCollisionPrompt("");
     const meta = parseTaskFlowMeta(pkg);
     setBindVenue(meta?.venue || meta?.requires?.venues?.[0] || "");
     setBindSymbol(meta?.symbol || "");
@@ -400,6 +405,30 @@ export function HubInspectModal({
   if (!pkg) return null;
 
   const flowMeta = parseTaskFlowMeta(pkg);
+  const activeVersionRow =
+    versions.find((v) => v.version === (selectedVer || pkg.version)) ?? null;
+  const pinnedVersion = activeVersionRow?.version || selectedVer || pkg.version;
+  const pinnedSha256 = activeVersionRow?.payloadSha256 || pkg.payloadSha256;
+
+  async function runPinnedInstall(extra?: Partial<HubInstallPin>) {
+    if (!pkg) return;
+    setErrMsg("");
+    setCollisionPrompt("");
+    try {
+      await onInstall(pkg.id, collectBindings(), {
+        version: pinnedVersion,
+        payloadSha256: pinnedSha256,
+        ...extra,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("Error");
+      if (isLocalCollisionError(err)) {
+        setCollisionPrompt(msg);
+      } else {
+        setErrMsg(msg);
+      }
+    }
+  }
 
   function collectBindings(): InstallBindings | undefined {
     if (pkg?.kind !== "task_flow") return undefined;
@@ -471,6 +500,9 @@ export function HubInspectModal({
 
         <div className="trd-hub-inspect-keys mono subtle">
           <span>{`${t("Author key")}: ${pkg.authorName || pkg.id} (${pkg.authorPubKeyHex.slice(0, 12)})`}</span>
+          {pinnedSha256 && (
+            <span>{`SHA-256: ${pinnedSha256.slice(0, 12)}`}</span>
+          )}
           {pkg.maintainerPubKeyHex && (
             <span>{`${t("Maintainer key")}: ${pkg.maintainerPubKeyHex.slice(0, 12)}`}</span>
           )}
@@ -594,6 +626,38 @@ export function HubInspectModal({
 
         {errMsg && <div className="trade-error">{errMsg}</div>}
 
+        {collisionPrompt && (
+          <div
+            className="trd-hub-bind-box"
+            data-testid="hub-collision-prompt"
+            role="alert"
+          >
+            <div className="trade-error">{collisionPrompt}</div>
+            <div className="trd-inline-actions">
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                data-testid="hub-install-copy-btn"
+                disabled={busy || core.mode !== "ready"}
+                onClick={() => void runPinnedInstall({ installAsCopy: true })}
+              >
+                {`hub-${pkg.id}`}
+              </button>
+              <button
+                type="button"
+                className="trade-mini-btn"
+                data-testid="hub-install-overwrite-btn"
+                disabled={busy || core.mode !== "ready"}
+                onClick={() =>
+                  void runPinnedInstall({ overwriteConfirm: true })
+                }
+              >
+                {t("Reinstall")}
+              </button>
+            </div>
+          </div>
+        )}
+
         {viewMode === "raw" ? (
           <pre className="trd-hub-diff-view mono">
             {diff?.targetPayload || pkg.payload}
@@ -653,7 +717,7 @@ export function HubInspectModal({
               className="wt-btn-rose-sm"
               data-testid="hub-inspect-install-btn"
               disabled={busy || core.mode !== "ready"}
-              onClick={() => void onInstall(pkg.id, collectBindings())}
+              onClick={() => void runPinnedInstall()}
             >
               <span>{pkg.installed ? t("Reinstall") : t("Install")}</span>
             </button>

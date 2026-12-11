@@ -5,10 +5,13 @@ import {
   buildStrategyTaskDraft,
   formatSignedHubPackageJson,
   hubTrustTierBadge,
+  installHubPackage,
   intervalToSeconds,
   isIndicatorHubPackage,
   isIndicatorScript,
+  isLocalCollisionError,
   isStrategyHubPackage,
+  MAX_SCRIPT_IMPORT_BYTES,
   parseScriptBundle,
   parseTaskFlowMeta,
   serializeScriptBundle,
@@ -232,5 +235,50 @@ describe("hub-library helpers", () => {
     expect(meta?.capabilities?.requiresRuleAudit).toBe(true);
     expect(meta?.forkedFrom?.packageId).toBe("wf-news-macro-hl-poly-hedge");
     expect(meta?.proofReceipts?.paperJournal?.tradeCount).toBe(12);
+  });
+
+  it("pins version, payloadSha256, and collision flags on installHubPackage", async () => {
+    const calls: Array<{ path: string; method?: string; body?: unknown }> = [];
+    const mockCore = {
+      request: async <T>(path: string, method?: string, body?: unknown) => {
+        calls.push({ path, method, body });
+        return { id: "pkg-1" } as T;
+      },
+    };
+
+    await installHubPackage(mockCore, "pkg-1", {
+      version: "1.2.0",
+      payloadSha256: "a".repeat(64),
+      installAsCopy: true,
+      bindings: { venue: "hyperliquid", symbol: "sol", maxSpendUsd: 100 },
+    });
+    expect(calls[0]).toEqual({
+      path: "hub/install",
+      method: "POST",
+      body: {
+        id: "pkg-1",
+        version: "1.2.0",
+        payloadSha256: "a".repeat(64),
+        installAsCopy: true,
+        bindings: { venue: "hyperliquid", symbol: "SOL", maxSpendUsd: 100 },
+      },
+    });
+
+    await installHubPackage(mockCore, "pkg-2", {
+      venue: "solana",
+      symbol: "jup",
+    });
+    expect(calls[1]?.body).toEqual({
+      id: "pkg-2",
+      bindings: { venue: "solana", symbol: "JUP" },
+    });
+
+    expect(MAX_SCRIPT_IMPORT_BYTES).toBe(64 * 1024);
+    expect(
+      isLocalCollisionError(
+        new Error('local collision: local script "x" already exists'),
+      ),
+    ).toBe(true);
+    expect(isLocalCollisionError(new Error("network timeout"))).toBe(false);
   });
 });

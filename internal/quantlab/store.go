@@ -108,6 +108,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_script_versions_script_ver ON script_versi
 		_ = db.Close()
 		return nil, err
 	}
+	_, _ = db.ExecContext(ctx, `ALTER TABLE scripts ADD COLUMN untrusted_hub INTEGER NOT NULL DEFAULT 0`)
 
 	st := &store{dir: dir, db: db, now: nowFn}
 	if err := st.seedBuiltIns(ctx); err != nil {
@@ -154,7 +155,7 @@ func (st *store) close() error {
 
 func (st *store) listScripts(ctx context.Context) ([]ScriptRecord, error) {
 	rows, err := st.db.QueryContext(ctx,
-		`SELECT id, name, category, description, source, built_in, inputs_json, created_at, updated_at
+		`SELECT id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at
 		 FROM scripts ORDER BY built_in DESC, updated_at DESC, id ASC`,
 	)
 	if err != nil {
@@ -165,12 +166,13 @@ func (st *store) listScripts(ctx context.Context) ([]ScriptRecord, error) {
 	out := []ScriptRecord{}
 	for rows.Next() {
 		var rec ScriptRecord
-		var builtInInt int
+		var builtInInt, untrustedInt int
 		var inJSON string
-		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &untrustedInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
 			return nil, err
 		}
 		rec.BuiltIn = builtInInt != 0
+		rec.UntrustedHub = untrustedInt != 0
 		_ = json.Unmarshal([]byte(inJSON), &rec.Inputs)
 		out = append(out, rec)
 	}
@@ -183,12 +185,12 @@ func (st *store) getScript(ctx context.Context, id string) (ScriptRecord, bool, 
 		return ScriptRecord{}, false, err
 	}
 	var rec ScriptRecord
-	var builtInInt int
+	var builtInInt, untrustedInt int
 	var inJSON string
 	err = st.db.QueryRowContext(ctx,
-		`SELECT id, name, category, description, source, built_in, inputs_json, created_at, updated_at
+		`SELECT id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at
 		 FROM scripts WHERE id=?`, safeID,
-	).Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt)
+	).Scan(&rec.ID, &rec.Name, &rec.Category, &rec.Description, &rec.Source, &builtInInt, &untrustedInt, &inJSON, &rec.CreatedAt, &rec.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScriptRecord{}, false, nil
 	}
@@ -196,6 +198,7 @@ func (st *store) getScript(ctx context.Context, id string) (ScriptRecord, bool, 
 		return ScriptRecord{}, false, err
 	}
 	rec.BuiltIn = builtInInt != 0
+	rec.UntrustedHub = untrustedInt != 0
 	_ = json.Unmarshal([]byte(inJSON), &rec.Inputs)
 	return rec, true, nil
 }
@@ -262,17 +265,22 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 	if exists {
 		created = existingCreated
 	}
+	untrustedInt := 0
+	if in.UntrustedHub {
+		untrustedInt = 1
+	}
 	inJSON, _ := json.Marshal(prog.Inputs)
 	rec := ScriptRecord{
-		ID:          id,
-		Name:        name,
-		Category:    category,
-		Description: desc,
-		Source:      in.Source,
-		BuiltIn:     false,
-		Inputs:      prog.Inputs,
-		CreatedAt:   created,
-		UpdatedAt:   nowSec,
+		ID:           id,
+		Name:         name,
+		Category:     category,
+		Description:  desc,
+		Source:       in.Source,
+		BuiltIn:      false,
+		UntrustedHub: in.UntrustedHub,
+		Inputs:       prog.Inputs,
+		CreatedAt:    created,
+		UpdatedAt:    nowSec,
 	}
 
 	tx, err := st.db.BeginTx(ctx, nil)
@@ -282,16 +290,17 @@ func (st *store) saveScript(ctx context.Context, in ScriptInput) (ScriptRecord, 
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO scripts(id, name, category, description, source, built_in, inputs_json, created_at, updated_at)
-		 VALUES(?,?,?,?,?,0,?,?,?)
+		`INSERT INTO scripts(id, name, category, description, source, built_in, untrusted_hub, inputs_json, created_at, updated_at)
+		 VALUES(?,?,?,?,?,0,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   name=excluded.name,
 		   category=excluded.category,
 		   description=excluded.description,
 		   source=excluded.source,
+		   untrusted_hub=excluded.untrusted_hub,
 		   inputs_json=excluded.inputs_json,
 		   updated_at=excluded.updated_at`,
-		rec.ID, rec.Name, rec.Category, rec.Description, rec.Source, string(inJSON), rec.CreatedAt, rec.UpdatedAt,
+		rec.ID, rec.Name, rec.Category, rec.Description, rec.Source, untrustedInt, string(inJSON), rec.CreatedAt, rec.UpdatedAt,
 	)
 	if err != nil {
 		return ScriptRecord{}, err

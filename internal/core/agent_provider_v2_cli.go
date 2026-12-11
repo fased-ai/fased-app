@@ -75,6 +75,8 @@ func cliExecArgs(provider, binary, model, sysPrompt, mcpConfigPath string, mcpAr
 			"--ephemeral",
 			"--skip-git-repo-check",
 			"--sandbox", "read-only",
+			"-c", "features.shell_tool=false",
+			"-c", `web_search="disabled"`,
 		}
 		if model != "" {
 			args = append(args, "-m", model)
@@ -96,7 +98,7 @@ func cliExecArgs(provider, binary, model, sysPrompt, mcpConfigPath string, mcpAr
 		return args, binary, nil
 
 	case "xai":
-		args := []string{"-p", "-"}
+		args := []string{"--no-tools", "-p", "-"}
 		if model != "" {
 			args = append(args, "--model", model)
 		}
@@ -411,7 +413,44 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 	var mcpConfigPath string
 	var mcpArgs []string
 	var mcpURL string
-	if lease != nil && lease.bridge != nil && len(lease.allowedTools) > 0 {
+	hasCLIMCP := lease != nil && lease.bridge != nil && len(lease.allowedTools) > 0
+	if cred.Binary == "gemini" {
+		// Always disable non-MCP built-in shell/filesystem/web tools on Gemini CLI.
+		geminiSettings := map[string]any{
+			"tools": map[string]any{
+				"core": []string{},
+				"exclude": []string{
+					"run_shell_command",
+					"write_file",
+					"replace",
+					"read_file",
+					"read_many_files",
+					"list_directory",
+					"glob",
+					"search_file_content",
+					"google_web_search",
+					"web_fetch",
+				},
+			},
+		}
+		if hasCLIMCP {
+			geminiSettings["mcpServers"] = map[string]any{
+				cliMCPServerName: map[string]any{
+					"httpUrl": lease.TurnURL(),
+					"headers": map[string]string{
+						"Authorization": "Bearer " + lease.bridge.Token(),
+					},
+					"trust": true,
+				},
+			}
+			mcpArgs = []string{"--allowed-mcp-server-names", cliMCPServerName}
+		}
+		mcpDir, cfgPath, wErr := writeCLIMCPTempConfig("settings.json", geminiSettings)
+		if wErr == nil {
+			defer os.RemoveAll(mcpDir)
+			extraEnv = append(extraEnv, "GEMINI_CLI_SYSTEM_SETTINGS_PATH="+cfgPath)
+		}
+	} else if hasCLIMCP {
 		switch cred.Binary {
 		case "claude":
 			mcpDir, cfgPath, wErr := writeCLIMCPTempConfig("mcp.json", map[string]any{
@@ -434,23 +473,6 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 			mcpURL = lease.bridge.BaseURL()
 			mcpArgs = codexMCPConfigArgs(mcpURL)
 			extraEnv = append(extraEnv, cliMCPBearerEnvVar+"="+lease.bridge.Token())
-		case "gemini":
-			mcpDir, cfgPath, wErr := writeCLIMCPTempConfig("settings.json", map[string]any{
-				"mcpServers": map[string]any{
-					cliMCPServerName: map[string]any{
-						"httpUrl": lease.TurnURL(),
-						"headers": map[string]string{
-							"Authorization": "Bearer " + lease.bridge.Token(),
-						},
-						"trust": true,
-					},
-				},
-			})
-			if wErr == nil {
-				defer os.RemoveAll(mcpDir)
-				mcpArgs = []string{"--allowed-mcp-server-names", cliMCPServerName}
-				extraEnv = append(extraEnv, "GEMINI_CLI_SYSTEM_SETTINGS_PATH="+cfgPath)
-			}
 		}
 	}
 

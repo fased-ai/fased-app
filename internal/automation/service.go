@@ -1342,7 +1342,9 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 		if err != nil {
 			return conditionEval{}, fmt.Errorf("compile script %q: %w", cond.ScriptID, err)
 		}
-		ev, err := prog.Eval(candles, nil)
+		evalCtx, cancelEval := context.WithTimeout(ctx, fasedscript.DefaultEvalTimeout)
+		ev, err := prog.EvalContext(evalCtx, candles, nil)
+		cancelEval()
 		if err != nil {
 			return conditionEval{}, fmt.Errorf("evaluate script %q: %w", cond.ScriptID, err)
 		}

@@ -536,7 +536,10 @@ export function TasksWorkspace() {
     setError("");
     setNotice("");
     try {
-      const installed = await installHubPackage(reqCore, pkg.id);
+      const installed = await installHubPackage(reqCore, pkg.id, {
+        version: pkg.version,
+        payloadSha256: pkg.payloadSha256,
+      });
       const view = await listHubPackages(reqCore).catch(() => null);
       if (view) setHubPackages(view.packages ?? []);
       if (installed.deployedTarget === "tasks") {

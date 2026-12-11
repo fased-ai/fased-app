@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -168,7 +169,7 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		pkg, pubErr := rt.hub.Publish(r.Context(), req)
 		if pubErr != nil {
 			code := 400
-			if errors.Is(pubErr, hub.ErrSignatureInvalid) || errors.Is(pubErr, hub.ErrMaintainerSignatureInvalid) {
+			if errors.Is(pubErr, hub.ErrSignatureInvalid) || errors.Is(pubErr, hub.ErrMaintainerSignatureInvalid) || errors.Is(pubErr, hub.ErrLegacyManifestRejected) || errors.Is(pubErr, hub.ErrBuiltinImmutable) || errors.Is(pubErr, hub.ErrOfficialSourceProtected) {
 				code = 403
 			} else if errors.Is(pubErr, hub.ErrVersionDowngrade) || errors.Is(pubErr, hub.ErrVersionConflict) || errors.Is(pubErr, hub.ErrAuthorMismatch) {
 				code = 409
@@ -256,13 +257,15 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 		if !decodeJSON(w, r, &req) {
 			return true
 		}
-		pkg, instErr := h.store.installAndDeployHubPackageWithBindings(r.Context(), req.ID, req.Bindings)
+		pkg, instErr := h.store.installAndDeployHubPackageWithRequest(r.Context(), req)
 		if instErr != nil {
 			code := 400
-			if errors.Is(instErr, hub.ErrSignatureInvalid) {
+			if errors.Is(instErr, hub.ErrSignatureInvalid) || errors.Is(instErr, hub.ErrMaintainerSignatureInvalid) {
 				code = 403
 			} else if errors.Is(instErr, hub.ErrPackageNotFound) {
 				code = 404
+			} else if errors.Is(instErr, hub.ErrInstallHashMismatch) || errors.Is(instErr, hub.ErrLocalCollision) {
+				code = 409
 			}
 			writeError(w, code, instErr.Error())
 			return true
@@ -413,7 +416,13 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			cloudStateMu.Unlock()
 			src, sErr := rt.hub.UpsertSource(r.Context(), req.ID, req.Name, req.IndexURL, enabled, allowLoopback)
 			if sErr != nil {
-				writeError(w, 400, sErr.Error())
+				code := 400
+				if errors.Is(sErr, hub.ErrBuiltInSourceLocked) {
+					code = 403
+				} else if errors.Is(sErr, hub.ErrSourceLimitReached) {
+					code = 409
+				}
+				writeError(w, code, sErr.Error())
 				return true
 			}
 			writeJSON(w, 200, src)
@@ -669,42 +678,45 @@ func previewDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs jso
 	if err := decodeToolArgs(rawArgs, &req); err != nil {
 		return approvalDraft{}, err
 	}
-	req.ID = strings.TrimSpace(req.ID)
+	req.ID = strings.ToLower(strings.TrimSpace(req.ID))
 	if req.ID == "" {
 		return approvalDraft{}, errors.New("hub package id required")
 	}
-	summary := "Inspect self-signed Ed25519 signature and payload before installing (untrusted community package, WEN SAT bond held)."
-	payloadObj := map[string]any{"id": req.ID}
-	if s != nil {
-		if rt, err := s.ensureStage6Runtime(); err == nil && rt != nil && rt.hub != nil {
-			if listView, lErr := rt.hub.List(ctx); lErr == nil {
-				for _, pkg := range listView.Packages {
-					if pkg.ID == req.ID {
-						sum := sha256.Sum256([]byte(pkg.Payload))
-						digest := hex.EncodeToString(sum[:8])
-						snippet := strings.TrimSpace(pkg.Payload)
-						if len(snippet) > 220 {
-							snippet = snippet[:220] + "…"
-						}
-						authorKey := pkg.AuthorPubKeyHex
-						if len(authorKey) > 16 {
-							authorKey = authorKey[:16] + "…"
-						}
-						summary = fmt.Sprintf("kind=%s name=%q pubkey=%s payloadSha=%s preview=%q (self-signed community package)", pkg.Kind, pkg.Name, authorKey, digest, snippet)
-						payloadObj["kind"] = pkg.Kind
-						payloadObj["name"] = pkg.Name
-						payloadObj["authorPubKeyHex"] = pkg.AuthorPubKeyHex
-						payloadObj["payloadSha256"] = hex.EncodeToString(sum[:])
-						payloadObj["payloadPreview"] = snippet
-						break
-					}
-				}
-			}
-		}
+	if s == nil {
+		return approvalDraft{}, errors.New("hub store unavailable")
+	}
+	rt, err := s.ensureStage6Runtime()
+	if err != nil || rt == nil || rt.hub == nil {
+		return approvalDraft{}, errors.New("hub runtime unavailable")
+	}
+	pkg, err := rt.hub.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
+	if err != nil {
+		return approvalDraft{}, err
+	}
+	sum := sha256.Sum256([]byte(pkg.Payload))
+	fullHash := hex.EncodeToString(sum[:])
+	digest := fullHash[:16]
+	snippet := strings.TrimSpace(pkg.Payload)
+	if len(snippet) > 220 {
+		snippet = snippet[:220] + "…"
+	}
+	authorKey := pkg.AuthorPubKeyHex
+	if len(authorKey) > 16 {
+		authorKey = authorKey[:16] + "…"
+	}
+	summary := fmt.Sprintf("kind=%s name=%q version=%s tier=%s pubkey=%s payloadSha=%s preview=%q", pkg.Kind, pkg.Name, pkg.Version, pkg.TrustTier, authorKey, digest, snippet)
+	payloadObj := map[string]any{
+		"id":              pkg.ID,
+		"version":         pkg.Version,
+		"kind":            pkg.Kind,
+		"name":            pkg.Name,
+		"authorPubKeyHex": pkg.AuthorPubKeyHex,
+		"payloadSha256":   fullHash,
+		"payloadPreview":  snippet,
 	}
 	payload, _ := json.Marshal(payloadObj)
 	return approvalDraft{
-		Title:       fmt.Sprintf("Install Community Hub Package (%s)", req.ID),
+		Title:       fmt.Sprintf("Install Community Hub Package (%s)", pkg.ID),
 		Summary:     summary,
 		PayloadJSON: string(payload),
 	}, nil
@@ -712,34 +724,47 @@ func previewDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs jso
 
 func executeDraftHubInstall(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var req struct {
-		ID              string `json:"id"`
-		Kind            string `json:"kind,omitempty"`
-		Name            string `json:"name,omitempty"`
-		AuthorPubKeyHex string `json:"authorPubKeyHex,omitempty"`
-		PayloadSHA256   string `json:"payloadSha256,omitempty"`
-		PayloadPreview  string `json:"payloadPreview,omitempty"`
+		ID               string `json:"id"`
+		Version          string `json:"version,omitempty"`
+		Kind             string `json:"kind,omitempty"`
+		Name             string `json:"name,omitempty"`
+		AuthorPubKeyHex  string `json:"authorPubKeyHex,omitempty"`
+		PayloadSHA256    string `json:"payloadSha256,omitempty"`
+		PayloadPreview   string `json:"payloadPreview,omitempty"`
+		OverwriteConfirm bool   `json:"overwriteConfirm,omitempty"`
+		InstallAsCopy    bool   `json:"installAsCopy,omitempty"`
 	}
 	if err := decodeToolArgs(rawArgs, &req); err != nil {
 		return nil, err
+	}
+	req.ID = strings.ToLower(strings.TrimSpace(req.ID))
+	req.PayloadSHA256 = strings.ToLower(strings.TrimSpace(req.PayloadSHA256))
+	req.AuthorPubKeyHex = strings.ToLower(strings.TrimSpace(req.AuthorPubKeyHex))
+	if req.ID == "" || req.PayloadSHA256 == "" || req.AuthorPubKeyHex == "" {
+		return nil, errors.New("hub install approval requires pinned id, authorPubKeyHex, and payloadSha256 (TOCTOU blocked)")
 	}
 	rt, err := s.ensureStage6Runtime()
 	if err != nil {
 		return nil, err
 	}
-	verifiedPkg, err := rt.hub.GetVerified(ctx, req.ID)
+	verifiedPkg, err := rt.hub.GetVersion(ctx, req.ID, strings.TrimSpace(req.Version))
 	if err != nil {
 		return nil, err
 	}
-	if req.PayloadSHA256 != "" {
-		actualSum := sha256.Sum256([]byte(verifiedPkg.Payload))
-		if !strings.EqualFold(hex.EncodeToString(actualSum[:]), strings.TrimSpace(req.PayloadSHA256)) {
-			return nil, errors.New("hub package payload changed since approval preview (TOCTOU blocked)")
-		}
+	actualSum := sha256.Sum256([]byte(verifiedPkg.Payload))
+	if !strings.EqualFold(hex.EncodeToString(actualSum[:]), req.PayloadSHA256) {
+		return nil, errors.New("hub package payload changed since approval preview (TOCTOU blocked)")
 	}
-	if req.AuthorPubKeyHex != "" && !strings.EqualFold(verifiedPkg.AuthorPubKeyHex, strings.TrimSpace(req.AuthorPubKeyHex)) {
+	if !strings.EqualFold(verifiedPkg.AuthorPubKeyHex, req.AuthorPubKeyHex) {
 		return nil, errors.New("hub package author key changed since approval preview (TOCTOU blocked)")
 	}
-	return s.installAndDeployHubPackage(ctx, req.ID)
+	return s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{
+		ID:               req.ID,
+		Version:          strings.TrimSpace(req.Version),
+		PayloadSHA256:    req.PayloadSHA256,
+		OverwriteConfirm: req.OverwriteConfirm,
+		InstallAsCopy:    req.InstallAsCopy,
+	})
 }
 
 func previewDraftSwarmSignal(_ context.Context, _ *Store, _ string, rawArgs json.RawMessage) (approvalDraft, error) {
@@ -771,26 +796,45 @@ func executeDraftSwarmSignal(ctx context.Context, s *Store, _ string, rawArgs js
 }
 
 func (s *Store) installAndDeployHubPackage(ctx context.Context, packageID string) (hub.Package, error) {
-	return s.installAndDeployHubPackageWithBindings(ctx, packageID, nil)
+	return s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{ID: packageID})
 }
 
 func (s *Store) installAndDeployHubPackageWithBindings(ctx context.Context, packageID string, bindings *hub.InstallBindings) (hub.Package, error) {
+	return s.installAndDeployHubPackageWithRequest(ctx, hub.InstallRequest{ID: packageID, Bindings: bindings})
+}
+
+func (s *Store) installAndDeployHubPackageWithRequest(ctx context.Context, req hub.InstallRequest) (hub.Package, error) {
 	rt, err := s.ensureStage6Runtime()
 	if err != nil {
 		return hub.Package{}, err
 	}
-	verifiedPkg, err := rt.hub.GetVerified(ctx, packageID)
+	cleanID := strings.ToLower(strings.TrimSpace(req.ID))
+	cleanVer := strings.TrimSpace(req.Version)
+	var verifiedPkg hub.Package
+	if cleanVer != "" {
+		verifiedPkg, err = rt.hub.GetVersion(ctx, cleanID, cleanVer)
+	} else {
+		verifiedPkg, err = rt.hub.GetVerified(ctx, cleanID)
+	}
 	if err != nil {
 		return hub.Package{}, err
 	}
-	target, summary, err := s.deployHubPackageWithBindings(ctx, verifiedPkg, bindings)
+	if wantHash := strings.ToLower(strings.TrimSpace(req.PayloadSHA256)); wantHash != "" {
+		if !strings.EqualFold(verifiedPkg.PayloadSHA256, wantHash) {
+			return hub.Package{}, hub.ErrInstallHashMismatch
+		}
+	}
+	target, summary, err := s.deployHubPackageWithOptions(ctx, verifiedPkg, req)
 	if err != nil {
 		return hub.Package{}, err
 	}
-	pkg, err := rt.hub.Install(ctx, packageID)
+	pkg, err := rt.hub.Install(ctx, cleanID)
 	if err != nil {
 		return hub.Package{}, err
 	}
+	pkg.Version = verifiedPkg.Version
+	pkg.Payload = verifiedPkg.Payload
+	pkg.PayloadSHA256 = verifiedPkg.PayloadSHA256
 	pkg.DeployedTarget = target
 	pkg.DeployedSummary = summary
 	return pkg, nil
@@ -820,30 +864,97 @@ type hubTaskFlowPayload struct {
 	ProofReceipts        *hub.ProofReceipts        `json:"proofReceipts,omitempty"`
 }
 
+var (
+	exportURLCredRe   = regexp.MustCompile(`(?i)(https?://)([^/\s:@]+):([^/\s@]+)@`)
+	exportQueryTokRe  = regexp.MustCompile(`(?i)([?&](?:api[_-]?key|apikey|token|secret|password|passphrase|auth|bearer|signature|sig)=)[^&\s"'` + "`" + `]+`)
+	exportBearerRe    = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	exportSecretKeyRe = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})`)
+)
+
+func isSensitiveExportKey(k string) bool {
+	lk := strings.ToLower(strings.TrimSpace(k))
+	switch lk {
+	case "wallethandle", "walletid", "accountid", "broker", "apikey", "api_key", "secret", "privatekey", "private_key",
+		"passphrase", "password", "token", "accesstoken", "refreshtoken", "authorization", "cookie", "headers", "header",
+		"webhooksecret", "webhookurl", "webhook_url", "credentials", "bearer", "x-api-key", "chatid", "chat_id", "telegramtoken":
+		return true
+	}
+	for _, needle := range []string{"secret", "apikey", "api_key", "privatekey", "private_key", "passphrase", "password", "authorization", "bearer", "webhook"} {
+		if strings.Contains(lk, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeTextForExport(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	out := exportURLCredRe.ReplaceAllString(raw, "${1}[REDACTED]@")
+	out = exportQueryTokRe.ReplaceAllString(out, "${1}[REDACTED]")
+	out = exportBearerRe.ReplaceAllString(out, "${1}[REDACTED]")
+	out = exportSecretKeyRe.ReplaceAllString(out, "[REDACTED]")
+	return out
+}
+
+func sanitizeExportValue(v any, depth int) any {
+	if depth > 8 || v == nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case string:
+		return sanitizeTextForExport(x)
+	case map[string]any:
+		clean := make(map[string]any, len(x))
+		for k, val := range x {
+			if isSensitiveExportKey(k) {
+				continue
+			}
+			clean[k] = sanitizeExportValue(val, depth+1)
+		}
+		return clean
+	case []any:
+		clean := make([]any, 0, len(x))
+		for _, item := range x {
+			clean = append(clean, sanitizeExportValue(item, depth+1))
+		}
+		return clean
+	default:
+		return v
+	}
+}
+
 func sanitizeWorkflowGraphForExport(g *tasks.WorkflowGraph) *tasks.WorkflowGraph {
 	if g == nil {
 		return nil
 	}
 	clone := *g
 	if len(g.Edges) > 0 {
-		clone.Edges = append([]tasks.WorkflowEdge(nil), g.Edges...)
+		clone.Edges = make([]tasks.WorkflowEdge, len(g.Edges))
+		for i, e := range g.Edges {
+			clone.Edges[i] = e
+			if len(e.PayloadMap) > 0 {
+				pm := make(map[string]string, len(e.PayloadMap))
+				for k, val := range e.PayloadMap {
+					if isSensitiveExportKey(k) {
+						continue
+					}
+					pm[k] = sanitizeTextForExport(val)
+				}
+				clone.Edges[i].PayloadMap = pm
+			}
+		}
 	}
 	if len(g.Nodes) > 0 {
 		clone.Nodes = make([]tasks.WorkflowNode, len(g.Nodes))
 		for i, n := range g.Nodes {
 			clone.Nodes[i] = n
+			clone.Nodes[i].Label = sanitizeTextForExport(n.Label)
 			if len(n.Config) > 0 {
-				cleanCfg := make(map[string]any, len(n.Config))
-				for k, v := range n.Config {
-					lk := strings.ToLower(strings.TrimSpace(k))
-					switch lk {
-					case "wallethandle", "accountid", "broker", "apikey", "secret", "privatekey", "passphrase", "token":
-						continue
-					default:
-						cleanCfg[k] = v
-					}
+				if clean, ok := sanitizeExportValue(n.Config, 0).(map[string]any); ok {
+					clone.Nodes[i].Config = clean
 				}
-				clone.Nodes[i].Config = cleanCfg
 			}
 		}
 	}
@@ -861,6 +972,7 @@ func serializeTaskNonCustodialPayload(t tasks.Task) hubTaskFlowPayload {
 	var attPtr *tasks.TaskAttachments
 	if t.Attachments.PersonaID != "" || len(t.Attachments.SkillIDs) > 0 || t.Attachments.StrategyID != "" || t.Attachments.ScriptID != "" || t.Attachments.AIProvider != "" || t.Attachments.AIModel != "" || t.Attachments.HybridCadenceSec != 0 || t.Attachments.PromptTemplate != "" {
 		cp := t.Attachments
+		cp.PromptTemplate = sanitizeTextForExport(cp.PromptTemplate)
 		if len(t.Attachments.SkillIDs) > 0 {
 			cp.SkillIDs = append([]string(nil), t.Attachments.SkillIDs...)
 		}
@@ -884,9 +996,9 @@ func serializeTaskNonCustodialPayload(t tasks.Task) hubTaskFlowPayload {
 	slots, caps := hub.ExtractWorkflowMetadata(string(t.ExecMode), t.ExecutionBinding.Venue, t.Attachments.ScriptID, cleanGraph)
 	return hubTaskFlowPayload{
 		SchemaVersion:        3,
-		Name:                 t.Name,
+		Name:                 sanitizeTextForExport(t.Name),
 		GoalDomain:           string(t.GoalDomain),
-		GoalObjective:        t.GoalObjective,
+		GoalObjective:        sanitizeTextForExport(t.GoalObjective),
 		ScheduleKind:         string(t.ScheduleKind),
 		IntervalSec:          spec.IntervalSec,
 		CronExpr:             spec.CronExpr,
@@ -998,32 +1110,118 @@ func (s *Store) buildHubPackageDiff(ctx context.Context, pkgID, version, against
 	}, nil
 }
 
+func hubCopyTargetID(baseID string) string {
+	clean := strings.ToLower(strings.TrimSpace(baseID))
+	if !strings.HasPrefix(clean, "hub-") {
+		clean = "hub-" + clean
+	} else {
+		clean = clean + "-copy"
+	}
+	if len(clean) > 64 {
+		clean = strings.TrimRight(clean[:64], "-")
+	}
+	return clean
+}
+
+func (s *Store) pauseAndTaintTasksUsingScript(ctx context.Context, scriptID string) {
+	eng, err := s.tasksEngine()
+	if err != nil || eng == nil {
+		return
+	}
+	list, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{})
+	if err != nil {
+		return
+	}
+	for _, tk := range list {
+		uses := strings.EqualFold(strings.TrimSpace(tk.Attachments.ScriptID), scriptID)
+		if !uses && tk.WorkflowGraph != nil {
+			for _, n := range tk.WorkflowGraph.Nodes {
+				if sid, ok := n.Config["scriptId"].(string); ok && strings.EqualFold(strings.TrimSpace(sid), scriptID) {
+					uses = true
+					break
+				}
+			}
+		}
+		if !uses {
+			continue
+		}
+		updated := tk
+		updated.Tainted = true
+		if updated.ApprovalPolicy != tasks.ApprovalManual {
+			updated.ApprovalPolicy = tasks.ApprovalManual
+		}
+		if updated.Status == tasks.StatusActive {
+			updated.Status = tasks.StatusPaused
+			updated.LastError = "bound script overwritten by Hub package; owner re-review required"
+		}
+		_, _ = eng.Store().UpdateTask(ctx, updated)
+	}
+}
+
 func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, string, error) {
-	return s.deployHubPackageWithBindings(ctx, pkg, nil)
+	return s.deployHubPackageWithOptions(ctx, pkg, hub.InstallRequest{ID: pkg.ID})
 }
 
 func (s *Store) deployHubPackageWithBindings(ctx context.Context, pkg hub.Package, bindings *hub.InstallBindings) (string, string, error) {
+	return s.deployHubPackageWithOptions(ctx, pkg, hub.InstallRequest{ID: pkg.ID, Bindings: bindings})
+}
+
+func (s *Store) deployHubPackageWithOptions(ctx context.Context, pkg hub.Package, req hub.InstallRequest) (string, string, error) {
+	bindings := req.Bindings
 	switch pkg.Kind {
 	case hub.KindFasedScript:
 		ql, err := s.quantLabService()
 		if err != nil {
 			return "", "", err
 		}
+		targetID := pkg.ID
+		overwritingLocal := false
+		if existing, found, gErr := ql.GetScript(ctx, targetID); gErr == nil && found {
+			if existing.BuiltIn || !existing.UntrustedHub {
+				if req.InstallAsCopy {
+					targetID = hubCopyTargetID(pkg.ID)
+				} else if !req.OverwriteConfirm {
+					return "", "", fmt.Errorf("%w: local custom script %q already exists", hub.ErrLocalCollision, targetID)
+				} else if existing.BuiltIn {
+					return "", "", errors.New("built-in FasedScript template cannot be overwritten; install as copy")
+				} else {
+					overwritingLocal = true
+				}
+			}
+		}
+		isUntrustedHub := pkg.TrustTier != hub.TrustTierBuiltin
 		if _, err := ql.SaveScript(ctx, quantlab.ScriptInput{
-			ID:          pkg.ID,
-			Name:        pkg.Name,
-			Category:    pkg.Category,
-			Description: nonEmpty(pkg.Description, fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version)),
-			Source:      pkg.Payload,
+			ID:           targetID,
+			Name:         pkg.Name,
+			Category:     pkg.Category,
+			Description:  nonEmpty(pkg.Description, fmt.Sprintf("Installed from Community Hub (%s)", pkg.Version)),
+			Source:       pkg.Payload,
+			UntrustedHub: isUntrustedHub,
 		}); err != nil {
 			return "", "", err
 		}
-		return "quantlab", fmt.Sprintf("Saved FasedScript %s", pkg.ID), nil
+		if overwritingLocal || isUntrustedHub {
+			s.pauseAndTaintTasksUsingScript(ctx, targetID)
+		}
+		return "quantlab", fmt.Sprintf("Saved FasedScript %s", targetID), nil
 
 	case hub.KindWatchlistPack:
 		md, err := s.marketDataService()
 		if err != nil {
 			return "", "", err
+		}
+		targetID := pkg.ID
+		if existingList, lErr := md.ListWatchlists(ctx); lErr == nil {
+			for _, wl := range existingList {
+				if strings.EqualFold(wl.ID, targetID) && !strings.HasPrefix(strings.ToLower(wl.ID), "hub-") {
+					if req.InstallAsCopy {
+						targetID = hubCopyTargetID(pkg.ID)
+					} else if !req.OverwriteConfirm {
+						return "", "", fmt.Errorf("%w: local watchlist %q already exists", hub.ErrLocalCollision, targetID)
+					}
+					break
+				}
+			}
 		}
 		var rawPack struct {
 			Items   []marketdata.WatchlistItem `json:"items"`
@@ -1082,18 +1280,31 @@ func (s *Store) deployHubPackageWithBindings(ctx context.Context, pkg hub.Packag
 			return "", "", errors.New("watchlist pack contained no valid items")
 		}
 		if _, err := md.SaveWatchlist(ctx, marketdata.Watchlist{
-			ID:    pkg.ID,
+			ID:    targetID,
 			Name:  pkg.Name,
 			Items: items,
 		}); err != nil {
 			return "", "", err
 		}
-		return "marketdata", fmt.Sprintf("Saved watchlist %s (%d items)", pkg.ID, len(items)), nil
+		return "marketdata", fmt.Sprintf("Saved watchlist %s (%d items)", targetID, len(items)), nil
 
 	case hub.KindDeskBlueprint:
 		ds, err := s.deskService()
 		if err != nil {
 			return "", "", err
+		}
+		targetID := pkg.ID
+		if lessons, lErr := ds.ListLessons(ctx, 500); lErr == nil {
+			for _, ls := range lessons {
+				if strings.EqualFold(ls.ID, targetID) && !strings.HasPrefix(strings.ToLower(ls.ID), "hub-") {
+					if req.InstallAsCopy {
+						targetID = hubCopyTargetID(pkg.ID)
+					} else if !req.OverwriteConfirm {
+						return "", "", fmt.Errorf("%w: local desk lesson %q already exists", hub.ErrLocalCollision, targetID)
+					}
+					break
+				}
+			}
 		}
 		var bp struct {
 			Category string `json:"category"`
@@ -1113,14 +1324,14 @@ func (s *Store) deployHubPackageWithBindings(ctx context.Context, pkg hub.Packag
 			cat = "entry"
 		}
 		if _, err := ds.SaveLesson(ctx, desk.LessonInput{
-			ID:       pkg.ID,
+			ID:       targetID,
 			Category: cat,
 			Symbol:   bp.Symbol,
 			Rule:     rule,
 		}); err != nil {
 			return "", "", err
 		}
-		return "desk", fmt.Sprintf("Saved desk blueprint %s", pkg.ID), nil
+		return "desk", fmt.Sprintf("Saved desk blueprint %s", targetID), nil
 
 	case hub.KindSkill:
 		content := strings.TrimSpace(pkg.Payload)
@@ -1411,6 +1622,7 @@ func (s *Store) exportTaskAsHubPackageWithOptions(ctx context.Context, taskID, a
 	if err != nil {
 		return hub.Package{}, err
 	}
+	rt.hub.SetLocalAuthorPubKeyHex(pkg.AuthorPubKeyHex)
 	return rt.hub.Publish(ctx, hub.PublishRequest{
 		ID:               pkg.ID,
 		Name:             pkg.Name,
@@ -1513,6 +1725,7 @@ func (s *Store) exportScriptAsHubPackage(ctx context.Context, scriptID, authorNa
 	if err != nil {
 		return hub.Package{}, err
 	}
+	rt.hub.SetLocalAuthorPubKeyHex(pkg.AuthorPubKeyHex)
 	return rt.hub.Publish(ctx, hub.PublishRequest{
 		ID:              pkg.ID,
 		Name:            pkg.Name,
@@ -1568,13 +1781,17 @@ func (s *Store) publishHubPackageRemote(ctx context.Context, pkg hub.Package) er
 	})
 }
 
-func (s *Store) importHubRequests(ctx context.Context, rt *stage6Runtime, reqs []hub.PublishRequest) (synced, skipped, rejected int) {
+func (s *Store) importHubRequests(ctx context.Context, rt *stage6Runtime, sourceID string, reqs []hub.PublishRequest) (synced, skipped, rejected int) {
+	cleanSource := strings.ToLower(strings.TrimSpace(sourceID))
 	for _, rp := range reqs {
+		if cleanSource != "" {
+			rp.SourceID = cleanSource
+		}
 		_, pubErr := rt.hub.Publish(ctx, rp)
 		if pubErr == nil {
 			synced++
-		} else if errors.Is(pubErr, hub.ErrAuthorMismatch) {
-			// Respect local TOFU author-key pinning without failing the sync batch.
+		} else if errors.Is(pubErr, hub.ErrAuthorMismatch) || errors.Is(pubErr, hub.ErrOfficialSourceProtected) || errors.Is(pubErr, hub.ErrBuiltinImmutable) {
+			// Respect local TOFU author-key pinning & official/built-in protection without failing the sync batch.
 			skipped++
 		} else {
 			rejected++
@@ -1606,7 +1823,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		if fetchErr != nil {
 			return HubSyncResult{}, fetchErr
 		}
-		synced, skipped, rejected := s.importHubRequests(ctx, rt, pkgs)
+		synced, skipped, rejected := s.importHubRequests(ctx, rt, "custom-sync", pkgs)
 		if repo != "" {
 			if savedSrc, uErr := rt.hub.UpsertSource(ctx, "", repo, cleanCustom, true, allowLoopback); uErr == nil {
 				rt.hub.RecordSourceSync(ctx, savedSrc.ID, "ok", synced)
@@ -1653,7 +1870,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 				SignatureHex:     rp.SignatureHex,
 			})
 		}
-		synced, skipped, rejected := s.importHubRequests(ctx, rt, reqs)
+		synced, skipped, rejected := s.importHubRequests(ctx, rt, "remote-cloud", reqs)
 		view, lErr := rt.hub.List(ctx)
 		if lErr != nil {
 			return HubSyncResult{}, lErr
@@ -1671,7 +1888,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		}, nil
 	}
 
-	// Sync configured GitHub/HTTPS signed registries (starting with fased-ai/fased-hub).
+	// Sync configured GitHub/HTTPS signed registries (starting with built-in fased-ai/fased-hub first).
 	sources, _ := rt.hub.ListSources(ctx)
 	var (
 		totalFetched int
@@ -1695,7 +1912,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context, customSourceURL string
 		}
 		okSources++
 		totalFetched += len(pkgs)
-		sy, sk, rj := s.importHubRequests(ctx, rt, pkgs)
+		sy, sk, rj := s.importHubRequests(ctx, rt, src.ID, pkgs)
 		synced += sy
 		skipped += sk
 		rejected += rj

@@ -258,6 +258,11 @@ func EvalPayloadMap(payloadMapJSON, parentOutputJSON string) string {
 	return string(out)
 }
 
+const (
+	maxPayloadMapSubs  = 32
+	maxPayloadMapBytes = 4096
+)
+
 func evalPayloadExpr(expr string, src map[string]any) any {
 	if expr == "" {
 		return ""
@@ -269,25 +274,59 @@ func evalPayloadExpr(expr string, src map[string]any) any {
 		return nil
 	}
 	if strings.Contains(expr, "{{") && strings.Contains(expr, "}}") {
-		res := expr
-		for {
-			start := strings.Index(res, "{{")
-			if start < 0 {
+		var sb strings.Builder
+		pos := 0
+		subs := 0
+		for pos < len(expr) {
+			if subs >= maxPayloadMapSubs || sb.Len() >= maxPayloadMapBytes {
+				rem := expr[pos:]
+				if sb.Len()+len(rem) > maxPayloadMapBytes {
+					rem = rem[:maxPayloadMapBytes-sb.Len()]
+				}
+				sb.WriteString(rem)
 				break
 			}
-			end := strings.Index(res[start+2:], "}}")
-			if end < 0 {
+			relStart := strings.Index(expr[pos:], "{{")
+			if relStart < 0 {
+				rem := expr[pos:]
+				if sb.Len()+len(rem) > maxPayloadMapBytes {
+					rem = rem[:maxPayloadMapBytes-sb.Len()]
+				}
+				sb.WriteString(rem)
 				break
 			}
-			path := strings.TrimSpace(res[start+2 : start+2+end])
+			start := pos + relStart
+			relEnd := strings.Index(expr[start+2:], "}}")
+			if relEnd < 0 {
+				rem := expr[pos:]
+				if sb.Len()+len(rem) > maxPayloadMapBytes {
+					rem = rem[:maxPayloadMapBytes-sb.Len()]
+				}
+				sb.WriteString(rem)
+				break
+			}
+			prefix := expr[pos:start]
+			if sb.Len()+len(prefix) > maxPayloadMapBytes {
+				prefix = prefix[:maxPayloadMapBytes-sb.Len()]
+			}
+			sb.WriteString(prefix)
+			if sb.Len() >= maxPayloadMapBytes {
+				break
+			}
+			path := strings.TrimSpace(expr[start+2 : start+2+relEnd])
 			path = strings.TrimPrefix(path, "$.")
 			valStr := ""
 			if v, ok := lookupDotPath(src, path); ok && v != nil {
 				valStr = fmt.Sprint(v)
 			}
-			res = res[:start] + valStr + res[start+2+end+2:]
+			if sb.Len()+len(valStr) > maxPayloadMapBytes {
+				valStr = valStr[:maxPayloadMapBytes-sb.Len()]
+			}
+			sb.WriteString(valStr)
+			subs++
+			pos = start + 2 + relEnd + 2
 		}
-		return res
+		return sb.String()
 	}
 	if v, ok := lookupDotPath(src, expr); ok {
 		return v

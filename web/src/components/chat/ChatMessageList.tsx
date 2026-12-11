@@ -86,7 +86,13 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
-export function MarkdownMessage({ text }: { text: string }) {
+export function MarkdownMessage({
+  text,
+  tainted = false,
+}: {
+  text: string;
+  tainted?: boolean;
+}) {
   const blocks = parseMarkdownBlocks(text);
   return (
     <div className="cht-markdown">
@@ -103,6 +109,7 @@ export function MarkdownMessage({ text }: { text: string }) {
                 lang={lang}
                 code={block.code}
                 defaultView="preview"
+                tainted={tainted}
               />
             );
           }
@@ -232,6 +239,7 @@ export function ChatMessageList({
   messages,
   lastAssistantId,
   activeThreadId,
+  threadTainted = false,
   streaming,
   streamDraft,
   resolvingApprovalId,
@@ -247,6 +255,7 @@ export function ChatMessageList({
   messages: AgentV2Message[];
   lastAssistantId: string;
   activeThreadId?: string;
+  threadTainted?: boolean;
   streaming: boolean;
   streamDraft: StreamDraft | null;
   resolvingApprovalId: string;
@@ -322,7 +331,9 @@ export function ChatMessageList({
                       ))}
                     </div>
                   )}
-                  {m.content && <MarkdownMessage text={m.content} />}
+                  {m.content && (
+                    <MarkdownMessage text={m.content} tainted={threadTainted} />
+                  )}
                   {citations.length > 0 && (
                     <div className="cht-citations" aria-label={t("Sources")}>
                       <Globe2 size={13} aria-hidden="true" />
@@ -468,7 +479,10 @@ export function ChatMessageList({
                 </div>
               )}
               {streamDraft?.content ? (
-                <MarkdownMessage text={streamDraft.content} />
+                <MarkdownMessage
+                  text={streamDraft.content}
+                  tainted={threadTainted}
+                />
               ) : (
                 !streamDraft?.toolCalls.length && (
                   <span className="cht-typing-pulse" aria-label={t("Working")}>
