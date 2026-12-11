@@ -130,7 +130,7 @@ export function NewsReaderPane({
                     className={readerView === "graph" ? "is-active" : ""}
                     onClick={() => setReaderView("graph")}
                   >
-                    {t("Impact Graph")}
+                    {t("Graph")}
                   </button>
                 </div>
                 {selectedEvent.publishedAt > 0 && (

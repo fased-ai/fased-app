@@ -10967,6 +10967,7 @@ export const pageCopy = {
   ],
   Pack: ["Пакет", "Paquete", "包", "팩"],
   Mute: ["Откл.", "Silenciar", "静音", "음소거"],
+  Graph: ["Граф", "Grafo", "图谱", "그래프"],
   "Impact Graph": [
     "Граф влияния",
     "Grafo de impacto",

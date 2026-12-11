@@ -3150,6 +3150,7 @@ export const trCopy: Record<string, string> = {
   "Search feeds, tickers, Telegram…": "Akış, sembol, Telegram ara…",
   Pack: "Paket",
   Mute: "Sustur",
+  Graph: "Grafik",
   "Impact Graph": "Etki Grafiği",
   Breaking: "Son Dakika",
   "Audio Squawk": "Sesli Uyarı",
