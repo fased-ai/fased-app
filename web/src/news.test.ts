@@ -4,8 +4,10 @@ import {
   baseTickerFromSymbol,
   buildChartEventPins,
   buildIntelChatPrompt,
+  bulkToggleDirectory,
   deleteIntelSource,
   fetchCuratedXCatalog,
+  fetchIntelDirectory,
   fetchIntelEvents,
   fetchIntelMap,
   fetchIntelPacks,
@@ -27,12 +29,14 @@ import {
   NEWS_CATEGORIES,
   NEWS_REGIONS,
   newsPriorityLabel,
+  resolveLiveVideo,
   runNewsEventStudy,
   saveIntelSource,
   saveTriageConfig,
   saveXListConfig,
   syncIntelSources,
   testIntelConnector,
+  toggleDirectoryEntry,
   toggleIntelPack,
   toggleIntelSource,
   triageIntelStory,
@@ -556,7 +560,7 @@ describe("news helpers and API wrappers", () => {
       true,
     );
 
-    expect(CURATED_LIVE_STREAMS.length).toBeGreaterThanOrEqual(6);
+    expect(CURATED_LIVE_STREAMS.length).toBeGreaterThanOrEqual(20);
     for (const s of CURATED_LIVE_STREAMS) {
       expect(s.watchUrl.startsWith("https://")).toBe(true);
       expect(s.embedUrl.startsWith("https://www.youtube-nocookie.com/")).toBe(
@@ -565,5 +569,54 @@ describe("news helpers and API wrappers", () => {
     }
 
     expect(() => playSquawkChime()).not.toThrow();
+  });
+
+  it("calls PR 6E.1 directory and live-video resolver endpoints cleanly", async () => {
+    const calls: Array<[string, string | undefined, unknown]> = [];
+    const client = {
+      request: vi.fn(async (route: string, method?: string, body?: unknown) => {
+        calls.push([route, method, body]);
+        return {} as never;
+      }),
+    };
+    await fetchIntelDirectory(client, {
+      lang: "es",
+      topic: "Markets & Finance",
+      region: "eu",
+      method: "direct",
+      q: "reuters",
+      enabledOnly: true,
+      limit: 40,
+    });
+    await toggleDirectoryEntry(client, "wm-rss-bbc-world", true);
+    await bulkToggleDirectory(
+      client,
+      ["wm-rss-bbc-world", "wm-tg-bnonews"],
+      true,
+    );
+    await resolveLiveVideo(client, "UCNye-wNBqNL5ZzHSJj3l8Bg");
+
+    expect(calls).toEqual([
+      [
+        "intel/directory?lang=es&topic=Markets+%26+Finance&region=eu&method=direct&q=reuters&enabledOnly=1&limit=40",
+        undefined,
+        undefined,
+      ],
+      [
+        "intel/directory/toggle",
+        "POST",
+        { id: "wm-rss-bbc-world", enabled: true },
+      ],
+      [
+        "intel/directory/bulk",
+        "POST",
+        { ids: ["wm-rss-bbc-world", "wm-tg-bnonews"], enabled: true },
+      ],
+      [
+        "intel/live-video/resolve?channel=UCNye-wNBqNL5ZzHSJj3l8Bg",
+        undefined,
+        undefined,
+      ],
+    ]);
   });
 });

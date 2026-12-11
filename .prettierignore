@@ -18,3 +18,5 @@ internal/releaseprovenance/testdata/github-v0.1.2/attestation.sigstore.json
 cmd/fased-app/testdata/consecutive-update-descriptor.json
 # Exact, Ed25519-signed WEN Lean V1 deployment manifest bytes.
 manifests/wen-lean-v1.json
+# Compact generated WorldMonitor opt-in directory embedded in Go binary.
+internal/worldintel/data/worldmonitor_directory.json

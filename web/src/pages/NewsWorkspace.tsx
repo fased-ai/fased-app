@@ -1733,6 +1733,7 @@ export function NewsWorkspace() {
 
       <NewsLiveStreamsModal
         open={streamsOpen}
+        core={reqCore}
         t={t}
         onClose={() => setStreamsOpen(false)}
       />

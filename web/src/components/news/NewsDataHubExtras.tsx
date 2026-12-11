@@ -4,8 +4,10 @@ import { Radio, RefreshCw, ShieldCheck, Sparkles } from "../../icons";
 import { notifyDataPluginsChanged } from "../../data-plugins";
 import {
   auditXListMembership,
+  bulkToggleDirectory,
   deleteIntelSource,
   fetchCuratedXCatalog,
+  fetchIntelDirectory,
   fetchIntelPacks,
   fetchIntelSources,
   fetchSourceScorecards,
@@ -15,8 +17,11 @@ import {
   saveTriageConfig,
   saveXListConfig,
   testIntelConnector,
+  toggleDirectoryEntry,
   toggleIntelPack,
   toggleIntelSource,
+  type DirectoryEntry,
+  type DirectoryResponse,
   type IntelConnectorTarget,
   type IntelConnectorTestResult,
   type IntelSource,
@@ -26,6 +31,7 @@ import {
   type XListStatus,
   type XMembershipAuditResult,
 } from "../../news";
+import { formatLanguageLabel } from "./live-streams-catalog";
 import type { AgentV2CoreClient } from "../../agents-v2";
 import { ToggleSwitch } from "../shared";
 
@@ -55,8 +61,15 @@ export function NewsDataHubExtras({
   const [tgHandle, setTgHandle] = useState("");
   const [tgCategory, setTgCategory] = useState("crypto");
   const [allSources, setAllSources] = useState<IntelSource[]>([]);
-  const [catalogQuery, setCatalogQuery] = useState("");
-  const [catalogPackFilter, setCatalogPackFilter] = useState("");
+  const [dirQuery, setDirQuery] = useState("");
+  const [dirLang, setDirLang] = useState("");
+  const [dirTopic, setDirTopic] = useState("");
+  const [dirRegion, setDirRegion] = useState("");
+  const [dirMethod, setDirMethod] = useState("");
+  const [dirEnabledOnly, setDirEnabledOnly] = useState(false);
+  const [dirLimit, setDirLimit] = useState(40);
+  const [directory, setDirectory] = useState<DirectoryResponse | null>(null);
+  const [dirBusy, setDirBusy] = useState(false);
   const [probeBusy, setProbeBusy] = useState<string>("");
   const [probeResults, setProbeResults] = useState<
     Record<string, IntelConnectorTestResult>
@@ -97,6 +110,89 @@ export function NewsDataHubExtras({
     void loadAll();
   }, [loadAll]);
 
+  const loadDirectory = useCallback(async () => {
+    setDirBusy(true);
+    try {
+      const res = await fetchIntelDirectory(core, {
+        lang: dirLang || undefined,
+        topic: dirTopic || undefined,
+        region: dirRegion || undefined,
+        method: dirMethod || undefined,
+        q: dirQuery.trim() || undefined,
+        enabledOnly: dirEnabledOnly,
+        offset: 0,
+        limit: dirLimit,
+      });
+      setDirectory(res);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to load news settings"),
+      );
+    } finally {
+      setDirBusy(false);
+    }
+  }, [
+    core,
+    dirLang,
+    dirTopic,
+    dirRegion,
+    dirMethod,
+    dirQuery,
+    dirEnabledOnly,
+    dirLimit,
+    t,
+  ]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadDirectory();
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [loadDirectory]);
+
+  async function onToggleDirectoryItem(
+    item: DirectoryEntry,
+    nextEnabled: boolean,
+  ) {
+    setBusy(true);
+    setError("");
+    try {
+      await toggleDirectoryEntry(core, item.id, nextEnabled);
+      notifyDataPluginsChanged();
+      onPacksChanged?.();
+      await Promise.all([loadDirectory(), loadAll()]);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to update source"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onBulkEnableVisible() {
+    const ids = (directory?.items ?? [])
+      .filter((it) => !it.enabled)
+      .slice(0, 15)
+      .map((it) => it.id);
+    if (ids.length === 0) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await bulkToggleDirectory(core, ids, true);
+      notifyDataPluginsChanged();
+      onPacksChanged?.();
+      setStatusMsg(`${t("Enabled")}: ${res.updated}`);
+      await Promise.all([loadDirectory(), loadAll()]);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to update source"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onTogglePack(pack: SourcePackStatus) {
     setBusy(true);
     setError("");
@@ -106,6 +202,7 @@ export function NewsDataHubExtras({
       setPacks(res.packs ?? []);
       notifyDataPluginsChanged();
       onPacksChanged?.();
+      void loadDirectory();
       setStatusMsg(
         `${pack.name}: ${res.enabled ? t("Enabled") : t("Disabled")} (${res.updated})`,
       );
@@ -303,17 +400,8 @@ export function NewsDataHubExtras({
 
   const tgSources = allSources.filter((s) => s.kind === "telegram_channel");
   const sourceById = new Map(allSources.map((s) => [s.id, s]));
-  const filteredCatalog = allSources.filter((s) => {
-    if (catalogPackFilter && s.packId !== catalogPackFilter) return false;
-    const q = catalogQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      s.name.toLowerCase().includes(q) ||
-      s.id.toLowerCase().includes(q) ||
-      s.category.toLowerCase().includes(q) ||
-      s.kind.toLowerCase().includes(q)
-    );
-  });
+  const dirItems = directory?.items ?? [];
+  const disabledVisibleCount = dirItems.filter((it) => !it.enabled).length;
 
   return (
     <div className="nws-hub-extras" data-testid="news-data-hub-extras">
@@ -704,62 +792,168 @@ export function NewsDataHubExtras({
         )}
       </form>
 
-      {/* 3b. Searchable Feed Catalog Browser */}
+      {/* 3b. Global Categorized & Multilingual Feed Directory (WorldMonitor 1,400+ Opt-In) */}
       <section className="nws-hub-section" data-testid="news-feed-catalog">
         <div className="settings-modal-row">
           <strong className="nws-hub-title">
             <Radio size={13} aria-hidden="true" />
-            <span>{t("Feed Catalog")}</span>
+            <span>{t("Global Feed Directory")}</span>
           </strong>
-          <span className="f-mono nws-pill-count">
-            {`${allSources.filter((s) => s.enabled).length}/${allSources.length}`}
-          </span>
+          <div className="nws-dir-head-right">
+            <span className="f-mono nws-pill-count" data-testid="dir-count">
+              {directory
+                ? `${directory.enabledCount} ${t("Active")} · ${directory.filtered}/${directory.total}`
+                : `${allSources.filter((s) => s.enabled).length}/${allSources.length}`}
+            </span>
+            {disabledVisibleCount > 0 && (
+              <button
+                type="button"
+                className="secondary"
+                data-testid="dir-enable-visible-btn"
+                disabled={busy || dirBusy}
+                onClick={() => void onBulkEnableVisible()}
+              >
+                {`${t("Enable visible")} (${Math.min(15, disabledVisibleCount)})`}
+              </button>
+            )}
+          </div>
         </div>
-        <div className="nws-hub-form-row">
+        <div className="nws-dir-filters">
           <label className="nws-hub-field">
             <span>{t("Filter sources")}</span>
             <input
               type="search"
               data-testid="feed-catalog-search"
-              value={catalogQuery}
+              value={dirQuery}
               placeholder={t("Search feeds, tickers, Telegram…")}
-              onChange={(e) => setCatalogQuery(e.target.value)}
+              onChange={(e) => {
+                setDirQuery(e.target.value);
+                setDirLimit(40);
+              }}
             />
           </label>
           <label className="nws-hub-field nws-hub-field-sm">
-            <span>{t("Pack")}</span>
+            <span>{t("Language")}</span>
             <select
-              value={catalogPackFilter}
-              onChange={(e) => setCatalogPackFilter(e.target.value)}
+              data-testid="dir-filter-lang"
+              value={dirLang}
+              onChange={(e) => {
+                setDirLang(e.target.value);
+                setDirLimit(40);
+              }}
             >
-              <option value="">{t("All")}</option>
-              {packs.map((pk) => (
-                <option key={pk.id} value={pk.id}>
-                  {pk.name}
+              <option value="">{t("All languages")}</option>
+              {(directory?.languages ?? []).map((f) => (
+                <option key={f.value} value={f.value}>
+                  {`${formatLanguageLabel(f.value)} (${f.count})`}
                 </option>
               ))}
             </select>
           </label>
+          <label className="nws-hub-field nws-hub-field-sm">
+            <span>{t("Topic")}</span>
+            <select
+              data-testid="dir-filter-topic"
+              value={dirTopic}
+              onChange={(e) => {
+                setDirTopic(e.target.value);
+                setDirLimit(40);
+              }}
+            >
+              <option value="">{t("All topics")}</option>
+              {(directory?.topics ?? []).map((f) => (
+                <option key={f.value} value={f.value}>
+                  {`${f.value} (${f.count})`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="nws-hub-field nws-hub-field-sm">
+            <span>{t("Region")}</span>
+            <select
+              data-testid="dir-filter-region"
+              value={dirRegion}
+              onChange={(e) => {
+                setDirRegion(e.target.value);
+                setDirLimit(40);
+              }}
+            >
+              <option value="">{t("All regions")}</option>
+              {(directory?.regions ?? []).map((f) => (
+                <option key={f.value} value={f.value}>
+                  {`${f.value.toUpperCase()} (${f.count})`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="nws-hub-field nws-hub-field-sm">
+            <span>{t("Method")}</span>
+            <select
+              data-testid="dir-filter-method"
+              value={dirMethod}
+              onChange={(e) => {
+                setDirMethod(e.target.value);
+                setDirLimit(40);
+              }}
+            >
+              <option value="">{t("All")}</option>
+              <option value="direct">{t("Direct RSS")}</option>
+              <option value="google_news">{t("Google News")}</option>
+              <option value="telegram">{t("Telegram")}</option>
+            </select>
+          </label>
+          <label className="nws-dir-enabled-toggle">
+            <input
+              type="checkbox"
+              data-testid="dir-filter-enabled"
+              checked={dirEnabledOnly}
+              onChange={(e) => {
+                setDirEnabledOnly(e.target.checked);
+                setDirLimit(40);
+              }}
+            />
+            <span>{t("Enabled only")}</span>
+          </label>
         </div>
-        <div className="nws-catalog-list">
-          {filteredCatalog.slice(0, 40).map((src) => (
-            <div key={src.id} className="nws-catalog-row">
-              <div className="nws-catalog-info">
-                <strong className="nws-scorecard-name">{src.name}</strong>
-                <span className="f-mono nws-pill-count">
-                  {`${src.kind} · ${src.category} · ${src.region.toUpperCase()}`}
-                </span>
+        <div className="nws-catalog-list" data-testid="dir-results-list">
+          {dirItems.length === 0 ? (
+            <p className="subtle">{t("No matching feeds")}</p>
+          ) : (
+            dirItems.map((item) => (
+              <div
+                key={item.id}
+                className="nws-catalog-row"
+                data-testid={`catalog-source-${item.id}`}
+              >
+                <div className="nws-catalog-info">
+                  <strong className="nws-scorecard-name">{item.name}</strong>
+                  <span className="f-mono nws-pill-count">
+                    {`${item.lang.toUpperCase()} · ${item.topic} · ${item.region.toUpperCase()} · ${item.method === "telegram" ? "TG" : item.method === "google_news" ? "GN" : "RSS"}`}
+                  </span>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(item.enabled)}
+                  label={item.name}
+                  hideLabel
+                  disabled={busy}
+                  onChange={(next) => void onToggleDirectoryItem(item, next)}
+                />
               </div>
-              <ToggleSwitch
-                checked={src.enabled}
-                label={src.name}
-                hideLabel
-                disabled={busy}
-                onChange={(next) => void onToggleSingleSource(src.id, next)}
-              />
-            </div>
-          ))}
+            ))
+          )}
         </div>
+        {directory && directory.filtered > dirItems.length && (
+          <div className="nws-dir-more">
+            <button
+              type="button"
+              className="secondary"
+              disabled={dirBusy}
+              onClick={() => setDirLimit((n) => Math.min(100, n + 40))}
+            >
+              {`${t("Load more feeds")} (${dirItems.length}/${directory.filtered})`}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* 4. Source Alpha Scorecard */}

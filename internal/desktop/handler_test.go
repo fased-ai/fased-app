@@ -1324,6 +1324,12 @@ func TestPR6C2DesktopProxyIntelRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/x-list/catalog", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/intel/sources/fed-press/toggle", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/intel/sources/fed-press/toggle", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/directory?lang=es&region=eu&limit=40", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/directory?evil=1", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/intel/directory/toggle", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/intel/directory/bulk", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/live-video/resolve?channel=UCNye-wNBqNL5ZzHSJj3l8Bg", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/intel/live-video/resolve?evil=1", false},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.url, nil)
