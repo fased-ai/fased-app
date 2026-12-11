@@ -1,0 +1,525 @@
+export interface BrowserEthereumProvider {
+  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+  isMetaMask?: boolean;
+  isRabby?: boolean;
+  isPhantom?: boolean;
+  isCoinbaseWallet?: boolean;
+  providers?: BrowserEthereumProvider[];
+}
+
+export interface DiscoveredEvmProvider {
+  name: string;
+  rdns: string;
+  provider: BrowserEthereumProvider;
+}
+
+interface Eip6963AnnounceDetail {
+  info?: {
+    uuid?: string;
+    name?: string;
+    icon?: string;
+    rdns?: string;
+  };
+  provider?: BrowserEthereumProvider;
+}
+
+export class NoBrowserWalletError extends Error {
+  readonly code = "no_browser_wallet";
+  constructor(message = "No browser EVM wallet detected") {
+    super(message);
+    this.name = "NoBrowserWalletError";
+  }
+}
+
+export function extractWalletErrorCode(err: unknown): number {
+  if (!err || typeof err !== "object") return 0;
+  const obj = err as {
+    code?: unknown;
+    cause?: { code?: unknown };
+    error?: { code?: unknown };
+    data?: { originalError?: { code?: unknown } };
+  };
+  for (const candidate of [
+    obj.code,
+    obj.cause?.code,
+    obj.error?.code,
+    obj.data?.originalError?.code,
+  ]) {
+    const num = Number(candidate);
+    if (Number.isFinite(num) && num !== 0) return num;
+  }
+  return 0;
+}
+
+export function extractWalletErrorMessage(
+  err: unknown,
+  fallback: string,
+): string {
+  const code = extractWalletErrorCode(err);
+  if (code === 4001) {
+    return "Signature cancelled in wallet";
+  }
+  if (code === -32002) {
+    return "Wallet prompt is already open — check your browser extension";
+  }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (err && typeof err === "object") {
+    const obj = err as {
+      message?: unknown;
+      shortMessage?: unknown;
+      data?: { message?: unknown };
+      cause?: { message?: unknown };
+      error?: { message?: unknown };
+    };
+    for (const candidate of [
+      obj.shortMessage,
+      obj.message,
+      obj.data?.message,
+      obj.cause?.message,
+      obj.error?.message,
+    ]) {
+      if (typeof candidate === "string" && candidate.trim()) {
+        if (code === 4100) {
+          return `${candidate.trim()} (reconnect this site in your browser wallet and retry)`;
+        }
+        return candidate.trim();
+      }
+    }
+  }
+  if (code === 4100) {
+    return "Wallet permission rejected (4100). Reconnect this site in your browser wallet and retry.";
+  }
+  return fallback;
+}
+
+function shortAddr(addr: string): string {
+  const trimmed = addr.trim();
+  if (trimmed.length <= 12) return trimmed;
+  return `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}`;
+}
+
+function providerLabel(p: BrowserEthereumProvider): {
+  name: string;
+  rdns: string;
+} {
+  if (p.isRabby) return { name: "Rabby", rdns: "io.rabby" };
+  if (p.isMetaMask && !p.isPhantom) {
+    return { name: "MetaMask", rdns: "io.metamask" };
+  }
+  if (p.isCoinbaseWallet) {
+    return { name: "Coinbase Wallet", rdns: "com.coinbase.wallet" };
+  }
+  if (p.isPhantom) return { name: "Phantom", rdns: "app.phantom" };
+  return { name: "Browser Wallet", rdns: "injected" };
+}
+
+function providerPriority(rdns: string, p: BrowserEthereumProvider): number {
+  const lower = rdns.toLowerCase();
+  if (lower === "io.metamask" || (p.isMetaMask && !p.isPhantom && !p.isRabby)) {
+    return 100;
+  }
+  if (lower === "io.rabby" || p.isRabby) return 95;
+  if (lower === "com.coinbase.wallet" || p.isCoinbaseWallet) return 85;
+  if (lower === "app.phantom" || p.isPhantom) return 60;
+  if (lower && lower !== "injected") return 75;
+  return 50;
+}
+
+export async function discoverBrowserEvmProviders(
+  timeoutMs = 60,
+): Promise<DiscoveredEvmProvider[]> {
+  if (typeof window === "undefined") return [];
+  const seen = new Set<BrowserEthereumProvider>();
+  const list: DiscoveredEvmProvider[] = [];
+
+  const pushProvider = (
+    provider: BrowserEthereumProvider | undefined,
+    name?: string,
+    rdns?: string,
+  ) => {
+    if (!provider || typeof provider.request !== "function") return;
+    if (seen.has(provider)) return;
+    seen.add(provider);
+    const inferred = providerLabel(provider);
+    list.push({
+      name: (name || inferred.name).trim() || "Browser Wallet",
+      rdns: (rdns || inferred.rdns).trim() || "injected",
+      provider,
+    });
+  };
+
+  if (
+    typeof window.addEventListener === "function" &&
+    typeof window.dispatchEvent === "function"
+  ) {
+    const onAnnounce = (ev: Event) => {
+      const detail = (ev as CustomEvent<Eip6963AnnounceDetail>).detail;
+      if (detail?.provider) {
+        pushProvider(detail.provider, detail.info?.name, detail.info?.rdns);
+      }
+    };
+    window.addEventListener("eip6963:announceProvider", onAnnounce);
+    try {
+      window.dispatchEvent(new Event("eip6963:requestProvider"));
+      if (timeoutMs > 0) {
+        await new Promise((r) => setTimeout(r, timeoutMs));
+      }
+    } finally {
+      window.removeEventListener("eip6963:announceProvider", onAnnounce);
+    }
+  }
+
+  const injected = (window as unknown as { ethereum?: BrowserEthereumProvider })
+    .ethereum;
+  if (injected) {
+    if (Array.isArray(injected.providers)) {
+      for (const sub of injected.providers) {
+        pushProvider(sub);
+      }
+    }
+    pushProvider(injected);
+  }
+
+  list.sort(
+    (a, b) =>
+      providerPriority(b.rdns, b.provider) -
+      providerPriority(a.rdns, a.provider),
+  );
+  return list;
+}
+
+async function readAccountsQuietly(
+  provider: BrowserEthereumProvider,
+  timeoutMs = 350,
+): Promise<string[]> {
+  try {
+    const res = await Promise.race([
+      provider.request({ method: "eth_accounts" }),
+      new Promise<unknown>((resolve) =>
+        setTimeout(() => resolve([]), timeoutMs),
+      ),
+    ]);
+    return Array.isArray(res)
+      ? res.filter((x): x is string => typeof x === "string" && x.length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function pickBrowserEvmProvider(
+  expectedAddress?: string,
+): Promise<DiscoveredEvmProvider | null> {
+  const providers = await discoverBrowserEvmProviders();
+  if (providers.length === 0) return null;
+  if (providers.length === 1) return providers[0];
+
+  const want = (expectedAddress || "").trim().toLowerCase();
+  if (want) {
+    const probed = await Promise.all(
+      providers.map(async (entry) => ({
+        entry,
+        accounts: await readAccountsQuietly(entry.provider),
+      })),
+    );
+    const exactMatch = probed.find((item) =>
+      item.accounts.some((addr) => addr.trim().toLowerCase() === want),
+    );
+    if (exactMatch) return exactMatch.entry;
+
+    const anyConnected = probed.find((item) => item.accounts.length > 0);
+    if (anyConnected) return anyConnected.entry;
+  }
+
+  return providers[0];
+}
+
+export function splitEip712Signature(sigHex: string): {
+  r: string;
+  s: string;
+  v: number;
+} {
+  const clean = sigHex.trim().replace(/^0x/i, "");
+  if (clean.length < 130 || !/^[0-9a-fA-F]+$/.test(clean)) {
+    throw new Error("Unexpected EIP-712 signature format from browser wallet");
+  }
+  const r = `0x${clean.slice(0, 64)}`;
+  const s = `0x${clean.slice(64, 128)}`;
+  let v = Number.parseInt(clean.slice(128, 130), 16);
+  if (v < 27) v += 27;
+  return { r, s, v };
+}
+
+function arbitrumChainParams(isTestnet: boolean) {
+  return isTestnet
+    ? {
+        chainId: "0x66eee",
+        chainName: "Arbitrum Sepolia",
+        nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+        rpcUrls: ["https://sepolia-rollup.arbitrum.io/rpc"],
+        blockExplorerUrls: ["https://sepolia.arbiscan.io"],
+      }
+    : {
+        chainId: "0xa4b1",
+        chainName: "Arbitrum One",
+        nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
+        rpcUrls: ["https://arb1.arbitrum.io/rpc"],
+        blockExplorerUrls: ["https://arbiscan.io"],
+      };
+}
+
+function isUnrecognizedChainError(err: unknown): boolean {
+  const code = extractWalletErrorCode(err);
+  if (code === 4902) return true;
+  const msg = extractWalletErrorMessage(err, "").toLowerCase();
+  return (
+    msg.includes("unrecognized chain") ||
+    msg.includes("try adding the chain") ||
+    msg.includes("wallet_addethereumchain")
+  );
+}
+
+async function readChainIdHex(
+  provider: BrowserEthereumProvider,
+): Promise<string> {
+  try {
+    const raw = await provider.request({ method: "eth_chainId" });
+    return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+export async function ensureArbitrumChain(
+  provider: BrowserEthereumProvider,
+  network?: string,
+): Promise<{ chainHex: string; added: boolean }> {
+  const isTestnet = (network || "").toLowerCase() === "testnet";
+  const wantChainHex = isTestnet ? "0x66eee" : "0xa4b1";
+  const current = await readChainIdHex(provider);
+  if (current === wantChainHex) {
+    return { chainHex: wantChainHex, added: false };
+  }
+
+  let added = false;
+  try {
+    await provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: wantChainHex }],
+    });
+  } catch (switchErr) {
+    const code = extractWalletErrorCode(switchErr);
+    if (code === 4001) {
+      throw switchErr;
+    }
+    if (isUnrecognizedChainError(switchErr)) {
+      await provider.request({
+        method: "wallet_addEthereumChain",
+        params: [arbitrumChainParams(isTestnet)],
+      });
+      added = true;
+      // Give MetaMask/extension a brief tick to finish switching to the newly-added chain.
+      for (let i = 0; i < 6; i++) {
+        if ((await readChainIdHex(provider)) === wantChainHex) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      if ((await readChainIdHex(provider)) !== wantChainHex) {
+        try {
+          await provider.request({
+            method: "wallet_switchEthereumChain",
+            params: [{ chainId: wantChainHex }],
+          });
+        } catch {
+          // Best-effort follow-up switch; downstream signing will report clearly if still mismatched.
+        }
+      }
+    }
+  }
+  return { chainHex: wantChainHex, added };
+}
+
+async function resolveSignerAddress(
+  provider: BrowserEthereumProvider,
+  expectedAddress?: string,
+): Promise<string> {
+  const raw = (await provider.request({
+    method: "eth_requestAccounts",
+  })) as string[];
+  const accounts = Array.isArray(raw)
+    ? raw.filter(
+        (x): x is string => typeof x === "string" && x.trim().length > 0,
+      )
+    : [];
+  const want = (expectedAddress || "").trim().toLowerCase();
+  if (want) {
+    const matched = accounts.find((a) => a.trim().toLowerCase() === want);
+    if (matched) return matched;
+    if (accounts.length > 0) {
+      throw new Error(
+        `Connected wallet (${shortAddr(accounts[0])}) does not match Main address (${shortAddr(expectedAddress || "")}). Switch account in your wallet and retry.`,
+      );
+    }
+    throw new Error("No account connected in browser wallet");
+  }
+  if (accounts.length > 0) return accounts[0];
+  throw new Error("No account connected in browser wallet");
+}
+
+/**
+ * Self-heals MetaMask's CAIP-2 multichain scope bug (Issue #47773), where adding
+ * a new network via wallet_addEthereumChain leaves eip155:<chainId> with an empty
+ * permitted accounts list and causes eth_signTypedData_v4 / eth_sendTransaction
+ * to fail with EIP-1193 code 4100 even though eth_accounts looks connected.
+ *
+ * Revoking eth_accounts and re-requesting while already on the target chain
+ * binds the active account to every permitted chain scope cleanly.
+ */
+async function reauthorizeAccountForActiveChain(
+  provider: BrowserEthereumProvider,
+  network: string | undefined,
+  expectedAddress: string | undefined,
+): Promise<string> {
+  try {
+    await provider.request({
+      method: "wallet_revokePermissions",
+      params: [{ eth_accounts: {} }],
+    });
+    await new Promise((r) => setTimeout(r, 120));
+  } catch {
+    // Older wallets may not support wallet_revokePermissions; try wallet_requestPermissions next.
+    try {
+      await provider.request({
+        method: "wallet_requestPermissions",
+        params: [{ eth_accounts: {} }],
+      });
+    } catch (permErr) {
+      if (extractWalletErrorCode(permErr) === 4001) {
+        throw permErr;
+      }
+    }
+  }
+  const signerAddr = await resolveSignerAddress(provider, expectedAddress);
+  if (network) {
+    await ensureArbitrumChain(provider, network);
+  }
+  return signerAddr;
+}
+
+export async function signEip712WithBrowserWallet(opts: {
+  expectedAddress?: string;
+  network?: string;
+  typedData: Record<string, unknown>;
+}): Promise<{ r: string; s: string; v: number; signerAddr: string }> {
+  const picked = await pickBrowserEvmProvider(opts.expectedAddress);
+  if (!picked) {
+    throw new NoBrowserWalletError();
+  }
+  const { provider } = picked;
+  let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
+  await ensureArbitrumChain(provider, opts.network);
+  const serialized = JSON.stringify(opts.typedData);
+
+  let sigHex: string;
+  try {
+    sigHex = (await provider.request({
+      method: "eth_signTypedData_v4",
+      params: [signerAddr, serialized],
+    })) as string;
+  } catch (err) {
+    if (extractWalletErrorCode(err) !== 4100) {
+      throw err;
+    }
+    signerAddr = await reauthorizeAccountForActiveChain(
+      provider,
+      opts.network,
+      opts.expectedAddress,
+    );
+    sigHex = (await provider.request({
+      method: "eth_signTypedData_v4",
+      params: [signerAddr, serialized],
+    })) as string;
+  }
+  const { r, s, v } = splitEip712Signature(sigHex);
+  return { r, s, v, signerAddr };
+}
+
+export async function sendArbitrumTxWithBrowserWallet(opts: {
+  expectedAddress?: string;
+  network?: string;
+  to: string;
+  data: string;
+  value?: string;
+}): Promise<{ txHash: string; signerAddr: string }> {
+  const picked = await pickBrowserEvmProvider(opts.expectedAddress);
+  if (!picked) {
+    throw new NoBrowserWalletError();
+  }
+  const { provider } = picked;
+  let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
+  await ensureArbitrumChain(provider, opts.network);
+
+  const sendOnce = (from: string) =>
+    provider.request({
+      method: "eth_sendTransaction",
+      params: [
+        {
+          from,
+          to: opts.to,
+          data: opts.data,
+          value: opts.value ?? "0x0",
+        },
+      ],
+    }) as Promise<string>;
+
+  let txHash: string;
+  try {
+    txHash = await sendOnce(signerAddr);
+  } catch (err) {
+    if (extractWalletErrorCode(err) !== 4100) {
+      throw err;
+    }
+    signerAddr = await reauthorizeAccountForActiveChain(
+      provider,
+      opts.network,
+      opts.expectedAddress,
+    );
+    txHash = await sendOnce(signerAddr);
+  }
+  return { txHash, signerAddr };
+}
+
+export async function signPersonalMessageWithBrowserWallet(opts: {
+  expectedAddress?: string;
+  message: string;
+}): Promise<{ signature: string; signerAddr: string }> {
+  const picked = await pickBrowserEvmProvider(opts.expectedAddress);
+  if (!picked) {
+    throw new NoBrowserWalletError();
+  }
+  const { provider } = picked;
+  let signerAddr = await resolveSignerAddress(provider, opts.expectedAddress);
+
+  let signature: string;
+  try {
+    signature = (await provider.request({
+      method: "personal_sign",
+      params: [opts.message, signerAddr],
+    })) as string;
+  } catch (err) {
+    if (extractWalletErrorCode(err) !== 4100) {
+      throw err;
+    }
+    signerAddr = await reauthorizeAccountForActiveChain(
+      provider,
+      undefined,
+      opts.expectedAddress,
+    );
+    signature = (await provider.request({
+      method: "personal_sign",
+      params: [opts.message, signerAddr],
+    })) as string;
+  }
+  return { signature, signerAddr };
+}
