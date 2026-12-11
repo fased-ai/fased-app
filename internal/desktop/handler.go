@@ -1070,11 +1070,11 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/mcp/clients":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/stream":
+	case "/api/v1/intel/events", "/api/v1/intel/stories", "/api/v1/intel/pulse", "/api/v1/intel/packs", "/api/v1/intel/scorecards", "/api/v1/intel/outcomes", "/api/v1/intel/map", "/api/v1/intel/predictions", "/api/v1/intel/match-markets", "/api/v1/intel/stream":
 		return method == http.MethodGet
 	case "/api/v1/intel/sources", "/api/v1/intel/triage-config", "/api/v1/intel/x-list":
 		return method == http.MethodGet || method == http.MethodPut
-	case "/api/v1/intel/sync", "/api/v1/intel/x-list/audit":
+	case "/api/v1/intel/sync", "/api/v1/intel/x-list/audit", "/api/v1/intel/connectors/test":
 		return method == http.MethodPost
 	case "/api/v1/predictions/polymarket/book", "/api/v1/predictions/polymarket/orders", "/api/v1/predictions/polymarket/l2-status", "/api/v1/predictions/polymarket/readiness", "/api/v1/predictions/polymarket/positions", "/api/v1/predictions/polymarket/search":
 		return method == http.MethodGet
@@ -1503,6 +1503,15 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/predictions":
 		for key := range q {
 			if key != "venue" && key != "category" && key != "q" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/intel/match-markets":
+		for key := range q {
+			switch key {
+			case "storyId", "title", "summary", "tickers", "category", "limit", "live":
+			default:
 				return false
 			}
 		}

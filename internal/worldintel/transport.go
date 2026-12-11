@@ -194,7 +194,11 @@ func fetchSourceConditionalWithAuth(ctx context.Context, client *http.Client, ov
 		ua = "FasedWorldIntel/1.0 (desktop@fased.local)"
 	}
 	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Accept", "application/json, application/xml, application/rss+xml, application/atom+xml, text/xml;q=0.9")
+	if src.Kind == KindTelegramChannel {
+		req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+	} else {
+		req.Header.Set("Accept", "application/json, application/xml, application/rss+xml, application/atom+xml, text/xml;q=0.9")
+	}
 	for hk, hv := range extraHeaders {
 		req.Header.Set(hk, hv)
 	}

@@ -18,6 +18,7 @@ import {
   venueDisplayName,
   type FourDSentiment,
   type IntelEvent,
+  type MatchedPredictionMarket,
   type NewsAnalysis,
   type PredictionArbitrage,
   type PredictionList,
@@ -40,6 +41,8 @@ export interface NewsReaderPaneProps {
   selectedEvent: IntelEvent | null;
   selectedAnalysis?: NewsAnalysis | null;
   analyzingStory?: boolean;
+  matchedMarkets?: MatchedPredictionMarket[];
+  matchingMarkets?: boolean;
   sentimentPulse: SentimentPulseSummary;
   sentiment4D?: FourDSentiment | null;
   predictions: PredictionList | null;
@@ -53,6 +56,7 @@ export interface NewsReaderPaneProps {
   onAnalyzeEvent: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
   onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
+  onTradeMarket?: (market: PredictionMarket) => void;
 }
 
 export function NewsReaderPane({
@@ -60,6 +64,8 @@ export function NewsReaderPane({
   selectedEvent,
   selectedAnalysis,
   analyzingStory,
+  matchedMarkets,
+  matchingMarkets,
   sentimentPulse,
   sentiment4D,
   predictions,
@@ -73,6 +79,7 @@ export function NewsReaderPane({
   onAnalyzeEvent,
   onCreateAlertFromEvent,
   onCreateTaskFromArbitrage,
+  onTradeMarket,
 }: NewsReaderPaneProps) {
   return (
     <aside className="nws-right" aria-label={t("Reader and markets")}>
@@ -190,6 +197,49 @@ export function NewsReaderPane({
                     <CandlestickChart size={11} aria-hidden="true" />
                     <span>{tk}</span>
                   </button>
+                ))}
+              </div>
+            )}
+
+            {(matchedMarkets?.length ?? 0) > 0 && (
+              <div
+                className="nws-related-markets"
+                data-testid="reader-related-markets"
+              >
+                <div className="nws-related-head">
+                  <span className="nws-related-label">
+                    {t("Related Polymarket")}
+                  </span>
+                  {matchingMarkets && (
+                    <span className="nws-age f-mono">{t("Loading…")}</span>
+                  )}
+                </div>
+                {matchedMarkets!.slice(0, 2).map((mkt) => (
+                  <div className="nws-related-row" key={mkt.id}>
+                    <div className="nws-related-info">
+                      <span className="nws-related-q">{mkt.question}</span>
+                      <div className="nws-related-meta f-mono">
+                        <span className="f-pill">
+                          {`YES ${formatProbPct(mkt.yesProb)}`}
+                        </span>
+                        {(mkt.matchReasons ?? []).slice(0, 2).map((r) => (
+                          <span key={r} className="nws-pill-count">
+                            {r}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {onTradeMarket && (
+                      <button
+                        type="button"
+                        className="wt-btn-soft nws-poly-trade-btn"
+                        data-testid={`reader-trade-market-${mkt.id}`}
+                        onClick={() => onTradeMarket(mkt)}
+                      >
+                        {t("Trade")}
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             )}
@@ -420,6 +470,16 @@ export function NewsReaderPane({
                     </span>
                   )}
                   {end && <span className="f-mono nws-mkt-stat">{end}</span>}
+                  {mkt.venue.toLowerCase() === "polymarket" &&
+                    onTradeMarket && (
+                      <button
+                        type="button"
+                        className="wt-btn-soft nws-poly-trade-btn"
+                        onClick={() => onTradeMarket(mkt)}
+                      >
+                        {t("Trade")}
+                      </button>
+                    )}
                 </div>
               </article>
             );

@@ -393,3 +393,105 @@ func callLocalLoopbackTriage(ctx context.Context, wire http.RoundTripper, cfg St
 	analysis.CostMicroUSD = 0 // $0/token on local loopback hardware
 	return analysis, nil
 }
+
+// LocalLLMProbeResult reports the non-mutating health check of a local loopback OpenAI-compatible LLM.
+type LocalLLMProbeResult struct {
+	StatusCode  int      `json:"statusCode"`
+	ModelCount  int      `json:"modelCount"`
+	ModelFound  bool     `json:"modelFound"`
+	Models      []string `json:"models,omitempty"`
+	Endpoint    string   `json:"endpoint"`
+	TargetModel string   `json:"targetModel"`
+}
+
+// ProbeLocalLoopbackLLM verifies reachability and available models on a loopback Ollama/LM Studio/llama.cpp server.
+func ProbeLocalLoopbackLLM(ctx context.Context, wire http.RoundTripper, endpoint, targetModel string) (LocalLLMProbeResult, error) {
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" {
+		ep = defaultLocalTriageEndpoint
+	}
+	model := strings.TrimSpace(targetModel)
+	if model == "" {
+		model = defaultLocalTriageModel
+	}
+	credBytes, err := localprovider.NewCredential(ep, "")
+	if err != nil {
+		return LocalLLMProbeResult{}, errors.New("localEndpoint must be a valid loopback /v1 URL (e.g. http://127.0.0.1:11434/v1)")
+	}
+	cred, err := localprovider.ParseCredential(credBytes)
+	if err != nil {
+		return LocalLLMProbeResult{}, err
+	}
+	if wire == nil {
+		wire = &http.Transport{
+			Proxy:                 nil,
+			TLSHandshakeTimeout:   4 * time.Second,
+			ResponseHeaderTimeout: 6 * time.Second,
+			IdleConnTimeout:       15 * time.Second,
+		}
+	}
+	transport := &localprovider.Transport{
+		Enabled: true,
+		Wire:    wire,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, localprovider.Origin+"/v1/models", nil)
+	if err != nil {
+		return LocalLLMProbeResult{}, err
+	}
+	req = localprovider.Bind(req, cred)
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return LocalLLMProbeResult{}, err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return LocalLLMProbeResult{StatusCode: resp.StatusCode, Endpoint: ep, TargetModel: model}, err
+	}
+	res := LocalLLMProbeResult{
+		StatusCode:  resp.StatusCode,
+		Endpoint:    ep,
+		TargetModel: model,
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return res, fmt.Errorf("local LLM returned HTTP %d", resp.StatusCode)
+	}
+	var doc struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &doc); err == nil {
+		for _, m := range doc.Data {
+			id := strings.TrimSpace(m.ID)
+			if id == "" {
+				continue
+			}
+			res.ModelCount++
+			if len(res.Models) < 8 {
+				res.Models = append(res.Models, id)
+			}
+			if strings.EqualFold(id, model) || strings.HasPrefix(strings.ToLower(id), strings.ToLower(model)+":") {
+				res.ModelFound = true
+			}
+		}
+		for _, m := range doc.Models {
+			id := strings.TrimSpace(m.Name)
+			if id == "" {
+				continue
+			}
+			res.ModelCount++
+			if len(res.Models) < 8 {
+				res.Models = append(res.Models, id)
+			}
+			if strings.EqualFold(id, model) || strings.HasPrefix(strings.ToLower(id), strings.ToLower(model)+":") {
+				res.ModelFound = true
+			}
+		}
+	}
+	return res, nil
+}

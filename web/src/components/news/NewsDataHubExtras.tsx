@@ -4,13 +4,20 @@ import { Radio, RefreshCw, ShieldCheck, Sparkles } from "../../icons";
 import { notifyDataPluginsChanged } from "../../data-plugins";
 import {
   auditXListMembership,
+  deleteIntelSource,
   fetchIntelPacks,
+  fetchIntelSources,
   fetchSourceScorecards,
   fetchTriageConfig,
   fetchXListStatus,
+  saveIntelSource,
   saveTriageConfig,
   saveXListConfig,
+  testIntelConnector,
   toggleIntelPack,
+  type IntelConnectorTarget,
+  type IntelConnectorTestResult,
+  type IntelSource,
   type SourcePackStatus,
   type SourceScorecard,
   type Stage2TriageConfig,
@@ -43,6 +50,14 @@ export function NewsDataHubExtras({
   const [xDailyLimit, setXDailyLimit] = useState("650");
   const [xAudit, setXAudit] = useState<XMembershipAuditResult | null>(null);
 
+  const [tgHandle, setTgHandle] = useState("");
+  const [tgCategory, setTgCategory] = useState("crypto");
+  const [tgSources, setTgSources] = useState<IntelSource[]>([]);
+  const [probeBusy, setProbeBusy] = useState<string>("");
+  const [probeResults, setProbeResults] = useState<
+    Record<string, IntelConnectorTestResult>
+  >({});
+
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
@@ -51,11 +66,12 @@ export function NewsDataHubExtras({
     setBusy(true);
     setError("");
     try {
-      const [pkRes, scRes, trRes, xlRes] = await Promise.all([
+      const [pkRes, scRes, trRes, xlRes, srcRes] = await Promise.all([
         fetchIntelPacks(core),
         fetchSourceScorecards(core),
         fetchTriageConfig(core),
         fetchXListStatus(core),
+        fetchIntelSources(core).catch(() => ({ sources: [], count: 0 })),
       ]);
       setPacks(pkRes.packs ?? []);
       setScorecards(scRes.scorecards ?? []);
@@ -63,6 +79,9 @@ export function NewsDataHubExtras({
       setXStatus(xlRes);
       setXListId(xlRes.listId || "");
       setXDailyLimit(String(xlRes.dailyPostLimit || 650));
+      setTgSources(
+        (srcRes.sources ?? []).filter((s) => s.kind === "telegram_channel"),
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load news settings"),
@@ -149,6 +168,84 @@ export function NewsDataHubExtras({
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Audit failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onTestConnector(
+    target: IntelConnectorTarget,
+    extra?: { channel?: string; endpoint?: string; model?: string },
+  ) {
+    setProbeBusy(target);
+    setError("");
+    try {
+      const res = await testIntelConnector(core, { target, ...extra });
+      setProbeResults((prev) => ({ ...prev, [target]: res }));
+    } catch (err) {
+      setProbeResults((prev) => ({
+        ...prev,
+        [target]: {
+          ok: false,
+          target,
+          latencyMs: 0,
+          error: err instanceof Error ? err.message : t("Test failed"),
+        },
+      }));
+    } finally {
+      setProbeBusy("");
+    }
+  }
+
+  async function onAddTelegramChannel(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = tgHandle.trim();
+    if (!raw) return;
+    const clean = raw
+      .replace(/^https?:\/\/(t\.me|telegram\.me)\/(s\/)?/i, "")
+      .replace(/^@/, "")
+      .split("/")[0]
+      .trim();
+    if (!clean) return;
+    setBusy(true);
+    setError("");
+    setStatusMsg("");
+    try {
+      await saveIntelSource(core, {
+        id: `tg-${clean.toLowerCase().replace(/[^a-z0-9_]/g, "")}`.slice(0, 60),
+        name: `Telegram · @${clean}`,
+        kind: "telegram_channel",
+        endpoint: `@${clean}`,
+        category: tgCategory,
+        region: "global",
+        enabled: true,
+      });
+      setTgHandle("");
+      notifyDataPluginsChanged();
+      onPacksChanged?.();
+      await loadAll();
+      setStatusMsg(`${t("Channel added")}: @${clean}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to save channel"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRemoveTelegramChannel(id: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await deleteIntelSource(core, id);
+      notifyDataPluginsChanged();
+      onPacksChanged?.();
+      await loadAll();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to remove channel"),
+      );
     } finally {
       setBusy(false);
     }
@@ -296,9 +393,173 @@ export function NewsDataHubExtras({
             <button type="submit" className="secondary" disabled={busy}>
               {t("Save")}
             </button>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="test-local-llm-btn"
+              disabled={busy || probeBusy === "local_llm"}
+              onClick={() =>
+                void onTestConnector("local_llm", {
+                  endpoint: triageCfg.localEndpoint,
+                  model: triageCfg.localModel,
+                })
+              }
+            >
+              {probeBusy === "local_llm" ? t("Testing…") : t("Test")}
+            </button>
           </div>
+          {probeResults.local_llm && (
+            <p
+              className={`nws-diag-status f-mono ${probeResults.local_llm.ok ? "is-ok" : "is-err"}`}
+              data-testid="probe-result-local_llm"
+            >
+              {probeResults.local_llm.ok
+                ? `${probeResults.local_llm.detail || t("OK")} · ${probeResults.local_llm.latencyMs}ms`
+                : `${probeResults.local_llm.error || t("Failed")} · ${probeResults.local_llm.latencyMs}ms`}
+            </p>
+          )}
         </form>
       )}
+
+      {/* 2b. Telegram Public Channels */}
+      <form
+        className="nws-hub-section"
+        onSubmit={(e) => void onAddTelegramChannel(e)}
+        data-testid="news-telegram-channels-form"
+      >
+        <div className="settings-modal-row">
+          <strong className="nws-hub-title">
+            <Radio size={13} aria-hidden="true" />
+            <span>{t("Telegram Public Channels")}</span>
+          </strong>
+          <span className="f-mono nws-pill-count">
+            {`${tgSources.filter((s) => s.enabled).length}/${tgSources.length}`}
+          </span>
+        </div>
+        <div className="nws-hub-form-row">
+          <label className="nws-hub-field">
+            <span>{t("Channel handle")}</span>
+            <input
+              type="text"
+              data-testid="telegram-channel-input"
+              value={tgHandle}
+              placeholder="@WatcherGuru"
+              onChange={(e) => setTgHandle(e.target.value)}
+            />
+          </label>
+          <label className="nws-hub-field nws-hub-field-sm">
+            <span>{t("Category")}</span>
+            <select
+              value={tgCategory}
+              onChange={(e) => setTgCategory(e.target.value)}
+            >
+              <option value="crypto">{t("Crypto")}</option>
+              <option value="macro">{t("Macro")}</option>
+              <option value="geopolitics">{t("Geopolitics")}</option>
+              <option value="conflict">{t("Conflict")}</option>
+              <option value="policy">{t("Policy")}</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="test-telegram-channel-btn"
+            disabled={busy || probeBusy === "telegram_channel"}
+            onClick={() =>
+              void onTestConnector("telegram_channel", {
+                channel: tgHandle.trim() || "WatcherGuru",
+              })
+            }
+          >
+            {probeBusy === "telegram_channel" ? t("Testing…") : t("Test")}
+          </button>
+          <button
+            type="submit"
+            className="secondary"
+            data-testid="add-telegram-channel-btn"
+            disabled={busy || !tgHandle.trim()}
+          >
+            {t("Add channel")}
+          </button>
+        </div>
+        {probeResults.telegram_channel && (
+          <p
+            className={`nws-diag-status f-mono ${probeResults.telegram_channel.ok ? "is-ok" : "is-err"}`}
+            data-testid="probe-result-telegram_channel"
+          >
+            {probeResults.telegram_channel.ok
+              ? `${probeResults.telegram_channel.detail || t("OK")} · ${probeResults.telegram_channel.latencyMs}ms`
+              : `${probeResults.telegram_channel.error || t("Failed")} · ${probeResults.telegram_channel.latencyMs}ms`}
+          </p>
+        )}
+        {tgSources.filter((s) => !s.builtIn).length > 0 && (
+          <div className="nws-diag-grid">
+            {tgSources
+              .filter((s) => !s.builtIn)
+              .map((src) => (
+                <div key={src.id} className="nws-diag-chip">
+                  <span className="f-mono">{src.name}</span>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => void onRemoveTelegramChannel(src.id)}
+                  >
+                    {t("Remove")}
+                  </button>
+                </div>
+              ))}
+          </div>
+        )}
+      </form>
+
+      {/* 2c. BYOK Connector Diagnostics */}
+      <section className="nws-hub-section" data-testid="news-byok-diagnostics">
+        <div className="settings-modal-row">
+          <strong className="nws-hub-title">
+            <ShieldCheck size={13} aria-hidden="true" />
+            <span>{t("Connector Diagnostics")}</span>
+          </strong>
+        </div>
+        <div className="nws-diag-grid">
+          {(
+            [
+              ["x_list", "X List"],
+              ["alpaca", "Alpaca"],
+              ["finnhub", "Finnhub"],
+              ["cryptopanic", "CryptoPanic"],
+            ] as const
+          ).map(([target, label]) => {
+            const res = probeResults[target];
+            return (
+              <div key={target} className="nws-diag-chip">
+                <div className="nws-diag-chip-head">
+                  <strong>{label}</strong>
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid={`test-connector-${target}`}
+                    disabled={busy || probeBusy === target}
+                    onClick={() => void onTestConnector(target)}
+                  >
+                    {probeBusy === target ? t("Testing…") : t("Test")}
+                  </button>
+                </div>
+                {res && (
+                  <span
+                    className={`nws-diag-status f-mono ${res.ok ? "is-ok" : "is-err"}`}
+                    data-testid={`probe-result-${target}`}
+                  >
+                    {res.ok
+                      ? `${res.detail || t("OK")} · ${res.latencyMs}ms`
+                      : res.error || t("Failed")}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* 3. X API v2 Single-List Poller */}
       <form

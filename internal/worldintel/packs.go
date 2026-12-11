@@ -46,5 +46,12 @@ func CuratedSourcePacks() []SourcePack {
 			Description: "Polymarket REST + Live CLOB Odds WS and Kalshi read-only odds & spread detector.",
 			SourceIDs:   []string{"polymarket-top", "polymarket-clob-ws", "kalshi-open"},
 		},
+		{
+			ID:          "telegram-breaking",
+			Name:        "Telegram Breaking Wires",
+			Category:    CategoryMacro,
+			Description: "Public breaking-news Telegram channels (WatcherGuru, BNO News, Spectator Index, LiveUAMap, The Hacker News) — zero bot token required.",
+			SourceIDs:   []string{"tg-watcherguru", "tg-bnonews", "tg-spectatorindex", "tg-liveuamap", "tg-thehackernews"},
+		},
 	}
 }

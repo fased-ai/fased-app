@@ -460,6 +460,12 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		h.worldIntelXListAuditAPI(ctx, w, svc)
 
+	case rel == "match-markets":
+		h.worldIntelMatchMarketsAPI(ctx, w, r, svc)
+
+	case rel == "connectors/test":
+		h.worldIntelConnectorTestAPI(ctx, w, r, token, svc)
+
 	case rel == "stream":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")

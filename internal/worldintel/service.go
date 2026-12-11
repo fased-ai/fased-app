@@ -1113,6 +1113,13 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 		}
 		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
 
+	case KindTelegramChannel:
+		events, err := ParseTelegramPublicHTML(raw, src, nowSec)
+		if err != nil {
+			return 0, 0, err
+		}
+		return s.scoreAndStoreEventsWithSource(ctx, src, events, src.BuiltIn, bodySHA, nowMs)
+
 	case KindSidecar:
 		events, err := ParseWorldMonitorSidecarJSON(raw, src, nowSec)
 		if err != nil {
