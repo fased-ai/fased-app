@@ -12,18 +12,24 @@ import {
   BarChart3,
   Calendar,
   CandlestickChart,
+  Check,
+  ChevronDown,
+  Droplets,
   ExternalLink,
   Layers,
+  LayoutDashboard,
   MessageSquare,
   Play,
+  Plus,
+  RotateCcw,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
-  TrendingUp,
+  X,
   Zap,
 } from "../../icons";
 import {
   DEFAULT_WATCHLIST_ITEMS,
+  fetchDeFiLlamaIntel,
   fetchEconomicCalendar,
   fetchInstruments,
   fetchPerpsMatrix,
@@ -31,6 +37,7 @@ import {
   fetchSeasonality,
   fetchWatchlists,
   inferWatchlistSection,
+  type DeFiLlamaIntelSnapshot,
   type EconomicCalendarSnapshot,
   type Instrument,
   type MarketRequestClient,
@@ -40,6 +47,7 @@ import {
   type WatchlistItem,
 } from "../../market-data";
 import {
+  activateIntelPacks,
   baseTickerFromSymbol,
   eventMatchesTopic,
   formatCatalystLabel,
@@ -69,6 +77,35 @@ import { buildStrategyWorkflowGraph } from "../trade/strategy-workflow-templates
 import { AssetCatalystMatrix } from "./AssetCatalystMatrix";
 import { MarketSentimentTreemap } from "./MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
+import { NewsBentoGrid } from "./NewsBentoGrid";
+import {
+  addPaneInstance,
+  createWorkspaceFromTemplate,
+  filterSymbolsForTopic,
+  filterWatchlistForTopic,
+  loadDeskStore,
+  NEWS_DESK_TEMPLATES,
+  NEWS_PANE_CATALOG,
+  NEWS_TOPIC_OPTIONS,
+  readAutoPacksPref,
+  removePaneInstance,
+  reorderPanes,
+  resizePane,
+  resolveEffectiveTopic,
+  saveDeskStore,
+  topicLabelKey,
+  updatePaneConfig,
+  writeAutoPacksPref,
+  type NewsDeskStore,
+  type NewsDeskWorkspace,
+  type NewsPaneInstance,
+  type NewsPaneKind,
+  type NewsTopicKey,
+  type PaneColSpan,
+  type PaneRowSpan,
+} from "./news-desk-templates";
+import { NewsEventStudyPanel } from "./NewsEventStudyPanel";
+import type { NewsDockPaneId } from "./NewsFreeformDock";
 import {
   deduplicateHeadlines,
   type DeduplicatedHeadline,
@@ -76,13 +113,12 @@ import {
 import { NewsLiveTvPanel } from "./NewsLiveTvPanel";
 import { NewsReactionSparkline } from "./NewsReactionSparkline";
 import { NewsRegimeGauge } from "./NewsRegimeGauge";
-import { NewsSituationMap } from "./NewsSituationMap";
-import { StoryImpactGraph } from "./StoryImpactGraph";
-import type { NewsDockPaneId } from "./NewsFreeformDock";
 import type {
   PredictionVenueFilter,
   SentimentPulseSummary,
 } from "./NewsReaderPane";
+import { NewsSituationMap } from "./NewsSituationMap";
+import { StoryImpactGraph } from "./StoryImpactGraph";
 
 const LazyNewsFreeformDock = lazy(() => import("./NewsFreeformDock"));
 const LAYOUT_MODE_KEY = "fased.news.layout.mode.v1";
@@ -99,42 +135,6 @@ function readLayoutMode(): "command" | "freeform" {
 
 export type TerminalLens =
   "all" | "markets" | "crypto" | "macro" | "equities" | "commodities" | "geo";
-
-export type TerminalPanelId =
-  | "matrix"
-  | "scatter"
-  | "watchlist"
-  | "predictions"
-  | "livetv"
-  | "pulse"
-  | "calendar"
-  | "screener"
-  | "workflows";
-
-const PANEL_PREFS_KEY = "fased.news.terminal.panels.v1";
-
-const DEFAULT_PANELS: Record<TerminalPanelId, boolean> = {
-  matrix: true,
-  scatter: true,
-  watchlist: true,
-  predictions: true,
-  livetv: true,
-  pulse: true,
-  calendar: true,
-  screener: true,
-  workflows: true,
-};
-
-function readPanelPrefs(): Record<TerminalPanelId, boolean> {
-  try {
-    const raw = localStorage.getItem(PANEL_PREFS_KEY);
-    if (!raw) return { ...DEFAULT_PANELS };
-    const parsed = JSON.parse(raw) as Partial<Record<TerminalPanelId, boolean>>;
-    return { ...DEFAULT_PANELS, ...parsed };
-  } catch {
-    return { ...DEFAULT_PANELS };
-  }
-}
 
 function defaultWatchlistItems(): WatchlistItem[] {
   return DEFAULT_WATCHLIST_ITEMS.map((item) => ({
@@ -206,6 +206,7 @@ export interface NewsCommandTerminalProps {
   onOpenStreamsModal: () => void;
   onNavigateTasks: () => void;
   onOpenFullWire: () => void;
+  onFeedsActivated?: () => void;
 }
 
 const LENS_ITEMS: ReadonlyArray<{ id: TerminalLens; label: string }> = [
@@ -218,16 +219,14 @@ const LENS_ITEMS: ReadonlyArray<{ id: TerminalLens; label: string }> = [
   { id: "geo", label: "Geo" },
 ];
 
-const PANEL_LABELS: ReadonlyArray<{ id: TerminalPanelId; label: string }> = [
-  { id: "matrix", label: "Asset × Catalyst Matrix" },
-  { id: "scatter", label: "Narrative Velocity" },
-  { id: "watchlist", label: "Tradable Watchlist" },
-  { id: "predictions", label: "Live Predictions" },
-  { id: "livetv", label: "Global Live TV" },
-  { id: "pulse", label: "4D Pulse & Risk" },
-  { id: "calendar", label: "Macro Calendar" },
-  { id: "screener", label: "Screener & Seasonality" },
-  { id: "workflows", label: "News Workflows" },
+const ADD_PANE_GROUPS: ReadonlyArray<{
+  id: "visuals" | "streams" | "markets" | "automation";
+  label: string;
+}> = [
+  { id: "visuals", label: "Visuals & Heatmaps" },
+  { id: "streams", label: "News & Streams" },
+  { id: "markets", label: "Markets & Intel" },
+  { id: "automation", label: "Automation" },
 ];
 
 export function NewsCommandTerminal({
@@ -258,29 +257,39 @@ export function NewsCommandTerminal({
   onOpenStreamsModal,
   onNavigateTasks,
   onOpenFullWire,
+  onFeedsActivated,
 }: NewsCommandTerminalProps) {
-  const [lens, setLens] = useState<TerminalLens>("all");
+  const [deskStore, setDeskStore] = useState<NewsDeskStore>(() =>
+    loadDeskStore(),
+  );
+  const [autoEnableFeeds, setAutoEnableFeeds] = useState<boolean>(() =>
+    readAutoPacksPref(),
+  );
+  const [packBanner, setPackBanner] = useState<{
+    message: string;
+    pendingPacks?: string[];
+  } | null>(null);
+  const [activatingPacks, setActivatingPacks] = useState(false);
+
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [addPaneOpen, setAddPaneOpen] = useState(false);
+  const [addPaneScope, setAddPaneScope] = useState<"desk" | "pinned">("desk");
+  const [addPaneTopic, setAddPaneTopic] = useState<NewsTopicKey>("crypto");
+
   const [layoutMode, setLayoutMode] = useState<"command" | "freeform">(() =>
     readLayoutMode(),
   );
   const [freeformResetNonce, setFreeformResetNonce] = useState(0);
-  const [panels, setPanels] = useState<Record<TerminalPanelId, boolean>>(() =>
-    readPanelPrefs(),
-  );
-
-  function selectLayoutMode(mode: "command" | "freeform") {
-    setLayoutMode(mode);
-    setPanelMenuOpen(false);
-    try {
-      localStorage.setItem(LAYOUT_MODE_KEY, mode);
-    } catch {}
-  }
-  const [panelMenuOpen, setPanelMenuOpen] = useState(false);
   const [readerView, setReaderView] = useState<"summary" | "graph">("summary");
   const [expandedClusterId, setExpandedClusterId] = useState("");
-  const [wlSection, setWlSection] = useState("All");
+  const [wlManualOverrides, setWlManualOverrides] = useState<
+    Record<string, string>
+  >({});
   const [screenerTab, setScreenerTab] = useState<"screener" | "seasonality">(
     "screener",
+  );
+  const [seasonSymbol, setSeasonSymbol] = useState<"BTC" | "ETH" | "SOL">(
+    "BTC",
   );
 
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(() =>
@@ -299,28 +308,153 @@ export function NewsCommandTerminal({
   const [seasonality, setSeasonality] = useState<SeasonalitySnapshot | null>(
     null,
   );
+  const [defiIntel, setDefiIntel] = useState<DeFiLlamaIntelSnapshot | null>(
+    null,
+  );
   const [newsTasks, setNewsTasks] = useState<UniversalTask[]>([]);
   const [runningTaskId, setRunningTaskId] = useState("");
 
-  function togglePanel(id: TerminalPanelId) {
-    setPanels((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
-      try {
-        localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify(next));
-      } catch {}
+  const activeDesk: NewsDeskWorkspace = useMemo(() => {
+    return (
+      deskStore.desks[deskStore.activeDeskId] ??
+      Object.values(deskStore.desks)[0] ??
+      createWorkspaceFromTemplate("markets-command")
+    );
+  }, [deskStore]);
+
+  const lens: NewsTopicKey = activeDesk.topic;
+
+  function updateStore(updater: (prev: NewsDeskStore) => NewsDeskStore) {
+    setDeskStore((prev) => {
+      const next = updater(prev);
+      saveDeskStore(next);
       return next;
     });
   }
 
-  function resetPanels() {
-    const next = { ...DEFAULT_PANELS };
-    setPanels(next);
+  function updateActiveDesk(
+    updater: (desk: NewsDeskWorkspace) => NewsDeskWorkspace,
+  ) {
+    updateStore((prev) => {
+      const cur = prev.desks[prev.activeDeskId] ?? activeDesk;
+      const updated = updater(cur);
+      return {
+        ...prev,
+        desks: {
+          ...prev.desks,
+          [updated.id]: updated,
+        },
+      };
+    });
+  }
+
+  function setDeskTopic(topic: NewsTopicKey) {
+    setWlManualOverrides({});
+    updateActiveDesk((d) => ({ ...d, topic }));
+  }
+
+  async function triggerPackActivation(packIds: string[]) {
+    if (!packIds.length || core.mode !== "ready" || activatingPacks) return;
+    setActivatingPacks(true);
     try {
-      localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify(next));
+      const res = await activateIntelPacks(core, packIds, true);
+      if (res.activated > 0) {
+        setPackBanner({
+          message: `${t("Activated")} ${res.activated} ${t("feeds")}`,
+        });
+        onFeedsActivated?.();
+      } else {
+        setPackBanner(null);
+      }
+    } catch {
+      setPackBanner(null);
+    } finally {
+      setActivatingPacks(false);
+    }
+  }
+
+  function selectDeskTemplate(templateId: string) {
+    setTemplatesOpen(false);
+    setWlManualOverrides({});
+    const tpl =
+      NEWS_DESK_TEMPLATES.find((item) => item.id === templateId) ??
+      NEWS_DESK_TEMPLATES[0];
+    updateStore((prev) => ({
+      ...prev,
+      activeDeskId: tpl.id,
+      desks: prev.desks[tpl.id]
+        ? prev.desks
+        : { ...prev.desks, [tpl.id]: createWorkspaceFromTemplate(tpl.id) },
+    }));
+    if (tpl.autoPacks.length > 0) {
+      if (autoEnableFeeds) {
+        void triggerPackActivation(tpl.autoPacks);
+      } else {
+        setPackBanner({
+          message: `${tpl.autoPacks.length} ${t("template packs")}`,
+          pendingPacks: tpl.autoPacks,
+        });
+      }
+    } else {
+      setPackBanner(null);
+    }
+  }
+
+  function resetActiveDesk() {
+    const fresh = createWorkspaceFromTemplate(activeDesk.templateId);
+    updateStore((prev) => ({
+      ...prev,
+      desks: {
+        ...prev.desks,
+        [activeDesk.id]: { ...fresh, id: activeDesk.id },
+      },
+    }));
+    setTemplatesOpen(false);
+  }
+
+  function toggleAutoEnableFeeds() {
+    setAutoEnableFeeds((prev) => {
+      const next = !prev;
+      writeAutoPacksPref(next);
+      return next;
+    });
+  }
+
+  function selectLayoutMode(mode: "command" | "freeform") {
+    setLayoutMode(mode);
+    setTemplatesOpen(false);
+    setAddPaneOpen(false);
+    try {
+      localStorage.setItem(LAYOUT_MODE_KEY, mode);
     } catch {}
   }
 
-  // Hydrate multi-asset quotes, macro calendar, screener/funding, seasonality, and news workflows.
+  function handleAddPane(kind: NewsPaneKind) {
+    const overrides: Partial<Omit<NewsPaneInstance, "instanceId" | "kind">> =
+      addPaneScope === "pinned"
+        ? { scopeMode: "pinned", pinnedTopic: addPaneTopic }
+        : { scopeMode: "desk" };
+    updateActiveDesk((d) => ({
+      ...d,
+      panes: addPaneInstance(d.panes, kind, overrides),
+    }));
+    setAddPaneOpen(false);
+  }
+
+  // Close popovers on Escape.
+  useEffect(() => {
+    if (!templatesOpen && !addPaneOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setTemplatesOpen(false);
+        setAddPaneOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [templatesOpen, addPaneOpen]);
+
+  // Hydrate multi-asset quotes, macro calendar, screener/funding, seasonality, DeFi, and news workflows.
   useEffect(() => {
     if (core.mode !== "ready") return;
     const controller = new AbortController();
@@ -332,11 +466,15 @@ export function NewsCommandTerminal({
       fetchEconomicCalendar(core, 7, controller.signal).catch(() => null),
       fetchScreenerHeatmap(core, controller.signal).catch(() => null),
       fetchPerpsMatrix(core, 12, controller.signal).catch(() => null),
-      fetchSeasonality(core, "hyperliquid", "BTC", controller.signal).catch(
-        () => null,
-      ),
+      fetchSeasonality(
+        core,
+        "hyperliquid",
+        seasonSymbol,
+        controller.signal,
+      ).catch(() => null),
+      fetchDeFiLlamaIntel(core, controller.signal).catch(() => null),
       listUniversalTasks(core, { goal: "news", limit: 8 }).catch(() => []),
-    ]).then(([hlInst, ltInst, wls, cal, scr, perps, seas, tasks]) => {
+    ]).then(([hlInst, ltInst, wls, cal, scr, perps, seas, defi, tasks]) => {
       if (!active) return;
       setInstruments([...hlInst, ...ltInst]);
       const synced = wls.find((w) => w.items && w.items.length > 0)?.items;
@@ -356,61 +494,19 @@ export function NewsCommandTerminal({
       if (scr) setScreener(scr);
       if (perps) setPerpsMatrix(perps);
       if (seas) setSeasonality(seas);
+      if (defi) setDefiIntel(defi);
       setNewsTasks(tasks);
     });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [core]);
+  }, [core, seasonSymbol]);
 
   const lensEvents = useMemo(() => {
     if (lens === "all") return events;
     return events.filter((ev) => eventMatchesTopic(ev, lens));
   }, [events, lens]);
-
-  const lensFilterSymbols = useMemo<Set<string> | undefined>(() => {
-    if (lens === "all" || lens === "markets") return undefined;
-    const set = new Set<string>();
-    for (const item of watchlistItems) {
-      const sec = (item.section || "").toLowerCase();
-      const base = baseTickerFromSymbol(item.symbol);
-      if (!base) continue;
-      if (lens === "crypto" && sec === "crypto") set.add(base);
-      else if (lens === "equities" && (sec === "stocks" || sec === "indices"))
-        set.add(base);
-      else if (
-        lens === "commodities" &&
-        (sec === "commodities" || sec === "forex")
-      )
-        set.add(base);
-      else if (
-        lens === "macro" &&
-        (sec === "indices" ||
-          sec === "forex" ||
-          base === "GOLD" ||
-          base === "BTC")
-      ) {
-        set.add(base);
-      } else if (
-        lens === "geo" &&
-        (sec === "commodities" ||
-          sec === "forex" ||
-          base === "GOLD" ||
-          base === "USOIL" ||
-          base === "BTC")
-      ) {
-        set.add(base);
-      }
-    }
-    for (const ev of lensEvents) {
-      for (const tk of ev.tickers ?? []) {
-        const base = baseTickerFromSymbol(tk);
-        if (base) set.add(base);
-      }
-    }
-    return set.size > 0 ? set : undefined;
-  }, [lens, watchlistItems, lensEvents]);
 
   const dedupedHeadlines: DeduplicatedHeadline[] = useMemo(
     () => deduplicateHeadlines(lensEvents, 80),
@@ -423,15 +519,6 @@ export function NewsCommandTerminal({
     }
     return dedupedHeadlines[0]?.primary ?? selectedEvent;
   }, [selectedEvent, lensEvents, dedupedHeadlines]);
-
-  // Sync lens -> Watchlist section automatically when user clicks Crypto/Equities/Commodities.
-  const effectiveWlSection = useMemo(() => {
-    if (wlSection !== "All") return wlSection;
-    if (lens === "crypto") return "Crypto";
-    if (lens === "equities") return "Stocks";
-    if (lens === "commodities") return "Commodities";
-    return "All";
-  }, [wlSection, lens]);
 
   const wlSections = useMemo(() => {
     const set = new Set<string>(["All"]);
@@ -452,20 +539,6 @@ export function NewsCommandTerminal({
     }
     return map;
   }, [instruments]);
-
-  const visibleWatchlist = useMemo(() => {
-    const list =
-      effectiveWlSection === "All"
-        ? watchlistItems
-        : watchlistItems.filter((it) => it.section === effectiveWlSection);
-    return list.slice(0, 14);
-  }, [watchlistItems, effectiveWlSection]);
-
-  const visibleMarkets = useMemo(() => {
-    const all = predictions?.markets ?? [];
-    if (!predVenue) return all.slice(0, 10);
-    return all.filter((m) => m.venue.toLowerCase() === predVenue).slice(0, 10);
-  }, [predictions, predVenue]);
 
   function handleTradeAsset(
     symbol: string,
@@ -545,218 +618,156 @@ export function NewsCommandTerminal({
 
   const sentiment4D = pulseSnapshot?.sentiment4D;
 
-  const regimeScore = useMemo(() => {
-    if (sentiment4D) {
-      const blended =
-        sentiment4D.toneScore * 0.5 +
-        (sentiment4D.hasMarketData ? sentiment4D.marketScore * 0.3 : 0) +
-        (sentiment4D.hasOddsData ? sentiment4D.crowdOddsScore * 0.2 : 0);
-      return Math.max(0, Math.min(100, Math.round(50 + blended * 50)));
+  function computeEventsForPane(pane: NewsPaneInstance): IntelEvent[] {
+    const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
+    let out =
+      effTopic === "all"
+        ? events
+        : events.filter((ev) => eventMatchesTopic(ev, effTopic));
+    if (pane.scopeMode === "pinned") {
+      if (pane.pinnedRegion) {
+        const reg = pane.pinnedRegion.toLowerCase();
+        out = out.filter((ev) => (ev.region || "").toLowerCase() === reg);
+      }
+      if (pane.pinnedLane) {
+        out = out.filter((ev) => (ev.lane || "broad") === pane.pinnedLane);
+      }
     }
-    return Math.max(
-      0,
-      Math.min(
-        100,
-        Math.round(
-          50 + (sentimentPulse.bullPct - sentimentPulse.bearPct) * 0.5,
-        ),
-      ),
-    );
-  }, [sentiment4D, sentimentPulse]);
+    return out;
+  }
 
-  const heatmapPane: ReactNode = (
-    <MarketSentimentTreemap
-      t={t}
-      instruments={instruments}
-      marketTape={pulseSnapshot?.marketTape}
-      events={lensEvents}
-      filterSymbols={lensFilterSymbols}
-      onQuickTrade={(opts) =>
-        handleTradeAsset(
-          opts.symbol,
-          opts.venue,
-          opts.sentiment,
-          opts.label,
-          undefined,
-          undefined,
-          opts.markPrice,
-          opts.change24hPct,
-        )
-      }
-    />
-  );
-
-  const matrixPane: ReactNode = (
-    <AssetCatalystMatrix
-      t={t}
-      instruments={instruments}
-      perpsMatrix={perpsMatrix}
-      marketTape={pulseSnapshot?.marketTape}
-      events={lensEvents}
-      filterSymbols={lensFilterSymbols}
-      onOpenTickerChart={onOpenTickerChart}
-      onQuickTrade={(opts) =>
-        handleTradeAsset(
-          opts.symbol,
-          opts.venue,
-          opts.sentiment,
-          opts.label,
-          undefined,
-          undefined,
-          opts.markPrice,
-          opts.change24hPct,
-        )
-      }
-    />
-  );
-
-  const scatterPane: ReactNode = (
-    <NarrativeVelocityScatter
-      t={t}
-      instruments={instruments}
-      marketTape={pulseSnapshot?.marketTape}
-      events={lensEvents}
-      filterSymbols={lensFilterSymbols}
-      onQuickTrade={(opts) =>
-        handleTradeAsset(
-          opts.symbol,
-          opts.venue,
-          opts.sentiment,
-          opts.label,
-          undefined,
-          undefined,
-          opts.markPrice,
-          opts.change24hPct,
-        )
-      }
-    />
-  );
-
-  const mapPane: ReactNode = (
-    <NewsSituationMap
-      t={t}
-      compact
-      mapSummary={mapSummary}
-      events={lensEvents}
-      predictions={predictions?.markets ?? []}
-      onOpenTickerChart={(sym, tone) => handleTradeAsset(sym, undefined, tone)}
-      onTradeMarket={onTradeMarket}
-      onAskAgent={onAskAgent}
-      onCreateAlertFromEvent={onCreateAlertFromEvent}
-      onSelectWireEvent={(evId) => onSelectEventId(evId)}
-    />
-  );
-
-  const wirePane: ReactNode = (
-    <section className="f-panel nws-cmd-wire-card" aria-label={t("News Wire")}>
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <span>{t("News Wire")}</span>
-          <span className="f-mono nws-pill-count">
-            {`${dedupedHeadlines.length} ${t("Deduplicated")}`}
-          </span>
-        </strong>
-        <button
-          type="button"
-          className="nws-cmd-reset-link"
-          onClick={onOpenFullWire}
+  function renderWirePane(
+    pane: NewsPaneInstance,
+    isPrimary: boolean,
+  ): ReactNode {
+    const paneEvents = computeEventsForPane(pane);
+    const deduped = deduplicateHeadlines(paneEvents, 60);
+    return (
+      <section
+        className="f-panel nws-cmd-wire-card"
+        aria-label={t("News Wire")}
+      >
+        <div className="nws-cmd-card-head">
+          <strong className="nws-cmd-card-title">
+            <span className="f-mono nws-pill-count">
+              {`${deduped.length} ${t("Deduplicated")}`}
+            </span>
+          </strong>
+          <button
+            type="button"
+            className="nws-cmd-reset-link"
+            onClick={onOpenFullWire}
+          >
+            {t("Open in Wire")}
+          </button>
+        </div>
+        <div
+          className="nws-cmd-wire-list"
+          data-testid={
+            isPrimary
+              ? "terminal-wire-list"
+              : `terminal-wire-${pane.instanceId}`
+          }
         >
-          {t("Open in Wire")}
-        </button>
-      </div>
-      <div className="nws-cmd-wire-list" data-testid="terminal-wire-list">
-        {dedupedHeadlines.slice(0, 30).map((item) => {
-          const ev = item.primary;
-          const isSelected = activeEvent?.id === ev.id;
-          const isExpanded = expandedClusterId === ev.id;
-          const prio = newsPriorityLabel(ev.urgency);
-          return (
-            <div
-              key={ev.id}
-              className={`nws-cmd-wire-row ${isSelected ? "is-selected" : ""}`}
-            >
-              <button
-                type="button"
-                className="nws-cmd-wire-main"
-                onClick={() => onSelectEventId(ev.id)}
-              >
-                <span className="nws-card-title">{ev.title}</span>
-                <div className="nws-cmd-wire-meta f-mono">
-                  {ev.lane === "fast" && (
-                    <span className="nws-fast-tag">{t("Fast")}</span>
-                  )}
-                  {prio && (
-                    <span
-                      className={`nws-cmd-prio ${prio === "High" ? "is-danger" : ""}`}
-                    >
-                      {t(prio)}
-                    </span>
-                  )}
-                  <span className={sentimentTone(ev.sentiment)}>
-                    {sentimentText(ev.sentiment)}
-                  </span>
-                  <span>{ev.sourceName}</span>
-                  {ev.publishedAt > 0 && (
-                    <span>{formatRelativeTime(ev.publishedAt)}</span>
-                  )}
-                </div>
-              </button>
-              <div className="nws-cmd-wire-chips">
-                {(ev.tickers ?? []).slice(0, 2).map((tk) => (
-                  <button
-                    key={tk}
-                    type="button"
-                    className="nws-ticker-chip f-mono"
-                    onClick={() =>
-                      handleTradeAsset(
-                        tk,
-                        undefined,
-                        ev.sentiment,
-                        tk,
-                        ev.title,
-                        ev.publishedAt,
-                      )
-                    }
-                  >
-                    <CandlestickChart size={10} aria-hidden="true" />
-                    <span>{tk}</span>
-                  </button>
-                ))}
-                {item.totalSources > 1 && (
+          {deduped.length === 0 ? (
+            <p className="nws-empty-inline">
+              {t("No stories synced yet for this window.")}
+            </p>
+          ) : (
+            deduped.slice(0, 30).map((item) => {
+              const ev = item.primary;
+              const isSelected = activeEvent?.id === ev.id;
+              const isExpanded = expandedClusterId === ev.id;
+              const prio = newsPriorityLabel(ev.urgency);
+              return (
+                <div
+                  key={ev.id}
+                  className={`nws-cmd-wire-row ${isSelected ? "is-selected" : ""}`}
+                >
                   <button
                     type="button"
-                    className="nws-cmd-cluster-pill f-mono"
-                    onClick={() =>
-                      setExpandedClusterId((prev) =>
-                        prev === ev.id ? "" : ev.id,
-                      )
-                    }
+                    className="nws-cmd-wire-main"
+                    onClick={() => onSelectEventId(ev.id)}
                   >
-                    {`+${item.totalSources - 1} ${t("sources")}`}
+                    <span className="nws-card-title">{ev.title}</span>
+                    <div className="nws-cmd-wire-meta f-mono">
+                      {ev.lane === "fast" && (
+                        <span className="nws-fast-tag">{t("Fast")}</span>
+                      )}
+                      {prio && (
+                        <span
+                          className={`nws-cmd-prio ${prio === "High" ? "is-danger" : ""}`}
+                        >
+                          {t(prio)}
+                        </span>
+                      )}
+                      <span className={sentimentTone(ev.sentiment)}>
+                        {sentimentText(ev.sentiment)}
+                      </span>
+                      <span>{ev.sourceName}</span>
+                      {ev.publishedAt > 0 && (
+                        <span>{formatRelativeTime(ev.publishedAt)}</span>
+                      )}
+                    </div>
                   </button>
-                )}
-              </div>
-              {isExpanded && item.corroborating.length > 0 && (
-                <div className="nws-cmd-corrob-list">
-                  {item.corroborating.slice(0, 4).map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className="nws-cmd-corrob-row"
-                      onClick={() => onSelectEventId(c.id)}
-                    >
-                      <span className="f-mono">{c.sourceName}</span>
-                      <span>{c.title}</span>
-                    </button>
-                  ))}
+                  <div className="nws-cmd-wire-chips">
+                    {(ev.tickers ?? []).slice(0, 2).map((tk) => (
+                      <button
+                        key={tk}
+                        type="button"
+                        className="nws-ticker-chip f-mono"
+                        onClick={() =>
+                          handleTradeAsset(
+                            tk,
+                            undefined,
+                            ev.sentiment,
+                            tk,
+                            ev.title,
+                            ev.publishedAt,
+                          )
+                        }
+                      >
+                        <CandlestickChart size={10} aria-hidden="true" />
+                        <span>{tk}</span>
+                      </button>
+                    ))}
+                    {item.totalSources > 1 && (
+                      <button
+                        type="button"
+                        className="nws-cmd-cluster-pill f-mono"
+                        onClick={() =>
+                          setExpandedClusterId((prev) =>
+                            prev === ev.id ? "" : ev.id,
+                          )
+                        }
+                      >
+                        {`+${item.totalSources - 1} ${t("sources")}`}
+                      </button>
+                    )}
+                  </div>
+                  {isExpanded && item.corroborating.length > 0 && (
+                    <div className="nws-cmd-corrob-list">
+                      {item.corroborating.slice(0, 4).map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className="nws-cmd-corrob-row"
+                          onClick={() => onSelectEventId(c.id)}
+                        >
+                          <span className="f-mono">{c.sourceName}</span>
+                          <span>{c.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
+              );
+            })
+          )}
+        </div>
+      </section>
+    );
+  }
 
   const storyPane: ReactNode = (
     <article
@@ -953,284 +964,500 @@ export function NewsCommandTerminal({
     </article>
   );
 
-  const watchlistPane: ReactNode = (
-    <article
-      className="f-panel nws-cmd-card"
-      data-testid="terminal-panel-watchlist"
-    >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <CandlestickChart size={13} aria-hidden="true" />
-          <span>{t("Tradable Watchlist")}</span>
-        </strong>
-        <div className="nws-cmd-pills-inline">
-          {wlSections.slice(0, 6).map((sec) => (
-            <button
-              key={sec}
-              type="button"
-              className={`nws-cat-pill ${effectiveWlSection === sec ? "is-active" : ""}`}
-              onClick={() => setWlSection(sec)}
-            >
-              {sec === "All" ? t("All") : t(sec)}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="nws-cmd-wl-list">
-        {visibleWatchlist.map((item) => {
-          const symKey = `${item.venue.toLowerCase()}:${item.symbol.toUpperCase()}`;
-          const base = baseTickerFromSymbol(item.symbol);
-          const live = instLookup.get(symKey) ?? instLookup.get(`*:${base}`);
-          const chg = live?.change24hPct;
-          const tone =
-            typeof chg === "number" && chg > 0
-              ? "is-bull"
-              : typeof chg === "number" && chg < 0
-                ? "is-bear"
-                : "";
-          return (
-            <div
-              key={`${item.venue}-${item.symbol}`}
-              className="nws-cmd-wl-row"
-            >
+  function renderWatchlistPane(
+    pane: NewsPaneInstance,
+    isPrimary: boolean,
+  ): ReactNode {
+    const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
+    const manualSec = wlManualOverrides[pane.instanceId];
+    const explicitSec =
+      manualSec ??
+      (pane.scopeMode === "pinned" ? pane.pinnedWatchlistSection : undefined);
+    const activeSec =
+      explicitSec ??
+      (effTopic === "crypto"
+        ? "Crypto"
+        : effTopic === "equities"
+          ? "Stocks"
+          : effTopic === "commodities"
+            ? "Commodities"
+            : "All");
+    const list = filterWatchlistForTopic(
+      watchlistItems,
+      effTopic,
+      explicitSec,
+    ).slice(0, 14);
+    return (
+      <article
+        className="f-panel nws-cmd-card"
+        data-testid={
+          isPrimary
+            ? "terminal-panel-watchlist"
+            : `terminal-wl-${pane.instanceId}`
+        }
+      >
+        <div className="nws-cmd-card-head">
+          <div className="nws-cmd-pills-inline">
+            {wlSections.slice(0, 6).map((sec) => (
               <button
+                key={sec}
                 type="button"
-                className="nws-cmd-wl-sym"
+                className={`nws-cat-pill ${activeSec === sec ? "is-active" : ""}`}
                 onClick={() =>
-                  onOpenTickerChart(item.symbol, undefined, item.venue)
+                  setWlManualOverrides((prev) => ({
+                    ...prev,
+                    [pane.instanceId]: sec,
+                  }))
                 }
               >
-                <strong>{item.label || item.symbol}</strong>
-                <span className="f-mono nws-pill-count">
-                  {item.venue === "hyperliquid"
-                    ? "HL"
-                    : item.venue === "lighter"
-                      ? "LTR"
-                      : item.venue.slice(0, 3).toUpperCase()}
-                </span>
+                {sec === "All" ? t("All") : t(sec)}
               </button>
-              <span className="f-mono nws-cmd-wl-px">
-                {formatPriceSmart(live?.markPrice)}
-              </span>
-              <span className={`f-mono nws-cmd-wl-chg ${tone}`}>
-                {typeof chg === "number" && Number.isFinite(chg)
-                  ? formatSignedPct(chg)
-                  : "—"}
-              </span>
+            ))}
+          </div>
+        </div>
+        <div className="nws-cmd-wl-list">
+          {list.map((item) => {
+            const symKey = `${item.venue.toLowerCase()}:${item.symbol.toUpperCase()}`;
+            const base = baseTickerFromSymbol(item.symbol);
+            const live = instLookup.get(symKey) ?? instLookup.get(`*:${base}`);
+            const chg = live?.change24hPct;
+            const tone =
+              typeof chg === "number" && chg > 0
+                ? "is-bull"
+                : typeof chg === "number" && chg < 0
+                  ? "is-bear"
+                  : "";
+            return (
+              <div
+                key={`${item.venue}-${item.symbol}`}
+                className="nws-cmd-wl-row"
+              >
+                <button
+                  type="button"
+                  className="nws-cmd-wl-sym"
+                  onClick={() =>
+                    onOpenTickerChart(item.symbol, undefined, item.venue)
+                  }
+                >
+                  <strong>{item.label || item.symbol}</strong>
+                  <span className="f-mono nws-pill-count">
+                    {item.venue === "hyperliquid"
+                      ? "HL"
+                      : item.venue === "lighter"
+                        ? "LTR"
+                        : item.venue.slice(0, 3).toUpperCase()}
+                  </span>
+                </button>
+                <span className="f-mono nws-cmd-wl-px">
+                  {formatPriceSmart(live?.markPrice)}
+                </span>
+                <span className={`f-mono nws-cmd-wl-chg ${tone}`}>
+                  {typeof chg === "number" && Number.isFinite(chg)
+                    ? formatSignedPct(chg)
+                    : "—"}
+                </span>
+                <button
+                  type="button"
+                  className="wt-btn-soft nws-cmd-mini-btn"
+                  data-testid={isPrimary ? `wl-quick-trade-${base}` : undefined}
+                  onClick={() =>
+                    handleTradeAsset(
+                      item.symbol,
+                      item.venue,
+                      undefined,
+                      item.label || item.symbol,
+                      undefined,
+                      undefined,
+                      live?.markPrice,
+                      live?.change24hPct,
+                    )
+                  }
+                >
+                  {t("Trade")}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </article>
+    );
+  }
+
+  function renderPredictionsPane(
+    pane: NewsPaneInstance,
+    isPrimary: boolean,
+  ): ReactNode {
+    const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
+    const activeVenue: PredictionVenueFilter =
+      pane.scopeMode === "pinned" && pane.pinnedPredVenue !== undefined
+        ? pane.pinnedPredVenue
+        : predVenue;
+    let list = predictions?.markets ?? [];
+    if (activeVenue) {
+      list = list.filter((m) => m.venue.toLowerCase() === activeVenue);
+    }
+    if (
+      effTopic !== "all" &&
+      effTopic !== "markets" &&
+      effTopic !== "predictions"
+    ) {
+      const matched = list.filter((m) => {
+        const c = (m.category || "").toLowerCase();
+        if (effTopic === "geo") {
+          return c === "geopolitics" || c === "conflict" || c === "policy";
+        }
+        if (effTopic === "commodities") {
+          return c === "energy" || c === "commodities" || c === "geopolitics";
+        }
+        return c === effTopic;
+      });
+      if (matched.length > 0) list = matched;
+    }
+    const visible = list.slice(0, 10);
+
+    return (
+      <article
+        className="f-panel nws-cmd-card"
+        data-testid={
+          isPrimary
+            ? "terminal-panel-predictions"
+            : `terminal-pred-${pane.instanceId}`
+        }
+      >
+        <div className="nws-cmd-card-head">
+          <div
+            className="nws-cmd-pills-inline"
+            role="group"
+            aria-label={t("Prediction venue")}
+          >
+            {(
+              [
+                ["", "All"],
+                ["polymarket", "Polymarket"],
+                ["kalshi", "Kalshi"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v || "all"}
+                type="button"
+                className={`nws-cat-pill ${activeVenue === v ? "is-active" : ""}`}
+                onClick={() => {
+                  if (pane.scopeMode === "pinned") {
+                    updateActiveDesk((d) => ({
+                      ...d,
+                      panes: updatePaneConfig(d.panes, pane.instanceId, {
+                        pinnedPredVenue: v,
+                      }),
+                    }));
+                  } else {
+                    onSelectPredVenue(v);
+                  }
+                }}
+              >
+                {v ? label : t(label)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div
+          className="nws-cmd-pred-list"
+          data-testid={isPrimary ? "intel-predictions-list" : undefined}
+        >
+          {(predictions?.arbitrage ?? []).slice(0, 2).map((arb) => (
+            <div key={arb.id} className="nws-cmd-arb-row">
+              <div className="nws-cmd-arb-info">
+                <span className="nws-cmd-arb-title">{arb.topic}</span>
+                <span className="f-mono nws-pill-count">
+                  {`Polymarket ${formatProbPct(arb.polymarketProb)} · Kalshi ${formatProbPct(arb.kalshiProb)} · Δ${arb.spreadPct.toFixed(1)}%`}
+                </span>
+              </div>
               <button
                 type="button"
                 className="wt-btn-soft nws-cmd-mini-btn"
-                data-testid={`wl-quick-trade-${base}`}
-                onClick={() =>
-                  handleTradeAsset(
-                    item.symbol,
-                    item.venue,
-                    undefined,
-                    item.label || item.symbol,
-                    undefined,
-                    undefined,
-                    live?.markPrice,
-                    live?.change24hPct,
-                  )
-                }
+                onClick={() => onCreateTaskFromArbitrage(arb)}
               >
-                {t("Trade")}
+                <Zap size={10} aria-hidden="true" />
+                <span>{t("Task")}</span>
               </button>
             </div>
-          );
-        })}
-      </div>
-    </article>
-  );
-
-  const predictionsPane: ReactNode = (
-    <article
-      className="f-panel nws-cmd-card"
-      data-testid="terminal-panel-predictions"
-    >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <TrendingUp size={13} aria-hidden="true" />
-          <span>{t("Live Predictions")}</span>
-        </strong>
-        <div
-          className="nws-cmd-pills-inline"
-          role="group"
-          aria-label={t("Prediction venue")}
-        >
-          {(
-            [
-              ["", "All"],
-              ["polymarket", "Polymarket"],
-              ["kalshi", "Kalshi"],
-            ] as const
-          ).map(([v, label]) => (
-            <button
-              key={v || "all"}
-              type="button"
-              className={`nws-cat-pill ${predVenue === v ? "is-active" : ""}`}
-              onClick={() => onSelectPredVenue(v)}
-            >
-              {v ? label : t(label)}
-            </button>
           ))}
-        </div>
-      </div>
-      <div className="nws-cmd-pred-list" data-testid="intel-predictions-list">
-        {(predictions?.arbitrage ?? []).slice(0, 2).map((arb) => (
-          <div key={arb.id} className="nws-cmd-arb-row">
-            <div className="nws-cmd-arb-info">
-              <span className="nws-cmd-arb-title">{arb.topic}</span>
-              <span className="f-mono nws-pill-count">
-                {`Polymarket ${formatProbPct(arb.polymarketProb)} · Kalshi ${formatProbPct(arb.kalshiProb)} · Δ${arb.spreadPct.toFixed(1)}%`}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="wt-btn-soft nws-cmd-mini-btn"
-              onClick={() => onCreateTaskFromArbitrage(arb)}
-            >
-              <Zap size={10} aria-hidden="true" />
-              <span>{t("Task")}</span>
-            </button>
-          </div>
-        ))}
-        {visibleMarkets.map((mkt) => {
-          const yesPct = Math.max(
-            1,
-            Math.min(99, Math.round(mkt.yesProb * 100)),
-          );
-          const noPct = 100 - yesPct;
-          const isPoly = mkt.venue.toLowerCase() === "polymarket";
-          return (
-            <div key={mkt.id} className="nws-cmd-pred-row">
-              <div className="nws-cmd-pred-top">
-                <span className="nws-cmd-pred-q">{mkt.question}</span>
-                <div className="nws-cmd-pred-right">
-                  <span className="f-mono nws-pill-count">
-                    {venueDisplayName(mkt.venue)}
-                  </span>
-                  {isPoly ? (
-                    <button
-                      type="button"
-                      className="wt-btn-soft nws-cmd-mini-btn"
-                      onClick={() => onTradeMarket(mkt)}
-                    >
-                      {t("Trade")}
-                    </button>
-                  ) : (
-                    <span className="f-mono nws-mkt-readonly">
-                      {t("Data only")}
+          {visible.map((mkt) => {
+            const yesPct = Math.max(
+              1,
+              Math.min(99, Math.round(mkt.yesProb * 100)),
+            );
+            const noPct = 100 - yesPct;
+            const isPoly = mkt.venue.toLowerCase() === "polymarket";
+            return (
+              <div key={mkt.id} className="nws-cmd-pred-row">
+                <div className="nws-cmd-pred-top">
+                  <span className="nws-cmd-pred-q">{mkt.question}</span>
+                  <div className="nws-cmd-pred-right">
+                    <span className="f-mono nws-pill-count">
+                      {venueDisplayName(mkt.venue)}
                     </span>
+                    {isPoly ? (
+                      <button
+                        type="button"
+                        className="wt-btn-soft nws-cmd-mini-btn"
+                        onClick={() => onTradeMarket(mkt)}
+                      >
+                        {t("Trade")}
+                      </button>
+                    ) : (
+                      <span className="f-mono nws-mkt-readonly">
+                        {t("Data only")}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="nws-prob-split-bar" aria-hidden="true">
+                  <div
+                    className="nws-prob-yes"
+                    style={{ width: `${yesPct}%` }}
+                  />
+                  <div className="nws-prob-no" style={{ width: `${noPct}%` }} />
+                </div>
+                <div className="nws-cmd-pred-foot f-mono">
+                  <span className="is-bull">{`YES ${yesPct}%`}</span>
+                  <span className="is-bear">{`NO ${noPct}%`}</span>
+                  {mkt.volume24h > 0 && (
+                    <span>{`Vol ${formatCompactUSD(mkt.volume24h)}`}</span>
+                  )}
+                  {mkt.endDate && (
+                    <span>{formatMarketEndDate(mkt.endDate)}</span>
                   )}
                 </div>
               </div>
-              <div className="nws-prob-split-bar" aria-hidden="true">
-                <div className="nws-prob-yes" style={{ width: `${yesPct}%` }} />
-                <div className="nws-prob-no" style={{ width: `${noPct}%` }} />
+            );
+          })}
+        </div>
+      </article>
+    );
+  }
+
+  function renderArbitragePane(): ReactNode {
+    const arbs = predictions?.arbitrage ?? [];
+    return (
+      <article
+        className="f-panel nws-cmd-card"
+        data-testid="terminal-panel-arbitrage"
+      >
+        <div className="nws-cmd-pred-list">
+          {arbs.length === 0 ? (
+            <p className="nws-empty-inline">
+              {t("No cross-venue spreads detected")}
+            </p>
+          ) : (
+            arbs.map((arb) => (
+              <div key={arb.id} className="nws-cmd-arb-row">
+                <div className="nws-cmd-arb-info">
+                  <span className="nws-cmd-arb-title">{arb.topic}</span>
+                  <span className="f-mono nws-pill-count">
+                    {`Polymarket ${formatProbPct(arb.polymarketProb)} · Kalshi ${formatProbPct(arb.kalshiProb)} · Δ${arb.spreadPct.toFixed(1)}%`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="wt-btn-soft nws-cmd-mini-btn"
+                  onClick={() => onCreateTaskFromArbitrage(arb)}
+                >
+                  <Zap size={10} aria-hidden="true" />
+                  <span>{t("Task")}</span>
+                </button>
               </div>
-              <div className="nws-cmd-pred-foot f-mono">
-                <span className="is-bull">{`YES ${yesPct}%`}</span>
-                <span className="is-bear">{`NO ${noPct}%`}</span>
-                {mkt.volume24h > 0 && (
-                  <span>{`Vol ${formatCompactUSD(mkt.volume24h)}`}</span>
-                )}
-                {mkt.endDate && <span>{formatMarketEndDate(mkt.endDate)}</span>}
-              </div>
-            </div>
+            ))
+          )}
+        </div>
+      </article>
+    );
+  }
+
+  function renderPulsePane(
+    pane: NewsPaneInstance,
+    isPrimary: boolean,
+  ): ReactNode {
+    const paneEvents = computeEventsForPane(pane);
+    let bull = 0;
+    let bear = 0;
+    let neut = 0;
+    for (const ev of paneEvents) {
+      if (ev.sentiment === "bullish") bull += 1;
+      else if (ev.sentiment === "bearish") bear += 1;
+      else neut += 1;
+    }
+    const tot = Math.max(1, paneEvents.length);
+    const localPulse =
+      paneEvents.length > 0
+        ? {
+            bullPct: Math.round((bull / tot) * 100),
+            neutPct: Math.round((neut / tot) * 100),
+            bearPct: Math.round((bear / tot) * 100),
+          }
+        : sentimentPulse;
+
+    const score =
+      sentiment4D && pane.scopeMode === "desk" && activeDesk.topic === "all"
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(
+                50 +
+                  (sentiment4D.toneScore * 0.5 +
+                    (sentiment4D.hasMarketData
+                      ? sentiment4D.marketScore * 0.3
+                      : 0) +
+                    (sentiment4D.hasOddsData
+                      ? sentiment4D.crowdOddsScore * 0.2
+                      : 0)) *
+                    50,
+              ),
+            ),
+          )
+        : Math.max(
+            0,
+            Math.min(
+              100,
+              Math.round(50 + (localPulse.bullPct - localPulse.bearPct) * 0.5),
+            ),
           );
-        })}
-      </div>
-    </article>
-  );
 
-  const livetvPane: ReactNode = (
-    <NewsLiveTvPanel core={core} t={t} onOpenFullModal={onOpenStreamsModal} />
-  );
-
-  const pulsePane: ReactNode = (
-    <article
-      className="f-panel nws-cmd-card"
-      data-testid="news-sentiment-pulse"
-    >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <Activity size={13} aria-hidden="true" />
-          <span>{t("4D Pulse & Risk")}</span>
-        </strong>
-        {sentiment4D && (
-          <span className="f-pill f-mono">
-            {t(
-              sentiment4D.alignment === "aligned"
-                ? "Aligned"
-                : sentiment4D.alignment === "diverging"
-                  ? "Diverging"
-                  : "Neutral",
-            )}
-          </span>
-        )}
-      </div>
-      <NewsRegimeGauge score={regimeScore} t={t} />
-      <div className="nws-cmd-pulse-bars">
-        <div className="nws-pulse-bar" aria-hidden="true">
-          <div
-            className="nws-pulse-seg is-bull"
-            style={{ width: `${sentimentPulse.bullPct}%` }}
-          />
-          <div
-            className="nws-pulse-seg is-neutral"
-            style={{ width: `${sentimentPulse.neutPct}%` }}
-          />
-          <div
-            className="nws-pulse-seg is-bear"
-            style={{ width: `${sentimentPulse.bearPct}%` }}
-          />
-        </div>
-        <div className="nws-cmd-pulse-nums f-mono">
-          <span className="is-bull">{`${t("Bullish")} ${sentimentPulse.bullPct}%`}</span>
-          <span>{`${t("Neutral")} ${sentimentPulse.neutPct}%`}</span>
-          <span className="is-bear">{`${t("Bearish")} ${sentimentPulse.bearPct}%`}</span>
-        </div>
-      </div>
-      {sentiment4D && (
-        <div className="nws-cmd-4d-grid f-mono">
-          <div className="nws-cmd-4d-cell">
-            <span>{t("Tone")}</span>
-            <strong>{sentiment4D.toneScore.toFixed(2)}</strong>
-          </div>
-          <div className="nws-cmd-4d-cell">
-            <span>{t("Market Reaction")}</span>
-            <strong>
-              {sentiment4D.hasMarketData
-                ? formatSignedDeltaPct(sentiment4D.marketScore * 100)
-                : "—"}
-            </strong>
-          </div>
-          <div className="nws-cmd-4d-cell">
-            <span>{t("Crowd Odds")}</span>
-            <strong>
-              {sentiment4D.hasOddsData
-                ? formatSignedDeltaPct(sentiment4D.crowdOddsScore * 100)
-                : "—"}
-            </strong>
-          </div>
-          <div className="nws-cmd-4d-cell">
-            <span>{t("Velocity Z")}</span>
-            <strong>{`${sentiment4D.velocityZScore.toFixed(1)}σ`}</strong>
-          </div>
-        </div>
-      )}
-      {(pulseSnapshot?.catalystHeatmap?.length ?? 0) > 0 && (
-        <div className="nws-cmd-catalyst-pills">
-          {pulseSnapshot!.catalystHeatmap.slice(0, 6).map((c) => (
-            <span key={c.catalyst} className="f-pill f-mono">
-              {`${formatCatalystLabel(c.catalyst)} · ${c.count}`}
+    return (
+      <article
+        className="f-panel nws-cmd-card"
+        data-testid={
+          isPrimary
+            ? "news-sentiment-pulse"
+            : `terminal-pulse-${pane.instanceId}`
+        }
+      >
+        <div className="nws-cmd-card-head">
+          <strong className="nws-cmd-card-title">
+            <Activity size={13} aria-hidden="true" />
+            <span>{t("4D Sentiment")}</span>
+          </strong>
+          {sentiment4D && (
+            <span className="f-pill f-mono">
+              {t(
+                sentiment4D.alignment === "aligned"
+                  ? "Aligned"
+                  : sentiment4D.alignment === "diverging"
+                    ? "Diverging"
+                    : "Neutral",
+              )}
             </span>
-          ))}
+          )}
         </div>
-      )}
-    </article>
-  );
+        <NewsRegimeGauge score={score} t={t} />
+        <div className="nws-cmd-pulse-bars">
+          <div className="nws-pulse-bar" aria-hidden="true">
+            <div
+              className="nws-pulse-seg is-bull"
+              style={{ width: `${localPulse.bullPct}%` }}
+            />
+            <div
+              className="nws-pulse-seg is-neutral"
+              style={{ width: `${localPulse.neutPct}%` }}
+            />
+            <div
+              className="nws-pulse-seg is-bear"
+              style={{ width: `${localPulse.bearPct}%` }}
+            />
+          </div>
+          <div className="nws-cmd-pulse-nums f-mono">
+            <span className="is-bull">{`${t("Bullish")} ${localPulse.bullPct}%`}</span>
+            <span>{`${t("Neutral")} ${localPulse.neutPct}%`}</span>
+            <span className="is-bear">{`${t("Bearish")} ${localPulse.bearPct}%`}</span>
+          </div>
+        </div>
+        {sentiment4D && (
+          <div className="nws-cmd-4d-grid f-mono">
+            <div className="nws-cmd-4d-cell">
+              <span>{t("Tone")}</span>
+              <strong>{sentiment4D.toneScore.toFixed(2)}</strong>
+            </div>
+            <div className="nws-cmd-4d-cell">
+              <span>{t("Market Reaction")}</span>
+              <strong>
+                {sentiment4D.hasMarketData
+                  ? formatSignedDeltaPct(sentiment4D.marketScore * 100)
+                  : "—"}
+              </strong>
+            </div>
+            <div className="nws-cmd-4d-cell">
+              <span>{t("Crowd Odds")}</span>
+              <strong>
+                {sentiment4D.hasOddsData
+                  ? formatSignedDeltaPct(sentiment4D.crowdOddsScore * 100)
+                  : "—"}
+              </strong>
+            </div>
+            <div className="nws-cmd-4d-cell">
+              <span>{t("Velocity Z")}</span>
+              <strong>{`${sentiment4D.velocityZScore.toFixed(1)}σ`}</strong>
+            </div>
+          </div>
+        )}
+        {(pulseSnapshot?.catalystHeatmap?.length ?? 0) > 0 && (
+          <div className="nws-cmd-catalyst-pills">
+            {pulseSnapshot!.catalystHeatmap.slice(0, 6).map((c) => (
+              <span key={c.catalyst} className="f-pill f-mono">
+                {`${formatCatalystLabel(c.catalyst)} · ${c.count}`}
+              </span>
+            ))}
+          </div>
+        )}
+      </article>
+    );
+  }
+
+  function renderBreadthPane(): ReactNode {
+    const items = pulseSnapshot?.narrativeBreadth ?? [];
+    return (
+      <article
+        className="f-panel nws-cmd-card"
+        data-testid="terminal-panel-breadth"
+      >
+        {items.length === 0 ? (
+          <p className="nws-empty-inline">
+            {t("No stories synced yet for this window.")}
+          </p>
+        ) : (
+          <div className="nws-breadth-list">
+            {items.slice(0, 7).map((row) => {
+              const total = Math.max(1, row.storyCount);
+              const bPct = Math.round((row.bullish / total) * 100);
+              const nPct = Math.round((row.neutral / total) * 100);
+              const rPct = Math.max(0, 100 - bPct - nPct);
+              return (
+                <div key={row.category} className="nws-breadth-row">
+                  <div className="nws-breadth-head f-mono">
+                    <span className="nws-breadth-cat">{row.category}</span>
+                    <span className="nws-pill-count">{`${row.storyCount} ${t("stories")}`}</span>
+                  </div>
+                  <div className="nws-pulse-bar" aria-hidden="true">
+                    <div
+                      className="nws-pulse-seg is-bull"
+                      style={{ width: `${bPct}%` }}
+                    />
+                    <div
+                      className="nws-pulse-seg is-neutral"
+                      style={{ width: `${nPct}%` }}
+                    />
+                    <div
+                      className="nws-pulse-seg is-bear"
+                      style={{ width: `${rPct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </article>
+    );
+  }
 
   const calendarPane: ReactNode = (
     <article
@@ -1240,7 +1467,7 @@ export function NewsCommandTerminal({
       <div className="nws-cmd-card-head">
         <strong className="nws-cmd-card-title">
           <Calendar size={13} aria-hidden="true" />
-          <span>{t("Macro Calendar")}</span>
+          <span>{t("Upcoming")}</span>
         </strong>
         <button
           type="button"
@@ -1283,7 +1510,7 @@ export function NewsCommandTerminal({
       <div className="nws-cmd-card-head">
         <strong className="nws-cmd-card-title">
           <BarChart3 size={13} aria-hidden="true" />
-          <span>{t("Screener & Seasonality")}</span>
+          <span>{t("Screener")}</span>
         </strong>
         <div className="nws-cmd-pills-inline">
           <button
@@ -1370,11 +1597,86 @@ export function NewsCommandTerminal({
               className={`nws-cmd-seas-cell ${m.avgRetPct >= 0 ? "is-bull" : "is-bear"}`}
             >
               <span>{m.label}</span>
-              <strong>{formatSignedDeltaPct(m.avgRetPct)}</strong>
+              <strong>{formatSignedPct(m.avgRetPct)}</strong>
             </div>
           ))}
         </div>
       )}
+    </article>
+  );
+
+  const seasonalityPane: ReactNode = (
+    <article
+      className="f-panel nws-cmd-card"
+      data-testid="terminal-panel-seasonality"
+    >
+      <div className="nws-cmd-card-head">
+        <div className="nws-cmd-pills-inline">
+          {(["BTC", "ETH", "SOL"] as const).map((sym) => (
+            <button
+              key={sym}
+              type="button"
+              className={`nws-cat-pill f-mono ${seasonSymbol === sym ? "is-active" : ""}`}
+              onClick={() => setSeasonSymbol(sym)}
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="nws-cmd-seas-grid f-mono">
+        {(seasonality?.monthly ?? []).map((m) => (
+          <div
+            key={m.month}
+            className={`nws-cmd-seas-cell ${m.avgRetPct >= 0 ? "is-bull" : "is-bear"}`}
+          >
+            <span>{m.label}</span>
+            <strong>{formatSignedPct(m.avgRetPct)}</strong>
+          </div>
+        ))}
+      </div>
+    </article>
+  );
+
+  const defiPane: ReactNode = (
+    <article className="f-panel nws-cmd-card" data-testid="terminal-panel-defi">
+      <div className="nws-cmd-card-head">
+        <strong className="nws-cmd-card-title">
+          <Droplets size={13} aria-hidden="true" />
+          <span>{t("DeFi TVL & Flows")}</span>
+        </strong>
+        {defiIntel && defiIntel.totalTvlUsd > 0 && (
+          <span className="f-mono nws-pill-count">
+            {`TVL ${formatCompactUSD(defiIntel.totalTvlUsd)}`}
+          </span>
+        )}
+      </div>
+      <div className="nws-cmd-wl-list">
+        {(defiIntel?.protocols ?? []).slice(0, 8).map((p) => (
+          <div key={p.name} className="nws-cmd-wl-row">
+            <span className="nws-cmd-wl-sym">
+              <strong>{p.name}</strong>
+              {p.chain && (
+                <span className="f-mono nws-pill-count">{p.chain}</span>
+              )}
+            </span>
+            <span className="f-mono nws-cmd-wl-px">
+              {formatCompactUSD(p.tvlUsd)}
+            </span>
+            <span
+              className={`f-mono nws-cmd-wl-chg ${p.change1dPct >= 0 ? "is-bull" : "is-bear"}`}
+            >
+              {formatSignedPct(p.change1dPct)}
+            </span>
+            <span className="f-mono nws-pill-count">
+              {p.category || "DeFi"}
+            </span>
+          </div>
+        ))}
+        {(!defiIntel || defiIntel.protocols.length === 0) && (
+          <p className="nws-empty-inline">{t("No market data yet")}</p>
+        )}
+      </div>
     </article>
   );
 
@@ -1434,6 +1736,171 @@ export function NewsCommandTerminal({
     </article>
   );
 
+  const livetvPane: ReactNode = (
+    <NewsLiveTvPanel core={core} t={t} onOpenFullModal={onOpenStreamsModal} />
+  );
+
+  // Track first instance of each pane kind so stable data-testids never duplicate on multi-instance desks.
+  const firstInstanceByKind = useMemo(() => {
+    const map = new Map<NewsPaneKind, string>();
+    for (const p of activeDesk.panes) {
+      if (!map.has(p.kind)) map.set(p.kind, p.instanceId);
+    }
+    return map;
+  }, [activeDesk.panes]);
+
+  function renderBentoPane(pane: NewsPaneInstance): ReactNode {
+    const isPrimary = firstInstanceByKind.get(pane.kind) === pane.instanceId;
+    const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
+    const paneEvents = computeEventsForPane(pane);
+    const filterSymbols = filterSymbolsForTopic(
+      watchlistItems,
+      paneEvents,
+      effTopic,
+    );
+
+    switch (pane.kind) {
+      case "heatmap":
+        // Smart desk lens swap: when following Desk and user picks Geo/Commodities, surface Situation Map automatically.
+        if (
+          pane.scopeMode === "desk" &&
+          (effTopic === "geo" || effTopic === "commodities")
+        ) {
+          return (
+            <NewsSituationMap
+              t={t}
+              compact
+              mapSummary={mapSummary}
+              events={paneEvents}
+              predictions={predictions?.markets ?? []}
+              onOpenTickerChart={(sym, tone) =>
+                handleTradeAsset(sym, undefined, tone)
+              }
+              onTradeMarket={onTradeMarket}
+              onAskAgent={onAskAgent}
+              onCreateAlertFromEvent={onCreateAlertFromEvent}
+              onSelectWireEvent={(evId) => onSelectEventId(evId)}
+            />
+          );
+        }
+        return (
+          <MarketSentimentTreemap
+            t={t}
+            instruments={instruments}
+            marketTape={pulseSnapshot?.marketTape}
+            events={paneEvents}
+            filterSymbols={filterSymbols}
+            onQuickTrade={(opts) =>
+              handleTradeAsset(
+                opts.symbol,
+                opts.venue,
+                opts.sentiment,
+                opts.label,
+                undefined,
+                undefined,
+                opts.markPrice,
+                opts.change24hPct,
+              )
+            }
+          />
+        );
+      case "matrix":
+        return (
+          <AssetCatalystMatrix
+            t={t}
+            instruments={instruments}
+            perpsMatrix={perpsMatrix}
+            marketTape={pulseSnapshot?.marketTape}
+            events={paneEvents}
+            filterSymbols={filterSymbols}
+            onOpenTickerChart={onOpenTickerChart}
+            onQuickTrade={(opts) =>
+              handleTradeAsset(
+                opts.symbol,
+                opts.venue,
+                opts.sentiment,
+                opts.label,
+                undefined,
+                undefined,
+                opts.markPrice,
+                opts.change24hPct,
+              )
+            }
+          />
+        );
+      case "scatter":
+        return (
+          <NarrativeVelocityScatter
+            t={t}
+            instruments={instruments}
+            marketTape={pulseSnapshot?.marketTape}
+            events={paneEvents}
+            filterSymbols={filterSymbols}
+            onQuickTrade={(opts) =>
+              handleTradeAsset(
+                opts.symbol,
+                opts.venue,
+                opts.sentiment,
+                opts.label,
+                undefined,
+                undefined,
+                opts.markPrice,
+                opts.change24hPct,
+              )
+            }
+          />
+        );
+      case "map":
+        return (
+          <NewsSituationMap
+            t={t}
+            compact
+            mapSummary={mapSummary}
+            events={paneEvents}
+            predictions={predictions?.markets ?? []}
+            onOpenTickerChart={(sym, tone) =>
+              handleTradeAsset(sym, undefined, tone)
+            }
+            onTradeMarket={onTradeMarket}
+            onAskAgent={onAskAgent}
+            onCreateAlertFromEvent={onCreateAlertFromEvent}
+            onSelectWireEvent={(evId) => onSelectEventId(evId)}
+          />
+        );
+      case "wire":
+        return renderWirePane(pane, isPrimary);
+      case "story":
+        return storyPane;
+      case "watchlist":
+        return renderWatchlistPane(pane, isPrimary);
+      case "predictions":
+        return renderPredictionsPane(pane, isPrimary);
+      case "arbitrage":
+        return renderArbitragePane();
+      case "livetv":
+        return livetvPane;
+      case "pulse":
+        return renderPulsePane(pane, isPrimary);
+      case "breadth":
+        return renderBreadthPane();
+      case "calendar":
+        return calendarPane;
+      case "screener":
+        return screenerPane;
+      case "seasonality":
+        return seasonalityPane;
+      case "defi":
+        return defiPane;
+      case "study":
+        return <NewsEventStudyPanel core={core} t={t} />;
+      case "workflows":
+        return workflowsPane;
+      default:
+        return null;
+    }
+  }
+
+  // Freeform Dockview panes (preserved alongside Bento Command mode).
   const dockTitles: Record<NewsDockPaneId, string> = useMemo(
     () => ({
       heatmap: t("Market & Sentiment Heatmap"),
@@ -1453,54 +1920,240 @@ export function NewsCommandTerminal({
     [t],
   );
 
+  const syntheticDeskPane = (kind: NewsPaneKind): NewsPaneInstance => ({
+    instanceId: `dock-${kind}`,
+    kind,
+    colSpan: 6,
+    rowSpan: 1,
+    scopeMode: "desk",
+  });
+
   const dockPanes: Record<NewsDockPaneId, ReactNode> = {
-    heatmap: heatmapPane,
-    matrix: matrixPane,
-    scatter: scatterPane,
-    map: mapPane,
-    wire: wirePane,
+    heatmap: renderBentoPane(syntheticDeskPane("heatmap")),
+    matrix: renderBentoPane(syntheticDeskPane("matrix")),
+    scatter: renderBentoPane(syntheticDeskPane("scatter")),
+    map: renderBentoPane(syntheticDeskPane("map")),
+    wire: renderWirePane(syntheticDeskPane("wire"), true),
     story: storyPane,
-    watchlist: watchlistPane,
-    predictions: predictionsPane,
+    watchlist: renderWatchlistPane(syntheticDeskPane("watchlist"), true),
+    predictions: renderPredictionsPane(syntheticDeskPane("predictions"), true),
     livetv: livetvPane,
-    pulse: pulsePane,
+    pulse: renderPulsePane(syntheticDeskPane("pulse"), true),
     calendar: calendarPane,
     screener: screenerPane,
     workflows: workflowsPane,
   };
-
-  const showMapAsHero = lens === "geo" || lens === "commodities";
 
   return (
     <div
       className={`nws-cmd-root ${layoutMode === "freeform" ? "is-freeform" : ""}`}
       data-testid="news-command-terminal"
     >
-      {/* Desk Lens + Layout Switcher + Panel Customizer Strip */}
+      {/* Unified Desk Template + Topic Lens + Add Pane + Layout Bar */}
       <div className="nws-cmd-lensbar">
-        <div
-          className="nws-cmd-lens-group"
-          role="group"
-          aria-label={t("Desk Lens")}
-        >
-          {LENS_ITEMS.map((item) => (
+        <div className="nws-cmd-desk-left">
+          <div className="nws-cmd-panel-menu-wrap">
             <button
-              key={item.id}
               type="button"
-              data-testid={`terminal-lens-${item.id}`}
-              aria-pressed={lens === item.id}
-              className={`nws-cat-pill ${lens === item.id ? "is-active" : ""}`}
+              className={`wt-btn-soft nws-cmd-mini-btn nws-desk-picker-btn ${templatesOpen ? "is-active" : ""}`}
+              data-testid="terminal-templates-btn"
+              aria-expanded={templatesOpen}
               onClick={() => {
-                setLens(item.id);
-                setWlSection("All");
+                setTemplatesOpen((v) => !v);
+                setAddPaneOpen(false);
               }}
             >
-              {t(item.label)}
+              <LayoutDashboard size={12} aria-hidden="true" />
+              <span>{t(activeDesk.name)}</span>
+              <ChevronDown size={11} aria-hidden="true" />
             </button>
-          ))}
+            {templatesOpen && (
+              <div
+                className="nws-tpl-popover"
+                data-testid="terminal-templates-modal"
+              >
+                <div className="nws-cmd-pop-head">
+                  <strong>{t("Desk Templates")}</strong>
+                  <button
+                    type="button"
+                    className="nws-cmd-reset-link"
+                    data-testid="terminal-reset-desk-btn"
+                    onClick={resetActiveDesk}
+                  >
+                    <RotateCcw size={10} aria-hidden="true" />
+                    <span>{t("Reset desk")}</span>
+                  </button>
+                </div>
+                <div className="nws-tpl-grid">
+                  {NEWS_DESK_TEMPLATES.map((tpl) => {
+                    const active = activeDesk.templateId === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        data-testid={`template-card-${tpl.id}`}
+                        className={`nws-tpl-item ${active ? "is-active" : ""}`}
+                        onClick={() => selectDeskTemplate(tpl.id)}
+                      >
+                        <div className="nws-tpl-item-top">
+                          <strong>{t(tpl.name)}</strong>
+                          {active && <Check size={12} aria-hidden="true" />}
+                        </div>
+                        <span className="f-mono nws-pill-count">
+                          {`${t(topicLabelKey(tpl.topic))} · ${tpl.panes.length} ${t("panes")}${tpl.autoPacks.length > 0 ? ` · ${tpl.autoPacks.length} ${t("packs")}` : ""}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="nws-tpl-auto-row">
+                  <input
+                    type="checkbox"
+                    data-testid="terminal-auto-packs-toggle"
+                    checked={autoEnableFeeds}
+                    onChange={toggleAutoEnableFeeds}
+                  />
+                  <span>{t("Auto-enable matching feeds")}</span>
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div
+            className="nws-cmd-lens-group"
+            role="group"
+            aria-label={t("Desk Lens")}
+          >
+            {LENS_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`terminal-lens-${item.id}`}
+                aria-pressed={lens === item.id}
+                className={`nws-cat-pill ${lens === item.id ? "is-active" : ""}`}
+                onClick={() => setDeskTopic(item.id)}
+              >
+                {t(item.label)}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="nws-cmd-lens-actions">
+          {packBanner && (
+            <div
+              className="nws-pack-banner f-mono"
+              data-testid="desk-pack-banner"
+            >
+              <span>{packBanner.message}</span>
+              {packBanner.pendingPacks && (
+                <button
+                  type="button"
+                  className="nws-cmd-reset-link"
+                  disabled={activatingPacks}
+                  onClick={() =>
+                    void triggerPackActivation(packBanner.pendingPacks!)
+                  }
+                >
+                  {t("Enable")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="nws-bento-act-btn"
+                aria-label={t("Close")}
+                onClick={() => setPackBanner(null)}
+              >
+                <X size={10} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {layoutMode === "command" && (
+            <div className="nws-cmd-panel-menu-wrap">
+              <button
+                type="button"
+                className={`wt-btn-soft nws-cmd-mini-btn ${addPaneOpen ? "is-active" : ""}`}
+                data-testid="terminal-add-pane-btn"
+                aria-expanded={addPaneOpen}
+                onClick={() => {
+                  setAddPaneOpen((v) => !v);
+                  setTemplatesOpen(false);
+                }}
+              >
+                <Plus size={12} aria-hidden="true" />
+                <span>{t("Add Pane")}</span>
+              </button>
+              {addPaneOpen && (
+                <div
+                  className="nws-add-pane-drawer"
+                  data-testid="terminal-add-pane-drawer"
+                >
+                  <div className="nws-cmd-pop-head">
+                    <strong>{t("Add Pane")}</strong>
+                    <div className="nws-reader-view-seg" role="group">
+                      <button
+                        type="button"
+                        aria-pressed={addPaneScope === "desk"}
+                        className={addPaneScope === "desk" ? "is-active" : ""}
+                        onClick={() => setAddPaneScope("desk")}
+                      >
+                        {t("Follow Desk")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={addPaneScope === "pinned"}
+                        className={addPaneScope === "pinned" ? "is-active" : ""}
+                        onClick={() => setAddPaneScope("pinned")}
+                      >
+                        {t("Pin Filter")}
+                      </button>
+                    </div>
+                  </div>
+                  {addPaneScope === "pinned" && (
+                    <div className="nws-bento-pop-pills">
+                      {NEWS_TOPIC_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`nws-cat-pill ${addPaneTopic === opt.id ? "is-active" : ""}`}
+                          onClick={() => setAddPaneTopic(opt.id)}
+                        >
+                          {t(opt.label)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="nws-add-pane-groups">
+                    {ADD_PANE_GROUPS.map((grp) => (
+                      <div key={grp.id} className="nws-add-pane-grp">
+                        <span className="nws-bento-pop-lbl">
+                          {t(grp.label)}
+                        </span>
+                        <div className="nws-add-pane-grid">
+                          {NEWS_PANE_CATALOG.filter(
+                            (e) => e.group === grp.id,
+                          ).map((entry) => (
+                            <button
+                              key={entry.kind}
+                              type="button"
+                              data-testid={`add-pane-kind-${entry.kind}`}
+                              className="nws-add-pane-item"
+                              onClick={() => handleAddPane(entry.kind)}
+                            >
+                              <Plus size={11} aria-hidden="true" />
+                              <span>{t(entry.label)}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div
             className="nws-reader-view-seg nws-cmd-layout-seg"
             role="group"
@@ -1551,48 +2204,6 @@ export function NewsCommandTerminal({
             <Sparkles size={12} aria-hidden="true" />
             <span>{t("AI Desk Brief")}</span>
           </button>
-
-          {layoutMode === "command" && (
-            <div className="nws-cmd-panel-menu-wrap">
-              <button
-                type="button"
-                className={`wt-btn-soft nws-cmd-mini-btn ${panelMenuOpen ? "is-active" : ""}`}
-                data-testid="terminal-panels-btn"
-                aria-expanded={panelMenuOpen}
-                onClick={() => setPanelMenuOpen((v) => !v)}
-              >
-                <SlidersHorizontal size={12} aria-hidden="true" />
-                <span>{t("Panels")}</span>
-              </button>
-              {panelMenuOpen && (
-                <div
-                  className="nws-cmd-panel-popover"
-                  data-testid="terminal-panels-popover"
-                >
-                  <div className="nws-cmd-pop-head">
-                    <strong>{t("Customize panels")}</strong>
-                    <button
-                      type="button"
-                      className="nws-cmd-reset-link"
-                      onClick={resetPanels}
-                    >
-                      {t("Reset panels")}
-                    </button>
-                  </div>
-                  {PANEL_LABELS.map((p) => (
-                    <label key={p.id} className="nws-cmd-pop-row">
-                      <input
-                        type="checkbox"
-                        checked={panels[p.id]}
-                        onChange={() => togglePanel(p.id)}
-                      />
-                      <span>{t(p.label)}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
@@ -1609,31 +2220,41 @@ export function NewsCommandTerminal({
           />
         </Suspense>
       ) : (
-        <>
-          {/* Row 1 — Hero Command Deck: Smart Visual (Heatmap on Markets, Situation Map on Geo/Commodities) + Deduplicated Wire & Story Trade Card */}
-          <div className="nws-cmd-hero">
-            <div className="nws-cmd-hero-map">
-              {showMapAsHero ? mapPane : heatmapPane}
-            </div>
-            <div className="nws-cmd-hero-right">
-              {wirePane}
-              {storyPane}
-            </div>
-          </div>
-
-          {/* Row 2 — Modular Tradable Markets & Intelligence Grid */}
-          <div className="nws-cmd-grid">
-            {panels.matrix && matrixPane}
-            {panels.scatter && scatterPane}
-            {panels.watchlist && watchlistPane}
-            {panels.predictions && predictionsPane}
-            {panels.livetv && livetvPane}
-            {panels.pulse && pulsePane}
-            {panels.calendar && calendarPane}
-            {panels.screener && screenerPane}
-            {panels.workflows && workflowsPane}
-          </div>
-        </>
+        <NewsBentoGrid
+          t={t}
+          deskTopic={activeDesk.topic}
+          panes={activeDesk.panes}
+          watchlistSections={wlSections}
+          renderPaneBody={renderBentoPane}
+          onReorder={(fromId, toId) =>
+            updateActiveDesk((d) => ({
+              ...d,
+              panes: reorderPanes(d.panes, fromId, toId),
+            }))
+          }
+          onResize={(
+            instanceId: string,
+            colSpan: PaneColSpan,
+            rowSpan: PaneRowSpan,
+          ) =>
+            updateActiveDesk((d) => ({
+              ...d,
+              panes: resizePane(d.panes, instanceId, colSpan, rowSpan),
+            }))
+          }
+          onUpdatePane={(instanceId, patch) =>
+            updateActiveDesk((d) => ({
+              ...d,
+              panes: updatePaneConfig(d.panes, instanceId, patch),
+            }))
+          }
+          onRemovePane={(instanceId) =>
+            updateActiveDesk((d) => ({
+              ...d,
+              panes: removePaneInstance(d.panes, instanceId),
+            }))
+          }
+        />
       )}
     </div>
   );

@@ -80,9 +80,42 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   );
   await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
   await page.getByTestId("terminal-lens-all").click();
-  await page.getByTestId("terminal-panels-btn").click();
-  await expect(page.getByTestId("terminal-panels-popover")).toBeVisible();
-  await page.getByTestId("terminal-panels-btn").click();
+
+  // 1a. PR 6F.2: Switchable Desk Templates, + Add Pane multi-instance, Per-Card Pin Filter & Resize persistence.
+  await expect(page.getByTestId("news-bento-grid")).toBeVisible();
+  await page.getByTestId("terminal-templates-btn").click();
+  await expect(page.getByTestId("terminal-templates-modal")).toBeVisible();
+  await page.getByTestId("template-card-geo-war-room").click();
+  await expect(page.getByTestId("news-situation-map")).toBeVisible();
+  await page.getByTestId("terminal-templates-btn").click();
+  await page.getByTestId("template-card-markets-command").click();
+  await expect(page.getByTestId("terminal-panel-heatmap")).toBeVisible();
+
+  // Add a second News Wire pane and pin its scope to Crypto.
+  const initialCardCount = await page.locator(".nws-bento-card").count();
+  await page.getByTestId("terminal-add-pane-btn").click();
+  await expect(page.getByTestId("terminal-add-pane-drawer")).toBeVisible();
+  await page.getByTestId("add-pane-kind-wire").click();
+  await expect(page.locator(".nws-bento-card")).toHaveCount(
+    initialCardCount + 1,
+  );
+  const addedCard = page.locator(".nws-bento-card").last();
+  const addedId = ((await addedCard.getAttribute("data-testid")) || "").replace(
+    "bento-card-",
+    "",
+  );
+  await page.getByTestId(`bento-settings-btn-${addedId}`).click();
+  await expect(page.getByTestId(`bento-settings-pop-${addedId}`)).toBeVisible();
+  await page.getByTestId("bento-scope-pinned").click();
+  await page.getByTestId("bento-pin-topic-crypto").click();
+  await page.getByTestId("bento-width-8").click();
+  await expect(addedCard).toHaveAttribute("data-col-span", "8");
+  await expect(page.getByTestId(`bento-scope-chip-${addedId}`)).toContainText(
+    "Crypto",
+  );
+  await page.keyboard.press("Escape");
+  await page.getByTestId(`bento-remove-${addedId}`).click();
+  await expect(page.locator(".nws-bento-card")).toHaveCount(initialCardCount);
 
   // 1b. PR 6E.3: Inline Quick-Trade Slide-Over Drawer (real Paper order execution inside #news) + Opt-In Dockview Freeform Layout.
   await page.getByTestId("wl-quick-trade-BTC").click();
