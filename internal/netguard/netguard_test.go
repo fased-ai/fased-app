@@ -2,6 +2,7 @@ package netguard
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
@@ -154,4 +155,69 @@ func TestWholeSetDNSRejectionAndTailscaleRules(t *testing.T) {
 		t.Fatalf("expected LoopbackOnly to allow 127.0.0.1, got %v", err)
 	}
 	_ = c.Close()
+}
+
+func TestSafeDialInterleavesIPv4AndIPv6(t *testing.T) {
+	t.Parallel()
+	// Simulate CloudFront returning 8 AAAA records before 2 A records on an IPv4-only host.
+	records := []netip.Addr{
+		netip.MustParseAddr("2600:9000:261f:9800::1"),
+		netip.MustParseAddr("2600:9000:261f:9800::2"),
+		netip.MustParseAddr("2600:9000:261f:9800::3"),
+		netip.MustParseAddr("2600:9000:261f:9800::4"),
+		netip.MustParseAddr("2600:9000:261f:9800::5"),
+		netip.MustParseAddr("2600:9000:261f:9800::6"),
+		netip.MustParseAddr("2600:9000:261f:9800::7"),
+		netip.MustParseAddr("2600:9000:261f:9800::8"),
+		netip.MustParseAddr("13.33.82.104"),
+		netip.MustParseAddr("13.33.82.125"),
+	}
+	var tried []string
+	d := SafeDialContext(Options{
+		Lookup: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return records, nil
+		},
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			tried = append(tried, addr)
+			if strings.HasPrefix(addr, "[") {
+				return nil, errors.New("connect: connection refused")
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	})
+	conn, err := d(t.Context(), "tcp", "gamma-api.polymarket.com:443")
+	if err != nil {
+		t.Fatalf("expected IPv4 target to succeed despite 8 preceding IPv6 records, got %v (tried=%v)", err, tried)
+	}
+	_ = conn.Close()
+	if len(tried) != 1 || tried[0] != "13.33.82.104:443" {
+		t.Fatalf("expected IPv4 dialed first, got %v", tried)
+	}
+
+	// Conversely, on an IPv6-only host (IPv4 returns ENETUNREACH), IPv6 must succeed on attempt 2.
+	tried = nil
+	dV6 := SafeDialContext(Options{
+		Lookup: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return records, nil
+		},
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			tried = append(tried, addr)
+			if !strings.HasPrefix(addr, "[") {
+				return nil, errors.New("network is unreachable")
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	})
+	conn6, err := dV6(t.Context(), "tcp", "gamma-api.polymarket.com:443")
+	if err != nil {
+		t.Fatalf("expected IPv6 fallback to succeed, got %v (tried=%v)", err, tried)
+	}
+	_ = conn6.Close()
+	if len(tried) != 2 || tried[1] != "[2600:9000:261f:9800::1]:443" {
+		t.Fatalf("expected IPv6 interleaved on attempt 2, got %v", tried)
+	}
 }
