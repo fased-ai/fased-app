@@ -956,6 +956,15 @@ export function fetchNewsOutcomes(core: CoreRequestOnly, limit = 50) {
   );
 }
 
+export type CuratedXAccount = {
+  handle: string;
+  accountId: string;
+  name: string;
+  topic: string;
+  region: string;
+  tier: number;
+};
+
 export function saveXListConfig(
   core: CoreRequestOnly,
   input: {
@@ -966,9 +975,28 @@ export function saveXListConfig(
     maxResults?: number;
     dailyPostLimit?: number;
     monthlyPostLimit?: number;
+    pinnedAccounts?: { accountId: string; handle: string; tier?: number }[];
   },
 ) {
   return core.request<XListStatus>("intel/x-list", "PUT", input);
+}
+
+export function fetchCuratedXCatalog(core: CoreRequestOnly) {
+  return core.request<{ accounts: CuratedXAccount[]; count: number }>(
+    "intel/x-list/catalog",
+  );
+}
+
+export function toggleIntelSource(
+  core: CoreRequestOnly,
+  id: string,
+  enabled: boolean,
+) {
+  return core.request<IntelSource>(
+    `intel/sources/${encodeURIComponent(id)}/toggle`,
+    "POST",
+    { enabled },
+  );
 }
 
 export type MatchedPredictionMarket = PredictionMarket & {

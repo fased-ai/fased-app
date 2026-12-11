@@ -5,6 +5,7 @@ import {
   buildChartEventPins,
   buildIntelChatPrompt,
   deleteIntelSource,
+  fetchCuratedXCatalog,
   fetchIntelEvents,
   fetchIntelMap,
   fetchIntelPacks,
@@ -33,10 +34,12 @@ import {
   syncIntelSources,
   testIntelConnector,
   toggleIntelPack,
+  toggleIntelSource,
   triageIntelStory,
   venueDisplayName,
   type IntelEvent,
 } from "./news";
+import { computeChokepointStatuses } from "./components/news/world-map-geo";
 import {
   approvePolymarketContracts,
   cancelPolymarketOrder,
@@ -438,5 +441,65 @@ describe("news helpers and API wrappers", () => {
         },
       ],
     ]);
+  });
+
+  it("calls PR 6D.1 source toggle & curated X catalog APIs and scores chokepoint threats", async () => {
+    const request = vi.fn(
+      async (_path: string, _method?: string, _body?: unknown) => ({}) as never,
+    );
+    const core = { request };
+    await fetchCuratedXCatalog(core);
+    await toggleIntelSource(core, "oilprice-main", true);
+    expect(request.mock.calls).toEqual([
+      ["intel/x-list/catalog"],
+      ["intel/sources/oilprice-main/toggle", "POST", { enabled: true }],
+    ]);
+
+    const statuses = computeChokepointStatuses(
+      [
+        {
+          id: "ev-hormuz-1",
+          sourceId: "gcaptain-maritime",
+          sourceName: "gCaptain",
+          category: "energy",
+          title: "Tanker transit halted near Strait of Hormuz amid Iran drills",
+          url: "https://gcaptain.com/1",
+          region: "mena",
+          lat: 26.5,
+          lon: 56.3,
+          publishedAt: 1700000000,
+          ingestedAt: 1700000000,
+          urgency: 0.85,
+          sentiment: "bearish",
+          confidence: 0.9,
+          scoreProvider: "fallback",
+          verified: true,
+          untrusted: true,
+        },
+        {
+          id: "ev-hormuz-2",
+          sourceId: "oilprice-main",
+          sourceName: "OilPrice",
+          category: "energy",
+          title: "Persian Gulf crude freight rates jump 18%",
+          url: "https://oilprice.com/2",
+          region: "mena",
+          lat: 26.8,
+          lon: 55.9,
+          publishedAt: 1700000060,
+          ingestedAt: 1700000060,
+          urgency: 0.78,
+          sentiment: "bearish",
+          confidence: 0.85,
+          scoreProvider: "fallback",
+          verified: true,
+          untrusted: true,
+        },
+      ],
+      [],
+    );
+    const hormuz = statuses.find((s) => s.point.id === "hormuz");
+    expect(hormuz?.level).toBe("critical");
+    expect(hormuz?.nearbyEvents.length).toBe(2);
   });
 });

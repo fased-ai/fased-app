@@ -192,6 +192,38 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			writeError(w, 405, "method not allowed")
 		}
 
+	case strings.HasPrefix(rel, "sources/") && strings.HasSuffix(rel, "/toggle"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "sources/"), "/toggle")
+		if id == "" || strings.Contains(id, "/") {
+			writeError(w, 400, "invalid source id")
+			return
+		}
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		saved, err := svc.ToggleSourceEnabled(ctx, id, body.Enabled)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, 404, "intel source not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		h.store.syncWorldIntelSourceState(saved.ID, saved)
+		h.store.notifyWorldIntelConfigChanged()
+		writeJSON(w, 200, saved)
+
 	case strings.HasPrefix(rel, "sources/") && !strings.Contains(strings.TrimPrefix(rel, "sources/"), "/"):
 		if r.Method != http.MethodDelete {
 			writeError(w, 405, "method not allowed")
@@ -459,6 +491,14 @@ func (h *HTTPHandler) worldIntelAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		h.worldIntelXListAuditAPI(ctx, w, svc)
+
+	case rel == "x-list/catalog":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		accounts := worldintel.CuratedXAccounts()
+		writeJSON(w, 200, map[string]any{"accounts": accounts, "count": len(accounts)})
 
 	case rel == "match-markets":
 		h.worldIntelMatchMarketsAPI(ctx, w, r, svc)

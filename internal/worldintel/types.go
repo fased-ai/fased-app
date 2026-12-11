@@ -91,7 +91,7 @@ const (
 	maxRawItemsRetained    = 8000
 	maxStoriesRetained     = 2000
 	maxPredictionsRetained = 500
-	maxSources             = 256
+	maxSources             = 512
 	maxResponseBytes       = 2 << 20 // 2 MiB.
 )
 
