@@ -1177,7 +1177,7 @@ func (s *Service) syncFixtureSource(ctx context.Context, src SourceConfig, nowSe
 			Summary:      fmt.Sprintf("Fixture sync snapshot for %s (%s)", src.ID, src.Kind),
 			URL:          ValidateEventURL(src.Endpoint),
 			LinkVerified: true,
-			PublishedAt:  nowSec,
+			PublishedAt:  nowSec - 7200,
 			IngestedAt:   nowSec,
 			ReceivedAtMs: nowMs,
 			Lane:         src.Lane,
