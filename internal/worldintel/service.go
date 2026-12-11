@@ -14,7 +14,18 @@ import (
 	"github.com/fased-ai/fased-app/internal/news"
 )
 
-const syncBroadWorkers = 8
+const (
+	syncBroadWorkers    = 8
+	maxScoreCacheSize   = 2048
+	maxScoreConcurrency = 4
+)
+
+type cachedEventScore struct {
+	urgency       float64
+	sentiment     string
+	confidence    float64
+	scoreProvider string
+}
 
 // Config parameterizes the clean-room WorldIntel Service.
 type Config struct {
@@ -55,6 +66,11 @@ type Service struct {
 	autoTriageWg     sync.WaitGroup
 	seedMu           sync.Mutex
 	seeded           bool
+	scoreCacheMu     sync.Mutex
+	scoreCache       map[string]cachedEventScore
+	scoreCacheOrder  []string
+	pruneMu          sync.Mutex
+	lastPruneAt      time.Time
 }
 
 // NewService opens isolated <dataDir>/worldintel/intel.sqlite storage.
@@ -95,7 +111,84 @@ func NewService(cfg Config) (*Service, error) {
 		cloudTriage:     cfg.CloudTriage,
 		byokCreds:       cfg.BYOKCredentials,
 		stage2Cfg:       stage2,
+		scoreCache:      make(map[string]cachedEventScore, 256),
 	}, nil
+}
+
+// PruneRetention runs bounded retention cleanup across intel/news tables outside the per-sync hot path.
+func (s *Service) PruneRetention(ctx context.Context) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	now := s.now().UTC()
+	s.pruneMu.Lock()
+	s.lastPruneAt = now
+	s.pruneMu.Unlock()
+	if s.oddsTracker != nil {
+		s.oddsTracker.PruneStale(now.UnixMilli())
+	}
+	return s.store.pruneRetention(ctx, now.UnixMilli())
+}
+
+func (s *Service) maybePruneRetention(ctx context.Context) {
+	if s == nil || s.store == nil {
+		return
+	}
+	now := s.now().UTC()
+	s.pruneMu.Lock()
+	due := s.lastPruneAt.IsZero() || now.Sub(s.lastPruneAt) >= 15*time.Minute
+	if due {
+		s.lastPruneAt = now
+	}
+	s.pruneMu.Unlock()
+	if !due {
+		return
+	}
+	if s.oddsTracker != nil {
+		s.oddsTracker.PruneStale(now.UnixMilli())
+	}
+	_ = s.store.pruneRetention(ctx, now.UnixMilli())
+}
+
+func (s *Service) scoreEventCached(ctx context.Context, ev IntelEvent, textSHA string) IntelEvent {
+	if s != nil && textSHA != "" {
+		s.scoreCacheMu.Lock()
+		cached, hit := s.scoreCache[textSHA]
+		s.scoreCacheMu.Unlock()
+		if hit {
+			ev.Untrusted = true
+			if cached.urgency > ev.Urgency {
+				ev.Urgency = cached.urgency
+			}
+			ev.Sentiment = cached.sentiment
+			ev.Confidence = cached.confidence
+			ev.ScoreProvider = cached.scoreProvider
+			return ev
+		}
+	}
+	scored := ScoreEvent(ctx, s.scorer, ev)
+	if s != nil && textSHA != "" {
+		s.scoreCacheMu.Lock()
+		if s.scoreCache == nil {
+			s.scoreCache = make(map[string]cachedEventScore, 256)
+		}
+		if _, exists := s.scoreCache[textSHA]; !exists {
+			if len(s.scoreCacheOrder) >= maxScoreCacheSize {
+				evictKey := s.scoreCacheOrder[0]
+				s.scoreCacheOrder = s.scoreCacheOrder[1:]
+				delete(s.scoreCache, evictKey)
+			}
+			s.scoreCacheOrder = append(s.scoreCacheOrder, textSHA)
+		}
+		s.scoreCache[textSHA] = cachedEventScore{
+			urgency:       scored.Urgency,
+			sentiment:     scored.Sentiment,
+			confidence:    scored.Confidence,
+			scoreProvider: scored.ScoreProvider,
+		}
+		s.scoreCacheMu.Unlock()
+	}
+	return scored
 }
 
 // Close closes the pub/sub bus, auto-triage worker, idle HTTP connections, and SQLite handles cleanly.
@@ -876,6 +969,7 @@ func (s *Service) Sync(ctx context.Context, sourceID string) (SyncResult, error)
 	}
 	if res.SyncedSources > 0 {
 		s.bus.Publish(StreamEvent{Type: "sync_complete", Timestamp: nowSec})
+		s.maybePruneRetention(ctx)
 	}
 	return res, nil
 }
@@ -1144,10 +1238,17 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 		return 0, 0, nil
 	}
 	nowSec := nowMs / 1000
-	scored := make([]IntelEvent, 0, len(events))
-	rawItems := make([]RawNewsItem, 0, len(events))
-	storyMap := make(map[string]CanonicalStory, len(events))
-	statDeltas := make([]sourceStatDelta, 0, len(events))
+
+	type preparedEvent struct {
+		ev      IntelEvent
+		flags   NoiseFlags
+		textSHA string
+	}
+	candidates := make([]preparedEvent, 0, len(events))
+	batchSeenIDs := make(map[string]bool, len(events))
+	batchSeenSHAs := make(map[string]bool, len(events))
+	dbCheckIDs := make([]string, 0, len(events))
+	dbCheckSHAs := make([]string, 0, len(events))
 
 	for _, ev := range events {
 		ev.Title = StripUntrustedMarkup(ev.Title, maxLLMTitleChars)
@@ -1180,15 +1281,78 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 		if ev.Catalyst == "" {
 			ev.Catalyst = DetectCatalyst(ev.Title, ev.Summary, src.Kind)
 		}
+		textSHA := news.Hash([]byte(ev.Title + "\n" + ev.Summary))
 		if ev.BodySHA256 == "" {
-			if bodySHA != "" {
-				ev.BodySHA256 = bodySHA
-			} else {
-				ev.BodySHA256 = news.Hash([]byte(ev.Title + "\n" + ev.Summary))
-			}
+			ev.BodySHA256 = textSHA
 		}
-		ev = ScoreEvent(ctx, s.scorer, ev)
+		srcID := firstNonEmpty(ev.SourceID, src.ID)
+		// Fast RAM dedupe against current batch and hot storyRing BEFORE scoring or publishing.
+		if ev.ID != "" && batchSeenIDs[ev.ID] {
+			continue
+		}
+		if batchSeenSHAs[srcID+"|"+ev.BodySHA256] {
+			continue
+		}
+		if s.ring.hasSeenEvent(ev.ID, srcID, ev.BodySHA256) {
+			continue
+		}
+		if ev.ID != "" {
+			batchSeenIDs[ev.ID] = true
+			dbCheckIDs = append(dbCheckIDs, ev.ID)
+		}
+		if ev.BodySHA256 != "" {
+			batchSeenSHAs[srcID+"|"+ev.BodySHA256] = true
+			dbCheckSHAs = append(dbCheckSHAs, ev.BodySHA256)
+		}
+		candidates = append(candidates, preparedEvent{ev: ev, flags: flags, textSHA: textSHA})
+	}
+	if len(candidates) == 0 {
+		return 0, 0, nil
+	}
 
+	// Persistent SQLite dedupe check (indexed on PK + idx_news_raw_source_sha) BEFORE calling ScoreEvent.
+	existingIDs, existingSHAs := s.store.existingRawKeys(ctx, dbCheckIDs, src.ID, dbCheckSHAs)
+	pending := candidates[:0]
+	for _, cand := range candidates {
+		srcID := firstNonEmpty(cand.ev.SourceID, src.ID)
+		if (cand.ev.ID != "" && existingIDs[cand.ev.ID]) || (srcID == src.ID && cand.ev.BodySHA256 != "" && existingSHAs[cand.ev.BodySHA256]) {
+			s.ring.markSeenEvent(cand.ev.ID, srcID, cand.ev.BodySHA256, nowMs)
+			continue
+		}
+		pending = append(pending, cand)
+	}
+	if len(pending) == 0 {
+		return 0, 0, nil
+	}
+
+	// Score genuinely new items using BodySHA256 cache + bounded concurrency when remote scorer is active.
+	if s.scorer != nil && len(pending) > 1 {
+		sem := make(chan struct{}, maxScoreConcurrency)
+		var swg sync.WaitGroup
+		for i := range pending {
+			swg.Add(1)
+			go func(idx int) {
+				defer swg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				pending[idx].ev = s.scoreEventCached(ctx, pending[idx].ev, pending[idx].textSHA)
+			}(i)
+		}
+		swg.Wait()
+	} else {
+		for i := range pending {
+			pending[i].ev = s.scoreEventCached(ctx, pending[i].ev, pending[i].textSHA)
+		}
+	}
+
+	scored := make([]IntelEvent, 0, len(pending))
+	rawItems := make([]RawNewsItem, 0, len(pending))
+	storyMap := make(map[string]CanonicalStory, len(pending))
+	statDeltas := make([]sourceStatDelta, 0, len(pending))
+
+	for _, item := range pending {
+		ev := item.ev
+		flags := item.flags
 		story, firstToBreak, lagSec := s.ring.clusterEvent(ev, src, flags, nowMs)
 		ev.StoryID = story.StoryID
 		ev.Importance = story.Importance
@@ -1203,7 +1367,7 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 		storyMap[story.StoryID] = story
 		rawItems = append(rawItems, RawNewsItem{
 			ID:           ev.ID,
-			SourceID:     ev.SourceID,
+			SourceID:     firstNonEmpty(ev.SourceID, src.ID),
 			BodySHA256:   ev.BodySHA256,
 			PublishedAt:  ev.PublishedAt,
 			ReceivedAtMs: ev.ReceivedAtMs,
@@ -1213,14 +1377,8 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 			Title:        ev.Title,
 			Summary:      ev.Summary,
 		})
-		srcID := ev.SourceID
-		if srcID == "" {
-			srcID = src.ID
-		}
-		srcName := ev.SourceName
-		if srcName == "" {
-			srcName = src.Name
-		}
+		srcID := firstNonEmpty(ev.SourceID, src.ID)
+		srcName := firstNonEmpty(ev.SourceName, src.Name)
 		statDeltas = append(statDeltas, sourceStatDelta{
 			sourceID:     srcID,
 			sourceName:   srcName,
@@ -1238,20 +1396,13 @@ func (s *Service) scoreAndStoreEventsWithSource(ctx context.Context, src SourceC
 	sort.Slice(scored, func(i, j int) bool {
 		return scored[i].PublishedAt > scored[j].PublishedAt
 	})
-	if err := s.store.upsertRawItems(ctx, rawItems, nowMs); err != nil {
-		return 0, 0, err
-	}
 	stories := make([]CanonicalStory, 0, len(storyMap))
 	for _, st := range storyMap {
 		stories = append(stories, st)
 	}
-	if err := s.store.upsertStories(ctx, stories, nowMs); err != nil {
+	if err := s.store.persistIngestBatchTx(ctx, rawItems, stories, scored, statDeltas, nowSec); err != nil {
 		return 0, 0, err
 	}
-	if err := s.store.upsertEvents(ctx, scored); err != nil {
-		return 0, 0, err
-	}
-	_ = s.store.recordSourceStats(ctx, statDeltas, nowSec)
 	for i := range scored {
 		copyEv := scored[i]
 		var storyPtr *CanonicalStory

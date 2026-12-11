@@ -28,6 +28,13 @@ func boolToInt(v bool) int {
 	return 0
 }
 
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
 func initNewsLayerTables(db *sql.DB) error {
 	const ddl = `
 CREATE TABLE IF NOT EXISTS news_raw_items (
@@ -43,6 +50,7 @@ CREATE TABLE IF NOT EXISTS news_raw_items (
 	summary TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_news_raw_received ON news_raw_items(received_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_news_raw_source_sha ON news_raw_items(source_id, body_sha256);
 
 CREATE TABLE IF NOT EXISTS news_stories (
 	story_id TEXT PRIMARY KEY,
@@ -139,21 +147,10 @@ CREATE TABLE IF NOT EXISTS news_engine_settings (
 	return initOutcomeCheckpointsTable(db)
 }
 
-func (s *store) upsertRawItems(ctx context.Context, items []RawNewsItem, nowMs int64) error {
+func upsertRawItemsTx(ctx context.Context, tx *sql.Tx, items []RawNewsItem) error {
 	if len(items) == 0 {
 		return nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("worldintel store closed")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO news_raw_items
 	(id, source_id, body_sha256, published_at, received_at_ms, url, link_verified, lane, title, summary)
@@ -177,19 +174,11 @@ ON CONFLICT(id) DO NOTHING
 			return err
 		}
 	}
-	if nowMs > rawRetentionMs {
-		_, _ = tx.ExecContext(ctx, `DELETE FROM news_raw_items WHERE received_at_ms < ?`, nowMs-rawRetentionMs)
-	}
-	_, _ = tx.ExecContext(ctx, `
-DELETE FROM news_raw_items
-WHERE id NOT IN (
-	SELECT id FROM news_raw_items ORDER BY received_at_ms DESC LIMIT ?
-)`, maxRawItemsRetained)
-	return tx.Commit()
+	return nil
 }
 
-func (s *store) upsertStories(ctx context.Context, stories []CanonicalStory, nowMs int64) error {
-	if len(stories) == 0 {
+func (s *store) upsertRawItems(ctx context.Context, items []RawNewsItem, nowMs int64) error {
+	if len(items) == 0 {
 		return nil
 	}
 	s.mu.RLock()
@@ -202,7 +191,83 @@ func (s *store) upsertStories(ctx context.Context, stories []CanonicalStory, now
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := upsertRawItemsTx(ctx, tx, items); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// existingRawKeys checks whether candidate event IDs or (source_id, body_sha256) hashes
+// already exist in SQLite so duplicate feed items are suppressed before scoring or publishing.
+func (s *store) existingRawKeys(ctx context.Context, ids []string, sourceID string, shas []string) (map[string]bool, map[string]bool) {
+	seenIDs := make(map[string]bool)
+	seenSHAs := make(map[string]bool)
+	if s == nil || (len(ids) == 0 && len(shas) == 0) {
+		return seenIDs, seenSHAs
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return seenIDs, seenSHAs
+	}
+	db := s.reader()
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		end := minInt(start+chunkSize, len(ids))
+		batch := ids[start:end]
+		args := make([]any, len(batch))
+		placeholders := make([]string, len(batch))
+		for i, id := range batch {
+			args[i] = id
+			placeholders[i] = "?"
+		}
+		rows, err := db.QueryContext(ctx,
+			`SELECT id FROM news_raw_items WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
+			args...,
+		)
+		if err == nil {
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil && id != "" {
+					seenIDs[id] = true
+				}
+			}
+			rows.Close()
+		}
+	}
+	if sourceID != "" && len(shas) > 0 {
+		for start := 0; start < len(shas); start += chunkSize {
+			end := minInt(start+chunkSize, len(shas))
+			batch := shas[start:end]
+			args := make([]any, 0, len(batch)+1)
+			args = append(args, sourceID)
+			placeholders := make([]string, len(batch))
+			for i, sha := range batch {
+				args = append(args, sha)
+				placeholders[i] = "?"
+			}
+			rows, err := db.QueryContext(ctx,
+				`SELECT body_sha256 FROM news_raw_items WHERE source_id = ? AND body_sha256 IN (`+strings.Join(placeholders, ",")+`)`,
+				args...,
+			)
+			if err == nil {
+				for rows.Next() {
+					var sha string
+					if rows.Scan(&sha) == nil && sha != "" {
+						seenSHAs[sha] = true
+					}
+				}
+				rows.Close()
+			}
+		}
+	}
+	return seenIDs, seenSHAs
+}
+
+func upsertStoriesTx(ctx context.Context, tx *sql.Tx, stories []CanonicalStory) error {
+	if len(stories) == 0 {
+		return nil
+	}
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO news_stories
 	(story_id, title, summary, primary_url, category, catalyst, region, country_code, lat, lon,
@@ -252,14 +317,61 @@ ON CONFLICT(story_id) DO UPDATE SET
 			return err
 		}
 	}
-	if nowMs > storyRetentionMs {
-		_, _ = tx.ExecContext(ctx, `DELETE FROM news_stories WHERE last_seen_ms < ?`, nowMs-storyRetentionMs)
+	return nil
+}
+
+func (s *store) upsertStories(ctx context.Context, stories []CanonicalStory, nowMs int64) error {
+	if len(stories) == 0 {
+		return nil
 	}
-	_, _ = tx.ExecContext(ctx, `
-DELETE FROM news_stories
-WHERE story_id NOT IN (
-	SELECT story_id FROM news_stories ORDER BY last_seen_ms DESC, importance DESC LIMIT ?
-)`, maxStoriesRetained)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := upsertStoriesTx(ctx, tx, stories); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// persistIngestBatchTx writes raw items, canonical stories, enriched events, and aggregated
+// source statistics atomically in a single SQLite transaction.
+func (s *store) persistIngestBatchTx(
+	ctx context.Context,
+	rawItems []RawNewsItem,
+	stories []CanonicalStory,
+	events []IntelEvent,
+	statDeltas []sourceStatDelta,
+	nowSec int64,
+) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := upsertRawItemsTx(ctx, tx, rawItems); err != nil {
+		return err
+	}
+	if err := upsertStoriesTx(ctx, tx, stories); err != nil {
+		return err
+	}
+	if err := upsertEventsTx(ctx, tx, events); err != nil {
+		return err
+	}
+	if err := recordSourceStatsTx(ctx, tx, statDeltas, nowSec); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -470,59 +582,92 @@ type sourceStatDelta struct {
 	falseAlarm   bool
 }
 
-func (s *store) recordSourceStats(ctx context.Context, deltas []sourceStatDelta, nowSec int64) error {
+func recordSourceStatsTx(ctx context.Context, tx *sql.Tx, deltas []sourceStatDelta, nowSec int64) error {
 	if len(deltas) == 0 {
 		return nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil {
-		return errors.New("worldintel store closed")
+	type sourceAgg struct {
+		sourceID     string
+		sourceName   string
+		lane         string
+		tier         int
+		items        int
+		ftb          int
+		corroborated int
+		falseAlarm   int
+		lags         []float64
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
+	order := make([]string, 0, len(deltas))
+	bySource := make(map[string]*sourceAgg, 8)
 	for _, d := range deltas {
 		if d.sourceID == "" {
 			continue
 		}
+		agg, ok := bySource[d.sourceID]
+		if !ok {
+			agg = &sourceAgg{
+				sourceID:   d.sourceID,
+				sourceName: d.sourceName,
+				lane:       d.lane,
+				tier:       d.tier,
+			}
+			bySource[d.sourceID] = agg
+			order = append(order, d.sourceID)
+		}
+		if d.sourceName != "" {
+			agg.sourceName = d.sourceName
+		}
+		if d.lane != "" {
+			agg.lane = d.lane
+		}
+		if d.tier != 0 {
+			agg.tier = d.tier
+		}
+		agg.items++
+		if d.firstToBreak {
+			agg.ftb++
+		}
+		if d.corroborated {
+			agg.corroborated++
+		}
+		if d.falseAlarm {
+			agg.falseAlarm++
+		}
+		if d.lagSec >= 0 && !math.IsNaN(d.lagSec) && !math.IsInf(d.lagSec, 0) {
+			agg.lags = append(agg.lags, math.Round(d.lagSec*10)/10)
+		}
+	}
+
+	for _, srcID := range order {
+		agg := bySource[srcID]
 		var items, ftb, corr, fa int
 		var lagsJSON string
 		var avgBps float64
 		err := tx.QueryRowContext(ctx, `
 SELECT items_ingested, first_to_break_count, lag_samples_json, corroborated_count, false_alarm_count, avg_post_15m_move_bps
 FROM news_source_stats WHERE source_id = ?
-`, d.sourceID).Scan(&items, &ftb, &lagsJSON, &corr, &fa, &avgBps)
+`, agg.sourceID).Scan(&items, &ftb, &lagsJSON, &corr, &fa, &avgBps)
 		var lags []float64
 		if err == nil && lagsJSON != "" {
 			_ = json.Unmarshal([]byte(lagsJSON), &lags)
 		}
-		items++
-		if d.firstToBreak {
-			ftb++
-		}
-		if d.corroborated {
-			corr++
-		}
-		if d.falseAlarm {
-			fa++
-		}
-		if d.lagSec >= 0 && !math.IsNaN(d.lagSec) && !math.IsInf(d.lagSec, 0) {
-			lags = append(lags, math.Round(d.lagSec*10)/10)
+		items += agg.items
+		ftb += agg.ftb
+		corr += agg.corroborated
+		fa += agg.falseAlarm
+		if len(agg.lags) > 0 {
+			lags = append(lags, agg.lags...)
 			if len(lags) > maxLagSamplesPerSrc {
 				lags = lags[len(lags)-maxLagSamplesPerSrc:]
 			}
 		}
 		medianLag := computeMedianFloat64(lags)
 		newLagsBytes, _ := json.Marshal(lags)
-		lane := d.lane
+		lane := agg.lane
 		if lane == "" {
 			lane = LaneBroad
 		}
-		tier := d.tier
+		tier := agg.tier
 		if tier == 0 {
 			tier = TierEstablished
 		}
@@ -542,9 +687,29 @@ ON CONFLICT(source_id) DO UPDATE SET
 	corroborated_count = excluded.corroborated_count,
 	false_alarm_count = excluded.false_alarm_count,
 	updated_at = excluded.updated_at
-`, d.sourceID, d.sourceName, lane, tier, items, ftb, string(newLagsBytes), medianLag, corr, fa, avgBps, nowSec); err != nil {
+`, agg.sourceID, agg.sourceName, lane, tier, items, ftb, string(newLagsBytes), medianLag, corr, fa, avgBps, nowSec); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *store) recordSourceStats(ctx context.Context, deltas []sourceStatDelta, nowSec int64) error {
+	if len(deltas) == 0 {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := recordSourceStatsTx(ctx, tx, deltas, nowSec); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -598,11 +763,12 @@ func computeMedianFloat64(vals []float64) float64 {
 	return math.Round(((cp[mid-1]+cp[mid])/2.0)*10) / 10
 }
 
-// storyRing holds the 96-hour hot in-memory story index with pre-computed 512-dim vectors
-// for <1ms clustering and zero-disk hot reads.
+// storyRing holds the 96-hour hot in-memory story index with pre-computed 512-dim vectors,
+// a lexical token inverted index for O(candidates) clustering, and O(1) recent-item dedupe sets.
 type storyRingEntry struct {
 	story      CanonicalStory
 	vec        [lexicalVectorDims]float32
+	tokens     []string
 	pubSet     map[string]bool
 	eventIDSet map[string]bool
 	bestTier   int
@@ -610,12 +776,92 @@ type storyRingEntry struct {
 }
 
 type storyRing struct {
-	mu      sync.RWMutex
-	entries map[string]*storyRingEntry
+	mu            sync.RWMutex
+	entries       map[string]*storyRingEntry
+	tokenIndex    map[string]map[string]struct{}
+	seenEventIDs  map[string]int64
+	seenSourceSHA map[string]int64
+	lastEvictMs   int64
 }
 
 func newStoryRing() *storyRing {
-	return &storyRing{entries: make(map[string]*storyRingEntry, 256)}
+	return &storyRing{
+		entries:       make(map[string]*storyRingEntry, 256),
+		tokenIndex:    make(map[string]map[string]struct{}, 1024),
+		seenEventIDs:  make(map[string]int64, 1024),
+		seenSourceSHA: make(map[string]int64, 1024),
+	}
+}
+
+func (r *storyRing) indexEntryLocked(storyID string, tokens []string) {
+	if r.tokenIndex == nil {
+		r.tokenIndex = make(map[string]map[string]struct{}, 1024)
+	}
+	for _, tok := range tokens {
+		bucket := r.tokenIndex[tok]
+		if bucket == nil {
+			bucket = make(map[string]struct{}, 4)
+			r.tokenIndex[tok] = bucket
+		}
+		bucket[storyID] = struct{}{}
+	}
+}
+
+func (r *storyRing) unindexEntryLocked(storyID string, tokens []string) {
+	for _, tok := range tokens {
+		if bucket := r.tokenIndex[tok]; bucket != nil {
+			delete(bucket, storyID)
+			if len(bucket) == 0 {
+				delete(r.tokenIndex, tok)
+			}
+		}
+	}
+}
+
+func (r *storyRing) removeEntryLocked(storyID string, ent *storyRingEntry) {
+	if ent != nil {
+		r.unindexEntryLocked(storyID, ent.tokens)
+	}
+	delete(r.entries, storyID)
+}
+
+func (r *storyRing) hasSeenEvent(eventID, sourceID, bodySHA string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if eventID != "" {
+		if _, ok := r.seenEventIDs[eventID]; ok {
+			return true
+		}
+	}
+	if sourceID != "" && bodySHA != "" {
+		if _, ok := r.seenSourceSHA[sourceID+"|"+bodySHA]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *storyRing) markSeenEvent(eventID, sourceID, bodySHA string, nowMs int64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seenEventIDs == nil {
+		r.seenEventIDs = make(map[string]int64, 1024)
+	}
+	if r.seenSourceSHA == nil {
+		r.seenSourceSHA = make(map[string]int64, 1024)
+	}
+	if eventID != "" {
+		r.seenEventIDs[eventID] = nowMs
+	}
+	if sourceID != "" && bodySHA != "" {
+		r.seenSourceSHA[sourceID+"|"+bodySHA] = nowMs
+	}
 }
 
 func (r *storyRing) seed(stories []CanonicalStory) {
@@ -629,15 +875,24 @@ func (r *storyRing) seed(stories []CanonicalStory) {
 		evSet := make(map[string]bool, len(st.EventIDs))
 		for _, id := range st.EventIDs {
 			evSet[id] = true
+			if id != "" {
+				r.seenEventIDs[id] = st.LastSeenMs
+			}
+		}
+		toks := extractStoryIndexTokens(st.Title)
+		if prev := r.entries[st.StoryID]; prev != nil {
+			r.unindexEntryLocked(st.StoryID, prev.tokens)
 		}
 		r.entries[st.StoryID] = &storyRingEntry{
 			story:      st,
 			vec:        BuildLexicalVector(st.Title),
+			tokens:     toks,
 			pubSet:     pubSet,
 			eventIDSet: evSet,
 			bestTier:   TierEstablished,
 			bestRisk:   RiskUnknown,
 		}
+		r.indexEntryLocked(st.StoryID, toks)
 	}
 }
 
@@ -646,6 +901,7 @@ func (r *storyRing) seed(stories []CanonicalStory) {
 // whether this source was first-to-break, and lag in seconds vs the story's firstSeenMs.
 func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFlags, nowMs int64) (CanonicalStory, bool, float64) {
 	vec := BuildLexicalVector(ev.Title)
+	incomingTokens := extractStoryIndexTokens(ev.Title)
 	pubFamily := CanonicalPublisherFamily(ev.SourceName, src.Endpoint)
 	tier := src.Tier
 	if tier < TierWire || tier > TierCommunity {
@@ -666,28 +922,63 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Evict stories older than 96h.
+	// Evict stories & dedupe keys older than 96h at most once per 60 seconds (or when ring is large).
 	cutoffMs := nowMs - hotRingWindowMs
-	for id, ent := range r.entries {
-		if ent.story.LastSeenMs < cutoffMs {
-			delete(r.entries, id)
+	if r.lastEvictMs == 0 || nowMs-r.lastEvictMs >= 60_000 || len(r.entries) > maxStoriesRetained {
+		r.lastEvictMs = nowMs
+		for id, ent := range r.entries {
+			if ent.story.LastSeenMs < cutoffMs {
+				r.removeEntryLocked(id, ent)
+			}
+		}
+		if len(r.seenEventIDs) > maxRawItemsRetained {
+			for id, ts := range r.seenEventIDs {
+				if ts < cutoffMs {
+					delete(r.seenEventIDs, id)
+				}
+			}
+		}
+		if len(r.seenSourceSHA) > maxRawItemsRetained {
+			for key, ts := range r.seenSourceSHA {
+				if ts < cutoffMs {
+					delete(r.seenSourceSHA, key)
+				}
+			}
 		}
 	}
 
+	// Candidate retrieval via inverted token index avoids scanning all stories on every incoming headline.
 	var bestEntry *storyRingEntry
 	bestSim := 0.0
-	for _, ent := range r.entries {
-		sim := CosineSim512(vec, ent.vec)
-		matched := sim >= StorySimilarityThreshold
-		if !matched && !ent.pubSet[pubFamily] && RewordedReportMatch(ev.Title, ent.story.Title) {
-			matched = true
-			if sim < StorySimilarityThreshold {
-				sim = StorySimilarityThreshold
+	if len(incomingTokens) > 0 && len(r.tokenIndex) > 0 {
+		checked := make(map[string]struct{}, 16)
+		for _, tok := range incomingTokens {
+			bucket := r.tokenIndex[tok]
+			if len(bucket) == 0 {
+				continue
 			}
-		}
-		if matched && sim > bestSim {
-			bestSim = sim
-			bestEntry = ent
+			for id := range bucket {
+				if _, already := checked[id]; already {
+					continue
+				}
+				checked[id] = struct{}{}
+				ent := r.entries[id]
+				if ent == nil || ent.story.LastSeenMs < cutoffMs {
+					continue
+				}
+				sim := CosineSim512(vec, ent.vec)
+				matched := sim >= StorySimilarityThreshold
+				if !matched && !ent.pubSet[pubFamily] && RewordedReportMatch(ev.Title, ent.story.Title) {
+					matched = true
+					if sim < StorySimilarityThreshold {
+						sim = StorySimilarityThreshold
+					}
+				}
+				if matched && sim > bestSim {
+					bestSim = sim
+					bestEntry = ent
+				}
+			}
 		}
 	}
 
@@ -727,13 +1018,24 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 			IsHistorical:     flags.IsHistorical,
 			Untrusted:        true,
 		}
+		if prev := r.entries[storyID]; prev != nil {
+			r.unindexEntryLocked(storyID, prev.tokens)
+		}
 		r.entries[storyID] = &storyRingEntry{
 			story:      st,
 			vec:        vec,
+			tokens:     incomingTokens,
 			pubSet:     map[string]bool{pubFamily: true},
 			eventIDSet: map[string]bool{ev.ID: true},
 			bestTier:   tier,
 			bestRisk:   risk,
+		}
+		r.indexEntryLocked(storyID, incomingTokens)
+		if ev.ID != "" {
+			r.seenEventIDs[ev.ID] = nowMs
+		}
+		if srcID := firstNonEmpty(ev.SourceID, src.ID); srcID != "" && ev.BodySHA256 != "" {
+			r.seenSourceSHA[srcID+"|"+ev.BodySHA256] = nowMs
 		}
 		if len(r.entries) > maxStoriesRetained {
 			r.evictOldestLocked()
@@ -749,6 +1051,12 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 		st.EventIDs = append(st.EventIDs, ev.ID)
 		st.MentionCount++
 	}
+	if ev.ID != "" {
+		r.seenEventIDs[ev.ID] = nowMs
+	}
+	if srcID := firstNonEmpty(ev.SourceID, src.ID); srcID != "" && ev.BodySHA256 != "" {
+		r.seenSourceSHA[srcID+"|"+ev.BodySHA256] = nowMs
+	}
 	if !bestEntry.pubSet[pubFamily] {
 		bestEntry.pubSet[pubFamily] = true
 		st.Publishers = uniqueSortedStrings(append(st.Publishers, pubFamily))
@@ -760,6 +1068,10 @@ func (r *storyRing) clusterEvent(ev IntelEvent, src SourceConfig, flags NoiseFla
 		if ev.URL != "" {
 			st.PrimaryURL = ev.URL
 		}
+		r.unindexEntryLocked(st.StoryID, bestEntry.tokens)
+		bestEntry.vec = vec
+		bestEntry.tokens = incomingTokens
+		r.indexEntryLocked(st.StoryID, incomingTokens)
 	}
 	if propagandaRiskWeight(risk) > propagandaRiskWeight(bestEntry.bestRisk) {
 		bestEntry.bestRisk = risk
@@ -827,7 +1139,7 @@ func (r *storyRing) evictOldestLocked() {
 		}
 	}
 	if oldestID != "" {
-		delete(r.entries, oldestID)
+		r.removeEntryLocked(oldestID, r.entries[oldestID])
 	}
 }
 

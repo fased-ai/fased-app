@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -63,6 +63,7 @@ func (h *partitionHandle) closeDBs() error {
 	dbs := h.takeDBsLocked()
 	var errs []error
 	for _, db := range dbs {
+		sqliteutil.UnregisterDB(db)
 		if err := db.Close(); err != nil {
 			errs = append(errs, err)
 		}
@@ -83,7 +84,47 @@ type Store struct {
 	maxOpenPartitions int
 	lruSeq            uint64
 	recIDSeq          atomic.Uint64
+	candleKeysCache   []string
+	candleKeysAt      time.Time
 	closed            bool
+}
+
+func (s *Store) invalidateCandleKeysCacheLocked() {
+	s.candleKeysCache = nil
+	s.candleKeysAt = time.Time{}
+}
+
+func (s *Store) listCandlePartitionKeys() ([]string, error) {
+	now := s.now()
+	s.mu.RLock()
+	if s.candleKeysCache != nil && now.Sub(s.candleKeysAt) < 5*time.Second {
+		cp := append([]string(nil), s.candleKeysCache...)
+		s.mu.RUnlock()
+		return cp, nil
+	}
+	dir := s.dir
+	s.mu.RUnlock()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var monthKeys []string
+	for _, ent := range entries {
+		name := ent.Name()
+		if !ent.IsDir() && strings.HasPrefix(name, "candles_") && strings.HasSuffix(name, ".sqlite") {
+			key := strings.TrimSuffix(strings.TrimPrefix(name, "candles_"), ".sqlite")
+			if _, parseErr := time.Parse("2006_01", key); parseErr == nil {
+				monthKeys = append(monthKeys, key)
+			}
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(monthKeys)))
+	s.mu.Lock()
+	s.candleKeysCache = append([]string(nil), monthKeys...)
+	s.candleKeysAt = now
+	s.mu.Unlock()
+	return monthKeys, nil
 }
 
 func (s *Store) metaReaderLocked() *sql.DB {
@@ -93,45 +134,44 @@ func (s *Store) metaReaderLocked() *sql.DB {
 	return s.metaDB
 }
 
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" {
-		if !strings.HasPrefix(slashPath, "/") {
-			slashPath = "/" + slashPath
-		}
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
+func openSQLiteMetaDB(path string) (*sql.DB, error) {
+	return sqliteutil.Open(path, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
+}
+
+func openSQLiteMetaReadDB(path string) (*sql.DB, error) {
+	return sqliteutil.Open(path, sqliteutil.OpenOptions{
+		ReadOnly:     true,
+		CacheSizeKB:  -4000,
+		MmapBytes:    sqliteutil.DefaultMmapBytes,
+		MaxOpenConns: 4,
+		MaxIdleConns: 2,
+	})
 }
 
 func openSQLiteDB(path string) (*sql.DB, error) {
-	dsn := sqliteFileURI(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return db, nil
+	return sqliteutil.Open(path, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -2000,
+		MmapBytes:               16 * 1024 * 1024,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 }
 
 func openSQLiteReadDB(path string) (*sql.DB, error) {
-	dsn := sqliteFileURI(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return db, nil
+	return sqliteutil.Open(path, sqliteutil.OpenOptions{
+		ReadOnly:     true,
+		CacheSizeKB:  -2000,
+		MmapBytes:    16 * 1024 * 1024,
+		MaxOpenConns: 2,
+		MaxIdleConns: 1,
+	})
 }
 
 // NewStore opens (or initializes) the isolated <dataDir>/marketdata store.
@@ -147,7 +187,7 @@ func NewStore(dataDir string, nowFn func() time.Time) (*Store, error) {
 		return nil, fmt.Errorf("create marketdata dir: %w", err)
 	}
 	metaPath := filepath.Join(dir, "meta.sqlite")
-	metaDB, err := openSQLiteDB(metaPath)
+	metaDB, err := openSQLiteMetaDB(metaPath)
 	if err != nil {
 		return nil, fmt.Errorf("open meta.sqlite: %w", err)
 	}
@@ -160,15 +200,18 @@ func NewStore(dataDir string, nowFn func() time.Time) (*Store, error) {
 		maxOpenPartitions: defaultMaxOpenPartitions,
 	}
 	if err := s.initMetaSchema(); err != nil {
+		sqliteutil.UnregisterDB(metaDB)
 		_ = metaDB.Close()
 		return nil, err
 	}
 	if err := s.initRecorderMetaSchema(); err != nil {
+		sqliteutil.UnregisterDB(metaDB)
 		_ = metaDB.Close()
 		return nil, err
 	}
-	metaReadDB, err := openSQLiteReadDB(metaPath)
+	metaReadDB, err := openSQLiteMetaReadDB(metaPath)
 	if err != nil {
+		sqliteutil.UnregisterDB(metaDB)
 		_ = metaDB.Close()
 		return nil, fmt.Errorf("open meta.sqlite reader: %w", err)
 	}
@@ -292,6 +335,7 @@ func (s *Store) SetMaxOpenPartitions(n int) {
 	toClose := s.evictOverflowLocked()
 	s.mu.Unlock()
 	for _, db := range toClose {
+		sqliteutil.UnregisterDB(db)
 		_ = db.Close()
 	}
 }
@@ -431,9 +475,11 @@ CREATE TABLE IF NOT EXISTS candles (
 		lastUsed: s.lruSeq,
 	}
 	s.partitions[monthKey] = h
+	s.invalidateCandleKeysCacheLocked()
 	toClose = s.evictOverflowLocked()
 	s.mu.Unlock()
 	for _, cdb := range toClose {
+		sqliteutil.UnregisterDB(cdb)
 		_ = cdb.Close()
 	}
 	return h, nil
@@ -454,6 +500,7 @@ func (s *Store) releasePartitionDB(h *partitionHandle) {
 	toClose = append(toClose, s.evictOverflowLocked()...)
 	s.mu.Unlock()
 	for _, db := range toClose {
+		sqliteutil.UnregisterDB(db)
 		_ = db.Close()
 	}
 }
@@ -527,22 +574,10 @@ func (s *Store) QueryCandles(ctx context.Context, venue, symbol, interval string
 	} else if limit > maxCandlesLimit {
 		limit = maxCandlesLimit
 	}
-	entries, err := os.ReadDir(s.dir)
+	monthKeys, err := s.listCandlePartitionKeys()
 	if err != nil {
 		return nil, err
 	}
-	var monthKeys []string
-	for _, ent := range entries {
-		name := ent.Name()
-		if !ent.IsDir() && strings.HasPrefix(name, "candles_") && strings.HasSuffix(name, ".sqlite") {
-			key := strings.TrimSuffix(strings.TrimPrefix(name, "candles_"), ".sqlite")
-			if _, parseErr := time.Parse("2006_01", key); parseErr == nil {
-				monthKeys = append(monthKeys, key)
-			}
-		}
-	}
-	// Walk newest -> oldest so SQL DESC LIMIT stops as soon as `limit` bars are collected.
-	sort.Sort(sort.Reverse(sort.StringSlice(monthKeys)))
 
 	out := make([]Candle, 0, min(limit, 512))
 	queryOnePartition := func(key string, remaining int) error {
@@ -662,6 +697,9 @@ func (s *Store) PruneOldPartitions(maxAgeDays int) (int, error) {
 			}
 		}
 		pruned++
+	}
+	if pruned > 0 {
+		s.invalidateCandleKeysCacheLocked()
 	}
 	return pruned, nil
 }
@@ -1157,6 +1195,7 @@ func (s *Store) Close() error {
 
 	var errs []error
 	for _, db := range toClose {
+		sqliteutil.UnregisterDB(db)
 		if err := db.Close(); err != nil {
 			errs = append(errs, err)
 		}
@@ -1167,6 +1206,7 @@ func (s *Store) Close() error {
 		}
 	}
 	if metaDB != nil {
+		sqliteutil.UnregisterDB(metaDB)
 		if err := metaDB.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close meta.sqlite: %w", err))
 		}

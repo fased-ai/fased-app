@@ -13,12 +13,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -47,16 +47,6 @@ type store struct {
 	keyStorage string
 	now        func() time.Time
 	mu         sync.Mutex
-}
-
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
 }
 
 func resolveVaultKey(src providersecrets.Source, name string) []byte {
@@ -211,13 +201,17 @@ func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Sourc
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, cexDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousFull,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		clear(master[:])
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -261,6 +255,7 @@ CREATE INDEX IF NOT EXISTS idx_cex_orders_created ON cex_orders(created_at DESC)
 func (s *store) close() error {
 	clear(s.master[:])
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		return s.db.Close()
 	}
 	return nil

@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -62,24 +62,18 @@ type Config struct {
 // Service manages encrypted Jev API configuration and typed evaluation with
 // automatic deterministic fallback when offline or unconfigured.
 type Service struct {
-	dir         string
-	key         []byte
-	db          *sql.DB
-	httpClient  *http.Client
-	fixtureMode bool
-	now         func() time.Time
-	mu          sync.RWMutex
-	closed      bool
-}
-
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
+	dir          string
+	key          []byte
+	db           *sql.DB
+	httpClient   *http.Client
+	fixtureMode  bool
+	now          func() time.Time
+	mu           sync.RWMutex
+	closed       bool
+	cfgCached    bool
+	cachedModel  string
+	cachedAPIKey string
+	cachedHasKey bool
 }
 
 func loadOrCreateKey(dir string, src providersecrets.Source) ([]byte, error) {
@@ -167,14 +161,14 @@ func NewService(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, decisionDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	const ddl = `
@@ -220,10 +214,15 @@ func (s *Service) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.cfgCached = false
+	s.cachedAPIKey = ""
+	s.cachedModel = ""
+	s.cachedHasKey = false
 	for i := range s.key {
 		s.key[i] = 0
 	}
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		err := s.db.Close()
 		s.db = nil
 		return err
@@ -256,6 +255,19 @@ func (s *Service) loadConfig(ctx context.Context) (model string, cipherBlob []by
 
 // Status reports whether a Jev API key is configured without returning secrets.
 func (s *Service) Status(ctx context.Context) (Status, error) {
+	s.mu.RLock()
+	if s.cfgCached {
+		st := Status{
+			Configured:   s.cachedHasKey,
+			Model:        s.cachedModel,
+			Endpoint:     DefaultEndpoint,
+			FallbackMode: "deterministic",
+		}
+		s.mu.RUnlock()
+		return st, nil
+	}
+	s.mu.RUnlock()
+
 	model, blob, err := s.loadConfig(ctx)
 	if err != nil {
 		return Status{}, err
@@ -285,8 +297,12 @@ func (s *Service) SaveConfig(ctx context.Context, upd ConfigUpdate) (Status, err
 		nextModel = validated
 	}
 	nextBlob := curBlob
+	nextPlainKey := ""
+	keyUpdated := false
 	if upd.ClearKey {
 		nextBlob = []byte{}
+		nextPlainKey = ""
+		keyUpdated = true
 	} else if trimmedKey := strings.TrimSpace(upd.APIKey); trimmedKey != "" {
 		if len(trimmedKey) < 4 || len(trimmedKey) > 512 {
 			return Status{}, errors.New("Jev API key must be 4-512 characters")
@@ -296,6 +312,8 @@ func (s *Service) SaveConfig(ctx context.Context, upd ConfigUpdate) (Status, err
 			return Status{}, sErr
 		}
 		nextBlob = sealed
+		nextPlainKey = trimmedKey
+		keyUpdated = true
 	}
 	if nextBlob == nil {
 		nextBlob = []byte{}
@@ -311,6 +329,17 @@ ON CONFLICT(id) DO UPDATE SET
 	if err != nil {
 		return Status{}, err
 	}
+	if !keyUpdated && len(nextBlob) > 0 {
+		if s.cfgCached && s.cachedHasKey {
+			nextPlainKey = s.cachedAPIKey
+		} else if plain, oErr := openSecret(s.key, nextBlob); oErr == nil {
+			nextPlainKey = strings.TrimSpace(plain)
+		}
+	}
+	s.cachedModel = nextModel
+	s.cachedHasKey = len(nextBlob) > 0
+	s.cachedAPIKey = nextPlainKey
+	s.cfgCached = true
 	return Status{
 		Configured:   len(nextBlob) > 0,
 		Model:        nextModel,
@@ -321,23 +350,55 @@ ON CONFLICT(id) DO UPDATE SET
 
 func (s *Service) loadEvaluationSecret(ctx context.Context, modelOverride string) (reqModel string, useFallback bool, apiKey string, err error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	storedModel, cipherBlob, err := s.loadConfigLocked(ctx)
-	if err != nil {
-		return "", false, "", err
+	if s.closed {
+		s.mu.RUnlock()
+		return "", false, "", errors.New("decision service closed")
+	}
+	if s.cfgCached {
+		storedModel := s.cachedModel
+		hasKey := s.cachedHasKey
+		cachedKey := s.cachedAPIKey
+		fixture := s.fixtureMode
+		s.mu.RUnlock()
+		reqModel = modelOverride
+		if strings.TrimSpace(reqModel) == "" && storedModel != "" {
+			reqModel = storedModel
+		}
+		if fixture || !hasKey || cachedKey == "" {
+			return reqModel, true, "", nil
+		}
+		return reqModel, false, cachedKey, nil
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", false, "", errors.New("decision service closed")
+	}
+	if !s.cfgCached {
+		storedModel, cipherBlob, lErr := s.loadConfigLocked(ctx)
+		if lErr != nil {
+			return "", false, "", lErr
+		}
+		s.cachedModel = storedModel
+		s.cachedHasKey = len(cipherBlob) > 0
+		s.cachedAPIKey = ""
+		if len(cipherBlob) > 0 {
+			if plain, oErr := openSecret(s.key, cipherBlob); oErr == nil {
+				s.cachedAPIKey = strings.TrimSpace(plain)
+			}
+		}
+		s.cfgCached = true
 	}
 	reqModel = modelOverride
-	if strings.TrimSpace(reqModel) == "" && storedModel != "" {
-		reqModel = storedModel
+	if strings.TrimSpace(reqModel) == "" && s.cachedModel != "" {
+		reqModel = s.cachedModel
 	}
-	if s.fixtureMode || len(cipherBlob) == 0 {
+	if s.fixtureMode || !s.cachedHasKey || s.cachedAPIKey == "" {
 		return reqModel, true, "", nil
 	}
-	apiKey, openErr := openSecret(s.key, cipherBlob)
-	if openErr != nil || strings.TrimSpace(apiKey) == "" {
-		return reqModel, true, "", nil
-	}
-	return reqModel, false, apiKey, nil
+	return reqModel, false, s.cachedAPIKey, nil
 }
 
 // Evaluate runs typed System-1 classification against configured TypeSafe Jev

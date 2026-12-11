@@ -26,6 +26,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/soltokens"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/internal/telegram"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/update"
@@ -65,6 +66,7 @@ type Store struct {
 	providerVaultFault            func() error // Controlled interruption tests only; never configuration or IPC.
 	persistentTaskAccessAvailable bool
 	db                            *sql.DB
+	readDB                        *sql.DB
 	agentV2Mu                     sync.Mutex
 	agentV2MirrorMu               sync.Mutex
 	agentV2                       *agentV2Store
@@ -217,7 +219,17 @@ func (s *Store) notifyReactiveBus() {
 }
 
 func sqliteDSN(dbPath string) string {
-	return sqliteFileURI(dbPath, "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)")
+	return sqliteutil.FileURI(dbPath, fmt.Sprintf("_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_pragma=temp_store(MEMORY)&_pragma=journal_size_limit(%d)", sqliteutil.DefaultJournalSizeLimit))
+}
+
+func (s *Store) reader() *sql.DB {
+	if s != nil && s.readDB != nil {
+		return s.readDB
+	}
+	if s == nil {
+		return nil
+	}
+	return s.db
 }
 
 func OpenStore(dir string) (_ *Store, resultErr error) {
@@ -318,6 +330,16 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		return nil, err
 	}
 	store.hardenSQLiteFilePermissions()
+	_ = sqliteutil.EnsureIncrementalVacuum(ctx, db, dbPath, sqliteutil.SafeAutoVacuumMaxBytes)
+	sqliteutil.RegisterDB(dbPath, db)
+	if rdb, rErr := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		ReadOnly:     true,
+		CacheSizeKB:  -4000,
+		MaxOpenConns: 4,
+		MaxIdleConns: 2,
+	}); rErr == nil {
+		store.readDB = rdb
+	}
 	store.probeTaskSecrets(ctx)
 	store.restoreOSProtectedConnections(ctx)
 	return store, nil
@@ -447,7 +469,13 @@ func (s *Store) Close() error {
 		cErr = cSvc.Close()
 	}
 	s.closeServiceQuotas()
-	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, s.db.Close())
+	sqliteutil.UnregisterDB(s.db)
+	var rdbErr error
+	if s.readDB != nil {
+		rdbErr = s.readDB.Close()
+		s.readDB = nil
+	}
+	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, rdbErr, s.db.Close())
 }
 
 var (

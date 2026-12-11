@@ -7,11 +7,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -21,23 +21,20 @@ const (
 )
 
 type store struct {
-	dir     string
-	db      *sql.DB
-	readDB  *sql.DB
-	now     func() time.Time
-	mu      sync.RWMutex
-	writeMu sync.Mutex
-	closed  bool
+	dir      string
+	db       *sql.DB
+	readDB   *sql.DB
+	now      func() time.Time
+	onMutate func()
+	mu       sync.RWMutex
+	writeMu  sync.Mutex
+	closed   bool
 }
 
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
+func (s *store) notifyMutated() {
+	if s != nil && s.onMutate != nil {
+		s.onMutate()
 	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
 }
 
 func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
@@ -49,12 +46,16 @@ func openStore(dataDir string, nowFn func() time.Time) (*store, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, tradeDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -249,16 +250,15 @@ CREATE INDEX IF NOT EXISTS idx_paper_fills_created ON paper_fills (created_at DE
 		_ = db.Close()
 		return nil, err
 	}
-	readDSN := sqliteFileURI(dbPath) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
-	readDB, err := sql.Open("sqlite", readDSN)
+	readDB, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		ReadOnly:     true,
+		MaxOpenConns: 4,
+		MaxIdleConns: 2,
+		CacheSizeKB:  -4000,
+		MmapBytes:    sqliteutil.DefaultMmapBytes,
+	})
 	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	readDB.SetMaxOpenConns(4)
-	readDB.SetMaxIdleConns(2)
-	if err := readDB.PingContext(ctx); err != nil {
-		_ = readDB.Close()
+		sqliteutil.UnregisterDB(db)
 		_ = db.Close()
 		return nil, err
 	}
@@ -285,6 +285,7 @@ func (s *store) close() error {
 		s.readDB = nil
 	}
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		wErr = s.db.Close()
 		s.db = nil
 	}
@@ -297,12 +298,11 @@ func (s *store) savePlan(ctx context.Context, p OrderPlan) error {
 		return err
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
+		s.mu.RUnlock()
 		return errors.New("trade store closed")
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO trade_plans (id, venue, symbol, interval, side, mode, strategy, status, payload_json, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -311,6 +311,11 @@ ON CONFLICT(id) DO UPDATE SET
 	payload_json = excluded.payload_json,
 	updated_at = excluded.updated_at
 `, p.ID, p.Venue, p.Symbol, p.Interval, p.Side, p.Mode, p.Strategy, p.Status, string(raw), p.CreatedAt, p.UpdatedAt)
+	s.writeMu.Unlock()
+	s.mu.RUnlock()
+	if err == nil {
+		s.notifyMutated()
+	}
 	return err
 }
 
@@ -441,12 +446,11 @@ func (s *store) getKill(ctx context.Context) (KillState, error) {
 
 func (s *store) setKill(ctx context.Context, k KillState) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
+		s.mu.RUnlock()
 		return errors.New("trade store closed")
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	activeInt := 0
 	if k.Active {
 		activeInt = 1
@@ -455,6 +459,11 @@ func (s *store) setKill(ctx context.Context, k KillState) error {
 		`UPDATE trade_kill SET active = ?, reason = ?, updated_by = ?, updated_at = ? WHERE id = 1`,
 		activeInt, k.Reason, k.UpdatedBy, k.UpdatedAt,
 	)
+	s.writeMu.Unlock()
+	s.mu.RUnlock()
+	if err == nil {
+		s.notifyMutated()
+	}
 	return err
 }
 
@@ -507,12 +516,11 @@ func (s *store) getPaperAccount(ctx context.Context) (PaperAccount, error) {
 
 func (s *store) savePaperAccount(ctx context.Context, a PaperAccount) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
+		s.mu.RUnlock()
 		return errors.New("trade store closed")
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if a.DefaultLeverage == 0 {
 		a.DefaultLeverage = 1
 	}
@@ -529,17 +537,21 @@ func (s *store) savePaperAccount(ctx context.Context, a PaperAccount) error {
 		a.MakerFeeBps, a.TakerFeeBps, a.SlippageBps, int64(a.DefaultLeverage), a.DefaultMarginMode,
 		a.FundingRate8hBps, a.LastFundingAt, a.ResetAt, a.UpdatedAt,
 	)
+	s.writeMu.Unlock()
+	s.mu.RUnlock()
+	if err == nil {
+		s.notifyMutated()
+	}
 	return err
 }
 
 func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
+		s.mu.RUnlock()
 		return errors.New("trade store closed")
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO paper_positions (
 			id, task_id, venue, symbol, side, status, margin_mode, leverage, quantity, entry_price, mark_price,
@@ -580,7 +592,89 @@ func (s *store) savePaperPosition(ctx context.Context, pos PaperPosition) error 
 		pos.StopPrice, pos.TargetPrice, pos.InitialStopPrice, pos.InitialRiskUSD, pos.InitialQuantity,
 		pos.MaxFavorablePrice, pos.MaxAdversePrice, pos.OpenedAt, pos.ClosedAt, pos.UpdatedAt,
 	)
+	s.writeMu.Unlock()
+	s.mu.RUnlock()
+	if err == nil {
+		s.notifyMutated()
+	}
 	return err
+}
+
+// savePaperMarksBatchTx persists batched mark-to-market updates for open paper positions
+// and matching spot balances in a single SQLite transaction without invalidating the RAM watch index.
+func (s *store) savePaperMarksBatchTx(ctx context.Context, positions []PaperPosition, spotBalances []PaperSpotBalance) error {
+	if len(positions) == 0 && len(spotBalances) == 0 {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("trade store closed")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if len(positions) > 0 {
+		stmt, pErr := tx.PrepareContext(ctx, `
+			UPDATE paper_positions SET
+				mark_price = ?,
+				liquidation_price = ?,
+				unrealized_pnl_usd = ?,
+				max_favorable_price = ?,
+				max_adverse_price = ?,
+				updated_at = ?
+			WHERE id = ? AND status = 'open'`)
+		if pErr != nil {
+			return pErr
+		}
+		for _, pos := range positions {
+			if _, eErr := stmt.ExecContext(ctx,
+				pos.MarkPrice, pos.LiquidationPrice, pos.UnrealizedPnLUSD,
+				pos.MaxFavorablePrice, pos.MaxAdversePrice, pos.UpdatedAt, pos.ID,
+			); eErr != nil {
+				_ = stmt.Close()
+				return eErr
+			}
+		}
+		_ = stmt.Close()
+	}
+	if len(spotBalances) > 0 {
+		stmt, pErr := tx.PrepareContext(ctx, `
+			INSERT INTO paper_spot_balances (
+				venue, symbol, asset, quantity, avg_entry_price, mark_price,
+				cost_basis_usd, market_value_usd, unrealized_pnl_usd, realized_pnl_usd, fees_usd, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(venue, symbol) DO UPDATE SET
+				asset = excluded.asset,
+				quantity = excluded.quantity,
+				avg_entry_price = excluded.avg_entry_price,
+				mark_price = excluded.mark_price,
+				cost_basis_usd = excluded.cost_basis_usd,
+				market_value_usd = excluded.market_value_usd,
+				unrealized_pnl_usd = excluded.unrealized_pnl_usd,
+				realized_pnl_usd = excluded.realized_pnl_usd,
+				fees_usd = excluded.fees_usd,
+				updated_at = excluded.updated_at`)
+		if pErr != nil {
+			return pErr
+		}
+		for _, b := range spotBalances {
+			if _, eErr := stmt.ExecContext(ctx,
+				strings.ToLower(strings.TrimSpace(b.Venue)), strings.TrimSpace(b.Symbol), strings.TrimSpace(b.Asset),
+				b.Quantity, b.AvgEntryPrice, b.MarkPrice, b.CostBasisUSD, b.MarketValueUSD,
+				b.UnrealizedPnLUSD, b.RealizedPnLUSD, b.FeesUSD, b.UpdatedAt,
+			); eErr != nil {
+				_ = stmt.Close()
+				return eErr
+			}
+		}
+		_ = stmt.Close()
+	}
+	return tx.Commit()
 }
 
 func scanPaperPosition(scanner interface{ Scan(...any) error }) (PaperPosition, error) {

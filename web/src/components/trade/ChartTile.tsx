@@ -1,4 +1,12 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useCore } from "../../core";
 import { livePriceStore, useLivePrice } from "../../live-price-store";
 import { useUI } from "../../ui-preferences";
@@ -206,7 +214,7 @@ function setTextSafe(el: HTMLElement | null, value: string): void {
   }
 }
 
-export function ChartTile({
+export const ChartTile = memo(function ChartTile({
   tile,
   active,
   isExpanded = false,
@@ -624,11 +632,16 @@ export function ChartTile({
   const activeIndicatorsCountRef = useRef(0);
   activeIndicatorsCountRef.current = activeIndicators.length;
   const lastLiveIndSyncAtRef = useRef(0);
+  const lastScriptEvalAtRef = useRef(0);
+  const lastScriptEvalCloseRef = useRef(0);
+  const [intraBarEvalTick, setIntraBarEvalTick] = useState(0);
+  // Key server-side /lab/eval strictly on bar count + latest bar open time (plus throttled major intra-bar delta),
+  // avoiding a 1.5s full-2000-bar POST storm on every candle price tick.
   const candlesEvalKey = useMemo(() => {
     if (candles.length === 0) return "0";
     const last = candles[candles.length - 1];
-    return `${candles.length}:${last.time}:${last.close}`;
-  }, [candles]);
+    return `${candles.length}:${last.time}:${intraBarEvalTick}`;
+  }, [candles, intraBarEvalTick]);
 
   function setTileIndicators(
     next: ChartIndicatorEntry[],
@@ -788,6 +801,10 @@ export function ChartTile({
       ) ?? null
     );
   }, [paperPositions, safeCoinId, tile.symbol, tile.venue, tileLivePos]);
+  const tileLivePosRef = useRef(tileLivePos);
+  tileLivePosRef.current = tileLivePos;
+  const tilePaperPosRef = useRef(tilePaperPos);
+  tilePaperPosRef.current = tilePaperPos;
 
   const overlayCount = activeDrawings.length + activeOrders.length;
   const captureChartImageRef = useRef<
@@ -1583,10 +1600,29 @@ export function ChartTile({
         if (
           isNewBar ||
           (activeIndicatorsCountRef.current > 0 &&
-            nowMs - lastLiveIndSyncAtRef.current >= 1500)
+            nowMs - lastLiveIndSyncAtRef.current >= 5000)
         ) {
           lastLiveIndSyncAtRef.current = nowMs;
           setCandles((prev) => mergeCandlesAscending(prev, [scaled], 2000));
+        }
+        if (activeIndicatorsCountRef.current > 0 && scaled.close > 0) {
+          const prevEvalClose = lastScriptEvalCloseRef.current;
+          const relDelta =
+            prevEvalClose > 0
+              ? Math.abs(scaled.close - prevEvalClose) / prevEvalClose
+              : 1;
+          if (
+            !isNewBar &&
+            relDelta >= 0.0015 &&
+            nowMs - lastScriptEvalAtRef.current >= 12_000
+          ) {
+            lastScriptEvalAtRef.current = nowMs;
+            lastScriptEvalCloseRef.current = scaled.close;
+            setIntraBarEvalTick((n) => n + 1);
+          } else if (isNewBar) {
+            lastScriptEvalAtRef.current = nowMs;
+            lastScriptEvalCloseRef.current = scaled.close;
+          }
         }
         const fmtVal = (v: number) =>
           priceMode === "mcap"
@@ -1614,16 +1650,17 @@ export function ChartTile({
             `${volLabelRef.current} ${formatCompactVolume(scaled.volume)}`,
           );
         }
-        if (posPnlRef.current && (tileLivePos || tilePaperPos)) {
-          const pnl = tileLivePos
-            ? (tileLivePos.side.toLowerCase() === "long"
-                ? scaled.close - tileLivePos.entryPrice
-                : tileLivePos.entryPrice - scaled.close) * tileLivePos.quantity
-            : tilePaperPos
-              ? (tilePaperPos.side === "buy"
-                  ? scaled.close - tilePaperPos.entryPrice
-                  : tilePaperPos.entryPrice - scaled.close) *
-                tilePaperPos.quantity
+        const livePos = tileLivePosRef.current;
+        const paperPos = tilePaperPosRef.current;
+        if (posPnlRef.current && (livePos || paperPos)) {
+          const pnl = livePos
+            ? (livePos.side.toLowerCase() === "long"
+                ? scaled.close - livePos.entryPrice
+                : livePos.entryPrice - scaled.close) * livePos.quantity
+            : paperPos
+              ? (paperPos.side === "buy"
+                  ? scaled.close - paperPos.entryPrice
+                  : paperPos.entryPrice - scaled.close) * paperPos.quantity
               : 0;
           setTextSafe(
             posPnlRef.current,
@@ -1645,8 +1682,6 @@ export function ChartTile({
     tile.interval,
     tile.style,
     isFootprint,
-    tileLivePos,
-    tilePaperPos,
     effectiveActive,
   ]);
 
@@ -5454,4 +5489,4 @@ export function ChartTile({
       </div>
     </article>
   );
-}
+});

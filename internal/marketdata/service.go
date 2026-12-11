@@ -493,6 +493,19 @@ func (s *Service) PruneOldPartitions(maxAgeDays int) (int, error) {
 	return s.store.PruneOldPartitions(maxAgeDays)
 }
 
+// PruneRecorderPartitions enforces daily recorder retention and disk-budget pruning
+// even while live recording is stopped.
+func (s *Service) PruneRecorderPartitions(ctx context.Context) (int, error) {
+	if s == nil || s.store == nil {
+		return 0, nil
+	}
+	cfg, err := s.store.GetRecorderConfig(ctx)
+	if err != nil {
+		cfg = DefaultRecorderConfig()
+	}
+	return s.store.PruneRecorderPartitions(cfg.RetentionDays, int64(cfg.MaxDiskMB)*1024*1024)
+}
+
 // ListInstruments lists live/cached symbols across venues or for a specific venue.
 func (s *Service) ListInstruments(ctx context.Context, venueFilter string) ([]Instrument, error) {
 	nowSec := s.now().UTC().Unix()

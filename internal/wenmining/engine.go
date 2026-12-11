@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	"github.com/fased-ai/fased-app/manifests"
 	_ "modernc.org/sqlite"
 )
@@ -177,17 +177,18 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "mining.sqlite")
-	dsn := (&url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(dbPath),
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)",
-	}).String()
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousFull,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 	if err := migrateLegacyMiningTables(db); err != nil {
+		sqliteutil.UnregisterDB(db)
 		_ = db.Close()
 		return nil, err
 	}
@@ -308,6 +309,14 @@ CREATE TABLE IF NOT EXISTS mining_wallet_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_mining_wallet_ledger_lookup
 	ON mining_wallet_ledger (cluster, program_id, ledger_id, wallet_pubkey, round_slot DESC);
+CREATE INDEX IF NOT EXISTS idx_mining_entries_wallet_round_kind
+	ON mining_entries (wallet_id, round_slot, kind, revealed);
+CREATE INDEX IF NOT EXISTS idx_mining_entries_cluster_round
+	ON mining_entries (cluster, round_slot);
+CREATE INDEX IF NOT EXISTS idx_mining_entries_wallet_cluster_created
+	ON mining_entries (wallet_id, cluster, kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mining_sessions_status_cluster
+	ON mining_sessions (status, cluster);
 CREATE TABLE IF NOT EXISTS mining_journal_notes (
 	cluster TEXT NOT NULL,
 	wallet_id TEXT NOT NULL,
@@ -545,6 +554,7 @@ func (e *Engine) Close() error {
 		e.saltKey = nil
 	}
 	if e.db != nil {
+		sqliteutil.UnregisterDB(e.db)
 		return e.db.Close()
 	}
 	return nil

@@ -12,12 +12,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -70,16 +70,6 @@ func sealSwarmSeedBytes(osKey, seed []byte) ([]byte, error) {
 	return out, nil
 }
 
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
-}
-
 func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Source) (*store, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("swarm DataDir required")
@@ -89,12 +79,16 @@ func openStore(dataDir string, nowFn func() time.Time, src providersecrets.Sourc
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, swarmDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousFull,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -333,6 +327,7 @@ func (s *store) hasPeerPubKey(ctx context.Context, pubKeyHex string) (bool, erro
 func (s *store) close() error {
 	clear(s.seed[:])
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		return s.db.Close()
 	}
 	return nil

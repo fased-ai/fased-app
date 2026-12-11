@@ -9,10 +9,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -28,16 +28,6 @@ type store struct {
 	closed bool
 }
 
-func sqliteFileURI(path string) string {
-	slashPath := filepath.ToSlash(path)
-	if runtime.GOOS == "windows" && !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	escaped := strings.ReplaceAll(slashPath, "?", "%3F")
-	escaped = strings.ReplaceAll(escaped, "#", "%23")
-	return "file://" + escaped
-}
-
 func openStore(dataDir string) (*store, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("worldintel requires non-empty DataDir")
@@ -47,14 +37,14 @@ func openStore(dataDir string) (*store, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, intelDBName)
-	dsn := sqliteFileURI(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -8000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 
@@ -162,15 +152,15 @@ CREATE INDEX IF NOT EXISTS idx_intel_predictions_vol ON intel_predictions(volume
 	}
 
 	// Open concurrent read-only pool (4 conns) so queries never block behind writes in WAL mode.
-	readDSN := sqliteFileURI(dbPath) + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
-	readDB, rErr := sql.Open("sqlite", readDSN)
-	if rErr == nil {
-		readDB.SetMaxOpenConns(4)
-		readDB.SetMaxIdleConns(2)
-		if pErr := readDB.Ping(); pErr != nil {
-			_ = readDB.Close()
-			readDB = nil
-		}
+	readDB, rErr := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		ReadOnly:     true,
+		MaxOpenConns: 4,
+		MaxIdleConns: 2,
+		CacheSizeKB:  -8000,
+		MmapBytes:    sqliteutil.DefaultMmapBytes,
+	})
+	if rErr != nil {
+		readDB = nil
 	}
 
 	st := &store{db: db, readDB: readDB}
@@ -254,6 +244,7 @@ func (s *store) close() error {
 		s.readDB = nil
 	}
 	if s.db != nil {
+		sqliteutil.UnregisterDB(s.db)
 		if err := s.db.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -545,16 +536,96 @@ ON CONFLICT(id) DO UPDATE SET
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-DELETE FROM intel_events
-WHERE id NOT IN (
-	SELECT id FROM intel_events
-	ORDER BY published_at DESC, ingested_at DESC
-	LIMIT ?
-)`, maxEventsRetained); err != nil {
+	return tx.Commit()
+}
+
+func upsertEventsTx(ctx context.Context, tx *sql.Tx, events []IntelEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO intel_events
+	(id, source_id, source_name, category, title, summary, url, region, country_code, lat, lon,
+	 tickers_json, published_at, ingested_at, urgency, sentiment, confidence, score_provider, verified,
+	 received_at_ms, body_sha256, lane, story_id, catalyst, importance, credibility, phase,
+	 unique_publishers, velocity, link_verified, is_opinion, is_historical)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	title = excluded.title,
+	summary = excluded.summary,
+	url = excluded.url,
+	region = excluded.region,
+	country_code = excluded.country_code,
+	lat = excluded.lat,
+	lon = excluded.lon,
+	tickers_json = excluded.tickers_json,
+	published_at = excluded.published_at,
+	ingested_at = excluded.ingested_at,
+	urgency = excluded.urgency,
+	sentiment = excluded.sentiment,
+	confidence = excluded.confidence,
+	score_provider = excluded.score_provider,
+	verified = excluded.verified,
+	received_at_ms = excluded.received_at_ms,
+	body_sha256 = excluded.body_sha256,
+	lane = excluded.lane,
+	story_id = excluded.story_id,
+	catalyst = excluded.catalyst,
+	importance = excluded.importance,
+	credibility = excluded.credibility,
+	phase = excluded.phase,
+	unique_publishers = excluded.unique_publishers,
+	velocity = excluded.velocity,
+	link_verified = excluded.link_verified,
+	is_opinion = excluded.is_opinion,
+	is_historical = excluded.is_historical
+`)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	defer stmt.Close()
+
+	for _, ev := range events {
+		tickBytes, _ := json.Marshal(ev.Tickers)
+		verifiedInt := boolToInt(ev.Verified)
+		linkInt := boolToInt(ev.LinkVerified)
+		opInt := boolToInt(ev.IsOpinion)
+		histInt := boolToInt(ev.IsHistorical)
+		lane := ev.Lane
+		if lane == "" {
+			lane = LaneBroad
+		}
+		cat := ev.Catalyst
+		if cat == "" {
+			cat = CatalystGeneral
+		}
+		phase := ev.Phase
+		if phase == "" {
+			phase = PhaseBreaking
+		}
+		uniqPub := ev.UniquePublishers
+		if uniqPub <= 0 {
+			uniqPub = 1
+		}
+		vel := ev.Velocity
+		if vel <= 0 {
+			vel = 1
+		}
+		recvMs := ev.ReceivedAtMs
+		if recvMs <= 0 && ev.IngestedAt > 0 {
+			recvMs = ev.IngestedAt * 1000
+		}
+		if _, err := stmt.ExecContext(ctx,
+			ev.ID, ev.SourceID, ev.SourceName, ev.Category, ev.Title, ev.Summary, ev.URL,
+			ev.Region, ev.CountryCode, ev.Lat, ev.Lon, string(tickBytes),
+			ev.PublishedAt, ev.IngestedAt, ev.Urgency, ev.Sentiment, ev.Confidence, ev.ScoreProvider, verifiedInt,
+			recvMs, ev.BodySHA256, lane, ev.StoryID, cat, ev.Importance, ev.Credibility, phase,
+			uniqPub, vel, linkInt, opInt, histInt,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *store) upsertPredictions(ctx context.Context, markets []PredictionMarket) error {
@@ -634,15 +705,52 @@ ON CONFLICT(id) DO UPDATE SET
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-DELETE FROM intel_predictions
-WHERE id NOT IN (
-	SELECT id FROM intel_predictions
-	ORDER BY updated_at DESC, volume_24h DESC
-	LIMIT ?
-)`, maxPredictionsRetained); err != nil {
+	return tx.Commit()
+}
+
+// pruneRetention runs the bounded NOT IN & age-window cleanups outside the per-sync hot path.
+func (s *store) pruneRetention(ctx context.Context, nowMs int64) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	if nowMs > rawRetentionMs {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM news_raw_items WHERE received_at_ms < ?`, nowMs-rawRetentionMs)
+	}
+	_, _ = tx.ExecContext(ctx, `
+DELETE FROM news_raw_items
+WHERE id NOT IN (
+	SELECT id FROM news_raw_items ORDER BY received_at_ms DESC LIMIT ?
+)`, maxRawItemsRetained)
+
+	if nowMs > storyRetentionMs {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM news_stories WHERE last_seen_ms < ?`, nowMs-storyRetentionMs)
+	}
+	_, _ = tx.ExecContext(ctx, `
+DELETE FROM news_stories
+WHERE story_id NOT IN (
+	SELECT story_id FROM news_stories ORDER BY last_seen_ms DESC, importance DESC LIMIT ?
+)`, maxStoriesRetained)
+
+	_, _ = tx.ExecContext(ctx, `
+DELETE FROM intel_events
+WHERE id NOT IN (
+	SELECT id FROM intel_events ORDER BY published_at DESC, ingested_at DESC LIMIT ?
+)`, maxEventsRetained)
+
+	_, _ = tx.ExecContext(ctx, `
+DELETE FROM intel_predictions
+WHERE id NOT IN (
+	SELECT id FROM intel_predictions ORDER BY updated_at DESC, volume_24h DESC LIMIT ?
+)`, maxPredictionsRetained)
+
 	return tx.Commit()
 }
 

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -46,16 +46,16 @@ func newMiningPriceRecorder(dir string, legacyDB *sql.DB, fixture bool, nowFn fu
 		nowFn = time.Now
 	}
 	dbPath := filepath.Join(dir, "prices.sqlite")
-	dsn := (&url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(dbPath),
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)",
-	}).String()
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 	const schema = `
 CREATE TABLE IF NOT EXISTS mining_price_bars (
 	interval TEXT NOT NULL,
@@ -267,6 +267,7 @@ func (r *MiningPriceRecorder) Close() error {
 	}
 	r.mu.Unlock()
 	if r.db != nil {
+		sqliteutil.UnregisterDB(r.db)
 		return r.db.Close()
 	}
 	return nil

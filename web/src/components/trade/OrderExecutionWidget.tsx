@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   RotateCcw,
@@ -82,7 +82,7 @@ function formatFundingCountdown(): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-export function OrderExecutionWidget({
+export const OrderExecutionWidget = memo(function OrderExecutionWidget({
   venue,
   symbol,
   interval,
@@ -2467,4 +2467,4 @@ export function OrderExecutionWidget({
       </div>
     </form>
   );
-}
+});

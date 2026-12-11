@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 )
 
 // SQLiteHealthReport summarizes bounded read-only diagnostics for a single
@@ -137,6 +139,7 @@ func OptionalStateSQLitePaths() []string {
 		"equities/equities.sqlite",
 		"hub/hub.sqlite",
 		"swarm/swarm.sqlite",
+		"predictions/polymarket.sqlite",
 	}
 }
 
@@ -221,20 +224,28 @@ func DiscoverOptionalStateSQLitePaths(dataDir string) []string {
 const walTruncateThresholdBytes = 4 * 1024 * 1024
 
 func checkpointSQLiteDB(ctx context.Context, db *sql.DB, dbPath string) error {
-	if db == nil {
-		return nil
-	}
-	mode := "PASSIVE"
-	if dbPath != "" {
-		if walInfo, err := os.Lstat(dbPath + "-wal"); err == nil && walInfo.Mode().IsRegular() && walInfo.Size() >= walTruncateThresholdBytes {
-			mode = "TRUNCATE"
-		}
-	}
-	var busy, logPages, checkpointed int
-	return db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+mode+")").Scan(&busy, &logPages, &checkpointed)
+	return sqliteutil.Maintain(ctx, db, dbPath, sqliteutil.MaintainOptions{
+		IncrementalPages: sqliteutil.DefaultIncrementalPages,
+		RunOptimize:      true,
+	})
 }
 
-func checkpointSQLitePathPassive(ctx context.Context, dbPath string) error {
+func checkpointSQLiteDBShutdown(ctx context.Context, db *sql.DB, dbPath string) error {
+	return sqliteutil.Maintain(ctx, db, dbPath, sqliteutil.MaintainOptions{
+		IncrementalPages: sqliteutil.DefaultIncrementalPages,
+		ForceTruncate:    true,
+	})
+}
+
+func checkpointSQLitePath(ctx context.Context, dbPath string, forceTruncate bool) error {
+	// Prefer the active in-process handle when registered to avoid transient sql.Open lock fights.
+	if live := sqliteutil.LookupRegisteredDB(dbPath); live != nil {
+		return sqliteutil.Maintain(ctx, live, dbPath, sqliteutil.MaintainOptions{
+			IncrementalPages: sqliteutil.DefaultIncrementalPages,
+			ForceTruncate:    forceTruncate,
+			RunOptimize:      !forceTruncate,
+		})
+	}
 	info, err := os.Lstat(dbPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -256,13 +267,24 @@ func checkpointSQLitePathPassive(ctx context.Context, dbPath string) error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	return checkpointSQLiteDB(ctx, db, dbPath)
+	return sqliteutil.Maintain(ctx, db, dbPath, sqliteutil.MaintainOptions{
+		ForceTruncate: forceTruncate,
+	})
 }
 
-// CheckpointWAL performs WAL checkpointing on core.sqlite, agents.sqlite (when initialized),
-// and any initialized engine SQLite stores (including dynamic marketdata partitions), upgrading
-// to TRUNCATE whenever a WAL sidecar reaches 4 MiB so disk space stays bounded over long runs.
+// CheckpointWAL performs periodic WAL checkpointing + bounded incremental_vacuum + PRAGMA optimize
+// on core.sqlite, agents.sqlite (when initialized), and all optional engine SQLite stores (reusing
+// active in-process handles whenever open).
 func (s *Store) CheckpointWAL(ctx context.Context) error {
+	return s.checkpointWALMode(ctx, false)
+}
+
+// CheckpointWALOnShutdown flushes WAL sidecars with TRUNCATE mode cleanly prior to Store.Close().
+func (s *Store) CheckpointWALOnShutdown(ctx context.Context) error {
+	return s.checkpointWALMode(ctx, true)
+}
+
+func (s *Store) checkpointWALMode(ctx context.Context, forceTruncate bool) error {
 	if s == nil {
 		return nil
 	}
@@ -272,7 +294,13 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 		if s.dir != "" {
 			corePath = filepath.Join(s.dir, "core.sqlite")
 		}
-		if err := checkpointSQLiteDB(ctx, s.db, corePath); err != nil {
+		var err error
+		if forceTruncate {
+			err = checkpointSQLiteDBShutdown(ctx, s.db, corePath)
+		} else {
+			err = checkpointSQLiteDB(ctx, s.db, corePath)
+		}
+		if err != nil {
 			firstErr = err
 		}
 	}
@@ -284,13 +312,19 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 		if s.dir != "" {
 			agentsPath = filepath.Join(s.dir, "agents.sqlite")
 		}
-		if err := checkpointSQLiteDB(ctx, v2.db, agentsPath); err != nil && firstErr == nil {
+		var err error
+		if forceTruncate {
+			err = checkpointSQLiteDBShutdown(ctx, v2.db, agentsPath)
+		} else {
+			err = checkpointSQLiteDB(ctx, v2.db, agentsPath)
+		}
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	if s.dir != "" {
 		for _, rel := range DiscoverOptionalStateSQLitePaths(s.dir) {
-			if err := checkpointSQLitePathPassive(ctx, filepath.Join(s.dir, filepath.FromSlash(rel))); err != nil && firstErr == nil {
+			if err := checkpointSQLitePath(ctx, filepath.Join(s.dir, filepath.FromSlash(rel)), forceTruncate); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}

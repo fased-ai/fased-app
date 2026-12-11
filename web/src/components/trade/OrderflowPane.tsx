@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { RefreshCw } from "../../icons";
@@ -54,6 +54,15 @@ function HeatmapCanvasView({
   const { t } = useUI();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const paletteCacheRef = useRef<{
+    themeKey: string;
+    bgColor: string;
+    greenColor: string;
+    redColor: string;
+    accentColor: string;
+    textColor: string;
+    borderColor: string;
+  } | null>(null);
   const [size, setSize] = useState({ width: 300, height: 320 });
   const [hoverInfo, setHoverInfo] = useState<{
     price: number;
@@ -118,27 +127,45 @@ function HeatmapCanvasView({
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(160, size.width);
     const h = Math.max(200, size.height);
-    canvas.width = Math.floor(w * dpr);
-    canvas.height = Math.floor(h * dpr);
+    const targetW = Math.floor(w * dpr);
+    const targetH = Math.floor(h * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const cs = getComputedStyle(canvas);
-    const bgColor = cs.getPropertyValue("--wt-surface").trim() || "transparent";
-    const greenColor =
-      cs.getPropertyValue("--wt-ok-fill").trim() ||
-      cs.getPropertyValue("--wt-ok").trim() ||
-      "#2fb88c";
-    const redColor =
-      cs.getPropertyValue("--wt-danger-fill").trim() ||
-      cs.getPropertyValue("--wt-danger").trim() ||
-      "#e0566f";
-    const accentColor =
-      cs.getPropertyValue("--shell-accent").trim() || "#38bdf8";
-    const textColor = cs.getPropertyValue("--wt-muted").trim() || "#94a3b8";
-    const borderColor =
-      cs.getPropertyValue("--wt-border").trim() || "rgba(148,163,184,0.2)";
+    const root = document.documentElement;
+    const themeKey = `${root.dataset.theme ?? ""}|${root.className}`;
+    let pal = paletteCacheRef.current;
+    if (!pal || pal.themeKey !== themeKey) {
+      const cs = getComputedStyle(canvas);
+      pal = {
+        themeKey,
+        bgColor: cs.getPropertyValue("--wt-surface").trim() || "transparent",
+        greenColor:
+          cs.getPropertyValue("--wt-ok-fill").trim() ||
+          cs.getPropertyValue("--wt-ok").trim() ||
+          "#2fb88c",
+        redColor:
+          cs.getPropertyValue("--wt-danger-fill").trim() ||
+          cs.getPropertyValue("--wt-danger").trim() ||
+          "#e0566f",
+        accentColor: cs.getPropertyValue("--shell-accent").trim() || "#38bdf8",
+        textColor: cs.getPropertyValue("--wt-muted").trim() || "#94a3b8",
+        borderColor:
+          cs.getPropertyValue("--wt-border").trim() || "rgba(148,163,184,0.2)",
+      };
+      paletteCacheRef.current = pal;
+    }
+    const {
+      bgColor,
+      greenColor,
+      redColor,
+      accentColor,
+      textColor,
+      borderColor,
+    } = pal;
 
     ctx.clearRect(0, 0, w, h);
     if (bgColor && bgColor !== "transparent") {
@@ -331,7 +358,7 @@ function HeatmapCanvasView({
   );
 }
 
-export function OrderflowPane({
+export const OrderflowPane = memo(function OrderflowPane({
   venue,
   hlNetwork = "mainnet",
   symbol,
@@ -563,6 +590,50 @@ export function OrderflowPane({
       );
     }
     if (effectiveTab === "tape") {
+      // Batch live trade & liquidation prints per animation frame so high-frequency tapes
+      // coalesce into at most 1 React state update per frame instead of 50+/sec.
+      let pendingTrades: TradeTick[] = [];
+      let pendingLiqs: LiquidationEvent[] = [];
+      let rafId: number | null = null;
+      const flushTapeFrame = () => {
+        rafId = null;
+        if (pendingTrades.length > 0) {
+          const batch = pendingTrades;
+          pendingTrades = [];
+          setTrades((prev) => {
+            let next = prev;
+            for (const tick of batch) {
+              if (
+                tick.id &&
+                next.some(
+                  (existing) =>
+                    existing.id === tick.id && existing.time === tick.time,
+                )
+              ) {
+                continue;
+              }
+              next = next === prev ? [...prev, tick] : [...next, tick];
+            }
+            return next.length > 60 ? next.slice(-60) : next;
+          });
+        }
+        if (pendingLiqs.length > 0) {
+          const batch = pendingLiqs;
+          pendingLiqs = [];
+          setLiquidations((prev) => {
+            let next = prev;
+            for (const ev of batch) {
+              if (next.some((x) => x.id === ev.id)) continue;
+              next = next === prev ? [...prev, ev] : [...next, ev];
+            }
+            return next.length > 60 ? next.slice(-60) : next;
+          });
+        }
+      };
+      const scheduleFlush = () => {
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(flushTapeFrame);
+      };
       const unsubTrade = tapeSupported
         ? streamClient.subscribe(`trade:${streamVenue}:${symbol}`, (msg) => {
             const tick = msg.payload as TradeTick | undefined;
@@ -576,20 +647,11 @@ export function OrderflowPane({
                 source: "trade",
               });
             }
-            setTrades((prev) => {
-              if (
-                prev.some(
-                  (existing) =>
-                    tick.id &&
-                    existing.id === tick.id &&
-                    existing.time === tick.time,
-                )
-              ) {
-                return prev;
-              }
-              const next = [...prev, tick];
-              return next.length > 60 ? next.slice(-60) : next;
-            });
+            pendingTrades.push(tick);
+            if (pendingTrades.length > 120) {
+              pendingTrades = pendingTrades.slice(-60);
+            }
+            scheduleFlush();
           })
         : null;
       const unsubLiq = streamClient.subscribe(
@@ -597,14 +659,20 @@ export function OrderflowPane({
         (msg) => {
           const ev = msg.payload as LiquidationEvent | undefined;
           if (!ev || typeof ev.price !== "number") return;
-          setLiquidations((prev) => {
-            if (prev.some((x) => x.id === ev.id)) return prev;
-            const next = [...prev, ev];
-            return next.length > 60 ? next.slice(-60) : next;
-          });
+          pendingLiqs.push(ev);
+          if (pendingLiqs.length > 120) {
+            pendingLiqs = pendingLiqs.slice(-60);
+          }
+          scheduleFlush();
         },
       );
       return () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        pendingTrades = [];
+        pendingLiqs = [];
         unsubTrade?.();
         unsubLiq();
       };
@@ -1151,4 +1219,4 @@ export function OrderflowPane({
       )}
     </aside>
   );
-}
+});

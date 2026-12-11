@@ -11,6 +11,12 @@ import (
 	"github.com/fased-ai/fased-app/internal/soltokens"
 )
 
+func (s *Store) loadedSolTokens() *soltokens.Engine {
+	s.solTokensMu.Lock()
+	defer s.solTokensMu.Unlock()
+	return s.solTokensSvc
+}
+
 func (s *Store) solTokens() (*soltokens.Engine, error) {
 	s.solTokensMu.Lock()
 	defer s.solTokensMu.Unlock()

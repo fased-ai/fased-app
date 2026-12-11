@@ -21,6 +21,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/sqliteutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -438,13 +439,18 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(cfg.DataDir, "solana-tokens.sqlite")
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)", filepath.ToSlash(dbPath))
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sqliteutil.Open(dbPath, sqliteutil.OpenOptions{
+		Durability:              sqliteutil.SynchronousNormal,
+		CacheSizeKB:             -4000,
+		MmapBytes:               sqliteutil.DefaultMmapBytes,
+		EnableIncrementalVacuum: true,
+		RegisterForMaintenance:  true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 	if err := initSchema(db); err != nil {
+		sqliteutil.UnregisterDB(db)
 		_ = db.Close()
 		return nil, err
 	}
@@ -541,7 +547,69 @@ func (e *Engine) Close() error {
 	if e == nil || e.db == nil {
 		return nil
 	}
+	sqliteutil.UnregisterDB(e.db)
 	return e.db.Close()
+}
+
+// PruneCache bounds token_meta rows and cached token-icons/ files by LRU mtime/updated_at.
+func (e *Engine) PruneCache(ctx context.Context, maxTokenMeta, maxIconFiles int) (int64, int, error) {
+	if e == nil || e.db == nil {
+		return 0, 0, nil
+	}
+	var prunedRows int64
+	if maxTokenMeta > 0 {
+		res, err := e.db.ExecContext(ctx, `
+DELETE FROM token_meta
+WHERE mint NOT IN (
+	SELECT mint FROM token_meta ORDER BY updated_at DESC LIMIT ?
+)`, maxTokenMeta)
+		if err != nil {
+			return 0, 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			prunedRows = n
+		}
+	}
+	prunedIcons := 0
+	if maxIconFiles > 0 && e.iconDir != "" {
+		entries, err := os.ReadDir(e.iconDir)
+		if err == nil && len(entries) > maxIconFiles {
+			type iconEntry struct {
+				path  string
+				mtime int64
+			}
+			var files []iconEntry
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				if info, sErr := ent.Info(); sErr == nil && info.Mode().IsRegular() {
+					files = append(files, iconEntry{
+						path:  filepath.Join(e.iconDir, ent.Name()),
+						mtime: info.ModTime().UnixNano(),
+					})
+				}
+			}
+			if len(files) > maxIconFiles {
+				slices.SortFunc(files, func(a, b iconEntry) int {
+					if a.mtime < b.mtime {
+						return -1
+					}
+					if a.mtime > b.mtime {
+						return 1
+					}
+					return 0
+				})
+				toRemove := len(files) - maxIconFiles
+				for i := 0; i < toRemove; i++ {
+					if os.Remove(files[i].path) == nil {
+						prunedIcons++
+					}
+				}
+			}
+		}
+	}
+	return prunedRows, prunedIcons, nil
 }
 
 func triStateToInt(b *bool) int {

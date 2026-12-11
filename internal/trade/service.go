@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -49,12 +50,18 @@ type Config struct {
 // Service coordinates unified order routing, deterministic risk enforcement,
 // global kill switch, and Go-managed advanced order strategies cleanly.
 type Service struct {
-	cfg                 Config
-	store               *store
-	now                 func() time.Time
-	opMu                sync.Mutex
-	hookMu              sync.RWMutex
-	onPaperStateChanged func()
+	cfg                       Config
+	store                     *store
+	now                       func() time.Time
+	opMu                      sync.Mutex
+	watchMu                   sync.RWMutex
+	watch                     *paperWatchIndex
+	paperMTMFlushInterval     time.Duration
+	paperTickFastShortCircuit atomic.Int64
+	paperTickSlowPath         atomic.Int64
+	paperMTMBatchFlushes      atomic.Int64
+	hookMu                    sync.RWMutex
+	onPaperStateChanged       func()
 }
 
 // SetPaperStateChangedHook registers a non-blocking callback fired whenever open paper
@@ -90,18 +97,24 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{
-		cfg:   cfg,
-		store: st,
-		now:   nowFn,
-	}, nil
+	svc := &Service{
+		cfg:                   cfg,
+		store:                 st,
+		now:                   nowFn,
+		paperMTMFlushInterval: defaultPaperMTMFlushInterval,
+	}
+	st.onMutate = svc.invalidatePaperWatch
+	return svc, nil
 }
 
-// Close closes the underlying trade SQLite store cleanly.
+// Close flushes any pending batched paper mark updates and closes trade.sqlite cleanly.
 func (s *Service) Close() error {
 	if s == nil || s.store == nil {
 		return nil
 	}
+	cCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	s.flushDirtyPaperMarks(cCtx)
+	cancel()
 	return s.store.close()
 }
 
@@ -1641,6 +1654,7 @@ func (s *Service) ListPaperPositions(ctx context.Context, status string, limit i
 	if s == nil || s.store == nil {
 		return nil, errors.New("trade service unavailable")
 	}
+	s.flushDirtyPaperMarks(ctx)
 	return s.store.listPaperPositions(ctx, status, limit)
 }
 
@@ -1648,6 +1662,7 @@ func (s *Service) ListPaperPositions(ctx context.Context, status string, limit i
 func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	s.flushDirtyPaperMarksLocked(ctx)
 
 	halted, ks, err := s.isKillHalted(ctx)
 	if err != nil {
