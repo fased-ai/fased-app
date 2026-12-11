@@ -14,8 +14,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
 
@@ -127,6 +130,23 @@ func (s *Service) minOwnerPassChars() int {
 	return ownerMinPassChars
 }
 
+func validOwnerPassword(password string, minChars int) bool {
+	if !utf8.ValidString(password) || len(password) > ownerMaxPassBytes {
+		return false
+	}
+	return utf8.RuneCountInString(strings.TrimSpace(password)) >= minChars
+}
+
+func validateStoredKDFParams(tParam, mParam uint32, pParam uint8) error {
+	if tParam < 1 || tParam > 16 || pParam < 1 || pParam > 8 || mParam < 64 || mParam > 512*1024 {
+		return errors.New("stored Argon2id parameters out of safe bounds")
+	}
+	if onchain.IsReleaseBuild() && mParam < 16*1024 {
+		return errors.New("stored Argon2id memory parameter below release minimum")
+	}
+	return nil
+}
+
 // ConfigureOwnerAuth enrolls an independent Argon2id owner password verifier inside signer-vault/.
 // Once enrolled, it cannot be overwritten without direct vault reset so a compromised app cannot replace it.
 func (s *Service) ConfigureOwnerAuth(ctx context.Context, password string) error {
@@ -134,7 +154,7 @@ func (s *Service) ConfigureOwnerAuth(ctx context.Context, password string) error
 		return errors.New("owner password exceeds maximum length")
 	}
 	minChars := s.minOwnerPassChars()
-	if len(strings.TrimSpace(password)) < minChars {
+	if !validOwnerPassword(password, minChars) {
 		return fmt.Errorf("owner password must be at least %d characters", minChars)
 	}
 	if err := s.acquireKDFSlot(ctx); err != nil {
@@ -203,7 +223,7 @@ func (s *Service) RotateOwnerPassword(ctx context.Context, currentPassword, newP
 		return errors.New("owner password exceeds maximum length")
 	}
 	minChars := s.minOwnerPassChars()
-	if len(strings.TrimSpace(newPassword)) < minChars {
+	if !validOwnerPassword(newPassword, minChars) {
 		return fmt.Errorf("owner password must be at least %d characters", minChars)
 	}
 	if _, err := s.verifyOwnerPassword(ctx, currentPassword); err != nil {
@@ -254,7 +274,7 @@ WHERE id = 1`,
 // fased-signer is stopped (enforced by acquiring the vault lock). Returns (false, nil) when no
 // signer vault or enrolled owner password exists under signerDataDir.
 func RecoverOwnerPasswordOffline(ctx context.Context, signerDataDir, newPassword string) (bool, error) {
-	if len(newPassword) > ownerMaxPassBytes || len(strings.TrimSpace(newPassword)) < ownerMinLocalPassChars {
+	if !validOwnerPassword(newPassword, ownerMinLocalPassChars) {
 		return false, fmt.Errorf("owner password must be between %d and %d bytes", ownerMinLocalPassChars, ownerMaxPassBytes)
 	}
 	cleanDir := strings.TrimSpace(signerDataDir)
@@ -300,7 +320,7 @@ func RecoverOwnerPasswordOffline(ctx context.Context, signerDataDir, newPassword
 		return false, err
 	}
 	kdfT, kdfM, kdfP := vault.ProdKDFTime, vault.ProdKDFMemory, vault.ProdKDFThreads
-	if os.Getenv("FASED_FAST_TEST_KDF") == "1" {
+	if !onchain.IsReleaseBuild() && testing.Testing() && os.Getenv("FASED_FAST_TEST_KDF") == "1" {
 		kdfT, kdfM, kdfP = 1, 64, 1
 	}
 	derived := vault.DeriveKey(newPassword, salt, kdfT, kdfM, kdfP)
@@ -339,7 +359,7 @@ func (s *Service) AuthorizeOwnerActionBound(ctx context.Context, password, actio
 			return "", time.Time{}, errors.New("bindingDigest must be a 64-character hex SHA-256 digest")
 		}
 	}
-	if len(password) > ownerMaxPassBytes || len(strings.TrimSpace(password)) < s.minOwnerPassChars() {
+	if !validOwnerPassword(password, s.minOwnerPassChars()) {
 		return "", time.Time{}, ErrWrongPassword
 	}
 	if _, err := s.verifyOwnerPassword(ctx, password); err != nil {
@@ -353,7 +373,7 @@ func (s *Service) verifyOwnerPassword(ctx context.Context, password string) (boo
 	if err := s.checkOwnerAuthRateLocked(now); err != nil {
 		return true, err
 	}
-	if len(password) > ownerMaxPassBytes || len(strings.TrimSpace(password)) < s.minOwnerPassChars() {
+	if !validOwnerPassword(password, s.minOwnerPassChars()) {
 		return true, ErrWrongPassword
 	}
 
@@ -381,6 +401,9 @@ FROM signer_meta WHERE id = 1`).Scan(&salt, &hash, &tParam, &mParam, &pParam)
 	if !enrolled {
 		// Fail closed: never auto-enroll arbitrary caller passwords on authorize.
 		return false, fmt.Errorf("%w: signer owner authorization not configured", ErrOwnerAuthRequired)
+	}
+	if err := validateStoredKDFParams(tParam, mParam, pParam); err != nil {
+		return true, err
 	}
 
 	if err := s.acquireKDFSlot(ctx); err != nil {
@@ -537,6 +560,54 @@ func (s *Service) ConsumeOwnerProofBound(action, walletID, expectedBindingDigest
 		return fmt.Errorf("%w: digest-bound proof cannot be used for unbound action", ErrOwnerAuthRequired)
 	}
 	// Single-use: consume immediately.
+	delete(s.ownerProofs, key)
+	return nil
+}
+
+// ConsumeOwnerProofAnyWallet validates and atomically consumes a single-use unbound signer owner
+// proof whose walletID matches one of the explicit non-wildcard targets in allowedWalletIDs.
+func (s *Service) ConsumeOwnerProofAnyWallet(action string, allowedWalletIDs []string, proof string) error {
+	clean := strings.TrimSpace(proof)
+	if clean == "" {
+		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
+	}
+	act, _ := normalizeOwnerScope(action, "")
+	if act == "" {
+		return fmt.Errorf("%w: invalid owner proof action", ErrOwnerAuthRequired)
+	}
+	allowed := make(map[string]struct{}, len(allowedWalletIDs))
+	for _, raw := range allowedWalletIDs {
+		_, wid := normalizeOwnerScope(act, raw)
+		if wid != "" && wid != "*" {
+			allowed[wid] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("%w: explicit wallet scope required for %s", ErrOwnerAuthRequired, act)
+	}
+	key := hashOwnerProof(clean)
+	now := s.now().UTC()
+
+	s.proofMu.Lock()
+	defer s.proofMu.Unlock()
+	for k, v := range s.ownerProofs {
+		if !now.Before(v.expiresAt) {
+			delete(s.ownerProofs, k)
+		}
+	}
+	entry, ok := s.ownerProofs[key]
+	if !ok {
+		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
+	}
+	if entry.action != act || entry.walletID == "*" {
+		return fmt.Errorf("%w: signer owner proof scope mismatch for %s", ErrOwnerAuthRequired, act)
+	}
+	if _, matched := allowed[entry.walletID]; !matched {
+		return fmt.Errorf("%w: signer owner proof scope mismatch (got %s/%s)", ErrOwnerAuthRequired, entry.action, entry.walletID)
+	}
+	if entry.bindingDigest != "" {
+		return fmt.Errorf("%w: digest-bound proof cannot be used for unbound action", ErrOwnerAuthRequired)
+	}
 	delete(s.ownerProofs, key)
 	return nil
 }
@@ -770,7 +841,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 
 func isWildcardAllowedOwnerAction(act string) bool {
 	switch act {
-	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "hyperliquid-key", "default-rpc", "custody-mainnet-toggle":
+	case "restore", "auth-login", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy", "default-rpc", "custody-mainnet-toggle":
 		return true
 	default:
 		return false
@@ -779,7 +850,7 @@ func isWildcardAllowedOwnerAction(act string) bool {
 
 func isWalletScopedOwnerAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "evm-send", "evm-sign", "polymarket-approve", "polymarket-redeem":
 		return true
 	default:
 		return false

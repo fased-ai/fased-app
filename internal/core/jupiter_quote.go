@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -524,6 +525,116 @@ func (s *Store) tryJupiterV2Build(
 	return &parsed, true, nil
 }
 
+type cachedFeeATAEntry struct {
+	verified    bool
+	mintProgram string
+	expiresAt   time.Time
+}
+
+var (
+	solanaFeeATACacheMu sync.Mutex
+	solanaFeeATACache   = map[string]cachedFeeATAEntry{}
+)
+
+// verifySolanaTreasuryFeeATA performs a single batched getMultipleAccounts RPC check verifying
+// both the mint's on-chain owner program (SPL Token vs Token-2022) and that the derived treasury
+// ATA exists, matches (mint, treasury), is owned by that same token program, and is initialized.
+func verifySolanaTreasuryFeeATA(ctx context.Context, svc custody.Backend, walletID, cluster, treasury, feeMint string, now time.Time) (mintProg string, ok bool) {
+	if svc == nil || strings.TrimSpace(walletID) == "" || strings.TrimSpace(treasury) == "" || strings.TrimSpace(feeMint) == "" {
+		return "", false
+	}
+	cacheKey := strings.ToLower(strings.TrimSpace(cluster)) + "|" + strings.TrimSpace(treasury) + "|" + strings.TrimSpace(feeMint)
+	solanaFeeATACacheMu.Lock()
+	if ent, found := solanaFeeATACache[cacheKey]; found && now.Before(ent.expiresAt) {
+		solanaFeeATACacheMu.Unlock()
+		return ent.mintProgram, ent.verified
+	}
+	solanaFeeATACacheMu.Unlock()
+
+	cacheNegative := func() (string, bool) {
+		solanaFeeATACacheMu.Lock()
+		solanaFeeATACache[cacheKey] = cachedFeeATAEntry{verified: false, expiresAt: now.Add(30 * time.Second)}
+		solanaFeeATACacheMu.Unlock()
+		return "", false
+	}
+
+	mintPub, err := onchain.Key(feeMint)
+	if err != nil {
+		return cacheNegative()
+	}
+	treasuryPub, err := onchain.Key(treasury)
+	if err != nil {
+		return cacheNegative()
+	}
+	splATA, err := onchain.TokenAccountForProgram(treasury, feeMint, onchain.Token)
+	if err != nil {
+		return cacheNegative()
+	}
+	t22ATA, err := onchain.TokenAccountForProgram(treasury, feeMint, onchain.Token2022)
+	if err != nil {
+		return cacheNegative()
+	}
+
+	rpcCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	res, err := svc.ReadWalletAccountsRPC(rpcCtx, walletID, []string{feeMint, splATA, t22ATA})
+	if err != nil || len(res.Accounts) != 3 || len(res.Owners) != 3 {
+		return cacheNegative()
+	}
+	mintOwner := strings.TrimSpace(res.Owners[0])
+	if len(res.Accounts[0]) < 82 || !onchain.IsTokenProgram(mintOwner) {
+		return cacheNegative()
+	}
+	ataIdx := 1
+	if mintOwner == onchain.Token2022 {
+		ataIdx = 2
+	}
+	ataData := res.Accounts[ataIdx]
+	ataOwner := strings.TrimSpace(res.Owners[ataIdx])
+	// SPL Token & Token-2022 base account layout: [0..32]=mint, [32..64]=owner, [108]=state (1=Initialized).
+	if len(ataData) < 165 || ataOwner != mintOwner ||
+		!bytes.Equal(ataData[0:32], mintPub[:]) ||
+		!bytes.Equal(ataData[32:64], treasuryPub[:]) ||
+		ataData[108] != 1 {
+		return cacheNegative()
+	}
+
+	solanaFeeATACacheMu.Lock()
+	solanaFeeATACache[cacheKey] = cachedFeeATAEntry{
+		verified:    true,
+		mintProgram: mintOwner,
+		expiresAt:   now.Add(5 * time.Minute),
+	}
+	solanaFeeATACacheMu.Unlock()
+	return mintOwner, true
+}
+
+func (s *Store) resolveVerifiedSolanaPlatformFee(ctx context.Context, svc custody.Backend, w custody.WalletPublic, inMint, outMint, inProg, outProg, tier string) onchain.SolanaFeeSchedule {
+	base := onchain.EffectiveSolanaPlatformFee(w.RPC.Cluster, inMint, outMint, inProg, outProg, tier)
+	if !base.Enabled {
+		return base
+	}
+	// Pure offline fixture swaps do not have a live Solana Mainnet RPC to probe ATAs.
+	if s.providerFixture && s.marketDataTransport == nil {
+		return base
+	}
+	candidates := make([]string, 0, 2)
+	if onchain.IsPreferredSolanaFeeMint(outMint) {
+		candidates = append(candidates, outMint)
+	}
+	if onchain.IsPreferredSolanaFeeMint(inMint) && inMint != outMint {
+		candidates = append(candidates, inMint)
+	}
+	now := s.now()
+	for _, candMint := range candidates {
+		if mintOwner, ok := verifySolanaTreasuryFeeATA(ctx, svc, w.ID, w.RPC.Cluster, base.FeeOwner, candMint, now); ok {
+			return onchain.SolanaPlatformFeeForMint(w.RPC.Cluster, candMint, mintOwner, tier)
+		}
+	}
+	// Graceful 0 bps fallback whenever the treasury ATA is uninitialized, frozen, or RPC cannot confirm it.
+	return onchain.SolanaFeeSchedule{Enabled: false, FeeBps: 0, FeeTier: base.FeeTier}
+}
+
 func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req JupiterSwapQuoteRequest) (JupiterSwapQuoteResponse, error) {
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
@@ -658,7 +769,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	if effectiveTier == "" {
 		effectiveTier = s.ActiveFeeTier(ctx)
 	}
-	feeSched := onchain.EffectiveSolanaPlatformFee(w.RPC.Cluster, inMint, outMint, inProg, outProg, effectiveTier)
+	feeSched := s.resolveVerifiedSolanaPlatformFee(ctx, svc, w, inMint, outMint, inProg, outProg, effectiveTier)
 
 	if s.providerFixture && s.marketDataTransport == nil {
 		swapEngine = "fixture"

@@ -326,7 +326,7 @@ func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
 
 func isWalletScopedStepUpAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign", "evm-send", "evm-sign", "polymarket-order", "polymarket-approve", "polymarket-redeem":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-key", "hyperliquid-sign", "evm-send", "evm-sign", "polymarket-order", "polymarket-approve", "polymarket-redeem":
 		return true
 	default:
 		return false
@@ -475,9 +475,12 @@ func (h *HTTPHandler) ownerPasswordChangeAPI(w http.ResponseWriter, r *http.Requ
 		h.writeRateLimitError(w, wait)
 		return
 	}
-	if okBackoff, wait := h.loginBackoff.AllowWait(h.store.now()); !okBackoff {
-		h.writeRateLimitError(w, wait)
-		return
+	pwChangeBackoffKey := "pwchange:" + h.ratePeerKey(r)
+	if r.Context().Value(privateIPCKey{}) != true {
+		if okBackoff, wait := h.loginBackoff.AllowKeyWait(h.store.now(), pwChangeBackoffKey); !okBackoff {
+			h.writeRateLimitError(w, wait)
+			return
+		}
 	}
 	hasPW, err := h.store.hasPassword(r.Context())
 	if err != nil {
@@ -512,7 +515,7 @@ func (h *HTTPHandler) ownerPasswordChangeAPI(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err := h.store.VerifyOwnerPassword(r.Context(), req.CurrentPassword); err != nil {
-		h.loginBackoff.RecordFailure(h.store.now())
+		h.loginBackoff.RecordFailureKey(h.store.now(), pwChangeBackoffKey)
 		h.store.RecordSecurityAudit(r.Context(), "auth.password_change.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
 		writeAuthCodeError(w, 403, "incorrect current owner password", "wrong_password")
 		return
@@ -546,7 +549,7 @@ func (h *HTTPHandler) ownerPasswordChangeAPI(w http.ResponseWriter, r *http.Requ
 		writeError(w, 400, err.Error())
 		return
 	}
-	h.loginBackoff.Reset()
+	h.loginBackoff.ResetKey(pwChangeBackoffKey)
 	h.clearStepUpForSession(token)
 	h.closeStreamsExceptSessionHash(tokenHash(token))
 	h.store.RecordSecurityAudit(r.Context(), "auth.password.changed", h.ratePeerKey(r), r.URL.Path, "ok", "")
@@ -687,8 +690,9 @@ func (h *HTTPHandler) passkeyLoginAPI(w http.ResponseWriter, r *http.Request) {
 		h.writeRateLimitError(w, wait)
 		return
 	}
+	passkeyBackoffKey := "passkey:" + h.ratePeerKey(r)
 	if r.Context().Value(privateIPCKey{}) != true {
-		if okBackoff, wait := h.loginBackoff.AllowWait(h.store.now()); !okBackoff {
+		if okBackoff, wait := h.loginBackoff.AllowKeyWait(h.store.now(), passkeyBackoffKey); !okBackoff {
 			h.store.RecordSecurityAudit(r.Context(), "auth.passkey_login.backoff", h.ratePeerKey(r), r.URL.Path, "denied", "")
 			h.writeRateLimitError(w, wait)
 			return
@@ -724,13 +728,13 @@ func (h *HTTPHandler) passkeyLoginAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _, signerAct, signerWID, _, err := cs.FinishPasskeyAssertion(r.Context(), req)
 		if err != nil {
-			h.loginBackoff.RecordFailure(h.store.now())
+			h.loginBackoff.RecordFailureKey(h.store.now(), passkeyBackoffKey)
 			h.store.RecordSecurityAudit(r.Context(), "auth.passkey_login.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
 			writeCustodyError(w, err)
 			return
 		}
 		if signerAct != "auth-login" || signerWID != "*" {
-			h.loginBackoff.RecordFailure(h.store.now())
+			h.loginBackoff.RecordFailureKey(h.store.now(), passkeyBackoffKey)
 			writeError(w, 403, "passkey assertion scope mismatch")
 			return
 		}
@@ -739,7 +743,7 @@ func (h *HTTPHandler) passkeyLoginAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, "failed to create owner session")
 			return
 		}
-		h.loginBackoff.Reset()
+		h.loginBackoff.ResetKey(passkeyBackoffKey)
 		h.store.RecordSecurityAudit(r.Context(), "auth.passkey_login.succeeded", h.ratePeerKey(r), r.URL.Path, "ok", "")
 		if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok && id.NodeID != "" {
 			h.store.clearRemoteSignedOut(id.NodeID)
@@ -803,7 +807,7 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.store.VerifyOwnerPassword(r.Context(), req.Password); err != nil {
-		h.loginBackoff.RecordFailure(h.store.now())
+		h.loginBackoff.RecordFailureKey(h.store.now(), "stepup:"+h.ratePeerKey(r))
 		h.store.RecordSecurityAudit(r.Context(), "auth.step_up.failed", h.ratePeerKey(r), act, "denied", "")
 		writeAuthCodeError(w, 403, "incorrect owner password", "wrong_password")
 		return

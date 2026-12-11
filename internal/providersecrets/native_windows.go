@@ -120,6 +120,29 @@ func dpapiUnprotect(cipherBytes, entropy []byte) ([]byte, error) {
 	return out, nil
 }
 
+func readDPAPIVaultFile(path string, entropy []byte) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, ErrUnavailable
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || len(raw) > 4096 {
+		return nil, ErrUnavailable
+	}
+	key, decErr := dpapiUnprotect(raw, entropy)
+	if decErr != nil || len(key) != 32 {
+		clear(key)
+		return nil, ErrUnavailable
+	}
+	return key, nil
+}
+
 // Key retrieves or creates the per-instance 32-byte encryption key sealed by
 // Windows DPAPI (current OS user scope, UI forbidden) in a separate vault path.
 func (Native) Key(_ context.Context, instance string, create bool) ([]byte, error) {
@@ -128,15 +151,7 @@ func (Native) Key(_ context.Context, instance string, create bool) ([]byte, erro
 		return nil, ErrUnavailable
 	}
 	entropy := dpapiEntropy(instance)
-	if raw, readErr := os.ReadFile(path); readErr == nil {
-		if len(raw) == 0 || len(raw) > 4096 {
-			return nil, ErrUnavailable
-		}
-		key, decErr := dpapiUnprotect(raw, entropy)
-		if decErr != nil || len(key) != 32 {
-			clear(key)
-			return nil, ErrUnavailable
-		}
+	if key, readErr := readDPAPIVaultFile(path, entropy); readErr == nil {
 		return key, nil
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return nil, ErrUnavailable
@@ -145,21 +160,32 @@ func (Native) Key(_ context.Context, instance string, create bool) ([]byte, erro
 		return nil, ErrMissing
 	}
 
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return nil, ErrUnavailable
+	}
+	if err = applyOwnerOnlyWindowsDACL(dir); err != nil {
+		return nil, ErrUnavailable
+	}
+	unlock, lockErr := acquireKeyFileLock(path + ".lock")
+	if lockErr != nil {
+		return nil, ErrUnavailable
+	}
+	defer unlock()
+
+	// Re-check under the exclusive lockfile so concurrent first-run creators never clobber.
+	if key, readErr := readDPAPIVaultFile(path, entropy); readErr == nil {
+		return key, nil
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return nil, ErrUnavailable
+	}
+
 	key := make([]byte, 32)
 	if _, err = rand.Read(key); err != nil {
 		return nil, err
 	}
 	sealed, err := dpapiProtect(key, entropy)
 	if err != nil {
-		clear(key)
-		return nil, ErrUnavailable
-	}
-	dir := filepath.Dir(path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		clear(key)
-		return nil, ErrUnavailable
-	}
-	if err = applyOwnerOnlyWindowsDACL(dir); err != nil {
 		clear(key)
 		return nil, ErrUnavailable
 	}
@@ -191,9 +217,22 @@ func (Native) Key(_ context.Context, instance string, create bool) ([]byte, erro
 		clear(key)
 		return nil, ErrUnavailable
 	}
-	if err = os.Rename(tmpName, path); err != nil {
+	// Non-clobbering move (no MOVEFILE_REPLACE_EXISTING): never overwrite a concurrent winner.
+	srcPtr, pErr1 := windows.UTF16PtrFromString(tmpName)
+	dstPtr, pErr2 := windows.UTF16PtrFromString(path)
+	if pErr1 != nil || pErr2 != nil {
 		_ = os.Remove(tmpName)
 		clear(key)
+		return nil, ErrUnavailable
+	}
+	if moveErr := windows.MoveFileEx(srcPtr, dstPtr, 0); moveErr != nil {
+		_ = os.Remove(tmpName)
+		clear(key)
+		if errors.Is(moveErr, windows.ERROR_ALREADY_EXISTS) || errors.Is(moveErr, windows.ERROR_FILE_EXISTS) {
+			if existing, rErr := readDPAPIVaultFile(path, entropy); rErr == nil {
+				return existing, nil
+			}
+		}
 		return nil, ErrUnavailable
 	}
 	return key, nil

@@ -445,7 +445,20 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
 	}
-	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !panicToVaultOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || w.Policy.SOLCap.MaxDailyRaw == 0 || spent+reserved+debitRaw > w.Policy.SOLCap.MaxDailyRaw) {
+	effectiveDailySOLCap := w.Policy.SOLCap.MaxDailyRaw
+	var mPolExec *MiningPolicy
+	if review.Operation == MiningOpCommit || review.Operation == MiningOpSession {
+		mPolExec = NormalizeMiningPolicy(w.Policy.Mining)
+		if mPolExec == nil {
+			_ = tx.Rollback()
+			s.mu.Unlock()
+			return LedgerEntry{}, fmt.Errorf("%w: missing mining policy on execution", ErrPolicyDenied)
+		}
+		if mPolExec.MaxDailySOLLamports > 0 && (effectiveDailySOLCap == 0 || mPolExec.MaxDailySOLLamports < effectiveDailySOLCap) {
+			effectiveDailySOLCap = mPolExec.MaxDailySOLLamports
+		}
+	}
+	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && review.Operation != "solana.burnAndCloseTokenAccount" && !panicToVaultOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || effectiveDailySOLCap == 0 || spent+reserved+debitRaw > effectiveDailySOLCap) {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: daily cap exhausted during atomic reservation", ErrPolicyDenied)
@@ -456,13 +469,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		return LedgerEntry{}, err
 	}
 	if review.Operation == MiningOpCommit && review.AmountRaw > 0 {
-		mPol := NormalizeMiningPolicy(w.Policy.Mining)
-		if mPol == nil {
-			_ = tx.Rollback()
-			s.mu.Unlock()
-			return LedgerEntry{}, fmt.Errorf("%w: missing mining policy on execution", ErrPolicyDenied)
-		}
-		if rErr := s.reserveMiningRoundTxLocked(ctx, tx, w.ID, firstStr(review.MiningCluster, mPol.Cluster), review.MiningRoundSlot, review.AmountRaw, mPol.MaxSOLPerRoundLamport); rErr != nil {
+		if rErr := s.reserveMiningRoundTxLocked(ctx, tx, w.ID, firstStr(review.MiningCluster, mPolExec.Cluster), review.MiningRoundSlot, review.AmountRaw, mPolExec.MaxSOLPerRoundLamport); rErr != nil {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, rErr

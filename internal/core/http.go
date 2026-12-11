@@ -355,8 +355,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			h.writeRateLimitError(w, wait)
 			return
 		}
+		backoffKey := "pw:" + h.ratePeerKey(r)
 		if r.Context().Value(privateIPCKey{}) != true {
-			if okBackoff, wait := h.loginBackoff.AllowWait(h.store.now()); !okBackoff {
+			if okBackoff, wait := h.loginBackoff.AllowKeyWait(h.store.now(), backoffKey); !okBackoff {
 				h.store.RecordSecurityAudit(r.Context(), "auth.login.backoff", h.ratePeerKey(r), r.URL.Path, "denied", "")
 				h.writeRateLimitError(w, wait)
 				return
@@ -393,12 +394,12 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			token, err = h.store.Login(r.Context(), request.Password)
 		}
 		if err != nil {
-			h.loginBackoff.RecordFailure(h.store.now())
+			h.loginBackoff.RecordFailureKey(h.store.now(), backoffKey)
 			h.store.RecordSecurityAudit(r.Context(), "auth.login.failed", h.ratePeerKey(r), r.URL.Path, "denied", "")
 			writeError(w, 401, "authentication failed; check credentials and claim-code expiry")
 			return
 		}
-		h.loginBackoff.Reset()
+		h.loginBackoff.ResetKey(backoffKey)
 		h.store.RecordSecurityAudit(r.Context(), "auth.login.succeeded", h.ratePeerKey(r), r.URL.Path, "ok", "")
 		if id, ok := r.Context().Value(remoteIdentityKey{}).(tailnet.Identity); ok && id.NodeID != "" {
 			h.store.clearRemoteSignedOut(id.NodeID)

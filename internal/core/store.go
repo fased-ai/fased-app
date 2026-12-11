@@ -286,7 +286,7 @@ func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *St
 			return nil, err
 		}
 		defer tx.Rollback()
-		_, err = tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE instance(id INTEGER PRIMARY KEY CHECK(id=1), instance_id TEXT NOT NULL, setup TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, password_salt BLOB, password_hash BLOB, claim_hash BLOB, claim_expires INTEGER);
+		_, err = tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE instance(id INTEGER PRIMARY KEY CHECK(id=1), instance_id TEXT NOT NULL, setup TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, password_salt BLOB, password_hash BLOB, password_kdf_time INTEGER NOT NULL DEFAULT 0, password_kdf_memory INTEGER NOT NULL DEFAULT 0, password_kdf_threads INTEGER NOT NULL DEFAULT 0, claim_hash BLOB, claim_expires INTEGER);
 CREATE TABLE sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 %s
 PRAGMA user_version=%d;`, pauseMigration, StateSchema))
@@ -323,6 +323,9 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 		if e = tx.Commit(); e != nil {
 			return nil, e
 		}
+	}
+	if err = ensureInstanceKDFColumns(ctx, db); err != nil {
+		return nil, err
 	}
 	store := &Store{db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, provider: providerState{apiCredentials: providerActivationEnabled}, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
 	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {

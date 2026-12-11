@@ -134,7 +134,7 @@ func TestPR5G2GenerateAgentKeyWithdraw3AndArbitrumBridge2Deposit(t *testing.T) {
 	}
 
 	// 1. Create Hyperliquid Testnet account with generateAgentKey=true (key generated inside fased-signer).
-	regTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "hyperliquid-key", "*", "")
+	regTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "hyperliquid-key", "register:testnet", "")
 	code, data := doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues", ts.URL, token, csrf, regTok, map[string]any{
 		"name":             "HL Generated Agent Testnet",
 		"venue":            "hyperliquid",
@@ -165,7 +165,7 @@ func TestPR5G2GenerateAgentKeyWithdraw3AndArbitrumBridge2Deposit(t *testing.T) {
 	}
 
 	// 2. Rotate agent key via POST /generate-agent.
-	rotTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "hyperliquid-key", "*", "")
+	rotTok := mintPR5G1StepUp(t, ts.URL, token, csrf, ownerPass, "hyperliquid-key", acctID, "")
 	code, data = doPR5G1Req(t, http.MethodPost, ts.URL+"/api/v1/wallets/venues/"+acctID+"/generate-agent", ts.URL, token, csrf, rotTok, map[string]any{})
 	if code != 200 {
 		t.Fatalf("POST /generate-agent: %d %s", code, data)

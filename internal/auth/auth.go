@@ -7,14 +7,15 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 )
 
-// ValidPassword checks the minimum rune count and maximum byte bound for owner passwords.
+// ValidPassword checks UTF-8 validity, trimmed minimum rune count, and maximum byte bound for owner passwords.
 func ValidPassword(password string) bool {
-	return utf8.RuneCountInString(password) >= 8 && len(password) <= 1024
+	return utf8.ValidString(password) && utf8.RuneCountInString(strings.TrimSpace(password)) >= 8 && len(password) <= 1024
 }
 
 // RandomToken returns a 43-character base64url encoding of 32 random bytes.
@@ -114,8 +115,9 @@ func (l *RateLimiter) AllowWait(now time.Time, key string, limit int) (bool, tim
 			}
 		}
 		if len(l.buckets) >= 1024 {
-			// Evict oldest idle UNLOCKED bucket (LRU) so active lockouts can never be
-			// cleared by bucket flooding; if all 1,024 buckets are actively locked, fail closed.
+			// First prefer evicting the oldest idle UNLOCKED bucket (LRU) so ordinary flooding
+			// cannot clear active lockouts. If ALL 1,024 buckets are actively locked (distributed
+			// spray), evict the oldest locked bucket rather than triggering a global fail-closed DoS.
 			var evictKey string
 			var oldest time.Time
 			for k, existing := range l.buckets {
@@ -128,9 +130,16 @@ func (l *RateLimiter) AllowWait(now time.Time, key string, limit int) (bool, tim
 				}
 			}
 			if evictKey == "" {
-				return false, time.Minute
+				for k, existing := range l.buckets {
+					if evictKey == "" || existing.lastSeen.Before(oldest) {
+						evictKey = k
+						oldest = existing.lastSeen
+					}
+				}
 			}
-			delete(l.buckets, evictKey)
+			if evictKey != "" {
+				delete(l.buckets, evictKey)
+			}
 		}
 		w = &rateWindow{start: now, lastSeen: now}
 		l.buckets[key] = w
@@ -156,65 +165,146 @@ func (l *RateLimiter) AllowWait(now time.Time, key string, limit int) (bool, tim
 	return true, 0
 }
 
-// GlobalBackoff tracks instance-wide authentication failures across all source IPs
-// and enforces progressive backoff against distributed credential stuffing.
-type GlobalBackoff struct {
-	mu          sync.Mutex
+type backoffEntry struct {
 	windowStart time.Time
+	lastSeen    time.Time
 	failures    int
 	blockedTill time.Time
 }
 
-// Allow reports whether an unauthenticated login/claim attempt is permitted at now.
+const (
+	maxBackoffKeys    = 1024
+	defaultBackoffKey = "_global"
+)
+
+// GlobalBackoff enforces bounded-memory per-key (per-IP / per-scope) progressive backoff
+// against credential stuffing without allowing remote failure sprays to lock out other IPs.
+type GlobalBackoff struct {
+	mu      sync.Mutex
+	entries map[string]*backoffEntry
+}
+
+func normalizeBackoffKey(key string) string {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return defaultBackoffKey
+	}
+	return k
+}
+
+func (g *GlobalBackoff) evictLocked(now time.Time) {
+	if len(g.entries) < maxBackoffKeys {
+		return
+	}
+	for k, e := range g.entries {
+		expiredWindow := !e.windowStart.IsZero() && now.Sub(e.windowStart) >= 5*time.Minute
+		expiredBlock := e.blockedTill.IsZero() || !now.Before(e.blockedTill)
+		if expiredWindow && expiredBlock {
+			delete(g.entries, k)
+		}
+	}
+	if len(g.entries) < maxBackoffKeys {
+		return
+	}
+	var evictKey string
+	var oldest time.Time
+	for k, e := range g.entries {
+		if evictKey == "" || e.lastSeen.Before(oldest) {
+			evictKey = k
+			oldest = e.lastSeen
+		}
+	}
+	if evictKey != "" {
+		delete(g.entries, evictKey)
+	}
+}
+
+// Allow reports whether an unauthenticated login/claim attempt on the default key is permitted at now.
 func (g *GlobalBackoff) Allow(now time.Time) bool {
-	ok, _ := g.AllowWait(now)
+	ok, _ := g.AllowKeyWait(now, defaultBackoffKey)
 	return ok
 }
 
-// AllowWait reports whether an unauthenticated login/claim attempt is permitted at now
-// and returns the remaining lockout wait duration when denied.
+// AllowWait reports whether an attempt on the default key is permitted at now and remaining wait if denied.
 func (g *GlobalBackoff) AllowWait(now time.Time) (bool, time.Duration) {
+	return g.AllowKeyWait(now, defaultBackoffKey)
+}
+
+// AllowKey reports whether an attempt for key is permitted at now.
+func (g *GlobalBackoff) AllowKey(now time.Time, key string) bool {
+	ok, _ := g.AllowKeyWait(now, key)
+	return ok
+}
+
+// AllowKeyWait reports whether an attempt for key (e.g., per-IP or per-scope) is permitted at now
+// and returns the remaining lockout wait duration when denied.
+func (g *GlobalBackoff) AllowKeyWait(now time.Time, key string) (bool, time.Duration) {
+	k := normalizeBackoffKey(key)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.blockedTill.IsZero() && now.Before(g.blockedTill) {
-		wait := g.blockedTill.Sub(now)
+	e := g.entries[k]
+	if e == nil {
+		return true, 0
+	}
+	e.lastSeen = now
+	if !e.blockedTill.IsZero() && now.Before(e.blockedTill) {
+		wait := e.blockedTill.Sub(now)
 		if wait < time.Second {
 			wait = time.Second
 		}
 		return false, wait
 	}
-	if !g.windowStart.IsZero() && now.Sub(g.windowStart) >= 5*time.Minute {
-		g.failures = 0
-		g.windowStart = time.Time{}
+	if !e.windowStart.IsZero() && now.Sub(e.windowStart) >= 5*time.Minute {
+		delete(g.entries, k)
 	}
 	return true, 0
 }
 
-// RecordFailure increments the global failure counter and applies progressive cooldowns
-// after sustained distributed failures (30+ in 5m -> 15s, 60+ -> 60s, 100+ -> 5m).
+// RecordFailure increments the default key's failure counter.
 func (g *GlobalBackoff) RecordFailure(now time.Time) {
+	g.RecordFailureKey(now, defaultBackoffKey)
+}
+
+// RecordFailureKey increments key's failure counter and applies progressive cooldowns
+// (30+ in 5m -> 15s, 60+ -> 60s, 100+ -> 5m) isolated strictly to that key.
+func (g *GlobalBackoff) RecordFailureKey(now time.Time, key string) {
+	k := normalizeBackoffKey(key)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.windowStart.IsZero() || now.Sub(g.windowStart) >= 5*time.Minute {
-		g.windowStart = now
-		g.failures = 0
+	if g.entries == nil {
+		g.entries = make(map[string]*backoffEntry)
 	}
-	g.failures++
+	e := g.entries[k]
+	if e == nil {
+		g.evictLocked(now)
+		e = &backoffEntry{windowStart: now, lastSeen: now}
+		g.entries[k] = e
+	}
+	e.lastSeen = now
+	if e.windowStart.IsZero() || now.Sub(e.windowStart) >= 5*time.Minute {
+		e.windowStart = now
+		e.failures = 0
+	}
+	e.failures++
 	switch {
-	case g.failures >= 100:
-		g.blockedTill = now.Add(5 * time.Minute)
-	case g.failures >= 60:
-		g.blockedTill = now.Add(60 * time.Second)
-	case g.failures >= 30:
-		g.blockedTill = now.Add(15 * time.Second)
+	case e.failures >= 100:
+		e.blockedTill = now.Add(5 * time.Minute)
+	case e.failures >= 60:
+		e.blockedTill = now.Add(60 * time.Second)
+	case e.failures >= 30:
+		e.blockedTill = now.Add(15 * time.Second)
 	}
 }
 
-// Reset clears the failure counter upon a successful owner login/claim.
+// Reset clears the default key's failure counter.
 func (g *GlobalBackoff) Reset() {
+	g.ResetKey(defaultBackoffKey)
+}
+
+// ResetKey clears key's failure counter upon a successful owner authentication.
+func (g *GlobalBackoff) ResetKey(key string) {
+	k := normalizeBackoffKey(key)
 	g.mu.Lock()
-	g.failures = 0
-	g.windowStart = time.Time{}
-	g.blockedTill = time.Time{}
+	delete(g.entries, k)
 	g.mu.Unlock()
 }

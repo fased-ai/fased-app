@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -89,6 +90,9 @@ type Service struct {
 	bpfVerifiedMu      sync.Mutex
 	bpfVerified        map[string]bpfVerifiedRecord
 	bpfVerifyFlight    callFlight[struct{}]
+	hlMidsMu           sync.Mutex
+	hlMidsCache        map[string]cachedHLMids
+	hlMidsFlight       callFlight[map[string]string]
 	vaultLocked        bool
 	vaultLockedAt      int64
 	vaultLockedReason  string
@@ -330,7 +334,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 	}
 
 	kdfT, kdfM, kdfP := vault.ProdKDFTime, vault.ProdKDFMemory, vault.ProdKDFThreads
-	if cfg.FastKDF {
+	if cfg.FastKDF && !onchain.IsReleaseBuild() {
 		kdfT, kdfM, kdfP = 1, 64, 1
 	}
 	svc := &Service{
@@ -343,6 +347,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_cache_cached_at ON tx_cache(cached_at);
 		now:               nowFn,
 		rpcRT:             newRPCRuntime(cfg.OnRPCUsage, cfg.CheckRPCQuota),
 		ownerProofs:       make(map[string]ownerProofEntry),
+		hlMidsCache:       make(map[string]cachedHLMids),
 		batchManifests:    make(map[string]registeredBatchManifest),
 		passkeyChallenges: make(map[string]passkeyChallengeEntry),
 		bpfVerified:       make(map[string]bpfVerifiedRecord),
@@ -931,8 +936,11 @@ func (s *Service) SetMainnetLiveEnabled(ctx context.Context, enabled bool, actor
 	return s.SecurityStatus(ctx)
 }
 
-// SetFastKDFForTests lowers Argon2id parameters strictly inside automated tests.
+// SetFastKDFForTests lowers Argon2id parameters strictly inside automated non-release tests.
 func (s *Service) SetFastKDFForTests() {
+	if onchain.IsReleaseBuild() || !testing.Testing() {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.kdfTime = 1

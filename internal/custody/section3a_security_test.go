@@ -227,7 +227,10 @@ func TestSection3AHyperliquidHardening(t *testing.T) {
 
 	pinnedVault := "0x2222222222222222222222222222222222222222"
 	otherVault := "0x3333333333333333333333333333333333333333"
-	regProof, _, err := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "*")
+	if _, _, wErr := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "*"); !errors.Is(wErr, ErrOwnerAuthRequired) {
+		t.Fatalf("expected wildcard hyperliquid-key to be rejected, got %v", wErr)
+	}
+	regProof, _, err := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "ven_hl_pinned")
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction(hyperliquid-key): %v", err)
 	}

@@ -2548,8 +2548,8 @@ export function TradeWorkspace() {
           ReturnType<typeof approveVenueBuilderFee>
         > | null = null;
         const ok = await stepUp.runWithStepUp(
-          "hyperliquid-key",
-          "*",
+          "evm-sign",
+          acct.id,
           async (tok) => {
             localRes = await approveVenueBuilderFee(
               core,

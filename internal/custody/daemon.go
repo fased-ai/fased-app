@@ -72,7 +72,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	if targetSock == "" {
 		targetSock = defaultCustodyEndpoint(svc.dir, isOwnerSocket)
 	}
-	ln, actualEndpoint, err := listenCustodyTransport(targetSock, allowedPeerUID, mode, socketGID)
+	ln, actualEndpoint, err := listenCustodyTransportWithRole(targetSock, allowedPeerUID, mode, socketGID, isOwnerSocket)
 	if err != nil {
 		return nil, err
 	}
@@ -427,22 +427,29 @@ func (s *SocketServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *SocketServer) ownerAuthEnforced(ctx context.Context) (bool, error) {
+	enrolled, err := s.svc.HasOwnerAuth(ctx)
+	if err != nil {
+		return false, err
+	}
+	hasPasskeys, pErr := s.svc.HasOwnerPasskeys(ctx)
+	if pErr != nil {
+		return false, pErr
+	}
+	return enrolled || hasPasskeys || s.svc.cfg.RequireOwnerAuth, nil
+}
+
 func (s *SocketServer) requireOwnerProof(w http.ResponseWriter, r *http.Request, action, walletID string) bool {
 	return s.requireOwnerProofBound(w, r, action, walletID, "")
 }
 
 func (s *SocketServer) requireOwnerProofBound(w http.ResponseWriter, r *http.Request, action, walletID, bindingDigest string) bool {
-	enrolled, err := s.svc.HasOwnerAuth(r.Context())
+	enforced, err := s.ownerAuthEnforced(r.Context())
 	if err != nil {
 		writeSockErr(w, err)
 		return false
 	}
-	hasPasskeys, pErr := s.svc.HasOwnerPasskeys(r.Context())
-	if pErr != nil {
-		writeSockErr(w, pErr)
-		return false
-	}
-	if !enrolled && !hasPasskeys && !s.svc.cfg.RequireOwnerAuth {
+	if !enforced {
 		return true
 	}
 	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
@@ -451,6 +458,45 @@ func (s *SocketServer) requireOwnerProofBound(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	return true
+}
+
+func (s *SocketServer) requireOwnerProofAnyWallet(w http.ResponseWriter, r *http.Request, action string, allowedWalletIDs ...string) bool {
+	enforced, err := s.ownerAuthEnforced(r.Context())
+	if err != nil {
+		writeSockErr(w, err)
+		return false
+	}
+	if !enforced {
+		return true
+	}
+	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
+	if err := s.svc.ConsumeOwnerProofAnyWallet(action, allowedWalletIDs, proof); err != nil {
+		writeSockErr(w, err)
+		return false
+	}
+	return true
+}
+
+func (s *SocketServer) requireHyperliquidKeyRegisterProof(w http.ResponseWriter, r *http.Request, req HyperliquidKeyRegisterRequest) bool {
+	acctID, err := validateHyperliquidAccountID(req.AccountID)
+	if err != nil {
+		writeSockErr(w, err)
+		return false
+	}
+	netName := strings.ToLower(strings.TrimSpace(req.Network))
+	if netName != "mainnet" && netName != "testnet" {
+		writeSockErr(w, fmt.Errorf("%w: hyperliquid network must be testnet or mainnet", ErrPolicyDenied))
+		return false
+	}
+	exists, err := s.svc.HasHyperliquidAgentKey(r.Context(), acctID)
+	if err != nil {
+		writeSockErr(w, err)
+		return false
+	}
+	if exists {
+		return s.requireOwnerProof(w, r, "hyperliquid-key", acctID)
+	}
+	return s.requireOwnerProofAnyWallet(w, r, "hyperliquid-key", acctID, "register:"+netName)
 }
 
 func (s *SocketServer) handleOwnerPasskeys(w http.ResponseWriter, r *http.Request) {
@@ -590,11 +636,15 @@ func (s *SocketServer) handleOwnerStatus(w http.ResponseWriter, r *http.Request)
 		writeSockErr(w, err)
 		return
 	}
-	hasPasskeys, _ := s.svc.HasOwnerPasskeys(r.Context())
+	hasPasskeys, err := s.svc.HasOwnerPasskeys(r.Context())
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
 	writeSockJSON(w, http.StatusOK, map[string]bool{
 		"hasOwnerAuth": has,
 		"hasPasskeys":  hasPasskeys,
-		"enforced":     has || s.svc.cfg.RequireOwnerAuth,
+		"enforced":     has || hasPasskeys || s.svc.cfg.RequireOwnerAuth,
 	})
 }
 
@@ -1064,7 +1114,7 @@ func (s *SocketServer) handleHyperliquidKeys(w http.ResponseWriter, r *http.Requ
 			writeSockErr(w, err)
 			return
 		}
-		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+		if !s.requireHyperliquidKeyRegisterProof(w, r, req) {
 			return
 		}
 		pub, err := s.svc.RegisterHyperliquidAgentKey(r.Context(), req)
@@ -1095,7 +1145,7 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
-		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+		if !s.requireHyperliquidKeyRegisterProof(w, r, req) {
 			return
 		}
 		pub, err := s.svc.GenerateHyperliquidAgentKey(r.Context(), req)
@@ -1116,7 +1166,7 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+		if !s.requireOwnerProof(w, r, "hyperliquid-key", accountID) {
 			return
 		}
 		deleted, err := s.svc.DeleteHyperliquidAgentKey(r.Context(), accountID)
@@ -1133,7 +1183,7 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
-		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+		if !s.requireOwnerProof(w, r, "hyperliquid-key", accountID) {
 			return
 		}
 		pub, err := s.svc.UpdateHyperliquidAgentKeyPolicy(r.Context(), accountID, req)
@@ -1169,7 +1219,7 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid order signing", ErrPolicyDenied))
 				return
 			}
-			digest := HyperliquidOrderProofDigest(accountID, req.Intent, req.Policy)
+			digest := HyperliquidOrderProofDigestWithLeverageSync(accountID, req.Intent, req.Policy, req.SyncLeverage)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return
 			}
@@ -1243,6 +1293,13 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
+		if enforced, eErr := s.ownerAuthEnforced(r.Context()); eErr != nil {
+			writeSockErr(w, eErr)
+			return
+		} else if enforced && req.Intent.Nonce == 0 {
+			writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid leverage signing", ErrPolicyDenied))
+			return
+		}
 		levDigest := HyperliquidLeverageProofDigest(accountID, req.Intent, req.Policy)
 		if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, levDigest) {
 			return
@@ -1263,13 +1320,12 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
-		var openNotional uint64
-		for _, leg := range req.Intent.Orders {
-			if n, nErr := venuecrypto.ComputeNotionalMicroUSD(leg.LimitPrice, leg.Size); nErr == nil && !leg.ReduceOnly {
-				openNotional += n
-			}
+		totalNotional, sumErr := SumHyperliquidBatchOrderNotional(req.Intent.Orders)
+		if sumErr != nil {
+			writeSockErr(w, sumErr)
+			return
 		}
-		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, openNotional)
+		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, totalNotional)
 		if err != nil {
 			writeSockErr(w, err)
 			return
@@ -1279,7 +1335,7 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid batch order signing", ErrPolicyDenied))
 				return
 			}
-			digest := HyperliquidBatchOrderProofDigest(accountID, req.Intent, req.Policy)
+			digest := HyperliquidBatchOrderProofDigestWithLeverageSync(accountID, req.Intent, req.Policy, req.SyncLeverage)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return
 			}
@@ -1308,13 +1364,12 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
-		var maxNotional uint64
-		for _, mod := range req.Intent.Modifies {
-			if n, nErr := venuecrypto.ComputeNotionalMicroUSD(mod.Order.LimitPrice, mod.Order.Size); nErr == nil && n > maxNotional {
-				maxNotional = n
-			}
+		totalNotional, sumErr := SumHyperliquidBatchModifyNotional(req.Intent.Modifies)
+		if sumErr != nil {
+			writeSockErr(w, sumErr)
+			return
 		}
-		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, maxNotional)
+		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, totalNotional)
 		if err != nil {
 			writeSockErr(w, err)
 			return
@@ -1359,6 +1414,13 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
+		if enforced, eErr := s.ownerAuthEnforced(r.Context()); eErr != nil {
+			writeSockErr(w, eErr)
+			return
+		} else if enforced && req.Intent.Nonce == 0 {
+			writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid isolated margin signing", ErrPolicyDenied))
+			return
+		}
 		isoDigest := HyperliquidIsolatedMarginProofDigest(accountID, req.Intent, req.Policy)
 		if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, isoDigest) {
 			return
@@ -1379,7 +1441,26 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
-		notional, _ := venuecrypto.ComputeNotionalMicroUSD(req.Intent.ReferenceMarkPrice, req.Intent.Size)
+		verifiedMid, mErr := s.svc.ResolveHyperliquidVerifiedMid(r.Context(), accountID, firstStr(req.Intent.Network, req.Policy.Network), req.Intent.Asset, req.Intent.AssetIndex, req.Intent.ReferenceMarkPrice)
+		if mErr != nil {
+			writeSockErr(w, mErr)
+			return
+		}
+		notional, nErr := venuecrypto.ComputeNotionalMicroUSD(req.Intent.ReferenceMarkPrice, req.Intent.Size)
+		if nErr != nil {
+			writeSockErr(w, fmt.Errorf("%w: invalid twap notional: %v", ErrPolicyDenied, nErr))
+			return
+		}
+		if vm := strings.TrimSpace(verifiedMid); vm != "" {
+			vmNotional, vmErr := venuecrypto.ComputeNotionalMicroUSD(vm, req.Intent.Size)
+			if vmErr != nil {
+				writeSockErr(w, fmt.Errorf("%w: invalid twap mid notional: %v", ErrPolicyDenied, vmErr))
+				return
+			}
+			if vmNotional > notional {
+				notional = vmNotional
+			}
+		}
 		needStepUp, err := s.svc.RequiresHyperliquidNotionalStepUp(r.Context(), accountID, notional)
 		if err != nil {
 			writeSockErr(w, err)
@@ -1390,7 +1471,7 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 				writeSockErr(w, fmt.Errorf("%w: explicit nonce required for step-up bound Hyperliquid twap signing", ErrPolicyDenied))
 				return
 			}
-			digest := HyperliquidTwapOrderProofDigest(accountID, req.Intent, req.Policy)
+			digest := HyperliquidTwapOrderProofDigestWithLeverageSync(accountID, req.Intent, req.Policy, req.SyncLeverage)
 			if !s.requireOwnerProofBound(w, r, "hyperliquid-sign", accountID, digest) {
 				return
 			}

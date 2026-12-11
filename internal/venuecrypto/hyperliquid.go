@@ -3,6 +3,7 @@ package venuecrypto
 import (
 	"encoding/hex"
 	"errors"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -305,6 +306,27 @@ func PriceDeviationBps(limitRaw, markRaw string) (uint64, bool, error) {
 	return q.Uint64(), rem.Sign() > 0, nil
 }
 
+// IsPassiveHyperliquidLimit reports whether a non-IOC limit order rests passively
+// against markRaw (buy limit <= mark or sell limit >= mark) using exact integer math.
+func IsPassiveHyperliquidLimit(isBuy bool, tif, limitRaw, markRaw string) bool {
+	if strings.EqualFold(strings.TrimSpace(tif), "Ioc") {
+		return false
+	}
+	limit, err := ParsePositiveDecimal(limitRaw)
+	if err != nil {
+		return false
+	}
+	mark, err := ParsePositiveDecimal(markRaw)
+	if err != nil {
+		return false
+	}
+	cmp := limit.Cmp(mark)
+	if isBuy {
+		return cmp <= 0
+	}
+	return cmp >= 0
+}
+
 func validHyperliquidAssetSymbol(sym string) bool {
 	if len(sym) == 0 || len(sym) > 32 {
 		return false
@@ -530,8 +552,8 @@ func validateHyperliquidOrderIntentInternal(intent HyperliquidOrderIntent, polic
 			return 0, err
 		}
 		maxTrigBps := limitBps
-		if intent.ReduceOnly && maxTrigBps < 5000 {
-			maxTrigBps = 5000
+		if intent.ReduceOnly && limitBps == 500 && maxTrigBps < 2500 {
+			maxTrigBps = 2500
 		}
 		if trigBps > maxTrigBps || (trigBps == maxTrigBps && trigRem) {
 			return 0, errors.New("Hyperliquid trigger price deviates beyond collar")
@@ -542,7 +564,11 @@ func validateHyperliquidOrderIntentInternal(intent HyperliquidOrderIntent, polic
 	if err != nil {
 		return 0, err
 	}
-	if bps > limitBps || (bps == limitBps && hasRem) {
+	effLimitBps := limitBps
+	if limitBps == 500 && IsPassiveHyperliquidLimit(intent.IsBuy, intent.TimeInForce, intent.LimitPrice, intent.ReferenceMarkPrice) {
+		effLimitBps = 2500
+	}
+	if bps > effLimitBps || (bps == effLimitBps && hasRem) {
 		return 0, errors.New("Hyperliquid limit price deviates beyond fat-finger collar")
 	}
 	return notional, nil
@@ -647,8 +673,7 @@ func ValidateHyperliquidBatchOrderIntentForProfile(intent HyperliquidBatchOrderI
 	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
 		return 0, errors.New("Hyperliquid batch order intent expired")
 	}
-	var openNotional uint64
-	var maxLegNotional uint64
+	var totalNotional uint64
 	for i, leg := range intent.Orders {
 		if leg.Network == "" {
 			leg.Network = intent.Network
@@ -666,27 +691,18 @@ func ValidateHyperliquidBatchOrderIntentForProfile(intent HyperliquidBatchOrderI
 		if err != nil {
 			return 0, errors.New("batch leg " + strconv.Itoa(i) + ": " + err.Error())
 		}
-		if legNotional > maxLegNotional {
-			maxLegNotional = legNotional
+		if totalNotional > math.MaxUint64-legNotional {
+			return 0, errors.New("batch order notional overflows uint64")
 		}
-		if !leg.ReduceOnly {
-			openNotional += legNotional
-			if openNotional < legNotional {
-				return 0, errors.New("batch order notional overflows uint64")
-			}
-		}
+		totalNotional += legNotional
 	}
-	effectiveNotional := openNotional
-	if effectiveNotional == 0 {
-		effectiveNotional = maxLegNotional
-	}
-	if effectiveNotional > policy.MaxNotionalMicroUSD {
+	if totalNotional > policy.MaxNotionalMicroUSD {
 		return 0, errors.New("Hyperliquid batch order notional exceeds policy cap")
 	}
-	if intent.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled && maxOrderMicroUSD > 0 && effectiveNotional > maxOrderMicroUSD {
+	if intent.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled && maxOrderMicroUSD > 0 && totalNotional > maxOrderMicroUSD {
 		return 0, errors.New("Hyperliquid batch order notional exceeds mainnet-capped limit")
 	}
-	return effectiveNotional, nil
+	return totalNotional, nil
 }
 
 // ValidateHyperliquidBatchModifyIntentForProfile validates 1..20 native order modifications.
@@ -706,7 +722,7 @@ func ValidateHyperliquidBatchModifyIntentForProfile(intent HyperliquidBatchModif
 	if intent.ExpiresAt <= now || intent.ExpiresAt > policy.ExpiresAt {
 		return 0, errors.New("Hyperliquid batch modify intent expired")
 	}
-	var maxLeg uint64
+	var totalNotional uint64
 	for _, mod := range intent.Modifies {
 		if mod.Order.Network == "" {
 			mod.Order.Network = intent.Network
@@ -721,11 +737,18 @@ func ValidateHyperliquidBatchModifyIntentForProfile(intent HyperliquidBatchModif
 		if err != nil {
 			return 0, err
 		}
-		if n > maxLeg {
-			maxLeg = n
+		if totalNotional > math.MaxUint64-n {
+			return 0, errors.New("batch modify notional overflows uint64")
 		}
+		totalNotional += n
 	}
-	return maxLeg, nil
+	if totalNotional > policy.MaxNotionalMicroUSD {
+		return 0, errors.New("Hyperliquid batch modify notional exceeds policy cap")
+	}
+	if intent.Network == "mainnet" && mainnetCapped && !HyperliquidActivationEnabled && maxOrderMicroUSD > 0 && totalNotional > maxOrderMicroUSD {
+		return 0, errors.New("Hyperliquid batch modify notional exceeds mainnet-capped limit")
+	}
+	return totalNotional, nil
 }
 
 // ValidateHyperliquidBatchCancelIntentForProfile validates 1..50 cancel-by-oid items.
@@ -770,8 +793,8 @@ func ValidateHyperliquidUpdateIsolatedMarginIntentForProfile(intent HyperliquidU
 	if IsHyperliquidSpotAssetIndex(intent.AssetIndex) || intent.AssetIndex > HyperliquidMaxAssetIndex {
 		return errors.New("Hyperliquid updateIsolatedMargin requires perp asset index")
 	}
-	if intent.DeltaMicroUSD == 0 {
-		return errors.New("Hyperliquid isolated margin adjustment must be non-zero")
+	if intent.DeltaMicroUSD == 0 || intent.DeltaMicroUSD == math.MinInt64 {
+		return errors.New("Hyperliquid isolated margin adjustment invalid")
 	}
 	absDelta := intent.DeltaMicroUSD
 	if absDelta < 0 {

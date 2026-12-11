@@ -43,7 +43,10 @@ func TestCustodyPhase1CHyperliquidModifySpotAndBoundStepUp(t *testing.T) {
 	if err := svc.ConfigureOwnerAuth(ctx, ownerPass); err != nil {
 		t.Fatalf("ConfigureOwnerAuth: %v", err)
 	}
-	regProof, _, err := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "*")
+	if _, _, wErr := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "*"); !errors.Is(wErr, ErrOwnerAuthRequired) {
+		t.Fatalf("expected wildcard hyperliquid-key proof to be rejected, got %v", wErr)
+	}
+	regProof, _, err := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-key", "ven_hl_p1c")
 	if err != nil {
 		t.Fatalf("AuthorizeOwnerAction: %v", err)
 	}
@@ -168,17 +171,30 @@ func TestCustodyPhase1CHyperliquidModifySpotAndBoundStepUp(t *testing.T) {
 		t.Fatalf("expected SignHyperliquidModify to succeed, got signed=%+v err=%v", signedMod, err)
 	}
 
-	// PR 5A.1: Repeated modifies must NOT double-count daily notional toward MaxDailyUSD ($2000).
-	for n := uint64(3); n <= 4; n++ {
-		nextMod := modIntent
-		nextMod.Order.Nonce = n
-		nextMod.Order.LimitPrice = "94900"
-		nextProof, _, pErr := appCli.AuthorizeOwnerActionBound(ctx, ownerPass, "hyperliquid-sign", "ven_hl_p1c", HyperliquidModifyProofDigest("ven_hl_p1c", nextMod, pol))
-		if pErr != nil {
-			t.Fatalf("AuthorizeOwnerActionBound(mod %d): %v", n, pErr)
-		}
-		if _, mErr := appCli.SignHyperliquidModify(WithOwnerProof(ctx, nextProof), "ven_hl_p1c", nextMod, pol); mErr != nil {
-			t.Fatalf("modify %d rejected due to double-counted daily cap: %v", n, mErr)
-		}
+	// PR S1b: SignHyperliquidModify MUST atomically increment hyperliquid_daily_usage so a
+	// compromised caller cannot bypass MaxDailyNotionalMicroUSD via repeated upsize modifies.
+	keysAfterMod, err := appCli.ListHyperliquidAgentKeys(ctx)
+	if err != nil || len(keysAfterMod) != 1 {
+		t.Fatalf("ListHyperliquidAgentKeys: %v (%+v)", err, keysAfterMod)
+	}
+	spentBefore := keysAfterMod[0].DailySpentMicroUSD
+	nextMod := modIntent
+	nextMod.Order.Nonce = 3
+	nextMod.Order.LimitPrice = "94900"
+	nextProof, _, pErr := appCli.AuthorizeOwnerActionBound(ctx, ownerPass, "hyperliquid-sign", "ven_hl_p1c", HyperliquidModifyProofDigest("ven_hl_p1c", nextMod, pol))
+	if pErr != nil {
+		t.Fatalf("AuthorizeOwnerActionBound(mod 3): %v", pErr)
+	}
+	signedNext, mErr := appCli.SignHyperliquidModify(WithOwnerProof(ctx, nextProof), "ven_hl_p1c", nextMod, pol)
+	if mErr != nil {
+		t.Fatalf("modify 3 failed unexpectedly: %v", mErr)
+	}
+	keysAfterMod2, err := appCli.ListHyperliquidAgentKeys(ctx)
+	if err != nil || len(keysAfterMod2) != 1 {
+		t.Fatalf("ListHyperliquidAgentKeys(after): %v", err)
+	}
+	if keysAfterMod2[0].DailySpentMicroUSD != spentBefore+signedNext.NotionalMicroUSD {
+		t.Fatalf("expected modify to increment daily spent by %d (from %d to %d), got %d",
+			signedNext.NotionalMicroUSD, spentBefore, spentBefore+signedNext.NotionalMicroUSD, keysAfterMod2[0].DailySpentMicroUSD)
 	}
 }
