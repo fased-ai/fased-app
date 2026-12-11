@@ -388,7 +388,7 @@ test("News Ask in Chat launches V2 chat with headline context", async ({
     page.getByRole("heading", { name: "News", exact: true, level: 1 }),
   ).toBeVisible({ timeout: 12000 });
   const firstEvent = page
-    .getByTestId("intel-events-list")
+    .getByTestId("terminal-wire-list")
     .getByRole("button")
     .first();
   await expect(firstEvent).toBeVisible({ timeout: 12000 });

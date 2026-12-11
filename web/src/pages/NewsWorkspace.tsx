@@ -65,6 +65,7 @@ import {
   readSquawkEnabled,
 } from "../components/news/NewsBreakingRibbon";
 import { NewsLiveStreamsModal } from "../components/news/NewsLiveStreamsModal";
+import { NewsCommandTerminal } from "../components/news/NewsCommandTerminal";
 import { PolymarketPositionsPanel } from "../components/news/PolymarketPositionsPanel";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
 import {
@@ -82,7 +83,14 @@ import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
 
 type WireTab =
-  "wire" | "map" | "pulse" | "macro" | "intel" | "predictions" | "study";
+  | "terminal"
+  | "wire"
+  | "map"
+  | "pulse"
+  | "macro"
+  | "intel"
+  | "predictions"
+  | "study";
 
 function readPortfolioTickers(): Set<string> {
   const out = new Set<string>(["BTC", "ETH", "SOL", "HYPE", "NVDA", "SPY"]);
@@ -131,19 +139,21 @@ export function NewsWorkspace() {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [wireTab, setWireTab] = useState<WireTab>(() =>
-    route === "news/map"
-      ? "map"
-      : route === "news/intel"
-        ? "intel"
-        : route === "news/macro"
-          ? "macro"
-          : route === "news/pulse"
-            ? "pulse"
-            : route === "news/predictions"
-              ? "predictions"
-              : route === "news/study"
-                ? "study"
-                : "wire",
+    route === "news/wire"
+      ? "wire"
+      : route === "news/map"
+        ? "map"
+        : route === "news/intel"
+          ? "intel"
+          : route === "news/macro"
+            ? "macro"
+            : route === "news/pulse"
+              ? "pulse"
+              : route === "news/predictions"
+                ? "predictions"
+                : route === "news/study"
+                  ? "study"
+                  : "terminal",
   );
   const [activeCluster, setActiveCluster] = useState("");
   const [predVenue, setPredVenue] = useState<PredictionVenueFilter>("");
@@ -192,7 +202,11 @@ export function NewsWorkspace() {
   const singleCategoryParam = categories.length === 1 ? categories[0] : "";
 
   useEffect(() => {
-    if (route === "news/map") {
+    if (route === "news") {
+      setWireTab("terminal");
+    } else if (route === "news/wire") {
+      setWireTab("wire");
+    } else if (route === "news/map") {
       setWireTab("map");
     } else if (route === "news/intel") {
       setWireTab("intel");
@@ -587,7 +601,7 @@ export function NewsWorkspace() {
     if (
       reqCore.mode !== "ready" ||
       !selectedEvent ||
-      (wireTab !== "wire" && wireTab !== "macro")
+      (wireTab !== "terminal" && wireTab !== "wire" && wireTab !== "macro")
     ) {
       setMatchedMarkets([]);
       setMatchingMarkets(false);
@@ -688,6 +702,34 @@ export function NewsWorkspace() {
       profileId,
       title: ev.title,
       prompt: buildIntelChatPrompt(ev),
+    });
+  }
+
+  function launchDeskBrief(headlines: IntelEvent[]) {
+    const profileId = agents.profileId || "trading-analyst";
+    const topLines = headlines
+      .slice(0, 8)
+      .map(
+        (ev, idx) =>
+          `${idx + 1}. [${ev.category.toUpperCase()} · ${ev.sourceName}] ${ev.title}${(ev.tickers ?? []).length ? ` (${ev.tickers!.slice(0, 3).join(", ")})` : ""}`,
+      )
+      .join("\n");
+    const topPreds = (predictions?.markets ?? [])
+      .slice(0, 4)
+      .map((m) => `- ${m.question}: YES ${formatProbPct(m.yesProb)}`)
+      .join("\n");
+    launchChatPrompt({
+      profileId,
+      title: t("AI Desk Brief"),
+      prompt: [
+        "Synthesize an actionable 24h trading desk brief from these live deduplicated wire catalysts and prediction market odds. Highlight: (1) top 3 tradeable setups across Crypto, Equities, Commodities & Polymarket, (2) tail risks / macro blackouts, and (3) invalidation triggers.",
+        "",
+        "Top Headlines:",
+        topLines || "(No headlines)",
+        topPreds ? `\nLive Prediction Markets:\n${topPreds}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     });
   }
 
@@ -904,11 +946,25 @@ export function NewsWorkspace() {
             <button
               type="button"
               role="tab"
+              data-testid="news-tab-terminal"
+              aria-selected={wireTab === "terminal"}
+              className={`wt-subbar-tab ${wireTab === "terminal" ? "is-active" : ""}`}
+              onClick={() => {
+                setWireTab("terminal");
+                if (route !== "news") navigate("news");
+              }}
+            >
+              <span>{t("Terminal")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="news-tab-wire"
               aria-selected={wireTab === "wire"}
               className={`wt-subbar-tab ${wireTab === "wire" ? "is-active" : ""}`}
               onClick={() => {
                 setWireTab("wire");
-                if (route !== "news") navigate("news");
+                if (route !== "news/wire") navigate("news/wire");
               }}
             >
               <span>{t("News Wire")}</span>
@@ -1062,8 +1118,8 @@ export function NewsWorkspace() {
         onToggleSquawk={toggleSquawk}
         onSelectEvent={(ev) => {
           setSelectedId(ev.id);
-          if (wireTab !== "wire") {
-            setWireTab("wire");
+          if (wireTab !== "terminal" && wireTab !== "wire") {
+            setWireTab("terminal");
             if (route !== "news") navigate("news");
           }
         }}
@@ -1076,7 +1132,41 @@ export function NewsWorkspace() {
           </div>
         )}
 
-        {wireTab === "intel" ? (
+        {wireTab === "terminal" ? (
+          <NewsCommandTerminal
+            core={reqCore}
+            t={t}
+            mapSummary={mapSummary}
+            events={filteredEvents}
+            selectedEvent={selectedEvent}
+            selectedAnalysis={selectedAnalysis}
+            analyzingStory={analyzingStory}
+            matchedMarkets={matchedMarkets}
+            pulseSnapshot={pulseSnapshot}
+            sentimentPulse={sentimentPulse}
+            predictions={predictions}
+            predVenue={predVenue}
+            sentimentText={sentimentText}
+            sentimentTone={sentimentTone}
+            onSelectPredVenue={setPredVenue}
+            onSelectEventId={setSelectedId}
+            onOpenTickerChart={openTickerChart}
+            onTradeMarket={(mkt) => setTradePolyMarket(mkt)}
+            onAskAgent={askAgent}
+            onAnalyzeEvent={(ev) => {
+              if (ev.storyId) void handleAnalyzeStoryId(ev.storyId);
+            }}
+            onCreateAlertFromEvent={createAlertFromEvent}
+            onCreateTaskFromArbitrage={createTaskFromArbitrage}
+            onLaunchDeskBrief={launchDeskBrief}
+            onOpenStreamsModal={() => setStreamsOpen(true)}
+            onNavigateTasks={() => navigate("tasks")}
+            onOpenFullWire={() => {
+              setWireTab("wire");
+              if (route !== "news/wire") navigate("news/wire");
+            }}
+          />
+        ) : wireTab === "intel" ? (
           <div className="f-panel nws-intel-full" data-testid="news-intel-full">
             <MarketIntelPanel
               venue="hyperliquid"
@@ -1110,7 +1200,7 @@ export function NewsWorkspace() {
             onSelectWireEvent={(evId) => {
               setSelectedId(evId);
               setWireTab("wire");
-              if (route !== "news") navigate("news");
+              if (route !== "news/wire") navigate("news/wire");
             }}
           />
         ) : wireTab === "pulse" ? (
@@ -1122,17 +1212,17 @@ export function NewsWorkspace() {
             onSelectCatalyst={(cat) => {
               setCatalyst(cat);
               setWireTab("wire");
-              if (route !== "news") navigate("news");
+              if (route !== "news/wire") navigate("news/wire");
             }}
             onSelectStory={(storyId) => {
               setSelectedId(storyId);
               setWireTab("wire");
-              if (route !== "news") navigate("news");
+              if (route !== "news/wire") navigate("news/wire");
             }}
             onAnalyzeStory={(storyId) => {
               setSelectedId(storyId);
               setWireTab("wire");
-              if (route !== "news") navigate("news");
+              if (route !== "news/wire") navigate("news/wire");
               void handleAnalyzeStoryId(storyId);
             }}
             onCreateTaskFromArbitrage={createTaskFromArbitrage}

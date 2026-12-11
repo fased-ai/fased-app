@@ -42,6 +42,7 @@ type Selection =
 
 export interface NewsSituationMapProps {
   t: (key: string) => string;
+  compact?: boolean;
   mapSummary: IntelMapSummary | null;
   events: IntelEvent[];
   predictions: PredictionMarket[];
@@ -111,6 +112,7 @@ function quickMatchLocalMarkets(
 
 export function NewsSituationMap({
   t,
+  compact = false,
   mapSummary,
   events,
   predictions,
@@ -307,7 +309,7 @@ export function NewsSituationMap({
         </div>
       </div>
 
-      <div className="nws-map-grid">
+      <div className={`nws-map-grid ${compact ? "is-compact" : ""}`}>
         <div
           className={`f-panel nws-map-stage ${dragging ? "is-dragging" : ""}`}
           onWheel={(e) => {
@@ -469,7 +471,10 @@ export function NewsSituationMap({
                     cy={cy}
                     r={selected ? radius * 1.45 : radius}
                     className={`nws-map-pin is-${tone} ${selected ? "is-selected" : ""}`}
-                    onClick={() => setSelection({ kind: "event", event: ev })}
+                    onClick={() => {
+                      setSelection({ kind: "event", event: ev });
+                      if (compact) onSelectWireEvent(ev.id);
+                    }}
                     onMouseEnter={() => setHoveredLabel(ev.title.slice(0, 88))}
                     onMouseLeave={() => setHoveredLabel("")}
                   />
@@ -520,339 +525,404 @@ export function NewsSituationMap({
                 );
               })}
           </svg>
-        </div>
-
-        <aside
-          className="f-panel nws-map-dossier"
-          data-testid="map-tactical-dossier"
-          aria-label={t("Tactical Dossier")}
-        >
-          {selection?.kind === "chokepoint" ? (
-            <div className="nws-dossier-body">
-              <div className="nws-dossier-head">
-                <div>
-                  <span className="nws-related-label">
-                    {t("Maritime Chokepoint")}
-                  </span>
-                  <h3>{selection.status.point.name}</h3>
-                </div>
-                <span
-                  className={`f-pill f-mono ${selection.status.level === "critical" ? "is-danger" : selection.status.level === "elevated" ? "is-warn" : ""}`}
-                >
-                  {selection.status.level.toUpperCase()}
-                </span>
-              </div>
-              <p className="nws-reader-summary">
-                {selection.status.point.note}
-              </p>
-              <div className="f-chip-group">
-                {selection.status.point.tickers.map((tk) => (
-                  <button
-                    key={tk}
-                    type="button"
-                    className="nws-ticker-chip f-mono"
-                    onClick={() => onOpenTickerChart(tk)}
-                  >
-                    <CandlestickChart size={11} aria-hidden="true" />
-                    <span>{tk}</span>
-                  </button>
-                ))}
-              </div>
-              {selectionMarkets.length > 0 && (
-                <div className="nws-related-markets">
-                  <span className="nws-related-label">
-                    {t("Related Polymarket")}
-                  </span>
-                  {selectionMarkets.map((mkt) => (
-                    <div key={mkt.id} className="nws-related-row">
-                      <span className="nws-related-q">{mkt.question}</span>
-                      <span className="f-pill f-mono">
-                        {formatProbPct(mkt.yesProb)}
-                      </span>
-                      <button
-                        type="button"
-                        className="wt-btn-soft nws-poly-trade-btn"
-                        onClick={() => onTradeMarket(mkt)}
-                      >
-                        {t("Trade")}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="nws-dossier-list">
-                <span className="nws-related-label">
-                  {`${t("Nearby signals")} (${selection.status.nearbyEvents.length})`}
-                </span>
-                {selection.status.nearbyEvents.length === 0 ? (
-                  <p className="nws-empty-inline">
-                    {t("No active alerts near this chokepoint.")}
-                  </p>
-                ) : (
-                  selection.status.nearbyEvents.map((ev) => (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      className="nws-dossier-item"
-                      onClick={() => setSelection({ kind: "event", event: ev })}
-                    >
-                      <span className="nws-dossier-item-title">{ev.title}</span>
-                      <span className="nws-age f-mono">
-                        {formatRelativeTime(ev.publishedAt)}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          ) : selection?.kind === "cluster" ? (
-            <div className="nws-dossier-body">
-              <div className="nws-dossier-head">
-                <div>
-                  <span className="nws-related-label">
-                    {t("Crisis Cluster")}
-                  </span>
-                  <h3>{selection.cluster.topic}</h3>
-                </div>
-                <span className="f-pill is-warn f-mono">
-                  {`${selection.cluster.eventCount} ${t("signals")}`}
-                </span>
-              </div>
-              <div className="nws-reader-badges f-mono">
-                <span className="f-pill">
-                  {selection.cluster.region.toUpperCase()}
-                </span>
-                <span className="f-pill">
-                  {`${t("Urgency")} ${Math.round(selection.cluster.avgUrgency * 100)}%`}
-                </span>
-                <span className="f-pill">
-                  {`${selection.cluster.sources.length} ${t("wires")}`}
-                </span>
-              </div>
-              {(selection.cluster.tickers?.length ?? 0) > 0 && (
-                <div className="f-chip-group">
-                  {selection.cluster.tickers!.map((tk) => (
-                    <button
-                      key={tk}
-                      type="button"
-                      className="nws-ticker-chip f-mono"
-                      onClick={() =>
-                        onOpenTickerChart(tk, selection.cluster.sentiment)
-                      }
-                    >
-                      <CandlestickChart size={11} aria-hidden="true" />
-                      <span>{tk}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {selectionMarkets.length > 0 && (
-                <div className="nws-related-markets">
-                  <span className="nws-related-label">
-                    {t("Related Polymarket")}
-                  </span>
-                  {selectionMarkets.map((mkt) => (
-                    <div key={mkt.id} className="nws-related-row">
-                      <span className="nws-related-q">{mkt.question}</span>
-                      <span className="f-pill f-mono">
-                        {formatProbPct(mkt.yesProb)}
-                      </span>
-                      <button
-                        type="button"
-                        className="wt-btn-soft nws-poly-trade-btn"
-                        onClick={() => onTradeMarket(mkt)}
-                      >
-                        {t("Trade")}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="nws-dossier-list">
-                {clusterEvents.map((ev) => (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    className="nws-dossier-item"
-                    onClick={() => setSelection({ kind: "event", event: ev })}
-                  >
-                    <span className="nws-dossier-item-title">{ev.title}</span>
-                    <span className="nws-age f-mono">{ev.sourceName}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : selection?.kind === "event" ? (
-            <div className="nws-dossier-body">
-              <div className="nws-reader-meta">
-                <span className="nws-reader-source">
-                  {selection.event.verified && (
-                    <ShieldCheck size={13} aria-hidden="true" />
-                  )}
-                  <span>{selection.event.sourceName}</span>
-                </span>
-                <span className="nws-age f-mono">
-                  {formatRelativeTime(selection.event.publishedAt)}
-                </span>
-              </div>
-              <h3 className="nws-dossier-title">{selection.event.title}</h3>
-              <div className="nws-reader-badges f-mono">
-                <span className="f-pill">
-                  {selection.event.region.toUpperCase()}
-                </span>
-                {selection.event.catalyst &&
-                  selection.event.catalyst !== "general" && (
-                    <span className="f-pill">
-                      {formatCatalystLabel(selection.event.catalyst)}
-                    </span>
-                  )}
-                <span className="f-pill">
-                  {`${t("Urgency")} ${Math.round(selection.event.urgency * 100)}%`}
-                </span>
-              </div>
-              {selection.event.summary && (
-                <p className="nws-reader-summary">{selection.event.summary}</p>
-              )}
-              {(selection.event.tickers?.length ?? 0) > 0 && (
-                <div className="f-chip-group">
-                  {selection.event.tickers!.map((tk) => (
-                    <button
-                      key={tk}
-                      type="button"
-                      className="nws-ticker-chip f-mono"
-                      onClick={() =>
-                        onOpenTickerChart(tk, selection.event.sentiment)
-                      }
-                    >
-                      <CandlestickChart size={11} aria-hidden="true" />
-                      <span>{tk}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {selectionMarkets.length > 0 && (
-                <div className="nws-related-markets">
-                  <span className="nws-related-label">
-                    {t("Related Polymarket")}
-                  </span>
-                  {selectionMarkets.map((mkt) => (
-                    <div key={mkt.id} className="nws-related-row">
-                      <span className="nws-related-q">{mkt.question}</span>
-                      <span className="f-pill f-mono">
-                        {formatProbPct(mkt.yesProb)}
-                      </span>
-                      <button
-                        type="button"
-                        className="wt-btn-soft nws-poly-trade-btn"
-                        onClick={() => onTradeMarket(mkt)}
-                      >
-                        {t("Trade")}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="nws-reader-actions">
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  onClick={() => onAskAgent(selection.event)}
-                >
-                  <MessageSquare size={12} aria-hidden="true" />
-                  <span>{t("Ask in Chat")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  onClick={() => onCreateAlertFromEvent(selection.event)}
-                >
-                  <Zap size={12} aria-hidden="true" />
-                  <span>{t("Create Task")}</span>
-                </button>
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  onClick={() => onSelectWireEvent(selection.event.id)}
-                >
-                  <span>{t("Open in Wire")}</span>
-                </button>
-                {safeHttpsHref(selection.event.url) && (
-                  <a
-                    href={safeHttpsHref(selection.event.url)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="f-icon-btn"
-                    title={t("Open source")}
-                    aria-label={t("Open source")}
-                  >
-                    <ExternalLink size={12} aria-hidden="true" />
-                  </a>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="nws-dossier-body">
-              <div className="nws-dossier-head">
-                <h3 className="nws-card-heading">{t("Global Flashpoints")}</h3>
-                <span className="f-mono nws-pill-count">
-                  {chokepointStatuses.length}
-                </span>
-              </div>
-              <div className="nws-dossier-list">
-                <span className="nws-related-label">
-                  {t("Strategic Chokepoints")}
-                </span>
-                {chokepointStatuses.map((st) => (
+          {compact && (
+            <div className="nws-map-choke-strip">
+              {chokepointStatuses.map((st) => {
+                const isSel =
+                  selection?.kind === "chokepoint" &&
+                  selection.status.point.id === st.point.id;
+                return (
                   <button
                     key={st.point.id}
                     type="button"
-                    className="nws-dossier-item"
+                    className={`nws-choke-chip f-mono is-${st.level} ${isSel ? "is-selected" : ""}`}
                     onClick={() => {
                       setSelection({ kind: "chokepoint", status: st });
                       focusLatLon(st.point.lat, st.point.lon, 2.4);
                     }}
                   >
-                    <span className="nws-dossier-item-title">
-                      {st.point.name}
-                    </span>
-                    <span
-                      className={`f-pill f-mono ${st.level === "critical" ? "is-danger" : st.level === "elevated" ? "is-warn" : ""}`}
-                    >
-                      {st.level === "normal"
-                        ? "OK"
-                        : `${st.level.toUpperCase()} · ${st.nearbyEvents.length}`}
-                    </span>
+                    <span>{st.point.shortName}</span>
+                    {st.nearbyEvents.length > 0 && (
+                      <span>{st.nearbyEvents.length}</span>
+                    )}
                   </button>
-                ))}
-              </div>
-              {clusters.length > 0 && (
-                <div className="nws-dossier-list">
-                  <span className="nws-related-label">
-                    {t("Active Clusters")}
-                  </span>
-                  {clusters.slice(0, 6).map((cl) => (
+                );
+              })}
+              {selection?.kind === "chokepoint" && (
+                <div className="nws-map-choke-inline">
+                  {selection.status.point.tickers.slice(0, 3).map((tk) => (
                     <button
-                      key={cl.id}
+                      key={tk}
                       type="button"
-                      className="nws-dossier-item"
-                      onClick={() => {
-                        setSelection({ kind: "cluster", cluster: cl });
-                        if (cl.lat !== 0 || cl.lon !== 0) {
-                          focusLatLon(cl.lat, cl.lon, 2.4);
-                        }
-                      }}
+                      className="nws-ticker-chip f-mono"
+                      onClick={() => onOpenTickerChart(tk)}
                     >
-                      <span className="nws-dossier-item-title">{cl.topic}</span>
-                      <span className="nws-age f-mono">
-                        {`${cl.eventCount} · ${cl.region.toUpperCase()}`}
-                      </span>
+                      <CandlestickChart size={10} aria-hidden="true" />
+                      <span>{tk}</span>
                     </button>
                   ))}
+                  {selectionMarkets[0] && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft nws-poly-trade-btn"
+                      onClick={() => onTradeMarket(selectionMarkets[0])}
+                    >
+                      {`YES ${formatProbPct(selectionMarkets[0].yesProb)} · ${t("Trade")}`}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           )}
-        </aside>
+        </div>
+
+        {!compact && (
+          <aside
+            className="f-panel nws-map-dossier"
+            data-testid="map-tactical-dossier"
+            aria-label={t("Tactical Dossier")}
+          >
+            {selection?.kind === "chokepoint" ? (
+              <div className="nws-dossier-body">
+                <div className="nws-dossier-head">
+                  <div>
+                    <span className="nws-related-label">
+                      {t("Maritime Chokepoint")}
+                    </span>
+                    <h3>{selection.status.point.name}</h3>
+                  </div>
+                  <span
+                    className={`f-pill f-mono ${selection.status.level === "critical" ? "is-danger" : selection.status.level === "elevated" ? "is-warn" : ""}`}
+                  >
+                    {selection.status.level.toUpperCase()}
+                  </span>
+                </div>
+                <p className="nws-reader-summary">
+                  {selection.status.point.note}
+                </p>
+                <div className="f-chip-group">
+                  {selection.status.point.tickers.map((tk) => (
+                    <button
+                      key={tk}
+                      type="button"
+                      className="nws-ticker-chip f-mono"
+                      onClick={() => onOpenTickerChart(tk)}
+                    >
+                      <CandlestickChart size={11} aria-hidden="true" />
+                      <span>{tk}</span>
+                    </button>
+                  ))}
+                </div>
+                {selectionMarkets.length > 0 && (
+                  <div className="nws-related-markets">
+                    <span className="nws-related-label">
+                      {t("Related Polymarket")}
+                    </span>
+                    {selectionMarkets.map((mkt) => (
+                      <div key={mkt.id} className="nws-related-row">
+                        <span className="nws-related-q">{mkt.question}</span>
+                        <span className="f-pill f-mono">
+                          {formatProbPct(mkt.yesProb)}
+                        </span>
+                        <button
+                          type="button"
+                          className="wt-btn-soft nws-poly-trade-btn"
+                          onClick={() => onTradeMarket(mkt)}
+                        >
+                          {t("Trade")}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="nws-dossier-list">
+                  <span className="nws-related-label">
+                    {`${t("Nearby signals")} (${selection.status.nearbyEvents.length})`}
+                  </span>
+                  {selection.status.nearbyEvents.length === 0 ? (
+                    <p className="nws-empty-inline">
+                      {t("No active alerts near this chokepoint.")}
+                    </p>
+                  ) : (
+                    selection.status.nearbyEvents.map((ev) => (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        className="nws-dossier-item"
+                        onClick={() => {
+                          setSelection({ kind: "event", event: ev });
+                          if (compact) onSelectWireEvent(ev.id);
+                        }}
+                      >
+                        <span className="nws-dossier-item-title">
+                          {ev.title}
+                        </span>
+                        <span className="nws-age f-mono">
+                          {formatRelativeTime(ev.publishedAt)}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : selection?.kind === "cluster" ? (
+              <div className="nws-dossier-body">
+                <div className="nws-dossier-head">
+                  <div>
+                    <span className="nws-related-label">
+                      {t("Crisis Cluster")}
+                    </span>
+                    <h3>{selection.cluster.topic}</h3>
+                  </div>
+                  <span className="f-pill is-warn f-mono">
+                    {`${selection.cluster.eventCount} ${t("signals")}`}
+                  </span>
+                </div>
+                <div className="nws-reader-badges f-mono">
+                  <span className="f-pill">
+                    {selection.cluster.region.toUpperCase()}
+                  </span>
+                  <span className="f-pill">
+                    {`${t("Urgency")} ${Math.round(selection.cluster.avgUrgency * 100)}%`}
+                  </span>
+                  <span className="f-pill">
+                    {`${selection.cluster.sources.length} ${t("wires")}`}
+                  </span>
+                </div>
+                {(selection.cluster.tickers?.length ?? 0) > 0 && (
+                  <div className="f-chip-group">
+                    {selection.cluster.tickers!.map((tk) => (
+                      <button
+                        key={tk}
+                        type="button"
+                        className="nws-ticker-chip f-mono"
+                        onClick={() =>
+                          onOpenTickerChart(tk, selection.cluster.sentiment)
+                        }
+                      >
+                        <CandlestickChart size={11} aria-hidden="true" />
+                        <span>{tk}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {selectionMarkets.length > 0 && (
+                  <div className="nws-related-markets">
+                    <span className="nws-related-label">
+                      {t("Related Polymarket")}
+                    </span>
+                    {selectionMarkets.map((mkt) => (
+                      <div key={mkt.id} className="nws-related-row">
+                        <span className="nws-related-q">{mkt.question}</span>
+                        <span className="f-pill f-mono">
+                          {formatProbPct(mkt.yesProb)}
+                        </span>
+                        <button
+                          type="button"
+                          className="wt-btn-soft nws-poly-trade-btn"
+                          onClick={() => onTradeMarket(mkt)}
+                        >
+                          {t("Trade")}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="nws-dossier-list">
+                  {clusterEvents.map((ev) => (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      className="nws-dossier-item"
+                      onClick={() => {
+                        setSelection({ kind: "event", event: ev });
+                        if (compact) onSelectWireEvent(ev.id);
+                      }}
+                    >
+                      <span className="nws-dossier-item-title">{ev.title}</span>
+                      <span className="nws-age f-mono">{ev.sourceName}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : selection?.kind === "event" ? (
+              <div className="nws-dossier-body">
+                <div className="nws-reader-meta">
+                  <span className="nws-reader-source">
+                    {selection.event.verified && (
+                      <ShieldCheck size={13} aria-hidden="true" />
+                    )}
+                    <span>{selection.event.sourceName}</span>
+                  </span>
+                  <span className="nws-age f-mono">
+                    {formatRelativeTime(selection.event.publishedAt)}
+                  </span>
+                </div>
+                <h3 className="nws-dossier-title">{selection.event.title}</h3>
+                <div className="nws-reader-badges f-mono">
+                  <span className="f-pill">
+                    {selection.event.region.toUpperCase()}
+                  </span>
+                  {selection.event.catalyst &&
+                    selection.event.catalyst !== "general" && (
+                      <span className="f-pill">
+                        {formatCatalystLabel(selection.event.catalyst)}
+                      </span>
+                    )}
+                  <span className="f-pill">
+                    {`${t("Urgency")} ${Math.round(selection.event.urgency * 100)}%`}
+                  </span>
+                </div>
+                {selection.event.summary && (
+                  <p className="nws-reader-summary">
+                    {selection.event.summary}
+                  </p>
+                )}
+                {(selection.event.tickers?.length ?? 0) > 0 && (
+                  <div className="f-chip-group">
+                    {selection.event.tickers!.map((tk) => (
+                      <button
+                        key={tk}
+                        type="button"
+                        className="nws-ticker-chip f-mono"
+                        onClick={() =>
+                          onOpenTickerChart(tk, selection.event.sentiment)
+                        }
+                      >
+                        <CandlestickChart size={11} aria-hidden="true" />
+                        <span>{tk}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {selectionMarkets.length > 0 && (
+                  <div className="nws-related-markets">
+                    <span className="nws-related-label">
+                      {t("Related Polymarket")}
+                    </span>
+                    {selectionMarkets.map((mkt) => (
+                      <div key={mkt.id} className="nws-related-row">
+                        <span className="nws-related-q">{mkt.question}</span>
+                        <span className="f-pill f-mono">
+                          {formatProbPct(mkt.yesProb)}
+                        </span>
+                        <button
+                          type="button"
+                          className="wt-btn-soft nws-poly-trade-btn"
+                          onClick={() => onTradeMarket(mkt)}
+                        >
+                          {t("Trade")}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="nws-reader-actions">
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    onClick={() => onAskAgent(selection.event)}
+                  >
+                    <MessageSquare size={12} aria-hidden="true" />
+                    <span>{t("Ask in Chat")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    onClick={() => onCreateAlertFromEvent(selection.event)}
+                  >
+                    <Zap size={12} aria-hidden="true" />
+                    <span>{t("Create Task")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    onClick={() => onSelectWireEvent(selection.event.id)}
+                  >
+                    <span>{t("Open in Wire")}</span>
+                  </button>
+                  {safeHttpsHref(selection.event.url) && (
+                    <a
+                      href={safeHttpsHref(selection.event.url)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="f-icon-btn"
+                      title={t("Open source")}
+                      aria-label={t("Open source")}
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="nws-dossier-body">
+                <div className="nws-dossier-head">
+                  <h3 className="nws-card-heading">
+                    {t("Global Flashpoints")}
+                  </h3>
+                  <span className="f-mono nws-pill-count">
+                    {chokepointStatuses.length}
+                  </span>
+                </div>
+                <div className="nws-dossier-list">
+                  <span className="nws-related-label">
+                    {t("Strategic Chokepoints")}
+                  </span>
+                  {chokepointStatuses.map((st) => (
+                    <button
+                      key={st.point.id}
+                      type="button"
+                      className="nws-dossier-item"
+                      onClick={() => {
+                        setSelection({ kind: "chokepoint", status: st });
+                        focusLatLon(st.point.lat, st.point.lon, 2.4);
+                      }}
+                    >
+                      <span className="nws-dossier-item-title">
+                        {st.point.name}
+                      </span>
+                      <span
+                        className={`f-pill f-mono ${st.level === "critical" ? "is-danger" : st.level === "elevated" ? "is-warn" : ""}`}
+                      >
+                        {st.level === "normal"
+                          ? "OK"
+                          : `${st.level.toUpperCase()} · ${st.nearbyEvents.length}`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {clusters.length > 0 && (
+                  <div className="nws-dossier-list">
+                    <span className="nws-related-label">
+                      {t("Active Clusters")}
+                    </span>
+                    {clusters.slice(0, 6).map((cl) => (
+                      <button
+                        key={cl.id}
+                        type="button"
+                        className="nws-dossier-item"
+                        onClick={() => {
+                          setSelection({ kind: "cluster", cluster: cl });
+                          if (cl.lat !== 0 || cl.lon !== 0) {
+                            focusLatLon(cl.lat, cl.lon, 2.4);
+                          }
+                        }}
+                      >
+                        <span className="nws-dossier-item-title">
+                          {cl.topic}
+                        </span>
+                        <span className="nws-age f-mono">
+                          {`${cl.eventCount} · ${cl.region.toUpperCase()}`}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </aside>
+        )}
       </div>
     </div>
   );
