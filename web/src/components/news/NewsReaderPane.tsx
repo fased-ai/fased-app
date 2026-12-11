@@ -28,6 +28,11 @@ import {
   type TapeTickerPulse,
 } from "../../news";
 import { NewsReactionSparkline } from "./NewsReactionSparkline";
+import {
+  AssetBadge,
+  NewsCategoryIcon,
+  SourceMonogramBadge,
+} from "./NewsVisualAtoms";
 import { StoryImpactGraph } from "./StoryImpactGraph";
 
 export type PredictionVenueFilter = "" | "polymarket" | "kalshi";
@@ -63,7 +68,10 @@ export interface NewsReaderPaneProps {
   onAnalyzeEvent: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
   onCreateTaskFromArbitrage: (arb: PredictionArbitrage) => void;
-  onTradeMarket?: (market: PredictionMarket) => void;
+  onTradeMarket?: (
+    market: PredictionMarket,
+    initialOutcome?: "YES" | "NO",
+  ) => void;
 }
 
 export function NewsReaderPane({
@@ -98,13 +106,33 @@ export function NewsReaderPane({
         {selectedEvent ? (
           <>
             <div className="nws-reader-meta">
-              <span className="nws-reader-source">
+              <span
+                className="nws-reader-source"
+                title={selectedEvent.sourceName}
+              >
+                <NewsCategoryIcon
+                  category={selectedEvent.category}
+                  size={12}
+                  t={t}
+                />
                 {selectedEvent.verified && (
-                  <ShieldCheck size={13} aria-hidden="true" />
+                  <ShieldCheck size={12} aria-hidden="true" />
                 )}
-                <span>{selectedEvent.sourceName}</span>
+                <SourceMonogramBadge
+                  sourceName={selectedEvent.sourceName}
+                  verified={selectedEvent.verified}
+                />
+                <span className="nws-reader-src-name">
+                  {selectedEvent.sourceName}
+                </span>
                 {selectedEvent.lane === "fast" && (
-                  <span className="nws-fast-tag f-mono">{t("Fast")}</span>
+                  <span
+                    className="nws-fast-ico"
+                    title={t("Fast lane")}
+                    aria-label={t("Fast lane")}
+                  >
+                    <Zap size={11} aria-hidden="true" />
+                  </span>
                 )}
               </span>
               <div className="nws-reader-meta-right">
@@ -259,7 +287,7 @@ export function NewsReaderPane({
                       onOpenTickerChart(tk, selectedEvent.sentiment)
                     }
                   >
-                    <CandlestickChart size={11} aria-hidden="true" />
+                    <AssetBadge symbol={tk} size="xs" />
                     <span>{tk}</span>
                   </button>
                 ))}
@@ -313,27 +341,31 @@ export function NewsReaderPane({
               <button
                 type="button"
                 className="wt-btn-rose-sm"
+                data-testid="story-ask-chat-btn"
+                title={t("Ask in Chat")}
                 onClick={() => onAskAgent(selectedEvent)}
               >
-                <MessageSquare size={13} aria-hidden="true" />
-                <span>{t("Ask in Chat")}</span>
+                <MessageSquare size={12} aria-hidden="true" />
+                <span>{t("Chat")}</span>
               </button>
               {selectedEvent.storyId && (
                 <button
                   type="button"
                   className="wt-btn-soft"
                   data-testid="news-analyze-story-btn"
+                  title={t("Analyze")}
                   disabled={analyzingStory}
                   onClick={() => onAnalyzeEvent(selectedEvent)}
                 >
-                  <Sparkles size={13} aria-hidden="true" />
-                  <span>{analyzingStory ? t("Analyzing…") : t("Analyze")}</span>
+                  <Sparkles size={12} aria-hidden="true" />
+                  <span>{analyzingStory ? "…" : t("AI")}</span>
                 </button>
               )}
               {selectedEvent.tickers?.[0] && (
                 <button
                   type="button"
                   className="wt-btn-soft"
+                  title={`${t("Trade")} ${selectedEvent.tickers[0]}`}
                   onClick={() =>
                     onOpenTickerChart(
                       selectedEvent.tickers![0],
@@ -341,17 +373,19 @@ export function NewsReaderPane({
                     )
                   }
                 >
-                  <CandlestickChart size={13} aria-hidden="true" />
-                  <span>{`${t("Trade")} ${selectedEvent.tickers[0]}`}</span>
+                  <CandlestickChart size={12} aria-hidden="true" />
+                  <span>{selectedEvent.tickers[0]}</span>
                 </button>
               )}
               <button
                 type="button"
                 className="wt-btn-soft"
+                data-testid="story-create-task-btn"
+                title={t("Create Task")}
                 onClick={() => onCreateAlertFromEvent(selectedEvent)}
               >
-                <Zap size={13} aria-hidden="true" />
-                <span>{t("Create Task")}</span>
+                <Zap size={12} aria-hidden="true" />
+                <span>{t("Task")}</span>
               </button>
               {safeHttpsHref(selectedEvent.url) && (
                 <a

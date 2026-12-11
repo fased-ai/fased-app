@@ -3376,4 +3376,17 @@ export const trCopy: Record<string, string> = {
   Upcoming: "Yaklaşan",
   "Agent Approved": "Ajan Onaylı",
   "Agent Unapproved": "Ajan Onaysız",
+  Matrix: "Matris",
+  Map: "Harita",
+  "Live TV": "Canlı TV",
+  Study: "Etüt",
+  Arb: "Arb",
+  Season: "Sezon",
+  Breadth: "Genişlik",
+  "Following desk topic — click to pin":
+    "Masa konusunu izliyor — sabitlemek için tıklayın",
+  "Fast lane": "Hızlı hat",
+  "Buy YES": "YES Al",
+  "Buy NO": "NO Al",
+  "Open full wire": "Tam akışı aç",
 };

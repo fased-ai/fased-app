@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Grid2x2 } from "../../icons";
+import { CandlestickChart, Grid2x2 } from "../../icons";
 import type { Instrument, PerpsMatrixSnapshot } from "../../market-data";
 import {
   baseTickerFromSymbol,
@@ -7,6 +7,7 @@ import {
   type IntelEvent,
   type TapeTickerPulse,
 } from "../../news";
+import { AssetBadge } from "./NewsVisualAtoms";
 
 export interface MatrixRow {
   symbol: string;
@@ -273,17 +274,18 @@ export function AssetCatalystMatrix({
                           onOpenTickerChart(row.symbol, sent, row.venue)
                         }
                       >
+                        <AssetBadge symbol={row.label} size="sm" />
                         <strong>{row.label}</strong>
                       </button>
                     </td>
                     <td className="f-mono">{formatPriceSmart(row.price)}</td>
                     <td
-                      className={`f-mono ${row.change24hPct > 0 ? "is-bull" : row.change24hPct < 0 ? "is-bear" : ""}`}
+                      className={`f-mono nws-heat-cell ${row.change24hPct >= 3 ? "is-bull is-heat-bull-strong" : row.change24hPct > 0.15 ? "is-bull is-heat-bull" : row.change24hPct <= -3 ? "is-bear is-heat-bear-strong" : row.change24hPct < -0.15 ? "is-bear is-heat-bear" : ""}`}
                     >
                       {formatSignedPct(row.change24hPct)}
                     </td>
                     <td
-                      className={`f-mono ${row.toneScore > 0.1 ? "is-bull" : row.toneScore < -0.1 ? "is-bear" : ""}`}
+                      className={`f-mono nws-heat-cell ${row.storyCount > 0 && row.toneScore >= 0.35 ? "is-bull is-heat-bull-strong" : row.storyCount > 0 && row.toneScore > 0.1 ? "is-bull is-heat-bull" : row.storyCount > 0 && row.toneScore <= -0.35 ? "is-bear is-heat-bear-strong" : row.storyCount > 0 && row.toneScore < -0.1 ? "is-bear is-heat-bear" : ""}`}
                     >
                       {row.storyCount > 0
                         ? `${row.toneScore >= 0 ? "+" : ""}${row.toneScore.toFixed(2)}`
@@ -303,7 +305,9 @@ export function AssetCatalystMatrix({
                     <td>
                       <button
                         type="button"
-                        className="wt-btn-soft nws-cmd-mini-btn"
+                        className="f-icon-btn nws-row-trade-ico"
+                        title={`${t("Trade")} ${row.label}`}
+                        aria-label={`${t("Trade")} ${row.label}`}
                         onClick={() =>
                           onQuickTrade({
                             symbol: row.symbol,
@@ -315,7 +319,7 @@ export function AssetCatalystMatrix({
                           })
                         }
                       >
-                        {t("Trade")}
+                        <CandlestickChart size={12} aria-hidden="true" />
                       </button>
                     </td>
                   </tr>

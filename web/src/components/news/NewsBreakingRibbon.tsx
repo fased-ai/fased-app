@@ -1,5 +1,10 @@
-import { Radio, Volume2, VolumeX } from "../../icons";
+import { Radio, Volume2, VolumeX, Zap } from "../../icons";
 import { formatRelativeTime, type IntelEvent } from "../../news";
+import {
+  AssetBadge,
+  NewsCategoryIcon,
+  SourceMonogramBadge,
+} from "./NewsVisualAtoms";
 
 export const NEWS_SQUAWK_STORAGE_KEY = "fased.news.squawk.v1";
 
@@ -78,25 +83,44 @@ export function NewsBreakingRibbon({
         <span>{t("Breaking")}</span>
       </span>
       <div className="nws-breaking-track">
-        {flashes.map((ev) => (
-          <button
-            key={ev.id}
-            type="button"
-            className={`nws-breaking-chip ${ev.lane === "fast" ? "is-fast" : ""}`}
-            onClick={() => onSelectEvent(ev)}
-            title={ev.title}
-          >
-            {ev.tickers?.[0] && (
-              <span className="nws-breaking-tk f-mono">{ev.tickers[0]}</span>
-            )}
-            <span className="nws-breaking-text">{ev.title}</span>
-            {ev.publishedAt > 0 && (
-              <span className="nws-breaking-age f-mono">
-                {formatRelativeTime(ev.publishedAt)}
-              </span>
-            )}
-          </button>
-        ))}
+        {flashes.map((ev) => {
+          const sentCls =
+            ev.sentiment === "bullish"
+              ? "is-sent-bull"
+              : ev.sentiment === "bearish"
+                ? "is-sent-bear"
+                : "";
+          return (
+            <button
+              key={ev.id}
+              type="button"
+              className={`nws-breaking-chip ${ev.lane === "fast" ? "is-fast" : ""} ${sentCls}`}
+              onClick={() => onSelectEvent(ev)}
+              title={`${ev.sourceName}: ${ev.title}`}
+            >
+              <NewsCategoryIcon category={ev.category} size={11} t={t} />
+              {ev.lane === "fast" && (
+                <Zap size={10} className="nws-fast-ico" aria-hidden="true" />
+              )}
+              {ev.tickers?.[0] && (
+                <span className="nws-breaking-tk f-mono">
+                  <AssetBadge symbol={ev.tickers[0]} size="xs" />
+                  <span>{ev.tickers[0]}</span>
+                </span>
+              )}
+              <span className="nws-breaking-text">{ev.title}</span>
+              <SourceMonogramBadge
+                sourceName={ev.sourceName}
+                verified={ev.verified}
+              />
+              {ev.publishedAt > 0 && (
+                <span className="nws-breaking-age f-mono">
+                  {formatRelativeTime(ev.publishedAt)}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
       <button
         type="button"

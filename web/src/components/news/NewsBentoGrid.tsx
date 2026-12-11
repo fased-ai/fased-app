@@ -25,10 +25,12 @@ import {
   VALID_COL_SPANS,
   VALID_ROW_SPANS,
   type NewsPaneInstance,
+  type NewsPaneKind,
   type NewsTopicKey,
   type PaneColSpan,
   type PaneRowSpan,
 } from "./news-desk-templates";
+import { PaneKindIcon } from "./NewsVisualAtoms";
 
 export interface NewsBentoGridProps {
   t: (key: string) => string;
@@ -187,6 +189,12 @@ export function NewsBentoGrid({
     >
       {visiblePanes.map((pane) => {
         const meta = getPaneCatalogEntry(pane.kind);
+        const swappedToMap =
+          pane.kind === "heatmap" &&
+          pane.scopeMode === "desk" &&
+          (deskTopic === "geo" || deskTopic === "commodities");
+        const displayKind: NewsPaneKind = swappedToMap ? "map" : pane.kind;
+        const displayMeta = swappedToMap ? getPaneCatalogEntry("map") : meta;
         const isMaximized = maximizedId === pane.instanceId;
         const isResizing = resizingState?.id === pane.instanceId;
         const activeCol = isMaximized
@@ -201,7 +209,8 @@ export function NewsBentoGrid({
             : pane.rowSpan;
         const isSettingsOpen = settingsId === pane.instanceId;
         const isPinned = pane.scopeMode === "pinned";
-        const displayTitle = pane.title || t(meta.label);
+        const displayTitle = pane.title || t(displayMeta.shortLabel);
+        const fullTitle = pane.title || t(displayMeta.label);
 
         const pinBadgeParts: string[] = [];
         if (isPinned) {
@@ -221,11 +230,11 @@ export function NewsBentoGrid({
             pinBadgeParts.push(t("Fast"));
           }
         }
-        const scopeLabel = isPinned
-          ? pinBadgeParts.length > 0
-            ? `${t("Pinned")}: ${pinBadgeParts.join(" · ")}`
-            : t("Pinned")
-          : t("Follow Desk");
+        const pinShortText =
+          pinBadgeParts.length > 0 ? pinBadgeParts.join(" · ") : t("Pinned");
+        const scopeTooltip = isPinned
+          ? `${t("Pinned")}: ${pinShortText}`
+          : t("Following desk topic — click to pin");
 
         const canConfigureScope =
           meta.supportsTopicPin ||
@@ -262,19 +271,26 @@ export function NewsBentoGrid({
                 data-testid={`bento-drag-${pane.instanceId}`}
                 draggable={!isMaximized && !isSettingsOpen}
                 onDragStart={(e) => handleDragStart(e, pane.instanceId)}
-                title={t("Drag to reorder")}
+                title={`${fullTitle} · ${t("Drag to reorder")}`}
               >
                 <GripHorizontal
-                  size={12}
+                  size={11}
                   className="nws-bento-grip"
                   aria-hidden="true"
                 />
-                <span className="nws-bento-title">{displayTitle}</span>
+                <span className="nws-bento-ico" title={fullTitle}>
+                  <PaneKindIcon kind={displayKind} size={12} />
+                </span>
+                <span className="nws-bento-title" title={fullTitle}>
+                  {displayTitle}
+                </span>
                 {canConfigureScope && (
                   <button
                     type="button"
-                    className={`nws-bento-scope-chip f-mono ${isPinned ? "is-pinned" : ""}`}
+                    className={`nws-bento-scope-chip f-mono ${isPinned ? "is-pinned" : "is-icon-only"}`}
                     data-testid={`bento-scope-chip-${pane.instanceId}`}
+                    title={scopeTooltip}
+                    aria-label={scopeTooltip}
                     onClick={() =>
                       setSettingsId((prev) =>
                         prev === pane.instanceId ? "" : pane.instanceId,
@@ -282,11 +298,13 @@ export function NewsBentoGrid({
                     }
                   >
                     {isPinned ? (
-                      <Pin size={10} aria-hidden="true" />
+                      <>
+                        <Pin size={10} aria-hidden="true" />
+                        <span>{pinShortText}</span>
+                      </>
                     ) : (
-                      <Link2 size={10} aria-hidden="true" />
+                      <Link2 size={11} aria-hidden="true" />
                     )}
-                    <span>{scopeLabel}</span>
                   </button>
                 )}
               </div>

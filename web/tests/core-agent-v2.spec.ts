@@ -395,7 +395,7 @@ test("News Ask in Chat launches V2 chat with headline context", async ({
   await firstEvent.click();
   await page
     .getByTestId("intel-inspector")
-    .getByRole("button", { name: "Ask in Chat", exact: true })
+    .getByTestId("story-ask-chat-btn")
     .click();
 
   await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });

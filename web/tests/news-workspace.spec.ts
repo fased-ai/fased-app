@@ -248,10 +248,10 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.getByTestId("reader-view-summary").click();
   await expect(page.getByTestId("story-impact-graph")).toHaveCount(0);
 
-  // 4. Verify live "Create Task" handoff from News reader into #tasks Universal Task composer with pre-wired visual DAG.
+  // 4. Verify live "Task" handoff from News reader into #tasks Universal Task composer with pre-wired visual DAG.
   await page
     .getByTestId("intel-inspector")
-    .getByRole("button", { name: "Create Task", exact: true })
+    .getByTestId("story-create-task-btn")
     .click();
   const taskDlg = page.getByRole("dialog", {
     name: "New Task",
