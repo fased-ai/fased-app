@@ -20,7 +20,6 @@ import {
   type NewsVenueScope,
 } from "../../unified-markets";
 import {
-  Calendar,
   CandlestickChart,
   Check,
   ChevronDown,
@@ -83,6 +82,7 @@ import { AssetCatalystMatrix } from "./AssetCatalystMatrix";
 import { MarketSentimentTreemap } from "./MarketSentimentTreemap";
 import { NarrativeVelocityScatter } from "./NarrativeVelocityScatter";
 import { NewsBentoGrid } from "./NewsBentoGrid";
+import { NewsCalendarView } from "./NewsCalendarView";
 import {
   addPaneInstance,
   createWorkspaceFromTemplate,
@@ -165,17 +165,6 @@ function formatPriceSmart(px?: number): string {
   return `$${px.toPrecision(4)}`;
 }
 
-function formatCalTime(unixSec: number): string {
-  if (!unixSec) return "";
-  const d = new Date(unixSec * 1000);
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 export interface NewsCommandTerminalProps {
   core: MarketRequestClient & AgentV2CoreClient;
   t: (key: string) => string;
@@ -220,6 +209,7 @@ export interface NewsCommandTerminalProps {
   onOpenStreamsModal: () => void;
   onNavigateTasks: () => void;
   onOpenFullWire: () => void;
+  onOpenFullCalendar?: () => void;
   onFeedsActivated?: () => void;
 }
 
@@ -271,6 +261,7 @@ export function NewsCommandTerminal({
   onOpenStreamsModal,
   onNavigateTasks,
   onOpenFullWire,
+  onOpenFullCalendar,
   onFeedsActivated,
 }: NewsCommandTerminalProps) {
   const [deskStore, setDeskStore] = useState<NewsDeskStore>(() =>
@@ -305,11 +296,6 @@ export function NewsCommandTerminal({
   const [seasonSymbol, setSeasonSymbol] = useState<"BTC" | "ETH" | "SOL">(
     "BTC",
   );
-  const [calImpact, setCalImpact] = useState<"all" | "high" | "medium" | "low">(
-    "all",
-  );
-  const [calCategory, setCalCategory] = useState("all");
-  const [calRegion, setCalRegion] = useState("all");
 
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(() =>
     defaultWatchlistItems(),
@@ -500,7 +486,7 @@ export function NewsCommandTerminal({
       loadSharedWatchlistItems(core, { signal: controller.signal }).catch(
         () => null,
       ),
-      fetchEconomicCalendar(core, 14, controller.signal).catch(() => null),
+      fetchEconomicCalendar(core, 30, controller.signal).catch(() => null),
       fetchScreenerHeatmap(core, controller.signal).catch(() => null),
       fetchPerpsMatrix(core, 12, controller.signal).catch(() => null),
       fetchSeasonality(
@@ -653,58 +639,6 @@ export function NewsCommandTerminal({
       setRunningTaskId("");
     }
   }
-
-  const calendarCategories = useMemo(() => {
-    const set = new Set<string>();
-    for (const ev of calendar?.events ?? []) {
-      if (ev.category) set.add(ev.category);
-    }
-    return Array.from(set).sort();
-  }, [calendar]);
-
-  const calendarRegions = useMemo(() => {
-    const set = new Set<string>();
-    for (const ev of calendar?.events ?? []) {
-      const c = (ev.country || "").trim().toUpperCase();
-      if (c) set.add(c);
-    }
-    return Array.from(set).sort();
-  }, [calendar]);
-
-  const nextHighImpact = useMemo(() => {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const hit = (calendar?.events ?? []).find(
-      (ev) => ev.impact === "high" && ev.time >= nowSec,
-    );
-    if (!hit) return null;
-    const diffMin = Math.max(1, Math.round((hit.time - nowSec) / 60));
-    const countdown =
-      diffMin < 60
-        ? `${diffMin}m`
-        : diffMin < 1440
-          ? `${Math.floor(diffMin / 60)}h ${diffMin % 60}m`
-          : `${Math.floor(diffMin / 1440)}d ${Math.floor((diffMin % 1440) / 60)}h`;
-    return { label: hit.shortLabel || hit.title, countdown };
-  }, [calendar]);
-
-  const upcomingCalendar = useMemo(() => {
-    const nowSec = Math.floor(Date.now() / 1000) - 3600;
-    const all = calendar?.events ?? [];
-    const base = all.filter((e) => e.time >= nowSec);
-    // On Friday afternoon/weekends only 0-5 events remain in thisweek; show full week with past rows muted.
-    const pool = base.length >= 6 ? base : all;
-    return pool.filter((ev) => {
-      if (calImpact !== "all" && ev.impact !== calImpact) return false;
-      if (calCategory !== "all" && ev.category !== calCategory) return false;
-      if (
-        calRegion !== "all" &&
-        (ev.country || "").trim().toUpperCase() !== calRegion
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [calendar, calImpact, calCategory, calRegion]);
 
   const sentiment4D = pulseSnapshot?.sentiment4D;
 
@@ -1501,110 +1435,14 @@ export function NewsCommandTerminal({
   }
 
   const calendarPane: ReactNode = (
-    <article
-      className="f-panel nws-cmd-card"
-      data-testid="terminal-panel-calendar"
-    >
-      <div className="nws-cmd-card-head nws-cal-toolbar">
-        <div className="nws-cmd-pills-inline">
-          {(
-            [
-              ["all", "All"],
-              ["high", "High"],
-              ["medium", "Med"],
-              ["low", "Low"],
-            ] as const
-          ).map(([imp, lbl]) => (
-            <button
-              key={imp}
-              type="button"
-              data-testid={`cal-impact-${imp}`}
-              className={`nws-cat-pill ${calImpact === imp ? "is-active" : ""}`}
-              onClick={() => setCalImpact(imp)}
-            >
-              {t(lbl)}
-            </button>
-          ))}
-        </div>
-        <div className="nws-cal-controls">
-          {calendarCategories.length > 1 && (
-            <select
-              className="nws-cmd-mini-select"
-              data-testid="cal-category-select"
-              aria-label={t("Category")}
-              value={calCategory}
-              onChange={(e) => setCalCategory(e.target.value)}
-            >
-              <option value="all">{t("All")}</option>
-              {calendarCategories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          )}
-          {calendarRegions.length > 1 && (
-            <select
-              className="nws-cmd-mini-select"
-              data-testid="cal-region-select"
-              aria-label={t("Region")}
-              value={calRegion}
-              onChange={(e) => setCalRegion(e.target.value)}
-            >
-              <option value="all">{t("All")}</option>
-              {calendarRegions.map((reg) => (
-                <option key={reg} value={reg}>
-                  {reg}
-                </option>
-              ))}
-            </select>
-          )}
-          <button
-            type="button"
-            className="f-icon-btn"
-            title={t("Macro Blackout")}
-            aria-label={t("Macro Blackout")}
-            onClick={createMacroBlackoutTask}
-          >
-            <Zap size={12} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-      {nextHighImpact && (
-        <div className="nws-cal-next f-mono" data-testid="cal-next-high">
-          <Calendar size={11} aria-hidden="true" />
-          <span>{`${nextHighImpact.label} · ${nextHighImpact.countdown}`}</span>
-        </div>
-      )}
-      <div className="nws-cmd-cal-list">
-        {upcomingCalendar.length === 0 ? (
-          <p className="nws-empty-inline">{t("No upcoming macro events")}</p>
-        ) : (
-          upcomingCalendar.map((ev) => {
-            const isPast =
-              ev.time > 0 && ev.time < Math.floor(Date.now() / 1000) - 3600;
-            return (
-              <div
-                key={ev.id}
-                className={`nws-cmd-cal-row is-imp-${ev.impact || "low"} ${isPast ? "is-past" : ""}`}
-              >
-                <span
-                  className={`f-pill f-mono ${ev.impact === "high" ? "is-danger" : ""}`}
-                >
-                  {ev.country || ev.impact.toUpperCase()}
-                </span>
-                <div className="nws-cmd-cal-info">
-                  <strong>{ev.title}</strong>
-                  <span className="f-mono nws-pill-count">
-                    {`${formatCalTime(ev.time)} · ${ev.category}${ev.forecast ? ` · Est ${ev.forecast}` : ""}${ev.previous ? ` · Prev ${ev.previous}` : ""}`}
-                  </span>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-    </article>
+    <NewsCalendarView
+      core={core}
+      t={t}
+      compact
+      calendarOverride={calendar}
+      onCreateMacroBlackout={() => createMacroBlackoutTask()}
+      onOpenFullCalendar={onOpenFullCalendar}
+    />
   );
 
   const screenerPane: ReactNode = (
