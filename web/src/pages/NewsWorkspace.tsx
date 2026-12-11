@@ -5,6 +5,7 @@ import {
   ExternalLink,
   MessageSquare,
   RefreshCw,
+  Search,
   Sparkles,
   Zap,
 } from "../icons";
@@ -52,7 +53,12 @@ import {
 } from "../components/news/NewsReaderPane";
 import { NewsPulseBoard } from "../components/news/NewsPulseBoard";
 import { NewsEventStudyPanel } from "../components/news/NewsEventStudyPanel";
+import { PolymarketPositionsPanel } from "../components/news/PolymarketPositionsPanel";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
+import {
+  searchPolymarketMarkets,
+  type PolymarketSearchMarket,
+} from "../predictions";
 import { MarketIntelPanel } from "../components/trade/MarketIntelPanel";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
@@ -136,6 +142,11 @@ export function NewsWorkspace() {
   const [predictions, setPredictions] = useState<PredictionList | null>(null);
   const [tradePolyMarket, setTradePolyMarket] =
     useState<PredictionMarket | null>(null);
+  const [polySearchQuery, setPolySearchQuery] = useState("");
+  const [polySearchResults, setPolySearchResults] = useState<
+    PolymarketSearchMarket[] | null
+  >(null);
+  const [polySearching, setPolySearching] = useState(false);
   const [selectedId, setSelectedId] = useState(() => consumeNewsFocusEvent());
 
   const singleCategoryParam = categories.length === 1 ? categories[0] : "";
@@ -628,6 +639,24 @@ export function NewsWorkspace() {
     }
   }
 
+  async function handlePolySearchSubmit(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    const q = polySearchQuery.trim();
+    if (!q) {
+      setPolySearchResults(null);
+      return;
+    }
+    setPolySearching(true);
+    try {
+      const res = await searchPolymarketMarkets(core, q, 24);
+      setPolySearchResults(res.markets ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPolySearching(false);
+    }
+  }
+
   if (reqCore.mode !== "ready") {
     return (
       <section className="wt-pane-shell nws-shell" aria-label={t("News")}>
@@ -872,6 +901,46 @@ export function NewsWorkspace() {
           >
             <div className="nws-markets-head">
               <h2 className="nws-card-heading">{t("Prediction Markets")}</h2>
+              <form
+                className="nws-pred-search-form"
+                onSubmit={(e) => void handlePolySearchSubmit(e)}
+              >
+                <div className="nws-pred-search-wrap">
+                  <Search size={12} aria-hidden="true" />
+                  <input
+                    type="search"
+                    className="nws-pred-search-input"
+                    data-testid="polymarket-search-input"
+                    aria-label={t("Search Polymarket…")}
+                    placeholder={t("Search Polymarket…")}
+                    value={polySearchQuery}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setPolySearchQuery(next);
+                      if (!next.trim()) setPolySearchResults(null);
+                    }}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="wt-btn-soft nws-poly-sync-btn"
+                  disabled={polySearching || !polySearchQuery.trim()}
+                >
+                  {polySearching ? t("Searching…") : t("Search")}
+                </button>
+                {polySearchResults !== null && (
+                  <button
+                    type="button"
+                    className="wt-btn-soft nws-poly-sync-btn"
+                    onClick={() => {
+                      setPolySearchQuery("");
+                      setPolySearchResults(null);
+                    }}
+                  >
+                    {t("Clear")}
+                  </button>
+                )}
+              </form>
               <div
                 className="f-seg nws-venue-seg"
                 role="group"
@@ -895,103 +964,187 @@ export function NewsWorkspace() {
                 ))}
               </div>
             </div>
-            {(predictions?.arbitrage?.length ?? 0) > 0 && (
-              <div className="nws-pred-arb-grid">
-                {predictions!.arbitrage.map((arb) => (
-                  <article className="nws-arb-card" key={arb.id}>
-                    <div className="nws-mkt-top">
-                      <strong>{arb.topic}</strong>
-                      <span className="f-pill is-warn f-mono">
-                        {t("Spread")} {arb.spreadPct.toFixed(1)}%
-                      </span>
-                    </div>
-                    <div className="nws-mkt-meta f-mono">
-                      <span className="f-pill">
-                        Polymarket {formatProbPct(arb.polymarketProb)}
-                      </span>
-                      <span className="f-pill">
-                        Kalshi {formatProbPct(arb.kalshiProb)}
-                      </span>
-                      <button
-                        type="button"
-                        className="wt-btn-soft"
-                        onClick={() => createTaskFromArbitrage(arb)}
-                      >
-                        <Zap size={11} aria-hidden="true" />
-                        <span>{t("Create Task")}</span>
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
+            <PolymarketPositionsPanel
+              onTradePosition={(mkt) => setTradePolyMarket(mkt)}
+            />
+            {polySearchResults !== null ? (
+              polySearchResults.length === 0 ? (
+                <p className="nws-study-empty">{t("No matching markets")}</p>
+              ) : (
+                <div
+                  className="nws-pred-grid"
+                  data-testid="polymarket-search-results"
+                >
+                  {polySearchResults.map((sm) => {
+                    const mkt: PredictionMarket = {
+                      id: sm.id,
+                      venue: "polymarket",
+                      slug: sm.slug || "",
+                      question: sm.question,
+                      category: sm.category || "macro",
+                      yesProb: sm.yesProb,
+                      noProb: sm.noProb,
+                      volume24h: sm.volumeUsd,
+                      liquidity: sm.liquidityUsd,
+                      change24h: 0,
+                      endDate: sm.endDateIso,
+                      url: sm.url || "",
+                      region: "global",
+                      lat: 0,
+                      lon: 0,
+                      updatedAt: 0,
+                    };
+                    const href = safeHttpsHref(sm.url);
+                    const end = formatMarketEndDate(sm.endDateIso);
+                    return (
+                      <article className="nws-mkt-card" key={sm.id}>
+                        <div className="nws-mkt-top">
+                          {href ? (
+                            <a
+                              href={href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="nws-mkt-link"
+                            >
+                              {sm.question}
+                            </a>
+                          ) : (
+                            <strong>{sm.question}</strong>
+                          )}
+                          <span className="f-pill f-mono">
+                            {formatProbPct(sm.yesProb)}
+                          </span>
+                        </div>
+                        <div className="nws-prob-bar">
+                          <div
+                            className="nws-prob-fill is-poly"
+                            style={{
+                              width: `${Math.max(4, Math.min(100, sm.yesProb * 100))}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="nws-mkt-meta">
+                          <span className="f-pill">Polymarket</span>
+                          <span className="f-mono nws-mkt-stat">
+                            {formatCompactUSD(sm.volumeUsd)}
+                          </span>
+                          {end && (
+                            <span className="f-mono nws-mkt-stat">{end}</span>
+                          )}
+                          <button
+                            type="button"
+                            className="wt-btn-soft nws-poly-trade-btn"
+                            onClick={() => setTradePolyMarket(mkt)}
+                          >
+                            {t("Trade")}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )
+            ) : (
+              <>
+                {(predictions?.arbitrage?.length ?? 0) > 0 && (
+                  <div className="nws-pred-arb-grid">
+                    {predictions!.arbitrage.map((arb) => (
+                      <article className="nws-arb-card" key={arb.id}>
+                        <div className="nws-mkt-top">
+                          <strong>{arb.topic}</strong>
+                          <span className="f-pill is-warn f-mono">
+                            {t("Spread")} {arb.spreadPct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="nws-mkt-meta f-mono">
+                          <span className="f-pill">
+                            Polymarket {formatProbPct(arb.polymarketProb)}
+                          </span>
+                          <span className="f-pill">
+                            Kalshi {formatProbPct(arb.kalshiProb)}
+                          </span>
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            onClick={() => createTaskFromArbitrage(arb)}
+                          >
+                            <Zap size={11} aria-hidden="true" />
+                            <span>{t("Create Task")}</span>
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+                <div className="nws-pred-grid">
+                  {visibleMarkets.map((mkt) => {
+                    const delta = formatSignedDeltaPct(mkt.change24h);
+                    const end = formatMarketEndDate(mkt.endDate);
+                    const href = safeHttpsHref(mkt.url);
+                    return (
+                      <article className="nws-mkt-card" key={mkt.id}>
+                        <div className="nws-mkt-top">
+                          {href ? (
+                            <a
+                              href={href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="nws-mkt-link"
+                            >
+                              {mkt.question}
+                            </a>
+                          ) : (
+                            <strong>{mkt.question}</strong>
+                          )}
+                          <span className="f-pill f-mono">
+                            {formatProbPct(mkt.yesProb)}
+                          </span>
+                        </div>
+                        <div className="nws-prob-bar">
+                          <div
+                            className={`nws-prob-fill ${mkt.venue.toLowerCase() === "kalshi" ? "is-kalshi" : "is-poly"}`}
+                            style={{
+                              width: `${Math.max(4, Math.min(100, mkt.yesProb * 100))}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="nws-mkt-meta">
+                          <span className="f-pill">
+                            {venueDisplayName(mkt.venue)}
+                          </span>
+                          <span className="f-mono nws-mkt-stat">
+                            {formatCompactUSD(mkt.volume24h)}
+                          </span>
+                          {delta && (
+                            <span
+                              className={`f-mono nws-mkt-delta ${delta.startsWith("+") ? "is-bull" : "is-bear"}`}
+                            >
+                              {delta}
+                            </span>
+                          )}
+                          {end && (
+                            <span className="f-mono nws-mkt-stat">{end}</span>
+                          )}
+                          {mkt.venue.toLowerCase() === "polymarket" ? (
+                            <button
+                              type="button"
+                              className="wt-btn-soft nws-poly-trade-btn"
+                              onClick={() => setTradePolyMarket(mkt)}
+                            >
+                              {t("Trade")}
+                            </button>
+                          ) : (
+                            <span className="f-pill nws-mkt-readonly">
+                              {t("Data only")}
+                            </span>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </>
             )}
-            <div className="nws-pred-grid">
-              {visibleMarkets.map((mkt) => {
-                const delta = formatSignedDeltaPct(mkt.change24h);
-                const end = formatMarketEndDate(mkt.endDate);
-                const href = safeHttpsHref(mkt.url);
-                return (
-                  <article className="nws-mkt-card" key={mkt.id}>
-                    <div className="nws-mkt-top">
-                      {href ? (
-                        <a
-                          href={href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="nws-mkt-link"
-                        >
-                          {mkt.question}
-                        </a>
-                      ) : (
-                        <strong>{mkt.question}</strong>
-                      )}
-                      <span className="f-pill f-mono">
-                        {formatProbPct(mkt.yesProb)}
-                      </span>
-                    </div>
-                    <div className="nws-prob-bar">
-                      <div
-                        className={`nws-prob-fill ${mkt.venue.toLowerCase() === "kalshi" ? "is-kalshi" : "is-poly"}`}
-                        style={{
-                          width: `${Math.max(4, Math.min(100, mkt.yesProb * 100))}%`,
-                        }}
-                      />
-                    </div>
-                    <div className="nws-mkt-meta">
-                      <span className="f-pill">
-                        {venueDisplayName(mkt.venue)}
-                      </span>
-                      <span className="f-mono nws-mkt-stat">
-                        {formatCompactUSD(mkt.volume24h)}
-                      </span>
-                      {delta && (
-                        <span
-                          className={`f-mono nws-mkt-delta ${delta.startsWith("+") ? "is-bull" : "is-bear"}`}
-                        >
-                          {delta}
-                        </span>
-                      )}
-                      {end && (
-                        <span className="f-mono nws-mkt-stat">{end}</span>
-                      )}
-                      {mkt.venue.toLowerCase() === "polymarket" ? (
-                        <button
-                          type="button"
-                          className="wt-btn-soft nws-poly-trade-btn"
-                          onClick={() => setTradePolyMarket(mkt)}
-                        >
-                          {t("Trade")}
-                        </button>
-                      ) : (
-                        <span className="f-pill nws-mkt-readonly">
-                          {t("Data only")}
-                        </span>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
           </div>
         ) : (
           <div className="nws-grid">

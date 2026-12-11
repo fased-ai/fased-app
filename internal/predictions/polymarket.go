@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 const (
 	GammaAPIBase = "https://gamma-api.polymarket.com"
 	CLOBAPIBase  = "https://clob.polymarket.com"
+	DataAPIBase  = "https://data-api.polymarket.com"
 
 	PolygonMainnetChainID uint64 = 137
 	PolygonAmoyChainID    uint64 = 80002
@@ -42,34 +44,45 @@ const (
 	bookCacheTTL = 30 * time.Second
 )
 
+// BookLevel represents a single aggregated price level in a Polymarket CLOB orderbook.
+type BookLevel struct {
+	Price float64 `json:"price"`
+	Size  float64 `json:"size"`
+}
+
 // MarketBook holds hydrated Polymarket CLOB V2 book pricing and verbatim resolution metadata.
 type MarketBook struct {
-	MarketID         string  `json:"marketId"`
-	Slug             string  `json:"slug,omitempty"`
-	Question         string  `json:"question"`
-	RulesPrimary     string  `json:"rulesPrimary"`
-	ResolutionSource string  `json:"resolutionSource,omitempty"`
-	EndDateISO       string  `json:"endDateIso,omitempty"`
-	AcceptingOrders  bool    `json:"acceptingOrders"`
-	Closed           bool    `json:"closed"`
-	NegRisk          bool    `json:"negRisk"`
-	UMAStatus        string  `json:"umaStatus,omitempty"`
-	TickSize         float64 `json:"tickSize"`
-	MinOrderSize     float64 `json:"minOrderSize"`
-	YesTokenID       string  `json:"yesTokenId,omitempty"`
-	NoTokenID        string  `json:"noTokenId,omitempty"`
-	YesBestBid       float64 `json:"yesBestBid"`
-	YesBestAsk       float64 `json:"yesBestAsk"`
-	YesMid           float64 `json:"yesMid"`
-	NoBestBid        float64 `json:"noBestBid"`
-	NoBestAsk        float64 `json:"noBestAsk"`
-	NoMid            float64 `json:"noMid"`
-	SpreadPct        float64 `json:"spreadPct"`
-	LiquidityUSD     float64 `json:"liquidityUsd"`
-	Volume24hUSD     float64 `json:"volume24hUsd"`
-	URL              string  `json:"url,omitempty"`
-	Fixture          bool    `json:"fixture,omitempty"`
-	FetchedAt        int64   `json:"fetchedAt"`
+	MarketID         string      `json:"marketId"`
+	ConditionID      string      `json:"conditionId,omitempty"`
+	Slug             string      `json:"slug,omitempty"`
+	Question         string      `json:"question"`
+	RulesPrimary     string      `json:"rulesPrimary"`
+	ResolutionSource string      `json:"resolutionSource,omitempty"`
+	EndDateISO       string      `json:"endDateIso,omitempty"`
+	AcceptingOrders  bool        `json:"acceptingOrders"`
+	Closed           bool        `json:"closed"`
+	NegRisk          bool        `json:"negRisk"`
+	UMAStatus        string      `json:"umaStatus,omitempty"`
+	TickSize         float64     `json:"tickSize"`
+	MinOrderSize     float64     `json:"minOrderSize"`
+	YesTokenID       string      `json:"yesTokenId,omitempty"`
+	NoTokenID        string      `json:"noTokenId,omitempty"`
+	YesBestBid       float64     `json:"yesBestBid"`
+	YesBestAsk       float64     `json:"yesBestAsk"`
+	YesMid           float64     `json:"yesMid"`
+	NoBestBid        float64     `json:"noBestBid"`
+	NoBestAsk        float64     `json:"noBestAsk"`
+	NoMid            float64     `json:"noMid"`
+	YesBids          []BookLevel `json:"yesBids,omitempty"`
+	YesAsks          []BookLevel `json:"yesAsks,omitempty"`
+	NoBids           []BookLevel `json:"noBids,omitempty"`
+	NoAsks           []BookLevel `json:"noAsks,omitempty"`
+	SpreadPct        float64     `json:"spreadPct"`
+	LiquidityUSD     float64     `json:"liquidityUsd"`
+	Volume24hUSD     float64     `json:"volume24hUsd"`
+	URL              string      `json:"url,omitempty"`
+	Fixture          bool        `json:"fixture,omitempty"`
+	FetchedAt        int64       `json:"fetchedAt"`
 }
 
 // RuleAuditOptions configures the mandatory skeptic resolution-rule auditor.
@@ -99,10 +112,12 @@ type OrderRequest struct {
 	Outcome          string  `json:"outcome"` // YES | NO
 	Side             string  `json:"side"`    // buy | sell
 	NotionalUSD      float64 `json:"notionalUsd"`
-	LimitPrice       float64 `json:"limitPrice,omitempty"` // 0.01..0.99; defaults to live ask/bid
-	ExecutionMode    string  `json:"executionMode"`        // paper | live
-	WalletID         string  `json:"walletId,omitempty"`   // EVM Custody V2 wallet ID for live mode
-	Network          string  `json:"network,omitempty"`    // polygon | amoy
+	LimitPrice       float64 `json:"limitPrice,omitempty"`    // 0.01..0.99; defaults to live ask/bid
+	ExecutionMode    string  `json:"executionMode"`           // paper | live
+	WalletID         string  `json:"walletId,omitempty"`      // EVM Custody V2 wallet ID for live mode
+	Network          string  `json:"network,omitempty"`       // polygon | amoy
+	SignatureType    int     `json:"signatureType,omitempty"` // 0=EOA | 1=Poly/Magic Proxy | 2=Gnosis Safe
+	FunderAddress    string  `json:"funderAddress,omitempty"` // optional proxy/Safe maker address when signatureType in {1,2}
 	StoryID          string  `json:"storyId,omitempty"`
 	ClusterKey       string  `json:"clusterKey,omitempty"`
 	TaskID           string  `json:"taskId,omitempty"`
@@ -150,6 +165,7 @@ type cachedBook struct {
 type PolymarketClient struct {
 	gammaBase   string
 	clobBase    string
+	dataBase    string
 	httpClient  *http.Client
 	fixtureMode bool
 	now         func() time.Time
@@ -157,12 +173,14 @@ type PolymarketClient struct {
 	mu             sync.RWMutex
 	cache          map[string]cachedBook
 	readinessCache map[string]cachedReadiness
+	positionsCache map[string]cachedPositions
 }
 
 // ClientConfig configures PolymarketClient.
 type ClientConfig struct {
 	GammaBase   string
 	CLOBBase    string
+	DataBase    string
 	HTTPClient  *http.Client
 	FixtureMode bool
 	Now         func() time.Time
@@ -178,6 +196,10 @@ func NewPolymarketClient(cfg ClientConfig) *PolymarketClient {
 	if clob == "" {
 		clob = CLOBAPIBase
 	}
+	data := strings.TrimRight(strings.TrimSpace(cfg.DataBase), "/")
+	if data == "" {
+		data = DataAPIBase
+	}
 	hc := cfg.HTTPClient
 	if hc == nil {
 		hc = netguard.NewSafeClient(12*time.Second, netguard.Options{})
@@ -189,6 +211,7 @@ func NewPolymarketClient(cfg ClientConfig) *PolymarketClient {
 	return &PolymarketClient{
 		gammaBase:   gamma,
 		clobBase:    clob,
+		dataBase:    data,
 		httpClient:  hc,
 		fixtureMode: cfg.FixtureMode,
 		now:         nowFn,
@@ -350,9 +373,12 @@ func (c *PolymarketClient) FetchMarketBook(ctx context.Context, marketID, slug s
 	}
 	book := normalizeGammaMarket(gammaMarket, now)
 	if book.YesTokenID != "" {
-		if bid, ask, bErr := c.fetchCLOBTopOfBook(ctx, book.YesTokenID); bErr == nil {
+		if bid, ask, bids, asks, bErr := c.fetchCLOBBookDepth(ctx, book.YesTokenID); bErr == nil {
 			book.YesBestBid = bid
 			book.YesBestAsk = ask
+			book.YesBids = bids
+			book.YesAsks = asks
+			book.NoBids, book.NoAsks = complementBookDepth(bids, asks)
 			if bid > 0 && ask > 0 {
 				book.YesMid = round4((bid + ask) / 2)
 				book.SpreadPct = round2(((ask - bid) / book.YesMid) * 100)
@@ -389,6 +415,7 @@ func (c *PolymarketClient) putCache(key string, book MarketBook, now time.Time) 
 
 type gammaMarketPayload struct {
 	ID               string `json:"id"`
+	ConditionID      string `json:"conditionId"`
 	Slug             string `json:"slug"`
 	Question         string `json:"question"`
 	Description      string `json:"description"`
@@ -500,47 +527,81 @@ func (c *PolymarketClient) fetchGammaMarket(ctx context.Context, marketID, slug 
 	return m, err
 }
 
-func (c *PolymarketClient) fetchCLOBTopOfBook(ctx context.Context, tokenID string) (bestBid, bestAsk float64, err error) {
-	endpoint := c.clobBase + "/book?token_id=" + url.QueryEscape(tokenID)
+func (c *PolymarketClient) fetchCLOBBookDepth(ctx context.Context, tokenID string) (bestBid, bestAsk float64, bids, asks []BookLevel, err error) {
+	endpoint := c.clobBase + "/book?token_id=" + url.QueryEscape(strings.TrimSpace(tokenID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, 0, fmt.Errorf("polymarket clob book HTTP %d", resp.StatusCode)
+		return 0, 0, nil, nil, fmt.Errorf("polymarket clob book HTTP %d", resp.StatusCode)
 	}
 	var payload struct {
 		Bids []struct {
 			Price string `json:"price"`
+			Size  string `json:"size"`
 		} `json:"bids"`
 		Asks []struct {
 			Price string `json:"price"`
+			Size  string `json:"size"`
 		} `json:"asks"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, nil, err
 	}
 	for _, b := range payload.Bids {
-		if px, pErr := strconv.ParseFloat(strings.TrimSpace(b.Price), 64); pErr == nil && px > bestBid {
-			bestBid = px
+		px, pErr := strconv.ParseFloat(strings.TrimSpace(b.Price), 64)
+		sz, _ := strconv.ParseFloat(strings.TrimSpace(b.Size), 64)
+		if pErr == nil && px > 0 && px < 1 {
+			if px > bestBid {
+				bestBid = px
+			}
+			bids = append(bids, BookLevel{Price: round4(px), Size: round2(math.Max(0, sz))})
 		}
 	}
 	for _, a := range payload.Asks {
-		if px, pErr := strconv.ParseFloat(strings.TrimSpace(a.Price), 64); pErr == nil && px > 0 && (bestAsk == 0 || px < bestAsk) {
-			bestAsk = px
+		px, pErr := strconv.ParseFloat(strings.TrimSpace(a.Price), 64)
+		sz, _ := strconv.ParseFloat(strings.TrimSpace(a.Size), 64)
+		if pErr == nil && px > 0 && px < 1 {
+			if bestAsk == 0 || px < bestAsk {
+				bestAsk = px
+			}
+			asks = append(asks, BookLevel{Price: round4(px), Size: round2(math.Max(0, sz))})
 		}
 	}
-	return round4(bestBid), round4(bestAsk), nil
+	sort.Slice(bids, func(i, j int) bool { return bids[i].Price > bids[j].Price })
+	sort.Slice(asks, func(i, j int) bool { return asks[i].Price < asks[j].Price })
+	if len(bids) > 8 {
+		bids = bids[:8]
+	}
+	if len(asks) > 8 {
+		asks = asks[:8]
+	}
+	return round4(bestBid), round4(bestAsk), bids, asks, nil
+}
+
+func complementBookDepth(yesBids, yesAsks []BookLevel) (noBids, noAsks []BookLevel) {
+	for _, a := range yesAsks {
+		px := round4(math.Max(0.01, math.Min(0.99, 1.0-a.Price)))
+		noBids = append(noBids, BookLevel{Price: px, Size: a.Size})
+	}
+	for _, b := range yesBids {
+		px := round4(math.Max(0.01, math.Min(0.99, 1.0-b.Price)))
+		noAsks = append(noAsks, BookLevel{Price: px, Size: b.Size})
+	}
+	sort.Slice(noBids, func(i, j int) bool { return noBids[i].Price > noBids[j].Price })
+	sort.Slice(noAsks, func(i, j int) bool { return noAsks[i].Price < noAsks[j].Price })
+	return noBids, noAsks
 }
 
 func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
@@ -596,6 +657,7 @@ func normalizeGammaMarket(m gammaMarketPayload, now time.Time) MarketBook {
 	}
 	return MarketBook{
 		MarketID:         nonEmptyStr(m.ID, m.Slug),
+		ConditionID:      strings.TrimSpace(m.ConditionID),
 		Slug:             strings.TrimSpace(m.Slug),
 		Question:         strings.TrimSpace(m.Question),
 		RulesPrimary:     strings.TrimSpace(m.Description),
@@ -703,12 +765,32 @@ func fixtureMarketBook(marketID, slug string, now time.Time) MarketBook {
 		NoBestBid:        0.37,
 		NoBestAsk:        0.39,
 		NoMid:            0.38,
-		SpreadPct:        3.23,
-		LiquidityUSD:     610000,
-		Volume24hUSD:     2400000,
-		URL:              "https://polymarket.com/event/fed-cut-25bps-q3",
-		Fixture:          true,
-		FetchedAt:        now.Unix(),
+		YesBids: []BookLevel{
+			{Price: 0.61, Size: 1850},
+			{Price: 0.60, Size: 4200},
+			{Price: 0.59, Size: 6400},
+		},
+		YesAsks: []BookLevel{
+			{Price: 0.63, Size: 1620},
+			{Price: 0.64, Size: 3900},
+			{Price: 0.65, Size: 5100},
+		},
+		NoBids: []BookLevel{
+			{Price: 0.37, Size: 1620},
+			{Price: 0.36, Size: 3900},
+			{Price: 0.35, Size: 5100},
+		},
+		NoAsks: []BookLevel{
+			{Price: 0.39, Size: 1850},
+			{Price: 0.40, Size: 4200},
+			{Price: 0.41, Size: 6400},
+		},
+		SpreadPct:    3.23,
+		LiquidityUSD: 610000,
+		Volume24hUSD: 2400000,
+		URL:          "https://polymarket.com/event/fed-cut-25bps-q3",
+		Fixture:      true,
+		FetchedAt:    now.Unix(),
 	}
 }
 
@@ -783,9 +865,23 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 	if err != nil {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
 	}
-	canonMaker, err := venuecrypto.ValidateEthereumAddress(makerAddr)
+	canonSigner, err := venuecrypto.ValidateEthereumAddress(makerAddr)
 	if err != nil {
 		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, err
+	}
+	sigType := req.SignatureType
+	if sigType < 0 || sigType > 2 {
+		return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, fmt.Errorf("unsupported signatureType %d (want 0=EOA, 1=Proxy, 2=Safe)", sigType)
+	}
+	canonMaker := canonSigner
+	if sigType == 1 || sigType == 2 {
+		if strings.TrimSpace(req.FunderAddress) == "" {
+			return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, errors.New("funderAddress is required for Polymarket Proxy/Safe signatureType 1 or 2")
+		}
+		canonMaker, err = venuecrypto.ValidateEthereumAddress(req.FunderAddress)
+		if err != nil {
+			return venuecrypto.PolymarketOrderIntent{}, venuecrypto.EIP712Domain{}, [32]byte{}, 0, fmt.Errorf("invalid funderAddress: %w", err)
+		}
 	}
 
 	// Polymarket USDC collateral and conditional outcome tokens both use 6 decimals.
@@ -814,7 +910,7 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 		NegRisk:       book.NegRisk,
 		Salt:          strconv.FormatUint(salt, 10),
 		Maker:         canonMaker,
-		Signer:        canonMaker,
+		Signer:        canonSigner,
 		Taker:         ZeroAddress,
 		TokenID:       tokenID,
 		MakerAmount:   strconv.FormatUint(makerAmt, 10),
@@ -823,7 +919,7 @@ func BuildOrderIntent(req OrderRequest, book MarketBook, makerAddr string, now t
 		Nonce:         0,
 		FeeRateBps:    0,
 		Side:          sideInt,
-		SignatureType: 0, // EOA secp256k1 signature
+		SignatureType: uint8(sigType),
 	}
 	domain := venuecrypto.EIP712Domain{
 		Name:              "Polymarket CTF Exchange",

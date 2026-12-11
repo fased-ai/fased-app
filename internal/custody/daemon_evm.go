@@ -349,6 +349,30 @@ func (s *SocketServer) handleEVMWalletSubroute(w http.ResponseWriter, r *http.Re
 			return
 		}
 		writeSockJSON(w, http.StatusOK, out)
+	case "polymarket-redeem":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Request PolymarketRedeemRequest `json:"request"`
+			Actor   string                  `json:"actor"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if !req.Request.DryRun {
+			if !s.requireOwnerProof(w, r, "polymarket-redeem", walletID) {
+				return
+			}
+		}
+		out, err := s.svc.RedeemPolymarketPosition(r.Context(), walletID, req.Request, req.Actor)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
 	case "ledger":
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)

@@ -579,7 +579,7 @@ func isWildcardAllowedOwnerAction(act string) bool {
 
 func isWalletScopedOwnerAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign", "polymarket-approve":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all", "hyperliquid-sign", "polymarket-approve", "polymarket-redeem":
 		return true
 	default:
 		return false

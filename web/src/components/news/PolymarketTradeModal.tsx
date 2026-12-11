@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useCore } from "../../core";
 import {
+  ArrowRight,
   Check,
   ExternalLink,
   KeyRound,
@@ -20,6 +21,8 @@ import {
   fetchPolymarketL2Status,
   fetchPolymarketOrders,
   fetchPolymarketReadiness,
+  fetchPolymarketWalletConfig,
+  savePolymarketWalletConfig,
   submitPolymarketOrder,
   syncPolymarketOrders,
   type PolymarketBookResponse,
@@ -28,6 +31,7 @@ import {
   type PolymarketPolygonReadiness,
 } from "../../predictions";
 import { useUI } from "../../ui-preferences";
+import { useWorkspace } from "../../workspace";
 import { StepUpModal } from "../wallets/StepUpModal";
 import { useWalletStepUp } from "../wallets/useWalletStepUp";
 
@@ -42,6 +46,7 @@ export function PolymarketTradeModal({
 }) {
   const core = useCore();
   const { t } = useUI();
+  const { navigate } = useWorkspace();
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [data, setData] = useState<PolymarketBookResponse | null>(null);
@@ -71,6 +76,9 @@ export function PolymarketTradeModal({
   const [derivingL2, setDerivingL2] = useState(false);
   const [syncingOrders, setSyncingOrders] = useState(false);
   const [cancellingId, setCancellingId] = useState("");
+  const [sigType, setSigType] = useState<0 | 1 | 2>(0);
+  const [funderAddress, setFunderAddress] = useState("");
+  const [savingConfig, setSavingConfig] = useState(false);
 
   useEffect(() => {
     if (!market) return;
@@ -124,11 +132,19 @@ export function PolymarketTradeModal({
       fetchPolymarketReadiness(core, walletId, "polygon", isNegRisk).catch(
         () => null,
       ),
+      fetchPolymarketWalletConfig(core, walletId).catch(() => null),
     ])
-      .then(([l2Res, readyRes]) => {
+      .then(([l2Res, readyRes, cfgRes]) => {
         if (cancelled) return;
         setL2Status(l2Res?.status ?? null);
         setReadiness(readyRes?.readiness ?? null);
+        if (cfgRes?.config) {
+          setSigType(cfgRes.config.signatureType);
+          setFunderAddress(cfgRes.config.funderAddress ?? "");
+        } else {
+          setSigType(0);
+          setFunderAddress("");
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingReadiness(false);
@@ -152,6 +168,51 @@ export function PolymarketTradeModal({
       : side === "buy"
         ? (book?.noBestAsk ?? market.noProb)
         : (book?.noBestBid ?? market.noProb);
+
+  async function handleSaveWalletMode(
+    nextSigType: 0 | 1 | 2,
+    nextFunder: string,
+  ) {
+    if (!walletId) return;
+    setSavingConfig(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await savePolymarketWalletConfig(core, {
+        walletId,
+        signatureType: nextSigType,
+        funderAddress: nextSigType === 0 ? "" : nextFunder.trim(),
+      });
+      setSigType(saved.config.signatureType);
+      setFunderAddress(saved.config.funderAddress ?? "");
+      setNotice(t("Wallet mode saved"));
+      const r = await fetchPolymarketReadiness(
+        core,
+        walletId,
+        "polygon",
+        Boolean(book?.negRisk),
+        true,
+      ).catch(() => null);
+      if (r?.readiness) setReadiness(r.readiness);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingConfig(false);
+    }
+  }
+
+  function handleFundPolygon() {
+    const dest =
+      (sigType > 0 && funderAddress.trim()) ||
+      readiness?.funderAddress ||
+      readiness?.address ||
+      wallets.find((w) => w.id === walletId)?.address ||
+      "";
+    const qs = new URLSearchParams({ bridge: "polygon" });
+    if (dest) qs.set("dest", dest);
+    onClose();
+    navigate(`wallets/solana?${qs.toString()}`);
+  }
 
   async function handleRefreshReadiness() {
     if (!walletId) return;
@@ -309,6 +370,11 @@ export function PolymarketTradeModal({
         executionMode: execMode,
         walletId: execMode === "live" ? walletId : undefined,
         network: "polygon" as const,
+        signatureType: execMode === "live" ? sigType : undefined,
+        funderAddress:
+          execMode === "live" && sigType > 0 && funderAddress.trim()
+            ? funderAddress.trim()
+            : undefined,
       };
       if (execMode === "live") {
         if (!walletId) {
@@ -437,6 +503,62 @@ export function PolymarketTradeModal({
                   </span>
                 )}
               </details>
+            )}
+
+            {(outcome === "YES"
+              ? (book?.yesBids?.length ?? 0) + (book?.yesAsks?.length ?? 0)
+              : (book?.noBids?.length ?? 0) + (book?.noAsks?.length ?? 0)) >
+              0 && (
+              <div
+                className="nws-poly-depth"
+                data-testid="polymarket-orderbook-depth"
+              >
+                <div className="nws-poly-depth-head">
+                  <span>
+                    {t("Orderbook Depth")} ({outcome})
+                  </span>
+                </div>
+                <div className="nws-poly-depth-cols">
+                  <div className="nws-poly-depth-col">
+                    <span className="nws-poly-depth-lbl">{t("Bids")}</span>
+                    {(outcome === "YES"
+                      ? (book?.yesBids ?? [])
+                      : (book?.noBids ?? [])
+                    )
+                      .slice(0, 5)
+                      .map((lvl, idx) => (
+                        <button
+                          key={`b-${idx}-${lvl.price}`}
+                          type="button"
+                          className="nws-poly-depth-row is-bid f-mono"
+                          onClick={() => setLimitPrice(lvl.price.toFixed(2))}
+                        >
+                          <span>{(lvl.price * 100).toFixed(1)}¢</span>
+                          <span>{lvl.size.toFixed(0)}</span>
+                        </button>
+                      ))}
+                  </div>
+                  <div className="nws-poly-depth-col">
+                    <span className="nws-poly-depth-lbl">{t("Asks")}</span>
+                    {(outcome === "YES"
+                      ? (book?.yesAsks ?? [])
+                      : (book?.noAsks ?? [])
+                    )
+                      .slice(0, 5)
+                      .map((lvl, idx) => (
+                        <button
+                          key={`a-${idx}-${lvl.price}`}
+                          type="button"
+                          className="nws-poly-depth-row is-ask f-mono"
+                          onClick={() => setLimitPrice(lvl.price.toFixed(2))}
+                        >
+                          <span>{(lvl.price * 100).toFixed(1)}¢</span>
+                          <span>{lvl.size.toFixed(0)}</span>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              </div>
             )}
 
             <div className="nws-poly-controls">
@@ -578,17 +700,84 @@ export function PolymarketTradeModal({
                             <span className="nws-poly-l2-hint">Polygon</span>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          className="f-icon-btn nws-poly-mini-refresh"
-                          aria-label={t("Refresh balances")}
-                          title={t("Refresh balances")}
-                          disabled={loadingReadiness}
-                          onClick={() => void handleRefreshReadiness()}
-                        >
-                          <RefreshCw size={11} aria-hidden="true" />
-                        </button>
+                        <div className="nws-poly-bal-actions">
+                          <button
+                            type="button"
+                            className="wt-btn-soft nws-poly-sync-btn"
+                            onClick={handleFundPolygon}
+                          >
+                            <span>{t("Fund Polygon")}</span>
+                            <ArrowRight size={10} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="f-icon-btn nws-poly-mini-refresh"
+                            aria-label={t("Refresh balances")}
+                            title={t("Refresh balances")}
+                            disabled={loadingReadiness}
+                            onClick={() => void handleRefreshReadiness()}
+                          >
+                            <RefreshCw size={11} aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
+
+                      <div className="nws-poly-l2-row nws-poly-field-wide">
+                        <span className="nws-poly-l2-hint">
+                          {t("Account Mode")}
+                        </span>
+                        <div
+                          className="f-seg"
+                          role="group"
+                          aria-label={t("Account Mode")}
+                        >
+                          {(
+                            [
+                              [0, "EOA"],
+                              [1, t("Proxy")],
+                              [2, t("Safe")],
+                            ] as const
+                          ).map(([code, lbl]) => (
+                            <button
+                              key={code}
+                              type="button"
+                              aria-pressed={sigType === code}
+                              disabled={savingConfig}
+                              onClick={() => {
+                                setSigType(code);
+                                if (code === 0) {
+                                  void handleSaveWalletMode(0, "");
+                                }
+                              }}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {sigType > 0 && (
+                        <div className="nws-poly-l2-row nws-poly-field-wide">
+                          <input
+                            type="text"
+                            className="nws-poly-funder-input f-mono"
+                            aria-label={t("Funder Address")}
+                            placeholder={`${t("Funder Address")} (0x…)`}
+                            value={funderAddress}
+                            onChange={(e) => setFunderAddress(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="wt-btn-soft nws-poly-sync-btn"
+                            disabled={savingConfig || !funderAddress.trim()}
+                            onClick={() =>
+                              void handleSaveWalletMode(sigType, funderAddress)
+                            }
+                          >
+                            {t("Save")}
+                          </button>
+                        </div>
+                      )}
 
                       <div className="nws-poly-l2-row nws-poly-field-wide">
                         {readiness?.usdcApproved && readiness?.ctfApproved ? (

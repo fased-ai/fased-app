@@ -565,3 +565,420 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 	return out, nil
 }
+
+// PolymarketRedeemRequest triggers strictly-pinned Polygon CTF or NegRiskAdapter redeemPositions
+// inside fased-signer for a resolved winning Polymarket position.
+type PolymarketRedeemRequest struct {
+	Network        string `json:"network"`                  // "polygon" (137) | "amoy" (80002)
+	ConditionID    string `json:"conditionId"`              // 32-byte 0x-prefixed conditionId
+	NegRisk        bool   `json:"negRisk,omitempty"`        // true => NegRiskAdapter.redeemPositions
+	YesAmountAtoms string `json:"yesAmountAtoms,omitempty"` // 6-dec uint256 atoms (required when NegRisk && NoAmountAtoms empty)
+	NoAmountAtoms  string `json:"noAmountAtoms,omitempty"`  // 6-dec uint256 atoms
+	DryRun         bool   `json:"dryRun,omitempty"`
+}
+
+// PolymarketRedeemResult summarizes an on-chain Polymarket CTF/NegRisk redemption transaction.
+type PolymarketRedeemResult struct {
+	WalletID    string `json:"walletId"`
+	Address     string `json:"address"`
+	Network     string `json:"network"`
+	ChainID     uint64 `json:"chainId"`
+	Contract    string `json:"contract"`
+	ConditionID string `json:"conditionId"`
+	NegRisk     bool   `json:"negRisk"`
+	TxHash      string `json:"txHash,omitempty"`
+	State       string `json:"state"` // confirmed | broadcast | simulated | failed
+	Error       string `json:"error,omitempty"`
+}
+
+func decodeBytes32Hex(raw string) ([32]byte, string, error) {
+	var out [32]byte
+	trimmed := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "0x")
+	if len(trimmed) != 64 {
+		return out, "", errors.New("conditionId must be a 32-byte 0x-prefixed hex value")
+	}
+	b, err := hex.DecodeString(trimmed)
+	if err != nil || len(b) != 32 {
+		return out, "", errors.New("conditionId must be valid 32-byte hex")
+	}
+	copy(out[:], b)
+	return out, "0x" + trimmed, nil
+}
+
+// EncodeCTFRedeemPositions encodes CTF.redeemPositions(address,bytes32,bytes32,uint256[]) (selector 0x01b7037c)
+// with parentCollectionId=0x0 and indexSets=[1, 2].
+func EncodeCTFRedeemPositions(collateralToken, conditionIDHex string) ([]byte, error) {
+	colBytes, _, err := DecodeEVMAddressBytes(collateralToken)
+	if err != nil {
+		return nil, err
+	}
+	condBytes, _, err := decodeBytes32Hex(conditionIDHex)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 4+7*32)
+	out[0], out[1], out[2], out[3] = 0x01, 0xb7, 0x03, 0x7c
+	// Word 0: collateralToken
+	copy(out[4+12:36], colBytes[:])
+	// Word 1: parentCollectionId = 0x0
+	// Word 2: conditionId
+	copy(out[68:100], condBytes[:])
+	// Word 3: dynamic array offset = 0x80 (128 bytes)
+	out[131] = 0x80
+	// Word 4: indexSets.length = 2
+	out[163] = 2
+	// Word 5: indexSets[0] = 1 (YES)
+	out[195] = 1
+	// Word 6: indexSets[1] = 2 (NO)
+	out[227] = 2
+	return out, nil
+}
+
+// EncodeNegRiskRedeemPositions encodes NegRiskAdapter.redeemPositions(bytes32,uint256[]) (selector 0xdbeccb23).
+func EncodeNegRiskRedeemPositions(conditionIDHex string, yesAtoms, noAtoms *big.Int) ([]byte, error) {
+	condBytes, _, err := decodeBytes32Hex(conditionIDHex)
+	if err != nil {
+		return nil, err
+	}
+	if yesAtoms == nil {
+		yesAtoms = big.NewInt(0)
+	}
+	if noAtoms == nil {
+		noAtoms = big.NewInt(0)
+	}
+	if yesAtoms.Sign() < 0 || noAtoms.Sign() < 0 {
+		return nil, errors.New("redeem amounts must be non-negative")
+	}
+	if yesAtoms.Sign() == 0 && noAtoms.Sign() == 0 {
+		return nil, errors.New("at least one positive yes/no amount is required for NegRisk redeem")
+	}
+	if yesAtoms.BitLen() > 256 || noAtoms.BitLen() > 256 {
+		return nil, errors.New("redeem amount overflows uint256")
+	}
+	out := make([]byte, 4+5*32)
+	out[0], out[1], out[2], out[3] = 0xdb, 0xec, 0xcb, 0x23
+	// Word 0: conditionId
+	copy(out[4:36], condBytes[:])
+	// Word 1: dynamic array offset = 0x40 (64 bytes)
+	out[67] = 0x40
+	// Word 2: amounts.length = 2
+	out[99] = 2
+	// Word 3: amounts[0] = yesAtoms
+	yesAtoms.FillBytes(out[100:132])
+	// Word 4: amounts[1] = noAtoms
+	noAtoms.FillBytes(out[132:164])
+	return out, nil
+}
+
+// RedeemPolymarketPosition signs & broadcasts a strictly-pinned CTF or NegRiskAdapter redeemPositions
+// transaction inside fased-signer for a Custody V2 EVM trading wallet.
+func (s *Service) RedeemPolymarketPosition(ctx context.Context, walletID string, req PolymarketRedeemRequest, actor string) (PolymarketRedeemResult, error) {
+	_, canonCondID, err := decodeBytes32Hex(req.ConditionID)
+	if err != nil {
+		return PolymarketRedeemResult{}, err
+	}
+	var normNet string
+	var chainID uint64
+	var collateralAddr, targetContract string
+	switch strings.ToLower(strings.TrimSpace(req.Network)) {
+	case "", "polygon", "mainnet":
+		normNet, chainID = "polygon", 137
+		collateralAddr = polymarketPolygonUSDCE
+		if req.NegRisk {
+			targetContract = polymarketPolygonNegRiskAdapter
+		} else {
+			targetContract = polymarketPolygonCTF
+		}
+	case "amoy", "testnet":
+		normNet, chainID = "amoy", 80002
+		collateralAddr = polymarketAmoyUSDC
+		if req.NegRisk {
+			targetContract = polymarketAmoyNegRiskAdapter
+		} else {
+			targetContract = polymarketAmoyCTF
+		}
+	default:
+		return PolymarketRedeemResult{}, fmt.Errorf("unsupported polymarket network %q (want polygon or amoy)", req.Network)
+	}
+
+	var calldata []byte
+	if req.NegRisk {
+		yesAtoms, yErr := parseBigUintOrZero(req.YesAmountAtoms)
+		if yErr != nil {
+			return PolymarketRedeemResult{}, fmt.Errorf("invalid yesAmountAtoms: %w", yErr)
+		}
+		noAtoms, nErr := parseBigUintOrZero(req.NoAmountAtoms)
+		if nErr != nil {
+			return PolymarketRedeemResult{}, fmt.Errorf("invalid noAmountAtoms: %w", nErr)
+		}
+		calldata, err = EncodeNegRiskRedeemPositions(canonCondID, yesAtoms, noAtoms)
+	} else {
+		calldata, err = EncodeCTFRedeemPositions(collateralAddr, canonCondID)
+	}
+	if err != nil {
+		return PolymarketRedeemResult{}, err
+	}
+	toBytes, _, err := DecodeEVMAddressBytes(targetContract)
+	if err != nil {
+		return PolymarketRedeemResult{}, err
+	}
+
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, errors.New("custody store closed")
+	}
+	if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, fmt.Errorf("%w: global freeze active (%s)", ErrPolicyDenied, reason)
+	}
+	s.checkIdleLockLocked(ctx)
+	if s.vaultLocked || len(s.masterKey) != masterKeyBytes {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, ErrVaultLocked
+	}
+	if !req.DryRun && !s.cfg.FixtureMode && !isEVMTestnetChainID(chainID) && !s.isMainnetCustodyAllowedLocked() {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, fmt.Errorf("%w: Mainnet EVM signing is disabled (enable Live Mainnet Trading in Settings -> Security or start signer with --allow-mainnet-custody)", ErrPolicyDenied)
+	}
+	w, err := s.getEVMWalletLocked(ctx, walletID)
+	if err != nil {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, err
+	}
+	if w.Role == EVMRoleWatch || w.Role == EVMRoleVault || w.Custody != EVMCustodyNativeSigner {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, fmt.Errorf("%w: only native EVM trading wallets can redeem Polymarket positions", ErrRoleDenied)
+	}
+	if w.Policy.Frozen {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, fmt.Errorf("%w: EVM wallet is frozen", ErrPolicyDenied)
+	}
+	if w.Policy.Archived {
+		s.mu.Unlock()
+		return PolymarketRedeemResult{}, fmt.Errorf("%w: archived EVM wallet cannot sign transactions", ErrPolicyDenied)
+	}
+	creds, err := s.unsealEVMWalletRPCLocked(ctx, w)
+	s.mu.Unlock()
+	if err != nil {
+		return PolymarketRedeemResult{}, err
+	}
+	if w.RPC.ChainID != chainID || strings.TrimSpace(creds.PrimaryURL) == "" {
+		pubURL, _, ok := publicEVMRPCByChainID(chainID)
+		if !ok {
+			return PolymarketRedeemResult{}, fmt.Errorf("unsupported Polygon chainId %d", chainID)
+		}
+		creds = sealedRPCPayload{PrimaryURL: pubURL}
+	}
+
+	out := PolymarketRedeemResult{
+		WalletID:    w.ID,
+		Address:     w.Address,
+		Network:     normNet,
+		ChainID:     chainID,
+		Contract:    targetContract,
+		ConditionID: canonCondID,
+		NegRisk:     req.NegRisk,
+	}
+	if req.DryRun {
+		out.State = "simulated"
+		return out, nil
+	}
+
+	unlockSend := s.lockEVMSend(w.ID, chainID)
+	defer unlockSend()
+
+	client := s.evmHTTPClient()
+	var usedEndpt string
+	var liveChainID uint64
+	var balanceWei *big.Int
+	var nonce uint64
+	if err := s.callEVMWithFallback(ctx, creds, func(endpoint string) error {
+		var chHex string
+		if e := evmJSONRPCCall(ctx, client, endpoint, "eth_chainId", []any{}, &chHex); e != nil {
+			return e
+		}
+		cid, e := parseHexUint64(chHex)
+		if e != nil {
+			return e
+		}
+		if cid != chainID {
+			return fmt.Errorf("EVM RPC chainId mismatch: got %d, want %d", cid, chainID)
+		}
+		var balHex string
+		if e := evmJSONRPCCall(ctx, client, endpoint, "eth_getBalance", []any{w.Address, "latest"}, &balHex); e != nil {
+			return e
+		}
+		bal, e := parseHexBigInt(balHex)
+		if e != nil {
+			return e
+		}
+		var nonceHex string
+		if e := evmJSONRPCCall(ctx, client, endpoint, "eth_getTransactionCount", []any{w.Address, "pending"}, &nonceHex); e != nil {
+			return e
+		}
+		n, e := parseHexUint64(nonceHex)
+		if e != nil {
+			return e
+		}
+		usedEndpt, liveChainID, balanceWei, nonce = endpoint, cid, bal, n
+		return nil
+	}); err != nil {
+		return out, err
+	}
+
+	// Resolve EIP-1559 fee parameters (30 gwei safe Polygon tip floor).
+	var maxPrioFee *big.Int
+	var prioHex string
+	if evmJSONRPCCall(ctx, client, usedEndpt, "eth_maxPriorityFeePerGas", []any{}, &prioHex) == nil {
+		if p, pErr := parseHexBigInt(prioHex); pErr == nil && p.Sign() > 0 {
+			maxPrioFee = p
+		}
+	}
+	minPolyTip := big.NewInt(30_000_000_000)
+	if maxPrioFee == nil || (liveChainID == 137 && maxPrioFee.Cmp(minPolyTip) < 0) {
+		maxPrioFee = minPolyTip
+	}
+	var maxFeeGas *big.Int
+	var block struct {
+		BaseFeePerGas string `json:"baseFeePerGas"`
+	}
+	if evmJSONRPCCall(ctx, client, usedEndpt, "eth_getBlockByNumber", []any{"latest", false}, &block) == nil && block.BaseFeePerGas != "" {
+		if bf, bErr := parseHexBigInt(block.BaseFeePerGas); bErr == nil && bf.Sign() > 0 {
+			maxFeeGas = new(big.Int).Add(new(big.Int).Mul(bf, big.NewInt(2)), maxPrioFee)
+		}
+	}
+	if maxFeeGas == nil || maxFeeGas.Cmp(maxPrioFee) < 0 {
+		maxFeeGas = new(big.Int).Mul(maxPrioFee, big.NewInt(2))
+	}
+
+	gasLimit := uint64(180_000)
+	var estHex string
+	if gErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_estimateGas", []any{map[string]any{
+		"from":  w.Address,
+		"to":    targetContract,
+		"value": "0x0",
+		"data":  "0x" + hex.EncodeToString(calldata),
+	}}, &estHex); gErr == nil {
+		if est, pErr := parseHexUint64(estHex); pErr == nil && est > 0 {
+			buffered := (est*125 + 99) / 100
+			if buffered < 95_000 {
+				buffered = 95_000
+			} else if buffered > 600_000 {
+				buffered = 600_000
+			}
+			gasLimit = buffered
+		}
+	}
+	neededGasWei := new(big.Int).Mul(maxFeeGas, new(big.Int).SetUint64(gasLimit))
+	if balanceWei.Cmp(neededGasWei) < 0 {
+		return out, fmt.Errorf("%w: insufficient POL gas balance (%s POL available, need ~%s POL to redeem)",
+			ErrPolicyDenied, FormatBaseUnitsToDecimal(balanceWei, 18), FormatBaseUnitsToDecimal(neededGasWei, 18))
+	}
+
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return out, errors.New("custody store closed")
+	}
+	if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
+		s.mu.Unlock()
+		return out, fmt.Errorf("%w: global freeze active (%s)", ErrPolicyDenied, reason)
+	}
+	if s.vaultLocked || len(s.masterKey) != masterKeyBytes {
+		s.mu.Unlock()
+		return out, ErrVaultLocked
+	}
+	if !s.cfg.FixtureMode && !isEVMTestnetChainID(liveChainID) && !s.isMainnetCustodyAllowedLocked() {
+		s.mu.Unlock()
+		return out, fmt.Errorf("%w: Mainnet EVM signing is disabled", ErrPolicyDenied)
+	}
+	if freshW, fErr := s.getEVMWalletLocked(ctx, w.ID); fErr != nil {
+		s.mu.Unlock()
+		return out, fErr
+	} else if freshW.Policy.Frozen || freshW.Policy.Archived {
+		s.mu.Unlock()
+		return out, fmt.Errorf("%w: EVM wallet is frozen or archived", ErrPolicyDenied)
+	}
+	var kn, kc []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM evm_wallets WHERE id = ?`, w.ID).Scan(&kn, &kc); err != nil {
+		s.mu.Unlock()
+		return out, err
+	}
+	privKey, err := s.openBytes("custody-evm:"+w.ID+":"+w.Address, kn, kc)
+	if err != nil {
+		s.mu.Unlock()
+		return out, err
+	}
+	rawTx, txHash, signErr := SignEVMType2Tx(privKey, EVMType2Tx{
+		ChainID:              liveChainID,
+		Nonce:                nonce,
+		MaxPriorityFeePerGas: maxPrioFee,
+		MaxFeePerGas:         maxFeeGas,
+		GasLimit:             gasLimit,
+		To:                   toBytes,
+		Value:                big.NewInt(0),
+		Data:                 calldata,
+	})
+	clear(privKey)
+	s.mu.Unlock()
+	if signErr != nil {
+		return out, signErr
+	}
+
+	var rpcHash string
+	bErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_sendRawTransaction", []any{"0x" + hex.EncodeToString(rawTx)}, &rpcHash)
+	hash := txHash
+	if strings.TrimSpace(rpcHash) != "" {
+		hash = rpcHash
+	}
+	state := "broadcast"
+	errMsg := ""
+	if bErr != nil {
+		state = "failed"
+		errMsg = bErr.Error()
+	} else {
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-ctx.Done():
+				case <-time.After(1200 * time.Millisecond):
+				}
+			}
+			var rcpt struct {
+				Status string `json:"status"`
+			}
+			if rErr := evmJSONRPCCall(ctx, client, usedEndpt, "eth_getTransactionReceipt", []any{hash}, &rcpt); rErr == nil && rcpt.Status != "" {
+				switch strings.ToLower(strings.TrimSpace(rcpt.Status)) {
+				case "0x1":
+					state = "confirmed"
+				case "0x0":
+					state = "failed"
+					errMsg = "redeem transaction reverted on-chain"
+				}
+				break
+			}
+		}
+	}
+	out.TxHash = hash
+	out.State = state
+	out.Error = errMsg
+
+	nowSec := s.now().UTC().Unix()
+	entryID, _ := randomHexID("evm_tx", 8)
+	s.mu.Lock()
+	if s.db != nil {
+		_, _ = s.db.ExecContext(ctx, `
+INSERT INTO evm_ledger (id, wallet_id, chain_id, tx_hash, to_address, asset_symbol, amount_raw, kind, state, error_msg, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entryID, w.ID, liveChainID, hash, targetContract, "USDC.e", "0", "polymarket_redeem", state, errMsg, nowSec,
+		)
+		_ = s.appendAuditLocked(ctx, w.ID, "polymarket_redeem_"+state, firstStr(actor, "owner"),
+			fmt.Sprintf("%s redeem cond=%s negRisk=%t (%s) hash=%s", state, canonCondID[:12], req.NegRisk, normNet, hash), "")
+	}
+	s.mu.Unlock()
+	if bErr != nil {
+		return out, bErr
+	}
+	return out, nil
+}

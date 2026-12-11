@@ -28,12 +28,14 @@ const NATIVE_SOL_MINT = "So11111111111111111111111111111111111111112";
 export function AllWalletsOverview({
   wallets,
   balances,
+  polymarketUsd = 0,
   t,
   onSelectWallet,
   onOpenNew,
 }: {
   wallets: SolanaWallet[];
   balances: Record<string, WalletBalanceResult>;
+  polymarketUsd?: number;
   t: (key: string) => string;
   onSelectWallet: (id: string) => void;
   onOpenNew: () => void;
@@ -106,13 +108,17 @@ export function AllWalletsOverview({
     }
     const out: NetworkGroup[] = [];
     if (mainnetBucket.length > 0) {
-      out.push(buildGroup("mainnet-beta", "Portfolio", mainnetBucket));
+      const grp = buildGroup("mainnet-beta", "Portfolio", mainnetBucket);
+      if (polymarketUsd > 0) {
+        grp.totalUsd += polymarketUsd;
+      }
+      out.push(grp);
     }
     if (devnetBucket.length > 0) {
       out.push(buildGroup("devnet", "Test Network", devnetBucket));
     }
     return out;
-  }, [wallets, balances]);
+  }, [wallets, balances, polymarketUsd]);
 
   const mixed = groups.length > 1;
 
@@ -141,6 +147,9 @@ export function AllWalletsOverview({
               {groups[0].totalUsd > 0 && (
                 <span className="wt-whero-usd f-mono">
                   {`${groups[0].totalSol.toFixed(4).replace(/\.?0+$/, "")} SOL`}
+                  {polymarketUsd > 0
+                    ? ` · ${t("Polymarket Positions")} ${formatUsdValue(polymarketUsd)}`
+                    : ""}
                 </span>
               )}
             </div>

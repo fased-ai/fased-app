@@ -288,3 +288,99 @@ func TestApprovePolymarketContractsPolygonEndToEnd(t *testing.T) {
 		t.Fatalf("expected 6 skipped & 0 new broadcasts, got %+v (total=%d)", res2, len(*broadcasted))
 	}
 }
+
+func TestPolymarketRedeemEncodingAndEndToEnd(t *testing.T) {
+	const condID = "0x1111111111111111111111111111111111111111111111111111111111111111"
+
+	ctfData, err := EncodeCTFRedeemPositions(polymarketPolygonUSDCE, condID)
+	if err != nil {
+		t.Fatalf("EncodeCTFRedeemPositions: %v", err)
+	}
+	if len(ctfData) != 228 || hex.EncodeToString(ctfData[:4]) != "01b7037c" {
+		t.Fatalf("unexpected CTF redeem calldata len=%d sel=%s", len(ctfData), hex.EncodeToString(ctfData[:4]))
+	}
+	if ctfData[131] != 0x80 || ctfData[163] != 2 || ctfData[195] != 1 || ctfData[227] != 2 {
+		t.Fatalf("unexpected CTF indexSets encoding")
+	}
+
+	negData, err := EncodeNegRiskRedeemPositions(condID, big.NewInt(50_000_000), big.NewInt(0))
+	if err != nil {
+		t.Fatalf("EncodeNegRiskRedeemPositions: %v", err)
+	}
+	if len(negData) != 164 || hex.EncodeToString(negData[:4]) != "dbeccb23" {
+		t.Fatalf("unexpected NegRisk redeem calldata len=%d sel=%s", len(negData), hex.EncodeToString(negData[:4]))
+	}
+	if _, err := EncodeNegRiskRedeemPositions(condID, big.NewInt(0), big.NewInt(0)); err == nil {
+		t.Fatal("expected zero amounts to fail closed for NegRisk redeem")
+	}
+
+	ctx := context.Background()
+	bal := new(big.Int).Mul(big.NewInt(2), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+	rpcSrv, broadcasted := mockPolygonApprovalRPC(t, &bal, map[string]bool{})
+
+	svc, err := NewService(Config{
+		DataDir:             t.TempDir(),
+		FastKDF:             true,
+		AllowLoopbackRPC:    true,
+		AllowMainnetCustody: false,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if err := svc.ConfigureOwnerAuth(ctx, "PolyRedeemPass!2026"); err != nil {
+		t.Fatalf("ConfigureOwnerAuth: %v", err)
+	}
+	if _, err := svc.SetDefaultEVMRPC(ctx, rpcSrv.URL, "", "owner"); err != nil {
+		t.Fatalf("SetDefaultEVMRPC: %v", err)
+	}
+	trader, err := svc.CreateNativeEVMWallet(ctx, EVMCreateWalletRequest{
+		Name: "Poly Redeemer",
+		Role: EVMRoleTrading,
+	})
+	if err != nil {
+		t.Fatalf("CreateNativeEVMWallet: %v", err)
+	}
+
+	// Mainnet disabled fails closed.
+	if _, err := svc.RedeemPolymarketPosition(ctx, trader.ID, PolymarketRedeemRequest{
+		Network:     "polygon",
+		ConditionID: condID,
+	}, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied when Mainnet disabled, got %v", err)
+	}
+	if _, err := svc.SetMainnetLiveEnabled(ctx, true, "owner"); err != nil {
+		t.Fatalf("SetMainnetLiveEnabled: %v", err)
+	}
+
+	// Standard CTF redeem succeeds and logs polymarket_redeem in evm_ledger.
+	res, err := svc.RedeemPolymarketPosition(ctx, trader.ID, PolymarketRedeemRequest{
+		Network:     "polygon",
+		ConditionID: condID,
+	}, "owner")
+	if err != nil {
+		t.Fatalf("RedeemPolymarketPosition CTF: %v", err)
+	}
+	if res.State != "confirmed" || res.Contract != polymarketPolygonCTF || len(*broadcasted) != 1 {
+		t.Fatalf("unexpected CTF redeem result: %+v broadcasts=%d", res, len(*broadcasted))
+	}
+
+	// NegRisk redeem targets pinned NegRiskAdapter.
+	resNeg, err := svc.RedeemPolymarketPosition(ctx, trader.ID, PolymarketRedeemRequest{
+		Network:        "polygon",
+		ConditionID:    condID,
+		NegRisk:        true,
+		YesAmountAtoms: "80000000",
+	}, "owner")
+	if err != nil {
+		t.Fatalf("RedeemPolymarketPosition NegRisk: %v", err)
+	}
+	if resNeg.State != "confirmed" || resNeg.Contract != polymarketPolygonNegRiskAdapter || len(*broadcasted) != 2 {
+		t.Fatalf("unexpected NegRisk redeem result: %+v broadcasts=%d", resNeg, len(*broadcasted))
+	}
+	ledger, err := svc.ListEVMLedger(ctx, trader.ID, 10)
+	if err != nil || len(ledger) != 2 || ledger[0].Kind != "polymarket_redeem" {
+		t.Fatalf("expected 2 polymarket_redeem ledger entries, got %+v err=%v", ledger, err)
+	}
+}
