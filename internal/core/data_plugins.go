@@ -382,14 +382,20 @@ func (s *Store) loadDataPluginsLocked() (*dataPluginsDoc, error) {
 	}
 	doc := &dataPluginsDoc{Version: 1}
 	raw, err := readPrivateFile(s.dataPluginsPath())
-	if err == nil && len(raw) > 0 {
+	hadFile := err == nil && len(raw) > 0
+	if hadFile {
 		if jErr := json.Unmarshal(raw, doc); jErr != nil {
 			return nil, errors.New("corrupt data-plugins state")
 		}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	beforeCount := len(doc.Plugins)
+	hadLegacyText := hadFile && (strings.Contains(string(raw), "worldmonitor-local") || strings.Contains(string(raw), "(BYOK)"))
 	mergePluginDefaults(doc)
+	if hadFile && (hadLegacyText || len(doc.Plugins) != beforeCount) {
+		_ = WritePrivateJSON(s.dataPluginsPath(), doc)
+	}
 	s.dataPlugins = doc
 	return doc, nil
 }

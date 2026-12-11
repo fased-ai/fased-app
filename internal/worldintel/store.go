@@ -263,6 +263,8 @@ WHERE story_id IN (
 		_, _ = s.db.Exec(`UPDATE intel_sources SET endpoint = ?, last_error = '', consecutive_failures = 0, next_retry_at = 0 WHERE id = ? AND built_in = 1 AND endpoint = ?`, m[2], m[0], m[1])
 	}
 	_, _ = s.db.Exec(`UPDATE intel_sources SET poll_interval_sec = 600 WHERE id IN ('coindesk-rss', 'venturebeat-ai') AND built_in = 1 AND poll_interval_sec < 600`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET poll_interval_sec = 900 WHERE id = 'gdelt-global' AND built_in = 1 AND poll_interval_sec < 900`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET name = trim(replace(name, ' (BYOK)', '')) WHERE built_in = 1 AND instr(name, '(BYOK)') > 0`)
 	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '', consecutive_failures = 0, next_retry_at = 0 WHERE id IN ('ucdp-conflict', 'globenewswire-crypto', 'mining-com') AND built_in = 1 AND last_error != ''`)
 	return nil
 }
