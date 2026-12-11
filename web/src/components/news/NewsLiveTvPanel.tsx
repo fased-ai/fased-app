@@ -21,6 +21,7 @@ type LiveVideoCore = {
 export interface NewsLiveTvPanelProps {
   core: LiveVideoCore;
   t: (key: string) => string;
+  compact?: boolean;
   onOpenFullModal?: () => void;
 }
 
@@ -36,6 +37,7 @@ const QUICK_REGIONS = [
 export function NewsLiveTvPanel({
   core,
   t,
+  compact = false,
   onOpenFullModal,
 }: NewsLiveTvPanelProps) {
   const [regionFilter, setRegionFilter] = useState("");
@@ -109,11 +111,13 @@ export function NewsLiveTvPanel({
       className="f-panel nws-cmd-card"
       data-testid="terminal-panel-livetv"
     >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <Monitor size={13} aria-hidden="true" />
-          <span>{t("Global Live TV")}</span>
-        </strong>
+      <div className={`nws-cmd-card-head ${compact ? "is-compact-end" : ""}`}>
+        {!compact && (
+          <strong className="nws-cmd-card-title">
+            <Monitor size={13} aria-hidden="true" />
+            <span>{t("Global Live TV")}</span>
+          </strong>
+        )}
         <div className="nws-cmd-head-controls">
           <select
             className="nws-cmd-mini-select"

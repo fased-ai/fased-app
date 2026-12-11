@@ -30,7 +30,6 @@ import {
   formatProbPct,
   formatRelativeTime,
   formatSignedDeltaPct,
-  newsPriorityLabel,
   setTradeNewsHandoff,
   syncIntelSources,
   toggleIntelPack,
@@ -70,6 +69,11 @@ import {
   NewsQuickTradeDrawer,
   type NewsQuickTradeTarget,
 } from "../components/news/NewsQuickTradeDrawer";
+import {
+  AssetBadge,
+  NewsCategoryIcon,
+  SourceMonogramBadge,
+} from "../components/news/NewsVisualAtoms";
 import { PolymarketPositionsPanel } from "../components/news/PolymarketPositionsPanel";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
 import {
@@ -177,6 +181,11 @@ export function NewsWorkspace() {
   const [predictions, setPredictions] = useState<PredictionList | null>(null);
   const [tradePolyMarket, setTradePolyMarket] =
     useState<PredictionMarket | null>(null);
+  const [tradePolyOutcome, setTradePolyOutcome] = useState<"YES" | "NO">("YES");
+  function openPolyTrade(mkt: PredictionMarket, outcome: "YES" | "NO" = "YES") {
+    setTradePolyOutcome(outcome);
+    setTradePolyMarket(mkt);
+  }
   const [quickTradeTarget, setQuickTradeTarget] =
     useState<NewsQuickTradeTarget | null>(null);
   const [polySearchQuery, setPolySearchQuery] = useState("");
@@ -1158,7 +1167,7 @@ export function NewsWorkspace() {
             onSelectEventId={setSelectedId}
             onOpenTickerChart={openTickerChart}
             onQuickTrade={(opts) => setQuickTradeTarget(opts)}
-            onTradeMarket={(mkt) => setTradePolyMarket(mkt)}
+            onTradeMarket={openPolyTrade}
             onAskAgent={askAgent}
             onAnalyzeEvent={(ev) => {
               if (ev.storyId) void handleAnalyzeStoryId(ev.storyId);
@@ -1204,7 +1213,7 @@ export function NewsWorkspace() {
             events={filteredEvents}
             predictions={predictions?.markets ?? []}
             onOpenTickerChart={(sym, tone) => openTickerChart(sym, tone)}
-            onTradeMarket={(mkt) => setTradePolyMarket(mkt)}
+            onTradeMarket={openPolyTrade}
             onAskAgent={askAgent}
             onCreateAlertFromEvent={createAlertFromEvent}
             onSelectWireEvent={(evId) => {
@@ -1424,6 +1433,12 @@ export function NewsWorkspace() {
                     const delta = formatSignedDeltaPct(mkt.change24h);
                     const end = formatMarketEndDate(mkt.endDate);
                     const href = safeHttpsHref(mkt.url);
+                    const yesPct = Math.max(
+                      1,
+                      Math.min(99, Math.round(mkt.yesProb * 100)),
+                    );
+                    const noPct = 100 - yesPct;
+                    const isPoly = mkt.venue.toLowerCase() === "polymarket";
                     return (
                       <article className="nws-mkt-card" key={mkt.id}>
                         <div className="nws-mkt-top">
@@ -1439,22 +1454,23 @@ export function NewsWorkspace() {
                           ) : (
                             <strong>{mkt.question}</strong>
                           )}
-                          <span className="f-pill f-mono">
-                            {formatProbPct(mkt.yesProb)}
-                          </span>
                         </div>
-                        <div className="nws-prob-bar">
+                        <div className="nws-prob-split-bar" aria-hidden="true">
                           <div
-                            className={`nws-prob-fill ${mkt.venue.toLowerCase() === "kalshi" ? "is-kalshi" : "is-poly"}`}
-                            style={{
-                              width: `${Math.max(4, Math.min(100, mkt.yesProb * 100))}%`,
-                            }}
+                            className="nws-prob-yes"
+                            style={{ width: `${yesPct}%` }}
+                          />
+                          <div
+                            className="nws-prob-no"
+                            style={{ width: `${noPct}%` }}
                           />
                         </div>
                         <div className="nws-mkt-meta">
-                          <span className="f-pill">
-                            {venueDisplayName(mkt.venue)}
-                          </span>
+                          {!isPoly && (
+                            <span className="f-pill">
+                              {venueDisplayName(mkt.venue)}
+                            </span>
+                          )}
                           <span className="f-mono nws-mkt-stat">
                             {formatCompactUSD(mkt.volume24h)}
                           </span>
@@ -1468,17 +1484,28 @@ export function NewsWorkspace() {
                           {end && (
                             <span className="f-mono nws-mkt-stat">{end}</span>
                           )}
-                          {mkt.venue.toLowerCase() === "polymarket" ? (
-                            <button
-                              type="button"
-                              className="wt-btn-soft nws-poly-trade-btn"
-                              onClick={() => setTradePolyMarket(mkt)}
-                            >
-                              {t("Trade")}
-                            </button>
+                          {isPoly ? (
+                            <div className="nws-odds-pair nws-odds-pair-end">
+                              <button
+                                type="button"
+                                className="nws-odds-btn is-yes f-mono"
+                                title={t("Buy YES")}
+                                onClick={() => openPolyTrade(mkt, "YES")}
+                              >
+                                {`YES ${yesPct}¢`}
+                              </button>
+                              <button
+                                type="button"
+                                className="nws-odds-btn is-no f-mono"
+                                title={t("Buy NO")}
+                                onClick={() => openPolyTrade(mkt, "NO")}
+                              >
+                                {`NO ${noPct}¢`}
+                              </button>
+                            </div>
                           ) : (
                             <span className="f-pill nws-mkt-readonly">
-                              {t("Data only")}
+                              {`${yesPct}¢ · ${t("Data only")}`}
                             </span>
                           )}
                         </div>
@@ -1554,14 +1581,19 @@ export function NewsWorkspace() {
                 className="nws-wire-scroll f-table"
                 data-testid="intel-events-list"
               >
-                {shownRows.slice(0, 60).map((ev) => {
-                  const priority = newsPriorityLabel(ev.urgency);
+                {shownRows.slice(0, 160).map((ev) => {
                   const age = formatRelativeTime(ev.publishedAt);
                   const selected = selectedEvent?.id === ev.id;
+                  const sentCls =
+                    ev.sentiment === "bullish"
+                      ? "is-sent-bull"
+                      : ev.sentiment === "bearish"
+                        ? "is-sent-bear"
+                        : "is-sent-neutral";
                   return (
                     <div
                       key={ev.id}
-                      className={`f-row nws-row ${selected ? "is-selected" : ""}`}
+                      className={`f-row nws-row ${sentCls} ${selected ? "is-selected" : ""}`}
                     >
                       <div className="nws-row-main">
                         <div className="nws-row-title-line">
@@ -1575,31 +1607,34 @@ export function NewsWorkspace() {
                           {age && <span className="nws-age f-mono">{age}</span>}
                         </div>
                         <div className="nws-meta-row">
+                          <NewsCategoryIcon
+                            category={ev.category}
+                            size={11}
+                            t={t}
+                          />
+                          <span
+                            className={`nws-sent-dot ${sentimentTone(ev.sentiment)}`}
+                            title={sentimentText(ev.sentiment)}
+                            aria-hidden="true"
+                          />
                           {ev.lane === "fast" && (
-                            <span className="nws-fast-tag f-mono">
-                              {t("Fast")}
-                            </span>
-                          )}
-                          {priority && (
                             <span
-                              className={`f-pill ${priority === "High" ? "is-danger" : ""}`}
+                              className="nws-fast-ico"
+                              title={t("Fast lane")}
+                              aria-hidden="true"
                             >
-                              {t(priority)}
+                              <Zap size={10} />
                             </span>
                           )}
+                          <SourceMonogramBadge
+                            sourceName={ev.sourceName}
+                            verified={ev.verified}
+                          />
                           {ev.catalyst && ev.catalyst !== "general" && (
                             <span className="f-pill f-mono">
                               {formatCatalystLabel(ev.catalyst)}
                             </span>
                           )}
-                          <span
-                            className={`nws-sentiment-text ${sentimentTone(ev.sentiment)}`}
-                          >
-                            {sentimentText(ev.sentiment)}
-                          </span>
-                          <span className="nws-meta-source">
-                            {ev.sourceName}
-                          </span>
                           {(ev.uniquePublishers ?? 0) >= 2 && (
                             <span className="nws-meta-region f-mono">
                               {`${ev.uniquePublishers}W`}
@@ -1617,7 +1652,8 @@ export function NewsWorkspace() {
                               className="nws-ticker-chip f-mono"
                               onClick={() => openTickerChart(tk)}
                             >
-                              {tk}
+                              <AssetBadge symbol={tk} size="xs" />
+                              <span>{tk}</span>
                             </button>
                           ))}
                         </div>
@@ -1766,7 +1802,7 @@ export function NewsWorkspace() {
               }}
               onCreateAlertFromEvent={createAlertFromEvent}
               onCreateTaskFromArbitrage={createTaskFromArbitrage}
-              onTradeMarket={(mkt) => setTradePolyMarket(mkt)}
+              onTradeMarket={openPolyTrade}
             />
           </div>
         )}
@@ -1809,6 +1845,7 @@ export function NewsWorkspace() {
 
       <PolymarketTradeModal
         market={tradePolyMarket}
+        initialOutcome={tradePolyOutcome}
         onClose={() => setTradePolyMarket(null)}
         onAutomate={(mkt) => {
           try {

@@ -8,16 +8,13 @@ import {
 } from "react";
 import { safeHttpsHref, type AgentV2CoreClient } from "../../agents-v2";
 import {
-  Activity,
-  BarChart3,
   Calendar,
   CandlestickChart,
   Check,
   ChevronDown,
-  Droplets,
   ExternalLink,
-  Layers,
   LayoutDashboard,
+  Maximize2,
   MessageSquare,
   Play,
   Plus,
@@ -57,7 +54,6 @@ import {
   formatRelativeTime,
   formatSignedDeltaPct,
   formatSignedPct,
-  newsPriorityLabel,
   venueDisplayName,
   type IntelEvent,
   type IntelMapSummary,
@@ -118,6 +114,12 @@ import type {
   SentimentPulseSummary,
 } from "./NewsReaderPane";
 import { NewsSituationMap } from "./NewsSituationMap";
+import {
+  AssetBadge,
+  NewsCategoryIcon,
+  PaneKindIcon,
+  SourceMonogramBadge,
+} from "./NewsVisualAtoms";
 import { StoryImpactGraph } from "./StoryImpactGraph";
 
 const LazyNewsFreeformDock = lazy(() => import("./NewsFreeformDock"));
@@ -197,7 +199,10 @@ export interface NewsCommandTerminalProps {
     markPrice?: number;
     change24hPct?: number;
   }) => void;
-  onTradeMarket: (market: PredictionMarket) => void;
+  onTradeMarket: (
+    market: PredictionMarket,
+    initialOutcome?: "YES" | "NO",
+  ) => void;
   onAskAgent: (ev: IntelEvent) => void;
   onAnalyzeEvent: (ev: IntelEvent) => void;
   onCreateAlertFromEvent: (ev: IntelEvent) => void;
@@ -696,18 +701,15 @@ export function NewsCommandTerminal({
         className="f-panel nws-cmd-wire-card"
         aria-label={t("News Wire")}
       >
-        <div className="nws-cmd-card-head">
-          <strong className="nws-cmd-card-title">
-            <span className="f-mono nws-pill-count">
-              {`${deduped.length} ${t("Deduplicated")}`}
-            </span>
-          </strong>
+        <div className="nws-cmd-card-head is-compact-end">
           <button
             type="button"
-            className="nws-cmd-reset-link"
+            className="f-icon-btn nws-wire-expand-ico"
+            title={t("Open full wire")}
+            aria-label={t("Open full wire")}
             onClick={onOpenFullWire}
           >
-            {t("Open in Wire")}
+            <Maximize2 size={11} aria-hidden="true" />
           </button>
         </div>
         <div
@@ -727,11 +729,16 @@ export function NewsCommandTerminal({
               const ev = item.primary;
               const isSelected = activeEvent?.id === ev.id;
               const isExpanded = expandedClusterId === ev.id;
-              const prio = newsPriorityLabel(ev.urgency);
+              const sentCls =
+                ev.sentiment === "bullish"
+                  ? "is-sent-bull"
+                  : ev.sentiment === "bearish"
+                    ? "is-sent-bear"
+                    : "is-sent-neutral";
               return (
                 <div
                   key={ev.id}
-                  className={`nws-cmd-wire-row ${isSelected ? "is-selected" : ""}`}
+                  className={`nws-cmd-wire-row ${sentCls} ${isSelected ? "is-selected" : ""}`}
                 >
                   <button
                     type="button"
@@ -740,60 +747,73 @@ export function NewsCommandTerminal({
                   >
                     <span className="nws-card-title">{ev.title}</span>
                     <div className="nws-cmd-wire-meta f-mono">
+                      <NewsCategoryIcon
+                        category={ev.category}
+                        size={11}
+                        t={t}
+                      />
+                      <span
+                        className={`nws-sent-dot ${sentimentTone(ev.sentiment)}`}
+                        title={sentimentText(ev.sentiment)}
+                        aria-hidden="true"
+                      />
                       {ev.lane === "fast" && (
-                        <span className="nws-fast-tag">{t("Fast")}</span>
-                      )}
-                      {prio && (
                         <span
-                          className={`nws-cmd-prio ${prio === "High" ? "is-danger" : ""}`}
+                          className="nws-fast-ico"
+                          title={t("Fast lane")}
+                          aria-hidden="true"
                         >
-                          {t(prio)}
+                          <Zap size={10} />
                         </span>
                       )}
-                      <span className={sentimentTone(ev.sentiment)}>
-                        {sentimentText(ev.sentiment)}
-                      </span>
-                      <span>{ev.sourceName}</span>
+                      <SourceMonogramBadge
+                        sourceName={ev.sourceName}
+                        verified={ev.verified}
+                      />
                       {ev.publishedAt > 0 && (
                         <span>{formatRelativeTime(ev.publishedAt)}</span>
                       )}
                     </div>
                   </button>
-                  <div className="nws-cmd-wire-chips">
-                    {(ev.tickers ?? []).slice(0, 2).map((tk) => (
-                      <button
-                        key={tk}
-                        type="button"
-                        className="nws-ticker-chip f-mono"
-                        onClick={() =>
-                          handleTradeAsset(
-                            tk,
-                            undefined,
-                            ev.sentiment,
-                            tk,
-                            ev.title,
-                            ev.publishedAt,
-                          )
-                        }
-                      >
-                        <CandlestickChart size={10} aria-hidden="true" />
-                        <span>{tk}</span>
-                      </button>
-                    ))}
-                    {item.totalSources > 1 && (
-                      <button
-                        type="button"
-                        className="nws-cmd-cluster-pill f-mono"
-                        onClick={() =>
-                          setExpandedClusterId((prev) =>
-                            prev === ev.id ? "" : ev.id,
-                          )
-                        }
-                      >
-                        {`+${item.totalSources - 1} ${t("sources")}`}
-                      </button>
-                    )}
-                  </div>
+                  {((ev.tickers?.length ?? 0) > 0 || item.totalSources > 1) && (
+                    <div className="nws-cmd-wire-chips">
+                      {(ev.tickers ?? []).slice(0, 2).map((tk) => (
+                        <button
+                          key={tk}
+                          type="button"
+                          className="nws-ticker-chip f-mono"
+                          title={`${t("Trade")} ${tk}`}
+                          onClick={() =>
+                            handleTradeAsset(
+                              tk,
+                              undefined,
+                              ev.sentiment,
+                              tk,
+                              ev.title,
+                              ev.publishedAt,
+                            )
+                          }
+                        >
+                          <AssetBadge symbol={tk} size="xs" />
+                          <span>{tk}</span>
+                        </button>
+                      ))}
+                      {item.totalSources > 1 && (
+                        <button
+                          type="button"
+                          className="nws-cmd-cluster-pill f-mono"
+                          title={`${item.totalSources} ${t("sources")}`}
+                          onClick={() =>
+                            setExpandedClusterId((prev) =>
+                              prev === ev.id ? "" : ev.id,
+                            )
+                          }
+                        >
+                          {`+${item.totalSources - 1}`}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {isExpanded && item.corroborating.length > 0 && (
                     <div className="nws-cmd-corrob-list">
                       {item.corroborating.slice(0, 4).map((c) => (
@@ -803,7 +823,10 @@ export function NewsCommandTerminal({
                           className="nws-cmd-corrob-row"
                           onClick={() => onSelectEventId(c.id)}
                         >
-                          <span className="f-mono">{c.sourceName}</span>
+                          <SourceMonogramBadge
+                            sourceName={c.sourceName}
+                            verified={c.verified}
+                          />
                           <span>{c.title}</span>
                         </button>
                       ))}
@@ -826,13 +849,30 @@ export function NewsCommandTerminal({
       {activeEvent ? (
         <>
           <div className="nws-reader-meta">
-            <span className="nws-reader-source">
+            <span className="nws-reader-source" title={activeEvent.sourceName}>
+              <NewsCategoryIcon
+                category={activeEvent.category}
+                size={12}
+                t={t}
+              />
               {activeEvent.verified && (
-                <ShieldCheck size={13} aria-hidden="true" />
+                <ShieldCheck size={12} aria-hidden="true" />
               )}
-              <span>{activeEvent.sourceName}</span>
+              <SourceMonogramBadge
+                sourceName={activeEvent.sourceName}
+                verified={activeEvent.verified}
+              />
+              <span className="nws-reader-src-name">
+                {activeEvent.sourceName}
+              </span>
               {activeEvent.lane === "fast" && (
-                <span className="nws-fast-tag f-mono">{t("Fast")}</span>
+                <span
+                  className="nws-fast-ico"
+                  title={t("Fast lane")}
+                  aria-label={t("Fast lane")}
+                >
+                  <Zap size={11} aria-hidden="true" />
+                </span>
               )}
             </span>
             <div className="nws-reader-meta-right">
@@ -924,21 +964,36 @@ export function NewsCommandTerminal({
 
           {matchedMarkets.length > 0 && (
             <div className="nws-cmd-story-poly">
-              {matchedMarkets.slice(0, 1).map((mkt) => (
-                <div className="nws-related-row" key={mkt.id}>
-                  <span className="nws-related-q">{mkt.question}</span>
-                  <span className="f-pill f-mono">
-                    {`YES ${formatProbPct(mkt.yesProb)}`}
-                  </span>
-                  <button
-                    type="button"
-                    className="wt-btn-soft nws-poly-trade-btn"
-                    onClick={() => onTradeMarket(mkt)}
-                  >
-                    {t("Trade")}
-                  </button>
-                </div>
-              ))}
+              {matchedMarkets.slice(0, 1).map((mkt) => {
+                const yesCents = Math.max(
+                  1,
+                  Math.min(99, Math.round(mkt.yesProb * 100)),
+                );
+                const noCents = 100 - yesCents;
+                return (
+                  <div className="nws-related-row" key={mkt.id}>
+                    <span className="nws-related-q">{mkt.question}</span>
+                    <div className="nws-odds-pair">
+                      <button
+                        type="button"
+                        className="nws-odds-btn is-yes f-mono"
+                        title={t("Buy YES")}
+                        onClick={() => onTradeMarket(mkt, "YES")}
+                      >
+                        {`YES ${yesCents}¢`}
+                      </button>
+                      <button
+                        type="button"
+                        className="nws-odds-btn is-no f-mono"
+                        title={t("Buy NO")}
+                        onClick={() => onTradeMarket(mkt, "NO")}
+                      >
+                        {`NO ${noCents}¢`}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -946,21 +1001,23 @@ export function NewsCommandTerminal({
             <button
               type="button"
               className="wt-btn-rose-sm"
+              title={t("Ask in Chat")}
               onClick={() => onAskAgent(activeEvent)}
             >
               <MessageSquare size={12} aria-hidden="true" />
-              <span>{t("Ask in Chat")}</span>
+              <span>{t("Chat")}</span>
             </button>
             {activeEvent.storyId && (
               <button
                 type="button"
                 className="wt-btn-soft"
                 data-testid="news-analyze-story-btn"
+                title={t("Analyze")}
                 disabled={analyzingStory}
                 onClick={() => onAnalyzeEvent(activeEvent)}
               >
                 <Sparkles size={12} aria-hidden="true" />
-                <span>{analyzingStory ? t("Analyzing…") : t("Analyze")}</span>
+                <span>{analyzingStory ? "…" : t("AI")}</span>
               </button>
             )}
             {activeEvent.tickers?.[0] && (
@@ -968,6 +1025,7 @@ export function NewsCommandTerminal({
                 type="button"
                 className="wt-btn-soft"
                 data-testid="story-quick-trade-btn"
+                title={`${t("Trade")} ${activeEvent.tickers[0]}`}
                 onClick={() =>
                   handleTradeAsset(
                     activeEvent.tickers![0],
@@ -980,16 +1038,18 @@ export function NewsCommandTerminal({
                 }
               >
                 <CandlestickChart size={12} aria-hidden="true" />
-                <span>{`${t("Trade")} ${activeEvent.tickers[0]}`}</span>
+                <span>{activeEvent.tickers[0]}</span>
               </button>
             )}
             <button
               type="button"
               className="wt-btn-soft"
+              data-testid="story-create-task-btn"
+              title={t("Create Task")}
               onClick={() => onCreateAlertFromEvent(activeEvent)}
             >
               <Zap size={12} aria-hidden="true" />
-              <span>{t("Create Task")}</span>
+              <span>{t("Task")}</span>
             </button>
             {safeHttpsHref(activeEvent.url) && (
               <a
@@ -1076,6 +1136,10 @@ export function NewsCommandTerminal({
                 : typeof chg === "number" && chg < 0
                   ? "is-bear"
                   : "";
+            const barPct =
+              typeof chg === "number" && Number.isFinite(chg)
+                ? Math.min(100, Math.round(Math.abs(chg) * 9))
+                : 0;
             return (
               <div
                 key={`${item.venue}-${item.symbol}`}
@@ -1088,6 +1152,7 @@ export function NewsCommandTerminal({
                     onOpenTickerChart(item.symbol, undefined, item.venue)
                   }
                 >
+                  <AssetBadge symbol={base} size="sm" />
                   <strong>{item.label || item.symbol}</strong>
                   <span className="f-mono nws-pill-count">
                     {item.venue === "hyperliquid"
@@ -1101,14 +1166,25 @@ export function NewsCommandTerminal({
                   {formatPriceSmart(live?.markPrice)}
                 </span>
                 <span className={`f-mono nws-cmd-wl-chg ${tone}`}>
-                  {typeof chg === "number" && Number.isFinite(chg)
-                    ? formatSignedPct(chg)
-                    : "—"}
+                  {barPct > 0 && (
+                    <span
+                      className="nws-chg-fill"
+                      style={{ width: `${barPct}%` }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="nws-chg-val">
+                    {typeof chg === "number" && Number.isFinite(chg)
+                      ? formatSignedPct(chg)
+                      : "—"}
+                  </span>
                 </span>
                 <button
                   type="button"
-                  className="wt-btn-soft nws-cmd-mini-btn"
+                  className="f-icon-btn nws-row-trade-ico"
                   data-testid={isPrimary ? `wl-quick-trade-${base}` : undefined}
+                  title={`${t("Trade")} ${item.label || item.symbol}`}
+                  aria-label={`${t("Trade")} ${item.label || item.symbol}`}
                   onClick={() =>
                     handleTradeAsset(
                       item.symbol,
@@ -1122,7 +1198,7 @@ export function NewsCommandTerminal({
                     )
                   }
                 >
-                  {t("Trade")}
+                  <CandlestickChart size={12} aria-hidden="true" />
                 </button>
               </div>
             );
@@ -1246,22 +1322,37 @@ export function NewsCommandTerminal({
             return (
               <div key={mkt.id} className="nws-cmd-pred-row">
                 <div className="nws-cmd-pred-top">
-                  <span className="nws-cmd-pred-q">{mkt.question}</span>
+                  <span className="nws-cmd-pred-q">
+                    {hasKalshi && (
+                      <SourceMonogramBadge
+                        sourceName={venueDisplayName(mkt.venue)}
+                      />
+                    )}
+                    <span>{mkt.question}</span>
+                  </span>
                   <div className="nws-cmd-pred-right">
-                    <span className="f-mono nws-pill-count">
-                      {venueDisplayName(mkt.venue)}
-                    </span>
                     {isPoly ? (
-                      <button
-                        type="button"
-                        className="wt-btn-soft nws-cmd-mini-btn"
-                        onClick={() => onTradeMarket(mkt)}
-                      >
-                        {t("Trade")}
-                      </button>
+                      <div className="nws-odds-pair">
+                        <button
+                          type="button"
+                          className="nws-odds-btn is-yes f-mono"
+                          title={t("Buy YES")}
+                          onClick={() => onTradeMarket(mkt, "YES")}
+                        >
+                          {`YES ${yesPct}¢`}
+                        </button>
+                        <button
+                          type="button"
+                          className="nws-odds-btn is-no f-mono"
+                          title={t("Buy NO")}
+                          onClick={() => onTradeMarket(mkt, "NO")}
+                        >
+                          {`NO ${noPct}¢`}
+                        </button>
+                      </div>
                     ) : (
                       <span className="f-mono nws-mkt-readonly">
-                        {t("Data only")}
+                        {`${yesPct}¢ · ${t("Data only")}`}
                       </span>
                     )}
                   </div>
@@ -1273,16 +1364,16 @@ export function NewsCommandTerminal({
                   />
                   <div className="nws-prob-no" style={{ width: `${noPct}%` }} />
                 </div>
-                <div className="nws-cmd-pred-foot f-mono">
-                  <span className="is-bull">{`YES ${yesPct}%`}</span>
-                  <span className="is-bear">{`NO ${noPct}%`}</span>
-                  {mkt.volume24h > 0 && (
-                    <span>{`Vol ${formatCompactUSD(mkt.volume24h)}`}</span>
-                  )}
-                  {mkt.endDate && (
-                    <span>{formatMarketEndDate(mkt.endDate)}</span>
-                  )}
-                </div>
+                {(mkt.volume24h > 0 || mkt.endDate) && (
+                  <div className="nws-cmd-pred-foot f-mono">
+                    {mkt.volume24h > 0 && (
+                      <span>{`Vol ${formatCompactUSD(mkt.volume24h)}`}</span>
+                    )}
+                    {mkt.endDate && (
+                      <span>{formatMarketEndDate(mkt.endDate)}</span>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1387,12 +1478,8 @@ export function NewsCommandTerminal({
             : `terminal-pulse-${pane.instanceId}`
         }
       >
-        <div className="nws-cmd-card-head">
-          <strong className="nws-cmd-card-title">
-            <Activity size={13} aria-hidden="true" />
-            <span>{t("4D Sentiment")}</span>
-          </strong>
-          {sentiment4D && (
+        {sentiment4D && (
+          <div className="nws-cmd-card-head is-compact-end">
             <span className="f-pill f-mono">
               {t(
                 sentiment4D.alignment === "aligned"
@@ -1402,8 +1489,8 @@ export function NewsCommandTerminal({
                     : "Neutral",
               )}
             </span>
-          )}
-        </div>
+          </div>
+        )}
         <NewsRegimeGauge score={score} t={t} />
         <div className="nws-cmd-pulse-bars">
           <div className="nws-pulse-bar" aria-hidden="true">
@@ -1622,11 +1709,7 @@ export function NewsCommandTerminal({
       className="f-panel nws-cmd-card"
       data-testid="terminal-panel-screener"
     >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <BarChart3 size={13} aria-hidden="true" />
-          <span>{t("Screener")}</span>
-        </strong>
+      <div className="nws-cmd-card-head is-compact-end">
         <div className="nws-cmd-pills-inline">
           <button
             type="button"
@@ -1663,46 +1746,63 @@ export function NewsCommandTerminal({
                 chg: a.change24hPct,
                 meta: a.sector,
               }))
-          ).map((row) => (
-            <div key={row.key} className="nws-cmd-wl-row">
-              <button
-                type="button"
-                className="nws-cmd-wl-sym"
-                onClick={() =>
-                  onOpenTickerChart(row.symbol, undefined, row.venue)
-                }
-              >
-                <strong>{row.symbol}</strong>
-                <span className="f-mono nws-pill-count">{row.meta}</span>
-              </button>
-              <span className="f-mono nws-cmd-wl-px">
-                {formatPriceSmart(row.price)}
-              </span>
-              <span
-                className={`f-mono nws-cmd-wl-chg ${row.chg >= 0 ? "is-bull" : "is-bear"}`}
-              >
-                {formatSignedPct(row.chg)}
-              </span>
-              <button
-                type="button"
-                className="wt-btn-soft nws-cmd-mini-btn"
-                onClick={() =>
-                  handleTradeAsset(
-                    row.symbol,
-                    row.venue,
-                    undefined,
-                    row.symbol,
-                    undefined,
-                    undefined,
-                    row.price,
-                    row.chg,
-                  )
-                }
-              >
-                {t("Trade")}
-              </button>
-            </div>
-          ))}
+          ).map((row) => {
+            const barPct = Number.isFinite(row.chg)
+              ? Math.min(100, Math.round(Math.abs(row.chg) * 9))
+              : 0;
+            return (
+              <div key={row.key} className="nws-cmd-wl-row">
+                <button
+                  type="button"
+                  className="nws-cmd-wl-sym"
+                  onClick={() =>
+                    onOpenTickerChart(row.symbol, undefined, row.venue)
+                  }
+                >
+                  <AssetBadge symbol={row.symbol} size="sm" />
+                  <strong>{row.symbol}</strong>
+                  <span className="f-mono nws-pill-count">{row.meta}</span>
+                </button>
+                <span className="f-mono nws-cmd-wl-px">
+                  {formatPriceSmart(row.price)}
+                </span>
+                <span
+                  className={`f-mono nws-cmd-wl-chg ${row.chg >= 0 ? "is-bull" : "is-bear"}`}
+                >
+                  {barPct > 0 && (
+                    <span
+                      className="nws-chg-fill"
+                      style={{ width: `${barPct}%` }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="nws-chg-val">
+                    {formatSignedPct(row.chg)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="f-icon-btn nws-row-trade-ico"
+                  title={`${t("Trade")} ${row.symbol}`}
+                  aria-label={`${t("Trade")} ${row.symbol}`}
+                  onClick={() =>
+                    handleTradeAsset(
+                      row.symbol,
+                      row.venue,
+                      undefined,
+                      row.symbol,
+                      undefined,
+                      undefined,
+                      row.price,
+                      row.chg,
+                    )
+                  }
+                >
+                  <CandlestickChart size={12} aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="nws-cmd-seas-grid f-mono">
@@ -1755,17 +1855,13 @@ export function NewsCommandTerminal({
 
   const defiPane: ReactNode = (
     <article className="f-panel nws-cmd-card" data-testid="terminal-panel-defi">
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <Droplets size={13} aria-hidden="true" />
-          <span>{t("DeFi TVL & Flows")}</span>
-        </strong>
-        {defiIntel && defiIntel.totalTvlUsd > 0 && (
+      {defiIntel && defiIntel.totalTvlUsd > 0 && (
+        <div className="nws-cmd-card-head is-compact-end">
           <span className="f-mono nws-pill-count">
             {`TVL ${formatCompactUSD(defiIntel.totalTvlUsd)}`}
           </span>
-        )}
-      </div>
+        </div>
+      )}
       <div className="nws-cmd-wl-list">
         {(defiIntel?.protocols ?? []).slice(0, 8).map((p) => (
           <div key={p.name} className="nws-cmd-wl-row">
@@ -1800,11 +1896,7 @@ export function NewsCommandTerminal({
       className="f-panel nws-cmd-card"
       data-testid="terminal-panel-workflows"
     >
-      <div className="nws-cmd-card-head">
-        <strong className="nws-cmd-card-title">
-          <Layers size={13} aria-hidden="true" />
-          <span>{t("News Workflows")}</span>
-        </strong>
+      <div className="nws-cmd-card-head is-compact-end">
         <button
           type="button"
           className="wt-btn-soft nws-cmd-mini-btn"
@@ -1852,7 +1944,12 @@ export function NewsCommandTerminal({
   );
 
   const livetvPane: ReactNode = (
-    <NewsLiveTvPanel core={core} t={t} onOpenFullModal={onOpenStreamsModal} />
+    <NewsLiveTvPanel
+      core={core}
+      t={t}
+      compact
+      onOpenFullModal={onOpenStreamsModal}
+    />
   );
 
   // Track first instance of each pane kind so stable data-testids never duplicate on multi-instance desks.
@@ -2256,7 +2353,7 @@ export function NewsCommandTerminal({
                               className="nws-add-pane-item"
                               onClick={() => handleAddPane(entry.kind)}
                             >
-                              <Plus size={11} aria-hidden="true" />
+                              <PaneKindIcon kind={entry.kind} size={12} />
                               <span>{t(entry.label)}</span>
                             </button>
                           ))}

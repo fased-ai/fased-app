@@ -7,6 +7,7 @@ import {
   type IntelEvent,
   type TapeTickerPulse,
 } from "../../news";
+import { AssetBadge } from "./NewsVisualAtoms";
 
 export interface TreemapAssetTile {
   symbol: string;
@@ -327,7 +328,10 @@ export function MarketSentimentTreemap({
                   })
                 }
               >
-                <span className="nws-treemap-sym f-mono">{tile.label}</span>
+                <span className="nws-treemap-sym f-mono">
+                  {!compact && <AssetBadge symbol={tile.label} size="xs" />}
+                  <span>{tile.label}</span>
+                </span>
                 <span className="nws-treemap-val f-mono">
                   {colorMode === "sentiment"
                     ? `${tile.toneScore >= 0 ? "+" : ""}${Math.round(tile.toneScore * 100)}`

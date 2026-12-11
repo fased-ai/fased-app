@@ -3374,4 +3374,17 @@ export const trCopy: Record<string, string> = {
   "template packs": "şablon paketi",
   Maximize: "Büyüt",
   Upcoming: "Yaklaşan",
+  Matrix: "Matris",
+  Map: "Harita",
+  "Live TV": "Canlı TV",
+  Study: "Etüt",
+  Arb: "Arb",
+  Season: "Sezon",
+  Breadth: "Genişlik",
+  "Following desk topic — click to pin":
+    "Masa konusunu izliyor — sabitlemek için tıklayın",
+  "Fast lane": "Hızlı hat",
+  "Buy YES": "YES Al",
+  "Buy NO": "NO Al",
+  "Open full wire": "Tam akışı aç",
 };

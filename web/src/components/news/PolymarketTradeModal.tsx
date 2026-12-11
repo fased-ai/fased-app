@@ -37,10 +37,12 @@ import { useWalletStepUp } from "../wallets/useWalletStepUp";
 
 export function PolymarketTradeModal({
   market,
+  initialOutcome = "YES",
   onClose,
   onAutomate,
 }: {
   market: PredictionMarket | null;
+  initialOutcome?: "YES" | "NO";
   onClose: () => void;
   onAutomate?: (market: PredictionMarket) => void;
 }) {
@@ -87,7 +89,7 @@ export function PolymarketTradeModal({
     setError("");
     setNotice("");
     setExecMode("paper");
-    setOutcome("YES");
+    setOutcome(initialOutcome);
     setSide("buy");
     setNotionalUsd("50");
     setLimitPrice("");
@@ -114,7 +116,7 @@ export function PolymarketTradeModal({
     return () => {
       cancelled = true;
     };
-  }, [core, market]);
+  }, [core, market, initialOutcome]);
 
   const isNegRisk = Boolean(data?.book?.negRisk);
 

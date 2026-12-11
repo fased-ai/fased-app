@@ -69,6 +69,7 @@ export interface NewsDeskTemplate {
 export interface NewsPaneCatalogEntry {
   kind: NewsPaneKind;
   label: string;
+  shortLabel: string;
   group: "visuals" | "streams" | "markets" | "automation";
   defaultColSpan: PaneColSpan;
   defaultRowSpan: PaneRowSpan;
@@ -103,6 +104,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "heatmap",
     label: "Market & Sentiment Heatmap",
+    shortLabel: "Heatmap",
     group: "visuals",
     defaultColSpan: 6,
     defaultRowSpan: 2,
@@ -111,6 +113,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "matrix",
     label: "Asset × Catalyst Matrix",
+    shortLabel: "Matrix",
     group: "visuals",
     defaultColSpan: 6,
     defaultRowSpan: 1,
@@ -119,6 +122,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "scatter",
     label: "Narrative Velocity",
+    shortLabel: "Velocity",
     group: "visuals",
     defaultColSpan: 6,
     defaultRowSpan: 1,
@@ -127,6 +131,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "map",
     label: "Situation Map",
+    shortLabel: "Map",
     group: "visuals",
     defaultColSpan: 6,
     defaultRowSpan: 2,
@@ -136,6 +141,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "pulse",
     label: "4D Pulse & Risk",
+    shortLabel: "Pulse",
     group: "visuals",
     defaultColSpan: 4,
     defaultRowSpan: 1,
@@ -144,6 +150,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "breadth",
     label: "Narrative Breadth",
+    shortLabel: "Breadth",
     group: "visuals",
     defaultColSpan: 6,
     defaultRowSpan: 1,
@@ -152,6 +159,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "wire",
     label: "News Wire",
+    shortLabel: "Wire",
     group: "streams",
     defaultColSpan: 4,
     defaultRowSpan: 2,
@@ -162,6 +170,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "story",
     label: "Story Card",
+    shortLabel: "Story",
     group: "streams",
     defaultColSpan: 4,
     defaultRowSpan: 2,
@@ -170,6 +179,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "livetv",
     label: "Global Live TV",
+    shortLabel: "Live TV",
     group: "streams",
     defaultColSpan: 4,
     defaultRowSpan: 1,
@@ -178,6 +188,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "study",
     label: "Event Study",
+    shortLabel: "Study",
     group: "streams",
     defaultColSpan: 8,
     defaultRowSpan: 2,
@@ -186,6 +197,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "watchlist",
     label: "Tradable Watchlist",
+    shortLabel: "Watchlist",
     group: "markets",
     defaultColSpan: 4,
     defaultRowSpan: 1,
@@ -195,6 +207,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "predictions",
     label: "Live Predictions",
+    shortLabel: "Predictions",
     group: "markets",
     defaultColSpan: 4,
     defaultRowSpan: 1,
@@ -204,6 +217,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "arbitrage",
     label: "Odds Arbitrage",
+    shortLabel: "Arb",
     group: "markets",
     defaultColSpan: 6,
     defaultRowSpan: 1,
@@ -212,6 +226,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "calendar",
     label: "Macro Calendar",
+    shortLabel: "Calendar",
     group: "markets",
     defaultColSpan: 4,
     defaultRowSpan: 1,
@@ -220,6 +235,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "screener",
     label: "Perps & Screener",
+    shortLabel: "Screener",
     group: "markets",
     defaultColSpan: 4,
     defaultRowSpan: 1,
@@ -228,6 +244,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "seasonality",
     label: "Seasonality",
+    shortLabel: "Season",
     group: "markets",
     defaultColSpan: 6,
     defaultRowSpan: 1,
@@ -236,6 +253,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "defi",
     label: "DeFi TVL & Flows",
+    shortLabel: "DeFi",
     group: "markets",
     defaultColSpan: 4,
     defaultRowSpan: 1,
@@ -244,6 +262,7 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
   {
     kind: "workflows",
     label: "News Workflows",
+    shortLabel: "Tasks",
     group: "automation",
     defaultColSpan: 6,
     defaultRowSpan: 1,

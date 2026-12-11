@@ -47,6 +47,10 @@ import {
   type IntelEvent,
 } from "./news";
 import { WORLD_COUNTRIES } from "./components/news/world-map-countries";
+import {
+  abbreviateSourceName,
+  resolveAssetBadgeMeta,
+} from "./components/news/NewsVisualAtoms";
 import { computeChokepointStatuses } from "./components/news/world-map-geo";
 import { CURATED_LIVE_STREAMS } from "./components/news/NewsLiveStreamsModal";
 import { playSquawkChime } from "./components/news/NewsBreakingRibbon";
@@ -873,5 +877,34 @@ describe("news helpers and API wrappers", () => {
       expect(c.name.length).toBeGreaterThan(1);
       expect(c.code.length).toBeGreaterThanOrEqual(2);
     }
+
+    // PR 6G.2 icon-first atoms & concise Bento shortLabels.
+    for (const entry of NEWS_PANE_CATALOG) {
+      expect(entry.shortLabel.trim().length).toBeGreaterThan(1);
+      expect(entry.shortLabel.length).toBeLessThanOrEqual(12);
+    }
+    expect(abbreviateSourceName("Tree of Alpha Breaking Wire (WS)")).toBe(
+      "ToA",
+    );
+    expect(abbreviateSourceName("Decrypt")).toBe("DC");
+    expect(abbreviateSourceName("Reuters Business")).toBe("RT");
+    expect(abbreviateSourceName("SEC EDGAR 8-K")).toBe("SEC");
+    expect(abbreviateSourceName("Acme Macro Desk (RSS)")).toBe("AMD");
+    expect(resolveAssetBadgeMeta("BTC-PERP")).toEqual({
+      glyph: "₿",
+      tone: "is-btc",
+    });
+    expect(resolveAssetBadgeMeta("ETHUSDT")).toEqual({
+      glyph: "Ξ",
+      tone: "is-eth",
+    });
+    expect(resolveAssetBadgeMeta("GOLD")).toEqual({
+      glyph: "Au",
+      tone: "is-commodity",
+    });
+    expect(resolveAssetBadgeMeta("NVDA")).toEqual({
+      glyph: "NV",
+      tone: "is-equity",
+    });
   });
 });
