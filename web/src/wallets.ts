@@ -1209,6 +1209,7 @@ export interface VenueAccountPublic {
   network?: string;
   mainAddress?: string;
   agentAddress?: string;
+  agentApproved?: boolean;
   vaultAddress?: string;
   lighterAccountIndex?: number;
   lighterApiKeyIndex?: number;

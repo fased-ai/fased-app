@@ -19,7 +19,7 @@ import (
 
 const (
 	defaultRequestTimeout = 10 * time.Second
-	maxUpstreamBodyBytes  = 2 << 20 // 2 MiB hard cap per upstream response.
+	maxUpstreamBodyBytes  = 4 << 20 // 4 MiB hard cap per upstream response (Testnet spotMetaAndAssetCtxs > 1 MiB).
 	secEDGARUserAgent     = "FasedMarketData/1.0 (desktop@fased.local)"
 	defaultUserAgent      = "fased-marketdata/1.0"
 )

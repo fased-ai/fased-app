@@ -21,7 +21,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
-const maxResponseBytes = 1024 * 1024
+const maxResponseBytes = 4 * 1024 * 1024
 
 // ControlledTransport is a Go-test-only HTTP RoundTripper for isolated Hyperliquid
 // simulation. Ordinary production clients always use NewClient.
@@ -31,11 +31,45 @@ type ControlledTransport interface {
 }
 
 const (
-	defaultMarketsFreshTTL = 5 * time.Minute
-	defaultMarketsStaleTTL = 15 * time.Minute
-	minForceRefreshAge     = 10 * time.Second
-	hip3MaxConcurrency     = 4
+	defaultMarketsFreshTTL  = 5 * time.Minute
+	defaultMarketsStaleTTL  = 15 * time.Minute
+	minForceRefreshAge      = 10 * time.Second
+	hip3MaxConcurrency      = 4
+	maxTrackedHip3Dexs      = 16
+	perpDexsCacheTTL        = 10 * time.Minute
+	accountStateCacheTTL    = 2 * time.Second
+	accountStateHip3Timeout = 4 * time.Second
 )
+
+// canonicalHip3DexPriority lists active curated HIP-3 builder DEX names checked first
+// whenever perpDexs returns > maxTrackedHip3Dexs entries (e.g., Hyperliquid Testnet's
+// 295 permissionless test DEXes). Original L1 dexIndex values are always preserved.
+var canonicalHip3DexPriority = []string{
+	"xyz", "flx", "vntl", "hyna", "km", "abcd", "cash", "para", "mkts", "io",
+}
+
+type hip3DexItem struct {
+	index uint32
+	name  string
+}
+
+type accountStateCall struct {
+	done  chan struct{}
+	state AccountState
+	err   error
+}
+
+type accountStateCacheEntry struct {
+	state    AccountState
+	cachedAt time.Time
+}
+
+// ExtraAgent represents an authorized Hyperliquid L1 API agent entry returned by POST /info {"type":"extraAgents"}.
+type ExtraAgent struct {
+	Name       string `json:"name"`
+	Address    string `json:"address"`
+	ValidUntil int64  `json:"validUntil"`
+}
 
 type marketRefreshCall struct {
 	done chan struct{}
@@ -64,6 +98,14 @@ type Client struct {
 
 	sfMu   sync.Mutex
 	sfCall *marketRefreshCall
+
+	perpDexsMu       sync.Mutex
+	perpDexsCached   []hip3DexItem
+	perpDexsCachedAt time.Time
+
+	acctMu       sync.Mutex
+	acctInFlight map[string]*accountStateCall
+	acctCache    map[string]accountStateCacheEntry
 
 	wsPost *wsPostTransport
 }
@@ -258,8 +300,17 @@ func (c *Client) postJSON(ctx context.Context, path string, reqBody any) ([]byte
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil || resp.StatusCode != http.StatusOK || len(raw) > maxResponseBytes {
-		return nil, errors.New("Hyperliquid rejected or oversized response")
+	if err != nil {
+		return nil, errors.New("Hyperliquid transport read failed")
+	}
+	if len(raw) > maxResponseBytes {
+		return nil, errors.New("Hyperliquid oversized response")
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, errors.New("Hyperliquid rate limited (HTTP 429); retry shortly")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Hyperliquid rejected request (HTTP %d)", resp.StatusCode)
 	}
 	return raw, nil
 }
@@ -283,8 +334,65 @@ func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 	}, nil
 }
 
-// FetchHip3Markets calls POST /info {"type":"perpDexs"} and fetches active builder-deployed HIP-3 perp DEX markets.
-func (c *Client) FetchHip3Markets(ctx context.Context) ([]MarketMeta, error) {
+func selectTrackedHip3Dexs(all []hip3DexItem, isTestnet bool) []hip3DexItem {
+	if len(all) <= maxTrackedHip3Dexs {
+		out := make([]hip3DexItem, len(all))
+		copy(out, all)
+		return out
+	}
+	byLower := make(map[string]hip3DexItem, len(all))
+	for _, item := range all {
+		k := strings.ToLower(strings.TrimSpace(item.name))
+		if k != "" {
+			if _, exists := byLower[k]; !exists {
+				byLower[k] = item
+			}
+		}
+	}
+	out := make([]hip3DexItem, 0, maxTrackedHip3Dexs)
+	picked := make(map[string]struct{}, maxTrackedHip3Dexs)
+	for _, pref := range canonicalHip3DexPriority {
+		if item, ok := byLower[pref]; ok {
+			out = append(out, item)
+			picked[pref] = struct{}{}
+		}
+	}
+	if isTestnet {
+		// Hyperliquid Testnet hosts 250+ permissionless junk DEXes; stick to canonical
+		// builder DEXes (e.g. xyz) when present, or a tiny bounded fallback.
+		if len(out) > 0 {
+			return out
+		}
+		if len(all) > 4 {
+			return append([]hip3DexItem(nil), all[:4]...)
+		}
+		return append([]hip3DexItem(nil), all...)
+	}
+	for _, item := range all {
+		if len(out) >= maxTrackedHip3Dexs {
+			break
+		}
+		k := strings.ToLower(strings.TrimSpace(item.name))
+		if _, ok := picked[k]; ok {
+			continue
+		}
+		picked[k] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (c *Client) fetchTrackedHip3Dexs(ctx context.Context) ([]hip3DexItem, error) {
+	now := c.now()
+	c.perpDexsMu.Lock()
+	if !c.perpDexsCachedAt.IsZero() && now.Sub(c.perpDexsCachedAt) < perpDexsCacheTTL {
+		out := make([]hip3DexItem, len(c.perpDexsCached))
+		copy(out, c.perpDexsCached)
+		c.perpDexsMu.Unlock()
+		return out, nil
+	}
+	c.perpDexsMu.Unlock()
+
 	rawDexs, err := c.postJSON(ctx, "/info", map[string]any{"type": "perpDexs"})
 	if err != nil {
 		return nil, err
@@ -293,11 +401,7 @@ func (c *Client) FetchHip3Markets(ctx context.Context) ([]MarketMeta, error) {
 	if err := json.Unmarshal(rawDexs, &rawList); err != nil {
 		return nil, err
 	}
-	type dexItem struct {
-		index uint32
-		name  string
-	}
-	var dexs []dexItem
+	var all []hip3DexItem
 	for i, rawEntry := range rawList {
 		trimmed := strings.TrimSpace(string(rawEntry))
 		if trimmed == "" || trimmed == "null" || i == 0 {
@@ -311,8 +415,23 @@ func (c *Client) FetchHip3Markets(ctx context.Context) ([]MarketMeta, error) {
 		}
 		name := strings.TrimSpace(entry.Name)
 		if name != "" {
-			dexs = append(dexs, dexItem{index: uint32(i), name: name})
+			all = append(all, hip3DexItem{index: uint32(i), name: name})
 		}
+	}
+	tracked := selectTrackedHip3Dexs(all, strings.EqualFold(c.network, "testnet") || strings.Contains(strings.ToLower(c.origin), "testnet"))
+	c.perpDexsMu.Lock()
+	c.perpDexsCached = make([]hip3DexItem, len(tracked))
+	copy(c.perpDexsCached, tracked)
+	c.perpDexsCachedAt = c.now()
+	c.perpDexsMu.Unlock()
+	return tracked, nil
+}
+
+// FetchHip3Markets calls POST /info {"type":"perpDexs"} and fetches active builder-deployed HIP-3 perp DEX markets.
+func (c *Client) FetchHip3Markets(ctx context.Context) ([]MarketMeta, error) {
+	dexs, err := c.fetchTrackedHip3Dexs(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if len(dexs) == 0 {
 		return nil, nil
@@ -322,7 +441,7 @@ func (c *Client) FetchHip3Markets(ctx context.Context) ([]MarketMeta, error) {
 	var wg sync.WaitGroup
 	for idx, d := range dexs {
 		wg.Add(1)
-		go func(pos int, item dexItem) {
+		go func(pos int, item hip3DexItem) {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
@@ -987,49 +1106,130 @@ func (c *Client) FetchAccountStateForDex(ctx context.Context, address, dex strin
 	return parseAccountStateWire(canon, rawState, rawOrders, dex)
 }
 
+// FetchExtraAgents retrieves authorized L1 API agents for a Hyperliquid main address via POST /info {"type":"extraAgents"}.
+func (c *Client) FetchExtraAgents(ctx context.Context, address string) ([]ExtraAgent, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{"type": "extraAgents", "user": canon})
+	if err != nil {
+		return nil, err
+	}
+	var out []ExtraAgent
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, errors.New("malformed extraAgents response")
+	}
+	return out, nil
+}
+
 // FetchAccountState retrieves clearinghouseState, frontendOpenOrders, spotClearinghouseState,
-// and active HIP-3 perpDex equity/margin/positions/orders in parallel for a valid EIP-55 address.
+// and tracked HIP-3 perpDex equity/margin/positions/orders in parallel for a valid EIP-55 address.
+// Concurrent requests for the same address share one in-flight fetch + 2s cache window so UI
+// bursts (/positions + /orders + /balance + /test) never multiply upstream rate-limit weight.
 func (c *Client) FetchAccountState(ctx context.Context, address string) (AccountState, error) {
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
+	if err != nil {
+		return AccountState{}, err
+	}
+	key := strings.ToLower(canon)
+	now := c.now()
+
+	c.acctMu.Lock()
+	if !c.controlled && c.acctCache != nil {
+		if hit, ok := c.acctCache[key]; ok && now.Sub(hit.cachedAt) < accountStateCacheTTL {
+			c.acctMu.Unlock()
+			return cloneAccountState(hit.state), nil
+		}
+	}
+	if c.acctInFlight == nil {
+		c.acctInFlight = make(map[string]*accountStateCall)
+	}
+	if call, ok := c.acctInFlight[key]; ok {
+		c.acctMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return AccountState{}, call.err
+			}
+			return cloneAccountState(call.state), nil
+		case <-ctx.Done():
+			return AccountState{}, ctx.Err()
+		}
+	}
+	call := &accountStateCall{done: make(chan struct{})}
+	c.acctInFlight[key] = call
+	c.acctMu.Unlock()
+
+	fetchCtx := context.WithoutCancel(ctx)
+	fetchCtx, cancel := context.WithTimeout(fetchCtx, 12*time.Second)
+	go func() {
+		defer cancel()
+		st, fErr := c.fetchAccountStateUncached(fetchCtx, canon)
+		call.state = st
+		call.err = fErr
+		c.acctMu.Lock()
+		delete(c.acctInFlight, key)
+		if fErr == nil && !c.controlled {
+			if c.acctCache == nil {
+				c.acctCache = make(map[string]accountStateCacheEntry)
+			}
+			c.acctCache[key] = accountStateCacheEntry{state: st, cachedAt: c.now()}
+		}
+		c.acctMu.Unlock()
+		close(call.done)
+	}()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return AccountState{}, call.err
+		}
+		return cloneAccountState(call.state), nil
+	case <-ctx.Done():
+		return AccountState{}, ctx.Err()
+	}
+}
+
+func cloneAccountState(in AccountState) AccountState {
+	out := in
+	if len(in.Positions) > 0 {
+		out.Positions = append([]Position(nil), in.Positions...)
+	}
+	if len(in.OpenOrders) > 0 {
+		out.OpenOrders = append([]OpenOrder(nil), in.OpenOrders...)
+	}
+	if len(in.SpotBalances) > 0 {
+		out.SpotBalances = append([]SpotBalance(nil), in.SpotBalances...)
+	}
+	return out
+}
+
+func (c *Client) fetchAccountStateUncached(ctx context.Context, canon string) (AccountState, error) {
 	var (
 		coreState AccountState
 		coreErr   error
 		spots     []SpotBalance
-		dexNames  []string
+		dexItems  []hip3DexItem
 		wg        sync.WaitGroup
 	)
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		coreState, coreErr = c.FetchAccountStateForDex(ctx, address, "")
+		coreState, coreErr = c.FetchAccountStateForDex(ctx, canon, "")
 	}()
 	go func() {
 		defer wg.Done()
-		if s, sErr := c.FetchSpotClearinghouseState(ctx, address); sErr == nil && len(s) > 0 {
+		if s, sErr := c.FetchSpotClearinghouseState(ctx, canon); sErr == nil && len(s) > 0 {
 			spots = s
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		rawDexs, dErr := c.postJSON(ctx, "/info", map[string]any{"type": "perpDexs"})
-		if dErr != nil {
-			return
-		}
-		var rawList []json.RawMessage
-		if json.Unmarshal(rawDexs, &rawList) != nil {
-			return
-		}
-		for i, rawEntry := range rawList {
-			trimmed := strings.TrimSpace(string(rawEntry))
-			if i == 0 || trimmed == "" || trimmed == "null" {
-				continue
-			}
-			var entry struct {
-				Name string `json:"name"`
-			}
-			if json.Unmarshal(rawEntry, &entry) != nil || strings.TrimSpace(entry.Name) == "" {
-				continue
-			}
-			dexNames = append(dexNames, strings.TrimSpace(entry.Name))
+		dCtx, dCancel := context.WithTimeout(ctx, accountStateHip3Timeout)
+		defer dCancel()
+		if items, dErr := c.fetchTrackedHip3Dexs(dCtx); dErr == nil && len(items) > 0 {
+			dexItems = items
 		}
 	}()
 	wg.Wait()
@@ -1040,26 +1240,28 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 	if len(spots) > 0 {
 		st.SpotBalances = spots
 	}
-	if len(dexNames) > 0 {
-		results := make([]AccountState, len(dexNames))
-		okFlags := make([]bool, len(dexNames))
+	if len(dexItems) > 0 {
+		hip3Ctx, hip3Cancel := context.WithTimeout(ctx, accountStateHip3Timeout)
+		defer hip3Cancel()
+		results := make([]AccountState, len(dexItems))
+		okFlags := make([]bool, len(dexItems))
 		sem := make(chan struct{}, hip3MaxConcurrency)
 		var dexWG sync.WaitGroup
-		for idx, name := range dexNames {
+		for idx, item := range dexItems {
 			dexWG.Add(1)
 			go func(i int, dex string) {
 				defer dexWG.Done()
 				select {
 				case sem <- struct{}{}:
-				case <-ctx.Done():
+				case <-hip3Ctx.Done():
 					return
 				}
 				defer func() { <-sem }()
-				if dexSt, dsErr := c.FetchAccountStateForDex(ctx, address, dex); dsErr == nil {
+				if dexSt, dsErr := c.FetchAccountStateForDex(hip3Ctx, canon, dex); dsErr == nil {
 					results[i] = dexSt
 					okFlags[i] = true
 				}
-			}(idx, name)
+			}(idx, item.name)
 		}
 		dexWG.Wait()
 		for i, ok := range okFlags {
