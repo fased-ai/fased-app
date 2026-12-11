@@ -1443,13 +1443,18 @@ func (c *Client) FetchHistoricalOrders(ctx context.Context, address string) ([]H
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, errors.New("malformed historicalOrders response")
 	}
-	out := make([]HistoricalOrder, 0, len(wire))
+	// Hyperliquid returns multiple lifecycle transitions per oid (e.g. an initial "open"
+	// row and a terminal "filled"/"canceled" row, often at the exact same millisecond on IOC
+	// orders). Collapse by oid preferring terminal non-"open" states over "open", and drop
+	// pure "open" entries since live resting orders already appear in Open Orders.
+	deduped := make(map[uint64]HistoricalOrder, len(wire))
+	noOid := make([]HistoricalOrder, 0)
 	for _, item := range wire {
 		ts := item.StatusTimestamp
 		if ts <= 0 {
 			ts = item.Order.Timestamp
 		}
-		out = append(out, HistoricalOrder{
+		ho := HistoricalOrder{
 			OrderID:          item.Order.Oid,
 			ClientOrderID:    strings.TrimSpace(item.Order.Cloid),
 			Coin:             strings.TrimSpace(item.Order.Coin),
@@ -1467,8 +1472,32 @@ func (c *Client) FetchHistoricalOrders(ctx context.Context, address string) ([]H
 			TriggerPx:        strings.TrimSpace(item.Order.TriggerPx),
 			TriggerCondition: strings.TrimSpace(item.Order.TriggerCondition),
 			IsPositionTpsl:   item.Order.IsPositionTpsl,
-		})
+		}
+		if ho.OrderID == 0 {
+			if !strings.EqualFold(ho.Status, "open") {
+				noOid = append(noOid, ho)
+			}
+			continue
+		}
+		prev, exists := deduped[ho.OrderID]
+		if !exists {
+			deduped[ho.OrderID] = ho
+			continue
+		}
+		prevOpen := strings.EqualFold(prev.Status, "open")
+		curOpen := strings.EqualFold(ho.Status, "open")
+		if (prevOpen && !curOpen) || (prevOpen == curOpen && ho.StatusTimestamp >= prev.StatusTimestamp) {
+			deduped[ho.OrderID] = ho
+		}
 	}
+	out := make([]HistoricalOrder, 0, len(deduped)+len(noOid))
+	for _, ho := range deduped {
+		if strings.EqualFold(ho.Status, "open") {
+			continue
+		}
+		out = append(out, ho)
+	}
+	out = append(out, noOid...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].StatusTimestamp != out[j].StatusTimestamp {
 			return out[i].StatusTimestamp > out[j].StatusTimestamp

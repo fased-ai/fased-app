@@ -59,6 +59,39 @@ func TestFetchHistoricalOrdersParsesAndSortsNewestFirst(t *testing.T) {
 			},
 			"status": "filled",
 			"statusTimestamp": 1700000900000
+		},
+		{
+			"order": {
+				"coin": "BTC",
+				"side": "B",
+				"limitPx": "65000.0",
+				"sz": "0.02",
+				"origSz": "0.02",
+				"oid": 1002,
+				"timestamp": 1700000500000,
+				"orderType": "Stop Market",
+				"isTrigger": true,
+				"triggerPx": "64800.0",
+				"isPositionTpsl": true,
+				"reduceOnly": true
+			},
+			"status": "open",
+			"statusTimestamp": 1700000900000
+		},
+		{
+			"order": {
+				"coin": "SOL",
+				"side": "B",
+				"limitPx": "100.0",
+				"sz": "1.0",
+				"origSz": "1.0",
+				"oid": 1003,
+				"timestamp": 1700000950000,
+				"orderType": "Limit",
+				"tif": "Gtc"
+			},
+			"status": "open",
+			"statusTimestamp": 1700000950000
 		}
 	]`
 	cli, err := NewControlledClient("testnet", &historicalOrdersStubTransport{body: wire})

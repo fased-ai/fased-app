@@ -7900,7 +7900,7 @@ select.trd-tif-inline {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  width: min(360px, calc(100vw - 24px));
+  width: min(400px, calc(100vw - 24px));
   max-height: min(520px, calc(100dvh - 120px));
   overflow-y: auto;
   display: flex;
@@ -7993,8 +7993,16 @@ select.trd-tif-inline {
   gap: 6px;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.trd-portfolio-row-main strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trd-portfolio-row-main .trade-source-pill {
+  flex-shrink: 0;
 }
 
 .trd-portfolio-row-vals {
