@@ -98,10 +98,27 @@ export function AssetCatalystMatrix({
   onQuickTrade,
 }: AssetCatalystMatrixProps) {
   const rows = useMemo<MatrixRow[]>(() => {
+    const noisyStop = new Set([
+      "THE",
+      "AND",
+      "FOR",
+      "ALL",
+      "ARE",
+      "NOT",
+      "YOU",
+      "NEW",
+      "NOW",
+      "HAS",
+      "WAS",
+      "OUT",
+      "BUY",
+      "ITS",
+      "ONE",
+    ]);
     const instByBase = new Map<string, Instrument>();
     for (const inst of instruments) {
       const base = baseTickerFromSymbol(inst.base || inst.symbol);
-      if (!base) continue;
+      if (!base || noisyStop.has(base)) continue;
       const cur = instByBase.get(base);
       if (!cur || (inst.volume24hUsd ?? 0) > (cur.volume24hUsd ?? 0)) {
         instByBase.set(base, inst);
@@ -123,7 +140,7 @@ export function AssetCatalystMatrix({
     for (const ev of events) {
       for (const raw of ev.tickers ?? []) {
         const base = baseTickerFromSymbol(raw);
-        if (!base) continue;
+        if (!base || noisyStop.has(base)) continue;
         const cur = storyByBase.get(base) ?? { count: 0, bull: 0, bear: 0 };
         cur.count += 1;
         if (ev.sentiment === "bullish") cur.bull += 1;
@@ -135,17 +152,18 @@ export function AssetCatalystMatrix({
     const tapeByBase = new Map<string, TapeTickerPulse>();
     for (const tp of marketTape ?? []) {
       const base = baseTickerFromSymbol(tp.symbol);
-      if (base && !tapeByBase.has(base)) tapeByBase.set(base, tp);
+      if (base && !noisyStop.has(base) && !tapeByBase.has(base)) {
+        tapeByBase.set(base, tp);
+      }
     }
 
     const candidateSet = new Set<string>();
     if (filterSymbols && filterSymbols.size > 0) {
-      for (const s of filterSymbols) candidateSet.add(s);
-    } else {
-      for (const tp of marketTape ?? []) {
-        const b = baseTickerFromSymbol(tp.symbol);
-        if (b) candidateSet.add(b);
+      for (const s of filterSymbols) {
+        if (!noisyStop.has(s)) candidateSet.add(s);
       }
+    } else {
+      for (const b of tapeByBase.keys()) candidateSet.add(b);
       for (const b of storyByBase.keys()) candidateSet.add(b);
       for (const b of DEFAULT_CORE_ASSETS) candidateSet.add(b);
     }

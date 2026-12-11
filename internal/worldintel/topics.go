@@ -1,11 +1,21 @@
 package worldintel
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 )
 
 var (
+	reSportsMatchOnDate = regexp.MustCompile(`(?i)\b(win|draw|lose|score|beat)\s+on\s+20\d{2}-\d{2}-\d{2}\b`)
+
+	noisyEnglishTickers = map[string]bool{
+		"THE": true, "AND": true, "FOR": true, "ALL": true, "ARE": true,
+		"NOT": true, "YOU": true, "NEW": true, "NOW": true, "HAS": true,
+		"WAS": true, "OUT": true, "BUY": true, "ITS": true, "ONE": true,
+		"OUR": true, "WHO": true, "WHY": true, "HOW": true, "CAN": true,
+		"WIN": true, "BIG": true, "TOP": true, "GET": true, "SET": true,
+	}
 	cryptoTopicTickers = map[string]bool{
 		"BTC": true, "ETH": true, "SOL": true, "HYPE": true, "XRP": true,
 		"DOGE": true, "BNB": true, "AVAX": true, "SUI": true, "LINK": true,
@@ -106,12 +116,39 @@ var (
 		"mlb": true, "wnba": true, "mls": true, "atp": true, "wta": true,
 		"pga": true, "nascar": true, "f1": true, "esl": true, "blast": true,
 		"bo3": true, "bo5": true, "playoff": true,
+		"fc": true, "cf": true, "uefa": true, "fifa": true,
+		"leverkusen": true, "sociedad": true, "juventus": true,
+		"arsenal": true, "chelsea": true, "liverpool": true, "tottenham": true,
+		"dortmund": true, "villarreal": true, "sevilla": true, "valencia": true,
+		"napoli": true, "fiorentina": true, "atalanta": true, "benfica": true,
+		"sporting": true, "ajax": true, "feyenoord": true, "celtic": true,
 	}
 )
+
+func filterNoisyTickers(tickers []string) []string {
+	if len(tickers) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(tickers))
+	for _, tk := range tickers {
+		clean := NormalizeTicker(tk)
+		if clean == "" || noisyEnglishTickers[clean] {
+			continue
+		}
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 // IsNoisySportsOrMicroMarket returns true for sports fixtures, esports matches,
 // and ultra-short 5m/15m binary up/down markets that crowd out trading/macro intelligence.
 func IsNoisySportsOrMicroMarket(question, slug, category string) bool {
+	if reSportsMatchOnDate.MatchString(question) || reSportsMatchOnDate.MatchString(slug) {
+		return true
+	}
 	combined := strings.TrimSpace(question + " " + slug)
 	toks, padded := tokenizeForMatch(combined)
 	if looksLikeSportsMarket(toks, category) {
@@ -161,6 +198,24 @@ func IsNoisySportsOrMicroMarket(question, slug, category string) bool {
 		" march madness ",
 		" ufc ",
 		" boxing ",
+		" end in a draw ",
+		" de fútbol ",
+		" de futbol ",
+		" ac milan ",
+		" inter milan ",
+		" real madrid ",
+		" real sociedad ",
+		" fc barcelona ",
+		" bayer 04 ",
+		" bayern munich ",
+		" atletico madrid ",
+		" manchester united ",
+		" manchester city ",
+		" paris saint ",
+		" europa league ",
+		" ligue 1 ",
+		" copa del rey ",
+		" club world cup ",
 	} {
 		if strings.Contains(padded, phrase) {
 			return true
@@ -315,6 +370,7 @@ func enrichEventsTopicsAndFilterNoise(events []IntelEvent) []IntelEvent {
 		if isNoisyStoredOddsShiftEvent(ev) {
 			continue
 		}
+		ev.Tickers = filterNoisyTickers(ev.Tickers)
 		if len(ev.Topics) == 0 {
 			ev.Topics = ClassifyEventTopics(ev.Title, ev.Summary, ev.Category, ev.Catalyst, ev.Tickers)
 		}

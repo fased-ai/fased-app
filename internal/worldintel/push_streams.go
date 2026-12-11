@@ -80,7 +80,7 @@ func ParseTreeOfAlphaFrame(raw []byte, src SourceConfig, nowMs int64) ([]IntelEv
 			tickers = append(tickers, tk)
 		}
 	}
-	tickers = uniqueSortedStrings(tickers)
+	tickers = uniqueSortedStrings(filterNoisyTickers(tickers))
 
 	srcName := StripUntrustedMarkup(msg.Source, 60)
 	if srcName == "" {
@@ -154,7 +154,7 @@ func ParseAlpacaNewsFrame(raw []byte, src SourceConfig, nowMs int64) ([]IntelEve
 				tickers = append(tickers, tk)
 			}
 		}
-		tickers = uniqueSortedStrings(tickers)
+		tickers = uniqueSortedStrings(filterNoisyTickers(tickers))
 		pubAt := parseFlexibleTimestamp(f.CreatedAt, nowSec)
 		reg, cc, lat, lon := InferLocation(title+" "+summary, RegionNA)
 		srcName := StripUntrustedMarkup(f.Source, 60)

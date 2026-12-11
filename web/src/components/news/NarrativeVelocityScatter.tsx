@@ -121,10 +121,10 @@ export function NarrativeVelocityScatter({
 
   const W = 420;
   const H = 190;
-  const padL = 34;
-  const padR = 16;
-  const padT = 18;
-  const padB = 22;
+  const padL = 36;
+  const padR = 30;
+  const padT = 20;
+  const padB = 26;
   const innerW = W - padL - padR;
   const innerH = H - padT - padB;
   const midY = padT + innerH / 2;
@@ -221,9 +221,11 @@ export function NarrativeVelocityScatter({
 
           {/* Bubbles */}
           {points.map((pt) => {
-            const x = padL + (pt.velocity / maxVel) * innerW;
-            const y = midY - (pt.reactionPct / maxAbsY) * (innerH / 2);
-            const r = Math.min(13, 5 + Math.sqrt(pt.velocity) * 2.1);
+            const r = Math.min(12, 5 + Math.sqrt(pt.velocity) * 2.0);
+            const rawX = padL + (pt.velocity / maxVel) * innerW;
+            const rawY = midY - (pt.reactionPct / maxAbsY) * (innerH / 2);
+            const x = Math.max(padL + r + 2, Math.min(W - padR - r - 2, rawX));
+            const y = Math.max(padT + r + 12, Math.min(H - padB - r - 2, rawY));
             const cls =
               pt.toneScore > 0.1
                 ? "is-bull"
