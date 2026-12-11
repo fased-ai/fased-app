@@ -531,11 +531,11 @@ func agentV2ToolRegistry() []agentToolEntry {
 			spec: AgentToolSpec{
 				Name:        "get_prediction_markets",
 				Tier:        toolTierRead,
-				Description: "Fetch read-only Polymarket and Kalshi public prediction market odds, 24h volumes, and detected cross-venue arbitrage spreads.",
+				Description: "Fetch live Polymarket prediction market odds, 24h volumes, and liquidity.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"venue":    map[string]any{"type": "string", "description": "Optional venue filter: polymarket or kalshi."},
+						"venue":    map[string]any{"type": "string", "description": "Optional venue filter (polymarket)."},
 						"category": map[string]any{"type": "string", "description": "Optional category filter."},
 						"query":    map[string]any{"type": "string", "description": "Optional search query."},
 						"limit":    map[string]any{"type": "integer", "description": "Maximum markets to return (1-500)."},

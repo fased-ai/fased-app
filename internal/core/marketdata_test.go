@@ -41,6 +41,8 @@ func TestMarketDataHTTPAndAgentMCPIntegration(t *testing.T) {
 		"/api/v1/market/sec?cik=320193&limit=5",
 		"/api/v1/market/cohorts?window=week",
 		"/api/v1/market/watchlists",
+		"/api/v1/market/icon?symbol=BTC",
+		"/api/v1/market/icons?symbols=BTC,xyz:NVDA,GOLD",
 	} {
 		resp := doV2JSONRequest(t, http.MethodGet, ts.URL+path, "", token, "", "", "application/json")
 		if resp.StatusCode != http.StatusOK {

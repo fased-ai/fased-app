@@ -65,6 +65,7 @@ type Service struct {
 	lighterLastGood     map[string][]Instrument
 	yahooLastGood       []Instrument
 	rec                 recorderRuntime
+	icons               *IconStore
 	fixtureMode         bool
 	now                 func() time.Time
 }
@@ -113,6 +114,7 @@ func NewService(cfg Config) (*Service, error) {
 		seasonalityCache:    newTTLCache[SeasonalitySnapshot](64, nowFn),
 		lighterLiveStats:    make(map[string]map[string]LighterMarketStats),
 		lighterLastGood:     make(map[string][]Instrument),
+		icons:               newIconStore(cfg.DataDir, client.http, cfg.FixtureMode, nowFn),
 		fixtureMode:         cfg.FixtureMode,
 		now:                 nowFn,
 	}

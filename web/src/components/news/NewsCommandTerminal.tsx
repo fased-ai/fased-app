@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useEffect,
   useMemo,
@@ -7,6 +8,17 @@ import {
   type ReactNode,
 } from "react";
 import { safeHttpsHref, type AgentV2CoreClient } from "../../agents-v2";
+import { DATA_PLUGINS_CHANGED_EVENT } from "../../data-plugins";
+import { useLivePrice } from "../../live-price-store";
+import {
+  cleanDisplayTicker,
+  loadSharedWatchlistItems,
+  loadUnifiedMarketSnapshot,
+  readNewsVenueScope,
+  venueMatchesScope,
+  writeNewsVenueScope,
+  type NewsVenueScope,
+} from "../../unified-markets";
 import {
   Calendar,
   CandlestickChart,
@@ -28,11 +40,9 @@ import {
   DEFAULT_WATCHLIST_ITEMS,
   fetchDeFiLlamaIntel,
   fetchEconomicCalendar,
-  fetchInstruments,
   fetchPerpsMatrix,
   fetchScreenerHeatmap,
   fetchSeasonality,
-  fetchWatchlists,
   inferWatchlistSection,
   type DeFiLlamaIntelSnapshot,
   type EconomicCalendarSnapshot,
@@ -50,7 +60,6 @@ import {
   formatCatalystLabel,
   formatCompactUSD,
   formatMarketEndDate,
-  formatProbPct,
   formatRelativeTime,
   formatSignedDeltaPct,
   formatSignedPct,
@@ -246,10 +255,10 @@ export function NewsCommandTerminal({
   pulseSnapshot,
   sentimentPulse,
   predictions,
-  predVenue,
+  predVenue: _predVenue,
   sentimentText,
   sentimentTone,
-  onSelectPredVenue,
+  onSelectPredVenue: _onSelectPredVenue,
   onSelectEventId,
   onOpenTickerChart,
   onQuickTrade,
@@ -257,7 +266,7 @@ export function NewsCommandTerminal({
   onAskAgent,
   onAnalyzeEvent,
   onCreateAlertFromEvent,
-  onCreateTaskFromArbitrage,
+  onCreateTaskFromArbitrage: _onCreateTaskFromArbitrage,
   onLaunchDeskBrief,
   onOpenStreamsModal,
   onNavigateTasks,
@@ -306,6 +315,10 @@ export function NewsCommandTerminal({
     defaultWatchlistItems(),
   );
   const [instruments, setInstruments] = useState<Instrument[]>([]);
+  const [venueScope, setVenueScope] = useState<NewsVenueScope>(() =>
+    readNewsVenueScope(),
+  );
+  const [marketRefreshNonce, setMarketRefreshNonce] = useState(0);
   const [calendar, setCalendar] = useState<EconomicCalendarSnapshot | null>(
     null,
   );
@@ -464,15 +477,29 @@ export function NewsCommandTerminal({
     return () => window.removeEventListener("keydown", onKey);
   }, [templatesOpen, addPaneOpen]);
 
-  // Hydrate multi-asset quotes, macro calendar, screener/funding, seasonality, DeFi, and news workflows.
+  // Refresh unified markets & watchlist when #trade or #data mutates them.
+  useEffect(() => {
+    const bump = () => setMarketRefreshNonce((n) => n + 1);
+    window.addEventListener("fased:watchlists-updated", bump);
+    window.addEventListener(DATA_PLUGINS_CHANGED_EVENT, bump);
+    return () => {
+      window.removeEventListener("fased:watchlists-updated", bump);
+      window.removeEventListener(DATA_PLUGINS_CHANGED_EVENT, bump);
+    };
+  }, []);
+
+  // Hydrate unified multi-asset quotes (shared with #trade), macro calendar, screener/funding, seasonality, DeFi, and news workflows.
   useEffect(() => {
     if (core.mode !== "ready") return;
     const controller = new AbortController();
     let active = true;
     void Promise.all([
-      fetchInstruments(core, "hyperliquid", controller.signal).catch(() => []),
-      fetchInstruments(core, "lighter", controller.signal).catch(() => []),
-      fetchWatchlists(core, controller.signal).catch(() => []),
+      loadUnifiedMarketSnapshot(core, { signal: controller.signal }).catch(
+        () => null,
+      ),
+      loadSharedWatchlistItems(core, { signal: controller.signal }).catch(
+        () => null,
+      ),
       fetchEconomicCalendar(core, 14, controller.signal).catch(() => null),
       fetchScreenerHeatmap(core, controller.signal).catch(() => null),
       fetchPerpsMatrix(core, 12, controller.signal).catch(() => null),
@@ -484,21 +511,11 @@ export function NewsCommandTerminal({
       ).catch(() => null),
       fetchDeFiLlamaIntel(core, controller.signal).catch(() => null),
       listUniversalTasks(core, { goal: "news", limit: 8 }).catch(() => []),
-    ]).then(([hlInst, ltInst, wls, cal, scr, perps, seas, defi, tasks]) => {
+    ]).then(([marketSnap, wlSnap, cal, scr, perps, seas, defi, tasks]) => {
       if (!active) return;
-      setInstruments([...hlInst, ...ltInst]);
-      const synced = wls.find((w) => w.items && w.items.length > 0)?.items;
-      if (synced && synced.length > 0) {
-        setWatchlistItems(
-          synced.map((item) => ({
-            ...item,
-            section: inferWatchlistSection(
-              item.venue,
-              item.symbol,
-              item.section,
-            ),
-          })),
-        );
+      if (marketSnap) setInstruments(marketSnap.instruments);
+      if (wlSnap && wlSnap.items.length > 0) {
+        setWatchlistItems(wlSnap.items);
       }
       if (cal) setCalendar(cal);
       if (scr) setScreener(scr);
@@ -511,7 +528,7 @@ export function NewsCommandTerminal({
       active = false;
       controller.abort();
     };
-  }, [core, seasonSymbol]);
+  }, [core, seasonSymbol, marketRefreshNonce]);
 
   const lensEvents = useMemo(() => {
     if (lens === "all") return events;
@@ -530,18 +547,36 @@ export function NewsCommandTerminal({
     return dedupedHeadlines[0]?.primary ?? selectedEvent;
   }, [selectedEvent, lensEvents, dedupedHeadlines]);
 
+  const scopedInstruments = useMemo(() => {
+    if (venueScope === "all") return instruments;
+    return instruments.filter((inst) =>
+      venueMatchesScope(inst.venue, venueScope),
+    );
+  }, [instruments, venueScope]);
+
+  const scopedWatchlistItems = useMemo(() => {
+    if (venueScope === "all") return watchlistItems;
+    return watchlistItems.filter((item) =>
+      venueMatchesScope(item.venue, venueScope),
+    );
+  }, [watchlistItems, venueScope]);
+
   const wlSections = useMemo(() => {
     const set = new Set<string>(["All"]);
-    for (const item of watchlistItems) {
+    for (const item of scopedWatchlistItems) {
       if (item.section) set.add(item.section);
     }
     return Array.from(set);
-  }, [watchlistItems]);
+  }, [scopedWatchlistItems]);
 
   const instLookup = useMemo(() => {
     const map = new Map<string, Instrument>();
     for (const inst of instruments) {
       map.set(`${inst.venue.toLowerCase()}:${inst.symbol.toUpperCase()}`, inst);
+      const clean = cleanDisplayTicker(inst.symbol, inst.base);
+      if (clean && !map.has(`*:${clean}`)) {
+        map.set(`*:${clean}`, inst);
+      }
       const base = baseTickerFromSymbol(inst.base || inst.symbol);
       if (base && !map.has(`*:${base}`)) {
         map.set(`*:${base}`, inst);
@@ -778,27 +813,30 @@ export function NewsCommandTerminal({
                   </button>
                   {((ev.tickers?.length ?? 0) > 0 || item.totalSources > 1) && (
                     <div className="nws-cmd-wire-chips">
-                      {(ev.tickers ?? []).slice(0, 2).map((tk) => (
-                        <button
-                          key={tk}
-                          type="button"
-                          className="nws-ticker-chip f-mono"
-                          title={`${t("Trade")} ${tk}`}
-                          onClick={() =>
-                            handleTradeAsset(
-                              tk,
-                              undefined,
-                              ev.sentiment,
-                              tk,
-                              ev.title,
-                              ev.publishedAt,
-                            )
-                          }
-                        >
-                          <AssetBadge symbol={tk} size="xs" />
-                          <span>{tk}</span>
-                        </button>
-                      ))}
+                      {(ev.tickers ?? []).slice(0, 2).map((tk) => {
+                        const cleanTk = cleanDisplayTicker(tk);
+                        return (
+                          <button
+                            key={tk}
+                            type="button"
+                            className="nws-ticker-chip f-mono"
+                            title={`${t("Trade")} ${cleanTk}`}
+                            onClick={() =>
+                              handleTradeAsset(
+                                tk,
+                                undefined,
+                                ev.sentiment,
+                                cleanTk,
+                                ev.title,
+                                ev.publishedAt,
+                              )
+                            }
+                          >
+                            <AssetBadge symbol={tk} label={cleanTk} size="xs" />
+                            <span>{cleanTk}</span>
+                          </button>
+                        );
+                      })}
                       {item.totalSources > 1 && (
                         <button
                           type="button"
@@ -1037,7 +1075,7 @@ export function NewsCommandTerminal({
                 }
               >
                 <CandlestickChart size={12} aria-hidden="true" />
-                <span>{activeEvent.tickers[0]}</span>
+                <span>{cleanDisplayTicker(activeEvent.tickers[0])}</span>
               </button>
             )}
             <button
@@ -1091,10 +1129,10 @@ export function NewsCommandTerminal({
             ? "Commodities"
             : "All");
     const list = filterWatchlistForTopic(
-      watchlistItems,
+      scopedWatchlistItems,
       effTopic,
       explicitSec,
-    ).slice(0, 14);
+    ).slice(0, 18);
     return (
       <article
         className="f-panel nws-cmd-card"
@@ -1106,7 +1144,7 @@ export function NewsCommandTerminal({
       >
         <div className="nws-cmd-card-head">
           <div className="nws-cmd-pills-inline">
-            {wlSections.slice(0, 6).map((sec) => (
+            {wlSections.slice(0, 5).map((sec) => (
               <button
                 key={sec}
                 type="button"
@@ -1122,86 +1160,52 @@ export function NewsCommandTerminal({
               </button>
             ))}
           </div>
+          <select
+            className="nws-cmd-mini-select nws-wl-venue-select"
+            data-testid={isPrimary ? "wl-venue-scope-select" : undefined}
+            aria-label={t("Venue")}
+            title={t("Venue")}
+            value={venueScope}
+            onChange={(e) => {
+              const next = e.target.value as NewsVenueScope;
+              setVenueScope(next);
+              writeNewsVenueScope(next);
+            }}
+          >
+            <option value="all">{t("All")}</option>
+            <option value="hyperliquid">Hyperliquid</option>
+            <option value="lighter">Lighter</option>
+            <option value="solana">Solana</option>
+            <option value="paper">{t("Paper")}</option>
+          </select>
         </div>
         <div className="nws-cmd-wl-list">
-          {list.map((item) => {
-            const symKey = `${item.venue.toLowerCase()}:${item.symbol.toUpperCase()}`;
-            const base = baseTickerFromSymbol(item.symbol);
-            const live = instLookup.get(symKey) ?? instLookup.get(`*:${base}`);
-            const chg = live?.change24hPct;
-            const tone =
-              typeof chg === "number" && chg > 0
-                ? "is-bull"
-                : typeof chg === "number" && chg < 0
-                  ? "is-bear"
-                  : "";
-            const barPct =
-              typeof chg === "number" && Number.isFinite(chg)
-                ? Math.min(100, Math.round(Math.abs(chg) * 9))
-                : 0;
-            return (
-              <div
-                key={`${item.venue}-${item.symbol}`}
-                className="nws-cmd-wl-row"
-              >
-                <button
-                  type="button"
-                  className="nws-cmd-wl-sym"
-                  onClick={() =>
-                    onOpenTickerChart(item.symbol, undefined, item.venue)
-                  }
-                >
-                  <AssetBadge symbol={base} size="sm" />
-                  <strong>{item.label || item.symbol}</strong>
-                  <span className="f-mono nws-pill-count">
-                    {item.venue === "hyperliquid"
-                      ? "HL"
-                      : item.venue === "lighter"
-                        ? "LTR"
-                        : item.venue.slice(0, 3).toUpperCase()}
-                  </span>
-                </button>
-                <span className="f-mono nws-cmd-wl-px">
-                  {formatPriceSmart(live?.markPrice)}
-                </span>
-                <span className={`f-mono nws-cmd-wl-chg ${tone}`}>
-                  {barPct > 0 && (
-                    <span
-                      className="nws-chg-fill"
-                      style={{ width: `${barPct}%` }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="nws-chg-val">
-                    {typeof chg === "number" && Number.isFinite(chg)
-                      ? formatSignedPct(chg)
-                      : "—"}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="f-icon-btn nws-row-trade-ico"
-                  data-testid={isPrimary ? `wl-quick-trade-${base}` : undefined}
-                  title={`${t("Trade")} ${item.label || item.symbol}`}
-                  aria-label={`${t("Trade")} ${item.label || item.symbol}`}
-                  onClick={() =>
-                    handleTradeAsset(
-                      item.symbol,
-                      item.venue,
-                      undefined,
-                      item.label || item.symbol,
-                      undefined,
-                      undefined,
-                      live?.markPrice,
-                      live?.change24hPct,
-                    )
-                  }
-                >
-                  <CandlestickChart size={12} aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
+          {list.length === 0 ? (
+            <p className="nws-empty-inline">{t("No market data yet")}</p>
+          ) : (
+            list.map((item) => {
+              const symKey = `${item.venue.toLowerCase()}:${item.symbol.toUpperCase()}`;
+              const cleanSym = cleanDisplayTicker(item.symbol, item.label);
+              const base = baseTickerFromSymbol(item.symbol);
+              const cached =
+                instLookup.get(symKey) ??
+                instLookup.get(`*:${cleanSym}`) ??
+                instLookup.get(`*:${base}`);
+              return (
+                <LiveNewsWatchlistRow
+                  key={`${item.venue}-${item.symbol}`}
+                  item={item}
+                  displayTicker={cleanSym}
+                  base={base}
+                  fallbackInstrument={cached}
+                  isPrimary={isPrimary}
+                  t={t}
+                  onOpenTickerChart={onOpenTickerChart}
+                  onQuickTrade={handleTradeAsset}
+                />
+              );
+            })
+          )}
         </div>
       </article>
     );
@@ -1212,18 +1216,9 @@ export function NewsCommandTerminal({
     isPrimary: boolean,
   ): ReactNode {
     const effTopic = resolveEffectiveTopic(activeDesk.topic, pane);
-    const activeVenue: PredictionVenueFilter =
-      pane.scopeMode === "pinned" && pane.pinnedPredVenue !== undefined
-        ? pane.pinnedPredVenue
-        : predVenue;
-    const allMarkets = predictions?.markets ?? [];
-    const hasKalshi = allMarkets.some(
-      (m) => m.venue.toLowerCase() === "kalshi",
+    let list = (predictions?.markets ?? []).filter(
+      (m) => m.venue.toLowerCase() === "polymarket",
     );
-    let list = allMarkets;
-    if (activeVenue && hasKalshi) {
-      list = list.filter((m) => m.venue.toLowerCase() === activeVenue);
-    }
     if (
       effTopic !== "all" &&
       effTopic !== "markets" &&
@@ -1252,85 +1247,28 @@ export function NewsCommandTerminal({
             : `terminal-pred-${pane.instanceId}`
         }
       >
-        {hasKalshi && (
-          <div className="nws-cmd-card-head">
-            <div
-              className="nws-cmd-pills-inline"
-              role="group"
-              aria-label={t("Prediction venue")}
-            >
-              {(
-                [
-                  ["", "All"],
-                  ["polymarket", "Polymarket"],
-                  ["kalshi", "Kalshi"],
-                ] as const
-              ).map(([v, label]) => (
-                <button
-                  key={v || "all"}
-                  type="button"
-                  className={`nws-cat-pill ${activeVenue === v ? "is-active" : ""}`}
-                  onClick={() => {
-                    if (pane.scopeMode === "pinned") {
-                      updateActiveDesk((d) => ({
-                        ...d,
-                        panes: updatePaneConfig(d.panes, pane.instanceId, {
-                          pinnedPredVenue: v,
-                        }),
-                      }));
-                    } else {
-                      onSelectPredVenue(v);
-                    }
-                  }}
-                >
-                  {v ? label : t(label)}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
         <div
           className="nws-cmd-pred-list"
           data-testid={isPrimary ? "intel-predictions-list" : undefined}
         >
-          {(predictions?.arbitrage ?? []).slice(0, 2).map((arb) => (
-            <div key={arb.id} className="nws-cmd-arb-row">
-              <div className="nws-cmd-arb-info">
-                <span className="nws-cmd-arb-title">{arb.topic}</span>
-                <span className="f-mono nws-pill-count">
-                  {`Polymarket ${formatProbPct(arb.polymarketProb)} · Kalshi ${formatProbPct(arb.kalshiProb)} · Δ${arb.spreadPct.toFixed(1)}%`}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="wt-btn-soft nws-cmd-mini-btn"
-                onClick={() => onCreateTaskFromArbitrage(arb)}
-              >
-                <Zap size={10} aria-hidden="true" />
-                <span>{t("Task")}</span>
-              </button>
-            </div>
-          ))}
-          {visible.map((mkt) => {
-            const yesPct = Math.max(
-              1,
-              Math.min(99, Math.round(mkt.yesProb * 100)),
-            );
-            const noPct = 100 - yesPct;
-            const isPoly = mkt.venue.toLowerCase() === "polymarket";
-            return (
-              <div key={mkt.id} className="nws-cmd-pred-row">
-                <div className="nws-cmd-pred-top">
-                  <span className="nws-cmd-pred-q">
-                    {hasKalshi && (
-                      <SourceMonogramBadge
-                        sourceName={venueDisplayName(mkt.venue)}
-                      />
-                    )}
-                    <span>{mkt.question}</span>
-                  </span>
-                  <div className="nws-cmd-pred-right">
-                    {isPoly ? (
+          {visible.length === 0 ? (
+            <p className="nws-empty-inline">
+              {t("No active markets for this filter.")}
+            </p>
+          ) : (
+            visible.map((mkt) => {
+              const yesPct = Math.max(
+                1,
+                Math.min(99, Math.round(mkt.yesProb * 100)),
+              );
+              const noPct = 100 - yesPct;
+              return (
+                <div key={mkt.id} className="nws-cmd-pred-row">
+                  <div className="nws-cmd-pred-top">
+                    <span className="nws-cmd-pred-q">
+                      <span>{mkt.question}</span>
+                    </span>
+                    <div className="nws-cmd-pred-right">
                       <div className="nws-odds-pair">
                         <button
                           type="button"
@@ -1349,69 +1287,31 @@ export function NewsCommandTerminal({
                           {`NO ${noPct}¢`}
                         </button>
                       </div>
-                    ) : (
-                      <span className="f-mono nws-mkt-readonly">
-                        {`${yesPct}¢ · ${t("Data only")}`}
-                      </span>
-                    )}
+                    </div>
                   </div>
-                </div>
-                <div className="nws-prob-split-bar" aria-hidden="true">
-                  <div
-                    className="nws-prob-yes"
-                    style={{ width: `${yesPct}%` }}
-                  />
-                  <div className="nws-prob-no" style={{ width: `${noPct}%` }} />
-                </div>
-                {(mkt.volume24h > 0 || mkt.endDate) && (
-                  <div className="nws-cmd-pred-foot f-mono">
-                    {mkt.volume24h > 0 && (
-                      <span>{`Vol ${formatCompactUSD(mkt.volume24h)}`}</span>
-                    )}
-                    {mkt.endDate && (
-                      <span>{formatMarketEndDate(mkt.endDate)}</span>
-                    )}
+                  <div className="nws-prob-split-bar" aria-hidden="true">
+                    <div
+                      className="nws-prob-yes"
+                      style={{ width: `${yesPct}%` }}
+                    />
+                    <div
+                      className="nws-prob-no"
+                      style={{ width: `${noPct}%` }}
+                    />
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </article>
-    );
-  }
-
-  function renderArbitragePane(): ReactNode {
-    const arbs = predictions?.arbitrage ?? [];
-    return (
-      <article
-        className="f-panel nws-cmd-card"
-        data-testid="terminal-panel-arbitrage"
-      >
-        <div className="nws-cmd-pred-list">
-          {arbs.length === 0 ? (
-            <p className="nws-empty-inline">
-              {t("No cross-venue spreads detected")}
-            </p>
-          ) : (
-            arbs.map((arb) => (
-              <div key={arb.id} className="nws-cmd-arb-row">
-                <div className="nws-cmd-arb-info">
-                  <span className="nws-cmd-arb-title">{arb.topic}</span>
-                  <span className="f-mono nws-pill-count">
-                    {`Polymarket ${formatProbPct(arb.polymarketProb)} · Kalshi ${formatProbPct(arb.kalshiProb)} · Δ${arb.spreadPct.toFixed(1)}%`}
-                  </span>
+                  {(mkt.volume24h > 0 || mkt.endDate) && (
+                    <div className="nws-cmd-pred-foot f-mono">
+                      {mkt.volume24h > 0 && (
+                        <span>{`Vol ${formatCompactUSD(mkt.volume24h)}`}</span>
+                      )}
+                      {mkt.endDate && (
+                        <span>{formatMarketEndDate(mkt.endDate)}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  className="wt-btn-soft nws-cmd-mini-btn"
-                  onClick={() => onCreateTaskFromArbitrage(arb)}
-                >
-                  <Zap size={10} aria-hidden="true" />
-                  <span>{t("Task")}</span>
-                </button>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </article>
@@ -1750,6 +1650,7 @@ export function NewsCommandTerminal({
                 meta: a.sector,
               }))
           ).map((row) => {
+            const cleanSym = cleanDisplayTicker(row.symbol);
             const barPct = Number.isFinite(row.chg)
               ? Math.min(100, Math.round(Math.abs(row.chg) * 9))
               : 0;
@@ -1758,12 +1659,18 @@ export function NewsCommandTerminal({
                 <button
                   type="button"
                   className="nws-cmd-wl-sym"
+                  title={`${cleanSym} · ${venueDisplayName(row.venue)}`}
                   onClick={() =>
                     onOpenTickerChart(row.symbol, undefined, row.venue)
                   }
                 >
-                  <AssetBadge symbol={row.symbol} size="sm" />
-                  <strong>{row.symbol}</strong>
+                  <AssetBadge
+                    symbol={row.symbol}
+                    venue={row.venue}
+                    label={cleanSym}
+                    size="sm"
+                  />
+                  <strong>{cleanSym}</strong>
                   <span className="f-mono nws-pill-count">{row.meta}</span>
                 </button>
                 <span className="f-mono nws-cmd-wl-px">
@@ -1786,14 +1693,14 @@ export function NewsCommandTerminal({
                 <button
                   type="button"
                   className="f-icon-btn nws-row-trade-ico"
-                  title={`${t("Trade")} ${row.symbol}`}
-                  aria-label={`${t("Trade")} ${row.symbol}`}
+                  title={`${t("Trade")} ${cleanSym}`}
+                  aria-label={`${t("Trade")} ${cleanSym}`}
                   onClick={() =>
                     handleTradeAsset(
                       row.symbol,
                       row.venue,
                       undefined,
-                      row.symbol,
+                      cleanSym,
                       undefined,
                       undefined,
                       row.price,
@@ -2001,7 +1908,7 @@ export function NewsCommandTerminal({
         return (
           <MarketSentimentTreemap
             t={t}
-            instruments={instruments}
+            instruments={scopedInstruments}
             marketTape={pulseSnapshot?.marketTape}
             events={paneEvents}
             filterSymbols={filterSymbols}
@@ -2023,7 +1930,7 @@ export function NewsCommandTerminal({
         return (
           <AssetCatalystMatrix
             t={t}
-            instruments={instruments}
+            instruments={scopedInstruments}
             perpsMatrix={perpsMatrix}
             marketTape={pulseSnapshot?.marketTape}
             events={paneEvents}
@@ -2047,7 +1954,7 @@ export function NewsCommandTerminal({
         return (
           <NarrativeVelocityScatter
             t={t}
-            instruments={instruments}
+            instruments={scopedInstruments}
             marketTape={pulseSnapshot?.marketTape}
             events={paneEvents}
             filterSymbols={filterSymbols}
@@ -2091,7 +1998,7 @@ export function NewsCommandTerminal({
       case "predictions":
         return renderPredictionsPane(pane, isPrimary);
       case "arbitrage":
-        return renderArbitragePane();
+        return renderPredictionsPane(pane, isPrimary);
       case "livetv":
         return livetvPane;
       case "pulse":
@@ -2474,3 +2381,111 @@ export function NewsCommandTerminal({
     </div>
   );
 }
+
+const LiveNewsWatchlistRow = memo(function LiveNewsWatchlistRow({
+  item,
+  displayTicker,
+  base,
+  fallbackInstrument,
+  isPrimary,
+  t,
+  onOpenTickerChart,
+  onQuickTrade,
+}: {
+  item: WatchlistItem;
+  displayTicker: string;
+  base: string;
+  fallbackInstrument?: Instrument;
+  isPrimary: boolean;
+  t: (k: string) => string;
+  onOpenTickerChart: (
+    symbol: string,
+    sentiment?: string,
+    venue?: string,
+  ) => void;
+  onQuickTrade: (
+    symbol: string,
+    venue?: string,
+    sentiment?: string,
+    label?: string,
+    headline?: string,
+    publishedAt?: number,
+    markPrice?: number,
+    change24hPct?: number,
+  ) => void;
+}) {
+  const quote = useLivePrice(item.venue, item.symbol, {
+    coinId: fallbackInstrument?.coinId,
+  });
+  const markPrice = quote?.price ?? fallbackInstrument?.markPrice;
+  const chg = quote?.change24hPct ?? fallbackInstrument?.change24hPct;
+  const tone =
+    typeof chg === "number" && chg > 0
+      ? "is-bull"
+      : typeof chg === "number" && chg < 0
+        ? "is-bear"
+        : "";
+  const barPct =
+    typeof chg === "number" && Number.isFinite(chg)
+      ? Math.min(100, Math.round(Math.abs(chg) * 9))
+      : 0;
+  const venueLabel = venueDisplayName(item.venue);
+  return (
+    <div className="nws-cmd-wl-row">
+      <button
+        type="button"
+        className="nws-cmd-wl-sym"
+        title={`${displayTicker} · ${venueLabel}`}
+        onClick={() => onOpenTickerChart(item.symbol, undefined, item.venue)}
+      >
+        <AssetBadge
+          symbol={item.symbol}
+          venue={item.venue}
+          label={displayTicker}
+          size="sm"
+        />
+        <strong>{displayTicker}</strong>
+      </button>
+      <span className="f-mono nws-cmd-wl-px">
+        {formatPriceSmart(markPrice)}
+      </span>
+      <span className={`f-mono nws-cmd-wl-chg ${tone}`}>
+        {barPct > 0 && (
+          <span
+            className="nws-chg-fill"
+            style={{ width: `${barPct}%` }}
+            aria-hidden="true"
+          />
+        )}
+        <span className="nws-chg-val">
+          {typeof chg === "number" && Number.isFinite(chg)
+            ? formatSignedPct(chg)
+            : "—"}
+        </span>
+      </span>
+      <button
+        type="button"
+        className="f-icon-btn nws-row-trade-ico"
+        data-testid={
+          isPrimary ? `wl-quick-trade-${displayTicker || base}` : undefined
+        }
+        title={`${t("Trade")} ${displayTicker} (${venueLabel})`}
+        aria-label={`${t("Trade")} ${displayTicker}`}
+        onClick={() =>
+          onQuickTrade(
+            item.symbol,
+            item.venue,
+            undefined,
+            displayTicker,
+            undefined,
+            undefined,
+            markPrice,
+            chg,
+          )
+        }
+      >
+        <CandlestickChart size={12} aria-hidden="true" />
+      </button>
+    </div>
+  );
+});

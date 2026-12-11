@@ -37,6 +37,8 @@ import {
   type WalletBalanceResult,
 } from "../../wallets";
 import { TokenAvatar } from "../wallets/TokenAvatar";
+import { MarketAssetIcon } from "../shared/MarketAssetIcon";
+import { cleanDisplayTicker } from "../../unified-markets";
 import { shortAddress } from "../wallets/wallet-helpers";
 
 export interface MarketSelection {
@@ -962,7 +964,13 @@ export function MarketPickerPopover({
                   >
                     <Star size={12} aria-hidden="true" />
                   </button>
-                  <strong>{fav.label || fav.symbol}</strong>
+                  <MarketAssetIcon
+                    symbol={fav.symbol}
+                    venue={fav.venue}
+                    label={fav.label || fav.symbol}
+                    size={16}
+                  />
+                  <strong>{cleanDisplayTicker(fav.symbol, fav.label)}</strong>
                   <span className="trd-market-badge">
                     {venueDisplayName(fav.venue)}
                   </span>
@@ -1101,6 +1109,12 @@ export function MarketPickerPopover({
                       >
                         <Star size={11} aria-hidden="true" />
                       </button>
+                      <MarketAssetIcon
+                        symbol={inst.symbol}
+                        venue="hyperliquid"
+                        label={displayPair}
+                        size={18}
+                      />
                       <strong>{displayPair}</strong>
                       {!inst.isSpot && inst.maxLeverage ? (
                         <span className="trd-market-badge mono">
@@ -1440,7 +1454,12 @@ export function MarketPickerPopover({
                       >
                         <Star size={11} aria-hidden="true" />
                       </button>
-                      <strong>{inst.symbol}</strong>
+                      <MarketAssetIcon
+                        symbol={inst.symbol}
+                        venue={draftVenue}
+                        size={18}
+                      />
+                      <strong>{cleanDisplayTicker(inst.symbol)}</strong>
                       {draftVenue === "yahoo" && inst.base && (
                         <span className="subtle">{inst.base}</span>
                       )}

@@ -132,18 +132,12 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.getByTestId("terminal-layout-command").click();
   await expect(page.getByTestId("news-freeform-dock")).toHaveCount(0);
 
-  // 2. Verify Live Predictions spread & venue filter inside Command Terminal.
+  // 2. Verify Live Polymarket Predictions inside Command Terminal (Kalshi retired cleanly).
   const predList = page.getByTestId("intel-predictions-list");
-  await expect(predList).toContainText("Polymarket 62%");
-  await expect(predList).toContainText("Kalshi 48%");
-  const venueGroup = page.getByRole("group", {
-    name: "Prediction venue",
-    exact: true,
-  });
-  await venueGroup
-    .getByRole("button", { name: "Polymarket", exact: true })
-    .click();
-  await venueGroup.getByRole("button", { name: "All", exact: true }).click();
+  await expect(predList).toContainText("Will Fed cut interest rates");
+  await expect(predList).toContainText("YES 62¢");
+  await expect(predList).not.toContainText("Kalshi");
+  await expect(page.getByTestId("wl-venue-scope-select")).toBeVisible();
 
   // 2b. Switch to News Wire tab (#news/wire) and verify 3-pane filter rail (Category, Regions, Sort).
   await page.getByTestId("news-tab-wire").click();
@@ -294,7 +288,7 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await page.goto(`${url}/#overview`);
   const newsCard = page.locator('[data-section="news"]');
   await expect(newsCard).toContainText("Federal Reserve");
-  await expect(newsCard).toContainText("Arbitrage:");
+  await expect(newsCard).not.toContainText("Kalshi");
 
   // 7. Dark & Light WCAG AA contrast + zero overflow across #news and #overview.
   for (const theme of ["dark", "light"] as const) {

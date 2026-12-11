@@ -40,13 +40,20 @@ func TestWorldIntelHTTPAndAgentMCPIntegration(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// Prediction markets expose Polymarket/Kalshi arbitrage spreads in fixture mode.
+	// Prediction markets expose tradable Polymarket odds in fixture mode (zero retired Kalshi rows).
 	predResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/intel/predictions", "", token, "", "", "application/json")
 	var predBody map[string]any
 	_ = json.NewDecoder(predResp.Body).Decode(&predBody)
 	predResp.Body.Close()
-	if int(predBody["count"].(float64)) < 3 || len(predBody["arbitrage"].([]any)) < 1 {
-		t.Fatalf("expected >=3 predictions and >=1 arbitrage spread, got %+v", predBody)
+	if int(predBody["count"].(float64)) < 3 {
+		t.Fatalf("expected >=3 Polymarket predictions, got %+v", predBody)
+	}
+	if mkts, ok := predBody["markets"].([]any); ok {
+		for _, item := range mkts {
+			if m, ok := item.(map[string]any); ok && strings.EqualFold(m["venue"].(string), "kalshi") {
+				t.Fatalf("expected retired Kalshi venue omitted, got %+v", m)
+			}
+		}
 	}
 
 	// CSRF enforced on PUT sources & POST sync.

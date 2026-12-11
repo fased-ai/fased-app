@@ -235,6 +235,41 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, snap)
 
+	case rel == "icon":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		sym := strings.TrimSpace(q.Get("symbol"))
+		if sym == "" || len(sym) > 64 {
+			writeError(w, 400, "invalid symbol")
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		writeJSON(w, 200, map[string]any{
+			"symbol":  sym,
+			"dataUri": svc.GetMarketIcon(ctx, sym),
+		})
+
+	case rel == "icons":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		rawSyms := strings.TrimSpace(q.Get("symbols"))
+		var symbols []string
+		if rawSyms != "" {
+			for _, part := range strings.Split(rawSyms, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					symbols = append(symbols, trimmed)
+				}
+			}
+		}
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		writeJSON(w, 200, map[string]any{
+			"icons": svc.GetMarketIconsBatch(ctx, symbols),
+		})
+
 	case rel == "candles":
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")

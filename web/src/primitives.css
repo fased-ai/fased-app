@@ -1317,3 +1317,94 @@
   --wt-border-strong: color-mix(in srgb, var(--wt-text) 34%, transparent);
   --wt-muted: var(--wt-text-2);
 }
+
+/* Shared official asset logos (#trade Watchlist, Market Picker, #news Terminal & Wire) */
+.mkt-asset-icon {
+  display: inline-block;
+  border-radius: 999px;
+  object-fit: contain;
+  flex-shrink: 0;
+  vertical-align: middle;
+  background: color-mix(in srgb, var(--wt-raised-2) 60%, transparent);
+}
+
+.mkt-asset-icon.is-px-14 {
+  width: 14px;
+  height: 14px;
+}
+
+.mkt-asset-icon.is-px-16 {
+  width: 16px;
+  height: 16px;
+}
+
+.mkt-asset-icon.is-px-18 {
+  width: 18px;
+  height: 18px;
+}
+
+.mkt-asset-icon.is-px-20 {
+  width: 20px;
+  height: 20px;
+}
+
+.mkt-asset-icon.is-px-24 {
+  width: 24px;
+  height: 24px;
+}
+
+.nws-asset-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.nws-asset-badge.is-sz-xs {
+  width: 14px;
+  height: 14px;
+  font-size: 8px;
+}
+
+.nws-asset-badge.is-sz-sm {
+  width: 18px;
+  height: 18px;
+  font-size: 9.5px;
+}
+
+.nws-asset-badge.is-sz-md {
+  width: 22px;
+  height: 22px;
+  font-size: 10.5px;
+}
+
+.nws-asset-badge.is-btc,
+.nws-asset-badge.is-commodity {
+  background: var(--wt-warn-bg);
+  color: var(--wt-warn);
+}
+
+.nws-asset-badge.is-eth,
+.nws-asset-badge.is-macro {
+  background: var(--wt-accent-soft);
+  color: var(--shell-accent-text);
+}
+
+.nws-asset-badge.is-sol,
+.nws-asset-badge.is-hype,
+.nws-asset-badge.is-equity,
+.nws-asset-badge.is-stable {
+  background: var(--wt-ok-bg);
+  color: var(--wt-ok);
+}
+
+.nws-asset-badge.is-bear {
+  background: var(--wt-danger-bg);
+  color: var(--wt-danger);
+}
