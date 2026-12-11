@@ -59,9 +59,16 @@ func (g *callFlight[T]) Do(key string, fn func() (T, error)) (T, error) {
 }
 
 type cachedGlobalSnapshot struct {
-	fetchedAt int64
-	cluster   string
-	data      rpcSnapshot
+	fetchedAt     int64
+	fullFetchedAt int64
+	contextSlot   uint64
+	runtimeSlot   uint64
+	stakingSlot   uint64
+	roundSlot     uint64
+	shardSlot     uint64
+	liveRaceSlot  uint64
+	cluster       string
+	data          rpcSnapshot
 }
 
 type cachedWalletOverlay struct {

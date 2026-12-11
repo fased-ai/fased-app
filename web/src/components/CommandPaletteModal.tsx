@@ -20,7 +20,7 @@ import {
   Zap,
 } from "../icons";
 import { useUI } from "../ui-preferences";
-import { useWorkspace, type SettingsTab } from "../workspace";
+import { useNotifications, useWorkspace, type SettingsTab } from "../workspace";
 import { Dialog } from "./shared";
 
 interface PaletteItem {
@@ -42,9 +42,8 @@ export function CommandPaletteModal() {
     setShortcutsOpen,
     commandPaletteOpen,
     setCommandPaletteOpen,
-    notificationPrefs,
-    updateNotificationPrefs,
   } = useWorkspace();
+  const { notificationPrefs, updateNotificationPrefs } = useNotifications();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);

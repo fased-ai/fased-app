@@ -142,6 +142,8 @@ CREATE INDEX IF NOT EXISTS idx_intel_predictions_vol ON intel_predictions(volume
 		`ALTER TABLE intel_events ADD COLUMN link_verified INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE intel_events ADD COLUMN is_opinion INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE intel_events ADD COLUMN is_historical INTEGER NOT NULL DEFAULT 0`,
+		`CREATE INDEX IF NOT EXISTS idx_intel_predictions_yes_tok ON intel_predictions(venue, yes_token_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_intel_predictions_no_tok ON intel_predictions(venue, no_token_id)`,
 	} {
 		_, _ = db.Exec(stmt)
 	}
@@ -895,6 +897,55 @@ LIMIT ?`
 	return out, rows.Err()
 }
 
+func isNoisyPolymarketMarket(question, slug, category string) bool {
+	combined := strings.TrimSpace(question + " " + slug)
+	toks, padded := tokenizeForMatch(combined)
+	if looksLikeSportsMarket(toks, category) {
+		return true
+	}
+	// Exclude ultra-high-frequency 5m/15m/hourly binary micro-markets and sports/esports fixtures
+	// that generate hundreds of CLOB orderbook frames/sec without news signal.
+	for _, phrase := range []string{
+		" up or down ",
+		" 5m ",
+		" 15m ",
+		" 5 min ",
+		" 15 min ",
+		" vs ",
+		" o/u ",
+		" spread ",
+		" moneyline ",
+		" map winner ",
+		" counter-strike ",
+		" league of legends ",
+		" valorant ",
+		" dota ",
+		" esports ",
+		" premier league ",
+		" champions league ",
+		" la liga ",
+		" serie a ",
+		" bundesliga ",
+		" formula 1 ",
+		" grand prix ",
+		" ufc ",
+		" boxing ",
+	} {
+		if strings.Contains(padded, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+type polyPricePatch struct {
+	ID        string
+	YesProb   float64
+	NoProb    float64
+	Change24h float64
+	UpdatedAt int64
+}
+
 func (s *store) listPolymarketTokenIDs(ctx context.Context, limit int) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -902,25 +953,124 @@ func (s *store) listPolymarketTokenIDs(ctx context.Context, limit int) ([]string
 		return nil, errors.New("worldintel store closed")
 	}
 	if limit <= 0 || limit > 100 {
-		limit = 40
+		limit = 20
+	}
+	fetchLimit := limit * 4
+	if fetchLimit < 80 {
+		fetchLimit = 80
 	}
 	rows, err := s.reader().QueryContext(ctx, `
-SELECT yes_token_id FROM intel_predictions
+SELECT yes_token_id, question, slug, category FROM intel_predictions
 WHERE venue = ? AND yes_token_id != ''
 ORDER BY volume_24h DESC, updated_at DESC
-LIMIT ?`, VenuePolymarket, limit)
+LIMIT ?`, VenuePolymarket, fetchLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]string, 0, limit)
+	seen := make(map[string]struct{}, limit)
 	for rows.Next() {
-		var tok string
-		if err := rows.Scan(&tok); err == nil && strings.TrimSpace(tok) != "" {
-			out = append(out, strings.TrimSpace(tok))
+		var tok, question, slug, category string
+		if err := rows.Scan(&tok, &question, &slug, &category); err != nil {
+			continue
+		}
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if _, dup := seen[tok]; dup {
+			continue
+		}
+		if isNoisyPolymarketMarket(question, slug, category) {
+			continue
+		}
+		seen[tok] = struct{}{}
+		out = append(out, tok)
+		if len(out) >= limit {
+			break
 		}
 	}
 	return out, rows.Err()
+}
+
+func (s *store) lookupPredictionByToken(ctx context.Context, assetID string) (PredictionMarket, float64, bool, error) {
+	assetID = strings.TrimSpace(assetID)
+	if assetID == "" {
+		return PredictionMarket{}, -1, false, nil
+	}
+	s.mu.RLock()
+	if s.closed || s.db == nil {
+		s.mu.RUnlock()
+		return PredictionMarket{}, -1, false, errors.New("worldintel store closed")
+	}
+	var m PredictionMarket
+	var tickJSON string
+	var baselineProb float64
+	err := s.reader().QueryRowContext(ctx, `
+SELECT id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
+       change_24h, url, end_date, tickers_json, region, lat, lon, updated_at,
+       yes_token_id, no_token_id, baseline_prob
+FROM intel_predictions
+WHERE venue = ? AND yes_token_id = ?
+LIMIT 1`, VenuePolymarket, assetID).Scan(
+		&m.ID, &m.Venue, &m.Slug, &m.Question, &m.Category, &m.YesProb, &m.NoProb,
+		&m.Volume24h, &m.Liquidity, &m.Change24h, &m.URL, &m.EndDate, &tickJSON,
+		&m.Region, &m.Lat, &m.Lon, &m.UpdatedAt, &m.YesTokenID, &m.NoTokenID, &baselineProb,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.reader().QueryRowContext(ctx, `
+SELECT id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
+       change_24h, url, end_date, tickers_json, region, lat, lon, updated_at,
+       yes_token_id, no_token_id, baseline_prob
+FROM intel_predictions
+WHERE venue = ? AND no_token_id = ?
+LIMIT 1`, VenuePolymarket, assetID).Scan(
+			&m.ID, &m.Venue, &m.Slug, &m.Question, &m.Category, &m.YesProb, &m.NoProb,
+			&m.Volume24h, &m.Liquidity, &m.Change24h, &m.URL, &m.EndDate, &tickJSON,
+			&m.Region, &m.Lat, &m.Lon, &m.UpdatedAt, &m.YesTokenID, &m.NoTokenID, &baselineProb,
+		)
+	}
+	s.mu.RUnlock()
+	if errors.Is(err, sql.ErrNoRows) {
+		return PredictionMarket{}, -1, false, nil
+	}
+	if err != nil {
+		return PredictionMarket{}, -1, false, err
+	}
+	_ = json.Unmarshal([]byte(tickJSON), &m.Tickers)
+	return m, baselineProb, true, nil
+}
+
+func (s *store) batchUpdatePredictionPrices(ctx context.Context, patches []polyPricePatch) error {
+	if len(patches) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+UPDATE intel_predictions
+SET yes_prob = ?, no_prob = ?, change_24h = ?, updated_at = ?
+WHERE id = ?`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer stmt.Close()
+	for _, p := range patches {
+		if _, eErr := stmt.ExecContext(ctx, p.YesProb, p.NoProb, p.Change24h, p.UpdatedAt, p.ID); eErr != nil {
+			_ = tx.Rollback()
+			return eErr
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *store) updatePredictionPriceByToken(ctx context.Context, assetID string, price float64, nowSec int64) (PredictionMarket, bool, error) {
@@ -928,31 +1078,10 @@ func (s *store) updatePredictionPriceByToken(ctx context.Context, assetID string
 	if assetID == "" || math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 || price >= 1 {
 		return PredictionMarket{}, false, nil
 	}
-	s.mu.RLock()
-	if s.closed || s.db == nil {
-		s.mu.RUnlock()
-		return PredictionMarket{}, false, errors.New("worldintel store closed")
-	}
-	var m PredictionMarket
-	var tickJSON string
-	err := s.reader().QueryRowContext(ctx, `
-SELECT id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
-       change_24h, url, end_date, tickers_json, region, lat, lon, updated_at, yes_token_id, no_token_id
-FROM intel_predictions
-WHERE venue = ? AND (yes_token_id = ? OR no_token_id = ?)
-LIMIT 1`, VenuePolymarket, assetID, assetID).Scan(
-		&m.ID, &m.Venue, &m.Slug, &m.Question, &m.Category, &m.YesProb, &m.NoProb,
-		&m.Volume24h, &m.Liquidity, &m.Change24h, &m.URL, &m.EndDate, &tickJSON,
-		&m.Region, &m.Lat, &m.Lon, &m.UpdatedAt, &m.YesTokenID, &m.NoTokenID,
-	)
-	s.mu.RUnlock()
-	if errors.Is(err, sql.ErrNoRows) {
-		return PredictionMarket{}, false, nil
-	}
-	if err != nil {
+	m, baselineProb, found, err := s.lookupPredictionByToken(ctx, assetID)
+	if err != nil || !found {
 		return PredictionMarket{}, false, err
 	}
-	_ = json.Unmarshal([]byte(tickJSON), &m.Tickers)
 	if m.YesTokenID == assetID {
 		m.YesProb = math.Round(clamp01(price)*10000) / 10000
 		m.NoProb = math.Round(clamp01(1-m.YesProb)*10000) / 10000
@@ -960,9 +1089,17 @@ LIMIT 1`, VenuePolymarket, assetID, assetID).Scan(
 		m.NoProb = math.Round(clamp01(price)*10000) / 10000
 		m.YesProb = math.Round(clamp01(1-m.NoProb)*10000) / 10000
 	}
-	m.Change24h = 0 // Let upsertPredictions recompute change_24h against stored baseline_prob.
+	if baselineProb >= 0 {
+		m.Change24h = math.Round((m.YesProb-baselineProb)*10000) / 10000
+	}
 	m.UpdatedAt = nowSec
-	if err := s.upsertPredictions(ctx, []PredictionMarket{m}); err != nil {
+	if err := s.batchUpdatePredictionPrices(ctx, []polyPricePatch{{
+		ID:        m.ID,
+		YesProb:   m.YesProb,
+		NoProb:    m.NoProb,
+		Change24h: m.Change24h,
+		UpdatedAt: m.UpdatedAt,
+	}}); err != nil {
 		return PredictionMarket{}, false, err
 	}
 	return m, true, nil

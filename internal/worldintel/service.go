@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -18,7 +19,24 @@ const (
 	syncBroadWorkers    = 8
 	maxScoreCacheSize   = 2048
 	maxScoreConcurrency = 4
+
+	// Polymarket CLOB WS deadband & coalescing thresholds to prevent HFT orderbook spam
+	// from saturating SQLite or triggering continuous 500ms automation sweeps.
+	polyWSProbDeadband   = 0.002 // 20 bps (0.2 percentage points)
+	polyWSBusMinGapMs    = 2500  // max 1 ordinary "prediction" bus emit / 2.5s / market unless >= 1% jump
+	polyWSBusForceDelta  = 0.01  // 1 percentage point jump bypasses bus throttle
+	polyWSDBFlushGapMs   = 2000  // coalesce SQLite writes into 1 batch tx every 2s
+	polyWSDBForceDelta   = 0.05  // >= 5% move flushes to SQLite immediately
+	polyWSMissCacheTTLMs = 60000 // cache unknown token IDs for 60s
+	polyWSCacheMaxSize   = 512
 )
+
+type cachedPolyQuote struct {
+	market       PredictionMarket
+	baselineProb float64
+	notFound     bool
+	cachedAtMs   int64
+}
 
 type cachedEventScore struct {
 	urgency       float64
@@ -71,6 +89,11 @@ type Service struct {
 	scoreCacheOrder  []string
 	pruneMu          sync.Mutex
 	lastPruneAt      time.Time
+	polyQuoteMu      sync.Mutex
+	polyTokenCache   map[string]*cachedPolyQuote
+	polyDirty        map[string]polyPricePatch
+	polyLastFlushMs  int64
+	polyLastBusPubMs map[string]int64
 }
 
 // NewService opens isolated <dataDir>/worldintel/intel.sqlite storage.
@@ -95,23 +118,26 @@ func NewService(cfg Config) (*Service, error) {
 		}
 	}
 	return &Service{
-		store:           st,
-		bus:             NewBus(),
-		ring:            ring,
-		breakers:        newHostBreakerRegistry(),
-		oddsTracker:     NewOddsVelocityTracker(0, 0),
-		fixtureMode:     cfg.FixtureMode,
-		now:             nowFn,
-		httpTransport:   cfg.HTTPTransport,
-		localTriageWire: cfg.LocalTriageWire,
-		publicClient:    newHTTPClient(cfg.HTTPTransport, KindRSS, false),
-		localClient:     newHTTPClient(cfg.HTTPTransport, KindSidecar, true),
-		scorer:          cfg.Scorer,
-		marketSnapshot:  cfg.MarketSnapshot,
-		cloudTriage:     cfg.CloudTriage,
-		byokCreds:       cfg.BYOKCredentials,
-		stage2Cfg:       stage2,
-		scoreCache:      make(map[string]cachedEventScore, 256),
+		store:            st,
+		bus:              NewBus(),
+		ring:             ring,
+		breakers:         newHostBreakerRegistry(),
+		oddsTracker:      NewOddsVelocityTracker(0, 0),
+		fixtureMode:      cfg.FixtureMode,
+		now:              nowFn,
+		httpTransport:    cfg.HTTPTransport,
+		localTriageWire:  cfg.LocalTriageWire,
+		publicClient:     newHTTPClient(cfg.HTTPTransport, KindRSS, false),
+		localClient:      newHTTPClient(cfg.HTTPTransport, KindSidecar, true),
+		scorer:           cfg.Scorer,
+		marketSnapshot:   cfg.MarketSnapshot,
+		cloudTriage:      cfg.CloudTriage,
+		byokCreds:        cfg.BYOKCredentials,
+		stage2Cfg:        stage2,
+		scoreCache:       make(map[string]cachedEventScore, 256),
+		polyTokenCache:   make(map[string]*cachedPolyQuote, 64),
+		polyDirty:        make(map[string]polyPricePatch, 32),
+		polyLastBusPubMs: make(map[string]int64, 32),
 	}, nil
 }
 
@@ -194,6 +220,7 @@ func (s *Service) scoreEventCached(ctx context.Context, ev IntelEvent, textSHA s
 // Close closes the pub/sub bus, auto-triage worker, idle HTTP connections, and SQLite handles cleanly.
 func (s *Service) Close() error {
 	s.stopAutoTriageWorker()
+	_ = s.FlushPendingPolymarketQuotes(context.Background())
 	if s.bus != nil {
 		s.bus.Close()
 	}
@@ -1055,8 +1082,56 @@ func (s *Service) ActivePolymarketTokenIDs(ctx context.Context, limit int) []str
 	return ids
 }
 
+func (s *Service) invalidatePolyTokenCache(preds []PredictionMarket) {
+	if s == nil || len(preds) == 0 {
+		return
+	}
+	s.polyQuoteMu.Lock()
+	for _, p := range preds {
+		if p.YesTokenID != "" {
+			delete(s.polyTokenCache, p.YesTokenID)
+		}
+		if p.NoTokenID != "" {
+			delete(s.polyTokenCache, p.NoTokenID)
+		}
+	}
+	s.polyQuoteMu.Unlock()
+}
+
+// FlushPendingPolymarketQuotes persists any coalesced Polymarket WS quote updates to SQLite in one tx.
+func (s *Service) FlushPendingPolymarketQuotes(ctx context.Context) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	s.polyQuoteMu.Lock()
+	if len(s.polyDirty) == 0 {
+		s.polyQuoteMu.Unlock()
+		return nil
+	}
+	patches := make([]polyPricePatch, 0, len(s.polyDirty))
+	for id, p := range s.polyDirty {
+		patches = append(patches, p)
+		delete(s.polyDirty, id)
+	}
+	s.polyLastFlushMs = s.now().UTC().UnixMilli()
+	s.polyQuoteMu.Unlock()
+	if err := s.store.batchUpdatePredictionPrices(ctx, patches); err != nil {
+		// Re-queue patches that were not superseded by newer updates so shutdown/retry never loses them.
+		s.polyQuoteMu.Lock()
+		for _, p := range patches {
+			if _, newer := s.polyDirty[p.ID]; !newer {
+				s.polyDirty[p.ID] = p
+			}
+		}
+		s.polyQuoteMu.Unlock()
+		return err
+	}
+	return nil
+}
+
 // IngestPolymarketWSUpdates applies real-time Polymarket CLOB WebSocket price ticks to cached
-// prediction markets, publishes live SSE updates, and fires OddsVelocityTracker shift wakeups into Tasks.
+// prediction markets with O(1) RAM deadbanding, throttled ordinary bus emits, coalesced SQLite
+// batch writes, and zero-latency OddsVelocityTracker shift wakeups into Tasks.
 func (s *Service) IngestPolymarketWSUpdates(ctx context.Context, updates []PolymarketWSPriceUpdate, nowMs int64) (int, error) {
 	if s == nil || s.store == nil || len(updates) == 0 {
 		return 0, nil
@@ -1065,22 +1140,142 @@ func (s *Service) IngestPolymarketWSUpdates(ctx context.Context, updates []Polym
 		nowMs = s.now().UTC().UnixMilli()
 	}
 	nowSec := nowMs / 1000
-	var shifts []IntelEvent
-	updated := 0
+
+	// Coalesce multiple updates for the same asset_id within a single frame, keeping the latest valid quote.
+	coalesced := make([]PolymarketWSPriceUpdate, 0, len(updates))
+	idxByAsset := make(map[string]int, len(updates))
 	for _, u := range updates {
-		m, ok, err := s.store.updatePredictionPriceByToken(ctx, u.AssetID, u.Price, nowSec)
-		if err != nil || !ok {
+		aid := strings.TrimSpace(u.AssetID)
+		if aid == "" || math.IsNaN(u.Price) || math.IsInf(u.Price, 0) || u.Price <= 0 || u.Price >= 1 {
 			continue
 		}
-		updated++
-		copyPred := m
-		s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &copyPred})
-		if shiftEv, fired := s.oddsTracker.Observe(copyPred, nowMs); fired && shiftEv != nil {
-			shiftCopy := *shiftEv
-			s.bus.Publish(StreamEvent{Type: "odds_shift", Lane: LaneFast, Timestamp: nowSec, Event: &shiftCopy, Prediction: &copyPred})
-			shifts = append(shifts, shiftCopy)
+		if idx, exists := idxByAsset[aid]; exists {
+			coalesced[idx].Price = u.Price
+		} else {
+			idxByAsset[aid] = len(coalesced)
+			coalesced = append(coalesced, PolymarketWSPriceUpdate{AssetID: aid, Price: u.Price})
 		}
 	}
+	if len(coalesced) == 0 {
+		return 0, nil
+	}
+
+	type pendingBusEmit struct {
+		pred  PredictionMarket
+		shift *IntelEvent
+	}
+	var busEmits []pendingBusEmit
+	var shifts []IntelEvent
+	updated := 0
+	urgentFlush := false
+
+	for _, u := range coalesced {
+		s.polyQuoteMu.Lock()
+		entry, ok := s.polyTokenCache[u.AssetID]
+		if ok && entry.notFound && nowMs-entry.cachedAtMs < polyWSMissCacheTTLMs {
+			s.polyQuoteMu.Unlock()
+			continue
+		}
+		if ok && entry.notFound {
+			delete(s.polyTokenCache, u.AssetID)
+			ok = false
+		}
+		s.polyQuoteMu.Unlock()
+
+		if !ok {
+			m, baselineProb, found, err := s.store.lookupPredictionByToken(ctx, u.AssetID)
+			if err != nil {
+				continue
+			}
+			s.polyQuoteMu.Lock()
+			if len(s.polyTokenCache) >= polyWSCacheMaxSize {
+				clear(s.polyTokenCache)
+			}
+			if !found {
+				s.polyTokenCache[u.AssetID] = &cachedPolyQuote{notFound: true, cachedAtMs: nowMs}
+				s.polyQuoteMu.Unlock()
+				continue
+			}
+			entry = &cachedPolyQuote{market: m, baselineProb: baselineProb, cachedAtMs: nowMs}
+			s.polyTokenCache[u.AssetID] = entry
+			if m.YesTokenID != "" && m.YesTokenID != u.AssetID {
+				s.polyTokenCache[m.YesTokenID] = entry
+			}
+			if m.NoTokenID != "" && m.NoTokenID != u.AssetID {
+				s.polyTokenCache[m.NoTokenID] = entry
+			}
+			s.polyQuoteMu.Unlock()
+		}
+
+		s.polyQuoteMu.Lock()
+		m := entry.market
+		var newYes, newNo float64
+		if m.YesTokenID == u.AssetID {
+			newYes = math.Round(clamp01(u.Price)*10000) / 10000
+			newNo = math.Round(clamp01(1-newYes)*10000) / 10000
+		} else {
+			newNo = math.Round(clamp01(u.Price)*10000) / 10000
+			newYes = math.Round(clamp01(1-newNo)*10000) / 10000
+		}
+		delta := math.Abs(newYes - m.YesProb)
+		if delta < polyWSProbDeadband {
+			s.polyQuoteMu.Unlock()
+			continue
+		}
+		m.YesProb = newYes
+		m.NoProb = newNo
+		if entry.baselineProb >= 0 {
+			m.Change24h = math.Round((newYes-entry.baselineProb)*10000) / 10000
+		}
+		m.UpdatedAt = nowSec
+		entry.market = m
+		entry.cachedAtMs = nowMs
+		s.polyDirty[m.ID] = polyPricePatch{
+			ID:        m.ID,
+			YesProb:   m.YesProb,
+			NoProb:    m.NoProb,
+			Change24h: m.Change24h,
+			UpdatedAt: m.UpdatedAt,
+		}
+		lastPub := s.polyLastBusPubMs[m.ID]
+		publishBus := delta >= polyWSBusForceDelta || lastPub == 0 || nowMs-lastPub >= polyWSBusMinGapMs
+		if publishBus {
+			s.polyLastBusPubMs[m.ID] = nowMs
+		}
+		if delta >= polyWSDBForceDelta {
+			urgentFlush = true
+		}
+		copyPred := m
+		s.polyQuoteMu.Unlock()
+
+		updated++
+		shiftEv, fired := s.oddsTracker.Observe(copyPred, nowMs)
+		if fired && shiftEv != nil {
+			urgentFlush = true
+			publishBus = true
+			s.polyQuoteMu.Lock()
+			s.polyLastBusPubMs[copyPred.ID] = nowMs
+			s.polyQuoteMu.Unlock()
+			shiftCopy := *shiftEv
+			shifts = append(shifts, shiftCopy)
+			busEmits = append(busEmits, pendingBusEmit{pred: copyPred, shift: &shiftCopy})
+		} else if publishBus {
+			busEmits = append(busEmits, pendingBusEmit{pred: copyPred})
+		}
+	}
+
+	shouldFlush := urgentFlush
+	if !shouldFlush {
+		s.polyQuoteMu.Lock()
+		shouldFlush = len(s.polyDirty) > 0 && (s.polyLastFlushMs == 0 || nowMs-s.polyLastFlushMs >= polyWSDBFlushGapMs)
+		s.polyQuoteMu.Unlock()
+	}
+	if shouldFlush {
+		flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		_ = s.FlushPendingPolymarketQuotes(flushCtx)
+		flushCancel()
+	}
+
 	if len(shifts) > 0 {
 		_, _ = s.IngestFastLaneEvents(ctx, SourceConfig{
 			ID:             "polymarket-clob-ws",
@@ -1092,6 +1287,14 @@ func (s *Service) IngestPolymarketWSUpdates(ctx context.Context, updates []Polym
 			PropagandaRisk: RiskLow,
 			BuiltIn:        true,
 		}, shifts, nowMs)
+	}
+	for _, em := range busEmits {
+		predCopy := em.pred
+		s.bus.Publish(StreamEvent{Type: "prediction", Timestamp: nowSec, Prediction: &predCopy})
+		if em.shift != nil {
+			shiftCopy := *em.shift
+			s.bus.Publish(StreamEvent{Type: "odds_shift", Lane: LaneFast, Timestamp: nowSec, Event: &shiftCopy, Prediction: &predCopy})
+		}
 	}
 	return updated, nil
 }
@@ -1107,6 +1310,7 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 		if err := s.store.upsertPredictions(ctx, preds); err != nil {
 			return 0, 0, err
 		}
+		s.invalidatePolyTokenCache(preds)
 		var shifts []IntelEvent
 		for i := range preds {
 			copyPred := preds[i]
@@ -1139,6 +1343,7 @@ func (s *Service) ingestPayloadAt(ctx context.Context, src SourceConfig, raw []b
 		if err := s.store.upsertPredictions(ctx, preds); err != nil {
 			return 0, 0, err
 		}
+		s.invalidatePolyTokenCache(preds)
 		var shifts []IntelEvent
 		for i := range preds {
 			copyPred := preds[i]

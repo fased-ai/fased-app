@@ -475,80 +475,14 @@ export class FasedStreamClient {
     }, 40);
   }
 
-  private buildMarketSSESubs(): string {
-    const entries: string[] = [];
-    const seen = new Set<string>();
-    for (const topic of this.topics.keys()) {
-      const parts = topic.split(":");
-      const kind = parts[0];
-      let sub = "";
-      if (kind === "liquidation" || kind === "composite") {
-        if (parts.length < 2 || !parts[1]) continue;
-        sub = `${kind}:${parts[1]}`;
-      } else if (kind === "hl_user") {
-        continue;
-      } else {
-        if (parts.length < 3) continue;
-        if (kind === "candle" && parts.length >= 4) {
-          const hasStyle =
-            parts.length >= 5 &&
-            VALID_CANDLE_STYLES.has(parts[parts.length - 1]);
-          const ivIdx = hasStyle ? parts.length - 2 : parts.length - 1;
-          const sym = parts.slice(2, ivIdx).join(":");
-          sub = `${parts[1]}:${sym}:${parts[ivIdx] ?? "1h"}:${hasStyle ? parts[parts.length - 1] : "standard"}`;
-        } else if (kind === "orderbook" || kind === "trade") {
-          sub = `${parts[1]}:${parts.slice(2).join(":")}`;
-        } else if (kind === "footprint" && parts.length >= 4) {
-          const sym = parts.slice(2, parts.length - 1).join(":");
-          sub = `${parts[1]}:${sym}:${parts[parts.length - 1] ?? "1h"}`;
-        }
-      }
-      if (sub && !seen.has(sub)) {
-        seen.add(sub);
-        entries.push(sub);
-      }
-      if (entries.length >= 16) break;
-    }
-    return entries.join(",");
-  }
-
-  private getActiveSSETopics(): string[] {
-    const out: string[] = [];
-    for (const topic of ["tasks", "automation", "intel"]) {
-      if (this.topics.has(topic)) out.push(topic);
-    }
-    return out;
-  }
-
   private buildDesiredSSEStreams(): Map<string, string> {
-    // Keep concurrent Wails SSE connections capped at 4 so #trade (market + tasks +
-    // automation + intel) stays active while keeping HTTP/1.1 slots free for REST.
-    const MAX_CONCURRENT_SSE = 4;
     const desired = new Map<string, string>();
-    const hasMiningEvents = this.topics.has("mining");
-    const hasMiningPrice = this.topics.has("mining:price");
-    if (hasMiningEvents && hasMiningPrice) {
-      desired.set("mining", "mining/stream?mode=all");
-    } else if (hasMiningPrice) {
-      desired.set("mining", "mining/stream?mode=price");
-    } else if (hasMiningEvents) {
-      desired.set("mining", "mining/stream?mode=events");
+    const topics = [...this.topics.keys()].sort();
+    if (topics.length === 0) {
+      return desired;
     }
-    const subs = this.buildMarketSSESubs();
-    if (subs && desired.size < MAX_CONCURRENT_SSE) {
-      const qs = new URLSearchParams({ noSnapshot: "1", subs });
-      desired.set("market", `market/stream?${qs.toString()}`);
-    }
-    const auxRoutes: Record<string, string> = {
-      intel: "intel/stream",
-      automation: "automation/stream",
-      tasks: "tasks/stream",
-    };
-    for (const topic of this.getActiveSSETopics()) {
-      if (desired.size >= MAX_CONCURRENT_SSE) break;
-      const route = auxRoutes[topic];
-      if (route) desired.set(topic, route);
-    }
+    const qs = new URLSearchParams({ topics: topics.slice(0, 64).join(",") });
+    desired.set("unified", `stream/sse?${qs.toString()}`);
     return desired;
   }
 
@@ -577,85 +511,25 @@ export class FasedStreamClient {
     const controller = new AbortController();
     this.sseStreams.set(key, { route, controller });
 
-    const onEvent =
-      key === "market"
-        ? (frame: SSEFrame) => {
-            if (gen !== this.runGeneration || controller.signal.aborted) return;
-            this.retryAttempt = 0;
-            if (
-              !frame.data ||
-              frame.event === "heartbeat" ||
-              frame.event === "ready"
-            ) {
-              return;
-            }
-            try {
-              const ev = JSON.parse(frame.data) as {
-                type?: string;
-                venue?: string;
-                symbol?: string;
-                interval?: string;
-                style?: string;
-                timestamp?: number;
-                payload?: unknown;
-              };
-              const evType = ev.type ?? frame.event;
-              if (!evType || !ev.symbol) return;
-              if (
-                evType !== "liquidation" &&
-                evType !== "composite" &&
-                !ev.venue
-              ) {
-                return;
-              }
-              for (const topic of this.topics.keys()) {
-                if (matchesTopicFromMarketSSE(topic, evType, ev)) {
-                  this.enqueueFrame(topic, {
-                    type: "event",
-                    topic,
-                    event: evType,
-                    ts: ev.timestamp,
-                    payload: ev.payload,
-                  });
-                }
-              }
-            } catch {
-              /* ignore malformed SSE payload */
-            }
-          }
-        : (frame: SSEFrame) => {
-            if (gen !== this.runGeneration || controller.signal.aborted) return;
-            this.retryAttempt = 0;
-            if (
-              !frame.data ||
-              frame.event === "heartbeat" ||
-              frame.event === "ready"
-            ) {
-              return;
-            }
-            try {
-              const ev = JSON.parse(frame.data) as {
-                type?: string;
-                timestamp?: number;
-              };
-              const targetTopic =
-                key === "mining"
-                  ? frame.event === "tick"
-                    ? "mining:price"
-                    : "mining"
-                  : key;
-              if (!this.topics.has(targetTopic)) return;
-              this.enqueueFrame(targetTopic, {
-                type: "event",
-                topic: targetTopic,
-                event: frame.event || ev.type || targetTopic,
-                ts: ev.timestamp,
-                payload: ev,
-              });
-            } catch {
-              /* ignore malformed SSE payload */
-            }
-          };
+    const onEvent = (frame: SSEFrame) => {
+      if (gen !== this.runGeneration || controller.signal.aborted) return;
+      this.retryAttempt = 0;
+      if (
+        !frame.data ||
+        frame.event === "heartbeat" ||
+        frame.event === "ready"
+      ) {
+        return;
+      }
+      try {
+        const msg = JSON.parse(frame.data) as StreamEnvelope;
+        if (msg.type === "event" && msg.topic && this.topics.has(msg.topic)) {
+          this.enqueueFrame(msg.topic, msg);
+        }
+      } catch {
+        /* ignore malformed SSE payload */
+      }
+    };
 
     void this.binding
       .streamGet(route, { signal: controller.signal, onEvent })
@@ -843,19 +717,6 @@ export class FasedStreamClient {
   }
 }
 
-const VALID_CANDLE_STYLES = new Set([
-  "standard",
-  "heikin_ashi",
-  "renko",
-  "footprint",
-  "range",
-  "kagi",
-  "point_figure",
-  "three_line_break",
-  "tick",
-  "volume",
-]);
-
 export function buildHyperliquidUserTopic(
   accountId: string,
   vaultAddress?: string,
@@ -873,63 +734,6 @@ export function buildAllMidsTopic(
   return network === "testnet"
     ? "allmids:hyperliquid_testnet"
     : "allmids:hyperliquid";
-}
-
-function normalizeSSESymbol(sym: string): string {
-  const up = sym.trim().toUpperCase();
-  return up.endsWith("-PERP") ? up.slice(0, -5) : up;
-}
-
-function matchesTopicFromMarketSSE(
-  topic: string,
-  evType: string,
-  ev: { venue?: string; symbol?: string; interval?: string; style?: string },
-): boolean {
-  const parts = topic.split(":");
-  if (parts[0] !== evType) return false;
-  if (evType === "liquidation" || evType === "composite") {
-    if (parts.length < 2 || !parts[1]) return false;
-    return normalizeSSESymbol(parts[1]) === normalizeSSESymbol(ev.symbol ?? "");
-  }
-  if (parts.length < 3) return false;
-  if (parts[1] !== ev.venue) return false;
-  if (parts[0] === "candle" && parts.length >= 4) {
-    const hasStyle =
-      parts.length >= 5 && VALID_CANDLE_STYLES.has(parts[parts.length - 1]);
-    const ivIdx = hasStyle ? parts.length - 2 : parts.length - 1;
-    const sym = parts.slice(2, ivIdx).join(":");
-    if (normalizeSSESymbol(sym) !== normalizeSSESymbol(ev.symbol ?? "")) {
-      return false;
-    }
-    if (parts[ivIdx] && ev.interval && parts[ivIdx] !== ev.interval) {
-      return false;
-    }
-    if (
-      hasStyle &&
-      parts[parts.length - 1] &&
-      ev.style &&
-      parts[parts.length - 1] !== ev.style
-    ) {
-      return false;
-    }
-    return true;
-  }
-  if (parts[0] === "footprint" && parts.length >= 4) {
-    const sym = parts.slice(2, parts.length - 1).join(":");
-    if (normalizeSSESymbol(sym) !== normalizeSSESymbol(ev.symbol ?? "")) {
-      return false;
-    }
-    if (
-      parts[parts.length - 1] &&
-      ev.interval &&
-      parts[parts.length - 1] !== ev.interval
-    ) {
-      return false;
-    }
-    return true;
-  }
-  const sym = parts.slice(2).join(":");
-  return normalizeSSESymbol(sym) === normalizeSSESymbol(ev.symbol ?? "");
 }
 
 export function useStreamStatus(client: FasedStreamClient): StreamStatus {

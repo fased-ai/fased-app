@@ -1706,8 +1706,8 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 
 func (e *Engine) latestSettledOutcome(ctx context.Context, cluster string) (slot uint64, winRange uint8, moveBps int, ok bool) {
 	bind := e.resolveClusterBinding(ctx, cluster)
-	if settled, err := e.ListSettledRounds(ctx, cluster, bind.ProgramID, bind.LedgerID, 1); err == nil && len(settled) > 0 && settled[0].WinningRange != nil {
-		return settled[0].RoundSlot, *settled[0].WinningRange, settled[0].MoveBps, true
+	if sl, wr, mv, found := e.latestSettledRoundSummary(ctx, cluster, bind.ProgramID, bind.LedgerID); found {
+		return sl, wr, mv, true
 	}
 	if streak, err := e.ListStreak(ctx, 1); err == nil && len(streak) > 0 {
 		last := streak[len(streak)-1]

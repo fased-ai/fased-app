@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -32,13 +33,18 @@ type MiningPriceRecorder struct {
 	httpClient  *http.Client
 	overrideCfg *marketdata.BTCUSDFeedConfig
 
-	mu         sync.RWMutex
-	running    bool
-	closed     bool
-	feed       *marketdata.BTCUSDFeed
-	feedCancel context.CancelFunc
-	fwdWG      sync.WaitGroup
-	subs       map[chan marketdata.USDQuoteTick]struct{}
+	mu             sync.RWMutex
+	running        bool
+	closed         bool
+	feed           *marketdata.BTCUSDFeed
+	feedCancel     context.CancelFunc
+	fwdWG          sync.WaitGroup
+	subs           map[chan marketdata.USDQuoteTick]struct{}
+	barsCountMu    sync.Mutex
+	barsStored     int64
+	barsCountValid bool
+	lastMaxBarTs   map[string]int64
+	lastReadAtMs   atomic.Int64
 }
 
 func newMiningPriceRecorder(dir string, legacyDB *sql.DB, fixture bool, nowFn func() time.Time, hc *http.Client, overrideCfg *marketdata.BTCUSDFeedConfig) (*MiningPriceRecorder, error) {
@@ -78,15 +84,17 @@ CREATE INDEX IF NOT EXISTS idx_mining_price_bars_lookup
 	_ = os.Chmod(dbPath, 0o600)
 
 	rec := &MiningPriceRecorder{
-		db:          db,
-		fixture:     fixture,
-		now:         nowFn,
-		httpClient:  hc,
-		overrideCfg: overrideCfg,
-		subs:        make(map[chan marketdata.USDQuoteTick]struct{}),
+		db:           db,
+		fixture:      fixture,
+		now:          nowFn,
+		httpClient:   hc,
+		overrideCfg:  overrideCfg,
+		subs:         make(map[chan marketdata.USDQuoteTick]struct{}),
+		lastMaxBarTs: make(map[string]int64, 6),
 	}
 	rec.migrateLegacyBarsOnce(context.Background(), legacyDB)
 	rec.pruneExpired(context.Background())
+	rec.refreshBarsCountLocked(context.Background())
 	return rec, nil
 }
 
@@ -94,34 +102,35 @@ func (r *MiningPriceRecorder) migrateLegacyBarsOnce(ctx context.Context, legacyD
 	if r == nil || r.db == nil || legacyDB == nil {
 		return
 	}
+	var tableName string
+	if legacyDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mining_btc_bars'`).Scan(&tableName) != nil || tableName == "" {
+		return
+	}
 	var count int64
-	if r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_price_bars`).Scan(&count) == nil && count > 0 {
-		return
-	}
-	rows, err := legacyDB.QueryContext(ctx, `SELECT interval, ts_sec, open, high, low, close, volume, source, updated_at FROM mining_btc_bars`)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return
-	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO mining_price_bars (interval, ts_sec, open, high, low, close, volume, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		_ = tx.Rollback()
-		return
-	}
-	defer stmt.Close()
-	for rows.Next() {
-		var iv, src string
-		var ts, upd int64
-		var o, h, l, c, v float64
-		if rows.Scan(&iv, &ts, &o, &h, &l, &c, &v, &src, &upd) == nil {
-			_, _ = stmt.ExecContext(ctx, iv, ts, o, h, l, c, v, src, upd)
+	if r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_price_bars`).Scan(&count) == nil && count == 0 {
+		if rows, err := legacyDB.QueryContext(ctx, `SELECT interval, ts_sec, open, high, low, close, volume, source, updated_at FROM mining_btc_bars`); err == nil {
+			if tx, txErr := r.db.BeginTx(ctx, nil); txErr == nil {
+				if stmt, sErr := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO mining_price_bars (interval, ts_sec, open, high, low, close, volume, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`); sErr == nil {
+					for rows.Next() {
+						var iv, src string
+						var ts, upd int64
+						var o, h, l, c, v float64
+						if rows.Scan(&iv, &ts, &o, &h, &l, &c, &v, &src, &upd) == nil {
+							_, _ = stmt.ExecContext(ctx, iv, ts, o, h, l, c, v, src, upd)
+						}
+					}
+					_ = stmt.Close()
+					_ = tx.Commit()
+				} else {
+					_ = tx.Rollback()
+				}
+			}
+			_ = rows.Close()
 		}
 	}
-	_ = tx.Commit()
+	// Legacy mining_btc_bars has been migrated into mining/prices.sqlite; drop it from mining.sqlite.
+	_, _ = legacyDB.ExecContext(ctx, `DROP INDEX IF EXISTS idx_mining_btc_bars_lookup`)
+	_, _ = legacyDB.ExecContext(ctx, `DROP TABLE IF EXISTS mining_btc_bars`)
 }
 
 func (r *MiningPriceRecorder) pruneExpired(ctx context.Context) {
@@ -198,6 +207,9 @@ func (r *MiningPriceRecorder) Start(ctx context.Context) {
 	}
 	cfg.PruneBars = func(c context.Context, interval string, cutoffTsSec int64) error {
 		return r.PrunePersistedBars(c, interval, cutoffTsSec)
+	}
+	if cfg.HasActiveConsumers == nil {
+		cfg.HasActiveConsumers = r.hasActiveConsumers
 	}
 
 	feed := marketdata.NewBTCUSDFeed(cfg)
@@ -313,10 +325,31 @@ func (r *MiningPriceRecorder) Subscribe() (<-chan marketdata.USDQuoteTick, func(
 	return ch, unsub
 }
 
+func (r *MiningPriceRecorder) touchRead() {
+	if r != nil {
+		r.lastReadAtMs.Store(r.now().UTC().UnixMilli())
+	}
+}
+
+func (r *MiningPriceRecorder) hasActiveConsumers() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	hasSubs := len(r.subs) > 0
+	r.mu.RUnlock()
+	if hasSubs {
+		return true
+	}
+	lastRead := r.lastReadAtMs.Load()
+	return lastRead > 0 && r.now().UTC().UnixMilli()-lastRead <= int64(2*time.Minute/time.Millisecond)
+}
+
 func (r *MiningPriceRecorder) CurrentTick() (marketdata.USDQuoteTick, bool) {
 	if r == nil {
 		return marketdata.USDQuoteTick{}, false
 	}
+	r.touchRead()
 	r.mu.RLock()
 	running := r.running
 	feed := r.feed
@@ -327,19 +360,36 @@ func (r *MiningPriceRecorder) CurrentTick() (marketdata.USDQuoteTick, bool) {
 	return feed.CurrentTick()
 }
 
-func (r *MiningPriceRecorder) barsCount(ctx context.Context) int64 {
+func (r *MiningPriceRecorder) refreshBarsCountLocked(ctx context.Context) int64 {
 	if r == nil || r.db == nil {
 		return 0
 	}
 	var cnt int64
-	_ = r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_price_bars`).Scan(&cnt)
-	return cnt
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_price_bars`).Scan(&cnt); err == nil {
+		r.barsStored = cnt
+		r.barsCountValid = true
+		return cnt
+	}
+	return r.barsStored
+}
+
+func (r *MiningPriceRecorder) barsCount(ctx context.Context) int64 {
+	if r == nil || r.db == nil {
+		return 0
+	}
+	r.barsCountMu.Lock()
+	defer r.barsCountMu.Unlock()
+	if r.barsCountValid {
+		return r.barsStored
+	}
+	return r.refreshBarsCountLocked(ctx)
 }
 
 func (r *MiningPriceRecorder) Snapshot(ctx context.Context) MiningRecorderStatus {
 	if r == nil {
 		return MiningRecorderStatus{ActiveFeed: "stopped", Connection: "stopped", Stale: true}
 	}
+	r.touchRead()
 	r.mu.RLock()
 	running := r.running && !r.closed
 	feed := r.feed
@@ -370,6 +420,7 @@ func (r *MiningPriceRecorder) Snapshot(ctx context.Context) MiningRecorderStatus
 }
 
 func (r *MiningPriceRecorder) GetCandles(ctx context.Context, interval string, limit int) (CandleResponse, error) {
+	r.touchRead()
 	iv, _ := normalizeCandleInterval(interval)
 	r.mu.RLock()
 	running := r.running && !r.closed
@@ -422,6 +473,7 @@ func (r *MiningPriceRecorder) LiveQuote(ctx context.Context) (float64, float64, 
 	if r == nil {
 		return 0, 0, 0, true, false
 	}
+	r.touchRead()
 	r.mu.RLock()
 	running := r.running && !r.closed
 	feed := r.feed
@@ -503,6 +555,8 @@ func (r *MiningPriceRecorder) UpsertPersistedBars(ctx context.Context, rawInterv
 		return err
 	}
 	defer stmt.Close()
+	var maxBarTs int64
+	validBars := 0
 	for _, b := range bars {
 		if b.Time <= 0 || b.Open <= 0 || b.Close <= 0 {
 			continue
@@ -511,8 +565,29 @@ func (r *MiningPriceRecorder) UpsertPersistedBars(ctx context.Context, rawInterv
 			_ = tx.Rollback()
 			return err
 		}
+		validBars++
+		if b.Time > maxBarTs {
+			maxBarTs = b.Time
+		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if validBars > 0 {
+		r.barsCountMu.Lock()
+		if r.lastMaxBarTs == nil {
+			r.lastMaxBarTs = make(map[string]int64, 6)
+		}
+		prevMax, seen := r.lastMaxBarTs[iv]
+		if !seen || validBars > 1 || maxBarTs > prevMax {
+			r.barsCountValid = false
+		}
+		if maxBarTs > prevMax {
+			r.lastMaxBarTs[iv] = maxBarTs
+		}
+		r.barsCountMu.Unlock()
+	}
+	return nil
 }
 
 func (r *MiningPriceRecorder) PrunePersistedBars(ctx context.Context, rawInterval string, cutoffTsSec int64) error {
@@ -520,6 +595,13 @@ func (r *MiningPriceRecorder) PrunePersistedBars(ctx context.Context, rawInterva
 		return nil
 	}
 	iv, _ := normalizeCandleInterval(rawInterval)
-	_, err := r.db.ExecContext(ctx, `DELETE FROM mining_price_bars WHERE interval = ? AND ts_sec < ?`, iv, cutoffTsSec)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM mining_price_bars WHERE interval = ? AND ts_sec < ?`, iv, cutoffTsSec)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			r.barsCountMu.Lock()
+			r.barsCountValid = false
+			r.barsCountMu.Unlock()
+		}
+	}
 	return err
 }

@@ -66,9 +66,15 @@ func NewClient(ctx context.Context, dir string) (*Client, error) {
 	if err = validateIPC(dir, endpoint); err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialIPC(ctx, endpoint.Network, endpoint.Address)
-	}}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialIPC(ctx, endpoint.Network, endpoint.Address)
+		},
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:  true,
+	}
 	c := &Client{Endpoint: endpoint, HTTP: &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("redirects are not allowed") }}}
 	var health Health
 	if err = c.Do(ctx, http.MethodGet, "/api/v1/health", nil, &health); err != nil {

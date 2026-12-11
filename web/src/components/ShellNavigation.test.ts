@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatAutoLockCountdown,
   isMorePageActive,
+  nextAutoLockTickMs,
   shellMorePages,
   shellPages,
   visibleShellPaths,
@@ -83,5 +84,15 @@ describe("ShellNavigation consolidated top bar", () => {
     expect(formatAutoLockCountdown(299)).toBe("4:59");
     expect(formatAutoLockCountdown(45)).toBe("0:45");
     expect(formatAutoLockCountdown(-5)).toBe("0:00");
+  });
+
+  it("adapts auto-lock tick cadence to 60s above 5m, 1s under 5m, and 10s at expiry", () => {
+    expect(nextAutoLockTickMs(0)).toBe(10_000);
+    expect(nextAutoLockTickMs(-12)).toBe(10_000);
+    expect(nextAutoLockTickMs(60)).toBe(1_000);
+    expect(nextAutoLockTickMs(300)).toBe(1_000);
+    expect(nextAutoLockTickMs(345)).toBe(45_000);
+    expect(nextAutoLockTickMs(600)).toBe(60_000);
+    expect(nextAutoLockTickMs(3600)).toBe(60_000);
   });
 });

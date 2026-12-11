@@ -3,7 +3,6 @@ package wenmining
 import (
 	"context"
 	"math"
-	"sort"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -160,38 +159,7 @@ func (e *Engine) LoadPersistedBars(ctx context.Context, rawInterval string, limi
 	if e != nil && e.priceRecorder != nil {
 		return e.priceRecorder.LoadPersistedBars(ctx, rawInterval, limit)
 	}
-	if e == nil || e.db == nil {
-		return nil, nil
-	}
-	iv, _ := normalizeCandleInterval(rawInterval)
-	if limit <= 0 {
-		limit = 720
-	}
-	if limit > 8760 {
-		limit = 8760
-	}
-	rows, err := e.db.QueryContext(
-		ctx,
-		`SELECT ts_sec, open, high, low, close, volume
-		 FROM mining_btc_bars
-		 WHERE interval = ?
-		 ORDER BY ts_sec DESC
-		 LIMIT ?`,
-		iv, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []CandleBar
-	for rows.Next() {
-		var b CandleBar
-		if scanErr := rows.Scan(&b.Time, &b.Open, &b.High, &b.Low, &b.Close, &b.Volume); scanErr == nil && b.Close > 0 {
-			out = append(out, b)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
-	return out, rows.Err()
+	return nil, nil
 }
 
 // UpsertPersistedBars atomically persists live or backfilled BTC/USD bars into mining/prices.sqlite.
@@ -199,43 +167,7 @@ func (e *Engine) UpsertPersistedBars(ctx context.Context, rawInterval string, ba
 	if e != nil && e.priceRecorder != nil {
 		return e.priceRecorder.UpsertPersistedBars(ctx, rawInterval, bars, source)
 	}
-	if e == nil || e.db == nil || len(bars) == 0 {
-		return nil
-	}
-	iv, _ := normalizeCandleInterval(rawInterval)
-	nowSec := e.now().UTC().Unix()
-	tx, err := e.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	stmt, err := tx.PrepareContext(
-		ctx,
-		`INSERT INTO mining_btc_bars (interval, ts_sec, open, high, low, close, volume, source, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(interval, ts_sec) DO UPDATE SET
-			open = excluded.open,
-			high = CASE WHEN excluded.high > mining_btc_bars.high THEN excluded.high ELSE mining_btc_bars.high END,
-			low = CASE WHEN excluded.low > 0 AND (mining_btc_bars.low <= 0 OR excluded.low < mining_btc_bars.low) THEN excluded.low ELSE mining_btc_bars.low END,
-			close = excluded.close,
-			volume = CASE WHEN excluded.volume > mining_btc_bars.volume THEN excluded.volume ELSE mining_btc_bars.volume END,
-			source = excluded.source,
-			updated_at = excluded.updated_at`,
-	)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	defer stmt.Close()
-	for _, b := range bars {
-		if b.Time <= 0 || b.Open <= 0 || b.Close <= 0 {
-			continue
-		}
-		if _, err := stmt.ExecContext(ctx, iv, b.Time, b.Open, b.High, b.Low, b.Close, b.Volume, source, nowSec); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-	}
-	return tx.Commit()
+	return nil
 }
 
 // PrunePersistedBars removes expired persisted bars older than cutoffTsSec.
@@ -243,12 +175,7 @@ func (e *Engine) PrunePersistedBars(ctx context.Context, rawInterval string, cut
 	if e != nil && e.priceRecorder != nil {
 		return e.priceRecorder.PrunePersistedBars(ctx, rawInterval, cutoffTsSec)
 	}
-	if e == nil || e.db == nil || cutoffTsSec <= 0 {
-		return nil
-	}
-	iv, _ := normalizeCandleInterval(rawInterval)
-	_, err := e.db.ExecContext(ctx, `DELETE FROM mining_btc_bars WHERE interval = ? AND ts_sec < ?`, iv, cutoffTsSec)
-	return err
+	return nil
 }
 
 func (e *Engine) deterministicCandles(ctx context.Context, stepSec int64, limit int) []CandleBar {

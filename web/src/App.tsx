@@ -105,7 +105,7 @@ function WorkspaceShell() {
     core,
     section,
     navigate,
-    noticesOpen,
+    isNoticesOpen,
     setNoticesOpen,
     shortcutsOpen,
     setShortcutsOpen,
@@ -166,7 +166,7 @@ function WorkspaceShell() {
       if (
         shortcutsOpen ||
         settingsModalTab ||
-        noticesOpen ||
+        isNoticesOpen() ||
         commandPaletteOpen
       )
         return;
@@ -211,7 +211,7 @@ function WorkspaceShell() {
 
         if (e.shiftKey && e.key.toUpperCase() === "N") {
           e.preventDefault();
-          setNoticesOpen(!noticesOpen);
+          setNoticesOpen((prev) => !prev);
           return;
         }
 
@@ -284,8 +284,8 @@ function WorkspaceShell() {
       window.clearTimeout(gChordTimerRef.current);
     };
   }, [
+    isNoticesOpen,
     navigate,
-    noticesOpen,
     openSettingsModal,
     preferences.layoutPreset,
     preferences.shortcuts,

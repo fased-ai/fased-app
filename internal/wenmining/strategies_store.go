@@ -322,20 +322,31 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 	if err != nil {
 		return SimulateResponse{}, err
 	}
-	settledBySlot := make(map[uint64]LeaderboardRound)
+	type settledSimRow struct {
+		PoolSOL           float64
+		ExactWinStakeSOL  float64
+		MinerSat          float64
+		MinerBtcTotal     float64
+		TotalCreditWeight string
+	}
+	settledBySlot := make(map[uint64]settledSimRow)
 	if e.db != nil {
 		if sRows, sErr := e.db.QueryContext(
 			ctx,
-			`SELECT payload_json FROM mining_settled_rounds WHERE stage = 3 ORDER BY round_slot DESC LIMIT ?`,
+			`SELECT round_slot,
+			        CASE WHEN pool_sol > 0 THEN pool_sol ELSE COALESCE(CAST(json_extract(payload_json, '$.poolSol') AS REAL), 0) END,
+			        CASE WHEN exact_win_stake_sol > 0 THEN exact_win_stake_sol ELSE COALESCE(CAST(json_extract(payload_json, '$.exactWinStakeSol') AS REAL), 0) END,
+			        CASE WHEN miner_sat > 0 THEN miner_sat ELSE COALESCE(CAST(json_extract(payload_json, '$.minerSat') AS REAL), 0) END,
+			        CASE WHEN miner_btc > 0 THEN miner_btc ELSE COALESCE(CAST(json_extract(payload_json, '$.minerBtcTotal') AS REAL), 0) END,
+			        CASE WHEN total_credit_weight != '' THEN total_credit_weight ELSE COALESCE(CAST(json_extract(payload_json, '$.totalCreditWeight') AS TEXT), '') END
+			 FROM mining_settled_rounds WHERE stage = 3 ORDER BY round_slot DESC LIMIT ?`,
 			limit,
 		); sErr == nil {
 			for sRows.Next() {
-				var raw string
-				if sRows.Scan(&raw) == nil {
-					var lr LeaderboardRound
-					if json.Unmarshal([]byte(raw), &lr) == nil && lr.RoundSlot > 0 {
-						settledBySlot[lr.RoundSlot] = lr
-					}
+				var sl uint64
+				var lr settledSimRow
+				if sRows.Scan(&sl, &lr.PoolSOL, &lr.ExactWinStakeSOL, &lr.MinerSat, &lr.MinerBtcTotal, &lr.TotalCreditWeight) == nil && sl > 0 {
+					settledBySlot[sl] = lr
 				}
 			}
 			_ = sRows.Close()

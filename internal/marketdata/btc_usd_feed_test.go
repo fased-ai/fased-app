@@ -305,3 +305,69 @@ func TestBTCUSDFeedFailClosedStaleAndFixtureMode(t *testing.T) {
 		t.Fatalf("expected fail-closed stale after >5s silence, got %+v", s)
 	}
 }
+
+func TestPRS3bBTCUSDFeedBackfillSingleWriteAnd48hRetention(t *testing.T) {
+	t.Parallel()
+
+	nowTime := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	nowSec := nowTime.Unix()
+	barT := (nowSec/60)*60 - 120
+
+	// Serve a single 1m candle from mocked Kraken OHLC REST endpoint.
+	krakenREST := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"error":[],"result":{"XXBTZUSD":[[%d,"95000.0","95100.0","94950.0","95050.0","95020.0","12.5",42]]}}`, barT)
+	}))
+	defer krakenREST.Close()
+
+	var persistCalls atomic.Int32
+	var pruneCalls atomic.Int32
+	var pruned10sCutoff atomic.Int64
+	feed := NewBTCUSDFeed(BTCUSDFeedConfig{
+		KrakenRESTBaseURL:   krakenREST.URL,
+		CoinbaseRESTBaseURL: krakenREST.URL,
+		BitstampRESTBaseURL: krakenREST.URL,
+		Transport:           krakenREST.Client().Transport,
+		Now:                 func() time.Time { return nowTime },
+		UpsertBars: func(ctx context.Context, interval string, bars []Candle, source string) error {
+			if interval == "1m" && len(bars) > 0 {
+				persistCalls.Add(1)
+			}
+			return nil
+		},
+		PruneBars: func(ctx context.Context, interval string, cutoffSec int64) error {
+			pruneCalls.Add(1)
+			if interval == "10s" {
+				pruned10sCutoff.Store(cutoffSec)
+			}
+			return nil
+		},
+	})
+	defer feed.Close()
+
+	// 1. backfillInterval writes once and does NOT re-dirty the bar for a duplicate flushDirtyBars write.
+	feed.backfillInterval(context.Background(), "1m")
+	if got := persistCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 PersistBars call from backfillInterval, got %d", got)
+	}
+	// Second immediate backfill of identical OHLCV must produce 0 duplicate writes.
+	feed.backfillInterval(context.Background(), "1m")
+	if got := persistCalls.Load(); got != 1 {
+		t.Fatalf("expected identical backfill to skip duplicate PersistBars write, got %d", got)
+	}
+	// flushDirtyBars must not double-write the already-persisted backfill bar.
+	feed.flushDirtyBars(context.Background())
+	if got := persistCalls.Load(); got != 1 {
+		t.Fatalf("expected flushDirtyBars not to double-write backfilled bar, got %d", got)
+	}
+
+	// 2. DB 10s prune uses 48h retention (NOT 2h clobber) and is gated to once per hour.
+	if got := pruned10sCutoff.Load(); got != nowSec-48*3600 {
+		t.Fatalf("expected 48h DB 10s prune cutoff %d, got %d", nowSec-48*3600, got)
+	}
+	firstPrunes := pruneCalls.Load()
+	feed.flushDirtyBars(context.Background())
+	if pruneCalls.Load() != firstPrunes {
+		t.Fatalf("expected hourly DB prune gate to suppress repeat PruneBefore calls (%d -> %d)", firstPrunes, pruneCalls.Load())
+	}
+}

@@ -743,16 +743,16 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 	allOut = make([]ClaimableRoundItem, 0, len(locals))
 	claimableOut = make([]ClaimableRoundItem, 0, len(pendingRPC))
 	if len(alreadyClaimed) > 0 {
-		settledWinBySlot := make(map[uint64]*uint8)
-		settledBySlot := make(map[uint64]LeaderboardRound)
-		if sRows, sErr := e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 2000); sErr == nil {
-			for i := range sRows {
-				settledBySlot[sRows[i].RoundSlot] = sRows[i]
-				if sRows[i].WinningRange != nil {
-					settledWinBySlot[sRows[i].RoundSlot] = sRows[i].WinningRange
-				}
+		distinctSlotSet := make(map[uint64]struct{}, len(alreadyClaimed))
+		distinctSlots := make([]uint64, 0, len(alreadyClaimed))
+		for _, r := range alreadyClaimed {
+			if _, seen := distinctSlotSet[r.slot]; !seen {
+				distinctSlotSet[r.slot] = struct{}{}
+				distinctSlots = append(distinctSlots, r.slot)
 			}
 		}
+		// Query lightweight winning_range column ONLY for claimed slots (avoids decoding 2,000 Miners[] blobs).
+		settledWinBySlot := e.lookupSettledWinningRangesBySlots(ctx, c, bind.ProgramID, bind.LedgerID, distinctSlots)
 		type realizedClaimTotals struct {
 			solLamports    uint64
 			satAtoms       uint64
@@ -811,6 +811,30 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		for _, r := range locals {
 			slotCommitCount[r.slot]++
 			slotCommitSum[r.slot] += r.amountSOL
+		}
+		// Only fetch Miners[] JSON for the sparse subset of slots lacking local claim rows.
+		var fallbackSlots []uint64
+		if pub != "" {
+			fallbackSeen := make(map[uint64]struct{})
+			for _, r := range alreadyClaimed {
+				rowKey := fmt.Sprintf("%d:%d:%d:%d", r.slot, r.shardID, r.page, r.entryRow)
+				rc, hasRow := byRowClaim[rowKey]
+				if !hasRow && slotCommitCount[r.slot] <= 1 {
+					if sc, ok := bySlotClaim[r.slot]; ok {
+						rc = sc
+					}
+				}
+				if rc.solLamports == 0 && rc.satAtoms == 0 && rc.btcAtoms == 0 && rc.escapeLamports == 0 {
+					if _, seen := fallbackSeen[r.slot]; !seen {
+						fallbackSeen[r.slot] = struct{}{}
+						fallbackSlots = append(fallbackSlots, r.slot)
+					}
+				}
+			}
+		}
+		var settledBySlot map[uint64]LeaderboardRound
+		if len(fallbackSlots) > 0 {
+			settledBySlot = e.lookupSettledRoundsBySlots(ctx, c, bind.ProgramID, bind.LedgerID, fallbackSlots)
 		}
 		for _, r := range alreadyClaimed {
 			winPtr := settledWinBySlot[r.slot]
