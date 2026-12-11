@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	// WorldMonitor X API v2 single-List cost and polling guard constants.
+	// X API v2 single-List cost and polling guard constants.
 	DefaultXPollInterval     = 15 * time.Minute
 	DefaultXListMaxResults   = 5
 	DefaultXDailyPostLimit   = 650
@@ -90,7 +90,7 @@ type XBudgetAdmission struct {
 	settled  bool
 }
 
-// XListPoller ports WorldMonitor's official X API v2 single-List architecture to Go + SQLite:
+// XListPoller implements Fased's official X API v2 single-List architecture in Go + SQLite:
 //   - 1 request per 15-min UTC slot (GET /2/lists/{id}/tweets)
 //   - Immutable numeric accountId pinning + $0 24h membership audit
 //   - Atomic SQLite returned-post budget reserve/settle ($0.005/post ceiling)
@@ -478,7 +478,7 @@ func (p *XListPoller) PollListOnce(ctx context.Context, src SourceConfig) ([]Int
 	return out, nil
 }
 
-// AuditListMembership executes WorldMonitor's $0 non-post-returning 24h membership check
+// AuditListMembership executes a $0 non-post-returning 24h membership check
 // (GET /2/lists/{id} + GET /2/lists/{id}/members) without consuming post budget.
 func (p *XListPoller) AuditListMembership(ctx context.Context) (XMembershipAuditResult, error) {
 	now := p.now().UTC()

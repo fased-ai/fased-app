@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
-import { ExternalLink, Plus, RefreshCw, Trash2, Upload } from "../icons";
+import {
+  CircleHelp,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from "../icons";
+import { getApiProviderGuide } from "./shared/api-provider-guides";
 import {
   addCustomDataPlugin,
   deleteCustomDataPlugin,
@@ -503,135 +511,41 @@ export function DataPluginsPanel({
         </div>
       ) : subTab === "quotas" ? (
         <div data-testid="data-hub-quotas-view">
-          <ServiceQuotasSection core={core} category="data_api" compact t={t} />
+          <ServiceQuotasSection
+            core={core}
+            category="data_api"
+            configuredPluginIds={
+              new Set(plugins.filter((p) => p.hasApiKey).map((p) => p.id))
+            }
+            compact
+            t={t}
+          />
         </div>
       ) : subTab === "macro" ? (
         <NewsDataHubExtras
           core={core}
           t={t}
           onPacksChanged={() => void load()}
-          apiPluginsPanel={
-            <div className="settings-providers-grid nws-macro-plugin-grid">
-              <div className="settings-providers-list">
-                {tabPlugins
-                  .filter(
-                    (p) =>
-                      p.hasApiKey ||
-                      p.custom ||
-                      p.id === "finnhub-news" ||
-                      p.id === "cryptopanic" ||
-                      p.id === "alpaca-news-ws" ||
-                      p.id === "treeofalpha-ws" ||
-                      p.id === "polymarket-top" ||
-                      p.id === "worldmonitor-local",
-                  )
-                  .map((p) => (
-                    <div
-                      key={p.id}
-                      className="settings-provider-row"
-                      data-active={activePlugin?.id === p.id}
-                      data-disabled={!p.enabled ? "true" : undefined}
-                    >
-                      <button
-                        type="button"
-                        className="settings-provider-select"
-                        onClick={() => setSelectedId(p.id)}
-                      >
-                        <span
-                          className="cli-status-dot"
-                          data-state={
-                            !p.enabled
-                              ? "disabled"
-                              : p.lastStatus === "error"
-                                ? "error"
-                                : "ready"
-                          }
-                          aria-hidden="true"
-                        />
-                        <span className="settings-provider-meta">
-                          <strong>{p.name}</strong>
-                          <small>
-                            {p.enabled ? t("Active") : t("Disabled")}
-                            {p.hasApiKey ? ` · ${t("Key")}` : ""}
-                          </small>
-                        </span>
-                      </button>
-                      <ToggleSwitch
-                        checked={p.enabled}
-                        disabled={busy}
-                        hideLabel
-                        label={`${t("Enable")} ${p.name}`}
-                        onChange={(checked) => void onToggle(p, checked)}
-                      />
-                    </div>
-                  ))}
-              </div>
-
-              <div className="settings-providers-detail">
-                {activePlugin ? (
-                  <form
-                    onSubmit={(e) => void onSaveDetail(e)}
-                    className="data-plugin-detail-form"
-                  >
-                    <div className="settings-modal-row">
-                      <strong>{activePlugin.name}</strong>
-                      <span className="subtle">
-                        {activePlugin.enabled ? t("Active") : t("Disabled")}
-                      </span>
-                    </div>
-                    <label>
-                      {t("Endpoint")}
-                      <input
-                        value={editEndpoint}
-                        onChange={(e) => setEditEndpoint(e.target.value)}
-                        placeholder="https://..."
-                      />
-                    </label>
-                    <label>
-                      {t("API Key")}
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={editApiKey}
-                        onChange={(e) => setEditApiKey(e.target.value)}
-                        placeholder={
-                          activePlugin.hasApiKey
-                            ? activePlugin.maskedApiKey || "Configured"
-                            : t("Optional")
-                        }
-                      />
-                    </label>
-                    <div className="agent-actions">
-                      <button type="submit" className="primary" disabled={busy}>
-                        {t("Save")}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={busy || !activePlugin.endpoint}
-                        onClick={() => void onTest(activePlugin.id)}
-                      >
-                        {t("Test")}
-                      </button>
-                      {activePlugin.custom && (
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => void onDeleteCustom(activePlugin.id)}
-                        >
-                          <Trash2 size={14} aria-hidden="true" />
-                          <span>{t("Remove")}</span>
-                        </button>
-                      )}
-                    </div>
-                  </form>
-                ) : (
-                  <p className="subtle">{t("Select a plugin")}</p>
-                )}
-              </div>
-            </div>
-          }
+          newsApiPlugins={plugins.filter((p) =>
+            ["finnhub", "cryptopanic", "tradingeconomics", "alpaca"].includes(
+              p.id,
+            ),
+          )}
+          onSavePluginKey={async (pluginId, patch) => {
+            if (patch.apiKey !== undefined || patch.apiSecret !== undefined) {
+              await stepUp.runWithStepUp(
+                "data-plugin",
+                "*",
+                async (stepUpToken) => {
+                  await updateDataPlugin(core, pluginId, patch, stepUpToken);
+                },
+              );
+            } else {
+              await updateDataPlugin(core, pluginId, patch);
+            }
+            notifyDataPluginsChanged();
+            await load();
+          }}
         />
       ) : (
         <div className="settings-providers-grid">
@@ -690,7 +604,34 @@ export function DataPluginsPanel({
                 className="data-plugin-detail-form"
               >
                 <div className="settings-modal-row">
-                  <strong>{activePlugin.name}</strong>
+                  <span className="nws-api-name-row">
+                    <strong>{activePlugin.name}</strong>
+                    {(() => {
+                      const guide = getApiProviderGuide(activePlugin.id);
+                      if (!guide) return null;
+                      return (
+                        <>
+                          <span
+                            className="wt-help-ico"
+                            data-tooltip={t(guide.help)}
+                            title={t(guide.help)}
+                            aria-label={t(guide.help)}
+                          >
+                            <CircleHelp size={12} aria-hidden="true" />
+                          </span>
+                          <a
+                            className="nws-api-key-link"
+                            href={guide.docsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <span>{t("Get API key")}</span>
+                            <ExternalLink size={10} aria-hidden="true" />
+                          </a>
+                        </>
+                      );
+                    })()}
+                  </span>
                   <span
                     className="provider-model-pill"
                     data-state={activePlugin.enabled ? "ready" : "stale"}

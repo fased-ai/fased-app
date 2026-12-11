@@ -54,7 +54,7 @@ export type IntelSource = {
     | "cryptopanic"
     | "telegram_channel"
     | "fased_cloud_news"
-    | "worldmonitor_sidecar";
+    | "custom_json";
   endpoint: string;
   category: IntelCategory | string;
   region: IntelRegion | string;
@@ -68,7 +68,11 @@ export type IntelSource = {
   propagandaRisk?: string;
   lastSyncAt?: number;
   lastError?: string;
-  freshnessStatus?: "fresh" | "aging" | "stale" | "error" | "disabled";
+  consecutiveFailures?: number;
+  nextRetryAt?: number;
+  healthState?: "healthy" | "cooldown" | "error" | "disabled";
+  freshnessStatus?:
+    "fresh" | "aging" | "stale" | "cooldown" | "error" | "disabled";
   ageSeconds?: number;
 };
 
@@ -1160,6 +1164,14 @@ export function toggleIntelSource(
     `intel/sources/${encodeURIComponent(id)}/toggle`,
     "POST",
     { enabled },
+  );
+}
+
+export function retryIntelSource(core: CoreRequestOnly, id: string) {
+  return core.request<{ source: IntelSource; sync: IntelSyncResult }>(
+    `intel/sources/${encodeURIComponent(id)}/retry`,
+    "POST",
+    {},
   );
 }
 

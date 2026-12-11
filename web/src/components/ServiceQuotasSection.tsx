@@ -7,16 +7,59 @@ import {
   type ServiceQuotaRule,
 } from "../wallets";
 
+const OPTIONAL_KEYED_QUOTA_IDS = new Set([
+  "birdeye",
+  "coingecko_pro",
+  "mobula",
+  "goplus",
+  "finnhub",
+  "tradingeconomics",
+  "cryptopanic",
+]);
+
+function quotaUnitMeta(
+  q: ServiceQuotaRule,
+  t: (key: string) => string,
+): { unitLabel: string; budgetLabel: string } {
+  const u =
+    q.unit ??
+    (q.category === "ai_provider"
+      ? "usd"
+      : q.serviceId === "helius"
+        ? "credits"
+        : q.serviceId === "birdeye"
+          ? "cu"
+          : "requests");
+  if (u === "credits") {
+    return {
+      unitLabel: t("credits"),
+      budgetLabel: t("Daily credit budget"),
+    };
+  }
+  if (u === "cu") {
+    return {
+      unitLabel: "CU",
+      budgetLabel: t("Daily CU budget"),
+    };
+  }
+  return {
+    unitLabel: t("requests"),
+    budgetLabel: t("Daily request limit"),
+  };
+}
+
 export function ServiceQuotasSection({
   core,
   category,
   serviceIds,
+  configuredPluginIds,
   compact = false,
   t,
 }: {
   core: CoreRequestOnly;
   category: "ai_provider" | "data_api";
   serviceIds?: string[];
+  configuredPluginIds?: Set<string>;
   compact?: boolean;
   t: (key: string) => string;
 }) {
@@ -32,11 +75,23 @@ export function ServiceQuotasSection({
       .then((res) => {
         if (!cancelled) {
           setQuotas(
-            res.quotas.filter(
-              (q) =>
-                q.category === category &&
-                (!serviceIds || serviceIds.includes(q.serviceId)),
-            ),
+            res.quotas.filter((q) => {
+              if (q.category !== category) return false;
+              if (serviceIds && !serviceIds.includes(q.serviceId)) return false;
+              if (
+                configuredPluginIds &&
+                OPTIONAL_KEYED_QUOTA_IDS.has(q.serviceId) &&
+                !configuredPluginIds.has(q.serviceId) &&
+                q.creditsToday === 0 &&
+                q.requestsToday === 0 &&
+                (q.dailyCreditBudget ?? 0) === 0 &&
+                (q.maxRequestsPerMin ?? 0) === 0 &&
+                !q.paused
+              ) {
+                return false;
+              }
+              return true;
+            }),
           );
         }
       })
@@ -44,7 +99,12 @@ export function ServiceQuotasSection({
     return () => {
       cancelled = true;
     };
-  }, [core, category, serviceIds?.join(",")]);
+  }, [
+    core,
+    category,
+    serviceIds?.join(","),
+    configuredPluginIds ? [...configuredPluginIds].sort().join(",") : "",
+  ]);
 
   async function saveRule(rule: ServiceQuotaRule) {
     setBusy(true);
@@ -96,11 +156,17 @@ export function ServiceQuotasSection({
           const sourceEntries = Object.entries(q.bySource ?? {}).filter(
             ([, v]) => v > 0,
           );
+          const { unitLabel, budgetLabel } = quotaUnitMeta(q, t);
+          const countVal =
+            q.unit === "requests" && q.requestsToday > 0 && q.creditsToday === 0
+              ? q.requestsToday
+              : q.creditsToday;
           return (
             <div key={q.serviceId} className="wt-quota-row">
               <div className="wt-quota-row-top">
                 <div className="wt-quota-title">
                   <strong>{q.label}</strong>
+                  {q.freePublic && <span className="f-pill">{t("Free")}</span>}
                   {q.paused && (
                     <span className="f-pill is-danger">{t("Paused")}</span>
                   )}
@@ -116,8 +182,8 @@ export function ServiceQuotasSection({
                     {category === "ai_provider"
                       ? `$${q.spentTodayUsd.toFixed(2)} / ${q.maxDailyUsd && q.maxDailyUsd > 0 ? `$${q.maxDailyUsd.toFixed(0)}` : t("Unlimited")} ${t("day")}`
                       : q.dailyCreditBudget && q.dailyCreditBudget > 0
-                        ? `${q.creditsToday.toLocaleString()} / ${q.dailyCreditBudget.toLocaleString()} ${t("credits")}`
-                        : `${q.creditsToday.toLocaleString()} ${t("credits")} · ${t("Unlimited")}`}
+                        ? `${countVal.toLocaleString()} / ${q.dailyCreditBudget.toLocaleString()} ${unitLabel}`
+                        : `${countVal.toLocaleString()} ${unitLabel} · ${t("Unlimited")}`}
                   </span>
                   <button
                     type="button"
@@ -173,12 +239,12 @@ export function ServiceQuotasSection({
                     {hasHourly && (
                       <div
                         className="wt-quota-bars"
-                        aria-label={t("24h credit usage")}
+                        aria-label={t("24h usage")}
                       >
                         {hourly.map((val, hr) => (
                           <i
                             key={hr}
-                            title={`${String(hr).padStart(2, "0")}:00 UTC · ${val.toLocaleString()} ${t("credits")}`}
+                            title={`${String(hr).padStart(2, "0")}:00 UTC · ${val.toLocaleString()} ${unitLabel}`}
                             style={{
                               height: `${Math.max(val > 0 ? 18 : 6, Math.round((val / maxHourly) * 100))}%`,
                               opacity: val > 0 ? 1 : 0.25,
@@ -244,11 +310,11 @@ export function ServiceQuotasSection({
                   ) : (
                     <div className="wt-wform-row2">
                       <label className="wt-field">
-                        <span>{t("Daily credit budget")}</span>
+                        <span>{budgetLabel}</span>
                         <input
                           type="number"
                           min="0"
-                          step="10000"
+                          step={q.unit === "credits" ? "10000" : "100"}
                           value={draft.dailyCreditBudget ?? 0}
                           onChange={(e) =>
                             setDraft((d) => ({

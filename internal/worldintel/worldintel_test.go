@@ -99,8 +99,9 @@ func TestAllConnectorsAndParsers(t *testing.T) {
 		t.Fatalf("expected DTD/XXE XML rejection")
 	}
 
+	customSrc := SourceConfig{ID: "custom-json-test", Name: "Custom JSON Feed", Kind: KindSidecar, Category: CategoryMacro, Region: RegionGlobal}
 	sidecarRaw := []byte(`{"events":[{"id":"sc1","title":"Beijing semiconductor tariff alert","summary":"NVDA impact","url":"https://example.com/sc1","region":"apac","lat":39.9,"lon":116.4,"publishedAt":1759990000,"tickers":["$SOL"]}]}`)
-	sidecarEvents, err := ParseWorldMonitorSidecarJSON(sidecarRaw, DefaultSources()[6], now)
+	sidecarEvents, err := ParseCustomJSONFeed(sidecarRaw, customSrc, now)
 	if err != nil || len(sidecarEvents) != 1 || len(sidecarEvents[0].Tickers) != 2 {
 		t.Fatalf("unexpected sidecar parse result: %+v err=%v", sidecarEvents, err)
 	}
@@ -220,7 +221,8 @@ func TestServiceFixtureModeAndMockSyncAndBus(t *testing.T) {
 	if err != nil || len(kalshiOneCent) != 1 || kalshiOneCent[0].YesProb != 0.01 {
 		t.Fatalf("expected Kalshi 1c -> 0.01 prob, got %+v err=%v", kalshiOneCent, err)
 	}
-	sidecarMs, err := ParseWorldMonitorSidecarJSON([]byte(`{"events":[{"id":"ms1","title":"Indiana factory update and aspirant policy","publishedAt":1759990000000}]}`), DefaultSources()[6], 1760000000)
+	customSrcMs := SourceConfig{ID: "custom-json-ms", Name: "Custom JSON Feed", Kind: KindSidecar, Category: CategoryMacro, Region: RegionGlobal}
+	sidecarMs, err := ParseCustomJSONFeed([]byte(`{"events":[{"id":"ms1","title":"Indiana factory update and aspirant policy","publishedAt":1759990000000}]}`), customSrcMs, 1760000000)
 	if err != nil || len(sidecarMs) != 1 || sidecarMs[0].PublishedAt != 1759990000 {
 		t.Fatalf("expected sidecar ms scaling to 1759990000, got %+v err=%v", sidecarMs, err)
 	}
@@ -533,5 +535,82 @@ func TestParseSEC8KISO88591AndBISRDF10(t *testing.T) {
 	}
 	if bisEvents[0].Title != "Innovation in payments and finance" || bisEvents[0].URL != "https://www.bis.org/speeches/20261211-innovation-payments" {
 		t.Fatalf("unexpected BIS RDF event: %+v", bisEvents[0])
+	}
+}
+
+func TestSelfHealingAdaptiveBackoffAndRetrySource(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1797020000, 0).UTC()
+	var failMode bool = true
+	var calls int
+	rssBody := `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Test</title><item><title>Bitcoin rallies on ETF inflows</title><link>https://example.com/btc</link></item></channel></rss>`
+
+	svc, err := NewService(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: false,
+		Now:         func() time.Time { return now },
+		HTTPTransport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if failMode {
+				return httpResp(429, "rate limited"), nil
+			}
+			return httpResp(200, rssBody), nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	if _, err := svc.ToggleSourceEnabled(context.Background(), "coindesk-rss", true); err != nil {
+		t.Fatalf("enable coindesk-rss: %v", err)
+	}
+
+	// Failure 1 -> cooldown (self-healing, NOT hard error)
+	_, _ = svc.Sync(context.Background(), "coindesk-rss")
+	sources, err := svc.ListSources(context.Background())
+	if err != nil {
+		t.Fatalf("ListSources #1: %v", err)
+	}
+	var src SourceConfig
+	for _, s := range sources {
+		if s.ID == "coindesk-rss" {
+			src = s
+		}
+	}
+	if src.HealthState != "cooldown" || src.ConsecutiveFailures != 1 || src.NextRetryAt <= now.Unix() {
+		t.Fatalf("expected cooldown on transient 429 #1, got state=%q fails=%d next=%d", src.HealthState, src.ConsecutiveFailures, src.NextRetryAt)
+	}
+
+	// SyncDue respects NextRetryAt backoff and does NOT hammer the 429 host.
+	callsBefore := calls
+	_, _ = svc.SyncDue(context.Background())
+	if calls != callsBefore {
+		t.Fatalf("SyncDue hammered cooling-down source: calls %d -> %d", callsBefore, calls)
+	}
+
+	// Failure 2 & 3 -> escalates to hard "error" at >= 3 consecutive failures.
+	now = now.Add(2 * time.Hour)
+	_, _ = svc.Sync(context.Background(), "coindesk-rss")
+	now = now.Add(2 * time.Hour)
+	_, _ = svc.Sync(context.Background(), "coindesk-rss")
+	sources, _ = svc.ListSources(context.Background())
+	for _, s := range sources {
+		if s.ID == "coindesk-rss" {
+			src = s
+		}
+	}
+	if src.HealthState != "error" || src.ConsecutiveFailures < 3 {
+		t.Fatalf("expected error after 3 consecutive 429s, got state=%q fails=%d", src.HealthState, src.ConsecutiveFailures)
+	}
+
+	// Manual RetrySource resets breaker + backoff and self-heals to "healthy".
+	failMode = false
+	recovered, _, rErr := svc.RetrySource(context.Background(), "coindesk-rss")
+	if rErr != nil {
+		t.Fatalf("RetrySource: %v", rErr)
+	}
+	if recovered.HealthState != "healthy" || recovered.ConsecutiveFailures != 0 || recovered.LastError != "" || recovered.NextRetryAt != 0 {
+		t.Fatalf("expected healthy recovery after RetrySource, got %+v", recovered)
 	}
 }

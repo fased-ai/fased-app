@@ -760,6 +760,9 @@ func allowed(method, route string) bool {
 		if strings.HasSuffix(rel, "/toggle") {
 			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/toggle"))
 		}
+		if strings.HasSuffix(rel, "/retry") {
+			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/retry"))
+		}
 		return method == http.MethodDelete && validPathSegment(rel)
 	}
 	if strings.HasPrefix(route, "/api/v1/intel/packs/") && strings.HasSuffix(route, "/toggle") {

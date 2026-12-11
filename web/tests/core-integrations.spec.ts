@@ -10,7 +10,7 @@ import {
 
 installCoreFixture(false);
 
-test("Settings Diagnostics TypeSafe Jev & External MCP client flows, zero secret leakage, and Dark/Light AA contrast", async ({
+test("Settings System External MCP client flows (legacy TypeSafe Jev retired), zero secret leakage, and Dark/Light AA contrast", async ({
   page,
   isMobile,
 }) => {
@@ -49,29 +49,8 @@ test("Settings Diagnostics TypeSafe Jev & External MCP client flows, zero secret
   await page.goto(`${url}/`);
   let dialog = await openDiagnostics();
 
-  // 1. TypeSafe Jev offline deterministic fallback triage + masked secret save/clear.
-  const jevCard = dialog.getByTestId("jev-card");
-  await expect(jevCard).toBeVisible();
-  await expect(jevCard).toContainText("Not set");
-
-  await jevCard
-    .getByRole("button", { name: "Test triage", exact: true })
-    .click();
-  await expect(jevCard.getByTestId("jev-triage-result")).toContainText(
-    "deterministic-fallback",
-  );
-
-  const jevSecret = "jev-e2e-secret-998877";
-  await jevCard.getByLabel("Model", { exact: true }).fill("jev-latest");
-  await jevCard.getByLabel("API key", { exact: true }).fill(jevSecret);
-  await jevCard.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(jevCard).toContainText("Saved");
-  expect(await page.evaluate(() => document.body.innerText)).not.toContain(
-    jevSecret,
-  );
-
-  await jevCard.getByRole("button", { name: "Clear key", exact: true }).click();
-  await expect(jevCard).toContainText("Not set");
+  // 1. Legacy TypeSafe Jev card is retired from Settings -> System.
+  await expect(dialog.getByTestId("jev-card")).toHaveCount(0);
 
   // 2. External MCP client save -> sync (fixture.invalid) -> inspect tools -> remove.
   const mcpCard = dialog.getByTestId("external-mcp-card");
@@ -113,7 +92,7 @@ test("Settings Diagnostics TypeSafe Jev & External MCP client flows, zero secret
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     dialog = await openDiagnostics();
-    await expect(dialog.getByTestId("jev-card")).toBeVisible();
+    await expect(dialog.getByTestId("jev-card")).toHaveCount(0);
     await expect(dialog.getByTestId("external-mcp-card")).toBeVisible();
 
     const report = await auditPageAccessibility(page, { checkContrast: true });

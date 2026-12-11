@@ -1376,6 +1376,8 @@ export interface ServiceQuotaRule {
   serviceId: string;
   category: "ai_provider" | "data_api";
   label: string;
+  unit?: "usd" | "credits" | "cu" | "requests";
+  freePublic?: boolean;
   maxDailyUsd?: number;
   maxMonthlyUsd?: number;
   maxRequestsPerMin?: number;

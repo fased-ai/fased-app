@@ -130,6 +130,8 @@ CREATE INDEX IF NOT EXISTS idx_intel_predictions_vol ON intel_predictions(volume
 		`ALTER TABLE intel_sources ADD COLUMN poll_interval_sec INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE intel_sources ADD COLUMN etag TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE intel_sources ADD COLUMN last_modified TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE intel_sources ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE intel_sources ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE intel_events ADD COLUMN received_at_ms INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE intel_events ADD COLUMN body_sha256 TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE intel_events ADD COLUMN lane TEXT NOT NULL DEFAULT 'broad'`,
@@ -242,12 +244,11 @@ WHERE story_id IN (
 			}
 		}
 	}
-	// Purge retired non-tradable Kalshi built-in source and any cached Kalshi rows so
-	// #news displays strictly tradable Polymarket markets.
-	_, _ = s.db.Exec(`DELETE FROM intel_sources WHERE id = 'kalshi-open' AND built_in = 1`)
+	// Purge retired built-in sources (non-tradable Kalshi & legacy external sidecar) cleanly.
+	_, _ = s.db.Exec(`DELETE FROM intel_sources WHERE id IN ('kalshi-open', 'worldmonitor-local') AND built_in = 1`)
 	_, _ = s.db.Exec(`DELETE FROM intel_predictions WHERE lower(venue) = 'kalshi'`)
 
-	// PR 6H.3: Heal stale built-in feed URLs and disable auth-walled / 403-blocked defaults on existing DBs.
+	// PR 6H.3 / 6H.4 / 6I.1: Heal stale built-in feed URLs, raise 429-prone poll intervals, and disable auth-walled defaults on existing DBs.
 	urlMigrations := [][3]string{
 		{"ft-home", "https://www.ft.com/rss/home", "https://www.ft.com/rss/home/international"},
 		{"yahoo-finance", "https://finance.yahoo.com/rss/topstories", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC,BTC-USD&region=US&lang=en-US"},
@@ -259,9 +260,10 @@ WHERE story_id IN (
 		{"sec-s3-13d", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=SC%2013D&count=25&output=atom", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=SC%2013D&count=20&output=atom"},
 	}
 	for _, m := range urlMigrations {
-		_, _ = s.db.Exec(`UPDATE intel_sources SET endpoint = ?, last_error = '' WHERE id = ? AND built_in = 1 AND endpoint = ?`, m[2], m[0], m[1])
+		_, _ = s.db.Exec(`UPDATE intel_sources SET endpoint = ?, last_error = '', consecutive_failures = 0, next_retry_at = 0 WHERE id = ? AND built_in = 1 AND endpoint = ?`, m[2], m[0], m[1])
 	}
-	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '' WHERE id IN ('ucdp-conflict', 'globenewswire-crypto', 'mining-com') AND built_in = 1 AND last_error != ''`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET poll_interval_sec = 600 WHERE id IN ('coindesk-rss', 'venturebeat-ai') AND built_in = 1 AND poll_interval_sec < 600`)
+	_, _ = s.db.Exec(`UPDATE intel_sources SET enabled = 0, pack_id = '', last_error = '', consecutive_failures = 0, next_retry_at = 0 WHERE id IN ('ucdp-conflict', 'globenewswire-crypto', 'mining-com') AND built_in = 1 AND last_error != ''`)
 	return nil
 }
 
@@ -297,7 +299,8 @@ func (s *store) listSources(ctx context.Context) ([]SourceConfig, error) {
 	}
 	rows, err := s.reader().QueryContext(ctx, `
 SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
-       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified
+       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified,
+       consecutive_failures, next_retry_at
 FROM intel_sources
 ORDER BY built_in DESC, id ASC
 `)
@@ -314,7 +317,7 @@ ORDER BY built_in DESC, id ASC
 			&cfg.ID, &cfg.Name, &cfg.Kind, &cfg.Endpoint, &cfg.Category, &cfg.Region,
 			&en, &allow, &built, &cfg.LastSyncAt, &cfg.LastError,
 			&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
-			&cfg.ETag, &cfg.LastModified,
+			&cfg.ETag, &cfg.LastModified, &cfg.ConsecutiveFailures, &cfg.NextRetryAt,
 		); err != nil {
 			return nil, err
 		}
@@ -331,13 +334,14 @@ func (s *store) getSourceLocked(ctx context.Context, id string) (SourceConfig, e
 	var en, allow, built int
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, name, kind, endpoint, category, region, enabled, allow_localhost, built_in, last_sync_at, last_error,
-       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified
+       lane, pack_id, tier, source_type, propaganda_risk, poll_interval_sec, etag, last_modified,
+       consecutive_failures, next_retry_at
 FROM intel_sources WHERE id = ?
 `, id).Scan(
 		&cfg.ID, &cfg.Name, &cfg.Kind, &cfg.Endpoint, &cfg.Category, &cfg.Region,
 		&en, &allow, &built, &cfg.LastSyncAt, &cfg.LastError,
 		&cfg.Lane, &cfg.PackID, &cfg.Tier, &cfg.SourceType, &cfg.PropagandaRisk, &cfg.PollIntervalSec,
-		&cfg.ETag, &cfg.LastModified,
+		&cfg.ETag, &cfg.LastModified, &cfg.ConsecutiveFailures, &cfg.NextRetryAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SourceConfig{}, fmt.Errorf("intel source %q: %w", id, os.ErrNotExist)
@@ -461,15 +465,38 @@ func (s *store) deleteSource(ctx context.Context, id string) (bool, error) {
 	return n > 0, nil
 }
 
-func (s *store) markSourceSync(ctx context.Context, id string, ts int64, syncErr string) error {
+func (s *store) markSourceSync(ctx context.Context, id string, ts int64, syncErr string, nextRetryAt int64) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil {
+		return errors.New("worldintel store closed")
+	}
+	trimmed := trimText(syncErr, 280)
+	if trimmed == "" {
+		_, err := s.db.ExecContext(ctx, `
+UPDATE intel_sources
+SET last_sync_at = ?, last_error = '', consecutive_failures = 0, next_retry_at = 0
+WHERE id = ?
+`, ts, id)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `
+UPDATE intel_sources
+SET last_sync_at = ?, last_error = ?, consecutive_failures = consecutive_failures + 1, next_retry_at = ?
+WHERE id = ?
+`, ts, trimmed, nextRetryAt, id)
+	return err
+}
+
+func (s *store) resetSourceBackoff(ctx context.Context, id string) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.db == nil {
 		return errors.New("worldintel store closed")
 	}
 	_, err := s.db.ExecContext(ctx, `
-UPDATE intel_sources SET last_sync_at = ?, last_error = ? WHERE id = ?
-`, ts, trimText(syncErr, 280), id)
+UPDATE intel_sources SET next_retry_at = 0 WHERE id = ?
+`, id)
 	return err
 }
 

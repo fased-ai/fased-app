@@ -14,7 +14,7 @@ func (f stubRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
-func TestEmbeddedWorldMonitorDirectoryIntegrityAndFilters(t *testing.T) {
+func TestEmbeddedFeedDirectoryIntegrityAndFilters(t *testing.T) {
 	dir := loadDirectory()
 	if dir.parseErr != nil {
 		t.Fatalf("failed to load embedded directory: %v", dir.parseErr)

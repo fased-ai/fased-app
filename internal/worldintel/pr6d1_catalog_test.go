@@ -6,10 +6,10 @@ import (
 	"testing"
 )
 
-func TestPR6D1ExpandedWorldMonitorCatalogIntegrity(t *testing.T) {
+func TestPR6D1ExpandedCatalogIntegrity(t *testing.T) {
 	sources := DefaultSources()
-	if len(sources) < 95 {
-		t.Fatalf("expected >= 95 curated built-in sources, got %d", len(sources))
+	if len(sources) < 94 {
+		t.Fatalf("expected >= 94 curated built-in sources, got %d", len(sources))
 	}
 	byID := make(map[string]SourceConfig, len(sources))
 	for _, src := range sources {

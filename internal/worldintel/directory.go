@@ -12,8 +12,8 @@ import (
 	"sync"
 )
 
-//go:embed data/worldmonitor_directory.json
-var rawWorldMonitorDirectory []byte
+//go:embed data/feed_directory.json
+var rawFeedDirectory []byte
 
 // DirectoryEntry represents a read-only opt-in feed from the curated global directory.
 // Entries are never stored in SQLite or polled until explicitly enabled by the user.
@@ -125,7 +125,7 @@ func sortFacets(counts map[string]int) []DirectoryFacet {
 func loadDirectory() parsedDirectory {
 	dirOnce.Do(func() {
 		var list []DirectoryEntry
-		if err := json.Unmarshal(rawWorldMonitorDirectory, &list); err != nil {
+		if err := json.Unmarshal(rawFeedDirectory, &list); err != nil {
 			dirLoaded.parseErr = err
 			return
 		}

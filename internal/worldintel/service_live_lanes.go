@@ -79,7 +79,7 @@ func (s *Service) SyncFastLane(ctx context.Context, scheduledReleaseUnix []int64
 			}
 			defer func() { <-sem }()
 
-			srcCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			srcCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
 
 			var (
@@ -102,7 +102,7 @@ func (s *Service) SyncFastLane(ctx context.Context, scheduledReleaseUnix []int64
 					if outcome.ETag != "" || outcome.LastModified != "" {
 						_ = s.store.updateSourceValidators(srcCtx, sCopy.ID, outcome.ETag, outcome.LastModified)
 					}
-					_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, "")
+					_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, "", 0)
 					mu.Lock()
 					res.SyncedSources++
 					mu.Unlock()
@@ -119,7 +119,8 @@ func (s *Service) SyncFastLane(ctx context.Context, scheduledReleaseUnix []int64
 			}
 
 			if syncErr != nil {
-				_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, syncErr.Error())
+				backoffSec := computeAdaptiveBackoffSec(sCopy.ConsecutiveFailures, syncErr.Error(), sCopy.ID)
+				_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, syncErr.Error(), nowSec+backoffSec)
 				mu.Lock()
 				if res.Errors == nil {
 					res.Errors = map[string]string{}
@@ -128,7 +129,7 @@ func (s *Service) SyncFastLane(ctx context.Context, scheduledReleaseUnix []int64
 				mu.Unlock()
 				return
 			}
-			_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, "")
+			_ = s.store.markSourceSync(srcCtx, sCopy.ID, nowSec, "", 0)
 			mu.Lock()
 			res.SyncedSources++
 			res.EventCount += evCount
