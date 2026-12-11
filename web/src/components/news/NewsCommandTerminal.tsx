@@ -656,7 +656,8 @@ export function NewsCommandTerminal({
     const nowSec = Math.floor(Date.now() / 1000) - 3600;
     const all = calendar?.events ?? [];
     const base = all.filter((e) => e.time >= nowSec);
-    const pool = base.length > 0 ? base : all;
+    // On Friday afternoon/weekends only 0-5 events remain in thisweek; show full week with past rows muted.
+    const pool = base.length >= 6 ? base : all;
     return pool.filter((ev) => {
       if (calImpact !== "all" && ev.impact !== calImpact) return false;
       if (calCategory !== "all" && ev.category !== calCategory) return false;
@@ -862,9 +863,6 @@ export function NewsCommandTerminal({
                 sourceName={activeEvent.sourceName}
                 verified={activeEvent.verified}
               />
-              <span className="nws-reader-src-name">
-                {activeEvent.sourceName}
-              </span>
               {activeEvent.lane === "fast" && (
                 <span
                   className="nws-fast-ico"
@@ -1682,24 +1680,28 @@ export function NewsCommandTerminal({
         {upcomingCalendar.length === 0 ? (
           <p className="nws-empty-inline">{t("No upcoming macro events")}</p>
         ) : (
-          upcomingCalendar.map((ev) => (
-            <div
-              key={ev.id}
-              className={`nws-cmd-cal-row is-imp-${ev.impact || "low"}`}
-            >
-              <span
-                className={`f-pill f-mono ${ev.impact === "high" ? "is-danger" : ""}`}
+          upcomingCalendar.map((ev) => {
+            const isPast =
+              ev.time > 0 && ev.time < Math.floor(Date.now() / 1000) - 3600;
+            return (
+              <div
+                key={ev.id}
+                className={`nws-cmd-cal-row is-imp-${ev.impact || "low"} ${isPast ? "is-past" : ""}`}
               >
-                {ev.country || ev.impact.toUpperCase()}
-              </span>
-              <div className="nws-cmd-cal-info">
-                <strong>{ev.title}</strong>
-                <span className="f-mono nws-pill-count">
-                  {`${formatCalTime(ev.time)} · ${ev.category}${ev.forecast ? ` · Est ${ev.forecast}` : ""}${ev.previous ? ` · Prev ${ev.previous}` : ""}`}
+                <span
+                  className={`f-pill f-mono ${ev.impact === "high" ? "is-danger" : ""}`}
+                >
+                  {ev.country || ev.impact.toUpperCase()}
                 </span>
+                <div className="nws-cmd-cal-info">
+                  <strong>{ev.title}</strong>
+                  <span className="f-mono nws-pill-count">
+                    {`${formatCalTime(ev.time)} · ${ev.category}${ev.forecast ? ` · Est ${ev.forecast}` : ""}${ev.previous ? ` · Prev ${ev.previous}` : ""}`}
+                  </span>
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </article>

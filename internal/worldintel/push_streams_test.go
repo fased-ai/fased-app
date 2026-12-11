@@ -36,8 +36,17 @@ func TestPushStreamFrameParsers(t *testing.T) {
 		t.Fatalf("ParseAlpacaNewsFrame unexpected: %+v err=%v", alpEvs, err)
 	}
 
-	// 3. Bluesky Jetstream DID allowlist filtering.
+	// 3. Bluesky Jetstream DID allowlist filtering (must fail closed when wantedDIDs is empty/nil).
 	bskySrc := SourceConfig{ID: "bluesky-jetstream", Name: "Bluesky", Kind: KindBlueskyJetstream, Category: CategoryMacro}
+	if emptyEvs, err := ParseBlueskyJetstreamFrame([]byte(`{"did":"did:plc:randomuser","kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.post","rkey":"0","record":{"text":"random unfiltered firehose post"}}}`), bskySrc, nil, nowMs); err != nil || len(emptyEvs) != 0 {
+		t.Fatalf("expected nil wantedDIDs to fail closed, got %+v err=%v", emptyEvs, err)
+	}
+	if gotDIDs := ExtractBlueskyWantedDIDs("wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=app.bsky.feed.post&wantedDids=did:plc:abc,did:plc:def"); !gotDIDs["did:plc:abc"] || !gotDIDs["did:plc:def"] || len(gotDIDs) != 2 {
+		t.Fatalf("ExtractBlueskyWantedDIDs unexpected: %+v", gotDIDs)
+	}
+	if gotEmpty := ExtractBlueskyWantedDIDs("wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=app.bsky.feed.post"); len(gotEmpty) != 0 {
+		t.Fatalf("expected empty wantedDids for unfiltered endpoint, got %+v", gotEmpty)
+	}
 	wanted := map[string]bool{"did:plc:nicktimiraos": true}
 	ignored, err := ParseBlueskyJetstreamFrame([]byte(`{"did":"did:plc:randomuser","kind":"commit","commit":{"operation":"create","collection":"app.bsky.feed.post","rkey":"1","record":{"text":"hello"}}}`), bskySrc, wanted, nowMs)
 	if err != nil || len(ignored) != 0 {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,8 +187,36 @@ func ParseAlpacaNewsFrame(raw []byte, src SourceConfig, nowMs int64) ([]IntelEve
 	return out, nil
 }
 
+// ExtractBlueskyWantedDIDs parses explicit wantedDids query parameters from a Bluesky Jetstream endpoint.
+func ExtractBlueskyWantedDIDs(endpoint string) map[string]bool {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil {
+		return nil
+	}
+	rawVals := u.Query()["wantedDids"]
+	if len(rawVals) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(rawVals))
+	for _, raw := range rawVals {
+		for _, part := range strings.Split(raw, ",") {
+			if did := strings.TrimSpace(part); did != "" {
+				out[did] = true
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ParseBlueskyJetstreamFrame decodes a commit event from Bluesky Jetstream filtered by wantedDIDs.
+// Fails closed when wantedDIDs is empty so an unfiltered global social firehose is never ingested.
 func ParseBlueskyJetstreamFrame(raw []byte, src SourceConfig, wantedDIDs map[string]bool, nowMs int64) ([]IntelEvent, error) {
+	if len(wantedDIDs) == 0 {
+		return nil, nil
+	}
 	var frame struct {
 		DID    string `json:"did"`
 		TimeUS int64  `json:"time_us"`
@@ -208,7 +237,7 @@ func ParseBlueskyJetstreamFrame(raw []byte, src SourceConfig, wantedDIDs map[str
 	if frame.Kind != "commit" || frame.Commit.Operation != "create" || frame.Commit.Collection != "app.bsky.feed.post" {
 		return nil, nil
 	}
-	if len(wantedDIDs) > 0 && !wantedDIDs[frame.DID] {
+	if !wantedDIDs[frame.DID] {
 		return nil, nil
 	}
 	text := StripUntrustedMarkup(frame.Commit.Record.Text, 400)
@@ -626,6 +655,9 @@ func defaultWSPushDialer(svc *Service) PushDialer {
 		if _, err := ValidateSourceEndpoint(src.Endpoint, src.Kind, src.AllowLocalhost); err != nil {
 			return nil, err
 		}
+		if src.Kind == KindBlueskyJetstream && len(ExtractBlueskyWantedDIDs(src.Endpoint)) == 0 {
+			return nil, fmt.Errorf("%w: bluesky-jetstream requires wantedDids", ErrBYOKNotConfigured)
+		}
 		var alpacaKey, alpacaSecret string
 		if src.Kind == KindAlpacaNewsWS {
 			if svc == nil || svc.byokCreds == nil {
@@ -864,7 +896,18 @@ func (e *PushEngine) runSourceLoop(ctx context.Context, src SourceConfig) {
 			case KindAlpacaNewsWS:
 				evs, pErr = ParseAlpacaNewsFrame(frame, src, nowMs)
 			case KindBlueskyJetstream:
-				evs, pErr = ParseBlueskyJetstreamFrame(frame, src, e.wantedDIDs, nowMs)
+				dids := e.wantedDIDs
+				if epDIDs := ExtractBlueskyWantedDIDs(src.Endpoint); len(epDIDs) > 0 {
+					merged := make(map[string]bool, len(dids)+len(epDIDs))
+					for k, v := range dids {
+						merged[k] = v
+					}
+					for k, v := range epDIDs {
+						merged[k] = v
+					}
+					dids = merged
+				}
+				evs, pErr = ParseBlueskyJetstreamFrame(frame, src, dids, nowMs)
 			}
 			if pErr == nil && len(evs) > 0 {
 				_, _ = e.svc.IngestFastLaneEvents(ctx, src, evs, nowMs)
