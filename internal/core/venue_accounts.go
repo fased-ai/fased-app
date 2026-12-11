@@ -1791,11 +1791,17 @@ func (s *Store) CancelVenueAccountOrderForVault(ctx context.Context, id, symbol,
 		return err
 	}
 	if rec.AccountType == "lighter_api" {
-		return s.cancelLiveLighterOrder(ctx, trade.OrderPlan{
+		if err := s.cancelLiveLighterOrder(ctx, trade.OrderPlan{
 			AccountID:    "venue:" + rec.ID,
 			Symbol:       strings.TrimSpace(symbol),
 			VenueOrderID: strings.TrimSpace(orderID),
-		})
+		}); err != nil {
+			return err
+		}
+		if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+			ts.MarkVenueOrderTerminal(ctx, strings.TrimSpace(orderID), trade.StatusCancelled)
+		}
+		return nil
 	}
 	if s.providerFixture {
 		return nil
@@ -1809,12 +1815,18 @@ func (s *Store) CancelVenueAccountOrderForVault(ctx context.Context, id, symbol,
 		if strings.TrimSpace(symbol) == "" {
 			return errors.New("symbol required to cancel Hyperliquid order")
 		}
-		return s.cancelLiveHyperliquidOrder(ctx, trade.OrderPlan{
+		if err := s.cancelLiveHyperliquidOrder(ctx, trade.OrderPlan{
 			AccountID:    "venue:" + rec.ID,
 			Symbol:       strings.TrimSpace(symbol),
 			VenueOrderID: oidStr,
 			VaultAddress: strings.TrimSpace(vaultAddr),
-		})
+		}); err != nil {
+			return err
+		}
+		if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+			ts.MarkVenueOrderTerminal(ctx, oidStr, trade.StatusCancelled)
+		}
+		return nil
 	}
 	if rec.AccountType != "cex_api" || !cex.ValidVenue(rec.Venue) {
 		return fmt.Errorf("direct order cancel unsupported for venue %q", rec.Venue)

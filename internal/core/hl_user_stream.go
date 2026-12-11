@@ -349,20 +349,20 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 					DedupeKey: dedupe,
 				})
 			case lowSt == "filled":
+				// userEvents.fills (and live submit receipt) emit the canonical fill toast with exact price & PnL;
+				// keep shouldAutoSync=true here without duplicating the notification.
 				shouldAutoSync = true
-				s.recordTradeNotification(ctx, trade.TradeNotification{
-					Severity:  "info",
-					Tone:      "success",
-					Category:  "fill",
-					EventKey:  "fills",
-					Sound:     "fill",
-					Venue:     venue,
-					Symbol:    coin,
-					Title:     fmt.Sprintf("Hyperliquid %s filled: %s", sideWord, coin),
-					Body:      fmt.Sprintf("%s @ %s (oid #%d)", sz, u.Order.LimitPx, u.Order.Oid),
-					DedupeKey: dedupe,
-				})
+				if u.Order.Oid > 0 {
+					if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+						ts.MarkVenueOrderTerminal(ctx, strconv.FormatUint(u.Order.Oid, 10), trade.StatusFilled)
+					}
+				}
 			case strings.Contains(lowSt, "rejected") || strings.Contains(lowSt, "margincanceled"):
+				if u.Order.Oid > 0 {
+					if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+						ts.MarkVenueOrderTerminal(ctx, strconv.FormatUint(u.Order.Oid, 10), trade.StatusCancelled)
+					}
+				}
 				s.recordTradeNotification(ctx, trade.TradeNotification{
 					Severity:  "warn",
 					Tone:      "error",
@@ -376,6 +376,11 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 					DedupeKey: dedupe,
 				})
 			case strings.Contains(lowSt, "canceled"):
+				if u.Order.Oid > 0 {
+					if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+						ts.MarkVenueOrderTerminal(ctx, strconv.FormatUint(u.Order.Oid, 10), trade.StatusCancelled)
+					}
+				}
 				s.recordTradeNotification(ctx, trade.TradeNotification{
 					Severity:  "info",
 					Tone:      "info",
@@ -433,6 +438,10 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 			if f.Dir != "" {
 				body = fmt.Sprintf("%s · %s", body, f.Dir)
 			}
+			fillDedupe := fmt.Sprintf("hl-ws:fill:%d:%d", f.Tid, f.Oid)
+			if f.Oid > 0 {
+				fillDedupe = fmt.Sprintf("hl-fill:%d", f.Oid)
+			}
 			s.recordTradeNotification(ctx, trade.TradeNotification{
 				Severity:  "info",
 				Tone:      "success",
@@ -443,7 +452,7 @@ func (s *Store) handleHyperliquidUserStreamNotifications(evt hyperliquid.UserStr
 				Symbol:    coin,
 				Title:     fmt.Sprintf("Hyperliquid fill: %s %s", sideWord, coin),
 				Body:      body,
-				DedupeKey: fmt.Sprintf("hl-ws:fill:%d:%d", f.Tid, f.Oid),
+				DedupeKey: fillDedupe,
 			})
 		}
 		if payload.Liquidation != nil {

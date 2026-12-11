@@ -1787,6 +1787,17 @@ test("PR 5H.3 Lighter live trade parity: primary venue, Testnet (300) badge, liv
   });
 
   await page.route(
+    "**/api/v1/wallets/venues/ltr-e2e-testnet/balance*",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ account: lighterAcct }),
+      });
+    },
+  );
+
+  await page.route(
     "**/api/v1/wallets/venues/ltr-e2e-testnet/positions*",
     async (route) => {
       await route.fulfill({

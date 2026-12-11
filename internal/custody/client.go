@@ -147,6 +147,13 @@ func mapSentinelCode(code, msg string) error {
 	if msg == "" || msg == base.Error() {
 		return base
 	}
+	prefix := base.Error() + ": "
+	if strings.HasPrefix(msg, prefix) {
+		msg = strings.TrimSpace(strings.TrimPrefix(msg, prefix))
+	}
+	if msg == "" {
+		return base
+	}
 	return fmt.Errorf("%w: %s", base, msg)
 }
 

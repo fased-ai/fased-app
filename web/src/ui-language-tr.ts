@@ -3390,6 +3390,7 @@ export const trCopy: Record<string, string> = {
   "Buy NO": "NO Al",
   "Open full wire": "Tam akışı aç",
   "Sign in Browser Wallet": "Tarayıcı Cüzdanında İmzala",
+  "Choose Browser Wallet": "Tarayıcı Cüzdanı Seç",
   "Open in Browser": "Tarayıcıda Aç",
   "Open in Browser to sign with MetaMask / Rabby":
     "MetaMask / Rabby ile imzalamak için tarayıcıda açın",

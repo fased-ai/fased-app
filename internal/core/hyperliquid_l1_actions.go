@@ -195,19 +195,13 @@ func (s *Store) requiresHyperliquidNotionalStepUp(ctx context.Context, cs custod
 		if keys, err := cs.ListHyperliquidAgentKeys(ctx); err == nil {
 			for _, k := range keys {
 				if k.AccountID == rec.ID {
-					if strings.EqualFold(strings.TrimSpace(k.Network), "mainnet") {
-						return true
-					}
-					if k.AutoApproveMaxMicroUSD == 0 {
+					if k.Frozen || k.AutoApproveMaxMicroUSD == 0 {
 						return true
 					}
 					return totalNotionalMicro > k.AutoApproveMaxMicroUSD
 				}
 			}
 		}
-	}
-	if strings.EqualFold(strings.TrimSpace(rec.Network), "mainnet") {
-		return true
 	}
 	if rec.Policy.ApprovalMode == "manual_review" || rec.WithdrawalsEnabled || rec.Policy.Frozen {
 		return true
@@ -506,7 +500,11 @@ func (s *Store) prepareHLBatchOrderAction(ctx context.Context, sessionHash, acco
 		batchIntent.BuilderFeeTenthsBps = sched.FeeTenthsBps
 	}
 	fp := hlFingerprint(fpParts...)
-	needStepUp := s.requiresHyperliquidNotionalStepUp(ctx, cs, rec, totalNotionalMicro, hasOwnerAuth)
+	effectiveBatchNotional := totalNotionalMicro
+	if eff, _, effErr := custody.EffectiveHyperliquidBatchOrderNotional(grouping, intents); effErr == nil {
+		effectiveBatchNotional = eff
+	}
+	needStepUp := s.requiresHyperliquidNotionalStepUp(ctx, cs, rec, effectiveBatchNotional, hasOwnerAuth)
 	var batchSyncLev *venuecrypto.HyperliquidUpdateLeverageIntent
 	if levNonce > 0 && len(batchIntent.Orders) > 0 && batchIntent.Orders[0].Leverage > 0 && !venuecrypto.IsHyperliquidSpotAssetIndex(batchIntent.Orders[0].AssetIndex) {
 		batchSyncLev = &venuecrypto.HyperliquidUpdateLeverageIntent{
@@ -699,6 +697,11 @@ func (s *Store) CancelHyperliquidOrdersBatch(ctx context.Context, id string, req
 	res, subErr := client.SubmitSignedBatchCancel(subCtx, intent, &signed, policy.VaultAddress)
 	cancelSub()
 	if subErr == nil && len(items) > 0 {
+		if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+			for _, it := range items {
+				ts.MarkVenueOrderTerminal(ctx, strconv.FormatUint(it.OrderID, 10), trade.StatusCancelled)
+			}
+		}
 		s.recordTradeNotification(ctx, trade.TradeNotification{
 			Severity: "info",
 			Tone:     "info",

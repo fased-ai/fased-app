@@ -1324,7 +1324,7 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 			writeSockErr(w, err)
 			return
 		}
-		totalNotional, sumErr := SumHyperliquidBatchOrderNotional(req.Intent.Orders)
+		totalNotional, _, sumErr := EffectiveHyperliquidBatchOrderNotional(req.Intent.Grouping, req.Intent.Orders)
 		if sumErr != nil {
 			writeSockErr(w, sumErr)
 			return

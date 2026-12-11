@@ -450,12 +450,37 @@ export function PositionsWidget({
     (p) =>
       p.status === "active" || p.status === "pending" || p.status === "queued",
   );
+  const isSelectedVenueApi =
+    selectedVenueAccount?.accountType === "hyperliquid_api" ||
+    selectedVenueAccount?.accountType === "lighter_api";
+  const selectedVenueId =
+    selectedVenueAccount?.venue?.trim().toLowerCase() || "hyperliquid";
+  const selectedVenueName = venueDisplayName(selectedVenueId);
+  const selectedVenueShort = selectedVenueId === "lighter" ? "Lighter" : "HL";
+  const isAuthoritativeVenueSinglePlan = (p: TradeOrderPlan) => {
+    if (!isSelectedVenueApi || p.simulated) return false;
+    const pv = p.venue.trim().toLowerCase();
+    if (pv !== "hyperliquid" && pv !== "lighter") return false;
+    return (
+      p.strategy === "market" ||
+      p.strategy === "limit" ||
+      p.strategy === "stop_market" ||
+      p.strategy === "stop_limit" ||
+      p.strategy === "bracket" ||
+      p.strategy === "oco"
+    );
+  };
   const restingVenueOrders = venueOrders.filter((o) => !isHlTriggerOrder(o));
   const hlTriggerOrders = venueOrders.filter((o) => isHlTriggerOrder(o));
   const activeTwapPlans = activePlans.filter((p) => p.strategy === "twap");
-  const triggerPlans = activePlans.filter((p) => isPaperTriggerPlan(p));
+  const triggerPlans = activePlans.filter(
+    (p) => isPaperTriggerPlan(p) && !isAuthoritativeVenueSinglePlan(p),
+  );
   const standardOpenPlans = activePlans.filter(
-    (p) => p.strategy !== "twap" && !isPaperTriggerPlan(p),
+    (p) =>
+      p.strategy !== "twap" &&
+      !isPaperTriggerPlan(p) &&
+      !isAuthoritativeVenueSinglePlan(p),
   );
   const activeSolTriggers = solanaTriggers.filter(
     (tr) =>
@@ -470,13 +495,6 @@ export function PositionsWidget({
     hlTriggerOrders.length + activeSolTriggers.length + triggerPlans.length;
   const twapCount =
     venueTwapStates.length + activeTwapPlans.length + venueTwapFills.length;
-  const isSelectedVenueApi =
-    selectedVenueAccount?.accountType === "hyperliquid_api" ||
-    selectedVenueAccount?.accountType === "lighter_api";
-  const selectedVenueId =
-    selectedVenueAccount?.venue?.trim().toLowerCase() || "hyperliquid";
-  const selectedVenueName = venueDisplayName(selectedVenueId);
-  const selectedVenueShort = selectedVenueId === "lighter" ? "Lighter" : "HL";
   const balancesCount =
     (paperAccount ? 1 : 0) +
     paperSpotBalances.length +
@@ -791,9 +809,14 @@ export function PositionsWidget({
   const accountStats = useMemo(() => {
     const totalPosNotional = posRows.reduce((acc, r) => acc + r.notional, 0);
     const totalPosUpnl = posRows.reduce((acc, r) => acc + r.uPnl, 0);
+    const totalPosMargin = posRows.reduce((acc, r) => acc + r.marginUsed, 0);
     if (isSelectedVenueApi && selectedVenueAccount) {
       const equity = selectedVenueAccount.accountValueUsd ?? 0;
-      const marginUsed = selectedVenueAccount.marginUsedUsd ?? 0;
+      const marginUsed =
+        selectedVenueAccount.marginUsedUsd &&
+        selectedVenueAccount.marginUsedUsd > 0
+          ? selectedVenueAccount.marginUsedUsd
+          : totalPosMargin;
       const avail = selectedVenueAccount.withdrawableUsd ?? 0;
       const maint = selectedVenueAccount.crossMaintenanceMarginUsedUsd ?? 0;
       const ntl =

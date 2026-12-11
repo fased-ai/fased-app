@@ -11926,6 +11926,12 @@ export const pageCopy = {
     "在浏览器钱包中签名",
     "브라우저 지갑에서 서명",
   ],
+  "Choose Browser Wallet": [
+    "Выберите кошелёк браузера",
+    "Elegir billetera del navegador",
+    "选择浏览器钱包",
+    "브라우저 지갑 선택",
+  ],
   "Open in Browser": [
     "Открыть в браузере",
     "Abrir en el navegador",
