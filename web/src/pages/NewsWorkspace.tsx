@@ -66,6 +66,10 @@ import {
 } from "../components/news/NewsBreakingRibbon";
 import { NewsLiveStreamsModal } from "../components/news/NewsLiveStreamsModal";
 import { NewsCommandTerminal } from "../components/news/NewsCommandTerminal";
+import {
+  NewsQuickTradeDrawer,
+  type NewsQuickTradeTarget,
+} from "../components/news/NewsQuickTradeDrawer";
 import { PolymarketPositionsPanel } from "../components/news/PolymarketPositionsPanel";
 import { PolymarketTradeModal } from "../components/news/PolymarketTradeModal";
 import {
@@ -173,6 +177,8 @@ export function NewsWorkspace() {
   const [predictions, setPredictions] = useState<PredictionList | null>(null);
   const [tradePolyMarket, setTradePolyMarket] =
     useState<PredictionMarket | null>(null);
+  const [quickTradeTarget, setQuickTradeTarget] =
+    useState<NewsQuickTradeTarget | null>(null);
   const [polySearchQuery, setPolySearchQuery] = useState("");
   const [polySearchResults, setPolySearchResults] = useState<
     PolymarketSearchMarket[] | null
@@ -1151,6 +1157,7 @@ export function NewsWorkspace() {
             onSelectPredVenue={setPredVenue}
             onSelectEventId={setSelectedId}
             onOpenTickerChart={openTickerChart}
+            onQuickTrade={(opts) => setQuickTradeTarget(opts)}
             onTradeMarket={(mkt) => setTradePolyMarket(mkt)}
             onAskAgent={askAgent}
             onAnalyzeEvent={(ev) => {
@@ -1813,6 +1820,35 @@ export function NewsWorkspace() {
                 eventFilter: "prediction.odds_shift",
                 execMode: "hybrid",
                 approvalPolicy: "manual",
+                workflowGraph,
+              }),
+            );
+          } catch {}
+          navigate("tasks");
+        }}
+      />
+
+      <NewsQuickTradeDrawer
+        target={quickTradeTarget}
+        onClose={() => setQuickTradeTarget(null)}
+        onOpenFullChart={openTickerChart}
+        onAutomateSymbol={(tgt) => {
+          try {
+            const workflowGraph = buildStrategyWorkflowGraph(
+              "wf-news-macro-geo-leadlag",
+              { venue: tgt.venue || "hyperliquid", symbol: tgt.symbol },
+            );
+            window.sessionStorage.setItem(
+              "fased.task.draft.v1",
+              JSON.stringify({
+                name: `${tgt.symbol} News Catalyst`,
+                goalDomain: "news",
+                goalObjective: tgt.headline
+                  ? `Automate ${tgt.symbol} setup on: ${tgt.headline.slice(0, 120)}`
+                  : `Monitor & execute ${tgt.symbol} news catalyst workflow`,
+                scheduleKind: "event",
+                eventFilter: "news.fast",
+                symbol: tgt.symbol,
                 workflowGraph,
               }),
             );

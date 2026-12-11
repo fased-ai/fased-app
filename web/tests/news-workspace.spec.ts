@@ -69,6 +69,21 @@ test("News unified Command Terminal (#news), deep 3-pane Wire (#news/wire), pred
   await expect(page.getByTestId("terminal-panels-popover")).toBeVisible();
   await page.getByTestId("terminal-panels-btn").click();
 
+  // 1b. PR 6E.3: Inline Quick-Trade Slide-Over Drawer (real Paper order execution inside #news) + Opt-In Dockview Freeform Layout.
+  await page.getByTestId("wl-quick-trade-BTC").click();
+  const qtDrawer = page.getByTestId("news-quick-trade-drawer");
+  await expect(qtDrawer).toBeVisible();
+  await qtDrawer.getByTestId("quick-trade-submit-btn").click();
+  await expect(qtDrawer.getByTestId("quick-trade-success")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(qtDrawer).toHaveCount(0);
+
+  await page.getByTestId("terminal-layout-freeform").click();
+  await expect(page.getByTestId("news-freeform-dock")).toBeVisible();
+  await expect(page.getByTestId("terminal-freeform-reset-btn")).toBeVisible();
+  await page.getByTestId("terminal-layout-command").click();
+  await expect(page.getByTestId("news-freeform-dock")).toHaveCount(0);
+
   // 2. Verify Live Predictions spread & venue filter inside Command Terminal.
   const predList = page.getByTestId("intel-predictions-list");
   await expect(predList).toContainText("Polymarket 62%");
