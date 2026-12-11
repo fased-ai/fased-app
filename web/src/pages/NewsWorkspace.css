@@ -3367,6 +3367,256 @@
   padding: 6px 0;
 }
 
+/* PR 6E.3 — Inline News Quick-Trade Drawer & Opt-In Dockview Freeform Layout */
+
+.nws-cmd-root.is-freeform {
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.nws-ff-dock-host {
+  flex: 1 1 auto;
+  min-height: 520px;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--wt-bg);
+}
+
+.nws-ff-pane-body {
+  height: 100%;
+  width: 100%;
+  overflow: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--wt-surface);
+}
+
+.nws-ff-pane-body::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.nws-ff-pane-body > .nws-cmd-card,
+.nws-ff-pane-body > .nws-cmd-wire-card,
+.nws-ff-pane-body > .nws-cmd-story-card {
+  padding: 6px;
+  background: transparent;
+  flex: 1 1 auto;
+}
+
+.nws-ff-pane-body .nws-cmd-wire-list,
+.nws-ff-pane-body .nws-cmd-wl-list,
+.nws-ff-pane-body .nws-cmd-pred-list,
+.nws-ff-pane-body .nws-cmd-cal-list,
+.nws-ff-pane-body .nws-cmd-wf-list {
+  max-height: none;
+  flex: 1 1 auto;
+}
+
+.nws-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  justify-content: flex-end;
+  background: color-mix(in srgb, var(--wt-bg) 68%, transparent);
+}
+
+.nws-qt-drawer {
+  width: min(410px, 100%);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--wt-surface);
+  border-left: 1px solid var(--wt-border);
+  overflow-y: auto;
+}
+
+.nws-qt-drawer::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.nws-qt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.nws-qt-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nws-qt-sym-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 15px;
+  color: var(--wt-text);
+}
+
+.nws-qt-px-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--wt-text);
+}
+
+.nws-qt-px-row .is-bull {
+  color: var(--wt-ok);
+}
+
+.nws-qt-px-row .is-bear {
+  color: var(--wt-danger);
+}
+
+.nws-qt-catalyst {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.nws-qt-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--shell-accent-text);
+}
+
+.nws-qt-catalyst p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--wt-text);
+}
+
+.nws-qt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.nws-qt-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nws-qt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--wt-text-2);
+}
+
+.nws-qt-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nws-qt-field input,
+.nws-qt-field select {
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--wt-border);
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 12.5px;
+}
+
+.nws-qt-side-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+:root.wt button.nws-qt-side-btn {
+  height: 34px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:root.wt button.nws-qt-side-btn.is-buy.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-ok);
+}
+
+:root.wt button.nws-qt-side-btn.is-sell.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-danger);
+}
+
+.nws-qt-type-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nws-qt-lev-group,
+.nws-qt-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nws-qt-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.nws-qt-submit {
+  width: 100%;
+  height: 36px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.nws-qt-foot-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nws-qt-foot-links button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  font-size: 11.5px;
+}
+
 @media (max-width: 1220px) {
   .nws-cmd-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
