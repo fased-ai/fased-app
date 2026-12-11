@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { CandlestickChart, Grid2x2 } from "../../icons";
+import { useLivePrice } from "../../live-price-store";
 import type { Instrument, PerpsMatrixSnapshot } from "../../market-data";
 import {
   baseTickerFromSymbol,
@@ -7,6 +8,7 @@ import {
   type IntelEvent,
   type TapeTickerPulse,
 } from "../../news";
+import { cleanDisplayTicker } from "../../unified-markets";
 import { AssetBadge } from "./NewsVisualAtoms";
 
 export interface MatrixRow {
@@ -118,7 +120,7 @@ export function AssetCatalystMatrix({
     ]);
     const instByBase = new Map<string, Instrument>();
     for (const inst of instruments) {
-      const base = baseTickerFromSymbol(inst.base || inst.symbol);
+      const base = cleanDisplayTicker(inst.symbol, inst.base);
       if (!base || noisyStop.has(base)) continue;
       const cur = instByBase.get(base);
       if (!cur || (inst.volume24hUsd ?? 0) > (cur.volume24hUsd ?? 0)) {
@@ -256,75 +258,16 @@ export function AssetCatalystMatrix({
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => {
-                const sig = signalLabel(row.signal);
-                const sent =
-                  row.toneScore > 0.1
-                    ? "bullish"
-                    : row.toneScore < -0.1
-                      ? "bearish"
-                      : "neutral";
-                return (
-                  <tr key={`${row.venue}-${row.label}`}>
-                    <td>
-                      <button
-                        type="button"
-                        className="nws-cmd-wl-sym"
-                        onClick={() =>
-                          onOpenTickerChart(row.symbol, sent, row.venue)
-                        }
-                      >
-                        <AssetBadge symbol={row.label} size="sm" />
-                        <strong>{row.label}</strong>
-                      </button>
-                    </td>
-                    <td className="f-mono">{formatPriceSmart(row.price)}</td>
-                    <td
-                      className={`f-mono nws-heat-cell ${row.change24hPct >= 3 ? "is-bull is-heat-bull-strong" : row.change24hPct > 0.15 ? "is-bull is-heat-bull" : row.change24hPct <= -3 ? "is-bear is-heat-bear-strong" : row.change24hPct < -0.15 ? "is-bear is-heat-bear" : ""}`}
-                    >
-                      {formatSignedPct(row.change24hPct)}
-                    </td>
-                    <td
-                      className={`f-mono nws-heat-cell ${row.storyCount > 0 && row.toneScore >= 0.35 ? "is-bull is-heat-bull-strong" : row.storyCount > 0 && row.toneScore > 0.1 ? "is-bull is-heat-bull" : row.storyCount > 0 && row.toneScore <= -0.35 ? "is-bear is-heat-bear-strong" : row.storyCount > 0 && row.toneScore < -0.1 ? "is-bear is-heat-bear" : ""}`}
-                    >
-                      {row.storyCount > 0
-                        ? `${row.toneScore >= 0 ? "+" : ""}${row.toneScore.toFixed(2)}`
-                        : "—"}
-                    </td>
-                    <td className="f-mono">
-                      {row.storyCount > 0 ? `${row.storyCount}` : "—"}
-                    </td>
-                    <td className="f-mono">
-                      {typeof row.fundingAprPct === "number"
-                        ? `${row.fundingAprPct >= 0 ? "+" : ""}${row.fundingAprPct.toFixed(0)}%`
-                        : "—"}
-                    </td>
-                    <td className={`f-mono nws-matrix-sig ${sig.cls}`}>
-                      {sig.text}
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="f-icon-btn nws-row-trade-ico"
-                        title={`${t("Trade")} ${row.label}`}
-                        aria-label={`${t("Trade")} ${row.label}`}
-                        onClick={() =>
-                          onQuickTrade({
-                            symbol: row.symbol,
-                            venue: row.venue,
-                            sentiment: sent,
-                            label: row.label,
-                            markPrice: row.price,
-                            change24hPct: row.change24hPct,
-                          })
-                        }
-                      >
-                        <CandlestickChart size={12} aria-hidden="true" />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
+              {rows.map((row) => (
+                <LiveMatrixRow
+                  key={`${row.venue}-${row.label}`}
+                  row={row}
+                  t={t}
+                  signalLabel={signalLabel}
+                  onOpenTickerChart={onOpenTickerChart}
+                  onQuickTrade={onQuickTrade}
+                />
+              ))}
             </tbody>
           </table>
         </div>
@@ -332,3 +275,91 @@ export function AssetCatalystMatrix({
     </article>
   );
 }
+
+const LiveMatrixRow = memo(function LiveMatrixRow({
+  row,
+  t,
+  signalLabel,
+  onOpenTickerChart,
+  onQuickTrade,
+}: {
+  row: MatrixRow;
+  t: (k: string) => string;
+  signalLabel: (sig: MatrixRow["signal"]) => { text: string; cls: string };
+  onOpenTickerChart: AssetCatalystMatrixProps["onOpenTickerChart"];
+  onQuickTrade: AssetCatalystMatrixProps["onQuickTrade"];
+}) {
+  const live = useLivePrice(row.venue, row.symbol);
+  const price = live?.price ?? row.price;
+  const chg = live?.change24hPct ?? row.change24hPct;
+  const sig = signalLabel(
+    classifyDivergenceSignal(chg, row.toneScore, row.storyCount),
+  );
+  const sent =
+    row.toneScore > 0.1
+      ? "bullish"
+      : row.toneScore < -0.1
+        ? "bearish"
+        : "neutral";
+  return (
+    <tr>
+      <td>
+        <button
+          type="button"
+          className="nws-cmd-wl-sym"
+          onClick={() => onOpenTickerChart(row.symbol, sent, row.venue)}
+        >
+          <AssetBadge
+            symbol={row.symbol}
+            venue={row.venue}
+            label={row.label}
+            size="sm"
+          />
+          <strong>{row.label}</strong>
+        </button>
+      </td>
+      <td className="f-mono">{formatPriceSmart(price)}</td>
+      <td
+        className={`f-mono nws-heat-cell ${chg >= 3 ? "is-bull is-heat-bull-strong" : chg > 0.15 ? "is-bull is-heat-bull" : chg <= -3 ? "is-bear is-heat-bear-strong" : chg < -0.15 ? "is-bear is-heat-bear" : ""}`}
+      >
+        {formatSignedPct(chg)}
+      </td>
+      <td
+        className={`f-mono nws-heat-cell ${row.storyCount > 0 && row.toneScore >= 0.35 ? "is-bull is-heat-bull-strong" : row.storyCount > 0 && row.toneScore > 0.1 ? "is-bull is-heat-bull" : row.storyCount > 0 && row.toneScore <= -0.35 ? "is-bear is-heat-bear-strong" : row.storyCount > 0 && row.toneScore < -0.1 ? "is-bear is-heat-bear" : ""}`}
+      >
+        {row.storyCount > 0
+          ? `${row.toneScore >= 0 ? "+" : ""}${row.toneScore.toFixed(2)}`
+          : "—"}
+      </td>
+      <td className="f-mono">
+        {row.storyCount > 0 ? `${row.storyCount}` : "—"}
+      </td>
+      <td className="f-mono">
+        {typeof row.fundingAprPct === "number"
+          ? `${row.fundingAprPct >= 0 ? "+" : ""}${row.fundingAprPct.toFixed(0)}%`
+          : "—"}
+      </td>
+      <td className={`f-mono nws-matrix-sig ${sig.cls}`}>{sig.text}</td>
+      <td>
+        <button
+          type="button"
+          className="f-icon-btn nws-row-trade-ico"
+          title={`${t("Trade")} ${row.label}`}
+          aria-label={`${t("Trade")} ${row.label}`}
+          onClick={() =>
+            onQuickTrade({
+              symbol: row.symbol,
+              venue: row.venue,
+              sentiment: sent,
+              label: row.label,
+              markPrice: price,
+              change24hPct: chg,
+            })
+          }
+        >
+          <CandlestickChart size={12} aria-hidden="true" />
+        </button>
+      </td>
+    </tr>
+  );
+});

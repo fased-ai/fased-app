@@ -1,5 +1,6 @@
 import { Radio, Volume2, VolumeX, Zap } from "../../icons";
 import { formatRelativeTime, type IntelEvent } from "../../news";
+import { cleanDisplayTicker } from "../../unified-markets";
 import {
   AssetBadge,
   NewsCategoryIcon,
@@ -78,9 +79,12 @@ export function NewsBreakingRibbon({
       role="region"
       aria-label={t("Breaking")}
     >
-      <span className="nws-breaking-badge f-mono">
-        <Radio size={11} aria-hidden="true" />
-        <span>{t("Breaking")}</span>
+      <span
+        className="nws-breaking-badge"
+        title={t("Breaking")}
+        aria-label={t("Breaking")}
+      >
+        <Radio size={12} aria-hidden="true" />
       </span>
       <div className="nws-breaking-track">
         {flashes.map((ev) => {
@@ -105,7 +109,7 @@ export function NewsBreakingRibbon({
               {ev.tickers?.[0] && (
                 <span className="nws-breaking-tk f-mono">
                   <AssetBadge symbol={ev.tickers[0]} size="xs" />
-                  <span>{ev.tickers[0]}</span>
+                  <span>{cleanDisplayTicker(ev.tickers[0])}</span>
                 </span>
               )}
               <span className="nws-breaking-text">{ev.title}</span>

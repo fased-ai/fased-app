@@ -147,8 +147,8 @@ function getRoute() {
     hyperliquid: "trade",
     charts: "trade",
     markets: "trade",
-    worldmap: "news/map",
-    predictions: "news",
+    worldmap: "news",
+    predictions: "news/predictions",
     lab: "strategies",
     "lab/scripts": "strategies",
     "trade/strategies": "strategies",
@@ -163,7 +163,7 @@ function getRoute() {
     pools: "wallets/solana",
     defi: "wallets/solana",
     "trade/pools": "wallets/solana",
-    "trade/intel": "news/intel",
+    "trade/intel": "news/calendar",
     quantlab: "strategies",
     desk: "trade",
     hub: "overview",
@@ -179,7 +179,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|strategies(\/indicators)?|journal|tasks|news(\/(wire|map|intel|macro|pulse|predictions|study))?|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|strategies(\/indicators)?|journal|tasks|news(\/(wire|calendar|predictions|map|intel|macro|pulse|study))?|chat(\/agents)?|data(\/(ai|exchanges|macro|solana|custom|quotas))?|notifications(\/(inbox|rules|telegram|webhooks))?|wallets\/(overview|accounts|permissions|security|activity|solana|evm|api|watch|usage))$/.test(
     route,
   )
     ? route

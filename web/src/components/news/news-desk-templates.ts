@@ -46,7 +46,7 @@ export interface NewsPaneInstance {
   pinnedRegion?: string;
   pinnedLane?: "" | "fast" | "broad";
   pinnedWatchlistSection?: string;
-  pinnedPredVenue?: "" | "polymarket" | "kalshi";
+  pinnedPredVenue?: "" | "polymarket";
 }
 
 export interface NewsDeskWorkspace {
@@ -212,16 +212,6 @@ export const NEWS_PANE_CATALOG: readonly NewsPaneCatalogEntry[] = [
     defaultColSpan: 4,
     defaultRowSpan: 1,
     supportsTopicPin: true,
-    supportsVenuePin: true,
-  },
-  {
-    kind: "arbitrage",
-    label: "Odds Arbitrage",
-    shortLabel: "Arb",
-    group: "markets",
-    defaultColSpan: 6,
-    defaultRowSpan: 1,
-    supportsTopicPin: false,
   },
   {
     kind: "calendar",
@@ -391,12 +381,12 @@ export const NEWS_DESK_TEMPLATES: readonly NewsDeskTemplate[] = [
     autoPacks: ["prediction-odds", "core-macro", "crypto-fast-lane"],
     panes: [
       { kind: "predictions", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "arbitrage", colSpan: 6, rowSpan: 2, scopeMode: "desk" },
-      { kind: "wire", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "story", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
+      { kind: "wire", colSpan: 3, rowSpan: 2, scopeMode: "desk" },
+      { kind: "story", colSpan: 3, rowSpan: 2, scopeMode: "desk" },
       { kind: "pulse", colSpan: 4, rowSpan: 1, scopeMode: "desk" },
-      { kind: "heatmap", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
+      { kind: "heatmap", colSpan: 8, rowSpan: 1, scopeMode: "desk" },
       { kind: "workflows", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
+      { kind: "watchlist", colSpan: 6, rowSpan: 1, scopeMode: "desk" },
     ],
   },
   {

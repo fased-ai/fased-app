@@ -217,9 +217,7 @@ export function NewsBentoGrid({
           if (meta.supportsWatchlistPin && pane.pinnedWatchlistSection) {
             pinBadgeParts.push(t(pane.pinnedWatchlistSection));
           } else if (meta.supportsVenuePin && pane.pinnedPredVenue) {
-            pinBadgeParts.push(
-              pane.pinnedPredVenue === "polymarket" ? "Polymarket" : "Kalshi",
-            );
+            pinBadgeParts.push("Polymarket");
           } else if (pane.pinnedTopic) {
             pinBadgeParts.push(t(topicLabelKey(pane.pinnedTopic)));
           }
@@ -501,35 +499,6 @@ export function NewsBentoGrid({
                             }
                           >
                             {sec === "All" ? t("All") : t(sec)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {pane.scopeMode === "pinned" && meta.supportsVenuePin && (
-                    <div className="nws-bento-pop-sec">
-                      <span className="nws-bento-pop-lbl">{t("Venue")}</span>
-                      <div className="nws-bento-pop-pills">
-                        {(
-                          [
-                            ["", "All"],
-                            ["polymarket", "Polymarket"],
-                            ["kalshi", "Kalshi"],
-                          ] as const
-                        ).map(([v, lbl]) => (
-                          <button
-                            key={v || "all"}
-                            type="button"
-                            className={`nws-cat-pill ${(pane.pinnedPredVenue ?? "") === v ? "is-active" : ""}`}
-                            onClick={() =>
-                              onUpdatePane(pane.instanceId, {
-                                scopeMode: "pinned",
-                                pinnedPredVenue: v || undefined,
-                              })
-                            }
-                          >
-                            {v ? lbl : t(lbl)}
                           </button>
                         ))}
                       </div>

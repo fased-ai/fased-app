@@ -1270,28 +1270,64 @@ func (s *Service) evaluateCondition(ctx context.Context, tr Trigger, dryRun, ign
 				bestArb = &copyArb
 			}
 		}
-		if bestArb == nil {
+		if bestArb != nil {
+			ticker := ""
+			if len(bestArb.Tickers) > 0 {
+				ticker = bestArb.Tickers[0]
+			}
+			return conditionEval{
+				matched:     true,
+				metric:      bestArb.SpreadPct,
+				fingerprint: hashFingerprint(fmt.Sprintf("pred:%s:%.1f", bestArb.ID, math.Round(bestArb.SpreadPct*2))),
+				title:       fmt.Sprintf("%s: %.1f%% odds spread", tr.Name, bestArb.SpreadPct),
+				body:        fmt.Sprintf("%s · Polymarket %.0f%%", bestArb.Topic, bestArb.PolymarketProb*100),
+				ticker:      ticker,
+				venue:       "prediction",
+				urgency:     math.Min(1.0, math.Max(0.55, bestArb.SpreadPct/25.0)),
+				untrusted:   true,
+				meta: map[string]any{
+					"arbitrageId":    bestArb.ID,
+					"polymarketProb": bestArb.PolymarketProb,
+					"spreadPct":      bestArb.SpreadPct,
+				},
+			}, nil
+		}
+		// Single-venue Polymarket 24h odds shift evaluation (primary path after retiring Kalshi).
+		var bestMkt *worldintel.PredictionMarket
+		var bestShiftPct float64
+		for i := range list.Markets {
+			m := list.Markets[i]
+			shiftPct := math.Abs(m.Change24h) * 100.0
+			if shiftPct+1e-9 < cond.MinSpreadPct {
+				continue
+			}
+			if bestMkt == nil || shiftPct > bestShiftPct {
+				cp := m
+				bestMkt = &cp
+				bestShiftPct = shiftPct
+			}
+		}
+		if bestMkt == nil {
 			return conditionEval{matched: false}, nil
 		}
 		ticker := ""
-		if len(bestArb.Tickers) > 0 {
-			ticker = bestArb.Tickers[0]
+		if len(bestMkt.Tickers) > 0 {
+			ticker = bestMkt.Tickers[0]
 		}
 		return conditionEval{
 			matched:     true,
-			metric:      bestArb.SpreadPct,
-			fingerprint: hashFingerprint(fmt.Sprintf("pred:%s:%.1f", bestArb.ID, math.Round(bestArb.SpreadPct*2))),
-			title:       fmt.Sprintf("%s: %.1f%% Polymarket/Kalshi spread", tr.Name, bestArb.SpreadPct),
-			body:        fmt.Sprintf("%s · Polymarket %.0f%% vs Kalshi %.0f%%", bestArb.Topic, bestArb.PolymarketProb*100, bestArb.KalshiProb*100),
+			metric:      bestShiftPct,
+			fingerprint: hashFingerprint(fmt.Sprintf("pred-shift:%s:%.1f", bestMkt.ID, math.Round(bestShiftPct*2))),
+			title:       fmt.Sprintf("%s: %.1f%% Polymarket odds shift", tr.Name, bestShiftPct),
+			body:        fmt.Sprintf("%s · YES %.0f%% (24h %+.1f%%)", bestMkt.Question, bestMkt.YesProb*100, bestMkt.Change24h*100),
 			ticker:      ticker,
 			venue:       "prediction",
-			urgency:     math.Min(1.0, math.Max(0.55, bestArb.SpreadPct/25.0)),
+			urgency:     math.Min(1.0, math.Max(0.55, bestShiftPct/25.0)),
 			untrusted:   true,
 			meta: map[string]any{
-				"arbitrageId":    bestArb.ID,
-				"polymarketProb": bestArb.PolymarketProb,
-				"kalshiProb":     bestArb.KalshiProb,
-				"spreadPct":      bestArb.SpreadPct,
+				"marketId":       bestMkt.ID,
+				"polymarketProb": bestMkt.YesProb,
+				"shiftPct":       bestShiftPct,
 			},
 		}, nil
 

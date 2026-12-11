@@ -12,7 +12,14 @@ import {
 } from "../icons";
 import { safeHttpsHref } from "../agents-v2";
 import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
-import { parseTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "../market-data";
+import {
+  fetchAllMids,
+  parseTradeWorkspaceConfig,
+  TRADE_STORAGE_KEY,
+} from "../market-data";
+import { buildAllMidsTopic } from "../stream-store";
+import { livePriceStore } from "../live-price-store";
+import { cleanDisplayTicker } from "../unified-markets";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import {
@@ -34,7 +41,6 @@ import {
   syncIntelSources,
   toggleIntelPack,
   triageIntelStory,
-  venueDisplayName,
   type IntelEvent,
   type IntelMapSummary,
   type MatchedPredictionMarket,
@@ -54,9 +60,7 @@ import {
   NewsReaderPane,
   type PredictionVenueFilter,
 } from "../components/news/NewsReaderPane";
-import { NewsPulseBoard } from "../components/news/NewsPulseBoard";
-import { NewsSituationMap } from "../components/news/NewsSituationMap";
-import { NewsEventStudyPanel } from "../components/news/NewsEventStudyPanel";
+import { NewsCalendarView } from "../components/news/NewsCalendarView";
 import {
   NEWS_SQUAWK_STORAGE_KEY,
   NewsBreakingRibbon,
@@ -85,20 +89,19 @@ import {
   searchPolymarketMarkets,
   type PolymarketSearchMarket,
 } from "../predictions";
-import { MarketIntelPanel } from "../components/trade/MarketIntelPanel";
+import type { EconomicCalendarEvent } from "../market-data";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
 
-type WireTab =
-  | "terminal"
-  | "wire"
-  | "map"
-  | "pulse"
-  | "macro"
-  | "intel"
-  | "predictions"
-  | "study";
+type WireTab = "terminal" | "wire" | "calendar" | "predictions";
+
+function wireTabFromRoute(route: string): WireTab {
+  if (route === "news/wire" || route === "news/macro") return "wire";
+  if (route === "news/calendar" || route === "news/intel") return "calendar";
+  if (route === "news/predictions") return "predictions";
+  return "terminal";
+}
 
 function readPortfolioTickers(): Set<string> {
   const out = new Set<string>(["BTC", "ETH", "SOL", "HYPE", "NVDA", "SPY"]);
@@ -137,7 +140,9 @@ export function NewsWorkspace() {
     [core.mode, core.instanceId, core.request, core.stream, core.streamGet],
   );
 
-  const [deskPreset, setDeskPreset] = useState<DeskPreset>("all");
+  const [deskPreset, setDeskPreset] = useState<DeskPreset>(() =>
+    route === "news/macro" ? "macro_sec" : "all",
+  );
   const [categories, setCategories] = useState<string[]>([]);
   const [region, setRegion] = useState("");
   const [catalyst, setCatalyst] = useState("");
@@ -147,21 +152,7 @@ export function NewsWorkspace() {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [wireTab, setWireTab] = useState<WireTab>(() =>
-    route === "news/wire"
-      ? "wire"
-      : route === "news/map"
-        ? "map"
-        : route === "news/intel"
-          ? "intel"
-          : route === "news/macro"
-            ? "macro"
-            : route === "news/pulse"
-              ? "pulse"
-              : route === "news/predictions"
-                ? "predictions"
-                : route === "news/study"
-                  ? "study"
-                  : "terminal",
+    wireTabFromRoute(route),
   );
   const [activeCluster, setActiveCluster] = useState("");
   const [predVenue, setPredVenue] = useState<PredictionVenueFilter>("");
@@ -217,22 +208,13 @@ export function NewsWorkspace() {
   const singleCategoryParam = categories.length === 1 ? categories[0] : "";
 
   useEffect(() => {
-    if (route === "news") {
-      setWireTab("terminal");
-    } else if (route === "news/wire") {
-      setWireTab("wire");
-    } else if (route === "news/map") {
-      setWireTab("map");
-    } else if (route === "news/intel") {
-      setWireTab("intel");
-    } else if (route === "news/macro") {
-      setWireTab("macro");
-    } else if (route === "news/pulse") {
-      setWireTab("pulse");
-    } else if (route === "news/predictions") {
-      setWireTab("predictions");
-    } else if (route === "news/study") {
-      setWireTab("study");
+    if (route === "news" || route.startsWith("news/")) {
+      setWireTab(wireTabFromRoute(route));
+      if (route === "news/macro") {
+        setDeskPreset("macro_sec");
+        setCategories([]);
+        setCatalyst("");
+      }
     }
   }, [route]);
 
@@ -506,6 +488,10 @@ export function NewsWorkspace() {
         setCategories(["macro", "policy"]);
         setCatalyst("");
         break;
+      case "macro_sec":
+        setCategories([]);
+        setCatalyst("");
+        break;
       case "crypto":
         setCategories(["crypto"]);
         setCatalyst("");
@@ -550,6 +536,15 @@ export function NewsWorkspace() {
         );
         if (!hasPortfolioTicker && ev.category !== "macro") return false;
       }
+      if (deskPreset === "macro_sec") {
+        const isMacroSec =
+          ev.category === "macro" ||
+          ev.category === "policy" ||
+          ev.catalyst === "sec_8k" ||
+          ev.catalyst === "central_bank" ||
+          ev.catalyst === "macro_print";
+        if (!isMacroSec) return false;
+      }
       if (region && ev.region !== region) return false;
       if (qLower) {
         const hay =
@@ -581,20 +576,7 @@ export function NewsWorkspace() {
     sortMode,
   ]);
 
-  const macroAndFilings = useMemo(
-    () =>
-      filteredEvents.filter(
-        (ev) =>
-          ev.category === "macro" ||
-          ev.category === "policy" ||
-          ev.catalyst === "sec_8k" ||
-          ev.catalyst === "central_bank" ||
-          ev.catalyst === "macro_print",
-      ),
-    [filteredEvents],
-  );
-
-  const shownRows = wireTab === "macro" ? macroAndFilings : filteredEvents;
+  const shownRows = filteredEvents;
 
   // Auto-select first visible headline so the right reader pane never jumps vertically.
   const selectedEvent = useMemo<IntelEvent | null>(() => {
@@ -616,7 +598,7 @@ export function NewsWorkspace() {
     if (
       reqCore.mode !== "ready" ||
       !selectedEvent ||
-      (wireTab !== "terminal" && wireTab !== "wire" && wireTab !== "macro")
+      (wireTab !== "terminal" && wireTab !== "wire")
     ) {
       setMatchedMarkets([]);
       setMatchingMarkets(false);
@@ -671,11 +653,57 @@ export function NewsWorkspace() {
     };
   }, [filteredEvents]);
 
+  // Seed & stream live Hyperliquid + Lighter mids into shared livePriceStore so
+  // #news Watchlist, Heatmap, Matrix & Screener tick in real time in sync with #trade.
+  useEffect(() => {
+    if (reqCore.mode !== "ready") return;
+    let alive = true;
+    const ctrl = new AbortController();
+    for (const venue of ["hyperliquid", "lighter"] as const) {
+      void fetchAllMids(reqCore, { venue, network: "mainnet" }, ctrl.signal)
+        .then((res) => {
+          if (!alive || !res?.mids) return;
+          livePriceStore.applyAllMids(
+            venue,
+            res.mids,
+            res.timestamp,
+            "mainnet",
+          );
+        })
+        .catch(() => {});
+    }
+    if (!streamClient) {
+      return () => {
+        alive = false;
+        ctrl.abort();
+      };
+    }
+    const unsubs = (["hyperliquid", "lighter"] as const).map((venue) =>
+      streamClient.subscribe(buildAllMidsTopic("mainnet", venue), (frame) => {
+        const payload = frame.payload as
+          { mids?: Record<string, number>; timestamp?: number } | undefined;
+        if (payload?.mids) {
+          livePriceStore.applyAllMids(
+            venue,
+            payload.mids,
+            payload.timestamp,
+            "mainnet",
+          );
+        }
+      }),
+    );
+    return () => {
+      alive = false;
+      ctrl.abort();
+      for (const unsub of unsubs) unsub();
+    };
+  }, [reqCore, streamClient]);
+
   const visibleMarkets = useMemo(() => {
-    const list = predictions?.markets ?? [];
-    if (!predVenue) return list;
-    return list.filter((m) => m.venue.toLowerCase() === predVenue);
-  }, [predictions, predVenue]);
+    return (predictions?.markets ?? []).filter(
+      (m) => m.venue.toLowerCase() === "polymarket",
+    );
+  }, [predictions]);
 
   function openTickerChart(symbol: string, sentiment?: string, venue?: string) {
     try {
@@ -778,6 +806,32 @@ export function NewsWorkspace() {
           scheduleKind: "event",
           eventFilter: ev.lane === "fast" ? "news.fast" : "world.urgent",
           symbol: ev.tickers?.[0] || "",
+          workflowGraph,
+        }),
+      );
+    } catch {}
+    navigate("tasks");
+  }
+
+  function createMacroBlackoutTask(calEv?: EconomicCalendarEvent) {
+    try {
+      const workflowGraph = buildStrategyWorkflowGraph(
+        "wf-news-macro-blackout-sizer",
+        { venue: "hyperliquid", symbol: "BTC" },
+      );
+      sessionStorage.setItem(
+        "fased.task.draft.v1",
+        JSON.stringify({
+          name: calEv
+            ? `Macro Blackout: ${calEv.shortLabel || calEv.title}`
+            : "Macro Blackout Regime Sizer",
+          goalDomain: "news",
+          goalObjective: calEv
+            ? `Tighten stops and scale down exposure around ${calEv.title} (${calEv.country || "MACRO"})`
+            : "Tighten stops and scale down exposure around high-impact CPI/FOMC macro releases",
+          scheduleKind: "event",
+          eventFilter: "world.urgent",
+          macroBlackoutMin: 30,
           workflowGraph,
         }),
       );
@@ -900,9 +954,7 @@ export function NewsWorkspace() {
   }
 
   const isZeroState =
-    wireTab !== "intel" &&
-    wireTab !== "study" &&
-    wireTab !== "map" &&
+    wireTab !== "calendar" &&
     activeFeedCount === 0 &&
     filteredEvents.length === 0 &&
     (predictions?.markets?.length ?? 0) === 0;
@@ -982,7 +1034,7 @@ export function NewsWorkspace() {
                 if (route !== "news/wire") navigate("news/wire");
               }}
             >
-              <span>{t("News Wire")}</span>
+              <span>{t("Wire")}</span>
               {filteredEvents.length > 0 && (
                 <span className="f-tab-count f-mono">
                   {filteredEvents.length}
@@ -992,68 +1044,15 @@ export function NewsWorkspace() {
             <button
               type="button"
               role="tab"
-              data-testid="news-tab-map"
-              aria-selected={wireTab === "map"}
-              className={`wt-subbar-tab ${wireTab === "map" ? "is-active" : ""}`}
+              data-testid="news-tab-calendar"
+              aria-selected={wireTab === "calendar"}
+              className={`wt-subbar-tab ${wireTab === "calendar" ? "is-active" : ""}`}
               onClick={() => {
-                setWireTab("map");
-                if (route !== "news/map") navigate("news/map");
+                setWireTab("calendar");
+                if (route !== "news/calendar") navigate("news/calendar");
               }}
             >
-              <span>{t("Situation Map")}</span>
-              {(mapSummary?.clusters?.length ?? 0) > 0 && (
-                <span className="f-tab-count f-mono">
-                  {mapSummary!.clusters.length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="news-tab-pulse"
-              aria-selected={wireTab === "pulse"}
-              className={`wt-subbar-tab ${wireTab === "pulse" ? "is-active" : ""}`}
-              onClick={() => {
-                setWireTab("pulse");
-                if (route !== "news/pulse") navigate("news/pulse");
-              }}
-            >
-              <span>{t("Pulse")}</span>
-              {(pulseSnapshot?.fastLaneCount ?? 0) > 0 && (
-                <span className="f-tab-count f-mono">
-                  {pulseSnapshot!.fastLaneCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={wireTab === "macro"}
-              className={`wt-subbar-tab ${wireTab === "macro" ? "is-active" : ""}`}
-              onClick={() => {
-                setWireTab("macro");
-                if (route !== "news/macro") navigate("news/macro");
-              }}
-            >
-              <span>{t("Macro & Filings")}</span>
-              {macroAndFilings.length > 0 && (
-                <span className="f-tab-count f-mono">
-                  {macroAndFilings.length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="news-tab-intel"
-              aria-selected={wireTab === "intel"}
-              className={`wt-subbar-tab ${wireTab === "intel" ? "is-active" : ""}`}
-              onClick={() => {
-                setWireTab("intel");
-                if (route !== "news/intel") navigate("news/intel");
-              }}
-            >
-              <span>{t("Market Intel")}</span>
+              <span>{t("Calendar")}</span>
             </button>
             <button
               type="button"
@@ -1067,24 +1066,11 @@ export function NewsWorkspace() {
               }}
             >
               <span>{t("Predictions")}</span>
-              {(predictions?.markets?.length ?? 0) > 0 && (
+              {visibleMarkets.length > 0 && (
                 <span className="f-tab-count f-mono">
-                  {predictions!.markets.length}
+                  {visibleMarkets.length}
                 </span>
               )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="news-tab-study"
-              aria-selected={wireTab === "study"}
-              className={`wt-subbar-tab ${wireTab === "study" ? "is-active" : ""}`}
-              onClick={() => {
-                setWireTab("study");
-                if (route !== "news/study") navigate("news/study");
-              }}
-            >
-              <span>{t("Event Study")}</span>
             </button>
           </div>
         </div>
@@ -1181,70 +1167,19 @@ export function NewsWorkspace() {
               setWireTab("wire");
               if (route !== "news/wire") navigate("news/wire");
             }}
+            onOpenFullCalendar={() => {
+              setWireTab("calendar");
+              if (route !== "news/calendar") navigate("news/calendar");
+            }}
             onFeedsActivated={() => {
               void loadAll();
             }}
           />
-        ) : wireTab === "intel" ? (
-          <div className="f-panel nws-intel-full" data-testid="news-intel-full">
-            <MarketIntelPanel
-              venue="hyperliquid"
-              symbol="BTC"
-              layout="full"
-              allowedTabs={[
-                "perps",
-                "calendar",
-                "screener",
-                "seasonality",
-                "defi",
-                "hl",
-                "macro",
-              ]}
-              defaultSubTab="perps"
-              onSelectSymbol={(v, sym) => openTickerChart(sym, undefined, v)}
-            />
-          </div>
-        ) : wireTab === "study" ? (
-          <NewsEventStudyPanel core={reqCore} t={t} />
-        ) : wireTab === "map" ? (
-          <NewsSituationMap
+        ) : wireTab === "calendar" ? (
+          <NewsCalendarView
+            core={reqCore}
             t={t}
-            mapSummary={mapSummary}
-            events={filteredEvents}
-            predictions={predictions?.markets ?? []}
-            onOpenTickerChart={(sym, tone) => openTickerChart(sym, tone)}
-            onTradeMarket={openPolyTrade}
-            onAskAgent={askAgent}
-            onCreateAlertFromEvent={createAlertFromEvent}
-            onSelectWireEvent={(evId) => {
-              setSelectedId(evId);
-              setWireTab("wire");
-              if (route !== "news/wire") navigate("news/wire");
-            }}
-          />
-        ) : wireTab === "pulse" ? (
-          <NewsPulseBoard
-            t={t}
-            pulse={pulseSnapshot}
-            busy={busy}
-            onSelectTicker={(sym, tone) => openTickerChart(sym, tone)}
-            onSelectCatalyst={(cat) => {
-              setCatalyst(cat);
-              setWireTab("wire");
-              if (route !== "news/wire") navigate("news/wire");
-            }}
-            onSelectStory={(storyId) => {
-              setSelectedId(storyId);
-              setWireTab("wire");
-              if (route !== "news/wire") navigate("news/wire");
-            }}
-            onAnalyzeStory={(storyId) => {
-              setSelectedId(storyId);
-              setWireTab("wire");
-              if (route !== "news/wire") navigate("news/wire");
-              void handleAnalyzeStoryId(storyId);
-            }}
-            onCreateTaskFromArbitrage={createTaskFromArbitrage}
+            onCreateMacroBlackout={createMacroBlackoutTask}
           />
         ) : wireTab === "predictions" ? (
           <div
@@ -1293,28 +1228,7 @@ export function NewsWorkspace() {
                   </button>
                 )}
               </form>
-              <div
-                className="f-seg nws-venue-seg"
-                role="group"
-                aria-label={t("Prediction venue")}
-              >
-                {(
-                  [
-                    ["", "All"],
-                    ["polymarket", "Polymarket"],
-                    ["kalshi", "Kalshi"],
-                  ] as const
-                ).map(([v, lbl]) => (
-                  <button
-                    key={v || "all"}
-                    type="button"
-                    aria-pressed={predVenue === v}
-                    onClick={() => setPredVenue(v)}
-                  >
-                    {v === "" ? t(lbl) : lbl}
-                  </button>
-                ))}
-              </div>
+              <span className="f-pill f-mono">Polymarket</span>
             </div>
             <PolymarketPositionsPanel
               onTradePosition={(mkt) => setTradePolyMarket(mkt)}
@@ -1398,36 +1312,6 @@ export function NewsWorkspace() {
               )
             ) : (
               <>
-                {(predictions?.arbitrage?.length ?? 0) > 0 && (
-                  <div className="nws-pred-arb-grid">
-                    {predictions!.arbitrage.map((arb) => (
-                      <article className="nws-arb-card" key={arb.id}>
-                        <div className="nws-mkt-top">
-                          <strong>{arb.topic}</strong>
-                          <span className="f-pill is-warn f-mono">
-                            {t("Spread")} {arb.spreadPct.toFixed(1)}%
-                          </span>
-                        </div>
-                        <div className="nws-mkt-meta f-mono">
-                          <span className="f-pill">
-                            Polymarket {formatProbPct(arb.polymarketProb)}
-                          </span>
-                          <span className="f-pill">
-                            Kalshi {formatProbPct(arb.kalshiProb)}
-                          </span>
-                          <button
-                            type="button"
-                            className="wt-btn-soft"
-                            onClick={() => createTaskFromArbitrage(arb)}
-                          >
-                            <Zap size={11} aria-hidden="true" />
-                            <span>{t("Create Task")}</span>
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
                 <div className="nws-pred-grid">
                   {visibleMarkets.map((mkt) => {
                     const delta = formatSignedDeltaPct(mkt.change24h);
@@ -1438,7 +1322,6 @@ export function NewsWorkspace() {
                       Math.min(99, Math.round(mkt.yesProb * 100)),
                     );
                     const noPct = 100 - yesPct;
-                    const isPoly = mkt.venue.toLowerCase() === "polymarket";
                     return (
                       <article className="nws-mkt-card" key={mkt.id}>
                         <div className="nws-mkt-top">
@@ -1466,11 +1349,6 @@ export function NewsWorkspace() {
                           />
                         </div>
                         <div className="nws-mkt-meta">
-                          {!isPoly && (
-                            <span className="f-pill">
-                              {venueDisplayName(mkt.venue)}
-                            </span>
-                          )}
                           <span className="f-mono nws-mkt-stat">
                             {formatCompactUSD(mkt.volume24h)}
                           </span>
@@ -1484,30 +1362,24 @@ export function NewsWorkspace() {
                           {end && (
                             <span className="f-mono nws-mkt-stat">{end}</span>
                           )}
-                          {isPoly ? (
-                            <div className="nws-odds-pair nws-odds-pair-end">
-                              <button
-                                type="button"
-                                className="nws-odds-btn is-yes f-mono"
-                                title={t("Buy YES")}
-                                onClick={() => openPolyTrade(mkt, "YES")}
-                              >
-                                {`YES ${yesPct}¢`}
-                              </button>
-                              <button
-                                type="button"
-                                className="nws-odds-btn is-no f-mono"
-                                title={t("Buy NO")}
-                                onClick={() => openPolyTrade(mkt, "NO")}
-                              >
-                                {`NO ${noPct}¢`}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="f-pill nws-mkt-readonly">
-                              {`${yesPct}¢ · ${t("Data only")}`}
-                            </span>
-                          )}
+                          <div className="nws-odds-pair nws-odds-pair-end">
+                            <button
+                              type="button"
+                              className="nws-odds-btn is-yes f-mono"
+                              title={t("Buy YES")}
+                              onClick={() => openPolyTrade(mkt, "YES")}
+                            >
+                              {`YES ${yesPct}¢`}
+                            </button>
+                            <button
+                              type="button"
+                              className="nws-odds-btn is-no f-mono"
+                              title={t("Buy NO")}
+                              onClick={() => openPolyTrade(mkt, "NO")}
+                            >
+                              {`NO ${noPct}¢`}
+                            </button>
+                          </div>
                         </div>
                       </article>
                     );
@@ -1645,17 +1517,24 @@ export function NewsWorkspace() {
                               {ev.region.toUpperCase()}
                             </span>
                           )}
-                          {ev.tickers?.slice(0, 4).map((tk) => (
-                            <button
-                              key={tk}
-                              type="button"
-                              className="nws-ticker-chip f-mono"
-                              onClick={() => openTickerChart(tk)}
-                            >
-                              <AssetBadge symbol={tk} size="xs" />
-                              <span>{tk}</span>
-                            </button>
-                          ))}
+                          {ev.tickers?.slice(0, 4).map((tk) => {
+                            const cleanTk = cleanDisplayTicker(tk);
+                            return (
+                              <button
+                                key={tk}
+                                type="button"
+                                className="nws-ticker-chip f-mono"
+                                onClick={() => openTickerChart(tk)}
+                              >
+                                <AssetBadge
+                                  symbol={tk}
+                                  label={cleanTk}
+                                  size="xs"
+                                />
+                                <span>{cleanTk}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
 

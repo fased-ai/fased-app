@@ -11992,4 +11992,8 @@ export const pageCopy = {
     "主钱包",
     "메인 지갑",
   ],
+  List: ["Список", "Lista", "列表", "목록"],
+  Previous: ["Назад", "Anterior", "上一页", "이전"],
+  "Macro & SEC": ["Макро и SEC", "Macro y SEC", "宏观与SEC", "매크로 및 SEC"],
+  "FRED Macro": ["Макро FRED", "Macro FRED", "FRED 宏观", "FRED 매크로"],
 } satisfies Record<string, [string, string, string, string]>;
